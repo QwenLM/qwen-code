@@ -120,6 +120,11 @@ import {
 } from '../../session-catalog/session-catalog-store';
 import { StartAutofixPrDialog } from './StartAutofixPrDialog';
 import {
+  WorkspaceToolScopeBanner,
+  formatDaemonWorkspaceSummary,
+  type ActiveManagedToolContext,
+} from '../WorkspaceToolScopeBanner';
+import {
   canonicalKey,
   PrLinkGroup,
   usePrGroups,
@@ -149,11 +154,15 @@ interface AutofixPrWatchesDialogProps {
   ) => void | Promise<void>;
   /** Default workspace selected in the "Watch a PR" dialog. */
   defaultWorkspaceCwd?: string;
+  /** Primary daemon workspace cwd when `workspaces` is omitted/single. */
+  primaryWorkspaceCwd?: string;
   /** Registered workspaces (multi-workspace daemons): every operable one's
    * watches are listed, each under its workspace. */
   workspaces?: DaemonWorkspaceCapability[];
   /** Reads only this workspace's, by its own route. */
   lockedWorkspace?: DaemonWorkspaceCapability;
+  /** Present when opened from a Managed session/workspace in combined mode. */
+  activeManagedContext?: ActiveManagedToolContext;
   onError: (error: unknown, fallback: string) => void;
 }
 
@@ -191,8 +200,10 @@ export function AutofixPrWatchesDialog({
   onOpenSession,
   onStartWatch,
   defaultWorkspaceCwd,
+  primaryWorkspaceCwd,
   workspaces,
   lockedWorkspace,
+  activeManagedContext,
   targetUrl,
   targetNonce,
   onError,
@@ -1819,6 +1830,17 @@ export function AutofixPrWatchesDialog({
       <div className={styles.list}>{endedCards.map(renderCard)}</div>
     </details>
   );
+  const requireExplicitWorkspaceChoice = Boolean(
+    activeManagedContext && !lockedWorkspace,
+  );
+  const daemonScopeSummary = useMemo(
+    () =>
+      formatDaemonWorkspaceSummary(
+        lockedWorkspace ? [lockedWorkspace] : workspaceList,
+        primaryWorkspaceCwd ?? defaultWorkspaceCwd,
+      ),
+    [defaultWorkspaceCwd, lockedWorkspace, primaryWorkspaceCwd, workspaceList],
+  );
   const readyStartableWorkspaces = startableWorkspaces.filter((ws) =>
     watchStateReadyFor(ws.cwd),
   );
@@ -1826,7 +1848,17 @@ export function AutofixPrWatchesDialog({
     startableWorkspaces.length === 0 || readyStartableWorkspaces.length > 0;
   const startFormWorkspaces =
     startableWorkspaces.length === 0
-      ? startableWorkspaces
+      ? requireExplicitWorkspaceChoice &&
+        (primaryWorkspaceCwd ?? defaultWorkspaceCwd)
+        ? [
+            {
+              id: '',
+              cwd: (primaryWorkspaceCwd ?? defaultWorkspaceCwd)!,
+              primary: true,
+              trusted: true,
+            },
+          ]
+        : startableWorkspaces
       : readyStartableWorkspaces;
   const startFormDefaultWorkspaceCwd =
     defaultWorkspaceCwd &&
@@ -1850,6 +1882,27 @@ export function AutofixPrWatchesDialog({
 
   return (
     <div className={styles.page}>
+      {activeManagedContext && (
+        <WorkspaceToolScopeBanner
+          tone="caution"
+          serviceLabel={t('workspaceTools.scope.localDaemonOnly')}
+          targetLabel={daemonScopeSummary}
+          notice={
+            activeManagedContext.workspaceLabel
+              ? t('autofixPrWatches.scope.managedNotice', {
+                  targets:
+                    daemonScopeSummary ??
+                    t('workspaceTools.service.localDaemon'),
+                  workspace: activeManagedContext.workspaceLabel,
+                })
+              : t('autofixPrWatches.scope.managedSessionNotice', {
+                  targets:
+                    daemonScopeSummary ??
+                    t('workspaceTools.service.localDaemon'),
+                })
+          }
+        />
+      )}
       <div className={styles.headerRow}>
         <div className={styles.description}>
           {t('autofixPrWatches.description')}
@@ -2002,6 +2055,7 @@ export function AutofixPrWatchesDialog({
         <StartAutofixPrDialog
           workspaces={startFormWorkspaces}
           defaultWorkspaceCwd={startFormDefaultWorkspaceCwd}
+          requireExplicitWorkspaceChoice={requireExplicitWorkspaceChoice}
           watchIndex={readyWatchIndex}
           onStart={async (request) => {
             const cwd = request.workspaceCwd ?? startFormDefaultWorkspaceCwd;

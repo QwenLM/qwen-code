@@ -93,4 +93,4 @@ Managed Agent 已经覆盖 automation 认领、Fence、Harness 答复丢失、�
 
 - `next_fire_at` 能否在不削弱 watermark、catch-up、gate 和 revision 语义的情况下替代当前宽泛的 armed 扫描。
 - Scanner tick 是否应停止等待整批 row task，而改为持续补充的有界 dispatcher。
-- 在取得代表性的多节点结果后，是否需要逻辑分片和 shard lease，而不是提前引入。
+- 在取得代表性的多节点结果后，是否需要逻辑分片和 shard lease，而不是提前引入。V30 分片与节点心跳方案见 [T4 设计](managed-automation-sharded-scheduling.zh-CN.md)。
