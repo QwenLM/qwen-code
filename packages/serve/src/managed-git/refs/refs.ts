@@ -345,10 +345,7 @@ async function worker(
             .split('/')
             .some(
               (part) =>
-                !part ||
-                part === '.' ||
-                part === '..' ||
-                /^\.git$/i.test(part),
+                !part || part === '.' || part === '..' || /^\.git$/i.test(part),
             )
         ) {
           valid = false;

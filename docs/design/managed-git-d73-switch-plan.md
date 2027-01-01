@@ -22,14 +22,14 @@ D73 closes the refs-engine planning gap and aligns the worker probe boundary wit
 
 Both `prepare.before` and `actual` compute the six `Evidence` fields from live repository state using `--no-optional-locks` (leaving `.git/index` and all repository bytes untouched):
 
-| Field | Computation |
-| --- | --- |
-| `head` | `git rev-parse --verify HEAD^{commit}` (40- or 64-char lowercase hex OID) |
-| `symbolicRef` | `sha256(symbolic-ref --quiet HEAD)` (`HEAD` when detached, immune to refs named `HEAD`) |
-| `index` | Streaming `sha256` of `git ls-files -svz` |
-| `files` | Streaming `git status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none`: `sha256('[]')` when empty; otherwise `sha256` of the raw NUL-terminated UTF-8 status stream |
-| `refs` | `sha256(JSON.stringify(allRefs.sort()))` from `for-each-ref --format=%(refname)%00%(objectname)%00%(symref)`, bounded to `1 MiB` |
-| `config` | `sha256` of raw `<common>/config` bytes, bounded to `1 MiB` |
+| Field         | Computation                                                                                                                                                                          |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `head`        | `git rev-parse --verify HEAD^{commit}` (40- or 64-char lowercase hex OID)                                                                                                            |
+| `symbolicRef` | `sha256(symbolic-ref --quiet HEAD)` (`HEAD` when detached, immune to refs named `HEAD`)                                                                                              |
+| `index`       | Streaming `sha256` of `git ls-files -svz`                                                                                                                                            |
+| `files`       | Streaming `git status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none`: `sha256('[]')` when empty; otherwise `sha256` of the raw NUL-terminated UTF-8 status stream |
+| `refs`        | `sha256(JSON.stringify(allRefs.sort()))` from `for-each-ref --format=%(refname)%00%(objectname)%00%(symref)`, bounded to `1 MiB`                                                     |
+| `config`      | `sha256` of raw `<common>/config` bytes, bounded to `1 MiB`                                                                                                                          |
 
 Observing real `files` status in both `before` and `actual` has two properties:
 

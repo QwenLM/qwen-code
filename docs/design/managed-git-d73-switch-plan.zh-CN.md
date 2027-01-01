@@ -22,14 +22,14 @@ D73 补齐引用工作器的 `switchBranch` 预演与观测契约，并使探针
 
 `prepare.before` 与 `actual` 均通过 `--no-optional-locks` 从实时仓库状态计算六个 `Evidence` 字段（绝不修改 `.git/index` 或任何仓库字节）：
 
-| 字段 | 计算口径 |
-| --- | --- |
-| `head` | `git rev-parse --verify HEAD^{commit}`（40 或 64 位小写十六进制 OID） |
-| `symbolicRef` | `sha256(symbolic-ref --quiet HEAD)`（detached 时为 `HEAD`，不受同名 `HEAD` 引用干扰） |
-| `index` | 流式计算 `git ls-files -svz` 输出的 `sha256` |
-| `files` | 流式执行 `git status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none`：输出为空时为 `sha256('[]')`；非空时为原始 NUL 分隔 UTF-8 状态流的 `sha256` |
-| `refs` | 对 `for-each-ref --format=%(refname)%00%(objectname)%00%(symref)` 排序后计算 `sha256(JSON.stringify(allRefs.sort()))`，列表上限 `1 MiB` |
-| `config` | 原始 `<common>/config` 字节的 `sha256`，上限 `1 MiB` |
+| 字段          | 计算口径                                                                                                                                                           |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `head`        | `git rev-parse --verify HEAD^{commit}`（40 或 64 位小写十六进制 OID）                                                                                              |
+| `symbolicRef` | `sha256(symbolic-ref --quiet HEAD)`（detached 时为 `HEAD`，不受同名 `HEAD` 引用干扰）                                                                              |
+| `index`       | 流式计算 `git ls-files -svz` 输出的 `sha256`                                                                                                                       |
+| `files`       | 流式执行 `git status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none`：输出为空时为 `sha256('[]')`；非空时为原始 NUL 分隔 UTF-8 状态流的 `sha256` |
+| `refs`        | 对 `for-each-ref --format=%(refname)%00%(objectname)%00%(symref)` 排序后计算 `sha256(JSON.stringify(allRefs.sort()))`，列表上限 `1 MiB`                            |
+| `config`      | 原始 `<common>/config` 字节的 `sha256`，上限 `1 MiB`                                                                                                               |
 
 在 `before` 与 `actual` 中统一按真实状态计算 `files` 具备两条关键性质：
 
