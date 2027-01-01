@@ -504,6 +504,8 @@ describe('summarizeSkills / summarizeExtensions / summarizeChannels', () => {
         trusted: true,
         desiredGeneration: 0,
         appliedGeneration: 0,
+        desiredManifestRevision: null,
+        appliedManifestRevision: null,
         extensions: [
           { extensionId: 'a', effectiveActivation: 'enabled' },
           { extensionId: 'b', effectiveActivation: 'disabled' },

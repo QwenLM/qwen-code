@@ -29,6 +29,7 @@ const catalog: ManagedExtensionCatalog = {
   extensions: [
     {
       pin,
+      byteLength: 1024,
       manifest: {
         schemaVersion: 1,
         compilerVersion: 1,
@@ -54,7 +55,9 @@ function provider() {
   const extensions = {
     storageScope: 'test',
     list: vi.fn(async () => catalog),
-    query: vi.fn(async (id: string) => snapshot(id)),
+    query: vi.fn<NonNullable<ManagedAgentProvider['extensions']>['query']>(
+      async (id) => snapshot(id),
+    ),
     apply: vi.fn(),
     resume: vi.fn(),
     publish: vi.fn(),
@@ -69,7 +72,7 @@ function provider() {
 async function render(
   value: ManagedAgentProvider,
   sessionId = 'session-a',
-  view: 'extensions' | 'mcp' | 'skills' = 'extensions',
+  view: 'extensions' | 'skills' = 'extensions',
 ) {
   await act(async () =>
     root.render(
@@ -108,8 +111,7 @@ it('keeps the last good static skills and shows an error when refresh fails', as
       skills: [{ name: 'fixed-skill', description: 'Fixed instructions' }],
     })
     .mockRejectedValueOnce(new Error('request failed'));
-  target.value.skills = { list } as unknown as ManagedAgentProvider['skills'];
-  await render(target.value, 'session-a', 'skills');
+  await render({ ...target.value, skills: { list } }, 'session-a', 'skills');
   await vi.waitFor(() =>
     expect(container.textContent).toContain('fixed-skill'),
   );
@@ -253,10 +255,7 @@ describe('Managed extension selection', () => {
     await render(target.value);
     await render(target.value, 'session-b');
     await ready();
-    const oldSignal = target.extensions.query.mock.calls[0]?.[1] as
-      | { signal?: AbortSignal }
-      | undefined;
-    expect(oldSignal?.signal?.aborted).toBe(true);
+    expect(target.extensions.query.mock.calls[0][1].signal?.aborted).toBe(true);
     await act(async () =>
       resolveOld({ ...snapshot('session-a'), requestedExtensions: [] }),
     );

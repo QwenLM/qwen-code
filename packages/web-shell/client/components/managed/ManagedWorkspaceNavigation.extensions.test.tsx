@@ -10,21 +10,30 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { createDeferred } from '../../test/deferred';
-import type { ManagedAgentProvider } from './managed-agent-provider';
+import type {
+  ManagedAgentProvider,
+  ManagedAgentWorkspace,
+} from './managed-agent-provider';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 
 const empty = { supported: true, extensions: [] };
 const denied = { supported: false, extensions: [] };
 const list = vi.fn();
 const manage = vi.fn();
-let listed = ['a', 'b'].map((workspaceId) => ({
-  workspaceId,
+const blockedWorkspace = {
+  workspaceId: 'a',
   state: 'active',
-}));
+  capabilities: { remove: false, blocked: true },
+};
+let listed: Pick<
+  ManagedAgentWorkspace,
+  'workspaceId' | 'state' | 'capabilities'
+>[];
 const provider = {
   storageKey: 'fixture',
   workspaceBinding: {
     list: async () => ({ supported: true, data: listed }),
+    removeWorkspace: vi.fn(),
   },
   extensions: { list },
 } as unknown as ManagedAgentProvider;
@@ -99,13 +108,20 @@ async function toggle(id = 'a') {
 }
 
 const cardRow = () =>
-  document.querySelector('[data-web-shell-workspace-overview="extensions"]');
+  document.querySelector<HTMLElement>(
+    '[data-web-shell-workspace-overview="extensions"]',
+  );
 async function focusHeader() {
-  const header = host.querySelector('[data-managed-workspace="a"] button')!;
+  const header = host.querySelector<HTMLButtonElement>(
+    '[data-managed-workspace="a"] button',
+  )!;
   await act(async () => header.focus());
   await act(
     async () => new Promise<void>((resolve) => setTimeout(resolve, 350)),
   );
+  expect(
+    document.querySelector('[data-web-shell-workspace-sessions]'),
+  ).not.toBeNull();
 }
 
 function action() {
@@ -189,20 +205,16 @@ it('only probes the selected workspace and ignores responses after close', async
 });
 
 it('keeps extensions reachable on a workspace that cannot be removed', async () => {
-  listed = [
-    {
-      workspaceId: 'a',
-      state: 'active',
-      capabilities: { remove: false, blocked: true },
-    },
-  ];
+  listed = [blockedWorkspace];
   list.mockResolvedValue(empty);
   await render();
   await toggle();
   await vi.waitFor(() => expect(action()).toBeDefined());
   const menu = document.querySelector('[role="menu"]')!;
-  expect(menu.textContent).toContain('Close open sessions');
   expect(menu.textContent).not.toContain('Remove workspace');
+  expect(
+    menu.querySelector('[role="menuitem"][aria-disabled="true"]')?.textContent,
+  ).toContain('Close open sessions and finish running work');
   await act(async () => action()!.click());
   expect(manage).toHaveBeenCalledOnce();
 });
@@ -211,6 +223,7 @@ it('hides a catalog the details card cannot confirm', async () => {
   list.mockResolvedValue({ supported: 'true', extensions: [] });
   await render();
   await focusHeader();
+  expect(list).toHaveBeenCalledOnce();
   expect(cardRow()).toBeNull();
 });
 
@@ -245,19 +258,15 @@ it('skips extension reads on a workspace that is not active', async () => {
   expect(list).not.toHaveBeenCalled();
 });
 
-it('shows the details count on a workspace that only blocks removal', async () => {
-  listed = [
-    {
-      workspaceId: 'a',
-      state: 'active',
-      capabilities: { remove: false, blocked: true },
-    },
-  ];
+it('opens extensions from the details card when removal is blocked', async () => {
+  listed = [blockedWorkspace];
   list.mockResolvedValue(empty);
   await render();
   await focusHeader();
   expect(cardRow()?.tagName).toBe('BUTTON');
   expect(cardRow()?.textContent).toContain('0');
+  await act(async () => cardRow()!.click());
+  expect(manage).toHaveBeenCalledOnce();
 });
 
 it('does not probe when the selected session belongs to another workspace', async () => {
