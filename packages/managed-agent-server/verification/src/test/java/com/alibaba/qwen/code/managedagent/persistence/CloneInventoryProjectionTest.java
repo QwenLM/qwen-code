@@ -20,10 +20,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 import static com.alibaba.qwen.code.managedagent.persistence.CloneInventoryProjection.Diagnostic.HOLD_MATCH;
 import static com.alibaba.qwen.code.managedagent.persistence.CloneInventoryProjection.Diagnostic.HOLD_REJECT;
@@ -36,6 +41,7 @@ class CloneInventoryProjectionTest {
     private static final String MACHINE = "b".repeat(32);
     private static final String HOST = "a".repeat(64);
     private static final String OPERATION = "11111111-1111-4111-8111-111111111111";
+    private static final long MAX_SECONDS = 31556889864403199L;
     private static final Identity PARENT = new Identity("/lab/" + ManagedSchemaKeys.key("tenant"), HOST,
             "18446744073709551615", "1", "1970-01-01T00:00:01.123456789Z");
     private static final Domain PIN = new Domain(MACHINE, HOST, 7, PARENT);
@@ -106,6 +112,31 @@ class CloneInventoryProjectionTest {
     }
 
     @Test
+    void rejectsMalformedFramesWithIllegalArgumentException() throws Exception {
+        byte[] base = vector();
+        byte[] beyond = base.clone();
+        for (int offset : new int[] {48, 118, 469, 539}) {
+            ByteBuffer.wrap(beyond).putLong(offset, MAX_SECONDS + 1);
+        }
+        assertThatThrownBy(() -> decode(beyond, PIN, NAMES)).isInstanceOf(IllegalArgumentException.class);
+
+        byte[] maximum = base.clone();
+        for (int offset : new int[] {48, 118, 469, 539}) {
+            ByteBuffer.wrap(maximum).putLong(offset, MAX_SECONDS);
+        }
+        var maxParent = new Identity(PARENT.root(), HOST, PARENT.device(), PARENT.inode(),
+                Instant.ofEpochSecond(MAX_SECONDS, 123456789).toString());
+        assertThat(decode(maximum, new Domain(MACHINE, HOST, 7, maxParent), NAMES)).hasSize(2);
+
+        assertThatThrownBy(() -> decode(cut(base, 150), PIN, NAMES)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> decode(cut(base, 400), PIN, NAMES)).isInstanceOf(IllegalArgumentException.class);
+
+        byte[] longMarker = base.clone();
+        ByteBuffer.wrap(longMarker).putLong(384, 4096).putLong(805, 4096);
+        assertThatThrownBy(() -> decode(longMarker, PIN, NAMES)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void rejectsExcessiveLengthAndCountBeforeDecodingMarkers() {
         byte[] invalid = frame(PARENT, NAMES, PARENT, PARENT, new byte[] {(byte) 0xff}, 7);
         assertThatThrownBy(() -> decode(invalid, PIN, NAMES)).isInstanceOf(CharacterCodingException.class);
@@ -171,6 +202,36 @@ class CloneInventoryProjectionTest {
             frame.putShort((short) 0);
             stamp(frame, parent, 0040000, 4096, mount);
             stamp(frame, parent, 0040000, 4096, mount);
+        }
+        return frame.array();
+    }
+
+    private static byte[] cut(byte[] frame, int half) {
+        byte[] out = new byte[8 + 2 * half];
+        ByteBuffer.wrap(out).putInt(0x43495631).putInt(2 * half);
+        System.arraycopy(frame, 8, out, 8, half);
+        System.arraycopy(frame, 8, out, 8 + half, half);
+        return out;
+    }
+
+    private record Entry(Identity child, Identity marker, byte[] bytes) {}
+
+    private static byte[] frame(Identity parent, Map<String, Entry> entries, long mount) {
+        int length = 2 * (142 + entries.values().stream()
+                .mapToInt(entry -> 274 + entry.bytes().length).sum());
+        var frame = ByteBuffer.allocate(length + 8).putInt(0x43495631).putInt(length);
+        for (int i = 0; i < 2; i++) {
+            frame.putShort((short) entries.size());
+            stamp(frame, parent, 0040000, 4096, mount);
+            stamp(frame, parent, 0040000, 4096, mount);
+            for (var entry : new TreeMap<>(entries).entrySet()) {
+                frame.put(entry.getKey().getBytes(StandardCharsets.US_ASCII));
+                var value = entry.getValue();
+                stamp(frame, value.child(), 0040000, 4096, mount);
+                stamp(frame, value.child(), 0040000, 4096, mount);
+                stamp(frame, value.marker(), 0100000, value.bytes().length, mount);
+                frame.put(value.bytes());
+            }
         }
         return frame.array();
     }
@@ -263,5 +324,42 @@ class CloneInventoryProjectionTest {
         Files.write(marker, literal);
         assertThat(compare(frame(pin, List.of(name), id, identity(marker), literal, 7), base, domain, domain, "tenant", "actor", rows))
                 .isEqualTo(HOLD_REJECT);
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void sortsReversedRegistrationsForTwoChildren(@TempDir Path base) throws Exception {
+        Path parent = Files.createDirectory(base.resolve(ManagedSchemaKeys.key("tenant")));
+        Identity pin = identity(parent);
+        Domain domain = new Domain(MACHINE, HOST, 7, pin);
+        var reservations = new ArrayList<>(List.of(
+                new Reservation("tenant", "actor", "demo", "https://github.com/a/b", OPERATION,
+                        LocalStorageOwners.physicalKey(pin)),
+                new Reservation("tenant", "actor", "demo", "https://github.com/a/b",
+                        "22222222-2222-4222-8222-222222222222", LocalStorageOwners.physicalKey(pin))));
+        reservations.sort(Comparator.comparing(Reservation::receiptKey));
+        var entries = new HashMap<String, Entry>();
+        var rows = new ArrayList<Registration>();
+        for (int i = 0; i < reservations.size(); i++) {
+            Reservation reservation = reservations.get(i);
+            String name = reservation.receiptKey();
+            Path child = Files.createDirectory(parent.resolve(name));
+            Identity id = identity(child);
+            String mount = i == 0 ? "44444444-4444-4444-8444-444444444444"
+                    : "55555555-5555-4555-8555-555555555555";
+            var owner = new Marker(2, "tenant", "created-" + name, id.root(), HOST, id.device(), id.inode(),
+                    id.birthTime(), mount);
+            new WorkspaceStorageMarkers(new ObjectMapper()).publish(child, owner);
+            Path marker = child.resolve(WorkspaceStorageMarkers.FILE_NAME);
+            byte[] bytes = Files.readAllBytes(marker);
+            entries.put(name, new Entry(id, identity(marker), bytes));
+            var job = new Observation("succeeded", 1, name, reservation.parentId(), LocalStorageOwners.physicalKey(id));
+            rows.add(new Registration(reservation, job, "LOCAL", "REGISTERED", "READY", 1,
+                    reservation.registrationId(), mount, owner, "workspace-" + name, "ACTIVE", "actor", "OWNER"));
+        }
+        byte[] frame = frame(pin, entries, 7);
+        assertThat(compare(frame, base, domain, domain, "tenant", "actor", List.of(rows.get(1), rows.get(0))))
+                .isEqualTo(HOLD_MATCH);
+        assertThat(compare(frame, base, domain, domain, "tenant", "actor", rows)).isEqualTo(HOLD_MATCH);
     }
 }
