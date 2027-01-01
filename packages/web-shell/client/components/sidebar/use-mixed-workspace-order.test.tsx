@@ -432,6 +432,28 @@ describe('useMixedWorkspaceOrder', () => {
     expect(storedSlots()).toEqual([]);
   });
 
+  it('mints a fresh owner on daemon scope switch even before a managed handle arrives', async () => {
+    const pending = deferred<boolean>();
+    saveLocal.mockReturnValueOnce(pending.promise);
+    const { rerender } = render({
+      scope: 'https://a.example',
+      withHandle: false,
+    });
+    let save!: Promise<void>;
+    act(() => {
+      save = current.saveOrder([LOCAL_A, LOCAL_B], [LOCAL_B, LOCAL_A], LOCAL_B);
+    });
+    expect(current.busy).toBe(true);
+
+    rerender('https://b.example');
+    expect(current.busy).toBe(false);
+    await act(async () => {
+      pending.reject(new Error('old scope failed'));
+      await save;
+    });
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it('keeps the saved order successful when the browser store rejects the layout', async () => {
     vi.mocked(Storage.prototype.setItem).mockImplementationOnce(() => {
       throw new Error('QuotaExceededError');

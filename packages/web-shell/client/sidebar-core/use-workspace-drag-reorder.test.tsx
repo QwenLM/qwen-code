@@ -247,4 +247,43 @@ describe('useWorkspaceDragReorder', () => {
     });
     expect(scrollValue).toBe(12);
   });
+
+  it('does not leak a pre-timer scrollTop into a new resetKey scope', () => {
+    const keys = ['local:/a', 'managed:m1'];
+    let scrollValue = 150;
+    const scroller = document.createElement('div');
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollValue,
+      set: (value: number) => {
+        scrollValue = value;
+      },
+    });
+    const scrollRef: RefObject<HTMLElement | null> = { current: scroller };
+    const mount = (resetKey: string) =>
+      act(() =>
+        root.render(
+          <DragHarness
+            enabled
+            visibleKeys={keys}
+            resetKey={resetKey}
+            scrollContainerRef={scrollRef}
+            onReorder={vi.fn()}
+            onUpdate={(value) => {
+              current = value;
+            }}
+          />,
+        ),
+      );
+    mount('host-a');
+    const transfer = { effectAllowed: '', dropEffect: '', setData: vi.fn() };
+    act(() => {
+      current.startDrag('local:/a', {
+        dataTransfer: transfer,
+      } as unknown as DragEvent<HTMLElement>);
+    });
+    // Switch host before the 0ms timer fires; new host scrolled to 0 must stay 0.
+    scrollValue = 0;
+    mount('host-b');
+    expect(scrollValue).toBe(0);
+  });
 });

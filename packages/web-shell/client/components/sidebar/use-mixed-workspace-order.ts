@@ -47,8 +47,13 @@ export function useMixedWorkspaceOrder({
       ? `qwen.web-shell.sidebar.mixed-workspace-slots:${JSON.stringify([scope, managed.scope])}`
       : undefined;
   const owner = useMemo(
-    () => ({ key, initial: key ? readSlots(key) : [] }),
-    [key],
+    () => ({
+      scope,
+      hasManagedSource,
+      key,
+      initial: key ? readSlots(key) : [],
+    }),
+    [scope, hasManagedSource, key],
   );
   const active = useRef<typeof owner | undefined>(owner);
   const pending = useRef<typeof owner | undefined>(undefined);

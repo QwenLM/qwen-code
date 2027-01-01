@@ -85,10 +85,14 @@ export function useWorkspaceDragReorder({
   const clearDrag = useCallback(() => {
     window.clearTimeout(dragStartRef.current?.timer);
     dragStartRef.current = undefined;
+    if (!dragStateRef.current) {
+      // Aborted before the 0ms collapse timer fired, so no scroll restore is needed.
+      dragScrollTopRef.current = undefined;
+    }
     setDragState(null);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     window.clearTimeout(dragStartRef.current?.timer);
     dragStartRef.current = undefined;
     dragScrollTopRef.current = undefined;
