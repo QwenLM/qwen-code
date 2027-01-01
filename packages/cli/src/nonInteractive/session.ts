@@ -723,6 +723,7 @@ class Session {
 
   private async processMonitorNotificationBatch(
     batch: MonitorQueueItem[],
+    onResultEmitted: () => void,
   ): Promise<void> {
     await this.waitForInitialization();
 
@@ -766,6 +767,7 @@ class Session {
           controlService: this.controlService ?? undefined,
           sendMessageType: SendMessageType.Notification,
           notificationDisplayText: combinedDisplayText,
+          onResultEmitted,
           captureMonitorNotifications: false,
           captureMonitorRegistrations: false,
           sessionTurn: true,
@@ -826,14 +828,19 @@ class Session {
         continue;
       }
       const batch = this.monitorQueue.splice(0);
+      let resultAlreadyEmitted = false;
       try {
-        await this.processMonitorNotificationBatch(batch);
+        await this.processMonitorNotificationBatch(batch, () => {
+          resultAlreadyEmitted = true;
+        });
       } catch (error) {
         debugLogger.error(
           '[Session] Error processing monitor notification batch:',
           error,
         );
-        await this.emitErrorResult(error);
+        if (!resultAlreadyEmitted) {
+          await this.emitErrorResult(error);
+        }
       }
     }
   }

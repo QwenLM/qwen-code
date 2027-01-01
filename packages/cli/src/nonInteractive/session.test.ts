@@ -1913,7 +1913,7 @@ describe('runNonInteractiveStreamJson', () => {
     expect(mockOutputAdapter.emitResult).not.toHaveBeenCalled();
   });
 
-  it('routes monitor notifications through the session queue', async () => {
+  it.each(['ok', 'pre-emit', 'post-emit'])('monitor: %s', async (outcome) => {
     const initRequest = createControlRequest('initialize');
     const userMessage = createUserMessage('Start a monitor');
     let closeInput: (() => void) | undefined;
@@ -1965,7 +1965,21 @@ describe('runNonInteractiveStreamJson', () => {
           status: 'running',
         });
       })
-      .mockResolvedValueOnce(undefined);
+      .mockImplementationOnce(async (...args: unknown[]) => {
+        if (outcome === 'ok') return;
+        if (outcome === 'post-emit') {
+          const options = args[4] as { onResultEmitted?: () => void };
+          mockOutputAdapter.emitResult({
+            isError: true,
+            errorMessage: 'monitor failure',
+            durationMs: 1,
+            apiDurationMs: 1,
+            numTurns: 1,
+          });
+          options.onResultEmitted?.();
+        }
+        throw new Error('monitor failure');
+      });
 
     mockInputReader.read = async function* () {
       yield initRequest;
@@ -1981,6 +1995,16 @@ describe('runNonInteractiveStreamJson', () => {
     });
     closeInput?.();
     await sessionPromise;
+
+    if (outcome !== 'ok') {
+      expect(mockOutputAdapter.emitResult).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          isError: true,
+          errorMessage: 'monitor failure',
+          numTurns: outcome === 'post-emit' ? 1 : 0,
+        }),
+      );
+    }
 
     expect(runNonInteractiveMock).toHaveBeenCalledTimes(2);
     expect(mockOutputAdapter.emitSystemMessage).toHaveBeenCalledWith(
