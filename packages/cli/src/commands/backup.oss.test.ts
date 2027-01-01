@@ -201,13 +201,21 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     }
     transport.mockRejectedValue(new Error(sts.securityToken));
     const previous = process.exitCode;
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((_chunk, _encoding, callback) => {
+        callback?.();
+        return true;
+      });
     try {
       expect(await status()).toEqual({
         verification: 'manifests-only',
         targets: [{ status: 'unavailable' }],
       });
+      expect(stderr).not.toHaveBeenCalled();
       expect(process.exitCode).toBe(1);
     } finally {
+      stderr.mockRestore();
       process.exitCode = previous;
     }
   });
@@ -235,6 +243,152 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     await expect(stats()).rejects.toThrow(
       'Backup failed to compute logical bytes from all listed manifests.',
     );
+  });
+
+  it('previews retention with only metadata GETs and fails on a missing manifest', async () => {
+    mockOss();
+    await run('init', '--to', uri, ...flags());
+    const { snapshotId } = await run('create', '--to', uri, ...flags());
+    const preview = () =>
+      run('prune', '--dry-run', '--keep-last', '1', '--from', uri, ...flags());
+    const transport = vi.mocked(fetch);
+    transport.mockClear();
+    await expect(preview()).resolves.toMatchObject({
+      kept: [{ snapshotId, logicalBytes: 14 }],
+      candidates: [],
+    });
+    expect(transport).toHaveBeenCalledTimes(3);
+    await expect(
+      run(
+        'prune',
+        '--dry-run',
+        '--keep-daily',
+        '7',
+        '--keep-weekly',
+        '4',
+        '--keep-monthly',
+        '12',
+        '--from',
+        uri,
+        ...flags(),
+      ),
+    ).resolves.toMatchObject({
+      dryRun: true,
+      keepDaily: 7,
+      keepWeekly: 4,
+      keepMonthly: 12,
+      kept: [{ snapshotId, logicalBytes: 14 }],
+      candidates: [],
+      dataBlocksVerified: false,
+    });
+    expect(transport).toHaveBeenCalledTimes(6);
+    const beforeBadFlags = transport.mock.calls.length;
+    await expect(
+      run('prune', '--dry-run', '--keep-daily=0', '--from', uri, ...flags()),
+    ).rejects.toThrow('--keep-daily');
+    await expect(
+      run('prune', '--dry-run', '--from', uri, ...flags()),
+    ).rejects.toThrow('--keep-monthly');
+    expect(transport).toHaveBeenCalledTimes(beforeBadFlags);
+    const original = transport.getMockImplementation()!;
+    transport.mockImplementation(async (input, init) => {
+      if (String(input).endsWith(`/snapshots/${snapshotId}.enc`))
+        return new Response('<Error><Code>NoSuchKey</Code></Error>', {
+          status: 404,
+        });
+      return original(input, init);
+    });
+    vi.mocked(process.stdout.write).mockClear();
+    await expect(preview()).rejects.toThrow(
+      /^Backup failed to preview retention from all listed manifests\.$/,
+    );
+    await expect(
+      run('prune', '--dry-run', '--keep-daily', '1', '--from', uri, ...flags()),
+    ).rejects.toThrow(
+      /^Backup failed to preview retention from all listed manifests\.$/,
+    );
+    expect(process.stdout.write).not.toHaveBeenCalled();
+    for (const [url, init] of transport.mock.calls) {
+      expect(init?.method ?? 'GET').toBe('GET');
+      expect(String(url)).not.toContain('/objects/');
+    }
+  });
+
+  it('applies UTC daily/weekly/monthly retention on simulated OSS using GETs only', async () => {
+    mockOss();
+    await run('init', '--to', uri, ...flags());
+    try {
+      vi.setSystemTime(Date.UTC(2026, 11, 27, 12, 0, 0, 0)); // 2026-W52
+      const w52 = await run('create', '--to', uri, ...flags());
+      vi.setSystemTime(Date.UTC(2026, 11, 31, 12, 0, 0, 0)); // 2026-W53
+      const dec31 = await run('create', '--to', uri, ...flags());
+      vi.setSystemTime(Date.UTC(2027, 0, 1, 12, 0, 0, 0)); // 2026-W53
+      const jan01 = await run('create', '--to', uri, ...flags());
+      const transport = vi.mocked(fetch);
+      transport.mockClear();
+      const report = await run(
+        'prune',
+        '--dry-run',
+        '--keep-weekly',
+        '2',
+        '--from',
+        uri,
+        ...flags(),
+      );
+      expect(report).toMatchObject({
+        dryRun: true,
+        keepWeekly: 2,
+        kept: [
+          { snapshotId: jan01.snapshotId, logicalBytes: 14 },
+          { snapshotId: w52.snapshotId, logicalBytes: 14 },
+        ],
+        candidates: [{ snapshotId: dec31.snapshotId, logicalBytes: 14 }],
+        dataBlocksVerified: false,
+      });
+      for (const [url, init] of transport.mock.calls) {
+        expect(init?.method ?? 'GET').toBe('GET');
+        expect(String(url)).not.toContain('/objects/');
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('surfaces local preview policy errors on OSS', async () => {
+    mockOss();
+    await run('init', '--to', uri, ...flags());
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
+    let futureId = '';
+    try {
+      ({ snapshotId: futureId } = await run('create', '--to', uri, ...flags()));
+    } finally {
+      vi.useRealTimers();
+    }
+    const transport = vi.mocked(fetch);
+    transport.mockClear();
+    vi.mocked(process.stdout.write).mockClear();
+    for (const args of [
+      ['--keep-last', '1'],
+      ['--keep-daily', '1', '--keep-weekly', '2'],
+    ]) {
+      const error: unknown = await run(
+        'prune',
+        '--dry-run',
+        ...args,
+        '--from',
+        uri,
+        ...flags(),
+      ).catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe(
+        `Backup failed to preview retention from all listed manifests. (Unexpected backup creation time (${futureId}))`,
+      );
+    }
+    expect(process.stdout.write).not.toHaveBeenCalled();
+    for (const [url, init] of transport.mock.calls) {
+      expect(init?.method ?? 'GET').toBe('GET');
+      expect(String(url)).not.toContain('/objects/');
+    }
   });
 
   it('checks OSS with GET only and discards a failed listing', async () => {

@@ -178,8 +178,12 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
       },
     });
     const token = service.createEnrollmentToken('tenant-1', 'alice', 'Node');
-    const { nodeId } = service.enrollWithToken({
+    const { nodeId, deviceToken } = service.enrollWithToken({
       enrollmentToken: token.enrollmentToken,
+      platform: 'linux',
+    });
+    service.recordHeartbeat(service.authenticateBearerToken(deviceToken)!, {
+      connectionId: 'conn-1',
       platform: 'linux',
     });
     const register = () =>
