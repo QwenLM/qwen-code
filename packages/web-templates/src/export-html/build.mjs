@@ -1020,12 +1020,20 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // component CSS unchanged at 2,075,631, forbidden-input guard passing, and
 // third-party top inputs unchanged. Re-track with the same 713 / 1,713
 // margins.
-// This merged tree, also carrying the PR's settings parity keys and main's
-// Personal Worker workspace-diff catalog entries, measures 2,198,597 injected
-// JS bytes on Node 26.12.1 (component CSS 2,081,589, third-party inputs
-// unchanged, forbidden-input guard passing). Re-track with the same 713 /
-// 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_597;
+// Personal Worker workspace menu `sidebar.workspaceDiff` catalog entry lands
+// in the eager EN/ZH-CN catalogs inlined wholesale into the transcript bundle;
+// no transcript component code or third-party input is added and the
+// forbidden-input guard passes. CI's Build unit-test tree lane (Linux, Node
+// 22.23.4, job 163834054897 on run 52918790578) measures 2,198,084 injected JS
+// bytes on the merged tree (component CSS 2,079,859, local Node 26 build
+// 2,198,020), crossing the previous 2,198,047 ceiling by 37 bytes. Re-track
+// with the same 713 / 1,713 margins.
+// This merged tree, also carrying the PR's settings parity keys on top of
+// main's timed-wait presentation and Personal Worker workspace-diff catalog
+// entries, measures 2,203,699 injected JS bytes on Node 26.12.1 (component CSS
+// 2,083,342, third-party inputs unchanged, forbidden-input guard passing).
+// Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_203_699;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
