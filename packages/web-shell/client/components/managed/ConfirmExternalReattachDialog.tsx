@@ -129,7 +129,13 @@ export function ConfirmExternalReattachDialog({
       clearConfirmTimeout();
       submittingRef.current = false;
       setSubmitting(false);
+      return;
     }
+    // Keep an unconfirmed warning and its idempotency key, but let a fresh
+    // recovery verdict clear a definitive stop when the dialog is reopened.
+    setSubmitError((current) =>
+      current && !current.retryable ? undefined : current,
+    );
   }, [clearConfirmTimeout, open]);
 
   useEffect(() => {

@@ -491,6 +491,62 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
     expect(second.requestId).not.toBe(first.requestId);
   });
 
+  it('clears a temporary non-retryable stop when the dialog is reopened', async () => {
+    const onConfirmReattach = vi
+      .fn<
+        (
+          req: ConfirmExternalReattachRequest,
+        ) => Promise<ManagedExternalReattachResult>
+      >()
+      .mockRejectedValueOnce(
+        new JavaManagedAgentHttpError(
+          409,
+          'external_owner_recovery_in_progress',
+          'Scan still running',
+          'req-1',
+        ),
+      );
+    await renderBanner({ recovery: makeRecovery(), onConfirmReattach });
+
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-trigger]',
+        )!
+        .click();
+    });
+    await act(async () => {
+      portalContainer
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-confirm]',
+        )!
+        .click();
+    });
+    const error = () =>
+      portalContainer.querySelector('[data-web-shell-external-reattach-error]');
+    expect(error()).not.toBeNull();
+
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-trigger]',
+        )!
+        .click();
+    });
+
+    expect(error()).toBeNull();
+    expect(
+      portalContainer.querySelector<HTMLButtonElement>(
+        '[data-web-shell-external-reattach-confirm]',
+      )?.disabled,
+    ).toBe(false);
+  });
+
   it('guards against double-click and blocks Escape while a submission is in flight', async () => {
     let resolveRequest!: (value: ManagedExternalReattachResult) => void;
     const onConfirmReattach = vi.fn(
