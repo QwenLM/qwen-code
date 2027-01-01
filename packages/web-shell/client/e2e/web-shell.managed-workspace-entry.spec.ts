@@ -399,8 +399,12 @@ for (const running of [true, false]) {
         await page.keyboard.press('Escape');
       } else await page.keyboard.press('Control+y');
     };
+    await page.route('**/v1/personal-workers/nodes*', (route) =>
+      route.fulfill({ json: { nodes: [] } }),
+    );
     await page.getByRole('button', { name: 'Worker management' }).click();
     const workers = page.locator('section[aria-label="Worker management"]');
+    await expect(workers.getByText('No paired devices')).toBeVisible();
     const refresh = workers.getByRole('button', { name: 'Refresh' });
     await refresh.click();
     await expect(workers.getByRole('alert')).toBeVisible();
@@ -472,6 +476,13 @@ for (const managedOnly of [false, true]) {
       await page.locator('button[aria-controls][aria-label="Expand"]').click();
     } else await openManagedHome(page, true, [], 'en', true);
     let fail = false;
+    await page.route('**/v1/personal-workers/nodes*', (route) =>
+      route.fulfill({
+        json: {
+          nodes: [{ nodeId: 'n1', displayName: 'RemoteOrange', online: !fail }],
+        },
+      }),
+    );
     await page.route('**/managed/local/ops/status', (route) =>
       fail
         ? route.fulfill({ status: 503 })
@@ -502,13 +513,29 @@ for (const managedOnly of [false, true]) {
     const view = page
       .getByRole('heading', { name: 'Worker management', level: 1 })
       .locator('xpath=ancestor::section[1]');
-    await expect(view.getByText('binding-8')).toBeVisible();
+    await expect(view.getByText('RemoteOrange')).toBeVisible();
+    await expect(view.getByText('Online', { exact: true })).toBeVisible();
+    await expect(
+      view.getByRole('heading', { name: 'My Workers' }),
+    ).toBeVisible();
+    await expect(view.getByText('PID 42')).toBeHidden();
+    await view
+      .locator('summary')
+      .filter({ hasText: 'Local Worker diagnostics' })
+      .evaluate((el) => {
+        const d = el.closest('details');
+        if (d && !d.open) (el as HTMLElement).click();
+      });
+    await expect(view.getByRole('heading', { name: 'PID 42' })).toBeVisible();
     await expect(view.getByRole('article')).toHaveCount(1);
     await expect(view.getByText('PID 42')).toBeVisible();
     expect(await view.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
       true,
     );
+    await expect(view.getByText('binding-8')).toBeHidden();
     await page.screenshot({ path: testInfo.outputPath('workers.png') });
+    await view.getByText('PID 42').click();
+    await expect(view.getByText('binding-8')).toBeVisible();
     if (managedOnly) {
       const openWorkers = async () => {
         const entry = page
@@ -520,6 +547,14 @@ for (const managedOnly of [false, true]) {
             .click();
         }
         await entry.click();
+        await view
+          .locator('summary')
+          .filter({ hasText: 'Local Worker diagnostics' })
+          .evaluate((el) => {
+            const d = el.closest('details');
+            if (d && !d.open) (el as HTMLElement).click();
+          });
+        await view.getByText('PID 42').click();
         await expect(view.getByText('binding-8')).toBeVisible();
       };
       const clickSidebar = async (name: string) => {
@@ -567,9 +602,17 @@ for (const managedOnly of [false, true]) {
     fail = true;
     await refresh.click();
     await expect(view.getByRole('alert')).toBeVisible();
+    await expect(view.getByText('Offline', { exact: true })).toBeVisible();
     fail = false;
     items.length = 0;
     await refresh.click();
+    await view
+      .locator('summary')
+      .filter({ hasText: 'Local Worker diagnostics' })
+      .evaluate((el) => {
+        const d = el.closest('details');
+        if (d && !d.open) (el as HTMLElement).click();
+      });
     await expect(
       view.getByText('No persisted durable workers recorded yet.'),
     ).toBeVisible();

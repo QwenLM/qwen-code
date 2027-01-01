@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.WorkspaceRules;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceRecoveryProtocol;
@@ -119,7 +120,10 @@ final class WorkspaceRecoveryReader {
                                 && number(row, "byte_length") <= ManagedSessionStoreModels.MAX_AGENT_INSTRUCTIONS_BYTES
                         || "managed-agent-skills".equals(text(ref, "kind"))
                                 && number(row, "byte_length") > 0
-                                && number(row, "byte_length") <= ManagedSessionStoreModels.MAX_AGENT_SKILLS_BYTES);
+                                && number(row, "byte_length") <= ManagedSessionStoreModels.MAX_AGENT_SKILLS_BYTES
+                        || WorkspaceRules.KIND.equals(text(ref, "kind"))
+                                && number(row, "byte_length") > 0
+                                && number(row, "byte_length") <= WorkspaceRules.MAX_ENCODED_BYTES);
                 check(("REFERENCED".equals(row.get("state")) || published) && row.get("object_key") == null
                         && row.get("object_version_id") == null && row.get("encryption_key_id") == null,
                         "resource_layout_unsupported");
