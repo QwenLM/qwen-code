@@ -278,12 +278,10 @@ it('recovers a first visit outside a partial page from the tree only until a com
   });
   const now = Date.now();
   vi.spyOn(Date, 'now').mockReturnValue(now + 10_000);
-  list
-    .mockClear()
-    .mockResolvedValue({
-      sessions: Array.from({ length: 50 }, (_, i) => session(`new-${i}`)),
-      nextCursor: 'more',
-    });
+  list.mockClear().mockResolvedValue({
+    sessions: Array.from({ length: 50 }, (_, i) => session(`new-${i}`)),
+    nextCursor: 'more',
+  });
   await render();
   expect(await render(target)).toEqual(['/two:older']);
   expect(
