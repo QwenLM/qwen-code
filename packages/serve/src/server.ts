@@ -5588,12 +5588,15 @@ export function createServeApp(
     if (stopHostedWorkPoll) serveAppLifecycle.addAppDrain(stopHostedWorkPoll);
   }
   serveAppLifecycle.addAppDrain(async () => {
-    await (
+    const keepaliveStop = (
       app.locals as {
         stopScheduledTaskKeepalive?: () => Promise<void> | void;
       }
     ).stopScheduledTaskKeepalive?.();
-    const drains = await Promise.allSettled([...retentionStops]);
+    const [drains] = await Promise.all([
+      Promise.allSettled([...retentionStops]),
+      keepaliveStop,
+    ]);
     const errors = [
       ...new Set([
         ...retentionStopFailures,

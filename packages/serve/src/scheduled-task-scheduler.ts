@@ -48,6 +48,7 @@ export interface StartDaemonScheduledTaskSchedulerOptions {
   getWorktreeRoot?: () => string | undefined;
   cleanupSession?: (sessionId: string) => Promise<unknown>;
   assertGenerationOpen?: () => void;
+  runtimeEnv?: Readonly<NodeJS.ProcessEnv>;
   recurringMaxAgeMs?: number;
   sharedBinding?: Map<string, Promise<string | undefined>>;
   onChannelDeliveryUnsupported?: (info: {
@@ -66,12 +67,15 @@ export interface DaemonScheduledTaskScheduler {
   stopAndRelease(): Promise<void>;
 }
 
-function resolveRecurringMaxAgeMs(overrideMs?: number): number {
+function resolveRecurringMaxAgeMs(
+  overrideMs?: number,
+  runtimeEnv?: Readonly<NodeJS.ProcessEnv>,
+): number {
   const defaultMs = DEFAULT_RECURRING_MAX_AGE_DAYS * DAY_MS;
   if (overrideMs !== undefined) {
     return normalizeRecurringMaxAge(overrideMs, defaultMs);
   }
-  const raw = process.env['QWEN_CODE_CRON_MAX_AGE_DAYS'];
+  const raw = runtimeEnv?.['QWEN_CODE_CRON_MAX_AGE_DAYS'];
   if (raw !== undefined && raw.trim() !== '') {
     const parsed = Number(raw);
     if (Number.isFinite(parsed) && parsed >= 0) {
@@ -151,7 +155,10 @@ export function startDaemonScheduledTaskScheduler(
   const renamed = new Set<string>();
   const stopController = new AbortController();
   const holderId = `daemon:${process.pid}:${randomUUID()}`;
-  const recurringMaxAgeMs = resolveRecurringMaxAgeMs(opts.recurringMaxAgeMs);
+  const recurringMaxAgeMs = resolveRecurringMaxAgeMs(
+    opts.recurringMaxAgeMs,
+    opts.runtimeEnv,
+  );
 
   const runInRuntime = <T>(fn: () => T): T =>
     runtimeBaseDir === undefined

@@ -125,6 +125,7 @@ export function startWorkspaceScheduledTaskManager(
           restoreSession: opts.restoreSession,
           getWorktreeRoot: opts.getWorktreeRoot,
           cleanupSession: opts.cleanupSession,
+          runtimeEnv: runtime.env?.effectiveEnv,
           ...(runtime.generationGuard
             ? {
                 assertGenerationOpen: () =>
