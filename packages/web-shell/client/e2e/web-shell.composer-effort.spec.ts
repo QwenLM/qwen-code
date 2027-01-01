@@ -379,6 +379,8 @@ test('keeps all six desktop effort stops on a single row and avoids overlapping 
 
   await openReasoning(page, 'qwen3.8-max');
   const hoverCard = page.locator('[data-web-shell-model-hover-card]');
+  const picker = page.locator('[data-web-shell-model-picker]');
+  const row = picker.locator('[data-model-id="qwen3.8-max"]');
   const buttons = hoverCard.locator('[data-web-shell-effort]');
   await expect(buttons).toHaveCount(6);
 
@@ -415,10 +417,14 @@ test('keeps all six desktop effort stops on a single row and avoids overlapping 
   expect(gap).toBeGreaterThanOrEqual(-1);
   expect(gap).toBeLessThanOrEqual(10);
 
-  // Resize while the hover card stays mounted: the popover and composer keep
-  // transitioning after the resize event, so the card must keep re-syncing
-  // until the picker settles instead of latching mid-transition coordinates.
+  // Resize while the hover card stays mounted where possible: the popover and
+  // composer keep transitioning after the resize event, so the card must keep
+  // re-syncing until the picker settles instead of latching mid-transition
+  // coordinates. A right-aligned picker can slide away from a stationary
+  // pointer, and WebKit treats that as pointerleave; re-hover the row so this
+  // check holds on every engine.
   await page.setViewportSize({ width: 1024, height: 720 });
+  await row.hover();
   await expect(hoverCard).toBeVisible();
   await expect
     .poll(async () => {
@@ -454,8 +460,7 @@ test('keeps all six desktop effort stops on a single row and avoids overlapping 
   // must cap its max-width to the remaining side space, stay anchored beside
   // the picker without overlapping it, and remain inside the viewport.
   await page.setViewportSize({ width: 660, height: 720 });
-  const picker = page.locator('[data-web-shell-model-picker]');
-  await picker.locator('[data-model-id="qwen3.8-max"]').hover();
+  await row.hover();
   await expect(hoverCard).toBeVisible();
   await expect
     .poll(async () => {
