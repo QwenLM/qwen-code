@@ -2,7 +2,9 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  width: 100%;
   min-width: 0;
+  container-type: inline-size;
 }
 
 .controlsBar {
@@ -383,6 +385,8 @@
 }
 
 .resultsSummary {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
   color: var(--muted-foreground);
 }
 
@@ -415,13 +419,56 @@
   overflow-wrap: anywhere;
 }
 
-.resultSuccess {
+.resultStatus {
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+[data-web-shell-subsession-batch-result='success'] .resultStatus {
   color: var(--success-color);
 }
 
-.resultFailure {
+[data-web-shell-subsession-batch-result='failure'] .resultStatus {
   color: var(--destructive);
-  overflow-wrap: anywhere;
+}
+
+[data-web-shell-subsession-batch-result='unknown'] .resultStatus {
+  color: var(--warning-color);
+}
+
+@container (max-width: 680px) {
+  .row {
+    align-items: start;
+    padding: 8px;
+  }
+
+  .rowActions:empty {
+    display: none;
+  }
+
+  .parentHeading {
+    padding: 7px 8px;
+  }
+
+  .batchBar {
+    align-items: flex-start;
+  }
+
+  .batchActions {
+    margin-inline-start: 0;
+  }
+}
+
+@container (max-width: 390px) {
+  .row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .rowActions {
+    grid-column: 2;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
 }
 
 @media (max-width: 767px) {

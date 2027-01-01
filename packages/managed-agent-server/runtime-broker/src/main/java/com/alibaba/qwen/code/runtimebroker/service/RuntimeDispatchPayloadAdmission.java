@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
+import com.alibaba.qwen.code.runtimebroker.transport.ManagedHoldFamily;
 import org.apache.commons.codec.digest.DigestUtils;
 
 import java.nio.charset.StandardCharsets;
@@ -32,12 +33,14 @@ import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.i
 final class RuntimeDispatchPayloadAdmission {
     private final RuntimePublicationVerifier publicationVerifier;
     private final ToolExecutionRepository executionRepository;
+    private final ExternalBackgroundRuns externalRuns;
     private final Clock clock;
 
     RuntimeDispatchPayloadAdmission(RuntimePublicationVerifier publicationVerifier,
-            ToolExecutionRepository executionRepository, Clock clock) {
+            ToolExecutionRepository executionRepository, ExternalBackgroundRuns externalRuns, Clock clock) {
         this.publicationVerifier = publicationVerifier;
         this.executionRepository = executionRepository;
+        this.externalRuns = externalRuns;
         this.clock = clock;
     }
 
@@ -83,17 +86,19 @@ final class RuntimeDispatchPayloadAdmission {
         if (externalShell && v3) {
             // The external foreground-Shell lane admits exactly one Tool v3
             // family member. Background Shell and Monitor keep their own
-            // ledgers and holds, which this placement's single-worker drain
-            // cannot prove. The lane is foreground-only by construction, so
-            // the marker is judged by its VALUE: the control plane validates
-            // `is_background` as any boolean and does not strip the key, so a
-            // foreground command carrying an explicit `false` must admit.
+            // ledgers and holds, which only a worker that declared them can
+            // prove. The marker is judged by its VALUE: the control plane
+            // validates `is_background` as any boolean and does not strip the
+            // key, so a foreground command carrying an explicit `false` must
+            // admit.
             Map<?, ?> shellInput = payload.get("input") instanceof Map<?, ?> value
                     ? value : Map.of();
+            boolean background = ManagedHoldFamily.startedBy(payload) != null
+                    && externalRuns.admits(context.binding());
             if (record.getReference().containsKey("runtimeProtocol")
-                    || !"run_shell_command".equals(toolName)
-                    || Boolean.TRUE.equals(shellInput.get("is_background"))
-                    || Boolean.TRUE.equals(shellInput.get("is_monitor"))
+                    || !background && (!"run_shell_command".equals(toolName)
+                            || Boolean.TRUE.equals(shellInput.get("is_background"))
+                            || Boolean.TRUE.equals(shellInput.get("is_monitor")))
                     || publicationVerifier == null
                     || publicationVerifier.externalShell() == null) {
                 Map<String, Object> refusal = new LinkedHashMap<>();
@@ -110,7 +115,7 @@ final class RuntimeDispatchPayloadAdmission {
                 || WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest()))
                 && !WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(context.binding().getRequest())
                 && (v3 || record.getReference().containsKey("runtimeProtocol")
-                        || !Set.of("read_file", "write_file", "edit", "glob").contains(toolName))) {
+                        || !Set.of("read_file", "write_file", "edit", "glob", "grep_search").contains(toolName))) {
             Map<String, Object> refusal = new LinkedHashMap<>();
             refusal.put("executionStatus", "not_started");
             refusal.put("responseParts", List.of());

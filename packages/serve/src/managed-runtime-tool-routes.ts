@@ -24,6 +24,10 @@ import {
   ManagedMcpToolUnknownError,
   type ManagedToolReference,
 } from './managed-runtime-tool-executor.js';
+import {
+  MANAGED_SHELL_ENVIRONMENT_FIELD,
+  MANAGED_SHELL_ENVIRONMENT_HEADER,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js';
 import { CONFINEMENT_DENIED } from './managed-private-root.js';
 import { ManagedMcpError } from './managed-mcp-control.js';
 import { MANAGED_RUNTIME_FENCE_ROUTE } from './managed-runtime-route-definitions.js';
@@ -86,6 +90,32 @@ function parseClosedBody(
   return body;
 }
 
+/**
+ * The Broker marks a request whose input carries an environment. A Worker that
+ * predates the field refuses the unknown marker instead of running the command
+ * without its environment.
+ */
+export function admitsShellEnvironmentMarker(
+  body: Readonly<Record<string, unknown>>,
+): boolean {
+  return (
+    body['shellEnvironment'] ===
+    (Object.hasOwn(body['input'] as object, MANAGED_SHELL_ENVIRONMENT_FIELD)
+      ? true
+      : undefined)
+  );
+}
+
+/** Tells the Broker that a refusal by this Worker is not about the marker. */
+export const advertiseShellEnvironment: express.RequestHandler = (
+  _req,
+  res,
+  next,
+) => {
+  res.setHeader(MANAGED_SHELL_ENVIRONMENT_HEADER, '1');
+  next();
+};
+
 function invalid(res: express.Response): void {
   res.status(400).json({
     code: 'managed_runtime_attestation_invalid',
@@ -109,16 +139,16 @@ export function registerManagedRuntimeToolRoutes(
   app.post(
     routes.get('execute')!.path,
     managedRuntimeNoStore,
+    advertiseShellEnvironment,
     authorizeManagedRuntime(identity),
     nameManagedRuntimeIncarnation(identity),
     managedRuntimeJsonBody(routes.get('execute')!.requestBodyLimitBytes),
     async (req: express.Request, res: express.Response) => {
-      const body = parseClosedBody(req.body, [
-        'protocolVersion',
-        'reference',
-        'toolName',
-        'input',
-      ]);
+      const body = parseClosedBody(
+        req.body,
+        ['protocolVersion', 'reference', 'toolName', 'input'],
+        ['shellEnvironment'],
+      );
       const reference = body && parseReference(body['reference']);
       const toolName = body?.['toolName'];
       const input = body?.['input'];
@@ -128,7 +158,8 @@ export function registerManagedRuntimeToolRoutes(
         !isNonEmptyString(toolName) ||
         !input ||
         typeof input !== 'object' ||
-        Array.isArray(input)
+        Array.isArray(input) ||
+        !admitsShellEnvironmentMarker(body)
       ) {
         invalid(res);
         return;

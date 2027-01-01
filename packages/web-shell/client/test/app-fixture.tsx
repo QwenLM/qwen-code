@@ -136,7 +136,12 @@ vi.mock('../components/managed/ManagedSessionsPage', async () => {
       onWorkspaceCreationOpenChange?: (open: boolean) => void;
       onOpenLocalWorkspace?: () => void;
       onWorkspaceCreated?: (workspaceId: string) => void;
+      onSidebarSnapshotChange?: (snapshot: {
+        workspaces: unknown[];
+        canCreateWorkspace?: boolean;
+      }) => void;
     }) => {
+      testState.onSidebarSnapshotChange = props.onSidebarSnapshotChange;
       const [draft, setDraft] = React.useState('');
       const modelHealthEnabled = React.useContext(ModelHealthEnabledContext);
       return (
@@ -284,6 +289,7 @@ type StreamingState = 'idle' | 'responding';
 type MockConnection = {
   status: 'connected' | 'connecting' | 'disconnected' | 'error';
   sessionId: string | undefined;
+  retainedWorktree?: { sessionId: string; workspaceCwd: string };
   runtimeStopped?: boolean;
   context?: DaemonSessionContextStatus;
   clientId: string;
@@ -695,6 +701,12 @@ const {
       modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
       getSessionToolCalls: vi.fn(),
       getSessionTurnIndexPage: vi.fn(),
+      getSessionTranscriptPage: vi.fn().mockResolvedValue({
+        v: 1,
+        sessionId: 'session-1',
+        events: [],
+        hasMore: false,
+      }),
       workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
       workspaceSkills: loadSkillsStatus,
       workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
@@ -742,6 +754,13 @@ const {
     sessionStatus: vi.fn(() =>
       Promise.resolve({ workspaceCwd: '/tmp/project' }),
     ),
+    sessionReport: {
+      get: vi.fn().mockResolvedValue({ revision: 0, document: null }),
+      put: vi.fn(),
+      delete: vi.fn(),
+      discard: vi.fn(),
+      preview: vi.fn(),
+    },
     sessionSupportedCommands: vi.fn(),
     startLive: vi.fn().mockResolvedValue({
       v: 1,
@@ -870,6 +889,7 @@ const {
   const mockSessionActions = {
     getContext: vi.fn(),
     refreshModels: vi.fn().mockResolvedValue(undefined),
+    restoreWorktreeSession: vi.fn(),
     setDaemonActivePrompt: vi.fn(),
     sendPrompt: vi.fn().mockResolvedValue(undefined),
     sendDetachedPrompt: vi.fn().mockResolvedValue({ promptId: 'prompt-1' }),
@@ -922,6 +942,9 @@ const {
     }),
     getGoalStages: vi.fn().mockResolvedValue({ stages: [] }),
     getTeam: vi.fn().mockResolvedValue({ state: 'not_found', team: null }),
+    getSwarm: vi
+      .fn()
+      .mockResolvedValue({ state: 'not_found', unchanged: false, swarm: null }),
     acknowledgeGoalStage: vi.fn().mockResolvedValue({ stages: [] }),
     controlGoal: vi.fn().mockResolvedValue({
       snapshot: { v: 2, activity: 'idle', goal: null },
@@ -1156,6 +1179,15 @@ const {
         | import('../components/sidebar/command-palette-items').CommandPaletteContextProps
         | null,
       latestSidebarSelectedWorkspaceCwd: undefined as string | undefined,
+      onSidebarSnapshotChange: undefined as
+        | ((snapshot: {
+            workspaces: unknown[];
+            canCreateWorkspace?: boolean;
+          }) => void)
+        | undefined,
+      latestSidebarOnLoadSession: undefined as
+        | ((id: string, cwd: string) => Promise<void> | void)
+        | undefined,
       latestSidebarOnSelectWorkspace: undefined as
         | ((workspaceCwd: string | undefined) => void)
         | undefined,
@@ -1269,7 +1301,8 @@ const {
           workspaceCwd?: string,
           sessionContext?: DaemonProductSessionContext,
           restoredSession?: DaemonSessionClient,
-        ) => void;
+          options?: { onRestoreAccepted?: () => void },
+        ) => void | Promise<void>;
         onOpenSplit?: (sessionIds: string[]) => void;
         onCurrentSessionRemoved?: (session: {
           sessionId: string;
@@ -1421,7 +1454,25 @@ const {
       latestArtifactPanelProps: null as React.ComponentProps<
         typeof ArtifactPanel
       > | null,
+      terminalPanelProps: new Map<
+        string,
+        {
+          terminalId: string;
+          cwd?: string;
+          enabled?: boolean;
+          unavailable?: boolean;
+          onUnavailable?: (
+            id: string,
+            unavailable: boolean,
+            replayedExit?: boolean,
+          ) => void;
+          onLive?: (id: string) => () => void;
+        }
+      >(),
+      splitPaneWorkspaces: {} as Record<string, string | undefined>,
       latestSplitViewProps: null as {
+        sessionIds?: string[];
+        onPanesChange?: (ids: string[]) => void;
         onRightPanelOpen?: (request: unknown) => void;
         registerContextUsageControls?: RegisterContextUsageControls;
         onBeforeContextCompress?: (sessionId: string) => void;
@@ -1431,6 +1482,9 @@ const {
         ) => void;
         onPendingPanesChange?: (ids: string[]) => void;
         onPaneWorkspacesChange?: (cwds: readonly string[]) => void;
+        onActivePaneChange?: (
+          pane: { sessionId: string; workspaceCwd?: string } | undefined,
+        ) => void;
         onOpenGoals?: () => void;
         onOpenSessionInChat?: (
           sessionId: string,
@@ -2791,6 +2845,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
         meta?: { attachedSessionId?: string },
       ) => void;
       onOpenAddWorkspace?: () => void;
+      newWorkspaceLabeled?: boolean;
       onOpenGitDiff?: (workspaceCwd: string) => void;
       onOpenCommit?: (workspaceCwd: string) => void;
       onOpenGitPrs?: (workspaceCwd: string) => void;
@@ -2812,6 +2867,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
     }) => {
       testState.latestCommandPalette = props.commandPalette ?? null;
       testState.latestSidebarSelectedWorkspaceCwd = props.selectedWorkspaceCwd;
+      testState.latestSidebarOnLoadSession = props.onLoadSession;
       testState.latestSidebarOnSelectWorkspace = props.onSelectWorkspace;
       testState.onOpenWorkspaceManagement = props.onOpenWorkspaceManagement;
       testState.onOpenGitPrs = props.onOpenGitPrs;
@@ -2897,6 +2953,9 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
           {
             'data-testid': 'open-add-workspace',
             'data-has-add-workspace': String(Boolean(props.onOpenAddWorkspace)),
+            'data-new-workspace-labeled': String(
+              Boolean(props.newWorkspaceLabeled),
+            ),
             type: 'button',
             onClick: props.onOpenAddWorkspace,
           },
@@ -3557,7 +3616,8 @@ vi.doMock('../components/SessionOverviewPanel', async () => {
         workspaceCwd?: string,
         sessionContext?: DaemonProductSessionContext,
         restoredSession?: DaemonSessionClient,
-      ) => void;
+        options?: { onRestoreAccepted?: () => void },
+      ) => void | Promise<void>;
       onOpenSplit?: (sessionIds: string[]) => void;
       onCurrentSessionRemoved?: (session: {
         sessionId: string;
@@ -3621,6 +3681,9 @@ vi.doMock('../components/SplitView', async () => {
       onPanesChange?: (ids: string[]) => void;
       onPendingPanesChange?: (ids: string[]) => void;
       onPaneWorkspacesChange?: (cwds: readonly string[]) => void;
+      onActivePaneChange?: (
+        pane: { sessionId: string; workspaceCwd?: string } | undefined,
+      ) => void;
       onOpenGoals?: () => void;
       includeOtherWorkspaces?: boolean;
       workspaceCwd?: string;
@@ -3644,6 +3707,34 @@ vi.doMock('../components/SplitView', async () => {
       voiceWorkspaces?: readonly unknown[];
     }) => {
       testState.latestSplitViewProps = props;
+      const { onActivePaneChange, sessionIds } = props;
+      const paneIds =
+        sessionIds && sessionIds.length > 0
+          ? sessionIds
+          : [mockConnection.sessionId ?? 'session-1'];
+      const [selectedPaneId, setSelectedPaneId] = React.useState<
+        string | undefined
+      >(undefined);
+      const activePaneId =
+        selectedPaneId && paneIds.includes(selectedPaneId)
+          ? selectedPaneId
+          : paneIds[0]!;
+      const activeWorkspace = Object.prototype.hasOwnProperty.call(
+        testState.splitPaneWorkspaces,
+        activePaneId,
+      )
+        ? testState.splitPaneWorkspaces[activePaneId]
+        : mockConnection.workspaceCwd;
+      React.useEffect(() => {
+        onActivePaneChange?.({
+          sessionId: activePaneId,
+          workspaceCwd: activeWorkspace,
+        });
+      }, [activePaneId, activeWorkspace, onActivePaneChange]);
+      React.useEffect(
+        () => () => onActivePaneChange?.(undefined),
+        [onActivePaneChange],
+      );
       const artifact = {
         id: 'pane-artifact',
         kind: 'report',
@@ -3696,6 +3787,19 @@ vi.doMock('../components/SplitView', async () => {
       return React.createElement(
         'div',
         { 'data-testid': 'split-view-mock' },
+        ...paneIds.map((paneId) =>
+          React.createElement(
+            'button',
+            {
+              key: paneId,
+              'data-testid': `split-pane-${paneId}`,
+              'data-pane-active': paneId === activePaneId ? '' : undefined,
+              type: 'button',
+              onClick: () => setSelectedPaneId(paneId),
+            },
+            paneId,
+          ),
+        ),
         // Surface the seed so a test can assert the App preserved / restored it.
         React.createElement(
           'span',
@@ -4247,13 +4351,27 @@ vi.doMock('../components/terminal/TerminalPanel', async () => {
   return {
     releaseDetachedWebTerminal: mockReleaseDetachedWebTerminal,
     releaseWebTerminal: mockReleaseWebTerminal,
-    TerminalPanel: (props: { terminalId: string; enabled?: boolean }) =>
-      React.createElement('div', {
+    TerminalPanel: (props: {
+      terminalId: string;
+      cwd?: string;
+      enabled?: boolean;
+      unavailable?: boolean;
+      onUnavailable?: (
+        id: string,
+        unavailable: boolean,
+        replayedExit?: boolean,
+      ) => void;
+      onLive?: (id: string) => () => void;
+    }) => {
+      testState.terminalPanelProps.set(props.terminalId, props);
+      return React.createElement('div', {
         'data-testid': 'terminal-panel',
         'data-web-terminal': '',
         'data-terminal-id': props.terminalId,
         'data-enabled': String(props.enabled !== false),
-      }),
+        'data-unavailable': String(Boolean(props.unavailable)),
+      });
+    },
   };
 });
 vi.doMock('../components/QueuedPromptDisplay', async (importOriginal) => {
@@ -4703,6 +4821,7 @@ beforeEach(() => {
   mockConnection.context = undefined;
   mockConnection.workspaceCwd = '/tmp/project';
   mockConnection.status = 'connected';
+  mockConnection.retainedWorktree = undefined;
   mockConnection.runtimeStopped = false;
   mockConnection.displayName = 'Session One';
   mockConnection.titleSource = undefined;
@@ -4785,6 +4904,7 @@ beforeEach(() => {
     modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
     getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
     getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+    getSessionTranscriptPage: mockWorkspace.client.getSessionTranscriptPage,
     workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
     workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
     workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
@@ -4925,6 +5045,13 @@ beforeEach(() => {
   mockWorkspace.client.sessionStats.mockResolvedValue({});
   mockWorkspace.client.sessionContextUsage.mockReset();
   mockWorkspace.client.sessionContextUsage.mockResolvedValue({});
+  mockWorkspace.client.sessionReport.get
+    .mockReset()
+    .mockResolvedValue({ revision: 0, document: null });
+  mockWorkspace.client.sessionReport.put.mockReset();
+  mockWorkspace.client.sessionReport.delete.mockReset();
+  mockWorkspace.client.sessionReport.discard.mockReset();
+  mockWorkspace.client.sessionReport.preview.mockReset();
   mockPaneSessionActions.getStats.mockReset();
   mockPaneSessionActions.getStats.mockResolvedValue({});
   mockPaneSessionActions.getContextUsage.mockReset();
@@ -4985,6 +5112,7 @@ beforeEach(() => {
   testState.latestChatEditorProps = null;
   testState.latestCommandPalette = null;
   testState.latestSidebarSelectedWorkspaceCwd = undefined;
+  testState.latestSidebarOnLoadSession = undefined;
   testState.latestSidebarOnSelectWorkspace = undefined;
   testState.latestModelPicker = undefined;
   testState.latestArtifactCustomization = undefined;
@@ -5013,6 +5141,7 @@ beforeEach(() => {
   testState.messageListIsMessageSettled = undefined;
   testState.latestBtwMessageProps = null;
   testState.latestAddWorkspaceDialogProps = null;
+  testState.onSidebarSnapshotChange = undefined;
   testState.latestSessionOverviewProps = null;
   testState.latestPluginManagerProps = null;
   testState.latestChannelsManagerProps = null;
@@ -5084,6 +5213,8 @@ beforeEach(() => {
   testState.latestWorkflowRunsProps = null;
   testState.latestSplitViewProps = null;
   testState.latestArtifactPanelProps = null;
+  testState.terminalPanelProps.clear();
+  testState.splitPaneWorkspaces = {};
   testState.artifactPanelExtra = null;
   testState.captureArtifactPanelOnly = false;
   rawEnqueuePrompt.mockClear();

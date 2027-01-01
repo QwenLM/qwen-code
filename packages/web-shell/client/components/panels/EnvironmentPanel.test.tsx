@@ -1964,12 +1964,12 @@ describe('EnvironmentPanel sub-sessions', () => {
     ).toEqual(['devbox']);
   });
 
-  it('reports a launch waiting on an answer instead of its run status', () => {
+  it('reports an unspecified input wait without assuming a question', () => {
     const view = mount({
       subSessions: [launch({ waitingForInput: true })],
     });
 
-    expect(view.textContent).toContain('Needs your answer');
+    expect(view.textContent).toContain('User input needed');
     expect(subSessionRows(view)[0]?.textContent).not.toContain('Running');
   });
 
@@ -1981,7 +1981,7 @@ describe('EnvironmentPanel sub-sessions', () => {
     });
 
     expect(view.textContent).toContain('Completed');
-    expect(view.textContent).not.toContain('Needs your answer');
+    expect(view.textContent).not.toContain('User input needed');
   });
 
   it('falls back to the short session id when the launch label is blank', () => {
@@ -1996,5 +1996,20 @@ describe('EnvironmentPanel sub-sessions', () => {
     const view = mount({ subSessions: [launch()] });
 
     expect(subSessionRows(view)[0]?.disabled).toBe(true);
+  });
+
+  it('exposes the Session Overview shortcut in the sub-sessions header when available', () => {
+    const onOpenSubSessionsOverview = vi.fn();
+    const view = mount({
+      subSessions: [launch()],
+      onOpenSubSessionsOverview,
+    });
+
+    const button = view.querySelector<HTMLButtonElement>(
+      '[data-testid="environment-sub-sessions-open-overview"]',
+    );
+    expect(button).not.toBeNull();
+    act(() => button!.click());
+    expect(onOpenSubSessionsOverview).toHaveBeenCalledWith(button);
   });
 });

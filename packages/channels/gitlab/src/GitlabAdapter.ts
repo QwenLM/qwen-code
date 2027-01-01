@@ -9,7 +9,7 @@ import {
   lowercaseGroupAllowedUsers,
   PollingChannelBase,
 } from '@qwen-code/channel-base';
-import { Gitlab, type TodoSchema } from '@gitbeaker/rest';
+import { Gitlab, Users, type TodoSchema } from '@gitbeaker/rest';
 import { z } from 'zod';
 import {
   GITLAB_DEFAULT_BASE_URL,
@@ -43,8 +43,20 @@ const cursorSchema = z.object({
   initialized: z.boolean(),
 });
 
+const AUTHOR_PROFILE_TIMEOUT_MS = 3_000;
+const AUTHOR_PROFILE_CACHE_LIMIT = 512;
+const AUTHOR_PROFILE_CACHE_MS = 10 * 60_000;
+const AUTHOR_PROFILE_RETRY_MS = 30_000;
+const RESOURCE_BOT_USERNAME =
+  /^(?:project|group)_[1-9]\d*_bot_(?:[0-9a-f]{16}|[0-9a-f]{32}(?:[1-9]\d*)?)$/u;
+
 export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
   private api!: InstanceType<typeof Gitlab>;
+  private authorProfiles!: InstanceType<typeof Users>;
+  private readonly authorBotCache = new Map<
+    number,
+    { bot: boolean | undefined; expiresAt: number }
+  >();
   private apiHost = GITLAB_DEFAULT_BASE_URL;
   private botUsername = '';
   private descriptionCache = new Map<string, string>();
@@ -109,10 +121,16 @@ export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
       );
     }
 
-    this.api = new Gitlab({
+    const clientOptions = {
       host: this.apiHost,
       token: cfg.token,
+    };
+    this.api = new Gitlab(clientOptions);
+    this.authorProfiles = new Users({
+      ...clientOptions,
+      queryTimeout: AUTHOR_PROFILE_TIMEOUT_MS,
     });
+    this.authorBotCache.clear();
 
     const user = await this.api.Users.showCurrentUser();
     this.botUsername = user.username;
@@ -316,6 +334,39 @@ export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
     return resolveGitlabTodoTemplate(templates, actionName);
   }
 
+  private async isBotAuthor(author: TodoSchema['author']): Promise<boolean> {
+    const eventBot = author['bot'];
+    if (typeof eventBot === 'boolean') return eventBot;
+    // Prefer an authoritative profile over the documented generated username.
+    const generatedBot = RESOURCE_BOT_USERNAME.test(author.username);
+    if (!Number.isSafeInteger(author.id) || author.id < 1) return generatedBot;
+
+    const cached = this.authorBotCache.get(author.id);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.bot ?? generatedBot;
+    }
+
+    // Todo authors use GitLab's basic user response. The user profile supplies
+    // the bot flag, and an unavailable profile must not block this Todo.
+    const profile = await this.authorProfiles.show(author.id).catch(() => null);
+    const confirmedBot =
+      typeof profile?.bot === 'boolean' ? profile.bot : undefined;
+    const bot = confirmedBot ?? cached?.bot;
+    this.authorBotCache.delete(author.id);
+    this.authorBotCache.set(author.id, {
+      bot,
+      expiresAt:
+        Date.now() +
+        (confirmedBot === undefined
+          ? AUTHOR_PROFILE_RETRY_MS
+          : AUTHOR_PROFILE_CACHE_MS),
+    });
+    if (this.authorBotCache.size > AUTHOR_PROFILE_CACHE_LIMIT) {
+      this.authorBotCache.delete(this.authorBotCache.keys().next().value!);
+    }
+    return bot ?? generatedBot;
+  }
+
   private async processTodo(
     todo: TodoSchema,
     target: GitlabTarget,
@@ -377,6 +428,13 @@ export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
       ),
       true,
     );
+    if (
+      (todo.action_name !== 'mentioned' &&
+        todo.action_name !== 'directly_addressed') ||
+      (await this.isBotAuthor(todo.author))
+    ) {
+      envelope.inputSource = 'automated';
+    }
 
     if (noteId !== null) {
       this.reactions.set(messageId, {

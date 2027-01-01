@@ -212,6 +212,57 @@ describe('permissionUtils', () => {
       });
     });
 
+    it.each(['classifier_unavailable', 'consecutive_unavailable'] as const)(
+      'keeps Plan active for %s',
+      (reason) => {
+        const options = toPermissionOptions({
+          type: 'exec',
+          title: 'Run',
+          command: 'ls',
+          rootCommand: 'ls',
+          autoModeFallback: {
+            reason,
+            message: 'Classifier unavailable.',
+            inPlan: true,
+          },
+          onConfirm: vi.fn(),
+        });
+        expect(options.map((option) => option.optionId)).toEqual([
+          ToolConfirmationOutcome.ProceedOnce,
+          ToolConfirmationOutcome.Cancel,
+        ]);
+      },
+    );
+
+    it('forwards Plan context without changing the ACP fallback reason', () => {
+      const message =
+        "Auto Mode couldn't classify this action (timeout). Review it manually.";
+      const content = buildPermissionRequestContent({
+        type: 'info',
+        title: 'Search',
+        prompt: 'docs',
+        autoModeFallback: {
+          reason: 'classifier_unavailable',
+          inPlan: true,
+          message,
+          detail: 'timeout',
+        },
+        onConfirm: vi.fn(),
+      });
+      expect(content[0]).toMatchObject({
+        content: {
+          text: message,
+          _meta: {
+            autoModeFallback: {
+              reason: 'classifier_unavailable',
+              inPlan: true,
+              detail: 'timeout',
+            },
+          },
+        },
+      });
+    });
+
     it('keeps blocked retries in Auto Mode and hides persistent choices', () => {
       const options = toPermissionOptions({
         type: 'exec',
@@ -451,6 +502,23 @@ describe('permissionUtils', () => {
       type: 'content',
       content: { type: 'text', text: message },
     });
+  });
+
+  it('only offers reusable hook decisions for pinned inputs unless a rule forces a prompt', () => {
+    const details = {
+      type: 'info' as const,
+      title: 'Skill',
+      prompt: 'Review hooks',
+      permissionRules: [],
+      onConfirm: async () => undefined,
+    };
+    const hasAlways = (canTrustSkillHooks: boolean, forced = false) =>
+      toPermissionOptions({ ...details, canTrustSkillHooks }, forced).some(
+        (option) => option.kind === 'allow_always',
+      );
+    expect(hasAlways(true)).toBe(true);
+    expect(hasAlways(false)).toBe(false);
+    expect(hasAlways(true, true)).toBe(false);
   });
 
   it('accepts only an option that was actually offered', () => {

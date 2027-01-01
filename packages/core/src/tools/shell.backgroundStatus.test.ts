@@ -24,6 +24,8 @@ import {
   runWithAgentContext,
   runWithAgentLaunchPromptId,
 } from '../agents/runtime/agent-context.js';
+import { goalTurnContext } from '../goals/goal-turn-context.js';
+import type { GoalTurnPermit } from '../goals/goal-protocol.js';
 import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { ShellTool } from './shell.js';
@@ -95,6 +97,7 @@ describe('background shell status sidecar (integration, real spawn)', () => {
       getDebugMode: vi.fn().mockReturnValue(false),
       getTargetDir: vi.fn().mockReturnValue(cwd),
       getSessionId: vi.fn().mockReturnValue('bg-status-session'),
+      getJsonSchema: vi.fn(),
       getWorkspaceContext: vi
         .fn()
         .mockReturnValue(createMockWorkspaceContext(cwd)),
@@ -168,6 +171,15 @@ describe('background shell status sidecar (integration, real spawn)', () => {
       expect(rejection).toContain('Check the status file when needed');
       expect(rejection).not.toContain('<task-notification>');
       expect(rejection).toContain('task_stop');
+      registry.waitsForExit = true;
+      vi.mocked(mockConfig.getJsonSchema).mockReturnValue({ type: 'object' });
+      const structured = shellTool.validateToolParams({
+        command: `sleep 5 # intentional-sleep: wait for ${shellId}`,
+        is_background: false,
+      });
+      expect(structured).toContain('call ends the run and stops the command');
+      expect(structured).toContain('Check the status file');
+      expect(structured).not.toContain('wait for the notice');
       registry.complete(shellId, 0, 2000);
       expect(route).toHaveBeenCalledOnce();
       expect(session).not.toHaveBeenCalled();
@@ -373,6 +385,44 @@ describe('background shell status sidecar (integration, real spawn)', () => {
       });
     },
   );
+  it.each([
+    ['a one-shot run', true],
+    ['an ACP session', false],
+  ])('guides %s', async (_, isOneShot) => {
+    registry.setNotificationCallback(vi.fn());
+    registry.waitsForExit = isOneShot;
+    const launch = () =>
+      shellTool
+        .build({ command: 'exit 0', is_background: true })
+        .execute(new AbortController().signal)
+        .then(({ llmContent }) => String(llmContent));
+    const waits = 'it waits up to 10 minutes for the command';
+
+    const inTurn = await launch();
+    expect(inTurn).toContain('<task-notification>');
+    expect(inTurn.includes(waits)).toBe(isOneShot);
+    expect(inTurn.includes('tell the user what is running')).toBe(!isOneShot);
+    const inAgent = await runWithAgentContext('child', launch);
+    expect(inAgent.includes(waits)).toBe(isOneShot);
+    // In a one-shot run a Goal cannot end its turn to wait for the notice.
+    const inGoal = await goalTurnContext.run({} as GoalTurnPermit, launch);
+    expect(inGoal.includes('<task-notification>')).toBe(!isOneShot);
+    expect(inGoal.includes(waits)).toBe(isOneShot);
+    expect(inGoal).toContain('task_stop');
+
+    vi.mocked(mockConfig.getJsonSchema).mockReturnValue({ type: 'object' });
+    const structured = 'call ends the run and stops the command';
+    const withSchema = await launch();
+    expect(withSchema.includes(structured)).toBe(isOneShot);
+    expect(withSchema).not.toContain(waits);
+    // A subagent does not make that call, and a Goal turn gets no notice.
+    expect(await runWithAgentContext('child', launch)).not.toContain(
+      structured,
+    );
+    expect(
+      await goalTurnContext.run({} as GoalTurnPermit, launch),
+    ).not.toContain(structured);
+  });
   it('does not spawn when cancelled while owner identity is resolved', async () => {
     const sessionId = mockConfig.getSessionId();
     writeAgentMeta(

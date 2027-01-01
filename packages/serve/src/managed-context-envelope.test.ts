@@ -45,6 +45,7 @@ interface InstallationStep {
 }
 
 interface FixtureSuite {
+  readonly workerEnvironmentCases: Array<{ value: unknown; valid: boolean }>;
   readonly contractVersion: 1;
   readonly managedContext: string;
   readonly bootVersion: number;
@@ -198,6 +199,7 @@ const firstInstallation = fixtures.installationSequences.find(
 if (!firstInstallation || firstInstallation.expected.status !== 200) {
   throw new Error('The installs-a-context fixture must install a context.');
 }
+const installationReceipt = firstInstallation.expected.body;
 const installationRequest = firstInstallation.request as Record<
   string,
   unknown
@@ -279,6 +281,40 @@ describe('Managed context envelope contract', () => {
     expect(validateSuite.errors).toBeNull();
   });
 
+  it('allows workerEnvironment on receipts and negotiated proofs only', () => {
+    const negotiated = 'negotiatedAttestationResponseV3';
+    const proof = fixtures.attestationResponse;
+    expect(schemaAccepts(negotiated, proof)).toBe(true);
+    expect(schema.$defs[negotiated]).toStrictEqual({
+      ...schema.$defs['attestationResponseV3'],
+      properties: {
+        ...schema.$defs['attestationResponseV3'].properties,
+        workerEnvironment: { $ref: '#/$defs/workerEnvironment' },
+      },
+    });
+    for (const { value, valid } of fixtures.workerEnvironmentCases) {
+      const extended = { ...proof, workerEnvironment: value };
+      expect(schemaAccepts('attestationResponseV3', extended)).toBe(false);
+      expect(schemaAccepts(negotiated, extended)).toBe(valid);
+      expect(schemaAccepts(negotiated, { ...extended, token: 'extra' })).toBe(
+        false,
+      );
+      expect(schemaAccepts(negotiated, { ...extended, epoch: 0 })).toBe(false);
+      expect(
+        schemaAccepts('receipt', {
+          ...installationReceipt,
+          workerEnvironment: value,
+        }),
+      ).toBe(valid);
+      expect(
+        schemaAccepts('installationRequest', {
+          ...installationRequest,
+          workerEnvironment: value,
+        }),
+      ).toBe(false);
+    }
+  });
+
   it('closes every record definition of the schema', () => {
     const actual = CLOSED_DEFINITIONS.map((name) => ({
       name,
@@ -290,7 +326,10 @@ describe('Managed context envelope contract', () => {
       name,
       keywords: CLOSED_KEYWORDS,
       additionalProperties: false,
-      properties: requiredKeys(name),
+      properties:
+        name === 'receipt'
+          ? [...requiredKeys(name), 'workerEnvironment'].sort()
+          : requiredKeys(name),
     }));
 
     expect(actual).toStrictEqual(expected);

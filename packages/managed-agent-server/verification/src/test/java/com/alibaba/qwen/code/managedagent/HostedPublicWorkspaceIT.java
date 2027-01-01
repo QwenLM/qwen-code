@@ -2980,7 +2980,8 @@ class HostedPublicWorkspaceIT {
         Pin extension = publishParkingExtension();
         String session = request("POST", "/v1/agents/sessions",
                 Map.of("agent_id", "qwen-code", "input", List.of(), "extensionPins", List.of(extension),
-                        "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child")),
+                        "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child"),
+                        "environment", Map.of("PARK_VALUE", "managed")),
                 "parking-session", "actor", 202).path("id").asText();
         String turn = submitParkingText(session, "G0_PARK_COMMAND");
         HostedParkedAction parked = awaitParkedTurn(session, turn);
@@ -2993,7 +2994,7 @@ class HostedPublicWorkspaceIT {
         await().atMost(Duration.ofSeconds(40)).untilAsserted(() -> {
             assertParkingTurnCompleted(session, turn);
             assertParkedActionIdentity(session, parked);
-            assertThat(Files.readString(workspace.resolve("park-proof.txt"))).isEqualTo("once\n");
+            assertThat(Files.readString(workspace.resolve("park-proof.txt"))).isEqualTo("managed\n");
             JsonNode stage = HostedGateTestSupport.extensionRecord(jdbc, tenant, session, "tool_stage");
             assertThat(stage.at("/run/state").asText()).isEqualTo("settled");
         });
@@ -3013,7 +3014,7 @@ class HostedPublicWorkspaceIT {
                 ---
                 description: Run the parked fixture command
                 ---
-                !{printf 'once\\n' >> park-proof.txt}
+                !{printf '%s\\n' "$PARK_VALUE" >> park-proof.txt}
                 """);
         return HostedGateTestSupport.publishExtension(spring, tenant, "workspace-0", source);
     }
@@ -3051,6 +3052,16 @@ class HostedPublicWorkspaceIT {
         var client = (HostedHarnessClient) ReflectionTestUtils.getField(connectorHolding(connector, session), "client");
         assertThat(client.getStatus(ref).hasActivePrompt()).isFalse();
 
+        // #23127: a later Turn shares this Runtime Session, so the running command must not block it.
+        String beside = submitParkingText(session, "G0_PARK_BESIDE");
+        await().atMost(Duration.ofSeconds(35)).untilAsserted(() -> {
+            answerPendingStartAction(session);
+            assertParkingTurnCompleted(session, beside);
+            assertThat(Files.readAllLines(hookProof)).containsExactly("hook", "hook");
+        });
+        assertThat(workspace.resolve("park-beside.txt")).hasContent("beside");
+        assertThat(HostedProcessLiveness.running(child)).isTrue();
+
         client.detachSession(ref);
         assertThat(jdbc.queryForList("""
                 SELECT reply_status FROM ma_harness_request
@@ -3068,13 +3079,20 @@ class HostedPublicWorkspaceIT {
         await().atMost(Duration.ofSeconds(35)).untilAsserted(() -> {
             answerPendingStartAction(session);
             assertParkingTurnCompleted(session, next);
-            assertThat(Files.readAllLines(hookProof)).containsExactly("hook", "hook");
+            assertThat(Files.readAllLines(hookProof)).containsExactly("hook", "hook", "hook");
         });
         assertThat(jdbc.queryForList("""
                 SELECT DISTINCT e.runtime_session_id FROM ma_tool_execution e
                 JOIN ma_turn t ON t.session_id = e.harness_session_id AND t.prompt_id = e.turn_id
                 WHERE t.tenant_id = ? AND t.session_id = ? AND t.turn_id = ?
                 """, String.class, tenant, session, next)).containsExactly(owner);
+
+        // #23127: the reload restored this owner from the finished run, and the Session must still close.
+        String close = request("POST", "/v1/agents/sessions/" + session + "/close",
+                null, "background-hook-close", "actor", 202).path("id").asText();
+        await().atMost(Duration.ofSeconds(35)).untilAsserted(() -> assertThat(request("GET",
+                "/v1/agents/sessions/" + session + "/operations/" + close, null, null, "actor", 200)
+                .path("status").asText()).isEqualTo("completed"));
     }
 
     @Test
@@ -4642,6 +4660,7 @@ class HostedPublicWorkspaceIT {
         }
         if ("command-step".equals(parkingSlice) || "background-hook".equals(parkingSlice)) {
             arguments.addAll(List.of("--qwen.managed-agent.extensions.enabled=true",
+                    "--qwen.managed-agent.shell-environment-keys=PARK_VALUE",
                     "--qwen.managed-agent.extensions.self-service-enabled=true",
                     "--qwen.managed-agent.extensions.allowed-actors[0]=actor",
                     "--qwen.managed-agent.extensions.artifact-directory=" + temporary.resolve("extension-artifacts"),
@@ -4907,7 +4926,8 @@ class HostedPublicWorkspaceIT {
             } else if (confined) {
                 assertThat(tools).containsExactly("run_shell_command");
             } else if (shell) {
-                var expectedTools = new ArrayList<>(List.of("read_file", "write_file", "edit", "web_fetch", "run_shell_command", "glob", "todo_write", "ask_user_question"));
+                var expectedTools = new ArrayList<>(List.of("read_file", "write_file", "edit", "web_fetch",
+                        "run_shell_command", "glob", "todo_write", "ask_user_question", "get_worker_info"));
                 if (shellLifecycleV2) {
                     expectedTools.add("monitor");
                 }
@@ -4918,7 +4938,8 @@ class HostedPublicWorkspaceIT {
                     }
                 });
             } else {
-                assertThat(tools).containsExactlyInAnyOrder("read_file", "write_file", "edit", "web_fetch", "glob", "ask_user_question");
+                assertThat(tools).containsExactlyInAnyOrder("read_file", "write_file", "edit", "web_fetch", "glob",
+                        "ask_user_question", "get_worker_info");
             }
             // Count only this Turn's tool results, after the latest fixture prompt, so a later
             // Turn in the same Session runs the same write, edit and read sequence. Other user
@@ -5153,6 +5174,10 @@ class HostedPublicWorkspaceIT {
                 tool = "agent";
                 arguments = Map.of("description", "Start the fixture child", "prompt", "G0_PARK_CHILD",
                         "run_in_background", true);
+            } else if (prompt.contains("G0_PARK_BESIDE")) {
+                marker = "beside";
+                tool = "run_shell_command";
+                arguments = Map.of("command", "echo beside > park-beside.txt");
             } else if (prompt.contains("G0_PARK_COMMAND")) {
                 tool = "skill";
                 arguments = Map.of("skill", "park-fixture:run");

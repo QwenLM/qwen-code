@@ -259,6 +259,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Start the daemon and Managed Agent with shared WebShell and embedded storage; downloads the server on first use and requires Java 21.',
       })
+      .option('team', {
+        type: 'boolean',
+        description:
+          'Preview: local team accounts (requires --managed, implies --managed-only). Loopback only. Use --open-with-auth for initial administrator setup. Members can discover assigned workspaces.',
+      })
       .option('managed-only', {
         type: 'boolean',
         default: false,
@@ -269,7 +274,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         type: 'string',
         requiresArg: true,
         description:
-          'Private persistent data directory for --managed; defaults to <Qwen home>/managed-local.',
+          'Private persistent data directory for --managed. Defaults to <Qwen home>/managed-local, or <Qwen home>/managed-local-team with --team.',
       })
       .option('managed-approval-mode', {
         type: 'string',
@@ -467,7 +472,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         type: 'boolean',
         default: false,
         description:
-          'Open the Web Shell with bearer authentication on loopback. Reuse --token or QWEN_SERVER_TOKEN, or generate a temporary 256-bit token and deliver it in the URL fragment. In headless environments, print the fragment URL for manual opening.',
+          'Open the Web Shell with bearer authentication on loopback. Reuse --token or QWEN_SERVER_TOKEN, or generate a temporary 256-bit token and deliver it in the URL fragment. In headless environments, print the fragment URL for manual opening unless --team is set.',
       })
       .option('token-qr', {
         type: 'boolean',
@@ -945,6 +950,10 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           '"idle" (replenish only when no bound child is live), "always", or "never".',
       }) as unknown as Argv<ServeArgs>,
   handler: async (argv) => {
+    if (argv.team && !argv.managed) {
+      writeStderrLine('qwen serve: --team requires --managed.');
+      process.exit(1);
+    }
     const backupConfigFile = argv['backup-config'];
     const launchDeps = {
       updateRestartArgv: stripBackupConfigArgs(process.argv.slice(2)),
@@ -1023,7 +1032,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         );
         const handle = await runManagedLocalServe(managedOptions, launchDeps);
         await maybeOpenWebShellBrowser(
-          handle,
+          { ...handle, sensitiveUrl: managedOptions.team },
           argv.open || argv['open-with-auth'],
           argv['open-with-auth'],
         );

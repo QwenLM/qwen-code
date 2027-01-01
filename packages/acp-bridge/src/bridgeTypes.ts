@@ -9,23 +9,21 @@ import type {
   EffectiveAutomaticMemoryPolicy,
   SessionAutomaticMemoryPolicy,
 } from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
+import type { PrAttention } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { ChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
+import type { ChannelAttendance } from '@qwen-code/acp-protocol/child/channel-attendance.js';
+import {
+  LOAD_REPLAY_BULK_MODE,
+  LOAD_REPLAY_MAX_BYTES,
+  LOAD_REPLAY_MAX_UPDATES,
+  LOAD_REPLAY_VERSION,
+} from '@qwen-code/acp-protocol/child/load-replay.js';
 import type {
   ApprovalMode,
   ManagedToolV2Client,
-  GoalControlRequest,
-  GoalSnapshotV2,
-  GoalStateResponse,
-  GoalStatus,
   SessionGroupPresetColor,
-  SessionSourceInput,
-  SessionSourcesResult,
-  SessionSourceUpsertResult,
-  SessionSourceRemoveResult,
   GeneratedUiStateSnapshot,
   GeneratedUiStateWriteResult,
-  SessionExternalRecordRequest,
-  SessionExternalRecordResponse,
   SessionPromptReconciliationResult,
   SessionPromptReconciliationTarget,
 } from '@qwen-code/qwen-code-core';
@@ -77,7 +75,6 @@ import type {
   ServeSessionSupportedCommandsStatus,
   ServeSessionTaskRuntimeStatus,
   ServeSessionTasksStatus,
-  ServeSessionWorkflowTaskStatus,
   ServeWorkflowActionInput,
   ServeWorkspaceExtensionsStatus,
   ServeWorkspaceHooksStatus,
@@ -97,10 +94,13 @@ import type {
 import type {
   BridgeConversationDirectoryExpectation,
   ChildHeapReport,
+  ShellRootSample,
 } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import type {
   BackgroundNotificationTurn,
   SessionRetryStatus,
+  TurnModelOverride,
+  TurnModelOverrideReasoningEffort,
   TurnResultCode,
   TurnResultErrorPayload,
   TurnSkillLeaseResult,
@@ -124,6 +124,48 @@ import type {
   WorkspaceMcpManageResult,
   WorkspaceMcpReloadParams,
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
+import type {
+  BridgeWorkspaceMemoryDreamResult,
+  BridgeWorkspaceMemoryForgetRequest,
+  BridgeWorkspaceMemoryForgetResult,
+  BridgeWorkspaceMemoryRememberRequest,
+  BridgeWorkspaceMemoryRememberResult,
+} from '@qwen-code/acp-protocol/child/families/memory.js';
+import type {
+  BridgeSessionFeedbackRequest,
+  BridgeSessionFeedbackResult,
+  BridgeSessionRecapResult,
+  BridgeSessionTitleSuggestionResult,
+  BridgeWorkspaceGenerationOptions,
+  BtwGenerationEvent,
+  GenerationEvent,
+  GenerationResult,
+  SessionTitleSuggestParams,
+} from '@qwen-code/acp-protocol/child/families/generation.js';
+import type {
+  GoalControlRequest,
+  GoalStateResponse,
+  GoalStatus,
+  SessionGoalResult,
+} from '@qwen-code/acp-protocol/child/families/goal.js';
+import type {
+  BridgeBackgroundNotification,
+  SessionBackgroundNotificationResult,
+  SessionExternalRecordRequest,
+  SessionExternalRecordResponse,
+} from '@qwen-code/acp-protocol/child/families/session-records.js';
+import type {
+  SessionSourceInput,
+  SessionSourceRemoveResult,
+  SessionSourcesResult,
+  SessionSourceUpsertResult,
+} from '@qwen-code/acp-protocol/child/families/sources.js';
+import type {
+  SessionTaskCancelParams,
+  SessionTaskCancelResult,
+  SessionWorkflowTaskActionParams,
+  SessionWorkflowTaskActionResult,
+} from '@qwen-code/acp-protocol/child/families/tasks.js';
 import type {
   DaemonToChildRequests,
   ParamsOf,
@@ -182,6 +224,30 @@ export {
   type RuntimeMcpServerAddResult,
   type RuntimeMcpServerRemoveResult,
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
+
+export type {
+  BridgeAutoMemoryTopic,
+  BridgeWorkspaceMemoryDreamResult,
+  BridgeWorkspaceMemoryForgetMatch,
+  BridgeWorkspaceMemoryForgetRequest,
+  BridgeWorkspaceMemoryForgetResult,
+  BridgeWorkspaceMemoryRememberContextMode,
+  BridgeWorkspaceMemoryRememberRequest,
+  BridgeWorkspaceMemoryRememberResult,
+  BridgeWorkspaceMemoryRememberTargetScope,
+} from '@qwen-code/acp-protocol/child/families/memory.js';
+
+export type {
+  BridgeGenerationModelSource,
+  BridgeSessionFeedbackRequest,
+  BridgeSessionFeedbackResult,
+  BridgeSessionRecapResult,
+  BridgeSessionTitleSuggestionReason,
+  BridgeSessionTitleSuggestionResult,
+  BridgeWorkspaceGenerationOptions,
+} from '@qwen-code/acp-protocol/child/families/generation.js';
+
+export type { BridgeBackgroundNotification } from '@qwen-code/acp-protocol/child/families/session-records.js';
 
 export type BridgePromptContentBlock =
   | ContentBlock
@@ -427,6 +493,8 @@ export interface BridgeSpawnRequest {
   /** Optional source-specific identifier. Valid only with `sourceType`. */
   sourceId?: string;
   approvalMode?: ApprovalMode;
+  /** Suppress initial startup event-bus publishes so `lastEventId` stays 0 pre-prompt. */
+  suppressStartupEvents?: boolean;
   /** Enter plan mode while preserving `approvalMode` as the plan execution policy. */
   planMode?: boolean;
   /** Per-session automatic memory policy ('default' or 'off'). */
@@ -496,7 +564,12 @@ export interface BridgeStandaloneSpawnRequest {
   automaticMemory?: SessionAutomaticMemoryPolicy;
 }
 
-export type { BackgroundNotificationTurn, SessionRetryStatus };
+export type {
+  BackgroundNotificationTurn,
+  SessionRetryStatus,
+  TurnModelOverride,
+  TurnModelOverrideReasoningEffort,
+};
 
 export function parseBackgroundNotificationTurn(
   value: unknown,
@@ -693,6 +766,7 @@ export type BridgeStandaloneRestoreSessionRequest = Omit<
 
 export {
   ACTIVE_WORK_HEARTBEAT_META_KEY,
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_LIVENESS_META_KEY,
   CHANNEL_OUTPUT_MODE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
@@ -707,6 +781,7 @@ export {
   DAEMON_EXPECTED_APPROVAL_MODE_META_KEY,
   DAEMON_INPUT_ANNOTATIONS_META_KEY,
   DAEMON_MODEL_PROMPT_META_KEY,
+  DAEMON_TURN_MODEL_OVERRIDE_META_KEY,
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   DAEMON_PROMPT_SOURCE_META_KEY,
@@ -734,10 +809,12 @@ export {
   WORKTREE_MCP_DEFER_META_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
-export const LOAD_REPLAY_BULK_MODE = 'bulk';
-export const LOAD_REPLAY_VERSION = 1 as const;
-export const LOAD_REPLAY_MAX_BYTES = 32 * 1024 * 1024;
-export const LOAD_REPLAY_MAX_UPDATES = 10_000;
+export {
+  LOAD_REPLAY_BULK_MODE,
+  LOAD_REPLAY_MAX_BYTES,
+  LOAD_REPLAY_MAX_UPDATES,
+  LOAD_REPLAY_VERSION,
+};
 
 export const MANAGED_SESSION_STORE_META_KEY = 'qwen.managedSessionStore.v1';
 export const SESSION_INITIALIZATION_TIMEOUT_ERROR_KIND =
@@ -1006,50 +1083,6 @@ export interface ChangeSessionCwdResult {
   warnings: string[];
 }
 
-export type BridgeWorkspaceMemoryRememberContextMode = 'workspace' | 'clean';
-export type BridgeWorkspaceMemoryRememberTargetScope = 'project' | 'user';
-export type BridgeAutoMemoryTopic =
-  | 'user'
-  | 'feedback'
-  | 'project'
-  | 'reference';
-
-export interface BridgeWorkspaceMemoryRememberRequest {
-  content: string;
-  contextMode: BridgeWorkspaceMemoryRememberContextMode;
-  scope?: BridgeWorkspaceMemoryRememberTargetScope;
-}
-
-export interface BridgeWorkspaceMemoryRememberResult {
-  summary?: string;
-  filesTouched: string[];
-  touchedScopes: Array<'user' | 'project'>;
-}
-
-export interface BridgeWorkspaceMemoryForgetRequest {
-  query: string;
-  scope?: BridgeWorkspaceMemoryRememberTargetScope;
-}
-
-export interface BridgeWorkspaceMemoryForgetMatch {
-  topic: BridgeAutoMemoryTopic;
-  summary: string;
-  filePath: string;
-}
-
-export interface BridgeWorkspaceMemoryForgetResult {
-  summary?: string;
-  removedEntries: BridgeWorkspaceMemoryForgetMatch[];
-  touchedTopics: BridgeAutoMemoryTopic[];
-  touchedScopes: Array<'user' | 'project'>;
-}
-
-export interface BridgeWorkspaceMemoryDreamResult {
-  summary?: string;
-  touchedTopics: BridgeAutoMemoryTopic[];
-  dedupedEntries: number;
-}
-
 /**
  * Wire-format mirror of `DaemonPendingInteraction*` in
  * `packages/sdk-typescript/src/daemon/types.ts`; keep fields synchronized.
@@ -1217,6 +1250,8 @@ export interface BridgeSessionSummary {
    * synchronously at admission, before promptActive — covers the
    * attachment-resolution window hasActivePrompt alone misses. */
   pendingPromptCount?: number;
+  /** True while a daemon-owned side request, including a running shell command, is active. */
+  hasActiveSideRequest?: boolean;
   /** Per-session active-work observation. `idle` is emitted only from a
    * fresh snapshot that covers every negotiated hold category. */
   activeWorkState?: 'active' | 'idle' | 'unknown' | 'unsupported';
@@ -1361,16 +1396,7 @@ export interface BridgeLiveSessionSummaryVersion {
  * A session's live canonical Goal state, as reported by the `qwen --acp`
  * child. `active` remains as a compatibility projection for existing hosts.
  */
-export interface BridgeSessionGoal {
-  snapshot: GoalSnapshotV2;
-  active: {
-    condition: string;
-    /** Canonical Goal turns completed so far. */
-    iterations: number;
-    setAt: number;
-    /** Why the Goal last stopped, or the verifier's most recent reason. */
-    lastReason?: string;
-  } | null;
+export interface BridgeSessionGoal extends SessionGoalResult {
   /** True when read from persisted disk state because the live engine does not support goal methods (`-32601`). */
   readOnly?: true;
 }
@@ -1436,6 +1462,7 @@ export type SessionPrMergeStateStatusInfo =
 
 export interface SessionPrActivityInfo {
   observedAt: string;
+  inboxAttention?: PrAttention;
   commentsObservedAt?: string;
   headSha?: string;
   isDraft?: boolean;
@@ -1460,6 +1487,9 @@ export interface SessionPrActivityInfo {
 }
 
 export interface SessionPrInfo {
+  dependsOnPrs?: ReadonlyArray<{ number: number; url: string }>;
+  /** Last explicit dependency set/clear write; orders stale snapshot merges. */
+  dependsOnPrsUpdatedAt?: string;
   number: number;
   url: string;
   /** Snapshot of the PR's state at last bind/refresh; optional. */
@@ -1507,7 +1537,10 @@ export interface SessionMetadataUpdate {
    */
   initialTitle?: boolean;
   /** Observations are daemon-derived, never client-bound — input omits them. */
-  pr?: Omit<SessionPrInfo, 'issues' | 'activity'>;
+  pr?: Omit<
+    SessionPrInfo,
+    'issues' | 'activity' | 'dependsOnPrs' | 'dependsOnPrsUpdatedAt'
+  >;
   /** Remove an existing PR binding from the session. Mutually exclusive with `pr`. */
   unbindPr?: SessionPrUnbindTarget;
   /** Full binding list after the update (return value only; ignored on input). */
@@ -1652,6 +1685,13 @@ export interface BridgeClientRequestContext {
   modelPrompt?: string;
   /** Server-owned child reservation, never taken from prompt metadata. */
   turnSkillLease?: string;
+  /**
+   * Transient per-turn model and optional reasoning effort override injected by
+   * trusted daemon routes (for example, Inbox model-pool dispatch). Never
+   * populated from untrusted prompt `_meta`; restored after the turn finishes
+   * without mutating the session's manual model selection or defaults.
+   */
+  turnModelOverride?: TurnModelOverride;
   /** Original text explicitly declared by a supported submission producer. */
   submittedPrompt?: string;
   /** User-facing projection supplied by an authenticated channel worker. */
@@ -1664,6 +1704,8 @@ export interface BridgeClientRequestContext {
    */
   channelPrompt?: boolean;
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
+  /** Human input established by an authenticated channel worker. */
+  channelAttendance?: ChannelAttendance;
   /** Trusted Channel delivery correlation injected by the daemon prompt
    * route. Never populated from caller-controlled ACP metadata. */
   channelDelivery?: {
@@ -1901,60 +1943,10 @@ export interface BridgeTurnStatus {
   originatorClientId?: string;
 }
 
-export type BridgeSessionTitleSuggestionReason =
-  | 'empty_history'
-  | 'no_model'
-  | 'no_client'
-  | 'empty_result'
-  | 'aborted'
-  | 'rate_limited'
-  | 'auth_error'
-  | 'network_error'
-  | 'timeout'
-  | 'invalid_response'
-  | 'model_error'
-  | 'transcript_too_large';
-
-export interface BridgeSuggestSessionTitleOptions {
-  /** Authoritative archive state resolved for a cold/persisted session. */
-  archiveState?: 'active' | 'archived';
-  /** Underlying storage session id when standalone storage differs. */
-  storageSessionId?: string;
+export interface BridgeSuggestSessionTitleOptions
+  extends Omit<SessionTitleSuggestParams, 'sessionId' | 'requestId'> {
   /** Caller cancellation signal (e.g. HTTP client disconnect). */
   signal?: AbortSignal;
-}
-
-export interface BridgeSessionRecapResult {
-  sessionId: string;
-  recap: string | null;
-  outcome?:
-    | 'success'
-    | 'insufficient_context'
-    | 'model_unavailable'
-    | 'generation_failed'
-    | 'cancelled';
-  contentVersion?: string;
-}
-
-export interface BridgeSessionTitleSuggestionResult {
-  sessionId: string;
-  title: string | null;
-  reason?: BridgeSessionTitleSuggestionReason;
-}
-
-/** A per-turn satisfied/not-satisfied mark bound for telemetry. */
-export interface BridgeSessionFeedbackRequest {
-  /** The turn's admitted prompt id — the daemon's per-turn identity. */
-  promptId: string;
-  rating: 'up' | 'down';
-}
-
-export interface BridgeSessionFeedbackResult {
-  /**
-   * False when the session workspace's `ui.enableUserFeedback` setting
-   * suppresses collection; true once the event reached `logUserFeedback`.
-   */
-  recorded: boolean;
 }
 
 export interface BridgeDaemonStatusLimits {
@@ -2031,7 +2023,16 @@ export interface BridgeChannelQuarantineSnapshot {
   executionEngine?: BridgeExecutionEngine;
 }
 
+export interface LegacyWorkerSample {
+  pid: number;
+  sampledAt: number;
+  rssBytes?: number;
+  sessionIds: string[];
+  shellRoots?: ShellRootSample[];
+}
+
 export interface BridgeDaemonStatusSnapshot {
+  legacyWorkers?: LegacyWorkerSample[];
   limits: BridgeDaemonStatusLimits;
   sessionCount: number;
   /** Live private threads included in `sessionCount`; they own no ACP channel. */
@@ -2061,81 +2062,27 @@ export interface BridgeExtensionsChangedData {
   error?: string;
 }
 
-export type BridgeGenerationModelSource = 'fast' | 'main';
+type GenerationDone = {
+  type: 'done';
+  requestId: string;
+} & GenerationResult;
+
+export type BridgeGenerationNotificationEvent = BtwGenerationEvent & {
+  requestId: string;
+};
 
 export type BridgeGenerationStreamEvent =
-  | {
-      type: 'started';
-      requestId: string;
-      model: string;
-      modelSource: BridgeGenerationModelSource;
-    }
-  | {
-      type: 'thinking';
-      requestId: string;
-    }
-  | {
-      type: 'delta';
-      requestId: string;
-      seq: number;
-      text: string;
-    }
-  | {
-      /** A retry restarted the answer; text from earlier deltas is void. */
-      type: 'reset';
-      requestId: string;
-    }
-  | {
-      type: 'done';
-      requestId: string;
-      model: string;
-      modelSource: BridgeGenerationModelSource;
-      inputTokens?: number;
-      outputTokens?: number;
-    };
+  | BridgeGenerationNotificationEvent
+  | GenerationDone;
 
-export type BridgeGenerationNotificationEvent = Exclude<
-  BridgeGenerationStreamEvent,
-  { type: 'done' }
->;
+export type BridgeWorkspaceGenerationNotificationEvent = GenerationEvent & {
+  requestId: string;
+};
 
 export type BridgeWorkspaceGenerationStreamEvent =
-  | {
-      type: 'started';
-      requestId: string;
-      model: string;
-      modelSource: BridgeGenerationModelSource;
-    }
-  | {
-      type: 'thinking';
-      requestId: string;
-    }
-  | {
-      type: 'delta';
-      requestId: string;
-      seq: number;
-      text: string;
-    }
-  | {
-      type: 'done';
-      requestId: string;
-      model: string;
-      modelSource: BridgeGenerationModelSource;
-      inputTokens?: number;
-      outputTokens?: number;
-    };
+  | BridgeWorkspaceGenerationNotificationEvent
+  | GenerationDone;
 
-export type BridgeWorkspaceGenerationNotificationEvent = Exclude<
-  BridgeWorkspaceGenerationStreamEvent,
-  { type: 'done' }
->;
-
-export interface BridgeWorkspaceGenerationOptions {
-  modelPolicy?: 'fast-only';
-  reasoningEffort?: Exclude<SessionStartupConfig['reasoningEffort'], 'default'>;
-}
-
-/** A daemon-owned worker completion injected into its parent session. */
 /**
  * `SessionExternalRecordRequest` without `sessionId` (the bridge method takes
  * it separately). Distributive, so `kind` still discriminates `payload`; a
@@ -2147,18 +2094,6 @@ export type BridgeSessionExternalRecordRequest =
       ? Omit<T, 'sessionId'>
       : never
     : never;
-
-export interface BridgeBackgroundNotification {
-  displayText: string;
-  modelText: string;
-  taskId: string;
-  status: 'completed' | 'failed' | 'cancelled';
-  kind: 'agent';
-  toolUseId?: string;
-  label?: string;
-  fromSession?: { sessionId: string; workspaceCwd: string };
-  sentMessageContext?: string;
-}
 
 export interface WorkspaceEventPublisher {
   /**
@@ -2177,21 +2112,6 @@ export interface WorkspaceEventBridge extends WorkspaceEventPublisher {
   knownClientIds(): ReadonlySet<string>;
 }
 
-/** The protocol types a method once its family has moved there. */
-export type WorkspaceCommandArgs<M extends string> =
-  M extends keyof DaemonToChildRequests
-    ? [
-        params: ParamsOf<DaemonToChildRequests, M>,
-        opts?: { timeoutMs?: number },
-      ]
-    : [params?: Record<string, unknown>, opts?: { timeoutMs?: number }];
-
-/** `unknown` until the protocol types the method; the caller narrows it. */
-export type WorkspaceCommandResult<M extends string> =
-  M extends keyof DaemonToChildRequests
-    ? ResultOf<DaemonToChildRequests, M>
-    : unknown;
-
 /**
  * Delegation approval guard. `allowIdleEviction` guards accept `observed` to
  * validate the first context read exactly once (a second `observed` call
@@ -2203,20 +2123,6 @@ export type SessionApprovalModeGuard = (observed?: {
   mode: ApprovalMode;
   planExecutionMode?: ApprovalMode;
 }) => void;
-
-/** The bridge adds the workspace's directory. */
-export type WorkspaceStatusParams<M extends string> =
-  M extends keyof DaemonToChildRequests
-    ? Omit<ParamsOf<DaemonToChildRequests, M>, 'cwd'>
-    : Record<string, unknown>;
-
-/** What the caller's `idle` returns until the protocol types the method. */
-export type WorkspaceStatusResult<
-  M extends string,
-  T,
-> = M extends keyof DaemonToChildRequests
-  ? ResultOf<DaemonToChildRequests, M>
-  : T;
 
 export interface AcpSessionBridge extends WorkspaceEventBridge {
   retireSessionIfIdle?(
@@ -2400,9 +2306,24 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * Disarm the worktree-reset admission barrier. Idempotent; the reset route
    * calls it on every transfer outcome up to the marker flip. Past the flip
    * only a completed severance clears it, so a post-commit failure leaves the
-   * barrier armed for the retry that finishes the transfer.
+   * barrier armed for the retry that finishes the transfer. Only releases the
+   * legacy sticky arm; owned barriers are released through their token.
    */
   clearSessionResetPending?(sessionId: string): void;
+
+  /**
+   * Arm an owned reset-pending barrier and return its idempotent release.
+   * Unlike the sticky legacy arm, releasing one owner never clears another
+   * route's barrier or a reset barrier intentionally left armed after a
+   * committed transfer. Optional so lightweight fakes may omit it.
+   */
+  acquireSessionResetPending?(sessionId: string): () => void;
+
+  /**
+   * Whether any reset-pending barrier (legacy or owned) is currently armed
+   * for the session id. Optional so lightweight fakes may omit it.
+   */
+  isSessionResetPending?(sessionId: string): boolean;
 
   /**
    * Detach every client registered on a live session. The last detach runs
@@ -2569,6 +2490,18 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
 
   /** True when the live session was freshly spawned and has not yet admitted a prompt. */
   isFreshZeroTurnSession?(sessionId: string): boolean;
+
+  /**
+   * Wait for the ACP child's first outbound LLM request dispatch timestamp
+   * (epoch ms) for `(sessionId, promptId)`, resolving `undefined` on prompt
+   * settlement, abort, or timeout without waiting for the first LLM token.
+   */
+  waitForPromptLlmDispatch?(
+    sessionId: string,
+    promptId: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<number | undefined>;
 
   /**
    * Return the original event cursor for an admitted prompt. Retries must use
@@ -2838,14 +2771,14 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
 
   /**
    * Generic workspace-status query delegated through the live ACP channel.
-   * Returns `idle()` when no child is running. Used by DaemonWorkspaceService
-   * to forward status methods without coupling to their concrete shapes.
+   * Returns `idle()` when no child is running. The bridge adds the
+   * workspace's directory to `params`.
    */
-  queryWorkspaceStatus<M extends string, T>(
+  queryWorkspaceStatus<M extends keyof DaemonToChildRequests>(
     method: M,
-    idle: () => WorkspaceStatusResult<M, T>,
-    params?: WorkspaceStatusParams<M>,
-  ): Promise<WorkspaceStatusResult<M, T>>;
+    idle: () => ResultOf<DaemonToChildRequests, M>,
+    params?: Omit<ParamsOf<DaemonToChildRequests, M>, 'cwd'>,
+  ): Promise<ResultOf<DaemonToChildRequests, M>>;
 
   /**
    * Generic workspace command invocation delegated through the live ACP
@@ -2853,10 +2786,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * idle fallback). Used by DaemonWorkspaceService for mutations that
    * require an active channel (e.g. MCP restart).
    */
-  invokeWorkspaceCommand<M extends string>(
+  invokeWorkspaceCommand<M extends keyof DaemonToChildRequests>(
     method: M,
-    ...args: WorkspaceCommandArgs<M>
-  ): Promise<WorkspaceCommandResult<M>>;
+    params: ParamsOf<DaemonToChildRequests, M>,
+    opts?: { timeoutMs?: number },
+  ): Promise<ResultOf<DaemonToChildRequests, M>>;
 
   /**
    * Run a hidden workspace-level managed-memory remember task. This
@@ -3081,10 +3015,10 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   cancelSessionTask(
     sessionId: string,
     taskId: string,
-    taskKind: 'agent' | 'shell' | 'monitor' | 'workflow' | 'cron',
+    taskKind: SessionTaskCancelParams['taskKind'],
     context?: BridgeClientRequestContext,
-    source?: 'cron' | 'wakeup',
-  ): Promise<{ cancelled: boolean }>;
+    source?: SessionTaskCancelParams['source'],
+  ): Promise<SessionTaskCancelResult>;
 
   /**
    * Control a run, delete history, or start a new one — from a saved
@@ -3095,21 +3029,10 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   controlSessionWorkflowTask(
     sessionId: string,
     taskId: string,
-    action:
-      | 'pause'
-      | 'resume'
-      | 'retry'
-      | 'rerun'
-      | 'delete-history'
-      | 'run-saved'
-      | 'run-script',
+    action: SessionWorkflowTaskActionParams['action'],
     context?: BridgeClientRequestContext,
     input?: ServeWorkflowActionInput,
-  ): Promise<{
-    changed: boolean;
-    status?: ServeSessionWorkflowTaskStatus['status'];
-    taskId?: string;
-  }>;
+  ): Promise<SessionWorkflowTaskActionResult>;
 
   /** Clear an active goal in a live session without cancelling the running prompt. */
   clearSessionGoal(
@@ -3403,6 +3326,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     context?: BridgeClientRequestContext,
   ): Promise<BridgeForkAgentResult>;
 
+  reportChannelUserMessageAccepted?(
+    sessionId: string,
+    clientId: string,
+    attendanceKeys: readonly string[],
+  ): Promise<boolean>;
+
   /**
    * Queue a daemon-owned mid-turn user message. The ACP child drains it between
    * tool batches while a turn is active; a message admitted after the session
@@ -3543,7 +3472,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   enqueueBackgroundNotification(
     sessionId: string,
     notification: BridgeBackgroundNotification,
-  ): Promise<{ sessionId: string; accepted: boolean }>;
+  ): Promise<SessionBackgroundNotificationResult>;
 
   /**
    * Session multi-agent: ask the session's ACP child to write an

@@ -428,7 +428,11 @@ describe('JavaManagedAgentClient', () => {
     });
     const abort = new AbortController();
     expect(
-      await client.getSessionOptions('model-specific-agent', abort.signal),
+      await client.getSessionOptions(
+        'model-specific-agent',
+        abort.signal,
+        'ws-a',
+      ),
     ).toEqual(options);
     const [url, init] = fetchImpl.mock.calls[0];
     expect(url).toBe(
@@ -436,6 +440,7 @@ describe('JavaManagedAgentClient', () => {
     );
     expect(JSON.parse(String(init?.body))).toEqual({
       agentId: 'model-specific-agent',
+      workspaceId: 'ws-a',
     });
     expect(init?.method).toBe('POST');
     expect(init?.credentials).toBe('include');

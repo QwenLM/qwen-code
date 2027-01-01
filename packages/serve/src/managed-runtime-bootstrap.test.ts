@@ -331,7 +331,11 @@ setInterval(() => {}, 1000);
           inspect: { ...probe.inspect, ...extra },
         }),
       ).toMatchObject({ inspect: { error: { code: 'invalid_request' } } });
-    expect(await executeSshBootstrap({ ...probe, gitPlan: {} })).toMatchObject({
+    for (const key of ['gitIndex', 'gitRefs', 'gitPlan', 'gitClone'])
+      await expect(
+        executeSshBootstrap({ ...probe, [key]: {} }),
+      ).rejects.toThrow('only one');
+    expect(await executeSshBootstrap({ ...probe, unknown: {} })).toMatchObject({
       inspect: { error: { code: 'invalid_request' } },
     });
     for (const extra of [
@@ -576,6 +580,34 @@ setInterval(() => {}, 1000);
         },
       });
     }
+  });
+
+  it('keeps SSH Git discovery read-only without relaxing ordinary probes', async () => {
+    await mkdir(path.join(workspace, 'src'), { mode: 0o555 });
+    const probe = {
+      ...gitProbe(),
+      git: undefined,
+      cwdRelative: 'src',
+    };
+    if (process.getuid?.() !== 0) {
+      await expect(executeSshBootstrap(probe)).rejects.toMatchObject({
+        code: 'EACCES',
+      });
+      for (const readOnlyCwd of [1, 'true', 'false']) {
+        await expect(
+          executeSshBootstrap({ ...probe, readOnlyCwd }),
+        ).rejects.toMatchObject({ code: 'EACCES' });
+      }
+    }
+    const discovery = { ...probe, readOnlyCwd: true };
+    await expect(executeSshBootstrap(discovery)).resolves.toMatchObject({
+      identity,
+      marker,
+      qwenVersion: expectedQwenVersion,
+    });
+    await expect(
+      executeSshBootstrap({ ...discovery, cwdRelative: 'missing' }),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('rejects invalid SSH identity instead of falling back to local', async () => {

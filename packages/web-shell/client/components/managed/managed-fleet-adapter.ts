@@ -24,6 +24,11 @@ import {
 } from './managed-agent-provider';
 import { getManagedClientId } from './managed-session-storage';
 import {
+  currentResponseSequence,
+  filterPendingResponses,
+  recordExpiredDecisions,
+} from './managed-response-guard';
+import {
   isTerminalTaskStatus,
   normalizeTaskStatus,
 } from '../../tasks-core/task-status';
@@ -74,6 +79,11 @@ export interface ManagedFleetTaskPreview {
   readonly kind: ManagedTask['kind'];
   readonly state: string;
   readonly childSessionId?: string;
+  /** Where a Workspace delegation runs; opening it needs access there. */
+  readonly target?: {
+    readonly sessionId: string;
+    readonly workspaceId: string;
+  };
   readonly stopRequested?: boolean;
   readonly updatedAt: number;
 }
@@ -86,6 +96,7 @@ export interface ManagedFleetTaskBreakdown {
   readonly backgroundShells: number;
   readonly monitors: number;
   readonly workflows: number;
+  readonly delegations: number;
   readonly automationRuns: number;
   readonly channelDeliveries: number;
   readonly other: number;
@@ -197,6 +208,7 @@ export const EMPTY_MANAGED_TASK_BREAKDOWN: ManagedFleetTaskBreakdown = {
   backgroundShells: 0,
   monitors: 0,
   workflows: 0,
+  delegations: 0,
   automationRuns: 0,
   channelDeliveries: 0,
   other: 0,
@@ -336,6 +348,7 @@ export function summarizeManagedTasks(
   let activeBackgroundShells = 0;
   let activeMonitors = 0;
   let activeWorkflows = 0;
+  let activeDelegations = 0;
   let activeAutomationRuns = 0;
   let activeChannelDeliveries = 0;
   let activeOther = 0;
@@ -364,6 +377,9 @@ export function summarizeManagedTasks(
         case 'workflow':
           activeWorkflows += 1;
           break;
+        case 'session_delegation':
+          activeDelegations += 1;
+          break;
         case 'automation_run':
           activeAutomationRuns += 1;
           break;
@@ -380,6 +396,14 @@ export function summarizeManagedTasks(
       kind: task.kind,
       state: normalizedState,
       childSessionId: task.childSessionId,
+      ...(task.targetSessionId && task.targetWorkspaceId
+        ? {
+            target: {
+              sessionId: task.targetSessionId,
+              workspaceId: task.targetWorkspaceId,
+            },
+          }
+        : {}),
       stopRequested: task.stopRequested,
       updatedAt: task.settledAt ?? task.startedAt ?? task.createdAt,
     });
@@ -392,6 +416,7 @@ export function summarizeManagedTasks(
     activeBackgroundShells +
     activeMonitors +
     activeWorkflows +
+    activeDelegations +
     activeAutomationRuns +
     activeChannelDeliveries +
     activeOther;
@@ -413,6 +438,7 @@ export function summarizeManagedTasks(
     backgroundShells: activeBackgroundShells,
     monitors: activeMonitors,
     workflows: activeWorkflows,
+    delegations: activeDelegations,
     automationRuns: activeAutomationRuns,
     channelDeliveries: activeChannelDeliveries,
     other: activeOther,
@@ -1155,6 +1181,7 @@ export async function fetchManagedFleetSnapshot(
 
   // Pending approvals/questions are cheap and safety-critical, so they are
   // fetched for every active session. Tasks and activity stay capped per refresh.
+  const responseAtStart = currentResponseSequence();
   const actionsBySessionId = new Map<string, ManagedAgentPendingAction[]>();
   const tasksBySessionId = new Map<string, ManagedTaskPage>();
   const activityBySessionId = new Map<
@@ -1180,6 +1207,27 @@ export async function fetchManagedFleetSnapshot(
       session.capabilities.actions === true,
   );
   const actionsApi = provider.actions;
+  function acceptTarget(
+    sessionId: string,
+    includeChildren: boolean | undefined,
+    actions: ManagedAgentPendingAction[] | undefined,
+  ) {
+    throwIfAborted(signal);
+    try {
+      if (!Array.isArray(actions)) {
+        actionsWarned = true;
+        return;
+      }
+      recordExpiredDecisions(
+        provider,
+        actions,
+        includeChildren ? undefined : sessionId,
+      );
+      actionsBySessionId.set(sessionId, actions);
+    } catch {
+      actionsWarned = true;
+    }
+  }
   if (actionsApi && actionSessions.length > 0) {
     const groups: ManagedAgentSessionSummary[][] = [];
     let batch: ManagedAgentSessionSummary[] = [];
@@ -1212,15 +1260,14 @@ export async function fetchManagedFleetSnapshot(
             clientId,
             signal,
           });
-          for (const { sessionId } of targets) {
-            const actions = results.get(sessionId);
-            if (actions) actionsBySessionId.set(sessionId, actions);
-            else actionsWarned = true;
+          for (const { sessionId, includeChildren } of targets) {
+            acceptTarget(sessionId, includeChildren, results.get(sessionId));
           }
         } else {
           const { sessionId, ...scope } = targets[0]!;
-          actionsBySessionId.set(
+          acceptTarget(
             sessionId,
+            scope.includeChildren,
             await actionsApi.listPending(sessionId, {
               clientId,
               ...scope,
@@ -1298,7 +1345,11 @@ export async function fetchManagedFleetSnapshot(
       normalized = normalizeManagedPendingActions(
         session,
         workspaceLabelFor(session),
-        actionsBySessionId.get(session.sessionId) ?? [],
+        filterPendingResponses(
+          provider,
+          actionsBySessionId.get(session.sessionId) ?? [],
+          responseAtStart,
+        ),
         nowMs,
       );
     } catch {

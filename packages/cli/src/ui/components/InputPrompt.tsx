@@ -32,6 +32,7 @@ import { useInputHistory } from '../hooks/useInputHistory.js';
 import type { TextBuffer } from './shared/text-buffer.js';
 import { logicalPosToOffset } from './shared/text-buffer.js';
 import { cpSlice, cpLen } from '../utils/textUtils.js';
+import { getPromptHorizontalMargin } from '../utils/layoutUtils.js';
 import { renderSoftwareCursor } from '../utils/software-cursor.js';
 import { handleBtwViewKey } from '../utils/btw-view.js';
 import { useShellHistory } from '../hooks/useShellHistory.js';
@@ -167,6 +168,16 @@ export interface InputPromptProps {
    */
   onSuggestionsVisibilityChange?: (visible: boolean) => void;
   /**
+   * Float autocomplete suggestions as an absolute overlay directly above the
+   * input box instead of expanding below it (prevents shifting the transcript).
+   */
+  floatSuggestionsAbove?: boolean;
+  /**
+   * Reports whether suggestions are currently rendered as a floating overlay
+   * above the input (false when inline, e.g. Ctrl+R reverse search).
+   */
+  onSuggestionsOverlayChange?: (open: boolean) => void;
+  /**
    * Reports whether any input-area handler will consume a Tab keystroke
    * (autocomplete dropdown, followup prompt suggestion, or mid-input ghost
    * text). AppContainer feeds this into useAutoAcceptIndicator's
@@ -213,6 +224,8 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
   onToggleShortcuts,
   showShortcuts,
   onSuggestionsVisibilityChange,
+  floatSuggestionsAbove = false,
+  onSuggestionsOverlayChange,
   onTabConsumerChange,
   vimHandleInput,
   isEmbeddedShellFocused,
@@ -443,6 +456,14 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
     onSubmit: (text) => voiceSubmitRef.current(text),
     voiceMicWarnedStatusRef: sessionVoiceMicWarnedStatusRef,
   });
+  const cancelVoiceRecording = voiceInput.cancelRecording;
+  const prevFocusForVoiceRef = useRef(focus);
+  useEffect(() => {
+    if (prevFocusForVoiceRef.current && !focus) {
+      cancelVoiceRecording?.();
+    }
+    prevFocusForVoiceRef.current = focus;
+  }, [focus, cancelVoiceRecording]);
 
   const resetCompletionState = completion.resetCompletionState;
   const dismissCompletion = completion.dismissCompletion;
@@ -2274,6 +2295,27 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
       completion,
     ],
   );
+  const handleSuggestionWheel = useCallback(
+    (direction: 'up' | 'down') => {
+      const target = commandSearchActive
+        ? commandSearchCompletion
+        : reverseSearchActive
+          ? reverseSearchCompletion
+          : completion;
+      if (direction === 'up') {
+        target.navigateUp(false);
+      } else {
+        target.navigateDown(false);
+      }
+    },
+    [
+      commandSearchActive,
+      reverseSearchActive,
+      commandSearchCompletion,
+      reverseSearchCompletion,
+      completion,
+    ],
+  );
   const handleSuggestionSelect = useCallback(
     (index: number) => {
       if (commandSearchActive || reverseSearchActive) {
@@ -2462,6 +2504,61 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
     return () => setInputPrefixWidth?.(2);
   }, [prefixWidth, setInputPrefixWidth]);
 
+  const hasRenderableSuggestions =
+    shouldShowSuggestions &&
+    (suggestionDisplayProps.isLoading ||
+      suggestionDisplayProps.suggestions.length > 0);
+  // Keep Ctrl+R reverse search inline below the `(r:)` prompt so transcript
+  // scrolling (Shift+Up/Down) and editor-parity placement stay intact.
+  const shouldFloatSuggestions =
+    floatSuggestionsAbove && !reverseSearchActive && !commandSearchActive;
+  const suggestionsOverlayActive =
+    shouldFloatSuggestions && hasRenderableSuggestions;
+
+  useEffect(() => {
+    onSuggestionsOverlayChange?.(suggestionsOverlayActive);
+    return () => onSuggestionsOverlayChange?.(false);
+  }, [suggestionsOverlayActive, onSuggestionsOverlayChange]);
+
+  const horizontalMargin = getPromptHorizontalMargin(
+    uiState.terminalWidth ?? 80,
+  );
+  const suggestionsNode = hasRenderableSuggestions ? (
+    <SuggestionsDisplay
+      suggestions={suggestionDisplayProps.suggestions}
+      activeIndex={suggestionDisplayProps.activeIndex}
+      isLoading={suggestionDisplayProps.isLoading}
+      width={suggestionsWidth}
+      scrollOffset={suggestionDisplayProps.scrollOffset}
+      userInput={buffer.text}
+      mode={
+        buffer.text.startsWith('/') &&
+        !reverseSearchActive &&
+        !commandSearchActive
+          ? 'slash'
+          : 'reverse'
+      }
+      expandedIndex={expandedSuggestionIndex}
+      mouseEnabled={mouseInteractionsEnabled}
+      activeCategory={
+        suggestionsFromExport || commandSearchActive || reverseSearchActive
+          ? undefined
+          : completion.activeCategory
+      }
+      availableCategories={
+        categoryTabsVisible ? completion.availableCategories : undefined
+      }
+      onHoverIndex={suggestionsFromExport ? undefined : handleSuggestionHover}
+      onSelectIndex={suggestionsFromExport ? undefined : handleSuggestionSelect}
+      onWheel={suggestionsFromExport ? undefined : handleSuggestionWheel}
+      onSelectCategory={
+        suggestionsFromExport || commandSearchActive || reverseSearchActive
+          ? undefined
+          : handleCategorySelect
+      }
+    />
+  ) : null;
+
   return (
     <>
       {attachments.length > 0 && (
@@ -2486,68 +2583,63 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         interimText={voiceInput.interimText}
         audioLevel={voiceInput.audioLevel}
       />
-      <BaseTextInput
-        buffer={buffer}
-        onSubmit={handleSubmitAndClear}
-        onKeypress={handleInput}
-        showCursor={showCursor}
-        placeholder={availableSuggestion ?? placeholder}
-        prefix={prefixNode}
-        prefixWidth={prefixWidth}
-        borderColor={borderColor}
-        topRightLabel={voiceStatusLabel ?? uiState.sessionName ?? undefined}
-        bottomRightLabel={
-          isVpMode && !shellModeActive
-            ? `${getApprovalModeLabel(approvalMode)} ${getApprovalModeCycleHint()}`
-            : undefined
-        }
-        bottomRightLabelColor={getApprovalModeIndicatorColor(approvalMode)}
-        isActive={!isEmbeddedShellFocused && !uiState.isStatusLineDialogOpen}
-        renderLine={renderLineWithHighlighting}
-        mouseEnabled={mouseInteractionsEnabled}
-      />
-      {shouldShowSuggestions && (
+      <Box flexDirection="column">
+        {shouldFloatSuggestions && suggestionsNode && (
+          <Box
+            position="absolute"
+            bottom="100%"
+            left={0}
+            width="100%"
+            maxHeight={Math.max(3, uiState.terminalHeight - 7)}
+            overflow="hidden"
+            flexDirection="column"
+            paddingX={horizontalMargin}
+            backgroundColor="default"
+          >
+            <Box
+              flexDirection="column"
+              borderStyle="single"
+              borderTop={true}
+              borderBottom={false}
+              borderLeft={false}
+              borderRight={false}
+              borderColor={theme.border.default}
+              backgroundColor="default"
+            >
+              {suggestionsNode}
+            </Box>
+          </Box>
+        )}
+        <BaseTextInput
+          buffer={buffer}
+          onSubmit={handleSubmitAndClear}
+          onKeypress={handleInput}
+          showCursor={showCursor}
+          placeholder={availableSuggestion ?? placeholder}
+          prefix={prefixNode}
+          prefixWidth={prefixWidth}
+          borderColor={borderColor}
+          topRightLabel={voiceStatusLabel ?? uiState.sessionName ?? undefined}
+          bottomRightLabel={
+            isVpMode && !shellModeActive
+              ? `${getApprovalModeLabel(approvalMode)} ${getApprovalModeCycleHint()}`
+              : undefined
+          }
+          bottomRightLabelColor={getApprovalModeIndicatorColor(approvalMode)}
+          isActive={
+            !isEmbeddedShellFocused &&
+            !uiState.isStatusLineDialogOpen &&
+            !uiState.dialogsVisible
+          }
+          renderLine={renderLineWithHighlighting}
+          mouseEnabled={
+            mouseInteractionsEnabled && focus && !uiState.dialogsVisible
+          }
+        />
+      </Box>
+      {!shouldFloatSuggestions && suggestionsNode && (
         <Box marginLeft={2} marginRight={2}>
-          <SuggestionsDisplay
-            suggestions={suggestionDisplayProps.suggestions}
-            activeIndex={suggestionDisplayProps.activeIndex}
-            isLoading={suggestionDisplayProps.isLoading}
-            width={suggestionsWidth}
-            scrollOffset={suggestionDisplayProps.scrollOffset}
-            userInput={buffer.text}
-            mode={
-              buffer.text.startsWith('/') &&
-              !reverseSearchActive &&
-              !commandSearchActive
-                ? 'slash'
-                : 'reverse'
-            }
-            expandedIndex={expandedSuggestionIndex}
-            mouseEnabled={mouseInteractionsEnabled}
-            activeCategory={
-              suggestionsFromExport ||
-              commandSearchActive ||
-              reverseSearchActive
-                ? undefined
-                : completion.activeCategory
-            }
-            availableCategories={
-              categoryTabsVisible ? completion.availableCategories : undefined
-            }
-            onHoverIndex={
-              suggestionsFromExport ? undefined : handleSuggestionHover
-            }
-            onSelectIndex={
-              suggestionsFromExport ? undefined : handleSuggestionSelect
-            }
-            onSelectCategory={
-              suggestionsFromExport ||
-              commandSearchActive ||
-              reverseSearchActive
-                ? undefined
-                : handleCategorySelect
-            }
-          />
+          {suggestionsNode}
         </Box>
       )}
       {/* Attachment hints - show when there are attachments and no suggestions visible */}

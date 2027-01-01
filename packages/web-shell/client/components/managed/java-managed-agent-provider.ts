@@ -16,6 +16,7 @@ import {
   projectJavaAgentItem,
 } from './java-managed-agent-event-projector';
 import { managedRequestId } from './managed-session-storage';
+import { recordExpiredDecisions } from './managed-response-guard';
 import {
   isManagedApprovalMode,
   MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH,
@@ -32,6 +33,7 @@ import { createPersonalWorkerBinding } from './compute-nodes/personal-worker-bin
 import { createWorkerGatewayClient } from './compute-nodes/worker-gateway-client';
 import type {
   ManagedAgentCommandOptions,
+  ManagedAgentOperationObserver,
   ManagedAgentPendingAction,
   ManagedAgentProvider,
   ManagedAgentRequestOptions,
@@ -55,6 +57,8 @@ export interface JavaManagedAgentProviderOptions
   enableWorkspaceBinding?: boolean;
   /** Opt in only when the server and workers support Managed Git reads. */
   enableWorkspaceGit?: boolean;
+  /** Standalone read discovery; takes precedence over enableWorkspaceGit without exposing credentials. */
+  discoverWorkspaceGit?: boolean;
   /** Set to false when targeting a server that does not mount session-turn-timings/query. Defaults to true. */
   enableTurnTimings?: boolean;
   /**
@@ -464,11 +468,34 @@ export function createJavaManagedAgentProvider(
   if (options.enableWorkspaceBinding && !options.productScope?.trim()) {
     throw new Error('Workspace binding requires an explicit productScope');
   }
+  async function followResponse(
+    sessionId: string,
+    accepted: JavaCommandOperation,
+    command: ManagedAgentRequestOptions & ManagedAgentOperationObserver,
+  ) {
+    command.onAccepted?.({ ...accepted, sessionId });
+    const result = await settleActionResponse(
+      client,
+      sessionId,
+      accepted,
+      command.signal,
+    );
+    command.onSettlement?.({ ...result, sessionId });
+    // Only completion proves delivery; preserve failure codes for ended Actions.
+    if (result.status !== 'completed') {
+      throw Object.assign(
+        new Error(
+          `Managed Agent approval answer ${result.status} (${result.failureCode ?? 'unknown'})`,
+        ),
+        { code: result.failureCode ?? 'unknown' },
+      );
+    }
+  }
   async function createWorkspaceSession(
     request: {
       agentId: string;
       modelId?: string;
-      reasoningEffort?: import('./managed-agent-provider').ManagedReasoningEffort;
+      reasoningEffort?: import('./managed-agent-provider').ManagedReasoningSelection;
       memoryStoreId?: string;
       workspaceId: string;
       cwdRelative: string;
@@ -537,7 +564,7 @@ export function createJavaManagedAgentProvider(
     return { sessionId: result.sessionId };
   }
   let contentSearchUnsupported = false;
-  return {
+  const provider: ManagedAgentProvider = {
     status: {
       getSummary: (query, request) =>
         client.getStatusSummary(query, request.signal),
@@ -1195,7 +1222,12 @@ export function createJavaManagedAgentProvider(
                     (effort) => !reasoningEffort(effort),
                   ) ||
                   new Set(item.reasoningEfforts).size !==
-                    item.reasoningEfforts.length)),
+                    item.reasoningEfforts.length)) ||
+              (item.reasoning !== undefined &&
+                (typeof item.reasoning?.canDisable !== 'boolean' ||
+                  typeof item.reasoning.toggleOnly !== 'boolean' ||
+                  (item.reasoning.defaultEffort !== undefined &&
+                    !reasoningEffort(item.reasoning.defaultEffort)))),
           ) ||
           new Set(result.models.map((item) => item.modelId)).size !==
             result.models.length
@@ -1208,11 +1240,18 @@ export function createJavaManagedAgentProvider(
             : {}),
           modelSelection: selection,
           models: result.models.map(
-            ({ modelId, label, contextWindowSize, reasoningEfforts }) => ({
+            ({
+              modelId,
+              label,
+              contextWindowSize,
+              reasoningEfforts,
+              reasoning,
+            }) => ({
               modelId,
               label,
               ...(contextWindowSize !== undefined ? { contextWindowSize } : {}),
               ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+              ...(reasoning !== undefined ? { reasoning } : {}),
             }),
           ),
         };
@@ -1273,6 +1312,15 @@ export function createJavaManagedAgentProvider(
       },
     },
     actions: {
+      responseScope: {
+        key: JSON.stringify([
+          normalizeProviderBaseUrl(options.baseUrl),
+          options.productScope?.trim() || null,
+        ]),
+        identity: options.productScope?.trim()
+          ? options.productScope
+          : Symbol(),
+      },
       async listPending(sessionId, request) {
         request.signal?.throwIfAborted();
         const actions = new Map<string, ManagedAgentPendingAction>();
@@ -1300,7 +1348,9 @@ export function createJavaManagedAgentProvider(
           );
         } while (cursor && !request.signal?.aborted);
         request.signal?.throwIfAborted();
-        return [...actions.values()];
+        const rows = [...actions.values()];
+        recordExpiredDecisions(provider, rows);
+        return rows;
       },
       async listPendingBatch(targets, { signal }) {
         signal?.throwIfAborted();
@@ -1334,7 +1384,12 @@ export function createJavaManagedAgentProvider(
           )
             break;
           const next: typeof pending = [];
-          for (const [i, result] of results.entries()) {
+          // Consume validated batch pages before any single fallback can suspend the loop.
+          const ordered = [...results.entries()].sort(
+            ([, left], [, right]) =>
+              Number('error' in left) - Number('error' in right),
+          );
+          for (const [i, result] of ordered) {
             const state = pending[i]!;
             const { target, cursors, actions } = state;
             const { sessionId } = target;
@@ -1358,7 +1413,9 @@ export function createJavaManagedAgentProvider(
                   actions,
                 );
                 if (nextCursor === undefined) {
-                  complete.set(sessionId, [...actions.values()]);
+                  const rows = [...actions.values()];
+                  recordExpiredDecisions(provider, rows);
+                  complete.set(sessionId, rows);
                   break;
                 }
                 target.cursor = nextCursor;
@@ -1404,36 +1461,21 @@ export function createJavaManagedAgentProvider(
         ) {
           throw new Error('Managed Agent action response identity mismatch');
         }
-        command.onAccepted?.({
-          ...accepted,
-          sessionId: accepted.sessionId ?? action.sessionId,
-        });
-        const result = await settleActionResponse(
-          client,
-          action.sessionId,
-          accepted,
+        await followResponse(action.sessionId, accepted, command);
+      },
+      async confirmResponse(sessionId, operationId, command) {
+        const operation = await client.queryOperation(
+          { sessionId, operationId },
           command.signal,
         );
-        command.onSettlement?.({
-          ...result,
-          sessionId: result.sessionId ?? action.sessionId,
-        });
-        // A cancelled or recovery-blocked operation did not apply the answer,
-        // so the card must stay rather than hide as if it had. The failure
-        // code rides the error so the hook can tell an ended Action (no
-        // retry can succeed) from a delivery failure worth retrying.
         if (
-          result.status === 'failed' ||
-          result.status === 'cancelled' ||
-          result.status === 'recovery_blocked'
-        ) {
-          throw Object.assign(
-            new Error(
-              `Managed Agent approval answer ${result.status} (${result.failureCode ?? 'unknown'})`,
-            ),
-            { code: result.failureCode ?? 'unknown' },
-          );
-        }
+          operation.operationId !== operationId ||
+          operation.type !== 'action_response' ||
+          (operation.sessionId !== undefined &&
+            operation.sessionId !== sessionId)
+        )
+          throw new Error('Managed Agent action response identity mismatch');
+        await followResponse(sessionId, operation, command);
       },
     },
     toolDetails: {
@@ -1559,6 +1601,9 @@ export function createJavaManagedAgentProvider(
                   page.capabilities?.workspaceDirectorySelection === true,
                 canImportLocalDirectory:
                   page.capabilities?.localDirectoryImport === true,
+                ...(page.capabilities?.workspaceRestore === true
+                  ? { canRestoreWorkspace: true }
+                  : {}),
                 supportsApprovalModeSelection:
                   page.capabilities?.approvalModeSelection === true,
                 ...(page.capabilities?.githubPrListCache === 1
@@ -1567,12 +1612,36 @@ export function createJavaManagedAgentProvider(
                 ...(page.capabilities?.githubPrCiPreview === 1
                   ? { githubPrCiPreview: true }
                   : {}),
+                ...(page.capabilities?.githubPrCiPreview === 1 &&
+                page.capabilities?.githubPrPreviewCache === 1
+                  ? { githubPrPreviewCache: true }
+                  : {}),
                 artifactLibrary:
                   page.capabilities?.workspaceArtifactLibrary === true,
+                workspaceOrder: page.capabilities?.workspaceOrder === true,
               };
             },
             async get(workspaceId, request) {
               return client.getWorkspace(workspaceId, request.signal);
+            },
+            listRemovedWorkspaces: (request, options) =>
+              client.listRemovedWorkspaces(request, options.signal),
+            restoreWorkspace: (request, options) =>
+              client.restoreWorkspace(request, options.signal),
+            renameWorkspace: (workspaceId, displayName) =>
+              client.renameWorkspace(workspaceId, displayName),
+            removeWorkspace: (workspaceId) =>
+              client.removeWorkspace(workspaceId),
+            async getOrder(request) {
+              const result = await client.getWorkspaceOrder(request.signal);
+              return result.workspaceIds;
+            },
+            async setOrder(workspaceIds, request) {
+              const result = await client.setWorkspaceOrder(
+                workspaceIds,
+                request.signal,
+              );
+              return result.workspaceIds;
             },
             createWorkspace: (request, command) =>
               client.createWorkspace(
@@ -1582,7 +1651,11 @@ export function createJavaManagedAgentProvider(
             directories: (request, command) =>
               client.workspaceDirectories(request, command.signal),
             getSessionOptions: (agentId, request) =>
-              client.getSessionOptions(agentId, request.signal),
+              client.getSessionOptions(
+                agentId,
+                request.signal,
+                request.workspaceId,
+              ),
             createEmpty: (
               {
                 agentId,
@@ -1642,18 +1715,30 @@ export function createJavaManagedAgentProvider(
           },
         }
       : {}),
-    ...(options.enableWorkspaceGit === true
+    ...(options.discoverWorkspaceGit === true
       ? {
-          workspaceGit: {
-            readWorkspaceGit: client.readWorkspaceGit.bind(client),
+          gitDiscovery: {
+            capabilities: client.workspaceGitCapabilities.bind(client),
+            previewWorkspaceGit: client.previewWorkspaceGit.bind(client),
+            mutateWorkspaceGit: client.mutateWorkspaceGit.bind(client),
             inspectWorkspaceGit: client.inspectWorkspaceGit.bind(client),
-            getWorkspaceGitHubCredentialStatus:
-              client.getWorkspaceGitHubCredentialStatus.bind(client),
-            setWorkspaceGitHubCredential:
-              client.setWorkspaceGitHubCredential.bind(client),
+            readWorkspaceGit: client.readWorkspaceGit.bind(client),
           },
         }
-      : {}),
+      : options.enableWorkspaceGit === true
+        ? {
+            workspaceGit: {
+              previewWorkspaceGit: client.previewWorkspaceGit.bind(client),
+              mutateWorkspaceGit: client.mutateWorkspaceGit.bind(client),
+              readWorkspaceGit: client.readWorkspaceGit.bind(client),
+              inspectWorkspaceGit: client.inspectWorkspaceGit.bind(client),
+              getWorkspaceGitHubCredentialStatus:
+                client.getWorkspaceGitHubCredentialStatus.bind(client),
+              setWorkspaceGitHubCredential:
+                client.setWorkspaceGitHubCredential.bind(client),
+            },
+          }
+        : {}),
     githubPrs: {
       preview: {
         list: (request, signal) => client.previewPrs(request, signal),
@@ -1915,9 +2000,13 @@ export function createJavaManagedAgentProvider(
       }
     },
     async getSession(sessionId, request) {
-      return toSessionSummary(
-        await client.getSession(sessionId, request.signal),
-      );
+      const session = await client.getSession(sessionId, request.signal);
+      const summary = toSessionSummary(session);
+      const workerEnvironment = session.environment?.workerEnvironment;
+      if (workerEnvironment) {
+        summary.workerEnvironment = workerEnvironment;
+      }
+      return summary;
     },
     async getTranscript(sessionId, request) {
       const transcript = await client.getTranscript(
@@ -2040,6 +2129,7 @@ export function createJavaManagedAgentProvider(
       }
     },
   };
+  return provider;
 }
 
 function toSessionSummary(
@@ -2213,21 +2303,22 @@ function reasoningEffort(
 function modelSelection(value: unknown): ManagedModelSelection | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const data = value as Record<string, unknown>;
+  const effort = data['reasoningEffort'];
   if (
     !Number.isSafeInteger(data['revision']) ||
     Number(data['revision']) < 0 ||
     (data['modelId'] !== undefined && !modelId(data['modelId'])) ||
     (Number(data['revision']) > 0 && data['modelId'] === undefined) ||
-    (data['reasoningEffort'] !== undefined &&
-      (!reasoningEffort(data['reasoningEffort']) ||
+    (effort !== undefined &&
+      ((effort !== 'none' && !reasoningEffort(effort)) ||
         data['modelId'] === undefined))
   )
     return undefined;
   return {
     revision: Number(data['revision']),
     ...(modelId(data['modelId']) ? { modelId: data['modelId'] } : {}),
-    ...(reasoningEffort(data['reasoningEffort'])
-      ? { reasoningEffort: data['reasoningEffort'] }
+    ...(effort === 'none' || reasoningEffort(effort)
+      ? { reasoningEffort: effort }
       : {}),
   };
 }
@@ -2342,7 +2433,7 @@ function collectPendingPage(
       ) ||
       !Number.isFinite(action.createdAt) ||
       !Number.isFinite(action.expiresAt) ||
-      !Number.isFinite(action.inputRevision) ||
+      !Number.isSafeInteger(action.inputRevision) ||
       !isNonBlankString(action.functionCallId) ||
       !isNonBlankString(action.policyRevision) ||
       !isNonBlankString(action.toolName) ||

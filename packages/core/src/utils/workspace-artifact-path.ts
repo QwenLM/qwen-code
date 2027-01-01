@@ -28,7 +28,7 @@ function normalizeForComparison(value: string): string {
     : value;
 }
 
-function isLinkedWorktreeOfBase(
+export function isLinkedWorktreeOfBase(
   candidateWorktreeDir: string,
   candidateBaseDir: string,
 ): boolean {

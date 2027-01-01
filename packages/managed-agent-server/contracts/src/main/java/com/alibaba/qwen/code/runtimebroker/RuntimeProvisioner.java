@@ -153,6 +153,18 @@ public interface RuntimeProvisioner extends AutoCloseable {
         return binding != null && supportsKind(binding.getRequest().getProvisionerKind()) && supportsDrainedStop();
     }
 
+    /** Return a PID only for an exact, verified local registration. */
+    public default Long registeredLocalPid(String requestId, String handleJson) {
+        return null;
+    }
+
+    public default void trimIdleWorker(RuntimeBindingRecord released) { }
+
+    /** Read-only recovery. A null receipt still requires the full acknowledgement and stop sequence. */
+    default CompletionStage<RuntimeDrainReceipt> recoverDrainReceipt(RuntimeBindingRecord binding) {
+        return CompletableFuture.completedFuture(null);
+    }
+
     public default CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
         return CompletableFuture.failedFuture(new RuntimeBrokerException(409,
                 "workspace_close_identity_unverified", "Durable worker stop is unavailable.", false));

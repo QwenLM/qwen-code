@@ -58,6 +58,29 @@ export function findNextEnabledIndex(
   return from;
 }
 
+/**
+ * Clamped counterpart of `findNextEnabledIndex` for mouse-wheel scrolling:
+ * moves one step in `direction`, skipping disabled rows, and stops at the
+ * first/last enabled row instead of wrapping around.
+ */
+export function findNextEnabledIndexClamped(
+  items: readonly unknown[],
+  from: number,
+  direction: 'up' | 'down',
+): number {
+  const len = items.length;
+  if (len === 0) return from;
+
+  const step = direction === 'down' ? 1 : -1;
+  for (let i = from + step; i >= 0 && i < len; i += step) {
+    const row = items[i] as { disabled?: boolean } | undefined;
+    if (!row?.disabled) {
+      return i;
+    }
+  }
+  return from;
+}
+
 /** Parity of `getScrollOffsetForIndex` in shared/BaseSelectionList.tsx. */
 export function getSelectionScrollOffset(
   activeIndex: number,

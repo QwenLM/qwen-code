@@ -46,12 +46,21 @@ import {
   projectTerminalBackgroundAgentTool,
   resolveToolCallName,
 } from './toolClassification.js';
-import { parseTodoItemsFromEntries } from '../utils/todos.js';
+import {
+  isTodoWriteToolName,
+  parseTodoItemsFromEntries,
+} from '../utils/todos.js';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import {
   parseContextCompressionMeta,
   type ContextCompressionMeta,
 } from '../utils/contextCompression.js';
+import {
+  parseModelChangeDividerData,
+  parseReasoningEffortChangeDividerData,
+  type ModelChangeDividerData,
+  type ReasoningEffortChangeDividerData,
+} from '../utils/timeline-dividers.js';
 
 interface PermissionToolInfo {
   title?: string;
@@ -82,6 +91,7 @@ interface TranscriptMessageOptions {
   labels?: TranscriptMessageLabels;
   includeSourceIdentity?: boolean;
   safeToolProjection?: boolean;
+  assumePriorConversation?: boolean;
 }
 
 interface BackgroundAgentTaskUpdate {
@@ -473,6 +483,11 @@ type AssistantSystemNotice =
       data: Record<string, unknown> | undefined;
     }
   | { source: 'vision_bridge_notice'; data: unknown }
+  | { source: 'model_change'; data: ModelChangeDividerData }
+  | {
+      source: 'reasoning_effort_change';
+      data: ReasoningEffortChangeDividerData;
+    }
   | {
       source: 'context_compression';
       notice: ContextCompressionMeta | undefined;
@@ -493,6 +508,20 @@ function classifyAssistantSystemNotice(
   const meta = getRecord(block.meta);
   if (meta?.['source'] === 'vision_bridge_notice') {
     return { source: 'vision_bridge_notice', data: meta['visionBridgeNotice'] };
+  }
+  if (meta?.['source'] === 'model_change') {
+    const modelChange = parseModelChangeDividerData(meta['modelChange']);
+    if (modelChange) {
+      return { source: 'model_change', data: modelChange };
+    }
+  }
+  if (meta?.['source'] === 'reasoning_effort_change') {
+    const effortChange = parseReasoningEffortChangeDividerData(
+      meta['reasoningEffortChange'],
+    );
+    if (effortChange) {
+      return { source: 'reasoning_effort_change', data: effortChange };
+    }
   }
   const noticePayload = meta?.['contextCompressionNotice'];
   const notice = parseContextCompressionMeta(noticePayload);
@@ -577,6 +606,10 @@ export function transcriptBlocksToDaemonMessages(
   // parentToolCallId; unparented blocks are rendered as top-level transcript.
   const toolsByCallId = new Map<string, DaemonMessageToolCall>();
   const serverStartTimes = new Map<string, number>();
+  const executionTimes = new Map<
+    string,
+    Pick<DaemonToolTranscriptBlock, 'startedAt' | 'completedAt' | 'durationMs'>
+  >();
   const permissionToolInfoByCallId = new Map<string, PermissionToolInfo>();
   const {
     agentUpdates: backgroundAgentTaskUpdates,
@@ -591,6 +624,65 @@ export function transcriptBlocksToDaemonMessages(
   // message instead of being appended to text that appeared before the tool.
   let needsNewContentMessage = false;
   let previousPromptId: string | undefined;
+  let hasConversationContent = options.assumePriorConversation === true;
+  let lastKnownModelId: string | undefined;
+  let lastKnownModelLabel: string | undefined;
+  const pushModelChangeDivider = (
+    blockId: string,
+    text: string,
+    change: ModelChangeDividerData,
+    timestamp: number,
+    legacyTextDerived = false,
+  ) => {
+    const previousModelId = change.previousModelId ?? lastKnownModelId;
+    const previousModelLabel =
+      change.previousModelLabel ??
+      (previousModelId && previousModelId === lastKnownModelId
+        ? lastKnownModelLabel
+        : undefined);
+    const changed =
+      previousModelId !== undefined
+        ? previousModelId !== change.modelId
+        : legacyTextDerived;
+    lastKnownModelId = change.modelId;
+    lastKnownModelLabel = change.modelLabel;
+    if (!hasConversationContent || !changed) return;
+    messages.push({
+      id: blockId,
+      role: 'system',
+      content: text,
+      variant: 'info',
+      source: 'model_change',
+      data: {
+        ...change,
+        ...(previousModelId ? { previousModelId } : {}),
+        ...(previousModelLabel ? { previousModelLabel } : {}),
+      },
+      timestamp,
+      sourceBlockIds: [blockId],
+    });
+    needsNewContentMessage = true;
+  };
+  const pushReasoningEffortDivider = (
+    blockId: string,
+    text: string,
+    change: ReasoningEffortChangeDividerData,
+    timestamp: number,
+  ) => {
+    if (!hasConversationContent) return;
+    if (change.previous && change.previous === change.next) return;
+    messages.push({
+      id: blockId,
+      role: 'system',
+      content: text,
+      variant: 'info',
+      source: 'reasoning_effort_change',
+      data: change,
+      timestamp,
+      sourceBlockIds: [blockId],
+    });
+    needsNewContentMessage = true;
+  };
   const backgroundTurns = new Map<string, DaemonBackgroundTurn>();
   const shellLaunchByTaskId = new Map<
     string,
@@ -743,10 +835,9 @@ export function transcriptBlocksToDaemonMessages(
       const awaitingProcessing =
         !displayOnly && (lastConsumedTaskIndex.get(taskId ?? '') ?? -1) <= i;
       if (
-        !displayOnly &&
-        (!awaitingProcessing ||
-          (task?.['kind'] === 'agent' &&
-            loadedToolIds.has(getString(task, 'toolUseId') ?? '')))
+        (!displayOnly && !awaitingProcessing) ||
+        (task?.['kind'] === 'agent' &&
+          loadedToolIds.has(getString(task, 'toolUseId') ?? ''))
       )
         continue;
       messages.push({
@@ -864,6 +955,7 @@ export function transcriptBlocksToDaemonMessages(
         }
         if (files && files.length > 0) msg.files = files;
         messages.push(msg);
+        hasConversationContent = true;
         if (!agentMessage && !backgroundTurn) pendingQuestions.clear();
         break;
       }
@@ -903,6 +995,24 @@ export function transcriptBlocksToDaemonMessages(
             ...(notice.data !== undefined ? { data: notice.data } : {}),
             timestamp: blockTime,
           });
+          break;
+        }
+        if (notice?.source === 'model_change') {
+          pushModelChangeDivider(
+            block.id,
+            textBlock.text,
+            notice.data,
+            blockTime,
+          );
+          break;
+        }
+        if (notice?.source === 'reasoning_effort_change') {
+          pushReasoningEffortDivider(
+            block.id,
+            textBlock.text,
+            notice.data,
+            blockTime,
+          );
           break;
         }
         if (notice?.source === 'context_compression') {
@@ -975,12 +1085,14 @@ export function transcriptBlocksToDaemonMessages(
               : {}),
             ...(textBlock.usage ? { usage: textBlock.usage } : {}),
           });
+          hasConversationContent = true;
           currentAssistantIdx = null;
           currentThinkingIdx = null;
           needsNewContentMessage = true;
           break;
         }
         if (!textBlock.text && !textBlock.usage) break;
+        hasConversationContent = true;
 
         const parentSubAgent = parentToolCallId
           ? toolsByCallId.get(parentToolCallId)
@@ -1139,6 +1251,7 @@ export function transcriptBlocksToDaemonMessages(
       }
 
       case 'thought': {
+        hasConversationContent = true;
         const textBlock = block as DaemonTextTranscriptBlock;
         const { parentToolCallId } = textBlock;
         const parentSubAgent = parentToolCallId
@@ -1187,6 +1300,7 @@ export function transcriptBlocksToDaemonMessages(
       }
 
       case 'tool': {
+        hasConversationContent = true;
         const toolBlock = block as DaemonToolTranscriptBlock;
         if (
           toolBlock.toolName === 'ask_user_question_async' &&
@@ -1196,8 +1310,14 @@ export function transcriptBlocksToDaemonMessages(
         ) {
           pendingQuestions.add(toolBlock.toolCallId);
         }
+        const prior = executionTimes.get(toolBlock.toolCallId);
+        const timing = {
+          startedAt: validTime(toolBlock.startedAt) ?? prior?.startedAt,
+          completedAt: prior?.completedAt ?? validTime(toolBlock.completedAt),
+          durationMs: validTime(toolBlock.durationMs) ?? prior?.durationMs,
+        };
         const projectedToolCall = daemonToolBlockToToolCall(
-          toolBlock,
+          prior ? { ...toolBlock, ...timing } : toolBlock,
           safeToolProjection,
         );
         const backgroundAgentUpdate = backgroundAgentTaskUpdates.get(
@@ -1209,6 +1329,9 @@ export function transcriptBlocksToDaemonMessages(
           backgroundAgentUpdate?.endTime,
           safeToolProjection,
         );
+        if (!usesSeparateClock(toolCall, toolBlock)) {
+          executionTimes.set(toolCall.callId, timing);
+        }
         if (toolBlock.serverTimestamp !== undefined) {
           serverStartTimes.set(toolCall.callId, toolBlock.serverTimestamp);
         }
@@ -1252,6 +1375,7 @@ export function transcriptBlocksToDaemonMessages(
       }
 
       case 'shell': {
+        hasConversationContent = true;
         const shellBlock = block as DaemonShellTranscriptBlock;
         const lastMsg = messages[messages.length - 1];
         if (lastMsg && lastMsg.role === 'tool_group') {
@@ -1306,6 +1430,7 @@ export function transcriptBlocksToDaemonMessages(
       }
 
       case 'user_shell': {
+        hasConversationContent = true;
         const shellBlock = block as DaemonUserShellTranscriptBlock;
         messages.push({
           id: block.id,
@@ -1349,6 +1474,7 @@ export function transcriptBlocksToDaemonMessages(
       }
 
       case 'permission': {
+        hasConversationContent = true;
         const permBlock = block as DaemonPermissionTranscriptBlock;
         rememberPermissionToolInfo(
           permBlock,
@@ -1464,9 +1590,54 @@ export function transcriptBlocksToDaemonMessages(
             ? options.labels.branchSuccess(branchDisplayName)
             : statusBlock.text;
         if (statusBlock.source !== 'stop_hook_notice') {
+          if (
+            statusBlock.kind === 'status' &&
+            (statusBlock.source === 'model_change' ||
+              (statusBlock.source === undefined &&
+                isIgnoredWebShellStatus(text)))
+          ) {
+            const structuredModelChange = parseModelChangeDividerData(
+              statusBlock.data,
+            );
+            const parsedModelChange =
+              structuredModelChange ??
+              (text.startsWith('Model switched: ')
+                ? parseModelChangeDividerData({
+                    modelId: text.slice('Model switched: '.length),
+                  })
+                : undefined);
+            if (parsedModelChange) {
+              pushModelChangeDivider(
+                block.id,
+                text,
+                parsedModelChange,
+                blockTime,
+                structuredModelChange === undefined,
+              );
+            }
+            break;
+          }
+          if (
+            statusBlock.kind === 'status' &&
+            statusBlock.source === 'reasoning_effort_change'
+          ) {
+            const parsedEffortChange = parseReasoningEffortChangeDividerData(
+              statusBlock.data,
+            );
+            if (parsedEffortChange) {
+              pushReasoningEffortDivider(
+                block.id,
+                text,
+                parsedEffortChange,
+                blockTime,
+              );
+            }
+            break;
+          }
           if (isIgnoredWebShellStatus(text)) break;
           const todos = parsePlanTodos(text);
           if (todos) {
+            hasConversationContent = true;
             messages.push({
               id: block.id,
               role: 'plan',
@@ -1557,15 +1728,18 @@ export function transcriptBlocksToDaemonMessages(
     if (!Array.isArray(tool.args?.questions) && permissionInfo?.args) {
       tool.args = permissionInfo.args;
     }
-    if (
-      (isSubAgentToolCall(tool) ||
-        /^(shell|bash|run_shell_command|execute_command)$/i.test(
-          tool.toolName,
-        )) &&
-      isActiveToolStatus(tool.status) &&
-      tool.endTime === undefined
-    ) {
-      tool.startTime = serverStartTimes.get(tool.callId) ?? tool.startTime;
+    if (isActiveToolStatus(tool.status) && tool.endTime === undefined) {
+      const agent = isSubAgentToolCall(tool);
+      const shell = /^(shell|bash|run_shell_command|execute_command)$/i.test(
+        tool.toolName,
+      );
+      const start = agent
+        ? undefined
+        : executionTimes.get(tool.callId)?.startedAt;
+      tool.startTime =
+        start ??
+        (agent || shell ? serverStartTimes.get(tool.callId) : undefined) ??
+        tool.startTime;
     }
   }
 
@@ -1827,7 +2001,14 @@ function mergeToolCall(
     ...(source.sourceBlockIds ?? []),
   );
   target.content = source.content ?? target.content;
-  target.endTime = source.endTime ?? target.endTime;
+  if (source.durationMs !== undefined || source.startTime === undefined) {
+    target.durationMs = source.durationMs;
+    target.startTime = source.startTime;
+    target.endTime = source.endTime;
+  } else {
+    target.endTime = source.endTime ?? target.endTime;
+  }
+  target.snapshotTime = source.snapshotTime ?? target.snapshotTime;
   target.answerTimestamp = source.answerTimestamp ?? target.answerTimestamp;
   target.wasCancelled = source.wasCancelled ?? target.wasCancelled;
   if (options.replaceRawOutput !== false) {
@@ -1887,6 +2068,47 @@ function getString(
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
+function usesSeparateClock(
+  tool: DaemonMessageToolCall,
+  block: DaemonToolTranscriptBlock,
+) {
+  return (
+    isSubAgentToolCall(tool) ||
+    isAskUserQuestionToolName(tool.toolName) ||
+    tool.toolName === 'ask_user_question_async' ||
+    block.background === true ||
+    tool.executionMode === 'background' ||
+    backgroundShellTaskId(tool) !== undefined
+  );
+}
+
+function validTime(value?: number): number | undefined {
+  return value !== undefined && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+function terminalToolTiming(block: DaemonToolTranscriptBlock) {
+  const start = validTime(block.startedAt);
+  const end = validTime(block.completedAt);
+  const durationMs =
+    validTime(block.durationMs) ??
+    (start !== undefined && end !== undefined && end >= start
+      ? end - start
+      : undefined);
+  // A lone start makes elapsed formatters count until now, even on replay.
+  if (durationMs === undefined) return { startTime: undefined, endTime: end };
+  if (start !== undefined && Number.isFinite(start + durationMs)) {
+    return { startTime: start, endTime: start + durationMs, durationMs };
+  }
+  return {
+    startTime:
+      end !== undefined && end >= durationMs ? end - durationMs : undefined,
+    endTime: end,
+    durationMs,
+  };
+}
+
 export function daemonToolBlockToToolCall(
   block: DaemonToolTranscriptBlock,
   safeToolProjection: boolean,
@@ -1927,7 +2149,7 @@ export function daemonToolBlockToToolCall(
           : block.serverTimestamp))
       : undefined;
 
-  return {
+  const tool: DaemonMessageToolCall = {
     callId: block.toolCallId,
     generatedUiToolCallId: block.toolCallId,
     toolName,
@@ -1945,18 +2167,34 @@ export function daemonToolBlockToToolCall(
       : undefined,
     subagentSessionReady: block.subagentSessionReady,
     parentToolCallId: block.parentToolCallId,
+    ...(block.parentToolCallId ? { subToolTimestamp: block.createdAt } : {}),
     // Replay rebuilds the AgentTool block's identity from its persisted
     // `task_execution` display; a live sub-content frame that already adopted
     // a path via `appendSubContent` keeps first-wins there.
     ...(block.agent ? { agentPath: block.agent.agentName } : {}),
-    startTime: block.createdAt,
-    endTime:
-      isComplete && !forceBackgroundPending ? block.updatedAt : undefined,
     ...(answerTimestamp !== undefined ? { answerTimestamp } : {}),
     ...(isCancelledStatus(block.status) ? { wasCancelled: true } : {}),
     ...(content ? { content } : {}),
     sourceBlockIds: [block.id],
   };
+  const separateClock = usesSeparateClock(tool, block);
+  if (!separateClock || isTodoWriteToolName(toolName)) {
+    tool.snapshotTime =
+      validTime(block.completedAt) ??
+      validTime(block.serverTimestamp) ??
+      block.updatedAt;
+  }
+  if (separateClock) {
+    tool.startTime = block.createdAt;
+    tool.endTime =
+      isComplete && !forceBackgroundPending ? block.updatedAt : undefined;
+  } else if (isComplete) {
+    Object.assign(tool, terminalToolTiming(block));
+  } else {
+    tool.startTime = validTime(block.startedAt) ?? block.clientReceivedAt;
+    tool.endTime = undefined;
+  }
+  return tool;
 }
 
 function getToolArgs(

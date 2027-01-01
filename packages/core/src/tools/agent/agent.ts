@@ -123,7 +123,7 @@ import {
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { PermissionMode } from '../../hooks/types.js';
 import { resolveInteractionMode } from '../../core/prompts.js';
-import { checkOneShotLaunch } from './one-shot-launch.js';
+import { checkLaunch, isPlanExploreAgent } from './launch-check.js';
 import { approvalModeToPermissionMode } from '../../hooks/permission-mode.js';
 import { applySubagentStartHook } from '../../agents/subagent-start-hook.js';
 import {
@@ -145,16 +145,16 @@ import {
 } from '../../hooks/stopHookCap.js';
 import { hasEnabledHostHooks } from '../../hooks/sessionHooksManager.js';
 import { toModelVisibleSubagentResult } from '../../agents/subagent-result.js';
+import { ApprovalMode } from '../../config/approval-mode.js';
+import { deriveApprovalModeConfig } from '../../config/config-approval-mode.js';
 import {
-  ApprovalMode,
   deriveConfig,
-  deriveApprovalModeConfig,
   deriveWorktreeConfig,
   installSessionWorkflowRevisionWriteThrough,
-  normalizeMaxSubagentDepth,
   validateMaxSessionTurns,
-  type Config,
-} from '../../config/config.js';
+} from '../../config/config-derive.js';
+import { normalizeMaxSubagentDepth } from '../../config/subagent-limits.js';
+import type { Config } from '../../config/config.js';
 import { isTeammate } from '../../agents/team/identity.js';
 import type { TeamManager } from '../../agents/team/TeamManager.js';
 import { isSubagentLikeExecutionContext } from '../../agents/runtime/subagent-plan-tool-policy.js';
@@ -728,7 +728,7 @@ export function stampBackgroundPromptPolicy(
 // `updateDescriptionAndSchema()` rebuilds from it after — define it once so
 // the cold-start copy cannot drift away from the tested, assembled one.
 const AGENT_DESCRIPTION_FIRST_LINE =
-  'Delegate complex, independent work to specialized agents for explicit parallel requests or broad codebase research that clearly needs more than 3 searches.';
+  'Delegate substantial independent tasks, parallel checks or reviews to specialized agents; use for broad codebase research needing more than 3 searches.';
 
 /** AgentTool's own char budget; the scheduler truncates past it tail-first. */
 const AGENT_TOOL_MAX_OUTPUT_CHARS = 32_000;
@@ -1665,7 +1665,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
   private callId?: string;
   private executionBackend?: 'container';
   private attributedDurationMs?: number;
-  private checkedLaunch?: ReturnType<typeof checkOneShotLaunch>;
+  /** What the permission check read, so that this runs. */
+  private checkedLaunch?: ReturnType<typeof checkLaunch>;
 
   constructor(
     private readonly config: Config,
@@ -2048,12 +2049,46 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
     if (resolveInteractionMode(this.config) !== 'headless') return 'ask';
-    this.checkedLaunch = checkOneShotLaunch(
+    return (await this.launchEffects()).length ? 'ask' : 'allow';
+  }
+
+  async isReadOnlyForPlan(): Promise<boolean> {
+    if (
+      this.params.subagent_type?.toLowerCase() !== 'explore' ||
+      this.params.name
+    ) {
+      return false;
+    }
+    // A custom definition can shadow Explore. Check the same launch that
+    // execute() will use, including worktrees, hooks and external processes.
+    try {
+      if ((await this.launchEffects()).length) return false;
+      const agent = await this.checkedLaunch?.agent;
+      return !!agent && isPlanExploreAgent(this.config, agent);
+    } catch {
+      // A failed definition or backend lookup cannot establish a safe launch.
+      return false;
+    }
+  }
+
+  override async getConfirmationDetails(signal: AbortSignal) {
+    const details = await super.getConfirmationDetails(signal);
+    const effects = await this.launchEffects();
+    if (details.type === 'info' && effects.length) {
+      details.autoEditAsks = true;
+      details.renderPromptAsPlainText = true;
+      details.prompt += `\n\n${effects.join(' ')}`;
+    }
+    return details;
+  }
+
+  private launchEffects(): Promise<string[]> {
+    this.checkedLaunch ??= checkLaunch(
       this.params,
       this.getLaunchTeam(),
       this.subagentManager,
     );
-    return this.checkedLaunch.permission;
+    return this.checkedLaunch.effects;
   }
 
   /**
@@ -2825,7 +2860,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     // sub-agent's `name` falls through to the normal path.
     const team = this.getLaunchTeam();
     if (this.checkedLaunch && this.checkedLaunch.team !== team) {
-      return this.buildTeamChangedResult();
+      // Another team can select another definition, so check that one.
+      this.checkedLaunch = undefined;
+      if ((await this.launchEffects()).length) {
+        return this.buildTeamChangedResult();
+      }
     }
     if (team && this.params.name) {
       if (this.params.model !== undefined) {

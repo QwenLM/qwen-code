@@ -46,11 +46,11 @@ import type {
   AgentHooks,
 } from '../agents/runtime/agent-events.js';
 import type { Config, MCPServerConfig } from '../config/config.js';
+import { APPROVAL_MODES } from '../config/approval-mode.js';
 import {
-  APPROVAL_MODES,
   createAgentRulesGetter,
   deriveConfig,
-} from '../config/config.js';
+} from '../config/config-derive.js';
 import { exposeAgentMcpServers } from '../config/config-agent-mcp.js';
 import type { HookDefinition, HookEventName } from '../hooks/types.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
@@ -72,7 +72,10 @@ import {
   type ResolvedModelId,
 } from '../utils/modelId.js';
 const debugLogger = createDebugLogger('SUBAGENT_MANAGER');
-import { BuiltinAgentRegistry } from './builtin-agents.js';
+import {
+  BuiltinAgentRegistry,
+  DEFAULT_BUILTIN_SUBAGENT_TYPE,
+} from './builtin-agents.js';
 import {
   COLOR_VALUES,
   isColor,
@@ -1171,6 +1174,18 @@ export class SubagentManager {
           ]),
         ),
       };
+
+      if (
+        config.level === 'builtin' &&
+        config.name === DEFAULT_BUILTIN_SUBAGENT_TYPE &&
+        !config.tools?.length &&
+        options?.toolConfigOverride === undefined &&
+        promptConfig.initialMessages === undefined &&
+        !toolConfig.disallowedTools?.includes(ToolNames.TOOL_SEARCH) &&
+        !toolConfig.disallowedTools?.includes(ToolNames.TOOL_CALL)
+      ) {
+        toolConfig.deferMcpTools = true;
+      }
 
       // When the model selector specifies a different provider, or the
       // caller asked for a per-agent reasoning effort, build a dedicated

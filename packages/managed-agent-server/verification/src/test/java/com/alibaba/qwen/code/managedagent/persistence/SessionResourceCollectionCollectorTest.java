@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract;
+import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.OperationKind;
@@ -30,6 +31,7 @@ import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -590,6 +592,27 @@ public class SessionResourceCollectionCollectorTest extends ToolPublicationReten
         assertThat(collector.runOnce()).isTrue();
         assertThat(rows().getFirst().get("state")).isEqualTo("COLLECTED");
         assertThat(ledger().get("gc_blocker")).isNull();
+    }
+
+    @Test
+    void anOpenDelegationHoldsCollectionLikeAChildStart() {
+        initSession();
+        head(session);
+        publish("segment", CONTENT, new byte[64]);
+        retire();
+        JdbcSessionDelegationStore.recordTarget(jdbc, tenant, new DelegationOrigin(session, "run-1", Set.of()),
+                "actor", "target", "turn");
+        jdbc.update("UPDATE ma_operation SET available_at = 0 WHERE tenant_id = ? AND session_id = ?", tenant, session);
+        var collector = collector(true, Duration.ZERO);
+        assertThat(collector.runOnce()).isFalse();
+        assertThat(ledger().get("gc_blocker")).isEqualTo("child_start_unresolved");
+
+        var delegations = new JdbcSessionDelegationStore(jdbc);
+        delegations.finish(delegations.claim(tenant, session, "run-1", "relay", 1_000), "relay", "orphaned");
+        jdbc.update("UPDATE ma_operation SET available_at = 0"
+                + " WHERE operation_kind = 'SESSION_RESOURCE_GC' AND tenant_id = ? AND session_id = ?", tenant, session);
+        assertThat(collector.runOnce()).isTrue();
+        assertThat(rows().getFirst().get("state")).isEqualTo("COLLECTED");
     }
 
     @Test
