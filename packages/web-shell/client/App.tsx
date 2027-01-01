@@ -322,6 +322,7 @@ import { useSidebarCreations } from './components/sidebar/PendingSessions';
 import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
 import { renderSessionStackHeaderEntry } from './components/SessionStackHeaderEntry';
 import {
+  canDispatchStackSync,
   dispatchRetarget,
   SessionRetargetBar,
   useStackSyncFollowUp,
@@ -4084,6 +4085,9 @@ export function App({
   >(null);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [forceMobileDrawer, setForceMobileDrawer] = useState(false);
+  const [retargetSentKeys, setRetargetSentKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const closeMobileDrawer = useCallback(() => {
     setMobileDrawerOpen(false);
     setForceMobileDrawer(false);
@@ -13293,7 +13297,11 @@ export function App({
       workspace.client,
     ],
   );
-  const sendStackSyncFollowUp = useStackSyncFollowUp(runSendCommand, t);
+  const canSync = () =>
+    canDispatchStackSync(connectionRef.current, connection) &&
+    !sessionWriteBlockedRef.current &&
+    !isGoalGateBlocked();
+  const sendStackSync = useStackSyncFollowUp(runSendCommand, t, canSync);
   const notifyControlledSplitClose = useCallback(() => {
     if (externalSplitControlled) {
       onSplitSessionIdsChangeRef.current?.([]);
@@ -16450,7 +16458,7 @@ export function App({
           onPromptAdmitted,
           submittedPrompt,
           extraBlocks,
-          ...(link ? [link] : []),
+          ...(link ? ([link] as const) : []),
         );
         if (result !== false) {
           clearFollowup();
@@ -27594,6 +27602,7 @@ export function App({
   });
   const {
     activeSession: activeHeaderPrSession,
+    retargetSession,
     headerSession: headerPrSession,
     openable: headerPrOpenable,
   } = useHeaderPrSession({
@@ -30702,7 +30711,7 @@ export function App({
                                   connection.capabilities?.features,
                                 onRefreshPr: headerPrRefreshAction,
                                 prDetails,
-                                onSendSyncFollowUp: sendStackSyncFollowUp,
+                                onSendSyncFollowUp: sendStackSync,
                               },
                             )
                       }
@@ -30827,7 +30836,7 @@ export function App({
                                     connection.capabilities?.features,
                                   onRefreshPr: headerPrRefreshAction,
                                   prDetails,
-                                  onSendSyncFollowUp: sendStackSyncFollowUp,
+                                  onSendSyncFollowUp: sendStackSync,
                                 },
                               )
                             )
@@ -30863,29 +30872,37 @@ export function App({
                   !(artifactPanelOpen && useFloatingArtifactPanel)) && (
                   <>
                     <DaemonConnectionBanner />
-                    {activeHeaderPrSession && !sessionWriteBlocked &&
-                      !sidebarSwitchingSessionId && !showMissingSessionState &&
-                      connection.sessionContext?.kind !== 'standalone' &&
+                    {retargetSession && !sessionWriteBlocked && !sidebarSwitchingSessionId &&
+                      !showMissingSessionState && connection.sessionContext?.kind !== 'standalone' &&
                       connection.status === 'connected' && !connection.runtimeStopped && (
                       <SessionRetargetBar
-                        client={workspace.client}
-                        session={activeHeaderPrSession}
-                        queuedPrompts={queuedPrompts}
-                        onSendSyncFollowUp={async (id, prompt, onAdmitted) => {
-                          const current = connectionRef.current;
-                          if (current.sessionId !== id || current.workspaceCwd !== connection.workspaceCwd ||
-                            current.status !== 'connected' || current.runtimeStopped ||
-                            sessionWriteBlockedRef.current || isGoalGateBlocked()) {
-                            throw new Error(t('sidebar.stackSync.refused'));
-                          }
-                          const busy = streamingStateRef.current !== 'idle' || sessionHasActivePromptRef.current;
-                          if (busy && (prepareSubmitRef.current || onSubmitBeforeRef.current)) throw new Error(t('queue.commandBlocked'));
-                          return dispatchRetarget(t('sidebar.stackSync.refused'),
-                            busy ? () => enqueuePrompt(prompt, undefined, undefined, undefined, () => {}, undefined, prompt, onAdmitted) : undefined,
-                            (admit) => sendPrompt(prompt, undefined, undefined, {
-                              ownerRef: { current: sessionOwnerGuard.capture() }, suppressInputHistory: true, onAdmitted: admit,
-                            }));
-                        }}
+                        client={workspace.client} session={retargetSession} queuedPrompts={queuedPrompts}
+                        sentKeys={retargetSentKeys}
+                        onSentChange={(key, sent) =>
+                          setRetargetSentKeys((previous) => {
+                            if (previous.has(key) === sent) return previous;
+                            const next = new Set(previous);
+                            if (sent) next.add(key);
+                            else next.delete(key);
+                            return next;
+                          })
+                        }
+                        onSendSyncFollowUp={(id, prompt, onAdmitted, onRemoved) =>
+                          dispatchRetarget({
+                            t, id, workspaceCwd: connection.workspaceCwd, current: connectionRef.current,
+                            blocked: !canSync(),
+                            busy: streamingStateRef.current !== 'idle' || sessionHasActivePromptRef.current,
+                            queueBlocked: Boolean(onSubmitBeforeRef.current),
+                            enqueue: () => rawEnqueuePrompt(prompt, undefined, undefined, undefined,
+                              undefined, onAdmitted, prompt, undefined, undefined, onRemoved,
+                              { restoreOnFailure: false }),
+                            send: (admit) => sendPrompt(prompt, undefined, undefined, {
+                              ownerRef: { current: sessionOwnerGuard.capture() },
+                              suppressInputHistory: true,
+                              skipPrepareSubmit: true,
+                              onAdmitted: admit,
+                            }),
+                          })}
                       />
                     )}
                     <ClientVersionBanner

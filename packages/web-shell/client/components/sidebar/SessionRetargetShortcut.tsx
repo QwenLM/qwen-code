@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useMemo } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { GitCompareArrowsIcon } from 'lucide-react';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
@@ -14,34 +14,74 @@ import {
   TooltipTrigger,
   TooltipProvider,
 } from '../ui/tooltip';
+import {
+  SidebarHoverSuppressionContext,
+  dismissPrBadgeTooltips,
+  dismissSessionDetailsHover,
+  preemptSessionDetailsHover,
+  subscribePrBadgeTooltipDismiss,
+} from './sidebar-hover-suppression';
 import { pendingRetarget } from './session-stack-lifecycle';
 
 export function SessionRetargetShortcut({
   sessions,
+  pinnedSessions,
   session,
   onOpen,
 }: {
   sessions: readonly DaemonSessionSummary[];
+  pinnedSessions: readonly DaemonSessionSummary[];
   session: DaemonSessionSummary;
   onOpen: () => void;
 }) {
   const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const hoverSuppressed = useContext(SidebarHoverSuppressionContext);
+  const dismissSelf = useCallback(() => setOpen(false), []);
   const pending = useMemo(
-    () => pendingRetarget(sessions, session),
-    [sessions, session],
+    () =>
+      pendingRetarget(
+        pinnedSessions.length ? [...sessions, ...pinnedSessions] : sessions,
+        session,
+      ),
+    [sessions, pinnedSessions, session],
   );
+  useEffect(() => {
+    if (!pending) {
+      setOpen(false);
+      return undefined;
+    }
+    return subscribePrBadgeTooltipDismiss(dismissSelf);
+  }, [dismissSelf, pending]);
   if (!pending) return null;
   const { upstreamPr, targetPr, from, to } = pending;
-  const label = `${t('sidebar.stackSync.retarget')} #${upstreamPr.number} · #${targetPr.number} ${from} → ${t('sidebar.stackSync.retargetTo', { branch: to })}`;
+  const heading = t('sidebar.stackSync.retarget');
+  const transition = `#${upstreamPr.number} · #${targetPr.number} ${from} → ${to}`;
+  const label = `${heading} \u2066${transition}\u2069`;
   return (
     <TooltipProvider>
-      <Tooltip>
+      <Tooltip
+        open={hoverSuppressed ? false : open}
+        onOpenChange={(nextOpen) => {
+          if (hoverSuppressed) {
+            setOpen(false);
+            return;
+          }
+          if (nextOpen) {
+            dismissPrBadgeTooltips(dismissSelf);
+            preemptSessionDetailsHover();
+            dismissSessionDetailsHover();
+          }
+          setOpen(nextOpen);
+        }}
+      >
         <TooltipTrigger asChild>
           <button
             type="button"
             data-testid="session-retarget-shortcut"
+            data-web-shell-retarget-shortcut=""
             aria-label={label}
-            className="inline-flex size-6 shrink-0 items-center justify-center rounded text-[var(--warning-color,#b45309)] hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+            className="pointer-coarse:size-9 max-sm:size-9 inline-flex size-6 shrink-0 items-center justify-center rounded text-[var(--warning-color,#b45309)] hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             onKeyDown={(event) => {
               if (event.key === 'Enter') event.stopPropagation();
             }}
@@ -54,7 +94,7 @@ export function SessionRetargetShortcut({
           </button>
         </TooltipTrigger>
         <TooltipContent className="[overflow-wrap:anywhere]">
-          {label}
+          {heading} <bdi dir="ltr">{transition}</bdi>
         </TooltipContent>
       </Tooltip>
     </TooltipProvider>

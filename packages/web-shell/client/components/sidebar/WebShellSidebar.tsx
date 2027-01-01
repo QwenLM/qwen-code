@@ -7028,6 +7028,7 @@ export function WebShellSidebar({
         searchSnippet?: string | undefined;
         standalone?: StandaloneSessionRowAdapter;
         stack?: SessionStackInfo;
+        stackPageSessions?: readonly DaemonSessionSummary[];
         tree?: SessionTreeRenderOptions;
         recent?: boolean;
         ambiguousId?: boolean;
@@ -7528,7 +7529,13 @@ export function WebShellSidebar({
         <>
           {hasPrBadge && !detailsReadOnly && !options.ambiguousId && (
             <SessionRetargetShortcut
-              sessions={stackSessions}
+              sessions={
+                options.stackPageSessions ??
+                (isPrimaryStackSession(session)
+                  ? sourceScopedSessions
+                  : secondaryActiveSessions)
+              }
+              pinnedSessions={pinnedSessions}
               session={session}
               onOpen={openRow}
             />
@@ -7978,7 +7985,10 @@ export function WebShellSidebar({
       sessionSort,
       getParentSessionDetails,
       getSessionStackDetails,
-      stackSessions,
+      isPrimaryStackSession,
+      sourceScopedSessions,
+      secondaryActiveSessions,
+      pinnedSessions,
       stacksByIdentity,
       language,
       t,

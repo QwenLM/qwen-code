@@ -166,30 +166,22 @@ function branchBaseMatches(
   );
 }
 
-interface MatchedBinding {
-  pr?: StackPrInfo;
-  ambiguous: boolean;
-}
-
-function selectMatchedBinding(matched: StackPrInfo[]): MatchedBinding {
-  const byIdentity = new Map<string, StackPrInfo[]>();
-  for (const pr of matched) {
-    const key = prBindingIdentity(pr)?.url ?? `${pr.number}\u0000${pr.url}`;
-    const list = byIdentity.get(key) ?? [];
-    list.push(pr);
-    byIdentity.set(key, list);
-  }
-  const candidates: StackPrInfo[] = [];
-  for (const list of byIdentity.values()) {
-    if (hasConflictingStackSnapshots(list)) {
-      return { ambiguous: true };
-    }
-    candidates.push(list[0]!);
-  }
-  return {
-    pr: candidates.find(isActivePr) ?? candidates[0],
-    ambiguous: false,
-  };
+function conflictingUpstreamPrs(matches: StackPrInfo[]): boolean {
+  const first = matches[0];
+  if (first?.state !== 'merged') return hasConflictingStackSnapshots(matches);
+  // A merged PR's checks and declarations can drift between refreshes without
+  // changing the retarget destination. Active PRs still need the full snapshot.
+  const identity = prBindingIdentity(first)?.url ?? first.url;
+  const head = shortBranchName(nonEmpty(first.headRefName) ?? '');
+  const base = shortBranchName(nonEmpty(first.baseRefName) ?? '');
+  return matches.some(
+    (pr) =>
+      pr.state !== 'merged' ||
+      pr.number !== first.number ||
+      (prBindingIdentity(pr)?.url ?? pr.url) !== identity ||
+      shortBranchName(nonEmpty(pr.headRefName) ?? '') !== head ||
+      shortBranchName(nonEmpty(pr.baseRefName) ?? '') !== base,
+  );
 }
 
 function hasConflictingDeliverySnapshots(session: StackSession): boolean {
@@ -213,11 +205,11 @@ function hasConflictingDeliverySnapshots(session: StackSession): boolean {
  * open-first pick. `deriveSessionStacks` matches every delivered head the same
  * way, so the pill and the sync card cannot disagree about a stack existing.
  */
-function matchingUpstreamPr(
+function matchingUpstreamPrs(
   candidate: StackSession,
   targetBase: string,
-  targetRepo: string,
-): MatchedBinding {
+  targetRepo?: string,
+): StackPrInfo[] {
   const prs = sessionPrs(candidate);
   const matched: StackPrInfo[] = [];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
@@ -226,10 +218,10 @@ function matchingUpstreamPr(
     const head = nonEmpty(pr.headRefName);
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) !== targetBase) continue;
-    if (prRepoKey(pr) !== targetRepo) continue;
+    if (targetRepo && prRepoKey(pr) !== targetRepo) continue;
     matched.push(pr);
   }
-  return selectMatchedBinding(matched);
+  return matched;
 }
 
 interface UpstreamEdge {
@@ -290,27 +282,30 @@ function dependencyPr(
   return pr;
 }
 
-/**
- * The delivered binding of `session` whose head names `branch`. A Git edge has
- * no target PR to take a repository from, and the candidate is already scoped to
- * the target's workspace, so the branch name alone identifies the binding —
- * deriving a repo from the session's newest open PR would reintroduce the very
- * borrow this avoids.
- */
-function bindingForBranch(
-  session: StackSession,
+function inferredEdge(
+  candidates: readonly StackSession[],
   branch: string,
-): MatchedBinding {
-  const prs = sessionPrs(session);
-  const matched: StackPrInfo[] = [];
-  for (let i = prs.length - 1; i >= 0; i -= 1) {
-    const pr = prs[i]!;
-    if (!isDelivery(pr)) continue;
-    const head = nonEmpty(pr.headRefName);
-    if (!head || isTrunkBranch(shortBranchName(head))) continue;
-    if (shortBranchName(head) === branch) matched.push(pr);
+  repo?: string,
+): UpstreamEdge | undefined {
+  const edges = candidates
+    .map((upstream) => ({
+      upstream,
+      matches: matchingUpstreamPrs(upstream, branch, repo),
+    }))
+    .filter(({ matches }) => matches.length > 0);
+  if (!edges.length) {
+    return !repo && candidates.length
+      ? { upstream: lowestId(candidates) }
+      : undefined;
   }
-  return selectMatchedBinding(matched);
+  // Session IDs break navigation ties, never ties between sync destinations.
+  const { upstream, matches } = edges.reduce((best, edge) =>
+    edge.upstream.sessionId < best.upstream.sessionId ? edge : best,
+  );
+  if (conflictingUpstreamPrs(edges.flatMap((edge) => edge.matches))) {
+    return { upstream, dependencyAmbiguous: true };
+  }
+  return { upstream, matchedPr: matches[0] };
 }
 
 /**
@@ -348,6 +343,12 @@ function explicitEdgeHasGitEvidence(
     !isTrunkBranch(shortHead) &&
     shortBase === shortHead
   );
+}
+
+function activeTargetPr(target: StackSession, matchedPr: StackPrInfo) {
+  return deliveryPrs(target)
+    .reverse()
+    .find((pr) => isActivePr(pr) && explicitEdgeHasGitEvidence(pr, matchedPr));
 }
 
 function explicitPrDependency(
@@ -426,7 +427,7 @@ function explicitPrDependency(
   }
   const groups = [...ownerGroups.values()];
   if (groups.length === 0) return null;
-  if (groups.some((group) => hasConflictingStackSnapshots(group.prs))) {
+  if (groups.some((group) => conflictingUpstreamPrs(group.prs))) {
     return {
       upstream: lowestId(groups.map((group) => group.upstream)),
       targetPr: pickDeliveryPr(target),
@@ -440,12 +441,7 @@ function explicitPrDependency(
   }));
   if (matches.length === 1) {
     const matchedPr = matches[0]!.matchedPr;
-    const targetPr =
-      [...deliveryPrs(target)]
-        .reverse()
-        .find(
-          (pr) => isActivePr(pr) && explicitEdgeHasGitEvidence(pr, matchedPr),
-        ) ?? declaringTargetPr;
+    const targetPr = activeTargetPr(target, matchedPr) ?? declaringTargetPr;
     return {
       ...matches[0],
       targetPr,
@@ -506,45 +502,27 @@ function resolveUpstreamEdge(
     !isTrunkBranch(shortBranchName(targetBase)) &&
     targetRepo
   ) {
-    const shortBase = shortBranchName(targetBase);
-    const byRef = candidates
-      .map((session) => {
-        const match = matchingUpstreamPr(session, shortBase, targetRepo);
-        return {
-          upstream: session,
-          matchedPr: match.pr,
-          ambiguous: match.ambiguous,
-        };
-      })
-      .filter((edge) => edge.matchedPr !== undefined || edge.ambiguous);
-    if (byRef.length > 0) {
-      const selected = byRef.reduce((best, edge) =>
-        edge.upstream.sessionId < best.upstream.sessionId ? edge : best,
-      );
-      return selected.ambiguous
-        ? { upstream: selected.upstream, dependencyAmbiguous: true }
-        : { upstream: selected.upstream, matchedPr: selected.matchedPr };
+    const byRef = inferredEdge(
+      candidates,
+      shortBranchName(targetBase),
+      targetRepo,
+    );
+    if (byRef?.matchedPr?.state === 'merged') {
+      return {
+        ...byRef,
+        targetPr: activeTargetPr(target, byRef.matchedPr) ?? targetPr,
+      };
     }
+    if (byRef) return byRef;
   }
 
-  if (!suppressInferred) {
-    const byBranch = candidates.filter((session) =>
-      branchBaseMatches(target, session),
+  const base = baseBranch(target);
+  if (!suppressInferred && base) {
+    const byBranch = inferredEdge(
+      candidates.filter((session) => branchBaseMatches(target, session)),
+      shortBranchName(base),
     );
-    if (byBranch.length > 0) {
-      const upstream = lowestId(byBranch);
-      // A Git edge names a branch, not a PR. Attach a binding only when its head
-      // actually names that branch; otherwise `upstreamPr` stays absent and the
-      // verdict degrades to `unknown` rather than borrowing the upstream's newest
-      // open PR, which may sit on unrelated work.
-      const base = baseBranch(target);
-      const match: MatchedBinding = base
-        ? bindingForBranch(upstream, shortBranchName(base))
-        : { ambiguous: false };
-      return match.ambiguous
-        ? { upstream, dependencyAmbiguous: true }
-        : { upstream, matchedPr: match.pr };
-    }
+    if (byBranch) return byBranch;
   }
 
   const dependsOn = declaredDependencyIds(target);
@@ -767,7 +745,7 @@ function promptToken(value: string | undefined): string {
 const SAFE_REF = /^[A-Za-z0-9._/+-]+$/;
 
 function refToken(value: string | undefined): string {
-  const token = cleanToken(value);
+  const token = value ?? '';
   return token.length <= MAX_PROMPT_TOKEN &&
     !token.startsWith('-') &&
     SAFE_REF.test(token)
@@ -781,8 +759,27 @@ function refToken(value: string | undefined): string {
  * reads `origin/origin/main`.
  */
 function branchRefToken(value: string | undefined): string {
+  if (typeof value !== 'string' || value.search(CONTROL_OR_BACKTICK) >= 0)
+    return '';
   const trimmed = nonEmpty(value);
   return trimmed ? refToken(shortBranchName(trimmed)) : '';
+}
+
+function upstreamChainCycles(
+  sessions: readonly StackSession[],
+  target: StackSession,
+  upstream: StackSession,
+): boolean {
+  const seen = new Set<string>();
+  let current: StackSession | undefined = upstream;
+  while (current) {
+    if (current.sessionId === target.sessionId || seen.has(current.sessionId)) {
+      return true;
+    }
+    seen.add(current.sessionId);
+    current = resolveUpstreamEdge(sessions, current)?.upstream;
+  }
+  return false;
 }
 
 export function pendingRetarget(
@@ -802,16 +799,17 @@ export function pendingRetarget(
   const repo = prRepoKey(targetPr);
   const from = branchRefToken(targetPr.baseRefName);
   const to = branchRefToken(upstreamPr.baseRefName);
+  const targetHead = branchRefToken(targetPr.headRefName);
   if (
     !repo ||
     repo !== prRepoKey(upstreamPr) ||
     !from ||
     !to ||
     from === to ||
-    from !== targetPr.baseRefName ||
-    to !== upstreamPr.baseRefName ||
-    from !== upstreamPr.headRefName ||
-    targetPr.number === upstreamPr.number
+    from !== branchRefToken(upstreamPr.headRefName) ||
+    (targetHead !== '' && to === targetHead) ||
+    targetPr.number === upstreamPr.number ||
+    upstreamChainCycles(sessions, target, lifecycle.upstream)
   )
     return;
   return { lifecycle, from, to, repo, upstreamPr, targetPr };

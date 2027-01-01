@@ -284,6 +284,11 @@ describe('useHeaderPrSession', () => {
       { isChatEmptyState: true },
     ]) {
       const { snapshots } = renderHook(args);
+      expect(snapshots[0]!.retargetSession).toBe(
+        args.sessionPrHeaderItemVisible === false
+          ? baseArgs.summary
+          : undefined,
+      );
       expect(snapshots[0]!.activeSession).toBeUndefined();
       expect(snapshots[0]!.headerSession).toBeUndefined();
       expect(snapshots[0]!.openable).toEqual([]);
