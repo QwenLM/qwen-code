@@ -588,6 +588,123 @@ it('allows typing during inference and preserves per-session drafts across Back'
   );
 });
 
+it('preserves previously loaded older pages when refreshing after send', async () => {
+  reply({ data: [first] });
+  reply({ data: [privateSession] });
+  reply({
+    items: [
+      {
+        itemId: 'recent',
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Recent question' }],
+      },
+    ],
+    hasMore: true,
+    nextCursor: 'older',
+  });
+  render(panel(false));
+  fireEvent.click(
+    await screen.findByRole('button', { name: /View sessions:/ }),
+  );
+  fireEvent.click(await screen.findByText('Read'));
+  await screen.findByText('Recent question');
+  reply({
+    items: [
+      {
+        itemId: 'older',
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Older question' }],
+      },
+    ],
+    hasMore: false,
+  });
+  fireEvent.click(screen.getByText('Load earlier messages'));
+  await screen.findByText('Older question');
+  expect(screen.queryByText('Load earlier messages')).toBeNull();
+  reply({ saved: true });
+  reply({
+    items: [
+      {
+        itemId: 'recent',
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Recent question' }],
+      },
+      {
+        itemId: 'new-user',
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'New question' }],
+      },
+      {
+        itemId: 'new-ai',
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'New answer' }],
+      },
+    ],
+    hasMore: true,
+    nextCursor: 'older2',
+  });
+  fireEvent.change(screen.getByRole('textbox'), {
+    target: { value: 'New question' },
+  });
+  fireEvent.click(screen.getByText('Send'));
+  await screen.findByText('New answer');
+  expect(screen.getByText('Older question')).toBeTruthy();
+  expect(screen.getByText('Recent question')).toBeTruthy();
+  expect(screen.queryByText('Load earlier messages')).toBeNull();
+});
+
+it('keeps drafts isolated per session when switching between sessions', async () => {
+  const secondSession = {
+    ...privateSession,
+    sessionId: 's2',
+    title: 'Second',
+  };
+  reply({ data: [first] });
+  reply({ data: [privateSession, secondSession] });
+  reply({ items: [] });
+  render(panel(false));
+  fireEvent.click(
+    await screen.findByRole('button', { name: /View sessions:/ }),
+  );
+  fireEvent.click((await screen.findAllByText('Read'))[0]!);
+  await screen.findByText('No text messages');
+  fireEvent.change(screen.getByRole('textbox'), {
+    target: { value: 'Draft one' },
+  });
+  reply({ data: [privateSession, secondSession] });
+  fireEvent.click(screen.getByText('Back to sessions'));
+  await screen.findByText('Second');
+  reply({ items: [] });
+  fireEvent.click(screen.getAllByText('Read')[1]!);
+  await screen.findByText('No text messages');
+  fireEvent.change(screen.getByRole('textbox'), {
+    target: { value: 'Draft two' },
+  });
+  reply({ data: [privateSession, secondSession] });
+  fireEvent.click(screen.getByText('Back to sessions'));
+  await screen.findByText('Notes');
+  reply({ items: [] });
+  fireEvent.click(screen.getAllByText('Read')[0]!);
+  await screen.findByText('No text messages');
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe(
+    'Draft one',
+  );
+  reply({ data: [privateSession, secondSession] });
+  fireEvent.click(screen.getByText('Back to sessions'));
+  await screen.findByText('Second');
+  reply({ items: [] });
+  fireEvent.click(screen.getAllByText('Read')[1]!);
+  await screen.findByText('No text messages');
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe(
+    'Draft two',
+  );
+});
+
 it('associates the text-only hint and counter with the message textarea', async () => {
   await openReader();
   const textarea = screen.getByRole('textbox', { name: 'Message' });

@@ -249,14 +249,24 @@ export function TeamSessions({
       chatFailure?: boolean;
     },
   ) {
+    const previousMessages = messages;
+    const previousOlder = older;
     void run<Page & { items: TeamMessage[] }>(
       'read',
       { sessionId: session.sessionId, limit: 50 },
       ({ items, hasMore, nextCursor }) => {
         if (hasMore && !nextCursor) throw new Error();
         const page = projectItems(items);
-        setMessages(page);
-        setOlder(hasMore ? nextCursor : undefined);
+        const pageIds = new Set(page.map((m) => m.id));
+        const retained = previousMessages.filter((m) => !pageIds.has(m.id));
+        setMessages([...retained, ...page]);
+        setOlder(
+          previousMessages.length > 0
+            ? previousOlder
+            : hasMore
+              ? nextCursor
+              : undefined,
+        );
         setNotice(undefined);
         if (options?.reconcileText !== undefined) {
           if (
