@@ -172,6 +172,43 @@ it('reads a fresh saved Workspace context after capabilities were cached', async
 });
 
 it.each([
+  ['a lost connection', { drop: true }],
+  ['an outage', { code: 503, body: { error: 'unavailable' } }],
+])('repeats the context read of a Turn after %s', async (_name, failure) => {
+  let requests = 0;
+  const broker = await fixture(() =>
+    ++requests === 1
+      ? failure
+      : {
+          body: {
+            protocolVersion: 1,
+            harnessSessionId: 'session',
+            scope: {
+              tenantId: 'tenant',
+              workspaceId: 'workspace',
+              workspaceGeneration: '1',
+              capabilityDigest: WORKSPACE_CAPABILITY_DIGEST,
+              isolationClass: 'session',
+            },
+            workspaceContext: {
+              cwdRelative: '.qwen-managed-worktrees/id/queries',
+              contextRevision: '3',
+              projectRelative: 'queries',
+            },
+          },
+        },
+  );
+  await expect(broker.readWorkspaceContext()).rejects.toThrow();
+  requests = 0;
+  expect(
+    await broker.readWorkspaceContext(new AbortController().signal),
+  ).toMatchObject({ projectRelative: 'queries' });
+  expect(requests).toBe(2);
+});
+
+it.each([
+  { cwdRelative: '.', contextRevision: '1', projectRelative: '../other' },
+  { cwdRelative: '.', contextRevision: '1', projectRelative: null },
   { cwdRelative: '.', contextRevision: 1 },
   { cwdRelative: '.', contextRevision: '0' },
   { cwdRelative: '.', contextRevision: '01' },

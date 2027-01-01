@@ -121,9 +121,13 @@ export interface UseSessionPickerResult {
    * on "the user is currently typing a query".
    */
   isSearchActive: boolean;
-  /** Move selection to a specific filtered index (used by mouse hover/wheel). */
+  /** Move selection to a specific filtered index. */
   setSelectedIndex: React.Dispatch<React.SetStateAction<number>>;
-  /** Step selection up or down by one clamped row (used by keyboard & mouse wheel). */
+  /** Highlight a visible row on mouse hover without shifting the scroll window. */
+  hoverIndex: (index: number) => void;
+  /** Scroll the list window by one clamped row on mouse wheel. */
+  scrollByWheel: (delta: -1 | 1) => void;
+  /** Step selection up or down by one clamped row (used by keyboard). */
   moveSelection: (delta: -1 | 1) => void;
   /** Activate (select or toggle) the session at a filtered index on click. */
   activateIndex: (index: number) => void;
@@ -175,6 +179,11 @@ export function useSessionPicker({
 
   // For follow mode (non-centered)
   const [followScrollOffset, setFollowScrollOffset] = useState(0);
+  // Locks the visible window during mouse hover / wheel so moving the cursor
+  // over visible rows never triggers center-selection scroll jumps.
+  const [lockedScrollOffset, setLockedScrollOffset] = useState<number | null>(
+    null,
+  );
 
   // Picker mode state
   const [viewMode, setViewMode] = useState<'list' | 'search' | 'preview'>(
@@ -239,21 +248,26 @@ export function useSessionPicker({
   );
 
   const scrollOffset = useMemo(() => {
+    if (filteredSessions.length <= maxVisibleItems) {
+      return 0;
+    }
+    const maxOffset = filteredSessions.length - maxVisibleItems;
+    if (lockedScrollOffset !== null) {
+      return Math.min(maxOffset, Math.max(0, lockedScrollOffset));
+    }
     if (centerSelection) {
-      if (filteredSessions.length <= maxVisibleItems) {
-        return 0;
-      }
       const halfVisible = Math.floor(maxVisibleItems / 2);
       let offset = selectedIndex - halfVisible;
       offset = Math.max(0, offset);
-      offset = Math.min(filteredSessions.length - maxVisibleItems, offset);
+      offset = Math.min(maxOffset, offset);
       return offset;
     }
-    return followScrollOffset;
+    return Math.min(maxOffset, Math.max(0, followScrollOffset));
   }, [
     centerSelection,
     filteredSessions.length,
     followScrollOffset,
+    lockedScrollOffset,
     maxVisibleItems,
     selectedIndex,
   ]);
@@ -323,6 +337,7 @@ export function useSessionPicker({
   useEffect(() => {
     setSelectedIndex(0);
     setFollowScrollOffset(0);
+    setLockedScrollOffset(null);
   }, [filterByBranch, searchQuery]);
 
   // Ensure selectedIndex is valid when filtered sessions change
@@ -363,6 +378,39 @@ export function useSessionPicker({
     sessionState.hasMore,
   ]);
 
+  const hoverIndex = useCallback(
+    (index: number) => {
+      if (index < 0 || index >= filteredSessions.length) return;
+      setLockedScrollOffset(scrollOffset);
+      setSelectedIndex(index);
+    },
+    [filteredSessions.length, scrollOffset],
+  );
+
+  const scrollByWheel = useCallback(
+    (delta: -1 | 1) => {
+      const length = filteredSessions.length;
+      if (length === 0) return;
+      const maxOffset = Math.max(0, length - maxVisibleItems);
+      const nextOffset = Math.min(maxOffset, Math.max(0, scrollOffset + delta));
+      setLockedScrollOffset(nextOffset);
+      setSelectedIndex((prev) => {
+        const stepped = Math.min(length - 1, Math.max(0, prev + delta));
+        if (stepped < nextOffset) return nextOffset;
+        const maxVisibleIndex = Math.min(
+          length - 1,
+          nextOffset + maxVisibleItems - 1,
+        );
+        if (stepped > maxVisibleIndex) return maxVisibleIndex;
+        return stepped;
+      });
+      if (delta === 1 && nextOffset + maxVisibleItems >= length) {
+        void loadMoreSessions();
+      }
+    },
+    [filteredSessions.length, loadMoreSessions, maxVisibleItems, scrollOffset],
+  );
+
   const moveSelection = useCallback(
     (delta: -1 | 1) => {
       // Both directions need the same empty-list guard. Without it, the
@@ -374,7 +422,11 @@ export function useSessionPicker({
       if (delta === -1) {
         setSelectedIndex((prev) => {
           const newIndex = Math.max(0, prev - 1);
-          if (!centerSelection && newIndex < followScrollOffset) {
+          if (lockedScrollOffset !== null) {
+            if (newIndex < scrollOffset) {
+              setLockedScrollOffset(newIndex);
+            }
+          } else if (!centerSelection && newIndex < followScrollOffset) {
             setFollowScrollOffset(newIndex);
           }
           return newIndex;
@@ -383,14 +435,23 @@ export function useSessionPicker({
       }
       setSelectedIndex((prev) => {
         const newIndex = Math.min(filteredSessions.length - 1, prev + 1);
-        if (
-          !centerSelection &&
-          newIndex >= followScrollOffset + maxVisibleItems
-        ) {
-          setFollowScrollOffset(newIndex - maxVisibleItems + 1);
-        }
-        if (!centerSelection && newIndex >= filteredSessions.length - 3) {
-          void loadMoreSessions();
+        if (lockedScrollOffset !== null) {
+          if (newIndex >= scrollOffset + maxVisibleItems) {
+            setLockedScrollOffset(newIndex - maxVisibleItems + 1);
+          }
+          if (newIndex >= filteredSessions.length - 3) {
+            void loadMoreSessions();
+          }
+        } else {
+          if (
+            !centerSelection &&
+            newIndex >= followScrollOffset + maxVisibleItems
+          ) {
+            setFollowScrollOffset(newIndex - maxVisibleItems + 1);
+          }
+          if (!centerSelection && newIndex >= filteredSessions.length - 3) {
+            void loadMoreSessions();
+          }
         }
         return newIndex;
       });
@@ -400,7 +461,9 @@ export function useSessionPicker({
       filteredSessions.length,
       followScrollOffset,
       loadMoreSessions,
+      lockedScrollOffset,
       maxVisibleItems,
+      scrollOffset,
     ],
   );
 
@@ -614,6 +677,8 @@ export function useSessionPicker({
     searchQuery,
     isSearchActive: viewMode === 'search',
     setSelectedIndex,
+    hoverIndex,
+    scrollByWheel,
     moveSelection,
     activateIndex,
     enterSearch,

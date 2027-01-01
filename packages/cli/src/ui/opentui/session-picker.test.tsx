@@ -14,7 +14,7 @@
  * so /delete could only ever remove the row under the cursor.
  */
 
-import { act, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionListItem } from '@qwen-code/qwen-code-core/services/sessionService.js';
 
@@ -32,6 +32,12 @@ interface RawKey {
 const mocks = vi.hoisted(() => {
   const state = {
     keyboardHandlers: [] as Array<(key: RawKey) => void>,
+    lastScrollHandler: undefined as
+      | ((e: {
+          scroll?: { direction?: 'up' | 'down' };
+          stopPropagation?: () => void;
+        }) => void)
+      | undefined,
     width: 100,
     height: 40,
   };
@@ -39,12 +45,22 @@ const mocks = vi.hoisted(() => {
     const React = await import('react');
     const jsx = (
       type: unknown,
-      props: { children?: unknown } | null,
+      props: {
+        children?: unknown;
+        onMouseOver?: (e?: { x?: number; y?: number }) => void;
+        onMouseScroll?: (e: {
+          scroll?: { direction?: 'up' | 'down' };
+          stopPropagation?: () => void;
+        }) => void;
+      } | null,
       key?: React.Key,
     ) => {
       const config = key === undefined ? props : { ...props, key };
       const children = (config?.children ?? null) as React.ReactNode;
       if (type === 'box' || type === 'text') {
+        if (typeof config?.onMouseScroll === 'function') {
+          state.lastScrollHandler = config.onMouseScroll;
+        }
         // Layout props are what the structural test reads, and the DOM nodes
         // this mock maps to would drop them: keep the primitives as an
         // attribute.
@@ -64,6 +80,9 @@ const mocks = vi.hoisted(() => {
           {
             ...(key === undefined ? {} : { key }),
             'data-p': captured,
+            ...(typeof config?.onMouseOver === 'function'
+              ? { onMouseOver: () => config.onMouseOver?.({ x: 10, y: 10 }) }
+              : {}),
           },
           children,
         );
@@ -964,5 +983,32 @@ describe('OpenTuiSessionPicker inside the popup region', () => {
       width: dialogAreaWidth(120),
       flexShrink: 1,
     });
+  });
+
+  it('keeps the visible window stationary on mouse hover and scrolls smoothly on wheel', () => {
+    const sessions = Array.from({ length: 12 }, (_, i) => session(i + 1));
+    renderPicker(sessions, {
+      availableTerminalHeight: 24,
+    });
+
+    const visiblePrompts = () =>
+      screen
+        .queryAllByText(/^Session \d\d$/)
+        .map((el) => el.textContent?.trim() ?? '');
+
+    const initialVisible = visiblePrompts();
+    expect(initialVisible.length).toBeGreaterThanOrEqual(4);
+
+    // Hovering the last visible row highlights it without scrolling the window.
+    const lastVisiblePrompt = initialVisible.at(-1)!;
+    fireEvent.mouseOver(screen.getByText(lastVisiblePrompt));
+    expect(visiblePrompts()).toEqual(initialVisible);
+    expect(lines(lastVisiblePrompt).row).toBe(`› ${lastVisiblePrompt}`);
+
+    // Wheel-down shifts the visible window smoothly by 1 row.
+    act(() => {
+      mocks.state.lastScrollHandler?.({ scroll: { direction: 'down' } });
+    });
+    expect(visiblePrompts()[0]).toBe(initialVisible[1]);
   });
 });

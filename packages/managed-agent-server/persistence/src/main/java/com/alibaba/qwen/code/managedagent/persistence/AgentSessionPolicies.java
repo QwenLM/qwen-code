@@ -472,7 +472,7 @@ final class AgentSessionPolicies {
     WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId,
             String sessionId, String key, String digest, String mode, long expectedRevision,
             boolean supported, boolean agentDefinitionSupported, Boolean requestedPlanMode, boolean planModeSupported,
-            boolean liveSupported, Map<String, List<String>> requestedRules, boolean rulesSupported, boolean autoSupported) {
+            boolean liveSupported, Map<String, List<String>> requestedRules, boolean rulesSupported, boolean autoSupported, boolean externalShellFullApprovalSupported) {
         SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
         ManagedWorkspaceRegistry.requireSessionVisibility(
                 session, actorId, workspaces);
@@ -524,10 +524,9 @@ final class AgentSessionPolicies {
                 || WorkspaceToolProfiles.isPublicShell(session.toolProfile()) && !workspaceShellEnabled) {
             throw new ManagedAgentException(409, "unsupported_feature", "Approval selection is unavailable");
         }
-        List<String> available = WorkspaceToolProfiles.selectableApprovalModes(session.toolProfile(), autoSupported);
+        List<String> available = WorkspaceToolProfiles.selectableApprovalModes(session.toolProfile(), autoSupported, externalShellFullApprovalSupported);
         if (mode == null || !available.contains(mode)) {
-            throw WorkspaceToolProfiles.unsupportedApprovalMode(
-                    "The approval mode is unavailable for this tool profile.", available);
+            throw WorkspaceToolProfiles.unsupportedApprovalMode("The approval mode is unavailable for this tool profile.", available);
         }
         var currentPolicy = jdbc.queryForMap("SELECT approval_revision, permission_rules_json, is_plan_enabled FROM ma_session WHERE tenant_id=? AND session_id=?",
                 tenantId, sessionId);

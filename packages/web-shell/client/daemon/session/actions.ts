@@ -478,6 +478,7 @@ export function getConnectionAfterSessionClear(
     delete next.runtimeStopped;
     delete next.runtimeStopPersistenceUnconfirmed;
     delete next.capacityRecovery;
+    delete next.retainedWorktree;
     delete next.clientId;
     delete next.displayName;
     delete next.titleSource;
@@ -1020,6 +1021,7 @@ export function createDaemonSessionActions({
       );
       pendingSessionLoadRef.current = undefined;
     }
+    pendingSessionLoadIdRef.current += 1;
     store.reset();
     setRestoreSessionId(undefined);
     setRestoreSessionContext(undefined);
@@ -1303,6 +1305,7 @@ export function createDaemonSessionActions({
         return {
           ...base,
           status: 'connecting',
+          retainedWorktree: undefined,
           sessionId,
           sessionContext: targetSessionContext,
           workspaceCwd: targetWorkspaceCwd,
@@ -3330,23 +3333,7 @@ export function createDaemonSessionActions({
     },
 
     async restoreWorktreeSession(sessionId, options) {
-      try {
-        return await restoreDetachedWorktreeSession(
-          sessionId,
-          options.workspaceCwd,
-        );
-      } catch (error) {
-        if (isSystemOverloadedError(error)) {
-          dispatchActionError(
-            addNotice,
-            'Restore worktree session failed',
-            error,
-            'load_session',
-            { code: 'system_overloaded' },
-          );
-        }
-        throw error;
-      }
+      return restoreDetachedWorktreeSession(sessionId, options.workspaceCwd);
     },
 
     async reloadSession(signal, options) {
@@ -3576,6 +3563,7 @@ export function createDaemonSessionActions({
               createdSessionContext.kind === 'standalone'
                 ? getStandaloneConnectionState(nextSession.session)
                 : undefined,
+            retainedWorktree: undefined,
             error: undefined,
             errorStatus: undefined,
             transcriptTooLarge: undefined,
@@ -5334,7 +5322,7 @@ function isAbortError(error: unknown): boolean {
   );
 }
 
-function markNoticeDispatched(error: Error): Error {
+export function markNoticeDispatched(error: Error): Error {
   return Object.assign(error, {
     _alreadyDispatched: true as const,
   });

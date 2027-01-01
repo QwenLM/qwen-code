@@ -117,9 +117,15 @@ describe.skipIf(process.platform === 'win32')(
         [bootFile, { ...boot, storage: { kind: 'external', ...registration } }],
       ] as const)
         await fs.writeFile(file, JSON.stringify(content), { mode: 0o600 });
-      // It closes the channel to its parent, which is the test runner here.
-      if (process.connected)
+      // It closes and unrefs the channel to its parent, which is the test
+      // runner here; releasing the runner's IPC handle lets the worker exit
+      // before vitest reads its results (EPIPE).
+      if (process.connected) {
         vi.spyOn(process, 'disconnect').mockImplementation(() => {});
+        if (process.channel) {
+          vi.spyOn(process.channel, 'unref').mockImplementation(() => {});
+        }
+      }
       const before = process.listeners('SIGTERM');
       const line = new Promise<string>((resolve) => {
         vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
@@ -355,7 +361,10 @@ describe.skipIf(process.platform === 'win32')(
 
     it.each([
       ['declares it without any setting', undefined, '1'],
-      ['does not declare it once the operator turned it off', '0', null],
+      ['declares it with the opt-in of other workers', '1', '1'],
+      ['does not declare it once it is set to 0', '0', null],
+      ['does not declare it once it is set to false', 'false', null],
+      ['does not declare it once it is set to nothing', '', null],
     ])('%s', async (_, setting, declared) => {
       vi.stubEnv('QWEN_MANAGED_RUNTIME_OBSERVATION', setting);
       await startContainer();

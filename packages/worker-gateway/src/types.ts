@@ -20,6 +20,7 @@ export type RelayKind =
   | 'PROBE_DIR'
   | 'LIST_DIR'
   | 'REGISTER_STORAGE'
+  | 'WORKSPACE_GIT'
   | 'PROVISION'
   | 'OBSERVE'
   | 'RUNTIME_HTTP';
@@ -126,6 +127,7 @@ export interface PersonalWorkspaceRecord {
 }
 
 export interface RuntimeLeaseRecord {
+  readonly filesDrain?: boolean;
   readonly leaseId: string;
   readonly leaseTokenHash: string;
   readonly leaseEpoch: number;

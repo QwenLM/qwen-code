@@ -811,6 +811,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsExternalShellApprovalSelection() {
+        return feature(HarnessFeature.EXTERNAL_SHELL_APPROVAL_SELECTION);
+    }
+
+    @Override
     public boolean supportsModelSelection() {
         return feature(HarnessFeature.MODEL_SELECTION);
     }

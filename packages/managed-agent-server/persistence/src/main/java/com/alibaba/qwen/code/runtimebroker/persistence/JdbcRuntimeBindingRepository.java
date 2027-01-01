@@ -1098,7 +1098,7 @@ public final class JdbcRuntimeBindingRepository
 
     @Override
     public boolean isIdleBinding(RuntimeBindingRecord expected) {
-        return JdbcRepositorySupport.read(dataSource, connection -> IdleBindingCheck.allowed(connection, expected));
+        return IdleBindingCheck.preview(dataSource, expected);
     }
 
     @Override

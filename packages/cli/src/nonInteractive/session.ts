@@ -239,7 +239,10 @@ class Session {
       if (failedMcpServers.length > 0) {
         process.stderr.write(
           `Warning: MCP server(s) failed to start: ${failedMcpServers.join(', ')}. ` +
-            `Continuing with built-in tools and any servers that did connect.\n`,
+            `Continuing with built-in tools and any servers that did connect.` +
+            (this.config.isTrustedFolder?.() === false
+              ? ` MCP servers start only in a trusted folder.\n`
+              : `\n`),
         );
       }
       // Finalize the startup profile here so `config_initialize_*` and the

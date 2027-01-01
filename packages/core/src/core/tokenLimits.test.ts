@@ -586,6 +586,19 @@ describe('tokenLimit with output type', () => {
       expect(tokenLimit('gpt-35-turbo-16k', 'output')).toBe(16384);
     });
 
+    it('should cap the GPT-5.x Chat and Codex-Spark variants below GPT-5', () => {
+      expect(tokenLimit('gpt-5.2-chat-latest', 'output')).toBe(16384);
+      expect(tokenLimit('gpt-5.3-chat-latest', 'output')).toBe(16384);
+      expect(tokenLimit('gpt-5-3-chat', 'output')).toBe(16384);
+      expect(tokenLimit('openai/gpt-5.2-chat-latest', 'output')).toBe(16384);
+      expect(defaultOutputCeiling('gpt-5.2-chat-latest')).toBe(16384);
+      expect(tokenLimit('gpt-5.3-codex-spark', 'output')).toBe(32000);
+      expect(tokenLimit('gpt-5-3-codex-spark', 'output')).toBe(32000);
+      expect(hasExplicitOutputLimit('gpt-5.3-codex-spark')).toBe(true);
+      expect(tokenLimit('gpt-5.3-codex', 'output')).toBe(131072);
+      expect(tokenLimit('gpt-5.2', 'output')).toBe(131072);
+    });
+
     it('should return 64K output for Gemini 4.x and its aliases', () => {
       expect(tokenLimit('gemini-4-neon', 'output')).toBe(65536);
       expect(tokenLimit('gemini-4-pro-preview-20261121', 'output')).toBe(65536);

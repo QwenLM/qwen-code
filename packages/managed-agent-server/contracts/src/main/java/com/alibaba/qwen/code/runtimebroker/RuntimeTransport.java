@@ -312,6 +312,12 @@ public interface RuntimeTransport {
                 "Runtime transport does not support external publication attestation.", false));
     }
 
+    /** Returns true only for a verified, previously confirmed file drain. Never sends a stop. */
+    default CompletionStage<Boolean> recoverExternalFileDrain(RuntimeLease lease,
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision) {
+        return CompletableFuture.completedFuture(false);
+    }
+
     /** Stops only the attested original external Workspace, after the Broker has admitted its drain. */
     public default CompletionStage<Void> stopExternalWorkspaceDrained(RuntimeLease lease,
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision) {

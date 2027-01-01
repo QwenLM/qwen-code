@@ -307,7 +307,9 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                                     "workspaceGeneration", scope.getWorkspaceGeneration(),
                                     "isolationClass", scope.getIsolationClass(), "capabilityDigest", scope.getCapabilityDigest())));
                     if (value.workspaceContext() != null) {
-                        result.put("workspaceContext", Map.of("cwdRelative", value.workspaceContext().cwdRelative(), "contextRevision", value.workspaceContext().contextRevision()));
+                        var context = value.workspaceContext();
+                        result.put("workspaceContext", Map.of("cwdRelative", context.cwdRelative(),
+                                "contextRevision", context.contextRevision(), "projectRelative", context.projectRelative()));
                     }
                     return result;
                 });

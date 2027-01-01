@@ -38,7 +38,7 @@ import {
   useWebShellCustomization,
   type ComposerFooterRenderer,
 } from '../../customization';
-import { AddWorkspaceDialog } from '../dialogs/AddWorkspaceDialog';
+import { ManagedDirectoryImport } from './ManagedWorkspaceRestore';
 import { WorkspaceExecutionSelect } from '../workspaces/WorkspaceExecutionSelect';
 import { usePersonalWorkerCatalog } from './compute-nodes/PersonalWorkerCatalogProvider';
 import { readPersonalWorkspace } from './compute-nodes/personal-worker-binding';
@@ -310,9 +310,11 @@ export function WorkspaceBindingCreator({
   onCreated,
   onAbandoned,
   workspaceId: explicitWorkspaceId,
+  workspaceRevision,
   onGitSelection,
   onSelectWorkspace,
   onWorkspaceCreated,
+  onWorkspaceRestored,
   interactive = true,
   creationSkills,
   handoff,
@@ -328,6 +330,7 @@ export function WorkspaceBindingCreator({
   onRefreshModelHealth,
 }: {
   provider: ManagedAgentProvider;
+  workspaceRevision?: number;
   workspaceCreationOpen?: boolean;
   onWorkspaceCreationOpenChange?: (open: boolean) => void;
   onOpenLocalWorkspace?: () => void;
@@ -344,6 +347,7 @@ export function WorkspaceBindingCreator({
   }) => void;
   onSelectWorkspace?: (workspaceId: string) => void;
   onWorkspaceCreated?: (workspaceId: string) => void;
+  onWorkspaceRestored?: () => void;
   interactive?: boolean;
   creationSkills?: ManagedCreationSkillsSource;
   handoff?: import('./managed-recovery-handoff').ManagedRecoveryHandoff;
@@ -428,6 +432,7 @@ export function WorkspaceBindingCreator({
   const [canCreateWorkspace, setCanCreateWorkspace] = useState(false);
   const [canSelectDirectory, setCanSelectDirectory] = useState(false);
   const [canImportLocalDirectory, setCanImportLocalDirectory] = useState(false);
+  const [canRestore, setCanRestore] = useState(false);
   const [directorySource, setDirectorySource] = useState('');
   const [directoryPicker, setDirectoryPicker] = useState<{
     workspaceId?: string;
@@ -481,7 +486,7 @@ export function WorkspaceBindingCreator({
   const [supportsApprovalModeSelection, setSupportsApprovalModeSelection] =
     useState(false);
   const [sessionOptions, setSessionOptions] = useState<
-    ManagedSessionOptions & { agentId: string }
+    ManagedSessionOptions & { agentId: string; workspaceId: string }
   >();
   const [catalogModels, setCatalogModels] = useState<
     readonly ManagedModelOption[] | null
@@ -1110,22 +1115,24 @@ export function WorkspaceBindingCreator({
             ) : undefined,
         }
       : undefined,
-    onBoundWorkspace: (workspace) => {
-      setUnconfirmedRetention(undefined);
-      setItems((current) => [
-        ...current.filter((item) => item.workspaceId !== workspace.workspaceId),
-        workspace,
-      ]);
-      setSelected(workspace.workspaceId);
-      setCwdRelative(workspace.defaultCwdRelative ?? '.');
-      cwdEdited.current = false;
-      setError(undefined);
-      setPathError(undefined);
-      onSelectWorkspace?.(workspace.workspaceId);
-      onWorkspaceCreated?.(workspace.workspaceId);
-      onWorkspaceCreationOpenChange?.(false);
-    },
+    onBoundWorkspace: finishBinding,
   });
+
+  function finishBinding(workspace: ManagedAgentWorkspace) {
+    setUnconfirmedRetention(undefined);
+    setItems((current) => [
+      ...current.filter((item) => item.workspaceId !== workspace.workspaceId),
+      workspace,
+    ]);
+    setSelected(workspace.workspaceId);
+    setCwdRelative(workspace.defaultCwdRelative ?? '.');
+    cwdEdited.current = false;
+    setError(undefined);
+    setPathError(undefined);
+    onSelectWorkspace?.(workspace.workspaceId);
+    onWorkspaceCreated?.(workspace.workspaceId);
+    onWorkspaceCreationOpenChange?.(false);
+  }
   const activeExecutionTarget = binding.personalWorker
     ? effectiveTarget
     : workerSupport.executionTarget;
@@ -1172,6 +1179,7 @@ export function WorkspaceBindingCreator({
         setCanCreateWorkspace(page.canCreateWorkspace === true);
         setCanSelectDirectory(page.canSelectDirectory === true);
         setCanImportLocalDirectory(page.canImportLocalDirectory === true);
+        setCanRestore(page.supported && page.canRestoreWorkspace === true);
         setSupportsApprovalModeSelection(
           page.supportsApprovalModeSelection === true,
         );
@@ -1250,6 +1258,17 @@ export function WorkspaceBindingCreator({
                   : '',
               );
               setCwdRelative(page.defaultWorkspace?.defaultCwdRelative ?? '.');
+              if (previous !== page.defaultWorkspace?.workspaceId) {
+                setError(
+                  page.defaultWorkspace?.workspaceId
+                    ? t('managed.workspaceSelectionFallbackNotice', {
+                        name: previous,
+                      })
+                    : t('managed.workspaceSelectionLostNotice', {
+                        name: previous,
+                      }),
+                );
+              }
             } else {
               setUnconfirmedRetention(previous);
               setError(
@@ -1268,6 +1287,7 @@ export function WorkspaceBindingCreator({
         setCanCreateWorkspace(false);
         setCanSelectDirectory(false);
         setCanImportLocalDirectory(false);
+        setCanRestore(false);
         setSupportsApprovalModeSelection(false);
         setError(
           failure instanceof JavaManagedAgentHttpError && failure.status === 404
@@ -1282,7 +1302,7 @@ export function WorkspaceBindingCreator({
       }
     })();
     return () => abort.abort();
-  }, [binding, clientId, computeCopy, revision, t]);
+  }, [binding, clientId, computeCopy, revision, t, workspaceRevision]);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -1300,6 +1320,7 @@ export function WorkspaceBindingCreator({
           throw new Error(t('managed.approvalOptionsInvalid'));
         const options = await binding.getSessionOptions(agentId, {
           clientId,
+          workspaceId: selected || undefined,
           signal: abort.signal,
         });
         if (abort.signal.aborted) return;
@@ -1337,6 +1358,7 @@ export function WorkspaceBindingCreator({
         setSessionOptions((current) => ({
           ...options,
           agentId,
+          workspaceId: selected,
           approvalMode:
             current?.agentId === agentId &&
             options.availableApprovalModes.includes(current.approvalMode)
@@ -1358,6 +1380,7 @@ export function WorkspaceBindingCreator({
     binding,
     clientId,
     agentId,
+    selected,
     supportsApprovalModeSelection,
     optionsRevision,
     t,
@@ -1416,7 +1439,10 @@ export function WorkspaceBindingCreator({
   ]);
 
   const currentOptions =
-    sessionOptions?.agentId === agentId ? sessionOptions : undefined;
+    sessionOptions?.agentId === agentId &&
+    sessionOptions.workspaceId === selected
+      ? sessionOptions
+      : undefined;
   const reasoningEffortSupported =
     currentOptions?.reasoningEffortSupported === true;
   const selectedCatalogModel =
@@ -2194,6 +2220,7 @@ export function WorkspaceBindingCreator({
           'invalid_request',
           'invalid_idempotency_key',
           'workspace_creation_unavailable',
+          'workspace_storage_removed',
         ].includes(failure.code)
       ) {
         try {
@@ -2204,6 +2231,12 @@ export function WorkspaceBindingCreator({
           // Preserve the frozen operation if local persistence cannot change.
         }
       }
+      if (
+        directory &&
+        failure instanceof JavaManagedAgentHttpError &&
+        failure.code === 'workspace_storage_removed'
+      )
+        throw failure;
       setWorkspaceError(message(failure));
       if (directory) setWorkspaceDialogOpen(true);
     } finally {
@@ -3179,7 +3212,23 @@ export function WorkspaceBindingCreator({
         </Dialog>
       )}
       {creationInteractive && directoryPicker && binding.directories && (
-        <AddWorkspaceDialog
+        <ManagedDirectoryImport
+          key={JSON.stringify([provider.storageKey, clientId])}
+          binding={binding}
+          clientId={clientId}
+          fallbackFocusRef={newWorkspaceTriggerRef}
+          canRestore={Boolean(
+            canRestore &&
+              !directoryPicker.workspaceId &&
+              binding.listRemovedWorkspaces &&
+              binding.restoreWorkspace,
+          )}
+          onRestored={(workspace) => {
+            setDirectoryPicker(undefined);
+            setWorkspaceName('');
+            onWorkspaceRestored?.();
+            finishBinding(workspace);
+          }}
           executionMode={onOpenLocalWorkspace ? 'managed' : undefined}
           onExecutionModeChange={(mode) => {
             if (mode === 'daemon') openLocalWorkspace();

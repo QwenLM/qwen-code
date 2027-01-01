@@ -1782,6 +1782,7 @@ export class HostedWorkspaceToolTurn {
   }
   private readonly warmed: Promise<void>;
   private workerFactsWait = { done: false };
+  private projectDirectoryRead?: Promise<string>;
   private readonly childDispatchRequired: boolean;
   private acquired = false;
   private cleanupOwed = false;
@@ -2818,6 +2819,16 @@ export class HostedWorkspaceToolTurn {
     return this.declaresTodoTool() && !this.planning
       ? hostedTodoInstructions(this.session)
       : '';
+  }
+
+  /** The Session's working directory as a path in its project. */
+  projectDirectory(signal: AbortSignal): Promise<string> {
+    // It cannot change while a Turn is active, only between Turns.
+    return (this.projectDirectoryRead ??= this.broker
+      .readWorkspaceContext(signal)
+      .then(
+        (context) => context?.projectRelative ?? context?.cwdRelative ?? '.',
+      ));
   }
 
   planModeInstructions(): string {
