@@ -135,6 +135,33 @@ describe('timed wait parsing and duration formatting', () => {
     ).toBeUndefined();
   });
 
+  it('excludes non-shell tools carrying a literal sleep command', () => {
+    for (const toolName of ['read_file', 'mcp__server__tool']) {
+      const tool = makeWaitTool({
+        toolName,
+        args: { command: 'sleep 20 # intentional-sleep: not a shell wait' },
+      });
+      expect(getTimedWait(tool)).toBeUndefined();
+    }
+  });
+
+  it('caches timed-wait parsing by args identity across repeated renders', () => {
+    let commandReads = 0;
+    const args = {
+      get command() {
+        commandReads++;
+        return 'sleep 20 # intentional-sleep: wait for rate limit reset';
+      },
+    };
+    const tool = makeWaitTool({ args });
+
+    expect(getTimedWait(tool)).toEqual({ core: 'sleep 20', seconds: 20 });
+    expect(commandReads).toBe(1);
+    expect(getTimedWait(tool)).toEqual({ core: 'sleep 20', seconds: 20 });
+    expect(getTimedWait(tool)).toEqual({ core: 'sleep 20', seconds: 20 });
+    expect(commandReads).toBe(1);
+  });
+
   it('formats planned and measured wait durations cleanly', () => {
     expect(formatTimedWaitDuration(0)).toBe('0s');
     expect(formatTimedWaitDuration(0.5)).toBe('0.5s');

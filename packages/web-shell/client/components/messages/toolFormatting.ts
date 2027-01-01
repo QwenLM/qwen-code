@@ -778,6 +778,8 @@ export function parseTimedWaitCommand(
   return { core: `sleep ${value}${unit}`, seconds };
 }
 
+const timedWaitCache = new WeakMap<object, ParsedTimedWait | null>();
+
 export function getTimedWait(tool: ACPToolCall): ParsedTimedWait | undefined {
   if (
     !isShellToolName(tool.toolName) ||
@@ -787,7 +789,15 @@ export function getTimedWait(tool: ACPToolCall): ParsedTimedWait | undefined {
   ) {
     return undefined;
   }
-  return parseTimedWaitCommand(tool.args?.command);
+  const args = tool.args;
+  if (!args || typeof args !== 'object') return undefined;
+  const cached = timedWaitCache.get(args);
+  if (cached !== undefined) return cached ?? undefined;
+  // Cache by args identity so repeated MessageList renders do not re-read
+  // raw args.command for every tool call.
+  const parsed = parseTimedWaitCommand(args.command);
+  timedWaitCache.set(args, parsed ?? null);
+  return parsed;
 }
 
 export function formatTimedWaitDuration(seconds: number): string {
