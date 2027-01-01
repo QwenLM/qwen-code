@@ -9,6 +9,7 @@ import {
   createDensePrActivity,
   createPrBinding,
   createSessionListDensityScenario,
+  getCompactPrRowContentWidth,
   LONG_SESSION_TITLE,
 } from './utils/sessionListDensityFixture';
 import {
@@ -71,8 +72,9 @@ async function expectLongCountBadge(
       }, width);
       await expect(sidebar).toHaveCSS('width', `${width}px`);
       expect((await title.boundingBox())!.width).toBeGreaterThanOrEqual(48);
+      const contentWidth = await getCompactPrRowContentWidth(row);
       await expect(badge.locator(':scope > svg')).toBeVisible({
-        visible: width >= 366,
+        visible: contentWidth > 244,
       });
       expect(await row.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(
         0,
@@ -262,7 +264,7 @@ test('compact PR rows keep long-count signals reachable @smoke', async ({
 }, testInfo) => {
   await expectLongCountBadge(page, testInfo, {
     background: true,
-    widths: [360, 366, 420],
+    widths: [300, 360, 366, 420],
     interactiveWidths: [360],
   });
 });

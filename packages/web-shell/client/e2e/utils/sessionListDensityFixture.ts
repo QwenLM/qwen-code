@@ -1,3 +1,4 @@
+import type { Locator } from '@playwright/test';
 import type {
   DaemonSessionPrActivity,
   DaemonSessionPrInfo,
@@ -9,6 +10,21 @@ import { createWebShellDaemonScenario } from './mockDaemon';
 export const LONG_SESSION_TITLE = '优化 iPhone 会话列表标题与拉取请求审阅流程';
 
 const DEFAULT_CAPTURE_TIME = FIXED_CAPTURE_TIME.toISOString();
+
+export function getCompactPrRowContentWidth(row: Locator): Promise<number> {
+  return row.evaluate(
+    (el) =>
+      new Promise<number>((resolve) => {
+        const observer = new ResizeObserver((entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          observer.disconnect();
+          resolve(entry.contentRect.width);
+        });
+        observer.observe(el);
+      }),
+  );
+}
 
 export function createPrAttentionActivity(
   observedAt = DEFAULT_CAPTURE_TIME,

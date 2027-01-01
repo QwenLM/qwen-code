@@ -4,6 +4,7 @@ import {
   createPrAttentionActivity,
   createPrBinding,
   createSessionListDensityScenario,
+  getCompactPrRowContentWidth,
   LONG_SESSION_TITLE,
 } from './utils/sessionListDensityFixture';
 import { createWebShellDaemonScenario } from './utils/mockDaemon';
@@ -308,6 +309,7 @@ test('compact PR rows keep the title and menu inside the sidebar @smoke', async 
           }),
       );
       await expect(control).toHaveCSS('height', '34px');
+      const rowContentWidth = await getCompactPrRowContentWidth(row);
       await expect(cluster).toHaveAttribute(
         'data-compact-pr-mode',
         expectedMode,
@@ -334,7 +336,7 @@ test('compact PR rows keep the title and menu inside the sidebar @smoke', async 
           await expect(row).toHaveCSS('height', '34px');
         }
         await expect(pr.locator(':scope > svg')).toBeVisible({
-          visible: width === 420,
+          visible: rowContentWidth > 244,
         });
       }
       await expect(row.locator('div[class*="sessionActions"]')).toHaveCSS(
