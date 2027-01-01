@@ -108,6 +108,33 @@ test.describe('mixed workspace names on touch', () => {
   });
 });
 
+test('keeps remote worker names visible beside version badges on narrow screens @smoke', async ({
+  page,
+}) => {
+  await openManagedHome(page, false);
+  const nodes = ['Alpha', 'Bravo'].map((displayName) => ({
+    nodeId: displayName,
+    displayName,
+    online: true,
+    platform: 'darwin',
+    clientVersion: '0.35.1',
+    allowedRoots: ['/srv/project'],
+  }));
+  await page.route('**/v1/personal-workers/nodes*', (route) =>
+    route.fulfill({ json: { nodes } }),
+  );
+  await page.locator('[data-add-workspace-trigger]').click();
+  await page.getByTestId('workspace-target-remote-worker').click();
+  await page.setViewportSize({ width: 320, height: 820 });
+  for (const { displayName } of nodes) {
+    const row = page
+      .getByTestId('workspace-remote-node-option')
+      .filter({ hasText: displayName });
+    await expectNameFits(row, displayName);
+    await expectNameFits(row, 'v0.35.1');
+  }
+});
+
 test('keeps Russian workspace labels clear of desktop actions @smoke', async ({
   page,
 }) => {

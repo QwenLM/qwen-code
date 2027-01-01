@@ -371,7 +371,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
                   )}
                 >
                   <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-2">
-                    <span className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium text-foreground">
+                    <span className="flex min-w-0 flex-auto items-center gap-2 text-sm font-medium text-foreground">
                       <span
                         className={cn(
                           'flex size-4 shrink-0 items-center justify-center rounded-full border',

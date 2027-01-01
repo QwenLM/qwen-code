@@ -930,12 +930,14 @@ export interface PersonalWorkerServiceStatus extends ServiceIdentity {
   configError?: string;
   serviceConfigError?: string;
   managerError?: string;
+  queryingCli: {
+    clientVersion: string;
+    protocolVersion: number;
+  };
   worker?: {
     nodeId: string;
     displayName: string;
     serverUrl: string;
-    clientVersion: string;
-    protocolVersion: number;
     allowedRoots: string[];
     allowShell: boolean;
   };
@@ -964,22 +966,21 @@ export async function getPersonalWorkerServiceStatus(options?: {
         return null;
       })
     : null;
-  const clientVersion = cfg
-    ? await getCliVersion().catch(() => 'unknown')
-    : undefined;
   const worker = cfg
     ? {
         nodeId: cfg.nodeId,
         displayName: cfg.displayName,
         serverUrl: cfg.serverUrl,
-        clientVersion: clientVersion ?? 'unknown',
-        protocolVersion: PERSONAL_WORKER_PROTOCOL_VERSION,
         allowedRoots: cfg.allowedRoots,
         allowShell: cfg.allowShell,
       }
     : undefined;
   const base = {
     ...targetIdentity(target),
+    queryingCli: {
+      clientVersion: await getCliVersion().catch(() => 'unknown'),
+      protocolVersion: PERSONAL_WORKER_PROTOCOL_VERSION,
+    },
     installed,
     configPath,
     serviceConfigPath,
