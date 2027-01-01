@@ -4,7 +4,7 @@
 
 ## Problem and scope
 
-The dependent session bar loses admission identity and may reset when a rebase changes the head. Only change `SessionStackSyncCard.tsx`, its progress logic, messages and tests. No overview, App wiring, daemon changes or automatic Git actions.
+The dependent session bar loses admission identity and may reset when a rebase changes the head. Change `SessionStackSyncCard.tsx`, its progress logic, messages and tests, plus the two connection-capability inputs passed by `App.tsx` for parity with the shell's other PR refresh actions. No overview, hook/daemon changes or automatic Git actions.
 
 ## Evidence and decisions
 

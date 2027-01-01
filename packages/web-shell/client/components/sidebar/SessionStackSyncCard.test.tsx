@@ -17,6 +17,7 @@ const catalog = vi.hoisted(() => ({
 
 vi.mock('../../session-catalog/session-catalog-hooks', () => ({
   useSessionCatalogQuery: () => ({ sessions: catalog.sessions }),
+  useSessionCatalogController: () => ({ refreshWorkspace: vi.fn() }),
 }));
 
 const { I18nProvider } = await import('../../i18n');
@@ -89,7 +90,17 @@ function renderCard(
   session: DaemonSessionSummary,
   overrides: {
     compact?: boolean;
-    onSendSyncFollowUp?: (id: string, prompt: string) => Promise<void>;
+    onSendSyncFollowUp?: (
+      id: string,
+      prompt: string,
+      onAdmitted?: () => void,
+      onRemoved?: () => void,
+    ) => Promise<
+      | void
+      | 'queued'
+      | 'uncertain'
+      | { promptId: string; completion: Promise<unknown> }
+    >;
     withWorkspace?: boolean;
     retarget?: boolean;
     queuedPrompts?: { text: string }[];
@@ -118,7 +129,7 @@ function renderCard(
             <SessionStackSyncCard
               session={nextSession}
               compact={overrides.compact}
-              onSendSyncFollowUp={onSendSyncFollowUp}
+              onSendSyncFollowUp={onSendSyncFollowUp as never}
             />
           )}
         </WebShellPortalRootContext.Provider>
@@ -208,6 +219,15 @@ describe('dispatchRetarget', () => {
     await expect(
       dispatchRetarget({ ...options, queueBlocked: true }),
     ).rejects.toThrow('queue.commandBlocked');
+    await expect(
+      dispatchRetarget({
+        ...options,
+        busy: false,
+        send: async () => {
+          throw new Error('timeout');
+        },
+      }),
+    ).resolves.toBe('uncertain');
     expect(options.enqueue).not.toHaveBeenCalled();
     expect(options.send).not.toHaveBeenCalled();
     await expect(dispatchRetarget(options)).rejects.toThrow(refused);
@@ -646,5 +666,89 @@ describe('useStackSyncFollowUp', () => {
     await expect(
       send()('downstream-session', 'rebase please'),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe('SessionRetargetBar retarget state', () => {
+  it('tracks the admitted turn across head changes and retries only after confirmation', async () => {
+    const { upstream, downstream } = makeStack();
+    upstream.prs = [
+      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
+    ];
+    catalog.sessions = [upstream, downstream];
+    const turn = Promise.withResolvers<void>();
+    const send = vi
+      .fn()
+      .mockImplementationOnce(() =>
+        dispatchRetarget({
+          t: (key) => key,
+          id: 's',
+          workspaceCwd: '/repo',
+          current: {
+            status: 'connected',
+            sessionId: 's',
+            workspaceCwd: '/repo',
+          },
+          blocked: false,
+          busy: false,
+          queueBlocked: false,
+          enqueue: vi.fn(() => true),
+          send: (admit) => {
+            admit({ promptId: 'r4' });
+            return turn.promise;
+          },
+        }),
+      )
+      .mockResolvedValue(undefined);
+    const { container, button, rerender } = renderCard(downstream, {
+      retarget: true,
+      onSendSyncFollowUp: send,
+    });
+    act(() => container.querySelector('button')!.click());
+    await act(async () => button('session-stack-sync-confirm')!.click());
+    rerender({
+      ...downstream,
+      hasTurnError: true,
+      prs: [
+        pr(12, {
+          baseRefName: 'feat/up',
+          activity: { observedAt: OBSERVED_AT, headSha: THIRD_SHA },
+        }),
+      ],
+    });
+    expect(container.textContent).toContain('Retarget in progress');
+    rerender({ ...downstream, isWaitingForPermission: true });
+    expect(container.textContent).toContain('Session waiting for input');
+    await act(async () => turn.reject({ _daemonTurnError: true }));
+    expect(container.textContent).toContain('Request failed or cancelled');
+    act(() => container.querySelector('button')!.click());
+    expect(send).toHaveBeenCalledTimes(1);
+    act(() => container.querySelector('button')!.click());
+    await act(async () => button('session-stack-sync-confirm')!.click());
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('Base unconfirmed');
+    rerender({ ...downstream, sessionId: 'other' });
+    expect(container.textContent).not.toContain('Base unconfirmed');
+  });
+
+  it('requires merged upstream, known destination and an active PR still on its head', () => {
+    const { upstream, downstream } = makeStack();
+    catalog.sessions = [upstream, downstream];
+    const { container, rerender } = renderCard(downstream, { retarget: true });
+    expect(container.textContent).toBe('');
+    upstream.prs = [pr(11, { state: 'merged', headRefName: 'feat/up' })];
+    rerender({ ...downstream });
+    expect(container.textContent).toBe('');
+    upstream.prs = [
+      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
+    ];
+    for (const prs of [
+      [],
+      [pr(12)],
+      [pr(12, { state: 'closed', baseRefName: 'feat/up' })],
+    ]) {
+      rerender({ ...downstream, prs });
+      expect(container.textContent).toBe('');
+    }
   });
 });

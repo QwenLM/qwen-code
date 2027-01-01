@@ -257,94 +257,7 @@ describe('SessionRetargetBar', () => {
     expect(container.textContent).toBe('');
   });
 
-  it('tracks the admitted turn across head changes and retries only after confirmation', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    catalog.sessions = [upstream, downstream];
-    const turn = Promise.withResolvers<void>();
-    const send = vi
-      .fn()
-      .mockImplementationOnce(() =>
-        dispatchRetarget({
-          t: (key) => key,
-          id: 's',
-          workspaceCwd: '/repo',
-          current: {
-            status: 'connected',
-            sessionId: 's',
-            workspaceCwd: '/repo',
-          },
-          blocked: false,
-          busy: false,
-          queueBlocked: false,
-          enqueue: vi.fn(() => true),
-          send: (admit) => {
-            admit({ promptId: 'r4' });
-            return turn.promise;
-          },
-        }),
-      )
-      .mockResolvedValue(undefined);
-    const { container, button, rerender } = renderCard(downstream, {
-      retarget: true,
-      onSendSyncFollowUp: send,
-    });
-    act(() => container.querySelector('button')!.click());
-    await act(async () => button('session-stack-sync-confirm')!.click());
-    rerender({
-      ...downstream,
-      hasTurnError: true,
-      prs: [
-        pr(12, {
-          baseRefName: 'feat/up',
-          activity: { observedAt: OBSERVED_AT, headSha: THIRD_SHA },
-        }),
-      ],
-    });
-    expect(container.textContent).toContain('Retarget in progress');
-    rerender({ ...downstream, isWaitingForPermission: true });
-    expect(container.textContent).toContain('Session waiting for input');
-    await act(async () => turn.reject({ _daemonTurnError: true }));
-    expect(container.textContent).toContain('Request failed or cancelled');
-    act(() => container.querySelector('button')!.click());
-    expect(send).toHaveBeenCalledTimes(1);
-    act(() => container.querySelector('button')!.click());
-    await act(async () => button('session-stack-sync-confirm')!.click());
-    expect(send).toHaveBeenCalledTimes(2);
-    expect(container.textContent).toContain('Base unconfirmed');
-    rerender({ ...downstream, sessionId: 'other' });
-    expect(container.textContent).not.toContain('Base unconfirmed');
-  });
-
-  it('does not treat ambiguous admission as refusal and renders it distinctly', async () => {
-    const baseOptions = {
-      t: (key: string) => (key === 'sidebar.stackSync.refused' ? 'busy' : key),
-      id: 's',
-      workspaceCwd: '/repo',
-      current: {
-        status: 'connected' as const,
-        sessionId: 's',
-        workspaceCwd: '/repo',
-      },
-      blocked: false,
-      busy: false,
-      queueBlocked: false,
-      enqueue: vi.fn(() => true),
-      send: vi.fn(async () => undefined),
-    };
-    await expect(
-      dispatchRetarget({
-        ...baseOptions,
-        send: async () => {
-          throw new Error('timeout');
-        },
-      }),
-    ).resolves.toBe('uncertain');
-    await expect(
-      dispatchRetarget({ ...baseOptions, busy: true, enqueue: () => false }),
-    ).rejects.toThrow('busy');
+  it('renders an uncertain delivery distinctly without retry', async () => {
     const { upstream, downstream } = makeStack();
     upstream.prs = [
       pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
@@ -740,6 +653,97 @@ describe('SessionRetargetBar', () => {
     ).toBe(true);
   });
 
+  it('does not let a late admission overwrite started-then-removed failure', async () => {
+    const { upstream, downstream } = makeStack();
+    upstream.prs = [
+      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
+    ];
+    catalog.sessions = [upstream, downstream];
+    const admission = Promise.withResolvers<{
+      promptId: string;
+      completion: Promise<unknown>;
+    }>();
+    const send = vi.fn(() => admission.promise);
+    const { container, button } = renderCard(downstream, {
+      retarget: true,
+      onSendSyncFollowUp: send,
+    });
+    act(() => container.querySelector('button')!.click());
+    await act(async () => button('session-stack-sync-confirm')!.click());
+    const text = send.mock.calls[0]![1] as string;
+    act(() => {
+      publishPendingPromptEvent({
+        type: 'pending_prompt_started',
+        data: {
+          sessionId: downstream.sessionId,
+          promptId: 'late-id',
+          text,
+        },
+      });
+      publishPendingPromptEvent({
+        type: 'pending_prompt_completed',
+        data: {
+          sessionId: downstream.sessionId,
+          promptId: 'late-id',
+          state: 'removed',
+        },
+      });
+    });
+    expect(container.textContent).toContain('Request failed or cancelled');
+    await act(async () => {
+      admission.resolve({
+        promptId: 'late-id',
+        completion: new Promise(() => {}),
+      });
+      await admission.promise;
+    });
+    expect(container.textContent).toContain('Request failed or cancelled');
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        (item) => item.textContent === 'Review retry',
+      ),
+    ).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the sending panel mounted across a head refresh', async () => {
+    const { upstream, downstream } = makeStack();
+    upstream.prs = [
+      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
+    ];
+    catalog.sessions = [upstream, downstream];
+    const admission = Promise.withResolvers<void>();
+    const send = vi.fn(() => admission.promise);
+    const { container, button, rerender } = renderCard(downstream, {
+      retarget: true,
+      onSendSyncFollowUp: send,
+    });
+    act(() => container.querySelector('button')!.click());
+    act(() => void button('session-stack-sync-confirm')!.click());
+    expect(send).toHaveBeenCalledTimes(1);
+    const changed = {
+      ...downstream,
+      prs: [
+        pr(12, {
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+          activity: { observedAt: OBSERVED_AT, headSha: THIRD_SHA },
+        }),
+      ],
+    };
+    catalog.sessions = [upstream, changed];
+    rerender(changed);
+    const confirm = button('session-stack-sync-confirm');
+    expect(confirm).not.toBeNull();
+    expect(confirm?.disabled).toBe(true);
+    act(() => void confirm?.click());
+    expect(send).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      admission.resolve();
+      await admission.promise;
+    });
+  });
+
   it('keeps the receipt when a started event beats the POST and a late admission', async () => {
     const { upstream, downstream } = makeStack();
     upstream.prs = [
@@ -990,26 +994,5 @@ describe('SessionRetargetBar', () => {
     await act(async () => check.click());
     expect(container.textContent).toContain('Remote base confirmed');
     expect(document.activeElement?.textContent).toBe('Close');
-  });
-
-  it('requires merged upstream, known destination and an active PR still on its head', () => {
-    const { upstream, downstream } = makeStack();
-    catalog.sessions = [upstream, downstream];
-    const { container, rerender } = renderCard(downstream, { retarget: true });
-    expect(container.textContent).toBe('');
-    upstream.prs = [pr(11, { state: 'merged', headRefName: 'feat/up' })];
-    rerender({ ...downstream });
-    expect(container.textContent).toBe('');
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    for (const prs of [
-      [],
-      [pr(12)],
-      [pr(12, { state: 'closed', baseRefName: 'feat/up' })],
-    ]) {
-      rerender({ ...downstream, prs });
-      expect(container.textContent).toBe('');
-    }
   });
 });

@@ -311,6 +311,7 @@ function RetargetBar({
     'checking' | 'unconfirmed'
   >();
   const attemptRef = useRef(0);
+  const inFlightAttemptRef = useRef<number | undefined>(undefined);
   const checkRef = useRef(0);
   const checkInFlightRef = useRef(false);
   const barRef = useRef<HTMLDivElement>(null);
@@ -582,10 +583,12 @@ function RetargetBar({
     pending.from === from &&
     pending.to === to;
   const send = async (id: string, instruction: string) => {
+    if (inFlightAttemptRef.current !== undefined) return 'queued';
     captureFocus();
     checkRef.current += 1;
     checkInFlightRef.current = false;
     const attempt = ++attemptRef.current;
+    inFlightAttemptRef.current = attempt;
     const admitted = () =>
       setRequest((current) =>
         current?.attempt === attempt &&
@@ -621,11 +624,21 @@ function RetargetBar({
             : current,
         );
       } else if (result && result !== 'uncertain') {
-        setRequest((current) =>
-          current?.attempt === attempt
-            ? { ...current, phase: 'running', promptId: result.promptId }
-            : current,
-        );
+        setRequest((current) => {
+          if (!current || current.attempt !== attempt) return current;
+          if (current.phase === 'running') {
+            return current.promptId
+              ? current
+              : { ...current, promptId: result.promptId };
+          }
+          return current.phase === 'sending' || current.phase === 'queued'
+            ? {
+                ...current,
+                phase: 'running',
+                promptId: current.promptId ?? result.promptId,
+              }
+            : current;
+        });
         const settle = (failed: boolean) =>
           setRequest((current) =>
             settleRequest(
@@ -648,7 +661,7 @@ function RetargetBar({
         );
       } else {
         setRequest((current) =>
-          current?.attempt === attempt
+          current?.attempt === attempt && current.phase === 'sending'
             ? {
                 ...current,
                 phase: result === 'uncertain' ? 'uncertain' : 'pending',
@@ -659,9 +672,15 @@ function RetargetBar({
       return result;
     } catch (error) {
       setRequest((current) =>
-        current?.attempt === attempt ? undefined : current,
+        current?.attempt === attempt && current.phase === 'sending'
+          ? undefined
+          : current,
       );
       throw error;
+    } finally {
+      if (inFlightAttemptRef.current === attempt) {
+        inFlightAttemptRef.current = undefined;
+      }
     }
   };
   const check = async () => {
@@ -683,7 +702,7 @@ function RetargetBar({
         setRequest((current) => {
           if (!current || current.attempt !== attempt) return current;
           const next = { ...current, remoteBaseConfirmed: true };
-          return current.phase === 'pending'
+          return current.phase === 'pending' || current.phase === 'uncertain'
             ? { ...next, phase: 'confirmed' }
             : next;
         });

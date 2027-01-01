@@ -4,7 +4,7 @@
 
 ## 问题与范围
 
-依赖会话顶部操作条丢失受理标识，变基改变 head 时可能重置。只修改 `SessionStackSyncCard.tsx`、配套进度逻辑、文案与测试。不改总览、App 接线或 daemon，不自动操作 Git。
+依赖会话顶部操作条丢失受理标识，变基改变 head 时可能重置。修改 `SessionStackSyncCard.tsx`、配套进度逻辑、文案与测试，以及 `App.tsx` 为与其他 PR 刷新操作对齐而传入的两个连接能力参数。不改总览、hook/daemon，不自动操作 Git。
 
 ## 证据与决策
 
