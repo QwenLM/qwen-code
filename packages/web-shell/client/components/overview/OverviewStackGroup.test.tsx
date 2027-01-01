@@ -328,6 +328,8 @@ describe('OverviewStackGroup', () => {
         url: 'https://github.com/org/one/pull/42',
         state: 'merged',
       },
+      { number: 42, url: 'https://github.com/org/one/pull/42', role: 'verify' },
+      { number: 43, url: 'https://github.com/org/one/pull/42' },
       { number: 42, url: 'https://github.com/org/two/pull/42', role: 'review' },
       {
         number: 42,

@@ -419,6 +419,12 @@ describe('SessionDetailsTooltip stack chain', () => {
                         number: 99,
                         url: 'https://github.com/o/r/pull/99',
                       },
+                      {
+                        ...pr,
+                        number: 99,
+                        url: 'https://github.com/o/r/pull/99',
+                        role: 'verify',
+                      },
                       pr,
                     ]
                   : [pr],

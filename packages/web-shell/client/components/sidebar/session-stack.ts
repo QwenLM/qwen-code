@@ -35,12 +35,12 @@ export function stackDeliveriesNewestFirst(
   const deliveries: DaemonSessionPrInfo[] = [];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i];
-    if (!isPrShape(pr)) continue;
-    // A malformed number must not displace a valid binding for the same URL.
+    if (!isDelivery(pr)) continue;
+    // A mismatched number must not displace a valid binding for the same URL.
     const key = `${pr.number}:${canonicalSessionPrUrl(pr.url)}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    if (isDelivery(pr)) deliveries.push(pr);
+    deliveries.push(pr);
   }
   return deliveries;
 }

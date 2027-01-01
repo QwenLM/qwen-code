@@ -82,7 +82,7 @@ import {
   usePrConsoleOpener,
 } from '../SessionPrBadge';
 import { stackMemberSummary, StackPrSignal } from '../StackPrStatus';
-import { selectStackMemberDeliveryPr } from './session-stack';
+import { isDelivery, selectStackMemberDeliveryPr } from './session-stack';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
 import { usePrDiscussionOptional } from '../pr/PrDiscussionContext';
@@ -1215,7 +1215,13 @@ export function SessionDetailsContent({
                 entry.pr &&
                 Object.keys(refreshedPrOverrides).length > 0
                   ? (selectStackMemberDeliveryPr(
-                      newestFirstEntries.map(({ pr }) => pr).reverse(),
+                      session.prs?.filter(isDelivery).map((binding) => {
+                        const { state, activity } = resolveDisplayedPr(
+                          binding,
+                          refreshedPrOverrides[binding.url],
+                        );
+                        return { ...binding, state, activity };
+                      }),
                     ) ?? entry.pr)
                   : entry.pr;
               const memberLabel =

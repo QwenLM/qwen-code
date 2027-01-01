@@ -1110,6 +1110,7 @@ describe('overview-model stack grouping', () => {
       undefined,
     )[0]!;
     expect(getStackMemberLabel(card, 's')).toBe('#72');
+    expect(getStackMemberLabel(card, 's', makePr(71))).toBe('#71');
     const reviewOnly = deriveSessionCards(
       [
         makeSession('r', {

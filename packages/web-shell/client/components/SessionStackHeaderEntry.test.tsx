@@ -187,6 +187,7 @@ describe('SessionStackHeaderEntry', () => {
       '[data-testid="chat-header-session-stack"]',
     );
     expect(pill?.textContent).toBe('3/3');
+    expect(pill!.querySelector('[data-web-shell-stack-blocker]')).toBeNull();
     const label =
       'Stack 3/3 · Choose an upstream session · #101 · Merged, #102 · Checks failing';
     expect(getByRole(view, 'button', { name: label, description: '' })).toBe(

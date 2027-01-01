@@ -881,6 +881,28 @@ describe('sessionStackEntryLabel', () => {
     const other = pr(601, { repo: 'https://github.com/other/repo' });
     expect(selectStackMemberDeliveryPr([stale, merged])).toBe(merged);
     expect(selectStackMemberDeliveryPr([other, stale, merged])).toBe(other);
+    const mismatched = { ...merged, number: 602 };
+    expect(selectStackMemberDeliveryPr([stale, mismatched])).toBe(stale);
+  });
+
+  it.each([
+    { role: 'verify' },
+    { role: 'review' },
+    { source: 'review' },
+  ] as const)(
+    'keeps a delivery when a later binding for the same PR is %o',
+    (binding) => {
+      const delivery = pr(602);
+      const other = { ...delivery, ...binding };
+      expect(selectStackMemberDeliveryPr([delivery, other])).toBe(delivery);
+      expect(selectStackMemberDeliveryPr([other, delivery])).toBe(delivery);
+    },
+  );
+
+  it('labels the supplied delivery instead of selecting again', () => {
+    const selected = pr(101);
+    const member = session('a', { prs: [selected, pr(102)] });
+    expect(sessionStackEntryLabel(member, 'Untitled', selected)).toBe('#101');
   });
 
   it('names the latest delivered PR, skipping reviewed and verified bindings', () => {
