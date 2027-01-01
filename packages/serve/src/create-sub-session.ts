@@ -341,7 +341,7 @@ export interface PersonSubSessionRequest {
 type LaunchResult = CreateSubSessionResult & DaemonSubSessionSendResult;
 
 /** Reports a launch to the caller's launcher. */
-interface OutgoingReport {
+export interface OutgoingReport {
   readonly signal: AbortSignal;
   /** Independent of listing capacity. Only the caller owns the source. */
   registerSource?: ReturnType<typeof createSessionSourceRegistrar>;
@@ -4289,7 +4289,6 @@ export function createSubSessionLauncher(
         parentWorktree,
       }),
     trackBackgroundWork,
-    refuse: (_code, msg) => new Error(msg),
     logWarning: writeStderrLine,
   });
 

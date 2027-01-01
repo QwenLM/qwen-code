@@ -123,17 +123,15 @@ export function assertValidManagedWorkspaceSelector(
   workspace: string,
   daemon: unknown,
 ): void {
-  const managedId = parseManagedSubSessionWorkspace(workspace.trim());
-  if (managedId === null) {
+  const id = parseManagedSubSessionWorkspace(workspace.trim());
+  if (id === null)
     throw RequestError.invalidParams(
       undefined,
       'Invalid managed workspace target. Expected "managed:<workspaceId>" with 1-128 characters from [A-Za-z0-9._:-].',
     );
-  }
-  if (managedId !== undefined && daemon !== undefined) {
+  if (id !== undefined && daemon !== undefined)
     throw RequestError.invalidParams(
       undefined,
       'Cannot combine a "managed:" workspace target with `daemon`.',
     );
-  }
 }

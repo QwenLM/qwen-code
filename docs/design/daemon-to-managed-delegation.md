@@ -133,13 +133,13 @@ Instead, DW1 reuses **three proven building blocks** already landed on `main`:
 ### 3.1 Option A (Recommended): In-Process Managed-Local Sub-Session Bridge in `packages/serve`
 
 Add a self-contained sibling bridge in `packages/serve`
-(`managed-local-sub-session-client.ts` + `managed-local-sub-session.ts`) wired
-into `createSubSessionLauncher` whenever `deps.managedLocalWeb` is present in
-`runQwenServe`. The bridge calls the co-located Java control plane over
-loopback using `parseManagedLocalJavaUrl` and `signedManagedHeaders` (the exact
-pattern established by `packages/serve/src/managed-local-fork.ts`), and
-optionally probes Personal Worker node liveliness via
-`managedLocalWeb.workerManagement` before creating a session.
+(`managed-local-sub-session.ts`) wired into `createSubSessionLauncher` whenever
+`deps.managedLocalWeb` is present in `runQwenServe`. The bridge calls the
+co-located Java control plane over loopback using `parseManagedLocalJavaUrl`
+and `signedManagedHeaders` (the exact pattern established by
+`packages/serve/src/managed-local-fork.ts`), and optionally probes Personal
+Worker node liveliness via `managedLocalWeb.workerManagement` before creating a
+session.
 
 - **Boundary cleanliness:** Ordinary Daemon Sessions remain local daemon
   sessions; Managed Workspaces remain Managed Workspaces; secrets never leave
@@ -235,7 +235,7 @@ ACP Bridge (packages/acp-bridge/src/bridgeClient.ts)
 packages/serve/src/create-sub-session.ts (concurrency slot + depth gate + registry)
   │ delegates managed:* target to managed-local-sub-session.ts
   ▼
-packages/serve/src/managed-local-sub-session-client.ts (loopback HMAC signed)
+packages/serve/src/managed-local-sub-session.ts (loopback HMAC signed)
   ├─ New session: POST /api/agent/web-shell/v1/sessions/create (Idempotency-Key)
   ├─ Follow-up:   POST /api/agent/web-shell/v1/sessions/get
   │             + POST /api/agent/web-shell/v1/session-approval/query
@@ -537,12 +537,11 @@ payloads return `409 idempotency_conflict`, which fails closed.
   `first-turn` without killing the running Managed Turn (matching existing
   `create_sub_session` tool semantics). The user can inspect or stop the Managed
   Session directly in Web Shell.
-- **Explicit turn cancel:** `managed-local-sub-session-client.ts` exposes
-  `cancelTurn({ sessionId, turnId })` calling
-  `POST /api/agent/web-shell/v1/turns/cancel` with idempotency key
-  `dw1:x:...` (never closing or deleting the target Managed Session, matching
-  `2026-12-29-managed-cross-workspace-delegation.md`). Exposed to Web Shell UI
-  controls in Slice 2.
+- **Explicit turn cancel:** `managed-local-sub-session.ts` exposes
+  `cancelTask(taskId)` calling `POST /api/agent/web-shell/v1/turns/cancel` with
+  idempotency key `dw1:x:...` (never closing or deleting the target Managed
+  Session, matching `2026-12-29-managed-cross-workspace-delegation.md`).
+  Exposed to Web Shell UI controls in Slice 2.
 - **Daemon graceful shutdown (`launcher.stop()`):** Aborts local SSE listeners
   and flushes registry state without cancelling active Managed Turns on the
   control plane; the Java control plane and Personal Worker remain durable
@@ -591,12 +590,11 @@ Per `AGENTS.md` and `scripts/ts-file-size-ratchet.mjs`:
      (above the 5,000-line hard ceiling; `HARD_MAX_NET_GROWTH = 30`).
    - `packages/serve/src/routes/session.ts` is currently **11,255 lines**
      (above the 5,000-line hard ceiling; `HARD_MAX_NET_GROWTH = 30`).
-   - Therefore, all Managed delegation logic **must** live in new sibling
-     modules (`managed-local-sub-session-client.ts`,
-     `managed-local-sub-session.ts`), keeping net additions in every oversized
-     existing file strictly `<= 25` lines.
+   - Therefore, all Managed delegation logic **must** live in a dedicated new
+     sibling module (`managed-local-sub-session.ts`), keeping net additions in
+     every oversized existing file strictly `<= 25` lines.
 3. **Test file size limits:** Place new test suites in new sibling files under
-   1,000 lines each (`create-sub-session.managed-local.test.ts`,
+   1,000 lines each (`create-sub-session.managed.test.ts`,
    `managed-local-sub-session.test.ts`,
    `managed-local-sub-session-client.test.ts`).
 
@@ -612,22 +610,21 @@ Per `AGENTS.md` and `scripts/ts-file-size-ratchet.mjs`:
 
 ### 6.1 Exact File Inventory
 
-| File                                                                                                                                                                                                                                                         | Action                       | Ratchet / Scope Notes                                                                                                                                                                                                                                                                                |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/acp-protocol/src/child/sub-session-limits.ts`                                                                                                                                                                                                      | Modify (~25 lines)           | Export `MANAGED_SUB_SESSION_WORKSPACE_PREFIX` (`'managed:'`) and `parseManagedSubSessionWorkspace` as the single cross-package selector parser.                                                                                                                                                      |
-| `packages/acp-protocol/src/child/families/sub-sessions.ts` & `packages/core/src/config/sub-session-spawner.ts`                                                                                                                                               | Modify (~20 lines each)      | Add optional `managedWorkspaceId`, `managedWorkspaceDisplayName`, `managedApprovalMode` (binding), and `managedTurnId` (result & outgoing task) with full `protocol-core-parity` alignment.                                                                                                          |
-| `packages/sdk-typescript/src/daemon/types.ts`                                                                                                                                                                                                                | Modify (+3 lines)            | Add optional `managedWorkspaceId`, `managedWorkspaceDisplayName`, and `managedTurnId` to `DaemonSubSessionSendResult`.                                                                                                                                                                               |
-| `packages/acp-bridge/src/sub-session-launch-params.ts` & `packages/acp-bridge/src/bridgeClient.ts`                                                                                                                                                           | Modify (+14 lines in bridge) | Validate `managed:<workspaceId>` and reject `managed:` combined with `daemon`; forward the optional Managed fields on `resolveSubSessionWorkspace` and `createSubSession`.                                                                                                                           |
-| `packages/core/src/tools/create-sub-session.ts`                                                                                                                                                                                                              | Modify (~35 lines)           | 0.x child: format confirmation prompt for `managedWorkspaceId` and `managedApprovalMode`, forbid invalid `managed:` IDs and `managed:` + `daemon` / `isolation: "worktree"`, omit local `qwen-session://` link on Managed results.                                                                   |
-| `packages/qwen/src/acp/daemon-sub-sessions.ts`                                                                                                                                                                                                               | Modify (~55 lines)           | New child parity matching `packages/core/src/tools/create-sub-session.ts` in validation, permission checker wording, RPC parsing, and result display.                                                                                                                                                |
-| `packages/serve/src/managed-local-sub-session-client.ts`                                                                                                                                                                                                     | **Create**                   | Signed loopback HTTP + SSE client reusing `parseManagedLocalJavaUrl`, `signedManagedHeaders`, and `isManagedLocalWorkerManagementUrl`; deterministic `dw1:{c,t,x}:*` idempotency keys; `pw_*` Personal Worker online/draining preflight; secret redaction; SSE parser & transcript helpers.          |
-| `packages/serve/src/managed-local-sub-session.ts`                                                                                                                                                                                                            | **Create**                   | `createManagedLocalSubSessionCoordinator`, `createManagedLocalSubSessionCoordinatorFromWebOptions`, `createManagedSubSessionDelegate`: approval intersection (`min(caller, targetDefault)`), follow-up approval guard, `first-turn`/`sent` + `notifyOnCompletion`, SSE resync/waiting, `cancelTask`. |
-| `packages/serve/src/sub-session-task-registry.ts` & `sub-session-completion-notification.ts`                                                                                                                                                                 | Modify                       | Persist and parse optional `managedWorkspaceId`, `managedWorkspaceDisplayName`, and `managedTurnId` on `SubSessionTaskTarget` and `PersistedSubSessionTask`; share `sentMessageRecord`.                                                                                                              |
-| `packages/serve/src/create-sub-session.ts`                                                                                                                                                                                                                   | Modify (**`+9` net lines**)  | Add optional `managedLocal?: ManagedLocalSubSessionBridge` to `CreateSubSessionLauncherOptions`; intercept `managed:` targets in `resolveDestination`, `launchAs`, and `launchForPerson` (fail closed if `managedLocal` is absent).                                                                  |
-| `packages/serve/src/run-qwen-serve.ts`                                                                                                                                                                                                                       | Modify (**`+9` net lines**)  | Dynamic-import and construct shared `managedLocalSubSessions` when `deps.managedLocalWeb` is defined (single-user only; disabled in `--managed-only`/`--team`) and pass it to all 3 `createSubSessionLauncher` sites.                                                                                |
-| `packages/serve/src/routes/session.ts`                                                                                                                                                                                                                       | Modify (**`+20` net lines**) | Gate Managed task rows in `GET /session/:id/tasks?includeSubSessions=true` behind opt-in `includeManagedSubSessions=true`; include `managedWorkspaceId`, `managedWorkspaceDisplayName`, and `managedTurnId` in `POST /session/:id/sub-sessions` `202` JSON.                                          |
-| `packages/serve/src/managed-local-sub-session-client.test.ts`, `managed-local-sub-session.test.ts`, `create-sub-session.managed.test.ts`                                                                                                                     | **Create**                   | Focused unit and launcher integration suites covering signing, retry idempotency, `pw_*` preflight, secret redaction, SSE resync, approval lattice, follow-up guard, timeout, cancellation, mixed wait, `--managed`-off degradation, and untrusted callers.                                          |
-| `packages/acp-bridge/src/bridgeClient.managed-sub-session.test.ts`, `packages/core/src/tools/create-sub-session.managed.test.ts`, `packages/qwen/src/acp/daemon-sub-sessions.managed.test.ts`, `packages/serve/src/server.session-metadata-topology.test.ts` | **Create / Modify**          | Bridge forwarding & validation, 0.x child & `packages/qwen` child parity, and `routes/session.ts` `includeManagedSubSessions` / `202` response tests.                                                                                                                                                |
+| File                                                                                                                                                                                                                                                         | Action                       | Ratchet / Scope Notes                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/acp-protocol/src/child/sub-session-limits.ts`                                                                                                                                                                                                      | Modify (~16 lines)           | Export `MANAGED_SUB_SESSION_WORKSPACE_PREFIX` (`'managed:'`) and `parseManagedSubSessionWorkspace` as the single cross-package selector parser.                                                                                                                                                                                                                   |
+| `packages/acp-protocol/src/child/families/sub-sessions.ts` & `packages/core/src/config/sub-session-spawner.ts`                                                                                                                                               | Modify (~18 / ~12 lines)     | Add optional `managedWorkspaceId`, `managedWorkspaceDisplayName`, `managedApprovalMode` (binding), and `managedTurnId` (result & outgoing task) with full `protocol-core-parity` alignment.                                                                                                                                                                       |
+| `packages/sdk-typescript/src/daemon/types.ts`                                                                                                                                                                                                                | Modify (+3 lines)            | Add optional `managedWorkspaceId`, `managedWorkspaceDisplayName`, and `managedTurnId` to `DaemonSubSessionSendResult`.                                                                                                                                                                                                                                            |
+| `packages/acp-bridge/src/sub-session-launch-params.ts` & `packages/acp-bridge/src/bridgeClient.ts`                                                                                                                                                           | Modify (+18 / +14 lines)     | Validate `managed:<workspaceId>` and reject `managed:` combined with `daemon`; forward the optional Managed fields on `resolveSubSessionWorkspace` and `createSubSession`.                                                                                                                                                                                        |
+| `packages/core/src/tools/create-sub-session.ts`                                                                                                                                                                                                              | Modify (~32 net lines)       | 0.x child: format confirmation prompt for `managedWorkspaceId` and `managedApprovalMode`, forbid invalid `managed:` IDs and `managed:` + `daemon`, omit local `qwen-session://` link on Managed results.                                                                                                                                                          |
+| `packages/qwen/src/acp/daemon-sub-sessions.ts`                                                                                                                                                                                                               | Modify (~42 net lines)       | New child parity matching `packages/core/src/tools/create-sub-session.ts` in validation, permission checker wording, RPC parsing, and result display.                                                                                                                                                                                                             |
+| `packages/serve/src/managed-local-sub-session.ts`                                                                                                                                                                                                            | **Create (`<= 650` lines)**  | Unified loopback HMAC HTTP + SSE client and delegation coordinator (`createManagedLocalSubSessionClient`, `createManagedLocalSubSessionCoordinatorFromWebOptions`, `createManagedSubSessionDelegate`): `dw1:{c,t,x}:*` idempotency keys, `pw_*` online/draining preflight, secret redaction, approval lattice, follow-up guard, SSE resync/waiting, `cancelTask`. |
+| `packages/serve/src/sub-session-task-registry.ts` & `sub-session-completion-notification.ts`                                                                                                                                                                 | Modify                       | Persist and parse optional `managedWorkspaceId`, `managedWorkspaceDisplayName`, and `managedTurnId` via `pickManagedTaskFields`; extend `buildSentCompletionPair` / `buildSentCompletionNotification` with optional `ManagedCompletionMeta` to avoid duplicating notification builders.                                                                           |
+| `packages/serve/src/create-sub-session.ts`                                                                                                                                                                                                                   | Modify (**`+8` net lines**)  | Add optional `managedLocal?: ManagedLocalSubSessionBridge` to `CreateSubSessionLauncherOptions`; export `OutgoingReport`; intercept `managed:` targets in `resolveDestination`, `launchAs`, and `launchForPerson` (fail closed if `managedLocal` is absent).                                                                                                      |
+| `packages/serve/src/run-qwen-serve.ts`                                                                                                                                                                                                                       | Modify (**`+9` net lines**)  | Dynamic-import and construct shared `managedLocalSubSessions` when `deps.managedLocalWeb` is defined (single-user only; disabled in `--managed-only`/`--team`) and pass it to all 3 `createSubSessionLauncher` sites.                                                                                                                                             |
+| `packages/serve/src/routes/session.ts`                                                                                                                                                                                                                       | Modify (**`+20` net lines**) | Gate Managed task rows in `GET /session/:id/tasks?includeSubSessions=true` behind opt-in `includeManagedSubSessions=true`; include `managedWorkspaceId`, `managedWorkspaceDisplayName`, and `managedTurnId` in `POST /session/:id/sub-sessions` `202` JSON.                                                                                                       |
+| `packages/serve/src/managed-local-sub-session-client.test.ts`, `managed-local-sub-session.test.ts`, `create-sub-session.managed.test.ts`                                                                                                                     | **Create**                   | Focused unit and launcher integration suites covering signing, retry idempotency, `pw_*` preflight, secret redaction, SSE resync, approval lattice, follow-up guard, timeout, cancellation, mixed wait, `--managed`-off degradation, and untrusted callers.                                                                                                       |
+| `packages/acp-bridge/src/bridgeClient.managed-sub-session.test.ts`, `packages/core/src/tools/create-sub-session.managed.test.ts`, `packages/qwen/src/acp/daemon-sub-sessions.managed.test.ts`, `packages/serve/src/server.session-metadata-topology.test.ts` | **Create / Modify**          | Bridge forwarding & validation, 0.x child & `packages/qwen` child parity, and `routes/session.ts` `includeManagedSubSessions` / `202` response tests.                                                                                                                                                                                                             |
 
 ### 6.2 Core Interfaces & Signatures (Slice 1)
 
@@ -642,48 +639,43 @@ export function parseManagedSubSessionWorkspace(
 
 // packages/serve/src/managed-local-sub-session.ts
 
-export type ManagedApprovalResolution =
+export function resolveManagedDelegatedApprovalMode(
+  caller?: string,
+  target?: string,
+  available?: readonly string[],
+):
   | { ok: true; approvalMode: 'default' | 'auto-edit' | 'auto' | 'yolo' }
   | { ok: false; reason: string };
 
-export function resolveManagedDelegatedApprovalMode(
-  callerMode: string | undefined,
-  targetDefaultMode: string | undefined,
-  availableApprovalModes: readonly string[],
-): ManagedApprovalResolution;
-
 export function isManagedFollowUpApprovalAllowed(
-  callerMode: string | undefined,
-  existingSessionMode: string | undefined,
+  caller?: string,
+  existing?: string,
 ): boolean;
 
 export type ManagedLocalSubSessionBridge =
-  | ManagedLocalSubSessionCoordinatorAvailable
-  | ManagedLocalSubSessionCoordinatorUnavailable;
+  | ManagedLocalSubSessionClient
+  | { readonly available: false; readonly reason: string };
 
-export function createManagedLocalSubSessionCoordinator(
-  options: CreateManagedCoordinatorOptions,
-): ManagedLocalSubSessionCoordinatorAvailable;
+export function createManagedLocalSubSessionClient(
+  opts: ManagedLocalSubSessionClientOptions,
+): ManagedLocalSubSessionClient;
 
 export function createManagedLocalSubSessionCoordinatorFromWebOptions(
-  managedLocalWeb: ManagedLocalWebOptions | undefined,
+  web?: ManagedLocalWebOptions,
 ): ManagedLocalSubSessionBridge | undefined;
 
-export function createManagedSubSessionDelegate<
-  TBridge = unknown,
-  TCaller = unknown,
->(
-  host: ManagedSubSessionDelegateHost<TBridge, TCaller>,
+export function createManagedSubSessionDelegate<B = unknown, C = unknown>(
+  host: ManagedSubSessionDelegateHost<B, C>,
 ): {
   resolve(
-    callerSessionId: string,
-    workspace: string,
+    callerId: string,
+    ws: string,
     daemon?: string,
   ): Promise<SubSessionWorkspaceBinding>;
   run(
     info: CreateSubSessionInfo,
     byPerson: boolean,
-    report: ManagedOutgoingReport,
+    report: Omit<OutgoingReport, 'signal' | 'registerSource' | 'dispatched'>,
   ): Promise<CreateSubSessionResult>;
 };
 ```

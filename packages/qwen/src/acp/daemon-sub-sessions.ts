@@ -1315,6 +1315,18 @@ function createCreateSubSessionChecker(): HostToolChecker {
   };
 }
 
+function pickStr<T extends object, K extends keyof T & string>(
+  src: T,
+  ks: K[],
+): Partial<Record<K, string>> {
+  const out: Partial<Record<K, string>> = {};
+  for (const k of ks) {
+    const v = src[k];
+    if (typeof v === 'string' && v.length > 0) out[k] = v;
+  }
+  return out;
+}
+
 /**
  * Provides the daemon-only sub-session and cross-session reference tools
  * (`create_sub_session`, `list_sub_sessions`, `wait_sub_sessions`,
@@ -1431,18 +1443,11 @@ export class DaemonSubSessionsPlugin implements AppPlugin {
       workspaceCwd,
       workspaceGeneration,
       sameWorkspace,
-      ...(typeof resp.managedWorkspaceId === 'string' &&
-      resp.managedWorkspaceId.length > 0
-        ? { managedWorkspaceId: resp.managedWorkspaceId }
-        : {}),
-      ...(typeof resp.managedWorkspaceDisplayName === 'string' &&
-      resp.managedWorkspaceDisplayName.length > 0
-        ? { managedWorkspaceDisplayName: resp.managedWorkspaceDisplayName }
-        : {}),
-      ...(typeof resp.managedApprovalMode === 'string' &&
-      resp.managedApprovalMode.length > 0
-        ? { managedApprovalMode: resp.managedApprovalMode }
-        : {}),
+      ...pickStr(resp, [
+        'managedWorkspaceId',
+        'managedWorkspaceDisplayName',
+        'managedApprovalMode',
+      ]),
     };
   }
 
@@ -1478,18 +1483,11 @@ export class DaemonSubSessionsPlugin implements AppPlugin {
       ...(typeof resp.parentSessionPersisted === 'boolean'
         ? { parentSessionPersisted: resp.parentSessionPersisted }
         : {}),
-      ...(typeof resp.managedWorkspaceId === 'string' &&
-      resp.managedWorkspaceId.length > 0
-        ? { managedWorkspaceId: resp.managedWorkspaceId }
-        : {}),
-      ...(typeof resp.managedWorkspaceDisplayName === 'string' &&
-      resp.managedWorkspaceDisplayName.length > 0
-        ? { managedWorkspaceDisplayName: resp.managedWorkspaceDisplayName }
-        : {}),
-      ...(typeof resp.managedTurnId === 'string' &&
-      resp.managedTurnId.length > 0
-        ? { managedTurnId: resp.managedTurnId }
-        : {}),
+      ...pickStr(resp, [
+        'managedWorkspaceId',
+        'managedWorkspaceDisplayName',
+        'managedTurnId',
+      ]),
     };
   }
 

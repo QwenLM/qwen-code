@@ -26,33 +26,16 @@ export const MAX_SUB_SESSION_TASK_ID_CHARS = 256;
 /** Longest a single wait may park before returning its snapshot. */
 export const MAX_SUB_SESSION_QUERY_TIMEOUT_MS = 300_000;
 
-/** Prefix naming a Managed Agent workspace on the same `qwen serve --managed` instance. */
 export const MANAGED_SUB_SESSION_WORKSPACE_PREFIX = 'managed:';
 
-const MANAGED_SUB_SESSION_WORKSPACE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+const MANAGED_WORKSPACE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
-/**
- * Parses a `managed:<workspaceId>` sub-session workspace selector.
- *
- * Returns the validated Managed Workspace ID string when valid, `null` when
- * the value starts with `managed:` but carries an invalid ID (fail closed),
- * or `undefined` when the value does not use the `managed:` prefix.
- */
+/** Returns workspaceId if valid, `null` if invalid `managed:` target, `undefined` otherwise. */
 export function parseManagedSubSessionWorkspace(
   workspace: string,
 ): string | null | undefined {
-  if (!workspace.startsWith(MANAGED_SUB_SESSION_WORKSPACE_PREFIX)) {
+  if (!workspace.startsWith(MANAGED_SUB_SESSION_WORKSPACE_PREFIX))
     return undefined;
-  }
-  const workspaceId = workspace.slice(
-    MANAGED_SUB_SESSION_WORKSPACE_PREFIX.length,
-  );
-  if (
-    !MANAGED_SUB_SESSION_WORKSPACE_ID_PATTERN.test(workspaceId) ||
-    workspaceId === '.' ||
-    workspaceId === '..'
-  ) {
-    return null;
-  }
-  return workspaceId;
+  const id = workspace.slice(MANAGED_SUB_SESSION_WORKSPACE_PREFIX.length);
+  return MANAGED_WORKSPACE_ID_RE.test(id) ? id : null;
 }

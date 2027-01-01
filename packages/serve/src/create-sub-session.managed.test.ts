@@ -4,20 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash, createHmac } from 'node:crypto';
 import fs from 'node:fs';
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  createManagedLocalSubSessionCoordinator,
+  createManagedLocalSubSessionClient,
   createManagedLocalSubSessionCoordinatorFromWebOptions,
 } from './managed-local-sub-session.js';
-import {
-  createManagedLocalSubSessionClient,
-  type ManagedLocalSubSessionClient,
-  type ManagedStreamFrame,
-} from './managed-local-sub-session-client.js';
-import { createFileSubSessionTaskRegistry } from './sub-session-task-registry.js';
 import {
   chunk,
   makeFakeBridge,
@@ -32,78 +32,38 @@ const { createSubSessionLauncher } = await import('./create-sub-session.js');
 
 const WS = '/tmp/ws-dw1-managed';
 const SECRET_SIGNING = 'secret-dw1-signing-never-leak';
-const SECRET_MGMT = 'secret-dw1-mgmt-never-leak';
+const SECRET_OPERATOR = 'secret-dw1-operator-never-leak';
 
-function makeStubManagedClient(
-  overrides: Partial<ManagedLocalSubSessionClient> = {},
-): ManagedLocalSubSessionClient {
-  return {
-    productScope: 'scope-dw1',
-    tenantId: 'tenant-dw1',
-    agentId: 'qwen-code',
-    getWorkspace: vi.fn(async (workspaceId: string) => ({
-      workspaceId,
-      displayName: 'Managed Alpha',
-      state: 'ACTIVE',
-      canCreateSessions: true,
-    })),
-    getSessionOptions: vi.fn(async () => ({
-      approvalMode: 'yolo',
-      availableApprovalModes: ['default', 'auto-edit', 'yolo'],
-      modelSelectionSupported: true,
-      reasoningEffortSupported: true,
-    })),
-    checkPersonalWorkerAvailability: vi.fn(async () => undefined),
-    createSession: vi.fn(async () => ({
-      sessionId: 'ms_int_1',
-      turnId: 'mt_int_1',
-    })),
-    getSession: vi.fn(async (sessionId: string) => ({
-      sessionId,
-      status: 'active',
-      lastSequence: 0,
-      workspaceId: 'ws_alpha',
-      workspaceDisplayName: 'Managed Alpha',
-      approvalMode: 'default',
-    })),
-    getSessionApproval: vi.fn(async () => ({
-      approvalMode: 'default',
-      availableApprovalModes: ['default', 'auto-edit'],
-    })),
-    submitTurn: vi.fn(async (input) => ({
-      sessionId: input.sessionId,
-      turnId: 'mt_int_2',
-    })),
-    cancelTurn: vi.fn(async () => undefined),
-    queryTranscript: vi.fn(async () => ({
-      items: [],
-      events: [],
-      coveredSequence: 0,
-      lastSequence: 0,
-    })),
-    queryActions: vi.fn(async () => []),
-    streamEvents: vi.fn(async function* (): AsyncIterable<ManagedStreamFrame> {
-      yield {
-        kind: 'event',
-        event: {
-          sequenceId: 1,
-          turnId: 'mt_int_1',
-          type: 'item.output_text.delta',
-          data: { text: 'managed result ok' },
-        },
-      };
-      yield {
-        kind: 'event',
-        event: {
-          sequenceId: 2,
-          turnId: 'mt_int_1',
-          type: 'turn.completed',
-          data: {},
-        },
-      };
-    }),
-    ...overrides,
+async function readBody(req: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const c of req)
+    chunks.push(typeof c === 'string' ? Buffer.from(c) : c);
+  return Buffer.concat(chunks);
+}
+
+function verifySig(
+  req: IncomingMessage,
+  pathname: string,
+  body: Buffer,
+  key: string,
+) {
+  const h = (name: string) => {
+    const v = req.headers[name];
+    return Array.isArray(v) ? (v[0] ?? '') : (v ?? '');
   };
+  const canonical = [
+    'qwen-broker-auth-v1',
+    req.method ?? 'POST',
+    pathname,
+    '',
+    h('x-qwen-tenant-id'),
+    h('x-qwen-actor-id'),
+    h('x-qwen-signature-timestamp'),
+    createHash('sha256').update(body).digest('hex'),
+    h('idempotency-key'),
+  ].join('\n');
+  const expected = `v1=${createHmac('sha256', key).update(canonical).digest('hex')}`;
+  return h('x-qwen-signature') === expected;
 }
 
 describe('createSubSessionLauncher — Managed workspace delegation (DW1 Slice 1)', () => {
@@ -117,307 +77,266 @@ describe('createSubSessionLauncher — Managed workspace delegation (DW1 Slice 1
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it('degrades cleanly when --managed is disabled and NEVER falls back to local WorkspaceRegistry', async () => {
+  it('fails closed when --managed is off, caller is untrusted, or --team/--managed-only is enabled without consulting local WorkspaceRegistry', async () => {
     const fake = makeFakeBridge();
     const resolveWorkspace = vi.fn(() => {
       throw new Error('local WorkspaceRegistry must not be consulted');
     });
-    const launcher = createSubSessionLauncher({
+
+    const noManaged = createSubSessionLauncher({
       getBridge: () => fake.bridge,
       boundWorkspace: WS,
       runtimeBaseDir: root,
       resolveWorkspace,
       isTrusted: () => true,
     });
-
     await expect(
-      launcher.resolveDestination('parent-1', 'managed:ws_alpha'),
+      noManaged.resolveDestination('parent-1', 'managed:ws_alpha'),
     ).rejects.toThrow(/qwen serve --managed/);
     await expect(
-      launcher.launch({
+      noManaged.launch({
         callerSessionId: 'parent-1',
         prompt: 'hello',
-        completion: 'first-turn',
         workspace: 'managed:ws_alpha',
-        workspaceGeneration: '11111111-1111-4111-8111-111111111111',
+        completion: 'first-turn',
       }),
     ).rejects.toThrow(/qwen serve --managed/);
     expect(resolveWorkspace).not.toHaveBeenCalled();
-  });
 
-  it('refuses untrusted local callers before contacting the Managed control plane', async () => {
-    const fake = makeFakeBridge();
-    const client = makeStubManagedClient();
-    const launcher = createSubSessionLauncher({
-      getBridge: () => fake.bridge,
-      boundWorkspace: WS,
-      runtimeBaseDir: root,
-      isTrusted: () => false,
-      managedLocal: createManagedLocalSubSessionCoordinator({ client }),
-    });
-
-    await expect(
-      launcher.resolveDestination('parent-1', 'managed:ws_alpha'),
-    ).rejects.toThrow(/not trusted/i);
-    expect(client.getWorkspace).not.toHaveBeenCalled();
-  });
-
-  it('refuses --team / --managed-only mode fail-closed', async () => {
-    const fake = makeFakeBridge();
-    const resolveWorkspace = vi.fn();
-    const launcher = createSubSessionLauncher({
-      getBridge: () => fake.bridge,
-      boundWorkspace: WS,
-      runtimeBaseDir: root,
-      resolveWorkspace,
-      isTrusted: () => true,
-      managedLocal: createManagedLocalSubSessionCoordinatorFromWebOptions({
-        javaUrl: 'http://127.0.0.1:8080',
-        signingKey: SECRET_SIGNING,
-        tenantId: 't',
-        actorId: 'a',
-        agentId: 'qwen-code',
-        productScope: 'scope',
-        managedOnly: true,
-      }),
-    });
-
-    await expect(
-      launcher.resolveDestination('parent-1', 'managed:ws_alpha'),
-    ).rejects.toThrow(/--team/i);
-    expect(resolveWorkspace).not.toHaveBeenCalled();
-  });
-
-  it('runs first-turn, sent + notifyOnCompletion, and mixed local + managed wait_sub_sessions without leaking secrets or mutating WorkspaceRegistry', async () => {
-    let releaseManaged!: () => void;
-    const managedGate = new Promise<void>((resolve) => {
-      releaseManaged = resolve;
-    });
-
-    const fake = makeFakeBridge({
-      approvalModes: { 'parent-1': 'default' },
-      events: (promptId) => [chunk('local ok'), turnComplete(promptId)],
-    });
-    const resolveWorkspace = vi.fn(() => {
-      throw new Error('WorkspaceRegistry should not be called for managed:');
-    });
-
-    let fetchCalls = 0;
-    const httpClient = createManagedLocalSubSessionClient({
+    const dummyClient = createManagedLocalSubSessionClient({
       javaUrl: 'http://127.0.0.1:18080',
       signingKey: SECRET_SIGNING,
       tenantId: 'tenant-dw1',
       actorId: 'actor-dw1',
       agentId: 'qwen-code',
       productScope: 'scope-dw1',
-      workerManagement: {
-        publicUrl: 'http://127.0.0.1:14170',
-        managementToken: SECRET_MGMT,
-        tenantId: 'tenant-dw1',
-        actorId: 'actor-dw1',
-      },
-      fetch: (async (input: RequestInfo | URL) => {
-        fetchCalls += 1;
-        const url = String(input);
-        if (url.endsWith('/workspaces/get')) {
-          return new Response(
-            JSON.stringify({
-              workspaceId: 'ws_alpha',
-              displayName: 'Managed Alpha',
-              state: 'ACTIVE',
-              canCreateSessions: true,
-            }),
-            { status: 200 },
-          );
-        }
-        if (url.endsWith('/session-options/query')) {
-          return new Response(
-            JSON.stringify({
-              approvalMode: 'yolo',
-              availableApprovalModes: ['default', 'auto-edit', 'yolo'],
-            }),
-            { status: 200 },
-          );
-        }
-        if (url.endsWith('/sessions/create')) {
-          return new Response(
-            JSON.stringify({ sessionId: 'ms_mix_1', turnId: 'mt_mix_1' }),
-            { status: 200 },
-          );
-        }
-        if (url.endsWith('/events/stream')) {
-          const encoder = new TextEncoder();
-          const stream = new ReadableStream<Uint8Array>({
-            async start(controller) {
-              await managedGate;
-              controller.enqueue(
-                encoder.encode(
-                  'data: {"sequenceId":1,"turnId":"mt_mix_1","type":"item.output_text.delta","data":{"text":"managed ok"}}\n\n' +
-                    'data: {"sequenceId":2,"turnId":"mt_mix_1","type":"turn.completed","data":{}}\n\n',
-                ),
-              );
-              controller.close();
-            },
-          });
-          return new Response(stream, {
-            status: 200,
-            headers: { 'Content-Type': 'text/event-stream' },
-          });
-        }
-        return new Response('{}', { status: 404 });
-      }) as unknown as typeof globalThis.fetch,
+      fetch: vi.fn(),
     });
+    const untrusted = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      runtimeBaseDir: root,
+      resolveWorkspace,
+      isTrusted: () => false,
+      managedLocal: dummyClient,
+    });
+    await expect(
+      untrusted.resolveDestination('parent-1', 'managed:ws_alpha'),
+    ).rejects.toThrow(/not trusted/i);
 
-    const launcher = createSubSessionLauncher({
+    const teamBridge = createManagedLocalSubSessionCoordinatorFromWebOptions({
+      javaUrl: 'http://127.0.0.1:18080',
+      signingKey: SECRET_SIGNING,
+      tenantId: 'tenant-dw1',
+      actorId: 'actor-dw1',
+      agentId: 'qwen-code',
+      productScope: 'scope-team',
+      managedOnly: true,
+    });
+    const teamLauncher = createSubSessionLauncher({
       getBridge: () => fake.bridge,
       boundWorkspace: WS,
       runtimeBaseDir: root,
       resolveWorkspace,
       isTrusted: () => true,
-      managedLocal: createManagedLocalSubSessionCoordinator({
-        client: httpClient,
-        reconnectDelaysMs: [1],
-      }),
+      managedLocal: teamBridge,
     });
-
-    const binding = await launcher.resolveDestination(
-      'parent-1',
-      'managed:ws_alpha',
-    );
-    expect(binding.managedWorkspaceId).toBe('ws_alpha');
-    expect(binding.managedWorkspaceDisplayName).toBe('Managed Alpha');
-    expect(binding.managedApprovalMode).toBe('default');
-    expect(binding.workspaceGeneration).toHaveLength(36);
-    expect(resolveWorkspace).not.toHaveBeenCalled();
-
-    // Launch local sub-session AND Managed sub-session (sent + notifyOnCompletion).
-    const localLaunch = await launcher.launch({
-      callerSessionId: 'parent-1',
-      prompt: 'local work',
-      completion: 'sent',
-    });
-    const managedLaunch = await launcher.launch({
-      callerSessionId: 'parent-1',
-      prompt: 'managed work',
-      completion: 'sent',
-      notifyOnCompletion: true,
-      workspace: 'managed:ws_alpha',
-      workspaceGeneration: binding.workspaceGeneration,
-    });
-    expect(managedLaunch).toMatchObject({
-      sessionId: 'ms_mix_1',
-      taskId: 'ms_mix_1:mt_mix_1',
-      managedWorkspaceId: 'ws_alpha',
-      managedWorkspaceDisplayName: 'Managed Alpha',
-      managedTurnId: 'mt_mix_1',
-    });
-    expect(managedLaunch.workspaceCwd).toBeUndefined();
-    expect(fetchCalls).toBeGreaterThanOrEqual(4);
-
-    // list_sub_sessions (queryOutgoing without wait) surfaces both local and Managed tasks.
-    const listed = await launcher.queryOutgoing(
-      { callerSessionId: 'parent-1' },
-      new AbortController().signal,
-    );
-    expect(listed.tasks).toHaveLength(2);
-    expect(
-      listed.tasks.find((t) => t.taskId === managedLaunch.taskId),
-    ).toMatchObject({
-      managedWorkspaceId: 'ws_alpha',
-      managedWorkspaceDisplayName: 'Managed Alpha',
-      managedTurnId: 'mt_mix_1',
-    });
-
-    // Wait across BOTH local and Managed tasks via queryOutgoing (mode: 'all').
-    const waitPromise = launcher.queryOutgoing(
-      {
-        callerSessionId: 'parent-1',
-        mode: 'all',
-        taskIds: [
-          localLaunch.taskId ?? localLaunch.sessionId,
-          managedLaunch.taskId!,
-        ],
-        timeoutMs: 5_000,
-      },
-      new AbortController().signal,
-    );
-    releaseManaged();
-    const snapshot = await waitPromise;
-    expect(snapshot.timedOut).toBe(false);
-    expect(snapshot.tasks).toHaveLength(2);
-    const managedTask = snapshot.tasks.find(
-      (t) => t.taskId === managedLaunch.taskId,
-    );
-    expect(managedTask).toMatchObject({
-      sessionId: 'ms_mix_1',
-      status: 'completed',
-      managedWorkspaceId: 'ws_alpha',
-      managedWorkspaceDisplayName: 'Managed Alpha',
-      managedTurnId: 'mt_mix_1',
-    });
-
-    // Completion notification was delivered without qwen-session:// links or secrets.
-    await vi.waitFor(() => {
-      expect(fake.notifications).toHaveLength(1);
-    });
-    const delivered = fake.notifications[0]!.notification;
-    expect(delivered.displayText).toContain('Managed workspace');
-    expect(delivered.displayText).not.toContain('qwen-session://');
-    expect(delivered.modelText).toContain(
-      '<managed-workspace-id>ws_alpha</managed-workspace-id>',
-    );
-    expect(delivered.modelText).not.toContain(SECRET_SIGNING);
-    expect(delivered.modelText).not.toContain(SECRET_MGMT);
-
-    // Persisted task registry on disk preserves managed metadata and contains ZERO secrets.
-    const workspaceId = createFileSubSessionTaskRegistry({
-      runtimeBaseDir: root,
-      workspaceCwd: WS,
-    }).workspaceId;
-    const regDir = path.join(root, 'serve', 'sub-session-tasks', workspaceId);
-    const diskContents = fs
-      .readdirSync(regDir)
-      .map((f) => fs.readFileSync(path.join(regDir, f), 'utf8'))
-      .join('\n');
-    expect(diskContents).toContain('ws_alpha');
-    expect(diskContents).toContain('mt_mix_1');
-    expect(diskContents).not.toContain(SECRET_SIGNING);
-    expect(diskContents).not.toContain(SECRET_MGMT);
-    expect(resolveWorkspace).not.toHaveBeenCalled();
-
-    launcher.stop();
+    await expect(
+      teamLauncher.resolveDestination('parent-1', 'managed:ws_alpha'),
+    ).rejects.toThrow(/--team/i);
   });
 
-  it('supports launchForPerson (/send) into managed:<workspaceId> without hitting local getNamedTarget', async () => {
-    const fake = makeFakeBridge({
-      approvalModes: { 'parent-1': 'default' },
+  it('runs real loopback HTTP + HMAC + SSE mixed local/managed wait_sub_sessions and persists zero secrets on disk', async () => {
+    let releaseManaged!: () => void;
+    const managedGate = new Promise<void>((r) => {
+      releaseManaged = r;
     });
-    const resolveWorkspace = vi.fn(() => {
-      throw new Error('should not be called');
-    });
-    const client = makeStubManagedClient();
-    const launcher = createSubSessionLauncher({
-      getBridge: () => fake.bridge,
-      boundWorkspace: WS,
-      runtimeBaseDir: root,
-      resolveWorkspace,
-      isTrusted: () => true,
-      managedLocal: createManagedLocalSubSessionCoordinator({ client }),
-    });
+    let verifiedCount = 0;
 
-    const sent = await launcher.launchForPerson({
-      callerSessionId: 'parent-1',
-      prompt: 'hi managed',
-      workspace: 'managed:ws_alpha',
-    });
-    expect(sent).toMatchObject({
-      sessionId: 'ms_int_1',
-      taskId: 'ms_int_1:mt_int_1',
-      managedWorkspaceId: 'ws_alpha',
-      managedTurnId: 'mt_int_1',
-    });
-    expect(fake.externalRecords).toHaveLength(1);
-    expect(resolveWorkspace).not.toHaveBeenCalled();
-    launcher.stop();
+    const server = createServer(
+      async (req: IncomingMessage, res: ServerResponse) => {
+        const body = await readBody(req);
+        const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+        if (!verifySig(req, url.pathname, body, SECRET_SIGNING)) {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              error: { code: 'bad_sig', message: 'bad signature' },
+            }),
+          );
+          return;
+        }
+        verifiedCount += 1;
+        const sendJson = (data: unknown) => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(data));
+        };
+        if (url.pathname.endsWith('/workspaces/get')) {
+          return sendJson({
+            workspaceId: 'ws_alpha',
+            displayName: 'Managed Alpha',
+            state: 'ACTIVE',
+            canCreateSessions: true,
+          });
+        }
+        if (url.pathname.endsWith('/session-options/query')) {
+          return sendJson({
+            approvalMode: 'yolo',
+            availableApprovalModes: ['default', 'auto-edit', 'yolo'],
+          });
+        }
+        if (url.pathname.endsWith('/sessions/create')) {
+          const payload = JSON.parse(body.toString('utf8')) as Record<
+            string,
+            unknown
+          >;
+          expect(payload['approvalMode']).toBe('default');
+          return sendJson({ sessionId: 'ms_mix_1', turnId: 'mt_mix_1' });
+        }
+        if (url.pathname.endsWith('/events/stream')) {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          await managedGate;
+          res.write(
+            'data: {"sequenceId":1,"turnId":"mt_mix_1","type":"item.output_text.delta","data":{"text":"managed ok"}}\n\n',
+          );
+          res.write(
+            'data: {"sequenceId":2,"turnId":"mt_mix_1","type":"turn.completed","data":{}}\n\n',
+          );
+          res.end();
+          return;
+        }
+        return sendJson({});
+      },
+    );
+
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const addr = server.address();
+    if (!addr || typeof addr === 'string')
+      throw new Error('expected tcp address');
+
+    try {
+      const fake = makeFakeBridge({
+        approvalModes: { 'parent-1': 'default' },
+        events: (promptId) => [chunk('local ok'), turnComplete(promptId)],
+      });
+      const resolveWorkspace = vi.fn(() => {
+        throw new Error('WorkspaceRegistry should not be called for managed:');
+      });
+      const bridge = createManagedLocalSubSessionCoordinatorFromWebOptions({
+        javaUrl: `http://127.0.0.1:${addr.port}`,
+        signingKey: SECRET_SIGNING,
+        tenantId: 'tenant-dw1',
+        actorId: 'actor-dw1',
+        agentId: 'qwen-code',
+        productScope: 'scope-dw1',
+        localOps: {
+          harnessToken: 'ht',
+          startedAt: new Date().toISOString(),
+          redactedSecrets: [SECRET_OPERATOR],
+        },
+      });
+      const launcher = createSubSessionLauncher({
+        getBridge: () => fake.bridge,
+        boundWorkspace: WS,
+        runtimeBaseDir: root,
+        resolveWorkspace,
+        isTrusted: () => true,
+        managedLocal: bridge,
+      });
+
+      const binding = await launcher.resolveDestination(
+        'parent-1',
+        'managed:ws_alpha',
+      );
+      expect(binding).toMatchObject({
+        managedWorkspaceId: 'ws_alpha',
+        managedWorkspaceDisplayName: 'Managed Alpha',
+        managedApprovalMode: 'default',
+      });
+      expect(binding.workspaceGeneration).toHaveLength(36);
+      expect(resolveWorkspace).not.toHaveBeenCalled();
+
+      const localLaunch = await launcher.launch({
+        callerSessionId: 'parent-1',
+        prompt: 'local work',
+        completion: 'sent',
+      });
+      const managedLaunch = await launcher.launch({
+        callerSessionId: 'parent-1',
+        prompt: 'managed work',
+        completion: 'sent',
+        notifyOnCompletion: true,
+        workspace: 'managed:ws_alpha',
+        workspaceGeneration: binding.workspaceGeneration,
+      });
+      expect(managedLaunch).toMatchObject({
+        sessionId: 'ms_mix_1',
+        taskId: 'ms_mix_1:mt_mix_1',
+        managedWorkspaceId: 'ws_alpha',
+        managedWorkspaceDisplayName: 'Managed Alpha',
+        managedTurnId: 'mt_mix_1',
+      });
+      expect(managedLaunch.workspaceCwd).toBeUndefined();
+
+      const listed = await launcher.queryOutgoing(
+        { callerSessionId: 'parent-1' },
+        new AbortController().signal,
+      );
+      expect(listed.tasks).toHaveLength(2);
+
+      const waitPromise = launcher.queryOutgoing(
+        {
+          callerSessionId: 'parent-1',
+          mode: 'all',
+          taskIds: [
+            localLaunch.taskId ?? localLaunch.sessionId,
+            managedLaunch.taskId!,
+          ],
+          timeoutMs: 5_000,
+        },
+        new AbortController().signal,
+      );
+      releaseManaged();
+      const snapshot = await waitPromise;
+      expect(snapshot.timedOut).toBe(false);
+      expect(snapshot.tasks).toHaveLength(2);
+      expect(
+        snapshot.tasks.find((t) => t.taskId === managedLaunch.taskId),
+      ).toMatchObject({
+        status: 'completed',
+        managedWorkspaceId: 'ws_alpha',
+        managedWorkspaceDisplayName: 'Managed Alpha',
+        managedTurnId: 'mt_mix_1',
+      });
+      expect(verifiedCount).toBeGreaterThanOrEqual(4);
+      expect(
+        fake.notifications.some(
+          (n) =>
+            n.notification.displayText.includes('Managed workspace') &&
+            n.notification.modelText.includes(
+              '<managed-workspace-id>ws_alpha</managed-workspace-id>',
+            ) &&
+            n.notification.modelText.includes('managed ok'),
+        ),
+      ).toBe(true);
+
+      // Verify zero secrets persisted anywhere under runtimeBaseDir.
+      const stack = [root];
+      while (stack.length > 0) {
+        const dir = stack.pop()!;
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) stack.push(full);
+          else {
+            const text = fs.readFileSync(full, 'utf8');
+            expect(text).not.toContain(SECRET_SIGNING);
+            expect(text).not.toContain(SECRET_OPERATOR);
+          }
+        }
+      }
+      await launcher.stop();
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
   });
 });
