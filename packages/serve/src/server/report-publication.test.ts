@@ -216,6 +216,18 @@ describe('report publication preflight', () => {
     'Secret: sauce recipe',
     'Authorization: required for all endpoints',
     'Bearer token rotation happens weekly',
+    'The service authenticates with a Bearer token.',
+    'Use Bearer tokens.',
+    'input_token=1920',
+    'output_token=1.2M',
+    '总 Token: 128',
+    'Cost per token: $0.0001/token',
+    'Cost per token: 1.2e-4',
+    'Input token: 12.5%',
+    'Password: rotate monthly\n- Token: rotate before expiry',
+    'Password: never reuse\n- Use a different one per site.',
+    'Use the sk-learn-decision-trees benchmark',
+    'pypi-package-index-mirror',
   ])(
     'allows ordinary report text %s without altering the snapshot',
     (title) => {
@@ -240,6 +252,7 @@ describe('report publication preflight', () => {
     ['token', 'Token count', 0],
     ['input_token', 'Input Token', '128'],
     ['B', 'B · Cost per token', '$0.0001'],
+    ['B', 'B · Cost per token', '1.2e-4'],
   ] as const)('warns on token counts in %s / %s', (key, label, count) => {
     const { checks } = new ReportPublicationPreflight().prepare(local, {
       ...report,
@@ -395,6 +408,33 @@ describe('report publication preflight', () => {
         },
       ],
     },
+    { description: 'input_token: 128 hunter2' },
+    { description: 'input_token: 128\nhunter2' },
+    { description: 'passwords: hunter two' },
+    { description: 'password<span>:fixture' },
+    { description: 'password<b>:</b>fixture' },
+    { description: 'pass<b>word</b>:fixture' },
+    { description: 'password%u003Afixture' },
+    { description: 'password%u003Dfixture' },
+    { description: 'password\u2236fixture' },
+    { description: 'password\uA789fixture' },
+    { description: 'password\u02D0fixture' },
+    { description: 'password: " hunter two"' },
+    { description: '{"password": " hunter two"}' },
+    { description: 'password\u0000: hunter two' },
+    { description: 'passw\u0000ord: hunter two' },
+    { description: 'password\\72fixture' },
+    { description: 'password\\75fixture' },
+    { description: 'passw\u0301ord: fixture' },
+    { description: 'pass\u0301word=fixture' },
+    { description: 'Bearer "9f8e7d6c5b4a"' },
+    { description: "Bearer '9f8e7d6c5b4a'" },
+    { description: 'Bearer: 9f8e7d6c5b4a' },
+    { description: 'pass&#9;word=fixture' },
+    { description: 'pass&nbsp;word:fixture' },
+    { description: 'pass&#32;word=fixture' },
+    { description: 'pass word=fixture' },
+    { description: '%E5%AF%86%E7%A0%81%3Afixture' },
   ])('blocks credentials without echoing data #%#', (patch) => {
     expect(() =>
       new ReportPublicationPreflight().prepare(local, { ...report, ...patch }),
@@ -456,6 +496,21 @@ describe('report publication preflight', () => {
     'password\\:fixture',
     'password<span></span>:fixture',
     '<b>password</b>: fixture',
+    'password<span>:fixture',
+    'password<b>:</b>fixture',
+    'pass<b>word</b>:fixture',
+    'password%u003Afixture',
+    'password%u003Dfixture',
+    'password\u2236fixture',
+    'password\uA789fixture',
+    'password\u02D0fixture',
+    'password\\72fixture',
+    'password\\75fixture',
+    'pass&#9;word=fixture',
+    'pass&nbsp;word:fixture',
+    'password\u0000: hunter two',
+    'passw\u0000ord: hunter two',
+    '%E5%AF%86%E7%A0%81%3Afixture',
   ])('blocks encoded assignments in report text #%#', (value) => {
     expect(() =>
       new ReportPublicationPreflight().prepare(local, {
@@ -510,6 +565,10 @@ describe('report publication preflight', () => {
     ['B', 'B · 凭证'],
     ['refresh_token', 'Token'],
     ['token', 'Token'],
+    ['passwords', 'Passwords'],
+    ['api_keys', 'API Keys'],
+    ['private_keys', 'Private Keys'],
+    ['pass\tword', 'Value'],
   ])('blocks nonempty credential columns %s / %s', (key, label) => {
     expect(() =>
       new ReportPublicationPreflight().prepare(local, {
@@ -523,6 +582,30 @@ describe('report publication preflight', () => {
         ],
       }),
     ).toThrow(/^report-credential$/);
+  });
+
+  it('keeps policy and token metric prose columns publishable', () => {
+    for (const [label, value] of [
+      ['Password Policy', '90 days'],
+      ['Cost per token', '1.2e-4'],
+      ['Token usage', '12.5%'],
+      ['Token usage', 'N/A'],
+    ] as const) {
+      const { checks } = new ReportPublicationPreflight().prepare(local, {
+        ...report,
+        blocks: [
+          {
+            ...table,
+            columns: [
+              { key: 'A', label: 'Item' },
+              { key: 'B', label },
+            ],
+            rows: [['x', value]],
+          },
+        ],
+      });
+      expect(checks.blocks[0].sensitiveColumns).toEqual([1]);
+    }
   });
 
   it('keeps long literal backslash runs intact when preparing a table', () => {
@@ -584,6 +667,15 @@ describe('report publication preflight', () => {
     const doc = chartReportWithChunk(Buffer.from('sRGB\0'));
     expect(new ReportPublicationPreflight().prepare(local, doc).html).toBe(
       renderReportHtml(doc),
+    );
+  });
+
+  it('rejects allowlisted PNG chunks with spec-violating lengths', () => {
+    const doc = chartReportWithChunk(
+      Buffer.concat([Buffer.from('tIME'), Buffer.from('password=fixture')]),
+    );
+    expect(() => new ReportPublicationPreflight().prepare(local, doc)).toThrow(
+      new ReportValidationError('invalid-image', 'PNG metadata'),
     );
   });
 

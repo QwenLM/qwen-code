@@ -15,7 +15,11 @@ import {
 } from '@qwen-code/web-templates';
 import { decodeHTML } from 'entities';
 import { z } from 'zod';
-import { isCredentialName } from '../support/utils/credential-names.js';
+import {
+  isCredentialName,
+  isReportCredentialName,
+  REPORT_CREDENTIAL_NAME_SOURCE,
+} from '../support/utils/credential-names.js';
 
 const lifetimeMs = 5 * 60_000;
 const maxPending = 256;
@@ -51,28 +55,32 @@ const confirmationSchema = z.strictObject({
   confirmed: z.literal(true),
 });
 
-const credentialName =
-  /(?:password\d*|passwd|pwd|passphrase|secret|token|(?:api|auth)[ _-]?key|(?:access|refresh|auth|session|id)[ _-]?token|(?:client|app)[ _-]?secret|secret[ _-]?access[ _-]?key|access[ _-]?key(?:[ _-]?(?:secret|id))?|private[ _-]?key|authorization|session[ _-]?(?:id|key)|basic[ _-]?auth|connection[ _-]?string|cookie|credentials?|(?<![a-z0-9])(?:dsn|pass(?:code|\d+)?|pw|auth|(?:otp|pin)(?:[ _-]?(?:code|number))?)(?![a-z0-9])|密码|密钥|令牌|口令|私钥|凭证)/i;
+const credentialName = new RegExp(REPORT_CREDENTIAL_NAME_SOURCE, 'iu');
 const credentialField = new RegExp(
-  String.raw`^(?:[\p{L}\p{N}][\p{L}\p{N}_.-]*)?${credentialName.source}$`,
+  String.raw`^(?:[\p{L}\p{N}][\p{L}\p{N}_.-]*)?(?:${REPORT_CREDENTIAL_NAME_SOURCE})$`,
   'iu',
 );
 const tokenMetric =
-  /(?:input|output|total|prompt|completion|cost per|price per|输入|输出)[ _-]?token/i;
+  /(?:input|output|total|总|prompt|completion|cost per|price per|输入|输出)[ _-]?token/i;
 const tokenColumn = new RegExp(
   `^(?:${tokenMetric.source}|token)(?:[ _-]?(?:count|usage|cost|price))?$`,
   'i',
 );
-const amount = /[$¥€£]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[kKmMbB]?/;
+const amount =
+  /[$¥€£]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?(?:[kKmMbB%])?/;
 const metricValue = new RegExp(
-  String.raw`^${amount.source}(?=$|[\s,;。；]|[.](?:\s|$))`,
+  String.raw`^${amount.source}(?:\s*(?:\/|per)\s*token)?[.\s,;，。；。]*$`,
+  'iu',
 );
-const numericCell = new RegExp(`^${amount.source}$`);
+const numericCell = new RegExp(
+  String.raw`^(?:${amount.source}(?:\s*(?:\/|per)\s*token)?|n/a)$`,
+  'iu',
+);
 // Keep the identifier intact, including compound keys and multi-word labels.
 const assignment =
-  /(?<![\p{L}\p{N}_.-])([\p{L}\p{N}_.-]+(?:[ \t]+[\p{L}\p{N}_.-]+){0,3})[*~]{0,3}(["']?\s*[:=]\s*["']?)(?=[^\s"',}])/gu;
+  /(?<![\p{L}\p{N}_.-])([\p{L}\p{N}_.-]+(?:[ \t]+[\p{L}\p{N}_.-]+){0,3})[*~]{0,3}(["']?\s*[:=]\s*["']?)(?=\s*\S)/gu;
 const encodedCharacter =
-  /\\U[\da-fA-F]{8}|\\u[\da-fA-F]{4}|\\[ux]\{[\da-fA-F]{1,6}\}|(?:\\x|%)[\da-fA-F]{2}|\\[0-3][0-7]{2}/g;
+  /\\U[\da-fA-F]{8}|\\u[\da-fA-F]{4}|\\[ux]\{[\da-fA-F]{1,6}\}|%u[\da-fA-F]{4}|(?:\\x|%)[\da-fA-F]{2}|\\[0-7]{1,3}/g;
 // Match the entire instruction. A verb alone can introduce a literal password.
 const policyInstructions = [
   /^(?:rotate|change|reset|update)(?: it)? (?:regularly|daily|weekly|monthly|quarterly|annually|every \d+ (?:days?|weeks?|months?))(?: in the (?:admin console|settings)| per policy)?$/,
@@ -98,7 +106,7 @@ const policyInstructions = [
   /^required at (?:each |every )?(?:launch|login|startup)$/,
 ];
 const credentialValue =
-  /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\bbearer\s+(?!tokens?\b\s+[a-z])[\w+/.-]+|:\/\/[^\s/:@]*:[^\s/@]+@|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[A-Z0-9]{16}|LTAI\w{12,}|pypi-[\w-]{16,}|xox[baprs]-[\w-]{10,})/i;
+  /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\bbearer[\s:]+["']?(?!tokens?\b)[\w+/.-]+|:\/\/[^\s/:@]*:[^\s/@]+@|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b(?:sk-[A-Za-z0-9]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[A-Z0-9]{16}|LTAI\w{12,}|pypi-[A-Za-z0-9]{16,}|xox[baprs]-[\w-]{10,})/i;
 const sensitive =
   /e[ _-]?mail|phone|mobile|address|ssn|passport|credit[ _-]?card|identity|\b(?:full|first|last)[ _-]?name\b|邮箱|电话|手机|地址|身份证|银行卡|姓名|\S@\S|\b(?:1[3-9]\d{9}|\d{3}-\d{2}-\d{4}|(?:\d{4}[ -]?){3}\d{4}|\d{17}[\dX])\b/i;
 
@@ -107,13 +115,26 @@ function matchingText(value: string): string {
   // One extra comparison verifies that the eighth pass finished decoding.
   for (let pass = 0; pass <= 8; pass++) {
     const decoded = decodeHTML(value)
+      .replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
+        try {
+          return decodeURIComponent(run);
+        } catch {
+          return run;
+        }
+      })
       .replace(encodedCharacter, (encoded) => {
-        const radix = /^\\[0-3]/.test(encoded) ? 8 : 16;
+        const radix = /^\\[0-7]/.test(encoded) ? 8 : 16;
         const code = Number.parseInt(encoded.replace(/^[^\da-f]+/i, ''), radix);
         return code <= 0x10ffff ? String.fromCodePoint(code) : encoded;
       })
+      .normalize('NFD')
+      .replace(/[\p{Mn}\p{Me}]/gu, '')
       .normalize('NFKC')
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, '')
+      .replace(/[\u2236\uA789\u02D0\u05C3\uFE13\uFE55]/g, ':')
       .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+      .replace(/<!--[\s\S]*?-->/g, '')
       .replace(/<\/?[a-z][\w:-]*(?:\s[^<>]*)?\/?>/gi, '')
       .replace(/(?<!\\)\\+(['":=])/g, '$1');
     if (decoded === value) return value;
@@ -126,6 +147,7 @@ function isPolicyLine(line: string, name: string) {
   const sentence = line
     .trim()
     .toLowerCase()
+    .replace(/^(?:[-*+•]|\d+[.)])[ \t]+/, '')
     .replace(/^please[ \t]+/, '')
     .replace(/[.!?]$/, '')
     .replace(/[ \t]+/g, ' ');
@@ -136,7 +158,17 @@ function isPolicyLine(line: string, name: string) {
 }
 
 function isReportCredential(name: string): boolean {
-  return credentialField.test(name) || isCredentialName(name);
+  const normalized = name.replace(/\s+/g, '');
+  return (
+    credentialField.test(normalized) ||
+    isReportCredentialName(normalized) ||
+    isCredentialName(name)
+  );
+}
+
+function isHardColumnCredential(name: string): boolean {
+  const normalized = name.replace(/\s+/g, '');
+  return credentialField.test(normalized) || isReportCredentialName(normalized);
 }
 
 function reportAssignments(value: string) {
@@ -149,9 +181,7 @@ function reportAssignments(value: string) {
       const name = label.slice(word.index);
       const metric = tokenColumn.test(name) && !/^token$/i.test(name);
       const credential =
-        name === word[0]
-          ? isReportCredential(name)
-          : credentialField.test(name);
+        name === word[0] ? isReportCredential(name) : isReportCredential(name);
       if (metric || credential) {
         fields.push({
           start: match.index + word.index,
@@ -179,16 +209,19 @@ function inspectText(input: string): boolean {
   ] of assignments.entries()) {
     const next = assignments[index + 1];
     const rest = value.slice(end, next?.start);
+    if (metric && metricValue.test(rest.trim())) continue;
     if (separator.trim() === ':') {
-      if (metric && metricValue.test(rest)) continue;
-      if (
-        (!next || /\n[ \t]*$/.test(rest)) &&
-        rest
-          .trim()
-          .split(/\r?\n/)
-          .every((line) => isPolicyLine(line, name))
-      )
-        continue;
+      const trailing = /\n[ \t]*(?:(?:[-*+•]|\d+[.)])[ \t]+)?$/;
+      if (!next || trailing.test(rest)) {
+        const body = rest.replace(trailing, '');
+        if (
+          body
+            .trim()
+            .split(/\r?\n/)
+            .every((line) => isPolicyLine(line, name))
+        )
+          continue;
+      }
     }
     throw new Error('report-credential');
   }
@@ -205,35 +238,88 @@ function inspectText(input: string): boolean {
   return sensitive.test(value) || credentialName.test(value);
 }
 
-// Only accept known image and non-text chunks without rewriting the preview.
-const chartChunks = new Set([
-  'IHDR',
-  'PLTE',
-  'IDAT',
-  'IEND',
-  'tRNS',
-  'cHRM',
-  'gAMA',
-  'sBIT',
-  'sRGB',
-  'bKGD',
-  'hIST',
-  'pHYs',
-  'tIME',
-]);
-
 function rejectChartMetadata(dataUri: string) {
   // The renderer has already validated PNG chunk boundaries and CRCs.
   const png = Buffer.from(dataUri.slice(dataUri.indexOf(',') + 1), 'base64');
+  const colorType = png.length > 25 ? png[25] : -1;
+  let paletteEntries = 0;
   for (
     let offset = 8;
     offset < png.length;
     offset += 12 + png.readUInt32BE(offset)
   ) {
+    const length = png.readUInt32BE(offset);
     const type = png.toString('ascii', offset + 4, offset + 8);
-    if (!chartChunks.has(type)) {
-      throw new ReportValidationError('invalid-image', 'PNG metadata');
+    let expected: number | undefined;
+    switch (type) {
+      case 'IHDR':
+        expected = 13;
+        break;
+      case 'IEND':
+        expected = 0;
+        break;
+      case 'IDAT':
+        break;
+      case 'PLTE':
+        if (length === 0 || length % 3 !== 0 || length > 768)
+          throw new ReportValidationError('invalid-image', 'PNG metadata');
+        paletteEntries = length / 3;
+        break;
+      case 'tRNS':
+        expected =
+          colorType === 0 || colorType === 4
+            ? 2
+            : colorType === 2 || colorType === 6
+              ? 6
+              : colorType === 3
+                ? paletteEntries
+                : undefined;
+        break;
+      case 'hIST':
+        expected = 2 * paletteEntries;
+        break;
+      case 'sBIT':
+        expected =
+          colorType === 0
+            ? 1
+            : colorType === 2 || colorType === 3
+              ? 3
+              : colorType === 4
+                ? 2
+                : colorType === 6
+                  ? 4
+                  : undefined;
+        break;
+      case 'bKGD':
+        expected =
+          colorType === 0 || colorType === 4
+            ? 2
+            : colorType === 2 || colorType === 6
+              ? 6
+              : colorType === 3
+                ? 1
+                : undefined;
+        break;
+      case 'tIME':
+        expected = 7;
+        break;
+      case 'gAMA':
+        expected = 4;
+        break;
+      case 'cHRM':
+        expected = 32;
+        break;
+      case 'sRGB':
+        expected = 1;
+        break;
+      case 'pHYs':
+        expected = 9;
+        break;
+      default:
+        throw new ReportValidationError('invalid-image', 'PNG metadata');
     }
+    if (expected !== undefined && length !== expected)
+      throw new ReportValidationError('invalid-image', 'PNG metadata');
   }
 }
 
@@ -255,13 +341,16 @@ function inspectBlock(block: ReportBlock) {
               .replace(/^[A-Z]+ · /, ''),
           )
           .filter(isReportCredential);
-        const metric = credentials.every((name) => tokenColumn.test(name));
+        const metric =
+          credentials.length > 0 &&
+          credentials.every((name) => tokenColumn.test(name));
+        const hardCredentials = credentials.filter(isHardColumnCredential);
         const headers = [key, label].map(inspectText);
         let flagged = credentials.length > 0 || headers.includes(true);
         for (const row of block.rows) {
           const cell = String(row[index] ?? '').trim();
           if (
-            credentials.length &&
+            hardCredentials.length &&
             cell &&
             !(metric && numericCell.test(cell))
           ) {
