@@ -1159,7 +1159,7 @@ function ToolCard({
   shellFocus?: 'available' | 'focused';
 }) {
   const [clickedOpen, setClickedOpen] = useState(false);
-  const [, refresh] = useReducer((n: number) => n + 1, 0);
+  const [tick, refresh] = useReducer((n: number) => n + 1, 0);
   const clampAutoApproval = useClampedAutoApproval();
   const autoApprovalCalls = useMemo(
     () =>
@@ -1185,7 +1185,7 @@ function ToolCard({
     if (!Number.isFinite(next)) return;
     const timer = setTimeout(refresh, Math.max(0, next - Date.now()));
     return () => clearTimeout(timer);
-  }, [next, now]);
+  }, [next, tick]);
   const autoApproval = autoApprovalGroupDisplay(autoApprovalCalls, now);
   const status = toolStatusMeta(item);
   if (item.compactToolSummary !== undefined) {

@@ -17991,7 +17991,10 @@ export function App({
         return false;
       }
       if (!connectionRef.current.sessionId) {
-        const previousMode = currentModeRef.current;
+        const previousMode =
+          currentModeRef.current === 'plan'
+            ? executionModeRef.current
+            : currentModeRef.current;
         executionModeRef.current = modeId;
         setPlanExecutionMode(modeId);
         if (shouldShowAutoApprovalNotice(previousMode, modeId, planMode)) {
@@ -18007,7 +18010,9 @@ export function App({
         return true;
       }
       const owner = sessionOwnerGuard.capture();
-      const wasAutoMode = currentModeRef.current === 'auto';
+      const wasAutoMode =
+        currentModeRef.current === 'auto' ||
+        executionModeRef.current === 'auto';
       const transition = { owner };
       modeTransitionRef.current = transition;
       setModeControlsBusy(true);

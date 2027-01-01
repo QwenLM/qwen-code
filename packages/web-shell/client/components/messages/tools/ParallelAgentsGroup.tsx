@@ -168,14 +168,12 @@ export function ParallelAgentsGroup({
       )
     : undefined;
   const hasApprovalAgent = !!approvalAgent;
-  const reviewingAgents = agents.filter(
+  const foregroundActiveAgents = agents.filter(
     (agent) =>
-      isActiveToolStatus(agent.status) &&
-      !isBackgroundSubAgentToolCall(agent) &&
-      agent.autoApproval?.result === 'reviewing',
+      isActiveToolStatus(agent.status) && !isBackgroundSubAgentToolCall(agent),
   );
-  const reviewingAgent =
-    reviewingAgents.length === 1 ? reviewingAgents[0] : undefined;
+  const summaryAgent =
+    foregroundActiveAgents.length === 1 ? foregroundActiveAgents[0] : undefined;
   const approvalAgentRef = useRef(approvalAgent);
   approvalAgentRef.current = approvalAgent;
   const deferAutomaticCollapseRef = useRef(deferAutomaticCollapse);
@@ -441,10 +439,11 @@ export function ParallelAgentsGroup({
           {t('parallelAgents.done', { done: doneCount, total })}
         </span>
         {import.meta.env.MODE !== 'transcript' &&
-          reviewingAgent?.autoApproval && (
+          !hasApprovalAgent &&
+          summaryAgent?.autoApproval && (
             <AutoApprovalBadge
-              key={reviewingAgent.autoApproval.id}
-              snapshot={reviewingAgent.autoApproval}
+              key={summaryAgent.autoApproval.id}
+              snapshot={summaryAgent.autoApproval}
             />
           )}
         <span

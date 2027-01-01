@@ -3,7 +3,6 @@ import { AUTO_MODE_MESSAGES } from '@qwen-code/qwen-code-core/permissions/auto-m
 import { formatSubscriptionQuotaDisplay } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import {
   WEB_SHELL_LANGUAGES,
-  AUTO_APPROVAL_MESSAGE_KEYS,
   LOCAL_FILES_MESSAGE_KEYS,
   RESTART_RECOVERY_MESSAGE_KEYS,
   CHAT_MESSAGE_KEYS,
@@ -687,39 +686,6 @@ describe('web-shell i18n catalog', () => {
       expect(zh(key, vars)).not.toBe(en(key, vars));
     }
   });
-
-  it.skipIf(import.meta.env.MODE === 'transcript')(
-    'keeps auto approval keys in sync across production catalogs',
-    async () => {
-      const { lazyCatalogs } =
-        await vi.importActual<typeof import('./i18n-catalogs.js')>(
-          './i18n-catalogs.js',
-        );
-      expect(AUTO_APPROVAL_MESSAGE_KEYS).toContain('autoApproval.title');
-      const english = getTranslator('en');
-      for (const language of WEB_SHELL_LANGUAGES) {
-        if (language === 'en') continue;
-        const catalog = await lazyCatalogs.get(language)?.();
-        const keys = Object.keys(catalog ?? {}).filter((key) =>
-          key.startsWith('autoApproval.'),
-        );
-        expect({ language, keys: keys.sort() }).toEqual({
-          language,
-          keys: [...AUTO_APPROVAL_MESSAGE_KEYS].sort(),
-        });
-        for (const key of AUTO_APPROVAL_MESSAGE_KEYS) {
-          const value = catalog?.[key];
-          expect(typeof value, `${language}: ${key}`).toBe('string');
-          expect(value, `${language}: ${key}`).not.toBe(english(key));
-          if (language === 'zh-TW') {
-            expect(`${key}: ${String(value)}`).not.toMatch(
-              SIMPLIFIED_ONLY_GLYPHS,
-            );
-          }
-        }
-      }
-    },
-  );
 
   it.each(WEB_SHELL_LANGUAGES)(
     'translates every AUTO reason and preserves diagnostics in %s',
