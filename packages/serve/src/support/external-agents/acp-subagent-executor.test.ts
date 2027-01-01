@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,10 +18,16 @@ import {
   type SubagentExecutor,
 } from '@qwen-code/qwen-code-core/subagentRuntime';
 import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { ProcessTreeUnverifiedError } from '@qwen-code/acp-bridge/processRegistry';
+import {
+  npmLauncher,
+  npm12Launcher,
+  pnpmLauncher,
+  projectPnpmLauncher,
+} from './__tests__/windows-launchers.js';
 import { InputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import {
   acpExternalAgentExecutor,
-  assertExternalAgentSpawnPlatformSupported,
   externalModelLabel,
   isExpectedExternalAgentCleanupExit,
   isUnprovenExternalAgentTreeExit,
@@ -36,7 +42,8 @@ const fixture = String.raw`
 import { AgentSideConnection, ndJsonStream } from '@agentclientprotocol/sdk';
 import { Readable, Writable } from 'node:stream';
 import { spawn } from 'node:child_process';
-const scenario = process.argv[1];
+import { createRequire } from 'node:module';
+const scenario = process.argv.at(-1);
 if (scenario === 'term-resistant' || scenario === 'late-after-timeout')
   process.on('SIGTERM', () => {});
 let mode;
@@ -72,6 +79,10 @@ connection = new AgentSideConnection(() => ({
     if (scenario === 'claude-modes' || scenario === 'qwen-modes') { await send({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'MODE:'+mode}}); return {stopReason:'end_turn'}; }
     if (scenario === 'prompt-exit') process.exit(5);
     if (scenario === 'prompt-close') { process.stdout.end(); return new Promise(() => {}); }
+    if (scenario === 'exit-after-prompt') {
+      setTimeout(() => process.exit(0), 150);
+      return {stopReason:'end_turn'};
+    }
     if (scenario === 'prompt-hang') return new Promise(() => {});
     if (scenario === 'unsupported-extension') {
       try {
@@ -82,8 +93,16 @@ connection = new AgentSideConnection(() => ({
       }
       return {stopReason:'end_turn'};
     }
+    if (scenario === 'launcher' || scenario === 'project-launcher') {
+      const dependency = scenario === 'project-launcher'
+        ? createRequire(import.meta.url)('acp-fixture-only.cjs')
+        : null;
+      const report = {pid: process.pid, args: process.argv.slice(2, -1), token: process.env.QWEN_SERVER_TOKEN ?? null, nodePath: process.env.NODE_PATH, dependency};
+      await send({sessionUpdate:'agent_message_chunk',content:{type:'text',text:JSON.stringify(report)}});
+      return {stopReason:'end_turn'};
+    }
     if (scenario === 'tree') {
-      const descendant = spawn(process.execPath, ['-e','process.on("SIGTERM",()=>{});process.send("ready");setInterval(()=>{},1000)'], {stdio:['ignore','ignore','ignore','ipc']});
+      const descendant = spawn(process.execPath, ['-e','process.on("SIGTERM",()=>{});process.send("ready");setInterval(()=>{},1000)'], {windowsHide:true,stdio:['ignore','ignore','ignore','ipc']});
       await new Promise(resolve => descendant.once('message', resolve));
       await send({sessionUpdate:'agent_message_chunk',content:{type:'text',text:String(descendant.pid)}});
       return {stopReason:'end_turn'};
@@ -325,6 +344,9 @@ describe('cleanup-exit classification', () => {
     );
     expect(isExpectedExternalAgentCleanupExit(snapshot)).toBe(false);
     expect(isUnprovenExternalAgentTreeExit(snapshot)).toBe(true);
+    expect(
+      isUnprovenExternalAgentTreeExit(new ProcessTreeUnverifiedError()),
+    ).toBe(true);
   });
   it('propagates every genuine cleanup-proof failure', () => {
     const mustThrow = [
@@ -373,39 +395,7 @@ describe('cleanup-exit classification', () => {
   });
 });
 
-// Real subprocess + real ProcessRegistry tree-kill. On Windows the registry
-// kills via taskkill/SIGKILL and Node reports a numeric exit code with
-// signalCode null, which dispose() surfaces as an unclean-exit error — the same
-// exposure the repo's other real-process suites gate (process-registry.process,
-// hook-runner.process). The pure-function suites above run on every platform.
-describe('spawn platform guard (R3-1)', () => {
-  it('refuses with a clear POSIX-only error on win32, allows POSIX', () => {
-    // The guard throws BEFORE any spawn, so on win32 a user gets a clear
-    // "POSIX-only" refusal instead of a misleading `spawn <cmd> ENOENT` (an
-    // npm-installed launcher resolving to a `.cmd` libuv never finds).
-    // Removing the win32 throw turns the first assertion red.
-    expect(() => assertExternalAgentSpawnPlatformSupported('win32')).toThrow(
-      /POSIX-only/,
-    );
-    expect(() =>
-      assertExternalAgentSpawnPlatformSupported('darwin'),
-    ).not.toThrow();
-    expect(() =>
-      assertExternalAgentSpawnPlatformSupported('linux'),
-    ).not.toThrow();
-  });
-
-  it('create() rejects on win32 without spawning', async () => {
-    const realPlatform = process.platform;
-    Object.defineProperty(process, 'platform', { value: 'win32' });
-    try {
-      await expect(create(params())).rejects.toThrow(/POSIX-only/);
-    } finally {
-      Object.defineProperty(process, 'platform', { value: realPlatform });
-    }
-  });
-});
-describe.skipIf(process.platform === 'win32')('real ACP subprocess', () => {
+describe('real ACP subprocess', () => {
   it('returns method-not-found -32601 across the real extension request wire', async () => {
     const executor = await create(params('unsupported-extension'));
     await executor.execute(context());
@@ -452,6 +442,20 @@ describe.skipIf(process.platform === 'win32')('real ACP subprocess', () => {
       await expect(create(params(scenario))).rejects.toThrow();
     },
   );
+  it('does not report a surviving tree when the process never started', async () => {
+    const options = params();
+    vi.spyOn(options.runtimeContext, 'getTargetDir').mockReturnValue(
+      join(process.env['QWEN_HOME']!, 'missing-workspace'),
+    );
+    const error = vi.fn();
+    options.eventEmitter!.on(AgentEventType.ERROR, error);
+    await expect(create(options)).rejects.toThrow(/ENOENT/);
+    expect(error).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        error: expect.stringContaining('not proven gone'),
+      }),
+    );
+  });
   it('drives the peer-advertised acceptEdits mode for a host auto-edit approval (R11-3)', async () => {
     const options = params('claude-modes');
     options.approvalMode = 'auto-edit';
@@ -536,12 +540,46 @@ describe.skipIf(process.platform === 'win32')('real ACP subprocess', () => {
     },
     15000,
   );
-  it.each(['prompt-exit', 'prompt-close'])(
-    'rejects %s without an error listener',
-    async (scenario) => {
-      const executor = await create(params(scenario));
-      await expect(executor.execute(context())).rejects.toThrow();
+  // On Windows stdout.end() does not close the pipe while the peer lives.
+  it.each(
+    process.platform === 'win32'
+      ? ['prompt-exit']
+      : ['prompt-exit', 'prompt-close'],
+  )('rejects %s without an error listener', async (scenario) => {
+    const executor = await acpExternalAgentExecutor.create(params(scenario));
+    const turn = executor.execute(context());
+    try {
+      await expect(turn).rejects.toThrow();
       expect(executor.getTerminateMode()).toBe(AgentTerminateMode.ERROR);
+    } finally {
+      try {
+        await executor.dispose?.();
+      } catch (error) {
+        // A self-exit can race taskkill. A cleanup failure must already
+        // have reached the caller of execute().
+        expect(process.platform).toBe('win32');
+        expect(String(error)).toContain('process-tree cleanup failed');
+        await expect(turn).rejects.toBe(error);
+      }
+    }
+  });
+  it.runIf(process.platform === 'win32')(
+    'reports an unverified tree when the Windows peer exits before disposal',
+    async () => {
+      const options = params('exit-after-prompt');
+      const error = vi.fn();
+      options.eventEmitter!.on(AgentEventType.ERROR, error);
+      const executor = await create(options);
+      await executor.execute(context());
+      expect(executor.getTerminateMode()).toBe(AgentTerminateMode.GOAL);
+      await (executor as unknown as { child: { exited: Promise<unknown> } })
+        .child.exited;
+      await executor.dispose?.();
+      expect(error).toHaveBeenCalledWith(
+        expect.objectContaining({
+          error: expect.stringContaining('not proven gone'),
+        }),
+      );
     },
   );
   it.each(['max-tokens', 'unknown-stop'])(
@@ -913,38 +951,48 @@ describe.skipIf(process.platform === 'win32')('real ACP subprocess', () => {
     );
     expect(tenMinute).toBeUndefined();
   });
-  it('reports an unproven process tree on disposal instead of swallowing it (R10-3)', async () => {
-    const options = params();
-    const errors: string[] = [];
-    options.eventEmitter!.on(AgentEventType.ERROR, (event) =>
-      errors.push(String((event as { error?: unknown }).error)),
-    );
-    const executor = await create(options);
-    // Stub the tracked child so terminate() reaps the real peer first (no leaked
-    // subprocess) and then rejects with the snapshot-race proof error — the shape
-    // acp-bridge raises when the root exited before the tree was enumerated, so a
-    // detached descendant may survive. dispose() must report it (not swallow it
-    // silently) and must NOT rethrow: it is awaited between the turn's
-    // terminal-state classification and the return, so rethrowing would replace a
-    // classified TIMEOUT/CANCELLED with a thrown ERROR.
-    const real = (
-      executor as unknown as { child: { terminate: () => Promise<void> } }
-    ).child;
-    (
-      executor as unknown as { child: { terminate: () => Promise<void> } }
-    ).child = {
-      terminate: async () => {
-        await real.terminate().catch(() => {});
-        throw new Error(
-          'ACP child pid=4242 exited before its initial process-tree snapshot completed',
-        );
-      },
-    };
-    await expect(executor.dispose!()).resolves.toBeUndefined();
-    expect(errors.some((message) => message.includes('not proven gone'))).toBe(
+  it.each([
+    [
+      new Error(
+        'ACP child pid=4242 exited before its initial process-tree snapshot completed',
+      ),
+      false,
+    ],
+    [new ProcessTreeUnverifiedError('Windows process tree unverified'), false],
+    [
+      new Error('ACP child pid=4242 process-tree snapshot failed: ps exited 1'),
       true,
-    );
-  });
+    ],
+  ] as const)(
+    'handles a tree cleanup error on disposal (%s)',
+    async (failure, shouldReject) => {
+      const options = params();
+      const errors: string[] = [];
+      options.eventEmitter!.on(AgentEventType.ERROR, (event) =>
+        errors.push(String((event as { error?: unknown }).error)),
+      );
+      // Dispose here because the shared afterEach would replay the rejection.
+      const executor = await acpExternalAgentExecutor.create(options);
+      // Reap the real peer before simulating a registry error.
+      const tracked = executor as unknown as {
+        child: { terminate: () => Promise<void> };
+      };
+      const real = tracked.child;
+      tracked.child = {
+        terminate: async () => {
+          await real.terminate().catch(() => {});
+          throw failure;
+        },
+      };
+      if (shouldReject) {
+        await expect(executor.dispose!()).rejects.toBe(failure);
+        expect(errors).toEqual([]);
+        return;
+      }
+      await expect(executor.dispose!()).resolves.toBeUndefined();
+      expect(errors).toEqual([expect.stringContaining('not proven gone')]);
+    },
+  );
   it('refuses an unenforceable internal turn limit', async () => {
     const options = params();
     options.runConfig.max_turns = 1;
@@ -1125,6 +1173,67 @@ describe.skipIf(process.platform === 'win32')('real ACP subprocess', () => {
     await executor.execute(context(), abort.signal);
     expect(executor.getTerminateMode()).toBe(AgentTerminateMode.CANCELLED);
   });
+  it.runIf(process.platform === 'win32').each([
+    ['npm', npmLauncher, 'peer'],
+    ['npm 12', npm12Launcher, 'peer.js'],
+    ['pnpm', pnpmLauncher, 'peer.mjs'],
+    ['pnpm project', projectPnpmLauncher, 'peer.mjs'],
+  ] as const)(
+    'runs the %s Windows launcher with literal arguments and disposes its peer',
+    async (_manager, launcher, entry) => {
+      // Keep Node's real module resolution for the ACP SDK.
+      const dir = await mkdtemp(join(process.cwd(), '.acp test 代理 '));
+      const inherited = join(dir, 'existing modules');
+      const project = launcher === projectPnpmLauncher;
+      const modules = join(dir, 'hoisted modules');
+      vi.stubEnv('NODE_PATH', inherited);
+      const args = ['', 'two words', 'a"b', '%PATH%', '& | < >', '尾部\\'];
+      const options = params();
+      vi.stubEnv('QWEN_SERVER_TOKEN', 'must-not-leak');
+      const error = vi.fn();
+      options.eventEmitter!.on(AgentEventType.ERROR, error);
+      try {
+        options.spec.command = join(dir, 'agent.cmd');
+        options.spec.args = [
+          ...args,
+          project ? 'project-launcher' : 'launcher',
+        ];
+        if (project) {
+          // Deliberately outside the entry's node_modules lookup chain.
+          await mkdir(modules);
+          await writeFile(
+            join(modules, 'acp-fixture-only.cjs'),
+            'module.exports = "hoisted";',
+          );
+        }
+        await writeFile(join(dir, entry), '#!/usr/bin/env node\n' + fixture);
+        await writeFile(options.spec.command, launcher(entry, modules));
+        const executor = await create(options);
+        let pid: number;
+        try {
+          await executor.execute(context());
+          const report = JSON.parse(executor.getFinalText());
+          expect(report).toEqual({
+            pid: expect.any(Number),
+            args,
+            token: null,
+            nodePath: project ? modules + ';' + inherited : inherited,
+            dependency: project ? 'hoisted' : null,
+          });
+          pid = report.pid;
+          expect(pid).toBeGreaterThan(0);
+          process.kill(pid, 0);
+        } finally {
+          await executor.dispose?.();
+        }
+        expect(() => process.kill(pid, 0)).toThrow();
+        expect(error).not.toHaveBeenCalled();
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    30000,
+  );
   it('scrubs all internal credentials in the real child environment', async () => {
     for (const name of [
       'QWEN_SERVER_TOKEN',

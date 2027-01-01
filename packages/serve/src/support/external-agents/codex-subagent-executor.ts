@@ -26,7 +26,6 @@ import {
   type SubagentExecutorCore,
 } from '@qwen-code/qwen-code-core/subagentRuntime';
 import {
-  assertExternalAgentSpawnPlatformSupported,
   isExpectedExternalAgentCleanupExit,
   isUnprovenExternalAgentTreeExit,
 } from './acp-subagent-executor.js';
@@ -384,7 +383,11 @@ class CodexSubagentExecutor implements SubagentExecutor {
   };
 
   constructor(private readonly params: ExternalAgentExecutorParams) {
-    assertExternalAgentSpawnPlatformSupported();
+    if (process.platform === 'win32') {
+      throw new Error(
+        'The Codex executor is POSIX-only. Run it on macOS/Linux or in WSL.',
+      );
+    }
     if (params.spec.kind !== 'codex')
       throw new Error('Expected a Codex executor.');
     if (!params.runtimeContext.isTrustedFolder())

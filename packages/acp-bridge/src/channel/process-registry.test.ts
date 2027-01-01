@@ -4,78 +4,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-
-const mockExecFile = vi.hoisted(() => vi.fn());
-const mockSpawnSync = vi.hoisted(() => vi.fn());
-vi.mock('node:child_process', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:child_process')>();
-  return {
-    ...actual,
-    execFile: mockExecFile,
-    spawnSync: mockSpawnSync,
-  };
-});
-
+import { describe, expect, it, vi } from 'vitest';
+import {
+  errno,
+  fakeChild,
+  mockExecFile,
+  mockGroupKills,
+  mockSpawnSync,
+  setAsyncProcessTable,
+  setPlatform,
+  setSyncProcessTable,
+  type StringExecCallback,
+} from './__tests__/process-registry-fixtures.js';
 import {
   ProcessRegistry,
   ProcessExitError,
   ProcessTreeExitTimeoutError,
 } from './process-registry.js';
 
-const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 const PS = '/bin/ps';
-const TASKKILL = `${process.env['SystemRoot'] || 'C:\\Windows'}\\System32\\taskkill.exe`;
-
-type StringExecCallback = (
-  error: Error | null,
-  stdout: string,
-  stderr: string,
-) => void;
-
-function fakeChild(pid: number | undefined): ChildProcess {
-  return Object.assign(new EventEmitter(), {
-    pid,
-    exitCode: null,
-    signalCode: null,
-    kill: vi.fn(() => true),
-  }) as unknown as ChildProcess;
-}
-
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  mockExecFile.mockReset();
-  mockSpawnSync.mockReset();
-  Object.defineProperty(process, 'platform', originalPlatform);
-});
-
-function setPlatform(platform: NodeJS.Platform): void {
-  Object.defineProperty(process, 'platform', {
-    configurable: true,
-    enumerable: true,
-    value: platform,
-  });
-}
-
-function setAsyncProcessTable(stdout: string): void {
-  mockExecFile.mockImplementation((...args: unknown[]) => {
-    const callback = args[3] as StringExecCallback;
-    callback(null, stdout, '');
-    return new EventEmitter();
-  });
-}
-
-function setSyncProcessTable(stdout: string): void {
-  mockSpawnSync.mockReturnValue({
-    error: undefined,
-    status: 0,
-    stderr: '',
-    stdout,
-  });
-}
 
 function buildChain(maxDepth: number): string {
   const rows = ['1000 1 1000 S 1'];
@@ -84,28 +32,6 @@ function buildChain(maxDepth: number): string {
     rows.push(`${pid} ${pid - 1} ${pid} S 1`);
   }
   return rows.join('\n');
-}
-
-function errno(code: string): NodeJS.ErrnoException {
-  return Object.assign(new Error(code), { code });
-}
-
-function mockGroupKills(
-  aliveGroups: Set<number>,
-  onSignal: (group: number, signal?: NodeJS.Signals | number) => void,
-) {
-  return vi.spyOn(process, 'kill').mockImplementation(((
-    pid: number,
-    signal?: NodeJS.Signals | number,
-  ) => {
-    const group = -pid;
-    if (signal === 0) {
-      if (!aliveGroups.has(group)) throw errno('ESRCH');
-      return true;
-    }
-    onSignal(group, signal);
-    return true;
-  }) as typeof process.kill);
 }
 
 describe('ProcessRegistry', () => {
@@ -1024,111 +950,6 @@ describe('ProcessRegistry', () => {
     expect(killSpy).not.toHaveBeenCalledWith(-7777, 'SIGKILL');
     expect(killSpy).toHaveBeenCalledWith(-1236, 'SIGKILL');
     expect(killSpy).toHaveBeenCalledWith(-1234, 'SIGKILL');
-  });
-
-  it('uses the absolute Windows taskkill path for asynchronous teardown', async () => {
-    setPlatform('win32');
-    const child = fakeChild(1234);
-    mockExecFile.mockImplementation((...args: unknown[]) => {
-      const callback = args[3] as StringExecCallback;
-      callback(null, '', '');
-      child.emit('exit', 0, null);
-      return new EventEmitter();
-    });
-    const tracked = new ProcessRegistry()
-      .reserve()
-      .attach(child, { ownsProcessTree: true });
-    const prepareShutdown = vi.fn(async () => {
-      expect(mockExecFile).not.toHaveBeenCalled();
-    });
-    tracked.prepareShutdown = prepareShutdown;
-    await tracked.terminate(true);
-
-    expect(prepareShutdown).toHaveBeenCalledOnce();
-    expect(mockExecFile).toHaveBeenCalledWith(
-      TASKKILL,
-      ['/f', '/t', '/pid', '1234'],
-      expect.objectContaining({ windowsHide: true, timeout: 2_000 }),
-      expect.any(Function),
-    );
-    expect(child.kill).not.toHaveBeenCalled();
-  });
-
-  it('falls back to the direct child when Windows taskkill fails', async () => {
-    setPlatform('win32');
-    const child = fakeChild(1234);
-    mockExecFile.mockImplementation((...args: unknown[]) => {
-      const callback = args[3] as StringExecCallback;
-      callback(errno('EACCES'), '', '');
-      return new EventEmitter();
-    });
-    vi.mocked(child.kill).mockImplementation(() => {
-      child.emit('exit', null, 'SIGKILL');
-      return true;
-    });
-    const tracked = new ProcessRegistry()
-      .reserve()
-      .attach(child, { ownsProcessTree: true });
-
-    await expect(tracked.terminate()).rejects.toThrow(
-      'process-tree cleanup failed',
-    );
-    await tracked.registryReleased;
-    await expect(tracked.terminate()).rejects.not.toBeInstanceOf(
-      ProcessTreeExitTimeoutError,
-    );
-    expect(child.kill).toHaveBeenCalledWith('SIGKILL');
-  });
-
-  it.each([true, false])(
-    'distinguishes a late Windows exit after taskkill succeeds or fails (success: %s)',
-    async (success) => {
-      vi.useFakeTimers();
-      setPlatform('win32');
-      const child = fakeChild(1234);
-      mockExecFile.mockImplementation((...args: unknown[]) => {
-        const callback = args[3] as StringExecCallback;
-        callback(success ? null : errno('EACCES'), '', '');
-        return new EventEmitter();
-      });
-      const tracked = new ProcessRegistry()
-        .reserve()
-        .attach(child, { ownsProcessTree: true });
-      const terminating = tracked.terminate().catch((error: unknown) => error);
-      await vi.advanceTimersByTimeAsync(10_000);
-      const failure = await terminating;
-      expect(failure).toMatchObject({
-        message: expect.stringContaining('did not exit within 10000ms'),
-      });
-      expect(failure instanceof ProcessTreeExitTimeoutError).toBe(success);
-      child.emit('exit', 0, null);
-      await tracked.registryReleased;
-    },
-  );
-
-  it('uses synchronous Windows taskkill before the direct fallback', () => {
-    setPlatform('win32');
-    mockSpawnSync.mockReturnValue({
-      error: undefined,
-      status: 1,
-      stderr: '',
-      stdout: '',
-    });
-    const child = fakeChild(1234);
-    const tracked = new ProcessRegistry()
-      .reserve()
-      .attach(child, { ownsProcessTree: true });
-
-    tracked.killSync();
-    tracked.killSync();
-
-    expect(mockSpawnSync).toHaveBeenCalledOnce();
-    expect(mockSpawnSync).toHaveBeenCalledWith(
-      TASKKILL,
-      ['/f', '/t', '/pid', '1234'],
-      expect.objectContaining({ windowsHide: true, timeout: 2_000 }),
-    );
-    expect(child.kill).toHaveBeenCalledWith('SIGKILL');
   });
 
   it('snapshots owned process trees up to depth 32 and rejects depth 33', async () => {

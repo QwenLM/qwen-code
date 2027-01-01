@@ -39,12 +39,21 @@ export class ProcessExitError extends Error {}
  */
 export class ProcessTreeExitTimeoutError extends Error {}
 
+/** A Windows root exited before its owned tree could be inspected. */
+export class ProcessTreeUnverifiedError extends Error {}
+
 export interface ProcessAttachmentOptions {
   /**
    * The caller owns the complete process tree rooted at this child. POSIX
    * callers must spawn the child as an isolated process-group leader.
    */
   ownsProcessTree?: boolean;
+  /**
+   * Report an unverified Windows tree when the root exited before disposal.
+   * External adapters surface this warning. Ordinary channel and worker
+   * teardown stays idempotent after a spontaneous exit.
+   */
+  reportUnverifiedWindowsTree?: boolean;
 }
 
 export interface TrackedChildProcess {
@@ -112,22 +121,18 @@ export class ProcessRegistry {
           throw new Error('ACP process reservation is no longer active');
         }
         settled = true;
-        const tracked = new TrackedChild(
-          child,
-          options?.ownsProcessTree === true,
-          () => {
-            this.children.delete(tracked);
+        const tracked = new TrackedChild(child, options, () => {
+          this.children.delete(tracked);
+          if (this.draining) return;
+          for (const listener of [...this.releaseListeners]) {
             if (this.draining) return;
-            for (const listener of [...this.releaseListeners]) {
-              if (this.draining) return;
-              try {
-                listener(tracked);
-              } catch {
-                // Best-effort lifecycle notification.
-              }
+            try {
+              listener(tracked);
+            } catch {
+              // Best-effort lifecycle notification.
             }
-          },
-        );
+          }
+        });
         this.children.add(tracked);
         if (this.draining) void tracked.terminate().catch(() => {});
         return tracked;
@@ -205,6 +210,8 @@ class TrackedChild implements TrackedChildProcess {
   private exitInfo: AcpChannelExitInfo | undefined;
   private exitedSettled = false;
   private forceKillRequested = false;
+  private readonly ownsProcessTree: boolean;
+  private readonly reportUnverifiedWindowsTree: boolean;
   private released = false;
   private releasePollTimer: NodeJS.Timeout | undefined;
   private releaseStateCheckInFlight = false;
@@ -221,9 +228,12 @@ class TrackedChild implements TrackedChildProcess {
 
   constructor(
     private readonly child: ChildProcess,
-    private readonly ownsProcessTree: boolean,
+    options: ProcessAttachmentOptions | undefined,
     private readonly onRelease: () => void,
   ) {
+    this.ownsProcessTree = options?.ownsProcessTree === true;
+    this.reportUnverifiedWindowsTree =
+      options?.reportUnverifiedWindowsTree === true;
     this.rememberRoot();
     this.exited = new Promise((resolve) => {
       const finish = (info?: AcpChannelExitInfo) => {
@@ -433,9 +443,7 @@ class TrackedChild implements TrackedChildProcess {
     if (
       this.exitedSettled &&
       (process.platform === 'win32'
-        ? this.windowsForceTreeKillState !== 'failed' &&
-          (this.windowsForceTreeKillState !== 'not_found' ||
-            this.isCleanExit(this.exitInfo))
+        ? this.canSkipWindowsCleanup()
         : this.released)
     ) {
       return;
@@ -447,7 +455,9 @@ class TrackedChild implements TrackedChildProcess {
     }
     if (process.platform === 'win32') {
       const startedAt = Date.now();
-      await this.prepareShutdownForTree(daemonShutdown);
+      if (daemonShutdown && this.prepareShutdown) {
+        await this.prepareShutdownForTree(daemonShutdown);
+      }
       await this.terminateWindowsTree(rootPid, startedAt);
       return;
     }
@@ -550,6 +560,16 @@ class TrackedChild implements TrackedChildProcess {
     }
   }
 
+  private canSkipWindowsCleanup(): boolean {
+    const state = this.windowsForceTreeKillState;
+    if (state === 'succeeded') return true;
+    if (this.reportUnverifiedWindowsTree && this.exitInfo) return false;
+    return (
+      state === 'none' ||
+      (state === 'not_found' && this.isCleanExit(this.exitInfo))
+    );
+  }
+
   private isCleanExit(exitInfo: AcpChannelExitInfo | undefined): boolean {
     return (
       exitInfo !== undefined &&
@@ -564,6 +584,7 @@ class TrackedChild implements TrackedChildProcess {
   ): Promise<void> {
     let asyncError: Error | undefined;
     let notFound = false;
+    let exitedBeforeFallback = false;
     const initialState = this.windowsForceTreeKillState;
     if (initialState === 'none' && !this.rootHasExited) {
       try {
@@ -572,8 +593,9 @@ class TrackedChild implements TrackedChildProcess {
       } catch (error) {
         asyncError = toError(error);
         notFound = isWindowsProcessNotFound(error);
+        exitedBeforeFallback = this.rootHasExited;
         if (
-          !this.rootHasExited &&
+          !exitedBeforeFallback &&
           this.windowsForceTreeKillState !== 'succeeded'
         ) {
           this.killDirectChildSync();
@@ -615,6 +637,26 @@ class TrackedChild implements TrackedChildProcess {
     );
     this.release();
     const treeKillError = cleanupError(exitInfo);
+    // Node may deliver the adapter's own exit after taskkill reports 128.
+    // A SIGKILL delivered by the direct fallback is not that race.
+    const missingRoot =
+      notFound &&
+      this.windowsForceTreeKillState === 'none' &&
+      (exitedBeforeFallback || exitInfo?.signalCode === null);
+    if (
+      this.reportUnverifiedWindowsTree &&
+      exitInfo &&
+      this.windowsForceTreeKillState !== 'succeeded' &&
+      (!asyncError || !treeKillError || missingRoot)
+    ) {
+      const reason =
+        this.windowsForceTreeKillState === 'none' && !asyncError
+          ? 'exited before Windows process-tree cleanup started'
+          : 'exited after Windows process-tree cleanup failed';
+      throw new ProcessTreeUnverifiedError(
+        `ACP child pid=${rootPid} ${reason}`,
+      );
+    }
     if (treeKillError) {
       throw new Error(
         `ACP child pid=${rootPid} process-tree cleanup failed: ${treeKillError.message}`,

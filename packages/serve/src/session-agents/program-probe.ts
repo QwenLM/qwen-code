@@ -22,6 +22,11 @@ import {
   MIN_PROGRAM_VERSIONS,
   type HostProgramProbe,
 } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
+import {
+  windowsEnv,
+  windowsPathDirs,
+  windowsPathExtensions,
+} from '../windows-command-path.js';
 import { CLAUDE_PATH_ENV } from './adapters/claude-cli.js';
 import { CODEX_PATH_ENV } from './adapters/codex-app-server.js';
 
@@ -71,12 +76,7 @@ export function findOnPath(
   // be executed on Windows.
   const extensions =
     platform === 'win32'
-      ? [
-          ...(env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD')
-            .split(';')
-            .filter(Boolean),
-          '',
-        ]
+      ? [...windowsPathExtensions(windowsEnv(env, 'PATHEXT')), '']
       : [''];
   // Windows file names are case-insensitive, so PATHEXT's case is fine.
   const withExtensions = (base: string) => extensions.map((ext) => base + ext);
@@ -88,13 +88,11 @@ export function findOnPath(
         : resolve(name);
     return withExtensions(base).find(isExecutable);
   }
-  const pathKey =
+  const dirs =
     platform === 'win32'
-      ? (Object.keys(env).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH')
-      : 'PATH';
-  for (const dir of (env[pathKey] ?? '').split(
-    platform === 'win32' ? ';' : delimiter,
-  )) {
+      ? windowsPathDirs(windowsEnv(env, 'PATH') ?? '')
+      : (env['PATH'] ?? '').split(delimiter);
+  for (const dir of dirs) {
     if (!dir) continue;
     const found = withExtensions(
       join(cwd ? resolve(cwd, dir) : dir, name),
@@ -222,10 +220,11 @@ const cache = new Map<
   { at: number; result: Promise<HostProgramProbe[]> }
 >();
 
-function cacheKey(env: NodeJS.ProcessEnv): string {
+function cacheKey(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
   return JSON.stringify([
-    env['PATH'] ?? env['Path'] ?? '',
-    env['PATHEXT'] ?? '',
+    platform,
+    platform === 'win32' ? windowsEnv(env, 'PATH') : env['PATH'],
+    platform === 'win32' ? windowsEnv(env, 'PATHEXT') : undefined,
     ...PROGRAMS.map(({ envVar }) => env[envVar] ?? ''),
   ]);
 }
@@ -236,14 +235,15 @@ export function probeAgentPrograms(
 ): Promise<HostProgramProbe[]> {
   const env = options.env ?? process.env;
   const now = (options.now ?? Date.now)();
-  const key = cacheKey(env);
+  const platform = options.platform ?? process.platform;
+  const key = cacheKey(env, platform);
   const hit = cache.get(key);
   if (hit && now - hit.at < PROGRAM_PROBE_CACHE_MS) return hit.result;
   const resolved = {
     env,
     runVersion: options.runVersion ?? defaultRunVersion,
     isExecutable: options.isExecutable ?? defaultIsExecutable,
-    platform: options.platform ?? process.platform,
+    platform,
   };
   const result = Promise.all(
     PROGRAMS.map(({ program, envVar }) => probeOne(program, envVar, resolved)),

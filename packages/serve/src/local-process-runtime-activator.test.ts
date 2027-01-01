@@ -453,6 +453,44 @@ process.on('SIGTERM', () => process.exit(0));
     }
   });
 
+  it('releases the generation and output when a Windows worker exits before stop', async () => {
+    const { activator } = await setup(1);
+    const workspace = scope();
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const original = ProcessRegistry.prototype.reserve;
+    let exitWorker!: () => void;
+    const reserve = vi
+      .spyOn(ProcessRegistry.prototype, 'reserve')
+      .mockImplementationOnce(function (this: ProcessRegistry) {
+        const reservation = original.call(this);
+        return {
+          ...reservation,
+          attach(child, options) {
+            exitWorker = () => child.send({ type: 'shutdown' });
+            return reservation.attach(child, options);
+          },
+        };
+      });
+    try {
+      const use = activator.activate(workspace);
+      const { boot } = await use.endpoint;
+      const output = path.join(boot.outputRoot, 'result');
+      await writeFile(output, 'done');
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      exitWorker();
+
+      await expect(use.exited).resolves.toBeUndefined();
+      expect(activator.workspaceActivity(workspace.runtime)).toBe(0);
+      await expect(readFile(output)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(activator.close()).resolves.toBeUndefined();
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+      reserve.mockRestore();
+      active.splice(active.indexOf(activator), 1);
+      await activator.close().catch(() => {});
+    }
+  });
+
   it('recovers capacity and removes output after a late Windows exit', async () => {
     const exitWorker = stubFailingTerminate();
     const { activator } = await setup(1);
