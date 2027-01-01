@@ -91,6 +91,7 @@ export function ContextMessagesPanel({
     }
     const id = ++requestRef.current;
     setLoading(true);
+    setLoadingMore(false);
     setError(null);
     setSelected(null);
     detailRef.current += 1;
@@ -133,7 +134,7 @@ export function ContextMessagesPanel({
   );
 
   const loadMore = async () => {
-    if (!readMessages || !status || loadingMore) return;
+    if (!readMessages || !status || loading || loadingMore) return;
     const id = ++requestRef.current;
     setLoadingMore(true);
     setError(null);
@@ -458,7 +459,7 @@ export function ContextMessagesPanel({
           type="button"
           variant="outline"
           size="sm"
-          disabled={loadingMore}
+          disabled={loading || loadingMore}
           onClick={() => void loadMore()}
         >
           {loadingMore ? t('common.loading') : copy.loadMore}

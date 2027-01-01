@@ -317,6 +317,56 @@ describe('ContextMessagesPanel', () => {
     expect(rejected.container.textContent).not.toContain('#0');
   });
 
+  it('recovers the Load more control when a filter change supersedes an in-flight page load', async () => {
+    let resolvePage: (
+      value: DaemonSessionContextUsageMessagesStatus,
+    ) => void = () => {};
+    const page = new Promise<DaemonSessionContextUsageMessagesStatus>(
+      (resolve) => {
+        resolvePage = resolve;
+      },
+    );
+    const firstPage = status({
+      entries: [entries[0]!],
+      filteredEntries: 2,
+      hasMore: true,
+    });
+    const readMessages = vi
+      .fn()
+      .mockResolvedValueOnce(firstPage)
+      .mockReturnValueOnce(page)
+      .mockResolvedValue(firstPage);
+    const { container } = render(
+      <ContextMessagesPanel
+        sessionId="sess"
+        readMessages={readMessages}
+        readItem={vi.fn()}
+      />,
+    );
+    await act(async () => {});
+    await act(async () => buttonByText(container, 'Load more')!.click());
+    const inFlight = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Loading...',
+    );
+    expect(inFlight?.disabled).toBe(true);
+
+    await act(async () => buttonByText(container, 'Tools')!.click());
+    expect(readMessages).toHaveBeenLastCalledWith({
+      offset: 0,
+      limit: 50,
+      sort: 'order',
+      filter: 'tool',
+    });
+    await act(async () => {
+      resolvePage(status({ offset: 1, entries: [entries[1]!] }));
+    });
+    const loadMore = buttonByText(container, 'Load more') as
+      | HTMLButtonElement
+      | undefined;
+    expect(loadMore).toBeDefined();
+    expect(loadMore!.disabled).toBe(false);
+  });
+
   it('shows unavailable states for missing capabilities, failed reads and foreign item responses', async () => {
     const missing = render(<ContextMessagesPanel sessionId="sess" />);
     expect(missing.container.textContent).toContain('Message unavailable');
