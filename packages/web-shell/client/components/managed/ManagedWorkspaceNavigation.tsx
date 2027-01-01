@@ -211,14 +211,13 @@ export function ManagedWorkspaceNavigation({
   const [workspacePage, setWorkspacePage] =
     useState<Awaited<ReturnType<typeof binding.list>>>();
   const supported = workspacePage?.supported === true;
-  const artifactLibrarySupported =
-    !currentDataScope || workspacePage === undefined
-      ? undefined
-      : Boolean(
-          workspacePage.artifactLibrary === true &&
-            provider.workspaceArtifacts &&
-            provider.toolResults,
-        );
+  const artifactLibrarySupported = currentDataScope
+    ? Boolean(
+        workspacePage?.artifactLibrary === true &&
+          provider.workspaceArtifacts &&
+          provider.toolResults,
+      )
+    : undefined;
   const canOpenLibrary = Boolean(
     artifactLibrarySupported && onOpenArtifactLibrary,
   );
@@ -333,6 +332,7 @@ export function ManagedWorkspaceNavigation({
       (failure: unknown) => {
         if (abort.signal.aborted) return;
         setWorkspacePage(undefined);
+        setDataScope({ provider, clientId });
         setError(failure instanceof Error ? failure.message : String(failure));
         setLoading(false);
       },

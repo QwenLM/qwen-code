@@ -198,7 +198,7 @@ describe('Managed workspace tool scope & target guards (#23601)', () => {
     ).toBe('No artifacts have been produced in project (/daemon/project) yet.');
   });
 
-  it('requires an explicit local daemon workspace choice and explains Managed current-conversation exclusion in ScheduledTasksDialog', async () => {
+  it('requires a local target and explains Managed exclusion even without daemon session reuse', async () => {
     render(
       <WebShellPortalRootContext.Provider value={document.body}>
         <I18nProvider language="en">
@@ -215,7 +215,7 @@ describe('Managed workspace tool scope & target guards (#23601)', () => {
               },
             ]}
             activeManagedContext={managedContext}
-            currentSessionSchedulingAvailable
+            currentSessionSchedulingAvailable={false}
           />
         </I18nProvider>
       </WebShellPortalRootContext.Provider>,

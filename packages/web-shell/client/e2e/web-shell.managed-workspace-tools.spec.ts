@@ -11,6 +11,7 @@ import {
 
 interface CombinedManagedOptions {
   managedArtifactLibrary: boolean;
+  workspaceState?: 'unbound' | 'listing-failed';
   prWatchesAvailable?: boolean;
 }
 
@@ -154,13 +155,16 @@ async function openCombinedManagedSession(
     updatedAt: 1730000005000,
     environment: { state: 'ready' },
     lastSequence: 0,
-    workspace: {
-      workspaceId: 'ws-managed-remote',
-      cwdRelative: '/remote/managed-workspace',
-      contextRevision: 1,
-      state: 'ready',
-      filesSupported: true,
-    },
+    workspace:
+      options.workspaceState === 'unbound'
+        ? undefined
+        : {
+            workspaceId: 'ws-managed-remote',
+            cwdRelative: '/remote/managed-workspace',
+            contextRevision: 1,
+            state: 'ready',
+            filesSupported: true,
+          },
     capabilities: {
       tasks: false,
       artifacts: false,
@@ -174,6 +178,9 @@ async function openCombinedManagedSession(
     const url = new URL(route.request().url());
     const path = url.pathname;
     if (path.endsWith('/workspaces/query')) {
+      if (options.workspaceState === 'listing-failed') {
+        return route.fulfill({ status: 503, json: { message: 'Unavailable' } });
+      }
       return route.fulfill({
         json: {
           data: [
@@ -286,6 +293,29 @@ test('discloses local daemon scope when Managed artifact library is unavailable'
   );
   expect(tracker.daemonArtifactLibraryPaths.length).toBeGreaterThan(0);
 });
+
+for (const [workspaceState, notice] of [
+  ['unbound', 'The active Managed conversation has no bound workspace'],
+  ['listing-failed', 'Managed artifacts are unavailable for ws-managed-remote'],
+] as const) {
+  test(`discloses the daemon artifact target when the workspace is ${workspaceState}`, async ({
+    page,
+  }) => {
+    const tracker = await openCombinedManagedSession(page, {
+      managedArtifactLibrary: true,
+      workspaceState,
+    });
+    await page.getByRole('button', { name: 'Artifacts' }).click();
+    const scope = page.getByTestId('workspace-tool-scope-notice');
+    await expect(scope).toContainText(notice);
+    await expect(scope).toContainText('project (/daemon/project)');
+    await expect(
+      page.getByTestId('workspace-artifact-library-empty'),
+    ).toBeVisible();
+    expect(tracker.daemonArtifactLibraryPaths.length).toBeGreaterThan(0);
+    expect(tracker.managedArtifactWorkspaceIds).toEqual([]);
+  });
+}
 
 test('requires deliberate local daemon target choice on Scheduled Tasks and PR Watches and restores the Managed session @smoke', async ({
   page,

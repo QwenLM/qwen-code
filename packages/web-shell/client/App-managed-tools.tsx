@@ -128,15 +128,17 @@ export function useAppManagedToolsState({
       managedAgentProvider?.workspaceArtifacts &&
       managedAgentProvider?.toolResults,
   );
+  const libraryAvailable = managedSidebarSnapshot?.artifactLibraryAvailable;
   const managedArtifactLibraryReady = Boolean(
     managedArtifactLibraryCapable &&
       activeManagedWorkspaceId &&
-      managedSidebarSnapshot?.artifactLibraryAvailable === true,
+      libraryAvailable,
   );
   const managedArtifactLibraryResolving = Boolean(
     managedArtifactLibraryCapable &&
-      (managedSidebarSnapshot?.artifactLibraryAvailable === undefined ||
-        (managedSessionId &&
+      (libraryAvailable === undefined ||
+        (libraryAvailable &&
+          managedSessionId &&
           activeManagedWorkspaceId === undefined &&
           managedWorkspaceId !== null)),
   );

@@ -25,6 +25,7 @@ import { READ_ALOUD_MESSAGES_EN } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
+import { WORKSPACE_TOOL_SCOPE_MESSAGES_EN } from './components/workspace-tool-scope-messages.js';
 import { CONTEXT_COMPRESSION_UX_MESSAGES_EN } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_EN } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
@@ -2388,32 +2389,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Current-conversation scheduling is unavailable on this daemon.',
   'scheduledTasks.session.currentUnavailable':
     'Open an existing conversation before selecting the current conversation.',
-  'scheduledTasks.session.currentManagedUnsupported':
-    'Not available for Managed conversations. Scheduled tasks only run in local daemon conversations.',
-  'scheduledTasks.scope.managedNotice': (v) =>
-    `Scheduled tasks run on the local daemon, not in Managed workspace ${v?.workspace ?? ''}. Choose a local daemon workspace before creating a task.`,
-  'scheduledTasks.scope.managedSessionNotice':
-    'Scheduled tasks run on the local daemon, not in the active Managed conversation. Choose a local daemon workspace before creating a task.',
-  'scheduledTasks.workspace.chooseLocal': 'Select a local daemon workspace…',
-  'scheduledTasks.workspace.notSelected':
-    'Not selected (choose a local daemon workspace)',
-  'scheduledTasks.workspace.localDaemonHint':
-    'Runs on the local daemon, not in your active Managed workspace.',
-  'scheduledTasks.error.workspaceRequired':
-    'Choose a local daemon workspace before creating a scheduled task.',
-  'workspaceTools.service.localDaemon': 'Local daemon',
-  'workspaceTools.service.managed': 'Managed',
-  'workspaceTools.scope.localDaemonOnly': 'Local daemon only',
-  'workspaceTools.scope.service': 'Service',
-  'autofixPrWatches.scope.managedNotice': (v) =>
-    `PR watches inspect and run on the local daemon (${v?.targets ?? ''}), not in Managed workspace ${v?.workspace ?? ''}.`,
-  'autofixPrWatches.scope.managedSessionNotice': (v) =>
-    `PR watches inspect and run on the local daemon (${v?.targets ?? ''}), not in the active Managed conversation.`,
-  'autofixPr.dialog.chooseLocalWorkspace': 'Select a local daemon workspace…',
-  'autofixPr.dialog.workspaceRequired':
-    'Choose a local daemon workspace before starting a PR watch.',
-  'autofixPr.dialog.localDaemonNotice':
-    'PR watches run on the local daemon, not in your active Managed workspace. Choose which local workspace to target.',
   'scheduledTasks.session.currentBusy':
     'Wait for the current turn or pending interaction to finish.',
   'scheduledTasks.session.currentIneligible':
@@ -3950,6 +3925,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'shell.result.empty': 'No output',
   'shell.result.unavailable': 'Output is unavailable for this tool call.',
   'shell.result.exited': (v) => `Exited with code ${v?.code}`,
+  'shell.wait.title': 'Timed wait',
+  'shell.wait.planned': 'Planned',
+  'shell.wait.actual': 'Actual',
   'shell.card.aborted': 'Aborted',
   'shell.card.timedOut': 'Timed out',
   'shell.card.failed': 'Failed',
@@ -5782,6 +5760,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Updated task list${v?.count === 1 ? '' : ` ${v?.count ?? 0} times`}`,
   'toolGroup.summary.provideInformation': 'Provide information',
   'toolGroup.summary.askedQuestions': actionCount('question', 'Asked '),
+  'toolGroup.summary.waited': actionCount('wait', 'Waited ', 'time'),
   'toolGroup.summary.otherTools': actionCount(
     'other call',
     'Called ',
@@ -6661,6 +6640,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKSPACE_REGISTRATION_MESSAGES_EN,
   ...ARTIFACT_LIBRARY_MESSAGES_EN,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN,
+  ...WORKSPACE_TOOL_SCOPE_MESSAGES_EN,
   ...CONTEXT_COMPRESSION_UX_MESSAGES_EN,
   ...MANAGED_DELIVERABLES_MESSAGES_EN,
   ...MANAGED_MCP_MESSAGES_EN,

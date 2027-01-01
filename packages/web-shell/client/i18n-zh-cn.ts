@@ -30,6 +30,7 @@ import { READ_ALOUD_MESSAGES_ZH } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_ZH } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
+import { WORKSPACE_TOOL_SCOPE_MESSAGES_ZH } from './components/workspace-tool-scope-messages.js';
 import { CONTEXT_COMPRESSION_UX_MESSAGES_ZH } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_ZH } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
@@ -2358,31 +2359,6 @@ export const ZH: Messages = {
   'scheduledTasks.session.currentUnsupported':
     '当前 daemon 不支持绑定当前会话。',
   'scheduledTasks.session.currentUnavailable': '请先打开一个已有会话。',
-  'scheduledTasks.session.currentManagedUnsupported':
-    '不适用于 Managed 会话。定时任务仅在本地 daemon 会话中运行。',
-  'scheduledTasks.scope.managedNotice': (v) =>
-    `定时任务在本地 daemon 运行，不会在 Managed 工作区 ${v?.workspace ?? ''} 中运行。创建任务前请选择本地 daemon 工作区。`,
-  'scheduledTasks.scope.managedSessionNotice':
-    '定时任务在本地 daemon 运行，不会在当前 Managed 会话中运行。创建任务前请选择本地 daemon 工作区。',
-  'scheduledTasks.workspace.chooseLocal': '请选择本地 daemon 工作区…',
-  'scheduledTasks.workspace.notSelected': '未选择（请选择本地 daemon 工作区）',
-  'scheduledTasks.workspace.localDaemonHint':
-    '将在本地 daemon 中运行，而非当前 Managed 工作区。',
-  'scheduledTasks.error.workspaceRequired':
-    '创建定时任务前请先选择一个本地 daemon 工作区。',
-  'workspaceTools.service.localDaemon': '本地 daemon',
-  'workspaceTools.service.managed': 'Managed',
-  'workspaceTools.scope.localDaemonOnly': '仅本地 daemon',
-  'workspaceTools.scope.service': '服务',
-  'autofixPrWatches.scope.managedNotice': (v) =>
-    `PR 监视在本地 daemon（${v?.targets ?? ''}）中检查和运行，不针对 Managed 工作区 ${v?.workspace ?? ''}。`,
-  'autofixPrWatches.scope.managedSessionNotice': (v) =>
-    `PR 监视在本地 daemon（${v?.targets ?? ''}）中检查和运行，不针对当前 Managed 会话。`,
-  'autofixPr.dialog.chooseLocalWorkspace': '请选择本地 daemon 工作区…',
-  'autofixPr.dialog.workspaceRequired':
-    '启动 PR 监视前请先选择一个本地 daemon 工作区。',
-  'autofixPr.dialog.localDaemonNotice':
-    'PR 监视将在本地 daemon 运行，而非当前 Managed 工作区。请选择目标本地工作区。',
   'scheduledTasks.session.currentBusy': '请等待当前执行或待处理交互结束。',
   'scheduledTasks.session.currentIneligible': '此类会话不能绑定定时任务。',
   'scheduledTasks.session.currentWorkspaceMismatch':
@@ -3751,6 +3727,9 @@ export const ZH: Messages = {
   'shell.result.empty': '无输出',
   'shell.result.unavailable': '无法获取此工具调用的输出。',
   'shell.result.exited': (v) => `退出码 ${v?.code}`,
+  'shell.wait.title': '定时等待',
+  'shell.wait.planned': '计划时长',
+  'shell.wait.actual': '实际耗时',
   'shell.card.aborted': '已中止',
   'shell.card.timedOut': '已超时',
   'shell.card.failed': '失败',
@@ -5445,6 +5424,8 @@ export const ZH: Messages = {
     v?.compact
       ? `询问 ${v.count ?? 0} 个问题`
       : `已询问 ${v?.count ?? 0} 个问题`,
+  'toolGroup.summary.waited': (v) =>
+    `${v?.compact ? '' : '已'}等待 ${v?.count ?? 0} 次`,
   'toolGroup.summary.otherTools': (v) =>
     v?.compact
       ? `其他工具 ${v.count ?? 0} 次`
@@ -6283,6 +6264,7 @@ export const ZH: Messages = {
   ...WORKSPACE_REGISTRATION_MESSAGES_ZH,
   ...ARTIFACT_LIBRARY_MESSAGES_ZH,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH,
+  ...WORKSPACE_TOOL_SCOPE_MESSAGES_ZH,
   ...CONTEXT_COMPRESSION_UX_MESSAGES_ZH,
   ...MANAGED_DELIVERABLES_MESSAGES_ZH,
   ...MANAGED_MCP_MESSAGES_ZH,

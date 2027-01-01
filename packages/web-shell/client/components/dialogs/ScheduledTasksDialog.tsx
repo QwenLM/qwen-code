@@ -1184,11 +1184,11 @@ export function ScheduledTasksDialog({
       ? t('scheduledTasks.oneShotSchedule', { schedule })
       : schedule;
   const currentSessionDisabledReason = (() => {
-    if (!currentSessionSchedulingAvailable) {
-      return t('scheduledTasks.session.currentUnsupported');
-    }
     if (activeManagedContext) {
       return t('scheduledTasks.session.currentManagedUnsupported');
+    }
+    if (!currentSessionSchedulingAvailable) {
+      return t('scheduledTasks.session.currentUnsupported');
     }
     if (!currentSession?.sessionId) {
       return t('scheduledTasks.session.currentUnavailable');
@@ -2385,7 +2385,7 @@ export function ScheduledTasksDialog({
                       )}
               </span>
               {!editingId &&
-                currentSessionSchedulingAvailable &&
+                (currentSessionSchedulingAvailable || activeManagedContext) &&
                 runDestination !== 'current' &&
                 currentSessionDisabledReason && (
                   <span className={styles.fieldHint}>

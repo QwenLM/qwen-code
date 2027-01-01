@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { PassThrough } from 'node:stream';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -52,7 +53,10 @@ function fixture(needsSetup = false) {
       accounts.set(id, { ...user, enabled });
     }),
   };
-  const { router, resolve } = createTeamAuth(users as TeamUsers, 'initial');
+  const { router, resolve, trackSocket } = createTeamAuth(
+    users as TeamUsers,
+    'initial',
+  );
   const api = request(express().use('/team', router));
   async function login(user = member): Promise<string> {
     const res = await api
@@ -62,10 +66,47 @@ function fixture(needsSetup = false) {
     expect(res.body).toEqual({ user, token: expect.any(String) });
     return res.body.token;
   }
-  return { api, users, resolve, login, accounts };
+  return { api, users, resolve, login, accounts, trackSocket };
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+it('closes idle sockets at session expiry without another request', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  const { login, trackSocket } = fixture();
+  const token = await login(admin);
+  const socket = new PassThrough();
+  expect(trackSocket(token, socket)).toBe(true);
+  vi.advanceTimersByTime(12 * 3600_000 - 1);
+  expect(socket.destroyed).toBe(false);
+  vi.advanceTimersByTime(1);
+  expect(socket.destroyed).toBe(true);
+  expect(trackSocket(token, new PassThrough())).toBe(false);
+});
+
+it('closes only the logged-out session, then all remaining sockets on password change', async () => {
+  const { api, login, trackSocket } = fixture();
+  const first = await login(admin);
+  const second = await login(admin);
+  const sockets = [new PassThrough(), new PassThrough(), new PassThrough()];
+  trackSocket(first, sockets[0]);
+  trackSocket(second, sockets[1]);
+  trackSocket(second, sockets[2]);
+  await api
+    .post('/team/auth/logout')
+    .auth(first, { type: 'bearer' })
+    .expect(204);
+  expect(sockets.map((s) => s.destroyed)).toEqual([true, false, false]);
+  await api
+    .put('/team/auth/password')
+    .auth(second, { type: 'bearer' })
+    .send({ currentPassword: password, password: 'replacement' })
+    .expect(204);
+  expect(sockets.every((s) => s.destroyed)).toBe(true);
+});
 
 it('requires the bootstrap bearer, serializes setup and never accepts it as a session', async () => {
   const { api, users, resolve } = fixture(true);
@@ -354,6 +395,96 @@ it('reports full team state distinctly from a username conflict', async () => {
     .auth(root, { type: 'bearer' })
     .send({ username: 'new-user', password })
     .expect(507, { error: 'state_full' });
+});
+
+it('limits audit to admins and only records verified identities and operation outcomes', async () => {
+  const { api, login, users } = fixture(true);
+  const setup = await api
+    .post('/team/auth/setup')
+    .auth('initial', { type: 'bearer' })
+    .send({ password })
+    .expect(200);
+  const root = setup.body.token as string;
+  const token = await login();
+  await api.get('/team/audit').expect(401);
+  await api.get('/team/audit').auth(token, { type: 'bearer' }).expect(403);
+  await api
+    .post('/team/users')
+    .auth(token, { type: 'bearer' })
+    .send(credentials)
+    .expect(403);
+  await api
+    .post('/team/users')
+    .auth(root, { type: 'bearer' })
+    .send(credentials)
+    .expect(200);
+  await api
+    .post('/team/users/b/reset-password')
+    .auth(root, { type: 'bearer' })
+    .send({ password })
+    .expect(204);
+  for (const enabled of [false, true]) {
+    await api
+      .patch('/team/users/b')
+      .auth(root, { type: 'bearer' })
+      .send({ enabled })
+      .expect(204);
+  }
+  await api
+    .patch('/team/users/private-input')
+    .auth(root, { type: 'bearer' })
+    .send({ enabled: false })
+    .expect(404);
+  users.authenticate.mockRejectedValueOnce(new Error(password));
+  await api.post('/team/auth/login').send(credentials).expect(500);
+  const result = await api
+    .get('/team/audit')
+    .auth(root, { type: 'bearer' })
+    .expect('Cache-Control', 'no-store')
+    .expect(200);
+  const timestamp = expect.stringMatching(/^\d{4}-\d\d-\d\dT/);
+  const change = {
+    timestamp,
+    actorId: 'a',
+    targetActorId: 'b',
+    status: 204,
+    outcome: 'allowed',
+  };
+  expect(result.body.records).toEqual([
+    { timestamp, operation: 'auth.login', status: 500, outcome: 'error' },
+    {
+      timestamp,
+      operation: 'users.disable',
+      actorId: 'a',
+      status: 404,
+      outcome: 'rejected',
+    },
+    { ...change, operation: 'users.enable' },
+    { ...change, operation: 'users.disable' },
+    { ...change, operation: 'users.resetPassword' },
+    { ...change, operation: 'users.create', status: 200 },
+    {
+      timestamp,
+      operation: 'users.create',
+      actorId: 'b',
+      status: 403,
+      outcome: 'rejected',
+    },
+    {
+      timestamp,
+      operation: 'auth.login',
+      actorId: 'b',
+      status: 200,
+      outcome: 'allowed',
+    },
+    {
+      timestamp,
+      operation: 'auth.setup',
+      actorId: 'a',
+      status: 200,
+      outcome: 'allowed',
+    },
+  ]);
 });
 
 it('does not expose unexpected error messages', async () => {
