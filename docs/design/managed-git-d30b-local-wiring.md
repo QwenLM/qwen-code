@@ -37,8 +37,8 @@ Checkout commands require:
   (lowercase SHA-256 hex of the physical key), `git-index-actor`, and a unique,
   comma-separated `git-index-operations` allowlist containing `preview` (plus
   `refs` for any reference write; `switchBranch` only when explicitly opted in
-  at workspace scope as described in
-  [D76](managed-git-d76-switch-wiring.md), never `clone`).
+  at workspace scope as described in D76
+  (`managed-git-d76-switch-wiring`), never `clone`).
 - One shared `WorkspaceGitWitness` backing both runner and journal stop
   verification, refusing any self-verifying runner (`runner == verifier`), plus
   worker v1 capability proof for each enabled family.
