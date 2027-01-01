@@ -51,7 +51,6 @@ export interface SideTaskDraftState {
   pending?: SideTaskPendingPayload;
   restore?: SideTaskPendingPayload;
   restoreOwner?: object;
-  restoreInstance?: object;
   listeners?: Set<() => void>;
 }
 
@@ -89,7 +88,6 @@ export function useSideTaskFirstSubmit(options: {
       if (!restore) return;
       restore.draft.restore = restore.pending;
       restore.draft.restoreOwner = instanceToken.current;
-      restore.draft.restoreInstance = undefined;
       queueMicrotask(() => {
         if (mounted.current) return;
         if (restore.draft.restore !== restore.pending) return;
@@ -122,43 +120,14 @@ export function useSideTaskFirstSubmit(options: {
       if (payload.metadata?.inputAnnotations)
         editor.restoreInputAnnotations?.(payload.metadata.inputAnnotations);
     };
-    if (draft.restore && draft.restoreInstance !== instanceToken.current) {
+    if (draft.restore) {
       const restore = draft.restore;
-      if (draft.restoreOwner === instanceToken.current) {
-        draft.restore = undefined;
-        draft.restoreOwner = undefined;
-      } else {
+      const sameInstance = draft.restoreOwner === instanceToken.current;
+      draft.restore = undefined;
+      draft.restoreOwner = undefined;
+      if (!sameInstance) {
         draft.preparing = false;
-        const shellCommand = restore.metadata?.shellMode
-          ? restore.text.startsWith('!')
-            ? restore.text.slice(1)
-            : restore.text
-          : undefined;
-        const renderedText = shellCommand ?? restore.text;
-        const currentText = editor.getText();
-        if (!currentText) {
-          restorePayload(restore);
-        } else if (currentText === renderedText) {
-          if (shellCommand !== undefined) {
-            editor.editShellCommand(shellCommand, {
-              focus: false,
-              suppressHistory: true,
-            });
-          }
-          if (restore.images && !editor.getImages?.().length)
-            editor.restoreImages(restore.images);
-          if (restore.files && !editor.getFiles?.().length)
-            editor.restoreFiles(restore.files);
-          if (restore.metadata?.inputAnnotations)
-            editor.restoreInputAnnotations?.(restore.metadata.inputAnnotations);
-        } else {
-          draft.restore = undefined;
-          draft.restoreOwner = undefined;
-        }
-        if (draft.restore) {
-          draft.restoreOwner = undefined;
-          draft.restoreInstance = instanceToken.current;
-        }
+        restorePayload(restore);
       }
     }
     if (

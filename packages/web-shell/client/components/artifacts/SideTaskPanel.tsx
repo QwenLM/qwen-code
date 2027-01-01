@@ -375,6 +375,7 @@ function SideTaskSession({
   // session unnamed, but they are still user interaction: a retained
   // auto-prompt must not fire on top.
   const hasUserInteraction = blocks.some((block) => {
+    if (block.kind === 'user_shell') return true;
     if (block.kind !== 'user') return false;
     if (
       block.images?.length ||
@@ -546,7 +547,6 @@ function SideTaskSession({
     if (draft?.restore && hasUserInteraction) {
       draft.restore = undefined;
       draft.restoreOwner = undefined;
-      draft.restoreInstance = undefined;
     }
   }, [draft, hasUserInteraction]);
   if (!connection.sessionId) {

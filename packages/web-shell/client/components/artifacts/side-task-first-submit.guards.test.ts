@@ -239,7 +239,7 @@ it('restores an unmounted preparation handoff without resending', async () => {
     suppressHistory: true,
   });
   expect(editor.restoreInputAnnotations).toHaveBeenCalledWith([]);
-  expect(options.draft.restore).toMatchObject({ text: 'echo first' });
+  expect(options.draft.restore).toBeUndefined();
   expect(options.draft.pending).toBeUndefined();
   expect(options.draft.preparing).toBe(false);
   expect(getBlockedSideTaskCloseMessage(options.draft, false)).toBeUndefined();
@@ -247,10 +247,7 @@ it('restores an unmounted preparation handoff without resending', async () => {
   await act(async () => {
     run();
   });
-  expect(editor.editShellCommand).toHaveBeenNthCalledWith(3, 'echo first', {
-    focus: false,
-    suppressHistory: true,
-  });
+  expect(editor.editShellCommand).toHaveBeenCalledTimes(2);
   expect(options.submit).not.toHaveBeenCalled();
   expect(options.actions.setModel).toHaveBeenCalledOnce();
   await act(async () => {
