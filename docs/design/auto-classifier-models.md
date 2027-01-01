@@ -103,7 +103,7 @@ Stage 1 timeout fallback to the main session model runs only when:
 5. **`findings`**: actionable items (`code`, `severity`, `path`, `message`, `suggestion`) covering:
    - `blank_model_override` (`warning`): blank/whitespace or non-string `stage1Model`/`stage2Model`.
    - `invalid_model_override` (`error`): malformed selector (control characters, >256 chars, missing model ID after `authType:`, prototype keys).
-   - `incompatible_model_override` (`error`): resolved model is `voiceOnly`, `imageOnly`, `visionOnly`, `videoOnly`, or `realtimeOnly`.
+   - `incompatible_model_override` (`error`): resolved model is `voiceOnly`, `imageOnly`, `videoOnly`, or `realtimeOnly` (mirroring the runtime content-generator blocklist; `visionOnly` chat-capable VL models remain allowed).
    - `unregistered_model_override` (`warning`): explicit override (distinct from `mainModel` or targeting another `authType`) not found in a non-empty configured model registry.
    - `timeout_below_floor` (`warning`): configured timeout `< 1000` ms or non-finite (falls back to default at runtime).
    - `timeout_too_high` (`warning`): `stage1Ms > 60000` ms or `stage2Ms > 120000` ms.

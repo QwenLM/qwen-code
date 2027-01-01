@@ -45,7 +45,10 @@ import {
   extractEarlierUserIntent,
   MAX_TRANSCRIPT_MESSAGES,
 } from '@qwen-code/qwen-code-core/permissions/classifier-transcript.js';
-import type { HostedLoopClassifier } from './hosted-loop-session.js';
+import {
+  LOOP_INPUT_SOURCE,
+  type HostedLoopClassifier,
+} from './hosted-loop-session.js';
 import { withHostedStreamingFallback } from './hosted-streaming-fallback.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -1499,6 +1502,8 @@ async function runPreparedHostedHarnessTextTurn(
           stage: 'fast',
           durationMs: 0,
         };
+      const historyTruncated =
+        (userText as { historyTruncated?: unknown }).historyTruncated === true;
       const messages: Content[] = modelRecords.flatMap((record): Content[] => {
         if (
           record.type !== 'user' &&
@@ -1535,6 +1540,7 @@ async function runPreparedHostedHarnessTextTurn(
         }
         if (record.type === 'user') {
           if (
+            record.daemonPromptId?.startsWith(`${LOOP_INPUT_SOURCE}:`) ||
             (record.provenance !== undefined &&
               record.provenance !== 'real_user') ||
             record.subtype === 'agent_message' ||
@@ -1549,12 +1555,20 @@ async function runPreparedHostedHarnessTextTurn(
         return parts.length ? [{ role: 'model', parts }] : [];
       });
       const prompt = userText.get(input.promptId);
-      if (!input.resumeFromToolResults && !input.resumeModel && prompt)
+      const currentPromptIsLoop = input.promptId.startsWith(
+        `${LOOP_INPUT_SOURCE}:`,
+      );
+      if (
+        prompt &&
+        ((!input.resumeFromToolResults && !input.resumeModel) ||
+          currentPromptIsLoop)
+      )
         messages.push({ role: 'user', parts: [{ text: prompt }] });
       const classifierMessages = [...messages, ...classifierActions];
       const earlierUserIntent = extractEarlierUserIntent(
         classifierMessages,
         MAX_TRANSCRIPT_MESSAGES,
+        { historyTruncated },
       );
       const result = await classifyAction({
         toolName: call.name,

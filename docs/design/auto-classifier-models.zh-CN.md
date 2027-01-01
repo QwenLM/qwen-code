@@ -103,7 +103,7 @@ Stage 1 超时触发主会话模型复核的条件为同时满足：
 5. **`findings`**：可操作诊断条目（`code`、`severity`、`path`、`message`、`suggestion`），覆盖：
    - `blank_model_override`（`warning`）：`stage1Model`/`stage2Model` 为空白字符串或非字符串。
    - `invalid_model_override`（`error`）：选择器格式非法（控制字符、超过 256 字符、`authType:` 后缺少模型 ID、原型键名）。
-   - `incompatible_model_override`（`error`）：解析出的模型标记为 `voiceOnly`、`imageOnly`、`visionOnly`、`videoOnly` 或 `realtimeOnly`。
+   - `incompatible_model_override`（`error`）：解析出的模型标记为 `voiceOnly`、`imageOnly`、`videoOnly` 或 `realtimeOnly`（与运行时 content generator 黑名单一致；具备文本能力的 `visionOnly` VL 模型仍允许）。
    - `unregistered_model_override`（`warning`）：显式覆盖的模型（不同于主模型或指定其他 `authType`）在非空已配置模型注册表中未找到。
    - `timeout_below_floor`（`warning`）：配置超时 `< 1000` ms 或非有限数字（运行时回退默认）。
    - `timeout_too_high`（`warning`）：`stage1Ms > 60000` ms 或 `stage2Ms > 120000` ms。

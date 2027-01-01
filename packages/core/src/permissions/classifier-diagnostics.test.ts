@@ -1676,6 +1676,36 @@ describe('diagnoseAutoModeConfig', () => {
     );
   });
 
+  it('does not flag visionOnly stage models as incompatible', () => {
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        authType: AuthType.USE_OPENAI,
+        configuredModels: [
+          {
+            id: 'qwen-max',
+            label: 'Qwen Max',
+            authType: AuthType.USE_OPENAI,
+          },
+          {
+            id: 'vl-model',
+            label: 'Vision Model',
+            authType: AuthType.USE_OPENAI,
+            visionOnly: true,
+          },
+        ],
+        autoMode: {
+          classifier: { stage1Model: 'openai:vl-model' },
+        },
+      }),
+    );
+
+    expect(report.findings.map((f) => f.code)).not.toContain(
+      'incompatible_model_override',
+    );
+    expect(report.stages.stage1.effectiveModel).toBe('openai:vl-model');
+  });
+
   it('does not mutate config settings and works with minimal mock Config', () => {
     const autoMode: AutoModeSettings = {
       classifier: { stage1Model: 'fast-a', stage2Model: 'review-b' },
