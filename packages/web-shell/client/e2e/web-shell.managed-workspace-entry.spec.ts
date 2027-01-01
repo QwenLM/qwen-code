@@ -112,6 +112,7 @@ test('keeps remote worker names and long version badges visible on narrow screen
   page,
 }) => {
   const longVersion = '0.30.6-nightly.20261219.202fdcdb';
+  await openManagedHome(page, false);
   const nodes = ['Alpha', 'Bravo'].map((displayName) => ({
     nodeId: displayName,
     displayName,
@@ -120,12 +121,9 @@ test('keeps remote worker names and long version badges visible on narrow screen
     clientVersion: longVersion,
     allowedRoots: ['/srv/project'],
   }));
-  // Register the route before the app boots: the catalog loads once during
-  // startup, so a late registration would leave the remote choice hidden.
   await page.route('**/v1/personal-workers/nodes*', (route) =>
     route.fulfill({ json: { nodes } }),
   );
-  await openManagedHome(page, false);
   await page.locator('[data-add-workspace-trigger]').click();
   await page.getByTestId('workspace-target-remote-worker').click();
   await page.setViewportSize({ width: 320, height: 820 });
