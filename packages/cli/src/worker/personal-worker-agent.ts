@@ -33,7 +33,12 @@ import {
   isPathWithinRoots,
   type PersonalWorkerConfig,
 } from './personal-worker-policy.js';
+import { createPersonalCommandEnvironment } from './personal-worker-command-environment.js';
 import { runPersonalWorkerWorkspaceGit } from './personal-worker-git.js';
+import {
+  handleWorkspaceGit as handleLegacyWorkspaceGit,
+  workspaceIdentity,
+} from './personal-worker-git-legacy.js';
 import {
   diskFreeBytes,
   WorkerResourceSampler,
@@ -856,17 +861,26 @@ export class PersonalWorkerAgent {
       allowed: true,
       canonicalRoot: access.canonicalPath,
       displayName: displayName || path.basename(access.canonicalPath),
+      markerId: (await workspaceIdentity(access.canonicalPath)).markerId,
     });
   }
 
   async #handleWorkspaceGit(
     req: RelayedWorkerRequest,
   ): Promise<RelayedWorkerReply> {
-    const reply = await runPersonalWorkerWorkspaceGit({
-      body: parseJsonObject(req.body),
-      allowedRoots: this.#config.allowedRoots,
-      clientVersion: this.#clientVersion,
-    });
+    const body = parseJsonObject(req.body);
+    if (body && typeof body['protocolVersion'] === 'number') {
+      const reply = await runPersonalWorkerWorkspaceGit({
+        body,
+        allowedRoots: this.#config.allowedRoots,
+        clientVersion: this.#clientVersion,
+      });
+      return this.#jsonReply(reply.status, reply.body, reply.errorCode);
+    }
+    const reply = await handleLegacyWorkspaceGit(
+      req,
+      this.#config.allowedRoots,
+    );
     return this.#jsonReply(reply.status, reply.body, reply.errorCode);
   }
 
@@ -1073,6 +1087,11 @@ export class PersonalWorkerAgent {
         undefined,
         {
           disableShell: !this.#config.allowShell,
+          createUserShellEnvironment: () =>
+            createPersonalCommandEnvironment(
+              canonicalRoot,
+              this.#config.allowedRoots,
+            ),
           ...(externalStorage ? { externalStorage } : {}),
         },
       );

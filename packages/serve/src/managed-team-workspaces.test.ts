@@ -74,6 +74,16 @@ it('signs discovery and explicit empty creation as the member, and restricts gra
       workspaceId: 'w',
       input: 'not allowed',
     }).expect(400);
+    const session = { workspaceId: 'w', sessionId: randomUUID() };
+    await post('sessions/query', m, { limit: 20 }).expect(400);
+    await post('sessions/read', m, {
+      ...session,
+      limit: 20,
+      actorId: admin.actorId,
+    }).expect(400);
+    await post('sessions/share', m, { ...session, shared: 'false' }).expect(
+      400,
+    );
     await post('sessions/create', m, {
       idempotencyKey,
       workspaceId: 'w',
@@ -104,6 +114,103 @@ it('signs discovery and explicit empty creation as the member, and restricts gra
       workspace: { workspaceId: 'w', cwdRelative: 'example' },
       idempotencyKey,
     });
+    fetch.mockResolvedValueOnce(
+      Response.json({ detail: 'private' }, { status: 403 }),
+    );
+    await post('members/set', a, { ...grant, role: 'NONE' }).expect(403);
+    const audit = await api
+      .get('/team/audit')
+      .auth(a, { type: 'bearer' })
+      .expect(200);
+    const timestamp = expect.any(String);
+    const target = {
+      timestamp,
+      actorId: admin.actorId,
+      targetActorId: member.actorId,
+      workspaceId: 'w',
+    };
+    expect(audit.body.records.slice(0, 3)).toEqual([
+      {
+        ...target,
+        operation: 'members.revoke',
+        status: 403,
+        outcome: 'rejected',
+      },
+      {
+        timestamp,
+        actorId: member.actorId,
+        workspaceId: 'w',
+        operation: 'sessions.create',
+        status: 200,
+        outcome: 'allowed',
+      },
+      {
+        ...target,
+        operation: 'members.grantReader',
+        status: 200,
+        outcome: 'allowed',
+      },
+    ]);
+    expect(audit.text).not.toContain('not allowed');
+    expect(audit.text).not.toContain(idempotencyKey);
+    for (const [action, body] of Object.entries({
+      query: { workspaceId: 'w', limit: 20 },
+      read: { ...session, limit: 20 },
+      share: { ...session, shared: true },
+    })) {
+      await post(`sessions/${action}`, m, body).expect(200);
+      const [url, init] = fetch.mock.calls.at(-1)!;
+      expect(String(url)).toBe(
+        `http://127.0.0.1:12345/internal/managed-workspaces/v1/sessions/${action}`,
+      );
+      expect(new Headers(init?.headers).get('X-Qwen-Actor-Id')).toBe(
+        member.actorId,
+      );
+      expect(JSON.parse(String(init?.body))).toEqual(body);
+    }
+    await post('sessions/share', m, { ...session, shared: false }).expect(200);
+    const page = {
+      items: [
+        {
+          itemId: 'u',
+          role: 'user',
+          content: [{ type: 'input_text', text: 'Question' }],
+        },
+        {
+          itemId: 'a',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'Answer' }],
+        },
+      ],
+      hasMore: true,
+      nextCursor: 'older',
+    };
+    fetch.mockResolvedValueOnce(Response.json(page));
+    await post('sessions/read', m, { ...session, limit: 20 }).expect(200, page);
+    const recent = await api
+      .get('/team/audit')
+      .auth(a, { type: 'bearer' })
+      .expect(200);
+    const sharing = {
+      timestamp,
+      actorId: member.actorId,
+      workspaceId: 'w',
+      status: 200,
+      outcome: 'allowed',
+    };
+    expect(recent.body.records.slice(0, 2)).toEqual([
+      { ...sharing, operation: 'sessions.unshare' },
+      { ...sharing, operation: 'sessions.share' },
+    ]);
+    expect(recent.body.records).toContainEqual(
+      expect.objectContaining({
+        operation: 'sessions.setSharing',
+        status: 400,
+      }),
+    );
+    expect(recent.text).not.toContain(session.sessionId);
+
+    fetch.mockClear();
     fetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
     await post('sessions/create', m, selection).expect(404);
     for (const result of [
@@ -113,7 +220,7 @@ it('signs discovery and explicit empty creation as the member, and restricts gra
       fetch.mockResolvedValueOnce(Response.json(result));
       await post('sessions/create', m, selection).expect(502);
     }
-    expect(fetch).toHaveBeenCalledTimes(7);
+    expect(fetch).toHaveBeenCalledTimes(3);
     fetch.mockImplementationOnce(async () => {
       await api
         .post('/team/auth/logout')
@@ -123,7 +230,7 @@ it('signs discovery and explicit empty creation as the member, and restricts gra
       return Response.json({ workspaceId: 'w', defaultCwdRelative: 'example' });
     });
     await post('sessions/create', m, selection).expect(401);
-    expect(fetch).toHaveBeenCalledTimes(8);
+    expect(fetch).toHaveBeenCalledTimes(4);
   } finally {
     fetch.mockRestore();
   }

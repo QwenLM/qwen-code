@@ -7,14 +7,16 @@
 import { useState } from 'react';
 import { ListTreeIcon } from 'lucide-react';
 import {
+  selectStackMemberDeliveryPr,
   stackDeliveryUrl,
   type SessionStackInfo,
 } from '../sidebar/session-stack';
 import styles from '../SessionOverviewPanel.module.css';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
-import { getStackMemberLabel, type SessionCard } from './overview-model';
+import { type SessionCard } from './overview-model';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
-import { usePrConsoleOpener } from '../SessionPrBadge';
+import { describeCompactPrStatus, usePrConsoleOpener } from '../SessionPrBadge';
+import { SessionPrStateIcon } from '../SessionPrStateIcon';
 import { OverviewStackGroup } from './OverviewStackGroup';
 
 type Translate = (
@@ -70,7 +72,7 @@ export function OverviewStackBadge({
         className={
           groupMembers
             ? 'w-96 max-w-[var(--radix-popover-content-available-width)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto overscroll-contain p-1'
-            : 'w-64 gap-1.5 p-2'
+            : 'w-72 max-w-[var(--radix-popover-content-available-width)] gap-1.5 p-2'
         }
         role="dialog"
         aria-label={positionLabel}
@@ -118,9 +120,29 @@ export function OverviewStackBadge({
               {stack.stackChain.map((sessionId, index) => {
                 const member = cardsById.get(sessionId);
                 const current = sessionId === currentSessionId;
-                const name = member
-                  ? getStackMemberLabel(member, sessionId)
-                  : '—';
+                const pr = member
+                  ? selectStackMemberDeliveryPr(member.prs)
+                  : undefined;
+                const name = pr
+                  ? `#${pr.number}`
+                  : member
+                    ? member.label || sessionId.slice(0, 8)
+                    : '—';
+                const prStatus = pr
+                  ? describeCompactPrStatus(sessionId, pr, t)
+                  : undefined;
+                const memberSummary = prStatus?.summary
+                  ? `${name} · ${prStatus.summary}`
+                  : name;
+                const statusBadge = prStatus?.statusLabel ? (
+                  <span
+                    className={`ms-auto max-w-[55%] shrink-0 truncate font-normal ${prStatus.statusToneClass ?? ''}`}
+                    data-web-shell-overview-stack-pr-status=""
+                    data-pr-tone={prStatus.statusTone}
+                  >
+                    {prStatus.statusLabel}
+                  </span>
+                ) : null;
                 return (
                   <div
                     key={sessionId}
@@ -132,35 +154,57 @@ export function OverviewStackBadge({
                     {member && !current ? (
                       <button
                         type="button"
-                        className={`min-w-0 flex-1 cursor-pointer truncate rounded-sm border-0 bg-transparent px-1 py-1 text-start text-xs text-current hover:bg-muted ${styles.stackMemberButton}`}
+                        className={`flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent px-1 py-1 text-start text-xs text-current hover:bg-muted ${styles.stackMemberButton}`}
                         data-web-shell-overview-stack-member={index + 1}
-                        aria-label={t('sessionsOverview.stackMember', { name })}
-                        title={name}
+                        aria-label={t('sessionsOverview.stackMember', {
+                          name: memberSummary,
+                        })}
+                        title={memberSummary}
                         onClick={(event) => {
                           event.stopPropagation();
                           setOpen(false);
                           onOpenCard(member);
                         }}
                       >
-                        {name}
+                        {pr && (
+                          <span className={styles.stackMemberPrIcon}>
+                            <SessionPrStateIcon
+                              state={pr.state}
+                              isDraft={prStatus?.isDraft}
+                            />
+                          </span>
+                        )}
+                        <span className="min-w-0 truncate">{name}</span>
+                        {statusBadge}
                       </button>
                     ) : (
                       <span
                         className={
                           current
-                            ? 'min-w-0 flex-1 truncate px-1 py-1 font-medium text-foreground'
-                            : 'min-w-0 flex-1 truncate px-1 py-1 text-muted-foreground'
+                            ? 'flex min-w-0 flex-1 items-center gap-1.5 px-1 py-1 font-medium text-foreground'
+                            : 'flex min-w-0 flex-1 items-center gap-1.5 px-1 py-1 text-muted-foreground'
                         }
                         data-web-shell-overview-stack-member={index + 1}
                         data-web-shell-overview-stack-current={
                           current ? '' : undefined
                         }
-                        title={name}
+                        title={memberSummary}
                       >
-                        {name}
-                        {current
-                          ? ` (${t('sessionsOverview.stackCurrent')})`
-                          : ''}
+                        {pr && (
+                          <span className={styles.stackMemberPrIcon}>
+                            <SessionPrStateIcon
+                              state={pr.state}
+                              isDraft={prStatus?.isDraft}
+                            />
+                          </span>
+                        )}
+                        <span className="min-w-0 truncate">
+                          {name}
+                          {current
+                            ? ` (${t('sessionsOverview.stackCurrent')})`
+                            : ''}
+                        </span>
+                        {statusBadge}
                       </span>
                     )}
                   </div>

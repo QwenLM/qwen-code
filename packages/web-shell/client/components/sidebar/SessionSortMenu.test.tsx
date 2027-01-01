@@ -8,6 +8,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import type { ManagedSidebarWorkspaceOption } from '../managed/managed-sidebar-bridge';
+import type { WorkspaceSlot } from './MixedWorkspaceList';
 import { SIDEBAR_NESTED_OVERLAY_SELECTOR } from './sidebar-drawer-overlays';
 import {
   SessionSortMenu,
@@ -97,6 +98,8 @@ async function renderMenu({
   questionEnabled,
   menuWorkspaces = workspaces,
   menuWorkspaceOrder = [],
+  menuWorkspaceSlots,
+  menuManagedWorkspaceOrder,
   menuManagedSourcePresent,
 }: {
   value?: SessionSort;
@@ -116,6 +119,8 @@ async function renderMenu({
   questionEnabled?: boolean;
   menuWorkspaces?: readonly DaemonWorkspaceCapability[];
   menuWorkspaceOrder?: readonly string[];
+  menuWorkspaceSlots?: readonly WorkspaceSlot[];
+  menuManagedWorkspaceOrder?: readonly string[];
   menuManagedSourcePresent?: boolean;
 } = {}) {
   const resolvedManagedSource =
@@ -137,6 +142,8 @@ async function renderMenu({
           managedWorkspaces={managedWorkspaces}
           managedSourcePresent={resolvedManagedSource}
           workspaceOrder={menuWorkspaceOrder}
+          workspaceSlots={menuWorkspaceSlots}
+          managedWorkspaceOrder={menuManagedWorkspaceOrder}
           sortEnabled={sortEnabled}
           recencyEnabled={recencyEnabled}
           questionEnabled={questionEnabled}
@@ -507,6 +514,43 @@ it('keeps the sidebar order while the managed catalog is empty', async () => {
     'Live sessions',
   ]);
 });
+
+it.each([
+  ['desktop', false],
+  ['touch', true],
+] as const)(
+  'orders mixed workspace options by the saved slots and managed order in the %s menu',
+  async (_mode, touchFriendly) => {
+    await renderMenu({
+      touchFriendly,
+      managedWorkspaces: [
+        { workspaceId: 'ws-cloud', label: 'Cloud Alpha' },
+        { workspaceId: 'ws-zulu', label: 'Zulu Cloud' },
+      ],
+      menuManagedWorkspaceOrder: ['ws-zulu', 'ws-cloud'],
+      menuWorkspaceSlots: ['managed', 'managed', 'local'],
+    });
+    await openMenu();
+    let picker: ParentNode = document.body;
+    if (touchFriendly) {
+      await tap(workspaceTrigger(sortSheet()!));
+      picker = sortSheet()!;
+    } else {
+      await openSubmenu('Workspace');
+    }
+    const labels = [...picker.querySelectorAll('[role="menuitemradio"]')]
+      .map((item) => item.textContent)
+      .filter((label) =>
+        /Cloud Alpha|Zulu Cloud|Qwen Code|opencode/.test(label ?? ''),
+      );
+    expect(labels).toEqual([
+      'Zulu CloudManaged',
+      'Cloud AlphaManaged',
+      'opencodeLocal',
+      'Qwen CodeLocal',
+    ]);
+  },
+);
 
 it.each([
   ['desktop', false],

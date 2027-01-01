@@ -1901,7 +1901,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Read one authorized Workspace by its logical ID; absent or unreadable Workspaces return 404. No Runtime is started. */
+        /** @description Read one authorized Workspace by its logical ID; absent or unreadable Workspaces return 404. Removed Workspaces return 404 unless includeRemoved is true for an actor with read access. No Runtime is started. */
         post: operations["webShellGetWorkspace"];
         delete?: never;
         options?: never;
@@ -2134,6 +2134,40 @@ export interface paths {
         put?: never;
         /** @description Reads only a Workspace registration owned by the current tenant and actor; an unknown operation or another actor's operation answers 404 operation_not_found. Queries and accepted registration settlement remain available when new registration is disabled. Pending or running operations may resume their original registration attempt. A registration refused before it reserved its directory fails. One that may have reached its node is recovery_blocked and keeps the directory reserved while Java reads the node again, never registering anything: the registration's marker completes it, and a root without the marker, or holding another directory, fails it and releases the directory. Querying never unlocks it or starts a Runtime worker. */
         post: operations["webShellGetWorkspaceOperation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/order/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Returns the authenticated actor's saved Managed Workspace presentation order, filtered in order to Workspaces the actor can currently read. Returns an empty list when no order has been saved. Unreadable, revoked and removed Workspace IDs are silently omitted from the answer; reading only filters, so it never rewrites the saved order and a Workspace restored before the next save keeps its rank. */
+        post: operations["webShellQueryWorkspaceOrder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/order/set": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Replaces the authenticated actor's saved Managed Workspace presentation order with up to 1000 Workspace IDs of at most 128 characters each. Deduplicates IDs preserving first occurrence and silently omits Workspaces the actor cannot read or that are removed, without disclosing existence. Submitting an empty array clears the saved order. */
+        post: operations["webShellSetWorkspaceOrder"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6086,6 +6120,11 @@ export interface components {
         };
         WebShellWorkspaceGetRequest: {
             workspaceId: string;
+            /**
+             * @description Return a removed Workspace registration readable by this actor instead of 404.
+             * @default false
+             */
+            includeRemoved?: boolean;
         };
         WebShellWorkspaceGitHubCredentialSetRequest: {
             workspaceId: string;
@@ -6499,6 +6538,13 @@ export interface components {
         WebShellWorkspaceOperationRequest: {
             operationId: string;
         };
+        WebShellWorkspaceOrder: {
+            workspaceIds: string[];
+        };
+        WebShellWorkspaceOrderQueryRequest: Record<string, never>;
+        WebShellWorkspaceOrderSetRequest: {
+            workspaceIds: string[];
+        };
         WebShellWorkspacePage: {
             data: components["schemas"]["WebShellWorkspace"][];
             hasMore: boolean;
@@ -6538,6 +6584,8 @@ export interface components {
                 githubPrPreviewCache?: 1;
                 /** @description Supports the workspace-wide artifact query across bound Sessions. Missing or false means unsupported; current actor and Workspace read-grant checks still apply. */
                 workspaceArtifactLibrary?: boolean;
+                /** @description Supports per-actor Managed Workspace sidebar presentation order query and update endpoints. Missing or false means unsupported. */
+                workspaceOrder?: boolean;
             };
             /** @description Same authorized explicit default as default_workspace, including when outside this page; null if absent or not creatable. A non-null default is active and has canCreateSession=true. */
             defaultWorkspace: (components["schemas"]["WebShellWorkspace"] & {
@@ -10511,6 +10559,66 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellQueryWorkspaceOrder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceOrderQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Normalized actor-scoped Managed Workspace presentation order. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceOrder"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellSetWorkspaceOrder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceOrderSetRequest"];
+            };
+        };
+        responses: {
+            /** @description Persisted normalized actor-scoped Managed Workspace presentation order. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceOrder"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description workspace_order_conflict when a concurrent removal of this actor's saved order raced the write so the retry could not persist it; nothing is persisted and the request can be retried. Concurrent saves do not conflict: the last completed save wins and returns 200. */
+            409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
         };
     };

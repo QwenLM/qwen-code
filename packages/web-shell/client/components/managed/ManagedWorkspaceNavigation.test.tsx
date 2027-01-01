@@ -299,6 +299,26 @@ describe('Managed workspace navigation', () => {
     );
   });
 
+  it('keeps the remembered workspace name for historical sessions after removal', async () => {
+    const removedId = 'pw_0123456789abcdef';
+    const removedWorkspace = {
+      ...workspace,
+      workspaceId: removedId,
+      displayName: 'Repo',
+    };
+    list.mockResolvedValueOnce({
+      data: [removedWorkspace],
+      supported: true,
+    });
+    await render({ sessions: [session('one', removedId)] });
+    expect(group(removedId).textContent).toContain('Repo');
+
+    list.mockResolvedValueOnce({ data: [], supported: true });
+    await render({ revision: props.revision + 1 });
+    expect(group(removedId).textContent).toContain('Repo');
+    expect(group(removedId).textContent).not.toContain(removedId);
+  });
+
   it('derives creation availability from local import and directory selection gates', async () => {
     const onWorkspacesChange = vi.fn();
     provider.workspaceBinding!.directories = vi.fn();

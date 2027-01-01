@@ -2,6 +2,12 @@ package com.alibaba.qwen.code.managedagent.contracts.persistence;
 
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+
+import java.io.IOException;
 
 /** Operator metadata only; registration does not attest or mount storage. */
 public record ExternalStorageRegistration(ExternalStorageIdentity identity, StorageAlias alias) {
@@ -9,6 +15,10 @@ public record ExternalStorageRegistration(ExternalStorageIdentity identity, Stor
         if (identity == null || alias == null) {
             throw invalid();
         }
+    }
+
+    public boolean allowsGrep() {
+        return alias.allowsGrep();
     }
 
     public record ExternalStorageIdentity(String providerId, String physicalKey, long registrationRevision) {
@@ -40,23 +50,38 @@ public record ExternalStorageRegistration(ExternalStorageIdentity identity, Stor
         }
     }
 
+    public static final class GrepFlag extends JsonDeserializer<Boolean> {
+        @Override
+        public Boolean deserialize(JsonParser parser, DeserializationContext context) throws IOException {
+            return parser.getBooleanValue();
+        }
+    }
+
     public record StorageAlias(String tenantWorkspaceId, String aliasPath, String mountRoot,
             @JsonInclude(JsonInclude.Include.NON_NULL) String isolationClass,
             @JsonInclude(JsonInclude.Include.NON_NULL) String privateOwnerActorId,
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean ownerSelfRecovery,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean foregroundShellSupported) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean foregroundShellSupported,
+            @JsonInclude(JsonInclude.Include.NON_NULL) @JsonDeserialize(using = GrepFlag.class) Boolean grepSupported) {
         public StorageAlias(String tenantWorkspaceId, String aliasPath, String mountRoot) {
-            this(tenantWorkspaceId, aliasPath, mountRoot, null, null, null, null);
+            this(tenantWorkspaceId, aliasPath, mountRoot, null, null, null, null, null);
         }
 
         public StorageAlias(String tenantWorkspaceId, String aliasPath, String mountRoot,
                 String isolationClass) {
-            this(tenantWorkspaceId, aliasPath, mountRoot, isolationClass, null, null, null);
+            this(tenantWorkspaceId, aliasPath, mountRoot, isolationClass, null, null, null, null);
         }
 
         public StorageAlias(String tenantWorkspaceId, String aliasPath, String mountRoot,
                 String isolationClass, String privateOwnerActorId, Boolean ownerSelfRecovery) {
-            this(tenantWorkspaceId, aliasPath, mountRoot, isolationClass, privateOwnerActorId, ownerSelfRecovery, null);
+            this(tenantWorkspaceId, aliasPath, mountRoot, isolationClass, privateOwnerActorId, ownerSelfRecovery, null, null);
+        }
+
+        public StorageAlias(String tenantWorkspaceId, String aliasPath, String mountRoot,
+                String isolationClass, String privateOwnerActorId, Boolean ownerSelfRecovery,
+                Boolean foregroundShellSupported) {
+            this(tenantWorkspaceId, aliasPath, mountRoot, isolationClass, privateOwnerActorId, ownerSelfRecovery,
+                    foregroundShellSupported, null);
         }
 
         public StorageAlias {
@@ -72,6 +97,10 @@ public record ExternalStorageRegistration(ExternalStorageIdentity identity, Stor
             if (Boolean.TRUE.equals(ownerSelfRecovery) && privateOwnerActorId == null) {
                 throw invalid();
             }
+        }
+
+        public boolean allowsGrep() {
+            return Boolean.TRUE.equals(grepSupported);
         }
 
         @Override

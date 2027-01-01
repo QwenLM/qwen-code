@@ -660,12 +660,17 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
   ToolResult
 > {
   static readonly Name = ToolNames.CREATE_SUB_SESSION;
+  override readonly alwaysListsWhenToUse = true;
 
   constructor(private config: Config) {
     super(
       CreateSubSessionTool.Name,
       ToolDisplayNames.CREATE_SUB_SESSION,
-      'Run a prompt in a separate sub-session. Omit `sessionId` to create ' +
+      'Prefer create_sub_session for independent features, fixes, and PRs instead of implementing them sequentially yourself. Use isolated or stacked worktrees.\n' +
+        'Reuse one owner per PR and check for an existing owner before creating another. For independent ' +
+        'local edits prefer `isolation: "worktree"`, `completion: "sent"` and ' +
+        '`notifyOnCompletion: true`. Keep delegated work within its assigned scope. ' +
+        'Omit `sessionId` to create ' +
         'a fresh session with its own context and transcript. Give a new ' +
         'sub-session a self-contained prompt.\n\n' +
         'ONLY available when running under `qwen serve` (daemon mode); it is ' +
@@ -701,6 +706,10 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
         'the list of workspaces you can use.' +
         '\n\n' +
         '## Stacked worktrees\n' +
+        'For separately reviewable layers, start downstream work from a verified ' +
+        'upstream commit without waiting for merge when safe. Check the base ' +
+        'contains all prerequisites; dependency labels do not merge code. ' +
+        'Verify the PR target separately and publish only with authorization.\n' +
         'With `isolation: "worktree"`, set `baseSessionId` to stack on another ' +
         "session in this workspace: the new checkout starts at that session's " +
         'committed HEAD (never its uncommitted edits) and records its branch ' +

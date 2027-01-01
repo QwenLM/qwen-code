@@ -117,6 +117,119 @@ it('paginates authorized workspaces and refreshes without management requests fo
   }
 });
 
+it('opens a fresh session list after creating an empty session', async () => {
+  reply({ data: [first] });
+  render(panel(false, 'test', 'zh-CN'));
+  reply({ data: [] });
+  fireEvent.click(
+    await screen.findByRole('button', { name: /查看会话: Alpha/ }),
+  );
+  await screen.findByText('暂无会话');
+  reply({ sessionId: 'created' });
+  reply({ data: [{ sessionId: 'created', mine: true, title: '新会话' }] });
+  fireEvent.click(screen.getByRole('button', { name: '创建空会话' }));
+  await screen.findByText('新会话');
+  expect(request.mock.calls[2]?.[0]).toBe('/team/workspaces/sessions/create');
+  expect(request).toHaveBeenLastCalledWith(
+    '/team/workspaces/sessions/query',
+    expect.objectContaining({
+      body: JSON.stringify({ workspaceId: 'a', limit: 50 }),
+    }),
+  );
+  expect(screen.getByText('我的 · 私有')).toBeTruthy();
+});
+
+it('ignores late admin session reads after switching workspaces and clears revoked lists', async () => {
+  reply({ data: [first, second] });
+  render(panel());
+  reply({ data: [{ sessionId: 'old', shared: true }] });
+  fireEvent.click(
+    await screen.findByRole('button', { name: /View sessions: Alpha/ }),
+  );
+  const pending = deferred<Response>();
+  request.mockReturnValueOnce(pending.promise);
+  fireEvent.click(await screen.findByText('Read'));
+  reply({ data: [{ sessionId: 'new', shared: true }] });
+  fireEvent.click(screen.getByRole('button', { name: /View sessions: Beta/ }));
+  await screen.findByText('new');
+  expect(request.mock.calls[2]?.[1]?.signal?.aborted).toBe(true);
+  await act(async () => pending.resolve(new Response(null, { status: 401 })));
+  expect(unauthorized).not.toHaveBeenCalled();
+  reply({
+    items: [
+      {
+        itemId: '1',
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Private message' }],
+      },
+    ],
+    hasMore: true,
+    nextCursor: 'older',
+  });
+  fireEvent.click(screen.getByText('Read'));
+  await screen.findByText('Private message');
+  request.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  reply({ data: [first] });
+  fireEvent.click(screen.getByText('Load earlier messages'));
+  await screen.findByRole('alert');
+  expect(screen.getByText('Alpha')).toBeTruthy();
+  expect(screen.queryByText('Beta')).toBeNull();
+  expect(screen.queryByText('Private message')).toBeNull();
+  expect(screen.queryByText(/new/)).toBeNull();
+  expect(screen.queryByText(/old/)).toBeNull();
+  expect(screen.queryByText('Back to sessions')).toBeNull();
+});
+
+it('drops stale capabilities and pagination before reloading after a denied read', async () => {
+  reply({ data: [first], hasMore: true, nextCursor: 'stale' });
+  render(panel(false));
+  reply({ data: [{ sessionId: 'mine', mine: true }] });
+  fireEvent.click(await screen.findByText('View sessions'));
+  const refresh = deferred<Response>();
+  request.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  request.mockReturnValueOnce(refresh.promise);
+  fireEvent.click(await screen.findByText('Read'));
+  await waitFor(() => expect(screen.queryByText('Alpha')).toBeNull());
+  expect(screen.queryByText('Create empty session')).toBeNull();
+  expect(screen.queryByText('Load more')).toBeNull();
+  expect(request.mock.calls.at(-1)?.[1]).not.toHaveProperty('mode');
+  expect(request).toHaveBeenLastCalledWith(
+    '/team/workspaces/query',
+    expect.objectContaining({
+      redirect: 'error',
+      body: JSON.stringify({ limit: 50 }),
+      headers: expect.objectContaining({ Authorization: 'Bearer test' }),
+    }),
+  );
+  await act(async () => refresh.resolve(new Response(null, { status: 403 })));
+  expect(request).toHaveBeenCalledTimes(4);
+  expect(screen.queryByText('Alpha')).toBeNull();
+  expect(screen.getByRole('alert')).toBeTruthy();
+  reply({ data: [second] });
+  fireEvent.click(screen.getByText('Refresh'));
+  await screen.findByText('Beta');
+  expect(screen.queryByText('Create empty session')).toBeNull();
+});
+
+it('refreshes denied creates without applying a late refresh to another account', async () => {
+  reply({ data: [first] });
+  const view = render(panel(false));
+  const refresh = deferred<Response>();
+  request.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  request.mockReturnValueOnce(refresh.promise);
+  fireEvent.click(await screen.findByText('Create empty session'));
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+  expect(screen.queryByText('Create empty session')).toBeNull();
+  reply({ data: [second] });
+  view.rerender(panel(false, 'other'));
+  await screen.findByText('Beta');
+  expect(request.mock.calls[2]?.[1]?.signal?.aborted).toBe(true);
+  await act(async () => refresh.resolve(new Response(null, { status: 401 })));
+  expect(unauthorized).not.toHaveBeenCalled();
+  expect(screen.getByText('Beta')).toBeTruthy();
+});
+
 it('protects admins and owners, saving only explicit changes and using returned grants', async () => {
   await manage();
   expect(request).toHaveBeenNthCalledWith(
@@ -285,8 +398,16 @@ it('reuses uncertain creates per workspace until success or explicit rejection',
   expect(await create(0, new Response('{'))).toBe(a);
   request.mockImplementation(async () => Response.json({ data: [] }));
   expect(await create(0, success)).toBe(a);
-  expect(await create(1, new Response(null, { status: 403 }))).toBe(b);
-  expect(await create(1)).not.toBe(b);
+  const beforeConflict = request.mock.calls.length;
+  expect(await create(1, new Response(null, { status: 409 }))).toBe(b);
+  expect(request).toHaveBeenCalledTimes(beforeConflict + 1);
+  const retry = await create(1);
+  expect(retry).not.toBe(b);
+  request.mockImplementation(async () =>
+    Response.json({ data: [first, { ...second, canCreateSession: true }] }),
+  );
+  expect(await create(1, new Response(null, { status: 403 }))).toBe(retry);
+  expect(await create(1)).not.toBe(retry);
   const next = await create(0);
   expect(next).not.toBe(a);
   reply({ data: [first] });

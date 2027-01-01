@@ -755,7 +755,101 @@ export function getShellToolSemanticDescription(tool: ACPToolCall): string {
   return getStringArg(tool.args, 'description');
 }
 
-// describeCommand has already matched a literal lowercase sleep command.
+export interface ParsedTimedWait {
+  core: string;
+  seconds: number;
+}
+
+const TIMED_WAIT_COMMAND_RE =
+  /^[ \t]*sleep[ \t]+(\d+(?:\.\d+)?|\.\d+)([smhd]?)(?:[ \t]+(?:#[^\r\n]*)?)?(?:[ \t]*\r?\n)?$/;
+
+export function parseTimedWaitCommand(
+  command: unknown,
+): ParsedTimedWait | undefined {
+  if (typeof command !== 'string') return undefined;
+  const match = TIMED_WAIT_COMMAND_RE.exec(command);
+  if (!match) return undefined;
+  const [, value, unit] = match;
+  if (value.length > 16) return undefined;
+  const seconds =
+    Number(value) *
+    (unit === 'd' ? 86400 : unit === 'h' ? 3600 : unit === 'm' ? 60 : 1);
+  if (!Number.isSafeInteger(Math.ceil(seconds))) return undefined;
+  return { core: `sleep ${value}${unit}`, seconds };
+}
+
+const timedWaitCache = new WeakMap<object, ParsedTimedWait | null>();
+
+export function getTimedWait(tool: ACPToolCall): ParsedTimedWait | undefined {
+  if (
+    !isShellToolName(tool.toolName) ||
+    tool.executionMode === 'background' ||
+    tool.args?.is_background ||
+    tool.args?.run_in_background
+  ) {
+    return undefined;
+  }
+  const args = tool.args;
+  if (!args || typeof args !== 'object') return undefined;
+  const cached = timedWaitCache.get(args);
+  if (cached !== undefined) return cached ?? undefined;
+  // Cache by args identity so repeated MessageList renders do not re-read
+  // raw args.command for every tool call.
+  const parsed = parseTimedWaitCommand(args.command);
+  timedWaitCache.set(args, parsed ?? null);
+  return parsed;
+}
+
+export function formatTimedWaitDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '';
+  if (seconds === 0) return '0s';
+  if (seconds < 1) {
+    const rounded = Number(seconds.toFixed(2));
+    return rounded === 0 ? '<0.01s' : `${rounded}s`;
+  }
+  if (seconds < 60 && !Number.isInteger(seconds)) {
+    const rounded = Number(seconds.toFixed(2));
+    if (rounded < 60) return `${rounded}s`;
+  }
+  const total = Math.round(seconds);
+  if (total < 60) return `${total}s`;
+  if (total < 3600) {
+    const mins = Math.floor(total / 60);
+    const secs = total % 60;
+    return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  }
+  if (total < 86400) {
+    const hours = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  }
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+}
+
+export function formatTimedWaitElapsed(tool: ACPToolCall): string {
+  const ms =
+    typeof tool.durationMs === 'number' &&
+    Number.isFinite(tool.durationMs) &&
+    tool.durationMs > 0
+      ? tool.durationMs
+      : typeof tool.startTime === 'number' &&
+          typeof tool.endTime === 'number' &&
+          Number.isFinite(tool.startTime) &&
+          Number.isFinite(tool.endTime) &&
+          tool.endTime > tool.startTime
+        ? tool.endTime - tool.startTime
+        : undefined;
+  if (ms === undefined) return '';
+  if (ms < 1000) {
+    const rounded = Math.round(ms);
+    if (rounded < 1000) return `${rounded}ms`;
+  }
+  return formatTimedWaitDuration(Math.round(ms / 1000));
+}
+
+// Callers pass tools already matched by parseTimedWaitCommand.
 export function getWaitReason(tool: ACPToolCall): string | undefined {
   const description = getShellToolSemanticDescription(tool).replace(
     /\s+/g,

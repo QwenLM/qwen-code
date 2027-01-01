@@ -1,0 +1,314 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
+import { getTranslator, I18nProvider } from '../../i18n';
+import { WebShellPortalRootContext } from '../../portalRoot';
+import prStateStyles from '../SessionPrStateIcon.module.css';
+import type { SessionCard } from './overview-model';
+import { OverviewSideStackBar } from './OverviewSideStackBar';
+import { OverviewStackBadge } from './OverviewStackBadge';
+
+function makeCard(
+  sessionId: string,
+  chain: string[],
+  prs?: DaemonSessionPrInfo[],
+): SessionCard {
+  const index = chain.indexOf(sessionId);
+  return {
+    sessionId,
+    label: sessionId,
+    workspaceCwd: '/work/project',
+    status: 'idle',
+    isCurrent: false,
+    isLive: false,
+    hasActivePrompt: false,
+    hasRunningBackgroundTasks: false,
+    pendingPromptCount: 0,
+    hasPrNeedsAction: false,
+    hasPrMergedPendingCleanup: false,
+    ...(prs ? { prs } : {}),
+    stack: {
+      stackChain: chain,
+      stackSize: chain.length,
+      stackMembers: [],
+      stackPosition: index + 1,
+      upstreamSessionIds: index > 0 ? [chain[index - 1]!] : [],
+      downstreamSessionIds: index < chain.length - 1 ? [chain[index + 1]!] : [],
+    },
+  };
+}
+
+describe('OverviewStackBadge & OverviewSideStackBar PR status', () => {
+  let host: HTMLDivElement;
+  let portalRoot: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    host = document.createElement('div');
+    portalRoot = document.createElement('div');
+    document.body.append(host, portalRoot);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    portalRoot.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it('shows PR lifecycle icons and single highest-priority status in the non-grouped stack chain popover', async () => {
+    const chain = [
+      's-merged',
+      's-conflict',
+      's-draft',
+      's-unknown',
+      's-missing',
+    ];
+    const mergedCard = makeCard('s-merged', chain, [
+      {
+        number: 201,
+        url: 'https://github.com/o/r/pull/201',
+        state: 'merged',
+        activity: {
+          observedAt: '2026-12-14T10:00:00Z',
+          checks: 'failing',
+          failingChecksTotal: 3,
+        },
+      },
+      // Review binding must be ignored for both label and status.
+      {
+        number: 999,
+        url: 'https://github.com/o/r/pull/999',
+        role: 'review',
+        state: 'closed',
+      },
+    ]);
+    const conflictCard = makeCard('s-conflict', chain, [
+      {
+        number: 202,
+        url: 'https://github.com/o/r/pull/202',
+        state: 'open',
+        activity: {
+          observedAt: '2026-12-14T10:00:00Z',
+          mergeable: 'conflicting',
+          reviewDecision: 'approved',
+        },
+      },
+    ]);
+    const draftCard = makeCard('s-draft', chain, [
+      {
+        number: 203,
+        url: 'https://github.com/o/r/pull/203',
+        state: 'open',
+        activity: {
+          observedAt: '2026-12-14T10:00:00Z',
+          isDraft: true,
+        },
+      },
+    ]);
+    const unknownCard = makeCard('s-unknown', chain, [
+      {
+        number: 204,
+        url: 'https://github.com/o/r/pull/204',
+      },
+    ]);
+
+    const cardsById = new Map<string, SessionCard>([
+      [mergedCard.sessionId, mergedCard],
+      [conflictCard.sessionId, conflictCard],
+      [draftCard.sessionId, draftCard],
+      [unknownCard.sessionId, unknownCard],
+    ]);
+    const t = getTranslator('en');
+
+    act(() => {
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <OverviewStackBadge
+              stack={conflictCard.stack!}
+              currentSessionId={conflictCard.sessionId}
+              cardsById={cardsById}
+              onOpenCard={vi.fn()}
+              t={t}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>('[data-web-shell-overview-stack]')!
+        .click();
+    });
+
+    const chainEl = portalRoot.querySelector(
+      '[data-web-shell-overview-stack-chain]',
+    )!;
+    const rows = Array.from(
+      chainEl.querySelectorAll<HTMLElement>(
+        '[data-web-shell-overview-stack-member]',
+      ),
+    );
+    expect(rows).toHaveLength(5);
+
+    // 1: #201 merged (stale CI suppressed, review #999 ignored)
+    expect(
+      rows[0]!
+        .querySelector('svg')
+        ?.classList.contains(prStateStyles.sessionPrStateMerged),
+    ).toBe(true);
+    expect(
+      rows[0]!.querySelector('[data-web-shell-overview-stack-pr-status]')
+        ?.textContent,
+    ).toBe('Merged');
+    expect(rows[0]!.getAttribute('aria-label')).toBe(
+      'Open stacked session: #201 · Merged',
+    );
+
+    // 2: #202 current, open + conflict outranks approved
+    expect(
+      rows[1]!
+        .querySelector('svg')
+        ?.classList.contains(prStateStyles.sessionPrStateOpen),
+    ).toBe(true);
+    const conflictStatus = rows[1]!.querySelector(
+      '[data-web-shell-overview-stack-pr-status]',
+    );
+    expect(conflictStatus?.textContent).toBe('Merge conflict');
+    expect(conflictStatus?.getAttribute('data-pr-tone')).toBe('danger');
+    expect(rows[1]!.getAttribute('title')).toBe('#202 · Merge conflict');
+
+    // 3: #203 draft
+    expect(
+      rows[2]!
+        .querySelector('svg')
+        ?.classList.contains(prStateStyles.sessionPrStateDraft),
+    ).toBe(true);
+    expect(
+      rows[2]!.querySelector('[data-web-shell-overview-stack-pr-status]')
+        ?.textContent,
+    ).toBe('Draft');
+
+    // 4: #204 state-less -> neutral icon, no status text
+    expect(
+      rows[3]!.querySelector('svg')?.getAttribute('class') ?? '',
+    ).not.toContain('sessionPrState');
+    expect(
+      rows[3]!.querySelector('[data-web-shell-overview-stack-pr-status]'),
+    ).toBeNull();
+    expect(rows[3]!.getAttribute('aria-label')).toBe(
+      'Open stacked session: #204',
+    );
+
+    // 5: missing card -> em-dash, no icon, no status
+    expect(rows[4]!.textContent?.trim()).toBe('—');
+    expect(rows[4]!.querySelector('svg')).toBeNull();
+  });
+
+  it('shows PR lifecycle icons and blocking signal dots in OverviewSideStackBar', () => {
+    const chain = ['s-merged', 's-ci', 's-approved'];
+    const mergedCard = makeCard('s-merged', chain, [
+      {
+        number: 301,
+        url: 'https://github.com/o/r/pull/301',
+        state: 'merged',
+      },
+    ]);
+    const ciCard = makeCard('s-ci', chain, [
+      {
+        number: 302,
+        url: 'https://github.com/o/r/pull/302',
+        state: 'open',
+        activity: {
+          observedAt: '2026-12-14T10:00:00Z',
+          checks: 'failing',
+          failingChecksTotal: 1,
+        },
+      },
+    ]);
+    const approvedCard = makeCard('s-approved', chain, [
+      {
+        number: 303,
+        url: 'https://github.com/o/r/pull/303',
+        state: 'open',
+        activity: {
+          observedAt: '2026-12-14T10:00:00Z',
+          reviewDecision: 'approved',
+        },
+      },
+    ]);
+    const cardsById = new Map<string, SessionCard>([
+      [mergedCard.sessionId, mergedCard],
+      [ciCard.sessionId, ciCard],
+      [approvedCard.sessionId, approvedCard],
+    ]);
+
+    act(() => {
+      root.render(
+        <OverviewSideStackBar
+          card={ciCard}
+          cardsById={cardsById}
+          onNavigate={vi.fn()}
+          t={getTranslator('en')}
+        />,
+      );
+    });
+
+    const members = Array.from(
+      host.querySelectorAll<HTMLElement>(
+        '[data-web-shell-overview-side-stack-member]',
+      ),
+    );
+    expect(members).toHaveLength(3);
+
+    // #301 merged: purple icon, no blocking dot, summary in aria-label
+    expect(
+      members[0]!
+        .querySelector('svg')
+        ?.classList.contains(prStateStyles.sessionPrStateMerged),
+    ).toBe(true);
+    expect(
+      members[0]!.querySelector('[data-web-shell-overview-side-stack-signal]'),
+    ).toBeNull();
+    expect(members[0]!.getAttribute('aria-label')).toBe(
+      'Open stacked session: #301 · Merged',
+    );
+
+    // #302 current: open icon + danger CI dot + preserved textContent
+    expect(members[1]!.textContent).toBe('#302 (current)');
+    expect(
+      members[1]!
+        .querySelector('svg')
+        ?.classList.contains(prStateStyles.sessionPrStateOpen),
+    ).toBe(true);
+    expect(
+      members[1]!
+        .querySelector('[data-web-shell-overview-side-stack-signal]')
+        ?.getAttribute('data-web-shell-overview-side-stack-signal'),
+    ).toBe('ci');
+    expect(members[1]!.getAttribute('title')).toBe('#302 · Checks failing (1)');
+
+    // #303 approved: open icon, no blocking dot, summary in title
+    expect(
+      members[2]!
+        .querySelector('svg')
+        ?.classList.contains(prStateStyles.sessionPrStateOpen),
+    ).toBe(true);
+    expect(
+      members[2]!.querySelector('[data-web-shell-overview-side-stack-signal]'),
+    ).toBeNull();
+    expect(members[2]!.getAttribute('title')).toBe('#303 · Approved');
+  });
+});

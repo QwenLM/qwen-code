@@ -11,6 +11,7 @@ import type { ManagedLocalWebOptions } from './managed-local-web.js';
 import type { TeamUser, TeamUsers } from './managed-team-users.js';
 
 const workspaceId = z.string().trim().min(1).max(256);
+const auditScope = z.object({ workspaceId: workspaceId.regex(/^[\w.-]+$/) });
 const selection = z.strictObject({ workspaceId });
 const assignment = selection.extend({
   actorId: z.uuidv4(),
@@ -21,6 +22,8 @@ const page = z.strictObject({
   cursor: z.string().max(4096).nullish(),
 });
 const create = selection.extend({ idempotencyKey: z.uuidv4() });
+const session = selection.extend({ sessionId: z.uuid() });
+const share = session.extend({ shared: z.boolean() });
 
 export type TeamWorkspaceConfig = Pick<
   ManagedLocalWebOptions,
@@ -67,6 +70,7 @@ export function mountTeamWorkspaces(
         res.status(401).json({ error: 'invalid_credentials' });
         return;
       }
+      res.locals['teamActorId'] = user.actorId;
       if (
         adminOnly &&
         (user.role !== 'ADMIN' || user.actorId !== config.actorId)
@@ -79,9 +83,15 @@ export function mountTeamWorkspaces(
         res.status(400).json({ error: 'invalid_input' });
         return;
       }
+      const scope = auditScope.safeParse(input.data);
+      if (scope.success) res.locals['teamWorkspaceId'] = scope.data.workspaceId;
+      if (schema === share)
+        res.locals['teamShared'] = share.parse(input.data).shared;
       if (schema === assignment) {
         const { actorId, role } = assignment.parse(input.data);
         const target = users.get(actorId);
+        res.locals['teamTargetActorId'] = target?.actorId;
+        res.locals['teamGrantRole'] = role;
         if (target?.role !== 'MEMBER' || (!target.enabled && role !== 'NONE')) {
           res.status(400).json({ error: 'invalid_input' });
           return;
@@ -132,6 +142,18 @@ export function mountTeamWorkspaces(
   }
   route('/workspaces/query', `${prefix}/workspaces/query`, page);
   route('/workspaces/sessions/create', `${prefix}/sessions/create`, create);
+  const sessions = '/internal/managed-workspaces/v1/sessions';
+  route(
+    '/workspaces/sessions/query',
+    `${sessions}/query`,
+    selection.extend(page.shape),
+  );
+  route(
+    '/workspaces/sessions/read',
+    `${sessions}/read`,
+    session.extend(page.shape),
+  );
+  route('/workspaces/sessions/share', `${sessions}/share`, share);
   route(
     '/workspaces/members/query',
     `/internal/managed-workspaces/v1/members/query`,

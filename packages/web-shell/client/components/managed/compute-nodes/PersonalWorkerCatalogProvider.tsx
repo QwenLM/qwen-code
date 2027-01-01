@@ -15,7 +15,10 @@ import {
   type ReactNode,
 } from 'react';
 import { withWorkerTimeout } from './personal-worker-binding';
-import { notifyManagedWorkspaceRefresh } from '../local-workspace-managed-import-state';
+import {
+  notifyManagedWorkspaceRefresh,
+  notifyManagedWorkspaceRemoval,
+} from '../local-workspace-managed-import-state';
 import {
   isPersonalWorkerWorkspaceId,
   notifyPersonalWorkerCatalogRefresh,
@@ -48,6 +51,8 @@ export interface PersonalWorkerCatalogValue {
     workspaceId: string | undefined,
   ) => PersonalWorkerWorkspaceMeta | undefined;
   readonly client: WorkerGatewayClient | null;
+  readonly readWorkspaceGit?: WorkerGatewayClient['readWorkspaceGit'];
+  readonly manageWorkspace?: WorkerGatewayClient['manageWorkspace'];
   readonly scopeKey?: string;
   readonly refresh: () => void;
   readonly notifyWorkspaceBound: (workspace: PersonalWorkspaceRecord) => void;
@@ -345,6 +350,31 @@ export function usePersonalWorkerCatalogController({
     [managedProviderStorageKey],
   );
 
+  const manageWorkspace = useMemo<
+    PersonalWorkerCatalogValue['manageWorkspace']
+  >(() => {
+    if (!client) return undefined;
+    return async (workspaceId, action, signal) => {
+      let removedWorkspaceId: string | undefined;
+      try {
+        await client.manageWorkspace(workspaceId, action, signal);
+        if (action.operation === 'remove') {
+          removedWorkspaceId = workspaceId;
+          optimisticBoundRef.current.delete(workspaceId);
+          setWorkspaces((current) =>
+            current.filter((item) => item.workspaceId !== workspaceId),
+          );
+        }
+      } finally {
+        notifyPersonalWorkerCatalogRefresh();
+        notifyManagedWorkspaceRemoval(
+          managedProviderStorageKey,
+          removedWorkspaceId,
+        );
+      }
+    };
+  }, [client, managedProviderStorageKey]);
+
   const getWorkspaceMeta = useCallback(
     (workspaceId: string | undefined) =>
       resolvePersonalWorkerWorkspaceMeta(workspaceId, workspaces, nodes),
@@ -365,6 +395,8 @@ export function usePersonalWorkerCatalogController({
       workspaces,
       hasPersonalWorkerContext,
       getWorkspaceMeta,
+      readWorkspaceGit: client?.readWorkspaceGit,
+      manageWorkspace,
       client,
       scopeKey,
       refresh,
@@ -379,6 +411,7 @@ export function usePersonalWorkerCatalogController({
     workspaces,
     hasPersonalWorkerContext,
     getWorkspaceMeta,
+    manageWorkspace,
     client,
     scopeKey,
     refresh,

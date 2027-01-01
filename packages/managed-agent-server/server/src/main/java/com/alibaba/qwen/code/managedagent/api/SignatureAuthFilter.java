@@ -84,7 +84,10 @@ public class SignatureAuthFilter extends OncePerRequestFilter
         // canonical string still signs the raw request URI.
         return !PublicSurface.covers(path)
                 && !ManagedLocalWorkspaceMembersController.QUERY.equals(path)
-                && !ManagedLocalWorkspaceMembersController.SET.equals(path);
+                && !ManagedLocalWorkspaceMembersController.SET.equals(path)
+                && !ManagedLocalWorkspaceSessionsController.QUERY.equals(path)
+                && !ManagedLocalWorkspaceSessionsController.READ.equals(path)
+                && !ManagedLocalWorkspaceSessionsController.SHARE.equals(path);
     }
 
     @Override

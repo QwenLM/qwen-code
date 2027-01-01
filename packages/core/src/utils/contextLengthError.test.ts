@@ -388,6 +388,35 @@ describe('contextLengthError', () => {
     expect(info.message).toContain('context_length_exceeded');
   });
 
+  describe('OpenRouter context overflow wording', () => {
+    const OPENROUTER_OVERFLOW =
+      'This endpoint\'s maximum context length is 163840 tokens. However, you requested about 227389 tokens (219197 of text input, 8192 in the output). Please reduce the length of either one, or use the "middle-out" transform to compress your prompt automatically.';
+
+    it.each([
+      OPENROUTER_OVERFLOW,
+      `400 ${OPENROUTER_OVERFLOW}`,
+      `[API Error: 400 ${OPENROUTER_OVERFLOW}]`,
+    ])('detects overflow and parses both token counts: %s', (message) => {
+      const info = getContextLengthExceededInfo(new Error(message));
+
+      expect(info.isExceeded).toBe(true);
+      expect(info.actualTokens).toBe(227389);
+      expect(info.limitTokens).toBe(163840);
+      expect(info.limitKind).toBe('total');
+    });
+
+    it('detects the wording nested in an SDK-style error object', () => {
+      const info = getContextLengthExceededInfo({
+        status: 400,
+        error: { message: OPENROUTER_OVERFLOW },
+      });
+
+      expect(info.isExceeded).toBe(true);
+      expect(info.actualTokens).toBe(227389);
+      expect(info.limitTokens).toBe(163840);
+    });
+  });
+
   // A timeout phrase vetoes the fragment it appears in, not the whole error.
   // Provider SDKs routinely attach retry/attempt metadata to an error, so a
   // sibling field mentioning an earlier timeout must not hide a real overflow.

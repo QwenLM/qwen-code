@@ -12,9 +12,25 @@ import java.sql.SQLException;
 final class IdleBindingCheck {
     private IdleBindingCheck() { }
 
+    // A cancelled wait can leave an initial bootstrap row behind. The prompt is
+    // the runtime session identity, even when a later retry owns the directory.
+    private static final String CANCELLED_WAIT = """
+            r.session_state = 'ACQUIRING' AND r.record_version = 0 AND r.turn_kind = 'bootstrap'
+            AND r.mount_operation_id IS NULL AND r.mount_operation_until IS NULL
+            AND EXISTS (SELECT 1 FROM ma_turn cancelled WHERE cancelled.tenant_id = r.tenant_id
+                AND cancelled.session_id = r.harness_session_id AND cancelled.prompt_id = r.runtime_session_id
+                AND cancelled.status = 'CANCELLED')
+            AND NOT EXISTS (SELECT 1 FROM ma_storage_owner holder WHERE holder.binding_id = r.binding_id
+                AND holder.runtime_session_id = r.runtime_session_id)
+            AND NOT EXISTS (SELECT 1 FROM ma_tool_execution tool WHERE tool.binding_id = r.binding_id
+                AND tool.runtime_session_id = r.runtime_session_id)
+            """;
+
     // The committing CAS holds the Session root (Turn admission) and the binding
     // (Session and dispatch admission). Never drain even an apparently quiet
     // READY Runtime Session: it may own a terminal, parked MCP, or a control call.
+    // Output commands record success without completed_at. Result projection
+    // reads durable output and can stay pending when artifacts are disabled.
     private static final String IDLE = """
             SELECT s.workspace_generation FROM ma_runtime_binding b
             JOIN ma_session s ON s.tenant_id = b.tenant_id AND s.session_id = b.isolation_key
@@ -35,19 +51,26 @@ final class IdleBindingCheck {
               AND NOT EXISTS (SELECT 1 FROM ma_turn t WHERE t.tenant_id = s.tenant_id
                   AND t.session_id = s.session_id AND t.status NOT IN ('COMPLETED', 'CANCELLED', 'FAILED'))
               AND NOT EXISTS (SELECT 1 FROM ma_operation o WHERE o.tenant_id = s.tenant_id
-                  AND o.session_id = s.session_id AND o.completed_at IS NULL)
+                  AND o.session_id = s.session_id AND o.completed_at IS NULL
+                  AND NOT (o.claim_owner IS NULL AND o.claim_until IS NULL AND (
+                      (o.scope_kind = 'PUBLICATION' AND o.target_kind = 'OUTPUT_CAPTURE'
+                          AND o.operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH')
+                          AND o.state = 'SUCCEEDED')
+                      OR (o.scope_kind = 'SESSION' AND o.target_kind = 'TOOL_EXECUTION'
+                          AND o.operation_kind = 'TOOL_RESULT_PROJECTION'
+                          AND o.state IN ('PENDING', 'RETRYABLE', 'READY', 'SUPPRESSED', 'UNSUPPORTED', 'QUARANTINED')))))
               AND NOT EXISTS (SELECT 1 FROM ma_user_message m WHERE m.tenant_id = s.tenant_id
                   AND m.session_id = s.session_id AND m.state IN ('queued', 'claimed', 'recovery_blocked'))
               AND NOT EXISTS (SELECT 1 FROM ma_runtime_session r WHERE r.binding_id = b.binding_id
                   AND (r.runtime_generation <> b.runtime_generation OR r.tenant_id <> b.tenant_id
-                    OR r.harness_session_id <> s.session_id OR r.session_state <> 'RELEASED'
-                    OR r.is_rewind_pending <> 0 OR r.execution_storage_id IS NOT NULL))
+                    OR r.harness_session_id <> s.session_id OR r.is_rewind_pending <> 0 OR r.execution_storage_id IS NOT NULL
+                    OR (r.session_state <> 'RELEASED' AND NOT (? = 1 AND r.scope_id = b.scope_id AND %s))))
               AND NOT EXISTS (SELECT 1 FROM ma_tool_execution e WHERE e.binding_id = b.binding_id
                   AND (e.execution_state <> 'SETTLED' OR e.harness_session_id <> s.session_id))
               AND (b.provisioner_kind = 'external-workspace' OR NOT EXISTS (
                   SELECT 1 FROM ma_storage_owner p WHERE p.binding_id = b.binding_id))
               AND NOT EXISTS (SELECT 1 FROM ma_runtime_stage g WHERE g.binding_id = ?)
-            """;
+            """.formatted(CANCELLED_WAIT);
 
     static boolean preview(DataSource dataSource, RuntimeBindingRecord binding, String actorId) {
         return RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(binding.getRequest().getProvisionerKind())
@@ -57,8 +80,8 @@ final class IdleBindingCheck {
                 : JdbcRepositorySupport.read(dataSource, connection -> allowed(connection, binding, actorId));
     }
 
-    static boolean stoppedExternalFileBinding(RuntimeBindingRecord binding) {
-        return WorkspaceExecutionProfile.isSessionFilesRequest(binding.getRequest())
+    static boolean stoppedExternalSessionBinding(RuntimeBindingRecord binding) {
+        return WorkspaceExecutionProfile.supportsIndividualExternalRelease(binding.getRequest())
                 && binding.getState() == RuntimeBindingRecord.State.DRAINING && binding.isDrainRequested()
                 && binding.getDrainReceipt() != null && binding.getDrainReceipt().matches(binding);
     }
@@ -72,7 +95,7 @@ final class IdleBindingCheck {
                 return false;
             }
             if (!binding.getBindingId().equals(owner.bindingId())) {
-                return stoppedExternalFileBinding(binding);
+                return stoppedExternalSessionBinding(binding);
             }
             if (!JdbcExternalWorkspaceOwnership.hasHolder(connection, owner, binding)) {
                 return false;
@@ -87,19 +110,44 @@ final class IdleBindingCheck {
         }
     }
 
-    static boolean allowed(Connection connection, RuntimeBindingRecord binding, String actorId) throws SQLException {
+    static boolean beginDrain(Connection connection, RuntimeBindingRecord binding, String actorId) throws SQLException {
+        if (!allowed(connection, binding, actorId)) {
+            return false;
+        }
+        // Retire the wait only inside the drain transaction, with the binding and holder locked.
         var request = binding.getRequest();
-        boolean resume = WorkspaceExecutionProfile.isSessionFilesRequest(request)
-                && binding.getState() == RuntimeBindingRecord.State.DRAINING && binding.isDrainRequested();
+        if (WorkspaceExecutionProfile.isExternalShellRequest(request) && binding.getState() == RuntimeBindingRecord.State.READY) {
+            try (var statement = connection.prepareStatement("""
+                    UPDATE ma_runtime_session r SET session_state = 'RELEASED', record_version = record_version + 1,
+                        last_active_at = ? WHERE r.binding_id = ? AND r.runtime_generation = ? AND r.scope_id = ?
+                        AND r.tenant_id = ? AND r.harness_session_id = ? AND r.is_rewind_pending = 0
+                        AND r.execution_storage_id IS NULL AND %s
+                    """.formatted(CANCELLED_WAIT))) {
+                JdbcRepositorySupport.setInstant(statement, 1, JdbcRepositorySupport.databaseNow(connection));
+                statement.setString(2, binding.getBindingId());
+                statement.setLong(3, binding.getGeneration());
+                JdbcRepositorySupport.setIdentity(statement, 4, JdbcRepositorySupport.scopeKey(request.getScope()));
+                statement.setString(5, request.getScope().getTenantId());
+                statement.setString(6, request.getIsolationKey());
+                statement.executeUpdate();
+            }
+        }
+        return true;
+    }
+
+    private static boolean allowed(Connection connection, RuntimeBindingRecord binding, String actorId) throws SQLException {
+        var request = binding.getRequest();
+        boolean external = WorkspaceExecutionProfile.supportsIndividualExternalRelease(request);
+        boolean resume = external && binding.getState() == RuntimeBindingRecord.State.DRAINING && binding.isDrainRequested();
         if (connection.getTransactionIsolation() != Connection.TRANSACTION_READ_COMMITTED
                 || !"session".equals(request.getScope().getIsolationClass()) || !request.isManagedContext()
                 || binding.getLease() == null || binding.getProvisionSeed() == null
-                || binding.getResourceHandle() == null || binding.getDrainReceipt() != null && !stoppedExternalFileBinding(binding)
+                || binding.getResourceHandle() == null || binding.getDrainReceipt() != null && !stoppedExternalSessionBinding(binding)
                 || !request.getProvisionerKind().equals(binding.getResourceHandle().getKind())) {
             return false;
         }
         if (!RuntimeProviderKinds.LOCAL_PROCESS.equals(request.getProvisionerKind())
-                && (!WorkspaceExecutionProfile.isSessionFilesRequest(request) || connection.getAutoCommit())) {
+                && (!external || connection.getAutoCommit() || !personalHolder(connection, binding))) {
             return false;
         }
         try (var statement = connection.prepareStatement(IDLE)) {
@@ -110,10 +158,10 @@ final class IdleBindingCheck {
             statement.setString(5, resume ? "DRAINING" : "READY");
             statement.setBoolean(6, resume);
             statement.setString(7, actorId);
-            JdbcRepositorySupport.setIdentity(statement, 8, binding.getBindingId());
+            statement.setInt(8, !resume && WorkspaceExecutionProfile.isExternalShellRequest(request) ? 1 : 0);
+            JdbcRepositorySupport.setIdentity(statement, 9, binding.getBindingId());
             try (var rows = statement.executeQuery()) {
-                return rows.next() && request.getScope().getWorkspaceGeneration().equals(rows.getString(1))
-                        && (RuntimeProviderKinds.LOCAL_PROCESS.equals(request.getProvisionerKind()) || personalHolder(connection, binding));
+                return rows.next() && request.getScope().getWorkspaceGeneration().equals(rows.getString(1));
             }
         }
     }

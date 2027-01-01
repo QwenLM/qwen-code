@@ -41,7 +41,6 @@ class CloneInventoryProjectionTest {
     private static final String MACHINE = "b".repeat(32);
     private static final String HOST = "a".repeat(64);
     private static final String OPERATION = "11111111-1111-4111-8111-111111111111";
-    private static final long MAX_SECONDS = 31556889864403199L;
     private static final Identity PARENT = new Identity("/lab/" + ManagedSchemaKeys.key("tenant"), HOST,
             "18446744073709551615", "1", "1970-01-01T00:00:01.123456789Z");
     private static final Domain PIN = new Domain(MACHINE, HOST, 7, PARENT);
@@ -114,19 +113,15 @@ class CloneInventoryProjectionTest {
     @Test
     void rejectsMalformedFramesWithIllegalArgumentException() throws Exception {
         byte[] base = vector();
-        byte[] beyond = base.clone();
-        for (int offset : new int[] {48, 118, 469, 539}) {
-            ByteBuffer.wrap(beyond).putLong(offset, MAX_SECONDS + 1);
-        }
-        assertThatThrownBy(() -> decode(beyond, PIN, NAMES)).isInstanceOf(IllegalArgumentException.class);
+        long maxSeconds = Instant.MAX.getEpochSecond();
+        var frame = ByteBuffer.wrap(base.clone());
+        frame.putLong(408, maxSeconds).putLong(829, maxSeconds);
+        assertThat(decode(frame.array(), PIN, NAMES))
+                .extracting(scan -> scan.roots().getFirst().marker().changeTime())
+                .containsExactly(Instant.MAX, Instant.MAX);
 
-        byte[] maximum = base.clone();
-        for (int offset : new int[] {48, 118, 469, 539}) {
-            ByteBuffer.wrap(maximum).putLong(offset, MAX_SECONDS);
-        }
-        var maxParent = new Identity(PARENT.root(), HOST, PARENT.device(), PARENT.inode(),
-                Instant.ofEpochSecond(MAX_SECONDS, 123456789).toString());
-        assertThat(decode(maximum, new Domain(MACHINE, HOST, 7, maxParent), NAMES)).hasSize(2);
+        frame.putLong(408, maxSeconds + 1).putLong(829, maxSeconds + 1);
+        assertThatThrownBy(() -> decode(frame.array(), PIN, NAMES)).isInstanceOf(IllegalArgumentException.class);
 
         assertThatThrownBy(() -> decode(cut(base, 150), PIN, NAMES)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> decode(cut(base, 400), PIN, NAMES)).isInstanceOf(IllegalArgumentException.class);

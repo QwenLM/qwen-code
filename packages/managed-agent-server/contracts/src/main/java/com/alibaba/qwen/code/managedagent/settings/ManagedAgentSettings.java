@@ -393,6 +393,7 @@ public interface ManagedAgentSettings {
         public int getScannerThreads();
         public int getScannerQueueCapacity();
         public int getScannerPagesPerScan();
+        public boolean isShardingEnabled();
     }
     public interface Channels {
         public boolean isEnabled();

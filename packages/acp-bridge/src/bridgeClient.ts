@@ -55,7 +55,10 @@ import {
   publishReasoningSelectionPersistedFromUpdate,
   type ReasoningSelectionPersistedHandler,
 } from './bridgeClient-reasoning-persistence.js';
-import { rememberAdvertisedSessionState } from './session/session-timeline-events.js';
+import {
+  rememberAdvertisedSessionState,
+  withEffortInitialSelection,
+} from './session/session-timeline-events.js';
 import {
   CHILD_NOTIFICATIONS,
   MOD_LOG_NOTIFICATION,
@@ -808,6 +811,7 @@ export interface BridgeClientSessionEntry {
   sendNowAfterDrains?: () => void;
   /** Tail of the session's prompt FIFO, including prompts not yet dispatched. */
   promptQueue?: Promise<void>;
+  hasAdmittedPrompt?: boolean;
   /**
    * True while a child-driven Goal turn is running. Set by the
    * `_qwencode/start_turn` notification and cleared by the matching
@@ -1445,10 +1449,10 @@ export class BridgeClient implements Client {
     const events =
       entry?.events ?? this.resolvePendingRestoreEvents(params.sessionId);
     if (!events) return;
-    if (entry && params.update.sessionUpdate === 'config_option_update') {
-      rememberAdvertisedSessionState(entry, params.update);
-    }
     const update = params.update;
+    if (entry && update.sessionUpdate === 'config_option_update') {
+      rememberAdvertisedSessionState(entry, update);
+    }
     if (
       entry &&
       update.sessionUpdate === 'tool_call_update' &&
@@ -1606,7 +1610,10 @@ export class BridgeClient implements Client {
     const publishParams = sanitizeSessionUpdateArtifacts(params, updateMeta);
     frames.push({
       type: 'session_update',
-      data: publishParams,
+      data: withEffortInitialSelection(
+        publishParams,
+        source === 'live' && entry?.hasAdmittedPrompt === false,
+      ),
       ...turn,
       ...(serverTimestamp !== undefined ? { _meta: { serverTimestamp } } : {}),
     });

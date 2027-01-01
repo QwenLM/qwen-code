@@ -30,6 +30,27 @@ export interface TeamCopy {
     cannotCreate: string;
     create: string;
     loadMore: string;
+    viewSessions: string;
+  };
+  sessions: {
+    heading: string;
+    back: string;
+    refresh: string;
+    readOnly: string;
+    earlier: string;
+    noMessages: string;
+    user: string;
+    assistant: string;
+    empty: string;
+    mine: string;
+    shared: string;
+    private: string;
+    read: string;
+    stopSharing: string;
+    share: string;
+    loadMore: string;
+    confirmShare: (title: string, workspace: string) => string;
+    confirmStop: (title: string, workspace: string) => string;
   };
   login: {
     checking: string;
@@ -128,6 +149,29 @@ const EN: TeamCopy = {
     cannotCreate: 'Cannot create sessions',
     create: 'Create empty session',
     loadMore: 'Load more',
+    viewSessions: 'View sessions',
+  },
+  sessions: {
+    heading: 'Sessions',
+    back: 'Back to sessions',
+    refresh: 'Refresh sessions',
+    readOnly: 'Read only',
+    earlier: 'Load earlier messages',
+    noMessages: 'No text messages',
+    user: 'User',
+    assistant: 'Assistant',
+    empty: 'No sessions',
+    mine: 'Mine',
+    shared: 'Workspace shared',
+    private: 'Private',
+    read: 'Read',
+    stopSharing: 'Stop sharing',
+    share: 'Share with workspace',
+    loadMore: 'Load more sessions',
+    confirmShare: (title, workspace) =>
+      `Share “${title}”? All authorized members of workspace ${workspace} can read the entire conversation, including future messages.`,
+    confirmStop: (title, workspace) =>
+      `Stop sharing “${title}”? Other members of workspace ${workspace} will lose read access.`,
   },
   login: {
     checking: 'Checking sign-in status…',
@@ -230,6 +274,29 @@ const ZH_CN: TeamCopy = {
     cannotCreate: '不可创建会话',
     create: '创建空会话',
     loadMore: '加载更多',
+    viewSessions: '查看会话',
+  },
+  sessions: {
+    heading: '会话',
+    back: '返回会话列表',
+    refresh: '刷新会话',
+    readOnly: '只读',
+    earlier: '加载更早消息',
+    noMessages: '暂无文本消息',
+    user: '用户',
+    assistant: '助手',
+    empty: '暂无会话',
+    mine: '我的',
+    shared: '工作区共享',
+    private: '私有',
+    read: '阅读',
+    stopSharing: '撤回共享',
+    share: '共享到工作区',
+    loadMore: '加载更多会话',
+    confirmShare: (title, workspace) =>
+      `共享“${title}”？工作区 ${workspace} 的所有授权成员都能阅读整个会话，包括后续消息。`,
+    confirmStop: (title, workspace) =>
+      `撤回“${title}”的共享？工作区 ${workspace} 的其他成员将无法再阅读此会话。`,
   },
   login: {
     checking: '正在检查登录状态…',
@@ -328,6 +395,29 @@ const ZH_TW: TeamCopy = {
     cannotCreate: '無法建立工作階段',
     create: '建立空白工作階段',
     loadMore: '載入更多',
+    viewSessions: '檢視工作階段',
+  },
+  sessions: {
+    heading: '工作階段',
+    back: '返回工作階段清單',
+    refresh: '重新整理工作階段',
+    readOnly: '唯讀',
+    earlier: '載入較早的訊息',
+    noMessages: '目前沒有文字訊息',
+    user: '使用者',
+    assistant: '助理',
+    empty: '目前沒有工作階段',
+    mine: '我的',
+    shared: '已與工作區共用',
+    private: '私人',
+    read: '閱讀',
+    stopSharing: '停止共用',
+    share: '與工作區共用',
+    loadMore: '載入更多工作階段',
+    confirmShare: (title, workspace) =>
+      `要共用「${title}」嗎？工作區 ${workspace} 的所有獲授權成員都能閱讀整段對話，包括後續訊息。`,
+    confirmStop: (title, workspace) =>
+      `要停止共用「${title}」嗎？工作區 ${workspace} 的其他成員將無法再閱讀此工作階段。`,
   },
   login: {
     checking: '正在檢查登入狀態…',
@@ -426,6 +516,29 @@ const JA: TeamCopy = {
     cannotCreate: 'セッションを作成できません',
     create: '空のセッションを作成',
     loadMore: 'さらに読み込む',
+    viewSessions: 'セッションを表示',
+  },
+  sessions: {
+    heading: 'セッション',
+    back: 'セッション一覧に戻る',
+    refresh: 'セッション一覧を更新',
+    readOnly: '読み取り専用',
+    earlier: '以前のメッセージを読み込む',
+    noMessages: 'テキストメッセージはありません',
+    user: 'ユーザー',
+    assistant: 'アシスタント',
+    empty: 'セッションはありません',
+    mine: '自分のセッション',
+    shared: 'ワークスペースで共有中',
+    private: '非公開',
+    read: '読む',
+    stopSharing: '共有を停止',
+    share: 'ワークスペースで共有',
+    loadMore: 'セッションをさらに読み込む',
+    confirmShare: (title, workspace) =>
+      `「${title}」を共有しますか？ワークスペース ${workspace} へのアクセス権を持つすべてのメンバーが、今後のメッセージを含む会話全体を閲覧できるようになります。`,
+    confirmStop: (title, workspace) =>
+      `「${title}」の共有を停止しますか？ワークスペース ${workspace} の他のメンバーはこのセッションを閲覧できなくなります。`,
   },
   login: {
     checking: 'ログイン状態を確認しています…',
@@ -532,6 +645,29 @@ const RU: TeamCopy = {
     cannotCreate: 'Нельзя создавать сессии',
     create: 'Создать пустую сессию',
     loadMore: 'Загрузить ещё',
+    viewSessions: 'Показать сессии',
+  },
+  sessions: {
+    heading: 'Сессии',
+    back: 'К списку сессий',
+    refresh: 'Обновить список сессий',
+    readOnly: 'Только чтение',
+    earlier: 'Загрузить предыдущие сообщения',
+    noMessages: 'Нет текстовых сообщений',
+    user: 'Пользователь',
+    assistant: 'Ассистент',
+    empty: 'Нет сессий',
+    mine: 'Моя',
+    shared: 'Общая в рабочей области',
+    private: 'Личная',
+    read: 'Читать',
+    stopSharing: 'Закрыть доступ',
+    share: 'Открыть доступ рабочей области',
+    loadMore: 'Загрузить ещё сессии',
+    confirmShare: (title, workspace) =>
+      `Открыть доступ к сессии «${title}»? Все участники с доступом к рабочей области ${workspace} смогут читать всю переписку, включая будущие сообщения.`,
+    confirmStop: (title, workspace) =>
+      `Закрыть доступ к сессии «${title}»? Другие участники рабочей области ${workspace} больше не смогут её читать.`,
   },
   login: {
     checking: 'Проверка состояния входа…',
@@ -636,6 +772,29 @@ const AR: TeamCopy = {
     cannotCreate: 'لا يمكن إنشاء جلسات',
     create: 'إنشاء جلسة فارغة',
     loadMore: 'تحميل المزيد',
+    viewSessions: 'عرض الجلسات',
+  },
+  sessions: {
+    heading: 'الجلسات',
+    back: 'العودة إلى الجلسات',
+    refresh: 'تحديث الجلسات',
+    readOnly: 'للقراءة فقط',
+    earlier: 'تحميل الرسائل السابقة',
+    noMessages: 'لا توجد رسائل نصية',
+    user: 'المستخدم',
+    assistant: 'المساعد',
+    empty: 'لا توجد جلسات',
+    mine: 'جلستي',
+    shared: 'مشتركة مع مساحة العمل',
+    private: 'خاصة',
+    read: 'قراءة',
+    stopSharing: 'إيقاف المشاركة',
+    share: 'المشاركة مع مساحة العمل',
+    loadMore: 'تحميل المزيد من الجلسات',
+    confirmShare: (title, workspace) =>
+      `هل تريد مشاركة «${title}»؟ سيتمكن جميع الأعضاء المخوّلين في مساحة العمل ${workspace} من قراءة المحادثة بالكامل، بما في ذلك الرسائل المستقبلية.`,
+    confirmStop: (title, workspace) =>
+      `هل تريد إيقاف مشاركة «${title}»؟ لن يتمكن الأعضاء الآخرون في مساحة العمل ${workspace} من قراءة هذه الجلسة بعد الآن.`,
   },
   login: {
     checking: 'جارٍ التحقق من حالة تسجيل الدخول…',

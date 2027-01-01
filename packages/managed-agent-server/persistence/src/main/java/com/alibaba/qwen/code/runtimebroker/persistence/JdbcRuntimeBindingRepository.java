@@ -1135,7 +1135,7 @@ public final class JdbcRuntimeBindingRepository
                     if (current == null || !current.sameIdentity(expected)
                             || current.getVersion() != expected.getVersion()
                             || !current.sameOperation(expected) || !current.hasLiveOperationAt(now)
-                            || idleDrain && !IdleBindingCheck.allowed(connection, current, localActorId)) {
+                            || idleDrain && !IdleBindingCheck.beginDrain(connection, current, localActorId)) {
                         return null;
                     }
                     if (!current.isActive() && replacement.isActive()) {
