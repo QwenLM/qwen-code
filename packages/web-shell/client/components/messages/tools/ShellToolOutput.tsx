@@ -131,8 +131,8 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
     !result?.notices.length &&
     !result?.truncated &&
     !result?.outputFiles.length &&
-    live?.totalLines === undefined &&
-    live?.totalBytes === undefined;
+    (live?.totalLines ?? 0) <= 0 &&
+    (live?.totalBytes ?? 0) <= 0;
   const elapsed = active
     ? formatElapsed(tool.startTime, now)
     : useTimedWait
@@ -243,13 +243,14 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
           >
             {!cancelled &&
               (active ? (
-                typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
-                !documentMode && <RunningRingIcon />
+                typeof __QWEN_HTML_EXPORT__ === 'undefined' && (
+                  <RunningRingIcon />
+                )
               ) : StatusIcon ? (
                 <StatusIcon size={14} strokeWidth={1.5} aria-hidden="true" />
               ) : null)}
             {status}
-            {elapsed && <span>{elapsed}</span>}
+            {elapsed && !useTimedWait && <span>{elapsed}</span>}
           </span>
         </div>
       </div>

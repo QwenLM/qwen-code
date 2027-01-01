@@ -683,6 +683,12 @@ describe('shell result presentation', () => {
       );
       expect(container.textContent).toContain('8s / 20s');
       expect(container.textContent).toContain('12s left in wait');
+      expect(
+        container.querySelector('[class*="shellStatus"]')?.textContent,
+      ).toContain('Waiting');
+      expect(
+        container.querySelector('[class*="shellStatus"]')?.textContent,
+      ).not.toContain('8s');
       expect(container.textContent).not.toContain('Waiting for output');
       expect(container.textContent).not.toContain('Use default');
       const commandDetails = container.querySelector('details');
@@ -690,6 +696,40 @@ describe('shell result presentation', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps a clean running timed wait lightweight when live metrics are zero', () => {
+    render(
+      tool('', {
+        status: 'in_progress',
+        startTime: Date.now() - 1_000,
+        args: {
+          command: 'sleep 20 # intentional-sleep: wait for rate limit reset',
+          description: 'Wait 20s for rate limit',
+        },
+        rawOutput: { ansiOutput: [], totalLines: 0, totalBytes: 0 },
+      }),
+    );
+    expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
+    expect(
+      container.querySelector('[data-timed-wait-progress]'),
+    ).not.toBeNull();
+  });
+
+  it('falls back when a timed wait reports non-zero live output metrics', () => {
+    render(
+      tool('', {
+        status: 'in_progress',
+        args: {
+          command: 'sleep 20 # intentional-sleep: wait for rate limit reset',
+          description: 'Wait 20s for rate limit',
+        },
+        rawOutput: { ansiOutput: [], totalLines: 2, totalBytes: 10 },
+      }),
+    );
+    expect(container.querySelector('[data-timed-wait-card]')).toBeNull();
+    expect(container.textContent).toContain('Output lines');
+    expect(container.textContent).toContain('2');
   });
 
   it('omits live progress when startTime is missing on a running timed wait', () => {
@@ -738,6 +778,12 @@ describe('shell result presentation', () => {
     );
     expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
     expect(container.textContent).toContain('Completed');
+    expect(
+      container.querySelector('[class*="shellStatus"]')?.textContent,
+    ).toContain('Completed');
+    expect(
+      container.querySelector('[class*="shellStatus"]')?.textContent,
+    ).not.toContain('20s');
     expect(container.textContent).toContain('Planned');
     expect(container.textContent).toContain('Actual');
     expect(container.textContent).toContain('20s');
@@ -777,6 +823,12 @@ describe('shell result presentation', () => {
     );
     expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
     expect(container.textContent).toContain('Cancelled');
+    expect(
+      container.querySelector('[class*="shellStatus"]')?.textContent,
+    ).toContain('Cancelled');
+    expect(
+      container.querySelector('[class*="shellStatus"]')?.textContent,
+    ).not.toContain('7s');
     expect(container.textContent).toContain('1m 5s');
     expect(container.textContent).toContain('7s');
     expect(container.textContent).not.toContain('No output');

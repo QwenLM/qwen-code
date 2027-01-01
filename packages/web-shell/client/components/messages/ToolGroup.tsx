@@ -1139,7 +1139,10 @@ function getSingleToolSummaryInfo(
   }
   const timedWait = getTimedWait(tool);
   if (timedWait) {
-    const waitReason = getWaitReason(tool);
+    const rawWaitReason = getWaitReason(tool);
+    const waitReason = rawWaitReason
+      ? sanitizeControlChars(rawWaitReason)
+      : undefined;
     const elapsed = isActiveToolStatus(tool.status)
       ? ''
       : formatTimedWaitElapsed(tool);
@@ -2020,7 +2023,10 @@ export const ToolLine = memo(function ToolLine({
         .filter(Boolean)
         .join(' · ')
     : '';
-  const timedWaitReason = timedWait ? getWaitReason(tool) : undefined;
+  const rawTimedWaitReason = timedWait ? getWaitReason(tool) : undefined;
+  const timedWaitReason = rawTimedWaitReason
+    ? sanitizeControlChars(rawTimedWaitReason)
+    : undefined;
   const displayName = timedWait
     ? t('shell.wait.title')
     : localizeToolDisplayName(tool.toolName, t);

@@ -842,7 +842,10 @@ export function formatTimedWaitElapsed(tool: ACPToolCall): string {
         ? tool.endTime - tool.startTime
         : undefined;
   if (ms === undefined) return '';
-  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 1000) {
+    const rounded = Math.round(ms);
+    if (rounded < 1000) return `${rounded}ms`;
+  }
   return formatTimedWaitDuration(Math.round(ms / 1000));
 }
 

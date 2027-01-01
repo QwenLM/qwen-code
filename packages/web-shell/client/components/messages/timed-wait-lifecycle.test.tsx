@@ -145,6 +145,17 @@ describe('timed wait parsing and duration formatting', () => {
     }
   });
 
+  it('does not count non-shell tools with sleep commands as waits in summaries', () => {
+    const t = getTranslator('en');
+    const tool = makeWaitTool({
+      toolName: 'mcp__server__tool',
+      args: { command: 'sleep 20 # intentional-sleep: not a shell wait' },
+    });
+    expect(collectCompletedToolSummaryEntries([tool], t, false)).toEqual([
+      { kind: 'otherTools', count: 1, text: 'Called 1 other tool' },
+    ]);
+  });
+
   it('caches timed-wait parsing by args identity across repeated renders', () => {
     let commandReads = 0;
     const args = {
@@ -176,6 +187,9 @@ describe('timed wait parsing and duration formatting', () => {
     expect(formatTimedWaitElapsed(makeWaitTool({ durationMs: 500 }))).toBe(
       '500ms',
     );
+    expect(formatTimedWaitElapsed(makeWaitTool({ durationMs: 999.6 }))).toBe(
+      '1s',
+    );
     expect(formatTimedWaitElapsed(makeWaitTool({ durationMs: 20_000 }))).toBe(
       '20s',
     );
@@ -199,6 +213,26 @@ describe('completed timed wait presentation in ToolGroup and TurnExecution', () 
     );
     expect(summary?.textContent).toContain('20s');
     expect(summary?.textContent).not.toContain('intentional-sleep');
+  });
+
+  it('sanitizes control characters in timed-wait reasons', () => {
+    const el = mount(
+      <ToolGroup
+        tools={[
+          makeWaitTool({
+            durationMs: 20_000,
+            args: {
+              command:
+                'sleep 20 # intentional-sleep: wait for rate limit reset',
+              description: 'Wait 20s \u001b[31mrate limit reset',
+            },
+          }),
+        ]}
+      />,
+    );
+    const summary = el.querySelector('button[class*="chatSummary"]');
+    expect(summary?.textContent).not.toContain('\u001b');
+    expect(summary?.textContent).toContain('\\u001b');
   });
 
   it('hides raw intentional-sleep comments when a completed wait has no prose description', () => {
