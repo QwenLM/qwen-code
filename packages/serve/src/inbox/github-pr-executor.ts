@@ -24,7 +24,10 @@ import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../workspace-registry.js';
-import { parseRemoteUrl } from '../support/commands/review/lib/remote-match.js';
+import {
+  hostsEquivalent,
+  parseRemoteUrl,
+} from '../support/commands/review/lib/remote-match.js';
 import { normalizeGitHubPrTask, normalizeRepositoryName } from './events.js';
 import { headSha as revision, repositoryKey } from './github-pr-ingress.js';
 import type { dockerPrIsolation } from './github-pr-isolation.js';
@@ -89,7 +92,7 @@ function matchesConfiguredOrigin(raw: string, repository: string) {
   }
   return (
     identity !== null &&
-    identity.host === target.host &&
+    hostsEquivalent(identity.host, target.host) &&
     identity.groupPath === target.groupPath
   );
 }

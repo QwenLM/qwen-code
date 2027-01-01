@@ -55,12 +55,15 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function fixture(action: 'review' | 'verify-pr' = 'review') {
+function fixture(
+  action: 'review' | 'verify-pr' = 'review',
+  repositoryName = repository,
+) {
   const task = {
     ...normalizeGitHubPrTask({
       kind: 'pr_push',
       deliveryId: 'untrusted --publish',
-      repository,
+      repository: repositoryName,
       headSha,
       prNumber: 42,
       action,
@@ -206,7 +209,7 @@ function fixture(action: 'review' | 'verify-pr' = 'review') {
     settings: {
       enabled: true,
       actions: { [action]: { enabled: true, modelServiceId } },
-      repositories: { 'GitHub.com/Team/Repo': 'secondary' },
+      repositories: { [repositoryName]: 'secondary' },
     },
     isEnabledFlash: vi.fn(() => true),
     prepareIsolation,
@@ -470,6 +473,7 @@ describe('GitHub PR fresh session executor', () => {
     'https://github.com/team/repo/',
     'https://github.com/team/repo.git',
     'HTTPS://GitHub.com/Team/Repo/',
+    'https://github.com./team/repo',
     'https://github.com:443/team/repo',
     'ssh://git@github.com/team/repo',
     'ssh://git@github.com:22/team/repo.git',
@@ -479,6 +483,16 @@ describe('GitHub PR fresh session executor', () => {
   ])('accepts configured origin %s', async (url) => {
     git.mockReturnValue(`${url}\0`);
     const { run, prepareIsolation } = fixture();
+    await run();
+    expect(prepareIsolation).toHaveBeenCalledOnce();
+  });
+
+  it('accepts an equivalent Aone origin host', async () => {
+    git.mockReturnValue('git@gitlab.alibaba-inc.com:team/repo.git\0');
+    const { run, prepareIsolation } = fixture(
+      'review',
+      'code.alibaba-inc.com/team/repo',
+    );
     await run();
     expect(prepareIsolation).toHaveBeenCalledOnce();
   });
