@@ -798,8 +798,7 @@ export class SessionCatalogStore {
         this.rememberVisibilityMark(
           this.archivedSessionIdsByWorkspace,
           key,
-          this.archivedSessionIdsByWorkspace.get(key) ??
-            ++this.archiveMarkRevision,
+          ++this.archiveMarkRevision,
         );
         workspaceSessionIds.add(sessionId);
       } else {
@@ -807,7 +806,7 @@ export class SessionCatalogStore {
         this.rememberVisibilityMark(
           this.archivedSessionIds,
           sessionId,
-          this.archivedSessionIds.get(sessionId) ?? ++this.archiveMarkRevision,
+          ++this.archiveMarkRevision,
         );
       }
     }

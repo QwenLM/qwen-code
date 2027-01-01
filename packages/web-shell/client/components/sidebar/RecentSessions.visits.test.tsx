@@ -98,6 +98,7 @@ function Sidebar({
   );
   return (
     <RecentSessions
+      key={String(includeStandalone)}
       client={client}
       view={view}
       visits={visits}
@@ -297,6 +298,16 @@ it('recovers a first visit outside a partial page from the tree only until a com
   act(() => unmarkSessionCatalogArchived(client, ['older'], '/two'));
   expect(await render(target)).toEqual(['/two:older']);
   list.mockResolvedValue({ sessions: [] });
+  refreshKey++;
+  expect(await render(target)).toEqual([]);
+  expect(
+    await render(target, false, false, { includeStandalone: false }),
+  ).toEqual([]);
+  list.mockRejectedValue(new Error('offline'));
+  refreshKey++;
+  expect(
+    await render(target, false, true, { includeStandalone: true }),
+  ).toEqual([]);
   refreshKey++;
   expect(await render(target)).toEqual([]);
 });

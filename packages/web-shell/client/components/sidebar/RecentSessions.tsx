@@ -595,6 +595,9 @@ function useVisibleWorkspaceRows(listRef?: RefObject<HTMLDivElement | null>) {
   return listRef ? keys : undefined;
 }
 
+// Visits outlive list remounts during filtering. A new visit gets a new identity.
+const excludedVisits = new WeakSet<SessionVisit>();
+
 interface RecentSessionsProps {
   view?: SessionView;
   visits?: readonly SessionVisit[];
@@ -1155,6 +1158,21 @@ export function RecentSessions({
         // visits from those scopes, never feeding them back into activity.
         const currentVisits = visitsRef.current;
         const partial = new Set(partialScopes);
+        for (const visit of currentVisits) {
+          const cwd = visit.workspaceCwd;
+          if (!cwd || !cwds.includes(cwd)) continue;
+          if (
+            allEntries.some(
+              (entry) =>
+                entry.workspaceCwd === cwd &&
+                entry.session.sessionId === visit.sessionId,
+            )
+          ) {
+            excludedVisits.delete(visit);
+          } else if (!partial.has(cwd)) {
+            excludedVisits.add(visit);
+          }
+        }
         const standaloneRows =
           includeStandalone && !standaloneCacheInvalid
             ? standaloneEntriesCache
@@ -1316,7 +1334,8 @@ export function RecentSessions({
     supplemental ? workspaceListRef : undefined,
   );
   const candidates = visited
-    ? visits.map(({ sessionId, workspaceCwd }) => {
+    ? visits.map((visit) => {
+        const { sessionId, workspaceCwd } = visit;
         const listed = rawEntries.find(
           (entry) =>
             entry.workspaceCwd === workspaceCwd &&
@@ -1327,6 +1346,7 @@ export function RecentSessions({
           !workspaceCwd ||
           catalog.client !== client ||
           !workspaceCwds.has(workspaceCwd) ||
+          excludedVisits.has(visit) ||
           !catalog.partialScopes?.has(workspaceCwd)
         )
           return listed;

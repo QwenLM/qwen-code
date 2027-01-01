@@ -284,7 +284,10 @@ export function useSessionActionCatalog({
       return undefined;
     }
 
-    function publish(updates: Map<string | undefined, Update>) {
+    function publish(
+      updates: Map<string | undefined, Update>,
+      baseline = cached.current,
+    ) {
       for (const [cwd, update] of updates) {
         if (!cwd) continue;
         const known = update.complete
@@ -295,7 +298,6 @@ export function useSessionActionCatalog({
       }
       const partial = incomplete.size > 0;
       const refreshing = running;
-      const baseline = cached.current;
       setResult((previous) => {
         const rows = new Map(
           previous?.scope === scope ? previous.rows : undefined,
@@ -335,6 +337,8 @@ export function useSessionActionCatalog({
       // Capture member baseline once at walk start so queued sources beyond
       // CONCURRENCY do not absorb rows added while earlier sources are paging.
       const walkStartSidebar = sidebar.current;
+      const walkStartCache = cached.current;
+      const archiveRevision = store.getArchiveMarkRevision();
       const queue = sources.values();
       const pages = new Map<string | undefined, Update>();
       async function worker() {
@@ -455,7 +459,16 @@ export function useSessionActionCatalog({
       }
       walking.clear();
       running = false;
-      publish(pages);
+      for (const [cwd, update] of pages) {
+        if (!update.complete) continue;
+        const fresh = update.reusedIds
+          ? update.sessions.filter(
+              (row) => !update.reusedIds?.has(row.sessionId),
+            )
+          : update.sessions;
+        store.reconcileActiveSessions(fresh, archiveRevision, cwd);
+      }
+      publish(pages, walkStartCache);
       if (pending.size) void scan();
     }
     function refresh(cwd?: string, candidates?: string[]) {

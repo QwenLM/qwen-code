@@ -226,13 +226,21 @@ it('only publishes restored sessions after every staged page has committed', asy
   store.dispose();
 });
 
-it('keeps the original archive revision when the same mark is repeated', () => {
+it('protects a repeated archive from an earlier in-flight active read', () => {
   const store = new SessionCatalogStore({} as DaemonClient);
   store.markSessionsArchived(['same'], '/ws-a');
   const revision = store.getSessionArchivedRevision('same', '/ws-a');
   expect(revision).toBeGreaterThan(0);
   store.markSessionsArchived(['same'], '/ws-a');
-  expect(store.getSessionArchivedRevision('same', '/ws-a')).toBe(revision);
+  expect(store.getSessionArchivedRevision('same', '/ws-a')).toBeGreaterThan(
+    revision,
+  );
+  store.reconcileActiveSessions(
+    [{ sessionId: 'same', workspaceCwd: '/ws-a' }],
+    revision,
+    '/ws-a',
+  );
+  expect(store.isSessionArchived('same', '/ws-a')).toBe(true);
   store.markSessionsArchived(['other'], '/ws-a');
   expect(store.getSessionArchivedRevision('other', '/ws-a')).toBeGreaterThan(
     revision,
