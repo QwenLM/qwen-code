@@ -36,7 +36,10 @@ import {
   resolveHostedAction,
 } from './hosted-tool-approval.js';
 import { HOSTED_MEMORY_TOOLS } from './hosted-memory-session.js';
-import { HOSTED_DELEGATION_TOOL } from './hosted-session-delegation.js';
+import {
+  HOSTED_DELEGATION_TOOL,
+  HOSTED_DELEGATION_WAIT_TOOL,
+} from './hosted-session-delegation.js';
 import {
   calls,
   parts,
@@ -604,6 +607,7 @@ it('admits exactly the declared native tools to the version 3 input preview', ()
     'task_update',
     'workflow',
     'create_sub_session',
+    'wait_sub_sessions',
     'request_shutdown',
     'exit_plan_mode',
     'team_plan_approval',
@@ -624,6 +628,7 @@ it('admits exactly the declared native tools to the version 3 input preview', ()
     HOSTED_TEAM_PLAN_TOOL.name,
     HOSTED_WORKFLOW_TOOL.name,
     HOSTED_DELEGATION_TOOL.name,
+    HOSTED_DELEGATION_WAIT_TOOL.name,
   ];
   for (const name of HOSTED_INPUT_PREVIEW_TOOLS)
     expect(declared).toContain(name);

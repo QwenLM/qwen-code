@@ -58,9 +58,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static com.alibaba.qwen.code.managedagent.persistence.ManagedOpsAuditStore.admitSessionCreation;
-import static com.alibaba.qwen.code.managedagent.persistence.ManagedOpsAuditStore.admitTurnUnderTenantThrottle;
 @Repository
 @Qualifier("managedAgentTransactionManager")
 public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentStateStore {
@@ -216,8 +217,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return sessionAdmissions.replayWorkspaceSessionCommand(tenantId, actorId, idempotencyKey, requestDigest);
     }
 
-    @Override
-    @Transactional
+    @Override @Transactional
     public Admission insertChildSessionCommand(String tenantId,
             String parentSessionId, String idempotencyKey,
             String requestDigest, String title, List<Map<String, Object>> input,
@@ -225,8 +225,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return admitSessionCreation(jdbc, tenantId, input, () -> turnSettings().createdChild(tenantId, sessionAdmissions.insertChildSessionCommand(tenantId, parentSessionId, idempotencyKey, requestDigest, title, input, payloadDigest, lineage), lineage));
     }
 
-    @Override
-    @Transactional
+    @Override @Transactional
     public Admission insertChildSessionCommand(String tenantId,
             String parentSessionId, String idempotencyKey,
             String requestDigest, String title, List<Map<String, Object>> input,
@@ -288,23 +287,24 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         sessionPolicies.requireConfigurationCommit(tenantId, workspaceId, sessionId, body);
     }
 
-    @Transactional
+    @Override @Transactional
     public Admission insertTurnCommand(String tenantId, String operation, String idempotencyKey, String requestDigest,
             String sessionId, List<Map<String, Object>> input, String payloadDigest) {
-        return insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, input, payloadDigest, null, TurnOverrides.NONE);
+        return insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, input, payloadDigest, null);
     }
 
-    @Transactional
+    @Override @Transactional
     public Admission insertTurnCommand(String tenantId, String operation, String idempotencyKey, String requestDigest,
             String sessionId, List<Map<String, Object>> input, String payloadDigest, String actorId) {
-        return insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, input, payloadDigest, actorId, TurnOverrides.NONE);
+        return insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, input, payloadDigest, actorId, TurnOverrides.NONE, Supplier::get);
     }
 
-    @Override
-    @Transactional
+    @Override @Transactional
     public Admission insertTurnCommand(String tenantId, String operation, String idempotencyKey, String requestDigest, String sessionId,
-            List<Map<String, Object>> input, String payloadDigest, String actorId, TurnOverrides overrides) {
-        return admitTurnUnderTenantThrottle(jdbc, tenantId, () -> turnSettings().admitted(tenantId, sessionCommands.insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, input, payloadDigest, actorId), overrides));
+            List<Map<String, Object>> input, String payloadDigest, String actorId, TurnOverrides overrides, Function<Supplier<Admission>, Admission> admit) {
+        Supplier<Admission> insert = () -> turnSettings().admitted(tenantId, sessionCommands.insertTurnCommand(
+                tenantId, operation, idempotencyKey, requestDigest, sessionId, input, payloadDigest, actorId), overrides);
+        return ManagedOpsAuditStore.admitTurnUnderTenantThrottle(jdbc, tenantId, () -> admit.apply(insert));
     }
 
     @Transactional

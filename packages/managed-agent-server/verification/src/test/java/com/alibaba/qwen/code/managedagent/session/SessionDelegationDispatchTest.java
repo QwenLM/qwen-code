@@ -171,8 +171,9 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         assertThat(store.requireSession(tenant, original.sessionId()).workspace().getCwdRelative()).isEqualTo(".");
     }
 
-    @Test
-    void isolatedLocalDispatchPinsHeadAndReplaysWithoutAnotherCheckout(@TempDir Path temp) throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"00000000-0000-1000", "ffffffff-ffff-5fff"})
+    void isolatedLocalDispatchPinsHeadAndReplaysWithoutAnotherCheckout(String prefix, @TempDir Path temp) throws Exception {
         var broker = properties.getRuntimeBroker();
         broker.setWorkspaceCreationRoot(Files.createDirectory(temp.resolve("created")).toRealPath().toString());
         broker.setVerifiedWorkspaceRecoveryEnabled(true);
@@ -207,7 +208,8 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         String base = git(project, "rev-parse", "HEAD");
         Files.writeString(project.resolve("file"), "dirty");
         String parent = sessions.createWorkspaceSession(tenant, OWNER, "parent", "qwen-code", null, null, null,
-                List.of(new InputBlock("input_text", "Start")), new WorkspaceSelection(workspace, "project"), "default")
+                List.of(new InputBlock("input_text", "Start")), new WorkspaceSelection(workspace, "project"), "default",
+                null, null, null, null, null, null, null, null, prefix + UUID.randomUUID().toString().substring(18))
                 .sessionId();
         journals.put(parent, new ExtensionRecordJournal(writers, tenant, workspace, parent).open());
         var launch = json.createObjectNode().put("schemaVersion", 1).put("sourcePromptId", promptOf(parent))
@@ -307,7 +309,8 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
             status.setRollbackOnly();
         });
         git(checkout, "switch", "-");
-        tx.executeWithoutResult(status -> store.recordHarnessEvents(tenant, target, turn, "writer", "epoch", events));
+        completeDelivery(parent, target, () -> tx.executeWithoutResult(status ->
+                store.recordHarnessEvents(tenant, target, turn, "writer", "epoch", events)));
         assertThat(frozen(parent)).isEqualTo(delivered);
         git(checkout, "commit", "--allow-empty", "-m", "later");
         assertThat(git(checkout, "rev-parse", "HEAD")).isNotEqualTo(delivered);
@@ -354,6 +357,10 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
     private JdbcLocalDelivery.Delivery current(JdbcSessionWorktreeStore trees, String parent, String workspace, String target) {
         var reader = new JdbcLocalDelivery(jdbc, trees, new LocalWorktreeFiles(), properties, null);
         return new TransactionTemplate(transactions).execute(status -> reader.current(tenant, parent, workspace, target, records));
+    }
+
+    void completeDelivery(String parent, String target, Runnable completion) throws Exception {
+        completion.run();
     }
 
     private String frozen(String parent) throws IOException {
@@ -622,6 +629,8 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         assertRefused(session, SessionDelegationService.TARGET_UNAVAILABLE);
         grant("ws-b", ASKER, "OPERATOR");
         assertRefused(session, SessionDelegationService.TARGET_UNAVAILABLE);
+        delegate(session, "after-grant", "ws-b", "sent", promptOf(session));
+        assertThat(dispatches.settle(tenant, session, "after-grant").hasTarget()).isTrue();
     }
 
     @ParameterizedTest

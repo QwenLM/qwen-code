@@ -24,6 +24,7 @@ import {
   HOSTED_HARNESS_HEALTH_FILENAME,
   HOSTED_HARNESS_HEALTH_FORMAT,
 } from './hosted-harness-health.js';
+import { DELEGATION_ENV } from './managed-local-delegation-env.js';
 import {
   managedLocalStandaloneArtifactName,
   runManagedLocalServe,
@@ -401,9 +402,13 @@ describe('runManagedLocalServe update restart wiring', () => {
     await expect(restartAttempt).rejects.toThrow('already shutting down');
   });
 
-  it.each([false, true] as const)(
-    'consumes inherited >10m processStartedAt, forwards it to the front door without leaking to children, and preserves it across another execve (managedOnly=%s)',
-    async (managedOnly) => {
+  it.each([
+    { managedOnly: false, delegation: undefined },
+    { managedOnly: true, delegation: 'true' },
+  ])(
+    'preserves the original process start time and delegation decision across another execve (managedOnly=$managedOnly)',
+    async ({ managedOnly, delegation }) => {
+      vi.stubEnv(DELEGATION_ENV, delegation);
       const originalStartIso = new Date(Date.now() - 30 * 60_000).toISOString();
       vi.stubEnv(
         DAEMON_UPDATE_PROCESS_STARTED_AT_ENV,
@@ -456,6 +461,7 @@ describe('runManagedLocalServe update restart wiring', () => {
       expect(nextEnv[DAEMON_UPDATE_PROCESS_STARTED_AT_ENV]).toBe(
         `${process.pid}:${originalStartIso}`,
       );
+      expect(nextEnv[DELEGATION_ENV]).toBe(delegation ?? 'false');
     },
   );
 

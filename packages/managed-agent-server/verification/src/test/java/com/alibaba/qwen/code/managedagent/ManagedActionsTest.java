@@ -446,7 +446,7 @@ class ManagedActionsTest {
     @ParameterizedTest
     @ValueSource(strings = {"web_fetch", "read_file", "write_file", "edit", "run_shell_command", "record_artifact",
             "todo_write", "loop_wakeup", "cron_create", "cron_list", "cron_delete", "context_search", "context_remember", "context_get", "context_forget",
-            "team_create", "task_create", "task_update", "workflow",
+            "team_create", "task_create", "task_update", "workflow", "wait_sub_sessions",
             "request_shutdown", "exit_plan_mode", "team_plan_approval"})
     void previewsExactInputOnPublicAndWebShellListsAndDetails(String tool) throws Exception {
         String tenant = tenant();
@@ -472,6 +472,7 @@ class ManagedActionsTest {
             case "task_create" -> "{ \"subject\" : \"Audit\", \"description\" : \"the diff\" }";
             case "task_update" -> "{ \"taskId\" : \"1\", \"status\" : \"in_progress\", \"owner\" : \"alice\" }";
             case "workflow" -> "{ \"script\" : \"return 1;\" }";
+            case "wait_sub_sessions" -> "{ \"taskId\" : \"task_" + "a".repeat(64) + "\", \"timeoutMs\" : 800 }";
             case "request_shutdown" -> "{ \"to\" : \"alice\" }";
             case "exit_plan_mode" -> "{ \"plan\" : \"Read then edit\" }";
             case "team_plan_approval" -> "{ \"request_id\" : \"cmd_plan\", \"decision\" : \"approve\" }";

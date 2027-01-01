@@ -15,6 +15,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Session, Turn and command admission: creation, idempotent replay,
@@ -205,15 +207,16 @@ public interface SessionAdmissionStore {
                 requestDigest, sessionId, input, payloadDigest);
     }
 
+    /** Run the admission callback after taking the tenant throttle lock, before locking any Session. */
     public default Admission insertTurnCommand(String tenantId, String operation,
             String idempotencyKey, String requestDigest, String sessionId,
             List<Map<String, Object>> input, String payloadDigest,
-            String actorId, TurnOverrides overrides) {
+            String actorId, TurnOverrides overrides, Function<Supplier<Admission>, Admission> admit) {
         if (!TurnOverrides.NONE.equals(overrides)) {
             throw new UnsupportedOperationException("Turn overrides are unavailable");
         }
-        return insertTurnCommand(tenantId, operation, idempotencyKey,
-                requestDigest, sessionId, input, payloadDigest, actorId);
+        return admit.apply(() -> insertTurnCommand(tenantId, operation, idempotencyKey,
+                requestDigest, sessionId, input, payloadDigest, actorId));
     }
 
     public Admission insertCancelCommand(String tenantId, String operation,

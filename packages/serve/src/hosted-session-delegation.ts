@@ -99,8 +99,8 @@ export const HOSTED_DELEGATION_TOOL: FunctionDeclaration = {
 export function hostedDelegationTool(
   cross: boolean,
   local: boolean,
-): FunctionDeclaration {
-  if (!local) return HOSTED_DELEGATION_TOOL;
+): FunctionDeclaration | undefined {
+  if (!local) return cross ? HOSTED_DELEGATION_TOOL : undefined;
   const { properties } = HOSTED_DELEGATION_TOOL.parametersJsonSchema as {
     properties: Record<string, unknown>;
   };
@@ -194,6 +194,7 @@ export async function readHostedDelegation(
   name: string,
   args: Readonly<Record<string, unknown>>,
   allowed: (wait: boolean) => boolean,
+  childWait: () => () => void,
   signal: AbortSignal,
 ) {
   const unavailable = { error: DELEGATION_STATUS_UNAVAILABLE };
@@ -203,23 +204,30 @@ export async function readHostedDelegation(
   const { taskId, timeoutMs = 30000 } = args;
   const until = performance.now() + timeoutMs;
   const { sessionId } = authority.sessionHeader.sessionKey;
-  while (!signal.aborted && allowed(true)) {
-    let row;
-    try {
-      row = localDelegations(authority).find(
-        (item) => managedChildTaskId(sessionId, item.childRunId) === taskId,
-      );
-    } catch {
-      return unavailable;
+  let endWait: (() => void) | undefined;
+  try {
+    while (!signal.aborted && allowed(true)) {
+      let row;
+      try {
+        row = localDelegations(authority).find(
+          (item) => managedChildTaskId(sessionId, item.childRunId) === taskId,
+        );
+      } catch {
+        return unavailable;
+      }
+      if (!row) return unavailable;
+      const status =
+        row.run.state === 'admitted' ? 'unconfirmed' : row.run.state;
+      if (isTerminalRunState(row.run.state)) return { taskId, status };
+      const left = until - performance.now();
+      if (left <= 0) return { taskId, status, timedOut: true };
+      endWait ??= childWait();
+      await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
     }
-    if (!row) return unavailable;
-    const status = row.run.state === 'admitted' ? 'unconfirmed' : row.run.state;
-    if (isTerminalRunState(row.run.state)) return { taskId, status };
-    const left = until - performance.now();
-    if (left <= 0) return { taskId, status, timedOut: true };
-    await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
+    return unavailable;
+  } finally {
+    endWait?.();
   }
-  return unavailable;
 }
 
 export const HOSTED_DELEGATION_LIST_TOOL = {
