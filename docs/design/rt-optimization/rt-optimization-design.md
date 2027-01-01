@@ -580,7 +580,7 @@ T=330ms  Edit 应用旧 params 到 v1 文件 → 内容损坏 / merge 失败
 
 #### 与现有并行调度的交互
 
-`coreToolScheduler.attemptExecutionOfScheduledCalls`（L2436+）使用 `partitionToolCalls` 把工具分成"并发安全 batch"和"串行 batch"，并发 batch 通过 `runConcurrently`（L2473）执行。
+`CoreToolScheduler` 使用 [`partitionToolCalls`](../../../packages/core/src/core/tool-scheduler/concurrency.ts) 将工具调用分为并发批次和串行批次，并用 [`runConcurrentBatch`](../../../packages/core/src/core/tool-scheduler/run-concurrent-batch.ts) 执行并发批次。
 
 prevalidate 必须与这个分批模型对齐：
 
@@ -787,30 +787,31 @@ Qwen Code 是本地 CLI，**没有运行时下发能力**——传统"5% / 25% /
 
 ### 5.7 关键代码位置
 
-| 文件                                                  | 关键符号                                                 | 位置                     |
-| ----------------------------------------------------- | -------------------------------------------------------- | ------------------------ |
-| `packages/core/src/tools/tools.ts`                    | `ToolResult` interface                                   | L422                     |
-| `packages/core/src/tools/tools.ts`                    | `Kind` enum + `MUTATOR_KINDS` + `CONCURRENCY_SAFE_KINDS` | L793, L806, L818         |
-| `packages/core/src/tools/tools.ts`                    | `DeclarativeTool.kind: Kind`（每个 Tool 实例都带）       | L165                     |
-| `packages/core/src/core/client.ts`                    | `SendMessageOptions.modelOverride`                       | L142                     |
-| `packages/core/src/core/client.ts`                    | `sendMessageStream`                                      | L1216                    |
-| `packages/core/src/core/client.ts`                    | `modelOverride ?? getModel()`                            | L1305, L1598             |
-| `packages/core/src/core/client.ts`                    | `turn.run(model, …)`                                     | L1707                    |
-| `packages/core/src/core/geminiChat.ts`                | `sendMessageStream(model, …)`                            | L1387                    |
-| `packages/core/src/core/geminiChat.ts`                | `history.push(userContent)`                              | L1428                    |
-| `packages/core/src/core/geminiChat.ts`                | `sendPromise` 锁                                         | L1392                    |
-| `packages/cli/src/ui/hooks/useGeminiStream.ts`        | `modelOverrideRef`（skill 选模型）                       | L376, L2225              |
-| `packages/cli/src/ui/hooks/useGeminiStream.ts`        | `processGeminiStreamEvents`                              | L1365                    |
-| `packages/cli/src/ui/hooks/useGeminiStream.ts`        | `sendMessageStream` 调用点                               | L1841                    |
-| `packages/cli/src/ui/hooks/useGeminiStream.ts`        | `handleCompletedTools`                                   | L2038                    |
-| `packages/cli/src/ui/hooks/useGeminiStream.ts`        | `submitQuery(ToolResult, …)`                             | L2355                    |
-| `packages/core/src/services/toolUseSummary.ts`        | fast-model side query（非流式先例）                      | L108                     |
-| `packages/core/src/followup/speculation.ts`           | fast-model streaming（forked chat 先例）                 | L224                     |
-| `packages/core/src/config/config.ts`                  | `fastModel` + `getFastModel` + `setFastModel`            | L684, L1987, L2021       |
-| `packages/core/src/core/coreToolScheduler.ts`         | `attemptExecutionOfScheduledCalls`                       | L2436                    |
-| `packages/core/src/core/coreToolScheduler.ts`         | `runConcurrently` + `partitionToolCalls`                 | L2473                    |
-| `packages/cli/src/acp-integration/session/Session.ts` | `sendMessageStream` 调用点（ACP / IDE 路径）             | L705, L965, L1182, L1423 |
-| `packages/core/src/agents/runtime/agent-core.ts`      | Subagent `sendMessageStream`（不受 D2 影响）             | L614                     |
+| 文件                                                            | 关键符号                                                 | 位置                     |
+| --------------------------------------------------------------- | -------------------------------------------------------- | ------------------------ |
+| `packages/core/src/tools/tools.ts`                              | `ToolResult` interface                                   | L422                     |
+| `packages/core/src/tools/tools.ts`                              | `Kind` enum + `MUTATOR_KINDS` + `CONCURRENCY_SAFE_KINDS` | L793, L806, L818         |
+| `packages/core/src/tools/tools.ts`                              | `DeclarativeTool.kind: Kind`（每个 Tool 实例都带）       | L165                     |
+| `packages/core/src/core/client.ts`                              | `SendMessageOptions.modelOverride`                       | L142                     |
+| `packages/core/src/core/client.ts`                              | `sendMessageStream`                                      | L1216                    |
+| `packages/core/src/core/client.ts`                              | `modelOverride ?? getModel()`                            | L1305, L1598             |
+| `packages/core/src/core/client.ts`                              | `turn.run(model, …)`                                     | L1707                    |
+| `packages/core/src/core/geminiChat.ts`                          | `sendMessageStream(model, …)`                            | L1387                    |
+| `packages/core/src/core/geminiChat.ts`                          | `history.push(userContent)`                              | L1428                    |
+| `packages/core/src/core/geminiChat.ts`                          | `sendPromise` 锁                                         | L1392                    |
+| `packages/cli/src/ui/hooks/useGeminiStream.ts`                  | `modelOverrideRef`（skill 选模型）                       | L376, L2225              |
+| `packages/cli/src/ui/hooks/useGeminiStream.ts`                  | `processGeminiStreamEvents`                              | L1365                    |
+| `packages/cli/src/ui/hooks/useGeminiStream.ts`                  | `sendMessageStream` 调用点                               | L1841                    |
+| `packages/cli/src/ui/hooks/useGeminiStream.ts`                  | `handleCompletedTools`                                   | L2038                    |
+| `packages/cli/src/ui/hooks/useGeminiStream.ts`                  | `submitQuery(ToolResult, …)`                             | L2355                    |
+| `packages/core/src/services/toolUseSummary.ts`                  | fast-model side query（非流式先例）                      | L108                     |
+| `packages/core/src/followup/speculation.ts`                     | fast-model streaming（forked chat 先例）                 | L224                     |
+| `packages/core/src/config/config.ts`                            | `fastModel` + `getFastModel` + `setFastModel`            | L684, L1987, L2021       |
+| `packages/core/src/core/coreToolScheduler.ts`                   | `attemptExecutionOfScheduledCalls`                       | 批次调度入口             |
+| `packages/core/src/core/tool-scheduler/concurrency.ts`          | `partitionToolCalls`                                     | 并发分组                 |
+| `packages/core/src/core/tool-scheduler/run-concurrent-batch.ts` | `runConcurrentBatch`                                     | 并发批次执行             |
+| `packages/cli/src/acp-integration/session/Session.ts`           | `sendMessageStream` 调用点（ACP / IDE 路径）             | L705, L965, L1182, L1423 |
+| `packages/core/src/agents/runtime/agent-core.ts`                | Subagent `sendMessageStream`（不受 D2 影响）             | L614                     |
 
 ---
 

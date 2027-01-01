@@ -21,14 +21,14 @@ Today every `AgentTool.execute` invocation runs under the parent's `qwen-code.in
 
 ## Existing surface (no change)
 
-| Component                          | Location                                                                                                                                                                                         | Why we don't touch it                                       |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
-| Spawn site (unified)               | `packages/core/src/tools/agent/agent.ts:1147` `AgentTool.execute()`                                                                                                                              | Single entrypoint; ideal hook for 3 invocation flavors      |
-| Three invocation flavors           | foreground-named (`runFramed` at `:2154` — awaited), fork (`void runInForkContext(runFramedFork)` at `:1991` — fire-and-forget), background (`void framedBgBody()` at `:1934` — fire-and-forget) | Lifecycle differs — span design covers all three            |
-| Concurrency                        | `coreToolScheduler.runConcurrently` (`Promise.all`, cap 10) — driven by `partitionToolCalls` marking AGENT as `concurrent: true`                                                                 | The thing that makes isolation necessary                    |
-| `runInForkContext` ALS             | `packages/core/src/tools/agent/fork-subagent.ts:32` `forkExecutionStorage`                                                                                                                       | Recursive-fork guard only — does NOT propagate OTel context |
-| Agent identity ALS                 | `packages/core/src/agents/runtime/agent-context.ts:46` `runWithAgentContext(agentId, ...)`                                                                                                       | Already carries `agentId`; we extend it with `depth`        |
-| `SubagentExecutionEvent` LogRecord | `agent-headless.ts:268,329` → `loggers.ts:773` → 3 downstreams (LogToSpanProcessor span bridge + QwenLogger RUM + `recordSubagentExecutionMetrics`)                                              | LogRecord stays; downstreams depend on it                   |
+| Component                          | Location                                                                                                                                                                                                                                               | Why we don't touch it                                       |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
+| Spawn site (unified)               | `packages/core/src/tools/agent/agent.ts:1147` `AgentTool.execute()`                                                                                                                                                                                    | Single entrypoint; ideal hook for 3 invocation flavors      |
+| Three invocation flavors           | foreground-named (`runFramed` at `:2154` — awaited), fork (`void runInForkContext(runFramedFork)` at `:1991` — fire-and-forget), background (`void framedBgBody()` at `:1934` — fire-and-forget)                                                       | Lifecycle differs — span design covers all three            |
+| Concurrency                        | [`runConcurrentBatch`](../../packages/core/src/core/tool-scheduler/run-concurrent-batch.ts) (default cap 10). [`partitionToolCalls`](../../packages/core/src/core/tool-scheduler/concurrency.ts) puts consecutive AGENT calls into a concurrent batch. | The thing that makes isolation necessary                    |
+| `runInForkContext` ALS             | `packages/core/src/tools/agent/fork-subagent.ts:32` `forkExecutionStorage`                                                                                                                                                                             | Recursive-fork guard only — does NOT propagate OTel context |
+| Agent identity ALS                 | `packages/core/src/agents/runtime/agent-context.ts:46` `runWithAgentContext(agentId, ...)`                                                                                                                                                             | Already carries `agentId`; we extend it with `depth`        |
+| `SubagentExecutionEvent` LogRecord | `agent-headless.ts:268,329` → `loggers.ts:773` → 3 downstreams (LogToSpanProcessor span bridge + QwenLogger RUM + `recordSubagentExecutionMetrics`)                                                                                                    | LogRecord stays; downstreams depend on it                   |
 
 ## Out-of-scope (deferred)
 
@@ -404,7 +404,7 @@ Same shape as fork, with `invocationKind: 'background'` and `bgEventEmitter` ins
 
 ## Concurrent isolation — the headline guarantee
 
-Three concurrent subagent invocations from one user prompt (model emits 3 AGENT tool_use blocks → `coreToolScheduler.runConcurrently` runs 3 `executeSingleToolCall` in parallel; each opens its own `qwen-code.tool` span per Phase 2):
+For three concurrent subagent invocations from one user prompt, the model emits three AGENT tool_use blocks and `runConcurrentBatch` runs three `executeSingleToolCall` calls in parallel. Each opens its own `qwen-code.tool` span per Phase 2.
 
 ```
 qwen-code.interaction                         [traceId=T0]
@@ -446,25 +446,25 @@ If review pushes back on size: split into 2 PRs — (A) telemetry helpers + test
 
 ## Testing strategy
 
-| Test                                                                         | What it proves                                                  |
-| ---------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `startSubagentSpan foreground parents to active OTel span`                   | Child-span path                                                 |
-| `startSubagentSpan fork creates new traceId + Link to invoker`               | Linked-root path                                                |
-| `runInSubagentSpanContext propagates span through awaits / Promise.all`      | Isolation primitive                                             |
-| `3 concurrent subagent spans don't share children`                           | Headline concurrency guarantee                                  |
-| `nested subagent records depth + parentAgentId`                              | Nesting metadata                                                |
-| `endSubagentSpan status mapping (completed / failed / cancelled / aborted)`  | Status taxonomy                                                 |
-| `subagent ID stays vendor-only; agent name dual-emits`                       | Stable Agent identity and compatibility boundaries              |
-| `fork lifecycle: span survives AgentTool.execute return`                     | Fire-and-forget correctness                                     |
-| `TTL: subagent fork stays past 30min, gets stamped + ended at 4h`            | Type-aware TTL                                                  |
-| `TTL: foreground subagent at 30min gets default sweep`                       | TTL doesn't over-extend                                         |
-| `LogToSpanProcessor skips qwen-code.subagent_execution but still RUM-emits`  | Bridge skip works                                               |
-| `runConcurrently of 3 agent tool calls produces 3 distinct subagent spans`   | End-to-end at scheduler level                                   |
-| `failed subagent sets exception.message + error.type + SpanStatus=ERROR`     | OTel-standard error path                                        |
-| `opt-in attrs gated on includeSensitiveSpanAttributes`                       | Reuses #4097's gate correctly                                   |
-| `startSubagentSpan returns NOOP_SPAN when SDK is uninitialized`              | Matches Phase 1/2 NOOP discipline; downstream calls remain safe |
-| `fork span Link.context matches invoker tool span's spanContext`             | Cross-trace navigation works end-to-end                         |
-| `runWithAgentContext auto-increments depth: parent=0, child=1, grandchild=2` | Depth bookkeeping is correct without caller cooperation         |
+| Test                                                                                | What it proves                                                  |
+| ----------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `startSubagentSpan foreground parents to active OTel span`                          | Child-span path                                                 |
+| `startSubagentSpan fork creates new traceId + Link to invoker`                      | Linked-root path                                                |
+| `runInSubagentSpanContext propagates span through awaits / Promise.all`             | Isolation primitive                                             |
+| `3 concurrent subagent spans don't share children`                                  | Headline concurrency guarantee                                  |
+| `nested subagent records depth + parentAgentId`                                     | Nesting metadata                                                |
+| `endSubagentSpan status mapping (completed / failed / cancelled / aborted)`         | Status taxonomy                                                 |
+| `subagent ID stays vendor-only; agent name dual-emits`                              | Stable Agent identity and compatibility boundaries              |
+| `fork lifecycle: span survives AgentTool.execute return`                            | Fire-and-forget correctness                                     |
+| `TTL: subagent fork stays past 30min, gets stamped + ended at 4h`                   | Type-aware TTL                                                  |
+| `TTL: foreground subagent at 30min gets default sweep`                              | TTL doesn't over-extend                                         |
+| `LogToSpanProcessor skips qwen-code.subagent_execution but still RUM-emits`         | Bridge skip works                                               |
+| A concurrent batch of three agent tool calls produces three distinct subagent spans | End-to-end at scheduler level                                   |
+| `failed subagent sets exception.message + error.type + SpanStatus=ERROR`            | OTel-standard error path                                        |
+| `opt-in attrs gated on includeSensitiveSpanAttributes`                              | Reuses #4097's gate correctly                                   |
+| `startSubagentSpan returns NOOP_SPAN when SDK is uninitialized`                     | Matches Phase 1/2 NOOP discipline; downstream calls remain safe |
+| `fork span Link.context matches invoker tool span's spanContext`                    | Cross-trace navigation works end-to-end                         |
+| `runWithAgentContext auto-increments depth: parent=0, child=1, grandchild=2`        | Depth bookkeeping is correct without caller cooperation         |
 
 ## Edge cases
 
