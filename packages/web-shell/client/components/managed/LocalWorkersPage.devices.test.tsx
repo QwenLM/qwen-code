@@ -289,6 +289,37 @@ it.each([
   },
 );
 
+it.each([
+  ['en', 'Node capabilities', 'Last report'],
+  ['zh-CN', '节点能力声明', '上次报告'],
+  ['zh-TW', '節點能力宣告', '上次報告'],
+  ['ja', 'ノードの機能宣言', '前回の報告'],
+  ['ru', 'Возможности узла', 'Последний отчёт'],
+  ['ar', 'إمكانات العقدة', 'آخر تقرير'],
+] as const)('labels an offline report in %s', async (language, title, last) => {
+  await renderPage(
+    async (path) =>
+      Response.json(
+        path.startsWith('/v1/personal-workers/nodes')
+          ? {
+              nodes: [
+                {
+                  nodeId: 'n1',
+                  online: false,
+                  capabilities: ['files/1'],
+                },
+              ],
+            }
+          : opsBody(),
+      ),
+    language,
+  );
+  expect(
+    host.querySelector<HTMLButtonElement>('li button[aria-expanded]')
+      ?.textContent,
+  ).toBe(`${title} · ${last}`);
+});
+
 it('labels an unknown node state as a last report even while online', async () => {
   await renderPage(async (path) =>
     Response.json(
