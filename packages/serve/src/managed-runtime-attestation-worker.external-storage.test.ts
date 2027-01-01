@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -129,13 +129,14 @@ async function installAndActivate(
   boot: ManagedContextBoot,
   headers: Record<string, string>,
   sessionId: string,
+  cwdRelative = '.',
 ) {
   const binding = {
     tenantId: boot.tenantId,
     workspaceId: boot.workspaceId,
     workspaceGeneration: boot.workspaceGeneration,
     storageId: boot.storageId,
-    cwdRelative: '.',
+    cwdRelative,
     contextRevision: '1',
     contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
   };
@@ -426,6 +427,14 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
         { externalStorage: makeExternalStorage() },
       );
       handles.push(extWorker);
+      await fs.mkdir(path.join(ws, 'project'));
+      await installAndActivate(
+        extWorker.ready.url,
+        extBoot,
+        authHeaders(extBoot),
+        `terminal-${createHash('sha256').update('sess-ext-term:term-ext-1').digest('hex')}`,
+        'project',
+      );
       const extWs = await openTerminalWs(
         extWorker.ready.url,
         extBoot,
@@ -434,8 +443,8 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
       );
       await expectTerminalOutput(
         extWs,
-        "printf 'ext-pty-%s\\n' marker",
-        'ext-pty-marker',
+        `printf 'ext-pty-marker=%s;\\n' "$(pwd -P)"`,
+        `ext-pty-marker=${ws}/project;`,
       );
       extWs.close();
 
@@ -458,6 +467,12 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
         { externalStorage: makeExternalStorage() },
       );
       handles.push(devWorker);
+      await installAndActivate(
+        devWorker.ready.url,
+        devBoot,
+        authHeaders(devBoot),
+        `terminal-${createHash('sha256').update('sess-dev-term:term-dev-1').digest('hex')}`,
+      );
       const devWs = await openTerminalWs(
         devWorker.ready.url,
         devBoot,
@@ -686,6 +701,13 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
     };
     const stopUrl = `${worker.ready.url}/internal/managed-runtime/v2/publication:stop-drained`;
 
+    await installAndActivate(
+      worker.ready.url,
+      boot,
+      authHeaders(boot),
+      `terminal-${createHash('sha256').update('sess-busy-1:term-busy-1').digest('hex')}`,
+      '.',
+    );
     const termWs = await openTerminalWs(
       worker.ready.url,
       boot,

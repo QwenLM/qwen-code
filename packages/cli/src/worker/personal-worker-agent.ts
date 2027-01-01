@@ -34,6 +34,7 @@ import {
   type PersonalWorkerConfig,
 } from './personal-worker-policy.js';
 import { readPersonalWorkspaceFiles } from './personal-worker-files.js';
+import { createPersonalCommandEnvironment } from './personal-worker-command-environment.js';
 import { runPersonalWorkerWorkspaceGit } from './personal-worker-git.js';
 import {
   handleWorkspaceGit as handleLegacyWorkspaceGit,
@@ -1098,6 +1099,11 @@ export class PersonalWorkerAgent {
         undefined,
         {
           disableShell: !this.#config.allowShell,
+          createUserShellEnvironment: () =>
+            createPersonalCommandEnvironment(
+              canonicalRoot,
+              this.#config.allowedRoots,
+            ),
           ...(externalStorage ? { externalStorage } : {}),
         },
       );
