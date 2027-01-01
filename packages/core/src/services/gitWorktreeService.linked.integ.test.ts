@@ -56,12 +56,16 @@ function addReviewWorktree(repo: string): string {
   return wt;
 }
 
-it.each(['diff.noprefix', 'diff.mnemonicPrefix'])(
-  'summarizes and applies linked worktree changes with %s enabled',
-  async (config) => {
+it.each([
+  ['diff.noprefix', 'true'],
+  ['diff.mnemonicPrefix', 'true'],
+  ['color.diff', 'always'],
+])(
+  'summarizes and applies linked worktree changes with %s=%s',
+  async (config, value) => {
     const repo = initRepo('qwen-linked-patch-');
     const wt = addReviewWorktree(repo);
-    execFileSync('git', ['config', config, 'true'], { cwd: repo });
+    execFileSync('git', ['config', config, value], { cwd: repo });
     fs.writeFileSync(path.join(wt, 'README.md'), 'changed\n');
     const service = new GitWorktreeService(repo, path.dirname(wt));
     const patch = await service.getWorktreeDiff(wt, 'main');
@@ -74,6 +78,18 @@ it.each(['diff.noprefix', 'diff.mnemonicPrefix'])(
     );
   },
 );
+
+it('renders a gitlink as a patch with diff.submodule=log', async () => {
+  const repo = initRepo('qwen-linked-gitlink-');
+  const wt = addReviewWorktree(repo);
+  execFileSync('git', ['config', 'diff.submodule', 'log'], { cwd: repo });
+  fs.mkdirSync(path.join(wt, 'sub'));
+  initRepoAt(path.join(wt, 'sub'));
+  const service = new GitWorktreeService(repo, path.dirname(wt));
+  expect(await service.getWorktreeDiff(wt, 'main')).toContain(
+    '+Subproject commit ',
+  );
+});
 
 const isLinked = (repo: string, target: string) =>
   new GitWorktreeService(repo).isRegisteredLinkedWorktree(target);

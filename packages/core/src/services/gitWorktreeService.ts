@@ -1160,6 +1160,8 @@ async function isSymlinkEntry(
 const PATCH_DIFF_FLAGS = [
   '--no-ext-diff',
   '--no-textconv',
+  '--no-color',
+  '--submodule=short',
   '--src-prefix=a/',
   '--dst-prefix=b/',
 ] as const;
