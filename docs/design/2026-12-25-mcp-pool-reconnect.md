@@ -41,7 +41,7 @@ Asking again for the same server while it is down (Reconnect, a discovery pass) 
 
 - When the timer fires, one session connects. While the server is down, the others would only repeat the failure. Once it has succeeded, all others follow at the same time.
 - The next attempt is led by another session, because sessions can differ in how long they wait for a server.
-- When any session gets a connection to the same server in another way (Reconnect, a new session), the waiting sessions follow at once, also while an attempt is still running for one of them. An event subscription ends 30 seconds after its server was connected for another session only, so they must not wait for their timer.
+- When any session gets a connection to the same server in another way (Reconnect, a new session), the waiting sessions follow at once, also while an attempt is still running for one of them. An event subscription ends 30 seconds after its server was connected for another session only, so they must not wait for their timer. This includes a session that starts to wait while others are following. A session that had followed already and lost the connection again waits for the timer: a server that drops one session after the other would otherwise be asked without a pause.
 - `drainAll()` and `releaseSession()` end the waits. Timers do not keep the process alive.
 
 An attempt asks the session's manager to restore the server, which first checks that it is still configured, enabled, approved and in a trusted folder. It checks again once the server is connected: when a folder stops being trusted, no request ends the binding.
