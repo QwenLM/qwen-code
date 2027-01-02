@@ -97,28 +97,61 @@ function isStandaloneSessionConflictError(error: unknown): boolean {
 }
 
 /**
+ * A pane's own terminal park, by how it happened. `missing` is a 404/410
+ * `missing_session` park; `terminal` is a 409 `session_archived` to a load or
+ * the client-initiated `session_closed` (reason `client_close`, published by
+ * the archive, delete and release routes alike).
+ */
+type TerminalArchivedReason = 'missing' | 'terminal';
+
+/**
  * Reports, from inside a pane's own provider, the moment the connection
- * parks on the daemon's terminal `session_archived` answer (409). SplitView
- * acts on it whether or not the catalog page is complete: it is the pane's
- * own authoritative answer.
+ * parks on a missing session (404/410), a 409
+ * `session_archived` to a load, or the client-initiated `session_closed`
+ * (reason `client_close`, published by the archive, delete and release
+ * routes alike). SplitView acts on it whether or not the catalog page is
+ * complete: it is the pane's own authoritative answer. A `missing` park is
+ * only trustworthy once the pane attaches under its session's own workspace
+ * — a cold-mounted pane whose owning workspace has not resolved yet sits
+ * under the fallback cwd, where the load 404s while the catalog still loads,
+ * so that case is not parked at all: SplitView defers it to the
+ * workspace-resolution path instead of parking and un-parking later.
  */
 function TerminalArchivedReporter({
   sessionId,
+  missingIsDeferred,
   onReport,
 }: {
   sessionId: string;
-  onReport: (sessionId: string, archived: boolean) => void;
+  /**
+   * True while the pane's owning workspace has not resolved yet (cold
+   * mount): the missing park would be the fallback-cwd 404 of an in-flight
+   * catalog, not proof the session is gone, so it is not reported. A 409
+   * `session_archived` or a client-initiated `session_closed` is
+   * cwd-independent and is reported either way.
+   */
+  missingIsDeferred: boolean;
+  onReport: (
+    sessionId: string,
+    archived: boolean,
+    reason: TerminalArchivedReason,
+  ) => void;
 }) {
   const { connection } = useSession();
+  const hardTerminal =
+    connection.sessionArchived === true ||
+    connection.userClosedSession === true;
   const archived =
-    connection.sessionArchived === true &&
+    (connection.missingSession === true || hardTerminal) &&
     connection.status === 'disconnected' &&
     connection.sessionId === undefined;
   useEffect(() => {
     if (!archived) return;
-    onReport(sessionId, true);
-    return () => onReport(sessionId, false);
-  }, [archived, onReport, sessionId]);
+    if (hardTerminal || !missingIsDeferred) {
+      onReport(sessionId, true, hardTerminal ? 'terminal' : 'missing');
+    }
+    return () => onReport(sessionId, false, 'terminal');
+  }, [archived, hardTerminal, missingIsDeferred, onReport, sessionId]);
   return null;
 }
 
@@ -272,9 +305,9 @@ export function SplitView({
   const connection = useConnection();
   const currentSessionId = connection.sessionId;
   // The provider clears `connection.sessionId` when the current session parks
-  // on a terminal answer (archived, deleted). The seed pane must keep its
-  // prune exemption and its workspace through that park, so it is keyed on
-  // the last defined id.
+  // on a terminal answer (archived, deleted). The seed id must keep feeding
+  // the catalog-absence exemption and the workspace mapping through that
+  // park, so it is keyed on the last defined id.
   const seedSessionIdRef = useRef(currentSessionId);
   if (currentSessionId !== undefined) {
     seedSessionIdRef.current = currentSessionId;
@@ -424,19 +457,27 @@ export function SplitView({
     otherNotReadyCwds,
     otherTaskNotReadyCwds,
   ]);
-  // Sessions a pane's own provider has already answered terminal: parked on
-  // the daemon's 409 session_archived. Authoritative per pane, so it prunes
-  // whether or not the catalog page is complete.
-  const [terminalArchivedIds, setTerminalArchivedIds] = useState<
-    ReadonlySet<string>
-  >(new Set());
+  // Sessions a pane's own provider has already answered terminal, by how:
+  // parked on a missing session (404/410), a 409 session_archived, or a
+  // client-initiated session_closed (archive, delete or release).
+  // Authoritative per pane, so it prunes whether or not the catalog page is
+  // complete — except a missing-session park on a pane whose workspace has
+  // never resolved (see the reconcile effect).
+  const [terminalArchivedReasons, setTerminalArchivedReasons] = useState<
+    ReadonlyMap<string, TerminalArchivedReason>
+  >(new Map());
   const reportTerminalArchived = useCallback(
-    (sessionId: string, archived: boolean) => {
-      setTerminalArchivedIds((current) => {
-        if (current.has(sessionId) === archived) return current;
-        const next = new Set(current);
-        if (archived) next.add(sessionId);
-        else next.delete(sessionId);
+    (sessionId: string, archived: boolean, reason: TerminalArchivedReason) => {
+      setTerminalArchivedReasons((current) => {
+        if (archived) {
+          if (current.get(sessionId) === reason) return current;
+          const next = new Map(current);
+          next.set(sessionId, reason);
+          return next;
+        }
+        if (!current.has(sessionId)) return current;
+        const next = new Map(current);
+        next.delete(sessionId);
         return next;
       });
     },
@@ -759,7 +800,14 @@ export function SplitView({
   // session has left it (archived or deleted) has nothing left to load — the
   // provider parks on a terminal error with an empty transcript, and the
   // parent re-seeds the stale id from the persisted pane set on every entry
-  // into the split view.
+  // into the split view. A `missing` (404/410) park is deferred, not parked,
+  // while the pane's own workspace has not resolved: a cold-mounted pane
+  // whose owner is still unknown loads under the fallback cwd and 404s while
+  // the catalog is in flight — that transient answer must not prune a pane
+  // that remounts and loads fine once its workspace lands, and deferring at
+  // park time (not here) keeps a stale mark from flipping terminal when the
+  // workspace later resolves. A 409 `session_archived` or a client-initiated
+  // `session_closed` is cwd-independent and stays terminal.
   //
   // Pruning is only safe when the catalog can *prove* a session is gone. An
   // absence from a bounded page (the daemon clamps the page size, so a busy
@@ -769,23 +817,22 @@ export function SplitView({
   // missing from what we saw. A pane whose workspace the daemon no longer
   // advertises is outside the catalog's coverage entirely: it is a candidate
   // for the standalone probe, never for direct pruning. The seed pane (the
-  // current session) is never pruned. Standalone panes (deep-linked) never
-  // appear in a workspace list: probe them and keep them on any non-not-found
-  // outcome — a transient probe failure must not close a live pane. A pane
-  // whose own provider parked on the terminal `session_archived` answer is
-  // pruned on that answer alone, whatever the page state.
+  // current session) is never pruned on catalog absence — a page that
+  // transiently misses the live session must not close its pane. Standalone
+  // panes (deep-linked) never appear in a workspace list: probe them and
+  // keep them on any non-not-found outcome — a transient probe failure must
+  // not close a live pane. A pane whose own provider parked on a terminal
+  // answer (missing session, 409 `session_archived`, or a client-initiated
+  // `session_closed`) is pruned on that answer alone, whatever the page
+  // state — the seed pane included: the parked pane cannot revive itself,
+  // and the session reopens from the catalog as a fresh pane.
   useEffect(() => {
-    if (
+    const isTerminalPrune = (id: string) => terminalArchivedReasons.has(id);
+    const terminalIds = paneIds.filter(isTerminalPrune);
+    const listInferenceOff =
       activeSessionPage === undefined ||
       otherSessionsLoading ||
-      otherTaskSessionsLoading
-    ) {
-      return;
-    }
-    const terminalIds = paneIds.filter(
-      (id) => id !== seedSessionId && terminalArchivedIds.has(id),
-    );
-    const listInferenceOff =
+      otherTaskSessionsLoading ||
       activeSessionTruncated ||
       activeSessionNextCursor !== undefined ||
       activeSessionLiveMergeFailed ||
@@ -795,7 +842,7 @@ export function SplitView({
     const staleIds = listInferenceOff
       ? []
       : paneIds.filter((id) => {
-          if (id === seedSessionId || terminalArchivedIds.has(id)) {
+          if (id === seedSessionId || isTerminalPrune(id)) {
             return false;
           }
           if (knownSessionIds.has(id)) return false;
@@ -910,7 +957,7 @@ export function SplitView({
     knownSessionIds,
     workspaceCwdById,
     seedSessionId,
-    terminalArchivedIds,
+    terminalArchivedReasons,
     otherNotReadyCwds,
     otherTaskNotReadyCwds,
     connection.capabilities,
@@ -1241,6 +1288,7 @@ export function SplitView({
                   >
                     <TerminalArchivedReporter
                       sessionId={sessionId}
+                      missingIsDeferred={paneWorkspaceCwd === undefined}
                       onReport={reportTerminalArchived}
                     />
                     <PaneLiveReporter
