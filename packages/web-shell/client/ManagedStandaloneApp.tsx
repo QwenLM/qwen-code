@@ -17,6 +17,7 @@ import {
   type JavaManagedAgentProviderOptions,
 } from './components/managed/java-managed-agent-provider';
 import { ManagedAgentWebShell } from './components/LazyPages';
+import { bindManagedBootProvider } from './daemon/managed-send-binding';
 import type { WorkerGatewayRequester } from './components/managed/compute-nodes/worker-gateway-client';
 import { LocalWorkersContext } from './components/managed/LocalWorkersPage';
 import { ManagedLocalOpsCard } from './components/managed/ManagedLocalOpsCard';
@@ -432,6 +433,13 @@ export function ManagedStandaloneApp({
             url.searchParams.delete('context');
             window.history.replaceState(null, '', url);
           }
+          const provider =
+            'managedOnly' in boot && boot.managedOnly
+              ? undefined
+              : createJavaManagedAgentProvider(options);
+          if (provider && 'managedSubSessionBinding' in boot) {
+            bindManagedBootProvider(provider, boot.managedSubSessionBinding);
+          }
           setState({
             enableDeploymentUpgrade:
               'enableDeploymentUpgrade' in boot &&
@@ -441,9 +449,7 @@ export function ManagedStandaloneApp({
             localUpdateAvailable:
               'localUpdateAvailable' in boot &&
               boot.localUpdateAvailable === true,
-            ...('managedOnly' in boot && boot.managedOnly
-              ? { gatewayOptions: options }
-              : { provider: createJavaManagedAgentProvider(options) }),
+            ...(provider ? { provider } : { gatewayOptions: options }),
           });
         }
       })

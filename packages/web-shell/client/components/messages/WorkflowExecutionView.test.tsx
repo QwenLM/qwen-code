@@ -405,9 +405,9 @@ describe('WorkflowExecutionView', () => {
       '[data-workflow-dispatch="dispatch-3"]',
     )!;
     expect(
-      correctness.querySelector('svg.animate-spin[aria-hidden="true"]'),
+      correctness.querySelector('[data-running-ring][aria-hidden="true"]'),
     ).not.toBeNull();
-    expect(architecture.querySelector('.animate-spin')).toBeNull();
+    expect(architecture.querySelector('[data-running-ring]')).toBeNull();
     const correctnessEdge = container.querySelector(
       '[data-workflow-edge="dispatch-1:dispatch-2"]',
     )!;
@@ -543,7 +543,7 @@ describe('WorkflowExecutionView', () => {
       container.querySelector('[data-workflow-approval="wfap-1"]'),
     ).not.toBeNull();
     expect(
-      container.querySelector('[data-workflow-approval] .animate-spin'),
+      container.querySelector('[data-workflow-approval] [data-running-ring]'),
     ).toBeNull();
     expect(container.textContent).toContain('Approval needed');
     expect(container.textContent).toContain('Update the implementation');
@@ -986,6 +986,14 @@ describe('workflow agent details', () => {
     act(() => node('dispatch-2').click());
     expect(onOpen).not.toHaveBeenCalled();
     expect(node('dispatch-2').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('applies the running ring class hook in document mode', () => {
+    const { node } = mount(workflowTask(), true);
+    const ring = node('dispatch-2').querySelector('[data-running-ring]');
+    expect(ring).not.toBeNull();
+    expect(ring?.getAttribute('aria-hidden')).toBe('true');
+    expect(ring?.getAttribute('class')).toContain('runningRing');
   });
 
   it('does not open agent tabs from document exports', () => {

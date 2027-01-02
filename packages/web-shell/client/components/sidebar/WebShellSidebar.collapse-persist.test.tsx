@@ -603,7 +603,8 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     expect(
       busyMarker()?.getAttribute('data-web-shell-session-status-icon'),
     ).toBe('running');
-    expect(busyMarker()?.querySelector('svg')).not.toBeNull();
+    expect(busyMarker()).not.toBeNull();
+    expect(busyMarker()?.querySelector('[data-running-ring]')).not.toBeNull();
     expect(fallback()).toBeNull();
     await update(false, true);
     expect(fallback()).toBeNull();
@@ -632,7 +633,7 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     expect(
       busyMarker()?.hasAttribute('data-web-shell-session-completed-unread'),
     ).toBe(true);
-    expect(busyMarker()?.querySelector('svg')).toBeNull();
+    expect(busyMarker()?.querySelector('[data-running-ring]')).toBeNull();
     expect(fallback()?.getAttribute('aria-label')).toBe('Active work');
     await update(false);
     expect(

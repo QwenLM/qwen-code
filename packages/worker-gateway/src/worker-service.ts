@@ -44,6 +44,10 @@ import type {
   WorkspaceIsolationClass,
 } from './types.js';
 import { directorySpace, sanitizeResources } from './worker-resources.js';
+import {
+  executeWorkspaceWorktree,
+  type WorktreeReq,
+} from './worker-worktree.js';
 
 const MAX_DISPLAY_NAME_LENGTH = 128;
 const MAX_CONNECTION_ID_LENGTH = 64;
@@ -1236,7 +1240,9 @@ export class WorkerService {
         'Personal worker could not inspect Git.',
       );
     }
-    const { branch, changed, diff } = parseWorkerJsonObject(reply.body);
+    const { branch, changed, diff, isWorktree } = parseWorkerJsonObject(
+      reply.body,
+    );
     if (
       (branch !== null &&
         (typeof branch !== 'string' ||
@@ -1246,6 +1252,9 @@ export class WorkerService {
       typeof changed !== 'number' ||
       !Number.isSafeInteger(changed) ||
       changed < 0 ||
+      (operation === 'status' &&
+        isWorktree !== undefined &&
+        typeof isWorktree !== 'boolean') ||
       (operation === 'diff' &&
         (typeof diff !== 'string' || Buffer.byteLength(diff) > 512 * 1024))
     ) {
@@ -1257,7 +1266,17 @@ export class WorkerService {
     }
     return operation === 'diff'
       ? { branch, changed, diff }
-      : { branch, changed };
+      : typeof isWorktree === 'boolean'
+        ? { branch, changed, isWorktree }
+        : { branch, changed };
+  }
+
+  workspaceWorktree(req: WorktreeReq) {
+    const online = (t: string, a: string, n: string) =>
+      this.#requireOnlineNode(t, a, n);
+    const c1 = { service: this, store: this.#store, relay: this.#relay };
+    const c2 = { java: this.#javaClient, timeout: this.#controlTimeoutMs };
+    return executeWorkspaceWorktree({ ...c1, ...c2, online }, req);
   }
 
   manageWorkspace(
@@ -1323,6 +1342,11 @@ export class WorkerService {
     displayName?: string;
     isolationClass?: WorkspaceIsolationClass;
     idempotencyKey?: string;
+    worktree?: {
+      sourceWorkspaceId: string;
+      markerId: string;
+      onBindingStart: () => void;
+    };
   }): Promise<PersonalWorkspaceRecord> {
     const node = this.#requireOnlineNode(
       params.tenantId,
@@ -1384,6 +1408,19 @@ export class WorkerService {
       node.nodeId,
       canonicalRoot,
     );
+    const { worktree } = params;
+    if (
+      worktree &&
+      (existing ||
+        canonicalRoot !== params.path ||
+        markerId !== worktree.markerId)
+    ) {
+      throw new GatewayError(
+        409,
+        'workspace_changed',
+        'Worktree changed during registration.',
+      );
+    }
     if (existing) {
       if (existing.markerId && markerId && existing.markerId !== markerId) {
         throw new GatewayError(
@@ -1483,14 +1520,29 @@ export class WorkerService {
         requestId: newRequestId(),
       });
 
-      const materialized = await this.#javaClient.materializeExternalWorkspace({
+      const input = {
         tenantId: params.tenantId,
         registeredAliasId: workspaceId,
         displayName: cleanName,
         ownerActorId: params.actorId,
         idempotencyKey: materializeKey,
         requestId: newRequestId(),
-      });
+      };
+      // Java can commit before the response reaches us. Replay the same receipt
+      // once for a worktree, since retrying create would collide with its branch.
+      worktree?.onBindingStart();
+      let materialized;
+      try {
+        materialized =
+          await this.#javaClient.materializeExternalWorkspace(input);
+      } catch (error) {
+        if (!worktree || (error instanceof GatewayError && error.status < 500))
+          throw error;
+        materialized = await this.#javaClient.materializeExternalWorkspace({
+          ...input,
+          requestId: newRequestId(),
+        });
+      }
       const returnedName = materialized['displayName'];
       if (
         typeof returnedName === 'string' &&
@@ -1517,6 +1569,7 @@ export class WorkerService {
       displayName: resolvedDisplayName,
       isolationClass,
       markerId,
+      ...(worktree ? { sourceWorkspaceId: worktree.sourceWorkspaceId } : {}),
       createdAt: now,
       updatedAt: now,
     };

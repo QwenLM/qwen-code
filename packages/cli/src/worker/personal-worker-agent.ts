@@ -40,6 +40,7 @@ import {
   handleWorkspaceGit as handleLegacyWorkspaceGit,
   workspaceIdentity,
 } from './personal-worker-git-legacy.js';
+import { handleWorkspaceWorktree } from './personal-worker-worktree.js';
 import {
   diskFreeBytes,
   WorkerResourceSampler,
@@ -160,6 +161,7 @@ export interface RelayedWorkerRequest {
     | 'LIST_DIR'
     | 'REGISTER_STORAGE'
     | 'WORKSPACE_GIT'
+    | 'WORKSPACE_WORKTREE'
     | 'WORKSPACE_FILES'
     | 'PROVISION'
     | 'OBSERVE'
@@ -427,6 +429,7 @@ export class PersonalWorkerAgent {
       'files/1',
       'files/list-dir/1',
       'workspace/git/1',
+      'workspace/worktree/1',
       ...(this.#canPreviewFiles() ? ['workspace/files/1'] : []),
       ...(this.#config.allowShell ? ['fg-shell/1', 'terminal/1'] : []),
     ];
@@ -610,6 +613,10 @@ export class PersonalWorkerAgent {
     }
     if (kind === 'WORKSPACE_GIT' || pathname === '/workspace-git') {
       return this.#handleWorkspaceGit(req);
+    }
+    if (kind === 'WORKSPACE_WORKTREE' || pathname === '/workspace-worktree') {
+      const r = await handleWorkspaceWorktree(req, this.#config.allowedRoots);
+      return this.#jsonReply(r.status, r.body, r.errorCode);
     }
     if (kind === 'PROVISION' || pathname === '/provision') {
       return this.#handleProvision(req);
