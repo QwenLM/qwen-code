@@ -15,7 +15,14 @@ import {
   isPidAlive as defaultIsPidAlive,
   readPidNamespaceId,
 } from '@qwen-code/qwen-code-core/utils/process-liveness.js';
-import { currentPidNamespace } from './daemon-discovery.js';
+import {
+  currentPidNamespace,
+  daemonDiscoveryFilePath,
+  daemonPidNamespaceMatches,
+  isProcessAlive,
+  isValidDaemonDiscoveryRecord,
+} from './daemon-discovery.js';
+import { removeDaemonOccupancyFiles } from './daemon-occupancy.js';
 
 export const DEFAULT_DISCOVERY_MIN_AGE_MS = 60 * 60 * 1000;
 export const DEFAULT_CORRUPT_DISCOVERY_MIN_AGE_MS = 24 * 60 * 60 * 1000;
@@ -127,6 +134,7 @@ async function removeRegularFileUnchanged(
   filePath: string,
   expected: Stats,
   result: RuntimeHygieneSweepResult,
+  beforeUnlink?: () => void,
 ): Promise<void> {
   let current: Stats;
   try {
@@ -149,6 +157,14 @@ async function removeRegularFileUnchanged(
     return;
   }
   try {
+    if (beforeUnlink) {
+      beforeUnlink();
+      const latest = await lstat(filePath);
+      if (latest.dev !== current.dev || latest.ino !== current.ino) {
+        result.skipped++;
+        return;
+      }
+    }
     await unlink(filePath);
     result.removed++;
     result.removedPaths.push(filePath);
@@ -184,7 +200,7 @@ export async function cleanupStaleDaemonDiscoveryFiles(
   const minAgeMs = options.minAgeMs ?? DEFAULT_DISCOVERY_MIN_AGE_MS;
   const corruptMinAgeMs =
     options.corruptMinAgeMs ?? DEFAULT_CORRUPT_DISCOVERY_MIN_AGE_MS;
-  const isPidAlive = options.isPidAlive ?? defaultIsPidAlive;
+  const isPidAlive = options.isPidAlive ?? isProcessAlive;
   const now = options.now ?? Date.now;
   const dryRun = options.dryRun === true;
 
@@ -250,17 +266,13 @@ export async function cleanupStaleDaemonDiscoveryFiles(
       continue;
     }
 
-    if (pid === currentPid || isPidAlive(pid) || ageMs < minAgeMs) {
-      result.skipped++;
-      continue;
-    }
-
     const recordNamespace = record?.['pidNamespace'];
     if (
-      recordNamespace !== undefined &&
-      (typeof recordNamespace !== 'string' ||
-        currentNamespace === undefined ||
-        recordNamespace !== currentNamespace)
+      pid === currentPid ||
+      ageMs < minAgeMs ||
+      (recordNamespace !== undefined && typeof recordNamespace !== 'string') ||
+      !daemonPidNamespaceMatches(recordNamespace, currentNamespace) ||
+      isPidAlive(pid)
     ) {
       result.skipped++;
       continue;
@@ -268,7 +280,17 @@ export async function cleanupStaleDaemonDiscoveryFiles(
 
     result.matched++;
     if (!dryRun) {
-      await removeRegularFileUnchanged(filePath, read.stat, result);
+      const clearOccupancy =
+        isValidDaemonDiscoveryRecord(record) &&
+        daemonDiscoveryFilePath(record.port, options.daemonDir) === filePath
+          ? () => removeDaemonOccupancyFiles({ record, path: filePath })
+          : undefined;
+      await removeRegularFileUnchanged(
+        filePath,
+        read.stat,
+        result,
+        clearOccupancy,
+      );
     }
   }
   return result;

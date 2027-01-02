@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fsp from 'node:fs/promises';
+import { createServer } from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -19,12 +20,16 @@ vi.mock('../utils/terminal-text.js', () => ({
   sanitizeTerminalText,
 }));
 
-vi.mock('node:child_process', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('node:child_process')>()),
-  spawn: vi.fn(() => {
-    throw new Error('unexpected daemon spawn');
-  }),
-}));
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return {
+    ...actual,
+    spawn: vi.fn(() => {
+      throw new Error('unexpected daemon spawn');
+    }),
+    spawnSync: vi.fn(actual.spawnSync),
+  };
+});
 
 // A record only names a process inside the namespace it was written in, so
 // the decision table is pinned against a fixed local namespace here.
@@ -34,7 +39,7 @@ vi.mock('../../daemon-discovery.js', async (importOriginal) => {
   return {
     ...actual,
     currentPidNamespace: () => 'pid:[1]',
-    isProcessAlive: () => false,
+    isProcessAlive: vi.fn(() => false),
   };
 });
 
@@ -73,12 +78,18 @@ import {
 } from './daemon.js';
 import { DAEMON_DETAIL_INVALID_TOKEN } from './daemon-managed.js';
 import {
+  isProcessAlive,
   readDaemonToken,
   writeDaemonDiscovery,
   writeDaemonToken,
   type DaemonDiscoveryEntry,
   type DaemonDiscoveryRecord,
 } from '../../daemon-discovery.js';
+import {
+  readDaemonOccupancy,
+  startDaemonOccupancyPublisher,
+} from '../../daemon-occupancy.js';
+import { getSseOccupancy } from '../../sse-occupancy.js';
 
 function entry(port: number): DaemonDiscoveryEntry {
   return {
@@ -1149,6 +1160,319 @@ describe('qwen daemon command', () => {
       await fsp.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('renders offline sample freshness in JSON and text, then prunes the dead sample online', async () => {
+    const dir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-offline-status-'),
+    );
+    vi.stubEnv('QWEN_RUNTIME_DIR', dir);
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const fetchMock = vi.fn(async () => new Response('ok'));
+    vi.stubGlobal('fetch', fetchMock);
+    const stopPublishers: Array<() => Promise<void>> = [];
+    const records = [
+      { ...entry(4170).record, pidNamespace: 'pid:[2]' },
+      { ...entry(4171).record, pidNamespace: 'pid:[1]' },
+      {
+        ...entry(4172).record,
+        pidNamespace: 'pid:[2]',
+        managedLocal: { enabled: true as const, managedOnly: true },
+      },
+      { ...entry(4173).record, pidNamespace: 'pid:[1]' },
+      entry(4174).record,
+    ];
+    vi.mocked(isProcessAlive).mockImplementation(
+      (pid) => pid === records[3]!.pid,
+    );
+    const run = (...args: string[]) =>
+      yargs([])
+        .exitProcess(false)
+        .fail(false)
+        .command(daemonCommand)
+        .parseAsync(['daemon', 'status', ...args]);
+
+    try {
+      const entries = records.map((record) => ({
+        record,
+        path: writeDaemonDiscovery(record),
+      }));
+      const { bySurface, byListener } = getSseOccupancy();
+      for (const item of [entries[0]!, entries[1]!, entries[3]!]) {
+        stopPublishers.push(
+          startDaemonOccupancyPublisher(
+            item,
+            () => ({
+              total: 1,
+              bySurface: { ...bySurface, restEvents: 1 },
+              byListener: { ...byListener, primary: 1 },
+            }),
+            () => {},
+          ),
+        );
+      }
+      await vi.waitFor(() => {
+        expect(readDaemonOccupancy(entries[0]!)).toBeDefined();
+        expect(readDaemonOccupancy(entries[1]!)).toBeDefined();
+        expect(readDaemonOccupancy(entries[3]!)).toBeDefined();
+      });
+      const freshAsOf = readDaemonOccupancy(entries[0]!)!.asOf;
+      const oldAsOf = new Date(Date.now() - 16_000).toISOString();
+      const sampleName = (
+        await fsp.readdir(path.dirname(entries[3]!.path))
+      ).find(
+        (name) => name.startsWith('occupancy-4173-') && name.endsWith('.json'),
+      )!;
+      const samplePath = path.join(path.dirname(entries[3]!.path), sampleName);
+      const sample = JSON.parse(await fsp.readFile(samplePath, 'utf8'));
+      await fsp.writeFile(
+        samplePath,
+        JSON.stringify({ ...sample, asOf: oldAsOf }),
+      );
+      const deadSample = (
+        await fsp.readdir(path.dirname(entries[1]!.path))
+      ).find(
+        (name) => name.startsWith('occupancy-4171-') && name.endsWith('.json'),
+      )!;
+      const deadStage = path.join(
+        path.dirname(entries[1]!.path),
+        `${deadSample}.12345678-1234-4234-8234-123456789abc.tmp`,
+      );
+      await fsp.writeFile(deadStage, 'fixture');
+
+      await run('--offline', '--json');
+      const rows = stdout.mock.calls
+        .map(([chunk]) => String(chunk))
+        .join('')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      expect(rows).toMatchObject([
+        {
+          port: 4170,
+          status: 'unchecked',
+          streamOccupancy: {
+            total: 1,
+            stale: false,
+            asOf: expect.any(String),
+            bySurface: { restEvents: 1 },
+            byListener: { primary: 1 },
+          },
+        },
+        { port: 4171, status: 'stale', streamOccupancy: { stale: true } },
+        {
+          port: 4172,
+          status: 'unchecked',
+          managedLocal: { enabled: true, managedOnly: true },
+          streamOccupancy: null,
+        },
+        {
+          port: 4173,
+          status: 'unchecked',
+          streamOccupancy: { total: 1, stale: true, asOf: oldAsOf },
+        },
+        { port: 4174, status: 'unchecked', streamOccupancy: null },
+      ]);
+      stdout.mockClear();
+      await run('--offline');
+      const output = stdout.mock.calls.map(([chunk]) => String(chunk)).join('');
+      expect(output).toContain(`Listener slots: 1 (as of ${freshAsOf})`);
+      expect(output).toContain(`Listener slots: 1 (as of ${oldAsOf}, stale)`);
+      expect(output).toContain('Listener slot occupancy unavailable');
+      expect(output).toMatch(/By surface: restEvents=1(?: |$)/m);
+      expect(output).toMatch(/By listener: primary=1(?: |$)/m);
+      expect(fetchMock).not.toHaveBeenCalled();
+      await expect(run('--offline', '--prune')).rejects.toThrow(
+        '--offline cannot be combined',
+      );
+      await expect(run('--offline', '--detail')).rejects.toThrow(
+        '--offline cannot be combined',
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+      await expect(fsp.stat(entries[1]!.path)).resolves.toBeDefined();
+
+      await run('--prune', '--json');
+      expect(fetchMock).toHaveBeenCalledTimes(5);
+      await expect(fsp.stat(entries[1]!.path)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      expect(readDaemonOccupancy(entries[1]!)).toBeUndefined();
+      await expect(fsp.stat(deadStage)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      await expect(fsp.stat(entries[4]!.path)).resolves.toBeDefined();
+      expect(readDaemonOccupancy(entries[0]!)).toBeDefined();
+    } finally {
+      await Promise.all(stopPublishers.map((stop) => stop()));
+      stdout.mockRestore();
+      vi.mocked(isProcessAlive).mockReturnValue(false);
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('opens no TCP connection for offline text or JSON status', async () => {
+    const dir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-offline-loopback-'),
+    );
+    vi.stubEnv('QWEN_RUNTIME_DIR', dir);
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const requests: Array<string | undefined> = [];
+    let connections = 0;
+    const server = createServer((request, response) => {
+      requests.push(request.url);
+      response.end('ok');
+    });
+    server.on('connection', () => connections++);
+    let stopPublisher: (() => Promise<void>) | undefined;
+    const run = (...args: string[]) =>
+      yargs([])
+        .exitProcess(false)
+        .fail(false)
+        .command(daemonCommand)
+        .parseAsync(['daemon', 'status', ...args]);
+    const output = () =>
+      stdout.mock.calls.map(([chunk]) => String(chunk)).join('');
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      const { port } = server.address() as { port: number };
+      const record: DaemonDiscoveryRecord = {
+        ...entry(port).record,
+        pid: process.pid,
+        pidNamespace: 'pid:[1]',
+        primaryWorkspace: dir,
+        workspaces: [dir],
+      };
+      const discovery = { record, path: writeDaemonDiscovery(record) };
+      stopPublisher = startDaemonOccupancyPublisher(
+        discovery,
+        getSseOccupancy,
+        vi.fn(),
+      );
+      await vi.waitFor(() =>
+        expect(readDaemonOccupancy(discovery)?.total).toBe(0),
+      );
+      vi.mocked(isProcessAlive).mockReturnValue(true);
+
+      await run('--offline');
+      expect(output()).toContain('Listener slots: 0 (as of ');
+      expect(connections).toBe(0);
+      expect(requests).toEqual([]);
+      stdout.mockClear();
+      await run('--offline', '--json');
+      expect(JSON.parse(output())).toMatchObject({
+        port,
+        status: 'unchecked',
+        streamOccupancy: { total: 0 },
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(connections).toBe(0);
+      expect(requests).toEqual([]);
+
+      stdout.mockClear();
+      await run('--json');
+      expect(JSON.parse(output())).toMatchObject({ port, status: 'running' });
+      expect(connections).toBe(1);
+      expect(requests).toEqual(['/health']);
+    } finally {
+      stdout.mockRestore();
+      vi.mocked(isProcessAlive).mockReset();
+      vi.unstubAllEnvs();
+      if (server.listening) {
+        await new Promise<void>((resolve) => {
+          server.close(() => resolve());
+          server.closeAllConnections();
+        });
+      }
+      await stopPublisher?.();
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'removes the occupancy and its staging file after force-stopping a daemon',
+    async () => {
+      const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-force-stop-'));
+      vi.stubEnv('QWEN_RUNTIME_DIR', dir);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('ok')),
+      );
+      const exitCode = process.exitCode;
+      const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+      const record = {
+        ...entry(4170).record,
+        pid: process.pid + 1,
+        pidNamespace: 'pid:[1]',
+      };
+      const discovery = { record, path: writeDaemonDiscovery(record) };
+      const stopPublisher = startDaemonOccupancyPublisher(
+        discovery,
+        getSseOccupancy,
+        vi.fn(),
+      );
+      let alive = true;
+      const kill = vi.spyOn(process, 'kill').mockImplementation((_, signal) => {
+        if (signal === 'SIGKILL') alive = false;
+        return true;
+      });
+      vi.mocked(isProcessAlive).mockImplementation(() => alive);
+      const psResult = (stdout: string) => ({
+        pid: 1,
+        status: 0,
+        signal: null,
+        output: [null, stdout, ''],
+        stdout,
+        stderr: '',
+      });
+      vi.mocked(spawnSync)
+        .mockReturnValueOnce(psResult(record.startedAt))
+        .mockReturnValueOnce(psResult('qwen serve'));
+
+      try {
+        await vi.waitFor(() => {
+          expect(readDaemonOccupancy(discovery)).toBeDefined();
+        });
+        const daemonDir = path.dirname(discovery.path);
+        const sample = (await fsp.readdir(daemonDir)).find(
+          (name) => name.startsWith('occupancy-') && name.endsWith('.json'),
+        )!;
+        const matching = `${sample}.12345678-1234-4234-8234-123456789abc.tmp`;
+        const unrelated = `${sample}.unrelated.tmp`;
+        await fsp.writeFile(path.join(daemonDir, matching), 'fixture');
+        await fsp.writeFile(path.join(daemonDir, unrelated), 'fixture');
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        const stopped = yargs([])
+          .exitProcess(false)
+          .fail(false)
+          .command(daemonCommand)
+          .parseAsync(['daemon', 'stop', '--port', '4170', '--force']);
+        await vi.runAllTimersAsync();
+        await stopped;
+
+        expect(kill.mock.calls).toEqual([
+          [record.pid, 'SIGTERM'],
+          [record.pid, 'SIGKILL'],
+        ]);
+        expect(process.exitCode).toBe(exitCode);
+        expect(await fsp.readdir(daemonDir)).toEqual([unrelated]);
+      } finally {
+        vi.useRealTimers();
+        kill.mockRestore();
+        stdout.mockRestore();
+        vi.mocked(spawnSync).mockReset();
+        vi.mocked(isProcessAlive).mockReset();
+        process.exitCode = exitCode;
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+        await stopPublisher();
+        await fsp.rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('preserves memory figures, nulls and missing fields in JSON detail', () => {
     const process = {

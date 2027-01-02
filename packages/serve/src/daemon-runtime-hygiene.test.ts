@@ -7,12 +7,18 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as discovery from './daemon-discovery.js';
+import {
+  readDaemonOccupancy,
+  startDaemonOccupancyPublisher,
+} from './daemon-occupancy.js';
 import {
   cleanupOldRunLogDirs,
   cleanupStaleDaemonDiscoveryFiles,
   cleanupStaleUpdateLeases,
 } from './daemon-runtime-hygiene.js';
+import { getSseOccupancy } from './sse-occupancy.js';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -63,6 +69,7 @@ describe('daemon-runtime-hygiene', () => {
       primaryWorkspace: '/tmp/ws',
       startedAt: '2026-12-01T00:00:00.000Z',
       auth: 'none',
+      pidNamespace: discovery.currentPidNamespace(),
       ...extra,
     });
   }
@@ -141,6 +148,141 @@ describe('daemon-runtime-hygiene', () => {
     expect(fs.existsSync(outside)).toBe(true);
   });
 
+  it('clears only the occupancy sidecars matching an exited daemon', async () => {
+    const daemonDir = path.join(rootDir, 'daemon');
+    const record: discovery.DaemonDiscoveryRecord = {
+      v: 1,
+      pid: 1001,
+      port: 4170,
+      hostname: '127.0.0.1',
+      url: 'http://127.0.0.1:4170',
+      workspaces: [rootDir],
+      primaryWorkspace: rootDir,
+      startedAt: '2026-12-01T00:00:00.000Z',
+      serviceStartedAt: '2026-12-01T01:00:00.000Z',
+      auth: 'none',
+      pidNamespace: 'pid:[1]',
+    };
+    const canonical = discovery.writeDaemonDiscovery(record, daemonDir);
+    const entry = { record, path: canonical };
+    const namespace = vi
+      .spyOn(discovery, 'currentPidNamespace')
+      .mockReturnValue(record.pidNamespace);
+    // A zombie has exited even though another signal-0 probe would succeed.
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+    const isPidAlive = vi.fn(() => false);
+    const stop = startDaemonOccupancyPublisher(entry, getSseOccupancy, vi.fn());
+    try {
+      await vi.waitFor(() => expect(readDaemonOccupancy(entry)?.total).toBe(0));
+      const sample = fs
+        .readdirSync(daemonDir)
+        .find(
+          (name) => name.startsWith('occupancy-') && name.endsWith('.json'),
+        )!;
+      const temporary = `${sample}.12345678-1234-4234-8234-123456789abc.tmp`;
+      const unknown = 'occupancy-4170-00000000000000000000000000000001.json';
+      fs.writeFileSync(path.join(daemonDir, temporary), 'fixture');
+      fs.writeFileSync(path.join(daemonDir, unknown), 'fixture');
+
+      const mismatched = discovery.daemonDiscoveryFilePath(4171, daemonDir);
+      fs.unlinkSync(canonical);
+      writeFileWithAge(mismatched, 2 * HOUR_MS, JSON.stringify(record));
+      const options = {
+        daemonDir,
+        currentPid: 5555,
+        isPidAlive,
+      };
+      expect(await cleanupStaleDaemonDiscoveryFiles(options)).toMatchObject({
+        removedPaths: [mismatched],
+      });
+      expect(kill).not.toHaveBeenCalled();
+      expect(fs.readdirSync(daemonDir).sort()).toEqual(
+        [sample, temporary, unknown].sort(),
+      );
+
+      writeFileWithAge(canonical, 2 * HOUR_MS, JSON.stringify(record));
+      const dryRun = await cleanupStaleDaemonDiscoveryFiles({
+        ...options,
+        dryRun: true,
+      });
+      expect(dryRun).toMatchObject({ matched: 1, removed: 0 });
+      expect(kill).not.toHaveBeenCalled();
+      expect(fs.readdirSync(daemonDir).sort()).toEqual(
+        [path.basename(canonical), sample, temporary, unknown].sort(),
+      );
+
+      isPidAlive.mockClear();
+      expect(await cleanupStaleDaemonDiscoveryFiles(options)).toMatchObject({
+        removedPaths: [canonical],
+        errors: 0,
+      });
+      expect(isPidAlive).toHaveBeenCalledExactlyOnceWith(record.pid);
+      expect(kill).not.toHaveBeenCalled();
+      expect(fs.readdirSync(daemonDir)).toEqual([unknown]);
+    } finally {
+      kill.mockRestore();
+      namespace.mockRestore();
+      await stop();
+    }
+  });
+
+  it.each([undefined, 'pid:[1]'])(
+    'keeps a namespace-less Linux discovery and its sidecars with reader namespace %s',
+    async (readerNamespace) => {
+      const daemonDir = path.join(rootDir, 'daemon');
+      const record: discovery.DaemonDiscoveryRecord = {
+        v: 1,
+        pid: 1001,
+        port: 4170,
+        hostname: '127.0.0.1',
+        url: 'http://127.0.0.1:4170',
+        workspaces: [rootDir],
+        primaryWorkspace: rootDir,
+        startedAt: '2026-12-01T00:00:00.000Z',
+        auth: 'none',
+      };
+      const filePath = discovery.writeDaemonDiscovery(record, daemonDir);
+      writeFileWithAge(filePath, 2 * HOUR_MS, JSON.stringify(record));
+      const entry = { record, path: filePath };
+      const stop = startDaemonOccupancyPublisher(
+        entry,
+        getSseOccupancy,
+        vi.fn(),
+      );
+      const platform = process.platform;
+      const namespace = vi
+        .spyOn(discovery, 'currentPidNamespace')
+        .mockReturnValue(readerNamespace);
+      try {
+        await vi.waitFor(() =>
+          expect(readDaemonOccupancy(entry)).toBeDefined(),
+        );
+        const files = fs.readdirSync(daemonDir).sort();
+        expect(files).toHaveLength(2);
+        const snapshot = files.find((file) => file.startsWith('occupancy-'))!;
+        const staging = `${snapshot}.12345678-1234-4234-8234-123456789abc.tmp`;
+        fs.writeFileSync(path.join(daemonDir, staging), 'fixture');
+        const isPidAlive = vi.fn(() => false);
+        Object.defineProperty(process, 'platform', { value: 'linux' });
+        expect(
+          await cleanupStaleDaemonDiscoveryFiles({
+            daemonDir,
+            currentPid: 5555,
+            isPidAlive,
+          }),
+        ).toMatchObject({ matched: 0, removed: 0, skipped: 1 });
+        expect(isPidAlive).not.toHaveBeenCalled();
+        expect(fs.readdirSync(daemonDir).sort()).toEqual(
+          [...files, staging].sort(),
+        );
+      } finally {
+        Object.defineProperty(process, 'platform', { value: platform });
+        namespace.mockRestore();
+        await stop();
+      }
+    },
+  );
+
   it('skips a discovery record replaced by another regular file after validation', async () => {
     const daemonDir = path.join(rootDir, 'daemon');
     const record = path.join(daemonDir, 'daemon-4170.json');
@@ -213,7 +355,10 @@ describe('daemon-runtime-hygiene', () => {
     writeFileWithAge(
       foreignNamespace,
       2 * HOUR_MS,
-      discoveryRecord(424242, { pidNamespace: 'pid:[4026539999]' }),
+      discoveryRecord(424242, {
+        pidNamespace: 'pid:[4026539999]',
+        port: 4008,
+      }),
     );
 
     let currentNamespace: string | undefined;
@@ -227,7 +372,10 @@ describe('daemon-runtime-hygiene', () => {
       writeFileWithAge(
         localNamespace,
         2 * HOUR_MS,
-        discoveryRecord(424243, { pidNamespace: currentNamespace }),
+        discoveryRecord(424243, {
+          pidNamespace: currentNamespace,
+          port: 4009,
+        }),
       );
     }
 

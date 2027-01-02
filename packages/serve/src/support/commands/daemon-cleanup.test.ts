@@ -12,7 +12,16 @@ import * as path from 'node:path';
 import * as loadUndiciModule from '../utils/load-undici.js';
 import { describe, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
-import type { DaemonDiscoveryEntry } from '../../daemon-discovery.js';
+import {
+  readDaemonDiscovery,
+  writeDaemonDiscovery,
+  type DaemonDiscoveryEntry,
+} from '../../daemon-discovery.js';
+import {
+  readDaemonOccupancy,
+  startDaemonOccupancyPublisher,
+} from '../../daemon-occupancy.js';
+import { getSseOccupancy } from '../../sse-occupancy.js';
 import {
   CLEANUP_DISPATCHER_TIMEOUT_MS,
   CLEANUP_REQUEST_TIMEOUT_MS,
@@ -278,31 +287,74 @@ describe('daemon cleanup command', () => {
     ).toBeUndefined();
   });
 
-  it('reports a stale discovery record and removes it + its token without contacting the endpoint', async () => {
-    const err: string[] = [];
-    const fetchImpl = vi.fn() as unknown as typeof fetch;
-    const removeStaleDiscovery = vi.fn(() => true);
-    const removeToken = vi.fn();
-
-    const code = await runDaemonCleanupCommand(
-      {},
-      {
-        readDiscoveries: () => ({ entries: [makeEntry(4170, 'none')] }),
-        probeHealth: async () => 'stale',
-        removeStaleDiscovery,
-        removeToken,
-        fetchImpl,
-        env: {},
-        stdout: () => {},
-        stderr: (line) => err.push(line),
-      },
+  it('removes a stale record and its sidecars after discovery removal succeeds', async () => {
+    const dir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-cleanup-occupancy-'),
     );
+    const { record } = makeEntry(4170);
+    const entry = { record, path: writeDaemonDiscovery(record, dir) };
+    const stop = startDaemonOccupancyPublisher(entry, getSseOccupancy, vi.fn());
+    const probeHealth = vi.fn(async () => 'stale' as const);
+    const removeToken = vi.fn();
+    const fetchImpl = vi.fn<typeof fetch>();
+    const err: string[] = [];
+    const deps = {
+      readDiscoveries: () => ({ entries: [entry] }),
+      probeHealth,
+      removeToken,
+      fetchImpl,
+      env: {},
+      stdout: () => {},
+      stderr: (line: string) => err.push(line),
+    };
 
-    expect(code).toBe(1);
-    expect(fetchImpl).not.toHaveBeenCalled();
-    expect(removeStaleDiscovery).toHaveBeenCalledTimes(1);
-    expect(removeToken).toHaveBeenCalledWith(4170, 12345);
-    expect(err.join('\n')).toContain('removed stale discovery record');
+    try {
+      await vi.waitFor(() => expect(readDaemonOccupancy(entry)).toBeDefined());
+      const sample = fs
+        .readdirSync(dir)
+        .find(
+          (name) => name.startsWith('occupancy-') && name.endsWith('.json'),
+        )!;
+      const stage = path.join(
+        dir,
+        `${sample}.12345678-1234-4234-8234-123456789abc.tmp`,
+      );
+      fs.writeFileSync(stage, 'fixture');
+
+      expect(await runDaemonCleanupCommand({ dryRun: true }, deps)).toBe(1);
+      expect(readDaemonDiscovery(record.port, dir)?.record).toEqual(record);
+      expect(readDaemonOccupancy(entry)).toBeDefined();
+      expect(fs.existsSync(stage)).toBe(true);
+
+      const replacement = {
+        ...record,
+        serviceStartedAt: '2026-10-19T00:01:00.000Z',
+      };
+      probeHealth.mockImplementationOnce(async () => {
+        writeDaemonDiscovery(replacement, dir);
+        return 'stale';
+      });
+      expect(await runDaemonCleanupCommand({}, deps)).toBe(1);
+      expect(readDaemonDiscovery(record.port, dir)?.record).toEqual(
+        replacement,
+      );
+      expect(removeToken).not.toHaveBeenCalled();
+      expect(readDaemonOccupancy(entry)).toBeDefined();
+      expect(fs.existsSync(stage)).toBe(true);
+
+      writeDaemonDiscovery(record, dir);
+      expect(await runDaemonCleanupCommand({}, deps)).toBe(1);
+      expect(removeToken).toHaveBeenCalledTimes(1);
+      expect(removeToken).toHaveBeenCalledWith(4170, 12345);
+      expect(readDaemonOccupancy(entry)).toBeUndefined();
+      expect(fs.existsSync(stage)).toBe(false);
+      expect(fs.existsSync(entry.path)).toBe(false);
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(err.join('\n')).toContain('removed stale discovery record');
+    } finally {
+      await stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('does not mutate a stale record under --dry-run (R2-5)', async () => {

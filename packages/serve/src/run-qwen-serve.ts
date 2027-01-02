@@ -461,9 +461,15 @@ import {
   currentPidNamespace,
   daemonDiscoveryUrl,
   discoveryWorkspaceCwds,
+  readDaemonDiscovery,
   resolveDaemonDiscoveryDir,
+  type DaemonDiscoveryRecord,
   startupWorkspaceCwds,
 } from './daemon-discovery.js';
+import {
+  pruneExitedDaemonOccupancy,
+  startDaemonOccupancyPublisher,
+} from './daemon-occupancy.js';
 import { consumeExecveProcessStartedAt } from './daemon-identity.js';
 import * as trustedChannels from './run-qwen-serve-trusted-local.js';
 
@@ -4476,6 +4482,7 @@ async function runQwenServeImpl(
     daemonLog.raw(line, level);
 
   let actualPort = opts.port;
+  let stopOccupancyPublisher: (() => Promise<void>) | undefined;
   const discoveryTracker = createDaemonDiscoveryTracker({
     getPort: () => actualPort,
     onSyncError: (err) =>
@@ -4483,7 +4490,12 @@ async function runQwenServeImpl(
         error: err instanceof Error ? err.message : String(err),
       }),
   });
-  const removeDiscoveryRecord = discoveryTracker.remove;
+  const removeDiscoveryRecord: typeof discoveryTracker.remove = (options) => {
+    process.off('exit', removeDiscoveryOnExit);
+    void stopOccupancyPublisher?.();
+    discoveryTracker.remove(options);
+  };
+  const removeDiscoveryOnExit = (): void => removeDiscoveryRecord();
 
   // Resolve the built Web Shell SPA so createServeApp can mount the UI at the
   // daemon root. --no-web (serveWebShell=false) skips it. Absent assets (e.g.
@@ -4536,6 +4548,9 @@ async function runQwenServeImpl(
   // collapses to "did we resolve real assets".
   const webShellMounted = !!webShellDir;
   const serveAppLifecycle = new ServeAppLifecycleController();
+  serveAppLifecycle.addAppDrain(async () => {
+    await stopOccupancyPublisher?.();
+  });
   const accessAudit: AccessAuditSink = createAccessAuditSink(
     daemonLog.getLogPath() ?? '',
     { stderr: writeStderrLine },
@@ -11700,7 +11715,7 @@ async function runQwenServeImpl(
           deferCloseUntilDrain: () =>
             hasPendingForgetClaimsForApp(runtimeApp ?? runtimeAppForCleanup),
         });
-        discoveryTracker.remove({
+        removeDiscoveryRecord({
           preserveToken: closeOptions?.preserveDaemonToken === true,
         });
       };
@@ -11831,7 +11846,7 @@ async function runQwenServeImpl(
               })
             : undefined;
           const serviceStartedAtIso = new Date().toISOString();
-          discoveryTracker.publish({
+          const record: DaemonDiscoveryRecord = {
             v: DAEMON_DISCOVERY_VERSION,
             pid: process.pid,
             port: actualPort,
@@ -11857,8 +11872,22 @@ async function runQwenServeImpl(
             ...(managedLocalDiscovery
               ? { managedLocal: managedLocalDiscovery }
               : {}),
-          });
-          process.once('exit', removeDiscoveryRecord);
+          };
+          const previous = readDaemonDiscovery(record.port);
+          const recordPath = discoveryTracker.publish(record);
+          process.once('exit', removeDiscoveryOnExit);
+          if (previous) {
+            pruneExitedDaemonOccupancy(previous, record.pidNamespace);
+          }
+          stopOccupancyPublisher = startDaemonOccupancyPublisher(
+            { record, path: recordPath },
+            getSseOccupancy,
+            (error) => {
+              daemonLog.warn('could not update the daemon occupancy snapshot', {
+                error: error instanceof Error ? error.message : String(error),
+              });
+            },
+          );
         } catch (err) {
           writeStderrLine(
             `qwen serve: could not write the daemon discovery record: ${

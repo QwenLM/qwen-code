@@ -5,7 +5,13 @@
  */
 
 import express from 'express';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
@@ -58,6 +64,8 @@ describe('Listener-less Hosted Harness pull mode', () => {
   it('starts without binding a TCP port, serves polled requests in-process, updates health file, and drains on close', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'qwen-listenerless-'));
     tempDirs.push(dir);
+    const runtimeDir = path.join(dir, 'runtime');
+    vi.stubEnv('QWEN_RUNTIME_DIR', runtimeDir);
     const healthFile = path.join(dir, 'runtime', 'hosted-harness-health.json');
     const polls: Array<Record<string, unknown>> = [];
     const replies: Array<{
@@ -209,6 +217,14 @@ describe('Listener-less Hosted Harness pull mode', () => {
       pollStatus: 'ok',
     });
     expect(health.lastPollAt).toBeTypeOf('number');
+
+    const discoveryDir = path.join(runtimeDir, 'daemon');
+    const listenerFiles = existsSync(discoveryDir)
+      ? readdirSync(discoveryDir).filter(
+          (name) => name.startsWith('daemon-') || name.startsWith('occupancy-'),
+        )
+      : [];
+    expect(listenerFiles).toEqual([]);
 
     await handle.close();
     handles.delete(handle);

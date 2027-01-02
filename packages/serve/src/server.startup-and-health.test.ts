@@ -23,6 +23,18 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { computeKeepaliveIntervalMs } from './server.js';
 import { runQwenServe } from './run-qwen-serve.js';
 import type { RunHandle } from './run-qwen-serve.js';
+import {
+  currentPidNamespace,
+  readDaemonDiscoveries,
+  readDaemonDiscovery,
+  writeDaemonDiscovery,
+  type DaemonDiscoveryRecord,
+} from './daemon-discovery.js';
+import {
+  readDaemonOccupancy,
+  startDaemonOccupancyPublisher,
+} from './daemon-occupancy.js';
+import { getSseOccupancy } from './sse-occupancy.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 import { FsError } from './fs/index.js';
@@ -81,6 +93,138 @@ describe('runQwenServe', () => {
     delete process.env['QWEN_SERVER_TOKEN'];
     delete process.env['QWEN_SERVE_PROMPT_DEADLINE_MS'];
     delete process.env['QWEN_SERVE_WRITER_IDLE_TIMEOUT_MS'];
+  });
+
+  it('publishes open stream occupancy and clears the sample on direct server close', async () => {
+    vi.stubEnv('QWEN_RUNTIME_DIR', runtimeDir!);
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const streamAbort = new AbortController();
+    let endSubscription!: () => void;
+    const parked = new Promise<void>((resolve) => {
+      endSubscription = resolve;
+    });
+    const bridge = fakeBridge({
+      // eslint-disable-next-line require-yield
+      async *subscribeImpl() {
+        await parked;
+      },
+    });
+    try {
+      handle = await runQwenServe(
+        {
+          hostname: '127.0.0.1',
+          port: 0,
+          mode: 'http-bridge',
+          serveWebShell: false,
+        },
+        { bridge },
+      );
+      const { entries } = readDaemonDiscoveries();
+      expect(entries).toHaveLength(1);
+      const entry = entries[0]!;
+      await vi.waitFor(() => {
+        expect(readDaemonOccupancy(entry)?.total).toBe(0);
+      });
+
+      const events = await fetch(
+        new URL('/session/sess-A/events', entry.record.url),
+        { signal: streamAbort.signal },
+      );
+      expect(events.status).toBe(200);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => {
+        expect(readDaemonOccupancy(entry)).toMatchObject({
+          total: 1,
+          bySurface: { restEvents: 1 },
+          byListener: { primary: 1 },
+          stale: false,
+        });
+      });
+
+      await events.body!.cancel();
+      endSubscription();
+      await vi.waitFor(() => expect(getSseOccupancy().total).toBe(0));
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => expect(readDaemonOccupancy(entry)?.total).toBe(0));
+
+      const server = handle.server;
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+      await vi.waitFor(() => {
+        expect(readDaemonOccupancy(entry)).toBeUndefined();
+      });
+    } finally {
+      streamAbort.abort();
+      endSubscription();
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('reclaims the exited daemon snapshot when starting on its port', async () => {
+    const probe = createServer();
+    await new Promise<void>((resolve, reject) => {
+      probe.once('error', reject);
+      probe.listen(0, '127.0.0.1', resolve);
+    });
+    const { port } = probe.address() as { port: number };
+    await new Promise<void>((resolve, reject) => {
+      probe.close((error) => (error ? reject(error) : resolve()));
+    });
+    vi.stubEnv('QWEN_RUNTIME_DIR', runtimeDir!);
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const record: DaemonDiscoveryRecord = {
+      v: 1,
+      pid: process.pid + 1,
+      port,
+      hostname: '127.0.0.1',
+      url: `http://127.0.0.1:${port}`,
+      workspaces: [runtimeDir!],
+      primaryWorkspace: runtimeDir!,
+      startedAt: new Date(0).toISOString(),
+      pidNamespace: currentPidNamespace(),
+      auth: 'none',
+    };
+    const killProcess = process.kill.bind(process);
+    const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid === record.pid && signal === 0) {
+        throw Object.assign(new Error('process not found'), { code: 'ESRCH' });
+      }
+      return killProcess(pid, signal);
+    });
+    const previous = { record, path: writeDaemonDiscovery(record) };
+    const stop = startDaemonOccupancyPublisher(
+      previous,
+      getSseOccupancy,
+      vi.fn(),
+    );
+    try {
+      await vi.waitFor(() =>
+        expect(readDaemonOccupancy(previous)).toBeDefined(),
+      );
+      handle = await runQwenServe(
+        {
+          hostname: '127.0.0.1',
+          port,
+          mode: 'http-bridge',
+          serveWebShell: false,
+        },
+        { bridge: fakeBridge() },
+      );
+
+      const current = readDaemonDiscovery(port);
+      expect(current?.record.pid).toBe(process.pid);
+      expect(readDaemonOccupancy(previous)).toBeUndefined();
+      await vi.waitFor(() =>
+        expect(readDaemonOccupancy(current!)?.total).toBe(0),
+      );
+    } finally {
+      await stop();
+      kill.mockRestore();
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
   });
 
   it('binds 0.0.0.0 without a token using a generated ephemeral bearer', async () => {

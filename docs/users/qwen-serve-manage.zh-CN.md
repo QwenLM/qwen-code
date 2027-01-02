@@ -15,6 +15,7 @@ qwen daemon start --port 4170      # detached; waits for the discovery record
 qwen daemon status                 # ports, PIDs, workspaces, and health
 qwen daemon status --json          # one JSON object per daemon
 qwen daemon status --detail        # version, uptime, sessions, and issues
+qwen daemon status --offline       # 无需 HTTP 即可读取本地连接槽占用
 qwen daemon logs --port 4170 -f    # follow the recorded log file
 qwen daemon stop --port 4170       # SIGTERM the recorded process
 qwen daemon restart --port 4170    # stop, then start with the recorded settings
@@ -25,6 +26,10 @@ qwen daemon cleanup                # run one cleanup pass now
 记录存放在运行时目录（`$QWEN_RUNTIME_DIR`、`$QWEN_HOME` 或 `~/.qwen`）下的 `daemon/daemon-<port>.json` 中。它们在 POSIX 上的权限为 `0600`，且从不包含 bearer 令牌。崩溃的守护进程遗留的记录会显示为 `stale`；`status --prune` 或 `stop` 会将其删除。`stop` 仅在监听器响应 `/health` 或其 PID 仍然存活时才发送 `SIGTERM`；`--force` 会在优雅退出超时后追加 `SIGKILL`。注册了多个守护进程时，请传入 `--port`；`stop` 也接受 `--all`。
 
 `qwen daemon cleanup` 会立即执行一轮守护进程的后台磁盘回收（过期的工具结果负载、未被引用的托管 npm 更新版本，以及过期的临时智能体工作树），无需等待计划的间隔。`--dry-run` 只报告数量和可回收的字节数，不删除任何内容；`--category tool-results,updates` 限定本轮回收的范围；`--json` 输出完整报告。它的发现和监听器身份校验与 `status --detail` 相同。对要求 bearer 令牌的守护进程，它发送 `QWEN_SERVER_TOKEN`；没有设置该变量时，发送用 `--save-token` 保存的令牌。当报告包含错误，或所有请求的类别都被跳过时，以 `1` 退出：被跳过的类别意味着回收并未执行，因此绝不会被报告为已完成的一轮。计划频率和保留策略由 [`serve.cleanup.*`](./configuration/settings.md) 配置；会话范围的清理属于由 `general.cleanupPeriodDays` 驱动的内务清理引擎。
+
+`status --offline` 直接读取最近一次本地连接槽占用快照，显示总占用、按连接类型和监听器划分的计数以及采样时间。普通 `qwen serve` 监听器每五秒刷新一次快照。采样距现在满 15 秒或时间晚于现在时，快照标记为过期。读取端在本地 PID 命名空间确认进程已退出时，快照也标记为过期。跨 PID 命名空间读取时，进程存活状态未知，健康状态保持为 `unchecked`，快照的 `stale` 仅取决于采样时间。
+
+JSON 输出的 `streamOccupancy` 包含 `asOf` 和 `stale`。managed-only 网关有发现记录，连接槽占用显示为不可用（JSON 中为 `null`），与快照缺失或读不到时的显示相同。`--detail` 和 `--prune` 须分别运行。
 
 `status --detail` 会向守护进程查询它自身的状态：版本、运行时长、活动会话和问题数量。只有当记录表明守护进程使用 bearer 令牌，且记录中的进程存活、可寻址、启动时间与记录一致时，它才会发送 `QWEN_SERVER_TOKEN`；如果记录中的 PID 命名空间是当前进程无法寻址的，就绝不会向其发送 bearer 令牌。它不读取保存的令牌：没有设置 `QWEN_SERVER_TOKEN` 时，要求 bearer 令牌的守护进程会报告需要认证。
 

@@ -17,6 +17,7 @@ import {
   isProcessAlive,
   isValidManagedLocalDatabaseTarget,
   readDaemonDiscoveries,
+  readDaemonDiscovery,
   readDaemonToken,
   removeDaemonDiscovery,
   removeDaemonToken,
@@ -67,6 +68,12 @@ describe('daemon discovery records', () => {
     expect(invalid).toEqual([]);
     expect(entries).toHaveLength(1);
     expect(entries[0]!.record).toEqual(record());
+  });
+
+  it('ignores a prior discovery record whose port does not match its filename', () => {
+    const written = writeDaemonDiscovery(record(), dir);
+    fs.renameSync(written, daemonDiscoveryFilePath(4171, dir));
+    expect(readDaemonDiscovery(4171, dir)).toBeUndefined();
   });
 
   it('writes the record with private permissions on POSIX', () => {
@@ -191,6 +198,24 @@ describe('daemon discovery records', () => {
       true,
     );
     expect(fs.existsSync(written)).toBe(false);
+  });
+
+  it.each([
+    { pidNamespace: 'pid:[2]' },
+    { serviceStartedAt: '2026-10-19T00:01:00.000Z' },
+  ])('keeps a replaced record that still uses the same PID: %j', (changes) => {
+    const previous = record({ pidNamespace: 'pid:[1]' });
+    const file = writeDaemonDiscovery(previous, dir);
+    const replacement = { ...previous, ...changes };
+    writeDaemonDiscovery(replacement, dir);
+
+    expect(
+      removeDaemonDiscovery(previous.port, { dir, expectedRecord: previous }),
+    ).toBe(false);
+    expect(readDaemonDiscovery(replacement.port, dir)?.record).toEqual(
+      replacement,
+    );
+    expect(fs.existsSync(file)).toBe(true);
   });
 
   it('resolves QWEN_RUNTIME_DIR before the global directory', () => {
@@ -318,6 +343,34 @@ describe('daemon discovery records', () => {
 
   it('reports liveness for the current process', () => {
     expect(isProcessAlive(process.pid)).toBe(true);
+  });
+
+  it.each([
+    ['EPERM', true],
+    ['EACCES', true],
+    ['EINVAL', true],
+    ['ESRCH', false],
+  ] as const)(
+    'classifies a %s liveness probe conservatively',
+    (code, alive) => {
+      vi.spyOn(process, 'kill').mockImplementation(() => {
+        throw Object.assign(new Error('fixture probe error'), { code });
+      });
+      expect(isProcessAlive(1001)).toBe(alive);
+    },
+  );
+
+  it('recognizes a Linux zombie even if signal 0 succeeds', () => {
+    const platform = process.platform;
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+    vi.mocked(fs.readFileSync).mockReturnValueOnce('1001 (fixture) Z 1');
+    try {
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+      expect(isProcessAlive(1001)).toBe(false);
+      expect(kill).toHaveBeenCalledExactlyOnceWith(1001, 0);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform });
+    }
   });
 
   it('retries a transient rename failure once and still syncs the removal', () => {

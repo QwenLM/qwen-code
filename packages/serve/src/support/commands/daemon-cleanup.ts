@@ -6,6 +6,7 @@
 
 import type { Argv, CommandModule } from 'yargs';
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { Agent } from 'undici';
 import { loadUndici } from '../utils/load-undici.js';
 import {
@@ -16,6 +17,7 @@ import {
   type DaemonDiscoveryEntry,
   type DaemonDiscoveryRecord,
 } from '../../daemon-discovery.js';
+import { removeDaemonOccupancyFiles } from '../../daemon-occupancy.js';
 import {
   DAEMON_CLEANUP_CATEGORIES,
   isDaemonCleanupCategory,
@@ -297,7 +299,7 @@ export async function runDaemonCleanupCommand(
     return 1;
   }
 
-  const { record } = target.entry;
+  const { record, path: discoveryPath } = target.entry;
 
   // Probe liveness before contacting the endpoint so a crashed daemon's stale
   // record (or a rebound port) is reported instead of silently targeted.
@@ -316,7 +318,11 @@ export async function runDaemonCleanupCommand(
       try {
         removed = (
           deps.removeStaleDiscovery ??
-          ((r) => removeDaemonDiscovery(r.port, { expectedPid: r.pid }))
+          ((r) =>
+            removeDaemonDiscovery(r.port, {
+              dir: path.dirname(discoveryPath),
+              expectedRecord: r,
+            }))
         )(record);
       } catch (error) {
         // An unwritable discovery directory must surface this command's own
@@ -329,6 +335,7 @@ export async function runDaemonCleanupCommand(
         return 1;
       }
       if (removed) {
+        removeDaemonOccupancyFiles(target.entry);
         let tokenRemovalError: unknown;
         try {
           // Only reclaim the credential sidecar once the record is actually

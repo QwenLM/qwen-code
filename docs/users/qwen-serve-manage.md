@@ -15,6 +15,7 @@ qwen daemon start --port 4170      # detached; waits for the discovery record
 qwen daemon status                 # ports, PIDs, workspaces, and health
 qwen daemon status --json          # one JSON object per daemon
 qwen daemon status --detail        # version, uptime, sessions, and issues
+qwen daemon status --offline       # local listener-slot counts without HTTP
 qwen daemon logs --port 4170 -f    # follow the recorded log file
 qwen daemon stop --port 4170       # SIGTERM the recorded process
 qwen daemon restart --port 4170    # stop, then start with the recorded settings
@@ -25,6 +26,10 @@ qwen daemon cleanup                # run one cleanup pass now
 Records live under the runtime directory (`$QWEN_RUNTIME_DIR`, `$QWEN_HOME`, or `~/.qwen`) in `daemon/daemon-<port>.json`. They are `0600` on POSIX and never contain the bearer token. A record left by a crashed daemon is reported as `stale`; `status --prune` or `stop` removes it. `stop` sends `SIGTERM` only after the listener answers `/health` or its PID is still alive; `--force` adds `SIGKILL` after the graceful timeout. When more than one daemon is registered, pass `--port`; `stop` also accepts `--all`.
 
 `qwen daemon cleanup` runs one pass of the daemon's background disk reclaim (expired tool-result payloads, unreferenced managed npm update versions, and stale ephemeral agent worktrees) without waiting for the scheduled interval. `--dry-run` reports counts and reclaimable bytes without deleting anything; `--category tool-results,updates` limits the pass; `--json` prints the full report. It uses the same discovery and listener-identity verification as `status --detail`. For a daemon that requires a bearer, it sends `QWEN_SERVER_TOKEN` or, when that is not set, the token saved with `--save-token`. It exits `1` when the report carries errors or when every requested category was skipped — a skipped category means the reclaim did not run, so it is never reported as a completed pass. The scheduled cadence and retention are configured by [`serve.cleanup.*`](./configuration/settings.md); session-scoped sweeps belong to the housekeeping engine driven by `general.cleanupPeriodDays`.
+
+`status --offline` reads the last local sample of occupied listener slots without making HTTP requests. It shows the total, a breakdown by stream surface and listener, and the sampling time. The regular `qwen serve` listener refreshes the sample every five seconds. A sample is stale when it is at least 15 seconds old or dated in the future. A confirmed process exit in the reader's PID namespace also makes the sample stale. Across PID namespaces, liveness is unknown, health stays `unchecked`, and the sample's `stale` flag is based on its timestamp.
+
+In JSON output, `streamOccupancy` includes `asOf` and `stale`. A managed-only gateway has a discovery record with occupancy shown as unavailable (`null` in JSON), the same display used when a sample is missing or unreadable. Run `--detail` and `--prune` separately.
 
 `status --detail` asks the daemon for its own status: version, uptime, active sessions, and issue count. It sends `QWEN_SERVER_TOKEN` only when the record says the daemon uses a bearer and the recorded process is alive, addressable, and started when the record says it did; a record whose recorded PID namespace this process cannot address is never sent the bearer. It does not read a saved token: without `QWEN_SERVER_TOKEN`, a daemon that requires a bearer reports that authentication is required.
 
