@@ -533,6 +533,15 @@ export * from './utils/conversation-chain.js';
 export * from './utils/transcript-records.js';
 export * from './utils/conversation-branches.js';
 export * from './services/sessionTitle.js';
+export {
+  boundSessionTitleHistory,
+  MAX_SESSION_TITLE_HISTORY_ENTRIES,
+  type SessionTitleHistoryEntry,
+  type SessionTitleHistoryResult,
+  type SessionTitleSidecar,
+  type SessionTitleSidecarSource,
+  type WriteSessionTitleSidecarOptions,
+} from './services/session-title-sidecar.js';
 export * from './services/session-title-inputs.js';
 export * from './services/sleepInhibitor.js';
 // Named exports keep @internal test helpers out of the barrel.

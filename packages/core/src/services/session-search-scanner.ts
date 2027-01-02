@@ -43,6 +43,14 @@ import {
   readHarnessTranscriptFullAsync,
   readHarnessTranscriptMetaAsync,
 } from './harness-transcript-io.js';
+import {
+  readSessionTitleSidecarAsync,
+  readTitleTimelineIfNeeded,
+  resolveSessionTitleHistoryResult,
+  SESSION_TITLE_SIDECAR_SUFFIX,
+  type SessionTitleHistoryEntry,
+} from './session-title-sidecar.js';
+import { readTitleTranscriptSessionId } from './session-title-history.js';
 
 const MAX_HARNESS_SEARCH_BYTES = 256 * 1024 * 1024;
 
@@ -82,8 +90,10 @@ export interface SessionContentSearchOptions {
 
 export interface SessionContentSearchHit {
   sessionId: string;
-  /** Short excerpt of the first matching message, ellipsized around the match. */
+  /** Short excerpt of the first matching message or former title, ellipsized around the match. */
   snippet: string;
+  /** Distinguishes a former-title hit from a transcript body hit. Omitted for body hits. */
+  matchField?: 'content' | 'title_history';
 }
 
 export interface SessionContentSearchProgress {
@@ -101,7 +111,7 @@ export interface SessionContentSearchResult {
   timedOut: boolean;
   /**
    * True when the directory held more session files than `maxFiles` allowed
-   * the scan to inspect, leaving older sessions unsearched. Omitted otherwise.
+   * the scan to inspect, or a confirmed former-title hit exceeded maxResults.
    */
   truncated?: boolean;
 }
@@ -379,6 +389,58 @@ async function openRegularTranscriptForSearch(
   }
 }
 
+function matchFormerTitle(
+  history: readonly SessionTitleHistoryEntry[],
+  current: string,
+  lowerQuery: string,
+): string | undefined {
+  for (const { displayName: title } of history) {
+    if (title === current) continue;
+    const collapsed = title.replace(/\s+/g, ' ').trim();
+    const index = indexOfCaseInsensitive(collapsed, lowerQuery);
+    if (index >= 0) return buildSearchSnippet(collapsed, lowerQuery, index);
+  }
+  return undefined;
+}
+
+async function searchTitleSidecar(
+  filePath: string,
+  sidecarPath: string,
+  lowerQuery: string,
+  belongsToProject: ProjectMembershipCheck,
+  signal?: AbortSignal,
+): Promise<SessionContentSearchHit | undefined> {
+  const sidecar = await readSessionTitleSidecarAsync(sidecarPath, { signal });
+  if (!sidecar) return undefined;
+  let historyNewestFirst = sidecar.history
+    ? [...sidecar.history].reverse()
+    : undefined;
+  if (!historyNewestFirst?.length) {
+    const timeline = await readTitleTimelineIfNeeded(filePath, sidecar, signal);
+    if (!timeline) return undefined;
+    historyNewestFirst = resolveSessionTitleHistoryResult(
+      sidecar,
+      timeline,
+    ).history;
+  }
+  if (historyNewestFirst.length === 0) return undefined;
+  const snippet = matchFormerTitle(
+    historyNewestFirst,
+    sidecar.displayName,
+    lowerQuery,
+  );
+  if (!snippet) return undefined;
+  const sessionId = await readTitleTranscriptSessionId(
+    filePath,
+    belongsToProject,
+    signal,
+    MAX_SEARCH_LINE_BYTES,
+  );
+  return sessionId
+    ? { sessionId, snippet, matchField: 'title_history' }
+    : undefined;
+}
+
 export async function searchSessionFileForQuery(
   filePath: string,
   lowerQuery: string,
@@ -485,6 +547,7 @@ export async function searchHarnessSessionFileForQuery(
     const harness = await readHarnessTranscriptFullAsync(filePath, {
       fallbackSessionId: expectedSessionId,
       maxBytes: MAX_HARNESS_SEARCH_BYTES,
+      includeTitles: true,
       signal,
     });
     signal?.throwIfAborted();
@@ -499,6 +562,19 @@ export async function searchHarnessSessionFileForQuery(
       !(await belongsToProject(resolvedSessionId, harness.metadata.cwd, signal))
     ) {
       return undefined;
+    }
+    if (harness.titleHistory && harness.metadata.title) {
+      const snippet = matchFormerTitle(
+        harness.titleHistory,
+        harness.metadata.title,
+        lowerQuery,
+      );
+      if (snippet)
+        return {
+          sessionId: resolvedSessionId,
+          snippet,
+          matchField: 'title_history',
+        };
     }
     for (const record of harness.records) {
       const collapsed = extractRecordSearchText(record)
@@ -1493,16 +1569,25 @@ export async function searchSessionContentInDir(options: {
   signal?.throwIfAborted();
 
   // Name-only count: both the native eligibility threshold and `truncated`
-  // read it, so the native path never pays for a JS lstat walk. Both scanners
+  // read it without statting files on the native body-only path. Both scanners
   // skip symlinks and non-files, so this count is an upper bound on what they
   // inspect — `truncated` can over-report the cap in a chats dir holding more
   // than `maxFiles` matching symlinks, but it never misses a real cap.
   let sessionFileCount = 0;
   const legacyLowerNames = new Set<string>();
+  const legacyNameByLower = new Map<string, string>();
+  const titleFiles = new Map<string, string>();
   for (const name of fileNames) {
     if (SESSION_FILE_PATTERN.test(name)) {
       sessionFileCount++;
-      legacyLowerNames.add(name.toLowerCase());
+      const lowerName = name.toLowerCase();
+      legacyLowerNames.add(lowerName);
+      if (!legacyNameByLower.has(lowerName)) {
+        legacyNameByLower.set(lowerName, name);
+      }
+    } else if (name.endsWith(SESSION_TITLE_SIDECAR_SUFFIX)) {
+      const stem = name.slice(0, -SESSION_TITLE_SIDECAR_SUFFIX.length);
+      titleFiles.set(stem.toLowerCase() + '.jsonl', name);
     }
   }
 
@@ -1597,58 +1682,115 @@ export async function searchSessionContentInDir(options: {
     !HAS_LONE_SURROGATE.test(lowerQuery) &&
     resolveSessionScanner(binaryPath) !== undefined;
 
-  let preStattedFiles: Array<{ name: string; mtime: number }> | undefined;
-  let shouldTryRust = false;
-
-  if (canTryRust) {
-    const minFiles = getRustSessionSearchMinFiles();
-    if (nonShadowedLegacyCount >= minFiles) {
-      shouldTryRust = true;
-    } else {
-      const minBytes = getRustSessionSearchMinBytes();
-      const collected: Array<{ name: string; mtime: number }> = [];
-      let totalBytes = 0;
-      for (const [index, name] of fileNames.entries()) {
-        if (SESSION_FILE_PATTERN.test(name)) {
-          if (shadowedLegacyLowerNames.has(name.toLowerCase())) continue;
-          try {
-            const st = fs.lstatSync(path.join(chatsDir, name));
-            if (st.isSymbolicLink() || !st.isFile()) continue;
-            collected.push({ name, mtime: st.mtimeMs });
-            totalBytes += st.size;
-          } catch {
-            // Skip files we can't stat
-          }
-        }
-        if (
-          signal &&
-          (index + 1) % SESSION_SEARCH_CANCEL_YIELD_INTERVAL === 0
-        ) {
-          signal.throwIfAborted();
-          await new Promise<void>((resolve) => setImmediate(resolve));
-          signal.throwIfAborted();
-        }
+  type Candidate = { name: string; mtime: number };
+  const byRecency = (a: Candidate, b: Candidate) =>
+    b.mtime - a.mtime || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  let preStattedFiles: Candidate[] | undefined;
+  let totalBytes = 0;
+  const collectLegacyFiles = async () => {
+    if (preStattedFiles) return preStattedFiles;
+    const collected: Candidate[] = [];
+    for (const [index, name] of fileNames.entries()) {
+      if ((index + 1) % SESSION_SEARCH_CANCEL_YIELD_INTERVAL === 0) {
+        signal?.throwIfAborted();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        signal?.throwIfAborted();
       }
-      if (totalBytes >= minBytes) {
-        shouldTryRust = true;
-      } else {
-        preStattedFiles = collected;
+      if (
+        !SESSION_FILE_PATTERN.test(name) ||
+        shadowedLegacyLowerNames.has(name.toLowerCase())
+      )
+        continue;
+      try {
+        const st = fs.lstatSync(path.join(chatsDir, name));
+        if (st.isSymbolicLink() || !st.isFile()) continue;
+        collected.push({ name, mtime: st.mtimeMs });
+        totalBytes += st.size;
+      } catch {
+        // Skip files we can't stat.
       }
     }
+    preStattedFiles = collected;
+    return collected;
+  };
+
+  let shouldTryRust = canTryRust;
+  if (canTryRust && nonShadowedLegacyCount < getRustSessionSearchMinFiles()) {
+    await collectLegacyFiles();
+    shouldTryRust = totalBytes >= getRustSessionSearchMinBytes();
   }
 
+  const searchTitle = async (name: string) => {
+    const sidecar = titleFiles.get(name.toLowerCase());
+    if (!sidecar) return undefined;
+    return searchTitleSidecar(
+      path.join(chatsDir, name),
+      path.join(chatsDir, sidecar),
+      lowerQuery,
+      belongsToProject,
+      signal,
+    );
+  };
+
   if (shouldTryRust) {
-    const hasHarnessCandidates = harnessCandidates.length > 0;
-    const rustHitFileNames = hasHarnessCandidates
-      ? new Map<string, string>()
-      : undefined;
+    type RankedHit = Candidate & { hit: SessionContentSearchHit };
+    const titleHits: RankedHit[] = [];
+    const titleHistoryMatchedIds = new Set<string>();
+    if (titleFiles.size) {
+      const sidecarOwners: Candidate[] = [];
+      if (effectiveMaxFiles >= sessionFileCount) {
+        for (const lowerName of titleFiles.keys()) {
+          if (shadowedLegacyLowerNames.has(lowerName)) continue;
+          const actualName = legacyNameByLower.get(lowerName);
+          if (!actualName) continue;
+          try {
+            const st = fs.lstatSync(path.join(chatsDir, actualName));
+            if (st.isSymbolicLink() || !st.isFile()) continue;
+            sidecarOwners.push({ name: actualName, mtime: st.mtimeMs });
+          } catch {
+            // Skip files we can't stat.
+          }
+        }
+      } else {
+        const candidates = (await collectLegacyFiles())
+          .sort(byRecency)
+          .slice(0, effectiveMaxFiles);
+        for (const file of candidates) {
+          if (!titleFiles.has(file.name.toLowerCase())) continue;
+          sidecarOwners.push(file);
+        }
+      }
+      const eligible = sidecarOwners
+        .sort(byRecency)
+        .slice(0, effectiveMaxFiles);
+      for (const file of eligible) {
+        signal?.throwIfAborted();
+        const hit = await searchTitle(file.name);
+        if (!hit || titleHistoryMatchedIds.has(hit.sessionId.toLowerCase()))
+          continue;
+        if (
+          searchOptions.includeSession &&
+          !(await searchOptions.includeSession(hit.sessionId, file.name))
+        )
+          continue;
+        titleHistoryMatchedIds.add(hit.sessionId.toLowerCase());
+        titleHits.push({ ...file, hit });
+        if (titleHits.length > maxResults) break;
+      }
+    }
+    const needsMerge = harnessCandidates.length > 0 || titleHits.length > 0;
+    const rustHitFileNames = needsMerge ? new Map<string, string>() : undefined;
 
     const rustIncludeSession =
       shadowedLegacyLowerNames.size > 0 ||
+      titleHistoryMatchedIds.size > 0 ||
       rustHitFileNames !== undefined ||
       searchOptions.includeSession
         ? async (sessionId: string, fileName: string) => {
             if (shadowedLegacyLowerNames.has(fileName.toLowerCase())) {
+              return false;
+            }
+            if (titleHistoryMatchedIds.has(sessionId.toLowerCase())) {
               return false;
             }
             if (
@@ -1663,9 +1805,8 @@ export async function searchSessionContentInDir(options: {
         : undefined;
 
     // Every native arm forwards the bounded worker count and live callbacks.
-    // When Harness files are also present, defer `onHit` until both sources
-    // are merged in global `mtime`-descending order so older Harness hits
-    // never displace newer legacy hits or pollute `delivered` on JS fallback.
+    // Defer streaming when a Harness or former-title match could displace
+    // a native hit in the global recency order.
     const nativeOptions = {
       includeSession: rustIncludeSession,
       chatsDir,
@@ -1676,12 +1817,12 @@ export async function searchSessionContentInDir(options: {
       binaryPath,
       ...(threads !== undefined ? { threads } : {}),
       ...(onProgress ? { onProgress } : {}),
-      ...(!hasHarnessCandidates && onHit ? { onHit } : {}),
+      ...(!needsMerge && onHit ? { onHit } : {}),
     };
     const withMergedHarnessAndTruncation = async (
       result: SessionContentSearchResult,
     ): Promise<SessionContentSearchResult> => {
-      if (!hasHarnessCandidates) {
+      if (!needsMerge) {
         return {
           ...result,
           ...(totalCandidateCount > effectiveMaxFiles
@@ -1689,13 +1830,7 @@ export async function searchSessionContentInDir(options: {
             : {}),
         };
       }
-      type RankedHit = {
-        hit: SessionContentSearchHit;
-        mtime: number;
-        name: string;
-        isHarness: boolean;
-      };
-      const combined: RankedHit[] = [];
+      const combined: RankedHit[] = [...titleHits];
       for (const hit of result.hits) {
         const name =
           rustHitFileNames?.get(hit.sessionId.toLowerCase()) ??
@@ -1706,15 +1841,9 @@ export async function searchSessionContentInDir(options: {
         } catch {
           // Vanished after confirmation; keep with lowest mtime tiebreak.
         }
-        combined.push({ hit, mtime, name, isHarness: false });
+        combined.push({ hit, mtime, name });
       }
-      const sortRanked = (list: RankedHit[]) =>
-        list.sort(
-          (a, b) =>
-            b.mtime - a.mtime ||
-            (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
-        );
-      sortRanked(combined);
+      combined.sort(byRecency);
 
       const kthDistinctMtime = (
         list: RankedHit[],
@@ -1731,11 +1860,7 @@ export async function searchSessionContentInDir(options: {
       };
 
       if (!result.timedOut) {
-        harnessCandidates.sort(
-          (a, b) =>
-            b.mtime - a.mtime ||
-            (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
-        );
+        harnessCandidates.sort(byRecency);
         const boundedHarness = harnessCandidates.slice(0, effectiveMaxFiles);
         for (const [index, file] of boundedHarness.entries()) {
           signal?.throwIfAborted();
@@ -1765,9 +1890,8 @@ export async function searchSessionContentInDir(options: {
               hit,
               mtime: file.mtime,
               name: file.name,
-              isHarness: true,
             });
-            sortRanked(combined);
+            combined.sort(byRecency);
           }
         }
       }
@@ -1775,17 +1899,21 @@ export async function searchSessionContentInDir(options: {
       const finalHits: SessionContentSearchHit[] = [];
       const seenLower = new Set<string>();
       for (const entry of combined) {
+        signal?.throwIfAborted();
+        if (finalHits.length >= maxResults) break;
         const lowerId = entry.hit.sessionId.toLowerCase();
         if (seenLower.has(lowerId)) continue;
         seenLower.add(lowerId);
         finalHits.push(entry.hit);
         onHit?.(entry.hit);
-        if (finalHits.length >= maxResults) break;
       }
+      signal?.throwIfAborted();
       return {
         hits: finalHits,
         timedOut: result.timedOut,
-        ...(totalCandidateCount > effectiveMaxFiles || harnessOversizedSkipped
+        ...(totalCandidateCount > effectiveMaxFiles ||
+        harnessOversizedSkipped ||
+        titleHits.some(({ hit }) => !seenLower.has(hit.sessionId.toLowerCase()))
           ? { truncated: true }
           : {}),
       };
@@ -1860,35 +1988,7 @@ export async function searchSessionContentInDir(options: {
     }
   }
 
-  let legacyFiles: Array<{ name: string; mtime: number }>;
-  if (preStattedFiles !== undefined) {
-    legacyFiles = preStattedFiles;
-  } else {
-    legacyFiles = [];
-    for (const [index, name] of fileNames.entries()) {
-      if (SESSION_FILE_PATTERN.test(name)) {
-        if (shadowedLegacyLowerNames.has(name.toLowerCase())) continue;
-        try {
-          const st = fs.lstatSync(path.join(chatsDir, name));
-          if (st.isSymbolicLink() || !st.isFile()) continue;
-          legacyFiles.push({
-            name,
-            mtime: st.mtimeMs,
-          });
-        } catch {
-          // Skip files we can't stat
-        }
-      }
-      // Mirror listSessions: the chats dir can hold thousands of sessions
-      // shared across projects, so yield and honor aborts mid-loop.
-      if (signal && (index + 1) % SESSION_SEARCH_CANCEL_YIELD_INTERVAL === 0) {
-        signal.throwIfAborted();
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        signal.throwIfAborted();
-      }
-    }
-  }
-
+  const legacyFiles = await collectLegacyFiles();
   const files: Array<{
     name: string;
     mtime: number;
@@ -1896,20 +1996,15 @@ export async function searchSessionContentInDir(options: {
     isHarness: boolean;
   }> = [
     ...harnessCandidates.map((file) => ({ ...file, isHarness: true })),
-    ...legacyFiles
-      .filter((file) => !shadowedLegacyLowerNames.has(file.name.toLowerCase()))
-      .map((file) => ({
-        name: file.name,
-        mtime: file.mtime,
-        filePath: path.join(chatsDir, file.name),
-        isHarness: false,
-      })),
+    ...legacyFiles.map((file) => ({
+      name: file.name,
+      mtime: file.mtime,
+      filePath: path.join(chatsDir, file.name),
+      isHarness: false,
+    })),
   ];
 
-  files.sort(
-    (a, b) =>
-      b.mtime - a.mtime || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
-  );
+  files.sort(byRecency);
   const truncated = files.length > effectiveMaxFiles || harnessOversizedSkipped;
   const boundedFiles = files.slice(0, effectiveMaxFiles);
   signal?.throwIfAborted();
@@ -1918,36 +2013,47 @@ export async function searchSessionContentInDir(options: {
   const seenSessionIds = new Set<string>();
   for (const [index, file] of boundedFiles.entries()) {
     signal?.throwIfAborted();
-    if (hits.length >= maxResults) break;
+    if (hits.length >= maxResults && !titleFiles.size) break;
     if ((index + 1) % SESSION_SEARCH_CANCEL_YIELD_INTERVAL === 0) {
       await new Promise<void>((resolve) => setImmediate(resolve));
       signal?.throwIfAborted();
     }
-    const hit = file.isHarness
-      ? await searchHarnessSessionFileForQuery(
-          file.filePath,
-          file.name.slice(0, -'.jsonl'.length),
-          lowerQuery,
-          belongsToProject,
-          signal,
-          harnessHeadMetaByPath.get(file.filePath),
-        )
-      : await searchSessionFileForQuery(
-          file.filePath,
-          lowerQuery,
-          belongsToProject,
-          signal,
-        );
+    const titleHit =
+      file.isHarness || !titleFiles.size
+        ? undefined
+        : await searchTitle(file.name);
+    if (!titleHit && hits.length >= maxResults) continue;
+    const hit =
+      titleHit ??
+      (file.isHarness
+        ? await searchHarnessSessionFileForQuery(
+            file.filePath,
+            file.name.slice(0, -'.jsonl'.length),
+            lowerQuery,
+            belongsToProject,
+            signal,
+            harnessHeadMetaByPath.get(file.filePath),
+          )
+        : await searchSessionFileForQuery(
+            file.filePath,
+            lowerQuery,
+            belongsToProject,
+            signal,
+          ));
     if (
       hit &&
       !seenSessionIds.has(hit.sessionId.toLowerCase()) &&
       (!searchOptions.includeSession ||
         (await searchOptions.includeSession(hit.sessionId, file.name)))
     ) {
+      signal?.throwIfAborted();
+      if (hits.length >= maxResults)
+        return { hits, timedOut: false, truncated: true };
       seenSessionIds.add(hit.sessionId.toLowerCase());
       hits.push(hit);
       onHit?.(hit);
     }
   }
+  signal?.throwIfAborted();
   return { hits, timedOut: false, ...(truncated ? { truncated: true } : {}) };
 }

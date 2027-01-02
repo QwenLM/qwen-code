@@ -274,6 +274,31 @@ describe('SessionService Harness write operations and full-text search', () => {
   });
 
   describe('cold rename (renameSession)', () => {
+    it('limits former-title matches to the same history as lookup', async () => {
+      const id = '44444444-4444-4444-8444-444444444444';
+      const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+      const harnessDir = service.getHarnessProjectDir();
+      fs.mkdirSync(harnessDir, { recursive: true });
+      const titles = Array.from({ length: 21 }, (_, i) =>
+        JSON.stringify({
+          type: 'custom-title',
+          sessionId: id,
+          customTitle: 'Topic ' + i,
+        }),
+      );
+      fs.writeFileSync(
+        path.join(harnessDir, id + '.jsonl'),
+        makeHarnessLines(id, workspaceCwd) + titles.join('\n') + '\n',
+      );
+      const result = await service.getSessionTitleHistory(id);
+      expect(result?.history).toHaveLength(20);
+      expect(result?.history.at(-1)?.source).toBe('prompt');
+      expect((await service.searchSessionContent('Topic 0')).hits).toEqual([]);
+      expect(
+        (await service.searchSessionContent('Topic 19')).hits,
+      ).toHaveLength(1);
+    });
+
     it('appends valid custom-title and ai-title entries to active Harness JSONL without requiring chats/', async () => {
       const id = '44444444-4444-4444-8444-444444444444';
       const service = new SessionService(workspaceCwd, { runtimeBaseDir });
@@ -300,6 +325,20 @@ describe('SessionService Harness write operations and full-text search', () => {
       });
       expect(service.getSessionTitle(id)).toBe('Renamed Session');
       expect(await service.getSessionDisplayName(id)).toBe('Renamed Session');
+
+      expect(await service.getSessionTitleHistory(id)).toMatchObject({
+        current: { displayName: 'Renamed Session', source: 'manual' },
+        history: [
+          { displayName: 'Auto Guess', source: 'auto' },
+          { displayName: 'Initial prompt', source: 'prompt' },
+        ],
+      });
+      expect((await service.searchSessionContent('auto guess')).hits).toEqual([
+        { sessionId: id, matchField: 'title_history', snippet: 'Auto Guess' },
+      ]);
+      expect(
+        (await service.searchSessionContent('Renamed Session')).hits,
+      ).toEqual([]);
 
       // Verify raw JSONL ends with valid Harness custom-title entry readable by projector
       const raw = fs.readFileSync(harnessPath, 'utf8');

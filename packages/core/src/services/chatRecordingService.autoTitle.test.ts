@@ -21,9 +21,7 @@ import type { SessionWriterLease } from './session-writer-lease.js';
 const tryGenerateSessionTitleMock = vi.fn();
 
 vi.mock('./sessionTitle.js', async (importOriginal) => ({
-  modPromptTitleKey: (
-    await importOriginal<typeof import('./sessionTitle.js')>()
-  ).modPromptTitleKey,
+  ...(await importOriginal<typeof import('./sessionTitle.js')>()),
   tryGenerateSessionTitle: (...args: unknown[]) =>
     tryGenerateSessionTitleMock(...args),
 }));
@@ -724,5 +722,247 @@ describe('ChatRecordingService - auto-title trigger', () => {
 
     expect(tryGenerateSessionTitleMock).toHaveBeenCalledOnce();
     expect(jsonl.writeLine).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips background auto-title after chat_compression has occurred', async () => {
+    mockOk('Off-topic post-compression title');
+    chatRecordingService.recordChatCompression({
+      info: {
+        originalTokenCount: 10000,
+        newTokenCount: 1000,
+        compressionStatus: 1,
+      },
+      compressedHistory: [],
+    });
+
+    await assistantTurn('post-compression follow-up');
+
+    expect(tryGenerateSessionTitleMock).not.toHaveBeenCalled();
+    expect(chatRecordingService.getCurrentCustomTitle()).toBeUndefined();
+  });
+
+  it('still allows background auto-title on the third user turn', async () => {
+    mockOk('Third turn');
+    for (let i = 0; i < 3; i++) chatRecordingService.recordUserMessage('turn');
+    await assistantTurn();
+    expect(tryGenerateSessionTitleMock).toHaveBeenCalledOnce();
+  });
+
+  it('remembers compression across a projected restore', async () => {
+    const service = new ChatRecordingService(mockConfig, undefined, true);
+    service.activate(mockLease, undefined, undefined, {
+      lastCompletedUuid: 'summary',
+      turnParentUuids: [null],
+      summaryTurns: [1],
+    });
+    mockOk('Late');
+    await assistantTurn('follow up', service);
+    expect(tryGenerateSessionTitleMock).not.toHaveBeenCalled();
+  });
+
+  it('latches a compressed prefix seen only in live history', async () => {
+    const peekHistory = vi
+      .fn()
+      .mockReturnValueOnce([
+        { role: 'user', parts: [{ text: 'Resume the prior task' }] },
+        {
+          role: 'model',
+          parts: [{ text: 'Got it. Thanks for the additional context!' }],
+        },
+      ])
+      .mockReturnValue([]);
+    const { service } = resume(undefined, {
+      getLlmClient: () => ({ getChat: () => ({ peekHistory }) }),
+    });
+    mockOk('Late');
+    await assistantTurn('first', service);
+    await assistantTurn('second', service);
+    expect(tryGenerateSessionTitleMock).not.toHaveBeenCalled();
+    expect(peekHistory).toHaveBeenCalledOnce();
+  });
+
+  it('skips background auto-title once the session passes the opening 3 user turns', async () => {
+    mockOk('Late surprise title');
+    for (let i = 1; i <= 4; i++) {
+      chatRecordingService.recordUserMessage(`turn ${i}`);
+    }
+
+    await assistantTurn('turn 4 reply');
+
+    expect(tryGenerateSessionTitleMock).not.toHaveBeenCalled();
+    expect(chatRecordingService.getCurrentCustomTitle()).toBeUndefined();
+  });
+
+  it('skips background auto-title when resuming a compressed session with no custom title', async () => {
+    mockOk('Unexpected late title');
+    const { service: resumed } = resume({
+      conversation: {
+        sessionId: 'test-session-id',
+        projectHash: 'test-hash',
+        startTime: '2026-12-31T12:10:00.000Z',
+        lastUpdated: '2027-01-01T03:39:00.000Z',
+        messages: [
+          {
+            uuid: 'u1',
+            parentUuid: null,
+            sessionId: 'test-session-id',
+            timestamp: '2026-12-31T12:10:08.000Z',
+            type: 'user',
+            cwd: '/test/project',
+            version: '0.35.1',
+            message: { role: 'user', parts: [{ text: 'Original goal' }] },
+          },
+          {
+            uuid: 'c1',
+            parentUuid: 'u1',
+            sessionId: 'test-session-id',
+            timestamp: '2026-12-31T17:39:42.000Z',
+            type: 'system',
+            subtype: 'chat_compression',
+            cwd: '/test/project',
+            version: '0.35.1',
+            systemPayload: {
+              info: {
+                originalTokenCount: 10000,
+                newTokenCount: 1000,
+                compressionStatus: 1,
+              },
+              compressedHistory: [],
+            },
+          },
+        ],
+      },
+      filePath: '/test/project/.qwen/chats/test-session-id.jsonl',
+      lastCompletedUuid: 'c1',
+    });
+
+    resumed.recordUserMessage('proceed');
+    resumed.recordAssistantTurn({
+      model: 'qwen-plus',
+      message: [{ text: 'working on it' }],
+    });
+    await resumed.flush();
+
+    expect(tryGenerateSessionTitleMock).not.toHaveBeenCalled();
+  });
+
+  it('remembers compression from a projected restore even without summaryTurns', async () => {
+    const service = new ChatRecordingService(mockConfig, undefined, true);
+    service.activate(mockLease, undefined, undefined, {
+      lastCompletedUuid: 'compressed',
+      turnParentUuids: [null],
+      hasChatCompression: true,
+    });
+    mockOk('Late');
+    await assistantTurn('follow up', service);
+    expect(tryGenerateSessionTitleMock).not.toHaveBeenCalled();
+  });
+
+  it('skips background auto-title when resuming an uncompressed session past the opening window', async () => {
+    const messages = Array.from({ length: 5 }, (_, index) => ({
+      uuid: `u${index + 1}`,
+      parentUuid: index === 0 ? null : `u${index}`,
+      sessionId: 'test-session-id',
+      timestamp: `2026-12-31T12:1${index}:00.000Z`,
+      type: 'user',
+      cwd: '/test/project',
+      version: '0.35.1',
+      message: { role: 'user', parts: [{ text: `goal ${index + 1}` }] },
+    }));
+    const { service } = resume({
+      conversation: {
+        sessionId: 'test-session-id',
+        projectHash: 'test-hash',
+        startTime: '2026-12-31T12:10:00.000Z',
+        lastUpdated: '2027-01-01T03:39:00.000Z',
+        messages,
+      },
+      filePath: '/test/project/.qwen/chats/test-session-id.jsonl',
+      lastCompletedUuid: 'u5',
+    });
+    mockOk('Late uncompressed title');
+
+    await assistantTurn('late reply', service);
+
+    expect(tryGenerateSessionTitleMock).not.toHaveBeenCalled();
+  });
+
+  it('allows background auto-title once when an understood startup prefix has no compression', async () => {
+    const peekHistory = vi.fn().mockReturnValue([
+      { role: 'user', parts: [{ text: 'Resume the prior task' }] },
+      { role: 'model', parts: [{ text: 'Got it. Thanks for the context!' }] },
+    ]);
+    const { service } = resume(undefined, {
+      getLlmClient: () => ({ getChat: () => ({ peekHistory }) }),
+    });
+    mockOk('Opening title');
+
+    await assistantTurn('first useful reply', service);
+
+    expect(peekHistory).toHaveBeenCalledOnce();
+    expect(tryGenerateSessionTitleMock).toHaveBeenCalledOnce();
+  });
+
+  it('re-derives the compression latch after restoring a checkpoint before compression', async () => {
+    fastModelValue = undefined;
+    const args = { file_path: '/test/project/file.ts' };
+    chatRecordingService.recordUserMessage([{ text: 'opening prompt' }]);
+    chatRecordingService.recordAssistantTurn({
+      model: 'qwen-plus',
+      message: [{ functionCall: { id: 'call-a', name: 'edit', args } }],
+    });
+    chatRecordingService.recordToolResult(
+      [
+        {
+          functionResponse: {
+            id: 'call-a',
+            name: 'edit',
+            response: { output: 'old result' },
+          },
+        },
+      ],
+      { callId: 'call-a', status: 'success' },
+    );
+    chatRecordingService.recordChatCompression({
+      info: {
+        originalTokenCount: 10000,
+        newTokenCount: 1000,
+        compressionStatus: 1,
+      },
+      compressedHistory: [],
+    });
+    await chatRecordingService.flush();
+
+    await expect(
+      chatRecordingService.restoreToolBranch({
+        sessionId: 'test-session-id',
+        originalCallId: 'call-a',
+        name: 'edit',
+        args,
+        execution: { callId: 'physical-new-a', name: 'edit', args },
+        responseParts: [
+          {
+            functionResponse: {
+              id: 'physical-new-a',
+              name: 'edit',
+              response: { output: 'new result' },
+            },
+          },
+        ],
+        toolCallResult: {
+          callId: 'physical-new-a',
+          status: 'success',
+        },
+        truncatedCount: 2,
+        survivingFileHistorySnapshots: [],
+        isCurrent: () => true,
+      }),
+    ).resolves.toBe(true);
+
+    fastModelValue = 'qwen-turbo';
+    mockOk('Post-restore title');
+    await assistantTurn('after restore');
+
+    expect(tryGenerateSessionTitleMock).toHaveBeenCalledOnce();
   });
 });

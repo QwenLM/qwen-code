@@ -519,6 +519,15 @@ function isModPrompt(msg: Content, keys: ReadonlySet<string>): boolean {
   });
 }
 
+export function hasCompressedStartupPrefix(
+  history: readonly Content[],
+): boolean {
+  return (
+    getStartupContextLength(history, { includeCompressed: true }) >
+    getStartupContextLength(history, { includeCompressed: false })
+  );
+}
+
 /**
  * Strip tool calls, tool responses, and hidden reasoning from history; keep
  * only user prompts and the model's user-visible text. A single tool response
@@ -534,11 +543,12 @@ function filterToDialog(
   skipCompressedPrefix = false,
 ): Content[] {
   const out: Content[] = [];
-  for (const msg of history.slice(
-    getStartupContextLength(history, {
-      includeCompressed: skipCompressedPrefix,
-    }),
-  )) {
+  const startIdx = getStartupContextLength(history, {
+    includeCompressed: skipCompressedPrefix,
+  });
+  const skippedCompressed =
+    skipCompressedPrefix && hasCompressedStartupPrefix(history);
+  for (const msg of history.slice(startIdx)) {
     if (msg.role !== 'user' && msg.role !== 'model') continue;
     if (isApiHistoryDirectoryContext(msg)) continue;
     if (isModPrompt(msg, modPromptKeys)) continue;
@@ -561,6 +571,9 @@ function filterToDialog(
     }
     if (textParts.length === 0) continue;
     out.push({ role: msg.role, parts: textParts });
+  }
+  if (skippedCompressed && !out.some((msg) => msg.role === 'user')) {
+    return [];
   }
   return out;
 }

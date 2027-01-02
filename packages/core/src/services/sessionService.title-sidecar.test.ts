@@ -8,6 +8,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -137,6 +138,135 @@ describe('SessionService - title sidecar fallback', () => {
     expect(listed.items[0]!.customTitle).toBe('新名字');
   });
 
+  it('leaves legacy history recoverable when the first backfill cannot read the transcript', async () => {
+    writeHeadlessTranscript([
+      record('user', {
+        message: { role: 'user', parts: [{ text: 'Opening' }] },
+      }),
+      ...['A', 'B'].map((customTitle) =>
+        record('system', {
+          subtype: 'custom_title',
+          systemPayload: { customTitle, titleSource: 'manual' },
+        }),
+      ),
+    ]);
+    writeSessionTitleSidecar(sidecarPath, 'B', 'manual');
+    const fs = (await import('node:fs')).promises;
+    const open = fs.open.bind(fs);
+    const spy = vi
+      .spyOn(fs, 'open')
+      .mockImplementation(async (file, ...args) => {
+        if (file === transcriptPath)
+          throw Object.assign(new Error('read failed'), { code: 'EIO' });
+        return open(file, ...args);
+      });
+    try {
+      expect(await service.renameSession(SESSION_ID, 'C')).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+    const result = await service.getSessionTitleHistory(SESSION_ID);
+    expect(result?.current?.displayName).toBe('C');
+    expect(result?.history.map((h) => h.displayName)).toEqual([
+      'B',
+      'A',
+      'Opening',
+    ]);
+  });
+
+  it('uses the transcript source when the same title becomes manual', async () => {
+    writeHeadlessTranscript([
+      record('system', {
+        subtype: 'custom_title',
+        systemPayload: { customTitle: 'Same', titleSource: 'manual' },
+      }),
+    ]);
+    writeSessionTitleSidecar(sidecarPath, 'Opening', 'prompt');
+    writeSessionTitleSidecar(sidecarPath, 'Same', 'auto');
+    expect(await service.getSessionTitleHistory(SESSION_ID)).toMatchObject({
+      current: { displayName: 'Same', source: 'manual' },
+      history: [{ displayName: 'Opening' }],
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'ignores a symlinked history source',
+    async () => {
+      writeHeadlessTranscript([record('user')]);
+      const target = path.join(root, 'original.jsonl');
+      renameSync(transcriptPath, target);
+      symlinkSync(target, transcriptPath);
+      writeSessionTitleSidecar(sidecarPath, 'Old', 'manual');
+      expect(await service.getSessionTitleHistory(SESSION_ID)).toBeUndefined();
+    },
+  );
+
+  it.each([false, true])(
+    'reconciles a stale sidecar (history = %s)',
+    async (withHistory) => {
+      writeHeadlessTranscript([
+        record('system', {
+          subtype: 'custom_title',
+          systemPayload: { customTitle: 'New', titleSource: 'auto' },
+        }),
+      ]);
+      if (withHistory)
+        writeSessionTitleSidecar(sidecarPath, 'Opening', 'prompt');
+      writeSessionTitleSidecar(sidecarPath, 'Old', 'manual');
+      const result = await service.getSessionTitleHistory(SESSION_ID);
+      expect(result?.current).toMatchObject({
+        displayName: 'New',
+        source: 'auto',
+      });
+      expect(result?.history.map((h) => h.displayName)).toEqual(
+        withHistory ? ['Old', 'Opening'] : ['Old'],
+      );
+      await service.renameSession(SESSION_ID, 'Next');
+      expect(
+        (await service.getSessionTitleHistory(SESSION_ID))?.history.map(
+          (h) => h.displayName,
+        ),
+      ).toEqual(withHistory ? ['New', 'Old', 'Opening'] : ['New', 'Old']);
+    },
+  );
+
+  it.each([
+    { archived: false, sidecar: true },
+    { archived: true, sidecar: false },
+  ])(
+    'retains all legacy titles on first rename (%o)',
+    async ({ archived, sidecar }) => {
+      writeHeadlessTranscript([
+        record('system', { subtype: 'ui_telemetry' }),
+        record('user', {
+          message: { role: 'user', parts: [{ text: 'Opening' }] },
+        }),
+        ...['A', 'B'].map((customTitle) =>
+          record('system', {
+            subtype: 'custom_title',
+            systemPayload: { customTitle, titleSource: 'manual' },
+          }),
+        ),
+      ]);
+      if (sidecar) writeSessionTitleSidecar(sidecarPath, 'B', 'manual');
+      if (archived) await service.archiveSessions([SESSION_ID]);
+      const read = async () =>
+        (
+          await service.getSessionTitleHistory(SESSION_ID, { archived })
+        )?.history.map((h) => h.displayName);
+      expect(await read()).toEqual(['A', 'Opening']);
+      expect(
+        await service.renameSession(
+          SESSION_ID,
+          'C',
+          'manual',
+          archived ? 'archived' : 'active',
+        ),
+      ).toBe(true);
+      expect(await read()).toEqual(['B', 'A', 'Opening']);
+    },
+  );
+
   it('persists a rename made through the service fallback path', async () => {
     writeHeadlessTranscript([record('system', { subtype: 'ui_telemetry' })]);
 
@@ -245,10 +375,18 @@ describe('SessionService - title sidecar fallback', () => {
     }
   });
 
-  it('carries the source sidecar into a fork made without a title', async () => {
+  it('carries the source sidecar and its history into a fork made without a title', async () => {
     const headless = record('system', { subtype: 'ui_telemetry' });
     writeHeadlessTranscript([headless]);
-    writeSessionTitleSidecar(sidecarPath, '无头的源会话', 'manual');
+    writeSessionTitleSidecar(sidecarPath, 'Opening prompt', 'prompt', {
+      updatedAt: '2026-12-31T12:00:00.000Z',
+    });
+    writeSessionTitleSidecar(sidecarPath, 'Former title A', 'auto', {
+      updatedAt: '2027-01-01T03:00:00.000Z',
+    });
+    writeSessionTitleSidecar(sidecarPath, 'Current title C', 'manual', {
+      updatedAt: '2027-01-01T04:00:00.000Z',
+    });
     const forkId = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
 
     await service.forkSession(SESSION_ID, forkId);
@@ -257,7 +395,97 @@ describe('SessionService - title sidecar fallback', () => {
       readSessionTitleSidecar(
         sessionTitleSidecarPath(path.dirname(transcriptPath), forkId),
       ),
-    ).toMatchObject({ displayName: '无头的源会话', source: 'manual' });
+    ).toMatchObject({
+      displayName: 'Current title C',
+      source: 'manual',
+      history: [
+        expect.objectContaining({ displayName: 'Opening prompt' }),
+        expect.objectContaining({ displayName: 'Former title A' }),
+      ],
+    });
+    expect(
+      (await service.getSessionTitleHistory(forkId))?.history.map(
+        (entry) => entry.displayName,
+      ),
+    ).toEqual(['Former title A', 'Opening prompt']);
+  });
+
+  it('rejects title history when the transcript head session id does not match the filename', async () => {
+    writeFileSync(
+      transcriptPath,
+      `${JSON.stringify({
+        ...record('user', {
+          message: { role: 'user', parts: [{ text: 'Foreign' }] },
+        }),
+        sessionId: '22222222-2222-4222-8222-222222222222',
+      })}\n`,
+      'utf8',
+    );
+    writeSessionTitleSidecar(sidecarPath, 'Mismatched identity', 'manual');
+
+    expect(await service.getSessionTitleHistory(SESSION_ID)).toBeUndefined();
+  });
+
+  it('rejects title history when the transcript cwd belongs to another project', async () => {
+    writeFileSync(
+      transcriptPath,
+      `${JSON.stringify({
+        ...record('user', {
+          message: { role: 'user', parts: [{ text: 'Foreign project' }] },
+        }),
+        cwd: path.join(tmpdir(), 'qwen-other-project-for-title-history'),
+      })}\n`,
+      'utf8',
+    );
+    writeSessionTitleSidecar(sidecarPath, 'Foreign project title', 'manual');
+
+    expect(await service.getSessionTitleHistory(SESSION_ID)).toBeUndefined();
+  });
+
+  it('rejects title history when harness metadata disagrees with the requested id', async () => {
+    const harnessDir = service.getHarnessProjectDir();
+    mkdirSync(harnessDir, { recursive: true });
+    const wrongId = '33333333-3333-4333-8333-333333333333';
+    writeFileSync(
+      path.join(harnessDir, `${SESSION_ID}.jsonl`),
+      [
+        JSON.stringify({
+          type: 'user',
+          uuid: `${wrongId}-u1`,
+          parentUuid: null,
+          isSidechain: false,
+          userType: 'external',
+          cwd: root,
+          sessionId: wrongId,
+          version: '1.0.0',
+          timestamp: '2027-01-01T04:00:00.000Z',
+          message: { role: 'user', content: 'Harness prompt' },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          uuid: `${wrongId}-a1`,
+          parentUuid: `${wrongId}-u1`,
+          isSidechain: false,
+          userType: 'external',
+          cwd: root,
+          sessionId: wrongId,
+          version: '1.0.0',
+          timestamp: '2027-01-01T04:00:05.000Z',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Hi' }],
+          },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    writeSessionTitleSidecar(
+      sessionTitleSidecarPath(harnessDir, SESSION_ID),
+      'Mismatched harness title',
+      'manual',
+    );
+
+    expect(await service.getSessionTitleHistory(SESSION_ID)).toBeUndefined();
   });
 
   it('copies the source cwd marker into a fork', async () => {
@@ -532,5 +760,107 @@ describe('SessionService - title sidecar fallback', () => {
     const rowA = intact.items.find((i) => i.sessionId === SESSION_ID);
     expect(rowA?.customTitle).toBe('User Title');
     expect(intact.retryFilenames).toBeUndefined();
+  });
+
+  it('returns sidecar title history newest-first, supports archived sessions, and reconstructs legacy transcripts', async () => {
+    writeHeadlessTranscript([
+      record('user', {
+        timestamp: '2026-12-31T12:00:00.000Z',
+        message: { role: 'user', parts: [{ text: 'First Prompt Fallback' }] },
+      }),
+    ]);
+
+    const legacyId = '11111111-1111-4111-8111-111111111111';
+    const legacyPath = path.join(
+      path.dirname(transcriptPath),
+      `${legacyId}.jsonl`,
+    );
+    writeFileSync(
+      legacyPath,
+      [
+        JSON.stringify({
+          uuid: 'u1',
+          parentUuid: null,
+          sessionId: legacyId,
+          timestamp: '2026-12-31T12:10:08.000Z',
+          type: 'user',
+          cwd: root,
+          version: '0.35.1',
+          message: {
+            role: 'user',
+            parts: [{ text: 'Original Local Managed Dogfooding Goal' }],
+          },
+        }),
+        JSON.stringify({
+          uuid: 't1',
+          parentUuid: 'u1',
+          sessionId: legacyId,
+          timestamp: '2027-01-01T03:39:36.000Z',
+          type: 'system',
+          subtype: 'custom_title',
+          cwd: root,
+          version: '0.35.1',
+          systemPayload: {
+            customTitle: 'Auto Renamed Title',
+            titleSource: 'auto',
+          },
+        }),
+      ].join('\n') + '\n',
+    );
+    // Legacy `.title.json` without `history` field.
+    writeFileSync(
+      sessionTitleSidecarPath(path.dirname(transcriptPath), legacyId),
+      JSON.stringify({
+        version: 1,
+        displayName: 'Auto Renamed Title',
+        source: 'auto',
+        updatedAt: '2027-01-01T03:39:36.000Z',
+      }),
+    );
+
+    const legacyHistory = await service.getSessionTitleHistory(legacyId);
+    expect(legacyHistory).toEqual({
+      current: {
+        displayName: 'Auto Renamed Title',
+        source: 'auto',
+        updatedAt: '2027-01-01T03:39:36.000Z',
+      },
+      history: [
+        {
+          displayName: 'Original Local Managed Dogfooding Goal',
+          source: 'prompt',
+          updatedAt: '2026-12-31T12:10:08.000Z',
+        },
+      ],
+    });
+
+    // Renaming via SessionService appends previous title into `.title.json` history.
+    await service.renameSession(SESSION_ID, 'First Manual Name');
+    await service.renameSession(SESSION_ID, 'Second Manual Name');
+    const activeHistory = await service.getSessionTitleHistory(SESSION_ID);
+    expect(activeHistory?.current?.displayName).toBe('Second Manual Name');
+    expect(activeHistory?.history.map((e) => e.displayName)).toEqual([
+      'First Manual Name',
+      'First Prompt Fallback',
+    ]);
+
+    // Searching by a former title matches even though the string is absent from message bodies.
+    const search = await service.searchSessionContent('First Manual Name');
+    const hit = search.hits.find((h) => h.sessionId === SESSION_ID);
+    expect(hit).toBeDefined();
+    expect(hit?.matchField).toBe('title_history');
+    expect(hit?.snippet).toContain('First Manual Name');
+
+    // Archiving carries title history into archived lookup.
+    await service.archiveSessions([SESSION_ID]);
+    expect(await service.getSessionTitleHistory(SESSION_ID)).toBeUndefined();
+    const archivedHistory = await service.getSessionTitleHistory(SESSION_ID, {
+      archived: true,
+    });
+    expect(archivedHistory?.current?.displayName).toBe('Second Manual Name');
+    expect(archivedHistory?.history.map((e) => e.displayName)).toEqual([
+      'First Manual Name',
+      'First Prompt Fallback',
+    ]);
   });
 });

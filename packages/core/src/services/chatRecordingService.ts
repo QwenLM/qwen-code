@@ -118,7 +118,16 @@ export {
   type TurnResultRecordPayload,
 };
 import type { AttributionSnapshot } from './commitAttribution.js';
-import { modPromptTitleKey, tryGenerateSessionTitle } from './sessionTitle.js';
+import {
+  hasCompressedStartupPrefix,
+  modPromptTitleKey,
+  tryGenerateSessionTitle,
+} from './sessionTitle.js';
+import {
+  appendRecordedCustomTitle,
+  prepareTitleTimelineForRename,
+  writeRecordedTitleSidecarSafe,
+} from './chat-recording-title-sidecar.js';
 import {
   firstPromptLabelText,
   readSessionTitleSidecar,
@@ -271,6 +280,7 @@ const debugLogger = createDebugLogger('CHAT_RECORDING');
  * retrying across turns.
  */
 const AUTO_TITLE_ATTEMPT_CAP = 3;
+const AUTO_TITLE_MAX_OPENING_USER_TURNS = 3;
 export const MAX_TITLE_USER_DISPLAY_TEXTS = 20;
 const SESSION_FILE_DIFF_AGGREGATE_CHAR_LIMIT = 100_000;
 const SESSION_FILE_DIFF_CHAR_LIMIT = 50_000;
@@ -1065,7 +1075,7 @@ export type ChatRecordingFailureListener = (
 interface StrictRecordAppendOptions {
   updateActiveTail?: boolean;
   expectedBranchGeneration?: number;
-  afterWrite?: (legacyConversationFile?: string) => void;
+  afterWrite?: (legacyConversationFile?: string) => void | Promise<void>;
   projectPromptTitle?: boolean;
   telemetrySidecar?: boolean;
 }
@@ -1089,6 +1099,7 @@ export interface BranchCheckpointCursor {
 
 export interface ChatRecordingRestoreState extends TelemetryDeletionIds {
   summaryTurns?: number[];
+  hasChatCompression?: boolean;
   lastCompletedUuid: string;
   turnParentUuids: Array<string | null>;
   turnPromptIds?: Array<string | undefined>;
@@ -1251,6 +1262,7 @@ export class ChatRecordingService {
    * there, so a later prompt must not become its label.
    */
   private firstPromptUnknown = false;
+  private hasChatCompression = false;
   // The Mods' prompts as the model read them, which a title drawn from the
   // conversation leaves out, as the projection does.
   private readonly modPromptKeysForTitle = new Set<string>();
@@ -2226,29 +2238,6 @@ export class ChatRecordingService {
     }
   }
 
-  /**
-   * Keeps the session list label independent of the transcript's head. A
-   * transcript can be rebuilt without its first records (the writer recreates
-   * a missing file on the next append), and the list otherwise degrades to a
-   * bare session id. Managed logs own their metadata and are skipped.
-   */
-  private persistListTitle(
-    displayName: string,
-    source: 'manual' | 'auto' | 'prompt',
-    legacyConversationFile?: string,
-  ): void {
-    if (this.managedSink) return;
-    try {
-      writeSessionTitleSidecar(
-        this.titleSidecarPath(legacyConversationFile),
-        displayName,
-        source,
-      );
-    } catch {
-      // Best-effort: a missing sidecar must never fail a rename.
-    }
-  }
-
   private preparePromptTitleProjection(
     record: ChatRecord,
     legacyConversationFile?: string,
@@ -2382,7 +2371,9 @@ export class ChatRecordingService {
       if (existing?.source === source && existing.displayName === customTitle) {
         return;
       }
-      writeSessionTitleSidecar(sidecarPath, customTitle, source);
+      // A resume projection does not carry the full title timeline. Keep
+      // legacy history reconstructible until the first durable rename.
+      if (!existing) writeSessionTitleSidecar(sidecarPath, customTitle, source);
       return;
     }
     // An explicit name already on disk outranks a prompt-derived guess.
@@ -2429,6 +2420,7 @@ export class ChatRecordingService {
     this.userDisplayTextsForTitle.length = 0;
     this.modPromptKeysForTitle.clear();
     this.firstPromptUnknown = false;
+    this.hasChatCompression = false;
     if (!sessionData) {
       this.prefixUuidBloom = createPromptUuidBloom(1024);
       this.prefixUuidBloomPath = undefined;
@@ -2445,11 +2437,10 @@ export class ChatRecordingService {
     for (const record of sessionData.conversation.messages) {
       if (record.type === 'user' && record.subtype === undefined) {
         this.trackTitleText(record);
-        if (firstPromptText === undefined) {
-          firstPromptText = firstPromptLabelText(record).trim() || undefined;
-        }
+        firstPromptText ??= firstPromptLabelText(record).trim() || undefined;
       }
       if (record.type !== 'system') continue;
+      if (record.subtype === 'chat_compression') this.hasChatCompression = true;
       if (record.subtype === 'custom_title') {
         const payload = record.systemPayload as
           | CustomTitleRecordPayload
@@ -2531,6 +2522,8 @@ export class ChatRecordingService {
     // the first prompt (if any) predates this recorder. No record stream is
     // carried here, so the seed cannot recover it.
     this.firstPromptUnknown = true;
+    this.hasChatCompression =
+      state.hasChatCompression ?? (state.summaryTurns?.length ?? 0) > 0;
     this.clearPrefixUuidBloom();
     this.lastRecordUuid = state.lastCompletedUuid;
     this.lastPersistedRecordUuid = state.lastCompletedUuid;
@@ -2816,7 +2809,7 @@ export class ChatRecordingService {
               );
               lock.assertHeld();
             }
-            afterWrite?.(legacyConversationFile);
+            if (afterWrite) await afterWrite(legacyConversationFile);
           } finally {
             await lock.release();
           }
@@ -2832,7 +2825,7 @@ export class ChatRecordingService {
               updateActiveTail,
             );
           }
-          afterWrite?.();
+          if (afterWrite) await afterWrite();
         }
         if (updateActiveTail) {
           this.lastPersistedRecordUuid = record.uuid;
@@ -4356,6 +4349,8 @@ export class ChatRecordingService {
     if (this.writeFailure) return;
     if (this.pendingExplicitTitleWrites > 0) return;
     if (this.autoTitleController) return;
+    if (this.hasChatCompression) return;
+    if (this.turnParentUuids.length > AUTO_TITLE_MAX_OPENING_USER_TURNS) return;
     if (this.autoTitleAttempts >= AUTO_TITLE_ATTEMPT_CAP) return;
     // Opt-out env var — lets users silence auto-titling without having to
     // unset their fast model (which would break `/rename --auto`, recap,
@@ -4374,6 +4369,11 @@ export class ChatRecordingService {
       return;
     }
     if (!this.config.getFastModel()) return;
+    const history = this.config.getLlmClient?.()?.getChat?.()?.peekHistory?.();
+    if (history && hasCompressedStartupPrefix(history)) {
+      this.hasChatCompression = true;
+      return;
+    }
 
     this.autoTitleAttempts++;
     const controller = new AbortController();
@@ -4648,6 +4648,9 @@ export class ChatRecordingService {
       this.turnPromptIds = turns.turnPromptIds;
       this.rejectedIds = rejected.fromRecords(records);
       this.turnDaemonPromptIds = turns.turnDaemonPromptIds;
+      this.hasChatCompression = records.some(
+        (record) => record.subtype === 'chat_compression',
+      );
       this.pendingHookTurnParents.clear();
       this.userDisplayTextsForTitle.length = 0;
       this.modPromptKeysForTitle.clear();
@@ -4890,6 +4893,7 @@ export class ChatRecordingService {
    */
   recordChatCompression(payload: ChatCompressionRecordPayload): void {
     try {
+      this.hasChatCompression = true;
       this.rejectedIds?.clear();
       // The in-memory branch stays authoritative: callers borrow this method on
       // recorder-shaped objects that carry no idle-trim state. The tracked
@@ -5420,19 +5424,42 @@ export class ChatRecordingService {
     this.pendingTitleWrites++;
     let persisted = false;
     try {
-      const record: ChatRecord = {
+      const record = {
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'custom_title',
         systemPayload: { customTitle, titleSource },
-      };
+      } satisfies ChatRecord;
 
       // A Managed log keeps a title as metadata that its projection does not
       // replay, so the title must not become the parent of the next record.
-      await this.appendRecordStrict(record, {
-        updateActiveTail: !this.managedSink,
-        afterWrite: (filePath) =>
-          this.persistListTitle(customTitle, titleSource, filePath),
+      await appendRecordedCustomTitle({
+        topologyFenceActive: Boolean(this.topologyFence),
+        append: (afterWrite) =>
+          this.appendRecordStrict(record, {
+            updateActiveTail: !this.managedSink,
+            afterWrite,
+          }),
+        prepareTimeline: (waitForQueue) =>
+          prepareTitleTimelineForRename(
+            this.managedSink !== undefined,
+            this.writerLeaseRequired,
+            () => this.ensureConversationFile(),
+            this.binding?.lease.transcriptPath,
+            (filePath) => this.titleSidecarPath(filePath),
+            this.currentCustomTitle,
+            this.currentTitleSource,
+            waitForQueue ? this.operationTail : undefined,
+          ),
+        writeSidecar: (filePath, timeline) =>
+          writeRecordedTitleSidecarSafe(
+            this.managedSink !== undefined,
+            this.titleSidecarPath(
+              filePath ?? this.binding?.lease.transcriptPath,
+            ),
+            record,
+            timeline,
+          ),
       });
       this.currentCustomTitle = customTitle;
       this.currentTitleSource = titleSource;

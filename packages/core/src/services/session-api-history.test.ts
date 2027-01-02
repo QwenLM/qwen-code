@@ -78,6 +78,14 @@ describe('compressed recovery boundaries', () => {
     parts: [{ text }],
   });
 
+  it('reports a compression checkpoint even when it carries no summaryTurns', () => {
+    const accumulator = new SessionApiHistoryAccumulator();
+    accumulator.add(checkpoint([pending('compressed summary')]));
+    expect(accumulator.getSummaryTurnState()).toEqual({
+      hasChatCompression: true,
+    });
+  });
+
   it('replays microcompaction without replacing pending records or duplicate media', () => {
     const attachment = { inlineData: { mimeType: 'image/png', data: 'YQ==' } };
     const toolResult = (id: string): Content => ({

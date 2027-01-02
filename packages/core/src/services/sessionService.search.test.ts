@@ -25,6 +25,7 @@ import {
   it,
   vi,
 } from 'vitest';
+import { writeSessionTitleSidecar } from './session-title-sidecar.js';
 import { SessionService } from './sessionService.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import { wrapUserPromptSubmitContext } from '../utils/transcript-records.js';
@@ -340,6 +341,179 @@ describe.each(SEARCH_MODES)(
       await expect(search('needle')).resolves.toEqual([]);
       expect(spawnCount).toBe(mode.expectRustOnSmallFixture ? 1 : 0);
     });
+
+    function setFormerTitle(id: string) {
+      const file = sessionFilePath(id).replace(/\.jsonl$/, '.title.json');
+      writeSessionTitleSidecar(file, 'former needle', 'manual');
+      writeSessionTitleSidecar(file, 'current', 'manual');
+    }
+
+    it('ranks and caps streamed title and body matches together', async () => {
+      writeUser(SESSION_A, 'a', 'needle', new Date('2026-08-03'));
+      writeUser(SESSION_B, 'b', 'other', new Date('2026-08-02'));
+      setFormerTitle(SESSION_B);
+      for (const options of [{}, { maxResults: 1 }, { maxFiles: 1 }]) {
+        const streamed: string[] = [];
+        const { hits, truncated } = await service.searchSessionContent(
+          'needle',
+          {
+            ...options,
+            onHit: (hit) => streamed.push(hit.sessionId),
+          },
+        );
+        const expected =
+          options.maxResults || options.maxFiles
+            ? [SESSION_A]
+            : [SESSION_A, SESSION_B];
+        expect(idsOf(hits)).toEqual(expected);
+        expect(streamed).toEqual(expected);
+        expect(!!truncated).toBe(expected.length === 1);
+      }
+    });
+
+    it('opens only eligible title files asynchronously', async () => {
+      writeUser(SESSION_A, 'a', 'other', new Date('2026-08-03'));
+      writeUser(SESSION_B, 'b', 'other', new Date('2026-08-02'));
+      setFormerTitle(SESSION_A);
+      setFormerTitle(SESSION_B);
+      const syncOpen = vi.spyOn(fs, 'openSync');
+      const asyncOpen = vi.spyOn(fs.promises, 'open');
+      try {
+        expect(idsOf(await search('former', { maxFiles: 1 }))).toEqual([
+          SESSION_A,
+        ]);
+        expect(
+          syncOpen.mock.calls.some(([p]) => String(p).endsWith('.title.json')),
+        ).toBe(false);
+        expect(
+          asyncOpen.mock.calls
+            .map(([p]) => path.basename(String(p)))
+            .filter((p) => p.endsWith('.title.json')),
+        ).toEqual([SESSION_A + '.title.json']);
+      } finally {
+        syncOpen.mockRestore();
+        asyncOpen.mockRestore();
+      }
+    });
+
+    it('only stats sidecar owners in the native title pre-pass', async () => {
+      for (let i = 0; i < 50; i++) {
+        const id = `550e8400-e29b-41d4-a716-${String(200000000000 + i).slice(-12)}`;
+        writeUser(id, 'u', 'other', new Date('2026-08-01T00:00:00Z'));
+      }
+      writeUser(SESSION_A, 'a', 'other', new Date('2026-08-03T00:00:00Z'));
+      setFormerTitle(SESSION_A);
+      const lstatSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        expect(idsOf(await search('former'))).toEqual([SESSION_A]);
+        const jsonlStats = lstatSpy.mock.calls.filter(([p]) =>
+          String(p).endsWith('.jsonl'),
+        ).length;
+        if (mode.expectRustOnLargeDir) {
+          expect(jsonlStats).toBe(1);
+        }
+      } finally {
+        lstatSpy.mockRestore();
+      }
+    });
+
+    it('reconstructs legacy sidecar history for former-title search without a stored history array', async () => {
+      writeSession(SESSION_A, [
+        userText(SESSION_A, 'a1', 'body only prompt'),
+        recordFor(SESSION_A, {
+          uuid: 't1',
+          type: 'system',
+          subtype: 'custom_title',
+          systemPayload: {
+            customTitle: 'legacy unique former',
+            titleSource: 'auto',
+          },
+        } as Partial<ChatRecord> & { uuid: string }),
+        recordFor(SESSION_A, {
+          uuid: 't2',
+          type: 'system',
+          subtype: 'custom_title',
+          systemPayload: {
+            customTitle: 'Legacy current title',
+            titleSource: 'manual',
+          },
+        } as Partial<ChatRecord> & { uuid: string }),
+      ]);
+      const sidecarFile = sessionFilePath(SESSION_A).replace(
+        /\.jsonl$/,
+        '.title.json',
+      );
+      fs.writeFileSync(
+        sidecarFile,
+        JSON.stringify({
+          version: 1,
+          displayName: 'Legacy current title',
+          source: 'manual',
+          updatedAt: '2027-01-01T05:00:00.000Z',
+        }),
+      );
+
+      const hits = await search('legacy unique former');
+      expect(hits).toEqual([
+        {
+          sessionId: SESSION_A,
+          snippet: 'legacy unique former',
+          matchField: 'title_history',
+        },
+      ]);
+    });
+
+    it('confirms a title hit on a long first record and deduplicates the body', async () => {
+      writeUser(SESSION_A, 'a', 'needle ' + 'x'.repeat(20000));
+      setFormerTitle(SESSION_A);
+      expect(await search('needle')).toEqual([
+        {
+          sessionId: SESSION_A,
+          snippet: 'former needle',
+          matchField: 'title_history',
+        },
+      ]);
+      expect(await search('former')).toHaveLength(1);
+      expect(
+        await search('former', { includeSession: async () => false }),
+      ).toEqual([]);
+    });
+
+    it('excludes foreign sessions and mismatched transcript identities from title hits', async () => {
+      writeSession(SESSION_A, [
+        {
+          ...userText(SESSION_A, 'a', 'other'),
+          cwd: path.join(cwd, 'foreign'),
+        },
+      ]);
+      writeSession(SESSION_B, [userText(SESSION_C, 'b', 'other')]);
+      setFormerTitle(SESSION_A);
+      setFormerTitle(SESSION_B);
+      expect(await search('former')).toEqual([]);
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'skips unreadable or symlinked transcripts without losing other hits',
+      async () => {
+        writeUser(SESSION_A, 'a', 'needle');
+        writeUser(SESSION_B, 'b', 'other');
+        fs.symlinkSync(sessionFilePath(SESSION_A), sessionFilePath(SESSION_C));
+        setFormerTitle(SESSION_B);
+        setFormerTitle(SESSION_C);
+        fs.chmodSync(sessionFilePath(SESSION_B), 0);
+        try {
+          if (process.getuid?.() !== 0)
+            expect(idsOf(await search('needle'))).toEqual([SESSION_A]);
+          expect(
+            await search('former', {
+              includeSession: async (id) => id !== SESSION_B,
+            }),
+          ).toEqual([]);
+        } finally {
+          fs.chmodSync(sessionFilePath(SESSION_B), 0o600);
+        }
+      },
+    );
 
     it('orders hits by recency and honors maxResults', async () => {
       writeUser(SESSION_A, 'a1', 'needle', new Date('2026-08-01T00:00:00Z'));

@@ -252,6 +252,7 @@ export {
 import {
   firstPromptLabelText,
   moveSessionTitleSidecar,
+  readTitleTimelineIfNeeded,
   readSessionTitleSidecar,
   readSessionTitleSidecarAsync,
   removeSessionTitleSidecar,
@@ -259,8 +260,10 @@ import {
   sessionTitleSidecarPath,
   truncateTitleForList,
   writeSessionTitleSidecar,
+  type SessionTitleHistoryResult,
   type SessionTitleSidecar,
 } from './session-title-sidecar.js';
+import { readSessionTitleHistoryForFile } from './session-title-history.js';
 import {
   moveSessionBranchSidecar,
   removeSessionBranchSidecar,
@@ -2716,6 +2719,23 @@ export class SessionService {
       return harnessSvc.getTitleInfo(filePath).info;
     }
     return this.readSessionTitleInfoWithSidecar(sessionId, filePath, 'active');
+  }
+
+  async getSessionTitleHistory(
+    sessionId: string,
+    options?: { archived?: boolean; signal?: AbortSignal },
+  ): Promise<SessionTitleHistoryResult | undefined> {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
+    const state = options?.archived ? 'archived' : 'active';
+    return readSessionTitleHistoryForFile({
+      sessionId,
+      ...this.resolveReadSessionFilePath(sessionId, state),
+      sidecarPath: this.sourceSidecarPath(
+        this.getSessionTitleSidecarPathForState(sessionId, state),
+      ),
+      belongsToProject: this.harnessHost().belongsToProject,
+      signal: options?.signal,
+    });
   }
 
   /**
@@ -6511,6 +6531,13 @@ export class SessionService {
     // Web Shell or the VS Code extension). Callers pass `titleSource='auto'`
     // only when the title came from the auto-generator; defaults to
     // 'manual' for explicit user renames.
+    const sidecarPath = this.sourceSidecarPath(
+      sessionTitleSidecarPath(path.dirname(filePath), sessionId),
+    );
+    const timeline = await readTitleTimelineIfNeeded(
+      filePath,
+      readSessionTitleSidecar(sidecarPath),
+    );
     const titleRecord: ChatRecord = {
       uuid: randomUUID(),
       parentUuid: lastUuid,
@@ -6526,13 +6553,11 @@ export class SessionService {
       jsonl.writeLineSync(filePath, titleRecord);
       // This fallback path has no live recording service to mirror the write
       // into the list-label sidecar, so persist it here as well.
-      writeSessionTitleSidecar(
-        this.sourceSidecarPath(
-          sessionTitleSidecarPath(path.dirname(filePath), sessionId),
-        ),
-        title,
-        titleSource,
-      );
+      if (!timeline) return;
+      writeSessionTitleSidecar(sidecarPath, title, titleSource, {
+        timeline,
+        updatedAt: titleRecord.timestamp,
+      });
     };
   }
 
@@ -7001,6 +7026,7 @@ export class SessionService {
             sessionTitleSidecarPath(chatsDir, newSessionId),
             sourceTitle.displayName,
             sourceTitle.source,
+            { timeline: sourceTitle.history ?? [] },
           )
         ) {
           this.warn(

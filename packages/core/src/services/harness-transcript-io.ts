@@ -17,6 +17,11 @@ import {
   type TranscriptFormat,
 } from '@qwen-code/acp-protocol/transcript/index.js';
 import type { ChatRecord, TitleSource } from './chatRecordingService.js';
+import {
+  appendHarnessTitleLine,
+  resolveHarnessTitleHistory,
+  type SessionTitleHistoryEntry,
+} from './session-title-sidecar.js';
 import { openSyncNoFollow } from '../utils/no-follow-open.js';
 import { LITE_READ_BUF_SIZE } from '../utils/sessionStorageUtils.js';
 import { openRegularTranscriptFileWithStat } from './session-transcript-prefix-hash.js';
@@ -41,6 +46,7 @@ export interface HarnessTranscriptHeadMeta {
 export interface HarnessTranscriptFullRead {
   readonly records: ChatRecord[];
   readonly metadata: ProjectedHarnessMetadata;
+  readonly titleHistory?: SessionTitleHistoryEntry[];
   readonly complete: boolean;
   readonly stats: fs.Stats;
 }
@@ -675,6 +681,7 @@ export async function readHarnessTranscriptFullAsync(
   options: {
     fallbackSessionId?: string;
     fallbackCwd?: string;
+    includeTitles?: boolean;
     snapshotSize?: number;
     maxBytes?: number;
     maxLineBytes?: number;
@@ -798,7 +805,18 @@ export async function readHarnessTranscriptFullAsync(
       fallbackTimestampIso: new Date(stats.mtimeMs).toISOString(),
     });
 
+    const titles: SessionTitleHistoryEntry[] = [];
+    if (options.includeTitles && projected.metadata.title) {
+      for (const [line] of fullText.matchAll(/[^\n]+/g))
+        appendHarnessTitleLine(titles, line, filePath);
+    }
     return {
+      ...(titles.length
+        ? {
+            titleHistory: resolveHarnessTitleHistory(projected.metadata, titles)
+              .history,
+          }
+        : {}),
       records: projected.records as unknown as ChatRecord[],
       metadata: projected.metadata,
       complete: projected.complete,
