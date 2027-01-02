@@ -1396,19 +1396,31 @@ function upsertToolBlock(
             pendingKey,
           );
           if (cappedName) {
-            if (segmentedNameKeys.length === 0) {
-              const segmentedApprovalKeys = segmentedPendingKeys(
-                state.pendingAutoApprovalByCallId,
-                pendingKey,
-              );
-              if (segmentedApprovalKeys.length === 1) {
+            const segmentedApprovalKeys = segmentedPendingKeys(
+              state.pendingAutoApprovalByCallId,
+              pendingKey,
+            );
+            const matchingApprovalKey = incomingApproval
+              ? segmentedApprovalKeys.find(
+                  (key) =>
+                    state.pendingAutoApprovalByCallId[key]?.id ===
+                    incomingApproval.id,
+                )
+              : undefined;
+            if (matchingApprovalKey !== undefined) {
+              rememberPendingToolName(state, matchingApprovalKey, cappedName);
+            } else if (segmentedNameKeys.length === 0) {
+              if (segmentedApprovalKeys.length === 0) {
+                rememberPendingToolName(state, pendingKey, cappedName);
+              } else if (
+                incomingApproval === undefined &&
+                segmentedApprovalKeys.length === 1
+              ) {
                 rememberPendingToolName(
                   state,
                   segmentedApprovalKeys[0]!,
                   cappedName,
                 );
-              } else if (segmentedApprovalKeys.length === 0) {
-                rememberPendingToolName(state, pendingKey, cappedName);
               }
             }
           }

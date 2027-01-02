@@ -145,12 +145,37 @@ describe('ToolMessage autoApproval (Ink parity)', () => {
       contentWidth: 80,
       availableTerminalHeight: 9,
       limitResultToBudget: true,
+      autoApproval: {
+        id: 'newline-review',
+        source: 'classifier',
+        result: 'approved',
+        stages: [],
+      },
     });
     const frame = lastFrame() ?? '';
     expect(frame).toContain('alpha');
     expect(frame).toContain('beta');
     expect(frame).toContain('gamma');
     expect(frame).not.toContain('lines hidden');
+    unmount();
+  });
+
+  it('preserves trailing-newline rows for cards without autoApproval', () => {
+    const { lastFrame, unmount } = renderToolMessage({
+      callId: 'call-non-auto-newline',
+      name: 'some-other-tool',
+      description: 'run',
+      resultDisplay: 'alpha\nbeta\ngamma\n',
+      status: ToolCallStatus.Success,
+      confirmationDetails: undefined,
+      contentWidth: 80,
+      availableTerminalHeight: 9,
+      limitResultToBudget: true,
+    });
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('first 2 lines hidden');
+    expect(frame).toContain('gamma');
+    expect(frame).not.toContain('alpha');
     unmount();
   });
 
@@ -170,6 +195,12 @@ describe('ToolMessage autoApproval (Ink parity)', () => {
         contentWidth: 80,
         availableTerminalHeight: 3,
         limitResultToBudget: true,
+        autoApproval: {
+          id: 'multi-newline-review',
+          source: 'classifier',
+          result: 'approved',
+          stages: [],
+        },
       });
       const frame = lastFrame() ?? '';
       expect(frame).toContain('gamma');
@@ -245,6 +276,31 @@ describe('ToolMessage autoApproval (Ink parity)', () => {
       .filter((line) => line.includes('Auto · approved'));
     expect(autoLines).toHaveLength(1);
     expect(autoLines[0]).toMatch(/…$/);
+    unmount();
+  });
+
+  it('matches OpenTUI visible and hidden rows for trailing-newline Auto output', () => {
+    const output = `${Array.from({ length: 100 }, (_, i) => `line-${i + 1}`).join('\n')}\n`;
+    const { lastFrame, unmount } = renderToolMessage({
+      callId: 'call-parity-newline',
+      name: 'run_shell_command',
+      description: 'run',
+      resultDisplay: output,
+      status: ToolCallStatus.Success,
+      confirmationDetails: undefined,
+      contentWidth: 80,
+      availableTerminalHeight: 106,
+      autoApproval: {
+        id: 'parity-review',
+        source: 'classifier',
+        result: 'approved',
+        stages: [],
+      },
+    });
+    const frame = lastFrame() ?? '';
+    expect(frame).not.toContain('lines hidden');
+    expect(frame).toContain('line-1');
+    expect(frame).toContain('line-100');
     unmount();
   });
 

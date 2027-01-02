@@ -8,6 +8,7 @@
     "types": ["node", "vitest/globals"],
     "paths": {
       "@qwen-code/acp-protocol/*": ["../acp-protocol/src/*"],
+      "@qwen-code/channel-base/*": ["../channels/base/src/*"],
       "@qwen-code/qwen-code-core": ["../core/src/index.ts"],
       "@qwen-code/qwen-code-core/subSessionConstants": [
         "../core/src/tools/sub-session-constants.ts"
@@ -27,5 +28,9 @@
   },
   "include": ["src/**/*.ts"],
   "exclude": ["node_modules", "dist"],
-  "references": [{ "path": "../acp-protocol" }, { "path": "../core" }]
+  "references": [
+    { "path": "../acp-protocol" },
+    { "path": "../channels/base" },
+    { "path": "../core" }
+  ]
 }

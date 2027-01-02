@@ -287,6 +287,84 @@ describe('runManagedBuild caching and failure recovery', () => {
     ).toBe(true);
   });
 
+  it('rebuilds the SDK and web-shell when channels/base dist changes', () => {
+    writeText(
+      tmp,
+      'packages/channels/base/dist/metadata-only-tool-frame.js',
+      'export const x = 1;\n',
+    );
+    const settled = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-bundle'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: settled.runCommand,
+      log: () => {},
+    });
+    writeText(
+      tmp,
+      'packages/channels/base/dist/metadata-only-tool-frame.js',
+      'export const x = 2;\n',
+    );
+    const edited = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-bundle'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: edited.runCommand,
+      log: () => {},
+    });
+    expect(
+      edited.calls.some(
+        (c) => c.command === 'corepack' && c.args.includes('@qwen-code/sdk'),
+      ),
+    ).toBe(true);
+    expect(
+      edited.calls.some(
+        (c) =>
+          c.command === 'corepack' && c.args.includes('@qwen-code/web-shell'),
+      ),
+    ).toBe(true);
+  });
+
+  it('rebuilds channel-base outputs when their dist directory is removed', () => {
+    const settled = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-bundle'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: settled.runCommand,
+      log: () => {},
+    });
+    rmSync(path.join(tmp, 'packages/channels/base/dist'), {
+      recursive: true,
+      force: true,
+    });
+    const repaired = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-bundle'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: repaired.runCommand,
+      log: () => {},
+    });
+    expect(
+      repaired.calls.some(
+        (c) =>
+          c.command === 'corepack' && c.args.includes('@qwen-code/acp-bridge'),
+      ),
+    ).toBe(true);
+    expect(
+      readFileSync(
+        path.join(
+          tmp,
+          'packages/channels/base/dist/metadata-only-tool-frame.js',
+        ),
+        'utf8',
+      ),
+    ).toContain('isMetadataOnlyToolFrame');
+  });
+
   it('tracks OpenAPI generator, shared sdk-protocol types, docs/users, and --no-web web-shell payload', () => {
     const settled = createFakeCommandRunner(tmp, m2Repo);
     runManagedBuild(['--managed', '--no-java', '--no-web'], {

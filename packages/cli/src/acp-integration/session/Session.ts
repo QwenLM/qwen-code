@@ -374,6 +374,7 @@ import { applyPermissionRequestHookUpdates } from '@qwen-code/qwen-code-core/cor
 import {
   canUsePortableApproval,
   getToolApprovalMode,
+  isAutoApprovalMode,
   isAutoEditApproved,
 } from '@qwen-code/qwen-code-core/core/permissionFlow.js';
 import { NOT_CURRENTLY_GENERATING_CANCEL_MESSAGE } from '@qwen-code/acp-bridge/bridgeErrors';
@@ -15567,6 +15568,8 @@ export class Session implements SessionContext {
               },
             );
           }
+          const isAutoReplacement = (flow: PermissionFlowResult) =>
+            isAutoApprovalMode(this.config, policyToolName, flow);
 
           let planShellAmbientWorkingDirectory: string | undefined;
           if (isPlanShellCall) {
@@ -16222,7 +16225,7 @@ export class Session implements SessionContext {
                         return replacementFlowCancellation;
                       }
                       if (replacementFlow.finalPermission === 'deny') {
-                        if (this.config.getApprovalMode() === ApprovalMode.AUTO)
+                        if (isAutoReplacement(replacementFlow))
                           newAutoReview().policy('blocked');
                         return reject(
                           replacementFlow.denyMessage ??
@@ -16423,11 +16426,10 @@ export class Session implements SessionContext {
                         return hookConfirmationCancellation;
                       }
                       if (pendingReplacementReview) {
-                        pendingReplacementReview.review.finish(
-                          pendingReplacementReview.decision,
-                          pendingReplacementReview.outcome,
-                        );
+                        const { review, decision, outcome } =
+                          pendingReplacementReview;
                         pendingReplacementReview = undefined;
+                        review.finish(decision, outcome);
                       }
                       recordAutoModeFallbackResolution(
                         ToolConfirmationOutcome.ProceedOnce,

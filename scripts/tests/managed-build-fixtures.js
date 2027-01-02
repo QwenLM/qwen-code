@@ -300,6 +300,16 @@ export function createFakeCommandRunner(root, m2Repo) {
           'export declare const bridge: number;\n',
         );
         writeText(root, 'packages/acp-bridge/dist/.last_build', '');
+        writeText(
+          root,
+          'packages/channels/base/dist/index.js',
+          'export const channelBase = 1;\n',
+        );
+        writeText(
+          root,
+          'packages/channels/base/dist/metadata-only-tool-frame.js',
+          'export const isMetadataOnlyToolFrame = () => false;\n',
+        );
       }
       if (joined.includes('@qwen-code/sdk-protocol')) {
         writeText(

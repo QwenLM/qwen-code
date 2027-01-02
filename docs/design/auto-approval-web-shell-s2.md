@@ -16,7 +16,7 @@ This slice covers the Web Shell client projection, tool-card progress/detail ren
 - Show `durationMs`, stage model, and token counts only when the snapshot contains those values. Missing usage remains unknown and is never rendered as zero.
 - Replace an incremental snapshot for the same tool call instead of creating a second card; a terminal cancellation remains visible.
 - Keep old transcripts without `autoApproval` unchanged.
-- Dispatch `mode.auto.notice` once when a successful mode transition enters Auto, without dispatching on re-render or while already in Auto.
+- Dispatch `mode.auto.notice` once per Auto entry, without dispatching on re-render or while Auto was already announced; selecting Auto inside Plan defers that first notice until leaving Plan.
 - Call the mode `Auto` in user-facing Web Shell labels and describe it as automatic approval rather than naming the classifier.
 
 ## Current state
@@ -43,9 +43,9 @@ This slice covers the Web Shell client projection, tool-card progress/detail ren
 
 ### 3. Auto mode notice
 
-- In both `App.tsx` and `ChatPane.tsx`, capture the mode before the asynchronous transition.
-- After a successful transition from a non-Auto mode into `auto` outside Plan mode, dispatch one local status entry using `t('mode.auto.notice')`.
-- Do not dispatch from render/effect and do not dispatch when the previous mode is already `auto`; this makes re-renders and repeated state observations idempotent. Leaving Plan mode back to its underlying `auto` execution mode counts as already Auto.
+- Track whether Auto has been announced for the current session instead of comparing the previous mode.
+- After a successful transition into `auto` outside Plan mode, dispatch one local status entry using `t('mode.auto.notice')` if Auto has not been announced yet.
+- Do not dispatch from render/effect and do not repeat an announcement on re-renders or repeated observations. Selecting Auto inside Plan defers the first notice until leaving Plan to that Auto execution mode; leaving Plan back to an already-announced Auto does not repeat it.
 
 ### 4. Localization
 
@@ -84,7 +84,7 @@ This slice covers the Web Shell client projection, tool-card progress/detail ren
 - Incremental snapshots for one call update the same rendered tool and terminal results show the snapshot result with optional real metadata only.
 - A cancelled snapshot remains cancelled; no execution status is used as a substitute.
 - A tool without `autoApproval` has the pre-S2 output and interaction behavior.
-- Entering Auto dispatches the localized `mode.auto.notice` exactly once per successful transition; selecting Auto while already in Auto and component re-renders dispatch nothing.
+- Entering Auto dispatches the localized `mode.auto.notice` exactly once; selecting Auto while already Auto, selecting it first inside Plan, and component re-renders do not duplicate it, while leaving Plan after selecting Auto inside Plan shows the one deferred notice.
 - The user-facing Auto labels no longer call the mode “Classifier Approval”.
 - Focused tests, build, and typecheck pass; a local Conventional Commit checkpoint is created without push or PR.
 

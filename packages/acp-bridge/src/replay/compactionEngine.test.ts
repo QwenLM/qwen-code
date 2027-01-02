@@ -270,15 +270,36 @@ describe('TurnBoundaryCompactionEngine', () => {
     engine.ingest(makeTurnComplete(4));
     const frames = engine.snapshot().compactedTurns;
     expect(frames).toHaveLength(4);
-    expect(
-      frames
-        .slice(0, 3)
-        .map(
-          (event) =>
-            (event.data as { update: { sessionUpdate: string } }).update
-              .sessionUpdate,
-        ),
-    ).toEqual(['tool_call_update', 'tool_call_update', 'tool_call_update']);
+    const updates = frames.slice(0, 3).map(
+      (event) =>
+        (
+          event.data as {
+            update: {
+              sessionUpdate: string;
+              _meta?: {
+                toolLifecycle?: { phase?: string };
+                toolName?: string;
+                autoApproval?: { id?: string; result?: string };
+              };
+            };
+          }
+        ).update,
+    );
+    expect(updates.map((update) => update.sessionUpdate)).toEqual([
+      'tool_call_update',
+      'tool_call_update',
+      'tool_call_update',
+    ]);
+    expect(updates.map((update) => update._meta?.toolLifecycle?.phase)).toEqual(
+      ['started', 'ended', undefined],
+    );
+    expect(updates[2]._meta).toMatchObject({
+      toolName: 'Bash',
+      autoApproval: {
+        id: '2f000000-0000-4000-8000-000000000008',
+        result: 'approved',
+      },
+    });
   });
 
   it.each([undefined, 'parent-tool'])(

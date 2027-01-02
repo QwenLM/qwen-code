@@ -1045,6 +1045,7 @@ import {
 import {
   dispatchAutoApprovalNotice,
   shouldShowAutoApprovalNotice,
+  useAutoNoticeRef,
 } from './utils/auto-approval-notice';
 import { createFirstPromptPostCreateController } from './utils/first-prompt-fast-path';
 import {
@@ -14083,6 +14084,7 @@ export function App({
   executionModeRef.current = executionMode;
   const currentModeRef = useRef(currentMode);
   currentModeRef.current = currentMode;
+  const autoNoticeRef = useAutoNoticeRef(connection.sessionId, currentMode);
   const sessionSourceTypeRef = useRef(sessionSourceType);
   sessionSourceTypeRef.current = sessionSourceType;
   const pendingModeSelectionRef = useRef(false);
@@ -18227,22 +18229,24 @@ export function App({
         return false;
       }
       if (!connectionRef.current.sessionId) {
-        const previousMode =
-          currentModeRef.current === 'plan'
-            ? executionModeRef.current
-            : currentModeRef.current;
         executionModeRef.current = modeId;
         setPlanExecutionMode(modeId);
-        if (shouldShowAutoApprovalNotice(previousMode, modeId, planMode)) {
+        if (modeId !== 'auto') {
+          autoNoticeRef.current = false;
+        } else if (
+          shouldShowAutoApprovalNotice(
+            autoNoticeRef.current ? 'auto' : undefined,
+            modeId,
+            planMode,
+          )
+        ) {
+          autoNoticeRef.current = true;
           dispatchAutoApprovalNotice(store.dispatch, t('mode.auto.notice'));
         }
         setPendingMode(planMode ? 'plan' : modeId);
         return true;
       }
       const owner = sessionOwnerGuard.capture();
-      const wasAutoMode =
-        currentModeRef.current === 'auto' ||
-        executionModeRef.current === 'auto';
       const transition = { owner };
       modeTransitionRef.current = transition;
       setModeControlsBusy(true);
@@ -18255,13 +18259,16 @@ export function App({
         setPendingMode(effectiveMode);
         executionModeRef.current = result.planExecutionMode || modeId;
         setPlanExecutionMode(executionModeRef.current);
-        if (
+        if (modeId !== 'auto') {
+          autoNoticeRef.current = false;
+        } else if (
           shouldShowAutoApprovalNotice(
-            wasAutoMode ? 'auto' : undefined,
+            autoNoticeRef.current ? 'auto' : undefined,
             effectiveMode,
             effectiveMode === 'plan',
           )
         ) {
+          autoNoticeRef.current = true;
           dispatchAutoApprovalNotice(store.dispatch, t('mode.auto.notice'));
         }
         const approval = pendingApprovalRef.current;
@@ -18298,6 +18305,7 @@ export function App({
       }
     },
     [
+      autoNoticeRef,
       sessionWriteBlocked,
       supportsApproval,
       supportsPlan,

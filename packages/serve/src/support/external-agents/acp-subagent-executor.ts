@@ -5,7 +5,7 @@
  */
 
 import { executionLaunch } from '@qwen-code/qwen-code-core/utils/execution-launcher.js';
-import { isMetadataOnlyToolFrame } from '../metadata-only-tool-frame.js';
+import { hasToolFrameState } from '@qwen-code/channel-base/metadata-only-tool-frame';
 import { spawn } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 import {
@@ -968,7 +968,7 @@ class AcpSubagentExecutor implements SubagentExecutor {
   }
 
   private updateTool(update: ToolCall | ToolCallUpdate): void {
-    if (isMetadataOnlyToolFrame(update)) return;
+    if (!hasToolFrameState(update)) return;
     const callId = update.toolCallId;
     if (this.finishedTools.has(callId)) return;
     const previous = this.tools.get(callId);

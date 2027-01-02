@@ -18,6 +18,15 @@ export type AutoApprovalDisplay = {
 
 export const autoApprovalReviewDelayMs = 500;
 
+export function autoApprovalReservesRow(
+  snapshot: AutoApprovalSnapshot | undefined,
+): boolean {
+  return (
+    snapshot !== undefined &&
+    (snapshot.result !== 'reviewing' || snapshot.stages.length > 0)
+  );
+}
+
 export function useClampedAutoApproval() {
   const seenRef = useRef(new Map<string, number>());
   return useCallback((snapshot: AutoApprovalSnapshot | undefined) => {

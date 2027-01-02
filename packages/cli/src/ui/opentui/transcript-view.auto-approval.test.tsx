@@ -95,6 +95,7 @@ vi.mock('@opentui/react', () => ({ useRenderer: () => mocks.renderer }));
 
 import { OpenTuiTranscriptView } from './transcript-view.js';
 import type { LiveToolItem } from './live-session-model.js';
+import { C } from './theme.js';
 import { ToolCallStatus, type HistoryItem } from '../types.js';
 
 const toolItem = (overrides: Partial<LiveToolItem> = {}): LiveToolItem => ({
@@ -325,5 +326,131 @@ describe('OpenTuiTranscriptView autoApproval', () => {
     expect(view.container.textContent).toContain('fast-model · input 0');
     view.unmount();
     vi.useRealTimers();
+  });
+
+  it('matches Ink visible and hidden rows for trailing-newline Auto output', () => {
+    const output = `${Array.from({ length: 100 }, (_, i) => `line-${i + 1}`).join('\n')}\n`;
+    const group: HistoryItem = {
+      type: 'tool_group',
+      id: 1,
+      tools: [
+        {
+          name: 'run_shell_command',
+          callId: 't1',
+          description: 'run',
+          status: ToolCallStatus.Success,
+          resultDisplay: output,
+          confirmationDetails: undefined,
+        },
+      ],
+    };
+    const item = toolItem({
+      output,
+      done: true,
+      autoApproval: {
+        id: 'review-newline',
+        source: 'classifier',
+        result: 'approved',
+        stages: [],
+      },
+    });
+    const view = render(
+      <OpenTuiTranscriptView
+        items={[{ ...item, canonicalHistoryItem: group }]}
+        availableWidth={80}
+        availableTerminalHeight={24}
+      />,
+    );
+    const text = view.container.textContent ?? '';
+    expect(text).not.toContain('lines hidden');
+    expect(text).toContain('line-1');
+    expect(text).toContain('line-100');
+    const outputSpans = Array.from(
+      view.container.querySelectorAll('span'),
+    ).filter((span) => /^line-\d+$/.test(span.textContent ?? ''));
+    expect(outputSpans).toHaveLength(100);
+    view.unmount();
+  });
+
+  it('renders dim Auto summaries with the secondary palette color', () => {
+    const group: HistoryItem = {
+      type: 'tool_group',
+      id: 1,
+      tools: ['ReadFile', 'ReadFile'].map((name, i) => ({
+        name,
+        callId: `t${i}`,
+        description: `file${i}`,
+        status: ToolCallStatus.Success,
+        resultDisplay: '',
+        confirmationDetails: undefined,
+      })),
+    };
+    const items = group.tools.map(({ name, callId }, i) => ({
+      ...toolItem({
+        id: callId,
+        tool: name,
+        title: name,
+        done: true,
+        ...(i === 0
+          ? {
+              autoApproval: {
+                id: 'review-1',
+                source: 'classifier' as const,
+                result: 'approved' as const,
+                stages: [],
+              },
+            }
+          : {}),
+      }),
+      canonicalHistoryItem: group,
+    }));
+    const view = render(
+      <OpenTuiTranscriptView items={items} availableWidth={120} />,
+    );
+    const summaryLine = Array.from(
+      view.container.querySelectorAll('span'),
+    ).find((span) => span.textContent?.startsWith('Auto · 1/2'));
+    expect(summaryLine).toBeDefined();
+    expect(summaryLine?.getAttribute('data-fg')).toBe(C.secondary);
+    view.unmount();
+  });
+
+  it('uses the secondary palette color for a dim Auto row on a single card', () => {
+    const group: HistoryItem = {
+      type: 'tool_group',
+      id: 1,
+      tools: [
+        {
+          name: 'run_shell_command',
+          callId: 't1',
+          description: 'run',
+          status: ToolCallStatus.Success,
+          resultDisplay: '',
+          confirmationDetails: undefined,
+        },
+      ],
+    };
+    const item = toolItem({
+      output: '',
+      done: true,
+      autoApproval: {
+        id: 'review-dim',
+        source: 'policy',
+        result: 'future' as never,
+        stages: [],
+      },
+    });
+    const view = render(
+      <OpenTuiTranscriptView
+        items={[{ ...item, canonicalHistoryItem: group }]}
+        availableWidth={120}
+      />,
+    );
+    const autoLine = Array.from(view.container.querySelectorAll('span')).find(
+      (span) => span.textContent?.startsWith('Auto · '),
+    );
+    expect(autoLine).toBeDefined();
+    expect(autoLine?.getAttribute('data-fg')).toBe(C.secondary);
+    view.unmount();
   });
 });

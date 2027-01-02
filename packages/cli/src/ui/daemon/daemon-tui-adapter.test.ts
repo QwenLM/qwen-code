@@ -175,6 +175,236 @@ describe('reduceDaemonEventToTuiUpdates', () => {
     expect(state.toolCallsById.size).toBe(0);
   });
 
+  it('annotates an existing tool card with a metadata-only autoApproval update', () => {
+    const state = createDaemonTuiReducerState();
+    reduceDaemonEventToTuiUpdates(
+      {
+        id: 1,
+        v: 1,
+        type: 'session_update',
+        data: {
+          sessionId: 's',
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'call-1',
+            title: 'Shell',
+            kind: 'execute',
+            status: 'in_progress',
+          },
+        },
+      },
+      state,
+    );
+    const snapshot = {
+      id: '2f000000-0000-4000-8000-000000000005',
+      source: 'classifier',
+      result: 'approved',
+      stages: [],
+    };
+    const updates = reduceDaemonEventToTuiUpdates(
+      {
+        id: 2,
+        v: 1,
+        type: 'session_update',
+        data: {
+          sessionId: 's',
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'call-1',
+            _meta: { toolName: 'Shell', autoApproval: snapshot },
+          },
+        },
+      },
+      state,
+    );
+    expect(state.toolCallsById.size).toBe(1);
+    expect(updates).toHaveLength(1);
+    const group = updates[0];
+    expect(group.type).toBe('tool_group_update');
+    if (group.type !== 'tool_group_update') return;
+    expect(group.item.tools).toHaveLength(1);
+    expect(group.item.tools[0]).toMatchObject({
+      callId: 'call-1',
+      autoApproval: snapshot,
+    });
+
+    const completed = reduceDaemonEventToTuiUpdates(
+      {
+        id: 3,
+        v: 1,
+        type: 'session_update',
+        data: {
+          sessionId: 's',
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'call-1',
+            status: 'completed',
+            title: 'Shell',
+            kind: 'execute',
+          },
+        },
+      },
+      state,
+    );
+    const completedGroup = completed[0];
+    expect(completedGroup.type).toBe('tool_group_update');
+    if (completedGroup.type !== 'tool_group_update') return;
+    expect(completedGroup.item.tools).toHaveLength(1);
+    expect(completedGroup.item.tools[0]).toMatchObject({
+      callId: 'call-1',
+      status: ToolCallStatus.Success,
+      autoApproval: snapshot,
+    });
+
+    const staleReviewing = reduceDaemonEventToTuiUpdates(
+      {
+        id: 4,
+        v: 1,
+        type: 'session_update',
+        data: {
+          sessionId: 's',
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'call-1',
+            _meta: {
+              toolName: 'Shell',
+              autoApproval: {
+                ...snapshot,
+                result: 'reviewing',
+              },
+            },
+          },
+        },
+      },
+      state,
+    );
+    expect(staleReviewing).toEqual([]);
+    expect(state.toolCallsById.get('call-1')?.autoApproval).toMatchObject({
+      result: 'approved',
+    });
+  });
+
+  it('rejects malformed autoApproval snapshots and accepts an empty stage model', () => {
+    const state = createDaemonTuiReducerState();
+    reduceDaemonEventToTuiUpdates(
+      {
+        id: 1,
+        v: 1,
+        type: 'session_update',
+        data: {
+          sessionId: 's',
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'call-1',
+            title: 'Shell',
+            kind: 'execute',
+            status: 'in_progress',
+          },
+        },
+      },
+      state,
+    );
+    const metaEvent = (id: number, autoApproval: Record<string, unknown>) => ({
+      id,
+      v: 1 as const,
+      type: 'session_update' as const,
+      data: {
+        sessionId: 's',
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call-1',
+          _meta: { toolName: 'Shell', autoApproval },
+        },
+      },
+    });
+    const id = '2f000000-0000-4000-8000-000000000009';
+    const baseStage = {
+      stage: 'fast',
+      model: 'm',
+      status: 'completed',
+      startedAt: 1,
+    };
+    const invalidSnapshots: Array<[string, Record<string, unknown>]> = [
+      ['source', { id, source: 'BOGUS', result: 'approved', stages: [] }],
+      [
+        'uuid',
+        { id: 'not-a-uuid', source: 'policy', result: 'approved', stages: [] },
+      ],
+      ['result', { id, source: 'policy', result: 'BOGUS', stages: [] }],
+      [
+        'stage',
+        {
+          id,
+          source: 'policy',
+          result: 'approved',
+          stages: [{ ...baseStage, stage: 'BOGUS' }],
+        },
+      ],
+      [
+        'status',
+        {
+          id,
+          source: 'policy',
+          result: 'approved',
+          stages: [{ ...baseStage, status: 'BOGUS' }],
+        },
+      ],
+      [
+        'model length',
+        {
+          id,
+          source: 'policy',
+          result: 'approved',
+          stages: [{ ...baseStage, model: 'x'.repeat(257) }],
+        },
+      ],
+      [
+        'startedAt',
+        {
+          id,
+          source: 'policy',
+          result: 'approved',
+          stages: [{ ...baseStage, startedAt: 1e308 }],
+        },
+      ],
+    ];
+    for (const [label, snapshot] of invalidSnapshots) {
+      expect({
+        label,
+        updates: reduceDaemonEventToTuiUpdates(metaEvent(2, snapshot), state),
+      }).toEqual({ label, updates: [] });
+    }
+    expect(state.toolCallsById.get('call-1')?.autoApproval).toBeUndefined();
+
+    const updates = reduceDaemonEventToTuiUpdates(
+      metaEvent(3, {
+        id,
+        source: 'classifier',
+        result: 'approved',
+        reasonCode: 'BOGUS',
+        durationMs: 1.5,
+        stages: [
+          {
+            ...baseStage,
+            model: '',
+            inputTokens: -1,
+            outputTokens: 2.5,
+          },
+        ],
+      }),
+      state,
+    );
+    const group = updates[0];
+    expect(group.type).toBe('tool_group_update');
+    if (group.type !== 'tool_group_update') return;
+    expect(group.item.tools[0]?.autoApproval).toEqual({
+      id,
+      source: 'classifier',
+      result: 'approved',
+      stages: [{ ...baseStage, model: '' }],
+    });
+  });
+
   it('preserves a sanitized Advisor review as structured output', () => {
     const updates = reduceDaemonEventToTuiUpdates({
       id: 1,

@@ -92,3 +92,37 @@ it.each([false, true])(
     expect(notices()).toHaveLength(1);
   },
 );
+
+it.each([false, true])(
+  'announces Auto when leaving plan mode after choosing Auto in plan (attached: %s)',
+  async (attached) => {
+    if (!attached) mockConnection.sessionId = '';
+    mockSessionActions.setApprovalMode.mockImplementation(
+      async (mode: string, options?: { planMode?: boolean }) => ({
+        mode: options?.planMode ? 'plan' : mode,
+        ...(options?.planMode ? { planExecutionMode: mode } : {}),
+      }),
+    );
+    renderApp();
+    await flush();
+    const notices = () =>
+      (mockStore.dispatch.mock.calls as [{ type: string; text?: string }[]][])
+        .flatMap(([events]) => events)
+        .filter(
+          (event) =>
+            event.type === 'status' &&
+            event.text?.startsWith('Auto mode enabled.'),
+        );
+    await act(async () => testState.latestChatEditorProps!.onTogglePlan!());
+    await flush();
+    expect(notices()).toHaveLength(0);
+    await act(async () =>
+      testState.latestChatEditorProps!.onSelectMode!('auto'),
+    );
+    await flush();
+    expect(notices()).toHaveLength(0);
+    await act(async () => testState.latestChatEditorProps!.onTogglePlan!());
+    await flush();
+    expect(notices()).toHaveLength(1);
+  },
+);

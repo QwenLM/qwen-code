@@ -3,6 +3,7 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from '@agentclientprotocol/sdk';
+import { isMetadataOnlyToolFrame } from './metadata-only-tool-frame.js';
 import {
   BACKGROUND_WORKFLOW_APPROVAL_META_KEY,
   CHANNEL_ATTENDANCE_META_KEY,
@@ -1337,20 +1338,7 @@ export class DaemonChannelBridge
       }
       case 'tool_call':
       case 'tool_call_update': {
-        const lifecycleMeta = isRecord(update['_meta'])
-          ? update['_meta']
-          : undefined;
-        if (
-          (lifecycleMeta?.['toolLifecycle'] !== undefined ||
-            lifecycleMeta?.['autoApproval'] !== undefined) &&
-          update['status'] === undefined &&
-          update['content'] === undefined &&
-          update['title'] === undefined &&
-          update['kind'] === undefined &&
-          update['rawInput'] === undefined &&
-          update['rawOutput'] === undefined
-        )
-          break;
+        if (isMetadataOnlyToolFrame(update)) break;
         const toolCallId = getString(update['toolCallId']);
         const explicitKind = getString(update['kind']);
         const meta = isRecord(update['_meta']) ? update['_meta'] : undefined;

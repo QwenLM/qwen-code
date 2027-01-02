@@ -178,6 +178,31 @@ describe('aggregateAutoApprovalStats', () => {
       totalTokens: 0,
     });
   });
+
+  it('omits token sums that no stage reported instead of hydrating them to zero', () => {
+    const stats = aggregateAutoApprovalStats([
+      {
+        toolCallId: 'call-output-only',
+        snapshot: snapshot({
+          id: 'output-only',
+          result: 'approved',
+          stages: [
+            {
+              stage: 'fast',
+              model: 'model',
+              status: 'completed',
+              startedAt: 1,
+              outputTokens: 2,
+            },
+          ],
+        }),
+      },
+    ]);
+
+    expect(stats.tokens).toEqual({ outputTokens: 2 });
+    expect(stats.tokens).not.toHaveProperty('inputTokens');
+    expect(stats.tokens).not.toHaveProperty('totalTokens');
+  });
 });
 
 describe('AutoApprovalStatsStore', () => {

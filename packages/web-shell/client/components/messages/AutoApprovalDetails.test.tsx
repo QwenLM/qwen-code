@@ -19,6 +19,7 @@ import styles from './tools/ToolChrome.module.css';
 import { MonitorDetailsProvider } from '../../monitorDetailsContext';
 import { ParallelAgentsGroup } from './tools/ParallelAgentsGroup';
 import { ToolGroup, ToolLine } from './ToolGroup';
+import { formatDuration } from './StatsMessage';
 import {
   AUTO_APPROVAL_REVIEWING_DELAY_MS,
   AutoApprovalBadge,
@@ -28,7 +29,6 @@ import {
   autoApprovalSourceKey,
   autoApprovalStageKey,
   autoApprovalStageStatusKey,
-  formatAutoApprovalDuration,
   isAutoApprovalReviewVisible,
 } from './AutoApprovalDetails';
 
@@ -889,9 +889,21 @@ describe('AutoApprovalDetails', () => {
     expect(container.textContent).toContain('Shell fast path');
   });
 
-  it('formats a real duration while retaining zero as known', () => {
-    expect(formatAutoApprovalDuration(0)).toBe('0s');
-    expect(formatAutoApprovalDuration(250)).toBe('250ms');
-    expect(formatAutoApprovalDuration(1250)).toBe('1.3s');
+  it('formats stage durations with the shared session duration formatter', () => {
+    const review = snapshot({
+      durationMs: 1999,
+      stages: [
+        {
+          stage: 'fast',
+          model: 'fast-model',
+          status: 'completed',
+          startedAt: 1000,
+          durationMs: 1999,
+        },
+      ],
+    });
+    const container = render(<AutoApprovalDetails snapshot={review} />);
+    expect(formatDuration(1999)).toBe('2.0s');
+    expect(container.textContent?.match(/2\.0s/g)).toHaveLength(2);
   });
 });

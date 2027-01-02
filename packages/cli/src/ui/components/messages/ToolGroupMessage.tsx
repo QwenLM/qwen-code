@@ -14,6 +14,7 @@ import { ToolCallStatus } from '../../types.js';
 import { TOOL_ARGS_INLINE_MAX_LINES, ToolMessage } from './ToolMessage.js';
 import { ToolConfirmationMessage } from './ToolConfirmationMessage.js';
 import { MINIMUM_MAX_HEIGHT } from '../shared/MaxSizedBox.js';
+import { autoApprovalReservesRow } from '../../opentui/auto-approval-ui.js';
 import {
   CompactApproval,
   CompactToolGroupDisplay,
@@ -585,9 +586,7 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
       ).length
     : 0;
   const approvalCount = nonCollapsibleTools.filter(({ autoApproval }) =>
-    autoApproval?.result === 'reviewing'
-      ? autoApproval.stages.length > 0
-      : !!autoApproval,
+    autoApprovalReservesRow(autoApproval),
   ).length;
   const fixedHeight = collapsibleSummaryHeight + memoryBadgeHeight;
   // ToolConfirmationMessage still has its own padding={1}, so it needs
@@ -694,6 +693,10 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
                 {...tool}
                 autoApproval={
                   summarizeApprovals ? undefined : tool.autoApproval
+                }
+                trimTrailingNewlines={
+                  approvalHeight > 0 &&
+                  autoApprovalReservesRow(tool.autoApproval)
                 }
                 headerHovered={highlightHeader}
                 collapseHint={highlightHeader ? collapseHint : undefined}

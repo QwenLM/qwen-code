@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isMetadataOnlyToolFrame } from '@qwen-code/channel-base/metadata-only-tool-frame';
 import type {
   AutoApprovalSnapshot as CoreAutoApprovalSnapshot,
   AutoApprovalStage as CoreAutoApprovalStage,
@@ -1249,17 +1250,7 @@ function normalizeSessionUpdate(
       // change. The name is deliberately not folded into the block's
       // human-readable `title`.
       const meta = isRecord(update['_meta']) ? update['_meta'] : undefined;
-      if (
-        meta &&
-        (Object.hasOwn(meta, 'toolLifecycle') ||
-          Object.hasOwn(meta, 'autoApproval')) &&
-        update['status'] === undefined &&
-        update['content'] === undefined &&
-        update['title'] === undefined &&
-        update['kind'] === undefined &&
-        update['rawInput'] === undefined &&
-        update['rawOutput'] === undefined
-      ) {
+      if (meta && isMetadataOnlyToolFrame(update)) {
         const hasLifecycle = Object.hasOwn(meta, 'toolLifecycle');
         const lifecycle = hasLifecycle
           ? extractToolLifecycle(update)

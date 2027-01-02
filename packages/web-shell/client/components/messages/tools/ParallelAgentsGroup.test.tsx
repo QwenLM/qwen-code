@@ -1720,6 +1720,44 @@ describe('ParallelAgentsGroup activity rendering', () => {
     expect(onOpen).not.toHaveBeenCalled();
   });
 
+  it('shows the Auto verdict on a settled failed row when the details drawer exists', () => {
+    const onOpen = vi.fn();
+    const failed = agent({
+      callId: 'failed-verdict',
+      status: 'failed',
+      autoApproval: {
+        id: 'failed-verdict-review',
+        source: 'classifier',
+        result: 'blocked',
+        stages: [],
+      },
+    });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <SubagentDetailsProvider onOpen={onOpen}>
+            <ParallelAgentsGroup agents={[failed]} />
+          </SubagentDetailsProvider>
+        </I18nProvider>,
+      ),
+    );
+    mounted.push({ root, container });
+    act(() =>
+      (container.querySelector('[aria-expanded]') as HTMLElement).click(),
+    );
+
+    const row = container.querySelector<HTMLButtonElement>(
+      'button[data-detail-mode="panel"]',
+    )!;
+    expect(row.textContent).toContain('Blocked');
+    expect(
+      row.querySelector('[data-testid="auto-approval-status"]')?.textContent,
+    ).toContain('Blocked');
+  });
+
   it('leaves the Auto approval disclosure to the details drawer when available', () => {
     const onOpen = vi.fn();
     const inspected = agent({

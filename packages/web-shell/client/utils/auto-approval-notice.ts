@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { useEffect, useRef } from 'react';
 import { randomUUID } from './random-uuid';
 
 interface AutoApprovalNoticeAction {
@@ -33,4 +34,24 @@ export function shouldShowAutoApprovalNotice(
   planMode: boolean,
 ): boolean {
   return !planMode && nextMode === 'auto' && previousMode !== 'auto';
+}
+
+export function useAutoNoticeRef(
+  sessionId: string | undefined,
+  currentMode: string | undefined,
+) {
+  const announcedRef = useRef(false);
+  const sessionRef = useRef(sessionId);
+  useEffect(() => {
+    if (sessionRef.current !== sessionId) {
+      sessionRef.current = sessionId;
+      announcedRef.current = false;
+    }
+    if (currentMode === 'auto') {
+      announcedRef.current = true;
+    } else if (currentMode !== 'plan') {
+      announcedRef.current = false;
+    }
+  }, [sessionId, currentMode]);
+  return announcedRef;
 }

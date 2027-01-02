@@ -153,6 +153,7 @@ describe('createQwenAcpAdapter', () => {
           stages: [],
         },
       },
+      { toolName: 'Shell', subagentSessionReady: true },
     ])
       for (const toolCallId of ['known', 'orphan'])
         push({
@@ -173,6 +174,63 @@ describe('createQwenAcpAdapter', () => {
         step: { id: 'known', title: 'Shell', status: 'running' },
       },
     ]);
+    turn.state = 'cancelled';
+    controller.abort();
+    await expect(result).resolves.toMatchObject({ status: 'cancelled' });
+  });
+
+  it('keeps a tool frame that carries rawInput alongside autoApproval metadata', async () => {
+    const { bridge, feed, turn } = thinkingBridge();
+    const adapter = createQwenAcpAdapter({
+      bridge: bridge as unknown as QwenAcpAdapterBridge,
+      workspaceCwd: WS,
+      agentId: AGENT_ID,
+      idleCloseMs: 60_000,
+      sessionExists: async () => true,
+    });
+    const events: AgentAdapterEvent[] = [];
+    const controller = new AbortController();
+    const result = adapter.runTurn({
+      prompt: 'run',
+      nativeSessionId: SESSION_ID,
+      cwd: WS,
+      signal: controller.signal,
+      onEvent: (event) => events.push(event),
+      awaitPermission: async () => 'yes',
+    });
+    await vi.waitFor(() => expect(turn.promptId).toBeDefined());
+    const push = (update: unknown) =>
+      feed.push({
+        type: 'session_update',
+        promptId: turn.promptId,
+        data: { update },
+      });
+    push({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'known',
+      title: 'Shell',
+      status: 'in_progress',
+    });
+    push({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'known',
+      rawInput: { command: 'pwd' },
+      _meta: {
+        autoApproval: {
+          id: '2f000000-0000-4000-8000-000000000007',
+          source: 'classifier',
+          result: 'approved',
+          stages: [],
+        },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(events.filter((event) => event.type === 'step')).toHaveLength(2),
+    );
+    expect(events.filter((event) => event.type === 'step').at(-1)).toEqual({
+      type: 'step',
+      step: { id: 'known', title: 'Shell', status: 'running' },
+    });
     turn.state = 'cancelled';
     controller.abort();
     await expect(result).resolves.toMatchObject({ status: 'cancelled' });

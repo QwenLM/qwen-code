@@ -1230,6 +1230,159 @@ describe('tool lifecycle naming follow-ups (#16442)', () => {
       expect(Object.keys(segA.pendingToolNameByCallId)).toHaveLength(0);
     });
 
+    it('attaches an unsegmented name to the segmented approval matching its review id', () => {
+      const approvalA = {
+        id: '2f000000-0000-4000-8000-000000000004',
+        source: 'policy' as const,
+        result: 'approved' as const,
+        stages: [],
+      };
+      const approvalB = {
+        id: '2f000000-0000-4000-8000-000000000005',
+        source: 'policy' as const,
+        result: 'approved' as const,
+        stages: [],
+      };
+      const parked = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState({ now: 1 }),
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-two-segments',
+            nameOnly: true,
+            segmentId: 'seg-A',
+            autoApproval: approvalA,
+          },
+          {
+            type: 'tool.update',
+            toolCallId: 'call-two-segments',
+            nameOnly: true,
+            segmentId: 'seg-B',
+            autoApproval: approvalB,
+          },
+          {
+            type: 'tool.update',
+            toolCallId: 'call-two-segments',
+            nameOnly: true,
+            toolName: 'read_file',
+            autoApproval: approvalA,
+          },
+        ],
+        { now: 1 },
+      );
+      expect(Object.keys(parked.pendingToolNameByCallId)).toHaveLength(1);
+
+      const segACreated = reduceDaemonTranscriptEvents(
+        parked,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-two-segments',
+            status: 'completed',
+            segmentId: 'seg-A',
+          },
+        ],
+        { now: 2 },
+      );
+      expect(segACreated.blocks[0]).toMatchObject({
+        toolName: 'read_file',
+        autoApproval: approvalA,
+      });
+
+      const segBCreated = reduceDaemonTranscriptEvents(
+        segACreated,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-two-segments',
+            status: 'completed',
+            segmentId: 'seg-B',
+          },
+        ],
+        { now: 3 },
+      );
+      expect(segBCreated.blocks[1]).toMatchObject({
+        autoApproval: approvalB,
+      });
+      expect(segBCreated.blocks[1]).not.toHaveProperty('toolName');
+    });
+
+    it('routes an unsegmented name by review id even when another segment already has a name', () => {
+      const approvalA = {
+        id: '2f000000-0000-4000-8000-000000000006',
+        source: 'policy' as const,
+        result: 'approved' as const,
+        stages: [],
+      };
+      const approvalB = {
+        id: '2f000000-0000-4000-8000-000000000007',
+        source: 'policy' as const,
+        result: 'approved' as const,
+        stages: [],
+      };
+      const parked = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState({ now: 1 }),
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-named-segments',
+            nameOnly: true,
+            toolName: 'read_file',
+            segmentId: 'seg-A',
+            autoApproval: approvalA,
+          },
+          {
+            type: 'tool.update',
+            toolCallId: 'call-named-segments',
+            nameOnly: true,
+            segmentId: 'seg-B',
+            autoApproval: approvalB,
+          },
+          {
+            type: 'tool.update',
+            toolCallId: 'call-named-segments',
+            nameOnly: true,
+            toolName: 'write_file',
+            autoApproval: approvalB,
+          },
+        ],
+        { now: 1 },
+      );
+
+      const segACreated = reduceDaemonTranscriptEvents(
+        parked,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-named-segments',
+            status: 'completed',
+            segmentId: 'seg-A',
+          },
+        ],
+        { now: 2 },
+      );
+      const segBCreated = reduceDaemonTranscriptEvents(
+        segACreated,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-named-segments',
+            status: 'completed',
+            segmentId: 'seg-B',
+          },
+        ],
+        { now: 3 },
+      );
+      expect(segBCreated.blocks[0]).toMatchObject({
+        toolName: 'read_file',
+        autoApproval: approvalA,
+      });
+      expect(segBCreated.blocks[1]).toMatchObject({
+        toolName: 'write_file',
+        autoApproval: approvalB,
+      });
+    });
+
     it('keeps a terminal legacy approval when a stale unsegmented snapshot arrives later', () => {
       const approvalId = '2f000000-0000-4000-8000-000000000004';
       const approved = {

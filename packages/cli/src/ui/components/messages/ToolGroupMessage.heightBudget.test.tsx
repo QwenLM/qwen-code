@@ -176,7 +176,7 @@ describe('ToolGroupMessage height budget under ui.showToolCallArgs', () => {
       );
       if (noAutoRow) {
         expect(frame).not.toContain('Auto');
-        expect(frame.match(/result line/g)).toHaveLength(8);
+        expect(frame.match(/result line/g)).toHaveLength(4);
         const withoutAutoFrame =
           renderWithArgsSetting(
             <ToolGroupMessage

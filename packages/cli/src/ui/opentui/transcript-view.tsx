@@ -31,6 +31,7 @@ import { useRenderer } from '@opentui/react';
 import type { Renderable, ScrollBoxRenderable } from '@opentui/core';
 import { AgentStatus } from '@qwen-code/qwen-code-core/agents/runtime/agent-types.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { autoApprovalToneColor } from '../auto-approval-color.js';
 import { C, SYNTAX, SYNTAX_DIM, type Palette } from './theme.js';
 import {
   AnsiRows,
@@ -101,8 +102,10 @@ import { formatClockTime, formatDuration } from '../utils/formatters.js';
 import { getArenaStatusLabel } from '../utils/displayUtils.js';
 import {
   autoApprovalGroupDisplay,
+  autoApprovalReservesRow,
   autoApprovalReviewDelayMs,
   useClampedAutoApproval,
+  type AutoApprovalDisplay,
 } from './auto-approval-ui.js';
 import { ToolCallStatus, type ArenaAgentCardData } from '../types.js';
 import { isHistoryItemVisibleAfterRestore } from '../types.js';
@@ -118,6 +121,17 @@ import {
  *  terminal, so only the key hint is offered. */
 function expandHint(clickable: boolean): string {
   return clickable ? 'click to expand' : 'ctrl+o to expand';
+}
+
+function autoApprovalColorForPalette(
+  tone: AutoApprovalDisplay['tone'],
+): string {
+  return autoApprovalToneColor(tone, {
+    green: C.green,
+    yellow: C.yellow,
+    red: C.red,
+    secondary: C.secondary ?? C.dim,
+  });
 }
 
 /** Keys, not colours: `C` is mutated in place when the theme is applied,
@@ -1722,7 +1736,7 @@ function ToolCard({
         {autoApproval ? (
           <box paddingLeft={STATUS_INDICATOR_WIDTH}>
             <text
-              fg={C[autoApproval.tone]}
+              fg={autoApprovalColorForPalette(autoApproval.tone)}
               wrapMode="none"
               {...selectionProps()}
             >
@@ -1892,7 +1906,11 @@ function ToolCard({
       </box>
       {autoApproval ? (
         <box paddingLeft={STATUS_INDICATOR_WIDTH}>
-          <text fg={C[autoApproval.tone]} wrapMode="none" {...selectionProps()}>
+          <text
+            fg={autoApprovalColorForPalette(autoApproval.tone)}
+            wrapMode="none"
+            {...selectionProps()}
+          >
             {truncateToWidth(
               `${autoApproval.label}${autoApproval.detail ? ` · ${autoApproval.detail}` : ''}`,
               Math.max(0, width - STATUS_INDICATOR_WIDTH),
@@ -1927,6 +1945,9 @@ function ToolCard({
             }
             maxRows={maxRows}
             width={width}
+            trimTrailingNewlines={autoApprovalCalls.some(({ autoApproval }) =>
+              autoApprovalReservesRow(autoApproval),
+            )}
           />
         </>
       )}
@@ -1938,10 +1959,12 @@ function ToolCardBody({
   item,
   maxRows,
   width,
+  trimTrailingNewlines,
 }: {
   item: LiveToolItem;
   maxRows: number;
   width: number;
+  trimTrailingNewlines: boolean;
 }) {
   if (item.todos) {
     return (
@@ -2004,7 +2027,12 @@ function ToolCardBody({
   }
   const output = truncateResultDisplayChars(item.output);
   if (!output) return null;
-  const lines = sanitizeTerminalText(output).split('\n');
+  const sanitizedOutput = sanitizeTerminalText(output);
+  const lines = (
+    trimTrailingNewlines
+      ? sanitizedOutput.replace(/[\r\n]+$/, '')
+      : sanitizedOutput
+  ).split('\n');
   const window = tailWindow(lines, maxRows);
   return (
     <box paddingLeft={STATUS_INDICATOR_WIDTH} flexDirection="column">

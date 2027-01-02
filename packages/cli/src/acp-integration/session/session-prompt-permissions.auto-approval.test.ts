@@ -72,7 +72,7 @@ describe('Session AUTO policy snapshots', () => {
       mockConfig.getAutoModeDenialState = vi.fn().mockReturnValue({
         consecutiveBlock: 0,
         consecutiveUnavailable: 0,
-        totalBlock: 20,
+        totalBlock: 0,
         totalUnavailable: 0,
       });
       mockConfig.setAutoModeDenialState = vi.fn();
@@ -80,6 +80,24 @@ describe('Session AUTO policy snapshots', () => {
       mockConfig.getBaseLlmClient = vi.fn().mockReturnValue({
         generateJson: vi.fn().mockResolvedValue({ shouldBlock: false }),
       });
+      vi.spyOn(autoMode, 'evaluateAutoMode').mockImplementation(
+        async (input) => {
+          const command =
+            (input.toolParams as { command?: string }).command ?? '';
+          if (command.startsWith('rm')) {
+            return { via: 'fallback' as const, reason: 'ask_rule' as const };
+          }
+          input.review?.begin('fast', 'test-model', input.signal);
+          return {
+            via: 'classifier' as const,
+            shouldBlock: false,
+            reason: 'safe',
+            unavailable: false,
+            stage: 'fast' as const,
+            durationMs: 0,
+          };
+        },
+      );
       hookBus({
         PermissionRequest: allowOutput({
           updatedInput: { command: replacementCommand },
@@ -137,6 +155,116 @@ describe('Session AUTO policy snapshots', () => {
       }
     },
   );
+
+  it('records policy blocked for a denied replacement when the hook switches to Plan AUTO execution', async () => {
+    const replacementCommand = 'cat /etc/secret';
+    let mode = ApprovalMode.AUTO;
+    const permissionManager = {
+      isToolEnabled: vi.fn().mockResolvedValue(true),
+      hasRelevantRules: vi.fn().mockReturnValue(true),
+      evaluate: vi.fn(async (ctx: { command?: string }) =>
+        ctx.command === replacementCommand ? 'deny' : 'ask',
+      ),
+      hasMatchingAskRule: vi.fn().mockReturnValue(false),
+      findMatchingDenyRule: vi.fn((ctx: { command?: string }) =>
+        ctx.command === replacementCommand
+          ? 'Bash(cat /etc/secret)'
+          : undefined,
+      ),
+      hasMatchingAllowRule: vi.fn().mockResolvedValue(false),
+    };
+    const tool = {
+      name: core.ToolNames.SHELL,
+      kind: core.Kind.Execute,
+      build: vi.fn((params: Record<string, unknown>) => ({
+        params,
+        getDefaultPermission: vi.fn().mockResolvedValue('ask'),
+        getConfirmationDetails: vi.fn().mockResolvedValue({
+          type: 'exec',
+          title: 'Need permission',
+          command: String(params['command']),
+          rootCommand: 'sh',
+          onConfirm: vi.fn().mockResolvedValue(undefined),
+        }),
+        getDescription: vi.fn().mockReturnValue('Run command'),
+        toolLocations: vi.fn().mockReturnValue([]),
+        execute: vi.fn(),
+      })),
+    };
+    mockToolRegistry.getTool.mockReturnValue(tool);
+    mockConfig.getApprovalMode = vi.fn(() => mode);
+    mockConfig.getPlanExecutionMode = vi
+      .fn()
+      .mockReturnValue(ApprovalMode.AUTO);
+    mockConfig.getApprovalModeRevision = vi.fn().mockReturnValue(1);
+    mockConfig.getTargetDir = vi.fn().mockReturnValue('/repo');
+    mockConfig.getCwd = vi.fn().mockReturnValue('/repo');
+    mockConfig.getPermissionManager = vi
+      .fn()
+      .mockReturnValue(permissionManager);
+    mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
+    mockConfig.getAutoModeDenialState = vi.fn().mockReturnValue({
+      consecutiveBlock: 0,
+      consecutiveUnavailable: 0,
+      totalBlock: 0,
+      totalUnavailable: 0,
+    });
+    mockConfig.setAutoModeDenialState = vi.fn();
+    mockConfig.getAutoModeSettings = vi.fn().mockReturnValue({});
+    mockConfig.getBaseLlmClient = vi.fn().mockReturnValue({
+      generateJson: vi.fn().mockResolvedValue({ shouldBlock: false }),
+    });
+    vi.spyOn(autoMode, 'evaluateAutoMode').mockResolvedValue({
+      via: 'fallback' as const,
+      reason: 'ask_rule' as const,
+    });
+    hookBus({
+      PermissionRequest: () => {
+        mode = ApprovalMode.PLAN;
+        return allowOutput({
+          updatedInput: { command: replacementCommand },
+        });
+      },
+    });
+    mockChat.sendMessageStream = vi.fn().mockResolvedValue(
+      createStreamWithChunks([
+        {
+          type: core.StreamEventType.CHUNK,
+          value: {
+            functionCalls: [
+              {
+                id: 'call-plan-auto-replacement',
+                name: core.ToolNames.SHELL,
+                args: { command: 'cat /tmp/example' },
+              },
+            ],
+          },
+        },
+      ]),
+    );
+
+    await session.prompt({
+      sessionId: 'test-session-id',
+      prompt: [{ type: 'text', text: 'run tool' }],
+    });
+
+    expect(mode).toBe(ApprovalMode.PLAN);
+    const approvals = vi
+      .mocked(mockClient.sessionUpdate)
+      .mock.calls.flatMap(([{ update }]) =>
+        update.sessionUpdate === 'tool_call_update' &&
+        update.toolCallId === 'call-plan-auto-replacement' &&
+        update._meta?.['autoApproval']
+          ? [update._meta['autoApproval']]
+          : [],
+      );
+    expect(approvals.at(-1)).toMatchObject({
+      source: 'policy',
+      result: 'blocked',
+      stages: [],
+    });
+    expect(mockClient.requestPermission).not.toHaveBeenCalled();
+  });
 
   it('records policy approval for an AUTO-allowed direct call', async () => {
     const executeSpy = vi.fn().mockResolvedValue({
@@ -427,13 +555,28 @@ describe('Session AUTO policy snapshots', () => {
     mockConfig.getAutoModeDenialState = vi.fn().mockReturnValue({
       consecutiveBlock: 0,
       consecutiveUnavailable: 0,
-      totalBlock: 20,
+      totalBlock: 0,
       totalUnavailable: 0,
     });
     mockConfig.setAutoModeDenialState = vi.fn();
     mockConfig.getAutoModeSettings = vi.fn().mockReturnValue({});
     mockConfig.getBaseLlmClient = vi.fn().mockReturnValue({
       generateJson: vi.fn().mockResolvedValue({ shouldBlock: false }),
+    });
+    vi.spyOn(autoMode, 'evaluateAutoMode').mockImplementation(async (input) => {
+      const command = (input.toolParams as { command?: string }).command ?? '';
+      if (command.startsWith('rm')) {
+        return { via: 'fallback' as const, reason: 'ask_rule' as const };
+      }
+      input.review?.begin('fast', 'test-model', input.signal);
+      return {
+        via: 'classifier' as const,
+        shouldBlock: false,
+        reason: 'safe',
+        unavailable: false,
+        stage: 'fast' as const,
+        durationMs: 0,
+      };
     });
     hookBus({
       PermissionRequest: allowOutput({

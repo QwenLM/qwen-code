@@ -546,14 +546,12 @@ export function ParallelAgentsGroup({
                           </span>
                         )}
                       </span>
-                      {import.meta.env.MODE !== 'transcript' &&
-                        approvalPending &&
-                        rowApproval && (
-                          <AutoApprovalBadge
-                            key={rowApproval.id}
-                            snapshot={rowApproval}
-                          />
-                        )}
+                      {import.meta.env.MODE !== 'transcript' && rowApproval && (
+                        <AutoApprovalBadge
+                          key={rowApproval.id}
+                          snapshot={rowApproval}
+                        />
+                      )}
                       {(stats.duration || stats.tokens) && (
                         <span className={styles.rowStats}>
                           {stats.duration && <span>{stats.duration}</span>}

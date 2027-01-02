@@ -190,7 +190,7 @@ export interface PersistedIndexHeaderV2 {
   bodySha256: string;
 }
 
-export const PERSISTED_INDEX_CACHE_VERSION = 4;
+export const PERSISTED_INDEX_CACHE_VERSION = 5;
 export const PERSISTED_INDEX_CACHE_MIN_SNAPSHOT_BYTES = 1 * 1024 * 1024;
 export const PERSISTED_INDEX_CACHE_MAX_FILE_BYTES = 32 * 1024 * 1024;
 export const PERSISTED_INDEX_CACHE_MAX_FILES = 256;

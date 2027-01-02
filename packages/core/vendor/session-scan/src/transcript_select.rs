@@ -1052,20 +1052,30 @@ fn parse_select_line(
                     {
                         return Err(ScanAbort::Fallback("malformed"));
                     }
-                    // JS: Boolean(usage?.promptTokenCount ?? usage?.totalTokenCount)
-                    let chosen = match find_member(&sc.sub_members, b"promptTokenCount") {
-                        Some(v) if v != b"null" => Some(v),
-                        _ => match find_member(&sc.sub_members, b"totalTokenCount") {
-                            Some(v) if v != b"null" => Some(v),
-                            _ => None,
-                        },
-                    };
-                    if let Some(val) = chosen {
+                    // JS: Boolean(usage?.promptTokenCount || (usage?.totalTokenCount ?? 0) > 0)
+                    let mut has_token_count = false;
+                    if let Some(val) = find_member(&sc.sub_members, b"promptTokenCount") {
                         if json_val_is_truthy(val).ok_or(ScanAbort::Fallback("malformed"))? {
-                            flags |= FLAG_USAGE_HAS_TOKEN_COUNT;
-                            if record_type == RecordType::Assistant {
-                                flags |= FLAG_RESUME_TOKEN_CANDIDATE;
+                            has_token_count = true;
+                        }
+                    }
+                    if !has_token_count {
+                        if let Some(val) = find_member(&sc.sub_members, b"totalTokenCount") {
+                            if val != b"null" {
+                                let n = std::str::from_utf8(val)
+                                    .ok()
+                                    .and_then(|s| s.parse::<f64>().ok())
+                                    .ok_or(ScanAbort::Fallback("malformed"))?;
+                                if n > 0.0 {
+                                    has_token_count = true;
+                                }
                             }
+                        }
+                    }
+                    if has_token_count {
+                        flags |= FLAG_USAGE_HAS_TOKEN_COUNT;
+                        if record_type == RecordType::Assistant {
+                            flags |= FLAG_RESUME_TOKEN_CANDIDATE;
                         }
                     }
                 }
@@ -3799,6 +3809,46 @@ mod tests {
         // u1 is before compression, so not ROLE_MODEL (only ROLE_REPLAY = 64)
         assert!(json.contains(r#"["u1",64,"#), "got: {}", json);
         assert!(json.contains(r#""initialTurn":2"#), "got: {}", json);
+        cleanup_temp(&path);
+    }
+
+    #[test]
+    fn select_restore_total_only_usage_with_zero_prompt_is_resume_candidate() {
+        let sid = "s-total-only";
+        let (path, size) = write_temp_jsonl(
+            sid,
+            &[
+                r#"{"uuid":"u1","parentUuid":null,"sessionId":"s-total-only","timestamp":"2026-01-01T00:00:01.000Z","type":"user","message":{"role":"user","parts":[{"text":"hi"}]}}"#,
+                r#"{"uuid":"c1","parentUuid":"u1","sessionId":"s-total-only","timestamp":"2026-01-01T00:00:02.000Z","type":"system","subtype":"chat_compression","systemPayload":{"compressedHistory":[{"role":"user","parts":[{"text":"summary"}]}],"info":{"newTokenCount":300}}}"#,
+                r#"{"uuid":"a1","parentUuid":"c1","sessionId":"s-total-only","timestamp":"2026-01-01T00:00:03.000Z","type":"assistant","usageMetadata":{"promptTokenCount":0,"totalTokenCount":450},"message":{"role":"model","parts":[{"text":"ok"}]}}"#,
+            ],
+        );
+        let mut out = Vec::new();
+        let opts = default_restore_opts(sid, size);
+        cmd_select_restore_to_writer(&path, &opts, &mut out).unwrap();
+        let json = String::from_utf8(out).unwrap();
+        assert!(json.contains(r#""status":"ok""#), "got: {}", json);
+        assert!(json.contains(r#""tokenUuid":"a1""#), "got: {}", json);
+        cleanup_temp(&path);
+    }
+
+    #[test]
+    fn select_restore_total_only_usage_with_zero_total_is_not_candidate() {
+        let sid = "s-total-zero";
+        let (path, size) = write_temp_jsonl(
+            sid,
+            &[
+                r#"{"uuid":"u1","parentUuid":null,"sessionId":"s-total-zero","timestamp":"2026-01-01T00:00:01.000Z","type":"user","message":{"role":"user","parts":[{"text":"hi"}]}}"#,
+                r#"{"uuid":"c1","parentUuid":"u1","sessionId":"s-total-zero","timestamp":"2026-01-01T00:00:02.000Z","type":"system","subtype":"chat_compression","systemPayload":{"compressedHistory":[{"role":"user","parts":[{"text":"summary"}]}],"info":{"newTokenCount":300}}}"#,
+                r#"{"uuid":"a1","parentUuid":"c1","sessionId":"s-total-zero","timestamp":"2026-01-01T00:00:03.000Z","type":"assistant","usageMetadata":{"totalTokenCount":0},"message":{"role":"model","parts":[{"text":"ok"}]}}"#,
+            ],
+        );
+        let mut out = Vec::new();
+        let opts = default_restore_opts(sid, size);
+        cmd_select_restore_to_writer(&path, &opts, &mut out).unwrap();
+        let json = String::from_utf8(out).unwrap();
+        assert!(json.contains(r#""status":"ok""#), "got: {}", json);
+        assert!(json.contains(r#""tokenUuid":"c1""#), "got: {}", json);
         cleanup_temp(&path);
     }
 

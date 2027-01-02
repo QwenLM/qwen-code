@@ -1335,7 +1335,11 @@ function ensureAcpBridge({
     computeDigest: () =>
       computeInputsDigest(
         root,
-        ['packages/acp-bridge', 'packages/acp-protocol/dist'],
+        [
+          'packages/acp-bridge',
+          'packages/acp-protocol/dist',
+          'packages/channels/base',
+        ],
         {
           excludeFileRe: TEST_FILE_RE,
         },
@@ -1345,12 +1349,14 @@ function ensureAcpBridge({
       'packages/acp-bridge/dist/index.js',
       'packages/acp-bridge/dist/index.d.ts',
       'packages/acp-bridge/dist/.last_build',
+      'packages/channels/base/dist/index.js',
+      'packages/channels/base/dist/metadata-only-tool-frame.js',
     ],
     outputRoots: ['packages/acp-bridge/dist'],
     build: (forceClean) =>
       runPnpmBuild(
         root,
-        ['@qwen-code/acp-bridge'],
+        ['@qwen-code/channel-base', '@qwen-code/acp-bridge'],
         runCommand,
         env,
         forceClean ? undefined : { QWEN_INCREMENTAL_BUILD: '1' },
@@ -1381,6 +1387,7 @@ function ensureSdkProtocol({
         [
           'packages/sdk-protocol',
           'packages/acp-bridge/dist',
+          'packages/channels/base/dist',
           'packages/sdk-typescript/src/daemon/types.ts',
           ...resolveCoreDistImports(root, 'packages/sdk-protocol/src'),
         ],
@@ -1425,6 +1432,7 @@ function ensureSdkTypescript({
           'packages/sdk-protocol/dist',
           'packages/acp-bridge/dist',
           'packages/acp-protocol/dist',
+          'packages/channels/base/dist',
           'packages/network-policy/dist',
           'packages/browser-use/dist',
           'LICENSE',
@@ -1720,6 +1728,7 @@ export function runManagedBuild(
             [
               'packages/web-shell',
               'packages/channels',
+              'packages/channels/base/dist',
               'packages/sdk-typescript/dist',
               'packages/sdk-protocol/dist',
               'packages/acp-bridge/dist',

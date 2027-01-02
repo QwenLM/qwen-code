@@ -16,7 +16,7 @@ S1 已在 daemon 工具 transcript block 上携带可选的 `autoApproval` 快�
 - 仅在快照存在时显示 `durationMs`、阶段模型和 token 数量。缺失用量保持未知，绝不渲染成零。
 - 同一工具调用的增量快照替换原快照，不创建第二张卡；终态取消保持可见。
 - 没有 `autoApproval` 的旧 transcript 保持不变。
-- 成功切入 Auto 后只 dispatch 一次 `mode.auto.notice`，重渲染或已经处于 Auto 时不重复 dispatch。
+- 每次进入 Auto 只 dispatch 一次 `mode.auto.notice`，重渲染或 Auto 已提示过时不重复 dispatch；在计划模式中选择 Auto 时把首次提示延后到退出计划模式。
 - Web Shell 用户侧统一称为 `Auto`，描述为自动审批，不把分类器称为模式名称。
 
 ## 当前状态
@@ -43,9 +43,9 @@ S1 已在 daemon 工具 transcript block 上携带可选的 `autoApproval` 快�
 
 ### 3. Auto 模式通知
 
-- 在 `App.tsx` 和 `ChatPane.tsx` 中捕获异步切换前的模式。
-- 成功从非 Auto 模式切入 `auto` 且不在计划模式时，用 `t('mode.auto.notice')` dispatch 一条本地 status。
-- 不在 render/effect 中 dispatch；前一模式已是 `auto` 时不 dispatch，使重渲染和重复状态观察保持幂等。从计划模式退出回到其底层的 `auto` 执行模式同样视为已是 Auto。
+- 记录当前会话是否已提示过 Auto，而不是比较切换前的模式。
+- 成功切入 `auto` 且不在计划模式时，若 Auto 尚未提示过，用 `t('mode.auto.notice')` dispatch 一条本地 status。
+- 不在 render/effect 中 dispatch；重渲染和重复状态观察不重复提示。在计划模式中选择 Auto 时，把首次提示延后到退出计划进入该 Auto 执行模式；退出计划回到已提示过的 Auto 不重复提示。
 
 ### 4. 本地化
 
@@ -84,7 +84,7 @@ S1 已在 daemon 工具 transcript block 上携带可选的 `autoApproval` 快�
 - 同一调用的增量快照更新同一个渲染工具，终态显示快照结果及仅存在的真实元数据。
 - 取消快照保持 `cancelled`；不使用执行状态替代它。
 - 没有 `autoApproval` 的工具保持 S2 之前的输出和交互行为。
-- 每次成功切入 Auto 只 dispatch 一次本地化 `mode.auto.notice`；已经处于 Auto 时选择 Auto 以及组件重渲染都不 dispatch。
+- 每次进入 Auto 只 dispatch 一次本地化 `mode.auto.notice`；已经处于 Auto 时选择 Auto、先在计划模式中选择 Auto 以及组件重渲染都不重复，退出计划模式后显示那一次延后提示。
 - 用户可见的 Auto 文案不再称为“Classifier Approval”。
 - 聚焦测试、build 和 typecheck 通过；创建本地 Conventional Commit checkpoint，不 push、不建 PR。
 

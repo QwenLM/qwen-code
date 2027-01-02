@@ -46,6 +46,10 @@
     "./types": {
       "types": "./dist/types.d.ts",
       "default": "./dist/types.js"
+    },
+    "./metadata-only-tool-frame": {
+      "types": "./dist/metadata-only-tool-frame.d.ts",
+      "default": "./dist/metadata-only-tool-frame.js"
     }
   },
   "files": [

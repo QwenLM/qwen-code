@@ -61,6 +61,7 @@ import {
 } from '../../utils/textUtils.js';
 import {
   autoApprovalDisplay,
+  autoApprovalReservesRow,
   autoApprovalReviewDelayMs,
   useClampedAutoApproval,
 } from '../../opentui/auto-approval-ui.js';
@@ -105,19 +106,23 @@ function sliceTextForMaxHeight(
   text: string,
   maxHeight: number | undefined,
   maxWidth: number,
+  trimTrailingNewlines = false,
 ): {
   text: string;
   hiddenLinesCount: number;
   sourceBoundaries?: Array<{ kind: 'soft' | 'hard'; joiner: string }>;
 } {
+  // Auto rows already reserve layout height; trailing newline terminators must
+  // not consume the last result row on those cards.
+  if (trimTrailingNewlines) {
+    text = text.replace(/[\r\n]+$/, '');
+  }
   if (maxHeight === undefined) {
     return { text, hiddenLinesCount: 0 };
   }
 
   const targetMaxHeight = Math.max(Math.round(maxHeight), MINIMUM_MAX_HEIGHT);
   const visibleContentHeight = targetMaxHeight - 1;
-  // Trailing newline terminators must not consume a content row.
-  text = text.replace(/[\r\n]+$/, '');
   const visualWidth = Math.max(1, Math.floor(maxWidth));
   const visibleLines: Array<{
     text: string;
@@ -643,12 +648,14 @@ const StringResultRenderer: React.FC<{
   availableHeight?: number;
   childWidth: number;
   registerOverflow?: boolean;
+  trimTrailingNewlines?: boolean;
 }> = ({
   data,
   renderAsMarkdown,
   availableHeight,
   childWidth,
   registerOverflow,
+  trimTrailingNewlines,
 }) => {
   let displayData = data;
 
@@ -674,6 +681,7 @@ const StringResultRenderer: React.FC<{
     displayData,
     availableHeight,
     childWidth,
+    trimTrailingNewlines,
   );
 
   return (
@@ -758,6 +766,7 @@ export interface ToolMessageProps extends IndividualToolCallDisplay {
   showToolCallArgs?: boolean;
   inlineArgsLines?: number;
   limitResultToBudget?: boolean;
+  trimTrailingNewlines?: boolean;
   /**
    * Whether this subagent owns keyboard input for the inline approval
    * surface — when true the focus-holder banner renders and the
@@ -806,6 +815,7 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
   showToolCallArgs,
   inlineArgsLines,
   limitResultToBudget,
+  trimTrailingNewlines,
   args,
   isFocused,
   isPending,
@@ -820,6 +830,8 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
   );
   const clampAutoApproval = useClampedAutoApproval();
   const clampedAutoApproval = clampAutoApproval(autoApproval);
+  const shouldTrimResultTrailingNewlines =
+    trimTrailingNewlines ?? autoApprovalReservesRow(clampedAutoApproval);
   const autoApprovalResult = clampedAutoApproval?.result;
   const autoApprovalStartedAt = clampedAutoApproval?.stages[0]?.startedAt;
   React.useEffect(() => {
@@ -1191,6 +1203,7 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
                 availableHeight={shellStringCapHeight}
                 childWidth={innerWidth}
                 registerOverflow={!shellCapIgnoresShowMore}
+                trimTrailingNewlines={shouldTrimResultTrailingNewlines}
               />
             )}
           </Box>

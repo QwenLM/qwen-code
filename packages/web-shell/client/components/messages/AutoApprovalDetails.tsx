@@ -9,7 +9,7 @@ import type { AutoApprovalSnapshot } from '@qwen-code/sdk-protocol';
 import type { ACPToolCall } from '../../adapters/types';
 import { isActiveToolStatus } from '../../adapters/toolClassification';
 import { useI18n } from '../../i18n';
-import { formatDurationMs } from './tools/toolDisplay';
+import { formatDuration } from './StatsMessage';
 import styles from './tools/ToolChrome.module.css';
 
 export const AUTO_APPROVAL_REVIEWING_DELAY_MS = 500;
@@ -22,13 +22,6 @@ export function visibleAutoApproval(
     (snapshot.result !== 'reviewing' || isActiveToolStatus(tool?.status ?? ''))
     ? snapshot
     : undefined;
-}
-
-export function formatAutoApprovalDuration(durationMs: number): string {
-  if (durationMs === 0) return '0s';
-  if (durationMs < 1000) return `${durationMs}ms`;
-  if (durationMs < 60_000) return `${Math.round(durationMs / 100) / 10}s`;
-  return formatDurationMs(durationMs);
 }
 
 export function autoApprovalResultKey(
@@ -161,7 +154,7 @@ export function AutoApprovalDetails({
       {snapshot.durationMs !== undefined && (
         <div className={styles.autoApprovalMeta}>
           <span>{t('autoApproval.duration')}</span>
-          <span>{formatAutoApprovalDuration(snapshot.durationMs)}</span>
+          <span>{formatDuration(snapshot.durationMs)}</span>
         </div>
       )}
       {snapshot.stages.map((stage, index) => (
@@ -182,7 +175,7 @@ export function AutoApprovalDetails({
           {stage.durationMs !== undefined && (
             <div className={styles.autoApprovalMeta}>
               <span>{t('autoApproval.stageDuration')}</span>
-              <span>{formatAutoApprovalDuration(stage.durationMs)}</span>
+              <span>{formatDuration(stage.durationMs)}</span>
             </div>
           )}
           {(
