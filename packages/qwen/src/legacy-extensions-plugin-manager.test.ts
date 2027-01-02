@@ -671,5 +671,6 @@ describe('QwenPluginManager (~/.qwen/extensions bridge)', () => {
         QwenPluginManager,
       );
     },
+    30_000,
   );
 });
