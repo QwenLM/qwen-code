@@ -135,7 +135,8 @@ export { computeCaretTarget } from './composer-caret-target';
 import { cssUrlValue } from '../utils/cssUrlVar';
 import type { ReplyQuote } from '../utils/reply-quote';
 import {
-  nextSlashSelectionIndex,
+  nextEnabledSlashSelectionIndex,
+  preferredSlashSelectionIndex,
   SLASH_COMMAND_PATTERN,
 } from '../utils/slash-command-action';
 import {
@@ -3374,9 +3375,7 @@ export function useComposerCore(
     }
     if (!slashArgumentCompleter) return;
     const preferredIndex = (items: SlashMenuState['items']) =>
-      selectedId === undefined
-        ? undefined
-        : items.findIndex((item) => item.id === selectedId);
+      preferredSlashSelectionIndex(items, selectedId);
     const view = viewRef.current;
     if (!view) {
       if (
@@ -3447,9 +3446,9 @@ export function useComposerCore(
     (direction: 'up' | 'down') => {
       const current = slashMenuRef.current;
       if (!current) return false;
-      const nextIndex = nextSlashSelectionIndex(
+      const nextIndex = nextEnabledSlashSelectionIndex(
+        current.items,
         current.selectedIndex,
-        current.items.length,
         direction,
       );
       if (nextIndex === null) return false;

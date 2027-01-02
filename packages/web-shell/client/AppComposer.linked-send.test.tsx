@@ -311,7 +311,11 @@ describe('App /send managed:', () => {
       expect(editorCommit).toHaveBeenCalledTimes(
         mode === 'accepted after switch' ? 1 : 0,
       );
-      expect(toasts).toEqual([]);
+      if (mode === 'accepted after switch') {
+        expect(toasts).toEqual([]);
+      } else {
+        expect(toasts).toEqual([expect.stringContaining('connection lost')]);
+      }
       expect(sessionCatalogController.sessionCreated).not.toHaveBeenCalled();
       return;
     }
@@ -415,6 +419,10 @@ describe('App /send managed:', () => {
       expect(toasts).toEqual([expect.stringContaining('lowercase /send')]);
     if (mode === 'continuation')
       expect(toasts).toEqual([expect.stringContaining('--session-id')]);
+    if (mode === 'managed home')
+      expect(toasts).toEqual([expect.stringContaining('without --daemon')]);
+    if (mode === 'uppercase selector')
+      expect(toasts).toEqual([expect.stringContaining('lowercase managed:')]);
     expect(rawEnqueuePrompt).not.toHaveBeenCalled();
     expect(sessionCatalogController.sessionCreated).not.toHaveBeenCalled();
   });

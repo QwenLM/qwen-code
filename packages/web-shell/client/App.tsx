@@ -13342,9 +13342,14 @@ export function App({
         }
         return true;
       } catch (error) {
-        // A late failure keeps the original draft. Don't show its error or
-        // pause launches on a different session or provider.
-        if (managed && (!isCurrentSend() || !owner.isCurrent())) return false;
+        // The original draft survives, but the user still needs to know the
+        // launch did not happen; the error is attributed to the submission,
+        // not to whatever session is on screen now.
+        if (managed && (!isCurrentSend() || !owner.isCurrent())) {
+          if (appMountedRef.current)
+            pushToast('error', extractErrorDetail(error));
+          return false;
+        }
         if (appMountedRef.current && isSystemOverloadedError(error)) {
           const message = extractErrorDetail(error);
           setOverloadRefusal({
