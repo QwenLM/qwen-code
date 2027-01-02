@@ -334,7 +334,54 @@ describe('Worker Gateway POST /v1/personal-workers/workspaces/:id/worktree', () 
     });
   });
 
-  it('creates a worktree, registers a new pw_* with isolationClass=session and sourceWorkspaceId, and preserves 409 D1 details', async () => {
+  it('projects inspect results and preserves the parent rejection details on create', async () => {
+    const details = {
+      suggestedParents: ['/allowed'],
+      parentDir: '/outside',
+      hint: 'Choose another parent',
+    };
+    const inspect = {
+      isGitRepo: true,
+      isLinkedWorktree: false,
+      mainRepoRoot: '/outside/repo',
+      currentBranch: 'main',
+      branches: ['main'],
+      defaultTargetParent: null,
+      canCreate: false,
+      ...details,
+    };
+    const code = 'worktree_parent_outside_allowed_roots';
+    const { gateway, sourceWorkspaceId } = await setupWorktreeGateway({
+      onWorktree: ({ operation }) =>
+        operation === 'inspect'
+          ? {
+              status: 200,
+              body: JSON.stringify({
+                ...inspect,
+                branches: ['main', null],
+                extra: true,
+              }),
+            }
+          : {
+              status: 409,
+              body: JSON.stringify({ code, ...details, extra: true }),
+            },
+    });
+    const url = `${gateway.publicUrl}/v1/personal-workers/workspaces/${sourceWorkspaceId}/worktree`;
+    const info = await postJson(url, { operation: 'inspect' }, ownerHeaders());
+    expect(info.status).toBe(200);
+    expect(info.json).toEqual(inspect);
+    const denied = await postJson(
+      url,
+      { operation: 'create', branchName: 'feature' },
+      ownerHeaders(),
+    );
+    expect(denied.status).toBe(409);
+    expect(denied.json).toHaveProperty('error.code', code);
+    expect(denied.json).toHaveProperty('error.details', details);
+  });
+
+  it('creates a worktree and registers a new pw_* with isolationClass=session and sourceWorkspaceId', async () => {
     const { gateway, sourceWorkspaceId } = await setupWorktreeGateway({
       javaHandler: () => ({ status: 200, body: {} }),
     });

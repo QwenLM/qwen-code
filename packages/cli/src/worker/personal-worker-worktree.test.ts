@@ -688,40 +688,47 @@ describe('personal worker workspace worktree', () => {
     }
   }, 30000);
 
-  it('refuses to delete the repository default branch once the worktree released it', async () => {
-    gitIn(mainRepo, 'checkout', '--detach', '-q');
-    const created = await worktreeReq(agent, {
-      operation: 'create',
-      path: mainRepo,
-      markerId: mainMarkerId,
-      branchName: 'main',
-      existingBranch: true,
-    });
-    expect(created.status).toBe(200);
-    const wt = JSON.parse(created.body!) as {
-      canonicalPath: string;
-      markerId: string;
-    };
+  it.each(['only local', 'configured'])(
+    'protects the %s default branch after releasing the worktree',
+    async (mode) => {
+      if (mode === 'configured') {
+        gitIn(mainRepo, 'config', '--local', 'init.defaultBranch', 'main');
+        gitIn(mainRepo, 'checkout', '-qb', 'dev');
+      } else gitIn(mainRepo, 'checkout', '--detach', '-q');
+      const created = await worktreeReq(agent, {
+        operation: 'create',
+        path: mainRepo,
+        markerId: mainMarkerId,
+        branchName: 'main',
+        existingBranch: true,
+      });
+      expect(created.status).toBe(200);
+      const wt = JSON.parse(created.body!) as {
+        canonicalPath: string;
+        markerId: string;
+      };
 
-    const rm = await worktreeReq(agent, {
-      operation: 'remove',
-      path: wt.canonicalPath,
-      markerId: wt.markerId,
-      force: true,
-      deleteBranch: true,
-      expectedBranch: 'main',
-      forceDeleteBranch: true,
-    });
-    expect(rm.status).toBe(200);
-    expect(JSON.parse(rm.body!)).toMatchObject({
-      branchDeleted: false,
-      branchDeleteReason: 'branch_is_default',
-    });
-    expect(gitIn(mainRepo, 'branch', '--list', 'main').trim()).toContain(
-      'main',
-    );
-    gitIn(mainRepo, 'checkout', '-q', 'main');
-  }, 30000);
+      const rm = await worktreeReq(agent, {
+        operation: 'remove',
+        path: wt.canonicalPath,
+        markerId: wt.markerId,
+        force: true,
+        deleteBranch: true,
+        expectedBranch: 'main',
+        forceDeleteBranch: true,
+      });
+      expect(rm.status).toBe(200);
+      expect(JSON.parse(rm.body!)).toMatchObject({
+        branchDeleted: false,
+        branchDeleteReason: 'branch_is_default',
+      });
+      expect(gitIn(mainRepo, 'branch', '--list', 'main').trim()).toContain(
+        'main',
+      );
+      gitIn(mainRepo, 'checkout', '-q', 'main');
+    },
+    30000,
+  );
 
   it('distinguishes a complete zero from a bounded walk with zero counts', async () => {
     const root = path.join(tempRoot, 'wide');
@@ -921,16 +928,27 @@ describe('personal worker workspace worktree', () => {
     await mkdir(other, { recursive: true });
     gitIn(other, 'init', '-q');
 
-    const resp = await worktreeReq(agent, {
-      operation: 'create',
-      path: mainRepo,
-      markerId: mainMarkerId,
-      branchName: 'feat/in-other',
-      parentPath: other,
+    const sub = path.join(other, 'sub');
+    await mkdir(sub);
+    const source = { path: mainRepo, markerId: mainMarkerId };
+    const info = await worktreeReq(makeAgent([tempRoot, other, sub]), {
+      operation: 'inspect',
+      ...source,
     });
-    expect(resp.status).toBe(409);
-    expect(resp.errorCode).toBe('worktree_parent_outside_allowed_roots');
-    expect(existsSync(path.join(other, '.qwen-worker-worktrees'))).toBe(false);
+    expect(JSON.parse(info.body!).suggestedParents).toEqual([tempRoot]);
+    for (const parentPath of [other, sub]) {
+      const resp = await worktreeReq(agent, {
+        operation: 'create',
+        ...source,
+        branchName: 'feat/in-other',
+        parentPath,
+      });
+      expect(resp.status).toBe(409);
+      expect(resp.errorCode).toBe('worktree_parent_outside_allowed_roots');
+      expect(existsSync(path.join(parentPath, '.qwen-worker-worktrees'))).toBe(
+        false,
+      );
+    }
   }, 30000);
 
   it('finds a nested repository below the former depth cutoff', async () => {

@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdir, readdir, realpath, rmdir, rm } from 'node:fs/promises';
 import { devNull } from 'node:os';
 import path from 'node:path';
@@ -191,18 +193,23 @@ async function loadLayout(d: string, rs: Roots, dl: number, id?: string) {
 }
 async function resolveParent(l: Layout, rs: Roots, p: string, eq: boolean) {
   const cRoots = await realRoots(rs);
-  const suggestedParents = cRoots.filter(
-    (r) => !badParent(r, l) && !insideWorktreeNs(r),
-  );
+  async function eligible(dir: string) {
+    if (badParent(dir, l) || insideWorktreeNs(dir)) return false;
+    for (let current = dir; isPathWithinRoots(current, cRoots); ) {
+      if (await stat(current, '.git').catch(() => true)) return false;
+      const next = path.dirname(current);
+      if (next === current) break;
+      current = next;
+    }
+    return true;
+  }
+  const suggestedParents: string[] = [];
+  for (const root of cRoots)
+    if (await eligible(root)) suggestedParents.push(root);
   const pa = await evaluateDirectoryAccess(p, rs);
   const cp = pa.allowed ? pa.canonicalPath : undefined;
   const parent = cp && (!eq || cp === p) ? cp : undefined;
-  // A parent that is itself a repository or a checkout would end up holding a
-  // nested `.qwen-worker-worktrees` inside its own `git status`.
-  const hostGit = parent ? Boolean(await stat(parent, '.git')) : false;
-  const valid = Boolean(
-    parent && !badParent(parent, l) && !insideWorktreeNs(parent!) && !hostGit,
-  );
+  const valid = parent ? await eligible(parent) : false;
   const parentDir = parent ?? p;
   const cmd = `qwen worker roots add ${JSON.stringify(parentDir)}`;
   const hint = !valid && !parent ? cmd : undefined;
@@ -378,6 +385,75 @@ async function isAbsentInRoots(t: string, rs: Roots) {
 }
 
 const L0: Layout | undefined = undefined;
+// The last index entry can still be a gitlink or an unsafe path. Never
+// authorize a removal from a prefix, even when dirty counts are optional.
+async function checkIndex(l: Layout, deadline: number, blockers: Blk[]) {
+  const child = spawn(
+    'git',
+    [
+      '--no-pager',
+      '--no-optional-locks',
+      ...NO_EXEC_CONFIG,
+      '-c',
+      HOOK,
+      `--git-dir=${l.gitDir}`,
+      `--work-tree=${l.repoRoot}`,
+      'ls-files',
+      '--stage',
+      '-z',
+    ],
+    {
+      cwd: l.repoRoot,
+      env: sanitizedGitEnv(),
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: Math.max(1, deadline - Date.now()),
+      killSignal: 'SIGKILL',
+    },
+  );
+  const closed = once(child, 'close').then(
+    ([code]) => code === 0,
+    () => false,
+  );
+  let bytes = 0;
+  let tail: Buffer = Buffer.alloc(0);
+  let gitlink = false;
+  let unsafe = false;
+  try {
+    for await (const chunk of child.stdout) {
+      bytes += chunk.length;
+      if (bytes > 32 * 1024 * 1024 || Date.now() >= deadline) return false;
+      const data: Buffer = tail.length ? Buffer.concat([tail, chunk]) : chunk;
+      let start = 0;
+      for (;;) {
+        const end = data.indexOf(0, start);
+        if (end < 0) break;
+        const entry = data.toString('utf8', start, end);
+        start = end + 1;
+        const tab = entry.indexOf('\t');
+        if (tab < 0) return false;
+        if (!unsafe && isUnsafeIndexPath(entry.slice(tab + 1))) {
+          blockers.push(blk('worktree_scope_invalid'));
+          unsafe = true;
+        }
+        if (!gitlink && entry.startsWith('160000 ')) {
+          blockers.push(blk('worktree_submodule_unsupported'));
+          gitlink = true;
+        }
+      }
+      tail = data.subarray(start);
+      if (tail.length > 65_536) return false;
+    }
+    return (await closed) && tail.length === 0;
+  } catch {
+    return false;
+  } finally {
+    if (child.exitCode === null && child.signalCode === null)
+      child.kill('SIGKILL');
+    await closed;
+  }
+}
+
 async function evalPreflight(t: string, mid: string, rs: Roots, dl: number) {
   const stId = await checkId(t, mid, rs);
   if (stId === 'path_not_found') {
@@ -403,30 +479,24 @@ async function evalPreflight(t: string, mid: string, rs: Roots, dl: number) {
     trim(g.w('rev-parse', '--verify', '--quiet', ...a));
   const st =
     'status --porcelain=v1 --untracked-files=all --ignore-submodules=all -z';
-  const [stage, flags, status, br, head] = await Promise.all([
-    g.w('ls-files', '--stage', '-z').catch(() => null),
-    g.w('ls-files', '-v', '-z').catch(() => null),
-    g.w(...st.split(' ')).catch(() => null),
+  const listingDeadline = Math.min(dl, Date.now() + 10_000);
+  const listing = rGit(l, listingDeadline);
+  const [checked, flags, status, br, head] = await Promise.all([
+    checkIndex(l, listingDeadline, bs),
+    listing.w('ls-files', '-v', '-z').catch(() => null),
+    listing.w(...st.split(' ')).catch(() => null),
     g
       .w('symbolic-ref', '--quiet', '--no-recurse', 'HEAD')
       .then((s) => s.match(/^refs\/heads\/(.+)\n$/)?.[1] ?? '')
       .catch(() => ''),
     qRev('HEAD^{commit}'),
   ]);
-  const items = stage?.split('\0').filter(Boolean) ?? null;
-  const badI = (e: string) =>
-    e.includes('\t') && isUnsafeIndexPath(e.slice(e.indexOf('\t') + 1));
-  if (!items || items.some(badI)) bs.push(blk('worktree_scope_invalid'));
-  if (items?.some((e) => e.startsWith('160000 ')))
-    bs.push(blk('worktree_submodule_unsupported'));
-  if (flags === null) bs.push(blk('worktree_scope_invalid'));
   let dirty = (flags ?? '')
     .split('\0')
     .filter((e) => /^[a-zS] /.test(e)).length;
   let untracked = 0;
   let nested = false;
-  if (status === null) bs.push(blk('worktree_scope_invalid'));
-  else {
+  if (status !== null) {
     const toks = status.split('\0');
     for (let i = 0; i < toks.length; i++) {
       const e = toks[i];
@@ -447,7 +517,7 @@ async function evalPreflight(t: string, mid: string, rs: Roots, dl: number) {
   const scanDl = Math.min(dl, Date.now() + 10_000);
   const nestedScan = nested ? 'found' : await scanNestedRepo(t, scanDl);
   if (nestedScan === 'found') bs.push(blk('worktree_nested_repository'));
-  const ig = await g
+  const ig = await rGit(l, Math.min(dl, Date.now() + 10_000))
     .w(
       'ls-files',
       '--others',
@@ -458,7 +528,17 @@ async function evalPreflight(t: string, mid: string, rs: Roots, dl: number) {
     )
     .catch(() => null);
   const ignored = ig ? ig.split('\0').filter(Boolean).length : 0;
+  if (!checked)
+    bs.push(
+      blk(
+        'workspace_git_unavailable',
+        false,
+        'Index safety scan incomplete; cannot verify paths and gitlinks',
+      ),
+    );
   const gaps = [
+    flags === null ? 'index flag scan incomplete' : '',
+    status === null ? 'status scan incomplete' : '',
     nestedScan === 'incomplete' ? 'nested-repository scan incomplete' : '',
     ig === null ? 'ignored-file scan incomplete' : '',
   ].filter(Boolean);
@@ -495,12 +575,7 @@ async function evalPreflight(t: string, mid: string, rs: Roots, dl: number) {
     [dirty, untracked, unpushed, ignored],
     true,
     {
-      scanComplete:
-        nestedScan === 'none' &&
-        ig !== null &&
-        status !== null &&
-        flags !== null &&
-        stage !== null,
+      scanComplete: checked && nestedScan === 'none' && !partial,
     },
   );
   return { pre, layout: l };
@@ -578,15 +653,29 @@ async function handleRemove(p: Req, rs: Roots, dl: number) {
         .split('\n')
         .filter(Boolean)
         .map((r) => r.replace(/^refs\/remotes\/[^/]+\//, ''));
+      const initial = await g
+        .m(
+          true,
+          'config',
+          '--local',
+          '--no-includes',
+          '--default',
+          '',
+          '--get',
+          'init.defaultBranch',
+        )
+        .catch(() => null);
       const ref = `refs/heads/${branch}`;
       const isDefault =
         head === ref ||
+        initial?.trim() === branch ||
         trunks.includes(branch) ||
         (names.length === 1 && names[0] === ref);
       if (isDefault) reason = 'branch_is_default';
       else if (
         !names.includes(ref) ||
         remote === null ||
+        initial === null ||
         (!head && !trunks.length)
       )
         reason = 'branch_retention_unknown';
