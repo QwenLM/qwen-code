@@ -16,7 +16,7 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
-import { createServer } from 'node:net';
+import { createServer, Server } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -82,6 +82,54 @@ describe.skipIf(process.platform === 'win32')(
     afterEach(async () => {
       vi.unstubAllEnvs();
       await rm(temporary, { recursive: true, force: true });
+    });
+
+    it('skips the front door and gateway ports on first launch and when adding an internal listener', async () => {
+      const directory = path.join(temporary, 'data');
+      const frontDoorPort = 4170;
+      const gatewayPorts = {
+        publicPort: 8780,
+        providerPort: 8781,
+        proxyPort: 8782,
+      };
+      // Keep real bind/close calls, but force collisions instead of relying on
+      // the OS to happen to offer a reserved port.
+      const open = async (
+        requireInternalPort: boolean,
+        ...candidates: number[]
+      ) => {
+        const address = vi.spyOn(Server.prototype, 'address');
+        try {
+          for (const port of [
+            frontDoorPort,
+            ...Object.values(gatewayPorts),
+            ...candidates,
+          ]) {
+            address.mockReturnValueOnce({
+              address: '127.0.0.1',
+              family: 'IPv4',
+              port,
+            });
+          }
+          const local = await openManagedLocalState(directory, {
+            frontDoorPort,
+            gatewayPorts,
+            requireInternalPort,
+          });
+          await local.release();
+          return local.state;
+        } finally {
+          address.mockRestore();
+        }
+      };
+
+      const first = await open(false, 5011, 5011, 5012);
+      expect(first.javaPort).toBe(5011);
+      expect(first.harnessPort).toBe(5012);
+      expect(first.internalPort).toBeUndefined();
+
+      const next = await open(true, first.javaPort, first.harnessPort, 5013);
+      expect(next.internalPort).toBe(5013);
     });
 
     it('reuses instance gateway ports and replaces occupied and reserved assignments', async () => {
