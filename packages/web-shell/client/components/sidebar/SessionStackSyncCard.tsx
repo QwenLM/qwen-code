@@ -4,12 +4,29 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { isDaemonTurnError } from '@qwen-code/sdk/daemon';
+import { isDefinitelyRejectedPromptAdmission } from '../../utils/promptAdmission';
+import {
+  getPendingPromptEvents,
+  subscribePendingPromptEvents,
+} from '../../daemon/pendingPromptVersion';
+import { useOptionalDaemonPromptSettled } from '../../daemon/session/DaemonSessionProvider';
+import { useHostSessionPrRefreshFactory } from './session-pr-refresh';
+import { prRepoKey } from './session-stack';
+import type { QueuedPrompt } from '../QueuedPromptDisplay';
 import { GitCompareArrowsIcon } from 'lucide-react';
-import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonClient,
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
 import type { DaemonConnectionState } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
-import { useSessionCatalogQuery } from '../../session-catalog/session-catalog-hooks';
+import {
+  useSessionCatalogController,
+  useSessionCatalogQuery,
+} from '../../session-catalog/session-catalog-hooks';
 import type { SessionCatalogQuery } from '../../session-catalog/session-catalog-store';
 import { SESSION_LIST_PAGE_SIZE } from '../../constants/sessions';
 import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
@@ -31,6 +48,16 @@ import {
 import styles from './SessionStackSyncCard.module.css';
 
 const STACK_POLL_INTERVAL_MS = 30_000;
+const latestDecisionSendTokens = new Map<string, symbol>();
+const retiredPromptIdsByDecision = new Map<string, Set<string>>();
+const latestPromptIdByDecision = new Map<string, string>();
+
+/** @internal */
+export function resetRetargetDeliveryStateForTests(): void {
+  latestDecisionSendTokens.clear();
+  retiredPromptIdsByDecision.clear();
+  latestPromptIdByDecision.clear();
+}
 
 const STATE_LABEL_KEY: Record<string, string> = {
   'upstream-merged-retarget': 'sidebar.stackSync.retarget',
@@ -173,6 +200,9 @@ function useStackSessions(client: DaemonClient, session: DaemonSessionSummary) {
   return sessions;
 }
 
+type Admission = { promptId: string; completion: Promise<unknown> };
+type DispatchResult = void | 'queued' | 'uncertain' | Admission;
+
 type StackConnection = Pick<
   DaemonConnectionState,
   | 'sessionId'
@@ -205,9 +235,11 @@ export async function dispatchRetarget(options: {
   busy: boolean;
   queueBlocked: boolean;
   enqueue: () => boolean | void;
-  send: (admitted: () => void) => Promise<unknown>;
-}): Promise<void | 'queued'> {
-  const { current, t, send } = options;
+  send: (
+    admitted: (admission?: { promptId: string }) => void,
+  ) => Promise<unknown>;
+}): Promise<DispatchResult> {
+  const { current, t } = options;
   const refused = t('sidebar.stackSync.refused');
   if (
     !canDispatchStackSync(current, {
@@ -226,25 +258,160 @@ export async function dispatchRetarget(options: {
     return 'queued';
   }
   // sendPrompt settles at turn end; acknowledge admission instead.
-  return new Promise<void>((resolve, reject) => {
-    void send(resolve).then(() => reject(new Error(refused)), reject);
+  return new Promise<DispatchResult>((resolve, reject) => {
+    const completion = options.send((admission) => {
+      const promptId = admission?.promptId;
+      queueMicrotask(() =>
+        resolve(promptId ? { promptId, completion } : undefined),
+      );
+    });
+    void completion.then(
+      () => reject(new Error(refused)),
+      (error: unknown) => {
+        if (isDefinitelyRejectedPromptAdmission(error)) reject(error);
+        else resolve('uncertain');
+      },
+    );
   });
 }
 
+type Retarget = NonNullable<ReturnType<typeof pendingRetarget>>;
+type QueueItem = Pick<
+  QueuedPrompt,
+  'text' | 'serverPromptId' | 'serverState' | 'id' | 'sessionId'
+>;
 interface RetargetDispatch {
-  queuedPrompts?: readonly { text: string }[];
+  queuedPrompts?: readonly QueueItem[];
+  clientId?: string;
+  connectionCapabilities?: DaemonConnectionState['capabilities'];
+  connectionWorkspaceCwd?: string;
+  workspaces?: readonly DaemonWorkspaceCapability[];
+  lockedWorkspaceCwd?: string;
+  sentKeys?: ReadonlySet<string>;
+  onSentChange?: (key: string, sent: boolean) => void;
   onSendSyncFollowUp: (
     id: string,
     prompt: string,
     onAdmitted?: () => void,
     onRemoved?: () => void,
-  ) => Promise<void | 'queued'>;
+  ) => Promise<DispatchResult>;
 }
 
-export function SessionRetargetBar({
+type Request = {
+  attempt: number;
+  decision: Retarget;
+  phase:
+    | 'sending'
+    | 'queued'
+    | 'running'
+    | 'pending'
+    | 'failed'
+    | 'confirmed'
+    | 'uncertain';
+  promptId?: string;
+  clientId?: string;
+  instruction: string;
+  queueId?: number;
+  accepted?: boolean;
+  seenQueue?: boolean;
+  ambiguousQueue?: boolean;
+  settled?: boolean;
+  remoteBaseConfirmed?: boolean;
+};
+
+function recordDelivery(
+  current: Request | undefined,
+  promptId: string,
+  text: string | undefined,
+  originatorClientId: string | undefined,
+): Request | undefined {
+  if (
+    !current ||
+    current.phase === 'confirmed' ||
+    current.phase === 'failed' ||
+    current.phase === 'running' ||
+    (current.phase === 'pending' && current.settled === true)
+  ) {
+    return current;
+  }
+  // Promotion preserves the client-generated message ID.
+  if (current.promptId !== undefined) {
+    if (current.promptId !== promptId) return current;
+  } else if (
+    current.ambiguousQueue ||
+    current.instruction !== text ||
+    (originatorClientId !== undefined &&
+      originatorClientId !== current.clientId)
+  ) {
+    return current;
+  }
+  return { ...current, promptId, accepted: true, phase: 'running' };
+}
+
+function settleRequest(
+  current: Request | undefined,
+  attempt: number | undefined,
+  promptId: string,
+  outcome: 'completed' | 'cancelled' | 'failed',
+): Request | undefined {
+  if (
+    !current ||
+    (attempt !== undefined && current.attempt !== attempt) ||
+    current.promptId !== promptId
+  ) {
+    return current;
+  }
+  const failed = outcome !== 'completed';
+  if (current.phase === 'confirmed') {
+    return failed
+      ? { ...current, accepted: true, settled: true, phase: 'failed' }
+      : { ...current, settled: true };
+  }
+  if (
+    current.phase !== 'running' &&
+    current.phase !== 'queued' &&
+    current.phase !== 'pending'
+  ) {
+    return current;
+  }
+  return {
+    ...current,
+    accepted: true,
+    settled: true,
+    phase: failed
+      ? 'failed'
+      : current.remoteBaseConfirmed
+        ? 'confirmed'
+        : 'pending',
+  };
+}
+
+export function SessionRetargetBar(
+  props: RetargetDispatch & {
+    client: DaemonClient;
+    session: DaemonSessionSummary;
+  },
+) {
+  return (
+    <RetargetBar
+      key={JSON.stringify([
+        props.session.workspaceCwd,
+        props.session.sessionId,
+      ])}
+      {...props}
+    />
+  );
+}
+
+function RetargetBar({
   client,
+  clientId,
   session,
   queuedPrompts,
+  connectionCapabilities,
+  connectionWorkspaceCwd,
+  workspaces,
+  lockedWorkspaceCwd,
   sentKeys,
   onSentChange,
   onSendSyncFollowUp,
@@ -263,36 +430,532 @@ export function SessionRetargetBar({
     () => pendingRetarget(sessions, session),
     [sessions, session],
   );
-  if (!pending) return null;
-  const { upstreamPr, targetPr, from, to, lifecycle, repo } = pending;
-  const decisionKey = JSON.stringify([
-    session.workspaceCwd,
-    session.sessionId,
-    repo,
-    upstreamPr.number,
-    targetPr.number,
-    from,
-    to,
-  ]);
-  const decisionSent =
-    sentKeys !== undefined
-      ? sentKeys.has(decisionKey)
-      : localSentKeys.has(decisionKey);
-  const setDecisionSent = (sent: boolean) => {
-    if (sentKeys !== undefined) {
-      onSentChange?.(decisionKey, sent);
-      return;
+  const [request, setRequest] = useState<Request>();
+  const [verification, setVerification] = useState<
+    'checking' | 'unconfirmed'
+  >();
+  const attemptRef = useRef(0);
+  const requestRef = useRef<Request | undefined>(undefined);
+  const retiredPromptIdsRef = useRef<Set<string>>(new Set());
+  const lastPromptIdRef = useRef<string | undefined>(undefined);
+  const matchedPromptIdRef = useRef<string | undefined>(undefined);
+  const checkRef = useRef(0);
+  const checkInFlightRef = useRef(false);
+  const barRef = useRef<HTMLDivElement>(null);
+  const restoreFocusRef = useRef(false);
+  const captureFocus = useCallback(() => {
+    const active = document.activeElement;
+    restoreFocusRef.current =
+      barRef.current?.contains(active) === true ||
+      (active instanceof Element &&
+        active.closest('[data-testid="session-stack-sync-panel"]') !== null);
+  }, []);
+  const checking = verification === 'checking';
+  requestRef.current = request;
+  const phase = request?.phase;
+  const decision = request?.decision ?? pending;
+  const decisionKey = decision
+    ? JSON.stringify([
+        session.workspaceCwd,
+        session.sessionId,
+        decision.repo,
+        decision.upstreamPr.number,
+        decision.targetPr.number,
+        decision.from,
+        decision.to,
+      ])
+    : undefined;
+  if (decisionKey) {
+    let retired = retiredPromptIdsByDecision.get(decisionKey);
+    if (!retired) {
+      retired = new Set();
+      retiredPromptIdsByDecision.set(decisionKey, retired);
     }
-    setLocalSentKeys((previous) => {
-      if (previous.has(decisionKey) === sent) return previous;
-      const next = new Set(previous);
-      if (sent) next.add(decisionKey);
-      else next.delete(decisionKey);
-      return next;
+    retiredPromptIdsRef.current = retired;
+    const storedPromptId = latestPromptIdByDecision.get(decisionKey);
+    if (storedPromptId) lastPromptIdRef.current = storedPromptId;
+    if (request?.promptId) {
+      lastPromptIdRef.current = request.promptId;
+      latestPromptIdByDecision.set(decisionKey, request.promptId);
+    }
+  }
+  const decisionSent =
+    decisionKey !== undefined &&
+    (sentKeys !== undefined
+      ? sentKeys.has(decisionKey)
+      : localSentKeys.has(decisionKey));
+  const sentKeysRef = useRef(sentKeys);
+  sentKeysRef.current = sentKeys;
+  const onSentChangeRef = useRef(onSentChange);
+  onSentChangeRef.current = onSentChange;
+  const decisionKeyRef = useRef<string | undefined>(decisionKey);
+  decisionKeyRef.current = decisionKey;
+  const updateDecisionSent = useCallback(
+    (sent: boolean, key = decisionKeyRef.current) => {
+      if (!key) return;
+      if (sentKeysRef.current !== undefined) {
+        onSentChangeRef.current?.(key, sent);
+        return;
+      }
+      setLocalSentKeys((previous) => {
+        if (previous.has(key) === sent) return previous;
+        const next = new Set(previous);
+        if (sent) next.add(key);
+        else next.delete(key);
+        return next;
+      });
+    },
+    [],
+  );
+  const workspace = useOptionalWorkspaceRuntime();
+  const { refreshWorkspace } = useSessionCatalogController(client);
+  const capabilities = workspace?.capabilities;
+  const getRefresh = useHostSessionPrRefreshFactory({
+    client,
+    refreshWorkspace,
+    workspaceCapabilities: capabilities,
+    connectionCapabilities,
+    connectionWorkspaceCwd,
+    workspaces: workspaces ?? capabilities?.workspaces,
+    lockedWorkspaceCwd,
+    features: connectionCapabilities?.features ?? capabilities?.features,
+  });
+  const refresh = getRefresh(session);
+  const matches = request?.instruction
+    ? queuedPrompts?.filter(
+        (item) =>
+          item.text === request.instruction &&
+          (!item.sessionId || item.sessionId === session.sessionId) &&
+          (request.queueId === undefined || item.id === request.queueId),
+      )
+    : undefined;
+  const matchedQueue = matches?.length === 1 ? matches[0] : undefined;
+  const promptId =
+    request?.promptId ??
+    (request?.phase === 'queued' && !request.ambiguousQueue
+      ? matchedQueue?.serverPromptId
+      : undefined);
+  matchedPromptIdRef.current = promptId;
+  const requestAttempt = request?.attempt;
+  useOptionalDaemonPromptSettled((event) => {
+    if (
+      !promptId ||
+      !requestAttempt ||
+      retiredPromptIdsRef.current.has(event.promptId) ||
+      event.sessionId !== session.sessionId ||
+      event.promptId !== promptId
+    )
+      return;
+    setRequest((current) => {
+      if (!current || current.attempt !== requestAttempt) return current;
+      const active =
+        current.promptId === undefined &&
+        matchedPromptIdRef.current === promptId
+          ? { ...current, promptId, accepted: true }
+          : current;
+      return settleRequest(active, requestAttempt, promptId, event.outcome);
     });
+  });
+  useEffect(() => {
+    if (request?.phase !== 'queued') return;
+    const attempt = request.attempt;
+    if (matchedQueue) {
+      const nextPromptId = matchedQueue.serverPromptId;
+      if (nextPromptId) retiredPromptIdsRef.current.delete(nextPromptId);
+      const running = !!nextPromptId && matchedQueue.serverState === 'running';
+      setRequest((current) => {
+        if (current?.attempt !== attempt || current.phase !== 'queued') {
+          return current;
+        }
+        if (
+          !current.ambiguousQueue &&
+          current.queueId === matchedQueue.id &&
+          current.promptId === nextPromptId &&
+          !running
+        ) {
+          return current;
+        }
+        return {
+          ...current,
+          seenQueue: true,
+          ambiguousQueue: false,
+          queueId: matchedQueue.id,
+          promptId: nextPromptId,
+          phase: running ? 'running' : 'queued',
+        };
+      });
+    } else if ((matches?.length ?? 0) > 1) {
+      setRequest((current) =>
+        current?.attempt === attempt && current.phase === 'queued'
+          ? {
+              ...current,
+              seenQueue: true,
+              ambiguousQueue: true,
+            }
+          : current,
+      );
+    } else {
+      setRequest((current) => {
+        if (current?.attempt !== attempt || current.phase !== 'queued') {
+          return current;
+        }
+        if (current.accepted) return { ...current, phase: 'pending' };
+        if (current.queueId !== undefined || current.seenQueue) {
+          return { ...current, phase: 'uncertain' };
+        }
+        return current;
+      });
+    }
+  }, [
+    request?.phase,
+    request?.attempt,
+    request?.accepted,
+    matchedQueue,
+    matches?.length,
+  ]);
+
+  useEffect(() => {
+    const seen = new WeakSet<object>();
+    for (const event of getPendingPromptEvents()) seen.add(event);
+    const handle = () => {
+      for (const event of getPendingPromptEvents()) {
+        if (seen.has(event)) continue;
+        seen.add(event);
+        if (event.data.sessionId !== session.sessionId) continue;
+        const eventPromptId = event.data.promptId;
+        if (!eventPromptId) continue;
+        if (event.type === 'pending_prompt_started') {
+          if (
+            retiredPromptIdsRef.current.has(eventPromptId) &&
+            requestRef.current?.promptId !== eventPromptId
+          )
+            continue;
+          setRequest((current) =>
+            recordDelivery(
+              current,
+              eventPromptId,
+              event.data.text,
+              event.originatorClientId,
+            ),
+          );
+        } else if (retiredPromptIdsRef.current.has(eventPromptId)) {
+          continue;
+        } else if (
+          event.type === 'pending_prompt_completed' &&
+          event.data.state === 'removed'
+        ) {
+          setRequest((current) => {
+            if (!current) return current;
+            const active =
+              current.promptId === undefined &&
+              current.phase === 'queued' &&
+              !current.ambiguousQueue &&
+              matchedPromptIdRef.current === eventPromptId
+                ? { ...current, promptId: eventPromptId, accepted: true }
+                : current;
+            if (
+              active.promptId !== eventPromptId ||
+              active.phase === 'confirmed'
+            ) {
+              return active;
+            }
+            if (
+              active.phase === 'sending' ||
+              active.phase === 'queued' ||
+              active.phase === 'running' ||
+              active.phase === 'pending' ||
+              active.phase === 'uncertain'
+            ) {
+              return { ...active, settled: true, phase: 'failed' };
+            }
+            return active;
+          });
+        } else if (
+          event.type === 'turn_complete' ||
+          event.type === 'turn_error'
+        ) {
+          const stopReason =
+            event.type === 'turn_complete' ? event.data.stopReason : undefined;
+          const outcome =
+            event.type === 'turn_error' ||
+            stopReason === 'cancelled' ||
+            stopReason === 'error'
+              ? 'failed'
+              : 'completed';
+          setRequest((current) => {
+            if (!current) return current;
+            const active =
+              current.promptId === undefined &&
+              current.phase === 'queued' &&
+              !current.ambiguousQueue &&
+              matchedPromptIdRef.current === eventPromptId
+                ? { ...current, promptId: eventPromptId, accepted: true }
+                : current;
+            return settleRequest(
+              active,
+              active.attempt,
+              eventPromptId,
+              outcome,
+            );
+          });
+        }
+      }
+    };
+    const unsubscribe = subscribePendingPromptEvents(handle);
+    handle();
+    return unsubscribe;
+  }, [session.sessionId]);
+  useEffect(() => {
+    if (
+      !restoreFocusRef.current ||
+      phase === 'sending' ||
+      (checking && phase !== undefined)
+    )
+      return;
+    restoreFocusRef.current = false;
+    if (document.activeElement !== document.body) return;
+    const root = barRef.current;
+    if (!root) return;
+    let target: HTMLElement | null | undefined;
+    if (phase) {
+      target =
+        root.querySelector<HTMLElement>('[data-retarget-primary]') ??
+        root.querySelector<HTMLElement>('[role="status"]');
+    } else {
+      const panel = document.querySelector<HTMLElement>(
+        '[data-testid="session-stack-sync-panel"]',
+      );
+      target =
+        panel?.querySelector<HTMLElement>(
+          '[data-testid="session-stack-sync-confirm"]:not([disabled])',
+        ) ??
+        panel?.querySelector<HTMLElement>('button:not([disabled])') ??
+        root.querySelector<HTMLElement>(
+          '[data-testid="session-retarget-trigger"]',
+        );
+    }
+    target?.focus();
+  }, [phase, checking]);
+  useEffect(() => {
+    if (phase !== 'confirmed') return;
+    const root = barRef.current;
+    if (!root) return;
+    const active = document.activeElement;
+    if (!(active instanceof Element) || !root.contains(active)) return;
+    const primary = root.querySelector<HTMLElement>('[data-retarget-primary]');
+    if (primary && active !== primary) primary.focus();
+  }, [phase]);
+  useEffect(() => {
+    if (phase === 'failed' || phase === 'uncertain') updateDecisionSent(false);
+    else if (phase && phase !== 'sending') updateDecisionSent(true);
+  }, [phase, decisionKey, updateDecisionSent]);
+
+  if (!decision) return null;
+  const { upstreamPr, targetPr, from, to, lifecycle, repo } = decision;
+  const sameAction =
+    pending?.repo === repo &&
+    pending.targetPr.number === targetPr.number &&
+    pending.upstreamPr.number === upstreamPr.number &&
+    pending.from === from &&
+    pending.to === to;
+  const send = async (id: string, instruction: string) => {
+    captureFocus();
+    checkRef.current += 1;
+    checkInFlightRef.current = false;
+    const attempt = ++attemptRef.current;
+    const sendToken = Symbol('retarget-send');
+    if (decisionKey) latestDecisionSendTokens.set(decisionKey, sendToken);
+    const ownsReceipt = () =>
+      !decisionKey || latestDecisionSendTokens.get(decisionKey) === sendToken;
+    if (lastPromptIdRef.current) {
+      retiredPromptIdsRef.current.add(lastPromptIdRef.current);
+    }
+    const admitted = () =>
+      setRequest((current) =>
+        current?.attempt === attempt &&
+        (current.phase === 'sending' || current.phase === 'queued')
+          ? { ...current, accepted: true }
+          : current,
+      );
+    const onRemoved = () => {
+      if (attemptRef.current !== attempt) return;
+      const active = requestRef.current;
+      if (active?.attempt === attempt && active.phase === 'confirmed') {
+        return;
+      }
+      if (ownsReceipt()) updateDecisionSent(false, decisionKey);
+      setRequest((current) =>
+        current?.attempt === attempt && current.phase !== 'confirmed'
+          ? { ...current, phase: 'failed' }
+          : current,
+      );
+    };
+    setVerification(undefined);
+    setRequest({
+      attempt,
+      decision,
+      clientId,
+      instruction,
+      phase: 'sending',
+    });
+    updateDecisionSent(true, decisionKey);
+    try {
+      const result = await onSendSyncFollowUp(
+        id,
+        instruction,
+        admitted,
+        onRemoved,
+      );
+      if (result === 'queued') {
+        setRequest((current) =>
+          current?.attempt === attempt && current.phase === 'sending'
+            ? { ...current, phase: 'queued', instruction }
+            : current,
+        );
+      } else if (result && result !== 'uncertain') {
+        setRequest((current) => {
+          if (!current || current.attempt !== attempt) return current;
+          if (current.phase === 'running') {
+            return current.promptId
+              ? current
+              : { ...current, promptId: result.promptId };
+          }
+          return current.phase === 'sending' || current.phase === 'queued'
+            ? {
+                ...current,
+                phase: 'running',
+                promptId: current.promptId ?? result.promptId,
+              }
+            : current;
+        });
+        const settle = (failed: boolean) => {
+          if (
+            failed &&
+            ownsReceipt() &&
+            requestRef.current?.attempt === attempt
+          ) {
+            updateDecisionSent(false, decisionKey);
+          }
+          setRequest((current) =>
+            settleRequest(
+              current,
+              attempt,
+              result.promptId,
+              failed ? 'failed' : 'completed',
+            ),
+          );
+        };
+        void result.completion.then(
+          (value) =>
+            settle(
+              !!value &&
+                typeof value === 'object' &&
+                'stopReason' in value &&
+                (value.stopReason === 'cancelled' ||
+                  value.stopReason === 'error'),
+            ),
+          (error) => settle(isDaemonTurnError(error)),
+        );
+      } else {
+        if (result === 'uncertain') {
+          const active = requestRef.current;
+          if (
+            ownsReceipt() &&
+            (!active ||
+              (active.attempt === attempt && active.phase === 'sending'))
+          ) {
+            updateDecisionSent(false, decisionKey);
+          }
+        }
+        setRequest((current) =>
+          current?.attempt === attempt && current.phase === 'sending'
+            ? {
+                ...current,
+                phase: result === 'uncertain' ? 'uncertain' : 'pending',
+              }
+            : current,
+        );
+      }
+      return result;
+    } catch (error) {
+      const active = requestRef.current;
+      if (
+        ownsReceipt() &&
+        (!active || (active.attempt === attempt && active.phase === 'sending'))
+      ) {
+        updateDecisionSent(false, decisionKey);
+      }
+      setRequest((current) =>
+        current?.attempt === attempt && current.phase === 'sending'
+          ? undefined
+          : current,
+      );
+      throw error;
+    }
+  };
+  const check = async () => {
+    if (!refresh || checkInFlightRef.current || !request) return;
+    captureFocus();
+    checkInFlightRef.current = true;
+    const checkId = ++checkRef.current;
+    const attempt = request.attempt;
+    const checkDecision = request.decision;
+    setVerification('checking');
+    // A turn can settle before the new refresh returns.
+    setRequest((current) =>
+      current?.attempt === attempt && current.remoteBaseConfirmed
+        ? {
+            ...current,
+            remoteBaseConfirmed: false,
+            phase: current.phase === 'confirmed' ? 'pending' : current.phase,
+          }
+        : current,
+    );
+    try {
+      const pr = await refresh(checkDecision.targetPr).catch(() => undefined);
+      if (checkRef.current !== checkId) return;
+      if (
+        pr?.number === checkDecision.targetPr.number &&
+        prRepoKey(pr) === checkDecision.repo &&
+        pr.baseRefName === checkDecision.to
+      ) {
+        setRequest((current) => {
+          if (!current || current.attempt !== attempt) return current;
+          const next = { ...current, remoteBaseConfirmed: true };
+          return current.phase === 'pending'
+            ? { ...next, phase: 'confirmed' }
+            : next;
+        });
+        setVerification(undefined);
+      } else {
+        setVerification('unconfirmed');
+      }
+    } finally {
+      if (checkRef.current === checkId) checkInFlightRef.current = false;
+    }
+  };
+  const labels = {
+    queued: 'queue.midTurnQueued',
+    running:
+      session.isWaitingForPermission || session.isWaitingForUserQuestion
+        ? 'sidebar.stackSync.waiting'
+        : 'sidebar.stackSync.running',
+    pending: 'sidebar.stackSync.sent',
+    failed: 'sidebar.stackSync.stopped',
+    uncertain: 'sidebar.stackSync.uncertain',
+    confirmed: 'sidebar.stackSync.confirmed',
+  };
+  const closeRequest = () => {
+    captureFocus();
+    checkRef.current += 1;
+    checkInFlightRef.current = false;
+    setVerification(undefined);
+    updateDecisionSent(false);
+    setRequest(undefined);
   };
   return (
     <div
+      ref={barRef}
       data-testid="session-retarget-bar"
       className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border bg-muted/50 px-3 py-1 text-xs text-foreground"
     >
@@ -302,20 +965,75 @@ export function SessionRetargetBar({
       <bdi
         dir="ltr"
         className="min-w-0 truncate font-mono text-muted-foreground"
-        title={from}
+        title={phase ? `${from} → ${to}` : from}
       >
-        #{targetPr.number} · {from}
+        #{targetPr.number} {phase ? `→ ${to}` : `· ${from}`}
       </bdi>
-      <StackSyncPanel
-        key={decisionKey}
-        downstream={{ target: session, lifecycle }}
-        retarget={pending}
-        queuedPrompts={queuedPrompts}
-        retargetSent={decisionSent}
-        onRetargetSentChange={setDecisionSent}
-        extraCount={0}
-        onSendSyncFollowUp={onSendSyncFollowUp}
-      />
+      {phase && phase !== 'sending' ? (
+        <>
+          <span role="status" tabIndex={-1}>
+            {phase === 'uncertain' && request?.remoteBaseConfirmed
+              ? `${t('sidebar.stackSync.confirmed')} · ${t('sidebar.stackSync.deliveryUnconfirmed')}`
+              : t(labels[phase])}
+            {checking
+              ? ` · ${t('common.loading')}`
+              : (phase === 'pending' ||
+                  (verification === 'unconfirmed' && phase !== 'uncertain')) &&
+                ` · ${t('sidebar.stackSync.pending')}`}
+          </span>
+          {refresh && phase !== 'queued' && (
+            <Button
+              key="check"
+              data-retarget-primary={phase === 'confirmed' ? undefined : true}
+              size="sm"
+              variant="outline"
+              disabled={checking}
+              onClick={() => void check()}
+            >
+              {t('sidebar.stackSync.check')}
+            </Button>
+          )}
+          {phase === 'failed' && sameAction && (
+            <Button
+              key="retry"
+              data-retarget-primary
+              size="sm"
+              disabled={checking}
+              onClick={closeRequest}
+            >
+              {t('sidebar.stackSync.retry')}
+            </Button>
+          )}
+          <Button
+            key="close"
+            data-retarget-primary
+            size="sm"
+            variant="outline"
+            onClick={closeRequest}
+          >
+            {t('sidebar.stackSync.close')}
+          </Button>
+        </>
+      ) : (
+        <StackSyncPanel
+          key={JSON.stringify([
+            session.workspaceCwd,
+            session.sessionId,
+            repo,
+            upstreamPr.number,
+            targetPr.number,
+            from,
+            to,
+          ])}
+          downstream={{ target: session, lifecycle }}
+          retarget={decision}
+          queuedPrompts={queuedPrompts}
+          retargetSent={phase === 'sending' ? false : decisionSent}
+          onRetargetSentChange={updateDecisionSent}
+          extraCount={0}
+          onSendSyncFollowUp={send}
+        />
+      )}
     </div>
   );
 }
@@ -487,6 +1205,8 @@ function StackSyncPanel({
         setQueuedInstruction(instruction);
         return;
       }
+      if (result === 'uncertain') return;
+      if (retarget && retargetSent !== undefined) return;
       setSent(true);
       onSent?.();
     } catch (sendError) {
@@ -604,7 +1324,10 @@ function StackSyncPanel({
             size="sm"
             variant="outline"
             data-testid="session-stack-sync-cancel"
-            onClick={() => setOpen(false)}
+            onClick={() => {
+              if (retarget && receipt) onRetargetSentChange?.(false);
+              setOpen(false);
+            }}
           >
             {receipt || !prompt
               ? t('sidebar.stackSync.close')

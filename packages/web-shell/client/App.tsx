@@ -5,6 +5,10 @@ import {
   extractVisionTimeout,
   parseVisionTimeoutMs,
 } from './vision-timeout-command.js';
+import {
+  canRetrySideTaskCatalog,
+  isLocalOverloadPaused,
+} from './components/artifacts/side-task-retry-guard';
 import { UsageNavigation } from './components/artifacts/UsageHistory';
 import { useUsageNavigation } from './components/artifacts/useUsageNavigation';
 import { useWorkspaceFileChanges } from './components/artifacts/useWorkspaceFileChanges';
@@ -3296,6 +3300,7 @@ interface SideTaskCatalogState {
   parentSessionId?: string;
   items: SideTaskListItem[];
   loaded: boolean;
+  failedGeneration?: number;
 }
 
 export function canArchiveSideTaskSummary(
@@ -6571,6 +6576,20 @@ export function App({
     },
     [],
   );
+  const restartTerminalTab = useCallback((oldId: string) => {
+    const id = `terminal:${randomUUID()}`;
+    releaseWebTerminal(oldId);
+    setArtifactPanelTabs((tabs) =>
+      tabs.map((tab) =>
+        tab.kind === 'terminal' && tab.id === oldId
+          ? { ...tab, id, initialized: true, unavailable: false }
+          : tab,
+      ),
+    );
+    setActiveArtifactPanelTabId((current) =>
+      current === oldId ? id : current,
+    );
+  }, []);
   const sideTaskCreationPromisesRef = useRef(
     new Map<string, Promise<{ sessionId: string; displayName?: string }>>(),
   );
@@ -6907,7 +6926,7 @@ export function App({
         if (!requestIsCurrent()) return;
         setSideTaskCatalog((catalog) =>
           catalog.parentSessionId === parentSessionId
-            ? { ...catalog, loaded: true }
+            ? { ...catalog, loaded: true, failedGeneration: requestGeneration }
             : catalog,
         );
       });
@@ -28794,6 +28813,7 @@ export function App({
     onSelectTab: selectArtifactPanelTab,
     onCloseTab: closeArtifactPanelTab,
     onTerminalUnavailable: setTerminalUnavailable,
+    onRestartTerminal: webTerminalAvailable ? restartTerminalTab : undefined,
     onTerminalLive: confirmTerminalLive,
     onOpenTerminal: webTerminalAvailable
       ? () =>
@@ -28867,10 +28887,31 @@ export function App({
     sideTasks: visibleSideTasks,
     archivedSideTasks: visibleArchivedSideTasks,
     sideTasksLoading,
+    sideTaskListError:
+      sideTaskCatalog.parentSessionId === connection.sessionId &&
+      sideTaskCatalog.failedGeneration !== undefined
+        ? {
+            retrying: !sideTaskCatalog.loaded,
+            retry: () => {
+              if (
+                !canRetrySideTaskCatalog({
+                  overloadPaused: overloadPausedRef.current,
+                  managedMode: managedModeRef.current,
+                  requestGeneration:
+                    sideTaskCatalogRequestGenerationRef.current,
+                  failedGeneration: sideTaskCatalog.failedGeneration,
+                })
+              )
+                return;
+              sideTaskCatalogRequestGenerationRef.current += 1;
+              refreshSideTaskCatalog();
+            },
+          }
+        : undefined,
     sideTaskArchiveLoadFailed,
     sideTaskArchiveRetrying: archivedSideTaskCatalog.retrying,
     onRetrySideTaskArchive: retrySideTaskArchive,
-    overloadPaused: overloadPaused && !managedMode,
+    overloadPaused: isLocalOverloadPaused(overloadPaused, managedMode),
     onCreateSideTask: createEmptySideTask,
     onOpenSideTask: openSideTask,
     onArchiveSideTasks: sideTaskArchiveAvailable ? archiveSideTasks : undefined,
@@ -31019,7 +31060,7 @@ export function App({
                       client={workspace.client} session={retargetSession} queuedPrompts={queuedPrompts}
                       sessionWriteBlocked={sessionWriteBlocked} sidebarSwitchingSessionId={sidebarSwitchingSessionId}
                       showMissingSessionState={showMissingSessionState} connection={connection}
-                      connectionRef={connectionRef} canSync={canSync} queueBlocked={Boolean(onSubmitBeforeRef.current)}
+                      connectionRef={connectionRef} canSync={canSync} workspaces={workspaces} lockedWorkspaceCwd={lockedWorkspaceCwd} queueBlocked={Boolean(onSubmitBeforeRef.current)}
                       streamingStateRef={streamingStateRef} sessionHasActivePromptRef={sessionHasActivePromptRef}
                       enqueuePrompt={rawEnqueuePrompt} sendPrompt={sendPrompt}
                       sentKeys={retargetSentKeys} setSentKeys={setRetargetSentKeys}

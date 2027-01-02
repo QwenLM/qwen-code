@@ -8,6 +8,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { getTeamCopy } from './team-copy';
+import { randomUUID } from '../../utils/random-uuid';
 import { TeamSessions } from './TeamSessions';
 import styles from './TeamWorkspaces.module.css';
 
@@ -240,7 +241,7 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
                     const { workspaceId } = workspace;
                     const pending = pendingCreates.current;
                     const idempotencyKey =
-                      pending.get(workspaceId) ?? crypto.randomUUID();
+                      pending.get(workspaceId) ?? randomUUID();
                     pending.set(workspaceId, idempotencyKey);
                     const clear = () => pending.delete(workspaceId);
                     const { sessionId } = await send<{ sessionId: string }>(
@@ -296,6 +297,7 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
           key={sessions.workspaceId}
           workspaceId={sessions.workspaceId}
           displayName={sessions.displayName}
+          allowChat={admin === false && sessions.canCreateSession === true}
           token={token}
           onUnauthorized={onUnauthorized}
           onRevoked={refreshAfterDenial}
