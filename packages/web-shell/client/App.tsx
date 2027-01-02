@@ -13325,7 +13325,7 @@ export function App({
           )
             return false;
           if (!allowed) {
-            pushToast('error', t('send.managedUnavailable'));
+            pushToast('error', sendRefusal(selectedLanguage, 'managedUnavailable'));
             return false;
           }
         }
