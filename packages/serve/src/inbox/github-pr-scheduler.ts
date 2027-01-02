@@ -22,6 +22,8 @@ import {
   sweepGitHubPrTempFiles,
 } from './github-pr-store.js';
 
+export const MAX_RECHECK_ATTEMPTS = 5;
+
 export type GitHubPrRunTask = GitHubPrTask & {
   taskId: string;
   modelServiceId: string;
@@ -67,6 +69,8 @@ function active(task: GitHubPrRecord) {
 
 export class GitHubPrScheduler {
   private readonly workers = new Map<string, AbortController>();
+  private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly attempts = new Map<string, number>();
   private writes = Promise.resolve();
   private stopped = false;
   private constructor(
@@ -83,6 +87,14 @@ export class GitHubPrScheduler {
     await sweepGitHubPrTempFiles(options.file);
     const ledger = await loadGitHubPrLedger(options.file);
     const scheduler = new GitHubPrScheduler({ ...options }, ledger);
+    for (const task of ledger.tasks) {
+      if (task.state !== 'blocked' || task.reason !== 'guard') continue;
+      const closed = ledger.closed.find((entry) => matches(task, entry.key));
+      if (closed || task.previousOpen) {
+        task.state = 'canceled';
+        task.reason = closed?.reason ?? 'restarted';
+      }
+    }
     const seen = new Set<string>();
     for (const task of [...ledger.tasks].reverse()) {
       if (!active(task)) continue;
@@ -118,6 +130,21 @@ export class GitHubPrScheduler {
     const key = prKey(repository, prNumber);
     return this.ledger.closed.some(
       (entry) => entry.key === key && entry.reason === 'closed',
+    );
+  }
+
+  hasBlockedGuard(
+    repository: string,
+    prNumber: number,
+    headSha: string,
+  ): boolean {
+    const key = prKey(repository, prNumber);
+    return this.ledger.tasks.some(
+      (task) =>
+        matches(task, key) &&
+        task.state === 'blocked' &&
+        task.reason === 'guard' &&
+        task.payload.headSha === headSha,
     );
   }
 
@@ -160,11 +187,35 @@ export class GitHubPrScheduler {
     const same = tasks.filter(
       (t) => t.taskKey === task.taskKey && !t.previousOpen,
     );
+    const blocked = confirmedOpen
+      ? !marker &&
+        same.find(
+          (t) =>
+            t.payload.headSha === headSha &&
+            t.state === 'blocked' &&
+            t.reason === 'guard',
+        )
+      : undefined;
+    if (blocked) {
+      blocked.state = 'queued';
+      blocked.payload = task.payload;
+      blocked.modelServiceId = modelServiceId.trim();
+      delete blocked.reason;
+      this.clearRetry(blocked.taskId);
+      deliveries.push([task.taskKey, deliveryId]);
+      if (deliveries.length > 2048) deliveries.shift();
+      await this.persist();
+      this.pump();
+      return;
+    }
     if (confirmedOpen) {
       for (const old of same) {
         if (old.payload.headSha === headSha) continue;
         if (old.state === 'queued') old.state = 'superseded';
-        else if (old.state === 'running') old.reason = 'new_head';
+        else if (old.state === 'blocked' && old.reason === 'guard') {
+          old.state = 'superseded';
+          old.reason = 'new_head';
+        } else if (old.state === 'running') old.reason = 'new_head';
       }
     }
     const duplicate = same.some(
@@ -184,13 +235,17 @@ export class GitHubPrScheduler {
       if (tasks.length === MAX_TASKS) {
         const index = tasks.findIndex((t) => !active(t) || t === pending);
         if (index < 0) throw new Error('GitHub PR queue full');
-        tasks.splice(index, 1);
+        const [evicted] = tasks.splice(index, 1);
+        this.clearRetry(evicted!.taskId);
       }
       if (reopening) this.clearClosed(key);
       for (const old of same) {
         if (old.state === 'queued') old.state = 'superseded';
+        else if (old.state === 'blocked' && old.reason === 'guard')
+          old.state = 'superseded';
         else if (old.state !== 'running') continue;
         old.reason = 'new_head';
+        this.clearRetry(old.taskId);
       }
       tasks.push({
         kind: task.kind,
@@ -217,8 +272,22 @@ export class GitHubPrScheduler {
     const { tasks, closed } = this.ledger;
     const existing = closed.find((entry) => entry.key === key);
     if (existing) {
-      if (existing.reason === reason || existing.reason === 'merged')
-        return this.writes;
+      if (existing.reason === reason || existing.reason === 'merged') {
+        const stuck = tasks.filter(
+          (task) =>
+            matches(task, key) &&
+            task.state === 'blocked' &&
+            task.reason === 'guard',
+        );
+        if (!stuck.length) return this.writes;
+        for (const task of stuck) {
+          task.state = 'canceled';
+          task.reason = existing.reason;
+          this.clearRetry(task.taskId);
+        }
+        await this.persist();
+        return;
+      }
       closed.splice(closed.indexOf(existing), 1);
       closed.push({ key, reason });
     } else {
@@ -231,9 +300,17 @@ export class GitHubPrScheduler {
     }
     this.markPreviousOpen(key);
     for (const task of tasks) {
-      if (!matches(task, key) || !active(task)) continue;
+      if (!matches(task, key)) continue;
+      if (task.state === 'blocked' && task.reason === 'guard') {
+        task.state = 'canceled';
+        task.reason = reason;
+        this.clearRetry(task.taskId);
+        continue;
+      }
+      if (!active(task)) continue;
       task.state = task.state === 'queued' ? 'canceled' : 'cancel_requested';
       task.reason = reason;
+      this.clearRetry(task.taskId);
     }
     const saved = this.persist();
     for (const [taskKey, controller] of this.workers) {
@@ -269,9 +346,19 @@ export class GitHubPrScheduler {
     return this.writes;
   }
 
+  private clearRetry(taskId: string) {
+    const timer = this.retries.get(taskId);
+    if (timer) clearTimeout(timer);
+    this.retries.delete(taskId);
+    this.attempts.delete(taskId);
+  }
+
   private stop() {
     this.stopped = true;
     for (const controller of this.workers.values()) controller.abort();
+    for (const timer of this.retries.values()) clearTimeout(timer);
+    this.retries.clear();
+    this.attempts.clear();
   }
 
   private checkOpen() {
@@ -297,7 +384,12 @@ export class GitHubPrScheduler {
     if (this.stopped) return;
     for (const task of this.ledger.tasks) {
       if (this.workers.size >= this.options.maxConcurrentTasks) return;
-      if (task.state !== 'queued' || this.workers.has(task.taskKey)) continue;
+      if (
+        task.state !== 'queued' ||
+        this.workers.has(task.taskKey) ||
+        this.retries.has(task.taskId)
+      )
+        continue;
       const controller = new AbortController();
       this.workers.set(task.taskKey, controller);
       void this.execute(task, controller.signal).then(
@@ -330,8 +422,33 @@ export class GitHubPrScheduler {
         signal,
       );
     } catch {
-      verdict = 'blocked';
+      if (this.stopped || signal.aborted || task.state !== 'queued') return;
+      const attempt = (this.attempts.get(taskId) ?? 0) + 1;
+      if (attempt >= MAX_RECHECK_ATTEMPTS) {
+        this.attempts.delete(taskId);
+        task.state = 'blocked';
+        task.reason = 'guard';
+        return this.persist();
+      }
+      this.attempts.set(taskId, attempt);
+      let marked = false;
+      if (task.reason === undefined) {
+        task.reason = 'guard';
+        marked = true;
+      }
+      const delay =
+        attempt === 1 ? 0 : Math.min(60_000, 1_000 * 2 ** (attempt - 2));
+      const timer = setTimeout(() => {
+        this.retries.delete(taskId);
+        if (task.state !== 'queued') this.attempts.delete(taskId);
+        this.pump();
+      }, delay);
+      timer.unref();
+      this.retries.set(taskId, timer);
+      if (marked) await this.persist();
+      return;
     }
+    this.attempts.delete(taskId);
     if (this.stopped || task.state !== 'queued') return;
     if (verdict === 'closed' || verdict === 'merged')
       return this.close(payload.repository, payload.prNumber, verdict);
@@ -342,6 +459,7 @@ export class GitHubPrScheduler {
     }
     task.state = 'running';
     delete task.sessionId;
+    delete task.reason;
     await this.persist();
     if (this.stopped) return;
     let failed = false;

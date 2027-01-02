@@ -223,7 +223,7 @@ import {
 } from './server/access-audit.js';
 import { resolveDaemonLogBaseDirForRun } from './daemon-log-base-dir.js';
 import {
-  createDeferredChannelWebhookAuth,
+  createDeferredServeWebhookAuth,
   isChannelWebhookRequest,
   loadChannelWebhookConfigRuntime,
   type DeferredChannelWebhookAuthenticator,
@@ -3931,6 +3931,12 @@ async function runQwenServeImpl(
   // module is imported dynamically to stay out of the fast path's pre-listen
   // closure, like every other runtime server module.
   const prWatchConfigMod = await import('./server/pr-watch-config.js');
+  const inboxSettings =
+    !channelsDisabled &&
+    opts.profile !== 'hosted-harness' &&
+    !pinnedExecutionSandbox
+      ? bootSettings?.serve?.eventInbox
+      : undefined;
   const sessionPrWatchConfig = prWatchConfigMod.resolveSessionPrWatchConfig(
     bootSettings?.serve?.sessionPrWatch,
     process.env,
@@ -4615,6 +4621,7 @@ async function runQwenServeImpl(
   // record whose pid is this process and whose process token verifies, so the
   // restarted timer re-adopts it and no second process can overlap.
   let stopPrWatchOnShutdown: (() => Promise<void>) | undefined;
+  let stopGitHubPrTasks: (() => Promise<void>) | undefined;
   let diskRegistry: WorkspaceRegistry | undefined;
   const getCurrentStartupWorkspaces = (): string[] => {
     const registry =
@@ -9130,7 +9137,27 @@ async function runQwenServeImpl(
       runtimeReady,
       warn: (message) => daemonLog.warn(message),
     });
+    const githubPrTasks =
+      inboxSettings !== undefined
+        ? await (
+            await import('./inbox/github-pr-daemon.js')
+          ).startPrDaemon(
+            inboxSettings,
+            workspaceRegistry,
+            daemonRuntimeBaseEnv,
+          )
+        : undefined;
+    if (githubPrTasks) {
+      stopGitHubPrTasks = githubPrTasks.dispose;
+      serveAppLifecycle.addAppDrain(githubPrTasks.dispose);
+      void runtimeReady.catch(githubPrTasks.dispose).catch((error: unknown) => {
+        daemonLog.warn('PR task drain failed after runtime startup failure', {
+          error: deepestErrorMessage(error),
+        });
+      });
+    }
     const app = runtime.createServeApp(opts, () => actualPort, {
+      githubPrTasks,
       readWatchEvidence: watchResult?.reconciler.evidence,
       ...getHostCapabilities(),
       executionSandbox: pinnedExecutionSandbox,
@@ -9971,7 +9998,7 @@ async function runQwenServeImpl(
 
   if (deps.bridge) {
     const runtime = await buildRuntime().catch(async (error) => {
-      await historyOwners.beforeListen();
+      await Promise.all([historyOwners.beforeListen(), stopGitHubPrTasks?.()]);
       throw error;
     });
     runtimeAppForCleanup = runtime.app;
@@ -10034,11 +10061,14 @@ async function runQwenServeImpl(
   const waitForDeferredRuntimeRoutes =
     deferRuntimeUntilFirstHealth || opts.standbyOnly === true;
   const deferredChannelWebhookAuth = waitForDeferredRuntimeRoutes
-    ? createDeferredChannelWebhookAuth(
-        resolveChannelWebhookConfigSource,
-        loadChannelWebhookConfigRuntime,
+    ? createDeferredServeWebhookAuth({
+        bootstrapApp,
+        opts,
         daemonLog,
-      )
+        resolveSource: resolveChannelWebhookConfigSource,
+        loadRuntime: loadChannelWebhookConfigRuntime,
+        inbox: { settings: inboxSettings, env: daemonRuntimeBaseEnv },
+      })
     : undefined;
   const app =
     runtimeApp ??

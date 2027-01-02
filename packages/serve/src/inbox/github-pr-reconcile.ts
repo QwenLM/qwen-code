@@ -20,6 +20,13 @@ interface Dependencies {
     identity: PrWatchIdentity,
   ) => Promise<Pick<PrWatchObservation, 'state' | 'headSha'> | undefined>;
   observe: (event: GitHubPrObservation) => Promise<void>;
+  isClosed?: (repository: string, prNumber: number) => boolean;
+  onMerged?: (event: GitHubPrObservation) => Promise<void>;
+  revivable?: (
+    repository: string,
+    prNumber: number,
+    headSha: string,
+  ) => boolean;
 }
 
 const snapshot = z.object({
@@ -60,6 +67,9 @@ export function createGitHubPrReconciler({
   repositories,
   read,
   observe,
+  isClosed,
+  onMerged,
+  revivable,
 }: Dependencies) {
   const allowed = new Set<string>();
   for (const repository of repositories) {
@@ -122,10 +132,10 @@ export function createGitHubPrReconciler({
         (hook.kind === 'pr_closed' || current.headSha !== hook.headSha);
       const sameSnapshot =
         previous?.state === current.state && previous.sha === current.headSha;
+      const wasClosed =
+        isClosed?.(repository, prNumber) ?? previous?.state === 'closed';
       const reopened =
-        !closed &&
-        (hook?.kind === 'pr_reopened' ||
-          (!hook && previous?.state === 'closed'));
+        !closed && (hook?.kind === 'pr_reopened' || (!hook && wasClosed));
       const confirmsReopen =
         !hook && sameSnapshot && previous.kind === 'pr_reopened';
       // These reads confirm the open head without consuming a matching push.
@@ -148,19 +158,40 @@ export function createGitHubPrReconciler({
           previous === entry?.accepted &&
           previous.state === 'closed'
         ) {
+          const event: GitHubPrObservation = {
+            repository,
+            prNumber,
+            kind: 'pr_closed',
+            headSha: current.headSha,
+            deliveryId: hook?.deliveryId ?? `poll:${randomUUID()}`,
+          };
+          const done = onMerged ? onMerged(event) : Promise.resolve();
           entry.accepted = {
             order: ++nextOrder,
             state: 'merged',
             kind: 'pr_closed',
             sha: current.headSha,
-            done: Promise.resolve(),
+            done,
           };
+          try {
+            await done;
+          } catch (error) {
+            if (last.get(key)?.accepted?.done === done)
+              last.get(key)!.accepted = previous;
+            throw error;
+          }
           return previous.done;
         }
       }
-      if (
+      const revive =
+        !closed &&
         sameSnapshot &&
-        !(previous.kind === 'pr_reopened' && hook?.kind === 'pr_push')
+        (revivable?.(repository, prNumber, current.headSha) ?? false);
+      if (
+        !(wasClosed && !closed) &&
+        sameSnapshot &&
+        !(previous.kind === 'pr_reopened' && hook?.kind === 'pr_push') &&
+        !revive
       ) {
         return previous.done;
       }
@@ -176,7 +207,10 @@ export function createGitHubPrReconciler({
         state: current.state,
         kind: event.kind,
         sha: current.headSha,
-        done: observe(event),
+        done:
+          current.state === 'merged' && onMerged
+            ? onMerged(event)
+            : observe(event),
       };
       const entry = last.get(key) ?? {
         pending: new Map<number, Admission>(),

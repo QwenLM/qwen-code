@@ -63,6 +63,7 @@ export type ServeFastPathSettings = Pick<
     tokenQr?: unknown;
     maxSessions?: unknown;
     sessionPrWatch?: unknown;
+    eventInbox?: unknown;
     oauth?: unknown;
     autofixPr?: unknown;
   };
@@ -524,6 +525,9 @@ function readSettingsSummary(
     if (serveSection['maxSessions'] !== undefined) {
       ignoredKeys.push('serve.maxSessions');
     }
+    if (serveSection['eventInbox'] !== undefined) {
+      ignoredKeys.push('serve.eventInbox');
+    }
     if (serveSection['sessionPrWatch'] !== undefined) {
       ignoredKeys.push('serve.sessionPrWatch');
     }
@@ -776,6 +780,7 @@ function pickFastPathSettings(
     const sessionPrWatch = includeOperatorServe
       ? serve['sessionPrWatch']
       : undefined;
+    const eventInbox = includeOperatorServe ? serve['eventInbox'] : undefined;
     const oauth = includeOperatorServe ? serve['oauth'] : undefined;
     const autofixPr = includeOperatorServe ? serve['autofixPr'] : undefined;
     if (
@@ -783,6 +788,7 @@ function pickFastPathSettings(
       allowedOrigins !== undefined ||
       tokenQr !== undefined ||
       maxSessions !== undefined ||
+      eventInbox !== undefined ||
       sessionPrWatch !== undefined ||
       oauth !== undefined ||
       autofixPr !== undefined
@@ -792,6 +798,7 @@ function pickFastPathSettings(
         ...(allowedOrigins !== undefined ? { allowedOrigins } : {}),
         ...(tokenQr !== undefined ? { tokenQr } : {}),
         ...(maxSessions !== undefined ? { maxSessions } : {}),
+        ...(eventInbox !== undefined ? { eventInbox } : {}),
         ...(sessionPrWatch !== undefined ? { sessionPrWatch } : {}),
         ...(oauth !== undefined ? { oauth } : {}),
         ...(autofixPr !== undefined ? { autofixPr } : {}),
@@ -884,6 +891,7 @@ function mergeFastPathSettings(
         allowedOrigins,
         tokenQr,
         maxSessions,
+        eventInbox,
         sessionPrWatch,
         oauth,
         autofixPr,
@@ -892,6 +900,7 @@ function mergeFastPathSettings(
         allowedOrigins !== undefined ||
         tokenQr !== undefined ||
         maxSessions !== undefined ||
+        eventInbox !== undefined ||
         sessionPrWatch !== undefined ||
         oauth !== undefined ||
         autofixPr !== undefined
@@ -901,6 +910,7 @@ function mergeFastPathSettings(
           ...(allowedOrigins !== undefined ? { allowedOrigins } : {}),
           ...(tokenQr !== undefined ? { tokenQr } : {}),
           ...(maxSessions !== undefined ? { maxSessions } : {}),
+          ...(eventInbox !== undefined ? { eventInbox } : {}),
           ...(sessionPrWatch !== undefined
             ? {
                 sessionPrWatch: mergeSessionPrWatchSetting(

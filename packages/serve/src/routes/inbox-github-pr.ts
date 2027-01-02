@@ -17,6 +17,54 @@ import {
   deliveryIdSchema,
   type GitHubPrObservation,
 } from '../inbox/github-pr-ingress.js';
+import type { RateLimiterInstance } from '../rate-limit.js';
+import {
+  checkWebhookRateLimit,
+  createWebhookRateLimitMiddleware,
+} from './channel-webhooks.js';
+
+export const githubPrWebhookPath = '/inbox/github/webhooks/pull_request';
+
+export function checkInboxGitHubPrRateLimit(
+  rateLimiter: Pick<RateLimiterInstance, 'checkRate'> | undefined,
+  req: Request,
+  res: Response,
+): boolean {
+  return checkWebhookRateLimit(rateLimiter, req, res);
+}
+
+const rawBody = express.raw({
+  type: 'application/json',
+  limit: '1mb',
+  inflate: false,
+});
+
+function signed(raw: Buffer, signature: string, secret: string) {
+  return (
+    /^sha256=[0-9a-f]{64}$/.test(signature) &&
+    timingSafeEqual(
+      Buffer.from(signature.slice(7), 'hex'),
+      createHmac('sha256', secret).update(raw).digest(),
+    )
+  );
+}
+
+export function authenticatePrWebhook(
+  req: Request,
+  res: Response,
+  secret: string,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    rawBody(req, res, (error?: { status?: number }) => {
+      if (error) res.sendStatus(error.status === 413 ? 413 : 400);
+      else if (!Buffer.isBuffer(req.body)) res.sendStatus(415);
+      else if (!signed(req.body, req.get('X-Hub-Signature-256') ?? '', secret))
+        res.sendStatus(401);
+      else return resolve(true);
+      resolve(false);
+    });
+  });
+}
 
 /**
  * Registers the raw-body webhook route. Wiring must mount it ahead of app-wide
@@ -28,10 +76,12 @@ export function registerInboxGitHubPrRoutes(
     secret,
     webhook,
     daemonLog,
+    rateLimiter,
   }: {
     secret: string;
     webhook: (event: GitHubPrObservation) => Promise<boolean>;
     daemonLog?: Pick<DaemonLogger, 'warn'>;
+    rateLimiter?: Pick<RateLimiterInstance, 'checkRate'>;
   },
 ): void {
   if (!secret.trim()) throw new Error('GitHub webhook secret required');
@@ -58,8 +108,9 @@ export function registerInboxGitHubPrRoutes(
     res.sendStatus(status);
   };
   app.post(
-    '/inbox/github/webhooks/pull_request',
-    express.raw({ type: 'application/json', limit: '1mb', inflate: false }),
+    githubPrWebhookPath,
+    ...(rateLimiter ? [createWebhookRateLimitMiddleware({ rateLimiter })] : []),
+    rawBody,
     rejectBody,
     async (req: Request, res: Response) => {
       const raw: unknown = req.body;
@@ -69,13 +120,7 @@ export function registerInboxGitHubPrRoutes(
       }
       const signature = req.get('X-Hub-Signature-256') ?? '';
       // Independent of scheduled-task-webhooks.ts, which caps bodies at 256 KiB and uses stored task records.
-      if (
-        !/^sha256=[0-9a-f]{64}$/.test(signature) ||
-        !timingSafeEqual(
-          Buffer.from(signature.slice(7), 'hex'),
-          createHmac('sha256', secret).update(raw).digest(),
-        )
-      ) {
+      if (!signed(raw, signature, secret)) {
         warnRejected(req, 401, 'invalid-signature');
         return res.sendStatus(401);
       }

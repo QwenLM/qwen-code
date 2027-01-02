@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeGitHubPrTask, type GitHubPrTaskAction } from './events.js';
 import {
   GitHubPrScheduler,
+  MAX_RECHECK_ATTEMPTS,
   type GitHubPrSchedulerOptions,
 } from './github-pr-scheduler.js';
 import {
@@ -49,11 +50,11 @@ function push(
   });
 }
 
-function deferred() {
-  let resolve!: () => void;
+function deferred<T = void>() {
+  let resolve!: (value?: T | PromiseLike<T>) => void;
   let reject!: (reason?: unknown) => void;
-  const promise = new Promise<void>((done, fail) => {
-    resolve = done;
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done as (value?: T | PromiseLike<T>) => void;
     reject = fail;
   });
   return { promise, resolve, reject };
@@ -406,12 +407,275 @@ describe('GitHubPrScheduler', () => {
     });
   });
 
-  it('fails closed on guard errors and does not persist raw worker errors', async () => {
+  it('retries a transient recheck failure instead of retiring the head', async () => {
+    const checks = vi.fn<GitHubPrSchedulerOptions['recheck']>();
+    checks
+      .mockRejectedValueOnce(new Error('sensitive'))
+      .mockResolvedValue('current');
+    const run = vi.fn<GitHubPrSchedulerOptions['run']>(async () => {});
+    scheduler = await GitHubPrScheduler.recover({
+      file,
+      maxConcurrentTasks: 1,
+      recheck: checks,
+      run,
+    });
+    await scheduler.enqueue(push('a'), 'flash');
+    await vi.waitFor(() =>
+      expect(scheduler.snapshot().tasks[0]?.state).toBe('succeeded'),
+    );
+    expect(checks).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledOnce();
+    expect(await readFile(file, 'utf8')).not.toContain('sensitive');
+  });
+
+  it('bounds transient recheck retries and revives a guard-blocked task on a clean open poll', async () => {
+    const realSetTimeout = setTimeout;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const flush = async () => {
+      for (let i = 0; i < 4; i++)
+        await new Promise((resolve) => realSetTimeout(resolve, 5));
+    };
+    try {
+      let checks = 0;
+      const recheck = vi.fn<GitHubPrSchedulerOptions['recheck']>(async () => {
+        checks += 1;
+        if (checks <= MAX_RECHECK_ATTEMPTS) throw new Error('transient');
+        return 'current';
+      });
+      const run = vi.fn<GitHubPrSchedulerOptions['run']>(async () => {});
+      scheduler = await GitHubPrScheduler.recover({
+        file,
+        maxConcurrentTasks: 1,
+        recheck,
+        run,
+      });
+      await scheduler.enqueue(push('a'), 'flash');
+      await flush();
+      expect(recheck).toHaveBeenCalledTimes(1);
+      expect(scheduler.snapshot().tasks[0]).toMatchObject({
+        state: 'queued',
+        reason: 'guard',
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      await flush();
+      expect(recheck).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(500);
+      await flush();
+      expect(recheck).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(500);
+      await flush();
+      expect(recheck).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await flush();
+      expect(recheck).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(4_000);
+      await flush();
+      expect(recheck).toHaveBeenCalledTimes(MAX_RECHECK_ATTEMPTS);
+      expect(scheduler.snapshot().tasks[0]).toMatchObject({
+        state: 'blocked',
+        reason: 'guard',
+      });
+      expect(run).not.toHaveBeenCalled();
+      const blockedId = scheduler.snapshot().tasks[0]!.taskId;
+      await scheduler.enqueue(
+        push('a', 'review', repo, 'poll-clean'),
+        'flash',
+        true,
+      );
+      expect(scheduler.snapshot().tasks[0]).toMatchObject({ state: 'queued' });
+      for (let i = 0; i < 50; i++) {
+        if (scheduler.snapshot().tasks[0]?.state === 'succeeded') break;
+        await new Promise((resolve) => realSetTimeout(resolve, 10));
+      }
+      expect(scheduler.snapshot().tasks).toHaveLength(1);
+      expect(scheduler.snapshot().tasks[0]).toMatchObject({
+        state: 'succeeded',
+        reason: 'worker',
+        taskId: blockedId,
+      });
+      expect(recheck).toHaveBeenCalledTimes(MAX_RECHECK_ATTEMPTS + 1);
+      expect(run).toHaveBeenCalledOnce();
+      await scheduler.dispose();
+      await flush();
+      const ledger = await readFile(file, 'utf8');
+      expect(JSON.parse(ledger).tasks).toHaveLength(1);
+      expect(JSON.parse(ledger).tasks[0]).toMatchObject({
+        state: 'succeeded',
+        reason: 'worker',
+      });
+      expect(ledger).not.toContain('transient');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('revives a guard-blocked row with the current workspace payload', async () => {
+    const seeded = push('a');
+    const task = {
+      ...seeded,
+      payload: { ...seeded.payload, workspaceId: 'old-ws' },
+      taskId: crypto.randomUUID(),
+      modelServiceId: 'flash',
+      state: 'blocked',
+      reason: 'guard',
+    };
+    await saveGitHubPrLedger(
+      file,
+      JSON.stringify({
+        version: 1,
+        closed: [],
+        deliveries: [],
+        tasks: [task],
+      }),
+    );
+    const recheck = vi.fn<GitHubPrSchedulerOptions['recheck']>(async (input) =>
+      input.payload.workspaceId === 'new-ws' ? 'current' : 'blocked',
+    );
+    const run = vi.fn<GitHubPrSchedulerOptions['run']>(async () => {});
+    scheduler = await GitHubPrScheduler.recover({
+      file,
+      maxConcurrentTasks: 1,
+      recheck,
+      run,
+    });
+    await scheduler.enqueue(
+      normalizeGitHubPrTask({
+        kind: 'pr_push',
+        repository: repo,
+        prNumber: 7,
+        headSha: 'a',
+        action: 'review',
+        deliveryId: 'fresh',
+        workspaceId: 'new-ws',
+      }),
+      'flash',
+      true,
+    );
+    await vi.waitFor(() =>
+      expect(scheduler.snapshot().tasks[0]).toMatchObject({
+        state: 'succeeded',
+        reason: 'worker',
+        payload: { workspaceId: 'new-ws', deliveryId: 'fresh' },
+      }),
+    );
+    expect(recheck).toHaveBeenCalledOnce();
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it('cancels guard-blocked tasks on close and never revives them', async () => {
+    const task = {
+      ...push('a'),
+      taskId: crypto.randomUUID(),
+      modelServiceId: 'flash',
+      state: 'blocked',
+      reason: 'guard',
+    };
+    await saveGitHubPrLedger(
+      file,
+      JSON.stringify({
+        version: 1,
+        closed: [],
+        deliveries: [],
+        tasks: [task],
+      }),
+    );
+    const run = vi.fn<GitHubPrSchedulerOptions['run']>(async () => {});
+    scheduler = await GitHubPrScheduler.recover({
+      file,
+      maxConcurrentTasks: 1,
+      recheck: async () => 'current',
+      run,
+    });
+    await scheduler.close(repo, 7, 'merged');
+    expect(scheduler.snapshot().tasks[0]).toMatchObject({
+      state: 'canceled',
+      reason: 'merged',
+    });
+    await scheduler.enqueue(push('a', 'review', repo, 'fresh'), 'flash', true);
+    expect(scheduler.snapshot().tasks).toHaveLength(1);
+    expect(scheduler.snapshot().tasks[0]).toMatchObject({
+      state: 'canceled',
+      reason: 'merged',
+    });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('normalizes stale guard-blocked rows covered by close markers on recovery', async () => {
+    const task = {
+      ...push('a'),
+      taskId: crypto.randomUUID(),
+      modelServiceId: 'flash',
+      state: 'blocked',
+      reason: 'guard',
+    };
+    await saveGitHubPrLedger(
+      file,
+      JSON.stringify({
+        version: 1,
+        closed: [{ key: `${repo}#7`, reason: 'merged' }],
+        deliveries: [],
+        tasks: [task],
+      }),
+    );
+    const run = vi.fn<GitHubPrSchedulerOptions['run']>(async () => {});
+    scheduler = await GitHubPrScheduler.recover({
+      file,
+      maxConcurrentTasks: 1,
+      recheck: async () => 'current',
+      run,
+    });
+    expect(scheduler.snapshot().tasks[0]).toMatchObject({
+      state: 'canceled',
+      reason: 'merged',
+    });
+    await scheduler.enqueue(push('a', 'review', repo, 'fresh'), 'flash', true);
+    expect(scheduler.snapshot().tasks).toHaveLength(1);
+    expect(scheduler.snapshot().tasks[0]).toMatchObject({
+      state: 'canceled',
+      reason: 'merged',
+    });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('normalizes guard-blocked rows marked previousOpen on recovery', async () => {
+    const task = {
+      ...push('a'),
+      taskId: crypto.randomUUID(),
+      modelServiceId: 'flash',
+      state: 'blocked',
+      reason: 'guard',
+      previousOpen: true,
+    };
+    await saveGitHubPrLedger(
+      file,
+      JSON.stringify({
+        version: 1,
+        closed: [],
+        deliveries: [],
+        tasks: [task],
+      }),
+    );
+    const run = vi.fn<GitHubPrSchedulerOptions['run']>(async () => {});
+    scheduler = await GitHubPrScheduler.recover({
+      file,
+      maxConcurrentTasks: 1,
+      recheck: async () => 'current',
+      run,
+    });
+    expect(scheduler.snapshot().tasks[0]).toMatchObject({
+      state: 'canceled',
+      reason: 'restarted',
+    });
+    expect(scheduler.hasBlockedGuard(repo, 7, 'a')).toBe(false);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on guard verdicts and does not persist raw worker errors', async () => {
     scheduler = await GitHubPrScheduler.recover({
       file,
       maxConcurrentTasks: 1,
       async recheck(task) {
-        if (task.payload.headSha === 'a') throw new Error('sensitive');
+        if (task.payload.headSha === 'a') return 'blocked';
         if (task.payload.headSha === 'b') return 'stale';
         return 'current';
       },
@@ -429,6 +693,9 @@ describe('GitHubPrScheduler', () => {
         expect(scheduler.snapshot().tasks.at(-1)?.state).toBe(state),
       );
     }
+    expect(
+      scheduler.snapshot().tasks.find((task) => task.payload.headSha === 'a'),
+    ).toMatchObject({ state: 'superseded', reason: 'new_head' });
     await scheduler.dispose();
     expect(await readFile(file, 'utf8')).not.toContain('sensitive');
   });
@@ -466,14 +733,16 @@ describe('GitHubPrScheduler', () => {
   });
 
   it('allows fresh deliveries to retry blocked and failed heads', async () => {
-    let checkAttempts = 0;
+    let blockHeadA = true;
     let failHeadB = true;
     scheduler = await GitHubPrScheduler.recover({
       file,
       maxConcurrentTasks: 1,
       async recheck(task) {
-        if (task.payload.headSha === 'a' && checkAttempts++ === 0)
-          throw new Error('transient');
+        if (task.payload.headSha === 'a' && blockHeadA) {
+          blockHeadA = false;
+          return 'blocked';
+        }
         return 'current';
       },
       async run(task) {
@@ -515,7 +784,7 @@ describe('GitHubPrScheduler', () => {
         .snapshot()
         .tasks.map((task) => [task.payload.headSha, task.state]),
     ).toEqual([
-      ['a', 'blocked'],
+      ['a', 'superseded'],
       ['a', 'succeeded'],
       ['b', 'failed'],
       ['b', 'succeeded'],

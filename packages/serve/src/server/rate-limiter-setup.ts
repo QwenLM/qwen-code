@@ -12,7 +12,7 @@ import type { ServeOptions } from '../types.js';
 export function installRateLimiter(
   app: Application,
   opts: ServeOptions,
-  daemonLog: DaemonLogger | undefined,
+  daemonLog: Pick<DaemonLogger, 'warn'> | undefined,
   options: { mount?: boolean; workspaceQualifiedAcpEnabled?: boolean } = {},
 ): RateLimiterInstance | undefined {
   if (!opts.rateLimit) return undefined;

@@ -5,11 +5,17 @@
  */
 
 import { createHash, timingSafeEqual } from 'node:crypto';
-import type { Request, Response } from 'express';
+import type { Application, Request, Response } from 'express';
 import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import { writeStderrLine } from './support/utils/stdioHelpers.js';
 import type { DaemonLogger } from './daemon-logger.js';
-import type { ChannelWebhookConfigSource } from './types.js';
+import {
+  getRateLimiter,
+  setRateLimiter,
+  type RateLimiterInstance,
+} from './rate-limit.js';
+import { installRateLimiter } from './server/rate-limiter-setup.js';
+import type { ChannelWebhookConfigSource, ServeOptions } from './types.js';
 
 export type ChannelWebhookConfigRuntime = {
   loadChannelsConfig: typeof import('./support/commands/channel/runtime.js').loadChannelsConfig;
@@ -48,12 +54,73 @@ export function isChannelWebhookRequest(req: Request): boolean {
   );
 }
 
+export function createDeferredServeWebhookAuth(options: {
+  bootstrapApp: Application;
+  opts: ServeOptions;
+  daemonLog: Pick<DaemonLogger, 'warn'>;
+  resolveSource: (channelName: string) => ChannelWebhookConfigSource;
+  loadRuntime: () => Promise<ChannelWebhookConfigRuntime>;
+  inbox: { settings: unknown; env: Readonly<NodeJS.ProcessEnv> };
+}): DeferredChannelWebhookAuthenticator {
+  let rateLimiter = options.opts.rateLimit
+    ? getRateLimiter(options.bootstrapApp)
+    : undefined;
+  if (options.opts.rateLimit && !rateLimiter) {
+    rateLimiter = installRateLimiter(
+      options.bootstrapApp,
+      options.opts,
+      options.daemonLog,
+      { mount: false },
+    );
+    if (rateLimiter) setRateLimiter(options.bootstrapApp, rateLimiter);
+  }
+  return createDeferredChannelWebhookAuth(
+    options.resolveSource,
+    options.loadRuntime,
+    options.daemonLog,
+    {
+      ...options.inbox,
+      ...(rateLimiter ? { rateLimiter } : {}),
+    },
+  );
+}
+
 export function createDeferredChannelWebhookAuth(
   resolveSource: (channelName: string) => ChannelWebhookConfigSource,
   loadRuntime: () => Promise<ChannelWebhookConfigRuntime>,
   daemonLog: Pick<DaemonLogger, 'warn'>,
+  inbox?: {
+    settings: unknown;
+    env: Readonly<NodeJS.ProcessEnv>;
+    rateLimiter?: Pick<RateLimiterInstance, 'checkRate'>;
+  },
 ): DeferredChannelWebhookAuthenticator {
   return async (req, res) => {
+    if (inbox && inbox.settings !== undefined) {
+      const {
+        authenticatePrWebhook,
+        checkInboxGitHubPrRateLimit,
+        githubPrWebhookPath,
+      } = await import('./routes/inbox-github-pr.js');
+      if (req.path.replace(/\/$/, '') === githubPrWebhookPath) {
+        if (!checkInboxGitHubPrRateLimit(inbox.rateLimiter, req, res))
+          return false;
+        let secret: string | undefined;
+        try {
+          const { readPrWebhookSecret } = await import(
+            './inbox/github-pr-daemon.js'
+          );
+          secret = await readPrWebhookSecret(inbox.settings, inbox.env);
+        } catch {
+          daemonLog.warn('deferred webhook auth failed', {
+            channelName: 'github',
+            source: 'pull_request',
+            reason: 'PR operator file unavailable',
+          });
+        }
+        if (secret) return authenticatePrWebhook(req, res, secret);
+      }
+    }
     const match = /^\/channels\/([^/]+)\/webhooks\/([^/]+)\/?$/u.exec(req.path);
     const channelName = decodeDeferredWebhookPathSegment(match?.[1]);
     const source = decodeDeferredWebhookPathSegment(match?.[2]);

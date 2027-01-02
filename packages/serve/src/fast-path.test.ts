@@ -2106,6 +2106,22 @@ describe('serve fast path environment bootstrap', () => {
     );
   });
 
+  it('only takes PR automation from operator scopes', () => {
+    const home = useTempQwenHome();
+    tempWorkspace = realpathSync(mkdtempSync(join(os.tmpdir(), 'qws-inbox-')));
+    mkdirSync(join(tempWorkspace, '.qwen'));
+    const eventInbox = { githubPrTasks: { enabled: true } };
+    const raw = JSON.stringify({ serve: { eventInbox } });
+    writeFileSync(join(tempWorkspace, '.qwen', 'settings.json'), raw);
+    const local = loadServeFastPathSettings(tempWorkspace);
+    expect(local.serve?.eventInbox).toBeUndefined();
+    expect(local.ignoredWorkspaceKeys).toContain('serve.eventInbox');
+    writeFileSync(join(home, 'settings.json'), raw);
+    expect(loadServeFastPathSettings(tempWorkspace).serve?.eventInbox).toEqual(
+      eventInbox,
+    );
+  });
+
   it('loads serve.sessionPrWatch from user scope but never from workspace scope', () => {
     const qwenHome = useTempQwenHome();
     tempWorkspace = realpathSync(

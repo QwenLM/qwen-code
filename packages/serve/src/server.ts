@@ -186,6 +186,7 @@ import {
   restrictedModelFingerprint,
 } from './inbox/restricted-runtime.js';
 import { registerInboxAgentRoutes } from './routes/inbox-agent.js';
+import { registerInboxGitHubPrRoutes } from './routes/inbox-github-pr.js';
 import { registerAutofixPrSessionStartRoutes } from './routes/autofix-pr-session-start.js';
 import type { PrRepairModelRouter } from './server/pr-repair-model-router.js';
 import { createHealthRoutes } from './routes/health.js';
@@ -680,6 +681,7 @@ export interface ServeAppDeps
     ServeAppStandbyDeps {
   sessionPortabilityPolicy?: SessionPortabilityPolicy;
   inboxAgentAdapters?: InboxAgentAdapters;
+  githubPrTasks?: Parameters<typeof registerInboxGitHubPrRoutes>[1];
   managedLocalWeb?: ManagedLocalWebOptions;
   disableChannels?: boolean;
   /** Preloaded hosted-harness mounter injected by `runQwenServe` when `profile === 'hosted-harness'`. */
@@ -2848,6 +2850,17 @@ export function createServeApp(
       mcpAppSandboxHandle.stopSync;
   }
 
+  if (
+    !sandboxed &&
+    !deps.disableChannels &&
+    opts.profile !== 'hosted-harness' &&
+    deps.githubPrTasks
+  ) {
+    registerInboxGitHubPrRoutes(app, {
+      ...deps.githubPrTasks,
+      rateLimiter,
+    });
+  }
   if (!sandboxed && deps.enqueueChannelWebhookTask) {
     let channelWebhookConfigVersion = -1;
     let channelWebhookConfigs: Record<

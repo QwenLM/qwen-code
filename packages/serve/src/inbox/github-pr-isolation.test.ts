@@ -153,6 +153,48 @@ it('rejects verify-pr before route lookup or fetch', async () => {
   ).rejects.toThrow('verify-pr is unavailable');
 });
 
+it('rejects unsafe PR targets before building git arguments', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pr-target-'));
+  const signal = new AbortController().signal;
+  const head = 'a'.repeat(40);
+  let cases = 0;
+  const rejectsEmpty = async (target: {
+    baseRefName: string;
+    baseRefOid: string;
+  }) => {
+    const dir = join(root, `case-${cases++}`);
+    await mkdir(dir);
+    await expect(
+      fetchPrCommits(
+        dir,
+        'https://example.invalid/team/repo.git',
+        42,
+        head,
+        signal,
+        target,
+      ),
+    ).rejects.toThrow();
+    expect(await readdir(dir)).toEqual([]);
+  };
+  try {
+    for (const baseRefName of [
+      '-option',
+      'a:b',
+      'a..b',
+      'refs/heads/main',
+      'a/.hidden',
+      'a.lock/b',
+      'a\nb',
+      'a*',
+    ])
+      await rejectsEmpty({ baseRefName, baseRefOid: 'b'.repeat(40) });
+    for (const baseRefOid of ['0'.repeat(40), 'b'.repeat(39), 'xyz'])
+      await rejectsEmpty({ baseRefName: 'release/1', baseRefOid });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it.skipIf(process.platform === 'win32')(
   'compares only PR changes after divergence on a non-main target',
   async () => {
