@@ -12,6 +12,7 @@ import { removeCommand } from './mcp/remove.js';
 import { listCommand } from './mcp/list.js';
 import { reconnectCommand } from './mcp/reconnect.js';
 import { approveCommand, rejectCommand } from './mcp/approve.js';
+import { reviewCommand } from './mcp/review.js';
 
 export const mcpCommand: CommandModule = {
   ...commandMetadata.mcp,
@@ -20,6 +21,7 @@ export const mcpCommand: CommandModule = {
       .command(addCommand)
       .command(removeCommand)
       .command(listCommand)
+      .command(reviewCommand)
       .command(reconnectCommand)
       .command(approveCommand)
       .command(rejectCommand)

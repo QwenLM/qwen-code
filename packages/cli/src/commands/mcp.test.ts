@@ -46,7 +46,7 @@ describe('mcp command', () => {
     }
     builder(mockYargs as unknown as Argv);
 
-    expect(mockYargs.command).toHaveBeenCalledTimes(6);
+    expect(mockYargs.command).toHaveBeenCalledTimes(7);
 
     // Verify that the specific subcommands are registered
     const commandCalls = mockYargs.command.mock.calls;
@@ -55,6 +55,7 @@ describe('mcp command', () => {
     expect(commandNames).toContain('add <name> <commandOrUrl> [args...]');
     expect(commandNames).toContain('remove <name>');
     expect(commandNames).toContain('list');
+    expect(commandNames).toContain('review <file>');
     expect(commandNames).toContain('reconnect [server-name]');
     expect(commandNames).toContain('approve [name]');
     expect(commandNames).toContain('reject [name]');
