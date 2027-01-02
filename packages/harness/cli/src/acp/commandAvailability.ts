@@ -13,7 +13,13 @@ export interface AcpSupportedCommand {
   argumentHint?: string | readonly string[] | null;
 }
 
-const ACP_SUPPORTED_BUILT_IN_COMMANDS = new Set(['rewind', 'rename', 'goal']);
+const ACP_SUPPORTED_BUILT_IN_COMMANDS = new Set([
+  'rewind',
+  'rename',
+  'goal',
+  // /compact is intercepted by ThreadSession before ACP prompt handling.
+  'compact',
+]);
 const ACP_EXCLUDED_DYNAMIC_COMMANDS = new Set(['loop']);
 
 export function isCommandAvailableInAcp(command: SlashCommand): boolean {

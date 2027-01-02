@@ -32,6 +32,9 @@ describe('ACP command availability', () => {
     expect(
       isCommandAvailableInAcp(command({ name: 'goal' })),
     ).toBe(true);
+    expect(
+      isCommandAvailableInAcp(command({ name: 'compact' })),
+    ).toBe(true);
 
     for (const name of ['help', 'memory', 'review', 'plan', 'status']) {
       expect(isCommandAvailableInAcp(command({ name }))).toBe(false);
