@@ -393,13 +393,14 @@ function measureStartupPrelude(
  * media is charged through the same resolution-aware estimator core uses
  * for the carrier (`estimatePartChars` in `compactionInputSlimming`).
  */
+const MAX_SAFE_JSON_NODES = 250_000;
 const MAX_SAFE_JSON_CHARS = 4 * 1024 * 1024;
 
 export function safeJsonStringify(value: unknown, space?: number): string {
   try {
     const prepared = walkGuardedJson(value, {
       budget: {
-        remaining: DEFAULT_GUARDED_JSON_NODES,
+        remaining: MAX_SAFE_JSON_NODES,
         chars: MAX_SAFE_JSON_CHARS,
       },
     });
@@ -444,10 +445,10 @@ export function safeMediaPartForEstimate(part: Part): Part {
       };
     }
   }
-  if (inlineRaw && typeof inlineRaw === 'object' && !safeIsArray(inlineRaw)) {
+  if (inlineRaw) {
     return { inlineData: { mimeType: 'binary' }, ...thoughtSignature };
   }
-  if (fileRaw && typeof fileRaw === 'object' && !safeIsArray(fileRaw)) {
+  if (fileRaw) {
     return { fileData: { mimeType: 'binary' }, ...thoughtSignature };
   }
   return { ...thoughtSignature };

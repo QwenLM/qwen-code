@@ -6,12 +6,13 @@
 
 import { types } from 'node:util';
 
-export const DEFAULT_GUARDED_JSON_DEPTH = 32;
+const DEFAULT_GUARDED_JSON_DEPTH = 32;
 export const DEFAULT_GUARDED_JSON_NODES = 10_000;
 
 export interface GuardedJsonBudget {
   remaining: number;
   chars: number;
+  truncated?: boolean;
 }
 
 export interface GuardedJsonPolicy {
@@ -31,8 +32,6 @@ export interface GuardedJsonPolicy {
 export interface WalkGuardedJsonOptions {
   budget: GuardedJsonBudget;
   seen?: WeakSet<object>;
-  depth?: number;
-  maxDepth?: number;
   policy?: GuardedJsonPolicy;
 }
 
@@ -129,6 +128,7 @@ export function consumeGuardedBudget(
 ): boolean {
   if (budget.remaining <= 0 || budget.chars < chars) {
     budget.chars = 0;
+    budget.truncated = true;
     return false;
   }
   budget.remaining -= 1;
@@ -137,7 +137,10 @@ export function consumeGuardedBudget(
 }
 
 function clipGuardedText(text: string, budget: GuardedJsonBudget): string {
-  if (budget.remaining <= 0 || budget.chars <= 0) return '(truncated)';
+  if (budget.remaining <= 0 || budget.chars <= 0) {
+    budget.truncated = true;
+    return '(truncated)';
+  }
   budget.remaining -= 1;
   if (text.length <= budget.chars) {
     budget.chars -= text.length;
@@ -145,6 +148,7 @@ function clipGuardedText(text: string, budget: GuardedJsonBudget): string {
   }
   const kept = text.slice(0, budget.chars);
   budget.chars = 0;
+  budget.truncated = true;
   return `${kept}… (truncated)`;
 }
 
@@ -153,7 +157,6 @@ function walkNode(
   budget: GuardedJsonBudget,
   seen: WeakSet<object>,
   depth: number,
-  maxDepth: number,
   policy: GuardedJsonPolicy | undefined,
 ): unknown {
   if (policy?.stop?.()) return undefined;
@@ -178,7 +181,10 @@ function walkNode(
     }
     return consumeGuardedBudget(budget, 8) ? builtin.result : '(truncated)';
   }
-  if (depth >= maxDepth) return '(max depth)';
+  if (depth >= DEFAULT_GUARDED_JSON_DEPTH) {
+    budget.truncated = true;
+    return '(max depth)';
+  }
   if (seen.has(value)) return '(circular)';
   seen.add(value);
   try {
@@ -190,6 +196,7 @@ function walkNode(
       for (let i = 0; i < length; i++) {
         if (policy?.stop?.()) break;
         if (budget.remaining <= 0 || budget.chars <= 0) {
+          budget.truncated = true;
           out.push('(truncated)');
           break;
         }
@@ -204,7 +211,7 @@ function walkNode(
           out.push('(unreadable)');
           continue;
         }
-        out.push(walkNode(item, budget, seen, depth + 1, maxDepth, policy));
+        out.push(walkNode(item, budget, seen, depth + 1, policy));
       }
       return out;
     }
@@ -239,7 +246,7 @@ function walkNode(
         out[key] = replacedField.value;
         continue;
       }
-      out[key] = walkNode(entry, budget, seen, depth + 1, maxDepth, policy);
+      out[key] = walkNode(entry, budget, seen, depth + 1, policy);
     }
     return out;
   } finally {
@@ -255,8 +262,7 @@ export function walkGuardedJson(
     value,
     options.budget,
     options.seen ?? new WeakSet<object>(),
-    options.depth ?? 0,
-    options.maxDepth ?? DEFAULT_GUARDED_JSON_DEPTH,
+    0,
     options.policy,
   );
 }

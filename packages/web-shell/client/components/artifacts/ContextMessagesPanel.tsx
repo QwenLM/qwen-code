@@ -347,17 +347,17 @@ export function ContextMessagesPanel({
                 ? copy.unavailable
                 : copy.stale}
           </span>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={loading || loadingMore}
-            onClick={() =>
-              void (activeError === 'load_more' ? loadMore() : loadFirst())
-            }
-          >
-            {activeError === 'stale' ? t('common.refresh') : copy.retry}
-          </Button>
+          {activeError !== 'load_more' && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={loading || loadingMore}
+              onClick={() => void loadFirst()}
+            >
+              {activeError === 'stale' ? t('common.refresh') : copy.retry}
+            </Button>
+          )}
         </div>
       )}
       {showLoading ? (
@@ -509,19 +509,23 @@ export function ContextMessagesPanel({
           })}
         </ul>
       )}
-      {activeStatus?.hasMore &&
-        activeError !== 'stale' &&
-        activeError !== 'load_more' && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={loading || loadingMore}
-            onClick={() => void loadMore()}
-          >
-            {loadingMore ? t('common.loading') : copy.loadMore}
-          </Button>
-        )}
+      {activeStatus?.hasMore && activeError !== 'stale' && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={loading}
+          aria-disabled={loadingMore || undefined}
+          className="aria-disabled:opacity-50"
+          onClick={() => void loadMore()}
+        >
+          {loadingMore
+            ? t('common.loading')
+            : activeError === 'load_more'
+              ? copy.retry
+              : copy.loadMore}
+        </Button>
+      )}
     </section>
   );
 }

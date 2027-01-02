@@ -367,7 +367,7 @@ export interface ContextInspectRequest {
 ### 4.6 体积上限、安全截断与媒体占位
 
 - **字节上限**：默认 `MAX_CONTEXT_INSPECT_BYTES = 256 * 1024`（256 KiB），与 `readContextInstructionFile` 一致；请求可传更小的 `maxBytes`（服务端钳制在 `[1024, 262_144]`）。
-- **UTF-8 安全截断**：按完整 UTF-8 / UTF-16 码点边界截断（绝不切开多字节字符或代理对），返回准确的 `byteLength`、`totalBytes` 与 `truncated: true`。
+- **UTF-8 安全截断**：按完整 UTF-8 / UTF-16 码点边界截断（绝不切开多字节字符或代理对），返回 `byteLength`、`totalBytes` 与 `truncated: true`。有界序列化器的省略（节点/字符/深度上限）同样置 `truncated: true`，并以 `byteLength < totalBytes` 作为下界，不再重新遍历未脱敏载荷。
 - **媒体与二进制保护**：
   - 顶层 `part.inlineData` / `part.fileData` 以及嵌套在 `functionResponse.parts` 中的媒体项绝不以原始 base64 返回。
   - 统一投影为可读占位文本：`[media: ${mimeType || 'binary'}, ~${imageTokenEstimate} tokens (estimated)]`（`fileData` 仅在非 data URI 时附安全引用描述）。

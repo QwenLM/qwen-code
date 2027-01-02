@@ -82,6 +82,45 @@ describe('session context inspection', () => {
     expect(fetch.mock.calls.filter(([input]) => input === url)).toHaveLength(2);
   });
 
+  it('percent-encodes non-alphanumeric itemKey query values', async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          features: [
+            'session_context_usage_content',
+            'session_context_usage_messages',
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          v: 1,
+          sessionId: 's1',
+          workspaceCwd: '/ws',
+          item: {
+            category: 'messages',
+            itemKey: 'a&b=c',
+            title: 'Message',
+            format: 'markdown',
+            content: 'body',
+            estimatedTokens: 1,
+            byteLength: 4,
+            totalBytes: 4,
+            truncated: false,
+          },
+        }),
+      );
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    await client.sessionContextUsageItem('s1', {
+      category: 'messages',
+      itemKey: 'a&b=c',
+    });
+    expect(String(fetch.mock.calls[1]?.[0])).toBe(
+      'http://daemon/session/s1/context-usage/item?category=messages&itemKey=a%26b%3Dc',
+    );
+  });
+
   it('requires session_context_usage_messages for message item reads', async () => {
     const fetch = vi.fn(async () =>
       Response.json({ features: ['session_context_usage_content'] }),

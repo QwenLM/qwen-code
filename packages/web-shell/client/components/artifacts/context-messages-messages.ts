@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { WebShellLanguage } from '../../i18n';
+
 type MessageKind =
   | 'compressed_summary'
   | 'post_compact_attachment'
@@ -52,7 +54,7 @@ interface MessagesCopy {
   parts: Record<MessagePartKind, string>;
 }
 
-export const contextMessagesMessages: Record<string, MessagesCopy> = {
+export const contextMessagesMessages: Record<WebShellLanguage, MessagesCopy> = {
   en: {
     title: 'Messages in context',
     banner:

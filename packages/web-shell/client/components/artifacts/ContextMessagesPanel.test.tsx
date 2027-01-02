@@ -481,16 +481,47 @@ describe('ContextMessagesPanel', () => {
     await act(async () => buttonByText(container, 'Load more')!.click());
     expect(container.querySelectorAll('li')).toHaveLength(100);
 
-    await act(async () => buttonByText(container, 'Load more')!.click());
+    const loadMore = buttonByText(container, 'Load more') as HTMLButtonElement;
+    loadMore.focus();
+    await act(async () => loadMore.click());
     expect(container.querySelectorAll('li')).toHaveLength(100);
     expect(container.textContent).toContain('Failed to load more messages.');
     expect(buttonByText(container, 'Load more')).toBeUndefined();
+    const retry = buttonByText(container, 'Retry') as HTMLButtonElement;
+    expect(retry).toBe(loadMore);
+    expect(document.activeElement).toBe(retry);
 
-    await act(async () => buttonByText(container, 'Retry')!.click());
+    await act(async () => retry.click());
     expect(readMessages.mock.calls.map(([opts]) => opts?.offset)).toEqual([
       0, 50, 100, 100,
     ]);
     expect(container.querySelectorAll('li')).toHaveLength(150);
+  });
+
+  it('preserves loaded rows when Load more returns a foreign session window', async () => {
+    const readMessages = vi
+      .fn()
+      .mockResolvedValueOnce(
+        status({ entries: [entries[0]!], filteredEntries: 2, hasMore: true }),
+      )
+      .mockResolvedValueOnce(status({ sessionId: 'other' }))
+      .mockResolvedValueOnce(
+        status({ offset: 1, entries: [entries[1]!], hasMore: false }),
+      );
+    const { container } = render(
+      <ContextMessagesPanel
+        sessionId="sess"
+        readMessages={readMessages}
+        readItem={vi.fn()}
+      />,
+    );
+    await act(async () => {});
+    await act(async () => buttonByText(container, 'Load more')!.click());
+    expect(container.textContent).toContain('Failed to load more messages.');
+    expect(container.textContent).toContain('#0');
+    expect(container.textContent).not.toContain('#1');
+    await act(async () => buttonByText(container, 'Retry')!.click());
+    expect(container.textContent).toContain('#1');
   });
 
   it('recovers the Load more control when a filter change supersedes an in-flight page load', async () => {
@@ -524,7 +555,7 @@ describe('ContextMessagesPanel', () => {
     const inFlight = Array.from(container.querySelectorAll('button')).find(
       (button) => button.textContent === 'Loading...',
     );
-    expect(inFlight?.disabled).toBe(true);
+    expect(inFlight?.getAttribute('aria-disabled')).toBe('true');
 
     await act(async () => buttonByText(container, 'Tools')!.click());
     expect(readMessages).toHaveBeenLastCalledWith({

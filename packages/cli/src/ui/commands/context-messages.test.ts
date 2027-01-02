@@ -728,7 +728,8 @@ it('survives throwing getters, deep nesting, node-budget truncation, Date/boxed 
     itemKey: '0',
     part: '0',
   });
-  expect(detail?.truncated).toBe(false);
+  expect(detail?.truncated).toBe(true);
+  expect(detail!.byteLength).toBeLessThan(detail!.totalBytes);
   expect(detail?.content).toContain('(unreadable)');
   expect(detail?.content).toContain('(max depth)');
   expect(detail?.content).toContain('2027-01-02T00:00:00.000Z');
@@ -890,7 +891,7 @@ it('keeps hasMedia true for large responses with image parts and caps mimeType, 
 
   const index = await readContextUsageMessages(config, {});
   expect(index.entries[0]?.hasMedia).toBe(true);
-  expect(index.entries[0]?.parts[2]?.mimeType).toBe(`${'z'.repeat(128)}…`);
+  expect(index.entries[0]?.parts[2]?.mimeType).toBe('z'.repeat(128));
   expect(JSON.stringify(index)).not.toContain('BIG_PART_IMG_SECRET');
   expect(JSON.stringify(index)).not.toContain('TOP_LEVEL_SECRET');
   const detail = await readContextUsageItem(config, {
@@ -898,7 +899,7 @@ it('keeps hasMedia true for large responses with image parts and caps mimeType, 
     itemKey: '0',
     part: '0',
   });
-  expect(detail?.content).toContain(`${'m'.repeat(128)}…`);
+  expect(detail?.content).toContain('m'.repeat(128));
   expect(detail?.content).not.toContain('m'.repeat(300));
   expect(detail?.content).not.toContain('BIG_PART_IMG_SECRET');
   const topMediaDetail = await readContextUsageItem(config, {

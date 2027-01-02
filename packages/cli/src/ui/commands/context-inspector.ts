@@ -29,6 +29,7 @@ interface Preview {
   note?: string;
   part?: string;
   absolutePath?: string;
+  truncated?: boolean;
 }
 
 const MAX_BYTES = 256 * 1024;
@@ -51,16 +52,25 @@ export async function readContextUsageItem(
     opts.snapshotRevision,
   );
   if (!item) return undefined;
+  const elided = item.truncated === true;
+  const { truncated: _truncated, ...publicItem } = item;
   const totalBytes = Buffer.byteLength(item.content);
   const limit = Math.min(MAX_BYTES, Math.max(1024, opts.maxBytes ?? MAX_BYTES));
   if (totalBytes <= limit) {
-    return { ...item, byteLength: totalBytes, totalBytes, truncated: false };
+    return {
+      ...publicItem,
+      byteLength: totalBytes,
+      // The sanitizer elided part of the payload; exact original bytes are
+      // unknown, so report at least one omitted byte rather than walking it.
+      totalBytes: elided ? totalBytes + 1 : totalBytes,
+      truncated: elided,
+    };
   }
   // Buffer.write stops before the first incomplete UTF-8 code point.
   const buffer = Buffer.alloc(limit);
   const byteLength = buffer.write(item.content);
   return {
-    ...item,
+    ...publicItem,
     content: buffer.toString('utf8', 0, byteLength),
     byteLength,
     totalBytes,

@@ -22,6 +22,7 @@ import {
 } from '@qwen-code/qwen-code-core/services/api-user-prompt.js';
 import {
   estimatePartChars,
+  sanitizeMimeForPlaceholder,
   TOKEN_TO_CHAR_RATIO,
 } from '@qwen-code/qwen-code-core/services/compactionInputSlimming.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
@@ -34,6 +35,7 @@ import {
   safeReadOwn,
   safeUnboxString,
   walkGuardedJson,
+  type GuardedJsonBudget,
   type GuardedJsonPolicy,
 } from './context-json-sanitize.js';
 import {
@@ -116,23 +118,30 @@ export interface ContextMessagesStatus {
 
 const MAX_PREVIEW_CHARS = 240;
 const MAX_PREVIEW_SCAN_CHARS = 16_384;
-const MAX_MIME_DISPLAY_CHARS = 128;
+const MAX_PREVIEW_LEADING_WHITESPACE = 65_536;
 const MAX_SANITIZE_CHARS = 128 * 1024;
 
 function compactPreview(text: string, limit = MAX_PREVIEW_CHARS): string {
   let out = '';
   let count = 0;
   let scanned = 0;
+  let skippedLeading = 0;
   let pendingSpace = false;
   let truncated = false;
   for (const ch of text) {
+    const isSpace = /\s/.test(ch);
+    if (count === 0 && isSpace) {
+      skippedLeading += 1;
+      if (skippedLeading > MAX_PREVIEW_LEADING_WHITESPACE) break;
+      continue;
+    }
     scanned += 1;
     if (scanned > MAX_PREVIEW_SCAN_CHARS) {
       truncated = count > 0;
       break;
     }
-    if (/\s/.test(ch)) {
-      if (count > 0) pendingSpace = true;
+    if (isSpace) {
+      pendingSpace = true;
       continue;
     }
     if (pendingSpace) {
@@ -158,10 +167,9 @@ function compactPreview(text: string, limit = MAX_PREVIEW_CHARS): string {
 }
 
 function clampMimeType(raw: unknown): string | undefined {
-  if (typeof raw !== 'string' || raw.length === 0) return undefined;
-  return raw.length > MAX_MIME_DISPLAY_CHARS
-    ? `${raw.slice(0, MAX_MIME_DISPLAY_CHARS)}…`
-    : raw;
+  if (typeof raw !== 'string') return undefined;
+  const sanitized = sanitizeMimeForPlaceholder(raw);
+  return sanitized.length > 0 ? sanitized : undefined;
 }
 
 function mediaPlaceholderFromSafe(safe: Part, tokens: number): string {
@@ -318,17 +326,48 @@ function createMediaDetectionPolicy(state: {
   };
 }
 
+const DETECTION_CHAR_BUDGET = Number.MAX_SAFE_INTEGER;
+
+function walkMediaDetection(value: unknown, seen: WeakSet<object>): boolean {
+  const state = { hasMedia: false };
+  walkGuardedJson(value, {
+    budget: {
+      remaining: DEFAULT_GUARDED_JSON_NODES,
+      chars: DETECTION_CHAR_BUDGET,
+    },
+    seen,
+    policy: createMediaDetectionPolicy(state),
+  });
+  return state.hasMedia;
+}
+
+function detectFunctionCallMedia(part: Part): boolean {
+  const call = part.functionCall;
+  if (!call || typeof call !== 'object') return false;
+  const callRecord = call as unknown as Record<string, unknown>;
+  const seen = new WeakSet<object>();
+  for (const field of [
+    safeReadOwn(callRecord, 'id'),
+    safeReadOwn(callRecord, 'name'),
+    safeReadOwn(callRecord, 'args'),
+  ]) {
+    if (field === undefined) continue;
+    if (walkMediaDetection(field, seen)) return true;
+  }
+  return false;
+}
+
 function sanitizeFunctionCallWithMeta(
   part: Part,
   imageTokenEstimate: number,
-): { safe: Record<string, unknown>; hasMedia: boolean } {
+): { safe: Record<string, unknown>; hasMedia: boolean; truncated: boolean } {
   const call = part.functionCall;
   if (!call || typeof call !== 'object') {
-    return { safe: { name: '', args: {} }, hasMedia: false };
+    return { safe: { name: '', args: {} }, hasMedia: false, truncated: false };
   }
   const callRecord = call as unknown as Record<string, unknown>;
   const seen = new WeakSet<object>();
-  const budget = {
+  const budget: GuardedJsonBudget = {
     remaining: DEFAULT_GUARDED_JSON_NODES,
     chars: MAX_SANITIZE_CHARS,
   };
@@ -344,20 +383,23 @@ function sanitizeFunctionCallWithMeta(
     name: walkGuardedJson(rawName ?? '', { budget, seen, policy }),
     args: walkGuardedJson(rawArgs ?? {}, { budget, seen, policy }),
   };
-  return { safe, hasMedia: state.hasMedia };
+  const truncated = budget.truncated === true;
+  const hasMedia =
+    state.hasMedia || (truncated && detectFunctionCallMedia(part));
+  return { safe, hasMedia, truncated };
 }
 
 function sanitizeFunctionResponseWithMeta(
   part: Part,
   imageTokenEstimate: number,
-): { safe: Record<string, unknown>; hasMedia: boolean } {
+): { safe: Record<string, unknown>; hasMedia: boolean; truncated: boolean } {
   const response = part.functionResponse;
   if (!response || typeof response !== 'object') {
-    return { safe: {}, hasMedia: false };
+    return { safe: {}, hasMedia: false, truncated: false };
   }
   const responseRecord = response as unknown as Record<string, unknown>;
   const seen = new WeakSet<object>();
-  const responseBudget = {
+  const responseBudget: GuardedJsonBudget = {
     remaining: DEFAULT_GUARDED_JSON_NODES,
     chars: MAX_SANITIZE_CHARS,
   };
@@ -392,10 +434,11 @@ function sanitizeFunctionResponseWithMeta(
     }),
   };
   let hasMedia = responseState.hasMedia;
+  let truncated = responseBudget.truncated === true;
   if (safeIsArray(nested)) {
     const length = safeArrayLength(nested) ?? 0;
     if (length > 0) {
-      const partsBudget = {
+      const partsBudget: GuardedJsonBudget = {
         remaining: DEFAULT_GUARDED_JSON_NODES,
         chars: MAX_SANITIZE_CHARS,
       };
@@ -430,10 +473,12 @@ function sanitizeFunctionResponseWithMeta(
         );
       }
       hasMedia = hasMedia || partsState.hasMedia;
+      truncated = truncated || partsBudget.truncated === true;
       safe['parts'] = safeParts;
     }
   }
-  return { safe, hasMedia };
+  if (truncated && !hasMedia) hasMedia = detectFunctionResponseMedia(part);
+  return { safe, hasMedia, truncated };
 }
 
 function detectFunctionResponseMedia(part: Part): boolean {
@@ -447,7 +492,7 @@ function detectFunctionResponseMedia(part: Part): boolean {
     if (length > 0) {
       const partsBudget = {
         remaining: DEFAULT_GUARDED_JSON_NODES,
-        chars: MAX_SANITIZE_CHARS,
+        chars: DETECTION_CHAR_BUDGET,
       };
       const partsState = { hasMedia: false };
       const partsPolicy = createMediaDetectionPolicy(partsState);
@@ -473,7 +518,7 @@ function detectFunctionResponseMedia(part: Part): boolean {
   }
   const responseBudget = {
     remaining: DEFAULT_GUARDED_JSON_NODES,
-    chars: MAX_SANITIZE_CHARS,
+    chars: DETECTION_CHAR_BUDGET,
   };
   const responseState = { hasMedia: false };
   const responsePolicy = createMediaDetectionPolicy(responseState);
@@ -502,6 +547,7 @@ interface ProjectedPart {
   messagesTokens: number;
   hasMedia: boolean;
   sanitizedJson?: Record<string, unknown>;
+  bodyTruncated?: boolean;
 }
 
 interface ProjectedEntry {
@@ -534,6 +580,7 @@ function projectPart(
   let mimeType: string | undefined;
   let hasMedia = false;
   let sanitizedJson: Record<string, unknown> | undefined;
+  let bodyTruncated = false;
 
   if (typeof part.text === 'string') {
     if (isAutoMemoryRecallPart(part)) {
@@ -584,6 +631,7 @@ function projectPart(
     const sanitized = sanitizeFunctionCallWithMeta(part, imageTokenEstimate);
     hasMedia = sanitized.hasMedia;
     sanitizedJson = sanitized.safe;
+    bodyTruncated = sanitized.truncated;
     previewText = compactPreview(
       `${label}(${stringifySanitized(sanitized.safe['args'] ?? {})})`,
     );
@@ -624,6 +672,7 @@ function projectPart(
       );
       hasMedia = sanitized.hasMedia;
       sanitizedJson = sanitized.safe;
+      bodyTruncated = sanitized.truncated;
       previewText = compactPreview(stringifySanitized(sanitized.safe));
     }
   } else {
@@ -637,6 +686,7 @@ function projectPart(
     kind,
     messagesTokens,
     hasMedia,
+    bodyTruncated,
     ...(sanitizedJson ? { sanitizedJson } : {}),
     summary: {
       partIndex,
@@ -949,22 +999,35 @@ export async function readContextUsageMessages(
 function renderPartBody(
   part: ProjectedPart,
   imageTokenEstimate: number,
-): string {
+): { content: string; truncated: boolean } {
   const original = part.original;
   let body: string;
+  let truncated = part.bodyTruncated === true;
   switch (part.kind) {
     case 'function_call': {
-      const sanitized =
-        part.sanitizedJson ??
-        sanitizeFunctionCallWithMeta(original, imageTokenEstimate).safe;
-      body = stringifySanitized(sanitized, 2);
+      if (part.sanitizedJson) {
+        body = stringifySanitized(part.sanitizedJson, 2);
+      } else {
+        const sanitized = sanitizeFunctionCallWithMeta(
+          original,
+          imageTokenEstimate,
+        );
+        body = stringifySanitized(sanitized.safe, 2);
+        truncated = sanitized.truncated;
+      }
       break;
     }
     case 'function_response': {
-      const sanitized =
-        part.sanitizedJson ??
-        sanitizeFunctionResponseWithMeta(original, imageTokenEstimate).safe;
-      body = stringifySanitized(sanitized, 2);
+      if (part.sanitizedJson) {
+        body = stringifySanitized(part.sanitizedJson, 2);
+      } else {
+        const sanitized = sanitizeFunctionResponseWithMeta(
+          original,
+          imageTokenEstimate,
+        );
+        body = stringifySanitized(sanitized.safe, 2);
+        truncated = sanitized.truncated;
+      }
       break;
     }
     case 'media':
@@ -988,7 +1051,7 @@ function renderPartBody(
       }
       break;
   }
-  return body;
+  return { content: body, truncated };
 }
 
 export interface ContextMessagePreview {
@@ -1001,6 +1064,8 @@ export interface ContextMessagePreview {
   content: string;
   estimatedTokens: number;
   note?: string;
+  /** Internal marker: sanitizer elided part of the body. */
+  truncated?: boolean;
 }
 
 export function readContextMessagePreview(
@@ -1034,7 +1099,7 @@ export function readContextMessagePreview(
     const json =
       projectedPart.kind === 'function_call' ||
       projectedPart.kind === 'function_response';
-    const content = renderPartBody(projectedPart, resolved.imageTokenEstimate);
+    const rendered = renderPartBody(projectedPart, resolved.imageTokenEstimate);
     return {
       category: 'messages',
       itemKey,
@@ -1042,20 +1107,26 @@ export function readContextMessagePreview(
       title: `Message #${index} · ${projectedPart.summary.label}`,
       subtitle: `role: ${entry.role} · kind: ${projectedPart.summary.kind} · ≈ ${projectedPart.summary.estimatedTokens} tokens`,
       format: json ? 'json' : 'text',
-      content,
+      content: rendered.content,
       estimatedTokens: projectedPart.summary.estimatedTokens,
       ...(projectedPart.summary.billedCategory === 'skills'
         ? { note: 'Billed under Skills, not Messages.' }
         : {}),
+      ...(rendered.truncated ? { truncated: true } : {}),
     };
   }
 
+  let bodyTruncated = false;
   const content = parts
     .map((projectedPart, partIndex) => {
       const json =
         projectedPart.kind === 'function_call' ||
         projectedPart.kind === 'function_response';
-      const body = renderPartBody(projectedPart, resolved.imageTokenEstimate);
+      const rendered = renderPartBody(
+        projectedPart,
+        resolved.imageTokenEstimate,
+      );
+      bodyTruncated = bodyTruncated || rendered.truncated;
       const heading = `## Part ${partIndex} · ${projectedPart.kind}${
         projectedPart.summary.label &&
         projectedPart.summary.label !== projectedPart.kind
@@ -1066,7 +1137,7 @@ export function readContextMessagePreview(
           ? ' · billed under Skills'
           : ''
       }`;
-      return `${heading}\n\n${json ? `\`\`\`json\n${body}\n\`\`\`` : body}`;
+      return `${heading}\n\n${json ? `\`\`\`json\n${rendered.content}\n\`\`\`` : rendered.content}`;
     })
     .join('\n\n');
   const billedDelta = entry.estimatedTokens - entry.messagesBilledTokens;
@@ -1083,5 +1154,6 @@ export function readContextMessagePreview(
           note: `Includes ${billedDelta} tokens billed under Skills; Messages counts ${entry.messagesBilledTokens} tokens.`,
         }
       : {}),
+    ...(bodyTruncated ? { truncated: true } : {}),
   };
 }

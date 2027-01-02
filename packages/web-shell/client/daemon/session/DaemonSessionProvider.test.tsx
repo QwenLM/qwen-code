@@ -4932,6 +4932,34 @@ describe('DaemonSessionProvider', () => {
     expect(connection?.capabilities?.features).toContain(
       'workspace_runtime_removal',
     );
+
+    let resolveNewCapabilities: ((value: unknown) => void) | undefined;
+    sdkMocks.capabilities.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveNewCapabilities = resolve;
+        }),
+    );
+    act(() => {
+      root?.render(
+        <DaemonWorkspaceProvider baseUrl="http://127.0.0.1:4171">
+          <DaemonSessionProvider suppressOwnUserEcho>
+            <Harness />
+          </DaemonSessionProvider>
+        </DaemonWorkspaceProvider>,
+      );
+    });
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(connection?.capabilities).toBeUndefined();
+    await act(async () => {
+      resolveNewCapabilities?.({
+        workspaceCwd: '/mock-workspace',
+        features: [],
+      });
+      await flushPromises();
+    });
   });
 
   it.each([

@@ -5156,7 +5156,8 @@ export class DaemonClient {
     if (opts.rootAgentId) {
       query.set('rootAgentId', opts.rootAgentId);
     }
-    const suffix = query.size > 0 ? `?${query}` : '';
+    const encoded = query.toString();
+    const suffix = encoded ? `?${encoded}` : '';
     return await this.fetchWithTimeout(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/agent-trace${suffix}`,
       { headers: this.headers({}, opts.clientId), signal: opts.signal },

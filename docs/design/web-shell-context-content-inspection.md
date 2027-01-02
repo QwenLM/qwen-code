@@ -367,7 +367,7 @@ export interface ContextInspectRequest {
 ### 4.6 Size Limits, Truncation & Media/Binary Redaction
 
 - **Byte cap**: Default `MAX_CONTEXT_INSPECT_BYTES = 256 * 1024` (256 KiB), matching `readContextInstructionFile`. Requests may pass a smaller `maxBytes` (clamped to `[1024, 262_144]`).
-- **UTF-8 safe truncation**: Truncate on valid UTF-8 / UTF-16 code-point boundaries (never splitting a multi-byte sequence or surrogate pair), returning exact `byteLength`, `totalBytes`, and `truncated: true`.
+- **UTF-8 safe truncation**: Truncate on valid UTF-8 / UTF-16 code-point boundaries (never splitting a multi-byte sequence or surrogate pair), returning `byteLength`, `totalBytes`, and `truncated: true`. Bounded serializer elision (node/character/depth caps) also sets `truncated: true` with `byteLength < totalBytes` as a lower bound instead of re-walking unsanitized payloads.
 - **Media / binary parts**:
   - Top-level `part.inlineData` / `part.fileData` and nested `functionResponse.parts` media entries are never serialized as base64.
   - Project them as readable placeholders: `[media: ${mimeType || 'binary'}, ~${imageTokenEstimate} tokens (estimated)]` (for `fileData`, include `fileUri` only if safe/non-data-URI).
