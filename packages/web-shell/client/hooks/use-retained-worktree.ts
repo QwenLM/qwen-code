@@ -11,8 +11,9 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import {
-  isWorktreeRestoreUnavailableError,
+  isRetryableWorktreeRestoreFailure,
   WorktreeSnapshotUnavailableError,
+  worktreeRestoreFailureKey,
 } from '../daemon/session/worktree-restore-error.js';
 import {
   canSendAfterRestore,
@@ -33,7 +34,8 @@ export type RetainedWorktreeFailureStage = 'restore' | 'open' | 'send';
 export type RetainedWorktreeFailureKind =
   | 'retryable'
   | 'snapshot-missing'
-  | 'open';
+  | 'open'
+  | 'permanent';
 
 export const retainedWorktreeHint: Record<WebShellLanguage, string> = {
   en: 'This worktree was reclaimed. Restore its snapshot to continue.',
@@ -75,7 +77,12 @@ export function useRetainedWorktree(
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const attempted = useRef<Target | undefined>(undefined);
   const failure = useRef<
-    { target: Target; kind: RetainedWorktreeFailureKind } | undefined
+    | {
+        target: Target;
+        kind: RetainedWorktreeFailureKind;
+        messageKey?: string;
+      }
+    | undefined
   >(undefined);
   const owner = useRef(0);
   const handoff = useRef<
@@ -163,7 +170,11 @@ export function useRetainedWorktree(
           if (!cursor || seen.has(cursor)) break;
           seen.add(cursor);
         } while (cursor);
-        if (!snapshot || snapshot.isArchived || !canSendAfterRestore(snapshot))
+        if (
+          !snapshot ||
+          snapshot.isArchived ||
+          !canSendAfterRestore(snapshot, { allowUnknownEligibility: true })
+        )
           throw new WorktreeSnapshotUnavailableError();
       }
       attempted.current = target;
@@ -207,14 +218,19 @@ export function useRetainedWorktree(
       if (args && !snapshot && (!active() || !args[4]?.isCurrentDraft?.()))
         return;
       attempted.current = target;
+      const kind: RetainedWorktreeFailureKind =
+        failureStage === 'open'
+          ? 'open'
+          : error instanceof WorktreeSnapshotUnavailableError
+            ? 'snapshot-missing'
+            : isRetryableWorktreeRestoreFailure(error)
+              ? 'retryable'
+              : 'permanent';
       failure.current = {
         target,
-        kind:
-          failureStage === 'open'
-            ? 'open'
-            : isWorktreeRestoreUnavailableError(error)
-              ? 'snapshot-missing'
-              : 'retryable',
+        kind,
+        messageKey:
+          kind === 'permanent' ? worktreeRestoreFailureKey(error) : undefined,
       };
       onFailure(error, failureStage);
     } finally {
@@ -234,5 +250,9 @@ export function useRetainedWorktree(
     manualOnly: attempted.current === target,
     failureKind:
       failure.current?.target === target ? failure.current.kind : undefined,
+    failureMessageKey:
+      failure.current?.target === target
+        ? failure.current.messageKey
+        : undefined,
   };
 }

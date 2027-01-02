@@ -621,13 +621,145 @@ describe('App — retained worktree restore', () => {
         expect(onToast.mock.calls).toEqual(message ? [['error', message]] : []);
         expect(actions.restoreWorktreeSession).toHaveBeenCalledTimes(2);
         expect(mockSessionActions.loadSession).toHaveBeenCalledOnce();
-        expect(
-          container.querySelector('[data-testid="retained-worktree"]'),
-        ).toBeNull();
+        const openFailed =
+          '快照已恢复，但未能打开会话。请刷新会话列表后重新打开。';
         expect(
           document.querySelector('[data-testid="retained-worktree-status"]')
             ?.textContent,
-        ).toBe('');
+        ).toBe(openFailed);
+        const banner = container.querySelector(
+          '[data-testid="retained-worktree"]',
+        );
+        expect(banner?.firstElementChild?.textContent).toBe(openFailed);
+        expect(banner?.firstElementChild?.getAttribute('aria-hidden')).toBe(
+          'true',
+        );
+        expect(banner?.querySelector('button')).toBeNull();
+      } finally {
+        Reflect.deleteProperty(connection, 'retainedWorktree');
+        Reflect.deleteProperty(actions, 'restoreWorktreeSession');
+      }
+    },
+  );
+
+  it('keeps retry available when the restore endpoint reports worktree_restore_unavailable', async () => {
+    const target = {
+      sessionId: 'session-1',
+      workspaceCwd: mockConnection.workspaceCwd,
+    };
+    const connection = Object.assign(mockConnection, {
+      status: 'error' as const,
+      sessionContext: { kind: 'workspace' as const, cwd: target.workspaceCwd },
+      retainedWorktree: target,
+    });
+    connection.capabilities.features = ['session_worktree_restore_v1'];
+    const actions = Object.assign(mockSessionActions, {
+      restoreWorktreeSession: vi
+        .fn()
+        .mockRejectedValueOnce(retryableRestoreError())
+        .mockRejectedValueOnce(
+          new DaemonHttpError(
+            409,
+            { code: 'worktree_restore_unavailable' },
+            'restore state changed',
+          ),
+        ),
+    });
+    const onToast = vi.fn();
+    try {
+      const { container } = renderApp({ language: 'zh-CN', onToast });
+      await flush();
+      await retryRestore(container, onToast);
+      expect(onToast.mock.calls).toEqual([
+        [
+          'error',
+          '当前无法恢复快照。请刷新会话列表，在原工作区确认快照是否可用。',
+        ],
+      ]);
+      expect(actions.restoreWorktreeSession).toHaveBeenCalledTimes(2);
+      expect(
+        document.querySelector('[data-testid="retained-worktree-status"]')
+          ?.textContent,
+      ).toBe('可通过输入框上方的“恢复快照”按钮重试。');
+      const banner = container.querySelector(
+        '[data-testid="retained-worktree"]',
+      );
+      expect(banner?.firstElementChild?.textContent).toBe(
+        '工作树已回收，恢复快照后可继续会话。',
+      );
+      expect(banner?.querySelector('button')).not.toBeNull();
+    } finally {
+      Reflect.deleteProperty(connection, 'retainedWorktree');
+      Reflect.deleteProperty(actions, 'restoreWorktreeSession');
+    }
+  });
+
+  it.each([
+    [
+      new DaemonHttpError(403, { code: 'untrusted_workspace' }, 'denied'),
+      '工作区未受信任。请核对原目录并检查信任设置。',
+    ],
+    [
+      new DaemonHttpError(
+        501,
+        { code: 'ssh_workspace_operation_unsupported' },
+        'denied',
+      ),
+      '此处不支持恢复快照。请在原工作区查看会话。',
+    ],
+    [
+      new DaemonHttpError(409, { code: 'session_archived' }, 'archived'),
+      '无法在活跃列表中唯一定位会话。请刷新列表并检查已归档会话。',
+    ],
+    [
+      new DaemonHttpError(
+        409,
+        { code: 'worktree_checkout_missing' },
+        'missing',
+      ),
+      '工作树不存在或无法访问。请检查原目录及其访问权限。',
+    ],
+  ] as const)(
+    'shows permanent restore failures without retry: %s',
+    async (error, message) => {
+      const target = {
+        sessionId: 'session-1',
+        workspaceCwd: mockConnection.workspaceCwd,
+      };
+      const connection = Object.assign(mockConnection, {
+        status: 'error' as const,
+        sessionContext: {
+          kind: 'workspace' as const,
+          cwd: target.workspaceCwd,
+        },
+        retainedWorktree: target,
+      });
+      connection.capabilities.features = ['session_worktree_restore_v1'];
+      const actions = Object.assign(mockSessionActions, {
+        restoreWorktreeSession: vi
+          .fn()
+          .mockRejectedValueOnce(retryableRestoreError())
+          .mockRejectedValueOnce(error),
+      });
+      const onToast = vi.fn();
+      try {
+        const { container } = renderApp({ language: 'zh-CN', onToast });
+        await flush();
+        await retryRestore(container, onToast);
+        expect(onToast.mock.calls).toEqual([['error', message]]);
+        expect(actions.restoreWorktreeSession).toHaveBeenCalledTimes(2);
+        expect(
+          document.querySelector('[data-testid="retained-worktree-status"]')
+            ?.textContent,
+        ).toBe(message);
+        const banner = container.querySelector(
+          '[data-testid="retained-worktree"]',
+        );
+        expect(banner?.firstElementChild?.textContent).toBe(message);
+        expect(banner?.firstElementChild?.getAttribute('aria-hidden')).toBe(
+          'true',
+        );
+        expect(banner?.querySelector('button')).toBeNull();
       } finally {
         Reflect.deleteProperty(connection, 'retainedWorktree');
         Reflect.deleteProperty(actions, 'restoreWorktreeSession');

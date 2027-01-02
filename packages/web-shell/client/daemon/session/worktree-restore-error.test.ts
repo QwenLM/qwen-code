@@ -18,6 +18,7 @@ import {
   buildWorktreeRestoreIntegrityNoticeOverride,
   formatWorktreeRestoreFailure,
   formatWorktreeRestoreIntegrityMessage,
+  isRetryableWorktreeRestoreFailure,
 } from './worktree-restore-error.js';
 import {
   WORKTREE_LOCK_MESSAGES_AR,
@@ -105,6 +106,46 @@ describe('snapshot restore guidance', () => {
     expect(formatWorktreeRestoreFailure(key, error)).toBe(
       `worktreeRestore.${reason}`,
     );
+  });
+
+  it('only classifies transient restore failures as retryable', () => {
+    const transient = new Set([
+      '409:worktree_restore_unavailable',
+      '409:worktree_restore_active',
+      '409:restore_in_progress',
+      '409:worktree_reset_active',
+      '409:session_archiving',
+      '409:session_retirement_fenced',
+      '404:session_closing',
+      '503:system_overloaded',
+      '503:session_limit_exceeded',
+      '503:acp_child_capacity_exhausted',
+      '503:workspace_runtime_unavailable',
+      '503:runtime_still_starting',
+      '503:runtime_initialization_failed',
+    ]);
+    for (const [status, code] of cases) {
+      const error = new DaemonHttpError(status, { code }, 'POST');
+      expect(isRetryableWorktreeRestoreFailure(error)).toBe(
+        transient.has(`${status}:${code}`),
+      );
+    }
+    expect(isRetryableWorktreeRestoreFailure(new Error('network'))).toBe(true);
+    expect(
+      isRetryableWorktreeRestoreFailure(
+        new DaemonHttpError(
+          503,
+          { data: { errorKind: 'system_overloaded' } },
+          'POST',
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      isRetryableWorktreeRestoreFailure(new DaemonHttpError(500, null, 'POST')),
+    ).toBe(true);
+    expect(
+      isRetryableWorktreeRestoreFailure(new DaemonHttpError(400, null, 'POST')),
+    ).toBe(false);
   });
 
   it('maps missing snapshots and nested overload responses', () => {

@@ -199,15 +199,24 @@ export function RetainedWorktreeBanner({
 }) {
   const { t } = useI18n();
   const portalRoot = useWebShellPortalRoot();
-  const { busy, canRestore, manualOnly, failureKind } = retainedWorktree ?? {};
+  const { busy, canRestore, manualOnly, failureKind, failureMessageKey } =
+    retainedWorktree ?? {};
   const retryable =
-    failureKind !== 'snapshot-missing' && failureKind !== 'open';
+    failureKind !== 'snapshot-missing' &&
+    failureKind !== 'open' &&
+    failureKind !== 'permanent';
   const showRetry = Boolean(canRestore && manualOnly && !busy && retryable);
   const restoreLabel = t('sessionsOverview.restoreWorktree');
   const status = busy
     ? t('sessionsOverview.restoringWorktree')
-    : retainedWorktree && (!canRestore || failureKind === 'snapshot-missing')
-      ? t('sessionsOverview.restoreWorktreeUnavailable')
+    : retainedWorktree
+      ? !canRestore || failureKind === 'snapshot-missing'
+        ? t('sessionsOverview.restoreWorktreeUnavailable')
+        : failureKind === 'open'
+          ? t('worktreeRestore.openFailed')
+          : failureKind === 'permanent'
+            ? t(failureMessageKey ?? 'worktreeRestore.unknown')
+            : ''
       : '';
   const statusRegion = (
     <span
