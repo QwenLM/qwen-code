@@ -1499,16 +1499,31 @@ describe('history replay page', () => {
 });
 
 const constructed = vi.hoisted(
-  () => [] as Array<{ cwd: string; stopped: number }>,
+  () =>
+    [] as Array<{
+      cwd: string;
+      stopped: number;
+      usageStatisticsEnabled?: boolean;
+      modelCatalogRefreshEnabled?: boolean;
+    }>,
 );
 const failingCwds = vi.hoisted(() => new Set<string>());
 
 describe('lightweight transcript replay config leases', () => {
   vi.mock('@qwen-code/qwen-code-core/config/config.js', () => {
     class StubReplayConfig {
-      private readonly entry: { cwd: string; stopped: number };
-      constructor(params: { cwd: string }) {
-        this.entry = { cwd: params.cwd, stopped: 0 };
+      private readonly entry: (typeof constructed)[number];
+      constructor(params: {
+        cwd: string;
+        usageStatisticsEnabled?: boolean;
+        modelCatalogRefreshEnabled?: boolean;
+      }) {
+        this.entry = {
+          cwd: params.cwd,
+          stopped: 0,
+          usageStatisticsEnabled: params.usageStatisticsEnabled,
+          modelCatalogRefreshEnabled: params.modelCatalogRefreshEnabled,
+        };
         constructed.push(this.entry);
       }
       async initialize(): Promise<void> {
@@ -1525,6 +1540,19 @@ describe('lightweight transcript replay config leases', () => {
       }
     }
     return { Config: StubReplayConfig };
+  });
+
+  it('disables usage statistics and model catalog refresh for replay', async () => {
+    const { acquireLightweightTranscriptReplayConfig } = await import(
+      './history-replay-page.js'
+    );
+    const cwd = '/virtual/lease-privacy-flags';
+    const lease = await acquireLightweightTranscriptReplayConfig(cwd);
+    lease.release();
+
+    const entry = constructed.find((c) => c.cwd === cwd)!;
+    expect(entry.usageStatisticsEnabled).toBe(false);
+    expect(entry.modelCatalogRefreshEnabled).toBe(false);
   });
 
   it('keeps an evicted registry alive until the last in-flight replay releases it', async () => {
