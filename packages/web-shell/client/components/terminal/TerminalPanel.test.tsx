@@ -1533,4 +1533,58 @@ describe('TerminalPanel', () => {
     expect(findEvent.defaultPrevented).toBe(true);
     expect(container.querySelector('input')).not.toBeNull();
   });
+
+  it('announces clipboard failure from a focused selection action', async () => {
+    const bridge = stageBridge('');
+    bridge.command = undefined;
+    await render(true, bridge);
+    const copy = container.querySelector<HTMLButtonElement>(
+      '[data-terminal-ai] section button',
+    )!;
+    copy.focus();
+    const writeText = vi.fn().mockRejectedValue(new Error('denied'));
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const event = new KeyboardEvent('keydown', {
+      key: 'c',
+      metaKey: true,
+      code: 'KeyC',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => copy.dispatchEvent(event));
+    await act(async () => {});
+    expect(writeText).toHaveBeenCalled();
+    expect(container.textContent).toContain('terminal.surface.clipboard');
+    expect(document.activeElement).toBe(copy);
+  });
+
+  it('remounts the staged preview when a new command is staged for the same target', async () => {
+    const ws = await renderWithBridge({
+      ...stageBridge('echo one'),
+      revision: 1,
+    });
+    connectLiveTerminal(ws);
+    expect(container.querySelector('textarea')!.value).toBe('echo one');
+    await render(true, { ...stageBridge('echo two'), revision: 2 });
+    const restaged = container.querySelector('textarea')!;
+    expect(restaged.value).toBe('echo two');
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )!.set!.call(restaged, 'echo edited');
+    restaged.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(restaged.value).toBe('echo edited');
+    await render(true, { ...stageBridge('echo two'), revision: 3 });
+    expect(container.querySelector('textarea')!.value).toBe('echo two');
+    ws.send.mockClear();
+    const fill = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((candidate) => candidate.textContent === 'Fill without Enter');
+    expect(fill).toBeDefined();
+    act(() => fill!.click());
+    expect(ws.send).toHaveBeenCalledOnce();
+    expect(
+      new TextDecoder().decode(ws.send.mock.calls[0]![0] as Uint8Array),
+    ).toBe('echo two');
+  });
 });
