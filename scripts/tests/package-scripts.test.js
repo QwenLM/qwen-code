@@ -2692,6 +2692,23 @@ describe('package scripts', () => {
     });
   });
 
+  it('keeps both copies of latency-budget identical', () => {
+    for (const [serveRel, coreRel] of [
+      [
+        'packages/serve/src/support/test-utils/latency-budget.ts',
+        'packages/core/src/test-utils/latency-budget.ts',
+      ],
+      [
+        'packages/serve/src/support/test-utils/latency-budget.test.ts',
+        'packages/core/src/test-utils/latency-budget.test.ts',
+      ],
+    ]) {
+      expect(readFileSync(path.join(root, coreRel), 'utf8')).toBe(
+        readFileSync(path.join(root, serveRel), 'utf8'),
+      );
+    }
+  });
+
   it('bounds the CI unit step so a hang fails instead of stalling', () => {
     // #10490's run 3 was cancelled at ~60 minutes, leaving behind
     // orphaned test processes; a stall reads as a timeout, not a failure.
