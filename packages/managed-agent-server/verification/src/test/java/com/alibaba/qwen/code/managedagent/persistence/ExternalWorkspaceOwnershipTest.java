@@ -709,10 +709,11 @@ class ExternalWorkspaceOwnershipTest {
 
     // The workspace-isolated shared profile has no harness session (its
     // isolation key is null by construction), so the stop receipt comes from
-    // the storage fence alone: a drained, drain-requested shared binding with
-    // no nonterminal execution stops; one with an in-flight execution waits.
+    // the storage fence, or from the drain of an idle release, which has no
+    // fence: such a shared binding with no nonterminal execution stops; one
+    // with an in-flight execution waits.
     @Test
-    void sharedExternalDrainStopsOnTheStorageFenceAlone() throws Exception {
+    void sharedExternalDrainStopsOnTheStorageFenceOrAnIdleRelease() throws Exception {
         prepareBinding("workspace", null, "shared-member-1");
         ownership.claim(context, session, binding, bindings);
         var second = readyMember("shared-member-2");
@@ -720,6 +721,9 @@ class ExternalWorkspaceOwnershipTest {
         binding = bindings.claimOperation(binding.getBindingId(), "drainer", Duration.ofMinutes(1));
         binding = bindings.compareAndSet(binding, binding.withDrainRequested(true, Instant.now())
                 .withState(RuntimeBindingRecord.State.DRAINING, binding.getLease(), Instant.now()));
+        assertThat(ownership.canStopExternalDrained(binding, bindings)).isTrue();
+        binding = bindings.compareAndSet(binding, binding.withState(
+                RuntimeBindingRecord.State.LOST, binding.getLease(), Instant.now()));
         assertThat(ownership.canStopExternalDrained(binding, bindings)).isFalse();
         jdbc.update("UPDATE ma_storage SET fence_operation_id = ?", "retire");
         assertThat(ownership.canStopExternalDrained(binding, bindings)).isTrue();

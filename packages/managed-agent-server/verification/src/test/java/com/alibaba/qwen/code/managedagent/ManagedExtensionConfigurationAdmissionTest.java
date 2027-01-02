@@ -9,6 +9,8 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedMcpSettings;
+import com.alibaba.qwen.code.runtimebroker.RuntimeRecoveryEvidence;
+import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -28,6 +30,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -316,6 +319,18 @@ class ManagedExtensionConfigurationAdmissionTest {
         install.admit("first");
         assertRefused("managed_session_extension_record_rejected", () -> install.commit("active"));
         assertRefused("managed_session_extension_record_rejected", () -> install.commitAs("active", "moved_with_other_packages"));
+        // Without provider-confirmed termination evidence, a move-shaped commit must not waive the idle gate.
+        assertRefused("turn_active", () -> install.commitAs("active", "moved"));
+        insertRuntimeBinding(install.workspace, "old-binding", 1, "READY", null, null);
+        assertRefused("turn_active", () -> install.commitAs("active", "moved"));
+        updateRuntimeBindingEvidence("old-binding", "RELEASED",
+                recoveryEvidence(RuntimeRecoveryEvidence.Fact.JOURNAL_LOST, "local-reboot"),
+                recoveryEvidence(RuntimeRecoveryEvidence.Fact.WRITERS_STOPPED, "local-reboot"));
+        assertRefused("turn_active", () -> install.commitAs("active", "moved"));
+
+        updateRuntimeBindingEvidence("old-binding", "RELEASED",
+                recoveryEvidence(RuntimeRecoveryEvidence.Fact.JOURNAL_LOST, RuntimeRecoveryEvidence.PROVIDER_TERMINATION),
+                recoveryEvidence(RuntimeRecoveryEvidence.Fact.WRITERS_STOPPED, RuntimeRecoveryEvidence.PROVIDER_TERMINATION));
         install.commitAs("active", "moved");
         JsonNode moved = ManagedMcpSettings.find(jdbc, "tenant", install.session);
         assertThat(moved.at("/rootSnapshotRef/resourceId").asText()).isEqualTo("next-root");
@@ -340,6 +355,9 @@ class ManagedExtensionConfigurationAdmissionTest {
         // Mark a Turn running so only a strict move may pass requireConfigurationCommit.
         String turn = install.admit("first").turnId();
         jdbc.update("UPDATE ma_turn SET status = 'RUNNING', is_submission_attempted = TRUE WHERE tenant_id = 'tenant' AND turn_id = ?", turn);
+        insertRuntimeBinding(install.workspace, "old-binding", 1, "RELEASED",
+                recoveryEvidence(RuntimeRecoveryEvidence.Fact.JOURNAL_LOST, RuntimeRecoveryEvidence.PROVIDER_TERMINATION),
+                recoveryEvidence(RuntimeRecoveryEvidence.Fact.WRITERS_STOPPED, RuntimeRecoveryEvidence.PROVIDER_TERMINATION));
 
         // Same bundle digest but altered command, altered acks, or unchanged root must all be refused.
         ObjectNode otherCommand = phase("moved_with_other_command", failed.path("revision").asLong() + 1, failed);
@@ -347,7 +365,7 @@ class ManagedExtensionConfigurationAdmissionTest {
 
         ObjectNode otherAcks = active.deepCopy();
         otherAcks.put("revision", failed.path("revision").asLong() + 1).set("previousRecordRef", phase("moved", 2, failed).get("previousRecordRef"));
-        ((ObjectNode) otherAcks.path("rootSnapshotRef")).put("resourceId", "next-root");
+        setRootRef(otherAcks, "next-root");
         ((ObjectNode) otherAcks.path("stageAckRefs").get(0)).put("resourceId", "other-hstage");
         assertRefused("extension_initialization_conflict", () -> commit(install.journal, install.session, install.workspace, otherAcks, false, false));
 
@@ -358,7 +376,7 @@ class ManagedExtensionConfigurationAdmissionTest {
         // A strict move matches the active record on every field except rootSnapshotRef and lands during the Turn.
         ObjectNode validMove = active.deepCopy();
         validMove.put("revision", failed.path("revision").asLong() + 1).set("previousRecordRef", phase("moved", 2, failed).get("previousRecordRef"));
-        ((ObjectNode) validMove.path("rootSnapshotRef")).put("resourceId", "next-root");
+        setRootRef(validMove, "next-root");
         commit(install.journal, install.session, install.workspace, validMove, false, false);
         JsonNode stored = ManagedMcpSettings.find(jdbc, "tenant", install.session);
         assertThat(stored.at("/rootSnapshotRef/resourceId").asText()).isEqualTo("next-root");
@@ -367,7 +385,7 @@ class ManagedExtensionConfigurationAdmissionTest {
         // Moves still enforce workspace match, ACTIVE status, and child non-movability.
         ObjectNode nextMove = stored.deepCopy();
         nextMove.put("revision", stored.path("revision").asLong() + 1).set("previousRecordRef", phase("moved", 2, stored).get("previousRecordRef"));
-        ((ObjectNode) nextMove.path("rootSnapshotRef")).put("resourceId", "root");
+        setRootRef(nextMove, "root");
         assertRefused("unsupported_feature", () -> transaction(() -> {
             sessions.requireConfigurationCommit("tenant", "other-workspace", install.session, nextMove);
             return null;
@@ -650,6 +668,54 @@ class ManagedExtensionConfigurationAdmissionTest {
                 }, binding ? 1 : 0, "config_install", resources);
     }
 
+    private static final byte[] ROOT_BYTES =
+            "{\"runtime\":{\"bindingId\":\"old-binding\",\"generation\":\"1\",\"workspaceGeneration\":\"1\"}}"
+                    .getBytes(StandardCharsets.UTF_8);
+    private static final byte[] NEXT_ROOT_BYTES =
+            "{\"runtime\":{\"bindingId\":\"new-binding\",\"generation\":\"2\",\"workspaceGeneration\":\"1\"}}"
+                    .getBytes(StandardCharsets.UTF_8);
+
+    private static byte[] resourceBytes(String id) {
+        if ("root".equals(id)) {
+            return ROOT_BYTES;
+        }
+        if ("next-root".equals(id)) {
+            return NEXT_ROOT_BYTES;
+        }
+        return "{}".getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static void setRootRef(ObjectNode body, String id) {
+        byte[] bytes = resourceBytes(id);
+        ((ObjectNode) body.path("rootSnapshotRef"))
+                .put("resourceId", id).put("byteLength", bytes.length).put("digest", DigestUtils.sha256Hex(bytes));
+    }
+
+    private void insertRuntimeBinding(String workspace, String bindingId, long generation, String state,
+            String lossJson, String stopJson) {
+        jdbc.update("DELETE FROM ma_runtime_binding WHERE binding_id = ?", bindingId);
+        jdbc.update("INSERT INTO ma_runtime_binding (binding_id, request_id, scope_id, tenant_id, workspace_id,"
+                        + " workspace_generation, canonical_cwd, capability_digest, isolation_class, provisioner_kind,"
+                        + " storage_id, runtime_generation, binding_state, attestation_generation, is_drain_requested,"
+                        + " operation_generation, record_version, last_active_at, loss_evidence_json, stop_evidence_json)"
+                        + " VALUES (?, ?, ?, 'tenant', ?, '1', '/workspace', 'cap', 'workspace', 'external-workspace',"
+                        + " 'storage', ?, ?, 1, 0, 1, 1, 1000, ?, ?)",
+                bindingId, ("req-" + workspace).getBytes(StandardCharsets.UTF_8),
+                ("scope-" + workspace).getBytes(StandardCharsets.UTF_8), workspace, generation, state,
+                lossJson, stopJson);
+    }
+
+    private void updateRuntimeBindingEvidence(String bindingId, String state, String lossJson, String stopJson) {
+        jdbc.update("UPDATE ma_runtime_binding SET binding_state = ?, loss_evidence_json = ?, stop_evidence_json = ?"
+                        + " WHERE binding_id = ?", state, lossJson, stopJson, bindingId);
+    }
+
+    private static String recoveryEvidence(RuntimeRecoveryEvidence.Fact fact, String source) {
+        return new RuntimeRecoveryEvidence("ev-" + fact.name() + "-" + source, fact, source, Instant.EPOCH,
+                "host-1", "prov-1", "rt-1", "inc-1", "lease-1", 1L,
+                new RuntimeResourceHandle("external-workspace", 2, Map.of("id", "container-1"))).toJson();
+    }
+
     private ObjectNode phase(String name, long revision, JsonNode previous) throws Exception {
         ObjectNode body = ManagedConfigInstallContractTest.record(ManagedConfigInstallContractTest.content(name), revision);
         if (previous != null) {
@@ -659,7 +725,9 @@ class ManagedExtensionConfigurationAdmissionTest {
         }
         for (String field : List.of("rootSnapshotRef", "bundleRef")) {
             if (!body.path(field).isNull()) {
-                ((ObjectNode) body.path(field)).put("digest", DigestUtils.sha256Hex("{}"));
+                ObjectNode ref = (ObjectNode) body.path(field);
+                byte[] bytes = resourceBytes(ref.path("resourceId").asText());
+                ref.put("byteLength", bytes.length).put("digest", DigestUtils.sha256Hex(bytes));
             }
         }
         for (String field : List.of("stageAckRefs", "enableAckRefs")) {
@@ -673,7 +741,9 @@ class ManagedExtensionConfigurationAdmissionTest {
     private List<CommitResource> resources() {
         List<CommitResource> resources = new ArrayList<>();
         for (String id : List.of("root", "next-root", "bundle", "other-bundle", "hstage", "other-hstage", "rstage", "henable", "renable")) {
-            resources.add(new CommitResource(id, "managed-test", 1, 2, DigestUtils.sha256Hex("{}"), Base64.getEncoder().encodeToString("{}".getBytes(StandardCharsets.UTF_8))));
+            byte[] bytes = resourceBytes(id);
+            resources.add(new CommitResource(id, "managed-test", 1, bytes.length, DigestUtils.sha256Hex(bytes),
+                    Base64.getEncoder().encodeToString(bytes)));
         }
         return resources;
     }

@@ -315,7 +315,10 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
   it('gives up on a Hook that nobody answers for and asks again later', async () => {
     unknown = HookEventName.PostToolUse;
     runsOneTool();
-    const { recheck } = await blockTurn({ ...hooked, approvalMode: 'yolo' });
+    const { load, recheck } = await blockTurn({
+      ...hooked,
+      approvalMode: 'yolo',
+    });
     const asked = () =>
       controls.filter(({ kind }) => kind === 'hook-status').length;
     const before = asked();
@@ -328,7 +331,10 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
     silent = true;
     const first = recheck();
     await vi.waitFor(() => expect(asked()).toBe(before + 1));
-    expect(await recheck()).toBe(false);
+    // A concurrent recheck arriving while hooks.reconcileUnsettled is running
+    // receives retryable 409 instead of attaching 200 to a resident about to be evicted.
+    const overlapping = await load().expect(409);
+    expect(overlapping.body.code).toBe('hosted_session_already_attached');
     expect(asked()).toBe(before + 1);
     budget.abort();
     expect(await first).toBe(false);

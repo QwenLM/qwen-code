@@ -290,4 +290,34 @@ describe('qwen serve 0.28 tool names preflight', () => {
     expect(output).toContain('bare `Edit`');
     expect(output).not.toContain('ACP preheat failed');
   });
+
+  it('emits non-fatal notices for unmigrated .toml custom commands and skips migrated siblings (#23243)', async () => {
+    const sandbox = await newSandbox();
+    await sandbox.writeUserSettings(
+      fakeProviderSettings('http://127.0.0.1:9/v1'),
+    );
+    const commandsDir = path.join(sandbox.home, '.qwen', 'commands');
+    await fs.mkdir(commandsDir, { recursive: true });
+    await fs.writeFile(
+      path.join(commandsDir, 'legacy-cmd.toml'),
+      'prompt = "Review the diff"\n',
+    );
+    await fs.writeFile(
+      path.join(commandsDir, 'migrated-cmd.toml'),
+      'prompt = "Old version"\n',
+    );
+    await fs.writeFile(
+      path.join(commandsDir, 'migrated-cmd.md'),
+      'Review the diff.\n',
+    );
+
+    const output = await startServeAndVerifySession(
+      sandbox,
+      '55555555-5555-4555-8555-555555555555',
+    );
+    expect(output).toContain('legacy-cmd.toml');
+    expect(output).toContain('Markdown `.md` command file');
+    expect(output).not.toContain('migrated-cmd.toml');
+    expect(output).not.toContain('ACP preheat failed');
+  });
 });
