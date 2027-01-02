@@ -114,6 +114,47 @@ describe('Managed transcript projection', () => {
     ]);
   });
 
+  it('puts what started a background Turn above its reply', () => {
+    const live = [
+      event(1, 'accepted', { prompt: [{ type: 'text', text: 'hi' }] }),
+      event(2, 'agent_started'),
+      event(3, 'assistant_delta', { text: 'Hello.' }),
+      event(4, 'completed'),
+      event(5, 'agent_started', { turnId: 'wake_1', source: 'loop' }, 'wake_1'),
+      event(6, 'assistant_delta', { text: 'Checking.' }, 'wake_1'),
+      event(7, 'assistant_delta', { text: '\n\nAll green.' }, 'wake_1'),
+      event(8, 'completed', {}, 'wake_1'),
+    ];
+    const expected = [
+      expect.objectContaining({ role: 'user', content: 'hi' }),
+      expect.objectContaining({ role: 'assistant', content: 'Hello.' }),
+      expect.objectContaining({
+        role: 'system',
+        source: 'background_notification_turn_started',
+        data: { startedBy: 'loop' },
+      }),
+      expect.objectContaining({
+        role: 'assistant',
+        content: 'Checking.\n\nAll green.',
+        isStreaming: false,
+      }),
+    ];
+    expect(managedEventsToMessages(live)).toEqual(expected);
+    // A history page brings the assembled reply and only the Turn's bounds.
+    const reply = {
+      ...event(
+        6,
+        'assistant_delta',
+        { text: 'Checking.\n\nAll green.' },
+        'wake_1',
+      ),
+      assembledFromItem: true,
+    };
+    expect(
+      managedEventsToMessages([...live.slice(0, 5), reply, live[7]!]),
+    ).toEqual(expected);
+  });
+
   it('keeps distinct Items separate even when their tool call id matches', () => {
     const messages = managedEventsToMessages(
       [
