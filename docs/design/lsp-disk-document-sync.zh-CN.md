@@ -112,9 +112,17 @@ incoming/outgoing 调用在预热前后及请求后进行验证。陈旧、缺�
   若某句柄的就绪状态要到最后一次这样的重读之后才可观测，它仍会以“从未被询问”
   否决。相关性规则只能豁免一个服务器对*另一台*服务器答案的否决，绝不能豁免
   唯一的答案本身：没有任何被查询服务器应答的文档级查询必须拒绝，即使所有已记录
-  的失败都属于被查文件所排除的服务器。除调用层次来源处理外，其余请求/拉取及
-  公共查询的捕获逻辑不变，可能
-  返回空数组或 null；这些**不能证明诊断干净**。
+  的失败都属于被查文件所排除的服务器。
+- 查询定义、实现、文档符号、工作区符号、传入调用和传出调用时，若有请求失败且
+  没有服务器成功应答，工具会报告执行错误。查询定义、实现或符号时，若已就绪的
+  服务器在发出请求前断线，也算失败。若读盘失败，或重载配置时替换了服务器句柄，
+  查询仍会跳过该服务器。JSON-RPC `-32601` 表示服务器未实现
+  该方法。若所有服务器都拒绝该方法，查询返回 `[]`。拒绝该方法的服务器和发出
+  查询前跳过的服务器都不会掩盖其他服务器的失败。即使后续索引重试失败，合法的
+  `null` 或 `[]` 仍算有效答复。缺失的响应（`undefined`）不算有效答复。工作区符号
+  查询还会排除 TypeScript 的 `No Project` 响应。这些查询的空结果**不能证明诊断干净**。
+- `references`、`hover`、`codeActions` 和 `prepareCallHierarchy` 即使在所有服务器都失败时仍可能
+  返回 `[]` 或 `null`。仅凭空结果无法确认有服务器成功应答。
 - 传输不确认通知交付。本变更不重构异步写入或已关闭连接的处理。
 
 ### 显式诊断归属
@@ -165,8 +173,10 @@ incoming/outgoing 调用在预热前后及请求后进行验证。陈旧、缺�
 目标。调用层次测试覆盖工具 JSON 往返、嵌套项、移动行的编辑、其他查询、自行读盘
 服务器及在途响应竞态。固定工作区诊断顺序、结果限制范围及符号重试行为。实际客户端
 和工具测试验证：已跟踪文件被删除、发送抛错或工作区变更不受支持时拒绝操作，包括
-此前已有服务器返回结果的情况。其余（非诊断）请求/拉取的捕获逻辑保持不变；两个
-诊断拉取则改为拒绝失败或不可用的拉取，由 `rejects a failed diagnostics pull
+此前已有服务器返回结果的情况。查询失败测试覆盖部分服务器应答、重试、未实现的
+方法、缺失的响应及其调试警告、调用层次项过期和工具执行错误。
+两个诊断拉取均拒绝失败或不可用的拉取，
+由 `rejects a failed diagnostics pull
 instead of reporting clean` 及其工作区孪生用例钉住。初始化测试通过启动路径
 验证能力的产生。变异检查必须杀死下列每个具名变异体（除注明外均位于
 `native-lsp-service.ts`），并使所列测试变红：R1-5，`ensureDocumentSynchronized`
@@ -196,7 +206,7 @@ empty answer with no attributable owner from` 的 `pyright` 行会变红）；�
 扩展名也强制要求归属（`keeps a clean answer from the declared owner` 的 `Dockerfile`
 行，以及 `keeps a clean answer for a non-file URI the tables cannot place`）。
 工作区分支与归属表另增四项：工作区 catch 把
-`pullUnsupported` 重新并入 `failures`（`keeps a clean workspace report from the
+`isMethodNotFound` 重新并入 `failures`（`keeps a clean workspace report from the
 pull-capable of two servers`、`does not treat a lone -32601 workspace refusal as
 a failed pull`、`names a -32601 workspace refusal beside the failure that did
 veto`）；`serverDeclaredIrrelevant` 的归属谓词回退为

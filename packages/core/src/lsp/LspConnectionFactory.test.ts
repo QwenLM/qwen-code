@@ -4,8 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
-import { LspConnectionFactory } from './LspConnectionFactory.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_LSP_REQUEST_TIMEOUT_MS } from './constants.js';
+import {
+  LspConnectionFactory,
+  LspRequestTimeoutError,
+} from './LspConnectionFactory.js';
 
 type StubServer = Awaited<
   ReturnType<typeof LspConnectionFactory.createStdioConnection>
@@ -96,6 +100,24 @@ const SYMBOLS_BODY = JSON.stringify({
 });
 
 describe('LspConnectionFactory', () => {
+  it('rejects an unanswered request with a typed timeout', async () => {
+    const { connection } = await startStubServer([]);
+    vi.useFakeTimers();
+    try {
+      const request = connection.request('workspace/symbol', { query: 'fn' });
+      await Promise.all([
+        expect(request).rejects.toBeInstanceOf(LspRequestTimeoutError),
+        expect(request).rejects.toMatchObject({
+          method: 'workspace/symbol',
+          message: 'LSP request timeout: workspace/symbol',
+        }),
+        vi.advanceTimersByTimeAsync(DEFAULT_LSP_REQUEST_TIMEOUT_MS),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('captures stderr and exit code when stdio server closes during initialize', async () => {
     const connection = await LspConnectionFactory.createStdioConnection(
       process.execPath,

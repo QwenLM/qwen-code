@@ -14,6 +14,7 @@ import { ToolErrorType } from './tool-error.js';
 import { unescapePath } from '../utils/paths.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import type { Config } from '../config/config.js';
+import { LspAllRequestsFailedError } from '../lsp/lsp-query-failure.js';
 import type {
   LspCallHierarchyIncomingCall,
   LspCallHierarchyItem,
@@ -134,6 +135,15 @@ function toolSymbol(symbol: LspSymbolInformation) {
   };
 }
 
+function queryFailure(operation: string, error: unknown): ToolResult {
+  const message = `LSP ${operation} failed: ${(error as Error)?.message || String(error)}`;
+  const result: ToolResult = { llmContent: message, returnDisplay: message };
+  if (error instanceof LspAllRequestsFailedError) {
+    result.error = { message, type: ToolErrorType.EXECUTION_FAILED };
+  }
+  return result;
+}
+
 class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
   constructor(
     private readonly config: Config,
@@ -226,10 +236,7 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
         limit,
       );
     } catch (error) {
-      const message = `LSP go-to-definition failed: ${
-        (error as Error)?.message || String(error)
-      }`;
-      return { llmContent: message, returnDisplay: message };
+      return queryFailure('go-to-definition', error);
     }
 
     if (!definitions.length) {
@@ -274,10 +281,7 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
         limit,
       );
     } catch (error) {
-      const message = `LSP go-to-implementation failed: ${
-        (error as Error)?.message || String(error)
-      }`;
-      return { llmContent: message, returnDisplay: message };
+      return queryFailure('go-to-implementation', error);
     }
 
     if (!implementations.length) {
@@ -410,10 +414,7 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
         limit,
       );
     } catch (error) {
-      const message = `LSP document symbols failed: ${
-        (error as Error)?.message || String(error)
-      }`;
-      return { llmContent: message, returnDisplay: message };
+      return queryFailure('document symbols', error);
     }
 
     if (!symbols.length) {
@@ -461,10 +462,7 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
     try {
       symbols = await client.workspaceSymbols(query, limit);
     } catch (error) {
-      const message = `LSP workspace symbol search failed: ${
-        (error as Error)?.message || String(error)
-      }`;
-      return { llmContent: message, returnDisplay: message };
+      return queryFailure('workspace symbol search', error);
     }
 
     if (!symbols.length) {
@@ -622,10 +620,7 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
     try {
       calls = await client.incomingCalls(item, serverName, limit);
     } catch (error) {
-      const message = `LSP incoming calls failed: ${
-        (error as Error)?.message || String(error)
-      }`;
-      return { llmContent: message, returnDisplay: message };
+      return queryFailure('incoming calls', error);
     }
 
     if (!calls.length) {
@@ -687,10 +682,7 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
     try {
       calls = await client.outgoingCalls(item, serverName, limit);
     } catch (error) {
-      const message = `LSP outgoing calls failed: ${
-        (error as Error)?.message || String(error)
-      }`;
-      return { llmContent: message, returnDisplay: message };
+      return queryFailure('outgoing calls', error);
     }
 
     if (!calls.length) {

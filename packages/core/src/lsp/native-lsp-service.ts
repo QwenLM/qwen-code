@@ -33,8 +33,12 @@ import {
   DEFAULT_LSP_WORKSPACE_SYMBOL_WARMUP_DELAY_MS,
 } from './constants.js';
 import { LspConfigLoader } from './LspConfigLoader.js';
-import { LspJsonRpcError } from './LspConnectionFactory.js';
+import {
+  LspJsonRpcError,
+  LspRequestTimeoutError,
+} from './LspConnectionFactory.js';
 import { LspResponseNormalizer } from './LspResponseNormalizer.js';
+import { LspAllRequestsFailedError } from './lsp-query-failure.js';
 import { LspServerManager } from './lsp-server-manager.js';
 import { sortJsonValue } from './sort-json-value.js';
 import { resolveTextDocumentSync } from './types.js';
@@ -148,12 +152,94 @@ function nothingRetrievedForDiagnostics(
   );
 }
 
+class LspQueryAttempts {
+  private readonly attempted = new Set<string>();
+  private readonly failures = new Map<string, string>();
+  private receivedEmptyAnswer = false;
+
+  constructor(private readonly method: string) {}
+
+  async request(
+    name: string,
+    connection: LspConnectionInterface | undefined,
+    params: unknown,
+  ) {
+    if (!connection) throw new Error('LSP connection closed');
+    this.attempted.add(name);
+    const response = await connection.request(this.method, params);
+    if (response === undefined) {
+      debugLogger.warn(`LSP ${this.method}: ${name} returned no response`);
+      this.failures.set(name, `${name}: no response`);
+    } else {
+      this.failures.delete(name);
+      // An optional indexing retry cannot invalidate a legitimate empty reply.
+      if (
+        response === null ||
+        (Array.isArray(response) && response.length === 0)
+      ) {
+        this.receivedEmptyAnswer = true;
+      }
+    }
+    return response;
+  }
+
+  failed(name: string, error: unknown, disconnected = false): void {
+    if (this.attempted.has(name) && isMethodNotFound(error)) {
+      // A refusal neither fails the query nor masks a peer's failure. Keep
+      // any earlier no-response failure if this was an indexing retry.
+      if (!this.failures.has(name)) this.attempted.delete(name);
+      debugLogger.warn(
+        `LSP ${this.method}: ${name} does not implement this method`,
+      );
+      return;
+    }
+    debugLogger.warn(`LSP ${this.method} failed for ${name}:`, error);
+    if (!this.attempted.has(name)) {
+      // A local sync skip is different from losing a ready server.
+      if (!disconnected) return;
+      this.attempted.add(name);
+      this.failures.set(name, `${name}: connection closed`);
+      return;
+    }
+
+    // Server messages can contain source text. Keep the details in the log.
+    let reason = 'request failed';
+    if (error instanceof LspJsonRpcError && Number.isInteger(error.code)) {
+      reason = `JSON-RPC ${error.code}`;
+    } else if (
+      error instanceof LspRequestTimeoutError &&
+      error.method === this.method
+    ) {
+      reason = 'request timeout';
+    } else if (error instanceof Error) {
+      if (error.message === 'LSP connection closed') {
+        reason = 'connection closed';
+      } else if (error.message === 'No Project') {
+        reason = 'No Project';
+      }
+    }
+    this.failures.set(name, `${name}: ${reason}`);
+  }
+
+  throwIfAllFailed(): void {
+    if (
+      !this.receivedEmptyAnswer &&
+      this.failures.size &&
+      this.failures.size === this.attempted.size
+    ) {
+      throw new LspAllRequestsFailedError(
+        `All ${this.method} requests failed (${boundedRejectionDetail([...this.failures.values()])})`,
+      );
+    }
+  }
+}
+
 /** JSON-RPC "method not found": the server does not implement the request. */
 const JSON_RPC_METHOD_NOT_FOUND = -32601;
 
 /**
- * Whether a diagnostics pull failed because the server does not implement
- * pull diagnostics at all. The reply code is the only signal that works:
+ * Only the typed method-not-found reply signals an unsupported method.
+ * For diagnostics, capabilities alone cannot establish support:
  * real servers that serve `textDocument/diagnostic` (pyright, gopls) do not
  * advertise `diagnosticProvider` for it, while servers that do not serve it
  * (typescript-language-server, clangd) answer `-32601` every time. Such a
@@ -162,7 +248,7 @@ const JSON_RPC_METHOD_NOT_FOUND = -32601;
  * else answered, with wording that says what it actually did. Every other
  * failure (a crash, a timeout, a malformed report, `-32600`) keeps vetoing.
  */
-function pullUnsupported(error: unknown): boolean {
+function isMethodNotFound(error: unknown): boolean {
   return (
     error instanceof LspJsonRpcError && error.code === JSON_RPC_METHOD_NOT_FOUND
   );
@@ -1035,6 +1121,13 @@ export class NativeLspService {
       );
   }
 
+  private lostQueryConnection(name: string, handle: LspServerHandle): boolean {
+    // Reload may have deliberately replaced this handle with a healthy one.
+    return (
+      !handle.connection && this.serverManager.getHandles().get(name) === handle
+    );
+  }
+
   /** Synchronize disk text before a query; only a new didOpen needs warmup delay. */
   private async ensureDocumentSynchronized(
     serverName: string,
@@ -1473,6 +1566,7 @@ export class NativeLspService {
     limit = 50,
   ): Promise<LspSymbolInformation[]> {
     const results: LspSymbolInformation[] = [];
+    const attempts = new LspQueryAttempts('workspace/symbol');
 
     for (const [serverName, handle] of this.requireReadyHandles(
       'workspace symbols',
@@ -1482,7 +1576,7 @@ export class NativeLspService {
         const warmedUp = this.serverManager.isTypescriptServer(handle)
           ? false
           : await this.warmupWorkspaceSymbols(serverName, handle);
-        let response = await handle.connection.request('workspace/symbol', {
+        let response = await attempts.request(serverName, handle.connection, {
           query,
         });
         if (
@@ -1492,7 +1586,7 @@ export class NativeLspService {
           warmedUp
         ) {
           await this.delay(DEFAULT_LSP_WORKSPACE_SYMBOL_WARMUP_DELAY_MS);
-          response = await handle.connection.request('workspace/symbol', {
+          response = await attempts.request(serverName, handle.connection, {
             query,
           });
         }
@@ -1501,9 +1595,12 @@ export class NativeLspService {
           this.isNoProjectErrorResponse(response)
         ) {
           await this.warmupAndTrack(serverName, handle, true);
-          response = await handle.connection.request('workspace/symbol', {
+          response = await attempts.request(serverName, handle.connection, {
             query,
           });
+          if (this.isNoProjectErrorResponse(response)) {
+            throw new Error('No Project');
+          }
         }
         if (!Array.isArray(response)) {
           continue;
@@ -1521,13 +1618,15 @@ export class NativeLspService {
           }
         }
       } catch (error) {
-        debugLogger.warn(
-          `LSP workspace/symbol failed for ${serverName}:`,
+        attempts.failed(
+          serverName,
           error,
+          this.lostQueryConnection(serverName, handle),
         );
       }
     }
 
+    if (results.length === 0) attempts.throwIfAllFailed();
     return results.slice(0, limit);
   }
 
@@ -1544,6 +1643,7 @@ export class NativeLspService {
       serverName,
       location.uri,
     );
+    const attempts = new LspQueryAttempts('textDocument/definition');
     const requestParams = {
       textDocument: { uri: location.uri },
       position: location.range.start,
@@ -1558,8 +1658,9 @@ export class NativeLspService {
           location.uri,
         );
 
-        let response = await handle.connection.request(
-          'textDocument/definition',
+        let response = await attempts.request(
+          name,
+          handle.connection,
           requestParams,
         );
 
@@ -1568,8 +1669,9 @@ export class NativeLspService {
           this.shouldRetryAfterOpen(justOpened, handle)
         ) {
           await this.delay(DEFAULT_LSP_DOCUMENT_RETRY_DELAY_MS);
-          response = await handle.connection.request(
-            'textDocument/definition',
+          response = await attempts.request(
+            name,
+            handle.connection,
             requestParams,
           );
         }
@@ -1593,13 +1695,11 @@ export class NativeLspService {
           return definitions.slice(0, limit);
         }
       } catch (error) {
-        debugLogger.warn(
-          `LSP textDocument/definition failed for ${name}:`,
-          error,
-        );
+        attempts.failed(name, error, this.lostQueryConnection(name, handle));
       }
     }
 
+    attempts.throwIfAllFailed();
     return [];
   }
 
@@ -1738,6 +1838,7 @@ export class NativeLspService {
       serverName,
       uri,
     );
+    const attempts = new LspQueryAttempts('textDocument/documentSymbol');
     const requestParams = { textDocument: { uri } };
 
     for (const [name, handle] of handles) {
@@ -1749,8 +1850,9 @@ export class NativeLspService {
           uri,
         );
 
-        let response = await handle.connection.request(
-          'textDocument/documentSymbol',
+        let response = await attempts.request(
+          name,
+          handle.connection,
           requestParams,
         );
 
@@ -1759,8 +1861,9 @@ export class NativeLspService {
           this.shouldRetryAfterOpen(justOpened, handle)
         ) {
           await this.delay(DEFAULT_LSP_DOCUMENT_RETRY_DELAY_MS);
-          response = await handle.connection.request(
-            'textDocument/documentSymbol',
+          response = await attempts.request(
+            name,
+            handle.connection,
             requestParams,
           );
         }
@@ -1799,13 +1902,11 @@ export class NativeLspService {
           return symbols.slice(0, limit);
         }
       } catch (error) {
-        debugLogger.warn(
-          `LSP textDocument/documentSymbol failed for ${name}:`,
-          error,
-        );
+        attempts.failed(name, error, this.lostQueryConnection(name, handle));
       }
     }
 
+    attempts.throwIfAllFailed();
     return [];
   }
 
@@ -1822,6 +1923,7 @@ export class NativeLspService {
       serverName,
       location.uri,
     );
+    const attempts = new LspQueryAttempts('textDocument/implementation');
     const requestParams = {
       textDocument: { uri: location.uri },
       position: location.range.start,
@@ -1836,8 +1938,9 @@ export class NativeLspService {
           location.uri,
         );
 
-        let response = await handle.connection.request(
-          'textDocument/implementation',
+        let response = await attempts.request(
+          name,
+          handle.connection,
           requestParams,
         );
 
@@ -1846,8 +1949,9 @@ export class NativeLspService {
           this.shouldRetryAfterOpen(justOpened, handle)
         ) {
           await this.delay(DEFAULT_LSP_DOCUMENT_RETRY_DELAY_MS);
-          response = await handle.connection.request(
-            'textDocument/implementation',
+          response = await attempts.request(
+            name,
+            handle.connection,
             requestParams,
           );
         }
@@ -1874,13 +1978,11 @@ export class NativeLspService {
           return implementations.slice(0, limit);
         }
       } catch (error) {
-        debugLogger.warn(
-          `LSP textDocument/implementation failed for ${name}:`,
-          error,
-        );
+        attempts.failed(name, error, this.lostQueryConnection(name, handle));
       }
     }
 
+    attempts.throwIfAllFailed();
     return [];
   }
 
@@ -2140,6 +2242,7 @@ export class NativeLspService {
     const targetServer = serverName ?? item.serverName;
     const handles = this.getReadyHandles(targetServer);
     if (handles.length !== 1) throw new StaleCallHierarchyItemError();
+    const attempts = new LspQueryAttempts('callHierarchy/incomingCalls');
 
     for (const [name, handle] of handles) {
       const revision = this.captureCallHierarchyRevision(
@@ -2152,12 +2255,9 @@ export class NativeLspService {
       revision.checkpoint();
       this.validateCallHierarchyItem(item, revision);
       try {
-        const response = await handle.connection.request(
-          'callHierarchy/incomingCalls',
-          {
-            item: this.normalizer.toCallHierarchyItemParams(item),
-          },
-        );
+        const response = await attempts.request(name, handle.connection, {
+          item: this.normalizer.toCallHierarchyItemParams(item),
+        });
         revision.checkpoint();
         this.validateCallHierarchyItem(item, revision);
         if (!Array.isArray(response)) {
@@ -2181,13 +2281,11 @@ export class NativeLspService {
         revision.checkpoint();
         this.validateCallHierarchyItem(item, revision);
         if (error instanceof StaleCallHierarchyItemError) throw error;
-        debugLogger.warn(
-          `LSP callHierarchy/incomingCalls failed for ${name}:`,
-          error,
-        );
+        attempts.failed(name, error);
       }
     }
 
+    attempts.throwIfAllFailed();
     return [];
   }
 
@@ -2202,6 +2300,7 @@ export class NativeLspService {
     const targetServer = serverName ?? item.serverName;
     const handles = this.getReadyHandles(targetServer);
     if (handles.length !== 1) throw new StaleCallHierarchyItemError();
+    const attempts = new LspQueryAttempts('callHierarchy/outgoingCalls');
 
     for (const [name, handle] of handles) {
       const revision = this.captureCallHierarchyRevision(
@@ -2214,12 +2313,9 @@ export class NativeLspService {
       revision.checkpoint();
       this.validateCallHierarchyItem(item, revision);
       try {
-        const response = await handle.connection.request(
-          'callHierarchy/outgoingCalls',
-          {
-            item: this.normalizer.toCallHierarchyItemParams(item),
-          },
-        );
+        const response = await attempts.request(name, handle.connection, {
+          item: this.normalizer.toCallHierarchyItemParams(item),
+        });
         revision.checkpoint();
         this.validateCallHierarchyItem(item, revision);
         if (!Array.isArray(response)) {
@@ -2243,13 +2339,11 @@ export class NativeLspService {
         revision.checkpoint();
         this.validateCallHierarchyItem(item, revision);
         if (error instanceof StaleCallHierarchyItemError) throw error;
-        debugLogger.warn(
-          `LSP callHierarchy/outgoingCalls failed for ${name}:`,
-          error,
-        );
+        attempts.failed(name, error);
       }
     }
 
+    attempts.throwIfAllFailed();
     return [];
   }
 
@@ -2385,7 +2479,7 @@ export class NativeLspService {
           `LSP textDocument/diagnostic failed for ${name}:`,
           error,
         );
-        if (pullUnsupported(error)) {
+        if (isMethodNotFound(error)) {
           unsupported.push({
             name,
             handle,
@@ -2630,7 +2724,7 @@ export class NativeLspService {
         // its refusal cannot veto a sibling's report — the document leg's
         // bucket, on a query with no extension to attribute it to.
         debugLogger.warn(`LSP workspace/diagnostic failed for ${name}:`, error);
-        if (pullUnsupported(error)) {
+        if (isMethodNotFound(error)) {
           unsupported.push({ name, error: new Error(PULL_UNSUPPORTED_REASON) });
         } else {
           failures.push({ name, error });

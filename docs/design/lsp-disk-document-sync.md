@@ -168,10 +168,22 @@ retryable stale error. Ordinary non-file requests pass through unchanged.
   as never asked. That relevance rule excuses a server from vetoing
   _another_ server's answer, never from being the only answer: a document
   query that no queried server answered rejects even when every recorded
-  failure belongs to a server the queried file excludes. Other request/pull
-  catches and public
-  query catches other than hierarchy provenance handling are unchanged and can
-  return empty arrays or null; these are **not evidence of clean diagnostics**.
+  failure belongs to a server the queried file excludes.
+- Definition, implementation, document and workspace symbol, and incoming and
+  outgoing call queries report a tool error if a request fails and no server
+  answers successfully. For definitions, implementations and symbol queries,
+  losing a ready server's connection before dispatch also counts as a failure.
+  A disk read failure or a handle replaced during reload still skips that
+  server. A JSON-RPC `-32601` refusal means the server does not
+  implement the method. If all servers refuse, the query returns `[]`. A
+  refusal or a server skipped before dispatch cannot mask a sibling failure.
+  A valid `null` or `[]` reply survives a failed indexing retry. A missing
+  response (`undefined`) does not count as an answer. Workspace symbol
+  searches also exclude TypeScript's `No Project` response. Empty results
+  from these queries **do not establish clean diagnostics**.
+- `references`, `hover`, `codeActions` and `prepareCallHierarchy` can still
+  return `[]` or `null` when every server fails. An empty result alone cannot
+  confirm that any server answered successfully.
 - Notification delivery is not acknowledged by the transport. This change does
   not redesign asynchronous writes/closed connections.
 
@@ -247,9 +259,11 @@ nested items, line-shifting edits, sibling queries, disk-reading servers and
 in-flight response races. Workspace diagnostic ordering, result-limit scoping,
 and symbol retries are pinned. Actual-client/tool tests reject deleted tracked
 files, thrown sends, and unsupported workspace changes, including after an
-earlier server returned results. Other (non-diagnostics) request/pull catches
-are preserved; the two diagnostics pulls now reject a failed or unusable pull
-instead, pinned by `rejects a failed diagnostics pull instead of reporting
+earlier server returned results. Query failure tests cover partial answers,
+retries, unsupported methods, missing responses and their debug warnings,
+stale hierarchy items, and tool errors.
+The two diagnostics pulls reject a failed or unusable pull, pinned by
+`rejects a failed diagnostics pull instead of reporting
 clean` and its workspace twin. Initialization tests exercise capability
 production through startup.
 Mutation checks must kill each named mutant, all in `native-lsp-service.ts`
@@ -286,7 +300,7 @@ answer with no attributable owner from` goes red); requiring ownership when an
 extension is not attributable (`keeps a clean answer from the declared owner`,
 the `Dockerfile` row, and `keeps a clean answer for a non-file URI the tables
 cannot place`). The workspace leg and the
-attribution tables add four more: the workspace catch routes `pullUnsupported`
+attribution tables add four more: the workspace catch routes `isMethodNotFound`
 back into `failures` (`keeps a clean workspace report from the pull-capable of
 two servers`, `does not treat a lone -32601 workspace refusal as a failed
 pull`, and `names a -32601 workspace refusal beside the failure that did

@@ -406,6 +406,10 @@ Installed extensions retain their existing trust policy. An extension can declar
 
 ### No Results
 
+For definitions, implementations, document symbols, workspace symbols, and incoming or outgoing calls, the LSP tool reports an error if a request fails and no server answers successfully. A server that returns no matches still answered, even if a later indexing retry fails. If every server reports that it does not support the method, the tool returns no matches. An unsupported method on one server cannot hide a failure on another. Check the debug log for individual server errors.
+
+References, hover, code actions, and call hierarchy preparation can still return no matches if every server fails.
+
 1. **Server not ready**: The server may still be indexing. For C/C++ projects with clangd, ensure `--background-index` is in the args and a `compile_commands.json` (or `compile_flags.txt`) exists in the project root or a parent directory. Use `--compile-commands-dir=<path>` if it is in a build subdirectory
 2. **File not saved**: Save your file for the server to pick up changes
 3. **Wrong language**: Check if the correct server is running for your language
