@@ -93,6 +93,7 @@ export async function runHostedExternalText(
     !Number.isSafeInteger(expected.revision) ||
     expected.revision < 1 ||
     !/^sha256:[a-f0-9]{64}$/u.test(expected.requestDigest) ||
+    !/^[a-f0-9]{64}$/u.test(expected.sha256) ||
     !/^[a-f0-9]{64}$/u.test(expected.scopeRevision) ||
     !validPath(expected.path)
   )

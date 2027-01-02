@@ -10,7 +10,7 @@
 
 `ExternalTextDispatch` requires a trusted tenant, actor, session, command key, reference and target. Under the session lock verify the exact A2 receipt, bytes, active private scope and context. Require a directly granted model with matching frozen ID and revision; refuse catalog or implicit selection. Only an unattempted accepted Turn containing exactly the body-free pointer to that message and request digest qualifies. No paused queue, ordinary backlog or competing active Turn. Other holds do not participate in ordering or advance side queries. The session lock serializes selection. Do not create Turns. Commit the message/Turn fence before returning the snapshot. A lost reply blocks another take, including after restart. Lock or deadlock failures roll back the transaction without consuming the hold.
 
-The target wire map carries the frozen `modelSelection` built from the Turn's model columns with normal Turns' `selectionPayload` and requires `hostCatalog` (direct grant). Null fields and literal-null JSON refuse with 409. After a take, later queue reconcile may set `is_paused=TRUE`; ordinary `resume` refuses while unselected `external_held` rows remain row-unchanged.
+The target wire map carries the frozen `modelSelection` built from the Turn's model columns with normal Turns' `selectionPayload` and requires `hostCatalog` (direct grant). Null fields and literal-null JSON refuse with 409. Stored tenant, session, turn, prompt and model IDs from the locked row must also match the requested IDs by exact Java string equality (SQL collations pad trailing spaces). After a take, later queue reconcile may set `is_paused=TRUE`; ordinary `resume` refuses while unselected `external_held` rows remain row-unchanged.
 
 ## Hosted and recovery
 

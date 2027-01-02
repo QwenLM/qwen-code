@@ -12,8 +12,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 record ExternalTextDispatch(String tenant, String actor, String session, String key, String messageId,
         String turnId, String promptId, String modelId, long revision, String requestDigest, Map<String, String> reference) {
@@ -68,9 +70,13 @@ record ExternalTextDispatch(String tenant, String actor, String session, String 
         }
         var held = restore(jdbc, json, tenant, actor, session, messageId, context, requestDigest, reference);
         var pointer = List.of(Map.of("type", "external-text-ref/1", "messageId", messageId, "requestDigest", requestDigest));
-        String modelColumns = "t." + ManagedModelCatalogStore.SELECTION_COLUMNS.replace(", ", ", t.");
-        record Candidate(String inputJson, TurnModelSelection selection) { }
-        var turns = jdbc.query("SELECT t.input_json, " + modelColumns + " FROM ma_turn t JOIN ma_session s"
+        String modelColumns = Arrays.stream(ManagedModelCatalogStore.SELECTION_COLUMNS.split(","))
+                .map(String::trim).map(column -> "t." + column).collect(Collectors.joining(", "));
+        record Candidate(String tenantId, String sessionId, String inputJson, String turnId, String promptId,
+                String sessionModelId, TurnModelSelection selection) { }
+        var turns = jdbc.query("SELECT t.tenant_id AS t_tenant_id, t.session_id AS t_session_id, t.input_json,"
+                + " t.turn_id AS t_turn_id, t.prompt_id AS t_prompt_id, s.model_id AS s_model_id, " + modelColumns
+                + " FROM ma_turn t JOIN ma_session s"
                 + " ON s.tenant_id = t.tenant_id AND s.session_id = t.session_id JOIN ma_user_message_queue q"
                 + " ON q.tenant_id = s.tenant_id AND q.session_id = s.session_id WHERE t.tenant_id = ? AND t.session_id = ?"
                 + " AND t.turn_id = ? AND t.prompt_id = ? AND t.payload_digest = ? AND t.model_id = ? AND t.model_revision = ?"
@@ -80,13 +86,23 @@ record ExternalTextDispatch(String tenant, String actor, String session, String 
                 + " AND m.state IN ('queued','claimed','recovery_blocked'))"
                 + " AND NOT EXISTS (SELECT 1 FROM ma_turn other WHERE other.tenant_id = t.tenant_id AND other.session_id = t.session_id"
                 + " AND other.turn_id <> t.turn_id AND other.status IN ('ACCEPTED','RUNNING','CANCELLING','RECOVERY_BLOCKED')) FOR UPDATE",
-                (row, index) -> new Candidate(row.getString(1), ManagedModelCatalogStore.readSelection(row)),
+                (row, index) -> new Candidate(row.getString("t_tenant_id"), row.getString("t_session_id"), row.getString("input_json"),
+                        row.getString("t_turn_id"), row.getString("t_prompt_id"), row.getString("s_model_id"),
+                        ManagedModelCatalogStore.readSelection(row)),
                 tenant, session, turnId, promptId, digests.digest(pointer), modelId, revision);
-        if (turns.size() != 1 || !parse(json, turns.getFirst().inputJson()).equals(json.valueToTree(pointer))
-                || turns.getFirst().selection() == null || !turns.getFirst().selection().hostCatalog()) {
+        if (turns.size() != 1) {
             throw blocked();
         }
-        var modelSelection = ManagedSessionModelConfigs.selectionPayload(turns.getFirst().selection());
+        Candidate candidate = turns.getFirst();
+        TurnModelSelection selection = candidate.selection();
+        if (!candidate.tenantId().equals(tenant) || !candidate.sessionId().equals(session)
+                || !candidate.turnId().equals(turnId) || !candidate.promptId().equals(promptId)
+                || !candidate.sessionModelId().equals(modelId) || selection == null
+                || !selection.modelId().equals(modelId) || !selection.hostCatalog()
+                || !parse(json, candidate.inputJson()).equals(json.valueToTree(pointer))) {
+            throw blocked();
+        }
+        var modelSelection = ManagedSessionModelConfigs.selectionPayload(selection);
         // Park before handing out bytes: neither a lost commit reply nor an expired lease permits redelivery.
         if (jdbc.update("UPDATE ma_turn SET status = 'RECOVERY_BLOCKED', is_submission_attempted = TRUE,"
                 + " version = version + 1, gmt_modified = " + ManagedSchemaTime.SQL_NOW

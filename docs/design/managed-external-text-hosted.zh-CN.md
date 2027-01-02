@@ -10,7 +10,7 @@
 
 `ExternalTextDispatch` 要求可信租户、操作者、会话、命令键、引用与目标。持会话锁核对 A2 精确回执、字节、当前私有作用域和上下文。只支持直接授权且冻结 ID 和版本匹配的模型，拒绝目录或隐式选择。仅允许尚未尝试提交、处于 ACCEPTED 且只含对应消息与请求摘要的无正文指针的 Turn。拒绝暂停、普通积压和竞争活动 Turn。其他暂存项不参与排序、不推进侧查询。会话锁串行选择，不创建 Turn。返回快照前提交消息与 Turn 栅栏。回复丢失后即使重启也拒绝再次领取。锁竞争或死锁失败整体回滚，不消费暂存项。
 
-目标 wire 映射携带由 Turn 模型列通过普通 Turn 相同的 `selectionPayload` 编码生成的冻结 `modelSelection`，并要求 `hostCatalog`（直接授权）。null 字段和字面 `null` JSON 一律以 409 拒绝。领取后队列再次 `reconcile` 时可能置 `is_paused=TRUE`；普通 `resume` 拒绝，未选 `external_held` 行本身不变。
+目标 wire 映射携带由 Turn 模型列通过普通 Turn 相同的 `selectionPayload` 编码生成的冻结 `modelSelection`，并要求 `hostCatalog`（直接授权）。null 字段和字面 `null` JSON 一律以 409 拒绝。锁定行读回的租户、会话、Turn、prompt 与模型 ID 也必须与请求 ID 做 Java 字符串精确相等比对（SQL 排序规则会忽略尾随空格）。领取后队列再次 `reconcile` 时可能置 `is_paused=TRUE`；普通 `resume` 拒绝，未选 `external_held` 行本身不变。
 
 ## Hosted 与恢复
 

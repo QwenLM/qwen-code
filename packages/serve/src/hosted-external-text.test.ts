@@ -108,6 +108,15 @@ it('closes the target key set and rejects non-string paths before take', async (
       take,
     ),
   ).rejects.toThrow('blocked');
+  await expect(
+    runHostedExternalText(
+      { ...d.target, sha256: 'invalid' },
+      '.',
+      signal,
+      'fresh',
+      take,
+    ),
+  ).rejects.toThrow('blocked');
   expect(take).not.toHaveBeenCalled();
 });
 
@@ -128,6 +137,21 @@ it.each([
   { target: { ...target, actor: 'other' }, snapshot },
   { target: { ...target, turnId: 'other' }, snapshot },
   { target: { ...target, revision: 2 }, snapshot },
+  {
+    target: {
+      ...target,
+      modelSelection: { ...target.modelSelection, hostCatalog: false },
+    },
+    snapshot,
+  },
+  {
+    target: {
+      ...target,
+      modelSelection: { ...target.modelSelection, contextWindowSize: 12345 },
+    },
+    snapshot,
+  },
+  { target: { ...target, extraTargetKey: true }, snapshot },
   { target, snapshot: { ...snapshot, type: 'resource' } },
   { target, snapshot: { ...snapshot, type: 'image' } },
   { target, snapshot: { ...snapshot, text: text.replace('A3', 'A4') } },
