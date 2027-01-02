@@ -225,10 +225,14 @@ Per scan tick:
    `findPendingPage` call. The fetch loop also stops when
    `reserved >= maxInFlight`.
 2. **Pre-claim backpressure**: reserve an execution slot, an `inFlight` key
-   `(tenantId, sessionId)`, and a per-tenant counter BEFORE calling
-   `store.claim(candidate, claimRetryDelayMs)`. Release immediately if `claim`
-   returns `false` or submission is rejected; release in `finally` when the
-   worker completes. Never claim rows when no execution slot is available.
+   `(tenantId, sessionId)`, and a per-tenant counter BEFORE dispatching the
+   task to the executor. The worker claims the candidate in SQL
+   (`store.claim(candidate, claimRetryDelayMs)`) when it starts and returns
+   immediately if the claim is lost to another replica or a terminal transition.
+   Release immediately if submission is rejected; release in `finally` when the
+   worker finishes. Never dispatch work when no execution slot is available, so
+   a saturated replica delays no unclaimed row and a queued task that outlives
+   the retry delay cannot reload a Session another replica already finished.
 3. **Tenant fairness without single-tenant underutilization**: fairness applies
    at every legal `pages-per-scan` value, including `1`. During the fair pass,
    each tenant may hold up to `Math.max(1, threads)` in-flight wakes. Once a
@@ -301,9 +305,14 @@ existing retry setting as `Math.min(claimRetryMs, 5_000L)`:
   - On a capacity refusal, the worker advances `capacityBackoffUntilMillis` via
     `accumulateAndGet(now + backoffMs, Math::max)` and records
     `capacity_backoff`.
-  - While `now < capacityBackoffUntilMillis`, both `scan()` entry and the
-    in-page claim loop stop immediately without issuing further SQL discovery or
-    `claim()` calls, recording `capacity_backoff`.
+  - While `now < capacityBackoffUntilMillis`, `scan()` entry returns immediately
+    without SQL discovery and any scan already in its page loop stops at its
+    next guard check, recording `capacity_backoff`. Queued workers that dequeue
+    while the cooldown is armed also skip their SQL claim and release their
+    slot without writing `wake_retry_at`. Candidates already claimed and inside
+    `recoverForWake` before the refusal was observed still complete that attempt
+    and record `deferred`; once the flag is observed no further dispatch or
+    claim is issued.
   - Any worker completing `harness.recoverForWake` with `ok` immediately clears
     `capacityBackoffUntilMillis` to `0` so full-speed scanning resumes at once;
     otherwise probing resumes automatically once the short window expires.
@@ -332,10 +341,14 @@ existing retry setting as `Math.min(claimRetryMs, 5_000L)`:
     linearly with the number of suspect boots per tier. On MySQL 8.4.6 with
     1,070 suspect boots (70 expired + 1,000 epoch-bumped live boots), 50,000 live
     epoch-2 heads and 7 detectable stale heads, a full `findPending(16)` pass
-    measured 239 ms; the tick-scoped snapshot reads suspect boots once per scan
-    tick, so up to six page fetches no longer multiply that cost. Expired boot
-    rows leave the suspect set after the `MAX_LEASE_MILLIS` sweep window, whereas
-    active boot rows with a bumped epoch remain in it.
+    measured 239 ms; the tick-scoped snapshot reads `ma_harness_boot` once per
+    scan tick, but the batched `ma_session_head` scans are still issued on every
+    page fetch (and each fetch may evaluate both priority tiers), so a tick's
+    boot-branch cost is up to `maxFetches` × the single-pass cost — roughly 1.4 s
+    at 1,070 suspect boots with `maxFetches = pagesPerScan + 2 = 6` under the
+    shipped defaults. Expired boot rows leave the suspect set after the
+    `MAX_LEASE_MILLIS` sweep window, whereas active boot rows with a bumped epoch
+    remain in it.
 
 ## Acceptance Criteria
 
@@ -353,9 +366,9 @@ existing retry setting as `Math.min(claimRetryMs, 5_000L)`:
    boot) are skipped; keyset pagination across pages neither drops nor duplicates rows,
    and one multi-page scan tick reads the suspect-boot snapshot once.
 4. **Crashed deferred `/loop` deferral**: proving an unstamped deferred-only
-   head advances `wake_retry_at` to `notBefore`, skips 30 s re-claims until due,
-   refuses to defer when a concurrent wake-worthy `ma_runtime_stage` row or live
-   writer exists, and recovers once due.
+   head advances `wake_retry_at` to `notBefore`, skips claim-retry re-claims
+   until due, refuses to defer when a concurrent wake-worthy `ma_runtime_stage`
+   row or live writer exists, and recovers once due.
 5. **Async concurrency, backpressure, and fairness**: one slow/blocked
    `recoverForWake` does not block sibling due `/loop` Sessions; claims never
    exceed `threads + queueCapacity`; a noisy tenant burst does not starve another
@@ -369,7 +382,9 @@ existing retry setting as `Math.min(claimRetryMs, 5_000L)`:
    `HarnessCapacityFailure`, `HarnessTransportFailure`, `HarnessGenerationFailure`,
    HTTP `503`/`429`, cold-open `hosted_session_open_busy`, quiescing, and
    `tenant_guard_contended`) arm the `min(claimRetryMs, 5_000)` ms replica
-   cooldown and halt same-scan and subsequent claims; non-capacity errors
+   cooldown and stop further dispatch and claims once observed (candidates
+   already claimed or in flight when the refusal occurs may still complete that
+   attempt, while queued workers skip claiming during the cooldown); non-capacity errors
    (including `HarnessClaimWait`, `400`/`404`/generic `409`, plain
    `managed_session_open_failed`, protocol/JSON parse failures, and plain
    `IllegalStateException`) do not trigger global backoff; a single worker `ok`

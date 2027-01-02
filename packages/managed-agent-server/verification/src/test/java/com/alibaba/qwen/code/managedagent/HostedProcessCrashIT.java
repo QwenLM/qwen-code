@@ -1008,6 +1008,7 @@ class HostedProcessCrashIT {
         private final int springPort;
         private final int harnessProxyPort;
         private final int brokerPort;
+        private final String brokerToken = "hosted-tools-broker-token-" + UUID.randomUUID();
         private Process brokerSidecar;
         private ProcessHandle residentWorker;
 
@@ -1067,9 +1068,8 @@ class HostedProcessCrashIT {
             controller.start();
             Path config = root.resolve("driver.json");
             ready.put("controlUrl", "http://127.0.0.1:" + controller.getAddress().getPort());
-            if (fault.equals("recovery-settlement")) {
-                ready.put("harnessProxyPort", harnessProxyPort);
-            }
+            ready.put("harnessProxyPort", harnessProxyPort);
+            ready.put("brokerToken", brokerToken);
             JSON.writeValue(config.toFile(), ready);
             Path log = root.resolve("driver.log");
             driver = new ProcessBuilder(node, "--import", "tsx",
@@ -1126,6 +1126,7 @@ class HostedProcessCrashIT {
             builder.environment().put("FG6C_MYSQL_URL", required("mysql.url"));
             builder.environment().put("FG6C_MYSQL_USER", required("mysql.user"));
             builder.environment().put("FG6C_MYSQL_PASSWORD", System.getProperty("mysql.password", ""));
+            builder.environment().put("FG6C_BROKER_TOKEN", brokerToken);
             spring = builder.start();
             processes.add(spring.toHandle());
             await(() -> Files.exists(readiness) || !spring.isAlive(), 90, "Spring readiness");
@@ -1147,6 +1148,7 @@ class HostedProcessCrashIT {
             builder.environment().put("FG6C_MYSQL_URL", required("mysql.url"));
             builder.environment().put("FG6C_MYSQL_USER", required("mysql.user"));
             builder.environment().put("FG6C_MYSQL_PASSWORD", System.getProperty("mysql.password", ""));
+            builder.environment().put("FG6C_BROKER_TOKEN", brokerToken);
             brokerSidecar = builder.start();
             processes.add(brokerSidecar.toHandle());
             Path readiness = root.resolve("broker-ready.json");

@@ -21,6 +21,7 @@ import {
   OutputFormat,
   ToolNames,
 } from '@qwen-code/qwen-code-core';
+import { MonitorRegistry } from '@qwen-code/qwen-code-core/services/monitorRegistry.js';
 import { FORCE_STOP_SHELL } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runWithSessionStartMessage } from './nonInteractive/session-start-message.js';
@@ -28,8 +29,9 @@ import { runNonInteractive } from './nonInteractiveCli.js';
 
 const MINUTE = 60_000;
 
-describe('background shells of a one-shot run', () => {
+describe('background tasks of a one-shot run', () => {
   let fixture: Awaited<ReturnType<typeof createNonInteractiveCliTestFixture>>;
+  let monitors: MonitorRegistry;
   let dir: string;
   let replies: string[];
   let onAnswer: (() => void) | undefined;
@@ -47,6 +49,8 @@ describe('background shells of a one-shot run', () => {
     });
     dir = mkdtempSync(join(tmpdir(), 'one-shot-shell-'));
     fixture = await createNonInteractiveCliTestFixture();
+    monitors = new MonitorRegistry();
+    vi.mocked(fixture.mockConfig.getMonitorRegistry).mockReturnValue(monitors);
     setupMetricsMock();
     onAnswer = undefined;
     replies = ['The answer.', 'A remark.', 'Another remark.'];
@@ -82,6 +86,37 @@ describe('background shells of a one-shot run', () => {
       outputPath: join(dir, `${shellId}.output`),
       toolUseId: `call_${shellId}`,
       abortController,
+    });
+  }
+
+  /** A monitor that holds an unfinished line until it is stopped. */
+  function startMonitor(
+    monitorId: string,
+    options: {
+      idleTimeoutMs?: number;
+      ownerAgentId?: string;
+      todoWorkChainId?: string;
+    } = {},
+  ) {
+    const abortController = new AbortController();
+    abortController.signal.addEventListener('abort', () =>
+      monitors.emitEvent(monitorId, 'unfinished line'),
+    );
+    monitors.register({
+      monitorId,
+      command: `run ${monitorId}`,
+      description: `watch ${monitorId}`,
+      status: 'running',
+      startTime: Date.now(),
+      outputFile: '',
+      toolUseId: `call_${monitorId}`,
+      eventCount: 0,
+      lastEventTime: 0,
+      maxEvents: 10_000,
+      idleTimeoutMs: 0,
+      droppedLines: 0,
+      abortController,
+      ...options,
     });
   }
 
@@ -750,16 +785,305 @@ describe('background shells of a one-shot run', () => {
     },
   );
 
-  it('leaves the commands of a session alone', async () => {
+  it('leaves the tasks of a session alone', async () => {
     startShell('bg_1');
-    const exitCode = run({
-      sessionTurn: true,
-      captureMonitorNotifications: false,
-      captureMonitorRegistrations: false,
-    });
+    startMonitor('mon_1');
+    const exitCode = run({ sessionTurn: true });
     await until(() => exitCode() !== undefined, 100);
     expect(fixture.backgroundShellRegistry.get('bg_1')?.status).toBe('running');
     expect(fixture.backgroundShellRegistry.hasNotificationCallback).toBe(false);
+    expect(monitors.get('mon_1')?.status).toBe('running');
+  });
+
+  describe('with monitors', () => {
+    it('gives the model each event and the end of a monitor', async () => {
+      onAnswer = () => startMonitor('mon_1');
+      const exitCode = run();
+      await until(() => stdout() === 'The answer.\n');
+      await pass(MINUTE);
+      monitors.emitEvent('mon_1', 'ready');
+      await until(() => stdout() === 'The answer.\nA remark.\n', 100);
+      await pass(5 * MINUTE);
+      expect(exitCode()).toBeUndefined();
+
+      monitors.complete('mon_1', 0);
+      await until(() => exitCode() !== undefined, 100);
+      expect(exitCode()).toBe(0);
+      expect(notices()).toEqual([
+        expect.stringContaining('<result>ready</result>'),
+        expect.stringContaining('<status>completed</status>'),
+      ]);
+      expect(stdout()).toBe('The answer.\nA remark.\nAnother remark.\n');
+      expect(stderr()).not.toContain('Stopped monitor');
+    });
+
+    it('batches interleaved monitor events and reports completion during the cooldown', async () => {
+      onAnswer = () => {
+        startMonitor('mon_a', { todoWorkChainId: 'hook' });
+        startMonitor('mon_b', { todoWorkChainId: 'prompt' });
+      };
+      replies = Array.from({ length: 12 }, () => 'Reply.');
+      const eventsByTurn = () =>
+        notices().map((notice) =>
+          Array.from(
+            notice.matchAll(/<result>([^<]+)<\/result>/g),
+            ([, result]) => result,
+          ),
+        );
+      const exitCode = run();
+      await until(() => stdout() === 'Reply.\n');
+
+      monitors.emitEvent('mon_a', 'a1');
+      await until(() => notices().length === 1, 100);
+      monitors.emitEvent('mon_a', 'a2');
+      monitors.emitEvent('mon_b', 'b1');
+      monitors.emitEvent('mon_a', 'a3');
+      monitors.emitEvent('mon_b', 'b2');
+      await pass(9_000);
+      const duringCooldown = eventsByTurn();
+      await pass(1_100);
+      const afterCooldown = eventsByTurn();
+
+      monitors.emitEvent('mon_a', 'a4');
+      monitors.complete('mon_b', 0);
+      await pass(100);
+      const afterCompletion = eventsByTurn().slice(afterCooldown.length);
+
+      monitors.complete('mon_a', 0);
+      await until(() => exitCode() !== undefined, 100);
+      expect(exitCode()).toBe(0);
+      expect({ duringCooldown, afterCooldown, afterCompletion }).toEqual({
+        duringCooldown: [['a1']],
+        afterCooldown: [['a1'], ['a2', 'a3']],
+        afterCompletion: [['b1', 'b2', 'Exited with code 0']],
+      });
+      expect(eventsByTurn().at(-1)).toEqual(['a4', 'Exited with code 0']);
+    });
+
+    it('stops a silent monitor after 10 minutes with one final notice', async () => {
+      vi.mocked(fixture.mockConfig.getOutputFormat).mockReturnValue(
+        OutputFormat.STREAM_JSON,
+      );
+      onAnswer = () => startMonitor('mon_1');
+      const exitCode = run();
+      await until(() => stdout().includes('The answer.'));
+      await pass(10 * MINUTE - 1000);
+      expect(monitors.get('mon_1')?.status).toBe('running');
+      await pass(2000);
+      await until(() => exitCode() !== undefined, 100);
+      expect(exitCode()).toBe(0);
+      expect(notices()).toHaveLength(1);
+      expect(notices()[0]).toMatch(
+        /<result>unfinished line<.*<status>cancelled<.*after waiting 10 minutes for it\./,
+      );
+      expect(notices()[0]!.match(/after waiting/g)).toHaveLength(1);
+      expect(stderr()).toBe(
+        'Stopped monitor "watch mon_1" after waiting 10 minutes for it.\n',
+      );
+      expect(taskFrames()).toEqual([
+        ['task_started', undefined],
+        ['task_notification', 'running'],
+        ['task_notification', 'cancelled'],
+        ['result', 'A remark.'],
+      ]);
+    });
+
+    it('stops a monitor that never stops printing', async () => {
+      const { mockLlmClient } = fixture;
+      let printing: ReturnType<typeof setInterval> | undefined;
+      // Longer than the time between two events.
+      mockLlmClient.sendMessageStream.mockImplementation(async function* () {
+        if (mockLlmClient.sendMessageStream.mock.calls.length === 1) {
+          startMonitor('mon_1');
+          printing = setInterval(
+            () => monitors.emitEvent('mon_1', 'tick'),
+            1000,
+          );
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 20_000));
+        }
+        yield { type: LlmEventType.Content, value: 'Reply.' };
+      });
+      const exitCode = run();
+      await until(() => exitCode() !== undefined, 5000);
+      clearInterval(printing);
+      expect(exitCode()).toBe(0);
+      expect(stderr()).toContain('Stopped monitor "watch mon_1"');
+      // Each turn for events comes after 10 seconds in which the run waited.
+      expect(notices().length).toBeGreaterThan(50);
+      expect(notices().length).toBeLessThanOrEqual(62);
+      expect(notices().at(-1)).toContain('<status>cancelled</status>');
+    });
+
+    it('ends with a monitor that was silent for too long', async () => {
+      onAnswer = () => startMonitor('mon_1', { idleTimeoutMs: 5 * MINUTE });
+      const exitCode = run();
+      await until(() => stdout() === 'The answer.\n');
+      await pass(5 * MINUTE + 1000);
+      await until(() => exitCode() !== undefined, 100);
+      expect(notices()).toEqual([expect.stringContaining('Idle timeout')]);
+      expect(stderr()).not.toContain('Stopped monitor');
+    });
+
+    it('gives the model an event while other work goes on', async () => {
+      const { mockConfig, mockBackgroundTaskRegistry } = fixture;
+      const scheduler = new CronScheduler();
+      const job = scheduler.create('* * * * *', 'Later.', true);
+      job.lastFiredAt = Date.now() + 60 * MINUTE;
+      vi.mocked(mockConfig.isCronEnabled).mockReturnValue(true);
+      vi.mocked(mockConfig.getCronScheduler).mockReturnValue(scheduler);
+      onAnswer = () => startMonitor('mon_1');
+      const exitCode = run();
+      await until(() => stdout() === 'The answer.\n');
+      await pass(20 * MINUTE);
+      monitors.emitEvent('mon_1', 'while a task is scheduled');
+      await until(() => stdout().includes('A remark.'), 100);
+
+      mockBackgroundTaskRegistry.hasUnfinalizedTasks.mockReturnValue(true);
+      scheduler.delete(job.id);
+      await pass(20 * MINUTE);
+      monitors.emitEvent('mon_1', 'while an agent works');
+      await until(() => stdout().includes('Another remark.'), 100);
+      expect(monitors.get('mon_1')?.status).toBe('running');
+      expect(notices()).toEqual([
+        expect.stringContaining('while a task is scheduled'),
+        expect.stringContaining('while an agent works'),
+      ]);
+
+      replies.push('The last one.');
+      monitors.complete('mon_1', 0);
+      mockBackgroundTaskRegistry.hasUnfinalizedTasks.mockReturnValue(false);
+      await until(() => exitCode() !== undefined, 100);
+      expect(stdout()).toMatch(/The last one\.\n$/);
+    });
+
+    it('gives the model events with the results of its tools', async () => {
+      const { mockLlmClient } = fixture;
+      Object.assign(fixture.mockConfig.getChatRecordingService()!, {
+        recordNotification: vi.fn(),
+      });
+      vi.mocked(fixture.mockConfig.getOutputFormat).mockReturnValue(
+        OutputFormat.STREAM_JSON,
+      );
+      useSharedLoopWithModToolHooks();
+      fixture.mockCoreExecuteToolCall.mockImplementation(async () => {
+        monitors.emitEvent('mon_1', 'ready');
+        monitors.emitEvent('mon_stopped', 'not wanted');
+        // As `task_stop` does.
+        monitors.cancel('mon_stopped', { notify: false });
+        monitors.complete('mon_1', 0);
+        return { callId: 'call', responseParts: [{ text: 'tool result' }] };
+      });
+      mockLlmClient.sendMessageStream.mockImplementation(() => {
+        if (mockLlmClient.sendMessageStream.mock.calls.length > 1) {
+          return createStreamFromEvents([
+            { type: LlmEventType.Content, value: 'The answer.' },
+          ]);
+        }
+        startMonitor('mon_1');
+        startMonitor('mon_stopped');
+        return toolCall('test-tool');
+      });
+      const exitCode = run();
+      await until(() => exitCode() !== undefined, 100);
+      expect(notices()).toEqual([
+        expect.stringMatching(
+          /tool result.*<result>ready<.*<status>completed</,
+        ),
+      ]);
+      expect(notices()[0]).not.toContain('mon_stopped');
+      expect(taskFrames()).toEqual([
+        ['task_started', undefined],
+        ['task_started', undefined],
+        ['task_notification', 'running'],
+        ['task_notification', 'cancelled'],
+        ['task_notification', 'completed'],
+        ['result', 'The answer.'],
+      ]);
+    });
+
+    it('does not wait for the monitor of a subagent', async () => {
+      onAnswer = () => startMonitor('mon_1', { ownerAgentId: 'agent-1' });
+      const startedAt = Date.now();
+      const exitCode = run();
+      await until(() => exitCode() !== undefined, 100);
+      expect(Date.now() - startedAt).toBeLessThan(MINUTE);
+      expect(notices()).toEqual([]);
+      expect(monitors.get('mon_1')?.status).toBe('cancelled');
+    });
+
+    it('leaves the monitors of a SessionStart message to the prompt', async () => {
+      const { mockLlmClient } = fixture;
+      vi.mocked(fixture.mockConfig.getOutputFormat).mockReturnValue(
+        OutputFormat.JSON,
+      );
+      let statusAtPrompt: string | undefined;
+      mockLlmClient.sendMessageStream.mockImplementation(() => {
+        const request = mockLlmClient.sendMessageStream.mock.calls.length;
+        if (request === 1) {
+          startMonitor('mon_1');
+          monitors.emitEvent('mon_1', 'early');
+        }
+        if (request === 2) statusAtPrompt = monitors.get('mon_1')?.status;
+        return createStreamFromEvents([
+          {
+            type: LlmEventType.Content,
+            value: ['Hook reply.', 'The answer.', 'A remark.', 'The end.'][
+              request - 1
+            ]!,
+          },
+        ]);
+      });
+      let exitCode: number | undefined;
+      void runWithSessionStartMessage(
+        runNonInteractive,
+        fixture.mockConfig,
+        fixture.mockSettings,
+        'Watch the log',
+        'Use the log',
+        'startup#0',
+      ).then((code) => (exitCode = code));
+      await until(() => notices().length > 1, 1);
+      monitors.complete('mon_1', 0);
+      await until(() => exitCode !== undefined, 100);
+      expect(exitCode).toBe(0);
+      expect(statusAtPrompt).toBe('running');
+      expect(notices()).toEqual([
+        expect.stringContaining('Use the log'),
+        expect.stringContaining('<result>early</result>'),
+        expect.stringContaining('<status>completed</status>'),
+      ]);
+      expect(taskFrames()).toEqual([
+        ['task_started', undefined],
+        ['task_notification', 'running'],
+        ['task_notification', 'completed'],
+        ['result', 'The end.'],
+      ]);
+    });
+
+    it('stops the monitors before the result on error', async () => {
+      vi.mocked(fixture.mockConfig.getOutputFormat).mockReturnValue(
+        OutputFormat.STREAM_JSON,
+      );
+      fixture.mockLlmClient.sendMessageStream.mockImplementation(() => {
+        startMonitor('mon_1');
+        throw new Error('broken');
+      });
+      let ended = false;
+      void runNonInteractive(
+        fixture.mockConfig,
+        fixture.mockSettings,
+        'Prompt',
+        'prompt-id',
+      ).catch(() => (ended = true));
+      await until(() => ended, 100);
+      expect(taskFrames()).toEqual([
+        ['task_started', undefined],
+        ['task_notification', 'running'],
+        ['task_notification', 'cancelled'],
+        ['result', undefined],
+      ]);
+    });
   });
 
   function taskFrames() {

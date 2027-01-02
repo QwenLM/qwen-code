@@ -219,6 +219,13 @@ public class ManagedAgentProperties
                 && "true".equals(environment.getProperty("QWEN_MANAGED_AGENT_LOCAL_WORKSPACE_MEMBERS_ENABLED"));
     }
 
+    @Override
+    public String localOperatorActorId() {
+        return defaultWorkspaceSessionsToPrivate()
+                ? environment.getRequiredProperty("QWEN_MANAGED_AGENT_LOCAL_ADMIN_ACTOR_ID")
+                : ManagedAgentSettings.LOCAL_OPERATOR_ACTOR_ID;
+    }
+
     /** Runs the startup validation without a Spring context. */
     public void validateForPreflight() {
         applyHarnessCredentialsFile();

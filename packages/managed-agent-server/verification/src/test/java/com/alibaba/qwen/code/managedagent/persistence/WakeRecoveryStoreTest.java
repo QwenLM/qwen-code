@@ -147,7 +147,8 @@ public class WakeRecoveryStoreTest {
         for (String status : List.of("CLOSING", "CLOSED")) {
             jdbc.update("UPDATE ma_session SET status = ?", status);
             assertThat(store.hasPendingInput(pending)).contains(true);
-            assertThat(store.recordPending(pending, true)).isTrue();
+            assertThat(store.recordPending(pending, true)).isFalse();
+            assertThat(jdbc.queryForObject("SELECT is_wake_pending FROM ma_session_head", Integer.class)).isZero();
             assertThatThrownBy(() -> transactions.execute(ignored -> sessions.acquireWriter(
                     "tenant", "session", "wake-recovery-writer-token-0123456789",
                     new ManagedSessionStoreModels.AcquireWriterRequest("workspace", "replacement", 30_000L))))

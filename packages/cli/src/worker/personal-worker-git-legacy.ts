@@ -564,10 +564,17 @@ async function inspect(
       paths.add(entry.slice(3));
       if (/[RC]/.test(entry.slice(0, 2))) i++;
     }
-    const payload: { branch: string | null; changed: number; diff?: string } = {
+    const payload: {
+      branch: string | null;
+      changed: number;
+      isWorktree?: boolean;
+      diff?: string;
+    } = {
       branch: branch.branch,
       changed: paths.size + untrackedListing.count,
     };
+    if (operation === 'status')
+      payload.isWorktree = layout.kind === 'linked-worktree';
     if (operation === 'diff') {
       const realRoot = await realpath(root);
       const prefix = Buffer.from(`${realRoot}/`);

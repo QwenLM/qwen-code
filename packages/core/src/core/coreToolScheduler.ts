@@ -36,7 +36,7 @@ import { logToolResultSize } from '../telemetry/loggers.js';
 import { ToolResultSizeEvent } from '../telemetry/types.js';
 import {
   attachToolOutputProvenance,
-  getShellReadKey,
+  getShellStallKeys,
   getToolOutputProvenance,
   isToolOutputTruncated,
   measureToolOutput,
@@ -6885,6 +6885,7 @@ export class CoreToolScheduler {
     // validation and approval time. Read from the monotonic clock so a system
     // clock adjustment during a long tool cannot skew the duration.
     let executionStartedAt: number | undefined;
+    let executionDurationMs: number | undefined;
     let preDispatched: ClaimedPreDispatchedToolExecution | undefined;
     let preDispatchedCommitted = false;
     const elapsedExecutionMs = (): number | undefined => {
@@ -7392,6 +7393,7 @@ export class CoreToolScheduler {
             : ToolErrorType.UNKNOWN))
         : undefined;
       executionStatus = aborted ? 'cancelled' : failed ? 'error' : 'success';
+      executionDurationMs = elapsedExecutionMs();
       executionSettled = true;
       try {
         this.schedulerOptions.onToolExecutionSettled?.(
@@ -8111,10 +8113,20 @@ export class CoreToolScheduler {
             );
           }
         }
-        const shellReadKey =
-          canonicalName === ToolNames.SHELL && !hookReplacedOutput
-            ? await getShellReadKey(invocation.params, toolResult)
-            : undefined;
+        const shellStallKeys = hookReplacedOutput
+          ? {}
+          : canonicalName === ToolNames.SHELL
+            ? await getShellStallKeys(invocation.params, toolResult)
+            : canonicalName === ToolNames.EXEC
+              ? { shellReadKey: toolResult.shellReadKey }
+              : {};
+        const shellReadDurationMs = !shellStallKeys.shellReadKey
+          ? undefined
+          : canonicalName === ToolNames.SHELL
+            ? executionDurationMs
+            : canonicalName === ToolNames.EXEC
+              ? toolResult.shellReadDurationMs
+              : undefined;
         if (
           cancelAfterPostProcessing(
             artifacts,
@@ -8128,11 +8140,24 @@ export class CoreToolScheduler {
           return;
         }
         observeProducerOutput(successResponse);
-        if (shellReadKey && successResponse.responseParts[0]) {
+        if (
+          (shellStallKeys.shellReadKey || shellStallKeys.shellUnknownKey) &&
+          successResponse.responseParts[0]
+        ) {
           const source = getToolOutputProvenance(
             successResponse.responseParts[0],
           );
-          if (source) source.shellReadKey = shellReadKey;
+          if (source) {
+            if (shellStallKeys.shellReadKey) {
+              source.shellReadKey = shellStallKeys.shellReadKey;
+            }
+            if (shellStallKeys.shellUnknownKey) {
+              source.shellUnknownKey = shellStallKeys.shellUnknownKey;
+            }
+            if (shellReadDurationMs !== undefined) {
+              source.shellReadDurationMs = shellReadDurationMs;
+            }
+          }
         }
         if (preDispatched && !preDispatchedCommitted) {
           preDispatchedCommitted = true;

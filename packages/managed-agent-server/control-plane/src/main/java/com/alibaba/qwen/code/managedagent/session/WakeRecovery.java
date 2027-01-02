@@ -116,7 +116,6 @@ public class WakeRecovery {
         if (!harness.isAvailable()) {
             return;
         }
-        var suspectBoots = store.suspectBoots();
         int threads = Math.max(1, settings.getThreads());
         int maxInFlight = threads + Math.max(1, settings.getQueueCapacity());
         int pageSize = Math.max(1, settings.getPageSize());
@@ -130,6 +129,7 @@ public class WakeRecovery {
             metrics.recordRecovery("wake", "backpressure");
             return;
         }
+        var suspectBoots = store.suspectBoots();
         Set<String> saturatedTenants = saturatedTenants(threads);
         boolean unrestricted = false;
         WakeCursor cursor = null;
@@ -198,9 +198,11 @@ public class WakeRecovery {
                 }
                 boolean submitted = false;
                 try {
-                    if (store.claim(candidate, claimRetryMs)) {
-                        executor.execute(() -> recoverClaimed(key, candidate, claimRetryMs));
-                        submitted = true;
+                    executor.execute(() -> recoverClaimed(key, candidate, claimRetryMs));
+                    submitted = true;
+                    if (enforceFairSlice && tenantInFlight(candidate.tenantId()) >= threads) {
+                        saturatedTenants.add(candidate.tenantId());
+                        tenantHitFairCap = true;
                     }
                 } catch (RejectedExecutionException queueFull) {
                     LOG.debug("wake recovery executor rejected tenant={} session={}",
@@ -249,6 +251,12 @@ public class WakeRecovery {
 
     private void recoverClaimed(String key, Candidate candidate, long claimRetryMs) {
         try {
+            if (isCapacityBackedOff()) {
+                return;
+            }
+            if (!store.claim(candidate, claimRetryMs)) {
+                return;
+            }
             // A stamped head's seal already proved a due input at this
             // revision; only an unstamped head needs the journal replay.
             if (!candidate.stamped()) {

@@ -40,7 +40,7 @@ test('mobile Esc confirmation pauses the stop activity ring @smoke', async ({
   await page.locator('[data-web-shell-composer-submit]').tap();
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
   const submit = page.locator('[data-web-shell-composer-submit]');
-  const ring = submit.locator('svg');
+  const ring = submit.locator('[data-running-ring]');
   await expect(ring).toBeVisible();
   expect(
     await ring.evaluate((el) => getComputedStyle(el).animationName),
@@ -67,7 +67,7 @@ test('mobile queued draft pauses its stop ring during Esc confirmation @smoke', 
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
   await textarea.fill('keep this follow-up');
   const stop = page.locator('[data-web-shell-composer-stop]');
-  const ring = stop.locator('svg');
+  const ring = stop.locator('[data-running-ring]');
   await expect(stop).toBeVisible();
   await expect(ring).toBeVisible();
   await page.keyboard.press('Escape');

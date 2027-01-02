@@ -412,12 +412,7 @@ class ManagedTelemetryMetricsIntegrationTest {
         wake.configureMetrics(metrics);
         wake.scan();
 
-        // Also cover scan-level scheduler outcomes that require an async pool to saturate/yield.
-        metrics.recordRecovery("wake", "backpressure");
-        metrics.recordRecovery("wake", "fair_yield");
-
-        for (String outcome : List.of(
-                "ok", "deferred", "backpressure", "fair_yield", "deferred_loop", "capacity_backoff")) {
+        for (String outcome : List.of("ok", "deferred", "deferred_loop", "capacity_backoff")) {
             assertThat(registry.get(MicrometerManagedMetrics.TURN_RECOVERY)
                     .tag("kind", "wake")
                     .tag("outcome", outcome)

@@ -223,6 +223,7 @@ interface WorkspaceSectionProps {
     options?: {
       searchSnippet?: string | undefined;
       tree?: SessionTreeRenderOptions;
+      stackPageSessions?: readonly DaemonSessionSummary[];
       /** Title of the scheduled-task group the row is listed under. */
       taskLabel?: string;
     },
@@ -1040,6 +1041,7 @@ export function WorkspaceSection({
     taskLabel?: string,
   ) =>
     renderSession(session, {
+      stackPageSessions,
       // Explicit options override renderSessionRow's guarded default, so
       // gate the lookup on an active query the same way.
       searchSnippet: searchQuery.trim()

@@ -85,7 +85,8 @@ public final class HostedProcessCrashFixtureMain {
                     "--qwen.managed-agent.harness.enabled=" + settlement,
                     "--qwen.managed-agent.harness.capability-digest=sha256:" + "a".repeat(64),
                     "--qwen.managed-agent.runtime-broker.enabled=true",
-                    "--qwen.managed-agent.runtime-broker.token=hosted-tools-broker-token",
+                    "--qwen.managed-agent.runtime-broker.token="
+                            + System.getenv().getOrDefault("FG6C_BROKER_TOKEN", "hosted-tools-broker-token"),
                     "--qwen.managed-agent.runtime-broker.durable-local-process=" + workspaceRecovery,
                     "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
                     "--qwen.managed-agent.runtime-broker.verified-workspace-recovery-enabled="

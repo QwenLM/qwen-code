@@ -330,34 +330,34 @@ describe('same-host staging helpers', () => {
     await expect(fs.stat(filePath)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('merges local persisted workflow history identically to Session.refreshWorkflowHistory', () => {
-    const makeWf = (
-      id: string,
-      startTime: number,
-      extra: Partial<ServeSessionWorkflowTaskStatus> = {},
-    ): ServeSessionWorkflowTaskStatus => ({
-      id,
-      kind: 'workflow',
-      status: 'completed',
-      startTime,
-      runtimeMs: 10,
-      label: id,
-      description: id,
-      workflowName: id,
-      isBackgrounded: false,
-      currentPhase: null,
-      phaseVisits: [],
-      dispatches: [],
-      agentsDispatched: 0,
-      agentsCompleted: 0,
-      tokensSpent: 0,
-      tokenBudgetTotal: null,
-      recentLogs: [],
-      pendingApprovalCount: 0,
-      isHistorical: true,
-      ...extra,
-    });
+  const makeWf = (
+    id: string,
+    startTime: number,
+    extra: Partial<ServeSessionWorkflowTaskStatus> = {},
+  ): ServeSessionWorkflowTaskStatus => ({
+    id,
+    kind: 'workflow',
+    status: 'completed',
+    startTime,
+    runtimeMs: 10,
+    label: id,
+    description: id,
+    workflowName: id,
+    isBackgrounded: false,
+    currentPhase: null,
+    phaseVisits: [],
+    dispatches: [],
+    agentsDispatched: 0,
+    agentsCompleted: 0,
+    tokensSpent: 0,
+    tokenBudgetTotal: null,
+    recentLogs: [],
+    pendingApprovalCount: 0,
+    isHistorical: true,
+    ...extra,
+  });
 
+  it('merges local persisted workflow history identically to Session.refreshWorkflowHistory', () => {
     const rawStatus: ServeSessionTasksStatus & {
       workflowHistoryAnchor?: 'workspace' | 'effective';
     } = {
@@ -449,6 +449,63 @@ describe('same-host staging helpers', () => {
       smallMerged.tasks.find((t) => t.id === 'wf-unpersisted')?.description,
     ).toBe('in-memory');
     expect(smallMerged.tasks.some((t) => t.id === 'wf-tombstoned')).toBe(false);
+  });
+
+  it('scopes capture to each caller without changing shared history', () => {
+    const cached = ['a', 'b', undefined].map((parentSessionId, i) =>
+      makeWf(`wf-${i}`, i, {
+        parentSessionId,
+        workflowName: undefined,
+        captureAvailable: true,
+      }),
+    );
+    for (const sessionId of ['a', 'b', 'a']) {
+      const result = mergeLocalWorkflowHistoryTasks(
+        { v: 1, now: 1000, sessionId, tasks: [] },
+        cached,
+      );
+      expect(result.tasks).toHaveLength(3);
+      expect(result.tasks.filter((task) => 'captureAvailable' in task)).toEqual(
+        [cached[sessionId === 'a' ? 0 : 1]],
+      );
+    }
+  });
+
+  it('scopes capture on anchorless responses and matches UUID owners', async () => {
+    const id = 'a5aa07cb-19b0-4d66-aa05-3153ce68066b';
+    const status = await resolveSessionTasksStatus({
+      includeWorkflows: true,
+      request: async () =>
+        ({
+          v: 1,
+          sessionId: id,
+          now: 1,
+          tasks: [
+            makeWf('wf-uuid', 1, {
+              parentSessionId: id.toUpperCase(),
+              workflowName: undefined,
+              captureAvailable: true,
+            }),
+            makeWf('wf-other', 2, {
+              parentSessionId: 'other',
+              workflowName: undefined,
+              captureAvailable: true,
+            }),
+            makeWf('wf-none', 3, {
+              workflowName: undefined,
+              captureAvailable: true,
+            }),
+          ],
+        }) as never,
+      readLocalWorkflowHistory: async () => [],
+      lookupEntry: () => undefined,
+      fallbackCwd: '/bound',
+    });
+    const at = (taskId: string) =>
+      status.tasks.find((task) => task.id === taskId)!;
+    expect(at('wf-uuid')).toMatchObject({ captureAvailable: true });
+    expect(at('wf-other')).not.toHaveProperty('captureAvailable');
+    expect(at('wf-none')).not.toHaveProperty('captureAvailable');
   });
 });
 

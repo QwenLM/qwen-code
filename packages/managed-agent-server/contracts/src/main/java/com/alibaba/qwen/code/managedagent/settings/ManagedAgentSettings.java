@@ -7,12 +7,18 @@ import java.util.List;
 import java.util.Map;
 
 public interface ManagedAgentSettings {
+    String LOCAL_OPERATOR_ACTOR_ID = "local-user";
+
     public default boolean isSessionComponentTimingsEnabled() {
         return false;
     }
 
     public default boolean defaultWorkspaceSessionsToPrivate() {
         return false;
+    }
+
+    public default String localOperatorActorId() {
+        return LOCAL_OPERATOR_ACTOR_ID;
     }
 
     public Harness getHarness();

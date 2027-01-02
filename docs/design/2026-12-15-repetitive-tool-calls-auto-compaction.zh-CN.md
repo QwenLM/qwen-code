@@ -78,6 +78,11 @@
   - 若 `currentUserContent` 是位于 `self.history` 末尾的普通用户请求（不含 `functionResponse`），通过 `sourceHistory` 仅压缩其前置历史，提交时在 `[summary, ack]` 之后保留 `currentUserContent` 的浅拷贝（保留 prompt 元数据）并附带独立的 `<system-reminder>`（`REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER`），说明服务端拒绝原因并提醒模型不要重复停滞模式（同时原子写入 `recordCompression`）。
   - 若 `currentUserContent` 携带 `functionResponse`，则将包含该已完成工具结果的完整历史一起折叠并摘要；原子提交后保留 `currentUserContent` 中的非工具片段，并在末尾用户消息上附带同一条 `<system-reminder>`（若压缩后历史以 `role: 'model'` 结尾，则追加简短的用户续行消息及该提醒），确保所有 provider 都收到以 `user` 结尾、带明确纠偏指引且不重放已完成工具的合法重试请求。
   - 发出 `StreamEventType.COMPRESSED`（桥接为 `LlmEventType.ChatCompressed`）和 `StreamEventType.RETRY`，随后仅重试待处理的模型请求一次。
+- 流中途纯叙述文本跳过与下次发送前的一次性延迟压缩（`LlmChat` 上的 `pendingRepetitiveToolCallsCompaction`，#23738）：
+  - 当 provider 在已流出叙述文本（`!safeRepetitiveRetry`）且未交付任何工具调用（`!streamYieldedFunctionCall`）的情况下于流中途拒绝时，保持就地重试门控不变以避免重复输出已流文本；在 `!exactRoute`、`!self.repetitiveToolCallsRecoveryBlocked`、`!reactiveCompressionAttempted` 且本次发送尚未因 `stalled_tool_calls` 或 `repetitive_tool_calls` 压缩的前提下，置位 `pendingRepetitiveToolCallsCompaction = true`。
+  - 在下一次非 `exactRoute` 发送前（`userContent` 入栈及任何输出流出之前）消费该标记，按 `stalledTools: true` 预发送路径强制执行一次重复调用压缩（在工作副本折叠已完成工具调用而不额外插入合成续行 `user` 轮次）并传入 `REPETITIVE_TOOL_CALLS_SUMMARY_INSTRUCTIONS`，将 `compressionInfo.triggerReason` 标记为 `'repetitive_tool_calls'`。
+  - 将 `REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER` 去重附加到 `userContent`；若 `userContent` 携带 `functionResponse`，则移除已折叠进摘要的工具响应并保留非工具片段（无非工具片段时使用 `REPETITIVE_TOOL_CALLS_CONTINUATION_PROMPT`）连同恢复提醒，避免产生孤立工具结果或连续 `user` 轮次。提交与落盘前校验主模型窗口预算，且不将重复调用压缩失败计入 `hardRescueFailureCount`。
+  - 在任意成功落盘的 `COMPRESSED`（含手动 `/compress`）、`clearHistory()` 或模型成功完成时清零；`exactRoute` 发送与普通 `setHistory(...)` 均保留该标记。若延迟压缩失败、NOOP、被 `PreCompact` 拦截、压缩后超出窗口，或压缩后的紧接发送再次因重复工具调用被拒，则锁存 `repetitiveToolCallsRecoveryBlocked = true` 且不再重武装延迟标记。
 - 防递归锁存器（`LlmChat` 实例上的 `repetitiveToolCallsRecoveryBlocked`）：
   - 当响应式重复工具调用压缩失败/NOOP/抛错，或压缩后的单次重试再次因重复工具调用被拒时，置为 `true`。
   - 阻止针对同一未恢复历史的重试或后续后台通知不断触发递归压缩。

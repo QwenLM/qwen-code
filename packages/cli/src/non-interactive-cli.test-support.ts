@@ -187,12 +187,14 @@ export async function createNonInteractiveCliTestFixture() {
   const mockMonitorRegistry: {
     setNotificationCallback: ReturnType<typeof vi.fn>;
     setRegisterCallback: ReturnType<typeof vi.fn>;
+    setStatusChangeCallback: ReturnType<typeof vi.fn>;
     getRunning: ReturnType<typeof vi.fn>;
     get: ReturnType<typeof vi.fn>;
     abortAll: ReturnType<typeof vi.fn>;
   } = {
     setNotificationCallback: vi.fn(),
     setRegisterCallback: vi.fn(),
+    setStatusChangeCallback: vi.fn(),
     getRunning: vi.fn().mockReturnValue([]),
     get: vi.fn().mockReturnValue({ status: 'running' }),
     abortAll: vi.fn(),

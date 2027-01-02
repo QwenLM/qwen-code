@@ -1200,6 +1200,65 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
+  it('reports whether the workspace MCP login belongs to the configured endpoint', async () => {
+    const savedEndpoint = 'https://calendar.example.test/mcp';
+    setMockConfig({
+      ...mockConfig,
+      getMcpServers: () => ({
+        matching: { httpUrl: savedEndpoint, oauth: { enabled: true } },
+        different: {
+          httpUrl: 'https://other.example.test/mcp',
+          oauth: { enabled: true },
+        },
+      }),
+      isMcpServerDisabled: () => false,
+      getResourceRegistry: () => undefined,
+      getPromptRegistry: () => undefined,
+    } as unknown as Config);
+    vi.mocked(MCPOAuthTokenStorage).mockImplementationOnce(
+      () =>
+        ({
+          getCredentials: vi
+            .fn()
+            .mockResolvedValue({ mcpServerUrl: savedEndpoint }),
+        }) as unknown as MCPOAuthTokenStorage,
+    );
+    const { agent, agentPromise } = await bootAcpAgent();
+    try {
+      await vi.mocked(getMCPServerStatus).withImplementation(
+        () => MCPServerStatus.DISCONNECTED,
+        async () => {
+          const status = await agent.extMethod(
+            SERVE_STATUS_EXT_METHODS.workspaceMcp,
+            {},
+          );
+          expect(status).toMatchObject({
+            servers: [
+              {
+                name: 'matching',
+                mcpStatus: 'disconnected',
+                hasOAuthTokens: true,
+                hasOAuthTokensForEndpoint: true,
+              },
+              {
+                name: 'different',
+                mcpStatus: 'disconnected',
+                hasOAuthTokens: true,
+                hasOAuthTokensForEndpoint: false,
+              },
+            ],
+          });
+          expect(status['servers']).not.toContainEqual(
+            expect.objectContaining({ requiresAuth: true }),
+          );
+        },
+      );
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('status ext methods expose workspace and session snapshots without secrets', async () => {
     vi.mocked(getMCPDiscoveryState).mockReturnValue(
       MCPDiscoveryState.COMPLETED,

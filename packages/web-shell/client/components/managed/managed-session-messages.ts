@@ -159,11 +159,34 @@ const BOUNDARY_SETTLE_TYPES = new Set([
   'tool_requested',
   'tool_started',
   'tool_completed',
-  'tool_result_updated',
   'completed',
   'failed',
   'cancelled',
 ]);
+
+export function latestManagedTurnFailure(
+  events: readonly ManagedAgentSessionEvent[],
+  turnId: string | undefined,
+) {
+  let latestTurnId: string | undefined;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]!;
+    if (!BOUNDARY_SETTLE_TYPES.has(event.type)) continue;
+    latestTurnId ??= event.turnId;
+    if (event.turnId !== latestTurnId) return undefined;
+    // A later terminal state of the latest turn wins over an earlier failure.
+    if (event.type === 'completed' || event.type === 'cancelled')
+      return undefined;
+    if (event.type !== 'failed') continue;
+    if (turnId !== undefined && event.turnId !== turnId) return undefined;
+    const data = record(event.data);
+    return {
+      code: nonEmptyString(data['code']),
+      errorKind: nonEmptyString(data['errorKind']),
+    };
+  }
+  return undefined;
+}
 
 interface ManagedMessageProjectionState {
   messages: Message[];
@@ -301,7 +324,6 @@ function appendManagedEvents(
       continue;
     if (
       BOUNDARY_SETTLE_TYPES.has(event.type) &&
-      event.type !== 'tool_result_updated' &&
       event.turnId !== currentTurnId
     ) {
       settle();
@@ -471,6 +493,19 @@ function appendManagedEvents(
       }
     } else if (event.type === 'agent_started') {
       settle();
+      // Only a Turn that no user message started names its source.
+      const startedBy = nonEmptyString(data['source']);
+      if (startedBy) {
+        pushMessage({
+          id,
+          role: 'system',
+          variant: 'info',
+          source: 'background_notification_turn_started',
+          content: startedBy,
+          data: { startedBy },
+          timestamp: event.at,
+        });
+      }
     } else if (
       event.type === 'tool_requested' ||
       event.type === 'tool_started' ||

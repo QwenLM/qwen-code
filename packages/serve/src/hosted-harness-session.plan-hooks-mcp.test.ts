@@ -42,7 +42,7 @@ import {
   recordedToolHookFields,
   semanticInputDigest,
 } from './hosted-hook-session.js';
-import { HOSTED_PUBLIC_PLAN_REFUSAL } from './hosted-plan-mode.js';
+import { hostedPublicPlanRefusal } from './hosted-plan-mode.js';
 
 describe('Hosted Harness Plan mode with Hooks and MCP', () => {
   useHostedTextSession();
@@ -209,7 +209,9 @@ describe('Hosted Harness Plan mode with Hooks and MCP', () => {
       expect(JSON.stringify(readResult)).toContain('ok:read_file');
       expect(blockedResults).toHaveLength(hasMcp ? 3 : 2);
       for (const part of blockedResults) {
-        expect(JSON.stringify(part)).toContain(HOSTED_PUBLIC_PLAN_REFUSAL);
+        expect(JSON.stringify(part)).toContain(
+          hostedPublicPlanRefusal(config !== 'hooks'),
+        );
       }
 
       expect(afterApproveDecls).toEqual(

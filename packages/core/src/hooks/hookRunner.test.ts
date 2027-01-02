@@ -14,6 +14,7 @@ import {
   hasTurnResourceWork,
   runWithTurnExtensionLease,
 } from '../extension/turn-resource-work.js';
+import * as launcher from '../utils/execution-launcher.js';
 import { HookRunner } from './hookRunner.js';
 import {
   createControllableMockProcess,
@@ -178,6 +179,31 @@ describe('HookRunner', () => {
   };
 
   describe('executeHook', () => {
+    it('reports an invalid launcher before starting a hook process tree', async () => {
+      const error = new Error('Invalid launcher');
+      vi.spyOn(launcher, 'executionLaunch').mockImplementationOnce(() => {
+        throw error;
+      });
+      const createUnit = vi.spyOn(HookCommandCgroup, 'create');
+
+      const result = await hookRunner.executeHook(
+        cmd('echo hi'),
+        HookEventName.PreToolUse,
+        createMockInput(),
+        undefined,
+        { waitForProcessTree: true, cgroupRoot: '/fake-root' },
+      );
+
+      expect(result).toMatchObject({
+        success: false,
+        outcome: 'non_blocking_error',
+        error,
+        processTreeDrained: true,
+      });
+      expect(createUnit).not.toHaveBeenCalled();
+      expect(mockSpawn).not.toHaveBeenCalled();
+    });
+
     it('opts the waitForProcessTree launcher into parent-death reaping', async () => {
       const launch = vi.fn().mockReturnValue({
         executable: process.execPath,

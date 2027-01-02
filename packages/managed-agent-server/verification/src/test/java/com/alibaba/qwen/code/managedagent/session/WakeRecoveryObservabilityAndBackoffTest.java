@@ -102,6 +102,7 @@ class WakeRecoveryObservabilityAndBackoffTest {
         wake.scan();
 
         verify(store, times(1)).findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any());
+        verify(store, times(1)).suspectBoots();
         assertThat(count(outcomes, "wake:capacity_backoff")).isEqualTo(3);
 
         // Exact cooldown expiry resumes probing and recovers remaining candidates.
@@ -115,6 +116,39 @@ class WakeRecoveryObservabilityAndBackoffTest {
         verify(harness).recoverForWake("t1", "s3");
         assertThat(count(outcomes, "wake:capacity_backoff")).isEqualTo(3);
         assertThat(count(outcomes, "wake:ok")).isEqualTo(2);
+    }
+
+    @Test
+    void queuedWorkerSkipsClaimWhileCapacityBackoffIsArmed() {
+        WakeRecoveryStore store = mock(WakeRecoveryStore.class);
+        HarnessConnector harness = mock(HarnessConnector.class);
+        ChildResultRelayStore records = mock(ChildResultRelayStore.class);
+        when(harness.isAvailable()).thenReturn(true);
+
+        Candidate s1 = stampedCandidate("t1", "s1");
+        Candidate s2 = stampedCandidate("t2", "s2");
+        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any()))
+                .thenReturn(new PendingPage(List.of(s1, s2), null));
+        when(store.claim(any(), anyLong())).thenReturn(true);
+        doThrow(new ManagedAgentException(503, "harness_pool_unavailable", "No owner"))
+                .when(harness).recoverForWake("t1", "s1");
+
+        ManagedAgentProperties properties = properties(4, 16, 4, 1, Duration.ofSeconds(30));
+        MutableClock clock = new MutableClock(300_000L);
+        List<String> outcomes = new CopyOnWriteArrayList<>();
+        CopyOnWriteArrayList<Runnable> queued = new CopyOnWriteArrayList<>();
+        WakeRecovery wake = new WakeRecovery(store, harness, records, properties,
+                task -> queued.add(task), 0, clock);
+        wake.configureMetrics(recordingMetrics(outcomes));
+
+        wake.scan();
+        assertThat(queued).hasSize(2);
+        queued.get(0).run();
+        assertThat(outcomes).contains("wake:capacity_backoff");
+
+        queued.get(1).run();
+        verify(store, never()).claim(eq(s2), anyLong());
+        verify(harness, never()).recoverForWake("t2", "s2");
     }
 
     @Test
@@ -187,7 +221,7 @@ class WakeRecoveryObservabilityAndBackoffTest {
             return null;
         }).when(harness).recoverForWake(anyString(), anyString());
 
-        ManagedAgentProperties properties = properties(2, 4, 4, 1, Duration.ofSeconds(30));
+        ManagedAgentProperties properties = properties(3, 4, 4, 1, Duration.ofSeconds(30));
         MutableClock clock = new MutableClock(200_000L);
         List<String> outcomes = new CopyOnWriteArrayList<>();
         ThreadPoolExecutor pool = new ThreadPoolExecutor(
@@ -406,6 +440,7 @@ class WakeRecoveryObservabilityAndBackoffTest {
             // Second scan while still saturated exits before SQL and records backpressure again.
             wake.scan();
             verify(store, times(1)).findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any());
+            verify(store, times(1)).suspectBoots();
             assertThat(count(outcomes, "wake:backpressure")).isEqualTo(2);
 
             releaseWorker.countDown();
@@ -449,9 +484,12 @@ class WakeRecoveryObservabilityAndBackoffTest {
         Candidate a2 = stampedCandidate("tenant-a", "a2");
         Candidate b1 = stampedCandidate("tenant-b", "b1");
         when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), eq(Set.of()), any(), any()))
-                .thenReturn(new PendingPage(List.of(a1, a2), new WakeCursor(true, 100L, "tenant-a", "a2")));
+                .thenReturn(new PendingPage(List.of(a1, a2), new WakeCursor(true, 100L, "tenant-a", "a2")))
+                .thenReturn(new PendingPage(List.of(), null));
         when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), eq(Set.of("tenant-a")), any(), any()))
                 .thenReturn(new PendingPage(List.of(b1), null));
+        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), eq(Set.of("tenant-a", "tenant-b")),
+                any(), any())).thenReturn(new PendingPage(List.of(), null));
         when(store.claim(any(), anyLong())).thenReturn(true);
 
         CountDownLatch a1Blocked = new CountDownLatch(1);
@@ -479,7 +517,7 @@ class WakeRecoveryObservabilityAndBackoffTest {
             wake.scan();
             assertThat(a1Blocked.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(b1Done.await(5, TimeUnit.SECONDS)).isTrue();
-            assertThat(count(outcomes, "wake:fair_yield")).isEqualTo(1);
+            assertThat(count(outcomes, "wake:fair_yield")).isGreaterThanOrEqualTo(1);
             verify(store).findPendingPage(eq("ws-1"), anyInt(), anySet(), eq(Set.of("tenant-a")), isNull(), any());
             verify(store).claim(eq(b1), anyLong());
 
