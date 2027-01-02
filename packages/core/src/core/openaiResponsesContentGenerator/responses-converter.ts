@@ -28,6 +28,11 @@ import type {
 } from './types.js';
 import type { InputModalities } from '../contentGenerator.js';
 import { markFunctionCallStreamingReady } from '../streaming-tool-call-boundary.js';
+import {
+  markToolCallArgumentsComplete,
+  markToolCallArgumentsIncomplete,
+} from '../incomplete-tool-call-args.js';
+import { hasUnterminatedJsonStructure } from '../tool-call-arguments.js';
 import { sanitizeMimeForPlaceholder } from '../../services/compactionInputSlimming.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { safeJsonParse } from '../../utils/safeJsonParse.js';
@@ -672,6 +677,7 @@ export function convertResponsesEventToGemini(
         // this fallback, sending an empty-args tool call to the model.
         const rawArgs = buf?.args || fc.arguments;
         let args: Record<string, unknown> = {};
+        let argsSource: string | undefined;
         let cleanAuthoritativeArgs = false;
         const parseStrictObject = (
           json: string | undefined,
@@ -694,6 +700,7 @@ export function convertResponsesEventToGemini(
         const strictRaw = parseStrictObject(rawArgs);
         if (strictRaw !== undefined) {
           args = strictRaw;
+          argsSource = rawArgs;
           cleanAuthoritativeArgs = true;
         } else {
           // The accumulated delta buffer can be corrupt, truncated, or a
@@ -709,10 +716,12 @@ export function convertResponsesEventToGemini(
               : undefined;
           if (strictAuthoritative !== undefined) {
             args = strictAuthoritative;
+            argsSource = fc.arguments;
             cleanAuthoritativeArgs = true;
           } else {
             const fallbackSource =
               fc.arguments && fc.arguments !== rawArgs ? fc.arguments : rawArgs;
+            argsSource = fallbackSource;
             const repaired = fallbackSource
               ? safeJsonParse<unknown>(fallbackSource, {})
               : {};
@@ -729,8 +738,21 @@ export function convertResponsesEventToGemini(
           name,
           args,
         };
+        if (cleanAuthoritativeArgs) {
+          markToolCallArgumentsComplete([{ functionCall }]);
+        }
         if (cleanAuthoritativeArgs && id && name) {
           markFunctionCallStreamingReady(functionCall);
+        } else if (
+          !cleanAuthoritativeArgs &&
+          typeof argsSource === 'string' &&
+          argsSource.trim() &&
+          hasUnterminatedJsonStructure(argsSource)
+        ) {
+          // Cut arguments were repaired into shape; keep the per-call
+          // incompleteness fact for the scheduler guards. Complete but
+          // non-strict payloads stay executable.
+          markToolCallArgumentsIncomplete([{ functionCall }]);
         }
         return makeChunkResponse(model, state, [
           {

@@ -2756,6 +2756,30 @@ describe('AnthropicContentGenerator', () => {
       expect(lastFinish(chunks)).toBe(FinishReason.MAX_TOKENS);
     });
 
+    it('marks a strictly parsed empty tool call complete under max_tokens', async () => {
+      const { chunks, error } = await collectEvents(
+        toolStart(0, 'call-structured-empty', 'structured_output'),
+        jsonDelta(0, '{}'),
+        blockStop(0),
+        messageDelta('max_tokens', 100),
+      );
+
+      expect(error).toBeUndefined();
+      const calls = fnCalls(chunks);
+      expect(calls).toEqual([
+        {
+          id: 'call-structured-empty',
+          name: 'structured_output',
+          args: {},
+        },
+      ]);
+      const { toolCallArgumentsWereComplete } = await import(
+        '../incomplete-tool-call-args.js'
+      );
+      expect(toolCallArgumentsWereComplete(calls[0]!)).toBe(true);
+      expect(lastFinish(chunks)).toBe(FinishReason.MAX_TOKENS);
+    });
+
     it('releases a complete tool call when a non-tool block remains open at the stop reason', async () => {
       const { chunks, error } = await collectEvents(
         ...toolBlock(0, 'call-complete', 'read_file', READ_A),

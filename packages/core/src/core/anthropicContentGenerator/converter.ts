@@ -30,6 +30,14 @@ import { createDebugLogger } from '../../utils/debugLogger.js';
 import { normalizeMcpToolName } from '../../utils/tool-name-utils.js';
 import { isResponsesReasoningSignature } from '../../utils/thoughtUtils.js';
 import { trailingReattachPartCount } from '../../services/image-payload-references.js';
+import {
+  markToolCallArgumentsComplete,
+  markToolCallArgumentsIncomplete,
+} from '../incomplete-tool-call-args.js';
+import {
+  hasUnterminatedJsonStructure,
+  parseToolCallArguments,
+} from '../tool-call-arguments.js';
 
 type AnthropicMessageParam = Anthropic.MessageParam;
 // `scope: 'global'` is sent under the `prompt-caching-scope-2026-01-05` beta
@@ -545,13 +553,27 @@ export class AnthropicContentConverter {
           name?: string;
           input?: unknown;
         };
-        parts.push({
-          functionCall: {
-            id: typeof toolUse.id === 'string' ? toolUse.id : undefined,
-            name: typeof toolUse.name === 'string' ? toolUse.name : undefined,
-            args: this.safeInputToArgs(toolUse.input),
-          },
-        });
+        const input = toolUse.input;
+        const functionCall = {
+          id: typeof toolUse.id === 'string' ? toolUse.id : undefined,
+          name: typeof toolUse.name === 'string' ? toolUse.name : undefined,
+          args: this.safeInputToArgs(input),
+        };
+        if (
+          (typeof input === 'object' &&
+            input !== null &&
+            !Array.isArray(input)) ||
+          (typeof input === 'string' && parseToolCallArguments(input).ok)
+        ) {
+          markToolCallArgumentsComplete([{ functionCall }]);
+        } else if (
+          typeof input === 'string' &&
+          hasUnterminatedJsonStructure(input)
+        ) {
+          // Repaired input must retain the truncation fact for scheduler guards.
+          markToolCallArgumentsIncomplete([{ functionCall }]);
+        }
+        parts.push({ functionCall });
       } else if (blockType === 'thinking') {
         const thinking =
           typeof (block as { thinking?: string }).thinking === 'string'

@@ -62,7 +62,10 @@ import type {
   GoalTurnPermit,
 } from '../goals/goal-protocol.js';
 import { getProviderToolCallId } from './toolCallIdUtils.js';
-import { toolCallArgumentsWereIncomplete } from './incomplete-tool-call-args.js';
+import {
+  toolCallArgumentsWereComplete,
+  toolCallArgumentsWereIncomplete,
+} from './incomplete-tool-call-args.js';
 import { isFunctionCallStreamingReady } from './streaming-tool-call-boundary.js';
 import {
   getToolCallPreparations,
@@ -254,6 +257,13 @@ export interface ToolCallRequestInfo {
    * distinction. See `incomplete-tool-call-args.ts`.
    */
   hadIncompleteArguments?: boolean;
+  /**
+   * Set to true when this call's arguments arrived as a complete, strictly
+   * parsed JSON object (including `{}`), as observed per call by a provider
+   * converter. Distinguishes a complete empty payload from an empty buffer cut
+   * off by MAX_TOKENS on providers that cannot report the per-call fact.
+   */
+  hadCompleteArguments?: boolean;
   /**
    * True when this tool call arrived from an authoritative per-call stream
    * completion boundary (e.g. OpenAI Responses `response.output_item.done`)
@@ -1166,9 +1176,10 @@ export class Turn {
       response_id: this.currentResponseId,
       ...(toolCallArgumentsWereIncomplete(fnCall)
         ? { hadIncompleteArguments: true }
-        : isFunctionCallStreamingReady(fnCall)
-          ? { streamingReady: true }
+        : toolCallArgumentsWereComplete(fnCall)
+          ? { hadCompleteArguments: true }
           : {}),
+      ...(isFunctionCallStreamingReady(fnCall) ? { streamingReady: true } : {}),
       ...(this.goalContext ? { goalContext: { ...this.goalContext } } : {}),
     };
 

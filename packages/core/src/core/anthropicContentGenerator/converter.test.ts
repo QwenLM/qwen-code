@@ -29,6 +29,10 @@ import {
 import { getGenAiUsageProvenance } from '../../telemetry/gen-ai-usage.js';
 import { appendAutoMemoryContext } from '../../memory/request-context.js';
 import {
+  toolCallArgumentsWereComplete,
+  toolCallArgumentsWereIncomplete,
+} from '../incomplete-tool-call-args.js';
+import {
   content,
   fnCall,
   fnResponse,
@@ -1738,6 +1742,42 @@ describe('AnthropicContentConverter', () => {
 
       const parts = response.candidates?.[0]?.content?.parts || [];
       expect(parts).toEqual([fnCall('tool', { x: 1 }, 't1')]);
+    });
+
+    it('marks parsed empty tool_use input complete under max_tokens', () => {
+      const response = respond({
+        stop_reason: 'max_tokens',
+        content: [
+          {
+            type: 'tool_use',
+            id: 't1',
+            name: 'structured_output',
+            input: {},
+          },
+        ],
+      });
+
+      const call = response.functionCalls?.[0];
+      expect(call?.args).toEqual({});
+      expect(toolCallArgumentsWereComplete(call!)).toBe(true);
+    });
+
+    it('marks malformed string tool_use input incomplete', () => {
+      const response = respond({
+        stop_reason: 'max_tokens',
+        content: [
+          {
+            type: 'tool_use',
+            id: 't1',
+            name: 'structured_output',
+            input: '{"summary":',
+          },
+        ],
+      });
+
+      const call = response.functionCalls?.[0];
+      expect(toolCallArgumentsWereComplete(call!)).toBe(false);
+      expect(toolCallArgumentsWereIncomplete(call!)).toBe(true);
     });
 
     it('surfaces a refusal stop-details category', () => {

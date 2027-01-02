@@ -177,8 +177,8 @@ describe('ContentGenerationPipeline + real converter: truncation override settle
       (part) => part.functionCall,
     )?.functionCall;
     expect(fnCall?.name).toBe('write_file');
-    // MAX_TOKENS already sets wasOutputTruncated downstream, so the guard is
-    // armed without the marker; the marker is the disproof path's key.
-    expect(toolCallArgumentsWereIncomplete(fnCall!)).toBe(false);
+    // The per-call marker records that this call's arguments were cut; it is
+    // what lets a complete sibling survive a MAX_TOKENS response (#22407).
+    expect(toolCallArgumentsWereIncomplete(fnCall!)).toBe(true);
   });
 });

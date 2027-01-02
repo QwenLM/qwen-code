@@ -104,7 +104,10 @@ import type {
 } from '@google/genai';
 import { LlmChat } from '../../core/llm-chat.js';
 import { StalledToolError } from '../../core/stalled-tool-guard.js';
-import { toolCallArgumentsWereIncomplete } from '../../core/incomplete-tool-call-args.js';
+import {
+  toolCallArgumentsWereComplete,
+  toolCallArgumentsWereIncomplete,
+} from '../../core/incomplete-tool-call-args.js';
 import { isFunctionCallStreamingReady } from '../../core/streaming-tool-call-boundary.js';
 import { assembleSystemPrompt } from '../../core/prompts.js';
 import { getProviderToolCallId } from '../../core/toolCallIdUtils.js';
@@ -434,6 +437,12 @@ async function* withAgentRequests(
         },
       );
       if (request) {
+        if (
+          event.value.hadCompleteArguments &&
+          !request.hadIncompleteArguments
+        ) {
+          request.hadCompleteArguments = true;
+        }
         if (event.value.streamingReady && !request.hadIncompleteArguments) {
           request.streamingReady = true;
         }
@@ -3267,9 +3276,13 @@ export class AgentCore {
       // output token limit was what cut them (QwenLM/qwen-code#12970).
       ...(toolCallArgumentsWereIncomplete(fc)
         ? { hadIncompleteArguments: true }
-        : isFunctionCallStreamingReady(fc)
-          ? { streamingReady: true }
+        : toolCallArgumentsWereComplete(fc)
+          ? { hadCompleteArguments: true }
           : {}),
+      ...(isFunctionCallStreamingReady(fc) &&
+      !toolCallArgumentsWereIncomplete(fc)
+        ? { streamingReady: true }
+        : {}),
       ...(toolName === ToolNames.EXEC &&
       this.runtimeContext.getToolMode?.() === ToolMode.CodeModeOnly
         ? {

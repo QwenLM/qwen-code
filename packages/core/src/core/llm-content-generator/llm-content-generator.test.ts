@@ -17,7 +17,13 @@ import {
 } from '../stream-guards.js';
 import { observeRequestDispatch } from '../loggingContentGenerator/request-dispatch.js';
 import { GoogleGenAI } from '@google/genai';
-import type { Content, GenerateContentConfig, Part } from '@google/genai';
+import type {
+  Content,
+  GenerateContentConfig,
+  GenerateContentResponse,
+  Part,
+} from '@google/genai';
+import { toolCallArgumentsWereComplete } from '../incomplete-tool-call-args.js';
 import type { Config } from '../../config/config.js';
 import type { AuthType, ContentGeneratorConfig } from '../contentGenerator.js';
 import {
@@ -357,6 +363,81 @@ describe('LlmContentGenerator', () => {
       expectedResponse,
     );
     expect(response).toBe(expectedResponse);
+  });
+
+  it('marks parsed native function calls complete in non-streaming responses', async () => {
+    const functionCall = {
+      id: 'call-structured-empty',
+      name: 'structured_output',
+      args: {},
+    };
+    const response = {
+      candidates: [
+        {
+          content: { parts: [{ functionCall }], role: 'model' },
+          finishReason: 'MAX_TOKENS',
+        },
+      ],
+    } as unknown as GenerateContentResponse;
+    mockGoogleGenAI.models.generateContent.mockResolvedValue(response);
+
+    const got = await generator.generateContent(flashReq(), 'prompt-id');
+
+    expect(toolCallArgumentsWereComplete(functionCall)).toBe(true);
+    const gotCall = got.candidates?.[0]?.content?.parts?.[0]?.functionCall;
+    expect(gotCall && toolCallArgumentsWereComplete(gotCall)).toBe(true);
+  });
+
+  it('marks parsed native function calls complete in streamed chunks', async () => {
+    const functionCall = {
+      id: 'call-structured-empty',
+      name: 'structured_output',
+      args: {},
+    };
+    const chunk = {
+      candidates: [
+        {
+          content: { parts: [{ functionCall }], role: 'model' },
+          finishReason: 'MAX_TOKENS',
+        },
+      ],
+    } as unknown as GenerateContentResponse;
+    mockGoogleGenAI.models.generateContentStream.mockResolvedValue(
+      streamOf(chunk),
+    );
+
+    const stream = await generator.generateContentStream(
+      flashReq(),
+      'prompt-id',
+    );
+    const first = await stream.next();
+
+    const streamCall =
+      first.value?.candidates?.[0]?.content?.parts?.[0]?.functionCall;
+    expect(streamCall && toolCallArgumentsWereComplete(streamCall)).toBe(true);
+  });
+
+  it('does not mark partial function-call arguments complete', async () => {
+    const functionCall = {
+      id: 'call-partial',
+      name: 'structured_output',
+      args: {},
+      partialArgs: [{ jsonPath: '$.summary', stringValue: 'x' }],
+      willContinue: true,
+    };
+    const response = {
+      candidates: [
+        {
+          content: { parts: [{ functionCall }], role: 'model' },
+          finishReason: 'MAX_TOKENS',
+        },
+      ],
+    } as unknown as GenerateContentResponse;
+    mockGoogleGenAI.models.generateContent.mockResolvedValue(response);
+
+    await generator.generateContent(flashReq(), 'prompt-id');
+
+    expect(toolCallArgumentsWereComplete(functionCall)).toBe(false);
   });
 
   it('adds the current session ID to Routify Gemini requests', async () => {

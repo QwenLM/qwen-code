@@ -41,7 +41,6 @@ import {
   QWEN4_NON_THINKING_OUTPUT_CAP,
   reconcileMaxTokens,
 } from '../tokenLimits.js';
-import { markToolCallArgumentsIncomplete } from '../incomplete-tool-call-args.js';
 import {
   getGptReasoningCapabilities,
   isPositiveReasoningBudget,
@@ -1533,9 +1532,8 @@ export class ContentGenerationPipeline {
       candidate.finishReason = parked.finishReason;
       // Same withdrawal as the converter's immediate `disproved` branch, only
       // decided here because the usage totals arrived after the finish chunk.
-      // The arguments were unterminated — that is why an override was parked
-      // at all — so the guard has to stay armed through the downgrade.
-      markToolCallArgumentsIncomplete(candidate.content?.parts);
+      // The converter already marked each call whose arguments arrived
+      // unterminated, so the downgrade leaves those per-call markers intact.
     }
     debugLogger.debug('Settled a parked truncation override', {
       candidatesTokenCount:

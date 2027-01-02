@@ -20,7 +20,9 @@ import {
   reserveModelToolCallId,
 } from './toolCallIdUtils.js';
 import {
+  markToolCallArgumentsComplete,
   markToolCallArgumentsIncomplete,
+  toolCallArgumentsWereComplete,
   toolCallArgumentsWereIncomplete,
 } from './incomplete-tool-call-args.js';
 
@@ -141,6 +143,35 @@ describe('toolCallIdUtils', () => {
       false,
     );
     // Still invisible to enumeration, so it cannot leak into history or a log.
+    expect(Object.keys(normalized[0]!.functionCall!)).toEqual([
+      'id',
+      'name',
+      'args',
+    ]);
+  });
+
+  it('carries the complete-arguments marker across normalization', () => {
+    const parts: Part[] = [
+      { functionCall: { id: 'call-1', name: 'structured_output', args: {} } },
+      { functionCall: { name: 'read_file', args: {} } },
+    ];
+    markToolCallArgumentsComplete([parts[0]!]);
+
+    const normalized = normalizeModelToolCallIds(
+      parts,
+      new Set<string>(),
+      new Set<string>(),
+    );
+
+    expect(toolCallArgumentsWereComplete(normalized[0]!.functionCall!)).toBe(
+      true,
+    );
+    expect(toolCallArgumentsWereComplete(normalized[1]!.functionCall!)).toBe(
+      false,
+    );
+    expect(toolCallArgumentsWereIncomplete(normalized[0]!.functionCall!)).toBe(
+      false,
+    );
     expect(Object.keys(normalized[0]!.functionCall!)).toEqual([
       'id',
       'name',

@@ -6,6 +6,7 @@
 
 import { safeJsonParse } from '../../utils/safeJsonParse.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
+import { ToolNames, canonicalToolName } from '../../tools/tool-names.js';
 import { parseToolCallArguments } from '../tool-call-arguments.js';
 
 const debugLogger = createDebugLogger('STREAMING_TOOL_CALL_PARSER');
@@ -449,6 +450,30 @@ export class StreamingToolCallParser {
       if (!parseToolCallArguments(buffer).ok) return true;
     }
     return false;
+  }
+
+  /**
+   * True when this call's buffered arguments arrived structurally incomplete
+   * (unclosed brackets or string), or when a structured_output payload never
+   * started under truncation. Complete-but-repairable payloads such as a
+   * trailing comma are repaired on completion and stay eligible to execute.
+   */
+  areToolCallArgumentsIncomplete(
+    index: number,
+    structuredOutputTruncated = false,
+  ): boolean {
+    const buffer = this.buffers.get(index);
+    if (!buffer?.trim()) {
+      const name = this.toolCallMeta.get(index)?.name;
+      return (
+        structuredOutputTruncated &&
+        name !== undefined &&
+        canonicalToolName(name) === ToolNames.STRUCTURED_OUTPUT
+      );
+    }
+    const depth = this.depths.get(index) ?? 0;
+    const inString = this.inStrings.get(index) === true;
+    return depth > 0 || inString;
   }
 
   /**
