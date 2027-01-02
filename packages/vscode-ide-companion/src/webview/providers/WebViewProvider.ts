@@ -16,6 +16,7 @@ import { ConversationStore } from '../../services/conversationStore.js';
 import type { AvailableCommand, ModelInfo } from '@agentclientprotocol/sdk';
 import { PanelManager, getLocalResourceRoots } from './PanelManager.js';
 import { MessageHandler } from './MessageHandler.js';
+import type { AccountInfoResult } from '../handlers/AuthMessageHandler.js';
 import { WebViewContent } from './WebViewContent.js';
 import { getFileName } from '../utils/webviewUtils.js';
 import { truncatePanelTitle } from '../utils/panelTitleUtils.js';
@@ -34,12 +35,14 @@ import {
   clearPersistedAuth,
 } from '../../services/settingsWriter.js';
 import {
+  AuthType,
   buildInstallPlan,
   getModelsForProviderProtocol,
   type ProviderProtocolConfig,
   parseInsightMessage,
   type ModelProvidersConfig,
 } from '@qwen-code/qwen-code-core';
+import { AUTH_ENV_MAPPINGS } from '@qwen-code/qwen-code-core/models/constants.js';
 import { isLogLevel, logger } from '../../utils/logger.js';
 import {
   QwenDaemonProcess,
@@ -134,6 +137,92 @@ function webShellSessionStateKey(workspaceCwd: string): string {
   return `${WEB_SHELL_SESSION_STATE_PREFIX}${workspaceCwd}`;
 }
 
+function decodePercentSequencesOnce(value: string): string {
+  return value.replace(/(?:%[0-9a-fA-F]{2})+/g, (segment) => {
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return segment;
+    }
+  });
+}
+
+function isPublicAccountBaseUrlPath(pathname: string): boolean {
+  let decoded = pathname;
+  for (let pass = 0; pass < 16; pass += 1) {
+    if (
+      /:\/\//.test(decoded) ||
+      decoded.includes('\\') ||
+      /\/\/[^/]*:[^/]*@/.test(decoded)
+    ) {
+      return false;
+    }
+    const next = decodePercentSequencesOnce(decoded);
+    if (next === decoded) {
+      return true;
+    }
+    decoded = next;
+  }
+  return false;
+}
+
+function hasNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function sanitizeAccountBaseUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || !/^https?:\/\//i.test(trimmed) || trimmed.includes('\\')) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (!isPublicAccountBaseUrlPath(parsed.pathname)) {
+      return null;
+    }
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    const sanitized = parsed.toString();
+    return !trimmed.endsWith('/') && sanitized.endsWith('/')
+      ? sanitized.slice(0, -1)
+      : sanitized;
+  } catch {
+    return null;
+  }
+}
+
+function resolveAuthEnvFallback(
+  authType: string | null,
+  settingsEnv?: Record<string, unknown>,
+): { envKey: string | null; baseUrl: string | null } {
+  if (!authType || !Object.hasOwn(AUTH_ENV_MAPPINGS, authType)) {
+    return { envKey: null, baseUrl: null };
+  }
+  const mapping = AUTH_ENV_MAPPINGS[authType as keyof typeof AUTH_ENV_MAPPINGS];
+  const readEnv = (key: string): string | undefined => {
+    const fromSettings = settingsEnv?.[key];
+    if (typeof fromSettings === 'string' && fromSettings.trim()) {
+      return fromSettings.trim();
+    }
+    const fromProcess = process.env[key];
+    return typeof fromProcess === 'string' && fromProcess.trim()
+      ? fromProcess.trim()
+      : undefined;
+  };
+  const envKey =
+    mapping.apiKey.find((key) => readEnv(key) !== undefined) ?? null;
+  const rawBaseUrl = mapping.baseUrl
+    .map((key) => readEnv(key))
+    .find((value) => value !== undefined);
+  return {
+    envKey,
+    baseUrl: sanitizeAccountBaseUrl(rawBaseUrl),
+  };
+}
+
 export class WebViewProvider {
   private panelManager: PanelManager;
   private messageHandler: MessageHandler;
@@ -156,6 +245,7 @@ export class WebViewProvider {
   private readonly subscriptionRuntimeWaiters = new Set<
     (error?: Error) => void
   >();
+  private subscriptionRuntimeFailure: Error | null = null;
   /** Daemon subscriptions held by the most recent successful bootstrap. */
   private daemonListenerHandles: QwenDaemonListenerHandle[] = [];
   /**
@@ -190,8 +280,6 @@ export class WebViewProvider {
    * a new editor tab.
    */
   private isViewHost = false;
-  /** Guards against concurrent auth-restore / connection init */
-  private initializationPromise: Promise<void> | null = null;
   private isReconnecting = false;
   /** Timer for the deferred auto-auth launch inside doInitializeAgentConnection */
   private autoAuthTimer: ReturnType<typeof setTimeout> | null = null;
@@ -236,14 +324,18 @@ export class WebViewProvider {
       this.handleSubscriptionAuth(action),
     );
 
-    // Set auth interactive handler — interactive auth flow (QuickPick → InputBox → write settings → reconnect)
+    this.messageHandler.setAccountInfoHandler(() =>
+      this.handleGetAccountInfo(),
+    );
+
+    // Set auth interactive handler — interactive auth flow (QuickPick → InputBox → write settings → daemon reload)
     this.messageHandler.setAuthInteractiveHandler(
       async (providerConfig, inputs) => {
         await this.handleAuthInteractive(providerConfig, inputs);
       },
     );
 
-    // Watch for auth-related VSCode settings changes — auto-sync and reconnect.
+    // Watch for auth-related VSCode settings changes — auto-sync and reload daemon.
     // The isSyncingToVSCode guard prevents a loop when we programmatically populate VSCode settings.
     const configChangeDisposable = vscode.workspace.onDidChangeConfiguration(
       async (e) => {
@@ -256,24 +348,23 @@ export class WebViewProvider {
             '[WebViewProvider] Auth-related qwen-code settings changed by user, syncing...',
           );
           const synced = await this.syncVSCodeSettingsToQwenConfig();
-          if (synced && this.agentInitialized) {
-            // Settings changed and we have an active connection — reconnect
-            try {
-              this.agentManager.disconnect();
-              this.agentInitialized = false;
-              await new Promise((resolve) => setTimeout(resolve, 300));
-              await this.doInitializeAgentConnection({
-                autoAuthenticate: false,
-              });
-            } catch (e) {
-              logger.error(
-                '[WebViewProvider] Reconnect after settings change failed:',
-                e,
-              );
+          if (synced) {
+            const owner = this.subscriptionRuntime;
+            if (owner) {
+              try {
+                await this.reloadDaemonWorkspace(owner);
+                if (this.isSameDaemonRuntime(owner)) {
+                  await this.refreshDaemonAuthState(owner);
+                }
+              } catch (err) {
+                logger.error(
+                  '[WebViewProvider] Daemon reload after settings change failed:',
+                  err,
+                );
+              }
             }
           } else if (
-            !synced &&
-            this.agentInitialized &&
+            (this.subscriptionRuntime || this.authState === true) &&
             e.affectsConfiguration('qwen-code.apiKey')
           ) {
             // Only de-auth when qwen-code.apiKey itself was cleared.
@@ -288,8 +379,17 @@ export class WebViewProvider {
                 '[WebViewProvider] apiKey cleared — de-authenticating and clearing persisted credentials',
               );
               clearPersistedAuth();
-              this.agentManager.disconnect();
-              this.agentInitialized = false;
+              const owner = this.subscriptionRuntime;
+              if (owner) {
+                try {
+                  await this.reloadDaemonWorkspace(owner);
+                } catch (err) {
+                  logger.warn(
+                    '[WebViewProvider] Daemon reload after clearing apiKey failed:',
+                    err,
+                  );
+                }
+              }
               this.authState = false;
               this.sendMessageToWebView({
                 type: 'authState',
@@ -624,6 +724,7 @@ export class WebViewProvider {
 
     // Store reference so sendMessageToWebView can reach it
     this.attachedWebview = webview;
+    this.subscriptionRuntimeFailure = null;
     // Mark this provider as a view host.
     this.isViewHost = true;
 
@@ -717,14 +818,10 @@ export class WebViewProvider {
       });
     }
 
-    // Re-check authentication when the view becomes visible in case the
-    // initial connection was never established.
     webviewView.onDidChangeVisibility(() => {
       if (webviewView.visible) {
         this.dotState = null;
-      }
-      if (webviewView.visible && !this.agentInitialized) {
-        void this.attemptAuthStateRestoration();
+        void this.syncQwenConfigToVSCodeSettings();
       }
     });
 
@@ -741,7 +838,7 @@ export class WebViewProvider {
       this.disposables.forEach((d) => d.dispose());
     });
 
-    await this.attemptAuthStateRestoration();
+    await this.syncQwenConfigToVSCodeSettings();
   }
 
   async show(): Promise<void> {
@@ -756,6 +853,7 @@ export class WebViewProvider {
 
     // Create new panel — reset stale dot state from a previous sidebar interaction.
     this.dotState = null;
+    this.subscriptionRuntimeFailure = null;
 
     // Create new panel
     const isNewPanel = await this.panelManager.createPanel();
@@ -917,11 +1015,11 @@ export class WebViewProvider {
       });
     }
 
-    await this.attemptAuthStateRestoration();
+    await this.syncQwenConfigToVSCodeSettings();
   }
 
   /**
-   * Launch the interactive auth flow (QuickPick → InputBox → write settings → reconnect).
+   * Launch the interactive auth flow (QuickPick → InputBox → write settings → daemon reload).
    * Guards against concurrent launches: if auto-auth was scheduled by
    * doInitializeAgentConnection's deferred timeout, it is cancelled first.
    */
@@ -950,8 +1048,371 @@ export class WebViewProvider {
   }
 
   private settleSubscriptionRuntime(error?: Error): void {
-    for (const complete of [...this.subscriptionRuntimeWaiters])
+    this.subscriptionRuntimeFailure = error ?? null;
+    for (const complete of [...this.subscriptionRuntimeWaiters]) {
       complete(error);
+    }
+  }
+
+  private async waitForSubscriptionRuntime(): Promise<
+    NonNullable<WebViewProvider['subscriptionRuntime']>
+  > {
+    if (this.subscriptionRuntime) {
+      return this.subscriptionRuntime;
+    }
+    if (this.subscriptionRuntimeFailure) {
+      throw this.subscriptionRuntimeFailure;
+    }
+    await new Promise<void>((resolve, reject) => {
+      const complete = (error?: Error) => {
+        clearTimeout(timeout);
+        this.subscriptionRuntimeWaiters.delete(complete);
+        if (error) reject(error);
+        else resolve();
+      };
+      const timeout = setTimeout(
+        () =>
+          complete(
+            new Error(
+              'Qwen Code did not finish starting. Reload the window and retry.',
+            ),
+          ),
+        30000,
+      );
+      this.subscriptionRuntimeWaiters.add(complete);
+    });
+    if (!this.subscriptionRuntime) {
+      throw new Error(
+        'Qwen Code did not finish starting. Reload the window and retry.',
+      );
+    }
+    return this.subscriptionRuntime;
+  }
+
+  private async probeDaemonAuthState(
+    owner: NonNullable<WebViewProvider['subscriptionRuntime']>,
+  ): Promise<boolean> {
+    const status = await owner.client
+      .workspaceByCwd(owner.workspaceCwd)
+      .workspaceProviders();
+    if (!status.initialized || !status.current?.authType) {
+      return false;
+    }
+    if (status.current.authType === 'qwen-subscription') {
+      const subscription = await owner.client.getSubscriptionConfig();
+      return Boolean(subscription.enabled && subscription.signedIn);
+    }
+    return true;
+  }
+
+  private async reloadDaemonWorkspace(
+    owner: NonNullable<WebViewProvider['subscriptionRuntime']>,
+  ): Promise<void> {
+    const result = await owner.client
+      .workspaceByCwd(owner.workspaceCwd)
+      .reload();
+    if (result.runtimeEnvironmentApplied === false) {
+      throw new Error('Daemon failed to apply updated environment settings.');
+    }
+    if (result.childError && result.childError !== 'ACP child not running') {
+      throw new Error(`Daemon reload failed: ${result.childError}`);
+    }
+  }
+
+  private isSameDaemonRuntime(
+    owner: NonNullable<WebViewProvider['subscriptionRuntime']>,
+  ): boolean {
+    return (
+      this.subscriptionRuntime?.client === owner.client &&
+      this.subscriptionRuntime?.workspaceCwd === owner.workspaceCwd
+    );
+  }
+
+  private async refreshDaemonAuthState(
+    owner: NonNullable<WebViewProvider['subscriptionRuntime']>,
+    targetWebview?: vscode.Webview,
+  ): Promise<boolean | null> {
+    try {
+      const authenticated = await this.probeDaemonAuthState(owner);
+      if (!this.isSameDaemonRuntime(owner)) {
+        return null;
+      }
+      this.authState = authenticated;
+      const message = {
+        type: 'authState',
+        data: { authenticated },
+      };
+      if (targetWebview) {
+        await targetWebview.postMessage(message);
+      } else {
+        this.sendMessageToWebView(message);
+      }
+      return authenticated;
+    } catch (error) {
+      logger.warn(
+        '[WebViewProvider] Failed to query daemon auth status:',
+        error,
+      );
+      if (targetWebview && this.isSameDaemonRuntime(owner)) {
+        await this.replayAuthState(targetWebview);
+      }
+      return null;
+    }
+  }
+
+  private readFallbackAccountInfo(): {
+    account: AccountInfoResult;
+    hasConfiguredBaseUrl: boolean;
+  } {
+    const raw = snapshotSettingsForRollback();
+    if (!raw) {
+      return {
+        account: { authType: null, baseUrl: null, envKey: null, modelId: null },
+        hasConfiguredBaseUrl: false,
+      };
+    }
+    const resolved = resolveProviderSettings(raw);
+    const security = resolved['security'] as
+      | { auth?: { selectedType?: unknown; baseUrl?: unknown } }
+      | undefined;
+    const model = resolved['model'] as
+      | { name?: unknown; baseUrl?: unknown }
+      | undefined;
+    const authType =
+      typeof security?.auth?.selectedType === 'string' &&
+      security.auth.selectedType.trim()
+        ? security.auth.selectedType.trim()
+        : null;
+    const modelId =
+      typeof model?.name === 'string' && model.name.trim()
+        ? model.name.trim()
+        : null;
+    const persistedBaseUrl =
+      typeof model?.baseUrl === 'string' && model.baseUrl.trim()
+        ? model.baseUrl.trim()
+        : typeof security?.auth?.baseUrl === 'string' &&
+            security.auth.baseUrl.trim()
+          ? security.auth.baseUrl.trim()
+          : null;
+
+    let matchedModel: { baseUrl?: unknown; envKey?: unknown } | undefined;
+    if (authType && (Object.values(AuthType) as string[]).includes(authType)) {
+      const allModels = getModelsForProviderProtocol(
+        resolved['modelProviders'] as ModelProvidersConfig | undefined,
+        authType as AuthType,
+        resolved['providerProtocol'] as ProviderProtocolConfig | undefined,
+      );
+      const wireMatched =
+        authType === AuthType.USE_OPENAI_RESPONSES
+          ? allModels.filter((entry) => entry.wireApi === 'responses')
+          : authType === AuthType.USE_OPENAI
+            ? allModels.filter((entry) => entry.wireApi !== 'responses')
+            : allModels;
+      const models = wireMatched.length > 0 ? wireMatched : allModels;
+      matchedModel =
+        (modelId && persistedBaseUrl
+          ? models.find(
+              (entry) =>
+                entry.id === modelId && entry.baseUrl === persistedBaseUrl,
+            )
+          : undefined) ??
+        (modelId ? models.find((entry) => entry.id === modelId) : undefined) ??
+        models[0];
+    }
+
+    const envFallback = resolveAuthEnvFallback(
+      authType,
+      resolved['env'] as Record<string, unknown> | undefined,
+    );
+    const rawConfiguredBaseUrl = matchedModel?.baseUrl ?? persistedBaseUrl;
+    const hasConfiguredBaseUrl = hasNonEmptyString(rawConfiguredBaseUrl);
+
+    return {
+      account: {
+        authType,
+        baseUrl: hasConfiguredBaseUrl
+          ? sanitizeAccountBaseUrl(rawConfiguredBaseUrl)
+          : envFallback.baseUrl,
+        envKey:
+          (typeof matchedModel?.envKey === 'string' &&
+          matchedModel.envKey.trim()
+            ? matchedModel.envKey.trim()
+            : null) ?? envFallback.envKey,
+        modelId,
+      },
+      hasConfiguredBaseUrl,
+    };
+  }
+
+  private async handleGetAccountInfo(): Promise<AccountInfoResult> {
+    const owner = this.subscriptionRuntime;
+    if (!owner) {
+      const { account: fallback } = this.readFallbackAccountInfo();
+      if (fallback.authType || fallback.modelId) {
+        return fallback;
+      }
+      throw new Error('Qwen Code is still starting. Try again in a moment.');
+    }
+
+    const providersStatus = await owner.client
+      .workspaceByCwd(owner.workspaceCwd)
+      .workspaceProviders();
+    if (!this.isSameDaemonRuntime(owner)) {
+      throw new Error('Workspace changed. Please run /account again.');
+    }
+
+    let sessionAuthType: string | undefined;
+    let sessionModelId: string | undefined;
+    if (owner.sessionId) {
+      try {
+        const context = await owner.client.sessionContext(
+          owner.sessionId,
+          this.daemonClientId,
+        );
+        if (!this.isSameDaemonRuntime(owner)) {
+          throw new Error('Workspace changed. Please run /account again.');
+        }
+        const metaAuthType = context.state._meta?.['authType'];
+        if (typeof metaAuthType === 'string' && metaAuthType.trim()) {
+          sessionAuthType = metaAuthType.trim();
+        }
+        const modelsState = context.state.models as
+          | { currentModelId?: unknown }
+          | undefined;
+        if (
+          typeof modelsState?.currentModelId === 'string' &&
+          modelsState.currentModelId.trim()
+        ) {
+          sessionModelId = modelsState.currentModelId.trim();
+        }
+      } catch (error) {
+        if (!this.isSameDaemonRuntime(owner)) {
+          throw error;
+        }
+        logger.warn(
+          '[WebViewProvider] sessionContext lookup failed during getAccountInfo:',
+          error,
+        );
+      }
+    }
+
+    const targetModelId = sessionModelId ?? providersStatus.current?.modelId;
+    let matchedProviderAuthType: string | undefined;
+    let matchedModel:
+      | (typeof providersStatus.providers)[number]['models'][number]
+      | undefined;
+
+    if (targetModelId) {
+      for (const provider of providersStatus.providers) {
+        const exact = provider.models.find(
+          (entry) => entry.modelId === targetModelId,
+        );
+        if (exact) {
+          matchedProviderAuthType = provider.authType;
+          matchedModel = exact;
+          break;
+        }
+      }
+      if (!matchedModel) {
+        for (const provider of providersStatus.providers) {
+          if (sessionAuthType && provider.authType !== sessionAuthType) {
+            continue;
+          }
+          const byBaseId = provider.models.find(
+            (entry) => entry.baseModelId === targetModelId,
+          );
+          if (byBaseId) {
+            matchedProviderAuthType = provider.authType;
+            matchedModel = byBaseId;
+            break;
+          }
+        }
+      }
+    }
+
+    if (!matchedModel && !sessionModelId) {
+      for (const provider of providersStatus.providers) {
+        if (sessionAuthType && provider.authType !== sessionAuthType) {
+          continue;
+        }
+        const found = provider.models.find((entry) => entry.isCurrent);
+        if (found) {
+          matchedProviderAuthType = provider.authType;
+          matchedModel = found;
+          break;
+        }
+      }
+    }
+
+    const stripAuthSuffix = (value: string | undefined): string | null => {
+      if (!value) return null;
+      const trimmed = value.trim();
+      if (!trimmed) return null;
+      return trimmed.replace(/\([^()]+\)$/, '');
+    };
+
+    let authType =
+      sessionAuthType ??
+      matchedProviderAuthType ??
+      providersStatus.current?.authType ??
+      null;
+    let modelId =
+      matchedModel?.baseModelId ?? stripAuthSuffix(targetModelId) ?? null;
+    const currentMatchesTarget =
+      (!sessionAuthType ||
+        !providersStatus.current?.authType ||
+        providersStatus.current.authType === sessionAuthType) &&
+      (!sessionModelId ||
+        !providersStatus.current?.modelId ||
+        sessionModelId === providersStatus.current.modelId ||
+        stripAuthSuffix(sessionModelId) ===
+          stripAuthSuffix(providersStatus.current.modelId));
+    const rawDaemonBaseUrl =
+      matchedModel?.baseUrl ??
+      (currentMatchesTarget ? providersStatus.current?.baseUrl : undefined);
+    let hasConfiguredBaseUrl = hasNonEmptyString(rawDaemonBaseUrl);
+    let baseUrl = sanitizeAccountBaseUrl(rawDaemonBaseUrl) ?? null;
+    let envKey =
+      typeof matchedModel?.envKey === 'string' && matchedModel.envKey.trim()
+        ? matchedModel.envKey.trim()
+        : null;
+
+    if (
+      !authType ||
+      !modelId ||
+      (!baseUrl && !hasConfiguredBaseUrl) ||
+      !envKey
+    ) {
+      const {
+        account: fallback,
+        hasConfiguredBaseUrl: fallbackHasConfiguredBaseUrl,
+      } = this.readFallbackAccountInfo();
+      const sameAuth =
+        !authType || !fallback.authType || fallback.authType === authType;
+      authType ??= fallback.authType;
+      if (sameAuth) {
+        modelId ??= fallback.modelId;
+        const sameModel =
+          !modelId || !fallback.modelId || fallback.modelId === modelId;
+        if (sameModel) {
+          if (!hasConfiguredBaseUrl) {
+            baseUrl ??= fallback.baseUrl;
+            hasConfiguredBaseUrl = fallbackHasConfiguredBaseUrl;
+          }
+          envKey ??= fallback.envKey;
+        }
+      }
+    }
+
+    if (authType && ((!baseUrl && !hasConfiguredBaseUrl) || !envKey)) {
+      const envFallback = resolveAuthEnvFallback(authType);
+      if (!hasConfiguredBaseUrl) {
+        baseUrl ??= envFallback.baseUrl;
+      }
+      envKey ??= envFallback.envKey;
+    }
+
+    return { authType, baseUrl, envKey, modelId };
   }
 
   async startSubscriptionAction(action: 'logout' | 'upgrade'): Promise<void> {
@@ -960,24 +1421,7 @@ export class WebViewProvider {
       this.autoAuthTimer = null;
     }
     if (!this.subscriptionRuntime) {
-      await new Promise<void>((resolve, reject) => {
-        const complete = (error?: Error) => {
-          clearTimeout(timeout);
-          this.subscriptionRuntimeWaiters.delete(complete);
-          if (error) reject(error);
-          else resolve();
-        };
-        const timeout = setTimeout(
-          () =>
-            complete(
-              new Error(
-                'Qwen Code did not finish starting. Reload the window and retry.',
-              ),
-            ),
-          30000,
-        );
-        this.subscriptionRuntimeWaiters.add(complete);
-      });
+      await this.waitForSubscriptionRuntime();
     }
     await this.handleSubscriptionAuth(action);
   }
@@ -1170,42 +1614,8 @@ export class WebViewProvider {
   }
 
   /**
-   * Attempt to restore authentication state and initialize connection.
-   * On startup, sync ~/.qwen/settings.json → VSCode settings so the Settings UI
-   * reflects existing non-secret CLI config, then attempt a connection.
-   * Writing back to ~/.qwen/settings.json happens through the auth flow and
-   * auth-related VSCode setting changes.
-   */
-  private async attemptAuthStateRestoration(): Promise<void> {
-    // Prevent concurrent initialization attempts (e.g. visibility toggle + webviewReady race)
-    if (this.initializationPromise) {
-      return this.initializationPromise;
-    }
-
-    this.initializationPromise = (async () => {
-      try {
-        await this.syncQwenConfigToVSCodeSettings();
-
-        logger.log('[WebViewProvider] Attempting connection...');
-        // Attempt a connection to detect prior auth without forcing login
-        await this.initializeAgentConnection({ autoAuthenticate: false });
-      } catch (error) {
-        logger.error(
-          '[WebViewProvider] Error in attemptAuthStateRestoration:',
-          error,
-        );
-        await this.initializeEmptyConversation();
-      } finally {
-        this.initializationPromise = null;
-      }
-    })();
-
-    return this.initializationPromise;
-  }
-
-  /**
    * Initialize agent connection and session
-   * Can be called from show() or via /auth command
+   * Kept for legacy compatibility; no longer invoked automatically on view open.
    */
   async initializeAgentConnection(options?: {
     autoAuthenticate?: boolean;
@@ -1332,7 +1742,7 @@ export class WebViewProvider {
 
   /**
    * Handle auth interactive — interactive auth flow result.
-   * Writes provider config to ~/.qwen/settings.json and reconnects.
+   * Writes provider config to ~/.qwen/settings.json and reloads the daemon.
    * Mirrors the CLI's `qwen auth coding-plan` / `qwen auth` flow.
    */
   private async handleAuthInteractive(
@@ -1363,11 +1773,7 @@ export class WebViewProvider {
     );
 
     // Snapshot the pre-write settings so we can roll back bad credentials if
-    // the reconnect below rejects them. applyProviderInstallPlanToFile's own
-    // backup/restore only covers failures *inside* the plan; the
-    // disconnect/reconnect runs after the plan commits (cleanupBackup), so
-    // without this a rejected key would persist and every VS Code restart
-    // would keep retrying it.
+    // the daemon reload/verification below fails.
     const rollbackSnapshot = snapshotSettingsForRollback();
     // restoreSettingsSnapshot → writeSettings can itself throw (EPERM on
     // Windows renameSync, disk full, EACCES). Never let a rollback failure
@@ -1382,18 +1788,10 @@ export class WebViewProvider {
         );
       }
     };
-    // Tear down an agent left holding rejected/partial credentials in memory
-    // so a subsequent chat message doesn't hit a stale-credential error that
-    // looks unrelated to this auth failure; the next /auth reconnects clean.
-    const disconnectStaleAgent = () => {
-      if (!this.agentInitialized) return;
-      try {
-        this.agentManager.disconnect();
-      } catch (e) {
-        logger.warn('[WebViewProvider] Error disconnecting after rollback:', e);
-      }
-      this.agentInitialized = false;
-    };
+    const previousAuthState = this.authState;
+    let owner: NonNullable<WebViewProvider['subscriptionRuntime']> | undefined;
+    let writeStarted = false;
+    let planApplied = false;
     try {
       // Use core's buildInstallPlan to create a standardized install plan,
       // then apply it via the VSCode settings adapter.
@@ -1425,37 +1823,89 @@ export class WebViewProvider {
           baseUrl: saved?.model?.baseUrl,
         },
       );
-      await applyProviderInstallPlanToFile(plan);
 
       if (!plan.modelSelection && !this.authState) {
+        writeStarted = true;
+        await applyProviderInstallPlanToFile(plan);
+        planApplied = true;
+        let reloadFailed = false;
+        const currentOwner = this.subscriptionRuntime;
+        if (currentOwner) {
+          try {
+            await this.reloadDaemonWorkspace(currentOwner);
+          } catch (reloadErr) {
+            reloadFailed = true;
+            logger.warn(
+              '[WebViewProvider] Daemon reload after service model save failed:',
+              reloadErr,
+            );
+          }
+        }
         this.sendMessageToWebView({
           type: 'authState',
           data: { authenticated: false },
         });
-        void vscode.window.showInformationMessage(
-          'Service models saved. Configure a conversation model to start chatting.',
-        );
+        if (reloadFailed) {
+          void vscode.window.showWarningMessage(
+            'Service models were saved to disk, but the Qwen Code daemon failed to reload them. Reload the window to apply them.',
+          );
+        } else {
+          void vscode.window.showInformationMessage(
+            'Service models saved. Configure a conversation model to start chatting.',
+          );
+        }
         return;
       }
 
-      // Disconnect + reconnect
-      if (this.agentInitialized) {
-        try {
-          this.agentManager.disconnect();
-        } catch (e) {
-          logger.warn('[WebViewProvider] Error disconnecting:', e);
-        }
-        this.agentInitialized = false;
+      // Ensure the daemon is ready before writing settings so a cold-start
+      // timeout or disposed view does not write and discard valid credentials.
+      owner =
+        this.subscriptionRuntime ??
+        (this.getActiveWebview()
+          ? await this.waitForSubscriptionRuntime()
+          : undefined);
+      if (!owner) {
+        throw new Error(
+          'Qwen Code daemon is not ready. Open a folder and try again.',
+        );
       }
 
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      await this.doInitializeAgentConnection({ autoAuthenticate: false });
+      writeStarted = true;
+      await applyProviderInstallPlanToFile(plan);
+      planApplied = true;
 
-      // Only emit authSuccess when the reconnection actually authenticated.
-      // doInitializeAgentConnection sets this.authState via sendMessageToWebView
-      // — when credentials are rejected (wrong key / bad endpoint) it stays
-      // false, and showing a success toast then would mislead the user.
-      if (this.authState === true) {
+      await this.reloadDaemonWorkspace(owner);
+      const authenticated = await this.probeDaemonAuthState(owner);
+      if (!this.isSameDaemonRuntime(owner)) {
+        if (!authenticated) {
+          safeRollback();
+          const rollbackOwner = this.subscriptionRuntime;
+          if (rollbackOwner) {
+            await this.reloadDaemonWorkspace(rollbackOwner).catch(
+              (reloadErr) => {
+                logger.warn(
+                  '[WebViewProvider] Daemon reload after settings rollback failed:',
+                  reloadErr,
+                );
+              },
+            );
+          }
+        }
+        this.sendMessageToWebView({
+          type: 'authError',
+          data: {
+            message:
+              'Configuration changed while it was being verified. Reopen the panel and check your credentials.',
+          },
+        });
+        return;
+      }
+
+      if (authenticated) {
+        this.sendMessageToWebView({
+          type: 'authState',
+          data: { authenticated: true },
+        });
         this.sendMessageToWebView({
           type: 'authSuccess',
           data: {
@@ -1464,37 +1914,48 @@ export class WebViewProvider {
           },
         });
       } else {
-        // Auth failed against the live backend — roll the bad credentials
-        // back off disk so a restart doesn't keep retrying them, and tear
-        // down the agent still holding the rejected key in memory.
         safeRollback();
-        disconnectStaleAgent();
+        await this.reloadDaemonWorkspace(owner).catch((reloadErr) => {
+          logger.warn(
+            '[WebViewProvider] Daemon reload after settings rollback failed:',
+            reloadErr,
+          );
+        });
         this.sendMessageToWebView({
           type: 'authError',
           data: {
             message:
-              'Connection established but authentication failed. Please check your credentials.',
+              'Configuration was rolled back: the daemon did not report a valid authentication after the reload. Please check your credentials and try again.',
           },
         });
+        if (previousAuthState === true) {
+          this.authState = true;
+        }
       }
     } catch (error) {
       const errorMsg = getErrorMessage(error);
       logger.error('[WebViewProvider] authInteractive failed:', error);
-      // A throw can land here after the plan committed but before/while
-      // reconnecting — restore the snapshot so partial/bad state doesn't
-      // linger. (Redundant but harmless if the plan's own rollback already
-      // ran: it just rewrites the same pre-state.) safeRollback swallows a
-      // rollback throw so it can't pre-empt the authError message below.
-      // doInitializeAgentConnection may have partially initialized the agent
-      // (agentInitialized=true) before throwing, so disconnect it too —
-      // mirrors the else-branch so a half-connected stale-credential agent
-      // doesn't linger.
-      safeRollback();
-      disconnectStaleAgent();
+      if (writeStarted) {
+        safeRollback();
+      }
+      const rollbackOwner = planApplied
+        ? (this.subscriptionRuntime ?? owner)
+        : undefined;
+      if (rollbackOwner) {
+        await this.reloadDaemonWorkspace(rollbackOwner).catch((reloadErr) => {
+          logger.warn(
+            '[WebViewProvider] Daemon reload after settings rollback failed:',
+            reloadErr,
+          );
+        });
+      }
       this.sendMessageToWebView({
         type: 'authError',
         data: { message: `Configuration failed: ${errorMsg}` },
       });
+      if (previousAuthState === true) {
+        this.authState = true;
+      }
     }
   }
 
@@ -1816,29 +2277,14 @@ export class WebViewProvider {
         type: 'authState',
         data: { authenticated: this.authState },
       });
-      return;
-    }
-
-    if (this.agentInitialized) {
-      const authenticated = Boolean(this.agentManager.currentSessionId);
-      this.sendMessageToWebView({
-        type: 'authState',
-        data: { authenticated },
-      });
     }
   }
 
   private async replayAuthState(webview: vscode.Webview): Promise<void> {
-    const authenticated =
-      typeof this.authState === 'boolean'
-        ? this.authState
-        : this.agentInitialized
-          ? Boolean(this.agentManager.currentSessionId)
-          : null;
-    if (authenticated === null) return;
+    if (typeof this.authState !== 'boolean') return;
     await webview.postMessage({
       type: 'authState',
-      data: { authenticated },
+      data: { authenticated: this.authState },
     });
   }
 
@@ -2143,6 +2589,7 @@ export class WebViewProvider {
           : undefined) ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
       this.subscriptionAuth?.abort();
       this.subscriptionRuntime = undefined;
+      this.subscriptionRuntimeFailure = null;
       if (!workspaceCwd) {
         this.settleSubscriptionRuntime(
           new Error('Open a folder to use Qwen Code.'),
@@ -2272,7 +2719,7 @@ export class WebViewProvider {
           });
           return true;
         }
-        this.subscriptionRuntime = {
+        const runtimeOwner = {
           client: new DaemonClient({
             ...runtime,
             subscriptionPaywallScene: 'plugin',
@@ -2280,6 +2727,7 @@ export class WebViewProvider {
           workspaceCwd: canonicalWorkspaceCwd,
           sessionId: restoredSessionId,
         };
+        this.subscriptionRuntime = runtimeOwner;
         this.settleSubscriptionRuntime();
         const isHostProxy = webviewConnection.mode === 'host-proxy';
         if (isHostProxy) {
@@ -2342,7 +2790,7 @@ export class WebViewProvider {
             ),
           ),
         );
-        await this.replayAuthState(webview);
+        await this.refreshDaemonAuthState(runtimeOwner, webview);
         const editor = vscode.window.activeTextEditor;
         if (editor) {
           const filePath = editor.document.uri.fsPath || null;
@@ -2741,6 +3189,7 @@ export class WebViewProvider {
 
     // Ensure restored tab starts from default label and icon
     this.dotState = null;
+    this.subscriptionRuntimeFailure = null;
     try {
       panel.title = 'Qwen Code';
       panel.iconPath = vscode.Uri.joinPath(
@@ -2888,7 +3337,7 @@ export class WebViewProvider {
 
     logger.log('[WebViewProvider] Panel restored successfully');
 
-    await this.attemptAuthStateRestoration();
+    await this.syncQwenConfigToVSCodeSettings();
   }
 
   /**

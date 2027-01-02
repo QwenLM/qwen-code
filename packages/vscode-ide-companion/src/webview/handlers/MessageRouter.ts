@@ -12,7 +12,10 @@ import type { ConversationStore } from '../../services/conversationStore.js';
 import { SessionMessageHandler } from './SessionMessageHandler.js';
 import { FileMessageHandler } from './FileMessageHandler.js';
 import { EditorMessageHandler } from './EditorMessageHandler.js';
-import { AuthMessageHandler } from './AuthMessageHandler.js';
+import {
+  AuthMessageHandler,
+  type AccountInfoResult,
+} from './AuthMessageHandler.js';
 
 /**
  * Message Router
@@ -131,6 +134,10 @@ export class MessageRouter {
     handler: (action?: 'logout' | 'upgrade') => Promise<void>,
   ): void {
     this.authHandler.setSubscriptionAuthHandler(handler);
+  }
+
+  setAccountInfoHandler(handler: () => Promise<AccountInfoResult>): void {
+    this.authHandler.setAccountInfoHandler(handler);
   }
 
   setAuthInteractiveHandler(

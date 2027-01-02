@@ -5,7 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonClient } from '@qwen-code/sdk/daemon';
+import { DaemonClient } from '@qwen-code/sdk/daemon';
 import type {
   NativeSubscriptionActionOptions,
   NativeSubscriptionActionResult,
@@ -130,6 +130,7 @@ const {
   >(() => Promise.resolve(undefined)),
   mockWindowState: { focused: true },
   mockQwenAgentManagerInstances: [] as Array<{
+    connect: ReturnType<typeof vi.fn>;
     disconnect: ReturnType<typeof vi.fn>;
   }>,
   mockClipboardWriteText: vi.fn(),
@@ -390,6 +391,7 @@ vi.mock('./PanelManager.js', async (importOriginal) => {
 vi.mock('./MessageHandler.js', () => ({
   MessageHandler: class {
     setAuthInteractiveHandler = vi.fn();
+    setAccountInfoHandler = vi.fn();
     setSubscriptionAuthHandler = vi.fn(
       (callback: (action?: 'logout' | 'upgrade') => Promise<void>) => {
         subscriptionMocks.callback = callback;
@@ -589,12 +591,6 @@ describe('WebViewProvider.attachToView', () => {
         src: `webview:${entry}`,
       })),
     );
-    vi.spyOn(
-      WebViewProvider.prototype as unknown as {
-        initializeAgentConnection: () => Promise<void>;
-      },
-      'initializeAgentConnection',
-    ).mockResolvedValue(undefined);
   });
 
   it.each([vscode.ExtensionMode.Production, vscode.ExtensionMode.Development])(
@@ -1256,15 +1252,35 @@ describe('WebViewProvider settings sync', () => {
     expect(syncSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('clears persisted credentials and disconnects when apiKey is emptied', async () => {
+  it('clears persisted credentials and reloads daemon when apiKey is emptied', async () => {
     const provider = new WebViewProvider(
       { subscriptions: [] } as never,
       { fsPath: '/extension-root' } as never,
     );
-
-    // Simulate an already-initialized agent connection
-    (provider as unknown as { agentInitialized: boolean }).agentInitialized =
-      true;
+    const reload = vi.fn().mockResolvedValue({
+      env: { updatedKeys: [], removedKeys: [] },
+      changedKeys: [],
+      childReloaded: false,
+      childError: 'ACP child not running',
+      runtimeEnvironmentApplied: true,
+    });
+    const sendToWebView = vi.fn();
+    (
+      provider as unknown as {
+        subscriptionRuntime: unknown;
+        authState: boolean;
+        sendMessageToWebView: (message: unknown) => void;
+      }
+    ).subscriptionRuntime = {
+      workspaceCwd: '/workspace-root',
+      client: {
+        workspaceByCwd: vi.fn(() => ({ reload })),
+      },
+    };
+    (provider as unknown as { authState: boolean }).authState = true;
+    (
+      provider as unknown as { sendMessageToWebView: (m: unknown) => void }
+    ).sendMessageToWebView = sendToWebView;
 
     // syncVSCodeSettingsToQwenConfig returns false because apiKey is empty
     vi.spyOn(
@@ -1289,17 +1305,20 @@ describe('WebViewProvider settings sync', () => {
       createConfigChangeEvent('qwen-code', 'qwen-code.apiKey'),
     );
 
-    // Should clear persisted auth
     expect(mockClearPersistedAuth).toHaveBeenCalledTimes(1);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(reload).toHaveBeenCalledWith();
+    expect((provider as unknown as { authState: boolean }).authState).toBe(
+      false,
+    );
+    expect(sendToWebView).toHaveBeenCalledWith({
+      type: 'authState',
+      data: { authenticated: false },
+    });
 
-    // Should disconnect the agent
     const agentManager = mockQwenAgentManagerInstances.at(-1);
-    expect(agentManager?.disconnect).toHaveBeenCalledTimes(1);
-
-    // agentInitialized should be reset
-    expect(
-      (provider as unknown as { agentInitialized: boolean }).agentInitialized,
-    ).toBe(false);
+    expect(agentManager?.disconnect).not.toHaveBeenCalled();
+    expect(agentManager?.connect).not.toHaveBeenCalled();
   });
 
   it('does not de-auth when non-apiKey auth settings change on an api-key provider', async () => {
@@ -1307,10 +1326,19 @@ describe('WebViewProvider settings sync', () => {
       { subscriptions: [] } as never,
       { fsPath: '/extension-root' } as never,
     );
-
-    // Simulate an already-initialized agent with api-key provider
-    (provider as unknown as { agentInitialized: boolean }).agentInitialized =
-      true;
+    const reload = vi.fn();
+    (
+      provider as unknown as {
+        subscriptionRuntime: unknown;
+        authState: boolean;
+      }
+    ).subscriptionRuntime = {
+      workspaceCwd: '/workspace-root',
+      client: {
+        workspaceByCwd: vi.fn(() => ({ reload })),
+      },
+    };
+    (provider as unknown as { authState: boolean }).authState = true;
 
     // syncVSCodeSettingsToQwenConfig returns false — normal for api-key providers
     vi.spyOn(
@@ -1340,14 +1368,10 @@ describe('WebViewProvider settings sync', () => {
     );
 
     expect(mockClearPersistedAuth).not.toHaveBeenCalled();
-
-    const agentManager = mockQwenAgentManagerInstances.at(-1);
-    expect(agentManager?.disconnect).not.toHaveBeenCalled();
-
-    // agentInitialized should remain true
-    expect(
-      (provider as unknown as { agentInitialized: boolean }).agentInitialized,
-    ).toBe(true);
+    expect(reload).not.toHaveBeenCalled();
+    expect((provider as unknown as { authState: boolean }).authState).toBe(
+      true,
+    );
   });
 });
 
@@ -1858,36 +1882,65 @@ describe('WebViewProvider.handleAuthInteractive credential rollback', () => {
     modelIds: ['deepseek-v4-flash'],
   } as unknown as Parameters<WebViewProvider['handleAuthInteractive']>[1];
 
-  function makeProvider() {
+  function makeProvider(options?: {
+    authenticated?: boolean;
+    reloadImpl?: () => Promise<unknown>;
+  }) {
     const provider = new WebViewProvider(
       { subscriptions: [] } as never,
       { fsPath: '/extension-root' } as never,
     );
-    // Avoid touching the real webview pipe.
+    const reload = vi.fn(
+      options?.reloadImpl ??
+        (async () => ({
+          env: { updatedKeys: [], removedKeys: [] },
+          changedKeys: [],
+          childReloaded: false,
+          childError: 'ACP child not running',
+          runtimeEnvironmentApplied: true,
+        })),
+    );
+    const workspaceProviders = vi.fn(async () => ({
+      v: 1,
+      workspaceCwd: '/workspace-root',
+      initialized: true,
+      ...(options?.authenticated !== false
+        ? {
+            current: {
+              authType: 'openai',
+              modelId: 'deepseek-v4-flash(openai)',
+            },
+          }
+        : {}),
+      providers: [],
+    }));
+    (
+      provider as unknown as { subscriptionRuntime: unknown }
+    ).subscriptionRuntime = {
+      workspaceCwd: '/workspace-root',
+      client: {
+        workspaceByCwd: vi.fn(() => ({ reload, workspaceProviders })),
+      },
+    };
     (
       provider as unknown as { sendMessageToWebView: () => void }
     ).sendMessageToWebView = vi.fn();
-    return provider;
+    return { provider, reload, workspaceProviders };
   }
 
   it('keeps a first-time service save without claiming authentication or rolling it back', async () => {
     const { minimaxProvider, resolveBaseUrl } = await import(
       '@qwen-code/qwen-code-core'
     );
-    const provider = makeProvider();
-    const initialize = vi.fn();
-    (
-      provider as unknown as {
-        doInitializeAgentConnection: () => Promise<void>;
-      }
-    ).doInitializeAgentConnection = initialize;
+    const { provider, reload, workspaceProviders } = makeProvider();
     await provider['handleAuthInteractive'](minimaxProvider, {
       baseUrl: resolveBaseUrl(minimaxProvider),
       apiKey: 'test-image',
       modelIds: ['image-01'],
     });
     expect(mockApplyProviderInstallPlanToFile).toHaveBeenCalledOnce();
-    expect(initialize).not.toHaveBeenCalled();
+    expect(reload).toHaveBeenCalledExactlyOnceWith();
+    expect(workspaceProviders).not.toHaveBeenCalled();
     expect(mockRestoreSettingsSnapshot).not.toHaveBeenCalled();
     expect(
       (
@@ -1918,14 +1971,7 @@ describe('WebViewProvider.handleAuthInteractive credential rollback', () => {
     mockSnapshotSettingsForRollback.mockReturnValue({
       modelProviders: { openai: [model] },
     });
-    const provider = makeProvider();
-    (
-      provider as unknown as {
-        doInitializeAgentConnection: () => Promise<void>;
-      }
-    ).doInitializeAgentConnection = vi.fn(async () => {
-      (provider as unknown as { authState: boolean }).authState = true;
-    });
+    const { provider } = makeProvider({ authenticated: true });
     await provider['handleAuthInteractive'](providerConfig, inputs);
     expect(mockApplyProviderInstallPlanToFile).toHaveBeenCalledOnce();
     expect(
@@ -1997,14 +2043,7 @@ describe('WebViewProvider.handleAuthInteractive credential rollback', () => {
         model: { name: model.id },
         security: { auth: { selectedType: savedAuth } },
       });
-      const provider = makeProvider();
-      (
-        provider as unknown as {
-          doInitializeAgentConnection: () => Promise<void>;
-        }
-      ).doInitializeAgentConnection = vi.fn(async () => {
-        (provider as unknown as { authState: boolean }).authState = true;
-      });
+      const { provider } = makeProvider({ authenticated: true });
       await provider['handleAuthInteractive'](providerConfig, {
         ...inputs,
         ...(otherEndpoint ? { baseUrl: 'https://another.example/v1' } : {}),
@@ -2055,14 +2094,7 @@ describe('WebViewProvider.handleAuthInteractive credential rollback', () => {
       model: { name: 'deepseek-v4-flash', baseUrl: inputs.baseUrl },
       security: { auth: { selectedType: 'openai-responses' } },
     });
-    const provider = makeProvider();
-    (
-      provider as unknown as {
-        doInitializeAgentConnection: () => Promise<void>;
-      }
-    ).doInitializeAgentConnection = vi.fn(async () => {
-      (provider as unknown as { authState: boolean }).authState = true;
-    });
+    const { provider } = makeProvider({ authenticated: true });
     await provider['handleAuthInteractive'](
       { ...providerConfig, models: models.map(({ id }) => ({ id })) },
       { ...inputs, modelIds: models.map(({ id }) => id) },
@@ -2075,21 +2107,11 @@ describe('WebViewProvider.handleAuthInteractive credential rollback', () => {
     expect(mockRestoreSettingsSnapshot).not.toHaveBeenCalled();
   });
 
-  it('restores the snapshot when the reconnect leaves authState !== true', async () => {
+  it('restores the snapshot when daemon verification leaves authState !== true', async () => {
     const snapshot = { env: { OPENAI_API_KEY: 'sk-old' } };
     mockSnapshotSettingsForRollback.mockReturnValue(snapshot);
 
-    const provider = makeProvider();
-    // doInitializeAgentConnection runs but the backend rejects the key, so
-    // authState stays false.
-    (
-      provider as unknown as {
-        doInitializeAgentConnection: () => Promise<void>;
-        authState: boolean;
-      }
-    ).doInitializeAgentConnection = vi.fn(async () => {
-      (provider as unknown as { authState: boolean }).authState = false;
-    });
+    const { provider, reload } = makeProvider({ authenticated: false });
 
     await (
       provider as unknown as {
@@ -2099,34 +2121,15 @@ describe('WebViewProvider.handleAuthInteractive credential rollback', () => {
 
     expect(mockApplyProviderInstallPlanToFile).toHaveBeenCalledTimes(1);
     expect(mockRestoreSettingsSnapshot).toHaveBeenCalledWith(snapshot);
+    expect(reload).toHaveBeenCalledTimes(2);
   });
 
-  it('disconnects the agent after rolling back rejected credentials', async () => {
+  it('does NOT restore when daemon verification authenticates', async () => {
     mockSnapshotSettingsForRollback.mockReturnValue({
       env: { OPENAI_API_KEY: 'sk-old' },
     });
 
-    const provider = makeProvider();
-    const disconnect = vi.fn();
-    (
-      provider as unknown as {
-        agentManager: { disconnect: () => void };
-        agentInitialized: boolean;
-      }
-    ).agentManager = { disconnect } as never;
-    (provider as unknown as { agentInitialized: boolean }).agentInitialized =
-      true;
-    (
-      provider as unknown as {
-        doInitializeAgentConnection: () => Promise<void>;
-        authState: boolean;
-      }
-    ).doInitializeAgentConnection = vi.fn(async () => {
-      // Reconnect happened (sets agentInitialized true) but auth rejected.
-      (provider as unknown as { agentInitialized: boolean }).agentInitialized =
-        true;
-      (provider as unknown as { authState: boolean }).authState = false;
-    });
+    const { provider, reload } = makeProvider({ authenticated: true });
 
     await (
       provider as unknown as {
@@ -2134,34 +2137,7 @@ describe('WebViewProvider.handleAuthInteractive credential rollback', () => {
       }
     ).handleAuthInteractive(providerConfig, inputs);
 
-    // Bad-key agent must be torn down so later actions don't hit it.
-    expect(disconnect).toHaveBeenCalled();
-    expect(
-      (provider as unknown as { agentInitialized: boolean }).agentInitialized,
-    ).toBe(false);
-  });
-
-  it('does NOT restore when the reconnect authenticates (authState === true)', async () => {
-    mockSnapshotSettingsForRollback.mockReturnValue({
-      env: { OPENAI_API_KEY: 'sk-old' },
-    });
-
-    const provider = makeProvider();
-    (
-      provider as unknown as {
-        doInitializeAgentConnection: () => Promise<void>;
-        authState: boolean;
-      }
-    ).doInitializeAgentConnection = vi.fn(async () => {
-      (provider as unknown as { authState: boolean }).authState = true;
-    });
-
-    await (
-      provider as unknown as {
-        handleAuthInteractive: (c: unknown, i: unknown) => Promise<void>;
-      }
-    ).handleAuthInteractive(providerConfig, inputs);
-
+    expect(reload).toHaveBeenCalledOnce();
     expect(mockRestoreSettingsSnapshot).not.toHaveBeenCalled();
   });
 
@@ -2169,23 +2145,14 @@ describe('WebViewProvider.handleAuthInteractive credential rollback', () => {
     mockSnapshotSettingsForRollback.mockReturnValue({
       env: { OPENAI_API_KEY: 'sk-old' },
     });
-    // restore itself throws (e.g. EPERM on Windows renameSync).
     mockRestoreSettingsSnapshot.mockImplementation(() => {
       throw new Error('EPERM: rename failed');
     });
 
-    const provider = makeProvider();
+    const { provider } = makeProvider({ authenticated: false });
     const sendToWebView = (
       provider as unknown as { sendMessageToWebView: ReturnType<typeof vi.fn> }
     ).sendMessageToWebView;
-    (
-      provider as unknown as {
-        doInitializeAgentConnection: () => Promise<void>;
-        authState: boolean;
-      }
-    ).doInitializeAgentConnection = vi.fn(async () => {
-      (provider as unknown as { authState: boolean }).authState = false;
-    });
 
     await expect(
       (
@@ -2195,37 +2162,23 @@ describe('WebViewProvider.handleAuthInteractive credential rollback', () => {
       ).handleAuthInteractive(providerConfig, inputs),
     ).resolves.toBeUndefined();
 
-    // The rollback throw must not prevent the user-facing authError.
     expect(sendToWebView).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'authError' }),
     );
   });
 
-  it('rolls back + disconnects + reports authError when doInitializeAgentConnection throws (outer catch)', async () => {
-    // The outer catch handles unexpected exceptions (disk errors, partial
-    // writes) — the path where rollback is most likely to also be needed.
+  it('rolls back + reports authError when daemon reload throws (outer catch)', async () => {
     const snapshot = { env: { OPENAI_API_KEY: 'sk-old' } };
     mockSnapshotSettingsForRollback.mockReturnValue(snapshot);
 
-    const provider = makeProvider();
+    const { provider } = makeProvider({
+      reloadImpl: async () => {
+        throw new Error('daemon reload exploded');
+      },
+    });
     const sendToWebView = (
       provider as unknown as { sendMessageToWebView: ReturnType<typeof vi.fn> }
     ).sendMessageToWebView;
-    const disconnect = vi.fn();
-    (
-      provider as unknown as { agentManager: { disconnect: () => void } }
-    ).agentManager = { disconnect } as never;
-    (
-      provider as unknown as {
-        doInitializeAgentConnection: () => Promise<void>;
-      }
-    ).doInitializeAgentConnection = vi.fn(async () => {
-      // Partial init: agent process spawned (agentInitialized=true) then a
-      // post-connect step throws.
-      (provider as unknown as { agentInitialized: boolean }).agentInitialized =
-        true;
-      throw new Error('disk exploded mid-reconnect');
-    });
 
     await expect(
       (
@@ -2235,14 +2188,7 @@ describe('WebViewProvider.handleAuthInteractive credential rollback', () => {
       ).handleAuthInteractive(providerConfig, inputs),
     ).resolves.toBeUndefined();
 
-    // (1) snapshot restored, (2) the half-connected stale-credential agent is
-    // torn down, (3) authError with "Configuration failed", (4) resolved
-    // without throwing (asserted above).
     expect(mockRestoreSettingsSnapshot).toHaveBeenCalledWith(snapshot);
-    expect(disconnect).toHaveBeenCalled();
-    expect(
-      (provider as unknown as { agentInitialized: boolean }).agentInitialized,
-    ).toBe(false);
     expect(sendToWebView).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'authError',
@@ -2329,11 +2275,19 @@ describe('WebViewProvider web-shell daemon bootstrap', () => {
     daemonMocks.instances.length = 0;
     setWorkspaceFolders(['/workspace-a']);
     vi.spyOn(
-      WebViewProvider.prototype as unknown as {
-        initializeAgentConnection: () => Promise<void>;
-      },
-      'initializeAgentConnection',
-    ).mockResolvedValue(undefined);
+      DaemonClient.prototype,
+      'requestWorkspaceProviders',
+    ).mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/workspace-a',
+      initialized: true,
+      current: { authType: 'openai', modelId: 'qwen3.5-plus(openai)' },
+      providers: [],
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   describe('native subscription host ownership', () => {
@@ -3543,12 +3497,6 @@ describe('WebViewProvider web-shell permission bridge', () => {
     mockConfigGet.mockImplementation(
       (_key: string, defaultValue: unknown) => defaultValue,
     );
-    vi.spyOn(
-      WebViewProvider.prototype as unknown as {
-        initializeAgentConnection: () => Promise<void>;
-      },
-      'initializeAgentConnection',
-    ).mockResolvedValue(undefined);
   });
 
   afterEach(() => {
