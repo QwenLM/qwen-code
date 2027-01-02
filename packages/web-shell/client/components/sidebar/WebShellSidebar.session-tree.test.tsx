@@ -280,7 +280,7 @@ describe('WebShellSidebar session tree enhancements', () => {
       )!;
     const children = () =>
       container.querySelectorAll('[data-session-tree-depth="1"]');
-    expect(toggle().textContent).toBe('2/54');
+    expect(toggle().textContent).toBe('2·54');
     act(() => click(toggle()));
     expect(children()).toHaveLength(5);
     expect(rowOf('Task 52')).toBeDefined();
@@ -470,7 +470,7 @@ describe('WebShellSidebar session tree enhancements', () => {
       '[data-web-shell-session-tree-count]',
     );
     expect(badge?.tagName).toBe('BUTTON');
-    expect(badge?.textContent).toBe('1/2');
+    expect(badge?.textContent).toBe('1·2');
     expect(badge?.getAttribute('data-child-status')).toBe('approval');
     expect(toggleOf('Parent session')?.getAttribute('aria-label')).toBe(
       '2 sub-sessions · Waiting for approval: 1',
@@ -941,6 +941,73 @@ describe('WebShellSidebar stacked sub-sessions', () => {
     ];
     expect(rows.map(rowTitle)).toEqual(['Top Level B', 'Top Level A']);
     expect(rows.map(rowStack)).toEqual(['2/2', '1/2']);
+  });
+
+  it('offers the retarget shortcut for unpinned stacks in both workspaces', async () => {
+    const workspaces = ['/tmp/project', '/tmp/secondary'].map((cwd, index) => ({
+      cwd,
+      id: String(index),
+      primary: index === 0,
+      trusted: true,
+      removable: index !== 0,
+    }));
+    const capabilities = { ...flatCapabilities, workspaces };
+    connection.capabilities = capabilities;
+    workspace.capabilities = capabilities;
+    const [primary, secondary] = workspaces.map(({ cwd, id }) => {
+      writeWorkspaceExpanded(cwd, true);
+      return [
+        makeSession(id + '-parent', {
+          workspaceCwd: cwd,
+          prs: [
+            { ...stackPr(11, 'feat/up', 'release/' + id), state: 'merged' },
+          ],
+        }),
+        makeSession(id + '-child', {
+          workspaceCwd: cwd,
+          prs: [{ ...stackPr(12, 'feat/down', 'feat/up'), state: 'open' }],
+        }),
+      ];
+    });
+    active.sessions = primary!;
+    active.data = primary!;
+    secondarySessionsOverride = () => secondary!;
+    renderSidebar();
+    await flushSidebar();
+    for (const { id } of workspaces) {
+      const child = rowOf('Session ' + id + '-child')!;
+      expect(rowStack(child)).toBe('2/2');
+      expect(
+        child
+          .querySelector('[data-testid="session-retarget-shortcut"]')
+          ?.getAttribute('aria-label'),
+      ).toContain('release/' + id);
+    }
+  });
+
+  it('finds a merged parent loaded only in the pinned section', async () => {
+    connection.capabilities = organizationCapabilities;
+    workspace.capabilities = organizationCapabilities;
+    active.sessions = [
+      makeSession('child', {
+        prs: [{ ...stackPr(12, 'feat/down', 'feat/up'), state: 'open' }],
+      }),
+    ];
+    active.data = active.sessions;
+    pinned.sessions = [
+      makeSession('parent', {
+        isPinned: true,
+        prs: [{ ...stackPr(11, 'feat/up', 'release/1'), state: 'merged' }],
+      }),
+    ];
+    pinned.data = pinned.sessions;
+    renderSidebar();
+    await flushSidebar();
+    expect(
+      rowOf('Session child')
+        ?.querySelector('[data-testid="session-retarget-shortcut"]')
+        ?.getAttribute('aria-label'),
+    ).toContain('\u2066#11 · #12 feat/up → release/1\u2069');
   });
 
   it('shows stack pills on pinned section rows from the same stack pool as the main tree', async () => {

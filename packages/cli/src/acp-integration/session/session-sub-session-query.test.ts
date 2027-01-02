@@ -18,6 +18,40 @@ import { registerCreateSubSessionTool } from './Session.js';
 describe('Session — sub-session query and deferred tool registration', () => {
   setupSessionTests();
 
+  it('keeps Managed approval metadata, invocation identity and the admitted turn', async () => {
+    const [spawn, resolve] = vi.mocked(mockConfig.setSubSessionSpawner).mock
+      .calls[0];
+    const managed = {
+      managedWorkspaceId: 'ws',
+      managedWorkspaceDisplayName: 'Alpha',
+    };
+    const binding = {
+      ...managed,
+      workspaceId: 'ws',
+      workspaceCwd: 'managed:ws',
+      workspaceGeneration: '44444444-4444-4444-8444-44444444444d',
+      sameWorkspace: false,
+      managedApprovalMode: 'default',
+    };
+    const result = { ...managed, sessionId: 'ms_1', managedTurnId: 'mt_1' };
+    const ext = vi.mocked(mockClient.extMethod);
+    ext.mockResolvedValueOnce(binding).mockResolvedValueOnce(result);
+    await expect(resolve!('managed:ws')).resolves.toEqual(binding);
+    await expect(
+      spawn!({
+        workspace: 'managed:ws',
+        workspaceGeneration: binding.workspaceGeneration,
+        prompt: 'p',
+        completion: 'sent',
+        idempotencyKey: 'call-1',
+      }),
+    ).resolves.toEqual(result);
+    expect(ext).toHaveBeenLastCalledWith(
+      SERVE_CONTROL_EXT_METHODS.createSubSession,
+      expect.objectContaining({ idempotencyKey: 'call-1' }),
+    );
+  });
+
   it('returns the per-prompt task id alongside worktree metadata', async () => {
     const spawn = vi.mocked(mockConfig.setSubSessionSpawner).mock.calls[0][0];
     const result = {

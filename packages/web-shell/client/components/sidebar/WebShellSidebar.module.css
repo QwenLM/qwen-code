@@ -3020,6 +3020,16 @@ button.livePendingSession:hover {
   background-clip: padding-box;
 }
 
+.sidebar[data-action-sheet]:not([data-ultra-narrow])
+  .sessionSecondaryMeta
+  [data-web-shell-retarget-shortcut] {
+  min-width: 36px;
+  min-height: 36px;
+  height: 36px;
+  border-block: 8px solid transparent;
+  background-clip: padding-box;
+}
+
 .sessionSecondaryMeta .sessionSourceIcon {
   width: 18px;
   height: var(--session-secondary-meta-height);
@@ -3273,6 +3283,14 @@ button.livePendingSession:hover {
   .detailedRow:not([data-has-tree-toggle='true'])
   .sessionSecondaryMeta
   > [data-web-shell-pr-badge] {
+  margin-block-end: 0;
+  border-block-width: 3px 13px;
+}
+
+.sidebar[data-action-sheet]:not([data-ultra-narrow])
+  .detailedRow:not([data-has-tree-toggle='true'])
+  .sessionSecondaryMeta
+  > [data-web-shell-retarget-shortcut] {
   margin-block-end: 0;
   border-block-width: 3px 13px;
 }
@@ -4762,11 +4780,70 @@ button.livePendingSession:hover {
   );
 }
 
-.sessionRow > .sessionBackgroundTag:has(+ [data-web-shell-pr-badge]) {
+/* Status markers stay before the actions in DOM and Tab order even when the
+   cluster wraps below the title; keep that keyboard sequence stable.
+   compact-pr-row remains the named container contract consumed by the stacked
+   PR badge compaction layer; the row itself measures with JS. */
+.sessionRow:has(> .compactPrMarkers) {
+  container: compact-pr-row / inline-size;
+  flex-wrap: wrap;
+  --compact-pr-title-min: 48px;
+}
+
+.sessionRow:has(> .compactPrMarkers) > .sessionText {
+  flex-basis: 0;
+  min-width: var(--compact-pr-title-min);
+}
+
+/* An unmeasured row paints wrapped until the layout effect selects inline. */
+.compactPrMarkers {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  flex: 1 0 100%;
+  order: 1;
+  gap: 2px;
+  min-width: 0;
+  padding-block-end: 4px;
+}
+
+/* Borrow the unused leading gutter, but keep tree controls clear. */
+.sessionRow:not(.compactTreeRow) > .compactPrMarkers {
+  margin-inline-start: -20px;
+}
+
+/* Tree rows keep a 6px title gutter; borrowing 4px keeps the RTL PR margin
+   from forcing an extra marker line at the same density. */
+.sessionRow.compactTreeRow > .compactPrMarkers {
+  margin-inline-start: -4px;
+}
+
+.sessionRow:not(.sessionRowTwoLine):has(> .compactPrMarkers)
+  .sessionStatusSlot {
+  top: 17px;
+}
+
+/* Measure against the actual title, action slot, tree and marker widths. */
+.sessionRow:has(> .compactPrMarkers[data-compact-pr-mode='inline'])
+  > .compactPrMarkers {
+  order: 0;
+  flex: 0 1 auto;
+  max-inline-size: var(--compact-pr-marker-limit, none);
+  margin-inline-start: var(--compact-pr-inline-margin, 0px);
+  padding-block-end: 0;
+}
+
+.sessionRow:not(.sessionRowTwoLine):has(> [data-compact-pr-mode='inline'])
+  .sessionStatusSlot {
+  top: 50%;
+}
+
+.compactPrMarkers > .sessionBackgroundTag:has(+ [data-web-shell-pr-badge]) {
   margin-inline-end: var(--pr-spacing);
 }
 
-.sessionRow
+.compactPrMarkers
   > .sessionBackgroundTag
   + [data-web-shell-pr-badge]
   [data-web-shell-pr-attention] {

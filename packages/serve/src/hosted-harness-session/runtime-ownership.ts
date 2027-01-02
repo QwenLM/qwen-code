@@ -28,6 +28,7 @@ import {
   hostedRuntimeSessionId,
   HostedToolRecoveryRequiredError,
 } from '../hosted-workspace-tool-turn.js';
+import { namedStoreFailure } from './session-http.js';
 import type { HostedSession } from './session-state.js';
 import { unsettledPromptId } from './wake-recovery.js';
 
@@ -35,6 +36,7 @@ export function liftRecoveryBlock(session: HostedSession): void {
   session.blocked = false;
   session.recoveryReason = undefined;
   session.runtimeRecoveryPromptId = undefined;
+  session.unansweredPromptId = undefined;
   session.recoveryCancelPromptId = undefined;
   session.cleanupBlocked = false;
 }
@@ -61,6 +63,18 @@ export function blockRecovery(
       : undefined);
 }
 
+export function noteUnansweredStore(
+  session: HostedSession,
+  promptId: string,
+  cause: unknown,
+): void {
+  if (
+    cause instanceof HostedToolRecoveryRequiredError &&
+    namedStoreFailure(cause.cause) !== undefined
+  )
+    session.unansweredPromptId = promptId;
+}
+
 export function blockOnTurnRecovery(
   session: HostedSession,
   promptId: string,
@@ -75,6 +89,7 @@ export function blockOnTurnRecovery(
           cause.cause.code === 'runtime_reconciliation_required')))
   )
     session.runtimeRecoveryPromptId = promptId;
+  if (!session.blocked) noteUnansweredStore(session, promptId, cause);
   session.blocked = true;
 }
 

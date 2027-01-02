@@ -172,6 +172,7 @@ public class ManagedAgentService implements UserMessagePolicy {
     @Autowired(required = false)
     private WorkspaceGitCapabilities gitCapabilities;
     private ManagedSessionPrStore sessionPrStore;
+    private SessionImportService sessionImports;
     private ExtensionPackages extensionPackages;
 
     @Autowired(required = false)
@@ -282,9 +283,23 @@ public class ManagedAgentService implements UserMessagePolicy {
         this.sessionWorktrees = value;
     }
 
+    void verifyLocalStackCommits(String tenantId, String actorId, WorkspaceSelection selection,
+            ContextBinding project, DelegationOrigin.LocalStack stack) {
+        if (sessionWorktrees == null) {
+            throw new ManagedAgentException(409, "delegation_base_unavailable",
+                    "Session worktrees are unavailable.");
+        }
+        sessionWorktrees.verifyStackCommits(tenantId, actorId, selection, project, stack);
+    }
+
     @Autowired(required = false)
     public void setSessionPrStore(ManagedSessionPrStore value) {
         this.sessionPrStore = value;
+    }
+
+    @Autowired(required = false)
+    public void setSessionImports(SessionImportService value) {
+        this.sessionImports = value;
     }
 
     @Autowired
@@ -530,6 +545,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         var options = store.workspaceSessionOptions(tenantId, agentId);
         List<WebShellModelOption> catalog = store.modelOptions(
                 tenantId, actorId, harness.supportsHostModelCatalog(), harness.supportsModelReasoning());
+        boolean sessionImportSupported = sessionImports != null && sessionImports.isAvailable();
         boolean builtIn = "qwen-code".equals(agentId);
         boolean external = externalFilesConfiguration || externalWorkspaceEnabled;
         String profile = builtIn && workspaceId != null && external
@@ -557,7 +573,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         return new WebShellSessionOptions(options.approvalMode(), available, plan,
                 !externalOnly && harness.supportsInputAttachments(), harness.supportsSessionSkills(),
                 modelSelection, modelSelection && harness.supportsReasoningEffort(),
-                modelSelection ? catalog : List.of());
+                modelSelection ? catalog : List.of(), sessionImportSupported);
     }
 
     public WebShellSessionModels queryWebShellSessionModels(String tenantId, String actorId,
@@ -1052,7 +1068,18 @@ public class ManagedAgentService implements UserMessagePolicy {
             semantic.put("extensionPins", extensionPins);
         }
         if (worktree != null) {
-            semantic.put("worktree", worktree.baseRef() == null ? Map.of() : Map.of("baseRef", worktree.baseRef()));
+            if (delegation != null && delegation.localStack() != null) {
+                Map<String, Object> stacked = new LinkedHashMap<>();
+                if (delegation.localStack().baseSessionId() != null) {
+                    stacked.put("baseSessionId", delegation.localStack().baseSessionId());
+                }
+                if (delegation.localStack().requestedDependsOn() != null) {
+                    stacked.put("dependsOnSessionIds", delegation.localStack().requestedDependsOn());
+                }
+                semantic.put("worktree", stacked);
+            } else {
+                semantic.put("worktree", worktree.baseRef() == null ? Map.of() : Map.of("baseRef", worktree.baseRef()));
+            }
         }
         if (sessionId != null) {
             semantic.put("sessionId", sessionId);
@@ -1171,7 +1198,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
         SessionWorktreeStore.Plan worktreePlan = worktree == null ? null
                 : delegation == null ? sessionWorktrees.preflight(tenantId, actorId, selection, worktree)
-                : sessionWorktrees.preflight(tenantId, actorId, selection, worktree, delegation.localProject());
+                : sessionWorktrees.preflight(tenantId, actorId, selection, worktree, delegation.localProject(),
+                        delegation.localStack());
         ExtensionPackages.Selection extensionSelection = null;
         if (extensionPins != null) {
             if (extensionPackages == null) {
@@ -1483,6 +1511,9 @@ public class ManagedAgentService implements UserMessagePolicy {
      */
     public CommandAdmission submitDelegatedTurn(String tenantId, String actorId, DelegationOrigin origin,
             String sessionId, String prompt, Function<Supplier<Admission>, Admission> admit) {
+        if (origin.localProject() != null && (sessionWorktrees == null || !sessionWorktrees.enabled())) {
+            throw new ManagedAgentException(409, "worktree_unavailable", "Session worktrees are unavailable.");
+        }
         return submitTurn(tenantId, actorId,
                 ManagedExtensionProjection.recordKey(origin.sessionId(), ManagedDelegationRecords.KIND, origin.childRunId()),
                 sessionId, List.of(new InputBlock("input_text", prompt)), null, null, null, admit);
