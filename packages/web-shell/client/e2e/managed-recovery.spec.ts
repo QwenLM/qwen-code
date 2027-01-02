@@ -343,6 +343,20 @@ async function installRecovery(
       operationReads.push(body);
       return route.fulfill({ json: operation });
     }
+    if (options.closing && path.endsWith('/sessions/close')) {
+      writes.push({ path, body });
+      Object.assign(operation, {
+        operationId: 'close-retry',
+        type: 'close',
+        status: 'running',
+      });
+      summary.lifecycleOperation = {
+        operationId: 'close-retry',
+        type: 'close',
+        status: 'running',
+      };
+      return route.fulfill({ status: 202, json: operation });
+    }
     if (path.endsWith('/session-recovery/recheck')) {
       writes.push({ path, body });
       summary.recovery = {
@@ -991,7 +1005,7 @@ test('unresolved turn conflict blocks sending even when the message queue is ava
   expect(scenario.errors).toEqual([]);
 });
 
-test('confirms a device restart while the session is closing and keeps close retry reachable @smoke', async ({
+test('confirms a device restart while the session is closing and repeats the failed close @smoke', async ({
   page,
 }) => {
   const scenario = await installRecovery(page, false, {
@@ -999,6 +1013,7 @@ test('confirms a device restart while the session is closing and keeps close ret
     closing: true,
   });
   const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
+  await expect(trigger).toHaveText('Confirm device restart');
   await trigger.click();
   await page.locator('[data-web-shell-external-reattach-confirm]').click();
   await expect(
@@ -1006,8 +1021,12 @@ test('confirms a device restart while the session is closing and keeps close ret
   ).toContainText('this Session can finish closing');
   await expect(trigger).toHaveCount(0);
   await expect(
-    page.getByRole('button', { name: 'Retry operation' }).first(),
-  ).toBeEnabled();
+    page.getByRole('button', { name: 'Retry operation' }),
+  ).toHaveCount(0);
+  expect(scenario.writes.map(({ path }) => path.split('/').pop())).toEqual([
+    'confirm-reattach',
+    'close',
+  ]);
   expect(scenario.errors).toEqual([]);
 });
 

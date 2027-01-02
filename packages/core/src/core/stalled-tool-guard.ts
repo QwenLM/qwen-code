@@ -19,6 +19,8 @@ export class StalledToolError extends Error {}
 const reasons = {
   shellRead:
     'The same read-only shell commands keep returning identical output. Use the earlier results or explain what information is missing.',
+  shellUnknown:
+    'The same shell command keeps succeeding with identical output. It may have side effects—verify whether repeating it is intended or use the earlier results instead of repeating it.',
   shell:
     'The same shell commands keep failing with the same exit codes. Check for partial effects and address the cause or explain the blocker before retrying.',
   transcript:
@@ -46,6 +48,7 @@ type Decision =
     };
 
 const WARNING_ROUNDS = 6;
+const UNKNOWN_SHELL_WARNING_ROUNDS = 9;
 const RECOVERY_ROUNDS = 2;
 const POLL_INTERVAL_MS = 10_000;
 const SEARCH_HISTORY_LIMIT = 32;
@@ -196,6 +199,7 @@ export class StalledToolGuard {
   private shellFailureCycle?: number;
   private lastShellRead?: ShellRead;
   private previousShellRead?: ShellRead;
+  private lastShellUnknown?: { key: string; at: number };
   private waitStarted?: number;
   private sleep?: SleepLaunch;
   private lastStatusAt?: number;
@@ -213,8 +217,13 @@ export class StalledToolGuard {
 
   resumeAfterCompaction(): void {
     // Discount the summary latency, but still allow a paced poll after it.
-    if (!this.lastShellRead) return;
-    this.discountShellReadActiveTime(Date.now() - this.lastShellRead.at);
+    const now = Date.now();
+    if (this.lastShellRead) {
+      this.discountShellReadActiveTime(now - this.lastShellRead.at);
+    }
+    if (this.lastShellUnknown) {
+      this.lastShellUnknown.at = now;
+    }
   }
 
   discountShellReadActiveTime(elapsedMs: number): void {
@@ -244,6 +253,7 @@ export class StalledToolGuard {
     this.shellFailureCycle = undefined;
     this.lastShellRead = undefined;
     this.previousShellRead = undefined;
+    this.lastShellUnknown = undefined;
     this.status = undefined;
     this.waitStarted = undefined;
     this.lastStatusAt = undefined;
@@ -354,6 +364,9 @@ export class StalledToolGuard {
           pending,
           shellRead.shellReadDurationMs,
         );
+      }
+      if (shell?.shellUnknownKey && shell.truncated === false) {
+        return this.observeShellUnknown(shell.shellUnknownKey, now, pending);
       }
       if (!output) {
         this.reset();
@@ -497,7 +510,21 @@ export class StalledToolGuard {
       return this.escalate('lookup', pending);
     this.rounds = 0;
     this.pattern = undefined;
+    this.lastShellUnknown = undefined;
     return;
+  }
+
+  private observeShellUnknown(key: string, now: number, pending: Content) {
+    const last = this.lastShellUnknown;
+    const paced = last !== undefined && now - last.at >= POLL_INTERVAL_MS;
+    const repeated = !paced && last?.key === key;
+    if (!repeated) {
+      this.reset();
+      this.lastShellUnknown = { key, at: now };
+      return undefined;
+    }
+    this.lastShellUnknown = { key, at: now };
+    return this.escalate('shellUnknown', pending);
   }
 
   private observeShellRead(
@@ -573,7 +600,13 @@ export class StalledToolGuard {
     // Reordering the same evidence across read/search rounds is not progress.
     const isLookup = (p?: Pattern) =>
       p === 'read' || p === 'search' || p === 'lookup';
-    if (
+    const continuesShellUnknown =
+      (pattern === 'shellUnknown' &&
+        (this.pattern === 'read' || this.pattern === 'lookup')) ||
+      (pattern === 'read' && this.pattern === 'shellUnknown');
+    if (continuesShellUnknown) {
+      pattern = 'shellUnknown';
+    } else if (
       pattern !== this.pattern &&
       isLookup(pattern) &&
       isLookup(this.pattern)
@@ -582,12 +615,19 @@ export class StalledToolGuard {
     }
     this.rounds =
       this.pattern === pattern ||
-      (pattern === 'lookup' && isLookup(this.pattern))
+      (pattern === 'lookup' && isLookup(this.pattern)) ||
+      continuesShellUnknown
         ? this.rounds + 1
         : 1;
     this.pattern = pattern;
     const reason = reasons[pattern];
-    if (this.rounds === (pattern === 'transcript' ? 1 : WARNING_ROUNDS)) {
+    const warnAt =
+      pattern === 'transcript'
+        ? 1
+        : pattern === 'shellUnknown'
+          ? UNKNOWN_SHELL_WARNING_ROUNDS
+          : WARNING_ROUNDS;
+    if (this.rounds === warnAt) {
       pending.parts = [
         ...(pending.parts ?? []),
         {
@@ -599,7 +639,7 @@ export class StalledToolGuard {
     // Another summary cannot supply missing permission.
     if (pattern === 'transcript')
       return this.rounds >= 3 ? { action: 'stop', reason } : undefined;
-    if (this.rounds === WARNING_ROUNDS + RECOVERY_ROUNDS) {
+    if (this.rounds === warnAt + RECOVERY_ROUNDS) {
       // Summarizing takes far longer than the polling gap, so forgetting the
       // last check keeps recovery latency from clearing the escalation.
       this.lastStatusAt = undefined;
@@ -611,7 +651,7 @@ export class StalledToolGuard {
         continuation: `<system-reminder>Automatic compaction interrupted a stalled tool sequence. ${reason} Answer from the summary, change approach or explain the blocker.</system-reminder>`,
       };
     }
-    if (this.rounds >= WARNING_ROUNDS + 2 * RECOVERY_ROUNDS)
+    if (this.rounds >= warnAt + 2 * RECOVERY_ROUNDS)
       return { action: 'stop', reason };
     return;
   }

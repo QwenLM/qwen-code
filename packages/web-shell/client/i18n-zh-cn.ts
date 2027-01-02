@@ -2880,6 +2880,13 @@ export const ZH: Messages = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'webPreview.reuse': '复用空白预览',
+        'webPreview.new': '新建网页预览',
+        'webPreview.services.heading': '打开当前会话中的预览',
+        'webPreview.services.monitor': '任务输出',
+        'webPreview.services.published': '已发布',
+        'webPreview.services.local':
+          'localhost 和 127.0.0.1 指向浏览器所在设备，而非远程工作区。',
         'webPreview.inspect': '点选元素',
         'webPreview.inspectHint':
           '点击预览中的任意元素，将其选择器和 HTML 带入对话',

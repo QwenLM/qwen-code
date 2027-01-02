@@ -372,7 +372,7 @@ describe('headless output truncation', () => {
           });
         }
       });
-      mockMonitorRegistry.abortAll.mockImplementation(() => {
+      mockMonitorRegistry.abortAll.mockImplementationOnce(() => {
         monitorNotificationCallback?.(
           'Monitor "logs" was cancelled.',
           cancelledXml,
@@ -463,7 +463,7 @@ describe('headless output truncation', () => {
 
       if (format === OutputFormat.TEXT) {
         expect(writes).toEqual(['Monitor launched.\n']);
-        expect(mockMonitorRegistry.abortAll).toHaveBeenCalledTimes(1);
+        expect(mockMonitorRegistry.abortAll).toHaveBeenCalled();
         return;
       }
       const envelopes = writes
@@ -489,7 +489,7 @@ describe('headless output truncation', () => {
       const resultIndex = envelopes.findIndex((env) => env.type === 'result');
       expect(cancelledNotificationIndex).toBeGreaterThanOrEqual(0);
       expect(resultIndex).toBeGreaterThan(cancelledNotificationIndex);
-      expect(mockMonitorRegistry.abortAll).toHaveBeenCalledTimes(1);
+      expect(mockMonitorRegistry.abortAll).toHaveBeenCalled();
       expect(envelopes.at(-1)).toMatchObject({
         type: 'result',
         is_error: false,

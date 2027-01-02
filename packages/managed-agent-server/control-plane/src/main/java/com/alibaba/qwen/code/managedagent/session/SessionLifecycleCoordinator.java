@@ -396,7 +396,10 @@ public class SessionLifecycleCoordinator {
                         || "workspace_close_execution_unsettled".equals(brokerError.getCode())) {
                     blocked = brokerError.getCode();
                 } else if ("workspace_close_identity_unverified".equals(brokerError.getCode())
-                        || "runtime_broker_recovery_blocked".equals(brokerError.getCode())) {
+                        || "runtime_broker_recovery_blocked".equals(brokerError.getCode())
+                        // A restarted Worker answers 404 for the Runtime that it no longer has.
+                        || brokerError.getStatusCode() == 404
+                                && "managed_runtime_incompatible".equals(brokerError.getCode())) {
                     blocked = "workspace_close_identity_unverified";
                 }
             }

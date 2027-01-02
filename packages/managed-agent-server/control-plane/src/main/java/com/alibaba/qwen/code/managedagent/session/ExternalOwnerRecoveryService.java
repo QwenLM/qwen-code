@@ -69,8 +69,11 @@ public class ExternalOwnerRecoveryService {
                     || !repository.isOwnerSelfRecoveryEligible(session.tenantId(), actorId, binding.getStorageId())) {
                 return false;
             }
-            return declarer.hasRecoverableExternalBinding(
-                    session.tenantId(), session.sessionId(), binding.getWorkspaceId(), binding.getStorageId());
+            return "ACTIVE".equals(session.status())
+                    ? declarer.hasRecoverableExternalBinding(
+                            session.tenantId(), session.sessionId(), binding.getWorkspaceId(), binding.getStorageId())
+                    : declarer.hasStalledExternalBinding(
+                            session.tenantId(), session.sessionId(), binding.getWorkspaceId(), binding.getStorageId());
         } catch (RuntimeException unavailable) {
             // The recovery capability projection must never fail the Session
             // list or recovery query; unreadable state withholds only the action.

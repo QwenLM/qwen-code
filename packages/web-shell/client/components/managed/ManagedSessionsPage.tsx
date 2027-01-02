@@ -4469,7 +4469,15 @@ function ManagedSessionsContent({
                       interactive={interactive}
                       onConfirmReattach={confirmExternalReattach}
                       onRefreshRecovery={recovery.refresh}
-                      onReattachConfirmed={recovery.invalidateActions}
+                      onReattachConfirmed={() => {
+                        recovery.invalidateActions();
+                        // The server does not repeat a close that has failed.
+                        if (
+                          sessionId &&
+                          lifecycle.states[sessionId]?.status === 'failed'
+                        )
+                          lifecycle.confirm(sessionId);
+                      }}
                       onReattachRejected={recovery.invalidateActions}
                       onSessionEnded={markExternalReattachSessionEnded}
                       onFocusFallback={focusAfterExternalReattach}

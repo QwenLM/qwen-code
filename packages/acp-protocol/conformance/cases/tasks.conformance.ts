@@ -5,7 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, vi } from 'vitest';
 import {
@@ -424,7 +424,28 @@ conformance.daemonToChildRequest(
       }),
     );
     const given = { sourceRef, recentLogs: ['{"answer":42}'] };
-    expect(script).toMatchObject(given);
+    expect(script).toMatchObject({
+      ...given,
+      parentSessionId: sessionId,
+      captureAvailable: true,
+    });
+    expect(await control('preview-run', saved.id)).toEqual({ changed: false });
+    const { preview } = await control('preview-run', script.id);
+    expect(preview).toEqual({
+      script: workflow('scripted'),
+      digest: expect.any(String),
+    });
+    const capture = { name: 'captured', digest: (preview as Params)['digest'] };
+    expect(await control('save-run', script.id, { capture })).toEqual({
+      changed: true,
+    });
+    expect(
+      await readFile(path.join(project, '.qwen/workflows/captured.js'), 'utf8'),
+    ).toBe(workflow('scripted'));
+    expect(await control('save-run', script.id, { capture })).toEqual({
+      changed: false,
+      exists: true,
+    });
     const again = await started(control('rerun', script.id));
     expect(again).toMatchObject({
       ...given,
