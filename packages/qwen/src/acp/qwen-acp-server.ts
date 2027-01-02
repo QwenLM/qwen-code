@@ -255,7 +255,10 @@ import {
 } from './ext/vscode-direct.js';
 import { createWorkspaceRefreshHandlers } from './ext/workspace-refresh-control.js';
 import { createWorkspaceReload } from './ext/workspace-reload.js';
-import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
+import {
+  collectSessionTasksForResource,
+  createWorkspaceResourceHandler,
+} from './ext/workspace-resource.js';
 import { mapSkillLevel } from './ext/workspace-skills-status.js';
 import { createWorkspaceStatusHandlers } from './ext/workspace-status.js';
 import { PermissionCancellationTracker } from './permission-cancellation.js';
@@ -1189,7 +1192,16 @@ export class QwenAcpServer extends AcpServer {
       shouldHideInheritedHistory: (sessionId) =>
         this.hiddenInheritedSessions.has(normalizeSessionId(sessionId)),
     };
-    const workspaceResourceHandler = createWorkspaceResourceHandler();
+    const workspaceResourceHandler = createWorkspaceResourceHandler({
+      listSessionTasks: () =>
+        collectSessionTasksForResource({
+          getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+          getCanonicalSessionId: (sessionId) =>
+            this.getLiveSessionCanonicalId(sessionId),
+          getSessionTasks: (sessionId) =>
+            this.getLiveTaskRegistry(this.getLiveSession(sessionId))?.all(),
+        }),
+    });
     this.protocolHandlers = {
       [SERVE_STATUS_EXT_METHODS.channelPing]: async (request) =>
         handleChannelPing(request),
@@ -1632,6 +1644,12 @@ export class QwenAcpServer extends AcpServer {
               // Best-effort: an uninitialized taskRegistry or closing session
               // must not block model-provider reload on subscription sign-out.
             }
+          },
+          resetModelRouting: (sessionId) => {
+            this.manager
+              .get?.(sessionId)
+              ?.peekQueryRunner?.()
+              ?.refreshRuntimeContext?.({ resetModelRouting: true });
           },
           emitModelUpdate: (sessionId, payload) => {
             const sessionKey = normalizeSessionId(sessionId);

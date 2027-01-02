@@ -95,6 +95,7 @@ describe('QwenAcpServer workspace refresh control methods', () => {
       const reloadHooks = vi.fn(async () => {});
       const setAllHooksDisabled = vi.fn();
       const reloadModelConfigFromDisk = vi.fn(async () => {});
+      const refreshRuntimeContext = vi.fn();
       const stopTask = vi.fn(async () => ({}));
       const listModels = vi.fn(async () => []);
       const mockConfig = {
@@ -122,6 +123,7 @@ describe('QwenAcpServer workspace refresh control methods', () => {
           id === ID
             ? {
                 requireConfig: () => mockConfig,
+                peekQueryRunner: () => ({ refreshRuntimeContext }),
                 taskRegistry: {
                   all: () => [{ id: 'task-1', status: 'running' }],
                 },
@@ -182,6 +184,9 @@ describe('QwenAcpServer workspace refresh control methods', () => {
       ).resolves.toEqual({ configsRefreshed: 1, configsFailed: 0 });
       expect(stopTask).toHaveBeenCalledWith(expect.anything(), ID, 'task-1');
       expect(reloadModelConfigFromDisk).toHaveBeenCalledOnce();
+      expect(refreshRuntimeContext).toHaveBeenCalledWith({
+        resetModelRouting: true,
+      });
       expect(extNotification).toHaveBeenCalledWith(
         CHILD_NOTIFICATIONS.modelUpdate,
         {

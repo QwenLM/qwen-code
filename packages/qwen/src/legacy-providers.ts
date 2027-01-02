@@ -501,28 +501,41 @@ export function findRoutingProvider(
 
 export const FAST_PURPOSES = ['utility', 'session_title', 'summary'] as const;
 
-/** compactionModel and fastModel -> providers.<id>.routing */
-function addRouting(root: SettingsRoot, providers: SettingsRoot): void {
-  for (const [key, purposes] of [
-    ['compactionModel', ['compact']],
-    ['fastModel', FAST_PURPOSES],
-  ] as const) {
+export const AUX_MODEL_ROUTING_KEYS = [
+  ['compactionModel', ['compact']],
+  ['fastModel', FAST_PURPOSES],
+] as const;
+
+/** Projects 0.28 `compactionModel` and `fastModel` onto `providers.<id>.routing`. */
+export function applyAuxModelRouting(
+  providers: SettingsRoot,
+  root: SettingsRoot,
+): void {
+  for (const [key, purposes] of AUX_MODEL_ROUTING_KEYS) {
     const selector = root[key];
     if (!isNonEmptyString(selector)) continue;
     const match = findRoutingProvider(providers, selector);
     if (!match) continue;
-    const provider = { ...(providers[match.id] as SettingsRoot) };
+    const provider = providers[match.id];
+    if (!isRecord(provider)) continue;
     const routing = isRecord(provider['routing']) ? provider['routing'] : {};
-    provider['routing'] = {
-      ...routing,
-      ...Object.fromEntries(
-        purposes
-          .filter((purpose) => routing[purpose] === undefined)
-          .map((purpose) => [purpose, match.modelId]),
-      ),
+    const updates = purposes
+      .filter((purpose) => routing[purpose] === undefined)
+      .map((purpose) => [purpose, match.modelId] as const);
+    if (updates.length === 0) continue;
+    providers[match.id] = {
+      ...provider,
+      routing: {
+        ...routing,
+        ...Object.fromEntries(updates),
+      },
     };
-    providers[match.id] = provider;
   }
+}
+
+/** compactionModel and fastModel -> providers.<id>.routing */
+function addRouting(root: SettingsRoot, providers: SettingsRoot): void {
+  applyAuxModelRouting(providers, root);
 }
 
 /** `providers` as the kernel sees them, with keys as `${VAR}` where they are. */

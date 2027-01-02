@@ -514,6 +514,7 @@ describe('extMethod', () => {
     expect(result).toEqual({
       rssBytes: expect.any(Number),
       cpuPercent: expect.any(Number),
+      ...(process.platform === 'linux' ? { shellRoots: [] } : {}),
     });
     expect(result['rssBytes']).toBeGreaterThan(0);
     expect(result['cpuPercent']).toBeGreaterThanOrEqual(0);

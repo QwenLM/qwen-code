@@ -288,6 +288,7 @@ describe('handleWorkspaceModelProvidersReload', () => {
     ]);
     const cancelActiveTurn = vi.fn(async () => {});
     const stopBackgroundTasks = vi.fn(async () => {});
+    const resetModelRouting = vi.fn();
     const emitModelUpdate = vi.fn();
 
     await expect(
@@ -298,6 +299,7 @@ describe('handleWorkspaceModelProvidersReload', () => {
           getSessionConfig: (id) => map.get(id),
           cancelActiveTurn,
           stopBackgroundTasks,
+          resetModelRouting,
           emitModelUpdate,
         },
       ),
@@ -305,6 +307,11 @@ describe('handleWorkspaceModelProvidersReload', () => {
       configsRefreshed: 3,
       configsFailed: 0,
     });
+
+    expect(resetModelRouting).toHaveBeenCalledTimes(3);
+    expect(resetModelRouting).toHaveBeenCalledWith('sub-prefix');
+    expect(resetModelRouting).toHaveBeenCalledWith('sub-auth');
+    expect(resetModelRouting).toHaveBeenCalledWith('custom');
 
     expect(cancelActiveTurn).toHaveBeenCalledTimes(2);
     expect(cancelActiveTurn).toHaveBeenCalledWith('sub-prefix');
@@ -330,5 +337,106 @@ describe('handleWorkspaceModelProvidersReload', () => {
       currentModelId: 'openai/gpt-4o',
       subscriptionSignedOut: true,
     });
+  });
+
+  it('preserves and re-projects auxiliary model routing on subscription refresh and resets model routing per session', async () => {
+    const replaceCustomProviderSettings = vi.fn(async () => ({
+      status: 'active' as const,
+    }));
+    const resetModelRouting = vi.fn();
+    const config = {
+      getModel: () => 'qwen-subscription/qwen3.8-max',
+      getLoadedSettings: () => ({
+        merged: {
+          providers: {
+            'qwen-subscription': {
+              protocol: 'openai',
+              routing: {
+                summary: 'qwen-subscription/qwen3.8-max',
+                subagent: 'qwen3.8-flash',
+                stalePurpose: 'removed-model',
+              },
+            },
+          },
+          fastModel: 'qwen-subscription:qwen3.8-flash',
+          compactionModel: 'qwen-subscription:qwen3.8-max',
+        },
+      }),
+      reloadModelConfigFromDisk: vi.fn(async () => {}),
+      replaceCustomProviderSettings,
+      getModelProviderManager: () => ({ listModels: vi.fn(async () => []) }),
+    } as unknown as Config;
+
+    vi.spyOn(QwenSubscriptionSession.prototype, 'isSignedIn').mockReturnValue(
+      true,
+    );
+    vi.spyOn(
+      QwenSubscriptionSession.prototype,
+      'getCachedModels',
+    ).mockReturnValue(['qwen3.8-max', 'qwen3.8-flash']);
+
+    await expect(
+      handleWorkspaceModelProvidersReload(
+        {},
+        {
+          getActiveSessionIds: () => ['s-aux'],
+          getSessionConfig: () => config,
+          resetModelRouting,
+        },
+      ),
+    ).resolves.toEqual({ configsRefreshed: 1, configsFailed: 0 });
+
+    expect(replaceCustomProviderSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        'qwen-subscription': expect.objectContaining({
+          routing: {
+            summary: 'qwen-subscription/qwen3.8-max',
+            subagent: 'qwen3.8-flash',
+            utility: 'qwen3.8-flash',
+            session_title: 'qwen3.8-flash',
+            compact: 'qwen3.8-max',
+          },
+        }),
+      }),
+    );
+    expect(resetModelRouting).toHaveBeenCalledExactlyOnceWith('s-aux');
+  });
+
+  it('resets model routing for refreshed BYOK sessions and skips reset when reload fails', async () => {
+    vi.spyOn(QwenSubscriptionSession.prototype, 'isSignedIn').mockReturnValue(
+      false,
+    );
+    const resetModelRouting = vi.fn();
+    const okConfig = {
+      getModel: () => 'openai/gpt-4o',
+      getLoadedSettings: () => ({ merged: {} }),
+      reloadModelConfigFromDisk: vi.fn(async () => {}),
+      getModelProviderManager: () => ({ listModels: vi.fn(async () => []) }),
+    } as unknown as Config;
+    const failConfig = {
+      getModel: () => 'openai/gpt-4o',
+      getLoadedSettings: () => ({ merged: {} }),
+      reloadModelConfigFromDisk: vi.fn(async () => {
+        throw new Error('bad settings');
+      }),
+    } as unknown as Config;
+
+    const map = new Map<string, Config>([
+      ['s-ok', okConfig],
+      ['s-fail', failConfig],
+    ]);
+
+    await expect(
+      handleWorkspaceModelProvidersReload(
+        {},
+        {
+          getActiveSessionIds: () => ['s-ok', 's-fail'],
+          getSessionConfig: (id) => map.get(id),
+          resetModelRouting,
+        },
+      ),
+    ).resolves.toEqual({ configsRefreshed: 1, configsFailed: 1 });
+
+    expect(resetModelRouting).toHaveBeenCalledExactlyOnceWith('s-ok');
   });
 });

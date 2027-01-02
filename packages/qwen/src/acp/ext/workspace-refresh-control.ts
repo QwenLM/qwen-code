@@ -45,6 +45,7 @@ export interface WorkspaceRefreshControlHost {
   refreshAvailableCommands?: (sessionId: string) => Promise<void>;
   cancelActiveTurn?: (sessionId: string) => Promise<void>;
   stopBackgroundTasks?: (sessionId: string) => Promise<void>;
+  resetModelRouting?: (sessionId: string) => void | Promise<void>;
   emitModelUpdate?: (
     sessionId: string,
     payload: { currentModelId: string; subscriptionSignedOut?: boolean },

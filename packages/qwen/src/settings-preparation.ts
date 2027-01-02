@@ -36,6 +36,8 @@ import {
 import { PRIVATE_PARENT_CAPABILITY_ENV } from './acp/daemon-protocol.js';
 import { isLegacyFolderTrusted } from './legacy-folder-trust.js';
 import {
+  AUX_MODEL_ROUTING_KEYS,
+  findRoutingProvider,
   resolveLegacyGenerationOverrides,
   type LegacyGenerationOverrides,
   type ProviderIds,
@@ -151,6 +153,170 @@ function concatAdditionalDirectories(
   };
 }
 
+function hasExplicitRoutingAtOrAbove(
+  layers: readonly Settings[],
+  fromIndex: number,
+  providerId: string,
+  purpose: string,
+): boolean {
+  for (let i = fromIndex; i < layers.length; i += 1) {
+    const providers = (layers[i] as SettingsRoot)['providers'];
+    const entry = isRecord(providers) ? providers[providerId] : undefined;
+    const routing = isRecord(entry) ? entry['routing'] : undefined;
+    if (isRecord(routing) && routing[purpose] !== undefined) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Reconciles cross-layer `fastModel` and `compactionModel` onto
+ * `merged.providers.<id>.routing` so workspace/local/flag overrides resolve
+ * against user-defined providers and replace lower-layer derived routing.
+ */
+function mergeAuxiliaryModelRouting(
+  merged: MergedSettings,
+  user: Settings,
+  project: Settings,
+  trusted: boolean,
+  local?: Settings,
+  flag?: Settings,
+): MergedSettings {
+  const rawProviders = (merged as SettingsRoot)['providers'];
+  if (!isRecord(rawProviders) || Object.keys(rawProviders).length === 0) {
+    return merged;
+  }
+  const activeLayers = [
+    user,
+    ...(trusted ? [project, local] : []),
+    flag,
+  ].filter((layer): layer is Settings => isRecord(layer));
+
+  const nextProviders: SettingsRoot = { ...rawProviders };
+  let changed = false;
+
+  for (const [key, purposes] of AUX_MODEL_ROUTING_KEYS) {
+    let winningIndex = -1;
+    let winningSelector: string | undefined;
+    for (let i = activeLayers.length - 1; i >= 0; i -= 1) {
+      const layer = activeLayers[i] as SettingsRoot;
+      if (!Object.hasOwn(layer, key) || layer[key] === undefined) continue;
+      winningIndex = i;
+      const candidate = layer[key];
+      winningSelector =
+        typeof candidate === 'string' && candidate.trim().length > 0
+          ? candidate
+          : undefined;
+      break;
+    }
+    if (winningIndex === -1) continue;
+
+    const winningMatch =
+      winningSelector === undefined
+        ? undefined
+        : findRoutingProvider(nextProviders, winningSelector);
+    if (winningSelector !== undefined && !winningMatch) continue;
+
+    for (let i = 0; i < winningIndex; i += 1) {
+      const lowerSelector = (activeLayers[i] as SettingsRoot)[key];
+      if (
+        typeof lowerSelector !== 'string' ||
+        lowerSelector.trim().length === 0 ||
+        lowerSelector === winningSelector
+      ) {
+        continue;
+      }
+      const lowerMatch = findRoutingProvider(nextProviders, lowerSelector);
+      if (!lowerMatch) continue;
+      const provider = nextProviders[lowerMatch.id];
+      if (!isRecord(provider) || !isRecord(provider['routing'])) continue;
+      const nextRouting: SettingsRoot = { ...provider['routing'] };
+      let removed = false;
+      for (const purpose of purposes) {
+        if (nextRouting[purpose] !== lowerMatch.modelId) continue;
+        if (
+          !hasExplicitRoutingAtOrAbove(
+            activeLayers,
+            i + 1,
+            lowerMatch.id,
+            purpose,
+          )
+        ) {
+          delete nextRouting[purpose];
+          removed = true;
+        }
+      }
+      if (removed) {
+        const nextProvider = { ...provider };
+        if (Object.keys(nextRouting).length > 0) {
+          nextProvider['routing'] = nextRouting;
+        } else {
+          delete nextProvider['routing'];
+        }
+        nextProviders[lowerMatch.id] = nextProvider;
+        changed = true;
+      }
+    }
+
+    if (!winningMatch) continue;
+    const provider = nextProviders[winningMatch.id];
+    if (!isRecord(provider)) continue;
+    const routing = isRecord(provider['routing']) ? provider['routing'] : {};
+    const updates: Array<readonly [string, string]> = [];
+    for (const purpose of purposes) {
+      if (routing[purpose] === winningMatch.modelId) continue;
+      if (
+        routing[purpose] !== undefined &&
+        (winningIndex === 0 ||
+          hasExplicitRoutingAtOrAbove(
+            activeLayers,
+            winningIndex,
+            winningMatch.id,
+            purpose,
+          ))
+      ) {
+        continue;
+      }
+      updates.push([purpose, winningMatch.modelId]);
+    }
+    if (updates.length > 0) {
+      nextProviders[winningMatch.id] = {
+        ...provider,
+        routing: {
+          ...routing,
+          ...Object.fromEntries(updates),
+        },
+      };
+      changed = true;
+    }
+  }
+
+  if (!changed) return merged;
+  return {
+    ...merged,
+    providers: nextProviders,
+  } as MergedSettings;
+}
+
+function finalizeMergedSettings(
+  merged: MergedSettings,
+  user: Settings,
+  project: Settings,
+  trusted: boolean,
+  local?: Settings,
+  flag?: Settings,
+): MergedSettings {
+  return mergeAuxiliaryModelRouting(
+    concatAdditionalDirectories(merged, user, project, trusted, local, flag),
+    user,
+    project,
+    trusted,
+    local,
+    flag,
+  );
+}
+
 function ensureConcatAdditionalDirectories(settings: LoadedSettings): void {
   const internals = settings as unknown as SettingsInternals;
   const { host } = internals;
@@ -158,7 +324,7 @@ function ensureConcatAdditionalDirectories(settings: LoadedSettings): void {
     concatWrappedHosts.add(host);
     const baseMerge = host.merge.bind(host);
     host.merge = (user, project, trusted, local, flag) =>
-      concatAdditionalDirectories(
+      finalizeMergedSettings(
         baseMerge(user, project, trusted, local, flag),
         user,
         project,
@@ -167,7 +333,7 @@ function ensureConcatAdditionalDirectories(settings: LoadedSettings): void {
         flag,
       );
   }
-  const nextMerged = concatAdditionalDirectories(
+  const nextMerged = finalizeMergedSettings(
     internals._merged,
     settings.user.settings,
     internals._projectFile.settings,
@@ -422,7 +588,7 @@ export class QwenSettingsService extends SettingsService {
       }),
       ...(mergeSettings && {
         mergeSettings: (user, project, trusted, local, flag) => {
-          const merged = concatAdditionalDirectories(
+          const merged = finalizeMergedSettings(
             mergeSettings(user, project, trusted, local, flag),
             user,
             project,

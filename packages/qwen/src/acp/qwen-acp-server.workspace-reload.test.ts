@@ -79,6 +79,28 @@ it('tracks the first edit and retries skipped sessions even without edits', asyn
   expect(fanout).toHaveBeenCalledTimes(2);
 });
 
+it('reports auxiliary model setting edits in changedKeys and fans out providers scope', async () => {
+  const { file, reload, fanout } = await setup();
+  await writeFile(
+    file,
+    JSON.stringify({
+      fastModel: 'openai:gpt-4o-mini',
+      compactionModel: 'openai:gpt-4o',
+    }),
+  );
+  fanout.mockResolvedValueOnce([
+    { sessionId: 'session-aux', ok: true, skipped: [] },
+  ]);
+  const result = await reload();
+  expect(result.changedKeys.sort()).toEqual(['compactionModel', 'fastModel']);
+  expect(result.sessionsRefreshed).toEqual(['session-aux']);
+  expect(fanout).toHaveBeenCalledWith(
+    expect.objectContaining({
+      scopes: expect.arrayContaining(['providers']),
+    }),
+  );
+});
+
 it('reports changes to visible settings across layers and respects system overrides', async () => {
   const { file, reload } = await setup();
   const local = path.join(path.dirname(file), 'settings.local.json');
