@@ -2243,6 +2243,9 @@ importers:
       dotenv:
         specifier: ^17.1.0
         version: 17.4.2
+      entities:
+        specifier: ^4.5.0
+        version: 4.5.0
       express:
         specifier: ^5.2.1
         version: 5.2.1(supports-color@7.2.0)
