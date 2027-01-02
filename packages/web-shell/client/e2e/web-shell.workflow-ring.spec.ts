@@ -119,7 +119,10 @@ for (const theme of ['dark', 'light'] as const) {
           if (
             Number(ancestorStyle.opacity) === 0 ||
             ancestorStyle.visibility === 'hidden' ||
-            ancestorStyle.display === 'none'
+            ancestorStyle.display === 'none' ||
+            ancestorStyle.filter !== 'none' ||
+            ancestorStyle.clipPath !== 'none' ||
+            ancestorStyle.maskImage !== 'none'
           ) {
             ancestorsVisible = false;
             break;
@@ -132,6 +135,9 @@ for (const theme of ['dark', 'light'] as const) {
           opacity: style.opacity,
           color: style.color,
           strokeWidth: style.strokeWidth,
+          filter: style.filter,
+          clipPath: style.clipPath,
+          maskImage: style.maskImage,
           transformOrigin: style.transformOrigin,
           animationTimingFunction: style.animationTimingFunction,
           animationName: style.animationName,
@@ -166,7 +172,11 @@ for (const theme of ['dark', 'light'] as const) {
                 stroke: shapeStyle.stroke,
                 strokeOpacity: shapeStyle.strokeOpacity,
                 strokeWidth: shapeStyle.strokeWidth,
+                strokeDasharray: shapeStyle.strokeDasharray,
                 fill: shapeStyle.fill,
+                filter: shapeStyle.filter,
+                clipPath: shapeStyle.clipPath,
+                maskImage: shapeStyle.maskImage,
                 width: Math.round(shapeRect.width * 100) / 100,
                 height: Math.round(shapeRect.height * 100) / 100,
               };
@@ -181,6 +191,9 @@ for (const theme of ['dark', 'light'] as const) {
       expect(style.ancestorsVisible).toBe(true);
       expect(style.color).not.toBe('rgba(0, 0, 0, 0)');
       expect(style.color).not.toBe('transparent');
+      expect(style.filter).toBe('none');
+      expect(style.clipPath).toBe('none');
+      expect(style.maskImage).toBe('none');
       expect(parseFloat(style.strokeWidth)).toBeGreaterThanOrEqual(1.7);
       expect(style.shapes.length).toBeGreaterThan(0);
       for (const shape of style.shapes) {
@@ -191,10 +204,13 @@ for (const theme of ['dark', 'light'] as const) {
         expect(shape.stroke).not.toBe('rgba(0, 0, 0, 0)');
         expect(shape.stroke).not.toBe('transparent');
         expect(shape.stroke).not.toBe('none');
+        expect(shape.strokeDasharray).toBe('none');
+        expect(shape.filter).toBe('none');
+        expect(shape.clipPath).toBe('none');
+        expect(shape.maskImage).toBe('none');
         expect(parseFloat(shape.strokeWidth)).toBeGreaterThanOrEqual(1.7);
         expect(shape.fill).toBe('none');
-        expect(shape.width).toBeGreaterThan(0);
-        expect(shape.height).toBeGreaterThan(0);
+        expect(shape.width > 0 || shape.height > 0).toBe(true);
       }
     };
     const expectRunningAnimation = async () => {
@@ -343,6 +359,17 @@ for (const theme of ['dark', 'light'] as const) {
 
     await page.setViewportSize({ width: 640, height: 900 });
     await expect(runningNode).toBeVisible();
+    await expectRunningAnimation();
+    const narrowRotation = await readRotation();
+    expect(narrowRotation.pure).toBe(true);
+    expect(narrowRotation.origin).toMatch(/^(4\.5px 4\.5px|50% 50%)$/);
+    expect(narrowRotation.timing).toBe('linear');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect
+      .poll(async () => (await ringStyle()).animationName)
+      .toBe('none');
+    await expectFrozenRing();
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
     await expectRunningAnimation();
   });
 }

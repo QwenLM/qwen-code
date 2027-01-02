@@ -46,12 +46,12 @@ it('declares the 9px workflow ring and its document-mode freeze', () => {
         .replace(/\s+/g, ' ')
         .trim()
         .replace(/"/g, "'");
+      const withoutNegation = normalized.replace(/:not\([^()]*\)/g, '');
       if (
-        normalized.includes(':not(') ||
-        normalized.includes('::') ||
+        withoutNegation.includes('::') ||
         !(
-          normalized.includes('runningRing') ||
-          normalized.includes('data-running-ring')
+          withoutNegation.includes('runningRing') ||
+          withoutNegation.includes('data-running-ring')
         )
       ) {
         continue;
@@ -94,6 +94,17 @@ it('declares the 9px workflow ring and its document-mode freeze', () => {
     }
     if (prop === 'stroke') return value === 'none' || value === 'transparent';
     if (prop === 'stroke-width') return Number.parseFloat(value) === 0;
+    if (prop === 'stroke-dasharray') return value !== 'none';
+    if (prop === 'filter' || prop === 'backdrop-filter') {
+      return value !== 'none';
+    }
+    if (prop.startsWith('clip-path') || prop.startsWith('mask')) {
+      return value !== 'none';
+    }
+    if (prop === 'scale') return value !== 'none';
+    if (prop === 'color') {
+      return value === 'transparent' || value === 'rgba(0, 0, 0, 0)';
+    }
     return false;
   });
   expect(hiding).toEqual([]);
