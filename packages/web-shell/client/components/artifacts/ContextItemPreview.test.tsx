@@ -430,7 +430,7 @@ it('renders elided truncation as a lower bound without a fabricated total', asyn
   expect(text).toContain('≥ 90049');
 });
 
-it('renders byte truncation with the total byte count', async () => {
+it('renders byte-clamped truncation with shown and total bytes', async () => {
   const preview = createContextPreview(request, 'other', async () => ({
     ...response,
     item: {

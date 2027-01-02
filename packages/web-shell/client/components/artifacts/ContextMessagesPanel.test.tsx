@@ -689,7 +689,7 @@ describe('ContextMessagesPanel', () => {
     expect(text).toContain('≥ 90049');
   });
 
-  it('renders byte-clamped message detail truncation with the total byte count', async () => {
+  it('renders byte-clamped message detail truncation as shown vs total bytes', async () => {
     const readItem = vi.fn().mockResolvedValue({
       ...item,
       item: {

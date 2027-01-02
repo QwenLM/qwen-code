@@ -400,20 +400,20 @@ const MAX_SAFE_JSON_CHARS = 4 * 1024 * 1024;
 function safeJsonStringifyWithMeta(
   value: unknown,
   space?: number,
-  measureOmitted = false,
-): { text: string; omittedChars: number } {
+): { text: string; omittedChars: number; markerChars: number } {
   const budget: GuardedJsonBudget = {
     remaining: MAX_SAFE_JSON_NODES,
     chars: MAX_SAFE_JSON_CHARS,
   };
   try {
-    const prepared = walkGuardedJson(value, { budget, measureOmitted });
+    const prepared = walkGuardedJson(value, { budget });
     return {
       text: JSON.stringify(prepared, null, space) ?? 'null',
       omittedChars: budget.omittedChars ?? 0,
+      markerChars: budget.markerChars ?? 0,
     };
   } catch {
-    return { text: '"(unserializable)"', omittedChars: 0 };
+    return { text: '"(unserializable)"', omittedChars: 0, markerChars: 0 };
   }
 }
 
@@ -426,12 +426,23 @@ export function estimateSafeJsonTokens(
   countText: CountText,
   space?: number,
 ): number {
-  const { text, omittedChars } = safeJsonStringifyWithMeta(value, space, true);
+  const { text, omittedChars, markerChars } = safeJsonStringifyWithMeta(
+    value,
+    space,
+  );
   const measured = countText(text);
-  if (omittedChars <= 0 || measured <= 0 || text.length === 0) {
+  const unrepresentedChars = omittedChars - markerChars;
+  if (unrepresentedChars <= 0 || measured <= 0 || text.length === 0) {
     return measured;
   }
-  return measured + Math.ceil((measured * omittedChars) / text.length);
+  // `countText` returns a rounded ceiling; correct its average half-token
+  // bias before scaling the kept text at its own tokens-per-char rate to cover
+  // the omitted payload characters.
+  const scaled = Math.ceil(
+    (Math.max(0.5, measured - 0.5) * (text.length + unrepresentedChars)) /
+      text.length,
+  );
+  return Math.max(measured, scaled);
 }
 
 export function safeMediaPartForEstimate(part: Part): Part {

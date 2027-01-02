@@ -532,23 +532,81 @@ describe('context message projection hardening', () => {
     expect(Math.abs(entryEstimated - expected) / expected).toBeLessThan(0.05);
   });
 
-  it('prices structurally omitted regions so node-capped estimates stay key-order independent', () => {
-    const countText = estimateContextTextTokens;
-    const rows = Array.from({ length: 300_000 }, () => 0);
+  it('prices structurally truncated payloads within tolerance and independent of key order', () => {
+    const rows = Array(300_000).fill(0);
     const big = 'x'.repeat(2 * 1024 * 1024);
-    const expected = countText(JSON.stringify({ rows, big }));
-    const rowsFirst = estimateSafeJsonTokens({ rows, big }, countText);
-    const bigFirst = estimateSafeJsonTokens({ big, rows }, countText);
-    expect(Math.abs(rowsFirst - expected) / expected).toBeLessThan(0.05);
-    expect(Math.abs(bigFirst - expected) / expected).toBeLessThan(0.05);
-    expect(Math.abs(rowsFirst - bigFirst) / expected).toBeLessThan(0.001);
+    const countText = estimateContextTextTokens;
+    const forward = { rows, big };
+    const reversed = { big, rows };
+    const expected = countText(JSON.stringify(forward));
+    const estimateForward = estimateSafeJsonTokens(forward, countText);
+    const estimateReversed = estimateSafeJsonTokens(reversed, countText);
+    expect(Math.abs(estimateForward - expected) / expected).toBeLessThan(0.05);
+    expect(Math.abs(estimateReversed - expected) / expected).toBeLessThan(0.05);
+    expect(estimateForward).toBe(estimateReversed);
 
-    const leaf = 'y'.repeat(1024 * 1024);
-    let deep: unknown = leaf;
-    for (let i = 0; i < 40; i++) deep = { a: deep };
+    let deep: unknown = { content: 'y'.repeat(512 * 1024) };
+    for (let i = 0; i < 120; i++) deep = { child: deep };
     const expectedDeep = countText(JSON.stringify(deep));
-    const estimatedDeep = estimateSafeJsonTokens(deep, countText);
-    expect(Math.abs(estimatedDeep - expectedDeep) / expectedDeep).toBeLessThan(
+    const estimateDeep = estimateSafeJsonTokens(deep, countText);
+    expect(Math.abs(estimateDeep - expectedDeep) / expectedDeep).toBeLessThan(
+      0.05,
+    );
+
+    const manyKeys: Record<string, unknown> = { rows };
+    for (let i = 0; i < 64; i++) manyKeys[`k${i}`] = i;
+    manyKeys['big'] = big;
+    const expectedMany = countText(JSON.stringify(manyKeys));
+    const estimateMany = estimateSafeJsonTokens(manyKeys, countText);
+    expect(Math.abs(estimateMany - expectedMany) / expectedMany).toBeLessThan(
+      0.05,
+    );
+  });
+
+  it('prices large values beyond the skipped-region sample window', () => {
+    const countText = estimateContextTextTokens;
+    const rows = Array(300_000).fill(0);
+    const big = 'x'.repeat(2 * 1024 * 1024);
+
+    const many: Record<string, unknown> = { rows };
+    for (let i = 0; i < 1100; i++) many[`k${i}`] = i;
+    many['big'] = big;
+    const manyReversed: Record<string, unknown> = { big };
+    for (let i = 0; i < 1100; i++) manyReversed[`k${i}`] = i;
+    manyReversed['rows'] = rows;
+    const expectedMany = countText(JSON.stringify(many));
+    const estimateMany = estimateSafeJsonTokens(many, countText);
+    const estimateManyReversed = estimateSafeJsonTokens(
+      manyReversed,
+      countText,
+    );
+    expect(Math.abs(estimateMany - expectedMany) / expectedMany).toBeLessThan(
+      0.05,
+    );
+    expect(
+      Math.abs(estimateManyReversed - expectedMany) / expectedMany,
+    ).toBeLessThan(0.05);
+    expect(estimateMany).toBe(estimateManyReversed);
+
+    const arr = [...rows.slice(0, 299_999), big];
+    const forward = { arr, pad: 1 };
+    const reversed = { pad: 1, arr };
+    const expectedArr = countText(JSON.stringify(forward));
+    const estimateArr = estimateSafeJsonTokens(forward, countText);
+    const estimateArrReversed = estimateSafeJsonTokens(reversed, countText);
+    expect(Math.abs(estimateArr - expectedArr) / expectedArr).toBeLessThan(
+      0.05,
+    );
+    expect(
+      Math.abs(estimateArrReversed - expectedArr) / expectedArr,
+    ).toBeLessThan(0.05);
+    expect(estimateArr).toBe(estimateArrReversed);
+
+    let deep: unknown = { content: 'y'.repeat(512 * 1024) };
+    for (let i = 0; i < 600; i++) deep = { child: deep };
+    const expectedDeep = countText(JSON.stringify(deep));
+    const estimateDeep = estimateSafeJsonTokens(deep, countText);
+    expect(Math.abs(estimateDeep - expectedDeep) / expectedDeep).toBeLessThan(
       0.05,
     );
   });
