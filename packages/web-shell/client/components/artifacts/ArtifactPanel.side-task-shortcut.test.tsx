@@ -60,7 +60,7 @@ function renderPanel(overrides: Partial<PanelProps> = {}) {
           onOpenFilePreview={() => {}}
           onClose={() => {}}
           sideTaskAvailable
-          sideTaskShortcutAvailable
+          sideTaskShortcutKey="n"
           onCreateSideTask={vi.fn()}
           sideTasks={[]}
           {...overrides}
@@ -82,7 +82,7 @@ function findSideTaskButton(container: HTMLElement) {
 function openSideTaskMenu(container: HTMLElement) {
   act(() => {
     findSideTaskButton(container)?.dispatchEvent(
-      new MouseEvent('mouseover', { bubbles: true, cancelable: true }),
+      new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
     );
   });
   return document.body.querySelector<HTMLElement>('[role="menuitem"]');
@@ -102,11 +102,11 @@ function openAddMenu(container: HTMLElement) {
 }
 
 describe('ArtifactPanel side task shortcut hints', () => {
-  it('shows the shortcut on the direct empty action', () => {
-    const container = renderPanel();
+  it('shows the Dvorak shortcut on the direct empty action', () => {
+    const container = renderPanel({ sideTaskShortcutKey: 'b' });
     const button = findSideTaskButton(container);
-    expect(button?.textContent).toContain('Ctrl+Alt+N');
-    expect(button?.getAttribute('aria-keyshortcuts')).toBe('Control+Alt+N');
+    expect(button?.textContent).toContain('Ctrl+Alt+B');
+    expect(button?.getAttribute('aria-keyshortcuts')).toBe('Control+Alt+B');
     expect(button?.querySelector('kbd')?.getAttribute('aria-hidden')).toBe(
       'true',
     );
@@ -130,6 +130,41 @@ describe('ArtifactPanel side task shortcut hints', () => {
         ?.querySelector('[data-slot="dropdown-menu-shortcut"]')
         ?.getAttribute('aria-hidden'),
     ).toBe('true');
+  });
+
+  it('keeps New open after a tap but still closes it on mouse leave', () => {
+    const container = renderPanel({
+      sideTasks: [{ sessionId: 'side-1', title: 'Existing side task' }],
+    });
+    const trigger = findSideTaskButton(container)!;
+    const pointer = (type: string, pointerType: string) =>
+      Object.assign(new MouseEvent(type, { bubbles: true }), { pointerType });
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        trigger.dispatchEvent(pointer('pointerover', 'touch'));
+      });
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      act(() => {
+        trigger.dispatchEvent(pointer('pointerdown', 'touch'));
+      });
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      act(() => {
+        trigger.dispatchEvent(pointer('pointerout', 'touch'));
+        trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+        trigger.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+        vi.advanceTimersByTime(200);
+      });
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      act(() => {
+        trigger.dispatchEvent(pointer('pointerover', 'mouse'));
+        trigger.dispatchEvent(pointer('pointerout', 'mouse'));
+        vi.advanceTimersByTime(200);
+      });
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows the shortcut in the add panel menu', () => {
@@ -164,7 +199,7 @@ describe('ArtifactPanel side task shortcut hints', () => {
   });
 
   it('omits the hint from the direct empty action when unavailable', () => {
-    const container = renderPanel({ sideTaskShortcutAvailable: false });
+    const container = renderPanel({ sideTaskShortcutKey: undefined });
     const button = findSideTaskButton(container);
     expect(button?.textContent).toContain('Side task');
     expect(button?.textContent).not.toContain('Ctrl+Alt+N');
@@ -172,8 +207,8 @@ describe('ArtifactPanel side task shortcut hints', () => {
     expect(button?.querySelector('kbd')).toBeNull();
   });
 
-  it('omits the hint when availability is not provided', () => {
-    const container = renderPanel({ sideTaskShortcutAvailable: undefined });
+  it('omits the hint when the mapped key is empty', () => {
+    const container = renderPanel({ sideTaskShortcutKey: '' });
     const button = findSideTaskButton(container);
     expect(button?.textContent).toContain('Side task');
     expect(button?.textContent).not.toContain('Ctrl+Alt+N');
@@ -182,7 +217,7 @@ describe('ArtifactPanel side task shortcut hints', () => {
 
   it('omits the hint from the sticky New item when unavailable', () => {
     const container = renderPanel({
-      sideTaskShortcutAvailable: false,
+      sideTaskShortcutKey: undefined,
       sideTasks: [
         {
           sessionId: 'side-1',
@@ -201,7 +236,7 @@ describe('ArtifactPanel side task shortcut hints', () => {
 
   it('omits the hint from the add panel menu when unavailable', () => {
     const container = renderPanel({
-      sideTaskShortcutAvailable: false,
+      sideTaskShortcutKey: undefined,
       tabs: [
         {
           id: 'artifact',
@@ -234,10 +269,10 @@ describe('ArtifactPanel side task shortcut hints', () => {
       .spyOn(window.navigator, 'platform', 'get')
       .mockReturnValue('MacIntel');
     try {
-      const container = renderPanel();
+      const container = renderPanel({ sideTaskShortcutKey: 'b' });
       const button = findSideTaskButton(container);
-      expect(button?.textContent).toContain('⌥⌘N');
-      expect(button?.getAttribute('aria-keyshortcuts')).toBe('Alt+Meta+N');
+      expect(button?.textContent).toContain('⌥⌘B');
+      expect(button?.getAttribute('aria-keyshortcuts')).toBe('Alt+Meta+B');
     } finally {
       platform.mockRestore();
     }

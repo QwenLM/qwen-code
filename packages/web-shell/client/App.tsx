@@ -25820,8 +25820,6 @@ export function App({
     !mobileDrawerOpen &&
     // The catalog only starts loading once the panel opens.
     !(artifactPanelOpen && sideTasksLoading);
-  const sideTaskShortcutHintAvailable =
-    sideTaskHotkeyAvailable && Boolean(keyboardLayoutRef.current?.has('KeyN'));
 
   useEffect(() => {
     const onViewShortcut = (e: KeyboardEvent) => {
@@ -28462,7 +28460,9 @@ export function App({
       : undefined,
     items: isChatEmptyState ? emptyStateRightPanelItems : rightPanelItems,
     sideTaskAvailable: sideTasksAvailable,
-    sideTaskShortcutAvailable: sideTaskShortcutHintAvailable,
+    sideTaskShortcutKey: sideTaskHotkeyAvailable
+      ? keyboardLayoutRef.current?.get('KeyN')
+      : undefined,
     sideTasks: visibleSideTasks,
     archivedSideTasks: visibleArchivedSideTasks,
     sideTasksLoading,

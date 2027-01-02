@@ -3812,7 +3812,7 @@ describe('ArtifactPanel add menu', () => {
             reviewChanges={[]}
             selectedReviewPath={null}
             sideTaskAvailable
-            sideTaskShortcutAvailable
+            sideTaskShortcutKey="n"
             sideTasks={[
               {
                 sessionId: 'side-1',
@@ -3838,7 +3838,7 @@ describe('ArtifactPanel add menu', () => {
     ).find((button) => button.textContent?.includes('Side task'));
     act(() => {
       sideTask?.dispatchEvent(
-        new MouseEvent('mouseover', { bubbles: true, cancelable: true }),
+        new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
       );
     });
 
@@ -3858,7 +3858,7 @@ describe('ArtifactPanel add menu', () => {
 
     act(() => {
       sideTask?.dispatchEvent(
-        new MouseEvent('mouseover', { bubbles: true, cancelable: true }),
+        new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
       );
     });
     const reopenedCreate =
@@ -3924,7 +3924,7 @@ describe('ArtifactPanel add menu', () => {
       ).find((button) => button.textContent?.includes('Side task'));
       act(() => {
         sideTask?.dispatchEvent(
-          new MouseEvent('mouseover', { bubbles: true, cancelable: true }),
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
         );
       });
     };
@@ -4020,7 +4020,7 @@ describe('ArtifactPanel add menu', () => {
     ).find((button) => button.textContent?.includes('Side task'));
     act(() => {
       sideTask?.dispatchEvent(
-        new MouseEvent('mouseover', { bubbles: true, cancelable: true }),
+        new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
       );
     });
     const archived = Array.from(

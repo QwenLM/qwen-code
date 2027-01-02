@@ -184,9 +184,9 @@ it('withholds the shortcut hint while keeping the fallback chord when the layout
     const { container } = renderApp();
     await flush();
     await openRightPanel(container);
-    expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
-      false,
-    );
+    expect(testState.latestArtifactPanelProps).toMatchObject({
+      sideTaskShortcutKey: undefined,
+    });
     expect(press()).toBe(true);
     await flush();
     expect(testState.latestArtifactPanelProps?.tabs).toContainEqual(
@@ -223,17 +223,15 @@ it('withholds the shortcut hint while the layout map is still loading', async ()
     const { container } = renderApp();
     await flush();
     await openRightPanel(container);
-    expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
-      false,
-    );
+    expect(testState.latestArtifactPanelProps).toMatchObject({
+      sideTaskShortcutKey: undefined,
+    });
     await act(async () => {
       resolveMap(new Map([['KeyN', 'n']]));
       await Promise.resolve();
     });
     await flush();
-    expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
-      true,
-    );
+    expect(testState.latestArtifactPanelProps?.sideTaskShortcutKey).toBe('n');
   } finally {
     if (descriptor) {
       Object.defineProperty(navigator, 'keyboard', descriptor);
@@ -243,7 +241,7 @@ it('withholds the shortcut hint while the layout map is still loading', async ()
   }
 });
 
-it('hides the shortcut hint during a layout refresh and restores it after KeyN resolves', async () => {
+it('hides the hint during refresh and follows the new physical KeyN mapping', async () => {
   let onLayoutChange = () => {};
   let resolveFirst!: (map: ReadonlyMap<string, string>) => void;
   let resolveSecond!: (map: ReadonlyMap<string, string>) => void;
@@ -275,20 +273,24 @@ it('hides the shortcut hint during a layout refresh and restores it after KeyN r
       await Promise.resolve();
     });
     await openRightPanel(container);
-    expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
-      true,
-    );
+    expect(testState.latestArtifactPanelProps?.sideTaskShortcutKey).toBe('n');
     act(() => onLayoutChange());
-    expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
-      false,
-    );
+    expect(testState.latestArtifactPanelProps).toMatchObject({
+      sideTaskShortcutKey: undefined,
+    });
     await act(async () => {
-      resolveSecond(new Map([['KeyN', 'n']]));
+      resolveSecond(
+        new Map([
+          ['KeyN', 'b'],
+          ['KeyL', 'n'],
+        ]),
+      );
       await Promise.resolve();
     });
-    expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
-      true,
-    );
+    expect(testState.latestArtifactPanelProps?.sideTaskShortcutKey).toBe('b');
+    expect(press({ code: 'KeyL', key: 'n' })).toBe(false);
+    expect(press({ key: 'b' })).toBe(true);
+    await flush();
   } finally {
     if (descriptor) {
       Object.defineProperty(navigator, 'keyboard', descriptor);
@@ -325,9 +327,9 @@ it.each([
       const { container } = renderApp();
       await flush();
       await openRightPanel(container);
-      expect(
-        testState.latestArtifactPanelProps?.sideTaskShortcutAvailable,
-      ).toBe(false);
+      expect(testState.latestArtifactPanelProps).toMatchObject({
+        sideTaskShortcutKey: undefined,
+      });
       expect(press()).toBe(true);
       await flush();
       expect(testState.latestArtifactPanelProps?.tabs).toContainEqual(
@@ -439,9 +441,9 @@ it('suppresses the chord and hint while the floating right panel is open', async
     await openRightPanel(container);
     expect(testState.latestArtifactPanelProps?.sideTasksLoading).toBe(false);
     expect(testState.latestArtifactPanelProps?.sideTaskAvailable).toBe(true);
-    expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
-      false,
-    );
+    expect(testState.latestArtifactPanelProps).toMatchObject({
+      sideTaskShortcutKey: undefined,
+    });
     expect(press()).toBe(false);
     expect(
       testState.latestArtifactPanelProps?.tabs.some(
@@ -458,9 +460,7 @@ it('suppresses the chord and hint while the mobile sidebar drawer is open', asyn
   const { container } = renderApp({ sidebar: true, shellRef });
   await flush();
   await openRightPanel(container);
-  expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
-    true,
-  );
+  expect(testState.latestArtifactPanelProps?.sideTaskShortcutKey).toBe('n');
   await act(async () => {
     shellRef.current?.openSessionDrawer();
     await Promise.resolve();
@@ -469,9 +469,9 @@ it('suppresses the chord and hint while the mobile sidebar drawer is open', asyn
   expect(
     container.querySelector('[data-sidebar-shell][role="dialog"]'),
   ).not.toBeNull();
-  expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
-    false,
-  );
+  expect(testState.latestArtifactPanelProps).toMatchObject({
+    sideTaskShortcutKey: undefined,
+  });
   expect(press()).toBe(false);
   expect(
     testState.latestArtifactPanelProps?.tabs.some(
@@ -496,9 +496,9 @@ it('suppresses the chord and hint while the open panel loads side tasks', async 
     expect(mockWorkspace.client.listWorkspaceSessions).toHaveBeenCalled();
     expect(finishCatalog).toBeDefined();
     expect(testState.latestArtifactPanelProps?.sideTasksLoading).toBe(true);
-    expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
-      false,
-    );
+    expect(testState.latestArtifactPanelProps).toMatchObject({
+      sideTaskShortcutKey: undefined,
+    });
     expect(press()).toBe(false);
     expect(
       testState.latestArtifactPanelProps?.tabs.some(

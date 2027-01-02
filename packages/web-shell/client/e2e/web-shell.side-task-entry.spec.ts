@@ -83,7 +83,8 @@ for (const width of [1440, 390]) {
     await expect(editor).not.toBeVisible();
     if (width === 390) {
       await page.getByRole('button', { name: 'More actions' }).click();
-      await page.getByRole('menuitem', { name: /right panel/i }).click();
+      // A mouse click leaves the pointer over the incoming Side task trigger.
+      await page.getByRole('menuitem', { name: /right panel/i }).tap();
       await expect(page.getByRole('menu')).toHaveCount(0);
       await page
         .getByRole('dialog', { name: 'Right panel' })
