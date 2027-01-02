@@ -56,16 +56,7 @@ describe('team account copy catalog parity', () => {
   it('translates every gate key across all shipped Web Shell locales', () => {
     const en = flatten(getTeamCopy('en'));
     expect(Object.keys(en).length).toBeGreaterThan(60);
-    for (const key of [
-      'sessions.chatHint',
-      'sessions.messageLabel',
-      'sessions.cancelled',
-      'sessions.cancelConflict',
-      'sessions.refreshSession',
-      'sessions.send',
-    ]) {
-      expect(en[key]).toBeTruthy();
-    }
+    expect(Object.entries(en).filter(([, value]) => !value)).toEqual([]);
     for (const language of ['zh-CN', 'zh-TW', 'ja', 'ru', 'ar'] as const) {
       const localized = flatten(getTeamCopy(language));
       expect(Object.keys(localized).sort()).toEqual(Object.keys(en).sort());

@@ -23,6 +23,10 @@ const operations = new Map([
   ['POST /workspaces/sessions/share', 'sessions.setSharing'],
   ['POST /workspaces/sessions/chat', 'sessions.chat'],
   ['POST /workspaces/sessions/cancel', 'sessions.cancel'],
+  ['GET /models', 'models.list'],
+  ['PUT /models', 'models.assign'],
+  ['GET /usage', 'usage.read'],
+  ['PUT /usage/budget', 'usage.budget'],
 ]);
 
 type TeamAuditRecord = Pick<

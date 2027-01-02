@@ -63,13 +63,19 @@ function setup() {
   const stderr = vi
     .spyOn(process.stderr, 'write')
     .mockImplementation(() => true);
-  const chat = createTeamChat(model, resolve, {
-    javaUrl: 'http://127.0.0.1:1234',
-    signingKey: 'test',
-    tenantId: 'tenant',
-    actorId: randomUUID(),
-    agentId: 'agent',
-  });
+  const available = vi.fn(() => [{ id: 'default', model: 'default' }]);
+  const chat = createTeamChat(
+    () => ({ id: 'default', run: model }),
+    resolve,
+    {
+      javaUrl: 'http://127.0.0.1:1234',
+      signingKey: 'test',
+      tenantId: 'tenant',
+      actorId: randomUUID(),
+      agentId: 'agent',
+    },
+    available,
+  );
   const audit = vi.fn();
   const api = request(
     express()
@@ -88,7 +94,7 @@ function setup() {
       .post(`/team/workspaces/sessions/${route}`)
       .auth(token, { type: 'bearer' })
       .send(body);
-  return { ...chat, post, model, resolve, fetch, audit, stderr };
+  return { ...chat, post, model, resolve, fetch, audit, stderr, available };
 }
 
 afterEach(() => {
@@ -168,7 +174,7 @@ it('rejects non-members, invalid scopes, extra fields and overlong UTF-16 input'
   }
   await post('cancel', input).expect(400);
   await post('chat', scope).expect(400);
-  for (const text of ['', 1, '😀'.repeat(2000) + 'a'])
+  for (const text of ['', 1, '\u200b', '😀'.repeat(2000) + 'a'])
     await post('chat', { ...scope, text }).expect(400);
   expect(fetch).not.toHaveBeenCalled();
 });
@@ -260,6 +266,29 @@ it('keeps context when the history tail is not an assistant-paired pair and fail
   );
   await post('chat', input).expect(502, { error: 'chat_failed' });
   expect(model).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+it('cancels only a removed model for the affected member', async () => {
+  const { post, model, revokeModels, fetch, available } = setup();
+  const pending = deferred<string>();
+  model.mockReturnValue(pending.promise);
+  const running = post('chat', input).then((response) => response);
+  await vi.waitFor(() => expect(model).toHaveBeenCalledOnce());
+  revokeModels('other', []);
+  revokeModels(member.actorId, ['default']);
+  expect(model.mock.calls[0][1].aborted).toBe(false);
+  available.mockReturnValue([{ id: 'other', model: 'other' }]);
+  revokeModels(member.actorId, []);
+  expect(model.mock.calls[0][1].aborted).toBe(true);
+  pending.resolve('late');
+  expect(await running).toMatchObject({
+    status: 403,
+    body: {
+      error: 'model_not_allowed',
+      models: [{ id: 'other', model: 'other' }],
+    },
+  });
   expect(fetch).toHaveBeenCalledOnce();
 });
 
@@ -443,6 +472,15 @@ it('logs prompt-free stage diagnostics for genuine failures', async () => {
   expect(logs).toContain('stage=model');
   expect(logs).not.toContain('secret prompt');
   expect(logs).not.toContain('private prompt');
+});
+
+it('keeps the 502 contract when diagnostics cannot write to stderr', async () => {
+  const { post, model, stderr } = setup();
+  model.mockRejectedValueOnce(new Error('private failure'));
+  stderr.mockImplementation(() => {
+    throw new Error('EPIPE');
+  });
+  await post('chat', input).expect(502, { error: 'chat_failed' });
 });
 
 it('maps upstream control-plane 401s to a generic 502 without invalidating the member session', async () => {

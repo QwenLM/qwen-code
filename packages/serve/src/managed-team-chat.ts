@@ -7,8 +7,9 @@
 import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
 import { signedManagedHeaders } from './managed-local-signed-headers.js';
-import { writeStderrLine } from './support/utils/stdioHelpers.js';
+import { writeStderrLineSafe } from './support/utils/stdioHelpers.js';
 import {
+  hasVisibleText,
   isWellFormedText,
   type TeamTextModel,
 } from './managed-team-text-model.js';
@@ -18,28 +19,12 @@ import type { TeamWorkspaceConfig } from './managed-team-workspaces.js';
 const maxConcurrent = 8;
 const maxConcurrentPerActor = 2;
 
-function isJavaWhitespace(code: number) {
-  return (
-    (code >= 0x09 && code <= 0x0d) ||
-    (code >= 0x1c && code <= 0x1f) ||
-    code === 0x20 ||
-    code === 0x1680 ||
-    (code >= 0x2000 && code <= 0x2006) ||
-    (code >= 0x2008 && code <= 0x200a) ||
-    code === 0x2028 ||
-    code === 0x2029 ||
-    code === 0x205f ||
-    code === 0x3000
-  );
-}
-
 function validText(text: string, limit: number) {
   return (
     text.length > 0 &&
     text.length <= limit &&
     isWellFormedText(text) &&
-    text.trim().length > 0 &&
-    Array.from(text).some((char) => !isJavaWhitespace(char.codePointAt(0) ?? 0))
+    hasVisibleText(text)
   );
 }
 
@@ -49,6 +34,7 @@ const cancel = z.strictObject({
   requestId: z.uuid(),
 });
 const chat = cancel.extend({
+  modelId: z.string().min(1).max(128).optional(),
   text: z.string().refine((text) => validText(text, 4000)),
 });
 const context = z.object({
@@ -65,9 +51,16 @@ const errorEnvelope = z.object({
   error: z.object({ code: z.string() }),
 });
 
-type AbortReason = 'cancel' | 'disconnect' | 'logout' | 'revoke' | 'close';
+type AbortReason =
+  | 'cancel'
+  | 'disconnect'
+  | 'logout'
+  | 'revoke'
+  | 'model_revoke'
+  | 'close';
 type Stage = 'context' | 'model' | 'commit' | 'parse';
 type Job = {
+  modelId: string;
   token: string;
   actorId: string;
   workspaceId: string;
@@ -79,9 +72,14 @@ type Job = {
 };
 
 export function createTeamChat(
-  model: TeamTextModel,
+  select: (
+    actorId: string,
+    workspaceId: string,
+    modelId?: string,
+  ) => { id: string; run: TeamTextModel } | undefined,
   resolve: (token: string) => TeamUser | undefined,
   config: TeamWorkspaceConfig,
+  available: (actorId: string) => Array<{ id: string; model: string }>,
 ) {
   const router: Router = Router();
   const jobs = new Map<string, Job>();
@@ -139,6 +137,23 @@ export function createTeamChat(
         res.json({ cancelled: true });
         return;
       }
+      const selected = select(
+        actorId,
+        workspaceId,
+        'modelId' in input.data && typeof input.data.modelId === 'string'
+          ? input.data.modelId
+          : undefined,
+      );
+      function denyModel() {
+        res.status(403).json({
+          error: 'model_not_allowed',
+          models: available(actorId),
+        });
+      }
+      if (!selected) {
+        denyModel();
+        return;
+      }
       if (closed) {
         res.status(503).json({ error: 'unavailable' });
         return;
@@ -166,6 +181,7 @@ export function createTeamChat(
         settle = resolveJob;
       });
       const job: Job = {
+        modelId: selected.id,
         token,
         actorId,
         workspaceId,
@@ -201,7 +217,7 @@ export function createTeamChat(
         if (!response.ok) {
           if (response.status === 401) {
             await response.body?.cancel();
-            writeStderrLine(
+            writeStderrLineSafe(
               `[team-chat] request failed stage=${action} upstream_status=401`,
             );
             res.status(502).json({ error: 'chat_failed' });
@@ -220,6 +236,7 @@ export function createTeamChat(
           } else {
             await response.body?.cancel();
           }
+          signal.throwIfAborted();
           res
             .status(response.status >= 400 ? response.status : 502)
             .json({ error });
@@ -236,6 +253,17 @@ export function createTeamChat(
           current.actorId === actorId
         );
       };
+      function hasAccess(modelId: string) {
+        if (!stillMember()) {
+          res.status(401).json({ error: 'invalid_credentials' });
+          return false;
+        }
+        if (!select(actorId, workspaceId, modelId)) {
+          denyModel();
+          return false;
+        }
+        return true;
+      }
       let stage: Stage = 'context';
       try {
         const history = await post('context', { workspaceId, sessionId });
@@ -243,10 +271,7 @@ export function createTeamChat(
         stage = 'parse';
         const { version, messages } = context.parse(await history.json());
         signal.throwIfAborted();
-        if (!stillMember()) {
-          res.status(401).json({ error: 'invalid_credentials' });
-          return;
-        }
+        if (!hasAccess(selected.id)) return;
         stage = 'model';
         const prompt = { role: 'user' as const, content: text };
         const remainingBudget =
@@ -277,15 +302,15 @@ export function createTeamChat(
             throw new Error('Team chat history exceeds context budget');
           }
         }
-        const reply = await model([...messages.slice(start), prompt], signal);
+        const reply = await selected.run(
+          [...messages.slice(start), prompt],
+          signal,
+        );
         if (!validText(reply, 16_000)) {
           throw new Error('Invalid team chat reply');
         }
         signal.throwIfAborted();
-        if (!stillMember()) {
-          res.status(401).json({ error: 'invalid_credentials' });
-          return;
-        }
+        if (!hasAccess(selected.id)) return;
         job.committing = true;
         stage = 'commit';
         const result = await post('commit', {
@@ -302,7 +327,9 @@ export function createTeamChat(
       } catch (error) {
         if (!res.destroyed) {
           const abortedBy = job.abortedBy;
-          if (abortedBy === 'logout') {
+          if (abortedBy === 'model_revoke' && stillMember()) {
+            denyModel();
+          } else if (abortedBy === 'logout' || abortedBy === 'model_revoke') {
             res.status(401).json({ error: 'invalid_credentials' });
           } else if (abortedBy === 'revoke') {
             res.status(409).json({ error: 'session_not_chattable' });
@@ -316,7 +343,7 @@ export function createTeamChat(
                 ? String((error as { code?: unknown }).code ?? '')
                 : '';
             const name = error instanceof Error ? error.name : typeof error;
-            writeStderrLine(
+            writeStderrLineSafe(
               `[team-chat] request failed stage=${stage} error=${code || name}`,
             );
             res.status(502).json({ error: 'chat_failed' });
@@ -334,6 +361,11 @@ export function createTeamChat(
   router.post('/workspaces/sessions/cancel', handler(cancel));
   return {
     router,
+    revokeModels(actorId: string, allowed: string[]) {
+      for (const job of jobs.values())
+        if (job.actorId === actorId && !allowed.includes(job.modelId))
+          abort(job, 'model_revoke');
+    },
     logout(token: string) {
       for (const job of jobs.values())
         if (job.token === token) abort(job, 'logout');

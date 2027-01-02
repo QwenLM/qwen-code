@@ -50,6 +50,7 @@ export interface TeamCopy {
     share: string;
     loadMore: string;
     chatHint: string;
+    modelLabel: string;
     messageLabel: string;
     cancelled: string;
     cancelConflict: string;
@@ -57,6 +58,33 @@ export interface TeamCopy {
     send: string;
     confirmShare: (title: string, workspace: string) => string;
     confirmStop: (title: string, workspace: string) => string;
+  };
+  models: {
+    heading: string;
+    saved: (username: string) => string;
+    conflict: string;
+    legacyFixed: string;
+    emptyCatalog: string;
+  };
+  usage: {
+    teamHeading: string;
+    myHeading: string;
+    team: string;
+    monthLabel: string;
+    loading: string;
+    loadFailed: string;
+    empty: string;
+    knownTokens: (value: string) => string;
+    unknownUsage: (value: string) => string;
+    requests: (value: string) => string;
+    monthlyBudget: (value: string) => string;
+    limitReached: string;
+    rowScope: (modelId: string, workspaceId: string) => string;
+    budgetHint: string;
+    budgetFor: string;
+    monthlyTokensLabel: string;
+    removeBudget: string;
+    saveFailed: string;
   };
   login: {
     checking: string;
@@ -175,6 +203,7 @@ const EN: TeamCopy = {
     share: 'Share with workspace',
     loadMore: 'Load more sessions',
     chatHint: 'Text only. The local model cannot read files or run tools.',
+    modelLabel: 'Model',
     messageLabel: 'Message',
     cancelled: 'Cancelled.',
     cancelConflict:
@@ -185,6 +214,35 @@ const EN: TeamCopy = {
       `Share “${title}”? All authorized members of workspace ${workspace} can read the entire conversation, including future messages.`,
     confirmStop: (title, workspace) =>
       `Stop sharing “${title}”? Other members of workspace ${workspace} will lose read access.`,
+  },
+  models: {
+    heading: 'Model access',
+    saved: (username) => `Model access saved for ${username}.`,
+    conflict: 'Model access changed. Review the updated grants and try again.',
+    legacyFixed: 'Available to everyone, cannot be changed',
+    emptyCatalog:
+      'Set QWEN_TEAM_CHAT_MODELS to configure models for assignment.',
+  },
+  usage: {
+    teamHeading: 'Team usage',
+    myHeading: 'My usage',
+    team: 'Team',
+    monthLabel: 'Month (UTC)',
+    loading: 'Loading…',
+    loadFailed: 'Could not load usage. Refresh to retry.',
+    empty: 'No requests for the selected month.',
+    knownTokens: (value) => `Known tokens: ${value}`,
+    unknownUsage: (value) => `Unknown usage: ${value}`,
+    requests: (value) => `Requests: ${value}`,
+    monthlyBudget: (value) => `Monthly budget: ${value}`,
+    limitReached: 'Limit reached (advisory only)',
+    rowScope: (modelId, workspaceId) =>
+      `Model: ${modelId} · Workspace: ${workspaceId}`,
+    budgetHint: 'Budgets repeat monthly. Alerts never block requests.',
+    budgetFor: 'Budget for',
+    monthlyTokensLabel: 'Monthly tokens (positive integer)',
+    removeBudget: 'Remove budget',
+    saveFailed: 'Could not update budget. Try again.',
   },
   login: {
     checking: 'Checking sign-in status…',
@@ -307,6 +365,7 @@ const ZH_CN: TeamCopy = {
     share: '共享到工作区',
     loadMore: '加载更多会话',
     chatHint: '仅文本，本机模型，无法读取文件或执行工具',
+    modelLabel: '模型',
     messageLabel: '消息',
     cancelled: '已取消。',
     cancelConflict: '未取消，请刷新会话查看最新消息。',
@@ -316,6 +375,34 @@ const ZH_CN: TeamCopy = {
       `共享“${title}”？工作区 ${workspace} 的所有授权成员都能阅读整个会话，包括后续消息。`,
     confirmStop: (title, workspace) =>
       `撤回“${title}”的共享？工作区 ${workspace} 的其他成员将无法再阅读此会话。`,
+  },
+  models: {
+    heading: '模型分配',
+    saved: (username) => `已保存 ${username} 的模型权限。`,
+    conflict: '模型权限已变更。请检查更新后的权限，再试一次。',
+    legacyFixed: '全员可用，无法修改',
+    emptyCatalog: '请设置 QWEN_TEAM_CHAT_MODELS 以配置可分配的模型。',
+  },
+  usage: {
+    teamHeading: '团队用量',
+    myHeading: '我的用量',
+    team: '团队',
+    monthLabel: '月份 (UTC)',
+    loading: '加载中…',
+    loadFailed: '加载失败，请刷新。',
+    empty: '所选月份暂无请求。',
+    knownTokens: (value) => `已知 token：${value}`,
+    unknownUsage: (value) => `用量未知次数：${value}`,
+    requests: (value) => `请求：${value}`,
+    monthlyBudget: (value) => `月预算：${value}`,
+    limitReached: '已达上限（仅提醒）',
+    rowScope: (modelId, workspaceId) =>
+      `模型：${modelId} · 工作区：${workspaceId}`,
+    budgetHint: '预算每月重复生效，仅提醒，不阻止请求。',
+    budgetFor: '预算对象',
+    monthlyTokensLabel: '每月 token（正整数）',
+    removeBudget: '删除预算',
+    saveFailed: '预算更新失败，请重试。',
   },
   login: {
     checking: '正在检查登录状态…',
@@ -434,6 +521,7 @@ const ZH_TW: TeamCopy = {
     share: '與工作區共用',
     loadMore: '載入更多工作階段',
     chatHint: '僅文字，本機模型，無法讀取檔案或執行工具。',
+    modelLabel: '模型',
     messageLabel: '訊息',
     cancelled: '已取消。',
     cancelConflict: '未取消，請重新整理工作階段以檢視最新訊息。',
@@ -443,6 +531,34 @@ const ZH_TW: TeamCopy = {
       `要共用「${title}」嗎？工作區 ${workspace} 的所有獲授權成員都能閱讀整段對話，包括後續訊息。`,
     confirmStop: (title, workspace) =>
       `要停止共用「${title}」嗎？工作區 ${workspace} 的其他成員將無法再閱讀此工作階段。`,
+  },
+  models: {
+    heading: '模型分配',
+    saved: (username) => `已儲存 ${username} 的模型權限。`,
+    conflict: '模型權限已變更。請檢查更新後的權限，再試一次。',
+    legacyFixed: '全員可用，無法修改',
+    emptyCatalog: '請設定 QWEN_TEAM_CHAT_MODELS 以指定可分配的模型。',
+  },
+  usage: {
+    teamHeading: '團隊用量',
+    myHeading: '我的用量',
+    team: '團隊',
+    monthLabel: '月份 (UTC)',
+    loading: '載入中…',
+    loadFailed: '載入失敗，請重新整理。',
+    empty: '所選月份尚無請求。',
+    knownTokens: (value) => `已知 token：${value}`,
+    unknownUsage: (value) => `用量未知次數：${value}`,
+    requests: (value) => `請求：${value}`,
+    monthlyBudget: (value) => `月預算：${value}`,
+    limitReached: '已達上限（僅提醒）',
+    rowScope: (modelId, workspaceId) =>
+      `模型：${modelId} · 工作區：${workspaceId}`,
+    budgetHint: '預算每月重複生效，僅提醒，不阻止請求。',
+    budgetFor: '預算對象',
+    monthlyTokensLabel: '每月 token（正整數）',
+    removeBudget: '移除預算',
+    saveFailed: '無法更新預算，請重試。',
   },
   login: {
     checking: '正在檢查登入狀態…',
@@ -562,6 +678,7 @@ const JA: TeamCopy = {
     loadMore: 'セッションをさらに読み込む',
     chatHint:
       'テキストのみ。ローカルモデルはファイルの読み取りやツールの実行を行えません。',
+    modelLabel: 'モデル',
     messageLabel: 'メッセージ',
     cancelled: 'キャンセルしました。',
     cancelConflict:
@@ -572,6 +689,37 @@ const JA: TeamCopy = {
       `「${title}」を共有しますか？ワークスペース ${workspace} へのアクセス権を持つすべてのメンバーが、今後のメッセージを含む会話全体を閲覧できるようになります。`,
     confirmStop: (title, workspace) =>
       `「${title}」の共有を停止しますか？ワークスペース ${workspace} の他のメンバーはこのセッションを閲覧できなくなります。`,
+  },
+  models: {
+    heading: 'モデルアクセス',
+    saved: (username) => `${username} のモデル権限を保存しました。`,
+    conflict:
+      'モデル権限が変更されました。最新の権限を確認してから、もう一度お試しください。',
+    legacyFixed: '全員が利用可能、変更不可',
+    emptyCatalog:
+      '割り当て可能なモデルを設定するには QWEN_TEAM_CHAT_MODELS を設定してください。',
+  },
+  usage: {
+    teamHeading: 'チーム使用量',
+    myHeading: '自分の使用量',
+    team: 'チーム',
+    monthLabel: '月 (UTC)',
+    loading: '読み込み中…',
+    loadFailed: '使用量を読み込めませんでした。更新して再試行してください。',
+    empty: '選択した月にリクエストはありません。',
+    knownTokens: (value) => `既知トークン：${value}`,
+    unknownUsage: (value) => `使用量不明：${value}`,
+    requests: (value) => `リクエスト：${value}`,
+    monthlyBudget: (value) => `月間予算：${value}`,
+    limitReached: '上限到達（通知のみ）',
+    rowScope: (modelId, workspaceId) =>
+      `モデル：${modelId} · ワークスペース：${workspaceId}`,
+    budgetHint:
+      '予算は毎月繰り返し適用されます。通知のみでリクエストは遮断しません。',
+    budgetFor: '予算の対象',
+    monthlyTokensLabel: '月間トークン数（正の整数）',
+    removeBudget: '予算を削除',
+    saveFailed: '予算を更新できませんでした。再試行してください。',
   },
   login: {
     checking: 'ログイン状態を確認しています…',
@@ -699,6 +847,7 @@ const RU: TeamCopy = {
     loadMore: 'Загрузить ещё сессии',
     chatHint:
       'Только текст. Локальная модель не может читать файлы или запускать инструменты.',
+    modelLabel: 'Модель',
     messageLabel: 'Сообщение',
     cancelled: 'Отменено.',
     cancelConflict:
@@ -709,6 +858,37 @@ const RU: TeamCopy = {
       `Открыть доступ к сессии «${title}»? Все участники с доступом к рабочей области ${workspace} смогут читать всю переписку, включая будущие сообщения.`,
     confirmStop: (title, workspace) =>
       `Закрыть доступ к сессии «${title}»? Другие участники рабочей области ${workspace} больше не смогут её читать.`,
+  },
+  models: {
+    heading: 'Доступ к моделям',
+    saved: (username) => `Доступ к моделям для ${username} сохранён.`,
+    conflict:
+      'Доступ к моделям изменился. Проверьте обновлённые права и повторите попытку.',
+    legacyFixed: 'Доступно всем, изменить нельзя',
+    emptyCatalog:
+      'Задайте QWEN_TEAM_CHAT_MODELS, чтобы настроить модели для назначения.',
+  },
+  usage: {
+    teamHeading: 'Использование команды',
+    myHeading: 'Моё использование',
+    team: 'Команда',
+    monthLabel: 'Месяц (UTC)',
+    loading: 'Загрузка…',
+    loadFailed: 'Не удалось загрузить использование. Обновите для повтора.',
+    empty: 'За выбранный месяц запросов нет.',
+    knownTokens: (value) => `Известные токены: ${value}`,
+    unknownUsage: (value) => `Неизвестный расход: ${value}`,
+    requests: (value) => `Запросы: ${value}`,
+    monthlyBudget: (value) => `Месячный бюджет: ${value}`,
+    limitReached: 'Лимит достигнут (только уведомление)',
+    rowScope: (modelId, workspaceId) =>
+      `Модель: ${modelId} · Рабочая область: ${workspaceId}`,
+    budgetHint:
+      'Бюджеты повторяются ежемесячно. Предупреждения не блокируют запросы.',
+    budgetFor: 'Бюджет для',
+    monthlyTokensLabel: 'Токенов в месяц (положительное целое)',
+    removeBudget: 'Удалить бюджет',
+    saveFailed: 'Не удалось обновить бюджет. Попробуйте ещё раз.',
   },
   login: {
     checking: 'Проверка состояния входа…',
@@ -833,6 +1013,7 @@ const AR: TeamCopy = {
     share: 'المشاركة مع مساحة العمل',
     loadMore: 'تحميل المزيد من الجلسات',
     chatHint: 'نص فقط. لا يمكن للنموذج المحلي قراءة الملفات أو تشغيل الأدوات.',
+    modelLabel: 'النموذج',
     messageLabel: 'الرسالة',
     cancelled: 'تم الإلغاء.',
     cancelConflict: 'لم يتم الإلغاء. حدّث الجلسة لعرض أحدث الرسائل.',
@@ -842,6 +1023,35 @@ const AR: TeamCopy = {
       `هل تريد مشاركة «${title}»؟ سيتمكن جميع الأعضاء المخوّلين في مساحة العمل ${workspace} من قراءة المحادثة بالكامل، بما في ذلك الرسائل المستقبلية.`,
     confirmStop: (title, workspace) =>
       `هل تريد إيقاف مشاركة «${title}»؟ لن يتمكن الأعضاء الآخرون في مساحة العمل ${workspace} من قراءة هذه الجلسة بعد الآن.`,
+  },
+  models: {
+    heading: 'صلاحية النماذج',
+    saved: (username) => `تم حفظ صلاحية النماذج لـ ${username}.`,
+    conflict:
+      'تغيّرت صلاحيات النماذج. راجع الصلاحيات المحدّثة ثم حاول مرة أخرى.',
+    legacyFixed: 'متاح للجميع ولا يمكن تغييره',
+    emptyCatalog: 'اضبط QWEN_TEAM_CHAT_MODELS لإعداد النماذج القابلة للتعيين.',
+  },
+  usage: {
+    teamHeading: 'استخدام الفريق',
+    myHeading: 'استخدامي',
+    team: 'الفريق',
+    monthLabel: 'الشهر (UTC)',
+    loading: 'جارٍ التحميل…',
+    loadFailed: 'تعذّر تحميل الاستخدام. حدّث لإعادة المحاولة.',
+    empty: 'لا توجد طلبات في الشهر المحدد.',
+    knownTokens: (value) => `الرموز المعروفة: ${value}`,
+    unknownUsage: (value) => `الاستخدام غير المعروف: ${value}`,
+    requests: (value) => `الطلبات: ${value}`,
+    monthlyBudget: (value) => `الميزانية الشهرية: ${value}`,
+    limitReached: 'تم بلوغ الحد (للتنبيه فقط)',
+    rowScope: (modelId, workspaceId) =>
+      `النموذج: ${modelId} · مساحة العمل: ${workspaceId}`,
+    budgetHint: 'تتكرر الميزانيات شهريًا. التنبيهات لا تمنع الطلبات أبدًا.',
+    budgetFor: 'الميزانية لـ',
+    monthlyTokensLabel: 'الرموز الشهرية (عدد صحيح موجب)',
+    removeBudget: 'إزالة الميزانية',
+    saveFailed: 'تعذّر تحديث الميزانية. أعد المحاولة.',
   },
   login: {
     checking: 'جارٍ التحقق من حالة تسجيل الدخول…',

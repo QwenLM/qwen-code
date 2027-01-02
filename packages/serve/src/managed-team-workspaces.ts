@@ -37,6 +37,7 @@ export function mountTeamWorkspaces(
   resolve: (token: string) => TeamUser | undefined,
   config: TeamWorkspaceConfig,
   revokeChat?: (actorId: string, workspaceId: string) => void,
+  available?: (actorId: string) => Array<{ id: string; model: string }>,
 ) {
   const prefix = '/api/agent/web-shell/v1';
   function post(path: string, actorId: string, payload: unknown) {
@@ -170,9 +171,29 @@ export function mountTeamWorkspaces(
             endpoint === '/workspaces/sessions/query' &&
             Array.isArray(result?.data)
           ) {
-            for (const item of result.data) delete item.canChat;
+            for (const item of result.data) {
+              delete item.canChat;
+              delete item.models;
+            }
           } else if (endpoint === '/workspaces/sessions/share') {
             delete result.canChat;
+            delete result.models;
+          }
+        } else {
+          const models = available?.(user.actorId) ?? [];
+          if (
+            endpoint === '/workspaces/sessions/query' &&
+            Array.isArray(result?.data)
+          ) {
+            for (const item of result.data) {
+              item.canChat = item.canChat === true && models.length > 0;
+              if (item.canChat) item.models = models;
+              else delete item.models;
+            }
+          } else if (endpoint === '/workspaces/sessions/share') {
+            result.canChat = result.canChat === true && models.length > 0;
+            if (result.canChat) result.models = models;
+            else delete result.models;
           }
         }
         res.status(response.status).json(result);

@@ -39,6 +39,7 @@ import {
   TableRow,
 } from './table';
 import { TabsList } from './tabs';
+import { Textarea } from './textarea';
 import {
   Tooltip,
   TooltipContent,
@@ -82,6 +83,7 @@ describe('React 18 ref compatibility', () => {
     ['TableCell', TableCell],
     ['TableCaption', TableCaption],
     ['TabsList', TabsList],
+    ['Textarea', Textarea],
     ['TooltipTrigger', TooltipTrigger],
     ['TooltipContent', TooltipContent],
   ])('%s forwards refs', (_name, Component) => {
@@ -96,6 +98,19 @@ describe('React 18 ref compatibility', () => {
 
     act(() => root.render(<Button ref={ref}>Button</Button>));
     expect(ref.current).toBeInstanceOf(HTMLButtonElement);
+
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('forwards a Textarea ref to its DOM element', () => {
+    const ref = React.createRef<HTMLTextAreaElement>();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => root.render(<Textarea ref={ref} />));
+    expect(ref.current).toBeInstanceOf(HTMLTextAreaElement);
 
     act(() => root.unmount());
     container.remove();

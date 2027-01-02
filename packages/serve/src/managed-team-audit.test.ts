@@ -49,6 +49,37 @@ it('records share changes but not session browsing or private fields', async () 
   ]);
 });
 
+it('records admin model and usage reads with their actor identity', async () => {
+  const audit = createTeamAudit();
+  const app = express().use(audit.observe);
+  app.get('/models', (_req, res) => {
+    res.locals['teamActorId'] = 'admin-id';
+    res.json({ models: [] });
+  });
+  app.get('/usage', (_req, res) => {
+    res.locals['teamActorId'] = 'admin-id';
+    res.json({ rows: [] });
+  });
+  await request(app).get('/models').expect(200);
+  await request(app).get('/usage').expect(200);
+  expect(audit.recent()).toEqual([
+    {
+      timestamp: expect.any(String),
+      operation: 'usage.read',
+      status: 200,
+      outcome: 'allowed',
+      actorId: 'admin-id',
+    },
+    {
+      timestamp: expect.any(String),
+      operation: 'models.list',
+      status: 200,
+      outcome: 'allowed',
+      actorId: 'admin-id',
+    },
+  ]);
+});
+
 it('records chat and cancel operations through the real observer without prompt fields', async () => {
   const audit = createTeamAudit();
   const app = express().use(express.json(), audit.observe);

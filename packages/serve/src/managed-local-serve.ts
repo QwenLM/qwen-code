@@ -635,11 +635,22 @@ export async function runManagedLocalServe(
   const fallbackCwd = process.cwd();
   const validated = validateManagedLocalFrontDoorConfig(options, fallbackCwd);
   const { approvalMode } = validated;
-  const teamModel = options.team
-    ? (await import('./managed-team-text-model.js')).createTeamTextModel(
-        process.env['QWEN_TEAM_CHAT_PORT'],
-        process.env['QWEN_TEAM_CHAT_MODEL'],
-      )
+  const teamModels = options.team
+    ? await (async () => {
+        const { parseTeamModels } = await import('./managed-team-catalog.js');
+        try {
+          return parseTeamModels(
+            process.env['QWEN_TEAM_CHAT_MODELS'],
+            process.env['QWEN_TEAM_CHAT_PORT'],
+            process.env['QWEN_TEAM_CHAT_MODEL'],
+          );
+        } catch (error) {
+          throw new Error(
+            'Invalid team chat configuration: check QWEN_TEAM_CHAT_MODELS JSON (unique IDs) or the legacy QWEN_TEAM_CHAT_PORT and QWEN_TEAM_CHAT_MODEL pair without mixing modes.',
+            { cause: error },
+          );
+        }
+      })()
     : undefined;
   // Pin this decision across execve: channel loading can later populate
   // process.env from a workspace file, and execve loses that provenance.
@@ -2176,7 +2187,7 @@ export async function runManagedLocalServe(
         createTeamUsers(directory, state),
         frontDoorToken,
         managedLocalWeb,
-        teamModel,
+        { directory, models: teamModels! },
       );
     }
     frontDoor = !legacy

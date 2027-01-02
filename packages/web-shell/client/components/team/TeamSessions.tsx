@@ -30,7 +30,12 @@ interface Session {
   shared: boolean;
   canShare: boolean;
   canChat?: boolean;
+  models?: { id: string; model: string }[];
 }
+
+type ChatFailure =
+  | { error: 'session_not_chattable' }
+  | { error: 'model_not_allowed'; models: NonNullable<Session['models']> };
 
 interface Page {
   hasMore: boolean;
@@ -81,6 +86,7 @@ export function TeamSessions({
   const [busy, setBusy] = useState(true);
   const [failed, setFailed] = useState(false);
   const [text, setText] = useState('');
+  const [modelId, setModelId] = useState<string>();
   const [sending, setSending] = useState<string>();
   const [notice, setNotice] = useState<
     'cancelled' | 'conflict' | 'unconfirmed'
@@ -117,7 +123,7 @@ export function TeamSessions({
       action: 'query' | 'read' | 'share' | 'chat' | 'cancel',
       body: object,
       apply: (result: T) => void,
-      options?: { onError?: (failure?: 'session_not_chattable') => void },
+      options?: { onError?: (failure?: ChatFailure) => void },
     ) => {
       const previous = request.current;
       const controller = new AbortController();
@@ -128,7 +134,7 @@ export function TeamSessions({
       } else previous?.abort();
       request.current = controller;
       const { signal } = controller;
-      let failure: 'session_not_chattable' | undefined;
+      let failure: ChatFailure | undefined;
       setBusy(true);
       setFailed(false);
       if (action !== 'read') setNotice(undefined);
@@ -153,19 +159,43 @@ export function TeamSessions({
         )
           return setNotice('conflict');
         if (response.status === 401) return callbacks.current.onUnauthorized();
-        if (response.status === 403 || response.status === 404)
-          return callbacks.current.onRevoked();
         if (!response.ok) {
-          if (action === 'chat' && response.status === 409) {
-            const error: unknown = await response.json().catch(() => undefined);
-            if (
-              typeof error === 'object' &&
-              error !== null &&
-              'error' in error &&
-              error.error === 'session_not_chattable'
-            )
-              failure = 'session_not_chattable';
+          if (
+            action === 'chat' &&
+            (response.status === 403 || response.status === 409)
+          ) {
+            const body: unknown = await response.json().catch(() => undefined);
+            if (request.current !== controller || signal.aborted) return;
+            if (typeof body === 'object' && body !== null && 'error' in body) {
+              if (
+                response.status === 409 &&
+                body.error === 'session_not_chattable'
+              ) {
+                failure = { error: 'session_not_chattable' };
+              } else if (
+                response.status === 403 &&
+                body.error === 'model_not_allowed'
+              ) {
+                if (
+                  'models' in body &&
+                  Array.isArray(body.models) &&
+                  body.models.every(
+                    (model: unknown) =>
+                      typeof model === 'object' &&
+                      model !== null &&
+                      'id' in model &&
+                      typeof model.id === 'string' &&
+                      'model' in model &&
+                      typeof model.model === 'string',
+                  )
+                )
+                  failure = { error: 'model_not_allowed', models: body.models };
+                throw new Error();
+              }
+            }
           }
+          if (response.status === 403 || response.status === 404)
+            return callbacks.current.onRevoked();
           throw new Error();
         }
         const result = await response.json();
@@ -177,6 +207,8 @@ export function TeamSessions({
           options?.onError?.(failure);
         }
       } finally {
+        if (action === 'chat')
+          window.dispatchEvent(new Event('qwen-team-usage'));
         if (action === 'cancel') previous?.abort();
         if (request.current === controller && !signal.aborted) {
           setBusy(false);
@@ -192,6 +224,7 @@ export function TeamSessions({
       if (!next) {
         setText('');
         setSelected(undefined);
+        setModelId(undefined);
         setMessages([]);
         setOlder(undefined);
         setSessions([]);
@@ -307,6 +340,7 @@ export function TeamSessions({
   function send(session: Session) {
     if (!canSend) return;
     restoreFocus.current = true;
+    composer.current?.focus();
     const sentText = text;
     const requestId = randomUUID();
     pendingSends.current.set(session.sessionId, {
@@ -316,14 +350,31 @@ export function TeamSessions({
     setSending(requestId);
     void run<{ saved: boolean }>(
       'chat',
-      { sessionId: session.sessionId, requestId, text: sentText },
+      {
+        sessionId: session.sessionId,
+        requestId,
+        text: sentText,
+        modelId: modelId ?? session.models?.[0]?.id,
+      },
       ({ saved }) => {
         if (saved !== true) throw new Error();
         refresh(session, { retryOnError: true });
       },
       {
         onError: (failure) => {
-          if (failure === 'session_not_chattable') {
+          if (failure?.error === 'model_not_allowed') {
+            pendingSends.current.delete(session.sessionId);
+            const models = failure.models;
+            const update = (item: Session) =>
+              item.sessionId === session.sessionId
+                ? { ...item, models, canChat: models.length > 0 }
+                : item;
+            setSelected((current) => current && update(current));
+            setSessions((previous) => previous.map(update));
+            setModelId(undefined);
+            return;
+          }
+          if (failure) {
             pendingSends.current.delete(session.sessionId);
             setSelected((current) =>
               current?.sessionId === session.sessionId
@@ -339,7 +390,7 @@ export function TeamSessions({
             );
           } else setNotice('unconfirmed');
           refresh(session, {
-            chatFailure: failure !== 'session_not_chattable',
+            chatFailure: failure?.error !== 'session_not_chattable',
           });
         },
       },
@@ -349,6 +400,7 @@ export function TeamSessions({
   function cancel(session: Session) {
     if (!sending) return;
     restoreFocus.current = true;
+    composer.current?.focus();
     void run<{ cancelled: boolean }>(
       'cancel',
       { sessionId: session.sessionId, requestId: sending },
@@ -368,21 +420,28 @@ export function TeamSessions({
       ? copy.confirmStop(title(session), workspace)
       : copy.confirmShare(title(session), workspace);
     if (!window.confirm(question)) return;
-    void run<{ shared: boolean; canChat?: boolean }>(
-      'share',
-      { sessionId, shared: !shared },
-      (result) => {
-        if (typeof result.shared !== 'boolean') throw new Error();
-        setSessions((previous) =>
-          previous.flatMap((s) => {
-            if (s.sessionId !== sessionId) return [s];
-            return s.mine || result.shared
-              ? [{ ...s, shared: result.shared, canChat: result.canChat }]
-              : [];
-          }),
-        );
-      },
-    );
+    void run<{
+      shared: boolean;
+      canChat?: boolean;
+      models?: { id: string; model: string }[];
+    }>('share', { sessionId, shared: !shared }, (result) => {
+      if (typeof result.shared !== 'boolean') throw new Error();
+      setSessions((previous) =>
+        previous.flatMap((s) => {
+          if (s.sessionId !== sessionId) return [s];
+          return s.mine || result.shared
+            ? [
+                {
+                  ...s,
+                  shared: result.shared,
+                  canChat: result.canChat,
+                  models: result.canChat ? result.models : undefined,
+                },
+              ]
+            : [];
+        }),
+      );
+    });
   }
 
   return (
@@ -433,6 +492,24 @@ export function TeamSessions({
           ))}
           {canChat && (
             <div className={styles.composer}>
+              {!!selected.models?.length && (
+                <label className="mb-2 block">
+                  {copy.modelLabel}
+                  <select
+                    className="block min-h-10 w-full min-w-0 max-w-full rounded-md border border-input bg-background px-2 text-foreground focus-visible:outline-ring"
+                    aria-label={copy.modelLabel}
+                    value={modelId ?? selected.models[0]?.id}
+                    disabled={busy}
+                    onChange={(event) => setModelId(event.target.value)}
+                  >
+                    {selected.models.map(({ id, model }) => (
+                      <option key={id} value={id}>
+                        {model} ({id})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <p id={hintId}>{copy.chatHint}</p>
               <Textarea
                 ref={composer}
@@ -468,6 +545,7 @@ export function TeamSessions({
                       onClick={() => {
                         restoreFocus.current = true;
                         refresh(selected);
+                        composer.current?.focus();
                       }}
                     >
                       {copy.refreshSession}

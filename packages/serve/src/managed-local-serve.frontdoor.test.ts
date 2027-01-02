@@ -772,7 +772,28 @@ describe('runManagedLocalServe front-door parity', () => {
     vi.stubEnv('QWEN_TEAM_CHAT_MODEL', 'local-model');
     await expect(
       runManagedLocalServe({ port: 0, team: true, managedOnly: true }),
-    ).rejects.toThrow(/Invalid team text model configuration/u);
+    ).rejects.toThrow(
+      /Invalid team chat configuration.*QWEN_TEAM_CHAT_MODELS.*QWEN_TEAM_CHAT_PORT.*QWEN_TEAM_CHAT_MODEL/u,
+    );
+    expect(mocks.openState).not.toHaveBeenCalled();
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it('names team chat environment variables when the model catalog is invalid', async () => {
+    vi.stubEnv(
+      'QWEN_TEAM_CHAT_MODELS',
+      JSON.stringify([
+        { id: 'small', model: 'local', port: 11434 },
+        { id: 'small', model: 'local', port: 11434 },
+      ]),
+    );
+    vi.stubEnv('QWEN_TEAM_CHAT_PORT', undefined);
+    vi.stubEnv('QWEN_TEAM_CHAT_MODEL', undefined);
+    await expect(
+      runManagedLocalServe({ port: 0, team: true, managedOnly: true }),
+    ).rejects.toThrow(
+      /Invalid team chat configuration.*QWEN_TEAM_CHAT_MODELS.*QWEN_TEAM_CHAT_PORT.*QWEN_TEAM_CHAT_MODEL/u,
+    );
     expect(mocks.openState).not.toHaveBeenCalled();
     expect(mocks.spawn).not.toHaveBeenCalled();
   });
