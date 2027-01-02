@@ -907,7 +907,7 @@ export function pendingRetarget(
   target: StackSession,
 ): PendingStackRetarget | undefined {
   if (
-    !target.prs?.some(
+    !sessionPrs(target).some(
       (pr) => isDelivery(pr) && isActivePr(pr) && pr.baseRefName,
     )
   )

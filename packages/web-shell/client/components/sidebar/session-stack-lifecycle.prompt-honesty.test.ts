@@ -391,6 +391,8 @@ describe('retargeting a reused branch', () => {
     ]) {
       expect(pendingRetarget(sessions, target)?.targetPr).toBe(child);
     }
+    expect(pendingRetarget([], malformed)).toBeUndefined();
+    expect(pendingRetarget([null as never], malformed)).toBeUndefined();
   });
 
   it('does not borrow a sibling declaration to disambiguate a reused branch', () => {
