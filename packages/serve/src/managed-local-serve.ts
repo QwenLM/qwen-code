@@ -1860,12 +1860,10 @@ export async function runManagedLocalServe(
         getInactiveOrigins: getInactiveGatewayOrigins,
       },
     );
-    let personalWorkerRepointFailed = false;
     if (managedSpawn) {
       if (!isBundledGatewayAlive()) {
-        personalWorkerRepointFailed = true;
         writeStderrLine(
-          'qwen serve --managed: bundled Worker Gateway exited before pairing sync. Skipping auto-resume.',
+          'qwen serve --managed: bundled Worker Gateway exited before pairing sync. Its origins stay paused.',
         );
       } else {
         const activeWorker = personalWorker;
@@ -1904,9 +1902,10 @@ export async function runManagedLocalServe(
         try {
           await trackedSync;
         } catch {
-          personalWorkerRepointFailed = true;
+          // The unmigrated origin stays recorded, so inactiveOrigins pauses the
+          // stale pairing while pairings to independent gateways still resume.
           writeStderrLine(
-            'qwen serve --managed: could not update personal worker gateway address. Skipping auto-resume.',
+            'qwen serve --managed: could not update personal worker gateway address. Its old origin stays paused.',
           );
         } finally {
           pendingStartupMetaWrite = undefined;
@@ -2229,17 +2228,15 @@ export async function runManagedLocalServe(
       await frontDoor.close();
       throw failure ?? new Error('Managed startup interrupted.');
     }
-    if (!personalWorkerRepointFailed) {
-      // null indicates no live gateway is active: recorded inactiveOrigins stay
-      // paused while pairings to operator-managed gateways can still resume.
-      const activeOrigin = getActiveGatewayOrigin();
-      const inactiveOrigins = getInactiveGatewayOrigins();
-      void personalWorker.resume(inactiveOrigins, activeOrigin).catch(() => {
-        writeStderrLine(
-          'qwen serve --managed: could not resume personal worker.',
-        );
-      });
-    }
+    // null indicates no live gateway is active: recorded inactiveOrigins stay
+    // paused while pairings to operator-managed gateways can still resume.
+    const activeOrigin = getActiveGatewayOrigin();
+    const inactiveOrigins = getInactiveGatewayOrigins();
+    void personalWorker.resume(inactiveOrigins, activeOrigin).catch(() => {
+      writeStderrLine(
+        'qwen serve --managed: could not resume personal worker.',
+      );
+    });
     if (javaLaunch.needsCdsTraining) {
       cdsTraining = startManagedLocalCdsTraining({
         dataDirectory: directory,

@@ -116,7 +116,7 @@ export interface ManagedLocalWorkerGatewayDisabledConfig {
    * Set only when an implicit bundled default could not start. Explicit opt-in
    * still throws, and callers surface this as the reason for the notice.
    */
-  readonly defaultUnavailable?: 'entry' | 'sqlite';
+  readonly defaultUnavailable?: 'entry' | 'sqlite' | 'probe';
 }
 
 export interface ManagedLocalWorkerGatewayExternalConfig {
@@ -901,6 +901,9 @@ export function describeDisabledDefaultWorkerGatewayNotice(
   if (config.defaultUnavailable === 'sqlite') {
     return 'qwen serve --managed: built-in Worker Gateway is disabled because this runtime lacks node:sqlite (Node.js >= 22.13). Set QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true to require it.';
   }
+  if (config.defaultUnavailable === 'probe') {
+    return 'qwen serve --managed: built-in Worker Gateway is disabled because the node:sqlite probe could not run (spawn failure or signal), not because SQLite is known to be missing. Set QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true to require it.';
+  }
   if (config.defaultUnavailable === 'entry') {
     return 'qwen serve --managed: built-in Worker Gateway is disabled because the bundled worker-gateway entry was not found. Build the workspace or set QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true to require it.';
   }
@@ -1177,7 +1180,11 @@ export function resolveManagedLocalWorkerGatewayConfig(
         return {
           mode: 'disabled',
           enabled: false,
-          defaultUnavailable: 'sqlite',
+          defaultUnavailable:
+            error instanceof WorkerGatewaySqliteProbeError &&
+            error.kind === 'absent'
+              ? 'sqlite'
+              : 'probe',
         };
       }
       throw error;
@@ -1347,6 +1354,22 @@ function isOfficialWorkerGatewayCommand(
 
 let verifiedSqliteInterpreter: string | undefined;
 
+export class WorkerGatewaySqliteProbeError extends Error {
+  constructor(
+    readonly kind: 'absent' | 'probe',
+    message: string,
+    options?: { cause?: unknown },
+  ) {
+    super(message, options);
+    this.name = 'WorkerGatewaySqliteProbeError';
+  }
+}
+
+/** Test-only: the memo is process-global and would hide later probe results. */
+export function resetWorkerGatewaySqliteProbeForTesting(): void {
+  verifiedSqliteInterpreter = undefined;
+}
+
 function assertWorkerGatewaySqliteSupport(command: string): void {
   // Startup and restart resolve the same config repeatedly. The child may use
   // a different interpreter or run without the parent's experimental flags.
@@ -1356,9 +1379,22 @@ function assertWorkerGatewaySqliteSupport(command: string): void {
     ['--input-type=module', '-e', "import { DatabaseSync } from 'node:sqlite'"],
     { env: {}, stdio: 'ignore', timeout: 5_000 },
   );
-  if (result.error) throw result.error;
+  if (result.error) {
+    throw new WorkerGatewaySqliteProbeError(
+      'probe',
+      `Could not run the node:sqlite probe: ${result.error.message}`,
+      { cause: result.error },
+    );
+  }
+  if (result.status === null) {
+    throw new WorkerGatewaySqliteProbeError(
+      'probe',
+      `The node:sqlite probe was terminated by ${result.signal ?? 'a signal'}.`,
+    );
+  }
   if (result.status !== 0) {
-    throw new Error(
+    throw new WorkerGatewaySqliteProbeError(
+      'absent',
       'The bundled worker gateway requires node:sqlite. Use Node.js 22.13 or newer with SQLite enabled.',
     );
   }

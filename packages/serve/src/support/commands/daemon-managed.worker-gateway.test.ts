@@ -867,6 +867,8 @@ describe('daemon-managed worker-gateway wiring', () => {
           qwenHome,
         ),
       ).rejects.toThrow(/dbPath parent is not a directory/);
+      // Non-canonical spellings are rejected by `serve --managed` itself; the
+      // launcher must refuse them too instead of reporting success.
       await expect(
         prepareManagedStartChildEnv(
           {
@@ -877,7 +879,9 @@ describe('daemon-managed worker-gateway wiring', () => {
           undefined,
           qwenHome,
         ),
-      ).resolves.toBeUndefined();
+      ).rejects.toThrow(
+        /^Use only QWEN_MANAGED_AGENT_SECURITY_PROFILE for Managed startup\.$/,
+      );
 
       await expect(
         prepareManagedStartChildEnv(
@@ -889,7 +893,23 @@ describe('daemon-managed worker-gateway wiring', () => {
           undefined,
           qwenHome,
         ),
-      ).resolves.toBeUndefined();
+      ).rejects.toThrow(
+        /^Use only QWEN_MANAGED_AGENT_SECURITY_PROFILE for Managed startup\.$/,
+      );
+
+      await expect(
+        prepareManagedStartChildEnv(
+          {
+            PATH: '/usr/bin',
+            QWEN_MANAGED_AGENT_SECURITY_PROFILE: 'trusted-local',
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          },
+          managedConfig,
+          undefined,
+          qwenHome,
+        ),
+      ).rejects.toThrow(/^trusted-local does not support Worker Gateway\.$/);
 
       const teamConfig = validateManagedStartOptions(
         {

@@ -704,7 +704,6 @@ export function mountManagedLocalWorkerManagement(
   const shutdown = options.capabilitySyncSignal;
   if (shutdown && !shutdown.aborted) {
     const refresh = async () => {
-      if (isAlive && !isAlive()) return;
       const signal = AbortSignal.any([shutdown, AbortSignal.timeout(15_000)]);
       const before = writes;
       const response = await gatewayFetch(

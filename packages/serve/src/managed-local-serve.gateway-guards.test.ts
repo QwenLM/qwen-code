@@ -25,6 +25,7 @@ import {
   describeDisabledDefaultWorkerGatewayNotice,
   MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS,
   ownsBundledGatewayPairing,
+  resetWorkerGatewaySqliteProbeForTesting,
 } from './managed-local-worker-gateway.js';
 import { mountManagedLocalWorkerManagement } from './managed-local-worker-management.js';
 import { resetServeHost, setServeHost } from './host.js';
@@ -223,6 +224,9 @@ describe('runManagedLocalServe bundled worker-gateway guards', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // The sqlite probe memo would otherwise make notice assertions depend on
+    // which case ran first, or on --sequence.shuffle.
+    resetWorkerGatewaySqliteProbeForTesting();
     mocks.spawnSync.mockReturnValue({ status: 0 });
     clearGatewayEnv();
   });
@@ -330,7 +334,7 @@ describe('runManagedLocalServe bundled worker-gateway guards', () => {
     );
   });
 
-  it('skips personalWorker.resume and logs a warning when syncBundledGateway rejects', async () => {
+  it('keeps the old origin paused and still resumes when syncBundledGateway rejects', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'mls-guard-repoint-'));
     tempDirs.push(dir);
     installServeMocks(dir, async () => {
@@ -348,10 +352,13 @@ describe('runManagedLocalServe bundled worker-gateway guards', () => {
 
     expect(mocks.stderr).toHaveBeenCalledWith(
       expect.stringContaining(
-        'could not update personal worker gateway address. Skipping auto-resume.',
+        'could not update personal worker gateway address. Its old origin stays paused.',
       ),
     );
-    expect(resumeSpy).not.toHaveBeenCalled();
+    // A failed repoint must not suppress resume for pairings that do not point
+    // at the bundled origin.
+    expect(resumeSpy).toHaveBeenCalledOnce();
+    expect(resumeSpy.mock.calls[0]![1]).toBe('http://127.0.0.1:18780');
   });
 
   it('skips syncBundledGateway when startup is interrupted before personalWorker setup', async () => {
@@ -460,7 +467,17 @@ describe('runManagedLocalServe bundled worker-gateway guards', () => {
     await handle.close();
 
     expect(syncBundledGateway).not.toHaveBeenCalled();
-    expect(resumeSpy).not.toHaveBeenCalled();
+    // A dead bundled gateway must not suppress resume for pairings that point
+    // elsewhere: only its own origins are paused.
+    expect(resumeSpy).toHaveBeenCalledOnce();
+    const [inactiveOrigins, activeOrigin] = resumeSpy.mock.calls[0]!;
+    expect(activeOrigin).toBeNull();
+    expect(inactiveOrigins).toEqual(
+      expect.arrayContaining(['http://127.0.0.1:18780']),
+    );
+    expect(inactiveOrigins).not.toEqual(
+      expect.arrayContaining(['http://127.0.0.1:9100']),
+    );
     expect(
       mocks.startWeb.mock.calls[0]?.[1]?.managedLocalWeb?.workerManagement,
     ).toBeUndefined();
@@ -538,5 +555,26 @@ describe('runManagedLocalServe bundled worker-gateway guards', () => {
     expect(unavailable.status).toBe(503);
     expect(unavailable.body).toEqual(res.body);
     expect(late.bodyUsed).toBe(true);
+  });
+
+  it('re-probes node:sqlite after a test-only reset instead of trusting the memo', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'mls-guard-probe-'));
+    tempDirs.push(dir);
+    installServeMocks(dir);
+    mocks.spawnSync.mockReturnValue({ status: 0 });
+    const first = await runManagedLocalServe({ port: 0, dataDirectory: dir });
+    await first.close();
+    expect(mocks.stderr).not.toHaveBeenCalledWith(
+      expect.stringContaining('lacks node:sqlite'),
+    );
+
+    resetWorkerGatewaySqliteProbeForTesting();
+    mocks.stderr.mockClear();
+    mocks.spawnSync.mockReturnValue({ status: 1 });
+    const second = await runManagedLocalServe({ port: 0, dataDirectory: dir });
+    await second.close();
+    expect(mocks.stderr).toHaveBeenCalledWith(
+      expect.stringContaining('lacks node:sqlite'),
+    );
   });
 });

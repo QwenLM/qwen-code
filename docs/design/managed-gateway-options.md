@@ -6,7 +6,7 @@
 
 After #22269, `serve --managed` ignores standalone `WORKER_GATEWAY_*` variables when spawning a gateway. Keep that isolation: inheriting an old Java URL or token can change the control plane or authentication. Use `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN` for management authentication.
 
-For a spawned gateway (`QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true`, which defaults to the bundled `worker-gateway` entry unless `ENTRY` overrides it), use the prefix `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_` with these suffixes:
+An ordinary `qwen serve --managed` now spawns the bundled `worker-gateway` with `QWEN_MANAGED_LOCAL_WORKER_GATEWAY` unset, allocating per-instance loopback ports; see [bundled-worker-gateway.md](bundled-worker-gateway.md). Setting `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` is only needed to force the spawn path explicitly (it keeps the historical 8780–8782 defaults), and `ENTRY` still selects a custom entry. For a spawned gateway, use the prefix `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_` with these suffixes:
 
 | Suffix                    | Value                                                                                                                                                    |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |

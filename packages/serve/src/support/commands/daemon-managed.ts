@@ -456,6 +456,24 @@ function hasManagedSecurityProfileEnv(env: NodeJS.ProcessEnv): boolean {
   );
 }
 
+// `serve --managed` rejects these spellings itself; refusing here keeps the
+// launcher from reporting success for a child that cannot start.
+function assertCanonicalManagedSecurityProfileKey(
+  env: NodeJS.ProcessEnv,
+): void {
+  const key = Object.keys(env).find(
+    (name) =>
+      name !== MANAGED_SECURITY_PROFILE_KEY &&
+      name.replace(/[._-]/g, '').toUpperCase() ===
+        MANAGED_SECURITY_PROFILE_KEY.replace(/_/g, ''),
+  );
+  if (key !== undefined) {
+    throw new Error(
+      'Use only QWEN_MANAGED_AGENT_SECURITY_PROFILE for Managed startup.',
+    );
+  }
+}
+
 export async function prepareManagedStartChildEnv(
   env: NodeJS.ProcessEnv,
   managedConfig: Extract<ManagedStartOptionValidation, { managed: true }>,
@@ -465,6 +483,9 @@ export async function prepareManagedStartChildEnv(
 ): Promise<void> {
   scrubFileSourcedDelegation(env);
   scrubFileSourcedWorkerGatewayEnv(env);
+  assertCanonicalManagedSecurityProfileKey(env);
+  const profileConfigured =
+    Boolean(managedConfig.team) || hasManagedSecurityProfileEnv(env);
   if (token === undefined) {
     // An inherited empty/whitespace QWEN_SERVER_TOKEN would make
     // `serve --managed` fail explicit-token validation instead of reusing
@@ -473,13 +494,29 @@ export async function prepareManagedStartChildEnv(
   }
   applyManagedDatabaseChildEnv(env, managedConfig);
   await canonicalizeManagedLocalDataDirectory(managedConfig.effectiveDataDir);
+  if (
+    profileConfigured &&
+    resolveManagedLocalWorkerGatewayConfig(
+      {
+        dataDirectory: managedConfig.effectiveDataDir,
+        defaultEnabled: false,
+        // Skip the real dbPath check so a profile rejection is not masked by
+        // a directory error the child would report later anyway.
+        dbPath: ':memory:',
+      },
+      env,
+      childCwd,
+    ).mode !== 'disabled'
+  ) {
+    throw new Error('trusted-local does not support Worker Gateway.');
+  }
   Object.assign(
     env,
     buildManagedLocalWorkerGatewayChildEnv(
       env,
       childCwd,
       managedConfig.effectiveDataDir,
-      !managedConfig.team && !hasManagedSecurityProfileEnv(env),
+      !profileConfigured,
     ),
   );
   await resolveManagedLocalDatabaseConfig(managedConfig, {

@@ -2070,6 +2070,9 @@ describe('runManagedLocalServe front-door parity', () => {
   ];
   it.each(spawnCases)('wires %s spawn worker-gateway', async (scenario) => {
     vi.stubEnv('NODE_OPTIONS', '--trace-warnings');
+    // The implicit default is decided by true absence of the profile key; an
+    // operator shell exporting trusted-local would otherwise disable it.
+    vi.stubEnv('QWEN_MANAGED_AGENT_SECURITY_PROFILE', undefined);
     const officialEntry = await realpath(
       path.resolve(import.meta.dirname, '../../worker-gateway/dist/cli.js'),
     );
@@ -2126,7 +2129,7 @@ describe('runManagedLocalServe front-door parity', () => {
       directory,
       release,
     });
-    const { getWorkerGatewayChild } = installServeSpawnMocks();
+    const { children, getWorkerGatewayChild } = installServeSpawnMocks();
     const { getHealthHits } = stubGatewayAwareFetch();
     mocks.startWeb.mockResolvedValue({
       url: 'http://127.0.0.1:9001',
@@ -2151,6 +2154,14 @@ describe('runManagedLocalServe front-door parity', () => {
         expect(saved).toHaveBeenCalledBefore(release);
         expect(release).toHaveBeenCalledOnce();
         expect(mocks.startWeb).not.toHaveBeenCalled();
+        // The ordering exists so no child outlives the state lock: the spawned
+        // gateway (three ports + sqlite) must be stopped before release.
+        const workerGatewayChild = getWorkerGatewayChild();
+        expect(workerGatewayChild).toBeDefined();
+        expect(workerGatewayChild!.kill).toHaveBeenCalledBefore(release);
+        for (const child of children) {
+          expect(child.kill).toHaveBeenCalledBefore(release);
+        }
         return;
       }
       const handle = await runManagedLocalServe({

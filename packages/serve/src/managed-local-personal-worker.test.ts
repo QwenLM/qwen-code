@@ -528,6 +528,18 @@ if (action === 'connect') {
     expect(await worker.status()).toEqual(empty);
   });
 
+  it('kills an in-flight pairing child when its gateway dies', async () => {
+    const pairing = worker.pair({
+      ...input,
+      serverUrl: input.serverUrl + '/hang',
+    });
+    await vi.waitFor(() => expect(existsSync(file('pending'))).toBe(true));
+    const startedAt = Date.now();
+    await worker.stopIfPairedTo(input.serverUrl);
+    await expect(pairing).rejects.toThrow(/^Personal worker pairing failed\.$/);
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+  });
+
   it('keeps a disabled bundled gateway pairing idle without blocking other gateways', async () => {
     const origin = 'http://127.0.0.1:54321';
     await worker.pair({ ...input, serverUrl: origin + '/' });
