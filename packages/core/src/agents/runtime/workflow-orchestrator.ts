@@ -86,7 +86,11 @@ import {
   type ReasoningEffort,
 } from '../../core/reasoning-effort.js';
 import { parsePositiveIntegerEnv } from '../../utils/env.js';
-import { stripAnsiAndControl } from '../../utils/textUtils.js';
+import {
+  boundModelErrorText,
+  collapseModelErrorText,
+  stripAnsiAndControl,
+} from '../../utils/textUtils.js';
 import type { SubagentConfig } from '../../subagents/types.js';
 import { resolveAgentExecutionBackend } from '../../subagents/execution-backend.js';
 import {
@@ -891,8 +895,25 @@ function terminalDispatchError(
   switch (mode) {
     case AgentTerminateMode.MAX_TURNS:
       return new WorkflowAgentFailedError(message, 'max_turns', mode);
-    case AgentTerminateMode.TIMEOUT:
-      return new WorkflowAgentFailedError(message, 'timeout', mode);
+    case AgentTerminateMode.TIMEOUT: {
+      // The run keeps the answer of a round that landed past the limit, and
+      // the message reports it beside the mode, as it reports a hook's stop
+      // reason; the script still gets null. The answer gets the cleaning a
+      // model error gets — line breaks collapsed before the strip, format
+      // characters dropped — and is bounded to the room the run registry
+      // leaves a dispatch error once the message and the joining space are
+      // in it, so its ellipsis survives the registry's own cut.
+      const answerRoom = 4_096 - message.length - 2;
+      const answer = boundModelErrorText(
+        collapseModelErrorText(subagent.getFinalText()),
+        answerRoom,
+      );
+      return new WorkflowAgentFailedError(
+        answer ? `${message} ${answer}` : message,
+        'timeout',
+        mode,
+      );
+    }
     case AgentTerminateMode.ERROR:
       return new WorkflowAgentFailedError(message, 'error', mode);
     case AgentTerminateMode.HOOK_STOPPED:

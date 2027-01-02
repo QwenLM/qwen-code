@@ -366,6 +366,8 @@ interface SharedRoundResult {
   stop?: AgentLoopStopReason;
   /** The time limit passed after the model round. */
   timedOut: boolean;
+  /** That round was asking for tool calls, whose batch then never ran. */
+  timedOutWithCalls: boolean;
   text: string;
   /** Provider finish reason observed on this round, when reported. */
   finishReason?: FinishReason;
@@ -1424,6 +1426,13 @@ export class AgentCore {
           break;
         }
         if (sharedRound.timedOut) {
+          // The round answered after the limit: the answer is still the
+          // run's result, returned with the stop. A round that was still
+          // asking for tool calls has no answer — its batch never ran —
+          // and the text beside its calls is not adopted, as elsewhere.
+          if (!sharedRound.timedOutWithCalls) {
+            finalText = roundText.trim();
+          }
           terminateMode = AgentTerminateMode.TIMEOUT;
           break;
         }
@@ -1769,6 +1778,7 @@ export class AgentCore {
       wasOutputTruncated: false,
       stopped: false,
       timedOut: false,
+      timedOutWithCalls: false,
     };
     const emitText = (text: string, thought: boolean) =>
       this.eventEmitter?.emit(AgentEventType.STREAM_TEXT, {
@@ -1953,6 +1963,7 @@ export class AgentCore {
             )
           ) {
             model.timedOut = true;
+            model.timedOutWithCalls = step.requestCount() > 0;
             return 'surface_ended';
           }
           const calls = step.requestCount();
@@ -1969,6 +1980,7 @@ export class AgentCore {
         ? {}
         : { stop: loop.reason }),
       timedOut: model.timedOut,
+      timedOutWithCalls: model.timedOutWithCalls,
       text: model.text,
       ...(model.finishReason !== undefined
         ? { finishReason: model.finishReason }
