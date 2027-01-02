@@ -598,7 +598,7 @@ describe('AddWorkspaceDialog', () => {
       },
     );
 
-    it('leaves focus with a host picker that claims it during the handoff', async () => {
+    it('leaves focus with a host picker', async ({ onTestFinished }) => {
       const pending = deferredPick();
       const onClose = vi.fn();
       function HostPicker() {
@@ -607,6 +607,7 @@ describe('AddWorkspaceDialog', () => {
           <>
             {open && <input id="host-picker-focus" autoFocus />}
             <AddWorkspaceDialog
+              browseDirectories
               onClose={onClose}
               onAdd={vi.fn()}
               pickerUsesHostUi
@@ -618,6 +619,11 @@ describe('AddWorkspaceDialog', () => {
           </>
         );
       }
+      const trigger = document.createElement('button');
+      document.body.appendChild(trigger);
+      trigger.textContent = 'Add workspace';
+      onTestFinished(() => trigger.remove());
+      trigger.focus();
       mount(<HostPicker />);
 
       await act(async () => browseButton().click());
@@ -996,9 +1002,14 @@ describe('AddWorkspaceDialog', () => {
       expect(document.body.textContent).toContain('ssh://');
       onSuggest.mockClear();
       const url = 'ssh://alice@build-box:2222/srv/project';
+      type(url);
+      await settle();
+      expect(onSuggest).not.toHaveBeenCalled();
+      expect(document.querySelector('[role="status"]')).toBeNull();
       type(`  ${url}  `);
       await settle();
       expect(onSuggest).not.toHaveBeenCalled();
+      expect(document.querySelector('[role="status"]')).toBeNull();
       expect(
         document.querySelector('button[aria-label="Parent folder"]'),
       ).toBeNull();
@@ -1167,6 +1178,11 @@ describe('AddWorkspaceDialog', () => {
 
       type('/other/');
       expect(listbox()).toBeNull();
+      const status = () => document.querySelector('[role="status"]');
+      expect(status()?.textContent).toBe('Loading...');
+      await settle();
+      expect(status()).toBeNull();
+      expect(listbox()).not.toBeNull();
     });
 
     it('reports a failed remote directory lookup', async () => {
@@ -2159,10 +2175,11 @@ describe('AddWorkspaceDialog', () => {
     expect(gitUrlInput()).not.toBeNull();
   });
 
-  it('rejects a relative target without starting a clone', async () => {
+  it.each([false, true])('rejects relative targets (%s)', async (browse) => {
     const start = vi.fn();
     mount(
       <AddWorkspaceDialog
+        browseDirectories={browse}
         onClose={vi.fn()}
         onAdd={vi.fn()}
         gitClone={{ start, poll: vi.fn(), cancel: vi.fn() }}
@@ -2175,6 +2192,10 @@ describe('AddWorkspaceDialog', () => {
     await flushAsync();
 
     expect(start).not.toHaveBeenCalled();
+    expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    expect(
+      gitTargetInput().closest('[data-slot="field"]')?.contains(alert()),
+    ).toBe(true);
     expect(document.body.textContent).toContain(
       'Enter an absolute target path.',
     );

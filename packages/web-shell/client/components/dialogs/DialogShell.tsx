@@ -38,6 +38,8 @@ interface DialogShellProps {
   subtitle?: string;
   size?: DialogSize;
   allowFullscreen?: boolean;
+  initialFocusRef?: RefObject<HTMLElement | null>;
+  headerButtonClassName?: string;
   dismissible?: boolean;
   modal?: boolean;
   modalRestoreFocusRef?: RefObject<HTMLElement | null>;
@@ -94,6 +96,8 @@ export function DialogShell({
   subtitle,
   size = 'md',
   allowFullscreen = false,
+  initialFocusRef,
+  headerButtonClassName,
   dismissible = true,
   modal = true,
   modalRestoreFocusRef,
@@ -286,9 +290,11 @@ export function DialogShell({
               focusTarget?.focus({ preventScroll: true });
               return;
             }
-            const preferred = getFocusable(panelRef.current).find(
-              (element) => !element.hasAttribute('data-dialog-close'),
-            );
+            const preferred =
+              initialFocusRef?.current ??
+              getFocusable(panelRef.current).find(
+                (element) => !element.hasAttribute('data-dialog-close'),
+              );
             (preferred ?? panelRef.current)?.focus();
           }}
           onCloseAutoFocus={(event) => event.preventDefault()}
@@ -307,6 +313,7 @@ export function DialogShell({
                 type="button"
                 variant="ghost"
                 size="icon-sm"
+                className={headerButtonClassName}
                 onClick={() => setFullscreen((value) => !value)}
                 aria-label={t(
                   fullscreen ? 'common.exitFullscreen' : 'common.fullscreen',
@@ -325,6 +332,7 @@ export function DialogShell({
                   type="button"
                   variant="ghost"
                   size="icon-sm"
+                  className={headerButtonClassName}
                   aria-label={t('common.close')}
                   title={t('common.close')}
                   data-dialog-close

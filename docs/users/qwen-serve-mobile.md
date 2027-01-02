@@ -95,6 +95,8 @@ Open **Qwen Code** from the home screen. The app starts at `/`, not at the pairi
 
 ## Continue work and disconnect
 
+To open a folder on the connected computer, choose **Add workspace** in the sidebar. Tap a folder to enter it, or type its absolute path. Use the fullscreen button for more room. Check the path before tapping **Add this folder**. If the computer rejects it, the error appears above the buttons so you can correct the path and try again.
+
 Select a session or choose **New session** and check the workspace. Expand the tool summary to see what ran. If asked for approval, check the command and target files first. Another connected client can answer first.
 
 ![Expanded WriteFile entry in a simulated phone viewport with a local test model](../assets/qwen-serve-mobile/task.png)

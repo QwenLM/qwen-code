@@ -36,6 +36,27 @@ describe('AddWorkspaceDialog touch input sizing', () => {
     vi.useRealTimers();
   });
 
+  function checkActions(touch: boolean, folderBrowser = true) {
+    const submit = document.querySelector<HTMLButtonElement>(
+      'button[type="submit"]',
+    )!;
+    const actions = submit.parentElement!.querySelectorAll('button');
+    expect(actions).toHaveLength(2);
+    for (const button of actions) {
+      expect(button.classList.contains('h-11')).toBe(touch);
+      expect(button.classList.contains('sm:flex-none')).toBe(
+        !touch || !folderBrowser,
+      );
+    }
+    const header = document.querySelectorAll(
+      'button[aria-label="Fullscreen"], button[data-dialog-close]',
+    );
+    expect(header).toHaveLength(2);
+    for (const button of header) {
+      expect(button.classList.contains('size-11')).toBe(touch);
+    }
+  }
+
   async function selectGitSource() {
     const trigger = document.querySelector<HTMLElement>(
       '#add-workspace-source',
@@ -76,11 +97,15 @@ describe('AddWorkspaceDialog touch input sizing', () => {
           }}
         />,
       );
+      expect(document.activeElement).toBe(
+        document.querySelector('button[aria-label="Fullscreen"]'),
+      );
       for (const id of ['#add-workspace-path', '#add-workspace-display-name']) {
         const input = document.querySelector<HTMLInputElement>(id)!;
         expect(input.className).toContain('md:text-base');
         expect(input.className).toContain('h-11');
       }
+      checkActions(true);
       // Adjacent row buttons must match the 44px touch input height.
       const parentBtn = document.querySelector<HTMLButtonElement>(
         'button[aria-label="Parent folder"]',
@@ -94,6 +119,7 @@ describe('AddWorkspaceDialog touch input sizing', () => {
       expect(dirBrowseBtn.className.split(/\s+/)).toContain('h-11');
 
       await selectGitSource();
+      checkActions(true, false);
       for (const id of [
         '#add-workspace-git-url',
         '#add-workspace-git-target',
@@ -135,9 +161,19 @@ describe('AddWorkspaceDialog touch input sizing', () => {
           onAdd={vi.fn()}
           onPick={vi.fn()}
           browseDirectories
+          initialPath="/home/me/"
+          onSuggest={async () => ({
+            dir: '/home/me',
+            sep: '/',
+            suggestions: [{ name: 'code', path: '/home/me/code' }],
+            truncated: false,
+          })}
           displayNameEnabled
           gitClone={{ start: vi.fn(), poll: vi.fn(), cancel: vi.fn() }}
         />,
+      );
+      expect(document.activeElement).toBe(
+        document.querySelector('#add-workspace-path'),
       );
       for (const id of ['#add-workspace-path', '#add-workspace-display-name']) {
         const tokens = document
@@ -149,11 +185,27 @@ describe('AddWorkspaceDialog touch input sizing', () => {
       const parentBtn = document.querySelector<HTMLButtonElement>(
         'button[aria-label="Parent folder"]',
       )!;
+      checkActions(false);
       expect(parentBtn.className.split(/\s+/)).not.toContain('size-11');
       const dirBrowseBtn = Array.from(
         document.querySelectorAll<HTMLButtonElement>('button'),
       ).find((button) => button.textContent?.includes('Browse'))!;
       expect(dirBrowseBtn.className.split(/\s+/)).not.toContain('h-11');
+
+      const status = document.querySelector('[role="status"]')!;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      const list = document.querySelector('[role="listbox"]')!;
+      for (const element of [status, list]) {
+        expect(element.classList.contains('max-sm:min-h-28')).toBe(true);
+        expect(element.classList.contains('min-h-28')).toBe(false);
+      }
+      const row = list.querySelector('[role="option"]')!;
+      for (const token of ['py-3', 'leading-5']) {
+        expect(row.classList.contains(`max-sm:${token}`)).toBe(true);
+        expect(row.classList.contains(token)).toBe(false);
+      }
     } finally {
       matchMediaSpy.mockRestore();
     }

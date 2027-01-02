@@ -9,6 +9,7 @@ import type { WebShellWorkspaceDirectoryPicker } from '../../customization';
 import { useI18n } from '../../i18n';
 import { isCoarsePointerDevice } from '../../hooks/useIsTouchComposer';
 import { getShadowAwareActiveElement } from '../../utils/dom';
+import { cn } from '@/lib/utils';
 import { DialogShell } from './DialogShell';
 import { Button } from '../ui/button';
 import {
@@ -134,6 +135,7 @@ interface AddWorkspaceDialogProps {
 const HINT_ID = 'add-workspace-hint';
 const DISPLAY_NAME_HINT_ID = 'add-workspace-display-name-hint';
 const ERROR_ID = 'add-workspace-error';
+const FOLDER_LIST_HEIGHT = 224; // max-h-56
 const LISTBOX_ID = 'add-workspace-suggestions';
 const GIT_LISTBOX_ID = 'add-workspace-git-suggestions';
 const SUGGEST_DEBOUNCE_MS = 150;
@@ -201,6 +203,7 @@ export function AddWorkspaceDialog({
     useState<WorkspaceExecutionTarget>('local');
   const [selectedRemoteNodeId, setSelectedRemoteNodeId] = useState('');
   const [path, setPath] = useState(initialPath);
+  const canListFolders = isAbsoluteLike(path) && !path.startsWith('ssh://');
   const [source, setSource] = useState<WorkspaceSource>('directory');
   const remoteNodeCount = remoteWorkerTarget?.nodes.length ?? 0;
 
@@ -261,8 +264,10 @@ export function AddWorkspaceDialog({
   const [highlight, setHighlight] = useState(-1);
   const [hostSep, setHostSep] = useState('/');
   const [browsing, setBrowsing] = useState(false);
+  const [folderFields, setFolderFields] = useState<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const browseButtonRef = useRef<HTMLButtonElement>(null);
+  const [restoreBrowseFocus, setRestoreBrowseFocus] = useState(false);
   const suggestionListRef = useRef<HTMLUListElement | null>(null);
   const pickerListSnapshotRef = useRef<
     | {
@@ -325,8 +330,10 @@ export function AddWorkspaceDialog({
   }, [cancelPicker, onClose]);
 
   useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
+    // In browse mode DialogShell owns initial focus. On iOS, focusing the
+    // path before a tap can leave it focused without a software keyboard.
+    if (!browseDirectories) inputRef.current?.focus();
+  }, [browseDirectories]);
 
   const cancelBlurDismiss = useCallback(() => {
     if (blurTimeoutRef.current !== undefined) {
@@ -392,7 +399,7 @@ export function AddWorkspaceDialog({
   // response (older sequence number) never overwrites a newer one.
   useEffect(() => {
     if (!onSuggest) return undefined;
-    if (!isAbsoluteLike(path) || path.trim().startsWith('ssh://')) {
+    if (!canListFolders) {
       ++suggestSeqRef.current;
       setSuggestions([]);
       setSuggestionsLoaded(false);
@@ -438,7 +445,7 @@ export function AddWorkspaceDialog({
       );
     }, SUGGEST_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [browseDirectories, path, onSuggest, closeList]);
+  }, [browseDirectories, canListFolders, path, onSuggest, closeList]);
 
   // Debounced directory suggestions for the clone target. A suggestion is an
   // existing directory, so accepting one uses it as the parent and appends the
@@ -493,6 +500,15 @@ export function AddWorkspaceDialog({
       window.removeEventListener('keydown', handler, { capture: true });
   }, [browseDirectories, closeList]);
 
+  const showFolderPath = useCallback(() => {
+    const input = inputRef.current;
+    if (!folderFields || !input) return;
+    const offset =
+      input.getBoundingClientRect().top -
+      folderFields.getBoundingClientRect().top;
+    folderFields.scrollTop += offset - 4; // Keep the focus ring inside p-1.
+  }, [folderFields]);
+
   const acceptSuggestion = useCallback(
     (suggestion: WorkspacePathSuggestion) => {
       // Append the host separator so the next keystroke (or the immediate
@@ -502,8 +518,16 @@ export function AddWorkspaceDialog({
       setError(null);
       closeList();
       inputRef.current?.focus();
+      // Arrow navigation can scroll the fields as well as the list. Start
+      // the new directory at its first row, with the path back in view.
+      if (browseDirectories) {
+        const list = suggestionListRef.current;
+        if (list) list.scrollTop = 0;
+        if (folderFields && folderFields.clientHeight < FOLDER_LIST_HEIGHT)
+          showFolderPath();
+      }
     },
-    [hostSep, closeList],
+    [hostSep, closeList, browseDirectories, folderFields, showFolderPath],
   );
 
   const pickDirectory = useCallback(async () => {
@@ -523,6 +547,9 @@ export function AddWorkspaceDialog({
     setGitSuggestOpen(false);
     ++gitSuggestSeqRef.current;
     suppressNextFetchOpenRef.current = source === 'directory';
+    // Keep DialogShell's restore ref stable. Attach it only after Browse
+    // so Strict Mode's initial cleanup cannot focus the button.
+    setRestoreBrowseFocus(true);
     setBrowsing(true);
     setError(null);
     let pickedPath: string | undefined;
@@ -545,9 +572,9 @@ export function AddWorkspaceDialog({
         setSuggestions([]);
       } else {
         // Cancelled, failed, or same-value pick: the first edit must open.
-        // A same-value pick keeps the typed path, so invalidate any lookup
-        // already in flight from before Browse was clicked.
-        if (pickedPath) ++suggestSeqRef.current;
+        // A same-path pick must not reopen autocomplete. The inline browser
+        // still needs the pending result because the path won't refetch.
+        if (pickedPath && !browseDirectories) ++suggestSeqRef.current;
         suppressNextFetchOpenRef.current = false;
       }
     } catch (error) {
@@ -572,6 +599,7 @@ export function AddWorkspaceDialog({
     }
   }, [
     onPick,
+    browseDirectories,
     source,
     gitUrl,
     path,
@@ -831,21 +859,32 @@ export function AddWorkspaceDialog({
   const handleInputKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLInputElement>) => {
       const open = listOpen && suggestions.length > 0;
+      const highlightOption = (index: number) => {
+        setHighlight(index);
+        if (browseDirectories) {
+          // A short dialog clips the list a second time. Leave room at
+          // both scroll boundaries when wrapping to the first or last row.
+          suggestionListRef.current?.children[index]?.scrollIntoView?.({
+            block:
+              folderFields && folderFields.clientHeight < FOLDER_LIST_HEIGHT
+                ? 'center'
+                : 'nearest',
+          });
+        }
+      };
       if (event.key === 'ArrowDown') {
         event.preventDefault();
         if (!open) {
           if (suggestions.length > 0) setListOpen(true);
           return;
         }
-        setHighlight((current) => (current + 1) % suggestions.length);
+        highlightOption((highlight + 1) % suggestions.length);
         return;
       }
       if (event.key === 'ArrowUp') {
         if (!open) return;
         event.preventDefault();
-        setHighlight(
-          (current) => (current <= 0 ? suggestions.length : current) - 1,
-        );
+        highlightOption((highlight <= 0 ? suggestions.length : highlight) - 1);
         return;
       }
       if (event.key === 'Tab' && open && !event.shiftKey) {
@@ -882,16 +921,18 @@ export function AddWorkspaceDialog({
           return;
         }
         if (!/[\\/]$/.test(trimmed)) {
+          setError(null);
           setPath(trimmed + hostSep);
           return;
         }
-        if (suggestions.length > 0) setHighlight(0);
+        if (suggestions.length > 0) highlightOption(0);
       }
     },
     [
       listOpen,
       suggestions,
       highlight,
+      folderFields,
       acceptSuggestion,
       browseDirectories,
       path,
@@ -1006,6 +1047,43 @@ export function AddWorkspaceDialog({
     ],
   );
 
+  const showWorkspaceForm =
+    !showRemoteWorkerChoice || executionTarget === 'local';
+  const folderBrowser =
+    showWorkspaceForm && browseDirectories && source === 'directory';
+  // The dialog can finish resizing after the orientation change. Scroll only
+  // the fields on entry to a short layout so the header and actions stay put.
+  useEffect(() => {
+    if (!folderFields || typeof ResizeObserver === 'undefined') return;
+    let compact = false;
+    const observer = new ResizeObserver(() => {
+      const wasCompact = compact;
+      // Below the normal list height (max-h-56), the selectors can hide every row.
+      compact = folderFields.clientHeight < FOLDER_LIST_HEIGHT;
+      const input = inputRef.current;
+      if (!compact || !input) return;
+      const selected = suggestionListRef.current?.querySelector(
+        '[aria-selected="true"]',
+      );
+      if (selected) {
+        selected.scrollIntoView?.({ block: 'center' });
+        return;
+      }
+      if (wasCompact) return;
+      const active = getShadowAwareActiveElement(input);
+      if (active instanceof HTMLInputElement && active !== input) return;
+      showFolderPath();
+    });
+    observer.observe(folderFields);
+    return () => observer.disconnect();
+  }, [folderFields, showFolderPath]);
+
+  const listHeight = coarsePointer ? 'min-h-28' : 'max-sm:min-h-28';
+  const actionClass = cn(
+    'flex-1',
+    (!folderBrowser || !coarsePointer) && 'sm:flex-none',
+    touchButtonClass,
+  );
   const showList =
     !browsing && (browseDirectories || listOpen) && suggestions.length > 0;
   const showGitSuggestions =
@@ -1019,13 +1097,26 @@ export function AddWorkspaceDialog({
     <DialogShell
       title={title ?? t('sidebar.addWorkspaceTitle')}
       size="md"
+      allowFullscreen={browseDirectories}
+      initialFocusRef={
+        browseDirectories && !coarsePointer ? inputRef : undefined
+      }
+      headerButtonClassName={
+        browseDirectories ? touchIconButtonClass : undefined
+      }
       dismissible={!submitting}
       modal={!(pickerUsesHostUi && browsing)}
       modalRestoreFocusRef={browseButtonRef}
       aria-busy={browsing || undefined}
       onClose={handleClose}
     >
-      <form className="flex min-w-0 flex-col gap-6" onSubmit={handleSubmit}>
+      <form
+        className={cn(
+          'flex min-w-0 flex-col gap-6',
+          folderBrowser && 'min-h-0 max-sm:gap-3',
+        )}
+        onSubmit={handleSubmit}
+      >
         {cloneJob || cloneUnknown ? (
           <div className="flex flex-col gap-4">
             {cloneJob?.status === 'running' && (
@@ -1106,29 +1197,41 @@ export function AddWorkspaceDialog({
           </div>
         ) : (
           <>
-            {showRemoteWorkerChoice && remoteWorkerTarget && (
-              <WorkspaceExecutionTargetSection
-                target={executionTarget}
-                onTargetChange={(next) => {
-                  setExecutionTarget(next);
-                  setError(null);
-                }}
-                nodes={remoteWorkerTarget.nodes}
-                loading={remoteWorkerTarget.loading}
-                error={remoteWorkerTarget.error}
-                selectedNodeId={selectedRemoteNodeId}
-                onSelectedNodeIdChange={setSelectedRemoteNodeId}
-                onRefreshNodes={remoteWorkerTarget.onRefreshNodes}
-                onContinueRemoteBind={(node) => {
-                  remoteWorkerTarget.onSelectRemoteNode(node);
-                }}
-                onCancel={handleClose}
-                disabled={submitting || browsing}
-              />
-            )}
-            {(!showRemoteWorkerChoice || executionTarget === 'local') && (
-              <>
-                <FieldGroup>
+            {/* The Git and autocomplete lists float outside their fields. */}
+            <div
+              ref={folderBrowser && coarsePointer ? setFolderFields : undefined}
+              className={
+                folderBrowser
+                  ? '-m-1 flex min-h-0 flex-col gap-6 overflow-y-auto p-1 max-sm:gap-3'
+                  : 'contents'
+              }
+            >
+              {showRemoteWorkerChoice && remoteWorkerTarget && (
+                <WorkspaceExecutionTargetSection
+                  target={executionTarget}
+                  onTargetChange={(next) => {
+                    setExecutionTarget(next);
+                    setError(null);
+                  }}
+                  nodes={remoteWorkerTarget.nodes}
+                  loading={remoteWorkerTarget.loading}
+                  error={remoteWorkerTarget.error}
+                  selectedNodeId={selectedRemoteNodeId}
+                  onSelectedNodeIdChange={setSelectedRemoteNodeId}
+                  onRefreshNodes={remoteWorkerTarget.onRefreshNodes}
+                  onContinueRemoteBind={(node) => {
+                    remoteWorkerTarget.onSelectRemoteNode(node);
+                  }}
+                  onCancel={handleClose}
+                  disabled={submitting || browsing}
+                />
+              )}
+              {showWorkspaceForm && (
+                <FieldGroup
+                  className={
+                    folderBrowser ? 'shrink-0 max-sm:gap-3' : undefined
+                  }
+                >
                   {executionMode && onExecutionModeChange && (
                     <WorkspaceExecutionSelect
                       value={executionMode}
@@ -1226,7 +1329,12 @@ export function AddWorkspaceDialog({
                         {t('sidebar.addWorkspacePath')}
                       </FieldLabel>
                       <div className="relative">
-                        <div className="flex gap-2">
+                        <div
+                          className={cn(
+                            'flex gap-2',
+                            folderBrowser && 'max-sm:flex-wrap',
+                          )}
+                        >
                           <Input
                             ref={inputRef}
                             id="add-workspace-path"
@@ -1288,19 +1396,19 @@ export function AddWorkspaceDialog({
                                 onMouseDown={(event) => event.preventDefault()}
                                 onClick={() => {
                                   const trimmed = path.replace(/[\\/]+$/, '');
-                                  if (/^[A-Za-z]:$/.test(trimmed)) {
-                                    setPath(`${trimmed}\\`);
-                                    return;
-                                  }
                                   const index = Math.max(
                                     trimmed.lastIndexOf('/'),
                                     trimmed.lastIndexOf('\\'),
                                   );
-                                  setPath(
-                                    index >= 0
+                                  const parent = /^[A-Za-z]:$/.test(trimmed)
+                                    ? `${trimmed}\\`
+                                    : index >= 0
                                       ? trimmed.slice(0, index + 1)
-                                      : hostSep,
-                                  );
+                                      : hostSep;
+                                  if (parent !== path) {
+                                    setError(null);
+                                    setPath(parent);
+                                  }
                                 }}
                               >
                                 <CornerLeftUpIcon aria-hidden="true" />
@@ -1308,7 +1416,9 @@ export function AddWorkspaceDialog({
                             )}
                           {onPick && (
                             <Button
-                              ref={browseButtonRef}
+                              ref={
+                                restoreBrowseFocus ? browseButtonRef : undefined
+                              }
                               type="button"
                               variant="outline"
                               className={touchButtonClass}
@@ -1340,7 +1450,7 @@ export function AddWorkspaceDialog({
                             id={LISTBOX_ID}
                             role="listbox"
                             aria-label={t('sidebar.addWorkspaceSuggestions')}
-                            className={`${browseDirectories ? 'relative' : 'absolute inset-x-0 top-full z-50'} mt-1 max-h-56 overflow-y-auto rounded-md border bg-popover py-1 text-popover-foreground shadow-md`}
+                            className={`${browseDirectories ? cn('relative max-sm:max-h-48', listHeight) : 'absolute inset-x-0 top-full z-50'} mt-1 max-h-56 overflow-y-auto rounded-md border bg-popover py-1 text-popover-foreground shadow-md`}
                           >
                             {suggestions.map((suggestion, index) => (
                               <li
@@ -1348,18 +1458,35 @@ export function AddWorkspaceDialog({
                                 id={`${LISTBOX_ID}-${index}`}
                                 role="option"
                                 aria-selected={index === highlight}
-                                className={`cursor-pointer truncate px-3 py-1.5 ${
+                                className={cn(
+                                  'cursor-pointer truncate px-3 py-1.5',
+                                  browseDirectories &&
+                                    (coarsePointer
+                                      ? 'py-3 leading-5'
+                                      : 'max-sm:py-3 max-sm:leading-5'),
                                   index === highlight
                                     ? 'bg-accent text-accent-foreground'
-                                    : 'hover:bg-accent/50'
-                                }`}
+                                    : 'hover:bg-accent/50',
+                                )}
                                 onMouseDown={(event) => {
                                   // Keep focus in the input; blur would close the list
                                   // before click lands.
                                   event.preventDefault();
                                   acceptSuggestion(suggestion);
                                 }}
-                                onMouseEnter={() => setHighlight(index)}
+                                onMouseMove={(event) => {
+                                  // The first hover may have zero movement. Once a row
+                                  // is selected, ignore stationary mouse events that
+                                  // WebKit synthesizes when the list scrolls under it.
+                                  if (
+                                    highlight < 0 ||
+                                    !folderFields ||
+                                    event.movementX ||
+                                    event.movementY
+                                  ) {
+                                    setHighlight(index);
+                                  }
+                                }}
                               >
                                 {browseDirectories && (
                                   <FolderOpenIcon
@@ -1389,16 +1516,22 @@ export function AddWorkspaceDialog({
                           )}
                         {browseDirectories &&
                           !browsing &&
-                          suggestionsLoaded &&
+                          onSuggest &&
+                          canListFolders &&
                           !showList && (
                             <div
                               role={suggestionsError ? 'alert' : 'status'}
-                              className="mt-1 rounded-md border px-3 py-3 text-sm text-muted-foreground"
+                              className={cn(
+                                'mt-1 rounded-md border px-3 py-3 text-sm text-muted-foreground',
+                                listHeight,
+                              )}
                             >
                               {t(
-                                suggestionsError
-                                  ? 'workspaceHost.folderListError'
-                                  : 'workspaceHost.noFolders',
+                                !suggestionsLoaded
+                                  ? 'common.loading'
+                                  : suggestionsError
+                                    ? 'workspaceHost.folderListError'
+                                    : 'workspaceHost.noFolders',
                               )}
                             </div>
                           )}
@@ -1408,7 +1541,9 @@ export function AddWorkspaceDialog({
                       >
                         {pathHint ?? t('sidebar.addWorkspaceHint')}
                       </FieldDescription>
-                      {error && <FieldError id={ERROR_ID}>{error}</FieldError>}
+                      {!folderBrowser && error && (
+                        <FieldError id={ERROR_ID}>{error}</FieldError>
+                      )}
                     </Field>
                   )}
                   {source === 'git' && gitClone && (
@@ -1544,7 +1679,9 @@ export function AddWorkspaceDialog({
                           </div>
                           {onPick && (
                             <Button
-                              ref={browseButtonRef}
+                              ref={
+                                restoreBrowseFocus ? browseButtonRef : undefined
+                              }
                               type="button"
                               variant="outline"
                               className={touchButtonClass}
@@ -1626,44 +1763,56 @@ export function AddWorkspaceDialog({
                     </Field>
                   )}
                 </FieldGroup>
-                {showRemoteWorkerHint && <RemoteWorkerGatewayHint />}
-                <div className="flex w-full justify-end gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="flex-1 sm:flex-none"
-                    onClick={handleClose}
-                    disabled={submitting}
+              )}
+              {showWorkspaceForm && showRemoteWorkerHint && (
+                <RemoteWorkerGatewayHint />
+              )}
+            </div>
+            {showWorkspaceForm && (
+              <div className="flex w-full shrink-0 flex-wrap justify-end gap-2">
+                {folderBrowser && error && (
+                  <FieldError
+                    id={ERROR_ID}
+                    className="max-h-20 w-full overflow-y-auto wrap-anywhere"
                   >
-                    {t('sidebar.addWorkspaceCancel')}
-                  </Button>
-                  <Button
-                    type="submit"
-                    className="flex-1 sm:flex-none"
-                    disabled={
-                      submitting ||
-                      browsing ||
-                      (source === 'git'
-                        ? clonedCwd === undefined &&
-                          (!gitUrl.trim() || !gitTarget.trim())
-                        : !path.trim())
-                    }
-                  >
-                    {submitting
-                      ? t('sidebar.addWorkspaceAdding')
-                      : (submitLabel ??
-                        t(
-                          source === 'git'
-                            ? clonedCwd
-                              ? 'sidebar.addWorkspaceRegister'
-                              : 'sidebar.gitCloneSubmit'
-                            : browseDirectories
-                              ? 'workspaceHost.addFolder'
-                              : 'sidebar.addWorkspaceRegister',
-                        ))}
-                  </Button>
-                </div>
-              </>
+                    {error}
+                  </FieldError>
+                )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  className={actionClass}
+                  onClick={handleClose}
+                  disabled={submitting}
+                >
+                  {t('sidebar.addWorkspaceCancel')}
+                </Button>
+                <Button
+                  type="submit"
+                  className={actionClass}
+                  disabled={
+                    submitting ||
+                    browsing ||
+                    (source === 'git'
+                      ? clonedCwd === undefined &&
+                        (!gitUrl.trim() || !gitTarget.trim())
+                      : !path.trim())
+                  }
+                >
+                  {submitting
+                    ? t('sidebar.addWorkspaceAdding')
+                    : (submitLabel ??
+                      t(
+                        source === 'git'
+                          ? clonedCwd
+                            ? 'sidebar.addWorkspaceRegister'
+                            : 'sidebar.gitCloneSubmit'
+                          : browseDirectories
+                            ? 'workspaceHost.addFolder'
+                            : 'sidebar.addWorkspaceRegister',
+                      ))}
+                </Button>
+              </div>
             )}
           </>
         )}
