@@ -39,10 +39,12 @@ export async function collectReview(
   throw new Error('Incomplete review output');
 }
 
-type Run = Omit<
-  Parameters<Parameters<typeof dockerPrIsolation>[0]['verifyAction']>[0],
-  'review'
->;
+type VerifyRequest = Parameters<
+  Parameters<typeof dockerPrIsolation>[0]['verifyAction']
+>[0];
+type Run = Omit<VerifyRequest, 'review'> & {
+  review?: VerifyRequest['review'];
+};
 
 const REVIEW_KEYS = ['headSha', 'baseSha', 'verdict', 'summary', 'findings'];
 
@@ -127,9 +129,14 @@ function parseReview(report: string): unknown {
   throw new Error('Invalid JSON fence');
 }
 
-export function checkReview(run: Run, report: string, patch: string) {
+export function checkReview(
+  run: Run,
+  report: string,
+  patch: string,
+  patchSha256?: string,
+) {
   try {
-    return validateReview(run, report, patch);
+    return validateReview(run, report, patch, patchSha256);
   } catch {
     throw new PrTaskFailure('invalid_report');
   }
@@ -180,7 +187,12 @@ function unquoteGitPath(header: string): string | undefined {
   return path.startsWith('b/') ? path.slice(2) : undefined;
 }
 
-function validateReview(run: Run, report: string, patch: string) {
+function validateReview(
+  run: Run,
+  report: string,
+  patch: string,
+  pinnedPatchSha256?: string,
+) {
   if (
     run.action !== 'review' ||
     run.publish !== false ||
@@ -188,6 +200,9 @@ function validateReview(run: Run, report: string, patch: string) {
     !patch.trim()
   )
     throw new Error('Invalid review input');
+  const patchSha256 = pinnedPatchSha256 ?? run.review?.patchSha256;
+  if (patchSha256 !== undefined && !/^[0-9a-f]{64}$/.test(patchSha256))
+    throw new Error('Invalid pinned patch hash');
   const parsed = z
     .object({
       headSha: z.literal(run.headSha),
@@ -267,7 +282,8 @@ function validateReview(run: Run, report: string, patch: string) {
     baseSha,
     baseRefName: run.baseRefName,
     baseRefOid: run.baseRefOid,
-    patchSha256: createHash('sha256').update(patch).digest('hex'),
+    patchSha256:
+      patchSha256 ?? createHash('sha256').update(patch).digest('hex'),
     checked: true,
     report,
     reportSha256: createHash('sha256').update(report).digest('hex'),

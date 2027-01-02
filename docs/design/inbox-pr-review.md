@@ -10,4 +10,4 @@ A policy revision can replace the generation wrapper during restart. Dispatch, r
 
 ## Evidence and acceptance
 
-Bind output to one prompt ID. Neither `end_turn` nor a partial stream proves success. The lease supplies its pinned base, head and zero-context patch to `verifyAction`; the caller must use `checkReview` there. Require a single strict JSON report, consistent verdict and findings on changed head lines. Preserve the original text and its SHA-256. Test rejection, cancellation, budget errors and disposal with local fixtures. Live PR rechecks and wiring belong to the caller; no daemon, route or UI changes.
+Bind output to one prompt ID. Neither `end_turn` nor a partial stream proves success. The lease supplies its pinned base, head, zero-context patch and raw-byte `patchSha256` to `verifyAction`; the caller must use `checkReview` there and echo the pinned patch hash. Require a single strict JSON report, consistent verdict and findings on changed head lines. Preserve the original text and its SHA-256. Test rejection, cancellation, budget errors and disposal with local fixtures. Live PR rechecks and wiring belong to the caller; no daemon, route or UI changes.

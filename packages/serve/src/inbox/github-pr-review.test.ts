@@ -156,3 +156,22 @@ it('applies the same identity, summary, verdict and diff checks inside fences', 
     expect(() => checkReview(run, report, patch)).toThrow();
   }
 });
+
+it('echoes the pinned raw-byte patch hash for non-UTF-8 patches', () => {
+  const rawBytes = Buffer.from(
+    'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -3 +3 @@\n-old caf\xe9\n+new caf\xe9',
+    'latin1',
+  );
+  const decoded = rawBytes.toString('utf8');
+  const rawHash = createHash('sha256').update(rawBytes).digest('hex');
+  const decodedHash = createHash('sha256').update(decoded).digest('hex');
+  expect(decoded).toContain('\ufffd');
+  expect(rawHash).not.toBe(decodedHash);
+  const request = {
+    ...run,
+    review: { report: raw, patch: decoded, patchSha256: rawHash },
+  };
+  expect(checkReview(request, raw, decoded).patchSha256).toBe(rawHash);
+  expect(checkReview(run, raw, decoded, rawHash).patchSha256).toBe(rawHash);
+  expect(checkReview(run, raw, decoded).patchSha256).toBe(decodedHash);
+});
