@@ -276,6 +276,12 @@ describe('useHeaderPrSession', () => {
     ).toBeUndefined();
   });
 
+  it('keeps retarget available in split view without enabling the header entry', () => {
+    const { snapshots } = renderHook({ mainView: 'split' });
+    expect(snapshots[0]!.retargetSession).toBe(baseArgs.summary);
+    expect(snapshots[0]!.activeSession).toBeUndefined();
+  });
+
   it('reports nothing to show when the item is disabled or no binding is openable', () => {
     for (const args of [
       { sessionPrHeaderItemVisible: false },
@@ -284,6 +290,11 @@ describe('useHeaderPrSession', () => {
       { isChatEmptyState: true },
     ]) {
       const { snapshots } = renderHook(args);
+      expect(snapshots[0]!.retargetSession).toBe(
+        args.sessionPrHeaderItemVisible === false
+          ? baseArgs.summary
+          : undefined,
+      );
       expect(snapshots[0]!.activeSession).toBeUndefined();
       expect(snapshots[0]!.headerSession).toBeUndefined();
       expect(snapshots[0]!.openable).toEqual([]);

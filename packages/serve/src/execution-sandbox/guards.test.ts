@@ -438,6 +438,10 @@ describe('serve execution-sandbox guards', () => {
         );
         expect(capsRes.body.features).not.toContain('session_pr_actions');
         expect(capsRes.body.features).not.toContain('session_pr_merge');
+        expect(capsRes.body.features).not.toContain('session_pr_retarget');
+        expect(capsRes.body.features).not.toContain(
+          'workspace_github_pr_retarget',
+        );
 
         // Blocked host-side routes return 400 unsupported_operation.
         for (const [method, url, body] of [

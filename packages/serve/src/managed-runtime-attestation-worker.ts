@@ -1070,6 +1070,7 @@ export async function readManagedRuntimeContainerBoot(
   | ManagedExternalContextBoot
   | ManagedCsiBoot
   | ManagedCsiFileBoot
+  | ManagedRuntimePoolBoot
 > {
   if (!path.isAbsolute(bootPath)) throw new Error(INVALID_BOOT_MESSAGE);
   const input = createReadStream(bootPath);
@@ -1078,6 +1079,20 @@ export async function readManagedRuntimeContainerBoot(
     const parsed: unknown = JSON.parse(
       new TextDecoder('utf-8', { fatal: true }).decode(document),
     );
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      'type' in parsed &&
+      parsed.type === 'pool-boot'
+    ) {
+      const [{ parseManagedRuntimePoolBoot }, { privateDirectory }] =
+        await Promise.all([
+          import('./managed-runtime-pool-worker.js'),
+          import('./managed-external-storage.js'),
+        ]);
+      await privateDirectory(path.dirname(bootPath));
+      return parseManagedRuntimePoolBoot(parsed);
+    }
     if (
       parsed &&
       typeof parsed === 'object' &&
@@ -1127,6 +1142,14 @@ export async function readManagedRuntimeContainerBoot(
   } finally {
     input.destroy();
   }
+}
+
+async function readSlotBoot(
+  bootPath: string,
+): Promise<ManagedExternalContextBoot> {
+  const boot = await readManagedRuntimeContainerBoot(bootPath);
+  if (boot.version === 2 && 'storage' in boot) return boot;
+  throw new Error(INVALID_BOOT_MESSAGE);
 }
 
 export async function runManagedRuntimeAttestationWorker(
@@ -1241,7 +1264,23 @@ export async function runManagedRuntimeAttestationWorker(
           await import('./managed-runtime-pool-worker.js')
         ).startManagedRuntimePoolWorker(boot, {
           env: workerEnv,
-          observationEnabled,
+          // As for a dedicated external worker, see below.
+          observationEnabled:
+            observationEnabled ||
+            (containerBootPath !== undefined && observation === undefined),
+          ...(containerBootPath === undefined
+            ? {}
+            : {
+                external: {
+                  port: containerPort,
+                  contextsDirectory: path.join(
+                    path.dirname(containerBootPath),
+                    'contexts',
+                  ),
+                  readBoot: readSlotBoot,
+                  passthroughEnv,
+                },
+              }),
         })
       : await (() => {
           const contextBoot =

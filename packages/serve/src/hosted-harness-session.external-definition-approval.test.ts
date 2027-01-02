@@ -239,12 +239,24 @@ describe('Hosted Harness external-profile published AgentDefinition approval sel
         });
       };
 
+      const expectedTools = [
+        'read_file',
+        'write_file',
+        'edit',
+        ...(isShell ? ['run_shell_command'] : []),
+        'glob',
+      ];
+      const advertised = new Map<string, Array<string | undefined>>();
       const runToolCall = (
         callName: 'write_file' | 'run_shell_command',
         args: Record<string, unknown>,
         promptId: string,
       ) => {
         state.model.mockImplementationOnce(async ({ toolTurn, signal }) => {
+          advertised.set(
+            promptId,
+            (await toolTurn!.declarations(signal)).map((tool) => tool.name),
+          );
           const call = {
             name: callName,
             callId: `call_${randomUUID()}`,
@@ -408,6 +420,10 @@ describe('Hosted Harness external-profile published AgentDefinition approval sel
       await resolveAction(actions[expectedActionsAfterTurn2]!, 'allow');
       await waitIdle();
       expect(HostedWorkspaceBroker.prototype.execute).toHaveBeenCalledTimes(3);
+      expect(advertised.size).toBe(isShell ? 4 : 3);
+      for (const tools of advertised.values()) {
+        expect(tools).toEqual(expectedTools);
+      }
       // Saved managed-definition keeps the original pinned definition and initial creation policy.
       expect(await readSavedDefinition()).toMatchObject({
         toolProfile,

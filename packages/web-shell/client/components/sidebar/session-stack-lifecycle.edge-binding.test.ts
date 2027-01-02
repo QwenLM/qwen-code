@@ -976,8 +976,12 @@ describe('the merged prompt matches the downstream it addresses', () => {
     const lifecycle = deriveStackLifecycle(sessions, target)!;
     const prompt = buildStackSyncFollowUpPrompt(lifecycle, target)!;
 
+    expect(prompt).toContain('3. Rebase this branch onto origin/main.');
     expect(prompt).toContain(
-      "Rebase this branch onto origin/main, then retarget this PR's base to main.",
+      "5. Report the result and stop. Wait for explicit human confirmation before pushing or changing any GitHub PR base; once the user confirms, push the rebased branch and retarget this PR's base to main.",
+    );
+    expect(prompt.indexOf("retarget this PR's base to main")).toBeGreaterThan(
+      prompt.indexOf('4. Run the targeted checks'),
     );
   });
 });
@@ -1753,7 +1757,7 @@ describe('explicit PR dependency', () => {
     expect(deriveSessionStacks([upstream, target]).size).toBe(0);
   });
 
-  it('prefers an open sibling over a merged sibling regardless of binding order', () => {
+  it('requires an exact PR dependency to sync a reused branch in either binding order', () => {
     const mergedPr = pr(40, {
       source: 'create',
       state: 'merged',
@@ -1783,7 +1787,16 @@ describe('explicit PR dependency', () => {
           }),
         ],
       });
-      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(deriveStackLifecycle([upstream], target)?.state).toBe('unknown');
+      const lifecycle = deriveStackLifecycle([upstream], {
+        ...target,
+        prs: [
+          {
+            ...target.prs![0]!,
+            dependsOnPrs: [{ number: openPr.number, url: openPr.url }],
+          },
+        ],
+      });
       expect(lifecycle?.upstreamPr).toBe(openPr);
       expect(lifecycle?.state).toBe('upstream-updated-stale');
     }

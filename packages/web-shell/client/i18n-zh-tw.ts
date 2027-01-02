@@ -61,6 +61,7 @@ import { PORTABLE_SESSION_MESSAGES_ZH_TW } from './components/dialogs/portable-s
 import { GOAL_STAGES_MESSAGES_ZH_TW } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_ZH_TW } from './components/team/team-messages.js';
 import { SWARM_PANEL_MESSAGES_ZH_TW } from './components/swarm/swarm-messages.js';
+import { ARTIFACT_LIST_MESSAGES_ZH_TW } from './components/artifacts/artifact-list-messages.js';
 
 type MessageValue =
   | string
@@ -304,6 +305,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.queue.claimed': '正在準備投遞',
   'managed.queue.blocked': '投遞需要恢復',
   'managed.queue.imagesIdleOnly': '請等待當前 Turn 結束後再傳送圖片。',
+  'managed.queue.attachmentsIdleOnly': '請等待當前 Turn 結束後再傳送附件。',
   'managed.acp.attachments.imageUnsupported': '目前工作階段不支援圖片附件。',
   'managed.acp.attachments.fileUnsupported': '目前工作階段不支援檔案附件。',
   'managed.acp.attachments.fileNotUtf8': (v) =>
@@ -2992,6 +2994,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.filterAll': '全部',
   'sidebar.restoreDefaults': '恢復預設',
   'sidebar.recentSessions': '最近',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.viewBy': '檢視方式',
+        'sidebar.recentlyVisited': '最近造訪',
+        'sidebar.recentActivity': '最近活動',
+      }),
   'sidebar.standalonePinUnavailable': '暫不支援置頂無工作區會話。',
   'sidebar.workspaceSelectLabel': '工作區',
   'sidebar.noWorkspace': '無工作區',
@@ -7779,8 +7788,24 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.artifactLibrary.refresh': '重新整理',
   'managed.artifactLibrary.close': '關閉',
   'workspaceArtifactLibrary.title': '產物',
-  'workspaceArtifactLibrary.description':
-    '此工作區各會話產出的產物，按最新優先排列。',
+  'workspaceArtifactLibrary.description': '此工作區各會話產出的產物。',
+  'workspaceArtifactLibrary.type': '產物類型',
+  'workspaceArtifactLibrary.allTypes': '所有類型',
+  'workspaceArtifactLibrary.web': '網頁',
+  'workspaceArtifactLibrary.document': '文件',
+  'workspaceArtifactLibrary.image': '圖片',
+  'workspaceArtifactLibrary.table': '表格',
+  'workspaceArtifactLibrary.media': '影音',
+  'workspaceArtifactLibrary.other': '其他',
+  'workspaceArtifactLibrary.source': '來源會話',
+  'workspaceArtifactLibrary.allSessions': '所有會話',
+  'workspaceArtifactLibrary.state': '會話狀態',
+  'workspaceArtifactLibrary.allStates': '所有狀態',
+  'workspaceArtifactLibrary.sort': '排序方式',
+  'workspaceArtifactLibrary.time': '時間（最新優先）',
+  'workspaceArtifactLibrary.name': '名稱（升序）',
+  'workspaceArtifactLibrary.size': '大小（最大優先）',
+  'workspaceArtifactLibrary.results': '結果',
   'workspaceArtifactLibrary.filterPlaceholder': '過濾產物或會話…',
   'workspaceArtifactLibrary.scanning': '正在掃描會話…',
   'workspaceArtifactLibrary.enumerationComplete': '列舉完成',
@@ -7817,6 +7842,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.tasks.viewChild': '檢視子會話',
   'managed.tasks.viewTarget': '檢視受委派會話',
   'managed.tasks.targetWorkspace': '目標工作區',
+  'managed.tasks.targetSession': '目標會話',
+  'managed.tasks.targetTurn': '目標輪次',
+  'managed.tasks.directory': '會話工作目錄',
+  'managed.tasks.branch': '工作樹分支',
+  'managed.tasks.deliveryUnknown': '交付狀態未知（無本輪證據）',
+  'managed.tasks.noSummary': '無法取得目標會話摘要',
   'managed.tasks.childSession': '子會話',
   'managed.tasks.backToParent': '返回父會話',
   'managed.tasks.recovery': '恢復任務取消確認',
@@ -8446,6 +8477,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...GOAL_STAGES_MESSAGES_ZH_TW,
   ...TEAM_PANEL_MESSAGES_ZH_TW,
   ...SWARM_PANEL_MESSAGES_ZH_TW,
+  ...ARTIFACT_LIST_MESSAGES_ZH_TW,
   'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
   'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,
   'runningCommands.history.cancelled': (v) => `取消 ${v?.count}`,

@@ -1416,7 +1416,8 @@ describe('Hosted real-process gates', () => {
       // measured 57.5 s on Linux JDK 21 + MySQL 8.4.4), moving the fork to
       // 14667 and the step to 255 minutes. HostedSessionDelegationIT adds
       // 120 s (measured 119.1 s on Linux), moving the fork to 14787 and the
-      // step to 257 minutes.
+      // step to 257 minutes. Its later cases take 402 s from classes that CI
+      // measured below their provisional budgets, so neither moves.
       // The
       // relational check above tolerates anything up to step*60, so the value
       // is pinned literally here — an unnoticed raise has no other red to land
@@ -1905,7 +1906,14 @@ describe('Hosted real-process gates', () => {
   // HostedShellEnvironmentProcessIT adds 115s (2x its measured 57.5s on Linux
   // JDK 21 + MySQL 8.4.4), bringing it to 13767s. HostedSessionDelegationIT
   // adds 120s, all the job's 13-minute setup floor leaves; it measured 119.1s
-  // on Linux JDK 21 + MySQL 8.4, bringing it to 13887s.
+  // on Linux JDK 21 + MySQL 8.4, bringing it to 13887s. The totals so far count
+  // four provisional budgets that are now 2x what CI measured (the slower of
+  // runs 52919531881 and 52925600878): HostedAcpIT 40s instead of 180s (19.6s),
+  // HostedSideQueryProcessIT 12s instead of 120s (5.8s),
+  // HostedClientFilesRelayIT 102s instead of 204s (50.8s) and
+  // HostedWorkspaceFileEditingIT 8s instead of 60s (3.8s). The 402s they free
+  // go to HostedSessionDelegationIT, which has 522s for its five cases until CI
+  // measures them; the sum stays 13887s.
   // The largest ceiling (900s) plus
   // that sum fills the 14787 s fork exactly. A larger ceiling lets failsafe
   // kill the fork mid-run, and the classes left unrun never report, failing
