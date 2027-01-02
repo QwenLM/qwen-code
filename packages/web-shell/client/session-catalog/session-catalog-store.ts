@@ -1445,7 +1445,7 @@ export class SessionCatalogStore {
 
   async loadOnce(
     query: SessionCatalogQuery,
-    options: { fresh?: boolean } = {},
+    options: { fresh?: boolean; bypassRetry?: boolean } = {},
   ): Promise<DaemonSessionListPage> {
     const entry = this.getOrCreateEntry(query);
     if (
@@ -1471,7 +1471,10 @@ export class SessionCatalogStore {
         this.ensureScheduled(entry, PRIORITY.interactive, false);
       }
     } else {
-      request = this.requestFresh(entry);
+      request = this.requestFresh(
+        entry,
+        options.bypassRetry === true ? 'bypass' : undefined,
+      );
     }
     try {
       return await request;
@@ -3290,7 +3293,7 @@ export function getSessionCatalogStore(
 export function loadSessionCatalogOnce(
   client: DaemonClient,
   query: SessionCatalogQuery,
-  options?: { fresh?: boolean },
+  options?: { fresh?: boolean; bypassRetry?: boolean },
 ): Promise<DaemonSessionListPage> {
   return getSessionCatalogStore(client).loadOnce(query, options);
 }

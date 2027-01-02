@@ -112,9 +112,6 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 import {
@@ -167,6 +164,9 @@ import {
 import { LineStats, sumLineStats } from './LineStats';
 import styles from './ArtifactPanel.module.css';
 import { SideTaskArchiveMenuItems } from './SideTaskArchiveMenuItems';
+import { usePreserveImeEscape } from '../../hooks/usePreserveImeEscape';
+import { shouldKeepSideTaskMenuOpen, SideTaskHistory } from './SideTaskHistory';
+import { SideTaskSubMenu, suppressReopen } from './SideTaskSubMenu';
 import { useSideTaskEmptyMenu } from './use-side-task-empty-menu';
 import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
 import {
@@ -649,6 +649,7 @@ interface ArtifactPanelProps extends SubSessionStopProps {
   sideTasks?: readonly SideTaskListItem[];
   archivedSideTasks?: readonly SideTaskListItem[];
   sideTasksLoading?: boolean;
+  sideTaskMore?: { loading: boolean; failed: boolean; load: () => void };
   sideTaskListError?: { retrying: boolean; retry: () => void };
   sideTaskArchiveLoadFailed?: boolean;
   sideTaskArchiveRetrying?: boolean;
@@ -934,6 +935,7 @@ export function ArtifactPanel({
   sideTasks = [],
   archivedSideTasks = [],
   sideTasksLoading = false,
+  sideTaskMore,
   sideTaskListError,
   sideTaskArchiveLoadFailed = false,
   sideTaskArchiveRetrying = false,
@@ -996,11 +998,15 @@ export function ArtifactPanel({
     workspaceCwd,
   );
   const [sideTaskMenuOpen, setSideTaskMenuOpen] = useState(false);
+  usePreserveImeEscape(sideTaskMenuOpen);
   const [previewAttachmentId, setPreviewAttachmentId] = useState<string>();
   const sideTaskMenuCloseTimerRef = useRef<ReturnType<
     typeof setTimeout
   > | null>(null);
-  const openSideTaskMenu = useCallback(() => {
+  const menuClosedAtRef = useRef(0);
+  const openSideTaskMenu = useCallback((event?: { isTrusted: boolean }) => {
+    if (suppressReopen(event?.isTrusted, menuClosedAtRef.current)) return;
+    menuClosedAtRef.current = 0;
     if (sideTaskMenuCloseTimerRef.current) {
       clearTimeout(sideTaskMenuCloseTimerRef.current);
       sideTaskMenuCloseTimerRef.current = null;
@@ -1008,11 +1014,12 @@ export function ArtifactPanel({
     setSideTaskMenuOpen(true);
   }, []);
   const scheduleSideTaskMenuClose = useCallback(() => {
+    if (shouldKeepSideTaskMenuOpen()) return;
     if (sideTaskMenuCloseTimerRef.current) {
       clearTimeout(sideTaskMenuCloseTimerRef.current);
     }
     sideTaskMenuCloseTimerRef.current = setTimeout(() => {
-      setSideTaskMenuOpen(false);
+      if (!shouldKeepSideTaskMenuOpen()) setSideTaskMenuOpen(false);
       sideTaskMenuCloseTimerRef.current = null;
     }, 120);
   }, []);
@@ -1022,6 +1029,7 @@ export function ArtifactPanel({
     canCreateSideTask: Boolean(onCreateSideTask),
     sideTasks,
     archivedSideTasks,
+    hasMoreSideTasks: Boolean(sideTaskMore),
     sideTaskListError,
     sideTaskArchiveLoadFailed,
     sideTaskArchiveRetrying,
@@ -1117,9 +1125,6 @@ export function ArtifactPanel({
       : hasGitChangesItem
         ? t('changeOverview.description')
         : t('turnOutputs.reviewLatest');
-  const hasArchivableSideTasks = sideTasks.some(
-    (sideTask) => sideTask.archivable === true,
-  );
   const terminalMenuAction = onCreateTerminal ?? onOpenTerminal;
   const rename = useTerminalRename(activeTab, onRenameTerminal);
   const showWebPreviewMenuItem =
@@ -1429,7 +1434,14 @@ export function ArtifactPanel({
                 node: (
                   <DropdownMenu
                     open={sideTaskMenuOpen}
-                    onOpenChange={setSideTaskMenuOpen}
+                    onOpenChange={(open) => {
+                      if (sideTaskMenuCloseTimerRef.current) {
+                        clearTimeout(sideTaskMenuCloseTimerRef.current);
+                        sideTaskMenuCloseTimerRef.current = null;
+                      }
+                      menuClosedAtRef.current = open ? 0 : Date.now();
+                      setSideTaskMenuOpen(open);
+                    }}
                     modal={false}
                   >
                     <DropdownMenuTrigger asChild>
@@ -1469,43 +1481,51 @@ export function ArtifactPanel({
                     </DropdownMenuTrigger>
                     <DropdownMenuContent
                       align="end"
-                      className="w-80"
+                      className="w-80 max-w-[calc(100vw-1rem)]"
                       data-side-task-entry
                       onMouseEnter={openSideTaskMenu}
                       onMouseLeave={scheduleSideTaskMenuClose}
                     >
                       {sideTaskMenu.retryItem}
-                      {sideTasks.map((sideTask) => {
-                        const status = sideTaskStatus(sideTask);
-                        const content = (
-                          <>
-                            {status && <SessionStatusIcon {...status} />}
-                            <span className={styles.sideTaskListTitle}>
-                              {sideTask.title}
-                            </span>
-                            {sideTask.updatedAt && (
-                              <span className={styles.sideTaskListTime}>
-                                {formatRelativeTime(sideTask.updatedAt, t)}
+                      <SideTaskHistory
+                        key={`${workspaceCwd}:${currentSessionId}`}
+                        open={sideTaskMenuOpen}
+                        tasks={sideTasks}
+                        status={sideTaskStatus}
+                        more={sideTaskMore}
+                        paused={overloadPaused}
+                        liveStateEnabled={sideTaskLiveStateEnabled}
+                        onArchive={onArchiveSideTasks}
+                      >
+                        {(sideTask) => {
+                          const status = sideTaskStatus(sideTask);
+                          const content = (
+                            <>
+                              {status && <SessionStatusIcon {...status} />}
+                              <span className={styles.sideTaskListTitle}>
+                                {sideTask.title}
                               </span>
-                            )}
-                          </>
-                        );
-                        if (!onArchiveSideTasks) {
-                          return (
-                            <DropdownMenuItem
-                              key={sideTask.sessionId}
-                              onSelect={() => onOpenSideTask?.(sideTask)}
-                            >
-                              {content}
-                            </DropdownMenuItem>
+                              {sideTask.updatedAt && (
+                                <span className={styles.sideTaskListTime}>
+                                  {formatRelativeTime(sideTask.updatedAt, t)}
+                                </span>
+                              )}
+                            </>
                           );
-                        }
-                        return (
-                          <DropdownMenuSub key={sideTask.sessionId}>
-                            <DropdownMenuSubTrigger>
-                              {content}
-                            </DropdownMenuSubTrigger>
-                            <DropdownMenuSubContent
+                          if (!onArchiveSideTasks) {
+                            return (
+                              <DropdownMenuItem
+                                key={sideTask.sessionId}
+                                onSelect={() => onOpenSideTask?.(sideTask)}
+                              >
+                                {content}
+                              </DropdownMenuItem>
+                            );
+                          }
+                          return (
+                            <SideTaskSubMenu
+                              key={sideTask.sessionId}
+                              trigger={content}
                               onMouseEnter={openSideTaskMenu}
                               onMouseLeave={scheduleSideTaskMenuClose}
                             >
@@ -1529,27 +1549,10 @@ export function ArtifactPanel({
                                 <ArchiveIcon />
                                 {t('sidebar.archive')}
                               </DropdownMenuItem>
-                            </DropdownMenuSubContent>
-                          </DropdownMenuSub>
-                        );
-                      })}
-                      {onArchiveSideTasks && sideTasks.length > 0 && (
-                        <DropdownMenuSeparator key="archive-sep" />
-                      )}
-                      {onArchiveSideTasks && sideTasks.length > 0 && (
-                        <DropdownMenuItem
-                          key="archive-completed"
-                          disabled={!hasArchivableSideTasks}
-                          onSelect={() => {
-                            void onArchiveSideTasks(sideTasks);
-                          }}
-                        >
-                          <ArchiveIcon />
-                          <span className={styles.sideTaskListTitle}>
-                            {t('sideTask.archiveCompleted')}
-                          </span>
-                        </DropdownMenuItem>
-                      )}
+                            </SideTaskSubMenu>
+                          );
+                        }}
+                      </SideTaskHistory>
                       <SideTaskArchiveMenuItems
                         key="archive-items"
                         archivedSideTasks={archivedSideTasks}

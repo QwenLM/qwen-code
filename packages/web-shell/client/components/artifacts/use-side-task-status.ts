@@ -14,7 +14,7 @@ import {
 } from '../sidebar/SessionStatusIcon';
 import type { ArtifactPanelTab, SideTaskListItem } from './ArtifactPanel';
 
-const labels = {
+export const sideTaskStatusLabels = {
   approval: 'sidebar.waitingForApproval',
   question: 'sidebar.userInputNeeded',
   running: 'sidebar.running',
@@ -169,7 +169,7 @@ export function useSideTaskStatus(
       )
         ? panel.kind
         : snapshotKind;
-    if (kind) return { kind, label: t(labels[kind]) };
+    if (kind) return { kind, label: t(sideTaskStatusLabels[kind]) };
   }
   return {
     status,

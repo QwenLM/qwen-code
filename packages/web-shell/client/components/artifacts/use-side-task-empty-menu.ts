@@ -19,6 +19,7 @@ export function useSideTaskEmptyMenu({
   canCreateSideTask,
   sideTasks,
   archivedSideTasks,
+  hasMoreSideTasks = false,
   sideTaskListError,
   sideTaskArchiveLoadFailed,
   sideTaskArchiveRetrying,
@@ -36,6 +37,7 @@ export function useSideTaskEmptyMenu({
   canCreateSideTask: boolean;
   sideTasks: readonly SideTaskListItem[];
   archivedSideTasks: readonly SideTaskListItem[];
+  hasMoreSideTasks?: boolean;
   sideTaskListError?: SideTaskListError;
   sideTaskArchiveLoadFailed: boolean;
   sideTaskArchiveRetrying: boolean;
@@ -54,6 +56,7 @@ export function useSideTaskEmptyMenu({
   const hasSideTaskMenu =
     sideTasks.length > 0 ||
     archivedSideTasks.length > 0 ||
+    hasMoreSideTasks ||
     listFailed ||
     sideTaskArchiveLoadFailed ||
     sideTaskArchiveRetrying;

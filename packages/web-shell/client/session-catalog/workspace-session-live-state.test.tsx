@@ -15,6 +15,7 @@ import {
 } from './session-catalog-hooks';
 import {
   getSessionCatalogStore,
+  loadSessionCatalogOnce,
   type SessionCatalogQuery,
 } from './session-catalog-store';
 import {
@@ -978,6 +979,30 @@ describe('useWorkspaceSessionLiveState', () => {
     });
 
     expect(listSessions).toHaveBeenCalledTimes(catalogRequests);
+  });
+
+  it('lets an interactive fresh load bypass reconciliation error backoff', async () => {
+    await renderProbe();
+    listSessions.mockRejectedValueOnce(new Error('catalog offline'));
+    act(() => controller.refreshWorkspace('/work'));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(listSessions).toHaveBeenCalledTimes(2);
+    act(() => {
+      void loadSessionCatalogOnce(client, query, {
+        fresh: true,
+        bypassRetry: true,
+      }).catch(() => undefined);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(listSessions).toHaveBeenCalledTimes(3);
   });
 
   it('preserves an explicit refresh during an in-flight live request', async () => {

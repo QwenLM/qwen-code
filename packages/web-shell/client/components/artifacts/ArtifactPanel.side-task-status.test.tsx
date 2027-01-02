@@ -4,32 +4,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 // @vitest-environment jsdom
-import { act, type ComponentProps, type ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type {
-  DaemonClient,
-  DaemonSessionLiveState,
-} from '@qwen-code/sdk/daemon';
+import type { DaemonSessionLiveState } from '@qwen-code/sdk/daemon';
 import type { DaemonPromptSettledListener } from '../../daemon/session/types';
-import { I18nProvider } from '../../i18n';
-import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import {
   cleanupReact,
   mountReact,
   rerenderReact,
 } from '../../test/reactHarness';
-import { ArtifactPanel } from './ArtifactPanel';
+import {
+  live,
+  openSideTaskMenu,
+  panel,
+  pressKey,
+  publish,
+  store,
+  client,
+  connection,
+} from '../../test/side-task-status-harness';
 
-const client = {} as DaemonClient;
-const store = getSessionCatalogStore(client);
-const child = { sessionId: 'child', title: 'Build', workspaceCwd: '/w' };
-const tab = {
-  ...child,
-  kind: 'side_task' as const,
-  id: 'tab',
-  parentSessionId: 'parent',
-};
-const connection = { ...child, status: 'connected', catchingUp: false };
 let prompt = 'idle';
 let blocks: unknown[] = [];
 let settle: DaemonPromptSettledListener;
@@ -55,7 +49,13 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (original) => ({
 vi.mock('../ChatPane', () => ({ ChatPane: () => null }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 beforeEach(() => {
-  Object.assign(connection, child, { status: 'connected', catchingUp: false });
+  Object.assign(connection, {
+    sessionId: 'child',
+    title: 'Build',
+    workspaceCwd: '/w',
+    status: 'connected',
+    catchingUp: false,
+  });
   const mutableConnection = connection as unknown as Record<string, unknown>;
   delete mutableConnection.backgroundTurn;
   delete mutableConnection.loadingTranscript;
@@ -67,65 +67,6 @@ afterEach(() => {
   cleanupReact();
   store.markWorkspaceLiveStateUnavailable('/w');
 });
-function live(
-  patch: Partial<DaemonSessionLiveState> = {},
-): DaemonSessionLiveState {
-  return {
-    sessionId: 'child',
-    clientCount: 1,
-    hasActivePrompt: false,
-    activeWorkState: 'idle',
-    hasTurnError: false,
-    isWaitingForPermission: false,
-    isWaitingForUserQuestion: false,
-    updatedAt: '2026-01-01T00:00:00.000Z',
-    ...patch,
-  };
-}
-function publish(...rows: DaemonSessionLiveState[]) {
-  act(() => {
-    store.applyLiveState('/w', rows, performance.now());
-  });
-}
-function panel(
-  open = true,
-  parent = 'parent',
-  archive = false,
-  props: Partial<ComponentProps<typeof ArtifactPanel>> = {},
-) {
-  return (
-    <I18nProvider language="en">
-      <ArtifactPanel
-        artifacts={[]}
-        tabs={open ? [tab] : []}
-        activeTabId={open ? 'tab' : null}
-        reviewChanges={[]}
-        selectedReviewPath={null}
-        currentSessionId={parent}
-        workspaceCwd="/w"
-        sideTaskAvailable
-        sideTaskLiveStateEnabled
-        sideTasks={[
-          child,
-          { ...child, sessionId: 'other', title: 'Other' },
-          {
-            ...child,
-            sessionId: 'foreign',
-            workspaceCwd: '/other',
-            title: 'Foreign',
-          },
-        ]}
-        onCreateSideTask={vi.fn()}
-        onArchiveSideTasks={archive ? vi.fn() : undefined}
-        onSelectTab={vi.fn()}
-        onCloseTab={vi.fn()}
-        onOpenFilePreview={vi.fn()}
-        onClose={vi.fn()}
-        {...props}
-      />
-    </I18nProvider>
-  );
-}
 const icon = '[data-web-shell-session-status-icon]';
 function status() {
   return document
@@ -135,51 +76,6 @@ function status() {
 function setConnectionField(key: string, value: unknown) {
   (connection as unknown as Record<string, unknown>)[key] = value;
 }
-it.each([true, false])(
-  'shows only scoped live rows, without reordering (archive %s)',
-  (archive) => {
-    publish(
-      live({ hasActivePrompt: true }),
-      live({ sessionId: 'foreign', hasTurnError: true }),
-    );
-    const root = mountReact(panel(false, 'parent', archive));
-    const trigger = Array.from(root.querySelectorAll('button')).find((button) =>
-      button.textContent?.includes('Side task'),
-    )!;
-    act(() => {
-      trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-    });
-    const rows = Array.from(
-      document.querySelectorAll('[role="menuitem"]'),
-    ).slice(0, 3);
-    expect(rows.map((row) => row.textContent)).toEqual([
-      'Build',
-      'Other',
-      'Foreign',
-    ]);
-    expect(rows[0]?.querySelector(icon)?.getAttribute('aria-label')).toBe(
-      'Running',
-    );
-    expect(document.querySelectorAll(icon)).toHaveLength(1);
-    publish(
-      live({ isWaitingForPermission: true, hasActivePrompt: true }),
-      live({ sessionId: 'other', isWaitingForUserQuestion: true }),
-    );
-    expect(rows[0]?.querySelector(icon)?.getAttribute('title')).toBe(
-      'Waiting for approval',
-    );
-    expect(rows[1]?.querySelector(icon)?.getAttribute('aria-label')).toBe(
-      'User input needed',
-    );
-    publish(live({ hasTurnError: true }));
-    expect(rows[0]?.querySelector(icon)?.getAttribute('aria-label')).toBe(
-      'Error',
-    );
-    expect(rows[1]?.querySelector(icon)).toBeNull();
-    act(() => store.markWorkspaceLiveStateUnavailable('/w'));
-    expect(document.querySelector(icon)).toBeNull();
-  },
-);
 it('requires an observed terminal transition, never initial idle, missing or unknown', () => {
   publish(live());
   const root = mountReact(panel());
@@ -739,6 +635,49 @@ it('does not show snapshot status without parent or workspace', () => {
   expect(status()).toBeUndefined();
   expect(subscribeSpy).not.toHaveBeenCalled();
   subscribeSpy.mockRestore();
+});
+it('disables and clears status filtering when live state becomes unavailable', () => {
+  const root = mountReact(
+    panel(false, 'parent', false, { sideTaskLiveStateEnabled: true }),
+  );
+  openSideTaskMenu(root);
+  const select = document.querySelector<HTMLSelectElement>(
+    'select[aria-label="Status"]',
+  )!;
+  act(() => {
+    select.value = 'error';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(select.value).toBe('error');
+  rerenderReact(
+    root,
+    panel(false, 'parent', false, { sideTaskLiveStateEnabled: false }),
+  );
+  const next = document.querySelector<HTMLSelectElement>(
+    'select[aria-label="Status"]',
+  )!;
+  expect(next.disabled).toBe(true);
+  expect(next.value).toBe('');
+  expect(document.querySelector('[role="menu"]')?.textContent).toContain(
+    'Build',
+  );
+});
+it('skips the disabled status selector when tabbing', () => {
+  const root = mountReact(
+    panel(false, 'parent', false, { sideTaskLiveStateEnabled: false }),
+  );
+  openSideTaskMenu(root);
+  const input = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  const row = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+  act(() => input.focus());
+  const forward = pressKey(input, 'Tab');
+  expect(forward.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(row);
+  const backward = pressKey(row, 'Tab', true);
+  expect(backward.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(input);
 });
 it('keeps the tab status icon decorative', () => {
   mountReact(panel());

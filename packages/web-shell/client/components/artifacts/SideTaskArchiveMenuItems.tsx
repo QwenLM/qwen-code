@@ -1,14 +1,9 @@
 import { ArchiveRestoreIcon } from 'lucide-react';
-import { Fragment, useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { useI18n } from '../../i18n';
-import {
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-} from '../ui/dropdown-menu';
+import { DropdownMenuItem, DropdownMenuSeparator } from '../ui/dropdown-menu';
 import type { SideTaskListItem } from './ArtifactPanel';
+import { SideTaskSubMenu } from './SideTaskSubMenu';
 import styles from './ArtifactPanel.module.css';
 
 export function SideTaskRetryMenuItem({
@@ -45,6 +40,7 @@ export function SideTaskRetryMenuItem({
   return (
     <DropdownMenuItem
       aria-busy={retrying}
+      data-side-task-retry
       disabled={retrying || disabled}
       onSelect={(event) => {
         event.preventDefault();
@@ -101,41 +97,39 @@ export function SideTaskArchiveMenuItems({
         />
       )}
       {onUnarchiveSideTasks && archivedSideTasks.length > 0 && (
-        <Fragment key="archived">
-          {hasActiveSideTasks && (
-            <DropdownMenuSeparator key="active-separator" />
-          )}
-          <DropdownMenuSub key="submenu">
-            <DropdownMenuSubTrigger>
-              <ArchiveRestoreIcon />
-              <span className={styles.sideTaskListTitle}>
-                {t('sidebar.archivedTitle')} ({archivedSideTasks.length})
-              </span>
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent
-              className="max-h-(--radix-dropdown-menu-content-available-height) overflow-x-hidden overflow-y-auto"
-              onMouseEnter={onMouseEnter}
-              onMouseLeave={onMouseLeave}
-            >
-              {archivedSideTasks.map((sideTask) => (
-                <DropdownMenuItem
-                  key={sideTask.sessionId}
-                  onSelect={() => {
-                    void onUnarchiveSideTasks([sideTask]);
-                  }}
-                >
-                  <ArchiveRestoreIcon />
-                  <span className={styles.sideTaskListTitle}>
-                    {sideTask.title}
-                  </span>
-                  <span className={styles.sideTaskListTime}>
-                    {t('sidebar.unarchive')}
-                  </span>
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-        </Fragment>
+        <>
+          {hasActiveSideTasks && <DropdownMenuSeparator />}
+          <SideTaskSubMenu
+            trigger={
+              <>
+                <ArchiveRestoreIcon />
+                <span className={styles.sideTaskListTitle}>
+                  {t('sidebar.archivedTitle')} ({archivedSideTasks.length})
+                </span>
+              </>
+            }
+            className="max-h-(--radix-dropdown-menu-content-available-height) overflow-x-hidden overflow-y-auto"
+            onMouseEnter={onMouseEnter}
+            onMouseLeave={onMouseLeave}
+          >
+            {archivedSideTasks.map((sideTask) => (
+              <DropdownMenuItem
+                key={sideTask.sessionId}
+                onSelect={() => {
+                  void onUnarchiveSideTasks([sideTask]);
+                }}
+              >
+                <ArchiveRestoreIcon />
+                <span className={styles.sideTaskListTitle}>
+                  {sideTask.title}
+                </span>
+                <span className={styles.sideTaskListTime}>
+                  {t('sidebar.unarchive')}
+                </span>
+              </DropdownMenuItem>
+            ))}
+          </SideTaskSubMenu>
+        </>
       )}
     </>
   );
