@@ -2227,6 +2227,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'يجب أن تكون عناصر مراجعة الشيفرة ملفات قابلة للقراءة في مساحة العمل.',
   'sideTask.title': 'مهمة جانبية',
   'sideTask.description': 'عرض المهام الجانبية أو إنشاؤها',
+  'sideTask.listLoadFailed': 'تعذّر تحميل المهام الجانبية النشطة',
   'sideTask.new': 'جديد',
   'sideTask.create': 'مهمة جانبية جديدة',
   'sideTask.archiveCompleted': 'أرشفة المكتملة',

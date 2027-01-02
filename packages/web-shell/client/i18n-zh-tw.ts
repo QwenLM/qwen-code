@@ -2661,6 +2661,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'codeReview.workspaceRequired': '程式碼審查產物必須是可讀取的工作區檔案。',
   'sideTask.title': '側邊任務',
   'sideTask.description': '檢視或新增側邊任務',
+  'sideTask.listLoadFailed': '作用中的側邊任務載入失敗',
   'sideTask.new': '新增',
   'sideTask.create': '新建側邊任務',
   'sideTask.archiveCompleted': '歸檔已完成任務',
