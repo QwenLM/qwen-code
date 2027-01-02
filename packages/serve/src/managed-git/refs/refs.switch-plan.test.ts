@@ -906,46 +906,89 @@ it('refuses legacy crlf and ident blobs that check out dirty', async () => {
   expect(git('branch', '--show-current')).toBe('main');
 });
 
-it('folds aliased rule file names under core.ignorecase', async () => {
+it('keeps windows-only rule aliases as ordinary files off Windows', async () => {
+  if (process.platform === 'win32') return;
   git('config', 'core.ignorecase', 'true');
-  git('switch', '-qc', 'alias-attributes');
+  git('switch', '-qc', 'dot-attributes');
   writeFileSync(join(root, '.gitattributes.'), '*.txt text\n');
   git('add', '.gitattributes.');
-  git('commit', '-qm', 'aliased attributes');
+  git('commit', '-qm', 'dot attributes');
   git('switch', '-q', 'main');
 
-  const input: Input = {
+  await prepareAndSwitch('dot-attributes');
+  expect(readFileSync(join(root, '.gitattributes.'), 'utf8')).toBe(
+    '*.txt text\n',
+  );
+  expect(git('branch', '--show-current')).toBe('dot-attributes');
+});
+
+it('screens blobs under a bare eol attribute that implies text', async () => {
+  writeFileSync(join(root, '.gitattributes'), '*.sh eol=lf\n');
+  git('add', '.gitattributes');
+  git('commit', '-qm', 'eol only');
+
+  git('switch', '-qc', 'eol-crlf');
+  git(
+    'update-index',
+    '--add',
+    '--cacheinfo',
+    `100644,${rawBlob('#!/bin/sh\r\necho hi\r\n')},deploy.sh`,
+  );
+  git('commit', '-qm', 'crlf shell');
+  git('switch', '-q', 'main');
+
+  const crlf: Input = {
     operation: 'switchBranch',
-    name: 'alias-attributes',
+    name: 'eol-crlf',
     ...(await guard()),
   };
-  await expect(plan(ctx(), { phase: 'prepare', input })).rejects.toMatchObject({
-    status: 409,
-  });
-  await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
+  await expect(
+    plan(ctx(), { phase: 'prepare', input: crlf }),
+  ).rejects.toMatchObject({ status: 409 });
+  await expect(run(ctx(), crlf)).rejects.toMatchObject({ status: 409 });
   expect(git('branch', '--show-current')).toBe('main');
+
+  git('switch', '-qc', 'eol-lf');
+  writeFileSync(join(root, 'deploy.sh'), '#!/bin/sh\necho hi\n');
+  git('add', 'deploy.sh');
+  git('commit', '-qm', 'lf shell');
+  git('switch', '-q', 'main');
+  await prepareAndSwitch('eol-lf');
+  expect(readFileSync(join(root, 'deploy.sh'), 'utf8')).toBe(
+    '#!/bin/sh\necho hi\n',
+  );
 });
 
 it('treats windows alias spellings as private path segments', () => {
   for (const name of [
     '.git',
     '.GIT',
-    '.git.',
-    '.git ',
-    '.git:stream',
-    'GIT~1',
-    'git~7',
     '.qwen-child-workspaces',
-    '.qwen-child-workspaces.',
     '.qwen-managed-worktrees',
     '.qwen-managed-notes.txt',
   ])
     expect(isPrivatePathSegment(name)).toBe(true);
   for (const name of [
+    '.git.',
+    '.git:stream',
+    'GIT~1',
+    'git~7',
+    '.qwen-child-workspaces.',
     '.gitattributes',
     '.gitignore',
     'notes.txt',
     '.qwen-managed',
   ])
     expect(isPrivatePathSegment(name)).toBe(false);
+  for (const name of [
+    '.git.',
+    '.git ',
+    '.git:stream',
+    'GIT~1',
+    'git~7',
+    '.qwen-child-workspaces.',
+  ])
+    expect(isPrivatePathSegment(name, 'win32')).toBe(true);
+  for (const name of ['.gitattributes.', '.gitignore ', 'notes.txt'])
+    expect(isPrivatePathSegment(name, 'win32')).toBe(false);
 });

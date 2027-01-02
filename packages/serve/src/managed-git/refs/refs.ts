@@ -483,7 +483,7 @@ async function worker(
     const stdout = child.stdout;
     const stdin = child.stdin;
     if (!stdout || !stdin) return new Set(paths);
-    let pending = Buffer.alloc(0);
+    let pending: Buffer = Buffer.alloc(0);
     let body = -1;
     let left = 0;
     let cr = false;
@@ -558,14 +558,22 @@ async function worker(
       Buffer.from(paths.map((path) => `${path}\0`).join('')),
     );
     const fields = listing.toString('utf8').split('\0');
-    const text = new Map<string, string>();
+    // `eol` alone still enables end-of-line conversion, and the literal
+    // `text=false` falls back to core.autocrlf; only an unset `text` means
+    // binary and disables conversion for good.
+    const textish = new Set<string>();
+    const binary = new Set<string>();
     const risky = new Set<string>();
     for (let i = 0; i + 2 < fields.length && fields[i]; i += 3) {
       const path = fields[i]!;
       const name = fields[i + 1]!;
       const value = fields[i + 2]!;
-      if (name === 'text') text.set(path, value);
-      else if (
+      if (name === 'text') {
+        if (value === 'unset') binary.add(path);
+        else if (value !== 'unspecified') textish.add(path);
+      } else if (name === 'eol') {
+        if (value === 'lf' || value === 'crlf') textish.add(path);
+      } else if (
         (name === 'filter' ||
           name === 'working-tree-encoding' ||
           name === 'ident' ||
@@ -575,14 +583,18 @@ async function worker(
       )
         risky.add(path);
     }
-    // Conversions only flip bytes for text-ish blobs; binary ones are skipped.
+    // Conversions only flip bytes for text-ish blobs; binary ones are skipped
+    // even when core.autocrlf would otherwise apply.
     const forced =
       autocrlf === 'true' || autocrlf === 'input' || eol === 'crlf';
     const scanned: string[] = [];
     for (const path of paths) {
-      const kind = text.get(path) ?? 'unspecified';
-      if (kind === 'unset' || kind === 'false') continue;
-      if (forced || kind !== 'unspecified') scanned.push(path);
+      if (binary.has(path)) continue;
+      if (!forced && !textish.has(path)) continue;
+      // `cat-file --batch` is line oriented, so an embedded newline has to be
+      // probed through argv instead of the batch scan.
+      if (path.includes('\n')) risky.add(path);
+      else scanned.push(path);
     }
     if (scanned.length)
       for (const path of await blobsWithCr(targetOid, scanned)) risky.add(path);
@@ -643,13 +655,14 @@ async function worker(
       );
       const base = filePath.slice(filePath.lastIndexOf('/') + 1);
       // Windows resolves `.gitignore.`, `.gitignore ` and `x:.gitignore` to the
-      // same file, so fold those spellings before matching rule names.
-      const rule = ignoreCase
-        ? base
-            .toLowerCase()
-            .split(':', 1)[0]!
-            .replace(/[. ]+$/, '')
-        : base;
+      // same file; other platforms keep those as distinct names.
+      const folded = base.toLowerCase();
+      const rule =
+        ignoreCase && process.platform === 'win32'
+          ? folded.split(':', 1)[0]!.replace(/[. ]+$/, '')
+          : ignoreCase
+            ? folded
+            : base;
       if (rule === '.gitignore') ignoreRules = true;
       else if (rule === '.gitattributes') attributes = true;
       if (status === 'A') added.push(filePath);
@@ -1149,8 +1162,8 @@ async function worker(
           (await git('symbolic-ref', 'HEAD')) === `refs/heads/${name}` &&
             (await git('rev-parse', 'HEAD')) === targetOid,
         );
-        // The switch must not leave converted or raced-in content behind, so
-        // the executed result is only reported when the worktree stays clean.
+        // Best-effort race guard: a modification that slipped past the
+        // prediction shows up here while the executed result is still known.
         requireState((await observeFiles()).clean);
         return { operation, data: { v: 1, head: targetOid } };
       }

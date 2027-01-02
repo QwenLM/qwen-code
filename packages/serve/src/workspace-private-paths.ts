@@ -23,16 +23,22 @@ export const statusScope = [
 
 /**
  * Matches one path segment owned by the runtime, mirroring
- * `isPrivateWorkspaceSegment` for the same names `statusScope` hides. Windows
- * strips trailing dots/spaces per component, splits ADS suffixes at the colon
- * and resolves 8.3 aliases such as `GIT~1`, so those spellings are refused too.
+ * `isPrivateWorkspaceSegment` for the same names `statusScope` hides. Case is
+ * folded everywhere because a case-insensitive volume aliases `.GIT` to `.git`;
+ * trailing dots/spaces, `:` streams and 8.3 names such as `GIT~1` are Windows
+ * spellings only and are refused there.
  */
-export function isPrivatePathSegment(segment: string): boolean {
+export function isPrivatePathSegment(
+  segment: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
   const own = (name: string) =>
     name === '.git' ||
-    /^git~\d+$/.test(name) ||
     name === '.qwen-child-workspaces' ||
     name.startsWith('.qwen-managed-');
   const lower = segment.toLowerCase();
-  return own(lower) || own(lower.split(':', 1)[0]!.replace(/[. ]+$/, ''));
+  if (own(lower)) return true;
+  if (platform !== 'win32') return false;
+  const base = lower.split(':', 1)[0]!.replace(/[. ]+$/, '');
+  return own(base) || /^git~\d+$/.test(base);
 }
