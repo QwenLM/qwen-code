@@ -26,7 +26,10 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { isProxy } from 'node:util/types';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { statusScope } from '../../workspace-private-paths.js';
+import {
+  statusScope,
+  isPrivatePathSegment,
+} from '../../workspace-private-paths.js';
 import { fitsMetadata } from '../metadata.js';
 
 export type Context = {
@@ -67,6 +70,9 @@ const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const treeEntry =
   /^(100644|100755) blob ([a-f0-9]{40}|[a-f0-9]{64})\t([\s\S]+)$/;
 const foldPath = (value: string) => value.normalize('NFD').toLowerCase();
+// Bounds the per-path round-trip probe; a switch touching more converted blobs
+// than this is refused rather than admitted unverified.
+const MAX_CONVERTED_BLOBS = 64;
 const safeUrl =
   /^https:\/\/github\.com\/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/;
 const remoteName = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
@@ -243,7 +249,10 @@ async function worker(
     return stdout.replace(/\n$/, '');
   }
 
-  async function scanListing(args: string[], reject?: RegExp) {
+  async function scanListing(
+    args: string[],
+    reject?: RegExp | ((entry: string) => boolean),
+  ) {
     const child = spawn('git', [...gitArgs, ...args], {
       ...gitOptions,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -261,11 +270,39 @@ async function worker(
       if (!reject) return;
       const entries = (partial + chunk).split('\0');
       partial = entries.pop()!;
-      if (entries.some((entry) => reject.test(entry))) valid = false;
+      const bad =
+        typeof reject === 'function'
+          ? reject
+          : (entry: string) => reject.test(entry);
+      if (entries.some(bad)) valid = false;
     });
     const [code] = await once(child, 'close');
     requireState(code === 0 && valid && !partial);
     return digest.digest('hex');
+  }
+
+  function rawGit(args: string[], input?: Buffer) {
+    return new Promise<Buffer>((resolve, reject) => {
+      const child = spawn('git', [...gitArgs, ...args], {
+        ...gitOptions,
+        stdio: [input ? 'pipe' : 'ignore', 'pipe', 'ignore'],
+      });
+      const chunks: Buffer[] = [];
+      let size = 0;
+      let failed = false;
+      child.stdout.on('data', (chunk: Buffer) => {
+        size += chunk.length;
+        if (size <= 64 * 1024 * 1024) chunks.push(chunk);
+        else failed = true;
+      });
+      child.on('error', reject);
+      child.on('close', (code) => {
+        if (code === 0 && !failed) resolve(Buffer.concat(chunks));
+        else
+          reject(Object.assign(new Error('Refs unavailable'), { status: 409 }));
+      });
+      child.stdin?.end(input);
+    });
   }
 
   async function observeFiles() {
@@ -377,7 +414,10 @@ async function worker(
             .split('/')
             .some(
               (part) =>
-                !part || part === '.' || part === '..' || /^\.git$/i.test(part),
+                !part ||
+                part === '.' ||
+                part === '..' ||
+                isPrivatePathSegment(part),
             )
         ) {
           valid = false;
@@ -412,10 +452,62 @@ async function worker(
     return digest.digest('hex');
   }
 
+  async function checkConvertedBlobs(
+    targetOid: string,
+    paths: string[],
+    autocrlf: string,
+    eol: string,
+  ) {
+    if (!paths.length) return;
+    // Without a conversion rule a checkout cannot rewrite bytes, so only blobs
+    // whose path carries text/eol/filter attributes need the round trip.
+    const forced =
+      autocrlf === 'true' || autocrlf === 'input' || eol === 'crlf';
+    let affected = paths;
+    if (!forced) {
+      const listing = await rawGit(
+        ['check-attr', '--stdin', '-z', '--all'],
+        Buffer.from(paths.map((path) => `${path}\0`).join('')),
+      );
+      const fields = listing.toString('utf8').split('\0');
+      const hits = new Set<string>();
+      for (let i = 0; i + 2 < fields.length && fields[i]; i += 3) {
+        const value = fields[i + 2]!;
+        if (
+          (fields[i + 1] === 'text' ||
+            fields[i + 1] === 'eol' ||
+            fields[i + 1] === 'filter') &&
+          value !== 'unspecified'
+        )
+          hits.add(fields[i]!);
+      }
+      affected = paths.filter((path) => hits.has(path));
+    }
+    requireState(affected.length <= MAX_CONVERTED_BLOBS);
+    for (const path of affected) {
+      deadline.throwIfAborted();
+      const blob = await git('rev-parse', '--verify', `${targetOid}:${path}`);
+      const filtered = await rawGit([
+        'cat-file',
+        '--filters',
+        `${targetOid}:${path}`,
+      ]);
+      const roundTrip = (
+        await rawGit(['hash-object', '--stdin', `--path=${path}`], filtered)
+      )
+        .toString('utf8')
+        .trim();
+      // A blob whose filtered form cleans back to a different object checks out
+      // dirty, so the predicted clean worktree would be wrong.
+      requireState(roundTrip === blob);
+    }
+  }
+
   async function checkSwitchGuards(
     fromOid: string,
     toOid: string,
     ignoreCase: boolean,
+    conversion: { autocrlf: string; eol: string },
   ) {
     if (fromOid === toOid) return;
     const diff = await git(
@@ -433,6 +525,7 @@ async function worker(
     requireState(fields.pop() === '' && fields.length % 2 === 0);
     const added: string[] = [];
     const deleted = new Set<string>();
+    const changed: string[] = [];
     let ignoreRules = false;
     let attributes = false;
     for (let i = 0; i < fields.length; i += 2) {
@@ -446,16 +539,24 @@ async function worker(
           filePath.length > 0,
       );
       const base = filePath.slice(filePath.lastIndexOf('/') + 1);
-      if (base === '.gitignore') ignoreRules = true;
-      else if (base === '.gitattributes') attributes = true;
+      const rule = ignoreCase ? base.toLowerCase() : base;
+      if (rule === '.gitignore') ignoreRules = true;
+      else if (rule === '.gitattributes') attributes = true;
       if (status === 'A') added.push(filePath);
       else if (status === 'D') deleted.add(filePath);
+      if (status !== 'D') changed.push(filePath);
     }
     // A changed attribute file can renormalize tracked content on checkout, and
     // a changed ignore rule can turn an ignored file into an untracked one; both
     // hazards are decided here so prepare never predicts a clean worktree.
     requireState(!attributes);
     if (ignoreRules) requireState(await noIgnoredFiles());
+    await checkConvertedBlobs(
+      toOid,
+      changed,
+      conversion.autocrlf,
+      conversion.eol,
+    );
     if (!added.length) return;
     const deletedByFold = new Map<string, string[]>();
     if (ignoreCase) {
@@ -865,21 +966,34 @@ async function worker(
       } else {
         requireState(target && !target.current && !target.occupied);
         // refs/heads only ever holds commits; peel anyway so every later read
-        // (tree projection, diff, intended head) sees the commit object.
+        // (tree projection, diff, intended head) sees the commit object, and
+        // refuse a loose ref aimed at an annotated tag object.
         const targetOid = await git(
           'rev-parse',
           '--verify',
           `${target.oid}^{commit}`,
         );
+        requireState(target.oid === targetOid);
         const ignoreCase =
           settings.get('core.ignorecase')?.toLowerCase() === 'true' ||
           process.platform === 'darwin' ||
           process.platform === 'win32';
-        // Symlink entries are refused on both sides: the managed access layer
-        // rejects any symlink, so a checkout holding one could never be fenced.
+        // Symlink and runtime-private entries are refused on both sides: the
+        // access layer rejects symlinks, and a private path would be hidden by
+        // the status probe while still landing in the checkout.
         const currentIndex = await scanListing(
           ['ls-files', '-svz'],
-          /^(?!H (?:100644|100755) )/,
+          (entry) => {
+            const tab = entry.indexOf('\t');
+            return (
+              !/^H (?:100644|100755) /.test(entry) ||
+              tab < 0 ||
+              entry
+                .slice(tab + 1)
+                .split('/')
+                .some(isPrivatePathSegment)
+            );
+          },
         );
         if (before) requireState(currentIndex === before.index);
         const projectedIndex = await projectTargetIndex(
@@ -891,7 +1005,10 @@ async function worker(
         requireState(
           status.clean && (!before || before.files === status.digest),
         );
-        await checkSwitchGuards(head, targetOid, ignoreCase);
+        await checkSwitchGuards(head, targetOid, ignoreCase, {
+          autocrlf: (settings.get('core.autocrlf') ?? '').toLowerCase(),
+          eol: (settings.get('core.eol') ?? '').toLowerCase(),
+        });
         await recheck();
         await checkBranchPaths();
         requireState(

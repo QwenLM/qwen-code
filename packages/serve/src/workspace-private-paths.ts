@@ -20,3 +20,16 @@ export const statusScope = [
     `:(top,exclude,icase,glob)**/${name}/**`,
   ]),
 ];
+
+/**
+ * Matches one path segment owned by the runtime, mirroring
+ * `isPrivateWorkspaceSegment` for the same names `statusScope` hides.
+ */
+export function isPrivatePathSegment(segment: string): boolean {
+  const lower = segment.toLowerCase();
+  return (
+    lower === '.git' ||
+    lower === '.qwen-child-workspaces' ||
+    lower.startsWith('.qwen-managed-')
+  );
+}

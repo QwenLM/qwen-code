@@ -63,6 +63,20 @@ beforeEach(() => {
   return () => rmSync(home, { recursive: true, force: true });
 });
 
+function rawBlob(content: string) {
+  return execFileSync('git', ['hash-object', '-w', '--stdin'], {
+    cwd: root,
+    input: content,
+    encoding: 'utf8',
+    env: {
+      HOME: home,
+      PATH: process.env['PATH'],
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_ALLOW_PROTOCOL: '',
+    },
+  }).trim();
+}
+
 async function guard(targetRoot = root) {
   const result = await run(
     { root: targetRoot, signal: new AbortController().signal },
@@ -688,4 +702,142 @@ it('refuses target trees and indexes holding tracked symlinks', async () => {
     ).rejects.toMatchObject({ status: 409 });
     git('switch', '-q', 'main');
   }
+});
+
+it('refuses target trees and indexes holding runtime-private path segments', async () => {
+  git('switch', '-qc', 'private-target');
+  mkdirSync(join(root, '.qwen-managed-worktrees/w'), { recursive: true });
+  writeFileSync(join(root, '.qwen-managed-worktrees/w/sub'), 'sibling');
+  writeFileSync(join(root, '.qwen-managed-notes.txt'), 'notes');
+  mkdirSync(join(root, '.qwen-child-workspaces/c'), { recursive: true });
+  writeFileSync(join(root, '.qwen-child-workspaces/c/f'), 'child');
+  git('add', '-A');
+  git('commit', '-qm', 'private paths');
+  git('switch', '-q', 'main');
+
+  const input: Input = {
+    operation: 'switchBranch',
+    name: 'private-target',
+    ...(await guard()),
+  };
+  await expect(plan(ctx(), { phase: 'prepare', input })).rejects.toMatchObject({
+    status: 409,
+  });
+  await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
+  expect(git('branch', '--show-current')).toBe('main');
+
+  if (process.platform !== 'win32') {
+    git('switch', '-q', 'private-target');
+    await expect(
+      plan(ctx(), {
+        phase: 'prepare',
+        input: { operation: 'switchBranch', name: 'main', ...(await guard()) },
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    git('switch', '-q', 'main');
+  }
+});
+
+it('refuses branches whose ref points at an annotated tag object', async () => {
+  git('tag', '-a', 'annotated', '-m', 'annotated tag', 'main');
+  // update-ref refuses to point a branch at a non-commit, but a loose ref
+  // written by hand is still readable and must be refused.
+  writeFileSync(
+    join(root, '.git/refs/heads/tag-tip'),
+    `${git('rev-parse', 'annotated')}\n`,
+  );
+  const input: Input = {
+    operation: 'switchBranch',
+    name: 'tag-tip',
+    ...(await guard()),
+  };
+  await expect(plan(ctx(), { phase: 'prepare', input })).rejects.toMatchObject({
+    status: 409,
+  });
+  await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
+  expect(git('branch', '--show-current')).toBe('main');
+});
+
+it('refuses target blobs that check out dirty under existing conversion rules', async () => {
+  writeFileSync(join(root, '.gitattributes'), '*.txt text\n');
+  writeFileSync(join(root, 'base.txt'), 'base\n');
+  git('add', '.gitattributes', 'base.txt');
+  git('commit', '-qm', 'attributes');
+  git('switch', '-qc', 'crlf-target');
+  git(
+    'update-index',
+    '--add',
+    '--cacheinfo',
+    `100644,${rawBlob('a\r\nb\r\n')},crlf.txt`,
+  );
+  git('commit', '-qm', 'crlf blob');
+  git('switch', '-q', 'main');
+
+  const input: Input = {
+    operation: 'switchBranch',
+    name: 'crlf-target',
+    ...(await guard()),
+  };
+  await expect(plan(ctx(), { phase: 'prepare', input })).rejects.toMatchObject({
+    status: 409,
+  });
+  await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
+  expect(git('branch', '--show-current')).toBe('main');
+
+  git('switch', '-qc', 'lf-target');
+  writeFileSync(join(root, 'lf.txt'), 'a\nb\n');
+  git('add', 'lf.txt');
+  git('commit', '-qm', 'lf blob');
+  git('switch', '-q', 'main');
+  await prepareAndSwitch('lf-target');
+  expect(readFileSync(join(root, 'lf.txt'), 'utf8')).toBe('a\nb\n');
+});
+
+it('folds ignore and attribute rule names when core.ignorecase is set', async () => {
+  git('config', 'core.ignorecase', 'true');
+  writeFileSync(join(root, '.git/info/exclude'), 'foo\n');
+  writeFileSync(join(root, 'foo'), 'ignored-local');
+  writeFileSync(join(root, '.GitIgnore'), 'placeholder\n');
+  git('add', '.GitIgnore');
+  git('commit', '-qm', 'upper rule file');
+
+  git('switch', '-qc', 'drop-upper-ignore');
+  git('rm', '-q', '.GitIgnore');
+  git('commit', '-qm', 'drop upper ignore');
+  git('switch', '-q', 'main');
+
+  const dropping: Input = {
+    operation: 'switchBranch',
+    name: 'drop-upper-ignore',
+    ...(await guard()),
+  };
+  await expect(
+    plan(ctx(), { phase: 'prepare', input: dropping }),
+  ).rejects.toMatchObject({ status: 409 });
+  await expect(run(ctx(), dropping)).rejects.toMatchObject({ status: 409 });
+  expect(git('branch', '--show-current')).toBe('main');
+  expect(readFileSync(join(root, 'foo'), 'utf8')).toBe('ignored-local');
+
+  git('switch', '-qc', 'add-upper-attributes');
+  writeFileSync(join(root, '.GitAttributes'), '*.txt text\n');
+  git(
+    'update-index',
+    '--add',
+    '--cacheinfo',
+    `100644,${rawBlob('a\r\nb\r\n')},crlf.txt`,
+  );
+  git('add', '.GitAttributes');
+  git('commit', '-qm', 'upper attributes');
+  git('switch', '-q', 'main');
+
+  const attributing: Input = {
+    operation: 'switchBranch',
+    name: 'add-upper-attributes',
+    ...(await guard()),
+  };
+  await expect(
+    plan(ctx(), { phase: 'prepare', input: attributing }),
+  ).rejects.toMatchObject({ status: 409 });
+  await expect(run(ctx(), attributing)).rejects.toMatchObject({ status: 409 });
+  expect(git('branch', '--show-current')).toBe('main');
 });
