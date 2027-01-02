@@ -728,6 +728,11 @@
   cursor: pointer;
 }
 
+.slashItem[data-managed-target] .slashCommand {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .slashItem:not([data-has-description]) {
   grid-template-columns: minmax(0, 1fr);
   column-gap: 0;

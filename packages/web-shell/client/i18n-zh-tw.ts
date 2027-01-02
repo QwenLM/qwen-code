@@ -440,6 +440,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '工作區已繫結；你不能在此會話中傳送訊息。',
   'managed.workspaceSharedFiles':
     '同一工作區的會話共享檔案；目錄可用性將在執行前驗證。',
+  'send.managedUnavailable': '沒有符合條件且可建立工作階段的託管工作區。',
   'managed.workspaceEmpty': '沒有可讀取的工作區。',
   'managed.newWorkspaceTitle': '新建工作區',
   'managed.modelFixed': '當前任務的模型已固定；如需更換，請新建任務。',

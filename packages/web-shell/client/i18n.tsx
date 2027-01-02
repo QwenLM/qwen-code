@@ -516,6 +516,8 @@ const EN: Messages = {
     'Workspace is bound. You cannot send messages in this Session.',
   'managed.workspaceSharedFiles':
     'Sessions in the same Workspace share files. Directory availability is checked before execution.',
+  'send.managedUnavailable':
+    'No matching Managed workspace can start a session.',
   'managed.workspaceEmpty': 'No readable Workspaces are available.',
   'managed.newWorkspaceTitle': 'New workspace',
   'managed.modelFixed':

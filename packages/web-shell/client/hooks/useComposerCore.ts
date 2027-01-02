@@ -3366,6 +3366,12 @@ export function useComposerCore(
   // New argument data (a workspace's sessions arrived): recompute the menu
   // for a command being typed.
   useEffect(() => {
+    if (
+      slashMenuRef.current?.items.some(
+        (item) => item.beforeApply || item.disabled,
+      )
+    )
+      setSlashMenu(null);
     if (!slashArgumentCompleter) return;
     const view = viewRef.current;
     if (!view) {
@@ -3401,6 +3407,7 @@ export function useComposerCore(
     isTouchComposer,
     refreshSlashMenuForMobile,
     refreshSlashMenuForView,
+    setSlashMenu,
     slashArgumentCompleter,
   ]);
 
@@ -3448,6 +3455,7 @@ export function useComposerCore(
       if ((!view && !isTouchComposer) || !current) return false;
       const item = current.items[index ?? current.selectedIndex];
       if (!item) return false;
+      if (item.disabled || item.beforeApply?.() === false) return true;
       if (!view) {
         const currentText = mobileTextRef.current;
         const from = Math.max(0, Math.min(current.from, currentText.length));

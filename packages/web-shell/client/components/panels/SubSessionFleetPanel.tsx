@@ -347,7 +347,10 @@ export function SubSessionFleetPanel({
                   <span className={styles.taskIcon}>
                     <MessageSquareIcon aria-hidden="true" />
                   </span>
-                  <span className={styles.taskLabel}>
+                  <span
+                    className={styles.taskLabel}
+                    data-managed={task.managedWorkspaceId ? '' : undefined}
+                  >
                     <span
                       className={styles.taskName}
                       title={entry.displayLabel}

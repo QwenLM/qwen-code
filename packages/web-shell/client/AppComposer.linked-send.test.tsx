@@ -12,6 +12,7 @@ import {
   sessionCatalogController,
   testState,
 } from './test/app-fixture';
+import { act } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { bindManagedBootProvider } from './daemon/managed-send-binding';
 import { createJavaManagedAgentProvider } from './components/managed/java-managed-agent-provider';
@@ -47,53 +48,132 @@ describe('App /send managed:', () => {
     expect(mockSessionActions.sendPrompt).toHaveBeenCalledOnce();
   });
 
-  it.each(['bound', 'external', 'old daemon', 'old SDK', 'other instance'])(
-    'only dispatches through the matching boot binding: %s',
-    async (mode) => {
-      const provider = createJavaManagedAgentProvider({
-        baseUrl: window.location.origin,
-        productScope: 'local',
-        agentId: 'qwen-code',
-        enableWorkspaceBinding: true,
-      });
-      if (mode !== 'external') bindManagedBootProvider(provider, 'instance');
-      Object.assign(mockConnection.capabilities, {
-        features:
-          mode === 'old daemon'
-            ? []
-            : ['session_sub_session_send', 'session_sub_session_send_managed'],
-        managedSubSessionBinding:
-          mode === 'other instance' ? 'other' : 'instance',
-      });
-      Object.assign(mockWorkspace.client, {
-        supportsManagedSubSessionSend: mode !== 'old SDK',
-      });
-      const send = mockWorkspace.client.sendToSubSession
-        .mockReset()
-        .mockResolvedValue({ sessionId: 'kid', managedWorkspaceId: 'ws' });
-      const { container } = renderApp({ managedAgentProvider: provider });
-      await flush();
-      testState.prompt = '/send --workspace managed:ws hello';
-      await clickSubmit(container);
-      if (mode === 'bound') {
-        expect(send).toHaveBeenCalledExactlyOnceWith(
-          'session-1',
+  it.each([
+    'bound',
+    'external',
+    'old daemon',
+    'old SDK',
+    'other instance',
+    'managed home',
+    'uppercase',
+    'continuation',
+    'provider switch',
+    'caller switch',
+    'unknown outcome',
+  ])('only dispatches through the matching boot binding: %s', async (mode) => {
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: window.location.origin,
+      productScope: 'local',
+      agentId: 'qwen-code',
+      enableWorkspaceBinding: true,
+    });
+    if (mode !== 'external') bindManagedBootProvider(provider, 'instance');
+    Object.assign(mockConnection.capabilities, {
+      features:
+        mode === 'old daemon'
+          ? []
+          : ['session_sub_session_send', 'session_sub_session_send_managed'],
+      managedSubSessionBinding:
+        mode === 'other instance' ? 'other' : 'instance',
+    });
+    Object.assign(mockWorkspace.client, {
+      supportsManagedSubSessionSend: mode !== 'old SDK',
+    });
+    const send = mockWorkspace.client.sendToSubSession
+      .mockReset()
+      .mockResolvedValue({ sessionId: 'kid', managedWorkspaceId: 'ws' });
+    window.history.replaceState(
+      null,
+      '',
+      mode === 'managed home' ? '/?managed=1' : '/?managed=0',
+    );
+    const { container, rerender } = renderApp({
+      managedAgentProvider: provider,
+    });
+    await flush();
+    if (mode.endsWith('switch') || mode === 'unknown outcome') {
+      const prefix = '/send --workspace ';
+      const page = {
+        supported: true,
+        data: [
           {
-            workspace: 'managed:ws',
-            prompt: 'hello',
-            managedSubSessionBinding: 'instance',
+            workspaceId: 'ws',
+            displayName: 'Docs',
+            canCreateSession: true,
+            state: 'active',
           },
-          'client-1',
-        );
-        expect(editorCommit).toHaveBeenCalledOnce();
-      } else {
-        expect(send).not.toHaveBeenCalled();
-        expect(editorCommit).not.toHaveBeenCalled();
+        ],
+      };
+      const list = vi
+        .spyOn(provider.workspaceBinding!, 'list')
+        .mockResolvedValue(page);
+      await act(async () =>
+        testState.latestChatEditorProps?.onInputTextChange?.(prefix),
+      );
+      const option = testState.latestChatEditorProps
+        ?.slashArgumentCompleter?.(prefix)
+        ?.items.find((item) => item.apply === `${prefix}managed:ws `);
+      expect(option?.beforeApply?.()).toBe(true);
+      testState.prompt = option!.apply + 'hello';
+      await act(async () =>
+        testState.latestChatEditorProps?.onInputTextChange?.(testState.prompt),
+      );
+      let finish!: () => void;
+      list.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve(page);
+          }),
+      );
+      if (mode === 'unknown outcome')
+        send.mockRejectedValueOnce(new Error('connection lost'));
+      await clickSubmit(container);
+      await clickSubmit(container);
+      expect(send).not.toHaveBeenCalled();
+      if (mode === 'caller switch') {
+        testState.ownerVersion++;
+        mockConnection.sessionId = 'session-2';
+        rerender();
+      } else if (mode === 'provider switch') {
+        const next = { ...provider };
+        bindManagedBootProvider(next, 'instance');
+        rerender({ managedAgentProvider: next });
       }
+      await act(async () => finish());
+      await flush();
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(send).toHaveBeenCalledTimes(mode === 'unknown outcome' ? 1 : 0);
+      expect(editorCommit).not.toHaveBeenCalled();
       expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
       expect(sessionCatalogController.sessionCreated).not.toHaveBeenCalled();
-    },
-  );
+      return;
+    }
+    testState.prompt =
+      mode === 'uppercase'
+        ? '/SEND --workspace managed:ws hello'
+        : mode === 'continuation'
+          ? '/send --workspace managed:ws --session-id kid hello'
+          : '/send --workspace managed:ws hello';
+    await clickSubmit(container);
+    if (mode === 'bound') {
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        'session-1',
+        {
+          workspace: 'managed:ws',
+          prompt: 'hello',
+          managedSubSessionBinding: 'instance',
+        },
+        'client-1',
+      );
+      expect(editorCommit).toHaveBeenCalledOnce();
+    } else {
+      expect(send).not.toHaveBeenCalled();
+      expect(editorCommit).not.toHaveBeenCalled();
+    }
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+    expect(sessionCatalogController.sessionCreated).not.toHaveBeenCalled();
+  });
 });
 
 describe('App /send --daemon', () => {

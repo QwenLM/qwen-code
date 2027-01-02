@@ -153,6 +153,10 @@ function makeProbe(
   ref: { current?: ReturnType<typeof useEnvironmentSubSessions> },
   setOpen = vi.fn(),
   persistOpen = vi.fn(),
+  routes?: Pick<
+    Parameters<typeof useEnvironmentSubSessions>[0],
+    'openLocal' | 'openRemote' | 'openManaged'
+  >,
 ) {
   return function Probe({
     refreshKey = 0,
@@ -180,6 +184,7 @@ function makeProbe(
       preserveEnvironmentPanelRef: { current: false },
       openLocal: vi.fn(),
       openRemote: vi.fn(),
+      ...routes,
       setEnvironmentPanelOpen: setOpen,
       persistEnvironmentPanelOpen: persistOpen,
     });
@@ -189,6 +194,46 @@ function makeProbe(
 }
 
 describe('useEnvironmentSubSessions fleet wiring', () => {
+  it('routes Managed tasks by workspace without local reads, cancellation or linked fallback', async () => {
+    const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
+    const routes = {
+      openLocal: vi.fn(),
+      openRemote: vi.fn(),
+      openManaged: vi.fn(),
+    };
+    const Probe = makeProbe(ref, undefined, undefined, routes);
+    const task = {
+      ...localTask,
+      workspaceCwd: 'managed:w1',
+      managedWorkspaceId: 'w1',
+    };
+    const mixed = { ...task, daemonLink: 'devbox' };
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: [task, mixed],
+    });
+    await act(async () => root!.render(<Probe />));
+    expect(harness.getTasksMock).toHaveBeenCalledWith({
+      silent: true,
+      includeSubSessions: true,
+      includeRemoteSubSessions: true,
+      includeManagedSubSessions: true,
+    });
+    expect(ref.current!.tasks).toEqual([task]);
+    expect(harness.peekSessionSummary).not.toHaveBeenCalled();
+    expect(harness.subscribeWorkspacePages).not.toHaveBeenCalled();
+    ref.current!.fleet.onOpenSubSession(task);
+    ref.current!.props.onOpenSubSession(mixed);
+    await ref.current!.props.onCancelSubSession!(task);
+    expect(routes.openManaged).toHaveBeenCalledExactlyOnceWith(
+      task.sessionId,
+      'w1',
+    );
+    expect(routes.openLocal).not.toHaveBeenCalled();
+    expect(routes.openRemote).not.toHaveBeenCalled();
+    expect(harness.cancelMock).not.toHaveBeenCalled();
+  });
+
   it('persists only acknowledged attempts and keeps full panel history', async () => {
     const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
     const Probe = makeProbe(ref);

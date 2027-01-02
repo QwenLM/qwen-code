@@ -628,6 +628,8 @@ export interface GetTasksActionOptions {
   includeSubSessions?: boolean;
   /** Include the ones on linked daemons. */
   includeRemoteSubSessions?: boolean;
+  /** Include launches delegated to same-instance Managed workspaces. */
+  includeManagedSubSessions?: boolean;
   /** Include bounded recent event buffers for monitor tasks. */
   includeMonitorEvents?: boolean;
 }

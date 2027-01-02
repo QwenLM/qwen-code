@@ -27,6 +27,9 @@ export interface SendCompletionChoice {
 
 export interface SendCompletionSources {
   allowDaemon?: boolean;
+  managed?: readonly SendCompletionChoice[];
+  managedStatus?: string;
+  pickManaged?(value: string): boolean;
   /** `--workspace` choices; `value` is what the command resolves to `cwd`. */
   workspaces: ReadonlyArray<SendCompletionChoice & { cwd: string }>;
   /** The workspace `/send` targets without `--workspace`. */
@@ -142,8 +145,13 @@ export function createSendArgumentCompleter(
     let choices: readonly SendCompletionChoice[] | undefined;
     if (pending && (pending === '--daemon' || used.has('--daemon')))
       return null;
+    if (used.get('--workspace')?.startsWith('managed:')) return null;
+    const offerManaged = pending === '--workspace' && used.size === 0;
     if (pending === '--workspace') {
-      choices = sources.workspaces;
+      choices =
+        offerManaged && sources.managed
+          ? [...sources.workspaces, ...sources.managed]
+          : sources.workspaces;
     } else if (pending === '--session-id') {
       const named = used.get('--workspace');
       const cwd =
@@ -171,16 +179,26 @@ export function createSendArgumentCompleter(
         choice.label.toLowerCase().includes(query) ||
         choice.value.toLowerCase().includes(query),
     );
-    if (matching.length === 0) return null;
     const prefix = line.slice(0, typedFrom);
     const items: SlashCommandCompletionResult['items'] = matching.map(
       (choice) => ({
         id: `${pending ?? 'option'}:${choice.value}`,
         label: choice.label,
+        ...(offerManaged && sources.managed?.includes(choice)
+          ? { beforeApply: () => sources.pickManaged?.(choice.value) === true }
+          : {}),
         ...(choice.detail ? { detail: choice.detail } : {}),
         apply: `${prefix}${pending ? quoteIfNeeded(choice.value) : choice.value} `,
       }),
     );
+    if (offerManaged && sources.managedStatus)
+      items.push({
+        id: 'managed-status',
+        label: sources.managedStatus,
+        apply: line,
+        disabled: true,
+      });
+    if (!items.length) return null;
     return {
       kind: 'subcommand',
       from: 0,

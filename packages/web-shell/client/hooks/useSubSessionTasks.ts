@@ -23,6 +23,10 @@ import { useWebShellPortalRoot } from '../portalRoot';
 import { requestToast } from '../components/ToastHost';
 import { getSessionCatalogStore } from '../session-catalog/session-catalog-store';
 import { subSessionSummaryKey } from '../components/panels/sub-session-fleet-model';
+import {
+  getManagedSubSessionWorkspaceId,
+  isManagedSubSessionTask,
+} from '../utils/managed-sub-session';
 
 // The daemon pushes a change event; this only backs it up if one is missed.
 const RUNNING_POLL_INTERVAL_MS = 10_000;
@@ -85,6 +89,7 @@ function useSubSessionTasks(
   refreshKey = 0,
   lockedWorkspaceCwd?: string,
   skipInitialRefresh = false,
+  includeManagedSubSessions = false,
 ) {
   const actions = useActions();
   const ownerGuard = useDaemonSessionOwnerGuard();
@@ -114,6 +119,7 @@ function useSubSessionTasks(
     () => ({
       actions,
       enabled: enabled && !skipThisFetch,
+      includeManagedSubSessions,
       owner,
       refreshKey,
       sessionId,
@@ -123,6 +129,7 @@ function useSubSessionTasks(
     [
       actions,
       enabled,
+      includeManagedSubSessions,
       owner,
       refreshKey,
       sessionId,
@@ -138,7 +145,8 @@ function useSubSessionTasks(
   }, [owner, sessionId]);
 
   useEffect(() => {
-    const { actions, enabled, owner, sessionId } = request;
+    const { actions, enabled, includeManagedSubSessions, owner, sessionId } =
+      request;
     if (!enabled || !sessionId) return;
     let disposed = false;
     actions
@@ -146,6 +154,9 @@ function useSubSessionTasks(
         silent: true,
         includeSubSessions: true,
         includeRemoteSubSessions: true,
+        ...(includeManagedSubSessions
+          ? { includeManagedSubSessions: true }
+          : {}),
       })
       .then((snapshot) => {
         if (disposed || !owner.isCurrent() || snapshot.sessionId !== sessionId)
@@ -172,10 +183,12 @@ function useSubSessionTasks(
   // A locked workspace may not list launches into another one.
   const visible = useMemo(
     () =>
-      lockedWorkspaceCwd
-        ? tasks.filter((task) => task.workspaceCwd === lockedWorkspaceCwd)
-        : tasks,
-    [lockedWorkspaceCwd, tasks],
+      tasks.filter((task) =>
+        isManagedSubSessionTask(task)
+          ? includeManagedSubSessions && getManagedSubSessionWorkspaceId(task)
+          : !lockedWorkspaceCwd || task.workspaceCwd === lockedWorkspaceCwd,
+      ),
+    [includeManagedSubSessions, lockedWorkspaceCwd, tasks],
   );
   const hasTaskSnapshot =
     enabled &&
@@ -221,6 +234,7 @@ export function useEnvironmentSubSessions(deps: {
     toggle: boolean,
     options: { beforeOpen: () => void },
   ) => void;
+  openManaged?: (sessionId: string, workspaceId?: string) => void;
   setEnvironmentPanelOpen?: (open: boolean) => void;
   persistEnvironmentPanelOpen?: (open: boolean) => void;
 }) {
@@ -255,6 +269,7 @@ export function useEnvironmentSubSessions(deps: {
     preserveEnvironmentPanelRef,
     openLocal,
     openRemote,
+    openManaged,
     setEnvironmentPanelOpen,
     persistEnvironmentPanelOpen,
   } = deps;
@@ -268,6 +283,7 @@ export function useEnvironmentSubSessions(deps: {
     refreshKey + cancelRefreshNonce,
     lockedWorkspaceCwd,
     connection.freshEmptySession === true,
+    Boolean(openManaged && !lockedWorkspaceCwd),
   );
   const { acknowledged, acknowledge } = useSubSessionAttention(
     tasks,
@@ -278,6 +294,12 @@ export function useEnvironmentSubSessions(deps: {
   tasksRef.current = tasks;
   const onOpenSubSession = useCallback(
     (task: DaemonSessionSubSessionTaskStatus) => {
+      if (isManagedSubSessionTask(task)) {
+        const workspaceId = getManagedSubSessionWorkspaceId(task);
+        if (workspaceId && !lockedWorkspaceCwd)
+          openManaged?.(task.sessionId, workspaceId);
+        return;
+      }
       const preserveIfEnvOpen = () => {
         if (
           !artifactPanelOpenRef.current &&
@@ -297,8 +319,10 @@ export function useEnvironmentSubSessions(deps: {
     [
       artifactPanelOpenRef,
       environmentOpenRef,
+      lockedWorkspaceCwd,
       logicalSessionKey,
       openLocal,
+      openManaged,
       openRemote,
       preserveEnvironmentPanelRef,
     ],
@@ -307,7 +331,7 @@ export function useEnvironmentSubSessions(deps: {
   const localWorkspaceCwdsKey = useMemo(() => {
     const cwds = new Set<string>();
     for (const task of tasks) {
-      if (task.daemonLink) continue;
+      if (task.daemonLink || isManagedSubSessionTask(task)) continue;
       const cwd = task.workspaceCwd || workspaceCwd;
       if (cwd) cwds.add(cwd);
     }
@@ -326,7 +350,7 @@ export function useEnvironmentSubSessions(deps: {
     }
     const map = new Map<string, DaemonSessionSummary>();
     for (const task of tasksRef.current) {
-      if (task.daemonLink) continue;
+      if (task.daemonLink || isManagedSubSessionTask(task)) continue;
       const cwd = task.workspaceCwd || workspaceCwd;
       if (!cwd) continue;
       const peeked = store.peekSessionSummary(task.sessionId, cwd);
@@ -407,6 +431,7 @@ export function useEnvironmentSubSessions(deps: {
     async (task: DaemonSessionSubSessionTaskStatus) => {
       if (
         task.daemonLink ||
+        isManagedSubSessionTask(task) ||
         !client ||
         typeof client.cancel !== 'function' ||
         cancellingRef.current.has(task.sessionId)
