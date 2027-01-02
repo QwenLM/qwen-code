@@ -6514,6 +6514,9 @@ export class CoreToolScheduler {
         hasExplicitAsk: this.preToolUseAsks.has(callId),
         checkPermission: () => this.checkPermission(call, signal),
         evaluateAuto: (flow) => this.evaluateCallInAutoMode(call, flow, signal),
+        recordDirectPolicy: (result, explicitAllow) => {
+          this.autoReviews.start(call.request).policy(result, explicitAllow);
+        },
       });
       if (!this.isCurrentConfirmation(callId, confirmationDetails)) {
         return false;
@@ -9572,14 +9575,16 @@ export class CoreToolScheduler {
           debugLogger.info(
             `Auto mode: pending L4 allow requires AUTO review for ${pendingTool.request.name}`,
           );
+          const approvalModeRevision = this.config.getApprovalModeRevision();
           const { actionFingerprint, denialState, decision, review } =
             await this.evaluateCallInAutoMode(pendingTool, flowResult, signal);
           pendingReview = review;
-          // Concurrent sibling approvals can replace the review without replacing the waiting call.
+          // Concurrent sibling approvals or a mode reset can change the review state while waiting.
           const isCurrentReview = () =>
             this.toolCalls.includes(pendingTool) &&
             this.autoReviews.isCurrent(pendingTool.request, review) &&
-            !isStalePlanRead(this.config, flowResult);
+            !isStalePlanRead(this.config, flowResult) &&
+            this.config.getApprovalModeRevision() === approvalModeRevision;
           if (!isActive()) return;
           if (!isCurrentReview()) continue;
           if (

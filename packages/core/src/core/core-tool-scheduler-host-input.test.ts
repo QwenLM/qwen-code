@@ -15,6 +15,7 @@ import { MockTool } from '../test-utils/mock-tool.js';
 import { StructuredToolError, ToolErrorType } from '../tools/tool-error.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
+import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 import { Kind, ToolConfirmationOutcome } from '../tools/tools.js';
 import {
   CoreToolScheduler,
@@ -36,6 +37,8 @@ async function runWithHostInput(
     modToolCheck?: ModToolCheck;
     replacementConfirmationType?: 'info' | 'exec';
     reviewAllowedReplacement?: boolean;
+    sessionAllowRules?: readonly string[];
+    sessionDenyRules?: readonly string[];
     sibling?: MockTool;
     /** Runs while the tool prepares the confirmation of the new input. */
     onRecheck?: (abort: AbortController) => void;
@@ -54,8 +57,12 @@ async function runWithHostInput(
   const abort = new AbortController();
   const executed: unknown[] = [];
   const confirmed: unknown[] = [];
-  const toolName = options.approvalMode ? 'mock_tool' : ToolNames.SHELL;
-  const original = options.approvalMode ? 'original' : 'touch a';
+  const shellTool =
+    !options.approvalMode ||
+    options.sessionAllowRules !== undefined ||
+    options.sessionDenyRules !== undefined;
+  const toolName = shellTool ? ToolNames.SHELL : 'mock_tool';
+  const original = shellTool ? 'touch a' : 'original';
   const tool = new MockTool({
     name: toolName,
     kind: Kind.Execute,
@@ -108,6 +115,12 @@ async function runWithHostInput(
   vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
   const permissions = new PermissionManager(config);
   permissions.addSessionDenyRule('Bash(touch denied)');
+  for (const rule of options.sessionAllowRules ?? []) {
+    permissions.addSessionAllowRule(rule);
+  }
+  for (const rule of options.sessionDenyRules ?? []) {
+    permissions.addSessionDenyRule(rule);
+  }
   vi.spyOn(config, 'getPermissionManager').mockReturnValue(permissions);
 
   let calls: ToolCall[] = [];
@@ -138,6 +151,16 @@ async function runWithHostInput(
   }
   await scheduler.schedule(requests, abort.signal);
   expect(calls[0]?.status).toBe('awaiting_approval');
+  const originalApproval = (
+    calls[0] as WaitingToolCall & {
+      autoApproval?: {
+        id: string;
+        source: string;
+        result: string;
+        reasonCode?: string;
+      };
+    }
+  ).autoApproval;
   if (options.sibling) expect(calls[1].status).toBe('scheduled');
   await (calls[0] as WaitingToolCall).confirmationDetails.onConfirm(
     ToolConfirmationOutcome.ProceedOnce,
@@ -145,7 +168,7 @@ async function runWithHostInput(
   );
   await vi.waitFor(() => expect(completed).toHaveBeenCalledOnce());
   const [call, sibling] = completed.mock.calls[0][0];
-  return { call, sibling, executed, confirmed };
+  return { call, sibling, executed, confirmed, config, originalApproval };
 }
 
 describe('input that the host approves in place of the original', () => {
@@ -335,4 +358,73 @@ describe('input that the host approves in place of the original', () => {
     expect(call.status).toBe('cancelled');
     expect(executed).toEqual([]);
   });
+
+  it.each([
+    {
+      label: 'allow',
+      replacement: 'echo after',
+      sessionAllowRules: ['Bash(echo after)'],
+      source: 'allow-rule',
+      result: 'approved',
+      status: 'success',
+    },
+    {
+      label: 'deny',
+      replacement: 'echo denied',
+      sessionDenyRules: ['Bash(echo denied)'],
+      source: 'policy',
+      result: 'blocked',
+      status: 'error',
+    },
+  ] as const)(
+    'records a fresh direct policy decision for an AUTO replacement matching an explicit $label rule',
+    async ({
+      replacement,
+      sessionAllowRules,
+      sessionDenyRules,
+      source,
+      result,
+      status,
+    }) => {
+      evaluateAutoMode.mockResolvedValueOnce({
+        via: 'fallback',
+        reason: 'ask_rule',
+      });
+      const { call, executed, config, originalApproval } =
+        await runWithHostInput(
+          { command: replacement },
+          {
+            approvalMode: ApprovalMode.AUTO,
+            ...(sessionAllowRules && { sessionAllowRules }),
+            ...(sessionDenyRules && { sessionDenyRules }),
+          },
+        );
+      const sessionId = config.getSessionId();
+      try {
+        expect(evaluateAutoMode).toHaveBeenCalledOnce();
+        expect(originalApproval).toMatchObject({
+          source: 'fallback',
+          result: 'fallback',
+          reasonCode: 'ask_rule',
+        });
+        expect(call.status).toBe(status);
+        expect(call.autoApproval?.id).not.toBe(originalApproval?.id);
+        expect(call.autoApproval).toMatchObject({ source, result });
+        expect(executed).toEqual(
+          status === 'success' ? [{ command: replacement }] : [],
+        );
+        expect(
+          uiTelemetryService.getAutoApprovalStatsForSession(sessionId),
+        ).toMatchObject({
+          reviewCount: 2,
+          fallbackCount: 1,
+          ...(result === 'approved'
+            ? { approvedCount: 1 }
+            : { blockedCount: 1 }),
+        });
+      } finally {
+        uiTelemetryService.removeSession(sessionId);
+      }
+    },
+  );
 });

@@ -36,6 +36,12 @@ function setup(revision: () => number) {
     setAutoModeDenialState: vi.fn((next: typeof denialState) => {
       denialState = next;
     }),
+    getCwd: vi.fn().mockReturnValue('/tmp'),
+    getWorkspaceContext: vi.fn().mockReturnValue({
+      isPathWithinWorkspace: () => true,
+    }),
+    getAutoModeSettings: vi.fn().mockReturnValue({}),
+    isTrustedFolder: vi.fn().mockReturnValue(true),
   } as unknown as Config;
   const invocation = {
     params: { command: 'npm test' },
@@ -68,6 +74,87 @@ describe('checkHostInputApproval AUTO review lifecycle', () => {
       { kind: 'approved' },
     );
     expect(trace.cancel).not.toHaveBeenCalled();
+  });
+
+  it('records a direct blocked policy for a replacement denied by a rule', async () => {
+    const { config, invocation } = setup(() => 0);
+    const recordDirectPolicy = vi.fn();
+    const evaluateAuto = vi.fn();
+    const result = await checkHostInputApproval({
+      config,
+      toolName: ToolNames.SHELL,
+      invocation,
+      signal: new AbortController().signal,
+      hasExplicitAsk: false,
+      checkPermission: async () => ({
+        flow: {
+          ...flow,
+          finalPermission: 'deny',
+          denyMessage: 'Denied by rule',
+        } as PermissionFlowResult,
+      }),
+      evaluateAuto,
+      recordDirectPolicy,
+    });
+
+    expect(result).toEqual({ kind: 'denied', message: 'Denied by rule' });
+    expect(evaluateAuto).not.toHaveBeenCalled();
+    expect(recordDirectPolicy).toHaveBeenCalledWith('blocked');
+  });
+
+  it('records a direct allow-rule approval without calling the classifier', async () => {
+    const { config, invocation } = setup(() => 0);
+    const recordDirectPolicy = vi.fn();
+    const evaluateAuto = vi.fn();
+    const result = await checkHostInputApproval({
+      config,
+      toolName: ToolNames.SHELL,
+      invocation,
+      signal: new AbortController().signal,
+      hasExplicitAsk: false,
+      checkPermission: async () => ({
+        flow: {
+          ...flow,
+          finalPermission: 'allow',
+          pmExplicitAllow: true,
+          pmCtx: {
+            ...flow.pmCtx,
+            command: 'echo after',
+            cwd: '/tmp',
+          },
+        } as PermissionFlowResult,
+      }),
+      evaluateAuto,
+      recordDirectPolicy,
+    });
+
+    expect(result).toEqual({ kind: 'allowed', details: undefined });
+    expect(evaluateAuto).not.toHaveBeenCalled();
+    expect(recordDirectPolicy).toHaveBeenCalledWith('approved', true);
+  });
+
+  it('does not emit a direct policy snapshot when the classifier evaluated the replacement', async () => {
+    const { config, invocation } = setup(() => 0);
+    const recordDirectPolicy = vi.fn();
+    const trace = { finish: vi.fn(), cancel: vi.fn() };
+    const result = await checkHostInputApproval({
+      config,
+      toolName: ToolNames.SHELL,
+      invocation,
+      signal: new AbortController().signal,
+      hasExplicitAsk: false,
+      checkPermission: async () => ({ flow }),
+      evaluateAuto: async () => ({
+        decision: { via: 'fast-path:shell' },
+        review: trace as unknown as AutoApprovalReview,
+        actionFingerprint: 'fingerprint',
+      }),
+      recordDirectPolicy,
+    });
+
+    expect(result).toEqual({ kind: 'allowed', details: undefined });
+    expect(trace.finish).toHaveBeenCalledOnce();
+    expect(recordDirectPolicy).not.toHaveBeenCalled();
   });
 
   it('cancels the review when the approval mode revision changes', async () => {

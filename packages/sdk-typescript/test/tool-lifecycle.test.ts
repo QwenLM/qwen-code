@@ -357,4 +357,177 @@ describe('tool lifecycle', () => {
       }),
     ]);
   });
+
+  it('ignores a late reviewing autoApproval frame after a terminal decision for the same review', () => {
+    const reviewId = '2f000000-0000-4000-8000-000000000031';
+    const reviewing = {
+      id: reviewId,
+      source: 'classifier' as const,
+      result: 'reviewing' as const,
+      stages: [],
+    };
+    const approved = { ...reviewing, result: 'approved' as const };
+    const nextReviewing = {
+      ...reviewing,
+      id: '2f000000-0000-4000-8000-000000000032',
+    };
+    let state = reduceDaemonTranscriptEvents(createDaemonTranscriptState(), [
+      ...normalizeDaemonEvent({
+        id: 1,
+        v: 1,
+        type: 'session_update',
+        data: {
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'c',
+            status: 'in_progress',
+            kind: 'execute',
+            title: 'Run',
+          },
+        },
+      }),
+      ...normalizeDaemonEvent({
+        id: 2,
+        v: 1,
+        type: 'session_update',
+        data: {
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'c',
+            status: 'completed',
+            _meta: { autoApproval: approved },
+          },
+        },
+      }),
+      ...normalizeDaemonEvent({
+        id: 3,
+        v: 1,
+        type: 'session_update',
+        data: {
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'c',
+            _meta: { autoApproval: reviewing },
+          },
+        },
+      }),
+    ]);
+    const toolBlock = () => state.blocks.find((block) => block.kind === 'tool');
+    expect(toolBlock()).toMatchObject({
+      status: 'completed',
+      autoApproval: approved,
+    });
+
+    state = reduceDaemonTranscriptEvents(
+      state,
+      normalizeDaemonEvent({
+        id: 4,
+        v: 1,
+        type: 'session_update',
+        data: {
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'c',
+            status: 'completed',
+            _meta: { autoApproval: reviewing },
+          },
+        },
+      }),
+    );
+    expect(toolBlock()).toMatchObject({ autoApproval: approved });
+
+    state = reduceDaemonTranscriptEvents(
+      state,
+      normalizeDaemonEvent({
+        id: 5,
+        v: 1,
+        type: 'session_update',
+        data: {
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'c',
+            _meta: { autoApproval: nextReviewing },
+          },
+        },
+      }),
+    );
+    expect(toolBlock()).toMatchObject({ autoApproval: nextReviewing });
+  });
+
+  it('keeps terminal parked autoApproval snapshots over late reviewing frames', () => {
+    const reviewId = '2f000000-0000-4000-8000-000000000033';
+    const reviewing = {
+      id: reviewId,
+      source: 'classifier' as const,
+      result: 'reviewing' as const,
+      stages: [],
+    };
+    const approved = { ...reviewing, result: 'approved' as const };
+    const metadata = (id: number, autoApproval: object) =>
+      normalizeDaemonEvent({
+        id,
+        v: 1,
+        type: 'session_update',
+        data: {
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'c',
+            _meta: { autoApproval },
+          },
+        },
+      });
+    let state = reduceDaemonTranscriptEvents(createDaemonTranscriptState(), [
+      ...metadata(1, reviewing),
+      ...metadata(2, approved),
+      ...metadata(3, reviewing),
+    ]);
+    expect(
+      state.pendingAutoApprovalByCallId[JSON.stringify([null, 'c'])],
+    ).toEqual(approved);
+
+    state = reduceDaemonTranscriptEvents(
+      state,
+      normalizeDaemonEvent({
+        id: 4,
+        v: 1,
+        type: 'session_update',
+        data: {
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'c',
+            status: 'in_progress',
+            kind: 'execute',
+            title: 'Run',
+            _meta: { autoApproval: reviewing },
+          },
+        },
+      }),
+    );
+    expect(state.blocks.find((block) => block.kind === 'tool')).toMatchObject({
+      autoApproval: approved,
+    });
+
+    const nextReviewing = {
+      ...reviewing,
+      id: '2f000000-0000-4000-8000-000000000034',
+    };
+    state = reduceDaemonTranscriptEvents(
+      state,
+      normalizeDaemonEvent({
+        id: 5,
+        v: 1,
+        type: 'session_update',
+        data: {
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'c',
+            _meta: { autoApproval: nextReviewing },
+          },
+        },
+      }),
+    );
+    expect(state.blocks.find((block) => block.kind === 'tool')).toMatchObject({
+      autoApproval: nextReviewing,
+    });
+  });
 });

@@ -624,6 +624,59 @@ describe('CoreToolScheduler AUTO approval snapshots', () => {
     });
   });
 
+  it('leaves a mode reset intact when the approval mode changes during the denial hook', async () => {
+    const { recheck, onToolCallsUpdate, config, hookSystem } =
+      pendingHarness('npm test');
+    vi.spyOn(config, 'getDisableAllHooks').mockReturnValue(false);
+    let revision = 0;
+    vi.spyOn(config, 'getApprovalModeRevision').mockImplementation(
+      () => revision,
+    );
+    let finishHook!: () => void;
+    hookSystem.firePermissionDeniedEvent.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishHook = () => resolve(undefined);
+      }),
+    );
+    runSideQueryMock
+      .mockResolvedValueOnce({ shouldBlock: true })
+      .mockResolvedValueOnce({
+        shouldBlock: true,
+        reason: 'denied',
+        thinking: 'denied',
+      })
+      .mockResolvedValueOnce({ shouldBlock: false });
+
+    const stale = recheck('sibling-a');
+    await vi.waitFor(() =>
+      expect(hookSystem.firePermissionDeniedEvent).toHaveBeenCalledOnce(),
+    );
+    revision = 3;
+    const resetState = {
+      consecutiveBlock: 0,
+      consecutiveUnavailable: 0,
+      totalBlock: 0,
+      totalUnavailable: 0,
+    };
+    config.setAutoModeDenialState(resetState);
+    vi.mocked(config.setAutoModeDenialState).mockClear();
+    finishHook();
+    await stale;
+
+    expect(config.getAutoModeDenialState()).toEqual(resetState);
+    expect(config.setAutoModeDenialState).not.toHaveBeenCalled();
+    expect(lastBatch(onToolCallsUpdate)[0]).toMatchObject({
+      status: 'awaiting_approval',
+    });
+
+    await recheck('sibling-b');
+    expect(runSideQueryMock).toHaveBeenCalledTimes(3);
+    expect(lastBatch(onToolCallsUpdate)[0]).toMatchObject({
+      status: 'scheduled',
+      autoApproval: { result: 'approved' },
+    });
+  });
+
   it('records Auto reviews under the session captured at scheduling', async () => {
     const { uiTelemetryService } = await import('../telemetry/uiTelemetry.js');
     let sessionId = 'auto-schedule-owner';

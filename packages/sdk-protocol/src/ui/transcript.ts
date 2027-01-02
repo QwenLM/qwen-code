@@ -1317,7 +1317,11 @@ function upsertToolBlock(
       return;
     }
     const nextToolName = named.toolName === undefined ? cappedName : undefined;
-    const nextAutoApproval = event.autoApproval;
+    const nextAutoApproval =
+      event.autoApproval &&
+      shouldApplyAutoApproval(named.autoApproval, event.autoApproval)
+        ? event.autoApproval
+        : undefined;
     // Every named block's `ended` frame is a no-op; returning before the
     // copy-on-write path keeps it from swapping identities and bumping the
     // store revision for nothing.
@@ -1410,7 +1414,12 @@ function upsertToolBlock(
     if (existing.promptId === undefined && promptId !== undefined) {
       existing.promptId = promptId;
     }
-    if (event.autoApproval) existing.autoApproval = event.autoApproval;
+    if (
+      event.autoApproval &&
+      shouldApplyAutoApproval(existing.autoApproval, event.autoApproval)
+    ) {
+      existing.autoApproval = event.autoApproval;
+    }
     if (event.startedAt !== undefined) existing.startedAt = event.startedAt;
     if (event.durationMs !== undefined) existing.durationMs = event.durationMs;
     if (completedAt !== undefined) existing.completedAt ??= completedAt;
@@ -1591,7 +1600,11 @@ function upsertToolBlock(
   }
   const explicitToolName = capToolName(event.toolName);
   const toolName = explicitToolName ?? pendingToolName;
-  const autoApproval = event.autoApproval ?? pendingAutoApproval;
+  const autoApproval =
+    event.autoApproval &&
+    shouldApplyAutoApproval(pendingAutoApproval, event.autoApproval)
+      ? event.autoApproval
+      : pendingAutoApproval;
   const resultPreview =
     event.resultPreview ??
     createDaemonToolResultPreview(rawOutput, event.content, {
@@ -1713,12 +1726,25 @@ function rememberPendingToolName(
   pending[key] = capped;
 }
 
+function shouldApplyAutoApproval(
+  current: AutoApprovalSnapshot | undefined,
+  incoming: AutoApprovalSnapshot,
+): boolean {
+  return !(
+    current !== undefined &&
+    current.id === incoming.id &&
+    current.result !== 'reviewing' &&
+    incoming.result === 'reviewing'
+  );
+}
+
 function rememberPendingAutoApproval(
   state: DaemonTranscriptState,
   key: string,
   autoApproval: AutoApprovalSnapshot,
 ): void {
   const pending = state.pendingAutoApprovalByCallId;
+  if (!shouldApplyAutoApproval(pending[key], autoApproval)) return;
   if (pending[key] === undefined) {
     const parked = Object.keys(pending);
     if (parked.length >= MAX_PENDING_TOOL_NAMES) {

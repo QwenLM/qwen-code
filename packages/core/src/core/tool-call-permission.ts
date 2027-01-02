@@ -141,6 +141,10 @@ export async function checkHostInputApproval(options: {
     review?: EvaluateAutoModeInput['review'];
     actionFingerprint: string;
   }>;
+  recordDirectPolicy?: (
+    result: 'approved' | 'blocked',
+    explicitAllow?: boolean,
+  ) => void;
 }): Promise<HostInputApproval> {
   const { config, invocation, signal, hasExplicitAsk } = options;
   const name = canonicalToolName(options.toolName);
@@ -152,6 +156,9 @@ export async function checkHostInputApproval(options: {
   const { flow, modDecision } = await options.checkPermission();
   if (signal.aborted) return { kind: 'aborted' };
   if (flow.finalPermission === 'deny') {
+    if (getToolApprovalMode(config, name, flow) === ApprovalMode.AUTO) {
+      options.recordDirectPolicy?.('blocked');
+    }
     return { kind: 'denied', message: flow.denyMessage };
   }
   if (
@@ -181,7 +188,9 @@ export async function checkHostInputApproval(options: {
         flow.pmExplicitAllow,
       )));
   if (signal.aborted) return { kind: 'aborted' };
+  let evaluatedAutoMode = false;
   if (reviewInAutoMode && needsDetails) {
+    evaluatedAutoMode = true;
     const {
       decision,
       actionFingerprint,
@@ -231,6 +240,13 @@ export async function checkHostInputApproval(options: {
       kind: 'denied',
       message: 'Plan mode blocked the replacement because it is not read-only.',
     };
+  }
+  if (
+    !evaluatedAutoMode &&
+    flow.finalPermission === 'allow' &&
+    getToolApprovalMode(config, name, flow) === ApprovalMode.AUTO
+  ) {
+    options.recordDirectPolicy?.('approved', flow.pmExplicitAllow);
   }
   return { kind: 'allowed', details };
 }
