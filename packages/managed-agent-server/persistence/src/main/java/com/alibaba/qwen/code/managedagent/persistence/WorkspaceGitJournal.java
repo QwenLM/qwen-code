@@ -271,7 +271,13 @@ public final class WorkspaceGitJournal {
         var proof = object(changes.get("proof"));
         checkProof(current, proof);
         if ("notDispatched".equals(proof.get("kind"))) {
-            require(!success && changes.keySet().equals(Set.of("proof")) && !facts.containsKey("isolationId"));
+            boolean bare = changes.keySet().equals(Set.of("proof"));
+            require(!success && !facts.containsKey("isolationId")
+                    && (bare || !job && changes.keySet().equals(Set.of("proof", "rejectedBefore", "rejectedIntended"))));
+            if (!bare) {
+                snapshot(changes.get("rejectedBefore"));
+                snapshot(changes.get("rejectedIntended"));
+            }
         } else if (job) {
             require(changes.keySet().equals(Set.of("proof", "published")) && Boolean.valueOf(success).equals(changes.get("published")));
         } else {

@@ -11,7 +11,6 @@ import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitMutations.Plan
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.provisioning.NativeStorageIdentityReader;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -44,6 +43,14 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
     private static final String NEXT = "b".repeat(40);
     private static final String VERSION = "c".repeat(64);
     private static final String OTHER = "d".repeat(64);
+    // Golden digests of what the worker hashes: `git symbolic-ref --quiet HEAD` (refs/heads/<name>)
+    // and the literal "HEAD" when detached. Pinned independently of the host expression so a change
+    // to the host's branch encoding turns these tests red; the worker's own encoding is pinned on
+    // the TypeScript side.
+    private static final String TOPIC_REF = "7cbb6a07f819d611feb8dc04249b6d7f4a3b85bcd6ae598590d08f5f0f04d6d1";
+    private static final String MAIN_REF = "f921bd05e68b03740c450e565e0e6173e546193170b2dd404ddb6f153e9b5bf3";
+    private static final String OTHER_REF = "9ac131b6ce602f7b3a204467d09caae8cde8c2f98c3f3f88d86aad689f8fbaa3";
+    private static final String DETACHED_REF = "b5180223165af3583fd0724209986caf2a62692654b74c525027dda592404330";
     private static final Map<String, String> FILE = Map.of("path", "a b", "version", VERSION);
     private WorkspaceGitMutations service;
     private WorkspaceGitJournal journal;
@@ -194,7 +201,12 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
     }
 
     private static String branchRef(String name) {
-        return DigestUtils.sha256Hex("refs/heads/" + name);
+        return switch (name) {
+            case "topic" -> TOPIC_REF;
+            case "main" -> MAIN_REF;
+            case "other" -> OTHER_REF;
+            default -> throw new IllegalArgumentException(name);
+        };
     }
 
     private Map<String, Object> snapshot(Object operation, String value) {
@@ -220,6 +232,9 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         }
         if (fault.equals("lostCapability") || fault.equals("unprovenStart")) {
             throw new IllegalStateException();
+        }
+        if (fault.equals("emptyPlan")) {
+            return new Plan(Map.of(), Map.of(), "domain");
         }
         var intended = new HashMap<>(snapshot(input.get("operation"), OTHER));
         if (fault.startsWith("planExtra:")) {
@@ -520,7 +535,7 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         assertThatThrownBy(() -> wire.checkPlan(new Plan(before, otherBranch, "domain")))
                 .isInstanceOf(ManagedAgentException.class);
         var detached = new HashMap<>(sameCommit);
-        detached.put("symbolicRef", DigestUtils.sha256Hex("HEAD"));
+        detached.put("symbolicRef", DETACHED_REF);
         assertThatThrownBy(() -> wire.checkPlan(new Plan(before, detached, "domain")))
                 .isInstanceOf(ManagedAgentException.class);
         var differentCommitSameTree = new HashMap<>(sameCommit);
@@ -596,7 +611,7 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         if (mode.equals("planWrongBranch")) {
             intended.put("symbolicRef", branchRef("other"));
         } else if (mode.equals("planDetached")) {
-            intended.put("symbolicRef", DigestUtils.sha256Hex("HEAD"));
+            intended.put("symbolicRef", DETACHED_REF);
         } else if (!mode.equals("planUnchangedSymbolicRef")) {
             intended.put("symbolicRef", branchRef("topic"));
         }
@@ -656,6 +671,29 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         assertThat(holder()).isNull();
         assertThat(facts.containsKey("isolationId")).isEqualTo(succeeds);
         assertThat(((Map<?, ?>) facts.get("proof")).get("kind")).isEqualTo(succeeds ? "exited" : "notDispatched");
+        boolean planRejected = !succeeds && mode.startsWith("plan");
+        assertThat(facts.containsKey("rejectedBefore")).isEqualTo(planRejected);
+        assertThat(facts.containsKey("rejectedIntended")).isEqualTo(planRejected);
+        if (planRejected) {
+            assertThat(facts.get("rejectedBefore")).isEqualTo(before);
+            assertThat(facts.get("rejectedIntended")).isEqualTo(Map.copyOf(intended));
+        }
+    }
+
+    @Test
+    void rejectedPlanWithUnstorableSnapshotsStillReleasesTheFence() {
+        fault = "emptyPlan";
+        var request = request("switchBranch");
+        refused(request, 409);
+        assertThat(holder()).isNull();
+        assertThat(runs).isZero();
+        assertThat(cancels).isOne();
+        var entry = journal.get("tenant", "actor", operationId);
+        assertThat(entry.state()).isEqualTo("failed");
+        var facts = (Map<?, ?>) entry.data().get("evidence");
+        assertThat(((Map<?, ?>) facts.get("proof")).get("kind")).isEqualTo("notDispatched");
+        assertThat(facts.containsKey("rejectedBefore")).isFalse();
+        assertThat(facts.containsKey("rejectedIntended")).isFalse();
     }
 
     @ParameterizedTest
