@@ -17,6 +17,7 @@ import type { PersonalWorkerCatalogValue } from '../components/managed/compute-n
 import { isPersonalWorkerWorkspaceId } from '../components/managed/compute-nodes/personal-worker-workspace-meta';
 import type { useTranslator } from '../i18n';
 import { useSessionCatalogQuery } from '../session-catalog/session-catalog-hooks';
+import type { SendRefusalKey } from '../send-refusal-messages';
 import { resolveSendWorkspace } from '../utils/sendCommand';
 import {
   createSendArgumentCompleter,
@@ -110,6 +111,7 @@ export function useSendCompletion(
   provider: ManagedAgentProvider | undefined,
   catalog: Catalog,
   t: ReturnType<typeof useTranslator>,
+  refusal: (key: SendRefusalKey) => string,
 ) {
   const [target, setTarget] = useState<string>();
   const { page } = useSessionCatalogQuery(
@@ -187,13 +189,11 @@ export function useSendCompletion(
       managedStatus:
         request !== scope || choices.length
           ? undefined
-          : t(
-              result?.scope !== scope
-                ? 'managed.loading'
-                : result.rows
-                  ? 'send.managedUnavailable'
-                  : 'managed.workspaceLoadFailed',
-            ),
+          : result?.scope !== scope
+            ? t('managed.loading')
+            : result.rows
+              ? refusal('managedUnavailable')
+              : t('managed.workspaceLoadFailed'),
       pickManaged(value) {
         if (!provider || scope !== current.current) return false;
         const draft =
@@ -228,6 +228,7 @@ export function useSendCompletion(
     sessionId,
     sessions,
     t,
+    refusal,
     target,
     workspaces,
   ]);
