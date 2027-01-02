@@ -6299,6 +6299,36 @@ describe('Server Config (config.ts)', () => {
       expect(cache.size()).toBe(0);
     });
 
+    it('keeps diff-remember opt-in and clears snapshots on a new session', () => {
+      expect(makeConfig().getDiffRememberEnabled()).toBe(false);
+      expect(
+        makeConfig({
+          diffRememberEnabled: true,
+          fileReadCacheDisabled: true,
+        }).getDiffRememberEnabled(),
+      ).toBe(false);
+      const executionConfig = makeConfig({
+        diffRememberEnabled: true,
+        executionEnvironment: {} as never,
+      });
+      expect(executionConfig.getDiffRememberEnabled()).toBe(false);
+      const config = makeConfig({ diffRememberEnabled: true });
+      expect(config.getDiffRememberEnabled()).toBe(true);
+      config
+        .getFileReadCache()
+        .recordWrite(
+          '/tmp/diff-remember.txt',
+          { dev: 1, ino: 7, mtimeMs: 1, size: 2, isFile: () => true } as never,
+          { snapshotContent: 'x\n' },
+        );
+      const service = config.getDiffRememberService();
+      expect(service.size()).toBe(1);
+      const child = deriveConfig(config);
+      expect(child.getDiffRememberService()).not.toBe(service);
+      config.startNewSession();
+      expect(service.size()).toBe(0);
+    });
+
     it('refreshes the telemetry session context with the new session ID', () => {
       const config = makeConfig();
       vi.mocked(refreshSessionContext).mockClear();

@@ -1008,13 +1008,12 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
         postWriteSizeBytes = postWriteStats.size;
         this.config
           .getFileReadCache()
-          .recordWrite(
-            this.params.file_path,
-            postWriteStats,
-            editData.recoveredFromStale
-              ? { readBaselineNeedsRefresh: true }
-              : {},
-          );
+          .recordWrite(this.params.file_path, postWriteStats, {
+            ...(editData.recoveredFromStale
+              ? { readBaselineNeedsRefresh: true as const }
+              : {}),
+            snapshotContent: editData.newContent,
+          });
         if (this.params.modified_by_user) {
           // The bounded result may omit user-authored bytes. A partial Read
           // must not make a later full Read quote those bytes from history.

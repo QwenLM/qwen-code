@@ -37,6 +37,7 @@ import os from 'node:os';
 import { LlmClient } from '../core/client.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { FileReadCache } from '../services/fileReadCache.js';
+import { DiffRememberService } from '../services/diff-remember.js';
 import { StandardFileSystemService } from '../services/fileSystemService.js';
 import type { TextFileIo } from '../services/fileSystemService.js';
 import { CommitAttributionService } from '../services/commitAttribution.js';
@@ -1130,6 +1131,16 @@ describe('WriteFileTool', () => {
         originalGetDefaultFileEncoding;
     });
 
+    it('hands written content to the diff-remember observer', async () => {
+      const service = new DiffRememberService(fileReadCache);
+      const filePath = p('snapshot-marker.txt');
+      const result = await run(filePath, 'snapshot bytes');
+      expect(result.error).toBeUndefined();
+      const stats = fs.statSync(filePath);
+      expect(service.getSnapshot(`${stats.dev}:${stats.ino}`)?.content).toBe(
+        'snapshot bytes',
+      );
+    });
     it('records a write into the FileReadCache', async () => {
       // Symmetric with EditTool's "records a write" test: ReadFile's
       // post-write guard must observe lastWriteAt and skip the

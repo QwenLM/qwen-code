@@ -3179,6 +3179,21 @@ export class LlmClient {
     this.rememberAgents(agents);
   }
 
+  private async drainDiffRememberReminder(): Promise<void> {
+    const service = this.config.getDiffRememberService();
+    const prepared = await service.preparePromptReminder(
+      this.config.getFileReadCache(),
+    );
+    if (!prepared?.reminder) {
+      prepared?.commit();
+      return;
+    }
+    this.getChat().addHistory({
+      role: 'user',
+      parts: [{ text: prepared.reminder }],
+    });
+    prepared.commit();
+  }
   private async fireSessionStartHook(
     source: SessionStartSource,
     signal?: AbortSignal,
@@ -5448,6 +5463,17 @@ export class LlmClient {
           await this.drainAgentReminders();
         } catch (error) {
           debugLogger.warn('drainAgentReminders failed', error);
+        }
+        if (
+          messageType === SendMessageType.UserQuery &&
+          !options?.isConcurrentSideQuery &&
+          this.config.getDiffRememberEnabled?.()
+        ) {
+          try {
+            await this.drainDiffRememberReminder();
+          } catch (error) {
+            debugLogger.warn('drainDiffRememberReminder failed', error);
+          }
         }
       }
 

@@ -649,5 +649,11 @@ function recordAttachedFileRead(
   cache.recordRead(filePath, result.stats, {
     full: !result.isTruncated,
     cacheable,
+    ...(cacheable
+      ? {
+          snapshotContent: result.snapshotText,
+          captureSnapshotFromDisk: result.snapshotText === undefined,
+        }
+      : {}),
   });
 }

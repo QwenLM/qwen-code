@@ -44,6 +44,7 @@ import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/config.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { FileReadCache } from '../services/fileReadCache.js';
+import { DiffRememberService } from '../services/diff-remember.js';
 import { getAutoMemoryRoot } from '../memory/paths.js';
 import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
@@ -1752,6 +1753,19 @@ describe('EditTool', () => {
           after.entry.lastReadAt!,
         );
       }
+    });
+
+    it('hands edited content to the diff-remember observer', async () => {
+      const service = new DiffRememberService(fileReadCache);
+      const filePath = path.join(rootDir, 'snapshot-edit.txt');
+      fs.writeFileSync(filePath, 'old content');
+      seedPriorRead(filePath);
+      const result = await run(edit(filePath, 'old content', 'new content'));
+      expect(result.error).toBeUndefined();
+      const stats = fs.statSync(filePath);
+      expect(service.getSnapshot(`${stats.dev}:${stats.ino}`)?.content).toBe(
+        'new content',
+      );
     });
   });
 

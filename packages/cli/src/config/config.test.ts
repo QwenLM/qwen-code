@@ -1634,6 +1634,15 @@ describe('loadCliConfig', () => {
     vi.restoreAllMocks();
   });
 
+  it('forwards diffRemember.enabled into the core Config', async () => {
+    process.argv = ['node', 'script.js'];
+    const argv = await parseArguments();
+    await loadCliConfig({ diffRemember: { enabled: true } } as Settings, argv);
+    expect(
+      mockConfigConstructorParams.mock.lastCall?.[0].diffRememberEnabled,
+    ).toBe(true);
+  });
+
   it.each(['imageModel', 'voiceModel'] as const)(
     'does not fetch subscription catalogs at startup for a saved %s without cache',
     async (key) => {

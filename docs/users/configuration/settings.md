@@ -466,6 +466,14 @@ The bridge-availability and missing-bridge warning rules below describe direct t
 >
 > **Migrating from `tools.core` / `tools.exclude` / `tools.allowed`:** These legacy settings are **deprecated** but are not automatically migrated; they continue to work at startup. Migrate `tools.allowed` and `tools.exclude` manually to `permissions.allow` and `permissions.deny`. `tools.core` has no exact replacement; see the table below.
 
+#### diffRemember
+
+| Setting                | Type    | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Default |
+| ---------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `diffRemember.enabled` | boolean | Opt in to built-in file change reminders. When enabled, Qwen Code compares files the agent read or edited with their last-seen content before the next user turn and appends one compact tail `<system-reminder>` with changed lines when a tracked file changed on disk. Requires restart. Ignored while the session file-read cache is disabled (including managed sessions) or an execution environment is active (container subagents, SSH workspaces). See [Diff Remember](../features/diff-remember.md). | `false` |
+
+To enable it, add `"diffRemember": { "enabled": true }` to `~/.qwen/settings.json` (all sessions) or `.qwen/settings.json` (this project), or toggle **Enable Diff Remember** in `/settings`, then restart Qwen Code.
+
 #### memory
 
 | Setting                          | Type    | Description                                                                                                                                                                                                                                                                                                                                         | Default |

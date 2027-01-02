@@ -275,6 +275,11 @@ class ReadFileToolInvocation extends BaseToolInvocation<
             entry.lastReadRange.offset === (this.params.offset ?? 0) &&
             entry.lastReadRange.limit === (this.params.limit ?? undefined);
         if (hit) {
+          if (this.config.getDiffRememberEnabled?.()) {
+            this.config
+              .getDiffRememberService?.()
+              .rearmSnapshot(absPath, stats);
+          }
           debugLogger.debug('hit', { path: absPath });
           return this.unchangedResult(absPath);
         }
@@ -381,6 +386,12 @@ class ReadFileToolInvocation extends BaseToolInvocation<
                 offset: this.params.offset ?? 0,
                 limit: this.params.limit ?? undefined,
               },
+        ...(cacheable
+          ? {
+              snapshotContent: result.snapshotText,
+              captureSnapshotFromDisk: result.snapshotText === undefined,
+            }
+          : {}),
       });
       this.recordedStats = recordStats;
       // Reading into a program does not prove the full text reached history.

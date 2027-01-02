@@ -188,7 +188,42 @@ export type FileReadRecordOpts = {
   full: boolean;
   cacheable: boolean;
   range?: FileReadRange;
+  /**
+   * Optional bounded text snapshot content for observers such as
+   * diff-remember. Presence of this field (or `captureSnapshotFromDisk`)
+   * opts the read into snapshot tracking; grep reads omit both.
+   */
+  snapshotContent?: string;
+  /** Ask an observer to capture a bounded snapshot from disk. */
+  captureSnapshotFromDisk?: boolean;
 };
+
+/** Read-only summary used by snapshot observers traversing the cache. */
+export interface FileReadCacheEntrySummary {
+  readonly inodeKey: string;
+  readonly realPath: string;
+  readonly mtimeMs: number;
+  readonly sizeBytes: number;
+  readonly dev: number;
+  readonly ino: number;
+}
+
+/** Observer for accepted cache mutations (including staged commits). */
+export interface FileReadCacheObserver {
+  onRecordedRead(
+    absPath: string,
+    stats: Stats,
+    snapshotContent?: string,
+    captureFromDisk?: boolean,
+  ): void;
+  onRecordedWrite(
+    absPath: string,
+    stats: Stats,
+    snapshotContent?: string,
+    captureFromDisk?: boolean,
+  ): void;
+  onEntriesDropped(inodeKeys: readonly string[]): void;
+}
 
 type StagedFileReadCacheOp =
   | {
@@ -299,7 +334,30 @@ export class FileReadCache {
   private mutationGeneration = 0;
   private entryRevision = 0;
   private applyingStagedCommit = false;
+  private observer?: FileReadCacheObserver;
   private static readonly MAX_ENTRIES = 4096;
+
+  /** Install or remove the accepted-mutation observer (snapshot layer). */
+  setObserver(observer: FileReadCacheObserver | undefined): void {
+    this.observer = observer;
+  }
+
+  /** Read-only view of tracked inode entries for snapshot-layer traversal. */
+  listEntries(): FileReadCacheEntrySummary[] {
+    return [...this.byInode.values()].map((entry) => {
+      const separator = entry.inodeKey.indexOf(':');
+      const dev = Number(entry.inodeKey.slice(0, separator));
+      const ino = Number(entry.inodeKey.slice(separator + 1));
+      return {
+        inodeKey: entry.inodeKey,
+        realPath: entry.realPath,
+        mtimeMs: entry.mtimeMs,
+        sizeBytes: entry.sizeBytes,
+        dev,
+        ino,
+      };
+    });
+  }
 
   /**
    * Apply a {@link FileReadCacheStage}'s accepted ops. Reads applied here are
@@ -449,6 +507,17 @@ export class FileReadCache {
       this.entryRevision++;
       this.inodeRevisions.set(key, this.entryRevision);
     }
+    if (
+      opts.snapshotContent !== undefined ||
+      opts.captureSnapshotFromDisk === true
+    ) {
+      this.observer?.onRecordedRead(
+        absPath,
+        stats,
+        opts.snapshotContent,
+        opts.captureSnapshotFromDisk,
+      );
+    }
     return entry;
   }
 
@@ -476,10 +545,16 @@ export class FileReadCache {
   recordWrite(
     absPath: string,
     stats: Stats,
-    opts: { cacheable?: boolean; readBaselineNeedsRefresh?: true } = {},
+    opts: {
+      cacheable?: boolean;
+      readBaselineNeedsRefresh?: true;
+      snapshotContent?: string;
+      captureSnapshotFromDisk?: boolean;
+    } = {},
   ): FileReadEntry {
     this.mutationGeneration++;
-    const entry = FileReadCache.hasVerifiableIdentity(stats)
+    const storable = FileReadCache.hasVerifiableIdentity(stats);
+    const entry = storable
       ? this.upsert(absPath, stats)
       : FileReadCache.createEntry(absPath, stats);
     const now = Date.now();
@@ -492,6 +567,16 @@ export class FileReadCache {
     // A recovery preserves unread external bytes; only ordinary writes can
     // make the complete result quotable from history.
     entry.readResidentInHistory = !entry.readBaselineNeedsRefresh;
+    if (storable) {
+      const captureFromDisk =
+        opts.captureSnapshotFromDisk ?? opts.snapshotContent === undefined;
+      this.observer?.onRecordedWrite(
+        absPath,
+        stats,
+        opts.snapshotContent,
+        captureFromDisk,
+      );
+    }
     return entry;
   }
 
@@ -585,8 +670,9 @@ export class FileReadCache {
 
     this.mutationGeneration++;
     const key = FileReadCache.inodeKey(stats);
-    this.byInode.delete(key);
+    const existed = this.byInode.delete(key);
     this.inodeRevisions.delete(key);
+    if (existed) this.observer?.onEntriesDropped([key]);
   }
 
   /**
@@ -601,6 +687,7 @@ export class FileReadCache {
     this.mutationGeneration++;
     const target = resolvePath(absPath);
     let removed = false;
+    const removedKeys: string[] = [];
     for (const [key, entry] of this.byInode) {
       if (
         entry.realPath === absPath ||
@@ -608,8 +695,12 @@ export class FileReadCache {
       ) {
         this.byInode.delete(key);
         this.inodeRevisions.delete(key);
+        removedKeys.push(key);
         removed = true;
       }
+    }
+    if (removedKeys.length > 0) {
+      this.observer?.onEntriesDropped(removedKeys);
     }
     return removed;
   }
@@ -624,8 +715,12 @@ export class FileReadCache {
   /** Reclaim local cache memory without invalidating another runtime's reads. */
   dropEntries(): void {
     this.mutationGeneration++;
+    const droppedKeys = [...this.byInode.keys()];
     this.byInode.clear();
     this.inodeRevisions.clear();
+    if (droppedKeys.length > 0) {
+      this.observer?.onEntriesDropped(droppedKeys);
+    }
   }
 
   getClearGeneration(): number {
@@ -666,17 +761,20 @@ export class FileReadCache {
 
     const cutoff = Date.now() - minutes * 60 * 1000;
     let evicted = 0;
+    const evictedKeys: string[] = [];
 
     for (const [key, entry] of this.byInode) {
       if (entry.lastReadAt !== undefined && entry.lastReadAt < cutoff) {
         this.byInode.delete(key);
         this.inodeRevisions.delete(key);
+        evictedKeys.push(key);
         evicted++;
       }
     }
 
     if (evicted > 0) {
       this.mutationGeneration++;
+      this.observer?.onEntriesDropped(evictedKeys);
     }
 
     return evicted;
@@ -706,6 +804,7 @@ export class FileReadCache {
       if (oldestKey) {
         this.byInode.delete(oldestKey);
         this.inodeRevisions.delete(oldestKey);
+        this.observer?.onEntriesDropped([oldestKey]);
         // Capacity eviction triggered by a sibling's own commit is the batch's
         // work, not external activity, so it must not invalidate that sibling.
         if (!this.applyingStagedCommit) {

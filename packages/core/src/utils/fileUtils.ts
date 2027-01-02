@@ -593,7 +593,7 @@ export async function isBinaryFile(
   }
 }
 
-function isBinarySample(bytes: Buffer): boolean {
+export function isBinarySample(bytes: Buffer): boolean {
   if (bytes.length === 0 || detectBOM(bytes.subarray(0, 4))) return false;
   let nonPrintableCount = 0;
   for (const byte of bytes) {
@@ -1066,6 +1066,12 @@ export interface ProcessedFileReadResult {
   originalLineCount?: number; // For text files, the total number of lines in the original file
   originalLineCountExact?: boolean; // False when a large range read stopped before EOF
   isTruncated?: boolean; // Indicates if displayed content was truncated
+  /**
+   * Full text of a non-truncated text read, supplied to snapshot observers
+   * (diff-remember) so they do not have to re-read the file and can win the
+   * race against an immediate external edit.
+   */
+  snapshotText?: string;
   nextLineOffset?: number;
   linesShown?: [number, number]; // For text files [startLine, endLine] (1-based for display)
   /**
@@ -1638,6 +1644,7 @@ export async function processSingleFileContent(
           returnDisplay: `Read SVG as text: ${relativePathForDisplay}`,
           originalLineCount: content.split('\n').length,
           isTruncated: false,
+          snapshotText: content,
           stats,
         };
       }
@@ -1806,6 +1813,7 @@ export async function processSingleFileContent(
           llmContent,
           returnDisplay,
           isTruncated,
+          ...(startLine === 0 && !isTruncated ? { snapshotText: content } : {}),
           originalLineCount,
           originalLineCountExact,
           linesShown: [startLine + 1, actualEndLine],

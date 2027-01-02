@@ -2228,6 +2228,10 @@ Configure it for every tool:
 }
 ```
 
+## Built-in file change reminders
+
+Qwen Code also has a built-in, opt-in [Diff Remember](diff-remember.md) feature that does not require hooks. If you enabled it and also install the `qwen-diff-reminder` extension, both can emit reminders: keep only one enabled (set `diffRemember.enabled: false` or disable/remove the extension).
+
 ## Troubleshooting
 
 ### A hook does not fire

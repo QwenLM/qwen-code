@@ -17,6 +17,7 @@ import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
 import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import { FileReadCache } from '../services/fileReadCache.js';
+import { DiffRememberService } from '../services/diff-remember.js';
 import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { StandardFileSystemService } from '../services/fileSystemService.js';
 import type {
@@ -2481,5 +2482,19 @@ describe('ReadFileTool', () => {
         expect(typeof invocation).not.toBe('string');
       });
     });
+  });
+  it('hands a full read snapshot to the diff-remember observer', async () => {
+    const service = new DiffRememberService(fileReadCache);
+    const filePath = await put('snapshot-full.txt', 'alpha\nbeta\n');
+    const result = await read(filePath);
+    expect(result.error).toBeUndefined();
+    const stats = fs.statSync(filePath);
+    expect(service.getSnapshot(`${stats.dev}:${stats.ino}`)?.content).toBe(
+      'alpha\nbeta\n',
+    );
+    await fsp.writeFile(filePath, 'alpha\nchanged\n', 'utf8');
+    await expect(
+      service.collectPromptReminder(fileReadCache),
+    ).resolves.toContain('2\tchanged');
   });
 });

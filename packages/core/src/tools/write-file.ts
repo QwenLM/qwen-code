@@ -707,7 +707,9 @@ class WriteFileToolInvocation extends BaseToolInvocation<
           ? committedStats!
           : fs.statSync(file_path);
         postWriteSizeBytes = postWriteStats.size;
-        this.config.getFileReadCache().recordWrite(file_path, postWriteStats);
+        this.config.getFileReadCache().recordWrite(file_path, postWriteStats, {
+          snapshotContent: content,
+        });
       } catch (error) {
         if (mutation) throw error;
         // Non-fatal: leaving a stale entry is preferable to failing
