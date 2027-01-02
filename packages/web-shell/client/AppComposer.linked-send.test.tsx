@@ -25,6 +25,8 @@ describe('App /send managed:', () => {
     '/send --workspace managed:../docs review',
     '/send --workspace MANAGED:docs review',
     '/send --workspace --daemon managed:docs review',
+    '/SEND --workspace --daemon managed:docs review',
+    '/SEND --workspace "" managed:docs review',
   ])('keeps reserved drafts on legacy servers: %s', async (draft) => {
     mockConnection.capabilities.features = [];
     mockWorkspace.client.sendToSubSession.mockReset();
@@ -59,6 +61,7 @@ describe('App /send managed:', () => {
     'managed home',
     'uppercase',
     'uppercase selector',
+    'uppercase malformed',
     'malformed managed',
     'continuation',
     'provider switch',
@@ -158,11 +161,13 @@ describe('App /send managed:', () => {
         ? '/SEND --workspace managed:ws hello'
         : mode === 'uppercase selector'
           ? '/send --workspace MANAGED:ws hello'
-          : mode === 'malformed managed'
-            ? '/send --workspace --daemon managed:ws hello'
-            : mode === 'continuation'
-              ? '/send --workspace managed:ws --session-id kid hello'
-              : '/send --workspace managed:ws hello';
+          : mode === 'uppercase malformed'
+            ? '/SEND --workspace --daemon managed:ws hello'
+            : mode === 'malformed managed'
+              ? '/send --workspace --daemon managed:ws hello'
+              : mode === 'continuation'
+                ? '/send --workspace managed:ws --session-id kid hello'
+                : '/send --workspace managed:ws hello';
     await clickSubmit(container);
     if (mode === 'bound') {
       expect(send).toHaveBeenCalledExactlyOnceWith(

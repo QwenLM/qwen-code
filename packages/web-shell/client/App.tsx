@@ -905,7 +905,6 @@ import { buildSessionTasksQuery } from './daemon/session/in-flight-dedup';
 import { managedSendBinding } from './daemon/managed-send-binding';
 import {
   getSendWorkspace,
-  isManagedSend,
   parseSendCommand,
   resolveSendWorkspace,
   type SendCommand,
@@ -24876,7 +24875,7 @@ export function App({
               (sendCommandAvailable ||
                 getSendWorkspace(text.slice(match[0].length)) === null)) ||
             (cmd.toLowerCase() === 'send' &&
-              isManagedSend(text.slice(match[0].length)))
+              getSendWorkspace(text.slice(match[0].length)) === null)
           ) {
             if (!requireActiveSessionForLocalCommand()) return false;
             if (images?.length || files?.length) {
