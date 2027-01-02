@@ -479,6 +479,149 @@ describe('start_sandbox', () => {
     },
   );
 
+  describe('missing sandbox images', () => {
+    const repository = 'ghcr.io/qwenlm/qwen-code';
+    const release = `${repository}:0.22.0`;
+
+    function pull(
+      image: string,
+      stderr: readonly string[],
+      code: number | null = 1,
+    ) {
+      vi.stubEnv('BUILD_SANDBOX', '');
+      vi.spyOn(fs, 'realpathSync').mockImplementation((p) => String(p));
+      const inspect = () => {
+        const child = new EventEmitter();
+        queueMicrotask(() => child.emit('close', 1));
+        return child;
+      };
+      spawnMock.mockImplementationOnce(inspect).mockImplementationOnce(() => {
+        const child = Object.assign(new EventEmitter(), {
+          stderr: new EventEmitter(),
+        });
+        queueMicrotask(() => {
+          for (const chunk of stderr)
+            child.stderr.emit('data', Buffer.from(chunk));
+          child.emit('close', code);
+        });
+        return child;
+      });
+      if (code === 0) spawnMock.mockImplementationOnce(inspect);
+      return start_sandbox({ command: 'docker', image }, []);
+    }
+
+    it('recognizes the release repository shipped by the CLI', async () => {
+      const { config } = JSON.parse(
+        fs.readFileSync(
+          new URL('../../cli/package.json', import.meta.url),
+          'utf8',
+        ),
+      ) as { config: { sandboxImageUri: string } };
+      const image = config.sandboxImageUri;
+      expect(image.slice(0, image.lastIndexOf(':'))).toBe(repository);
+      await expect(pull(image, ['manifest unknown'])).rejects.toThrow(
+        'publish=true',
+      );
+    });
+
+    it.each([
+      ['0.22.0', ['Error response from daemon: manifest unk', 'nown\n']],
+      [
+        '0.22.0',
+        [
+          `Error response from daemon: manifest for ${release} not found: manifest unknown: manifest unknown`,
+        ],
+      ],
+      ['0.22.0-rc.1', ['reading manifest 0.22.0-rc.1: MANIFEST_UNKNOWN']],
+      ['0.32.0', ['\x1b[31mmanifest unknown: manifest unknown\x1b[0m\r\n']],
+      ['0.32.0', ['\x1b[31mmanifest unknown\x07\x1b[0m']],
+      ['0.32.0', ['manifest unknown\r\nSee docker pull --help for usage.\n']],
+      ...['0.401.0', '0.403.0', '0.22.0-rc.429', '0.22.0-denied.1'].map(
+        (tag) =>
+          [
+            tag,
+            [
+              `Error response from daemon: Head "https://ghcr.io/v2/qwenlm/qwen-code/manifests/${tag}": unknown: manifest unknown`,
+            ],
+          ] as const,
+      ),
+    ] as const)(
+      'points maintainers to the release workflow for %s',
+      async (version, chunks) => {
+        const image = `${repository}:${version}`;
+        const result = pull(image, chunks);
+        await expect(result).rejects.toBeInstanceOf(FatalSandboxError);
+        for (const detail of [
+          image,
+          'build-and-publish-image.yml',
+          `v${version}`,
+          `version=${version}`,
+          'publish=true',
+        ]) {
+          await expect(result).rejects.toThrow(detail);
+        }
+        expect(spawnMock).toHaveBeenLastCalledWith('docker', ['pull', image], {
+          stdio: 'pipe',
+        });
+      },
+    );
+
+    it.each([
+      ['registry.example.com/qwenlm/qwen-code:0.22.0', 'manifest unknown', 1],
+      [`${repository}:latest`, 'manifest unknown', 1],
+      [`${release}@sha256:${'a'.repeat(64)}`, 'manifest unknown', 1],
+      [release, '', 1],
+      [release, 'Error response from daemon: unexpected failure', 1],
+      [
+        release,
+        'Error response from daemon: manifest unknown\nError response from daemon: failed to register layer: unexpected EOF',
+        1,
+      ],
+      [release, 'failed to register layer: manifest unknown', 1],
+      [
+        release,
+        'WARNING: Error loading config file: permission denied\nError response from daemon: manifest unknown',
+        1,
+      ],
+      [
+        release,
+        'manifest unknown\nSee docker pull --help for usage.\nunexpected EOF',
+        1,
+      ],
+      [release, 'reading manifest 0.22.1: MANIFEST_UNKNOWN', 1],
+      [
+        release,
+        'Error response from daemon: Head "https://ghcr.io/v2/other/image/manifests/0.22.0": unknown: manifest unknown',
+        1,
+      ],
+      [release, 'unauthorized: authentication required', 1],
+      [release, 'denied: access forbidden\nmanifest unknown', 1],
+      [release, 'dial tcp: i/o timeout', 1],
+      [release, 'manifest unknown\nconnection reset by peer', 1],
+      [release, 'manifest unknown\nfailed to fetch anonymous token', 1],
+      [release, 'no matching manifest for linux/arm64', 1],
+      [
+        release,
+        'Error response from daemon: no matching manifest for linux/arm64/v8 in the manifest list entries: manifest unknown',
+        1,
+      ],
+      [release, 'no match for platform in manifest: MANIFEST_UNKNOWN', 1],
+      [release, 'HTTP 403: manifest unknown', 1],
+      [release, 'HTTP/1.1 401: manifest unknown', 1],
+      [release, 'unexpected status code: 429: manifest unknown', 1],
+      [release, 'manifest unknown\nnetwork is unreachable', 1],
+      [release, 'manifest unknown', null],
+      [release, 'manifest unknown', 0],
+    ] as const)(
+      'keeps general advice for %s (%s, exit %s)',
+      async (image, message, code) => {
+        const result = pull(image, [message], code);
+        await expect(result).rejects.toThrow('network connection');
+        await expect(result).rejects.not.toThrow('publish=true');
+      },
+    );
+  });
+
   it('checks image presence with an offline inspect that sees digest references', async () => {
     vi.stubEnv('SANDBOX_SET_UID_GID', 'false');
     vi.spyOn(fs, 'existsSync').mockReturnValue(true);

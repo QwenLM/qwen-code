@@ -14,6 +14,7 @@ import {
   SETTINGS_DIRECTORY_NAME,
 } from '@qwen-code/settings/config/settings.js';
 import { promisify } from 'node:util';
+import { valid } from 'semver';
 import type {
   Config,
   SandboxConfig,
@@ -30,7 +31,10 @@ import {
 import { parseBooleanEnvFlag } from '@qwen-code/qwen-code-core/telemetry/config.js';
 import { BWRAP_MIGRATION_MESSAGE } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import { randomBytes } from 'node:crypto';
-import { writeStderrLine } from './support/utils/stdioHelpers.js';
+import {
+  stripAnsiAndControl,
+  writeStderrLine,
+} from './support/utils/stdioHelpers.js';
 import { parseSandboxImageName } from './support/utils/sandboxImageName.js';
 import { isContainerPathWithinWorkdir } from './support/utils/sandbox-path.js';
 import { parseSandboxMountSpec } from './support/utils/sandboxMounts.js';
@@ -1147,9 +1151,53 @@ async function imageExists(sandbox: string, image: string): Promise<boolean> {
   });
 }
 
+function missingReleaseImageError(
+  image: string,
+  stderr: string,
+): FatalSandboxError | undefined {
+  const repository = 'qwenlm/qwen-code';
+  const prefix = `ghcr.io/${repository}:`;
+  if (!image.startsWith(prefix)) return undefined;
+  const version = image.slice(prefix.length);
+  if (valid(version) !== version) return undefined;
+
+  // A second diagnostic can change the remedy, even when the first
+  // reports a missing manifest. Only the standard help line may follow.
+  const [message, help, extra] = stderr
+    .split(/\r\n?|\n/)
+    .map((line) => stripAnsiAndControl(line).trim())
+    .filter(Boolean);
+  if (
+    !message ||
+    extra ||
+    (help && help !== 'See docker pull --help for usage.')
+  ) {
+    return undefined;
+  }
+
+  // Match the entire reason. Only unwrap references to the requested image.
+  const diagnostic = message.replace(/^Error response from daemon: /i, '');
+  const context = [
+    `reading manifest ${version}: `,
+    `manifest for ${image} not found: `,
+    `Head "https://ghcr.io/v2/${repository}/manifests/${version}": `,
+  ].find((start) => diagnostic.startsWith(start));
+  const reason = diagnostic.slice(context?.length ?? 0);
+  if (
+    !/^(?:(?:manifest unknown|unknown): )?manifest[ _]unknown\.?$/i.test(reason)
+  ) {
+    return undefined;
+  }
+  return new FatalSandboxError(
+    `GHCR reports no manifest for sandbox image '${image}'. ` +
+      `Maintainers can rerun build-and-publish-image.yml for v${version} ` +
+      `or dispatch it from that tag with version=${version} and publish=true.`,
+  );
+}
+
 async function pullImage(sandbox: string, image: string): Promise<boolean> {
   writeStderrLine(`Attempting to pull image ${image} using ${sandbox}...`);
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const args = ['pull', image];
     const pullProcess = spawn(sandbox, args, { stdio: 'pipe' });
 
@@ -1181,11 +1229,16 @@ async function pullImage(sandbox: string, image: string): Promise<boolean> {
         writeStderrLine(
           `Failed to pull image ${image}. '${sandbox} pull ${image}' exited with code ${code}.`,
         );
-        if (stderrData.trim()) {
-          // Details already printed by the stderr listener above
-        }
         cleanup();
-        resolve(false);
+        const error =
+          code === null
+            ? undefined
+            : missingReleaseImageError(image, stderrData);
+        if (error) {
+          reject(error);
+        } else {
+          resolve(false);
+        }
       }
     };
 
