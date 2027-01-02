@@ -1027,23 +1027,47 @@ function packCandidatesWithinBudget(
   omittedContentCount: number;
   json: string;
 } {
-  // Admit full content in strict rank order up to the full prompt budget so
-  // low-ranked tail metadata cannot starve high-priority matches (even when a
-  // top-ranked body exceeds half the budget). Fall back to metadata-only only
-  // when a candidate's full content does not fit in the remaining budget.
-  const included: ScannedMemoryFile[] = [];
-  const contentIncludedIds = new Set<string>();
-  let omittedContentCount = 0;
-  const serialized: Array<{
-    id: string;
-    scope: MemoryScope;
-    type: BridgeAutoMemoryTopic;
-    name: string;
-    description: string;
-    content?: string;
-    contentOmitted?: true;
-  }> = [];
+  type PackedEntry = {
+    candidate: ScannedMemoryFile;
+    meta: {
+      id: string;
+      scope: MemoryScope;
+      type: BridgeAutoMemoryTopic;
+      name: string;
+      description: string;
+      content?: string;
+      contentOmitted?: true;
+    };
+    omittedMeta: {
+      id: string;
+      scope: MemoryScope;
+      type: BridgeAutoMemoryTopic;
+      name: string;
+      description: string;
+      contentOmitted: true;
+    };
+    withContent?: {
+      id: string;
+      scope: MemoryScope;
+      type: BridgeAutoMemoryTopic;
+      name: string;
+      description: string;
+      content: string;
+    };
+    hasFullContent: boolean;
+    extraBytes: number;
+  };
+
+  // Reserve the first half of the budget for full content of top-ranked
+  // candidates, while allowing at most one top-of-scope candidate (index 0 or
+  // 1 after cross-scope interleaving) to exceed the half reserve up to
+  // maxBytes so a single 17-30 KiB exact match is not demoted by tail
+  // metadata, while multiple medium-sized entries stay capped at half the
+  // budget and leave room for tail metadata summaries.
+  const priorityContentBudget = Math.floor(maxBytes / 2);
+  const admitted: PackedEntry[] = [];
   let totalBytes = 2; // '[]'
+  let largePriorityUsed = false;
 
   for (const candidate of candidates) {
     const meta = {
@@ -1053,40 +1077,79 @@ function packCandidatesWithinBudget(
       name: candidate.name,
       description: candidate.description,
     };
-    const commaBytes = serialized.length > 0 ? 1 : 0;
+    const omittedMeta = { ...meta, contentOmitted: true as const };
+    const commaBytes = admitted.length > 0 ? 1 : 0;
 
     if (!candidate.content) {
       const metaBytes = Buffer.byteLength(JSON.stringify(meta), 'utf8');
       if (totalBytes + commaBytes + metaBytes > maxBytes) continue;
-      included.push(candidate);
-      contentIncludedIds.add(candidate.id);
-      serialized.push(meta);
+      admitted.push({
+        candidate,
+        meta,
+        omittedMeta,
+        hasFullContent: true,
+        extraBytes: 0,
+      });
       totalBytes += commaBytes + metaBytes;
       continue;
     }
 
     const withContent = { ...meta, content: candidate.content };
     const fullBytes = Buffer.byteLength(JSON.stringify(withContent), 'utf8');
-    if (totalBytes + commaBytes + fullBytes <= maxBytes) {
-      included.push(candidate);
-      contentIncludedIds.add(candidate.id);
-      serialized.push(withContent);
-      totalBytes += commaBytes + fullBytes;
-      continue;
-    }
-
-    const omittedMeta = { ...meta, contentOmitted: true as const };
     const omittedBytes = Buffer.byteLength(JSON.stringify(omittedMeta), 'utf8');
-    if (totalBytes + commaBytes + omittedBytes <= maxBytes) {
-      included.push(candidate);
-      omittedContentCount++;
-      serialized.push(omittedMeta);
+
+    const projectedFullBytes = totalBytes + commaBytes + fullBytes;
+    const fitsHalfBudget = projectedFullBytes <= priorityContentBudget;
+    const fitsSingleTopOverride =
+      !fitsHalfBudget &&
+      !largePriorityUsed &&
+      admitted.length < FORGET_SCOPES.length &&
+      projectedFullBytes <= maxBytes;
+    if (fitsHalfBudget || fitsSingleTopOverride) {
+      admitted.push({
+        candidate,
+        meta,
+        omittedMeta,
+        withContent,
+        hasFullContent: true,
+        extraBytes: 0,
+      });
+      totalBytes = projectedFullBytes;
+      if (fitsSingleTopOverride) {
+        largePriorityUsed = true;
+      }
+    } else if (totalBytes + commaBytes + omittedBytes <= maxBytes) {
+      admitted.push({
+        candidate,
+        meta,
+        omittedMeta,
+        withContent,
+        hasFullContent: false,
+        extraBytes: fullBytes - omittedBytes,
+      });
       totalBytes += commaBytes + omittedBytes;
     }
   }
 
+  let remainingBytes = maxBytes - totalBytes;
+  const contentIncludedIds = new Set<string>();
+  let omittedContentCount = 0;
+  const serialized = admitted.map((entry) => {
+    if (entry.hasFullContent) {
+      contentIncludedIds.add(entry.candidate.id);
+      return entry.withContent ?? entry.meta;
+    }
+    if (entry.withContent && entry.extraBytes <= remainingBytes) {
+      remainingBytes -= entry.extraBytes;
+      contentIncludedIds.add(entry.candidate.id);
+      return entry.withContent;
+    }
+    omittedContentCount++;
+    return entry.omittedMeta;
+  });
+
   return {
-    included,
+    included: admitted.map((entry) => entry.candidate),
     contentIncludedIds,
     omittedContentCount,
     json: JSON.stringify(serialized),

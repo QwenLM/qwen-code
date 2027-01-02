@@ -857,4 +857,48 @@ describe('workspace memory edge cases', () => {
       hardErrSpy.mockRestore();
     }
   });
+
+  it('caps multiple medium memories at the 16 KiB half-budget so tail metadata remains visible', async () => {
+    await fs.mkdir(projectMem, { recursive: true });
+    const mediumBody =
+      'Medium memory detail for rollout policy checks. '.repeat(85); // ~4 KiB each
+    await Promise.all([
+      ...Array.from({ length: 12 }, (_, i) =>
+        fs.writeFile(
+          path.join(projectMem, `med-${String(i).padStart(2, '0')}.md`),
+          `---\nname: med-${i}\ndescription: Rollout policy ${i}\nmetadata:\n  type: project\n---\n\n${mediumBody}\n`,
+          'utf8',
+        ),
+      ),
+      ...Array.from({ length: 20 }, (_, i) =>
+        fs.writeFile(
+          path.join(projectMem, `tail-${String(i).padStart(2, '0')}.md`),
+          `---\nname: tail-${i}\ndescription: Tail note ${i}\nmetadata:\n  type: project\n---\n\nShort tail ${i}.\n`,
+          'utf8',
+        ),
+      ),
+    ]);
+
+    let capturedPrompt = '';
+    const api = setup(async (req) => {
+      capturedPrompt = req.prompt;
+      return JSON.stringify({ ids: [] });
+    });
+
+    await api.forget({
+      cwd: workspace,
+      query: 'rollout policy',
+      scope: 'project',
+    });
+
+    // At most ~4 medium (~4 KiB) bodies fit in the 16 KiB half-budget;
+    // remaining medium entries degrade to contentOmitted so all 20 tail entries
+    // stay visible as metadata within the 32 KiB cap.
+    expect(capturedPrompt).toContain('"contentOmitted":true');
+    for (let i = 0; i < 20; i++) {
+      expect(capturedPrompt).toContain(
+        `"id":"project/tail-${String(i).padStart(2, '0')}.md"`,
+      );
+    }
+  });
 });

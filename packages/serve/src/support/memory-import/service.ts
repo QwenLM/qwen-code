@@ -477,9 +477,9 @@ function selectImportContext(
     };
   });
   // Strong matches are required full evidence (fail closed above 32 KiB).
-  // Soft description-fallback matches get full content when space permits and
-  // otherwise degrade to indexOnly metadata so large native memory stores stay
-  // importable. Remaining entries are admitted as indexOnly while budget holds.
+  // Reserve indexOnly metadata slots for all non-strong entries first so soft
+  // full-body upgrades never evict other existing memories from the context,
+  // then upgrade soft matches in order using any remaining budget.
   const context: MemoryImportModelInput['existing'] = [];
   let bytes = 2;
   const tryAdmit = (entry: {
@@ -502,18 +502,41 @@ function selectImportContext(
         'Relevant existing evidence exceeds the 32 KiB import context budget. Select a narrower source group or consolidate existing memory before retrying. No model call was made.',
       );
   }
-  const degradedSoft: typeof index = [];
-  for (const item of index.filter((entry) => entry.tier === 'soft')) {
-    if (
-      !tryAdmit({ ref: item.ref, content: item.fullContent, indexOnly: false })
-    )
-      degradedSoft.push(item);
-  }
+  const softSlots: Array<{
+    contextIndex: number;
+    fullEntry: { ref: string; content: string; indexOnly: false };
+    metaSize: number;
+  }> = [];
   for (const item of [
-    ...degradedSoft,
+    ...index.filter((entry) => entry.tier === 'soft'),
     ...index.filter((entry) => entry.tier === 'index'),
   ]) {
-    tryAdmit({ ref: item.ref, content: item.metadata, indexOnly: true });
+    const metaEntry = {
+      ref: item.ref,
+      content: item.metadata,
+      indexOnly: true,
+    };
+    const metaSize = Buffer.byteLength(JSON.stringify(metaEntry));
+    if (!tryAdmit(metaEntry)) continue;
+    if (item.tier === 'soft') {
+      softSlots.push({
+        contextIndex: context.length - 1,
+        fullEntry: {
+          ref: item.ref,
+          content: item.fullContent,
+          indexOnly: false,
+        },
+        metaSize,
+      });
+    }
+  }
+  for (const slot of softSlots) {
+    const extraBytes =
+      Buffer.byteLength(JSON.stringify(slot.fullEntry)) - slot.metaSize;
+    if (bytes + extraBytes <= MEMORY_IMPORT_BUDGET.contextBytes) {
+      context[slot.contextIndex] = slot.fullEntry;
+      bytes += extraBytes;
+    }
   }
   return context;
 }

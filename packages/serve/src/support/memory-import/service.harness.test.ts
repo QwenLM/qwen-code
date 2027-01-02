@@ -351,19 +351,26 @@ describe('MemoryImportService with harness layout target', () => {
         `${seededLines.join('\n')}\n`,
         'utf8',
       );
-      // Seed 26 large native memories whose short descriptions share non-contiguous
-      // words with the source (>32 KiB total): soft description matches must
-      // degrade to indexOnly instead of failing with ImportContextError.
+      // Seed 26 large soft-matched + 14 unrelated native memories (40 total,
+      // >32 KiB combined): all 40 must stay visible via indexOnly metadata while
+      // remaining budget upgrades soft matches to full content (F1).
       const largeBody = 'Details about workspace build pipeline. '.repeat(45);
-      await Promise.all(
-        Array.from({ length: 26 }, (_, i) =>
+      await Promise.all([
+        ...Array.from({ length: 26 }, (_, i) =>
           fs.writeFile(
             path.join(userMemoryDir, `native-${i}.md`),
             `---\nname: native-${i}\ndescription: Notes pnpm tooling ${i}\nmetadata:\n  type: user\n---\n\n${largeBody}#${i}\n`,
             'utf8',
           ),
         ),
-      );
+        ...Array.from({ length: 14 }, (_, i) =>
+          fs.writeFile(
+            path.join(userMemoryDir, `other-${i}.md`),
+            `---\nname: other-${i}\ndescription: Unrelated archive ${i}\nmetadata:\n  type: user\n---\n\n${largeBody}other-${i}\n`,
+            'utf8',
+          ),
+        ),
+      ]);
 
       const source = {
         version: 1,
@@ -387,11 +394,13 @@ describe('MemoryImportService with harness layout target', () => {
 
       let sawFullSoft = false;
       let sawDegradedSoft = false;
+      let visibleCount = 0;
       const svc = new MemoryImportService({
         projectRoot: projectDir,
         target: harnessTarget(),
         assertActive: () => {},
         propose: vi.fn(async (input: MemoryImportModelInput) => {
+          visibleCount = input.existing.length;
           sawFullSoft = input.existing.some(
             (e) => e.ref.startsWith('user:native-') && e.indexOnly === false,
           );
@@ -416,6 +425,7 @@ describe('MemoryImportService with harness layout target', () => {
       );
       const done = await svc.idle(task.id);
       expect(done.status).toBe('completed');
+      expect(visibleCount).toBe(40);
       expect(sawFullSoft).toBe(true);
       expect(sawDegradedSoft).toBe(true);
 
