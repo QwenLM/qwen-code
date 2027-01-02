@@ -9510,15 +9510,17 @@ export class CoreToolScheduler {
     ) as WaitingToolCall[];
 
     for (const pendingTool of pendingTools) {
+      const cancelIfAborted = () =>
+        this.cancelPreExecutionIfAborted(pendingTool.request.callId, signal);
       let pendingReview: AutoApprovalReview | undefined;
       try {
         if (!isActive()) return;
-        if (!this.toolCalls.includes(pendingTool)) continue;
-        if (
-          this.cancelPreExecutionIfAborted(pendingTool.request.callId, signal)
-        ) {
+        if (!this.toolCalls.includes(pendingTool) || cancelIfAborted())
           continue;
-        }
+        const approvalModeRevision = this.config.getApprovalModeRevision?.();
+        const isCurrentPendingCall = () =>
+          this.toolCalls.includes(pendingTool) &&
+          this.config.getApprovalModeRevision?.() === approvalModeRevision;
         // Re-run L3→L4 to see if the tool can now be auto-approved
         const toolParams = pendingTool.invocation.params as Record<
           string,
@@ -9536,12 +9538,7 @@ export class CoreToolScheduler {
             ),
         );
         if (!isActive()) return;
-        if (!this.toolCalls.includes(pendingTool)) continue;
-        if (
-          this.cancelPreExecutionIfAborted(pendingTool.request.callId, signal)
-        ) {
-          continue;
-        }
+        if (!isCurrentPendingCall() || cancelIfAborted()) continue;
         const {
           finalPermission,
           pmExplicitAllow,
@@ -9572,34 +9569,22 @@ export class CoreToolScheduler {
             pmExplicitAllow,
           ));
         if (!isActive()) return;
-        if (!this.toolCalls.includes(pendingTool)) continue;
-        if (
-          this.cancelPreExecutionIfAborted(pendingTool.request.callId, signal)
-        ) {
-          continue;
-        }
+        if (!isCurrentPendingCall() || cancelIfAborted()) continue;
 
         if (forceAutoReviewForAllow) {
           debugLogger.info(
             `Auto mode: pending L4 allow requires AUTO review for ${pendingTool.request.name}`,
           );
-          const approvalModeRevision = this.config.getApprovalModeRevision();
           const { actionFingerprint, denialState, decision, review } =
             await this.evaluateCallInAutoMode(pendingTool, flowResult, signal);
           pendingReview = review;
           // Concurrent sibling approvals or a mode reset can change the review state while waiting.
           const isCurrentReview = () =>
-            this.toolCalls.includes(pendingTool) &&
+            isCurrentPendingCall() &&
             this.autoReviews.isCurrent(pendingTool.request, review) &&
-            !isStalePlanRead(this.config, flowResult) &&
-            this.config.getApprovalModeRevision() === approvalModeRevision;
+            !isStalePlanRead(this.config, flowResult);
           if (!isActive()) return;
-          if (!isCurrentReview()) continue;
-          if (
-            this.cancelPreExecutionIfAborted(pendingTool.request.callId, signal)
-          ) {
-            continue;
-          }
+          if (!isCurrentReview() || cancelIfAborted()) continue;
 
           const resolved = resolveAutoModeDecision(
             decision,
@@ -9632,12 +9617,7 @@ export class CoreToolScheduler {
               ),
           );
           if (!isActive()) return;
-          if (!isCurrentReview()) continue;
-          if (
-            this.cancelPreExecutionIfAborted(pendingTool.request.callId, signal)
-          ) {
-            continue;
-          }
+          if (!isCurrentReview() || cancelIfAborted()) continue;
           if (resolved.denialState !== undefined) {
             this.config.setAutoModeDenialState(resolved.denialState);
           }
@@ -9759,12 +9739,8 @@ export class CoreToolScheduler {
         }
       } catch (error) {
         if (!isActive()) return;
-        if (!this.toolCalls.includes(pendingTool)) continue;
-        if (
-          this.cancelPreExecutionIfAborted(pendingTool.request.callId, signal)
-        ) {
+        if (!this.toolCalls.includes(pendingTool) || cancelIfAborted())
           continue;
-        }
         debugLogger.error(
           `Error checking confirmation for tool ${pendingTool.request.callId}:`,
           error,

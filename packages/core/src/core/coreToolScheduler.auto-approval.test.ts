@@ -527,7 +527,7 @@ describe('CoreToolScheduler AUTO approval snapshots', () => {
     const signal = new AbortController().signal;
     const recheck = (sibling: string) =>
       scheduler.autoApproveCompatiblePendingTools(signal, sibling, () => true);
-    return { ...harness, recheck };
+    return { ...harness, recheck, invocation };
   }
 
   it.each(['older', 'newer'])(
@@ -622,6 +622,28 @@ describe('CoreToolScheduler AUTO approval snapshots', () => {
       status: 'error',
       autoApproval: blocked?.autoApproval,
     });
+  });
+
+  it('stops a pending recheck if Auto is disabled while deciding whether to classify', async () => {
+    const { recheck, config, invocation, onToolCallsUpdate } =
+      pendingHarness('npm test');
+    const mode = vi.spyOn(config, 'getApprovalMode');
+    const revision = vi.spyOn(config, 'getApprovalModeRevision');
+    invocation.requiresAutoReviewOnAllow = () => {
+      queueMicrotask(() => {
+        mode.mockReturnValue(ApprovalMode.DEFAULT);
+        revision.mockReturnValue(1);
+      });
+      return true;
+    };
+    runSideQueryMock.mockResolvedValueOnce({ shouldBlock: false });
+
+    await recheck('sibling');
+
+    expect(config.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
+    expect(runSideQueryMock).not.toHaveBeenCalled();
+    expect(config.setAutoModeDenialState).not.toHaveBeenCalled();
+    expect(onToolCallsUpdate).not.toHaveBeenCalled();
   });
 
   it('leaves a mode reset intact when the approval mode changes during the denial hook', async () => {
