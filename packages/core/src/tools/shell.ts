@@ -4497,9 +4497,17 @@ export class ShellToolInvocation extends BaseToolInvocation<
         const budget = Math.min(4000, bodyBudgetChars);
         if (codeModeOutput.length > budget) {
           const head = Math.floor(budget / 5);
+          let headEnd = head;
+          let tailStart = codeModeOutput.length - (budget - head);
+          // A cut is made in UTF-16 units and can land inside a surrogate
+          // pair: back off one unit then, so no half of a character sits at
+          // the seam of the kept head and tail.
+          const lastHeadUnit = codeModeOutput.charCodeAt(headEnd - 1);
+          if (lastHeadUnit >= 0xd800 && lastHeadUnit <= 0xdbff) headEnd--;
+          const firstTailUnit = codeModeOutput.charCodeAt(tailStart);
+          if (firstTailUnit >= 0xdc00 && firstTailUnit <= 0xdfff) tailStart++;
           codeModeOutput =
-            codeModeOutput.slice(0, head) +
-            codeModeOutput.slice(-(budget - head));
+            codeModeOutput.slice(0, headEnd) + codeModeOutput.slice(tailStart);
         }
         if (!truncatedResult.outputFile)
           truncationNotice = truncatedResult.content;
