@@ -39,6 +39,9 @@ import {
   normalizeMcpToolName,
 } from '../utils/tool-name-utils.js';
 import { ToolMode } from './code-mode.js';
+import { SessionMcpView } from './session-mcp-view.js';
+import { PromptRegistry } from '../prompts/prompt-registry.js';
+import { ResourceRegistry } from '../resources/resource-registry.js';
 
 vi.mock('node:fs');
 
@@ -1283,6 +1286,91 @@ describe('ToolRegistry', () => {
       register(registry, deferred('deferred'), cronList());
 
       expect(registry.getDeferredToolSummary()).toEqual([]);
+    });
+
+    it('counts MCP tool changes but not built-in ones (#17832)', () => {
+      const version = () => toolRegistry.getMcpToolsVersion();
+      const start = version();
+
+      toolRegistry.registerTool(new MockTool({ name: 'builtin' }));
+      toolRegistry.unregisterTool('builtin');
+      toolRegistry.removeMcpToolsByServer('nobody');
+      // An App-only tool is never declared to the model.
+      toolRegistry.registerTool(appTool('tableau', 'token', ['app']));
+      toolRegistry.removeMcpToolsByServer('tableau');
+      expect(version()).toBe(start);
+
+      const first = mcp('slack', 'send_message');
+      toolRegistry.registerTool(first);
+      expect(version()).toBeGreaterThan(start);
+      let seen = version();
+      toolRegistry.registerTool(mcp('slack', 'list_channels'));
+      expect(version()).toBeGreaterThan(seen);
+
+      seen = version();
+      toolRegistry.unregisterTool(first.name);
+      expect(version()).toBeGreaterThan(seen);
+
+      seen = version();
+      toolRegistry.removeMcpToolsByServer('slack');
+      expect(version()).toBeGreaterThan(seen);
+
+      seen = version();
+      toolRegistry.registerTool(mcp('slack', 'send_message'));
+      toolRegistry.registerTool(new MockTool({ name: first.name }));
+      expect(version()).toBeGreaterThan(seen + 1);
+    });
+
+    it('counts MCP tools a pooled session view applies or refreshes (#17832)', () => {
+      const view = new SessionMcpView(
+        toolRegistry,
+        new PromptRegistry(),
+        new ResourceRegistry(),
+        'session',
+        'slack',
+        {},
+      );
+      const version = () => toolRegistry.getMcpToolsVersion();
+      let seen = version();
+      view.applyTools([appTool('slack', 'token', ['app'])]);
+      expect(version()).toBe(seen);
+
+      view.applyTools([mcp('slack', 'send_message')]);
+      expect(version()).toBeGreaterThan(seen);
+
+      seen = version();
+      view.refreshTools([mcp('slack', 'list_channels')]);
+      expect(toolRegistry.getTool('mcp__slack__list_channels')).toBeDefined();
+      expect(version()).toBeGreaterThan(seen);
+
+      seen = version();
+      view.applyTools([]);
+      expect(version()).toBeGreaterThan(seen);
+    });
+
+    it('counts MCP tools copied in or cleared by rediscovery (#17832)', async () => {
+      vi.spyOn(
+        McpClientManager.prototype,
+        'discoverAllMcpTools',
+      ).mockResolvedValue();
+      const source = new ToolRegistry(config);
+      const command = new DiscoveredTool(config, 'command', 'A command', {});
+      source.registerTool(command);
+      let seen = toolRegistry.getMcpToolsVersion();
+      toolRegistry.copyDiscoveredToolsFrom(source);
+      expect(toolRegistry.getTool(command.name)).toBe(command);
+      expect(toolRegistry.getMcpToolsVersion()).toBe(seen);
+      await toolRegistry.discoverMcpTools();
+      expect(toolRegistry.getMcpToolsVersion()).toBe(seen);
+
+      source.registerTool(mcp('slack', 'send_message'));
+      toolRegistry.copyDiscoveredToolsFrom(source);
+      expect(toolRegistry.getMcpToolsVersion()).toBeGreaterThan(seen);
+
+      seen = toolRegistry.getMcpToolsVersion();
+      await toolRegistry.discoverMcpTools();
+      expect(toolRegistry.getTool('mcp__slack__send_message')).toBeUndefined();
+      expect(toolRegistry.getMcpToolsVersion()).toBeGreaterThan(seen);
     });
 
     it('removeMcpToolsByServer also drops revealedDeferred entries', async () => {

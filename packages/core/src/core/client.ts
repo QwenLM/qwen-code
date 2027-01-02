@@ -876,6 +876,9 @@ export class LlmClient {
   private eagerlyRevealedMcpToolNames = new Set<string>();
   private pendingAddedMcpTools = new Map<string, DeferredToolSummary>();
   private pendingRemovedMcpToolNames = new Set<string>();
+  // The registry's MCP tool version the chat reflects. Not every caller that
+  // changes MCP tools refreshes the chat (#17832), so each new turn checks it.
+  private syncedMcpToolsVersion: number | undefined;
   private readonly imageReminder = new ImageGenerationReminder();
   private readonly videoReminder = new ImageGenerationReminder(
     ToolNames.VIDEO_GEN,
@@ -1775,6 +1778,8 @@ export class LlmClient {
   private async refreshSessionTools(skipHistoryReveal = false): Promise<void> {
     const toolRegistry = this.config.getToolRegistry();
     await toolRegistry.warmAll();
+    // No awaits below, so the declared tools match the registry at this version.
+    const mcpToolsVersion = toolRegistry.getMcpToolsVersion?.();
     const codeModeOnly = this.config.getToolMode?.() === ToolMode.CodeModeOnly;
     const deferredSummary = toolRegistry.getDeferredToolSummary();
     // Progressive MCP discovery registers tools after a resumed chat has
@@ -1796,6 +1801,7 @@ export class LlmClient {
     this.toolsInitialized = true;
     this.config.refreshWorkflowMode();
     this.queueAddedMcpToolsReminder(deferredTools ?? []);
+    this.syncedMcpToolsVersion = mcpToolsVersion;
     this.queueMcpServerInstructionsReminder(
       toolRegistry.getMcpServerInstructions(),
     );
@@ -5419,11 +5425,36 @@ export class LlmClient {
           );
       }
 
-      if (
-        !hasPendingToolCall &&
-        (messageType === SendMessageType.UserQuery ||
-          messageType === SendMessageType.Cron)
-      ) {
+      const isUserOrCron =
+        messageType === SendMessageType.UserQuery ||
+        messageType === SendMessageType.Cron;
+      // Refresh declarations before draining reminders. Even a retry or a
+      // turn with a pending tool call can update the schema: setTools queues
+      // reminders without inserting anything between a call and its response.
+      // Mid-turn sends (tool results, steering) keep the turn's tools.
+      if (startsInteraction && !options?.isConcurrentSideQuery) {
+        const mcpToolsVersion = this.config
+          .getToolRegistry?.()
+          ?.getMcpToolsVersion?.();
+        if (
+          mcpToolsVersion !== undefined &&
+          mcpToolsVersion !== this.syncedMcpToolsVersion
+        ) {
+          try {
+            await this.setTools();
+          } catch (error) {
+            debugLogger.warn('setTools before the turn failed', error);
+          }
+        }
+      }
+
+      const canDrainReminders =
+        !hasPendingToolCall && !options?.isConcurrentSideQuery;
+      // MCP reminders go out on every kind of turn that refreshes the tools
+      // above, so the model hears about a change on the turn that picks it up.
+      // The other reminders don't depend on that refresh and stay on user and
+      // cron turns.
+      if (canDrainReminders && startsInteraction) {
         try {
           this.drainPendingMcpServerInstructionsReminder();
         } catch (error) {
@@ -5437,6 +5468,8 @@ export class LlmClient {
         } catch (error) {
           debugLogger.warn('drainPendingAddedMcpToolsReminder failed', error);
         }
+      }
+      if (canDrainReminders && isUserOrCron) {
         this.imageReminder.drain(this.config, this.getChat());
         this.videoReminder.drain(this.config, this.getChat());
         try {
