@@ -32,6 +32,7 @@ import {
   type DaemonSessionShellTaskStatus,
 } from '@qwen-code/sdk/daemon';
 import type { WebShellApi } from './App';
+import { TOAST_REQUEST_EVENT } from './components/ToastHost';
 
 import type { Message } from './adapters/types';
 
@@ -8405,8 +8406,33 @@ describe('task activity key', () => {
     expect(fullscreenOverlay?.getAttribute('aria-label')).toBe('Right panel');
     // Chat-only interaction is gated while the surface covers the chat.
     expect(testState.latestChatEditorProps?.disabled).toBe(true);
-    // Panel toasts elevate alongside the surface.
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent(TOAST_REQUEST_EVENT, {
+          detail: { tone: 'error', message: 'fullscreen panel toast' },
+        }),
+      );
+      await Promise.resolve();
+    });
+    // Generic panel toasts stay on the elevated app host above the surface
+    // and any modal, not in the panel banner flow.
     expect(testState.latestToastHostElevated).toBe(true);
+    expect(testState.latestToastHostToasts).toContainEqual(
+      expect.objectContaining({ message: 'fullscreen panel toast' }),
+    );
+    const appToastHost = testState.toastHosts.find((host) =>
+      host.toasts.some((toast) => toast.message === 'fullscreen panel toast'),
+    );
+    expect(appToastHost?.className).toContain('sideTaskToastBelowPanelHeader');
+    expect(
+      testState.toastHosts
+        .filter((host) => host.className?.includes('sideTaskToastInFlow'))
+        .some((host) =>
+          host.toasts.some(
+            (toast) => toast.message === 'fullscreen panel toast',
+          ),
+        ),
+    ).toBe(false);
     // The covered shells must drop out of layout, tab order, and AT while the
     // opaque surface is up — keyboard/AT reaching them behind the overlay is
     // exactly what the hiding prevents.

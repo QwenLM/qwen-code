@@ -233,6 +233,7 @@ export function RightPanelShell({
           : undefined
       }
       aria-label={t('common.rightPanel')}
+      data-web-shell-right-panel=""
     >
       {resizeHandle}
       <div className={styles.header}>

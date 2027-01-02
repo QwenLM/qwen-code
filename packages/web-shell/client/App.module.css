@@ -220,6 +220,57 @@
   display: contents;
 }
 
+/* Keep panel toasts clear of the right panel's header controls. */
+.sideTaskToastBelowAppHeader[data-web-shell-toast-host] {
+  top: calc(
+    env(safe-area-inset-top, 0px) +
+      var(--web-shell-desktop-titlebar-height, 0px) + 60px
+  );
+  inset-inline-end: calc(
+    var(--side-task-toast-inline-end, 12px) + env(safe-area-inset-right, 0px)
+  );
+  width: min(
+    420px,
+    calc(
+      100% - var(--side-task-toast-inline-end, 12px) -
+        env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 12px
+    )
+  );
+}
+
+.sideTaskToastBelowAppHeader[data-web-shell-toast-host]:dir(rtl) {
+  inset-inline-end: calc(
+    var(--side-task-toast-inline-end, 12px) + env(safe-area-inset-left, 0px)
+  );
+}
+
+.sideTaskToastInFlow[data-web-shell-toast-host] {
+  position: relative;
+  top: auto;
+  inset-inline-end: auto;
+  width: auto;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  padding: 8px 12px 0;
+  z-index: auto;
+}
+
+.sideTaskToastBelowPanelHeader[data-web-shell-toast-host] {
+  top: calc(env(safe-area-inset-top, 0px) + 60px);
+  inset-inline-end: calc(12px + env(safe-area-inset-right, 0px));
+  width: min(
+    420px,
+    calc(
+      100% - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) -
+        24px
+    )
+  );
+}
+
+.sideTaskToastBelowPanelHeader[data-web-shell-toast-host]:dir(rtl) {
+  inset-inline-end: calc(12px + env(safe-area-inset-left, 0px));
+}
+
 .artifactPanelFullscreen {
   position: fixed;
   inset: env(safe-area-inset-top) env(safe-area-inset-right)

@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../i18n';
 import { useWebShellPortalRoot } from '../portalRoot';
@@ -67,6 +74,7 @@ export interface WebShellToast {
   message: string;
   /** Epoch ms when the toast auto-dismisses; survives host remounts. */
   dismissAt: number;
+  onOpen?: () => void;
 }
 
 /**
@@ -106,21 +114,152 @@ interface ToastHostProps {
   onDismiss: (id: string) => void;
   /** Paint above dialog-backdrop-tier surfaces (fullscreen artifact panel). */
   elevated?: boolean;
+  className?: string;
+  style?: CSSProperties;
+}
+
+function deepestActiveElement(): Element | null {
+  let active: Element | null = document.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
+
+const SHELL_ROOT_SELECTOR =
+  '[data-web-shell-root], [data-web-shell-portal-root]';
+
+function focusIfConnected(target: HTMLElement | null): boolean {
+  if (!target?.isConnected) return false;
+  target.focus();
+  return (
+    document.activeElement === target || target.contains(deepestActiveElement())
+  );
+}
+
+function focusPanelFallback(scope: ParentNode | null): void {
+  if (!scope) return;
+  if (scope instanceof Element && !scope.isConnected) return;
+  const surface =
+    scope.querySelector<HTMLElement>('[role="dialog"][tabindex="-1"]') ??
+    scope.querySelector<HTMLElement>('[data-slot="drawer-content"]');
+  if (focusIfConnected(surface)) return;
+  const panel =
+    scope.querySelector<HTMLElement>('aside[data-web-shell-right-panel]') ??
+    (scope instanceof Document
+      ? scope.querySelector<HTMLElement>('aside')
+      : null);
+  if (!panel || !panel.isConnected) return;
+  const target =
+    panel.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ??
+    panel.querySelector<HTMLElement>(
+      '[role="tab"], button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled])',
+    );
+  focusIfConnected(target);
+}
+
+function restoreToastFocus(
+  scope: ParentNode | null,
+  focused: { element: Element; toastId: string },
+  toasts: readonly WebShellToast[],
+): void {
+  if (focused.element.isConnected) return;
+  if (toasts.some((toast) => toast.id === focused.toastId)) return;
+  const active = deepestActiveElement();
+  if (
+    active &&
+    active !== document.body &&
+    active !== document.documentElement
+  ) {
+    return;
+  }
+  focusPanelFallback(scope);
 }
 
 export function ToastHost({
   toasts,
   onDismiss,
   elevated = false,
+  className,
+  style,
 }: ToastHostProps) {
   const portalRoot = useWebShellPortalRoot();
+  const scopeRef = useRef<ParentNode | null>(null);
+  const focusedRef = useRef<{ element: Element; toastId: string } | null>(null);
+  const setHostRef = useCallback((node: HTMLDivElement | null) => {
+    if (!node) {
+      if (
+        scopeRef.current instanceof Element &&
+        !scopeRef.current.isConnected
+      ) {
+        scopeRef.current = null;
+      }
+      return;
+    }
+    scopeRef.current =
+      node.closest<HTMLElement>(SHELL_ROOT_SELECTOR) ?? node.ownerDocument;
+  }, []);
+  useLayoutEffect(() => {
+    const focused = focusedRef.current;
+    if (!focused) return;
+    if (focused.element.isConnected) return;
+    focusedRef.current = null;
+    restoreToastFocus(scopeRef.current, focused, toasts);
+  }, [toasts]);
+  useLayoutEffect(
+    () => () => {
+      const focused = focusedRef.current;
+      if (!focused) return;
+      const scope = scopeRef.current;
+      queueMicrotask(() => {
+        if (scope instanceof Element && !scope.isConnected) return;
+        const active = deepestActiveElement();
+        if (
+          active &&
+          active !== document.body &&
+          active !== document.documentElement
+        ) {
+          return;
+        }
+        focusPanelFallback(scope);
+      });
+    },
+    [],
+  );
   if (toasts.length === 0) return null;
   const host = (
     <div
-      className={`${styles.host} ${elevated ? styles.hostElevated : ''}`}
+      ref={setHostRef}
+      className={`${styles.host} ${elevated ? styles.hostElevated : ''} ${className ?? ''}`.trim()}
+      style={style}
       role="status"
       aria-live="polite"
       data-web-shell-toast-host
+      onFocus={(event) => {
+        const element = event.target;
+        if (!(element instanceof Element)) return;
+        const toastId = element
+          .closest('[data-web-shell-toast]')
+          ?.getAttribute('data-toast-id');
+        focusedRef.current = toastId ? { element, toastId } : null;
+      }}
+      onBlur={(event) => {
+        const next = event.relatedTarget;
+        if (next instanceof Node) {
+          if (!event.currentTarget.contains(next)) focusedRef.current = null;
+          return;
+        }
+        const element = event.target;
+        if (!(element instanceof Element)) {
+          focusedRef.current = null;
+          return;
+        }
+        queueMicrotask(() => {
+          if (focusedRef.current?.element === element && element.isConnected) {
+            focusedRef.current = null;
+          }
+        });
+      }}
     >
       {toasts.map((toast) => (
         <ToastItem key={toast.id} toast={toast} onDismiss={onDismiss} />
@@ -157,9 +296,23 @@ function ToastItem({
     <div
       className={`${styles.toast} ${styles[toast.tone]}`}
       data-web-shell-toast
+      data-toast-id={toast.id}
       data-tone={toast.tone}
     >
-      <div className={styles.message}>{toast.message}</div>
+      {toast.onOpen ? (
+        <button
+          type="button"
+          className={`${styles.message} ${styles.action}`}
+          onClick={() => {
+            onDismiss(toast.id);
+            toast.onOpen?.();
+          }}
+        >
+          {toast.message} · {t('common.open')}
+        </button>
+      ) : (
+        <div className={styles.message}>{toast.message}</div>
+      )}
       <button
         type="button"
         className={styles.close}
