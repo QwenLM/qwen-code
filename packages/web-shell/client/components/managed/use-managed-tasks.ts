@@ -12,6 +12,10 @@ export function isManagedTaskTerminal(task: ManagedTask): boolean {
   return isTerminalTaskStatus(task.state);
 }
 
+function withoutDelivery(task: ManagedTask): ManagedTask {
+  return task.deliverySha ? { ...task, deliverySha: undefined } : task;
+}
+
 function retainTerminalTask(
   previous: ManagedTask | undefined,
   task: ManagedTask,
@@ -19,7 +23,7 @@ function retainTerminalTask(
   return previous &&
     isManagedTaskTerminal(previous) &&
     !isManagedTaskTerminal(task)
-    ? previous
+    ? withoutDelivery(previous)
     : task;
 }
 
@@ -114,6 +118,18 @@ export function useManagedTasks(
           value.owner === owner ? { ...value, ...patch } : value,
         );
     };
+    const transientFailure = (error: unknown) => {
+      if (current())
+        setState((value) =>
+          value.owner === owner
+            ? {
+                ...value,
+                error,
+                task: value.task && withoutDelivery(value.task),
+              }
+            : value,
+        );
+    };
     // The next poll can run before React commits a revocation or event checkpoint.
     const initial = stateRef.current;
     let selection = initial.owner === owner ? initial.selectedId : undefined;
@@ -145,7 +161,7 @@ export function useManagedTasks(
             known.sessionId !== sessionId
           )
             throw error;
-          update({ error });
+          transientFailure(error);
         }
         if (page && restoring && current()) {
           // A saved ID is only a hint until the source page confirms it.
@@ -156,17 +172,28 @@ export function useManagedTasks(
         }
         const selectedId = selection;
         if (page && current()) {
-          const settled = page.data.find(
+          const rows = page.data.map(withoutDelivery);
+          const settled = rows.find(
             (row) => row.taskId === selectedId && isManagedTaskTerminal(row),
           );
           setState((value) =>
             value.owner === owner
               ? {
                   ...value,
-                  task: settled ?? value.task,
+                  task:
+                    settled &&
+                    value.task?.deliverySha &&
+                    settled.taskId === value.task.taskId &&
+                    settled.state === value.task.state &&
+                    settled.targetWorkspaceId ===
+                      value.task.targetWorkspaceId &&
+                    settled.targetSessionId === value.task.targetSessionId &&
+                    settled.targetTurnId === value.task.targetTurnId
+                      ? value.task
+                      : (settled ?? value.task),
                   page: {
                     ...page,
-                    data: page.data.map((task) =>
+                    data: rows.map((task) =>
                       retainTerminalTask(
                         value.task?.taskId === task.taskId
                           ? value.task
@@ -201,7 +228,7 @@ export function useManagedTasks(
                       ...value.page,
                       data: value.page.data.map((row) =>
                         row.taskId === task.taskId
-                          ? retainTerminalTask(row, task)
+                          ? retainTerminalTask(row, withoutDelivery(task))
                           : row,
                       ),
                     },
@@ -263,7 +290,7 @@ export function useManagedTasks(
         }
         if (page) update({ error: undefined });
       } catch (error) {
-        if (isTransientReadError(error)) update({ error });
+        if (isTransientReadError(error)) transientFailure(error);
         else {
           selection = undefined;
           restoring = false;
@@ -284,6 +311,11 @@ export function useManagedTasks(
     return () => {
       abort.abort();
       clearTimeout(timer);
+      setState((value) =>
+        value.owner === owner && value.task?.deliverySha
+          ? { ...value, task: withoutDelivery(value.task) }
+          : value,
+      );
     };
   }, [owner, provider, clientId, sessionId, open, visible, cursor, revision]);
 
@@ -330,7 +362,7 @@ export function useManagedTasks(
                 ...value.page,
                 data: value.page.data.map((row) =>
                   row.taskId === task.taskId
-                    ? retainTerminalTask(row, task)
+                    ? retainTerminalTask(row, withoutDelivery(task))
                     : row,
                 ),
               },

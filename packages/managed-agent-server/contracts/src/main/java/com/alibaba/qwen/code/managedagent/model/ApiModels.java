@@ -1117,14 +1117,14 @@ public final class ApiModels {
             String outputCursor,
             List<String> artifactRefs, List<String> actionCapabilities,
             String childSessionId, Boolean stopRequested, String approvalMode,
-            String targetWorkspaceId, String targetSessionId, String targetTurnId) {
+            String targetWorkspaceId, String targetSessionId, String targetTurnId, String deliverySha) {
         public WebShellTask(String taskId, String sessionId, String kind, String state,
                 Long definitionRevision, String runtimeState, long createdAt, Long startedAt,
                 Long settledAt, String outputCursor, List<String> artifactRefs,
                 List<String> actionCapabilities, String childSessionId) {
             this(taskId, sessionId, kind, state, definitionRevision, runtimeState, createdAt,
                     startedAt, settledAt, outputCursor, artifactRefs, actionCapabilities, childSessionId, null, null,
-                    null, null, null);
+                    null, null, null, null);
         }
     }
 

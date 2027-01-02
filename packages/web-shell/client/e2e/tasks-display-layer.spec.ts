@@ -377,6 +377,11 @@ async function openManagedTasks(page: Page, width: number, delegation = false) {
       });
     if (path.endsWith('/tasks/get')) {
       const task = rows.find((t) => t.taskId === body.taskId);
+      if (granted && task?.taskId === 'task_review-0') {
+        return route.fulfill({
+          json: { ...task, deliverySha: 'cafe'.repeat(10) },
+        });
+      }
       return route.fulfill({ json: task ?? managedTasks[0] });
     }
     if (path.endsWith('/tasks/events/query'))
@@ -476,6 +481,34 @@ for (const width of [1280, 390]) {
         page.locator('[data-web-shell-environment-toggle]'),
       ).toBeVisible();
       await expect(panel).toHaveCount(0);
+    });
+    test('shows only the selected turn receipt and clears it on revocation', async ({
+      page,
+    }) => {
+      const { revoke } = await openManagedTasks(page, width, true);
+      const panel = page.locator('[data-managed-task-panel]');
+      const sha = 'cafe'.repeat(10);
+      await expect(panel).not.toContainText(sha);
+      await panel.getByRole('button', { name: /review-0/ }).click();
+      const receipt = panel.getByRole('group', {
+        name: 'Delivered commit SHA',
+      });
+      await expect(receipt).toContainText(sha);
+      await expect(panel).not.toContainText('Delivery unknown');
+      await receipt.scrollIntoViewIfNeeded();
+      await shot(page, `u1-receipt-${width}`);
+      await panel.getByRole('button', { name: 'Back to tasks' }).click();
+      await expect(panel).not.toContainText(sha);
+      await panel.getByRole('button', { name: /review-1/ }).click();
+      await expect(receipt).toContainText('Delivery unknown');
+      await expect(panel).not.toContainText(sha);
+      await panel.getByRole('button', { name: 'Back to tasks' }).click();
+      await panel.getByRole('button', { name: /review-0/ }).click();
+      await expect(receipt).toContainText(sha);
+      revoke();
+      await panel.getByRole('button', { name: 'Refresh' }).click();
+      await expect(receipt).toContainText('Delivery unknown');
+      await expect(panel).not.toContainText(sha);
     });
     test('opens the authorized group and restores its Session on reload', async ({
       page,

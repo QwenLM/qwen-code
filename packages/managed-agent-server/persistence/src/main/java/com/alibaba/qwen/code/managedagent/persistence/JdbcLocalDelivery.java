@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedDelegationRecords;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords.InvalidRecordException;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract;
 import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
@@ -10,11 +11,15 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.ChildTaskDetails;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskRow;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Row;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -29,6 +34,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.TreeSet;
+import java.util.function.Function;
 
 public final class JdbcLocalDelivery {
     private final JdbcTemplate jdbc;
@@ -132,7 +138,7 @@ public final class JdbcLocalDelivery {
                 || link.result().has("delivery") || !id.equals(latest(tenant, session))) {
             return;
         }
-        Row tree = verified(tenant, session, id, link);
+        Row tree = verified(tenant, session, id, link, LockMode.UPDATE);
         if (tree == null || jdbc.queryForList("SELECT 1 FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
                 + " AND turn_id = ? AND dispatch_owner = ? AND dispatch_lease_until >= " + ManagedSchemaTime.SQL_NOW,
                 Integer.class, tenant, session, id, turn.dispatchOwner()).isEmpty()) {
@@ -234,7 +240,7 @@ public final class JdbcLocalDelivery {
                     .isEmpty()) {
                 throw baseUnavailable("The referenced local delivery is no longer valid.");
             }
-            Row tree = verified(tenant, ref, turn, link);
+            Row tree = verified(tenant, ref, turn, link, LockMode.UPDATE);
             if (tree == null || !workspace.equals(tree.workspaceId()) || !receipt.worktreeId().equals(tree.worktreeId())
                     || tree.revision() != proof.path("revision").asLong(-1)
                     || tree.generation() != proof.path("generation").asLong(-1)
@@ -279,7 +285,37 @@ public final class JdbcLocalDelivery {
             List.of(parent, session).stream().sorted().forEach(key -> jdbc.queryForList(
                     "SELECT 1 FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE", tenant, key));
         }
-        String turn = latest(tenant, session);
+        return receiptForTurn(tenant, parent, workspace, session, latest(tenant, session),
+                LockMode.UPDATE, run -> records.childRunBody(tenant, parent, run));
+    }
+
+    String taskDeliverySha(String tenant, String actor, String parent, TaskRow task,
+            ChildTaskDetails child, ManagedExtensionRecordStore records) {
+        String session = child.targetSessionId();
+        String workspace = child.targetWorkspaceId();
+        if (!enabled() || parent.equals(session) || !"child_run".equals(task.domain())
+                || StringUtils.isAnyBlank(actor, workspace, session, child.targetTurnId(), task.resourceId())) {
+            return null;
+        }
+        JdbcSessionDelegationStore.lockSessions(jdbc, tenant, parent, List.of(session));
+        if (jdbc.queryForList("SELECT 1 FROM ma_workspace_access WHERE tenant_id = ? AND workspace_id = ?"
+                + " AND actor_id = ? AND role IN ('OWNER', 'OPERATOR')" + JdbcLockClauses.share(jdbc),
+                Integer.class, tenant, workspace, actor).isEmpty()) {
+            return null;
+        }
+        try {
+            // Concurrent details already share the storage row through localProject. Never upgrade that lock.
+            var receipt = receiptForTurn(tenant, parent, workspace, session, child.targetTurnId(), LockMode.SHARE,
+                    run -> run.equals(task.recordId())
+                            ? records.findRecord(tenant, parent, task.domain(), run).orElse(null) : null);
+            return receipt != null && task.resourceId().equals(receipt.recordResourceId()) ? receipt.head() : null;
+        } catch (InvalidRecordException malformed) {
+            return null;
+        }
+    }
+
+    private DelegationOrigin.LocalReceipt receiptForTurn(String tenant, String parent, String workspace,
+            String session, String turn, LockMode checkoutLock, Function<String, JsonNode> readRun) {
         Link link = turn == null ? null : link(tenant, session, turn, true);
         if (link == null || !parent.equals(link.parent()) || !"done".equals(link.state())) {
             return null;
@@ -292,14 +328,14 @@ public final class JdbcLocalDelivery {
                 Integer.class, tenant, session, turn, proof.path("epoch").textValue(), proof.path("cursor").asLong(-1)).isEmpty()) {
             return null;
         }
-        Row tree = verified(tenant, session, turn, link);
+        Row tree = verified(tenant, session, turn, link, checkoutLock);
         if (tree == null || !workspace.equals(tree.workspaceId()) || tree.revision() != proof.path("revision").asLong(-1)
                 || tree.generation() != proof.path("generation").asLong(-1)
                 || !DigestUtils.sha256Hex(tree.identityJson()).equals(proof.path("checkout").textValue())) {
             return null;
         }
         String resourceId = settledRecordResourceId(tenant, parent, workspace, link.run());
-        JsonNode child = resourceId == null ? null : records.childRunBody(tenant, parent, link.run());
+        JsonNode child = resourceId == null ? null : readRun.apply(link.run());
         if (child == null || !ManagedDelegationRecords.KIND.equals(child.path("kind").textValue())
                 || !"sent".equals(child.path("completion").textValue()) || child.path("stopRequested").asBoolean(true)
                 || !child.path("resultRef").isObject() || !child.path("terminalReceiptRef").isObject()
@@ -368,7 +404,7 @@ public final class JdbcLocalDelivery {
         return links.size() == 1 && links.getFirst().result().path("local").isObject() ? links.getFirst() : null;
     }
 
-    private Row verified(String tenant, String session, String turn, Link link) {
+    private Row verified(String tenant, String session, String turn, Link link, LockMode checkoutLock) {
         String parent = link.parent();
         JsonNode local = link.result().path("local");
         String prompt = local.path("prompt").textValue();
@@ -422,7 +458,7 @@ public final class JdbcLocalDelivery {
                     local.path("sourceMode").textValue(), local.path("sourceRevision").asLong(-1), false);
             JdbcSessionDelegationStore.requirePolicy(jdbc, tenant, session, turn, false,
                     local.path("targetMode").textValue(), local.path("targetRevision").asLong(-1), local.path("targetPlan").asBoolean());
-            Row tree = trees.deliveryCheckout(project, session, local.path("plan").textValue());
+            Row tree = trees.deliveryCheckout(project, session, local.path("plan").textValue(), checkoutLock);
             if (tree == null || !tree.actor().equals(target.ownerId())) {
                 return null;
             }

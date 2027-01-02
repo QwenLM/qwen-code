@@ -47,6 +47,7 @@ final class ManagedStoreAssembly {
     private final AgentExecutionOperations executionOperations;
     private final JdbcTurnSettingsStore turnSettings;
     private final JdbcLocalDelivery localDelivery;
+    private final TransactionTemplate defaultTx;
 
     ManagedStoreAssembly(JdbcTemplate jdbc, ObjectMapper objectMapper,
             Clock clock, CommittedEventPublisher eventPublisher,
@@ -106,7 +107,7 @@ final class ManagedStoreAssembly {
         this.localDelivery = new JdbcLocalDelivery(jdbc, sessionWorktrees, worktreeFiles, properties, objects);
         this.sessionAdmissions = new AgentSessionAdmissions(eventJournal, sessionCommands, sessionPolicies, storeRows, configRecords, jdbc, clock, approvalMode, workspaces, agentRevision, modelCatalog, definitions, creationSkills, sessionWorktrees, extensionPackages, workspaceFilesEnabled, workspaceShellEnabled, workspaceChildAgentsEnabled, managedExtensionExecutionEnabled, workspaceMounts, createdRoots, modelConfigs,
                 properties.getRuntimeBroker().privateRootfs() != null, properties.defaultWorkspaceSessionsToPrivate());
-        TransactionTemplate defaultTx = txManager == null ? null : new TransactionTemplate(txManager);
+        this.defaultTx = txManager == null ? null : new TransactionTemplate(txManager);
         this.turnExecution = new AgentTurnExecution(eventJournal, messageProjection, sessionCommands, storeRows, jdbc, objectMapper, clock, journalPacks,
                 properties.getDispatch().getLeaseDuration(), defaultTx, localDelivery);
         this.turnHandOff = new AgentTurnHandOff(turnExecution, eventJournal, storeRows, jdbc, clock);
@@ -188,6 +189,10 @@ final class ManagedStoreAssembly {
 
     JdbcTurnSettingsStore turnSettings() {
         return turnSettings;
+    }
+
+    TransactionTemplate defaultTx() {
+        return defaultTx;
     }
 
     JdbcLocalDelivery localDelivery() {

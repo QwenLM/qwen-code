@@ -7855,6 +7855,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.tasks.targetTurn': '目標輪次',
   'managed.tasks.directory': '會話工作目錄',
   'managed.tasks.branch': '工作樹分支',
+  'managed.tasks.deliverySha': '本輪交付的提交 SHA',
   'managed.tasks.deliveryUnknown': '交付狀態未知（無本輪證據）',
   'managed.tasks.noSummary': '無法取得目標會話摘要',
   'managed.tasks.childSession': '子會話',

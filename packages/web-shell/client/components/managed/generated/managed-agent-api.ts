@@ -5810,9 +5810,11 @@ export interface components {
              * @description The Session in the target Workspace that runs a session_delegation task: present once the run's committed record names it, together with the target Turn. It is an ordinary Session there and not a child of this one, so reading it needs access to that Workspace.
              */
             targetSessionId?: string;
+            /** @description Only on getWebShellTask: the verified commit frozen at completion of this LOCAL delegation's targetTurnId. Absence means unknown, not the current HEAD. */
+            readonly deliverySha?: string;
             /** @description The Turn in the target Session whose result this task returns: present exactly when the target Session is. */
             targetTurnId?: string;
-        } & (unknown & unknown & unknown & unknown & unknown & unknown);
+        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown);
         WebShellTaskCancelRequest: {
             /** @description Trace correlation only; excluded from the request digest, so a retry with another requestId still replays. A header-safe value (1 to 128 visible ASCII characters) is echoed as X-Request-Id; any other value is replaced by a server-chosen id. */
             requestId?: string | null;

@@ -78,6 +78,9 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchResult;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.repository.ManagedArtifactReader;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.ChildTaskDetails;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskRow;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionPrStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
@@ -3146,6 +3149,22 @@ public class ManagedAgentService implements UserMessagePolicy {
         SessionRecord session = inputPolicy.requireVisibleSession(tenantId, sessionId);
         requireReadGrant(session, actorId);
         return session;
+    }
+
+    String taskDeliverySha(String tenant, String actor, String parent, TaskRow task,
+            ChildTaskDetails child, ManagedExtensionRecordStore records) {
+        try {
+            var target = requireReadableSession(tenant, actor, child.targetSessionId());
+            if (target.workspace() == null || !target.workspace().getWorkspaceId().equals(child.targetWorkspaceId())) {
+                return null;
+            }
+            return store.taskDeliverySha(tenant, actor, parent, task, child, records);
+        } catch (ManagedAgentException unavailable) {
+            if (unavailable.getStatus() >= 500) {
+                throw unavailable;
+            }
+            return null;
+        }
     }
 
     void requireReadGrant(SessionRecord session, String actorId) {

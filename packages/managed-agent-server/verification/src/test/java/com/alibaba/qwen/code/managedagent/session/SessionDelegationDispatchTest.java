@@ -19,7 +19,9 @@ import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcLocalDelivery;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedTaskEventStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionWorktreeStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
@@ -35,6 +37,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -72,6 +75,17 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
     // The fixture drives real worktrees explicitly, including the pre-READY rejection window.
     @MockitoBean(name = "sessionWorktreeScheduler")
     private ThreadPoolTaskScheduler worktreeScheduler;
+    @Autowired private JdbcManagedExtensionRecordStore extensionRecords;
+    @Autowired private JdbcManagedTaskEventStore taskEvents;
+
+    ManagedTaskService taskService() {
+        return new ManagedTaskService(sessions, extensionRecords, taskEvents, delegations);
+    }
+
+    String taskSha(ManagedTaskService tasks, String parent, String run) {
+        String key = ManagedExtensionProjection.recordKey(parent, "child_run", run);
+        return tasks.getWebShellTask(tenant, OWNER, parent, ManagedExtensionProjection.taskId(key)).deliverySha();
+    }
 
     @Test
     void createsAnOrdinaryTargetSessionOnceAndKeepsAnsweringWithIt() {
@@ -854,6 +868,24 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
             Row rowA3 = dispatches.settle(tenant, parent, "run-a3");
             String commitA3 = commitAndDeliver(parent, "run-a3", childA, rowA3.targetTurnId(), dirA, "from-a3");
             Files.writeString(dirA.resolve("file"), "dirty-a");
+            var tasks = taskService();
+            assertThat(taskSha(tasks, parent, "run-a1")).isEqualTo(commitA1);
+            assertThat(taskSha(tasks, parent, "run-a-tool")).isNull();
+            assertThat(taskSha(tasks, parent, "run-a2")).isEqualTo(commitA2);
+            assertThat(taskSha(tasks, parent, "run-a3")).isEqualTo(commitA3);
+            assertThat(tasks.queryWebShellTasks(tenant, OWNER, parent, null, 50).data())
+                    .isNotEmpty().allMatch(task -> task.deliverySha() == null);
+            grant(workspace, "reader", "READER");
+            String key = ManagedExtensionProjection.recordKey(parent, "child_run", "run-a2");
+            assertThat(tasks.getWebShellTask(tenant, "reader", parent, ManagedExtensionProjection.taskId(key))
+                    .deliverySha()).isNull();
+            new TransactionTemplate(transactions).executeWithoutResult(status -> {
+                jdbc.update("UPDATE ma_turn SET harness_last_event_id = harness_last_event_id + 1"
+                        + " WHERE tenant_id = ? AND session_id = ? AND turn_id = ?", tenant, childA, rowA2.targetTurnId());
+                assertThat(taskSha(tasks, parent, "run-a2")).isNull();
+                assertThat(taskSha(tasks, parent, "run-a1")).isEqualTo(commitA1);
+                status.setRollbackOnly();
+            });
             assertThat(dispatches.settle(tenant, parent, "stack-b")).isEqualTo(rowB);
             Path dirB = driveWorktree(env, childB);
             assertThat(git(dirB, "rev-parse", "HEAD")).isEqualTo(commitA2);
@@ -910,6 +942,7 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
             assertThat(settledB.targetSessionId()).isEqualTo(childB);
             assertThat(settledB.targetTurnId()).isEqualTo(rowB.targetTurnId());
             grant(workspace, OWNER, "READER");
+            assertThat(taskSha(tasks, parent, "run-a2")).isNull();
             assertCode(() -> dispatches.settle(tenant, parent, "stack-b"), 409,
                     SessionDelegationService.BASE_UNAVAILABLE);
             grant(workspace, OWNER, "OWNER");
@@ -1288,7 +1321,7 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         }
     }
 
-    private String deliverWorktree(LocalWorktreeEnv env, String parent, String run, String prompt) throws Exception {
+    String deliverWorktree(LocalWorktreeEnv env, String parent, String run, String prompt) throws Exception {
         delegate(parent, run, env.workspace(), "sent", worktreeLaunch(parent, env.workspace(), prompt, null, null));
         Row row = dispatches.settle(tenant, parent, run);
         assertThat(row.hasTarget()).as("%s: %s %s", run, row.failureCode(), row.message()).isTrue();
@@ -1351,10 +1384,10 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         }));
     }
 
-    private record LocalWorktreeEnv(String workspace, Path root, Path project, String base, String parent,
+    record LocalWorktreeEnv(String workspace, Path root, Path project, String base, String parent,
             WorkspaceCreationStore creator, JdbcSessionWorktreeStore trees, SessionWorktreeService service) { }
 
-    private LocalWorktreeEnv localWorktreeEnv(Path temp, boolean crossEnabled) throws Exception {
+    LocalWorktreeEnv localWorktreeEnv(Path temp, boolean crossEnabled) throws Exception {
         var broker = properties.getRuntimeBroker();
         broker.setWorkspaceCreationRoot(Files.createDirectory(temp.resolve("created")).toRealPath().toString());
         broker.setVerifiedWorkspaceRecoveryEnabled(true);

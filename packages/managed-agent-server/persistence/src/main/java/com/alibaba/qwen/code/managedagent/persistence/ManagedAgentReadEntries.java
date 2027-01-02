@@ -32,8 +32,12 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.ChildTaskDetails;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskRow;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -62,6 +66,8 @@ class ManagedAgentReadEntries {
     private final AgentLifecycleOperations lifecycleOperations;
     private final AgentExecutionOperations executionOperations;
     private final JdbcTurnSettingsStore turnSettings;
+    private final JdbcLocalDelivery taskDeliveries;
+    private final TransactionTemplate defaultTx;
 
     ManagedAgentReadEntries(ManagedStoreAssembly assembly) {
         this.sessionCommands = assembly.sessionCommands();
@@ -77,6 +83,14 @@ class ManagedAgentReadEntries {
         this.lifecycleOperations = assembly.lifecycleOperations();
         this.executionOperations = assembly.executionOperations();
         this.turnSettings = assembly.turnSettings();
+        this.taskDeliveries = assembly.localDelivery();
+        this.defaultTx = assembly.defaultTx();
+    }
+
+    public String taskDeliverySha(String tenant, String actor, String parent, TaskRow task,
+            ChildTaskDetails child, ManagedExtensionRecordStore records) {
+        return defaultTx == null ? null : defaultTx.execute(status ->
+                taskDeliveries.taskDeliverySha(tenant, actor, parent, task, child, records));
     }
 
     AgentTurnPhaseTimings turnPhaseTimings() {

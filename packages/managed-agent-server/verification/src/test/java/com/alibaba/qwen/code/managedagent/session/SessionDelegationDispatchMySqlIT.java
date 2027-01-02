@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySql
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore.Row;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -19,8 +20,11 @@ import org.springframework.test.context.TestContext;
 import org.springframework.test.context.TestExecutionListeners;
 import org.springframework.test.context.support.AbstractTestExecutionListener;
 import org.springframework.test.context.support.DirtiesContextTestExecutionListener;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -67,6 +71,27 @@ class SessionDelegationDispatchMySqlIT extends SessionDelegationDispatchTest {
             if (owned != null) {
                 owned.close();
             }
+        }
+    }
+
+    @Test
+    void taskDeliveryAllowsAnotherReaderOfTheSameStorage(@TempDir Path temp) throws Exception {
+        var env = localWorktreeEnv(temp, false);
+        try {
+            deliverWorktree(env, env.parent(), RUN, "Deliver");
+            var other = new TransactionTemplate(transactions);
+            other.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            new TransactionTemplate(transactions).executeWithoutResult(status -> {
+                assertThat(taskSha(taskService(), env.parent(), RUN)).isNotBlank();
+                // Probe both locks while the detail transaction is still open, without timing a race.
+                other.executeWithoutResult(reader -> assertThat(jdbc.queryForList(
+                        "SELECT 1 FROM ma_storage s JOIN ma_storage_owner o ON o.physical_id = s.physical_id"
+                        + " WHERE s.tenant_id = ? AND s.storage_id = (SELECT storage_id FROM ma_workspace"
+                        + " WHERE tenant_id = ? AND workspace_id = ?) FOR SHARE NOWAIT",
+                        Integer.class, tenant, tenant, env.workspace())).containsExactly(1));
+            });
+        } finally {
+            ReflectionTestUtils.invokeMethod(env.service(), "stop");
         }
     }
 

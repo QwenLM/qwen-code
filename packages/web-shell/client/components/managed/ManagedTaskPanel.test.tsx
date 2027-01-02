@@ -94,6 +94,43 @@ describe('ManagedTaskPanel', () => {
     return found!;
   }
 
+  it.each([40, 64])(
+    'shows the full %i-digit delivery only for its turn',
+    async (length) => {
+      const deliverySha = 'a'.repeat(length);
+      const detail: ManagedTask = {
+        ...task,
+        kind: 'session_delegation',
+        state: 'completed',
+        targetWorkspaceId: 'workspace',
+        targetSessionId: 'session',
+        targetTurnId: 'turn-1',
+        deliverySha,
+      };
+      tasks.selectedId = detail.taskId;
+      tasks.task = detail;
+      await render();
+      expect(container.textContent).toContain('turn-1');
+      expect(container.textContent).toContain('Delivered commit SHA');
+      expect(container.textContent).toContain(deliverySha);
+      expect(container.textContent).not.toContain('Delivery unknown');
+      expect(container.textContent?.match(/Destination Turn/g)).toHaveLength(1);
+      for (const replacement of [undefined, 'bad', `${deliverySha}0`]) {
+        tasks.task = {
+          ...detail,
+          targetTurnId: 'turn-2',
+          deliverySha: replacement,
+        };
+        await render(true, false, undefined, 'zh-CN');
+        expect(container.textContent).toContain('未知');
+        expect(container.textContent).not.toContain(deliverySha);
+      }
+      tasks.task = { ...detail, targetTurnId: undefined };
+      await render();
+      expect(container.textContent).not.toContain(deliverySha);
+    },
+  );
+
   it('names a delegation in the list and in its details', async () => {
     const delegation = {
       ...task,

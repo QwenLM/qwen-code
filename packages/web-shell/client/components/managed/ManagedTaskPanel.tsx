@@ -542,9 +542,20 @@ export function ManagedTaskPanel({
               )}
               {targetContext(task)}
               {task.kind === 'session_delegation' && (
-                <p className="text-xs text-muted-foreground">
-                  {t('managed.tasks.deliveryUnknown')}
-                </p>
+                <TaskDetailField
+                  label={t('managed.tasks.deliverySha')}
+                  value={
+                    task.state === 'completed' &&
+                    task.targetWorkspaceId &&
+                    task.targetSessionId &&
+                    task.targetTurnId &&
+                    typeof task.deliverySha === 'string' &&
+                    /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(task.deliverySha)
+                      ? task.deliverySha
+                      : t('managed.tasks.deliveryUnknown')
+                  }
+                  machine
+                />
               )}
               <div className="space-y-1">
                 <TaskDetailField

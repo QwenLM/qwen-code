@@ -136,6 +136,138 @@ describe('useManagedTasks', () => {
     expect(current.loading).toBe(true);
   });
 
+  it('isolates two turns in one destination and drops proof on 503, revocation and workspace change', async () => {
+    const rows = ['one', 'two'].map((id) => ({
+      ...task,
+      kind: 'session_delegation' as const,
+      state: 'completed' as const,
+      taskId: `task_${id}`,
+      targetWorkspaceId: 'destination',
+      targetSessionId: 'same',
+      targetTurnId: id,
+    }));
+    const [one, two] = rows.map((row, i) => ({
+      ...row,
+      deliverySha: (i ? 'b' : 'a').repeat(40),
+    }));
+    const { list, get, listEvents } = provider.tasks!;
+    vi.mocked(list).mockResolvedValue({ data: rows, hasMore: false });
+    vi.mocked(get).mockResolvedValueOnce(one).mockResolvedValue(two);
+    await render();
+    await act(async () => current.select(one.taskId));
+    expect(current.task).toEqual(one);
+    await act(async () => current.select(two.taskId));
+    expect(current.task).toEqual(two);
+    expect(current.page.data).toEqual(rows);
+    const outage = new JavaManagedAgentHttpError(503, 'unavailable', undefined);
+    const pending = Promise.withResolvers<ManagedTask>();
+    vi.mocked(list).mockRejectedValueOnce(outage);
+    vi.mocked(get).mockReturnValueOnce(pending.promise);
+    await advance();
+    expect(current.task?.deliverySha).toBeUndefined();
+    await act(async () => pending.resolve(two));
+    expect(current.task).toEqual(two);
+    expect(current.error).toBe(outage);
+    vi.mocked(listEvents).mockRejectedValueOnce(outage);
+    await advance();
+    expect(current.task?.deliverySha).toBeUndefined();
+    await advance();
+    expect(current.task).toEqual(two);
+    vi.mocked(get).mockRejectedValueOnce(
+      new JavaManagedAgentHttpError(403, 'denied', undefined),
+    );
+    await advance();
+    expect(current.selectedId).toBeUndefined();
+    expect(current.task).toBeUndefined();
+    expect(current.page.data).toEqual([]);
+    await act(async () => current.select(two.taskId));
+    expect(current.task).toEqual(two);
+    workspaceId = 'ws-b';
+    await render();
+    expect(current.task).toBeUndefined();
+    expect(current.page.data).toEqual(rows);
+  });
+
+  it.each(['close', 'hide', 'refresh'])(
+    'drops the receipt when %s interrupts a detail read',
+    async (action) => {
+      const row: ManagedTask = {
+        ...task,
+        kind: 'session_delegation',
+        state: 'completed',
+        targetWorkspaceId: 'ws-a',
+        targetSessionId: 'destination',
+        targetTurnId: 'turn',
+      };
+      const detail = { ...row, deliverySha: 'a'.repeat(40) };
+      const interrupted = Promise.withResolvers<ManagedTask>();
+      const resumed = Promise.withResolvers<ManagedTask>();
+      const get = vi.mocked(provider.tasks!.get);
+      get
+        .mockResolvedValueOnce(detail)
+        .mockReturnValueOnce(interrupted.promise)
+        .mockReturnValueOnce(resumed.promise);
+      vi.mocked(provider.tasks!.list).mockResolvedValue({
+        data: [row],
+        hasMore: false,
+      });
+      await render();
+      await act(async () => current.select(row.taskId));
+      await advance();
+      expect(current.task).toEqual(detail);
+      const signal = get.mock.lastCall![2].signal;
+      if (action === 'close') {
+        open = false;
+        await render();
+        open = true;
+        await render();
+      } else if (action === 'hide') {
+        for (const hidden of [true, false]) {
+          vi.spyOn(document, 'hidden', 'get').mockReturnValue(hidden);
+          await act(async () =>
+            document.dispatchEvent(new Event('visibilitychange')),
+          );
+        }
+      } else {
+        await act(async () => current.refresh());
+      }
+      expect(signal?.aborted).toBe(true);
+      expect(get).toHaveBeenCalledTimes(3);
+      await act(async () => interrupted.resolve(detail));
+      expect(current.selectedId).toBe(row.taskId);
+      expect(current.task).toEqual(row);
+      await act(async () => resumed.resolve(detail));
+      expect(current.task).toEqual(detail);
+    },
+  );
+
+  it('never retains delivery proof in the list or after a failed or regressed detail read', async () => {
+    const detail: ManagedTask = {
+      ...task,
+      kind: 'session_delegation',
+      state: 'completed',
+      deliverySha: 'b'.repeat(40),
+    };
+    vi.mocked(provider.tasks!.get)
+      .mockResolvedValueOnce(detail)
+      .mockRejectedValueOnce(
+        new JavaManagedAgentHttpError(503, 'unavailable', undefined),
+      )
+      .mockResolvedValueOnce(detail);
+    await render();
+    await act(async () => current.select(task.taskId));
+    expect(current.task?.deliverySha).toBe(detail.deliverySha);
+    expect(current.page.data[0].deliverySha).toBeUndefined();
+    await advance();
+    expect(current.error).toBeDefined();
+    expect(current.task?.deliverySha).toBeUndefined();
+    await advance();
+    expect(current.task?.deliverySha).toBe(detail.deliverySha);
+    await advance();
+    expect(current.task?.state).toBe('completed');
+    expect(current.task?.deliverySha).toBeUndefined();
+  });
+
   it('publishes a cancellation snapshot and rejects late regressions and old-owner writes', async () => {
     let release!: (page: ManagedTaskPage) => void;
     await render();
