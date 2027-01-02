@@ -11,10 +11,18 @@ import { createMockCommandContext } from '../../test-utils/mockCommandContext.js
 
 const tryGenerateSessionTitleMock = vi.fn();
 
-vi.mock('@qwen-code/qwen-code-core/services/sessionTitle.js', () => ({
-  tryGenerateSessionTitle: (...args: unknown[]) =>
-    tryGenerateSessionTitleMock(...args),
-}));
+vi.mock(
+  '@qwen-code/qwen-code-core/services/sessionTitle.js',
+  async (importOriginal) => ({
+    // Keep the real sessionTitleLength: the code-point limit is what these
+    // tests exercise, only the model call is stubbed.
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/services/sessionTitle.js')
+    >()),
+    tryGenerateSessionTitle: (...args: unknown[]) =>
+      tryGenerateSessionTitleMock(...args),
+  }),
+);
 
 describe('renameCommand', () => {
   let mockContext: CommandContext;
@@ -192,6 +200,67 @@ describe('renameCommand', () => {
       type: 'message',
       messageType: 'info',
       content: 'Session renamed to "my-feature"',
+    });
+  });
+
+  it('accepts a 200-character title containing a non-BMP character', async () => {
+    // Regression test: "𠮷" (U+20BB7) is one character but two UTF-16
+    // code units, so String.length counted it twice and rejected titles
+    // that were exactly at the 200-character limit.
+    const mockRecordCustomTitle = vi.fn().mockResolvedValue(true);
+    const mockConfig = {
+      getChatRecordingService: vi.fn().mockReturnValue({
+        recordCustomTitle: mockRecordCustomTitle,
+      }),
+      getSessionId: vi.fn().mockReturnValue('test-session-id'),
+      getSessionService: vi.fn().mockReturnValue({
+        renameSession: vi.fn().mockResolvedValue(true),
+      }),
+    };
+
+    mockContext = createMockCommandContext({
+      services: { config: mockConfig as never },
+    });
+
+    const prefix = 'Release handoff for 𠮷. ';
+    const name = prefix + 'x'.repeat(200 - [...prefix].length);
+    expect([...name]).toHaveLength(200);
+    expect(name.length).toBe(201);
+
+    const result = await renameCommand.action!(mockContext, name);
+
+    expect(mockRecordCustomTitle).toHaveBeenCalledWith(name, 'manual');
+    expect(result).toEqual({
+      type: 'message',
+      messageType: 'info',
+      content: `Session renamed to "${name}"`,
+    });
+  });
+
+  it('still rejects a title of 201 characters', async () => {
+    const mockRecordCustomTitle = vi.fn().mockResolvedValue(true);
+    const mockConfig = {
+      getChatRecordingService: vi.fn().mockReturnValue({
+        recordCustomTitle: mockRecordCustomTitle,
+      }),
+      getSessionId: vi.fn().mockReturnValue('test-session-id'),
+      getSessionService: vi.fn().mockReturnValue({
+        renameSession: vi.fn().mockResolvedValue(true),
+      }),
+    };
+
+    mockContext = createMockCommandContext({
+      services: { config: mockConfig as never },
+    });
+
+    const name = 'x'.repeat(201);
+    const result = await renameCommand.action!(mockContext, name);
+
+    expect(mockRecordCustomTitle).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      type: 'message',
+      messageType: 'error',
+      content: 'Name is too long. Maximum 200 characters.',
     });
   });
 
