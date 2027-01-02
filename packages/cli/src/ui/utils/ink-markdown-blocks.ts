@@ -8,6 +8,7 @@ import type { ColumnAlign } from './TableRenderer.js';
 import {
   CODE_FENCE_RE,
   isClosingCodeFence,
+  parseTableRow,
   splitMarkdownTableRow,
   TABLE_ROW_RE,
   TABLE_SEPARATOR_RE,
@@ -62,6 +63,7 @@ export function* parseInkMarkdownBlocks(
   let fence: Fence | undefined;
   let codeDelimiter = '';
   let table: Table | undefined;
+  let tableSeparatorSeen = false;
 
   const startIndex = resume?.startIndex ?? 0;
   for (let index = startIndex; index < lines.length; index++) {
@@ -106,7 +108,7 @@ export function* parseInkMarkdownBlocks(
     if (renderVisualBlocks) {
       const row = TABLE_ROW_RE.exec(line);
       if (table) {
-        if (TABLE_SEPARATOR_RE.test(line)) {
+        if (!tableSeparatorSeen && TABLE_SEPARATOR_RE.test(line)) {
           table.aligns = splitMarkdownTableRow(line)
             .filter((cell) => cell.length > 0)
             .map((cell) =>
@@ -116,9 +118,10 @@ export function* parseInkMarkdownBlocks(
                   ? 'right'
                   : 'left',
             );
+          tableSeparatorSeen = true;
           continue;
         }
-        const cells = row ? splitMarkdownTableRow(row[1]) : undefined;
+        const cells = parseTableRow(line);
         if (
           isPending &&
           index === lines.length - 1 &&
@@ -136,6 +139,7 @@ export function* parseInkMarkdownBlocks(
         }
         if (table.rows.length) yield { ...table, index, frontier: false };
         table = undefined;
+        tableSeparatorSeen = false;
         if (line.trim())
           yield { kind: 'text', text: line, index, tableFallback: true };
         continue;
@@ -149,6 +153,7 @@ export function* parseInkMarkdownBlocks(
             .length === headers.length
         ) {
           table = { kind: 'table', headers, rows: [], aligns: [] };
+          tableSeparatorSeen = false;
         } else {
           yield { kind: 'text', text: line, index, tableFallback: true };
         }

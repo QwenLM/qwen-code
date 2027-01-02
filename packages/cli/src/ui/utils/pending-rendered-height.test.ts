@@ -8,8 +8,10 @@ import { describe, it, expect } from 'vitest';
 import {
   TABLE_CHROME_ROWS,
   estimateWrappedRows,
+  isTableBodyLine,
   isTableStart,
   fitPendingSlice,
+  parseTableRow,
   splitMarkdownTableRow,
   CODE_FENCE_RE,
   isClosingCodeFence,
@@ -61,6 +63,40 @@ describe('splitMarkdownTableRow', () => {
       String.raw`$x + \$5|y$`,
       'c',
     ]);
+  });
+});
+
+describe('parseTableRow', () => {
+  it.each([
+    ['| --- | --- |', ['---', '---']],
+    ['| --- | ---', ['---', '---']],
+    ['--- | --- |', ['---', '---']],
+    ['--- | ---', ['---', '---']],
+  ])('parses delimiter-shaped row %j as table data', (line, cells) => {
+    expect(parseTableRow(line)).toEqual(cells);
+  });
+
+  it.each(['plain text', '---', ''])(
+    'returns undefined for non-table line %j',
+    (line) => {
+      expect(parseTableRow(line)).toBeUndefined();
+    },
+  );
+});
+
+describe('isTableBodyLine', () => {
+  it.each([
+    '| a | b |',
+    '| --- | --- |',
+    '| --- | ---',
+    '--- | --- |',
+    '--- | ---',
+  ])('accepts table body line %j', (line) => {
+    expect(isTableBodyLine(line)).toBe(true);
+  });
+
+  it.each(['plain text', '---', ''])('rejects non-table line %j', (line) => {
+    expect(isTableBodyLine(line)).toBe(false);
   });
 });
 
@@ -152,6 +188,27 @@ describe('fitPendingSlice', () => {
     // First-block table is kept whole (walk stops after it).
     expect(keptLines).toBe(lines.length);
     expect(TABLE_CHROME_ROWS).toBe(5);
+  });
+
+  it('charges unboxed delimiter data rows in a following table', () => {
+    const lines = [
+      'intro',
+      '| A | B |',
+      '| --- | --- |',
+      '--- | ---',
+      '| x | y |',
+    ];
+    // One text row + a two-data-row table (2*2 + 5 = 9): budget 10 admits all,
+    // while budget 9 cuts before the table instead of counting the delimiter
+    // row as text and letting the table extend past the frame.
+    expect(fitPendingSlice(lines, 80, 10, CLAMP)).toEqual({
+      keptLines: lines.length,
+      clipped: false,
+    });
+    expect(fitPendingSlice(lines, 80, 9, CLAMP)).toEqual({
+      keptLines: 1,
+      clipped: true,
+    });
   });
 
   it('cuts BEFORE a non-first table that would overflow the remaining budget', () => {

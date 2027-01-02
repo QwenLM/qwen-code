@@ -911,6 +911,42 @@ next paragraph`.replace(/\n/g, eol);
       expect(output).toContain('│'); // drawn as a table box, not raw text
     });
 
+    it('renders delimiter-shaped table body rows and header alignment', () => {
+      const lines = [
+        '| Item | Status |',
+        '| :--- | ---: |',
+        '| --- | --- |',
+        '| build | passed |',
+        '| :---: | ---: |',
+      ];
+      const text = lines.join(eol);
+      const { lastFrame } = renderWithProviders(
+        <MarkdownDisplay {...baseProps} text={text} />,
+      );
+      const output = stripAnsi(lastFrame() ?? '');
+      expect(output).toContain('---');
+      expect(output).toContain('build');
+      expect(output).toContain('passed');
+      expect(output).toContain(':---:');
+      expect(output).toContain('│');
+    });
+
+    it('renders delimiter-shaped table body rows while streaming', () => {
+      const lines = ['| Item | Status |', '| :--- | ---: |', '| --- | --- |'];
+      const text = lines.join(eol);
+      const { lastFrame } = renderWithProviders(
+        <MarkdownDisplay
+          {...baseProps}
+          text={text}
+          isPending={true}
+          availableTerminalHeight={20}
+        />,
+      );
+      const output = stripAnsi(lastFrame() ?? '');
+      expect(output).toContain('---');
+      expect(output).toContain('│');
+    });
+
     it('defers the table while it has no complete data row (no empty header box)', () => {
       // Header + separator recognized but the first row is still being typed. A
       // zero-row table can only render horizontally, so drawing the empty box now
