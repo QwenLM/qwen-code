@@ -343,6 +343,9 @@ export interface CreateDaemonSessionActionsArgs {
   restoreDetachedWorktreeSession: (
     sessionId: string,
     workspaceCwd: string,
+    onProgress?: Parameters<
+      DaemonSessionActions['restoreWorktreeSession']
+    >[1]['onProgress'],
   ) => Promise<DaemonSessionClient>;
   loadDetachedSession: (
     ...args: Parameters<DaemonSessionActions['prepareSessionLoad']>
@@ -3333,7 +3336,11 @@ export function createDaemonSessionActions({
     },
 
     async restoreWorktreeSession(sessionId, options) {
-      return restoreDetachedWorktreeSession(sessionId, options.workspaceCwd);
+      return restoreDetachedWorktreeSession(
+        sessionId,
+        options.workspaceCwd,
+        options.onProgress,
+      );
     },
 
     async reloadSession(signal, options) {

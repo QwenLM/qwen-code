@@ -262,6 +262,13 @@ describe('App — retained worktree restore', () => {
         container.querySelector<HTMLButtonElement>(retrySelector)!.click();
       });
       expect(live()).toBe(node);
+      expect(live()?.textContent).toBe('');
+      expect(
+        container.querySelector('[data-testid="retained-worktree"]'),
+      ).toBeNull();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 800));
+      });
       expect(live()?.textContent).toBe('恢复中…');
       const banner = container.querySelector(
         '[data-testid="retained-worktree"]',

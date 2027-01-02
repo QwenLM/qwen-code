@@ -134,7 +134,12 @@ export type {
   RestoreSessionRequest,
   RestoreWorktreeSessionRequest,
   ResumeSessionRequest,
+  WorktreeRestoreProgress,
 } from './restore-session-request.js';
+import {
+  pollWorktreeRestoreProgress,
+  readWorktreeRestoreProgress,
+} from './worktree-restore-progress.js';
 import { RestSseTransport } from './RestSseTransport.js';
 import {
   applyCapabilitiesCacheUpdate,
@@ -4711,43 +4716,64 @@ export class DaemonClient {
     clientId?: string,
   ): Promise<DaemonRestoredSession> {
     const timeoutMs = this.resolveRestoreTimeoutMs(req.timeoutMs);
-    return await this.fetchWithTimeout(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}/worktree-restore`,
-      {
-        method: 'POST',
-        headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
-        body: JSON.stringify({
-          ...(req.workspaceCwd !== undefined ? { cwd: req.workspaceCwd } : {}),
-          ...(req.approvalMode !== undefined
-            ? { approvalMode: req.approvalMode }
-            : {}),
-          ...(req.historyPageSize !== undefined
-            ? { historyPageSize: req.historyPageSize }
-            : {}),
-          ...(req.compactedReplayMode !== undefined
-            ? { compactedReplayMode: req.compactedReplayMode }
-            : {}),
-          ...(req.liveReplayMode !== undefined
-            ? { liveReplayMode: req.liveReplayMode }
-            : {}),
-          ...(req.sourceType !== undefined
-            ? { sourceType: req.sourceType }
-            : {}),
-          ...(req.sourceId !== undefined ? { sourceId: req.sourceId } : {}),
-        }),
-        signal: req.signal,
-      },
-      async (res) => {
-        if (!res.ok) {
-          throw await this.failOnError(
-            res,
-            'POST /session/:id/worktree-restore',
-          );
-        }
-        return (await res.json()) as DaemonRestoredSession;
-      },
-      timeoutMs,
+    const url = `${this.baseUrl}/session/${urlEncode(sessionId)}/worktree-restore`;
+    const progress = pollWorktreeRestoreProgress(
+      req,
+      createDaemonRequestId,
+      (query, signal) =>
+        this.fetchWithTimeout(
+          `${url}/progress?${query}`,
+          { method: 'GET', headers: this.headers({}, clientId), signal },
+          readWorktreeRestoreProgress,
+        ),
     );
+    try {
+      return await this.fetchWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: this.headers(
+            { 'Content-Type': 'application/json' },
+            clientId,
+          ),
+          body: JSON.stringify({
+            operationId: progress?.operationId,
+            ...(req.workspaceCwd !== undefined
+              ? { cwd: req.workspaceCwd }
+              : {}),
+            ...(req.approvalMode !== undefined
+              ? { approvalMode: req.approvalMode }
+              : {}),
+            ...(req.historyPageSize !== undefined
+              ? { historyPageSize: req.historyPageSize }
+              : {}),
+            ...(req.compactedReplayMode !== undefined
+              ? { compactedReplayMode: req.compactedReplayMode }
+              : {}),
+            ...(req.liveReplayMode !== undefined
+              ? { liveReplayMode: req.liveReplayMode }
+              : {}),
+            ...(req.sourceType !== undefined
+              ? { sourceType: req.sourceType }
+              : {}),
+            ...(req.sourceId !== undefined ? { sourceId: req.sourceId } : {}),
+          }),
+          signal: req.signal,
+        },
+        async (res) => {
+          if (!res.ok) {
+            throw await this.failOnError(
+              res,
+              'POST /session/:id/worktree-restore',
+            );
+          }
+          return (await res.json()) as DaemonRestoredSession;
+        },
+        timeoutMs,
+      );
+    } finally {
+      progress?.stop();
+    }
   }
 
   /**

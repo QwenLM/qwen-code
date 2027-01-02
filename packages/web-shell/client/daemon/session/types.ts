@@ -12,6 +12,7 @@ import type {
 } from '../../components/swarm/swarm-types.js';
 import type {
   CreateSessionRequest,
+  RestoreWorktreeSessionRequest,
   DaemonBranchSessionRequest,
   DaemonWorktreeBranchResult,
   DaemonWorktreeHandoffResult,
@@ -808,7 +809,10 @@ export interface DaemonSessionActions {
    */
   restoreWorktreeSession(
     sessionId: string,
-    options: { workspaceCwd: string },
+    options: {
+      workspaceCwd: string;
+      onProgress?: RestoreWorktreeSessionRequest['onProgress'];
+    },
   ): Promise<DaemonSessionClient>;
   /** `memory` replay is reserved for the provider's live-journal repair. */
   reloadSession(

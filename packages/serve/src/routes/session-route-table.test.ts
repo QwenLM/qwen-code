@@ -32,7 +32,7 @@ type RouteEntry = readonly [HttpMethod, string, number, MutateMode, string];
 // blocking-reviews, and reviews/:reviewId/dismiss), the four PR merge routes
 // from #20790, mid-turn reordering from #20845, external-records from #20809,
 // the two transcript compaction routes (session and workspace-qualified), and
-// restart-recovery dismissal from this branch. The 149-route fixture matches
+// restart-recovery dismissal from this branch. The 150-route fixture matches
 // the pre-split table on the routes that existed at the baseline, not
 // row-for-row: turn-chapter-title does not exist at
 // ab4b5d675d7d.
@@ -71,6 +71,7 @@ const EXPECTED_SESSION_ROUTES: readonly RouteEntry[] = [
     'default',
     'middleware|worktreeRestoreHandler',
   ],
+  ['GET', '/session/:id/worktree-restore/progress', 1, 'none', '<anon>'],
   [
     'POST',
     '/session/:id/worktree-branch',
@@ -807,7 +808,7 @@ function deriveRouteTable(
 }
 
 describe('registerSessionRoutes route table parity', () => {
-  it('registers the exact 149 routes in order with matching handler counts and mutate guards', () => {
+  it('registers the exact 150 routes in order with matching handler counts and mutate guards', () => {
     const stack = routerStackOf(buildApp());
 
     // Every layer must be a route: middleware or a mounted Router would mean

@@ -6299,7 +6299,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             summaryReplay: subagentTranscriptModeRef.current === 'summary',
           });
         },
-        restoreDetachedWorktreeSession: (sessionId, workspaceCwd) => {
+        restoreDetachedWorktreeSession: (
+          sessionId,
+          workspaceCwd,
+          onProgress,
+        ) => {
           const client =
             workspaceClientRef.current ??
             createDaemonClient({
@@ -6316,6 +6320,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             sessionId,
             {
               workspaceCwd,
+              onProgress,
               timeoutMs:
                 resolveSessionRestoreTimeouts(capabilities).requestTimeoutMs,
               ...(sessionSourceTypeRef.current !== undefined

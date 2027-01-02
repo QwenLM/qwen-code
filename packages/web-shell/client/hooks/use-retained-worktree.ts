@@ -9,6 +9,7 @@ import type {
   DaemonClient,
   DaemonSessionClient,
   DaemonSessionSummary,
+  WorktreeRestoreProgress,
 } from '@qwen-code/sdk/daemon';
 import {
   isRetryableWorktreeRestoreFailure,
@@ -73,8 +74,13 @@ export function useRetainedWorktree(
       current.current = undefined;
     };
   }, [target]);
-  const pending = useRef(new Set<string>());
-  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  type Attempt = {
+    target: Target;
+    visit: () => boolean;
+    sample?: WorktreeRestoreProgress;
+  };
+  const pending = useRef(new Map<string, Attempt>());
+  const [busy, setBusy] = useState<ReadonlyMap<string, Attempt>>(new Map());
   const attempted = useRef<Target | undefined>(undefined);
   const failure = useRef<
     | {
@@ -162,8 +168,23 @@ export function useRetainedWorktree(
     if (args && attempted.current === restoreTarget) return;
     const generation = owner.current;
     const sameVisit = () => owner.current === generation && isCurrent();
-    pending.current.add(key);
-    setBusy(new Set(pending.current));
+    const publish = (sample?: WorktreeRestoreProgress) => {
+      pending.current.set(key, {
+        target: restoreTarget,
+        visit: sameVisit,
+        sample,
+      });
+      setBusy(new Map(pending.current));
+    };
+    publish();
+    let latest: WorktreeRestoreProgress = { stage: 'preparing' };
+    const onProgress = (sample: WorktreeRestoreProgress) => {
+      const attempt = pending.current.get(key);
+      if (attempt?.visit !== sameVisit || !active() || !sameVisit()) return;
+      latest = sample;
+      if (attempt.sample) publish(sample);
+    };
+    const delay = setTimeout(() => publish(latest), 800);
     let failureStage: RetainedWorktreeFailureStage = 'restore';
     let snapshot: DaemonSessionSummary | undefined;
     try {
@@ -199,6 +220,7 @@ export function useRetainedWorktree(
         targetSessionId,
         {
           workspaceCwd: targetWorkspaceCwd,
+          onProgress,
         },
       );
       if (!active() || !sameVisit()) {
@@ -253,8 +275,9 @@ export function useRetainedWorktree(
       };
       onFailure(error, failureStage);
     } finally {
+      clearTimeout(delay);
       pending.current.delete(key);
-      setBusy(new Set(pending.current));
+      setBusy(new Map(pending.current));
     }
   };
   const send: UseComposerCoreOptions['onSubmit'] = (...args) => {
@@ -262,11 +285,18 @@ export function useRetainedWorktree(
       void restore(args);
     return false;
   };
+  const attempt = busy.get(key);
+  const progress: WorktreeRestoreProgress | undefined = !attempt?.sample
+    ? undefined
+    : attempt.target === activeTarget && attempt.visit()
+      ? attempt.sample
+      : { stage: 'preparing' };
   return {
     restore: () => restore(),
     send,
     canRestore,
-    busy: busy.has(key),
+    busy: Boolean(attempt),
+    progress,
     manualOnly: attempted.current === activeTarget,
     failureKind:
       failure.current?.target === activeTarget

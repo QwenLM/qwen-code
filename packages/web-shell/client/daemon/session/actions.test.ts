@@ -4401,12 +4401,15 @@ describe('createDaemonSessionActions', () => {
     const { actions, getConnection, pendingSessionLoadRef } =
       createActionsHarness({ restoreDetachedWorktreeSession });
 
+    const onProgress = vi.fn();
     const restoredSession = await actions.restoreWorktreeSession('session-b', {
       workspaceCwd: '/work/b',
+      onProgress,
     });
     expect(restoreDetachedWorktreeSession).toHaveBeenCalledExactlyOnceWith(
       'session-b',
       '/work/b',
+      onProgress,
     );
     expect(restoredSession).toBe(restored);
 

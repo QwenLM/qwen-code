@@ -1098,6 +1098,11 @@ export async function selectWorktreeSnapshot(options: {
   );
 }
 
+export interface RestoreProgress {
+  stage: 'scanning' | 'extracting' | 'links';
+  percent?: number;
+}
+
 /**
  * Extract a snapshot over a freshly recreated worktree and re-apply the
  * recorded tracked deletions, without losing any archived content. The caller
@@ -1126,7 +1131,17 @@ export async function restoreWorktreeSnapshot(
   snapshotPath: string,
   targetWorktreePath: string,
   meta: WorktreeSnapshotMeta,
+  onProgress?: (progress: RestoreProgress) => void,
 ): Promise<void> {
+  const report = async (progress: RestoreProgress) => {
+    try {
+      await onProgress?.(progress);
+    } catch {
+      // Observation must never interrupt a restore.
+    }
+  };
+  void report({ stage: 'scanning' });
+  let totalBytes = 0;
   await fs.mkdir(targetWorktreePath, { recursive: true });
   const root = path.resolve(targetWorktreePath);
   const realRoot = await fs.realpath(root);
@@ -1172,6 +1187,7 @@ export async function restoreWorktreeSnapshot(
         return;
       }
       archived.set(norm, entry.type);
+      if (entry.type === 'File') totalBytes += entry.size;
       if (entry.type === 'Link') {
         hardlinks.push([norm, entry.linkpath ?? '']);
       }
@@ -1413,6 +1429,13 @@ export async function restoreWorktreeSnapshot(
     if (entries.length === 0) await fs.rmdir(target);
   }
 
+  const measured =
+    onProgress && Number.isSafeInteger(totalBytes) && totalBytes > 0;
+  let bytesRead = 0;
+  let percent = 0;
+  void report(
+    measured ? { stage: 'extracting', percent } : { stage: 'extracting' },
+  );
   await tar.extract({
     file: snapshotPath,
     cwd: targetWorktreePath,
@@ -1423,12 +1446,29 @@ export async function restoreWorktreeSnapshot(
     // archived SymbolicLink or Link during extraction: a later member could
     // traverse a newly created symlink (or a hardlink to a HEAD relative
     // symlink) as a parent and escape the worktree root.
-    filter: (_path, entry) =>
-      'type' in entry && entry.type !== 'SymbolicLink' && entry.type !== 'Link',
+    filter: (_path, entry) => {
+      if (!('type' in entry)) return false;
+      if (measured && entry.type === 'File') {
+        // Reaching the next header proves the previous bodies were read.
+        // Consuming entry.body skips extraction; a transform serializes it.
+        const next = Math.floor((bytesRead * 100) / totalBytes);
+        if (next > percent && next < 100) {
+          percent = next;
+          void report({ stage: 'extracting', percent });
+        }
+        bytesRead += entry.size;
+      }
+      return entry.type !== 'SymbolicLink' && entry.type !== 'Link';
+    },
     // Lexical member checks and real-ancestor checks above remain the
     // OUT-OF-ROOT gate alongside the deferred link creation below.
     preservePaths: true,
   });
+  if (measured && bytesRead === totalBytes) {
+    void report({ stage: 'extracting', percent: 100 });
+  }
+  if (hardlinks.length || archivedSymlinks.size)
+    void report({ stage: 'links' });
   for (const [memberRel, rawTarget] of hardlinks) {
     const targetRel = canonicalArchiveMemberName(rawTarget);
     const memberPath = confine(memberRel);

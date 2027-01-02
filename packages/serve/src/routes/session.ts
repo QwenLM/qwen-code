@@ -4050,6 +4050,7 @@ export function registerSessionRoutes(
   app.post('/session/:id/resume', mutate(), restoreSessionHandler('resume'));
 
   registerSessionWorktreeOwnershipRoutes(app, {
+    workspaceRegistry,
     archiveCoordinator,
     mutate,
     sendBridgeError,

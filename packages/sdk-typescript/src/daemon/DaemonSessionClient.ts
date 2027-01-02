@@ -605,6 +605,15 @@ export class DaemonSessionClient {
       req,
       clientId,
     );
+    if (req.onProgress && req.workspaceCwd && !req.signal?.aborted) {
+      try {
+        void Promise.resolve(req.onProgress({ stage: 'loading' })).catch(
+          () => {},
+        );
+      } catch {
+        // A failed observer must not prevent replay hydration.
+      }
+    }
     return this.fromRestoredSession(
       client,
       restored,

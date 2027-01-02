@@ -47,8 +47,23 @@ export interface RestoreSessionRequest extends ResumeSessionRequest {
   compactedReplayMode?: 'full' | 'summary';
 }
 
+export interface WorktreeRestoreProgress {
+  stage:
+    | 'preparing'
+    | 'checkout'
+    | 'scanning'
+    | 'extracting'
+    | 'links'
+    | 'verifying'
+    | 'loading';
+  percent?: number;
+}
+
 /** Worktree restore does not check a workspace generation. */
 export type RestoreWorktreeSessionRequest = Omit<
   RestoreSessionRequest,
   'workspaceGeneration'
->;
+> & {
+  /** Best-effort progress when a workspace cwd is supplied. */
+  onProgress?: (progress: WorktreeRestoreProgress) => void;
+};
