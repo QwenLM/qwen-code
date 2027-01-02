@@ -21,6 +21,75 @@ const MAX_TRACKED_READ_PATHS = 2048;
 const REPEATED_READ_THRESHOLD = 3;
 const MAX_SUMMARY_TOOL_NAME_CHARS = 64;
 const MAX_SUMMARY_BASENAME_CHARS = 80;
+const BUDGET_WARNING_RATIOS = [0.85, 0.95] as const;
+
+export function getTurnToolCallBudgetThresholds(limit: number): number[] {
+  if (!Number.isFinite(limit) || limit <= 0) return [];
+  const thresholds: number[] = [];
+  for (const ratio of BUDGET_WARNING_RATIOS) {
+    const threshold = Math.floor(limit * ratio);
+    if (threshold > 0 && threshold < limit && !thresholds.includes(threshold)) {
+      thresholds.push(threshold);
+    }
+  }
+  return thresholds;
+}
+
+export function formatTurnToolCallBudgetWarning(
+  used: number,
+  limit: number,
+): string {
+  const remaining = Math.max(0, limit - used);
+  return [
+    '<system-reminder>',
+    `Turn tool-call budget: ${used} / ${limit} used (${remaining} remaining) for this turn. Prioritize converging on the requested deliverable — implement the change or summarize verified progress — and avoid further exploratory reads or repeated calls.`,
+    '</system-reminder>',
+  ].join('\n');
+}
+
+/**
+ * Delivers each soft budget threshold once per turn. Warnings delivered for
+ * committed calls survive a provider retry; warnings for an uncommitted
+ * attempt roll back with that attempt.
+ */
+export class TurnToolCallBudgetWarnings {
+  private warned = new Set<number>();
+  private committedWarned = new Set<number>();
+  private committed = 0;
+
+  reset(initialCount = 0): void {
+    this.warned.clear();
+    this.committedWarned.clear();
+    this.committed = initialCount;
+  }
+
+  commit(total: number): void {
+    this.committed = total;
+    this.committedWarned = new Set(this.warned);
+  }
+
+  rollback(total: number): void {
+    this.committed = total;
+    this.warned = new Set(this.committedWarned);
+  }
+
+  take(used: number, limit: number): string | undefined {
+    if (!Number.isFinite(limit) || limit <= 0 || used > limit) {
+      return undefined;
+    }
+    const crossed = getTurnToolCallBudgetThresholds(limit).filter(
+      (threshold) => threshold <= used && !this.warned.has(threshold),
+    );
+    if (crossed.length === 0) return undefined;
+    for (const threshold of crossed) {
+      this.warned.add(threshold);
+      if (used === this.committed) {
+        this.committedWarned.add(threshold);
+      }
+    }
+    return formatTurnToolCallBudgetWarning(used, limit);
+  }
+}
 
 export interface ToolCallSummarySample {
   name?: string;
@@ -208,6 +277,7 @@ export class TurnToolCallCap {
   private committed = 0;
   private readonly committedStats = new TurnToolCallStats();
   private readonly attemptStats = new TurnToolCallStats();
+  private readonly budgetWarnings = new TurnToolCallBudgetWarnings();
   private stop: LoopStopDetail | undefined;
 
   constructor(private readonly config: Config) {}
@@ -218,6 +288,7 @@ export class TurnToolCallCap {
     this.committed = initialCount;
     this.committedStats.clear();
     this.attemptStats.clear();
+    this.budgetWarnings.reset(initialCount);
     this.stop = undefined;
   }
 
@@ -228,11 +299,13 @@ export class TurnToolCallCap {
       this.committed = this.total;
       this.committedStats.merge(this.attemptStats);
       this.attemptStats.clear();
+      this.budgetWarnings.commit(this.total);
       return false;
     }
     if (event.type === LlmEventType.Retry) {
       this.total = this.committed;
       this.attemptStats.clear();
+      this.budgetWarnings.rollback(this.total);
       return false;
     }
     if (event.type !== LlmEventType.ToolCallRequest) return false;
@@ -269,4 +342,55 @@ export class TurnToolCallCap {
   getStop(): LoopStopDetail | undefined {
     return this.stop;
   }
+
+  /** One-shot soft budget reminder for the next tool-result turn. */
+  takeBudgetWarning(): string | undefined {
+    if (this.stop) return undefined;
+    return this.budgetWarnings.take(
+      this.total,
+      this.config.getMaxToolCallsPerTurn(),
+    );
+  }
+}
+
+export function isTurnToolCallCapWindDown(
+  stop: ({ loopType?: LoopType } & LoopStopDetail) | undefined,
+): boolean {
+  return (
+    stop?.loopType === LoopType.TURN_TOOL_CALL_CAP &&
+    stop.turnToolCallCapWindDown === true
+  );
+}
+
+export function formatTurnToolCallCapWindDownRequest(
+  stop: LoopStopDetail,
+): string {
+  const limit =
+    stop.toolCallLimit !== undefined && Number.isFinite(stop.toolCallLimit)
+      ? stop.toolCallLimit
+      : undefined;
+  const budget =
+    limit !== undefined
+      ? ` (${stop.toolCallCount !== undefined ? `${stop.toolCallCount} / ` : ''}${limit} tool calls)`
+      : '';
+  return [
+    '<system-reminder>',
+    `The per-turn tool-call limit${budget} has been reached. Tool use is disabled for the rest of this turn.`,
+    'Do not call any tools. Reply with a concise text handoff summary for the user covering: what you changed or verified, key confirmed findings, and remaining work, blockers, or recommended next steps.',
+    '</system-reminder>',
+  ].join('\n');
+}
+
+export function formatTurnToolCallCapWindDownNotice(
+  stop: LoopStopDetail,
+): string {
+  const limit =
+    stop.toolCallLimit !== undefined && Number.isFinite(stop.toolCallLimit)
+      ? stop.toolCallLimit
+      : undefined;
+  const detail =
+    limit !== undefined
+      ? ` (${limit} tool calls${stop.toolCallCount !== undefined ? `, stopped at ${stop.toolCallCount}` : ''})`
+      : '';
+  return `Reached the per-turn tool-call limit${detail}. The turn is paused after a wind-down summary; send a new instruction to continue.`;
 }

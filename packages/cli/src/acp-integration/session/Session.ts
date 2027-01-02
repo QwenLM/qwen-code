@@ -65,6 +65,18 @@ import {
   resolveTurnToolCallCapReason,
   TurnToolCallStats,
 } from '@qwen-code/qwen-code-core/services/turn-tool-call-cap.js';
+import {
+  appendChannelDeliveryResponseText,
+  attachBudgetWarning,
+  beginChannelDeliveryResponseBlock,
+  commitChannelDeliveryResponseBlock,
+  finishGracefulSharedRound,
+  isGracefulStop,
+  noteDaemonToolCallBudgetWarning,
+  rewindChannelDeliveryResponseBlock,
+  runRestoreTurnToolCallCapWindDown,
+  type ChannelDeliveryResponseBlock,
+} from './session-turn-tool-call-winddown.js';
 import { SessionToolSpanState } from './session-tool-span.js';
 import { InterimNoticeGate, queueMonitorNotice } from './monitor-notices.js';
 import { createAgentHostToolInvocationGuard } from '@qwen-code/qwen-code-core/agents/workspace-agents/capability.js';
@@ -1166,7 +1178,9 @@ function recordDaemonToolCalls(
   }
   loopState.totalToolCalls += calls.length;
   const cap = config.getMaxToolCallsPerTurn();
-  if (loopState.totalToolCalls <= cap) return false;
+  if (loopState.totalToolCalls <= cap) {
+    return noteDaemonToolCallBudgetWarning(loopState, cap);
+  }
   const loopReason = resolveTurnToolCallCapReason(config, cap);
   const toolCallSummary = stats.format();
   return recordDaemonLoopDetected(
@@ -1661,78 +1675,6 @@ interface AgentResponseCapture {
   agentOutput: AgentOutputMessageCapture;
   /** The turn the session's Mods hear, for a prompt that starts one. */
   modTurn?: AcpModTurn;
-}
-
-interface ChannelDeliveryResponseBlock {
-  parts: string[];
-  chars: number;
-  /**
-   * When set, stop accumulating once `chars` reaches the cap; settle then
-   * sees a length past the turn-result bound and flags truncation. Only set
-   * for turns without a channel delivery — the delivery needs the full text,
-   * and capped turns would otherwise retain a multi-megabyte answer in full
-   * just to keep a truncated prefix.
-   */
-  capChars?: number;
-}
-
-function beginChannelDeliveryResponseBlock(
-  capture: AgentResponseCapture | undefined,
-): ChannelDeliveryResponseBlock | undefined {
-  capture?.agentOutput.beginResponse();
-  if (capture?.channelDelivery) capture.channelDelivery.finalText = '';
-  if (capture?.turnResult) capture.turnResult.finalText = '';
-  if (
-    !capture?.channelDelivery &&
-    !capture?.turnResult &&
-    !capture?.backgroundResponse
-  ) {
-    return undefined;
-  }
-  return {
-    parts: [],
-    chars: 0,
-    ...(capture?.channelDelivery || capture?.backgroundResponse
-      ? {}
-      : { capChars: TURN_RESULT_TEXT_MAX_CHARS + 1 }),
-  };
-}
-
-function appendChannelDeliveryResponseText(
-  responseBlock: ChannelDeliveryResponseBlock | undefined,
-  text: string,
-): void {
-  if (!responseBlock) return;
-  if (
-    responseBlock.capChars !== undefined &&
-    responseBlock.chars >= responseBlock.capChars
-  ) {
-    return;
-  }
-  responseBlock.parts.push(text);
-  responseBlock.chars += text.length;
-}
-
-function rewindChannelDeliveryResponseBlock(
-  responseBlock: ChannelDeliveryResponseBlock | undefined,
-  checkpoint: number,
-): void {
-  if (!responseBlock) return;
-  const removed = responseBlock.parts.splice(checkpoint);
-  for (const part of removed) responseBlock.chars -= part.length;
-}
-
-function commitChannelDeliveryResponseBlock(
-  capture: AgentResponseCapture | undefined,
-  responseBlock: ChannelDeliveryResponseBlock | undefined,
-  hasFunctionCalls: boolean,
-): void {
-  capture?.agentOutput.commitResponse(hasFunctionCalls);
-  if (responseBlock && !hasFunctionCalls) {
-    const finalText = responseBlock.parts.join('');
-    if (capture?.channelDelivery) capture.channelDelivery.finalText = finalText;
-    if (capture?.turnResult) capture.turnResult.finalText = finalText;
-  }
 }
 
 function parsePromptChannelDelivery(
@@ -2382,7 +2324,7 @@ export class Session implements SessionContext {
   private readonly historyReplayer: HistoryReplayer;
   private readonly toolCallEmitter: ToolCallEmitter;
   private readonly planEmitter: PlanEmitter;
-  private readonly messageEmitter: MessageEmitter;
+  readonly messageEmitter: MessageEmitter;
   private liveScreenContextTool?: CaptureScreenContextTool;
   private liveTaskTools: readonly LiveTaskTool[] = [];
   private liveSpeakToUserTool?: SpeakToUserTool;
@@ -7877,6 +7819,28 @@ export class Session implements SessionContext {
                     toolRun,
                     pendingSend.signal,
                   );
+                  if (
+                    toolLoopState.loopType === LoopType.TURN_TOOL_CALL_CAP &&
+                    !goalTurn &&
+                    !pendingSend.signal.aborted &&
+                    (await runRestoreTurnToolCallCapWindDown(
+                      this,
+                      promptId,
+                      toolLoopState,
+                      pendingSend.signal,
+                      responseCapture,
+                      fullTurnModelOverride,
+                    ))
+                  ) {
+                    const result = { stopReason: 'end_turn' as const };
+                    this.#recordPromptCompletionEffects(
+                      result,
+                      responseCapture,
+                      isFreshUserTurn,
+                      { channelTurn },
+                    );
+                    return result;
+                  }
                   return {
                     stopReason: settleLoopDetectedPrompt(
                       pendingSend.signal,
@@ -7886,6 +7850,7 @@ export class Session implements SessionContext {
                     ),
                   };
                 }
+                nextMessage = attachBudgetWarning(nextMessage, toolLoopState);
                 if (nextMessage?.parts && systemReminders.length > 0) {
                   // Mirror the normal send path: the restore turn replaces
                   // `parts` with the tool responses, so plan-mode / arena
@@ -8129,7 +8094,7 @@ export class Session implements SessionContext {
                 );
 
                 if (usageMetadata) {
-                  this.#recordPromptTokenCount(usageMetadata, requestRouteKey);
+                  this.recordPromptTokenCount(usageMetadata, requestRouteKey);
 
                   const durationMs = Date.now() - streamStartTime;
                   await this.messageEmitter.emitUsageMetadata(
@@ -8325,7 +8290,7 @@ export class Session implements SessionContext {
     const keepsWhole = keepsUnsentMessageWhole(roundType);
     let usageMetadata: GenerateContentResponseUsageMetadata | null = null;
     let streamStartTime = Date.now();
-    const requestRouteKey = await this.#requestRouteKeyForModel(
+    const requestRouteKey = await this.requestRouteKeyForModel(
       round.modelOverride ?? this.config.getModel(),
     );
     this.#syncPromptTokenCountWithCurrentChat(requestRouteKey);
@@ -8378,7 +8343,7 @@ export class Session implements SessionContext {
     const emitResponseUsage = async () => {
       await showBackgroundResponse();
       if (!usageMetadata) return;
-      this.#recordPromptTokenCount(usageMetadata, requestRouteKey);
+      this.recordPromptTokenCount(usageMetadata, requestRouteKey);
       await this.messageEmitter.emitUsageMetadata(
         usageMetadata,
         '',
@@ -8622,7 +8587,10 @@ export class Session implements SessionContext {
       await this.messageEmitter.flushBestEffort();
       this.mods?.settleModelText(
         modelTextAttempt,
-        !streamFailed && !signal.aborted && !cutForInput() && !responseOpened,
+        !streamFailed &&
+          !signal.aborted &&
+          !cutForInput() &&
+          (!responseOpened || isGracefulStop(loopStop)),
       );
       round.onModelStarted?.();
       pushed =
@@ -8669,19 +8637,29 @@ export class Session implements SessionContext {
       if (!pushed) {
         keepUnsent(message, round.keepFullOnStop === true || keepsWhole);
       }
-      if (roundStop === 'session_token_limit') {
+      if (roundStop === 'loop_detected' && isGracefulStop(loopStop)) {
+        // The client already streamed the wind-down summary as this
+        // response's text. Drop the calls yielded before the cap so none of
+        // the skipped batch runs, then finish the turn normally.
+        await finishGracefulSharedRound(
+          loopStop ?? {},
+          functionCalls,
+          toolRequests,
+          this.messageEmitter,
+        );
+      } else if (roundStop === 'session_token_limit') {
         return { ended: { stopReason: 'max_tokens' } };
-      }
-      if (roundStop === 'max_session_turns') {
+      } else if (roundStop === 'max_session_turns') {
         return { ended: { stopReason: 'max_turn_requests' } };
+      } else {
+        return {
+          ended: {
+            stopReason: round.onLoopStop
+              ? round.onLoopStop(loopStop)
+              : 'end_turn',
+          },
+        };
       }
-      return {
-        ended: {
-          stopReason: round.onLoopStop
-            ? round.onLoopStop(loopStop)
-            : 'end_turn',
-        },
-      };
     }
     await showBackgroundResponse();
     return {
@@ -8695,7 +8673,8 @@ export class Session implements SessionContext {
         roundType !== SendMessageType.Steer &&
         functionCalls.length === 0 &&
         !streamFailed &&
-        !cutForInput(),
+        !cutForInput() &&
+        !isGracefulStop(loopStop),
     };
   }
 
@@ -8985,11 +8964,7 @@ export class Session implements SessionContext {
     }
   }
 
-  private emitModelText(
-    text: string,
-    attempt: object,
-    thought = false,
-  ): Promise<void> {
+  emitModelText(text: string, attempt: object, thought = false): Promise<void> {
     this.mods?.observeModelText(text, thought, attempt);
     return this.messageEmitter.emitMessage(text, 'assistant', thought);
   }
@@ -9558,7 +9533,7 @@ export class Session implements SessionContext {
     this.lastPromptTokenCountChat = this.#getCurrentChat();
   }
 
-  #recordPromptTokenCount(
+  recordPromptTokenCount(
     usageMetadata: GenerateContentResponseUsageMetadata,
     routeKey = this.#currentRouteKey(),
   ): void {
@@ -9593,7 +9568,7 @@ export class Session implements SessionContext {
     return this.config.getModelRouteIdentity?.() ?? '';
   }
 
-  async #requestRouteKeyForModel(model: string): Promise<string> {
+  async requestRouteKeyForModel(model: string): Promise<string> {
     if (!this.config.getModelRouteIdentity) {
       return '';
     }

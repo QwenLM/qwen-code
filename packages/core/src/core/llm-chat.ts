@@ -91,6 +91,7 @@ import {
 } from './xml-tool-call-fallback.js';
 import * as rr from './llm-chat-repetitive-recovery.js';
 import * as stalled from './llm-chat-stalled-recovery.js';
+import * as windDown from './llm-chat-turn-tool-call-winddown.js';
 import { StalledToolError, StalledToolGuard } from './stalled-tool-guard.js';
 import { statusFilePathFor } from '../services/backgroundShellRegistry.js';
 import {
@@ -725,6 +726,8 @@ export interface LlmChatSendOptions {
   reportAllHttpRetries?: boolean;
   /** The caller supplied only tool results before runtime context was added. */
   toolResultsOnly?: boolean;
+  /** Send the one-shot tool-free wind-down summary after a tool-call cap. */
+  turnToolCallWindDown?: boolean;
   onPreparedRequest?: LlmPreparedRequestCallback;
   onModelRequestDispatched?: () => void;
   preparedRequest?: LlmPreparedRequest;
@@ -3765,6 +3768,7 @@ export class LlmChat {
     let compressionInfo: ChatCompressionInfo;
     let stalledError: StalledToolError | undefined;
     let answerOnly = false;
+    const windDownState = windDown.createState(options);
     let requestContents: Content[];
     let userContentAdded = false;
     let manualPlanExitNoticeVersion: number | undefined;
@@ -4264,16 +4268,17 @@ export class LlmChat {
         // Thresholds gate on the full window: the output clamp guarantees the
         // response fits, so nothing needs to be pre-reserved for it.
         // Restoring startup context replaces the history after compaction.
-        const stall = exactRoute
-          ? undefined
-          : await stalled.observe(
-              this.toolProgress,
-              this.history,
-              userContent,
-              this.isForkedChat ? undefined : this.chatRecordingService,
-              options?.toolResultsOnly,
-            );
-        if (!exactRoute) {
+        const stall =
+          exactRoute || windDownState.active
+            ? undefined
+            : await stalled.observe(
+                this.toolProgress,
+                this.history,
+                userContent,
+                this.isForkedChat ? undefined : this.chatRecordingService,
+                options?.toolResultsOnly,
+              );
+        if (!exactRoute && !windDownState.active) {
           shellReadActiveStart = Date.now();
         }
         const recover = stall?.action === 'compact';
@@ -4284,6 +4289,9 @@ export class LlmChat {
           );
         const effectiveTokens = estimatePendingPrompt(userContent);
         const isHardTier = effectiveTokens >= hard;
+        stalledError =
+          windDownState.prepare(effectiveTokens, hard, contextWindowForClamp) ??
+          stalledError;
         answerOnly = !!stalledError && !isHardTier;
         const forceRescue =
           recover ||
@@ -4587,6 +4595,7 @@ export class LlmChat {
         // Add user content to history ONCE before any attempts. Later object
         // spreads preserve the identity marked before compression.
         this.history.push(userContent);
+        windDownState.trackPushed(this.history, userContent);
         // Interrupted-prompt replay can carry detached snapshot parts itself.
         for (const part of userContent.parts ?? []) {
           if (
@@ -5056,7 +5065,10 @@ export class LlmChat {
 
             lastError = null;
             self.repetitiveRecovery.onSuccess(exactRoute);
-            if (answerOnly) return;
+            if (answerOnly) {
+              windDownState.markCommitted();
+              return;
+            }
             // The merge itself now happens inside `processStreamResponse`,
             // which folds the prefix into the parts before it writes either
             // the JSONL record or the history turn (issue #8094). Merging
@@ -6590,6 +6602,12 @@ export class LlmChat {
           }
         }
       } finally {
+        if (windDownState.rollback(self)) {
+          self.userContentPushCount = Math.max(
+            0,
+            self.userContentPushCount - 1,
+          );
+        }
         // Between attempts there is no response processor to save visible text.
         if (
           params.config?.abortSignal?.aborted &&
@@ -8085,9 +8103,9 @@ export class LlmChat {
           }
         }
 
-        if (isToolResultContinuation) {
+        if (isToolResultContinuation || windDown.is(stalledError)) {
           // Do not let consumers commit Finished before post-stream validation
-          // can reject a semantically empty continuation.
+          // can reject a semantically empty continuation or wind-down.
           for (const candidate of chunk.candidates ?? []) {
             if (candidate.finishReason) {
               deferredFinishReason ??= candidate.finishReason;
@@ -8114,7 +8132,7 @@ export class LlmChat {
         }
       }
     } catch (e) {
-      if (e instanceof StalledToolError) throw e;
+      if (e instanceof StalledToolError || windDown.is(stalledError)) throw e;
       streamError = e;
     } finally {
       // Cancellation can close the generator at a yield, skipping everything
@@ -8277,6 +8295,7 @@ export class LlmChat {
     const lacksVisibleToolResultProgress =
       isToolResultContinuation &&
       (!contentText || contentText === GEMINI_EMPTY_CONTENT_PLACEHOLDER);
+    if (windDown.is(stalledError) && !contentText) throw stalledError;
 
     // A failure that lands after the model already closed its answer —
     // typically a gateway error frame pushed into an already-200 stream
@@ -8343,7 +8362,9 @@ export class LlmChat {
     if (
       stalledError &&
       streamError === null &&
-      /^<(?:tool_call|function_calls)>/.test(contentText)
+      (/^<(?:tool_call|function_calls)>/.test(contentText) ||
+        (windDown.is(stalledError) &&
+          windDown.containsXmlToolCallAttempt(contentText)))
     ) {
       throw stalledError;
     }

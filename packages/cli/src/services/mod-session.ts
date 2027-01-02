@@ -64,6 +64,7 @@ import {
   type ServerLlmStreamEvent,
 } from '@qwen-code/qwen-code-core/core/turn.js';
 import type { ApiResponseEvent } from '@qwen-code/qwen-code-core/telemetry/types.js';
+import { isTurnToolCallCapWindDown } from '@qwen-code/qwen-code-core/services/turn-tool-call-cap.js';
 import {
   EVENT_API_RESPONSE,
   uiTelemetryService,
@@ -1429,7 +1430,13 @@ export class ModSession implements ICommandLoader {
         turn.streaming = '';
         break;
       case LlmEventType.Error:
+        turn.failed = true;
+        break;
       case LlmEventType.LoopDetected:
+        if (!isTurnToolCallCapWindDown(event.value)) {
+          turn.failed = true;
+        }
+        break;
       case LlmEventType.MaxSessionTurns:
       case LlmEventType.SessionTokenLimitExceeded:
         turn.failed = true;

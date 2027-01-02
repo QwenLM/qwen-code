@@ -9,6 +9,10 @@ import {
   LoopType,
 } from '@qwen-code/qwen-code-core/telemetry/types.js';
 import type { LoopStopDetail } from '@qwen-code/qwen-code-core/telemetry/types.js';
+import {
+  formatTurnToolCallCapWindDownNotice,
+  isTurnToolCallCapWindDown,
+} from '@qwen-code/qwen-code-core/services/turn-tool-call-cap.js';
 
 /** What the CLI knows about a loop-protection stop. */
 export type LoopStop = { loopType?: LoopType } & LoopStopDetail;
@@ -56,6 +60,9 @@ export function describeLoopStop(
 
 /** The headless explanation of a loop stop, also reused by the TUIs. */
 export function formatLoopDetectedMessage(stop: LoopStop | undefined): string {
+  if (isTurnToolCallCapWindDown(stop)) {
+    return formatTurnToolCallCapWindDownNotice(stop ?? {});
+  }
   const cause = describeLoopStop(stop);
   const detail = cause ? ` (${stop?.loopType}: ${cause})` : '';
   return `Loop detection halted the run${detail}.${summary(stop ?? {})}${hint(stop ?? {})}`;

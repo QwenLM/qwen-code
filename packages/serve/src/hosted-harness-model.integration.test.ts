@@ -268,7 +268,7 @@ it.each([
   'reports a hosted cap stop and runs StopFailure with setting $setting',
   async ({ setting, limit, expectedReason, expectedMessage, batches }) => {
     if (setting !== undefined) await setHostedToolCallLimit(setting);
-    plannedReplies = [...batches, 1];
+    plannedReplies = [...batches, 1, ''];
     const input = toolCapTurnInput();
     const { hooks, fire } = toolCapHooks();
 
@@ -314,6 +314,29 @@ it.each([
     });
   },
 );
+
+it('accepts a tool-free wind-down summary when the hosted cap is crossed', async () => {
+  await setHostedToolCallLimit(2);
+  plannedReplies = [3, 'HANDOFF_SUMMARY'];
+  const input = toolCapTurnInput();
+  const { hooks, fire } = toolCapHooks();
+
+  await expect(
+    runHostedHarnessTextTurn({ ...input, hooks }),
+  ).resolves.toMatchObject({
+    text: 'HANDOFF_SUMMARY',
+  });
+  expect(input.toolTurn.execute).not.toHaveBeenCalled();
+  expect(input.toolTurn.consumeResults).not.toHaveBeenCalled();
+  expect(requests).toHaveLength(2);
+  expect(requests[1]?.tools ?? []).toEqual([]);
+  expect(JSON.stringify(requests[1]?.messages)).toContain(
+    'Do not call any tools.',
+  );
+  expect(fire.mock.calls.some(([event]) => event === HookEventName.Stop)).toBe(
+    true,
+  );
+});
 
 it('resets the hosted tool call count before sending a blocking Stop hook continuation', async () => {
   await setHostedToolCallLimit(2);

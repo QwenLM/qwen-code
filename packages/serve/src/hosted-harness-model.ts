@@ -52,7 +52,10 @@ import {
   type RuntimeContentGeneratorView,
 } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
-import { TurnToolCallCap } from '@qwen-code/qwen-code-core/services/turn-tool-call-cap.js';
+import {
+  isTurnToolCallCapWindDown,
+  TurnToolCallCap,
+} from '@qwen-code/qwen-code-core/services/turn-tool-call-cap.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import { getActiveInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
 import {
@@ -2178,6 +2181,7 @@ async function runPreparedHostedHarnessTextTurn(
         const recovery = preparedRecovery;
         const preparedCallIds = new Set<string>();
         let loopFailure: HostedLoopDetectedError | undefined;
+        let gracefulWindDown = false;
         const roundSignal = canInterruptForSendNow
           ? AbortSignal.any([input.signal, roundInterrupt.signal])
           : input.signal;
@@ -2309,7 +2313,13 @@ async function runPreparedHostedHarnessTextTurn(
                 modelFailure = false;
                 throw new HostedModelRoundLimitError();
               } else if (event.type === LlmEventType.LoopDetected) {
-                loopFailure = new HostedLoopDetectedError(event.value);
+                if (isTurnToolCallCapWindDown(event.value)) {
+                  gracefulWindDown = true;
+                  finished = true;
+                  finishReason ??= 'STOP';
+                } else {
+                  loopFailure = new HostedLoopDetectedError(event.value);
+                }
               } else if (
                 event.type !== LlmEventType.ChatCompressed &&
                 event.type !== LlmEventType.Citation
@@ -2331,7 +2341,7 @@ async function runPreparedHostedHarnessTextTurn(
         if (roundInterrupt.signal.aborted && !input.signal.aborted) {
           interruptedForSendNow = true;
         }
-        calls = result.calls;
+        calls = gracefulWindDown ? [] : result.calls;
         preparedRecovery = undefined;
         guidanceRequest = false;
         if (!finished && !interruptedForSendNow)

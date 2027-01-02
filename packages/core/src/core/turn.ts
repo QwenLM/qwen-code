@@ -773,7 +773,12 @@ export interface TurnRunOptions {
   /** The caller supplied only tool results before runtime context was added. */
   toolResultsOnly?: boolean;
   /** Request fields the round sends, such as its tools. */
-  requestConfig?: Pick<GenerateContentConfig, 'tools' | 'maxOutputTokens'>;
+  requestConfig?: Pick<
+    GenerateContentConfig,
+    'tools' | 'toolConfig' | 'maxOutputTokens'
+  >;
+  /** Run the one-shot tool-free wind-down summary after hitting the cap. */
+  turnToolCallWindDown?: boolean;
   /**
    * Propagate request and stream errors unchanged, including rejections
    * caused by cancellation. If a stream event arrives with an aborted signal,
@@ -835,6 +840,9 @@ export class Turn {
       // (turnModelRound) leave it unset. The remaining fields stay conditional.
       const sendOptions = {
         ...(runOptions?.toolResultsOnly ? { toolResultsOnly: true } : {}),
+        ...(runOptions?.turnToolCallWindDown
+          ? { turnToolCallWindDown: true }
+          : {}),
         ...(this.reportAllHttpRetries ? { reportAllHttpRetries: true } : {}),
         ...(this.isSessionTurn ? { isSessionTurn: true } : {}),
         ...(this.isSessionTurn && this.onChannelSample
