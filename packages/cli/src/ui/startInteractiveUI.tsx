@@ -357,10 +357,7 @@ export async function startInteractiveUI(
       ...(useVP ? { maxFps: 60 } : {}),
     },
   );
-  const unmount =
-    typeof instance?.unmount === 'function'
-      ? () => instance.unmount()
-      : undefined;
+  const unmount = () => instance.unmount();
   const unmountKittyScreen = useKittyOnAlternateScreen ? unmount : undefined;
   if (unmountKittyScreen) {
     // A direct process.exit() bypasses the cleanup chain. Unmount before
@@ -413,7 +410,7 @@ export async function startInteractiveUI(
     remoteInputWatcher?.shutdown();
     await dualOutputBridge?.shutdown();
     if (unmountKittyScreen) process.off('exit', unmountKittyScreen);
-    unmount?.();
+    unmount();
     disableKittyProtocol();
     if (useVP) {
       process.stdout.setMaxListeners(stdoutMaxListeners);

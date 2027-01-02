@@ -87,6 +87,7 @@ describe('kittyProtocolDetector', () => {
     const { stdin, writes } = installMockStreams();
     const mod = await detectWithSupport(stdin);
 
+    expect(process.listeners('exit')).toContain(mod.disableKittyProtocol);
     writes.length = 0;
     mod.disableKittyProtocol();
     mod.disableKittyProtocol();
