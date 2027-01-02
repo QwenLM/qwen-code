@@ -51,6 +51,14 @@ public interface SessionImportStore {
 
     ImportRecord fail(String tenantId, String importId, long claimGeneration, FailCommand command);
 
+    /**
+     * Releases a claimed import whose dispatch reply was never delivered to the poller, restoring
+     * {@code attempt_count} while keeping {@code claim_generation} monotonic.
+     */
+    default boolean releaseUndelivered(String tenantId, String importId, long claimGeneration) {
+        return false;
+    }
+
     ImportRecord cancel(String tenantId, String actorId, String importId);
 
     int expireAwaitingUploads(int limit);

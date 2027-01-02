@@ -1830,6 +1830,27 @@ describe('model shortcut catalog parity', () => {
   });
 });
 
+describe('send command catalog parity', () => {
+  const SEND_REFUSAL_KEYS = [
+    'send.commandCase',
+    'send.managedNewOnly',
+    'send.managedUnavailable',
+    'send.managedInvalid',
+  ] as const;
+
+  it('localizes every /send refusal in each shipped catalog', () => {
+    for (const key of SEND_REFUSAL_KEYS) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+      }
+    }
+  });
+});
+
 describe('settings navigation catalog parity', () => {
   it('carries the Review category and Daemon cross-link labels in every shipped catalog', () => {
     for (const key of SETTINGS_NAV_KEYS) {

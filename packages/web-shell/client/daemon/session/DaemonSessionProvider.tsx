@@ -107,6 +107,7 @@ import {
   takePendingRestoredSession,
   withPersistedReasoningPreview,
 } from './actions.js';
+import { retainStandaloneDraftCatalog } from './actions-standalone-options.js';
 import {
   beginSessionConfigRead,
   getSessionConfigSync,
@@ -185,6 +186,7 @@ import {
   getReplayUsageSummary,
   getActiveSessionDisplayName,
   getConnectedDisplayNameFields,
+  extractStandaloneOptionsError,
   mapProviderStatus,
   mapSessionContextModels,
   mapSessionContextReasoning,
@@ -1205,6 +1207,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   );
   const workspaceClientRef = useRef(workspace?.client);
   workspaceClientRef.current = workspace?.client;
+  const activeDaemonClientRef = useRef<DaemonClient | undefined>(undefined);
   const refreshCapabilitiesRef = useRef(workspace?.refreshCapabilities);
   refreshCapabilitiesRef.current = workspace?.refreshCapabilities;
   const workspaceCapabilitiesRef = useRef(workspace?.capabilities);
@@ -2145,6 +2148,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       },
     );
     let runnerSession = sessionRef.current;
+    let runnerClient: DaemonClient | undefined;
     let generatedUiSubscriptionOwner: DaemonSessionClient | undefined;
     let unsubscribeGeneratedUiRevocation: (() => void) | undefined;
 
@@ -2273,6 +2277,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         if (disposed) return;
       }
       const client = resolveSessionClient();
+      runnerClient = client;
+      activeDaemonClientRef.current = client;
       let session: DaemonSessionClient | undefined;
       let capabilities:
         | Awaited<ReturnType<DaemonClient['capabilities']>>
@@ -2542,6 +2548,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 let standaloneOptions:
                   | DaemonStandaloneSessionOptions
                   | undefined;
+                let standaloneOptionsError: string | undefined;
                 if (
                   effectSessionContext?.kind === 'standalone' &&
                   capabilityFeatures.includes(
@@ -2551,7 +2558,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   try {
                     standaloneOptions =
                       await client.getStandaloneSessionOptions();
+                    standaloneOptionsError =
+                      extractStandaloneOptionsError(standaloneOptions);
                   } catch (error) {
+                    standaloneOptionsError =
+                      error instanceof Error ? error.message : String(error);
                     console.warn(
                       '[DaemonSessionProvider] standalone session options failed in deferred connect:',
                       error,
@@ -2561,6 +2572,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 if (disposed || abort.signal.aborted) return;
                 const providerModelStatus =
                   mapProviderStatus(standaloneOptions);
+                const keepLoadedStandaloneCatalog =
+                  Boolean(standaloneOptionsError) &&
+                  providerModelStatus.models.length === 0;
                 // The options request can outlive a first-prompt create: the
                 // composer does not block while this branch is still
                 // connecting, so the session may already be attached by the
@@ -2573,17 +2587,23 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                         status: 'connected',
                         sessionContext: effectSessionContext,
                         workspaceCwd: undefined,
-                        standaloneSession: undefined,
+                        standaloneSession: standaloneOptionsError
+                          ? { optionsError: standaloneOptionsError }
+                          : undefined,
                         gitBranch: undefined,
                         gitStatus: undefined,
                         commands: undefined,
                         skills: undefined,
-                        models: standaloneOptions
-                          ? providerModelStatus.models
-                          : undefined,
-                        currentModel: providerModelStatus.currentModel,
-                        currentMode: providerModelStatus.currentMode,
-                        contextWindow: providerModelStatus.contextWindow,
+                        ...(keepLoadedStandaloneCatalog
+                          ? retainStandaloneDraftCatalog(current)
+                          : {
+                              models: standaloneOptions
+                                ? providerModelStatus.models
+                                : undefined,
+                              currentModel: providerModelStatus.currentModel,
+                              currentMode: providerModelStatus.currentMode,
+                              contextWindow: providerModelStatus.contextWindow,
+                            }),
                         providers: undefined,
                         newSessionPolicy: undefined,
                         capabilities: caps,
@@ -5923,6 +5943,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         detachPendingRestoredSession(pendingSessionLoadRef.current);
       }
       inFlight.release();
+      if (runnerClient && activeDaemonClientRef.current === runnerClient) {
+        activeDaemonClientRef.current = undefined;
+      }
       if (ownsCurrentSession && (!keepSessionForNextEffect || isUnmounting)) {
         detachDaemonSessionBestEffort({
           session,
@@ -6179,7 +6202,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     () =>
       createDaemonSessionActions({
         getSessionAdapter: () => sessionAdapterRef.current,
-        getClient: () => workspaceClientRef.current,
+        getClient: () =>
+          workspaceClientRef.current ?? activeDaemonClientRef.current,
         getPromptStatus: () => promptStatusRef.current,
         store,
         sessionRef,

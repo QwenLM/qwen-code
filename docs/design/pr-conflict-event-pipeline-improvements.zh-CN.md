@@ -23,7 +23,7 @@
 - **C1（Worktree 默认基线新鲜度）**：在满足严格安全不变量时将干净的默认分支 worktree 自动升级至本地远端跟踪默认分支（`origin/HEAD` → `origin/main` → `origin/master`），并保持 standby 池基线同步，绝不丢弃任何本地未提交改动或未推送提交。
 - **C2（统一冲突提示词与浅克隆感知预检）**：提供零 GitHub API 的 `git merge-tree` 预检并显式识别 `shallow_unrelated_histories` 与 `partialCloneFilter`；通过 workspace 作用域只读路由 `GET /workspaces/:workspace/git/conflict-preflight` 暴露；统一 Inbox、Central Driver 与 Web Shell `PrSuggestions` 的冲突提示词并注入执行护栏。
 - **C3（PR 绑定快速首刷与 `unknown` 短退避复查）**：在绑定新 PR 后触发防抖单点首刷，并对 `mergeable === 'unknown'` 的 open PR 执行有界短退避重试（`20s → 60s`，单 head 最多 2 次），不缩短全局 5 分钟轮询周期。
-- **C4（手动 PR 动作前 fail-open 预压缩）**：在 `PrSuggestions` 手动修复派发（直接发送与胶囊条填入）前复用 fail-open 预压缩（常规阈值 `0.65`、跨模型切换冷缓存阈值 `0.30`、5 分钟会话冷却、30s 超时），并在 SDK 补齐 `compactSession` 类型化封装。
+- **C4（手动 PR 动作前 fail-open 预压缩）**：仅在 `PrSuggestions` 详情面板直接提交前复用 fail-open 预压缩（热缓存保守阈值 `0.85` 叠加 `128K` 剩余空间护栏、封顶 `0.90`，跨模型切换冷缓存阈值 `0.30`，5 分钟会话冷却，30s 超时并尽力取消 daemon 压缩 turn）；`PrSuggestionBar` 填草稿保持同步零副作用；压缩与等待派发期间在 `ComposerStatusStack` 展示带**跳过压缩，立即发送**与**取消**按钮的两阶段状态条；用户取消或人工介入时彻底撤销待发任务，并在 SDK 补齐 `compactSession` 类型化封装。
 - **C5（输出语言对齐与冲突条摘要/乐观态）**：将 UI 展示语言与发给模型的 prompt 语言解耦（`resolvePrPromptLanguage`），在 `PrSuggestionBar` 单行紧凑展示冲突摘要（`2 文件 · 落后 404` / `浅克隆`），并提供随 `observedAt` 前进或冲突消失自动复位的乐观处理态。
 
 ### 非目标
@@ -62,11 +62,13 @@
 
 ### C4：手动 PR 动作前 fail-open 预压缩（`packages/web-shell/client/utils/pr-action-precompress.ts`）
 
-- `shouldPrecompressBeforePrAction` 将阈值约束在 `[0.2, 0.95]`，在 `contextUsageRatio >= 0.65`（或跨模型切换后 `>= 0.30`；1M 窗口下 329K 会话约 0.33 也会触发）时触发，遵守 5 分钟同会话冷却与空闲检查。
-- `runPrActionPrecompress` 内置 30s 超时与严格 fail-open（超时、异常、中止或客户端不支持均不阻断后续 PR 修复派发）；已中止信号不会启动压缩。
+- `shouldPrecompressBeforePrAction` 将显式阈值覆盖钳制在 `[0.2, 0.95]`；未显式覆盖时热缓存默认采用 `0.85` 叠加 `128K` 剩余 token 护栏（`min(0.90, max(0.85, 1 - 128_000 / contextWindow))`），避免大窗口热缓存（如 1M 窗口下 789K / 仍余 211K）被过早驱逐。跨模型切换冷缓存仍保留 `>= 0.30` 触发（1M 窗口下 329K 会话约 0.33 触发），并遵守 5 分钟同会话冷却与空闲检查。`buildPrSuggestionPrecompressInput` 仅在 `autofixPr.autoCompressBeforeRound` 开启为 `true` 时读取 `autofixPr.autoCompressContextRatio`，避免后台 schema 默认值（`0.65`）静默压低手动操作阈值。
+- `runPrActionPrecompress` 内置 30s 超时与严格 fail-open（超时、异常或客户端不支持均不阻断后续 PR 修复派发），超时时通过 `cancelSession`（`resolveDaemonPrActionCancelSession` 绑定 `client.cancel(sessionId, undefined, { cancelReason: 'interrupted' })`）尽力取消 daemon 侧残留的 `/compress` turn；若 `client.prompt('/compress')` 返回 `{ stopReason: 'cancelled' }`（用户点击停止或直接打断），则返回 `status: 'cancelled'` 且不记冷却，不再幽灵补发后续修复；已中止信号不会启动压缩。
 - 鉴于 `POST /session/:id/compact` 仅用于离线 `.jsonl` 转录无损压缩（在线会话返回 `409`），在线上下文压缩默认走 `client.prompt('/compress')`，同时在 SDK 补齐类型化 `compactSession`（`packages/sdk-typescript/src/daemon/session-compact.ts`）。
-- `App.tsx` 通过 `buildPrSuggestionPrecompressInput` 将预压缩接入 `PrSuggestions` 的直接提交路径。`/compress` 运行时禁用同一会话中的其他 PR 操作，并设置 `suppressInputHistory: true`。切换会话或移除压缩配置会中止压缩。轮询显示忙碌或会话摘要暂时不可用时，系统等待恢复后再处理。
-- 每次发送或重试前，Web Shell 都会检查最新绑定，确认 PR 仍处于打开状态，且仓库、源提交和基线分支均未变化。解决冲突的请求还要求冲突仍然存在。若目标变化，编辑器会显示尚未发送的提示词，用户可编辑后手动填入输入框，系统不会自动发送。同一冲突提交仅刷新观察时间时，仍然只发送一次。若预压缩在详情面板动作的会话目标仍活跃时被中止（例如预压缩选项消失），已确认的派发会经同一校验路径重新排队而不是静默丢弃；切换会话、卸载或会话失效（归档/PR 不可读）仍会中止且不发送。
+- `App.tsx` 通过 `buildPrSuggestionPrecompressInput` 仅将预压缩接入 `PrSuggestions` 的**直接提交路径**（`prDetails`）；`PrSuggestionBar` 填草稿（`onFill`）保持同步零副作用，绝不触发 `/compress`。未命中预压缩阈值时直接同步提交，不进入异步队列。
+- 预压缩运行及压缩后等待派发期间，`PrPrecompressStatusStrip` 挂载在 `ComposerStatusStack` 内（即使 `session.hasActivePrompt` 导致 `PrSuggestionBar` 隐藏仍持续可见），向用户说明上下文占用原因与后续目标动作，并提供**跳过压缩，立即发送**（调用 `cancelSession` 中止 `/compress` 并在空闲后立即派发）与**取消**（调用 `cancelSession` 并丢弃挂起任务）。`/compress` 运行时禁用同一会话中的其他 PR 操作，并设置 `suppressInputHistory: true`。
+- 用户显式取消（状态条**取消**、daemon 返回 `stopReason: 'cancelled'`）、用户介入（`userIntervened`，如排队发送新消息）、切换会话、卸载或会话失效（归档/PR 不可读）都会中止预压缩并清空待发队列，不幽灵补发也不误弹恢复框；仅在会话目标仍活跃且无人工介入时因 `options.precompress` 临时移除而中止，才会经同一校验路径重新排队。
+- 每次发送或重试前，Web Shell 都会检查最新绑定，确认 PR 仍处于打开状态，且仓库、源提交和基线分支均未变化。解决冲突的请求还要求冲突仍然存在。若目标变化，编辑器会显示尚未发送的提示词，用户可编辑后手动填入输入框，系统不会自动发送。同一冲突提交仅刷新观察时间时，仍然只发送一次。
 - 输入框暂时禁止提交时，系统等待恢复，不启动计时器。提交被拒绝后采用有限次数的退避重试，随后等待新的 PR 观察结果或就绪状态变化。宿主延迟接收时，系统等待其提交回调。
 
 ### C5：Prompt 输出语言对齐与冲突条摘要/乐观态
@@ -90,5 +92,5 @@
    - 干净新建默认 worktree 相对 `origin/main` 落后数：`0`（原 `404`）。
    - PR 绑定到冲突事件出现延迟：`≤ 30–60s`（原 `9m 37s`）。
    - 触发冲突修复到读取首个冲突文件前置耗时：`≤ 1–2` 轮（原 `8` 轮 / `3m 28s`）。
-   - 长会话手动 PR 修复上下文：超阈值（`0.65` / 切模型 `0.30`）自动 fail-open 预压缩。
+   - 长会话手动 PR 修复上下文：仅在直接提交且超阈值（热缓存 `0.85` 叠加 `128K` 护栏封顶 `0.90` / 切模型 `0.30`）时自动 fail-open 预压缩，附带可跳过/可取消状态条，胶囊条填草稿零副作用。
    - 输出语言一致性：英文 UI + 中文输出配置下，冲突 prompt 稳定输出中文结构化指令。
