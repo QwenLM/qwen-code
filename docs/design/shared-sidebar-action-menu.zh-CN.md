@@ -13,7 +13,7 @@
 - `components/sidebar/SessionMenu` 与 `components/sidebar/SessionActionMenuItems` 收敛为 `SidebarActionMenuContent` / `SidebarActionMenuItems` 的薄适配器，保留行锚定、分组颜色圆点、禁用原因无障碍属性（`aria-hidden="true"`）及既有项顺序。
 - `components/managed/ManagedSessionActions` 合并桌面与触屏为同一份分组动作模型：补齐 16px Lucide 图标、桌面与触屏统一的 `delete` 危险标红、将 HTML / Markdown 导出收拢为紧凑的「导出对话记录」子菜单/子页，并将进行中或失败的生命周期状态改为独立样式化状态头，替代原先混在菜单中的纯文本禁用项。保持既有键盘相邻顺序（`Hooks` 后紧接 `Git`）与 Shadow DOM 焦点交接不变。
 - Shadow 宿主的键盘处理按菜单作用域隔离：方向键助手忽略落在自身菜单 DOM 之外的事件，因此 Portal 渲染的子菜单不再被父菜单劫持；子菜单打开时若 Radix 自带聚焦无法穿透 shadow 边界，则由子菜单自行聚焦首个可选项。托管外壳把菜单层级固定在对话框之下，避免关闭中的菜单盖住刚打开的对话框；触屏抽屉在子页内保留状态提示，Back 返回时把焦点还给触发它的动作行。
-- 菜单项说明文字为装饰性内容（`aria-hidden`），不进入可访问名称；禁用行不再显示无法打开的子菜单箭头。
+- 菜单项说明文字不进入可访问名称，但通过 `aria-describedby` 关联，读屏仍会朗读；禁用行不再显示无法打开的子菜单箭头。
 
 ## 验收
 

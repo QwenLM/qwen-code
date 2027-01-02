@@ -161,9 +161,13 @@ it('opens an inline subpage from subActionGroups with descriptions and separator
   // The sheet-level status notice stays visible while a subpage is open.
   expect(screen.getAllByText('Export in progress').length).toBeGreaterThan(0);
   expect(screen.getByRole('separator')).toBeTruthy();
-  const htmlItem = screen.getByRole('menuitem', { name: /Export HTML/ });
+  const htmlItem = screen.getByRole('menuitem', { name: 'Export HTML' });
   expect(htmlItem.getAttribute('data-export-format')).toBe('html');
-  expect(htmlItem.textContent).toContain('Offline reading; scripts blocked.');
+  const describedBy = htmlItem.getAttribute('aria-describedby');
+  expect(describedBy).toBeTruthy();
+  expect(document.getElementById(describedBy!)?.textContent).toBe(
+    'Offline reading; scripts blocked.',
+  );
   fireEvent.click(htmlItem);
   expect(onHtml).toHaveBeenCalledOnce();
   expect(onOpenChange).toHaveBeenCalledWith(false);

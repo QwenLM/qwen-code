@@ -546,6 +546,9 @@ export function ManagedSessionActions({
       >
         <SidebarActionMenuItems
           actionGroups={menuGroups}
+          subContentStyle={{
+            zIndex: 'calc(var(--web-shell-dialog-backdrop-z-index, 50) - 1)',
+          }}
           subContentProps={{
             onFocus: focusFirstShadowMenuItem,
             onKeyDownCapture: handleShadowMenuKeyDown,

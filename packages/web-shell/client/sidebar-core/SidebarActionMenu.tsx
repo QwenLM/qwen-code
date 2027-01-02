@@ -7,6 +7,7 @@
 import {
   Fragment,
   useEffect,
+  useId,
   useRef,
   type ComponentProps,
   type CSSProperties,
@@ -54,10 +55,12 @@ function normalizeGroup(
 function SidebarActionMenuItemContent({
   item,
   reason,
+  descriptionId,
   hideSubChevron = false,
 }: {
   item: SidebarSheetAction;
   reason?: string;
+  descriptionId?: string;
   hideSubChevron?: boolean;
 }) {
   const description = !reason ? item.description : undefined;
@@ -84,8 +87,9 @@ function SidebarActionMenuItemContent({
         )}
         {description && (
           <span
-            className="mt-0.5 block whitespace-normal text-xs leading-snug text-muted-foreground"
+            id={descriptionId}
             aria-hidden="true"
+            className="mt-0.5 block whitespace-normal text-xs leading-snug text-muted-foreground"
           >
             {description}
           </span>
@@ -174,6 +178,9 @@ export function SidebarActionMenuItems({
   const groups = actionGroups
     .map(normalizeGroup)
     .filter((group) => Boolean(group.header) || group.items.length > 0);
+  const descriptionBaseId = useId();
+  const descriptionId = (item: SidebarSheetAction) =>
+    `${descriptionBaseId}-${item.key ?? item.id}`;
 
   const renderMenuItem = (item: SidebarSheetAction) => {
     const reason = item.disabled
@@ -191,6 +198,7 @@ export function SidebarActionMenuItems({
         disabled={item.disabled}
         title={reason}
         textValue={item.label}
+        aria-describedby={item.description ? descriptionId(item) : undefined}
         {...item.dataAttributes}
         onSelect={(event) => {
           if (item.onSelectAnchor) {
@@ -200,7 +208,11 @@ export function SidebarActionMenuItems({
           }
         }}
       >
-        <SidebarActionMenuItemContent item={item} reason={reason} />
+        <SidebarActionMenuItemContent
+          item={item}
+          reason={reason}
+          descriptionId={descriptionId(item)}
+        />
       </DropdownMenuItem>
     );
   };
@@ -232,10 +244,14 @@ export function SidebarActionMenuItems({
                           : undefined
                       }
                       textValue={item.label}
+                      aria-describedby={
+                        item.description ? descriptionId(item) : undefined
+                      }
                       {...item.dataAttributes}
                     >
                       <SidebarActionMenuItemContent
                         item={item}
+                        descriptionId={descriptionId(item)}
                         hideSubChevron
                       />
                     </DropdownMenuSubTrigger>

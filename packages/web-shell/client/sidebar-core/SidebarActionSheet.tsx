@@ -2,6 +2,7 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
   type ReactNode,
@@ -82,6 +83,7 @@ export function SidebarActionSheet({
   const returnFocusOnCloseRef = useRef(true);
   const lastReturnFocusElRef = useRef<HTMLElement | null>(null);
   const loadRequestRef = useRef(0);
+  const descriptionBaseId = useId();
   const subpageOwnerIdRef = useRef<string | undefined>(undefined);
 
   const allActions = actionGroups ? actionGroups.flat() : actions;
@@ -238,6 +240,10 @@ export function SidebarActionSheet({
       : undefined;
     const description = !reason ? item.description : undefined;
     const alignTop = Boolean(reason || description);
+    const descriptionId =
+      description !== undefined
+        ? `${descriptionBaseId}-${item.key ?? item.id}`
+        : undefined;
     return (
       <button
         key={item.key ?? item.id}
@@ -245,6 +251,7 @@ export function SidebarActionSheet({
         role={inSubpage ? 'menuitem' : undefined}
         disabled={isDisabled}
         title={disabledReasonFallback ? reason : item.disabledTitle}
+        aria-describedby={descriptionId}
         {...item.dataAttributes}
         data-web-shell-action-id={item.id}
         className={`flex min-h-12 w-full ${alignTop ? 'items-start' : 'items-center'} gap-3 rounded-lg px-3 py-2 text-left text-sm font-normal transition-colors disabled:pointer-events-none disabled:opacity-50 ${item.destructive ? 'text-destructive active:bg-destructive/10' : 'text-popover-foreground active:bg-accent'}`}
@@ -279,7 +286,11 @@ export function SidebarActionSheet({
             </span>
           )}
           {description && (
-            <span className="mt-0.5 block whitespace-normal text-xs leading-snug text-muted-foreground">
+            <span
+              id={descriptionId}
+              aria-hidden="true"
+              className="mt-0.5 block whitespace-normal text-xs leading-snug text-muted-foreground"
+            >
               {description}
             </span>
           )}

@@ -541,16 +541,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                         <div
                           ref={setShellRoot}
                           className={`${shellStyles.app} ${shellStyles.managedHome} ${theme === WebShellThemeId.Dark ? `${shellStyles.themeDark} dark` : shellStyles.themeLight} ${className ?? ''}`}
-                          style={
-                            {
-                              colorScheme: theme,
-                              // Menus must stay below dialogs they open; the
-                              // local sidebar sets the same variable.
-                              '--web-shell-popover-z-index':
-                                'max(1, calc(var(--web-shell-dialog-backdrop-z-index, 50) - 10))',
-                              ...style,
-                            } as CSSProperties
-                          }
+                          style={{ colorScheme: theme, ...style }}
                           data-web-shell-preset={presetId}
                           data-web-shell-custom-colors={
                             (!effectiveCareMode &&

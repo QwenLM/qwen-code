@@ -166,7 +166,15 @@ describe('SidebarActionMenu', () => {
     const menus = screen.getAllByRole('menu');
     const subMenu = menus[menus.length - 1];
     expect(within(subMenu).getAllByRole('separator')).toHaveLength(1);
-    expect(subMenu.textContent).toContain('Offline reading; scripts blocked.');
+    const htmlItem = within(subMenu).getByRole('menuitem', {
+      name: 'Export HTML',
+      exact: true,
+    });
+    const describedBy = htmlItem.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(subMenu.querySelector(`#${describedBy}`)?.textContent).toBe(
+      'Offline reading; scripts blocked.',
+    );
 
     const disabledSub = within(subMenu).getByRole('menuitem', {
       name: 'Export Markdown',
