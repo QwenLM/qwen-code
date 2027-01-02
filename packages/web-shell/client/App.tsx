@@ -24903,8 +24903,10 @@ export function App({
             return true;
           }
           if (
-            cmd.toLowerCase() === 'send' &&
-            ((cmd === 'send' && sendCommandAvailable) ||
+            (cmd === 'send' &&
+              (sendCommandAvailable ||
+                getSendWorkspace(text.slice(match[0].length)) === null)) ||
+            (cmd.toLowerCase() === 'send' &&
               isReservedSendOptions(text.slice(match[0].length)))
           ) {
             if (!requireActiveSessionForLocalCommand()) return false;

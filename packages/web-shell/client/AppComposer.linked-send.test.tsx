@@ -176,6 +176,19 @@ describe('App /send managed:', () => {
     expect(editorCommit).not.toHaveBeenCalled();
   });
 
+  it('keeps legacy linked sends on runSendCommand refusal when linked support is missing', async () => {
+    mockConnection.capabilities.features = [];
+    const draft = '/send --daemon peer --workspace shared hello';
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = draft;
+    await clickSubmit(container);
+    await flush();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(editorCommit).not.toHaveBeenCalled();
+    expect(testState.prompt).toBe(draft);
+  });
+
   it('preserves legacy model routing for ordinary message text', async () => {
     mockConnection.capabilities.features = [];
     const { container } = renderApp();
