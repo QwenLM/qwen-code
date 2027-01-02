@@ -12,6 +12,13 @@
  * appearing in `qwen sessions ps` (or never disappear from it).
  */
 
+import { PassThrough } from 'node:stream';
+import type { RenderOptions } from 'ink';
+import { clearCiEnv } from '../test-utils/ci-env.js';
+import {
+  detectAndEnableKittyProtocol,
+  disableKittyProtocol,
+} from './utils/kittyProtocolDetector.js';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render as renderDom, waitFor } from '@testing-library/react';
 import type { ReactElement } from 'react';
@@ -27,7 +34,11 @@ const registerSession = vi.hoisted(() => vi.fn());
  */
 const REGISTERED = { registered: true, slot: 'shared' };
 const registerCleanup = vi.hoisted(() => vi.fn());
-const inkRender = vi.hoisted(() => vi.fn());
+const inkRender = vi.hoisted(() =>
+  vi.fn<
+    (element: ReactElement, options: RenderOptions) => { unmount: () => void }
+  >(() => ({ unmount: vi.fn() })),
+);
 const lastPeerInboxFailure = vi.hoisted(() => ({ value: null as unknown }));
 const observedPeerInboxFailure = vi.hoisted(() => ({
   value: null as unknown,
@@ -47,10 +58,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
 });
 
 vi.mock('ink', () => ({
-  render: (element: ReactElement, options?: Record<string, unknown>) => {
-    inkRender(element, options);
-    return { unmount: vi.fn() };
-  },
+  render: inkRender,
   getFrameController: () => undefined,
 }));
 
@@ -201,12 +209,12 @@ const initializationResult = {
   memoryFileCount: 0,
 } as InitializationResult;
 
-async function start(
+function start(
   config: Config = makeConfig(),
   used: LoadedSettings = settings,
   startupWarnings: string[] = [],
-): Promise<void> {
-  await startInteractiveUI(
+) {
+  return startInteractiveUI(
     config,
     used,
     startupWarnings,
@@ -215,9 +223,99 @@ async function start(
   );
 }
 
+it('pops Kitty flags on each screen before returning control to the shell', async () => {
+  const { render } = await vi.importActual<typeof import('ink')>('ink');
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    isRaw: true,
+    setRawMode: vi.fn(),
+  });
+  const stdout = Object.assign(new PassThrough(), {
+    isTTY: true,
+    columns: 80,
+    rows: 24,
+  });
+  const restoreCi = clearCiEnv();
+  const listeners = new Set(process.listeners('exit'));
+  try {
+    vi.stubEnv('TERM', 'xterm-256color');
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue(
+      stdin as unknown as typeof process.stdin,
+    );
+    vi.spyOn(process, 'stdout', 'get').mockReturnValue(
+      stdout as unknown as typeof process.stdout,
+    );
+    const detection = detectAndEnableKittyProtocol();
+    stdin.write('\x1b[?3u\x1b[?62;c');
+    expect(await detection).toBe(true);
+
+    registerSession.mockResolvedValue(REGISTERED);
+    // Exercise Ink's real screen switches without mounting the application.
+    inkRender.mockImplementationOnce(
+      (_: ReactElement, options: RenderOptions) =>
+        render(null, { ...options, interactive: true, patchConsole: false }),
+    );
+    const unmount = await start();
+    const listenersAtExit = process.listeners('exit');
+    expect(listenersAtExit).toContain(unmount);
+    expect(listenersAtExit.indexOf(unmount!)).toBeLessThan(
+      listenersAtExit.indexOf(disableKittyProtocol),
+    );
+    const cleanup = registerCleanup.mock.calls[0][0] as () => Promise<void>;
+    await cleanup();
+    await cleanup();
+    expect(process.listeners('exit')).not.toContain(unmount);
+    const output = String(stdout.read());
+    expect(output).toContain('\x1b[?1049l\x1b[?25h');
+    const sequences = output
+      .split('\x1b')
+      .filter((part) => /^\[(?:>1u|<u|\?1049[hl])/.test(part));
+    expect(sequences).toEqual([
+      '[>1u',
+      '[?1049h',
+      '[>1u',
+      '[<u',
+      '[?1049l',
+      '[<u',
+    ]);
+  } finally {
+    for (const listener of process.listeners('exit')) {
+      if (!listeners.has(listener)) process.off('exit', listener);
+    }
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    restoreCi();
+  }
+});
+
 describe('startInteractiveUI session registration', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('uses the alternate screen without Kitty hooks when the protocol is disabled', async () => {
+    const restoreCi = clearCiEnv();
+    vi.stubEnv('TERM', 'xterm-256color');
+    const stdout = Object.assign(new PassThrough(), { isTTY: true });
+    const output = vi
+      .spyOn(process, 'stdout', 'get')
+      .mockReturnValue(stdout as unknown as typeof process.stdout);
+    try {
+      registerSession.mockResolvedValue(REGISTERED);
+      const listeners = process.listeners('exit');
+      const unmount = await start();
+      const options = inkRender.mock.calls[0][1];
+      expect(options.alternateScreen).toBe(true);
+      expect(options).not.toHaveProperty('kittyKeyboard.mode');
+      expect(unmount).toBeUndefined();
+      expect(process.listeners('exit')).toEqual(listeners);
+      await registerCleanup.mock.calls[0][0]();
+      expect(inkRender.mock.results[0].value.unmount).toHaveBeenCalledOnce();
+    } finally {
+      output.mockRestore();
+      vi.unstubAllEnvs();
+      restoreCi();
+    }
   });
 
   it('registers the session with its id, target dir, CLI version, and kind', async () => {

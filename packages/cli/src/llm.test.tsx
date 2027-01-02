@@ -3406,6 +3406,7 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
       getUsageStatisticsEnabled: () => true,
       getSessionId: () => 'test-session-id',
       getProjectRoot: () => '/bootstrap/proj',
+      getMonitorRegistry: () => ({ getRunning: () => [], abortAll: vi.fn() }),
       shutdownExecutionEnvironments: vi.fn(),
       shutdown: vi.fn(),
       isTelemetryInitializationDeferred: () => true,
@@ -3650,6 +3651,33 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
     await main();
 
     expect(mockStartPostRenderPrefetches).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('crash cleanup with Kitty %s', async (kitty) => {
+    await interactiveMainSetup();
+    const ui = await import('./ui/startInteractiveUI.js');
+    const unmount = kitty ? vi.fn() : undefined;
+    vi.spyOn(ui, 'startInteractiveUI').mockResolvedValue(unmount);
+    const before = new Set(process.listeners('uncaughtException'));
+    await main();
+    const handler = process
+      .listeners('uncaughtException')
+      .find((fn) => !before.has(fn))!;
+    const stdout = Object.assign(new PassThrough(), { isTTY: true });
+    vi.spyOn(process, 'stdout', 'get').mockReturnValue(
+      stdout as unknown as typeof process.stdout,
+    );
+    const exit = vi.spyOn(process, 'exit').mockReturnValue(undefined as never);
+    process.off('uncaughtException', handler);
+    handler(new Error('boom'), 'uncaughtException');
+
+    expect(exit).toHaveBeenCalledWith(1);
+    if (unmount) {
+      expect(unmount).toHaveBeenCalledBefore(exit);
+      expect(stdout.read()).toBeNull();
+    } else {
+      expect(String(stdout.read())).toBe('\x1b[?1049l\x1b[?25h');
+    }
   });
 
   it('probes ICU on the interactive path before the UI renders', async () => {
@@ -4884,7 +4912,7 @@ describe('startInteractiveUI', () => {
   vi.mock('./ui/utils/kittyProtocolDetector.js', () => ({
     detectAndEnableKittyProtocol: vi.fn(() => Promise.resolve(true)),
     disableKittyProtocol: vi.fn(),
-    pushKittyProtocolFlags: vi.fn(),
+    isKittyProtocolEnabled: vi.fn(() => true),
   }));
 
   vi.mock('./utils/flush-stdout.js', () => ({
@@ -4909,7 +4937,7 @@ describe('startInteractiveUI', () => {
   );
 
   vi.mock('ink', () => ({
-    render: vi.fn().mockReturnValue({ unmount: vi.fn() }),
+    render: vi.fn(() => ({ unmount: vi.fn() })),
   }));
 
   vi.mock('./ui/components/shared/ErrorBoundary.js', async (importOriginal) => {
@@ -4988,6 +5016,7 @@ describe('startInteractiveUI', () => {
       exitOnCtrlC: false,
       isScreenReaderEnabled: false,
       alternateScreen: true,
+      kittyKeyboard: { mode: 'enabled' },
       incrementalRendering: true,
       maxFps: 60,
     });
@@ -5027,6 +5056,7 @@ describe('startInteractiveUI', () => {
 
     const [, options] = renderSpy.mock.calls[0];
     expect(options).toMatchObject({ alternateScreen: false });
+    expect(options).not.toHaveProperty('kittyKeyboard.mode');
     expect(options).not.toHaveProperty('maxFps');
   });
 
@@ -5609,8 +5639,6 @@ describe('startInteractiveUI', () => {
           agents: { crossSessionMessaging: false },
         },
       } as unknown as LoadedSettings;
-      // An earlier describe's vi.restoreAllMocks() wipes the shared ink
-      // render mock's return value in the full run, so re-arm it here.
       const { render } = await import('ink');
       vi.mocked(render).mockReturnValue({ unmount } as never);
 
