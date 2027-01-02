@@ -550,12 +550,20 @@ export function ManagedArchivedSessions({
     () => onSessionsChange(combinedSessions),
     [onSessionsChange, combinedSessions],
   );
+  // The archived page is "search hits union the unfiltered first page", so both
+  // sources must settle before absence can mean deletion.
   useEffect(
     () =>
       onListsCompleteChange?.(
-        !activeLoading && !activeError && !activeNextCursor,
+        !unfiltered.loading &&
+          !search.loading &&
+          !unfiltered.error &&
+          !search.error &&
+          !unfiltered.nextCursor &&
+          !search.nextCursor &&
+          !search.truncated,
       ),
-    [onListsCompleteChange, activeLoading, activeError, activeNextCursor],
+    [onListsCompleteChange, unfiltered, search],
   );
   // Hold the host callback in a ref: it is commonly an inline arrow whose
   // identity changes on every host render, and re-running on that identity
