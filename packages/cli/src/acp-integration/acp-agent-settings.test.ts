@@ -471,11 +471,18 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     let mergedSettings: Record<string, unknown> = {
       permissions: { allow: [], ask: [], deny: [] },
     };
+    let userSettings: Record<string, unknown> = {
+      permissions: { allow: [], ask: [], deny: [] },
+    };
     const settings = {
       get merged() {
         return mergedSettings;
       },
+      forScope: vi.fn(() => ({ settings: userSettings })),
       reloadScopesFromDiskAtomically: vi.fn(() => {
+        userSettings = {
+          permissions: { allow: [], ask: [], deny: ['Bash(rm -rf:*)'] },
+        };
         mergedSettings = {
           permissions: { allow: [], ask: [], deny: ['Bash(rm -rf:*)'] },
         };
@@ -547,11 +554,18 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     let mergedSettings: Record<string, unknown> = {
       permissions: { allow: [], ask: [], deny: [] },
     };
+    let workspaceSettings: Record<string, unknown> = {
+      permissions: { allow: [], ask: [], deny: [] },
+    };
     const settings = {
       get merged() {
         return mergedSettings;
       },
+      forScope: vi.fn(() => ({ settings: workspaceSettings })),
       reloadScopesFromDiskAtomically: vi.fn(() => {
+        workspaceSettings = {
+          permissions: { allow: [], ask: [], deny: ['Bash(git push:*)'] },
+        };
         mergedSettings = {
           permissions: { allow: [], ask: [], deny: ['Bash(git push:*)'] },
         };
