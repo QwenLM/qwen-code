@@ -935,4 +935,68 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
       container.querySelector('[data-testid="composer-task-list"]'),
     ).toBeNull();
   });
+
+  it('clears failed fleet chip after recovery and shows Running when manually resumed via live summary', () => {
+    const t0 = Date.parse('2027-01-02T02:26:06.000Z');
+    const done2 = makeSubSession({
+      id: 's2',
+      status: 'completed',
+      endTime: t0,
+    });
+    const recovered = [
+      makeSubSession({
+        id: 's1:1',
+        sessionId: 's1',
+        status: 'failed',
+        endTime: t0,
+      }),
+      makeSubSession({
+        id: 's1:2',
+        sessionId: 's1',
+        status: 'completed',
+        endTime: t0 + 1000,
+      }),
+      done2,
+    ];
+    renderChips({ tasks: recovered, fleet: { subSessions: recovered } });
+    expect(
+      container.querySelector('[data-testid="composer-task-chips"]'),
+    ).toBeNull();
+
+    const resumed = [
+      makeSubSession({
+        id: 's1-fail',
+        sessionId: 's1',
+        label: 'Resumed Worker',
+        status: 'failed',
+        endTime: t0,
+      }),
+      done2,
+    ];
+    const summaries = new Map<string, DaemonSessionSummary>([
+      [
+        subSessionSummaryKey('s1', '/work/qwen-code'),
+        {
+          sessionId: 's1',
+          workspaceCwd: '/work/qwen-code',
+          hasActivePrompt: true,
+          hasTurnError: false,
+        },
+      ],
+    ]);
+    renderChips({
+      tasks: resumed,
+      fleet: { subSessions: resumed, catalogSummaries: summaries },
+    });
+    const chip = container.querySelector<HTMLButtonElement>(
+      'button[data-kind="session"]',
+    )!;
+    expect(chip.textContent).toBe('1 sub-session (1/2)');
+    expect(chip.hasAttribute('data-failed')).toBe(false);
+    act(() => chip.click());
+    const list = container.querySelector('[data-testid="composer-task-list"]')!;
+    expect(list.textContent).toContain('Resumed Worker');
+    expect(list.textContent).toContain('Running');
+    expect(list.textContent).not.toContain('Failed');
+  });
 });

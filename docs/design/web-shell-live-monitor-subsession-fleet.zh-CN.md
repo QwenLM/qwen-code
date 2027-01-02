@@ -124,13 +124,22 @@
 
 #### 纯聚合模型（`sub-session-fleet-model.ts`）
 
-- 将每条 `DaemonSessionSubSessionTaskStatus` 归类为
-  `waiting | running | failed | completed | cancelled`，严格保留既有规则：已终态
-  任务忽略陈旧的 `waitingForInput: true`。
-- 通过只读读取已缓存的 `session-catalog-store`（按 `workspaceCwd + sessionId` 匹配，
-  **零新增网络请求**）为子会话补充 `gitBranch` 与 `prSignal`。
-- 计算汇总计数（`total`、`completed`、`running`、`waiting`、`failed`、`cancelled`）
-  与集群胶囊可见性条件 `shouldShowFleetChip = total >= 2 && (running > 0 || waiting > 0 || failed > 0)`。
+- 按目标子会话 `(daemonLink, workspaceCwd, sessionId)` 折叠同一子会话的多次派发
+  记录（存在 `running` 时取最新 `running` 并聚合任意在途 `waitingForInput`，否则按
+  `endTime ?? startTime` 取最新终态）；若选中记录仅带短 ID 占位名，则沿用同组更早
+  的非占位任务标签，使子会话恢复运行或完成后自动覆盖早期失败记录。
+- 将每条折叠后的 `DaemonSessionSubSessionTaskStatus` 归类为
+  `waiting | running | failed | interrupted | unknown | completed | cancelled`，
+  严格保留既有规则：已终态任务忽略陈旧的 `waitingForInput: true`。
+- 通过只读读取已缓存的 `session-catalog-store` 分页与 live-session 状态（按
+  `workspaceCwd + sessionId` 匹配，**零新增网络请求**）为本地子会话补充 `gitBranch`
+  与 `prSignal`（不读取 catalog 私有 `displayName`），并在子会话于自身对话内手动恢复
+  时校正陈旧的 `failed` / `interrupted` / `unknown` 态（待审批/待问答 → `waiting`，
+  无 `hasTurnError` 且在途活跃 → `running`，`hasTurnError === false` 且 `updatedAt`
+  严格晚于失败结束时间 → `completed`）。
+- 计算汇总计数（`total`、`completed`、`running`、`waiting`、`failed`、
+  `interrupted`、`unknown`、`cancelled`）与集群胶囊可见性条件
+  `shouldShowFleetChip`。
 - 同一状态优先级桶内保持传入顺序，完全兼容既有 `EnvironmentPanel` 单测契约。
 
 #### 面板与底部任务胶囊集群入口（`SubSessionFleetPanel.tsx`、`ComposerTaskChips.tsx`）

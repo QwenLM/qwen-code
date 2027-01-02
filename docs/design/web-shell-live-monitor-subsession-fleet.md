@@ -151,14 +151,25 @@ Web Shell surfaces leave two blind spots:
 
 #### Pure Model (`sub-session-fleet-model.ts`)
 
-- Classifies each `DaemonSessionSubSessionTaskStatus` into
-  `waiting | running | failed | completed | cancelled`, preserving the existing
-  rule that a settled task ignores stale `waitingForInput: true`.
-- Enriches entries opportunistically by peeking the already-populated
-  `session-catalog-store` for matching `workspaceCwd + sessionId` (zero extra
-  network calls) to surface `gitBranch` and `prSignal`.
+- Collapses repeated dispatches targeting the same `(daemonLink, workspaceCwd, sessionId)`
+  into one row per sub-session (preferring the newest `running` dispatch and preserving
+  any active `waitingForInput`, otherwise taking the newest settled dispatch by
+  `endTime ?? startTime`), inheriting an earlier non-placeholder task label from the
+  same group when the selected follow-up carries a short-id placeholder, so earlier
+  failed dispatches are superseded once the sub-session resumes or completes.
+- Classifies each collapsed `DaemonSessionSubSessionTaskStatus` into
+  `waiting | running | failed | interrupted | unknown | completed | cancelled`,
+  preserving the existing rule that a settled task ignores stale `waitingForInput: true`.
+- Enriches local entries opportunistically by peeking the already-populated
+  `session-catalog-store` pages and live-session state for matching
+  `workspaceCwd + sessionId` (zero extra network calls) to surface `gitBranch` and
+  `prSignal` (without exposing catalog `displayName`), and to reconcile stale
+  `failed`/`interrupted`/`unknown` entries when the sub-session is manually resumed
+  or recovers (`isWaitingForPermission`/`isWaitingForUserQuestion` -> `waiting`,
+  active work without `hasTurnError` -> `running`, or `hasTurnError === false` with
+  `updatedAt` strictly after the failed task -> `completed`).
 - Computes aggregate counts (`total`, `completed`, `running`, `waiting`,
-  `failed`, `cancelled`) and `shouldShowFleetChip = total >= 2 && (running > 0 || waiting > 0 || failed > 0)`.
+  `failed`, `interrupted`, `unknown`, `cancelled`) and `shouldShowFleetChip`.
 - Preserves input ordering within the same priority bucket so existing
   `EnvironmentPanel` contracts remain intact.
 

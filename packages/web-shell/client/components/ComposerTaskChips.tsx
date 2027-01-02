@@ -318,6 +318,9 @@ function FleetEntryStatus({
         </span>
       );
     case 'running': {
+      if (entry.task.status !== 'running') {
+        return <span className={styles.elapsed}>{t('tasks.running')}</span>;
+      }
       const ms = Math.max(entry.task.runtimeMs, now - entry.task.startTime);
       return <span className={styles.elapsed}>{formatRuntime(ms)}</span>;
     }

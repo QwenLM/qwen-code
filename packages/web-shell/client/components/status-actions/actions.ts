@@ -9,6 +9,7 @@ import type {
   DaemonSessionSubSessionTaskStatus,
   DaemonWorkspaceGitStatus,
 } from '@qwen-code/sdk/daemon';
+import { buildSubSessionFleetEntries } from '../panels/sub-session-fleet-model';
 import { openableSessionPrs } from '../SessionPrBadge';
 
 export interface StatusInput {
@@ -19,6 +20,7 @@ export interface StatusInput {
   checkout?: string;
   tasks?: readonly DaemonSessionSubSessionTaskStatus[];
   acknowledgedTasks?: ReadonlySet<DaemonSessionSubSessionTaskStatus>;
+  catalogSummaries?: ReadonlyMap<string, DaemonSessionSummary>;
   skipPrNumbers?: ReadonlySet<number>;
 }
 
@@ -76,6 +78,7 @@ export function statusActions(
     checkout,
     tasks,
     acknowledgedTasks,
+    catalogSummaries,
     skipPrNumbers,
   }: StatusInput,
   now: number,
@@ -132,6 +135,15 @@ export function statusActions(
     (task) => !task.daemonLink && task.workspaceCwd === workspaceCwd,
   );
   if (scopedTasks?.length) {
+    const activeFailedTasks = new Set<DaemonSessionSubSessionTaskStatus>();
+    for (const entry of buildSubSessionFleetEntries(scopedTasks, {
+      baseWorkspaceCwd: workspaceCwd,
+      catalogSummaries,
+    })) {
+      if (entry.bucket === 'failed' && entry.task.status === 'failed') {
+        activeFailedTasks.add(entry.task);
+      }
+    }
     let latestFailure = 0;
     let latestPendingFailure = 0;
     let earliestEnd = Infinity;
@@ -153,6 +165,13 @@ export function statusActions(
         name = base;
         for (let n = 2; seen.has(name); n++) name = `${base} #${n}`;
         seen.add(name);
+      }
+      if (
+        task.status === 'failed' &&
+        !task.lostContact &&
+        !activeFailedTasks.has(task)
+      ) {
+        continue;
       }
       const end = task.endTime ?? 0;
       if (task.lostContact || !fresh(end) || end < task.startTime) {
@@ -193,7 +212,7 @@ export function statusActions(
           failedTasks: pendingFailedTasks,
         });
       }
-    } else if (settled && !latestFailure) {
+    } else if (settled && !latestFailure && completedTasks.length > 0) {
       const expires = earliestEnd + statusLifetime;
       actions.push({ kind: 'draft', expires, completedTasks });
       if (completedTasks.length > 1)

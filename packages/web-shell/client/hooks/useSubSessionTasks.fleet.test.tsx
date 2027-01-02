@@ -1119,4 +1119,78 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
       false,
     );
   });
+
+  it('carries live recovery fields for off-page sessions and fills missing recovery fields on cached pages', async () => {
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: [
+        { ...localTask, status: 'failed', endTime: 1000 },
+        {
+          ...localTask,
+          id: 'offpage-1',
+          sessionId: 'child-offpage',
+          status: 'failed',
+          endTime: 1000,
+        },
+      ],
+    });
+    harness.peekSessionSummary.mockImplementation((sessionId) =>
+      sessionId === 'child-local'
+        ? {
+            sessionId: 'child-local',
+            workspaceCwd: '/work/qwen-code',
+            updatedAt: '2027-01-02T02:20:00.000Z',
+          }
+        : undefined,
+    );
+    harness.getLiveSession.mockImplementation((_cwd, sessionId) =>
+      sessionId === 'child-local'
+        ? {
+            sessionId: 'child-local',
+            clientCount: 0,
+            hasActivePrompt: false,
+            isWaitingForPermission: false,
+            isWaitingForUserQuestion: false,
+            hasTurnError: false,
+            updatedAt: '2027-01-02T02:35:00.000Z',
+          }
+        : {
+            sessionId: 'child-offpage',
+            clientCount: 1,
+            hasActivePrompt: true,
+            isWaitingForPermission: false,
+            isWaitingForUserQuestion: false,
+            hasTurnError: false,
+            updatedAt: '2027-01-02T02:36:00.000Z',
+          },
+    );
+
+    const ref: {
+      current?: ReturnType<typeof useEnvironmentSubSessions>;
+    } = {};
+    const Probe = makeProbe(ref);
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <Probe />
+        </I18nProvider>,
+      );
+    });
+
+    const summaries = ref.current!.props.subSessionCatalogSummaries;
+    expect(
+      summaries.get(subSessionSummaryKey('child-local', '/work/qwen-code')),
+    ).toMatchObject({
+      hasActivePrompt: false,
+      hasTurnError: false,
+      updatedAt: '2027-01-02T02:35:00.000Z',
+    });
+    expect(
+      summaries.get(subSessionSummaryKey('child-offpage', '/work/qwen-code')),
+    ).toMatchObject({
+      hasActivePrompt: true,
+      hasTurnError: false,
+      updatedAt: '2027-01-02T02:36:00.000Z',
+    });
+  });
 });

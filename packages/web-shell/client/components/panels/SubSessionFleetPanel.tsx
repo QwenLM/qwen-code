@@ -24,6 +24,7 @@ import {
   buildSubSessionFleetEntries,
   filterSubSessionFleet,
   fleetStatusNotes,
+  isSubSessionIssueBucket,
   summarizeSubSessionFleet,
   type SubSessionFleetBucket,
   type SubSessionFleetFilter,
@@ -101,8 +102,14 @@ export function SubSessionFleetPanel({
     [baseWorkspaceCwd, catalogSummaries, subSessions],
   );
 
-  const history = entries.filter(({ task }) => acknowledged?.has(task));
-  const current = entries.filter(({ task }) => !acknowledged?.has(task));
+  const history = entries.filter(
+    ({ task, bucket }) =>
+      isSubSessionIssueBucket(bucket) && acknowledged?.has(task),
+  );
+  const current = entries.filter(
+    ({ task, bucket }) =>
+      !(isSubSessionIssueBucket(bucket) && acknowledged?.has(task)),
+  );
   const summary = summarizeSubSessionFleet(current);
   const filteredEntries = filterSubSessionFleet(current, filter);
   const selectFilter = (nextFilter: SubSessionFleetFilter) => {
@@ -367,7 +374,9 @@ export function SubSessionFleetPanel({
                   <span
                     className={styles.taskStatus}
                     data-status={bucket}
-                    data-tracking-status={task.trackingStatus}
+                    data-tracking-status={
+                      bucket === 'running' ? task.trackingStatus : undefined
+                    }
                   >
                     <SubSessionBucketIcon bucket={bucket} />
                     <span>{statusText}</span>

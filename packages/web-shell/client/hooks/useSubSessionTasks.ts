@@ -29,6 +29,19 @@ const RUNNING_POLL_INTERVAL_MS = 10_000;
 const EMPTY_SUMMARIES: ReadonlyMap<string, DaemonSessionSummary> = new Map();
 const EMPTY_TASKS: DaemonSessionSubSessionTaskStatus[] = [];
 
+function laterIsoTimestamp(
+  a: string | undefined,
+  b: string | undefined,
+): string | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  const aMs = Date.parse(a);
+  const bMs = Date.parse(b);
+  if (!Number.isFinite(aMs)) return b;
+  if (!Number.isFinite(bMs)) return a;
+  return bMs > aMs ? b : a;
+}
+
 function sameFleetSummary(
   left: DaemonSessionSummary,
   right: DaemonSessionSummary,
@@ -38,8 +51,16 @@ function sameFleetSummary(
     (left.sessionId === right.sessionId &&
       left.workspaceCwd === right.workspaceCwd &&
       left.recencyAt === right.recencyAt &&
+      left.updatedAt === right.updatedAt &&
+      left.hasActivePrompt === right.hasActivePrompt &&
+      left.activeWorkState === right.activeWorkState &&
+      left.hasRunningBackgroundTasks === right.hasRunningBackgroundTasks &&
       left.isWaitingForPermission === right.isWaitingForPermission &&
       left.isWaitingForUserQuestion === right.isWaitingForUserQuestion &&
+      left.hasTurnError === right.hasTurnError &&
+      left.turnError === right.turnError &&
+      left.pendingPromptCount === right.pendingPromptCount &&
+      left.backgroundTurn === right.backgroundTurn &&
       left.worktree?.branch === right.worktree?.branch &&
       left.worktree?.slug === right.worktree?.slug &&
       left.branch?.name === right.branch?.name &&
@@ -54,21 +75,54 @@ function fillMissingSummaryFields(
   if (!live) return summary;
   const needsPermission = summary.isWaitingForPermission === undefined;
   const needsQuestion = summary.isWaitingForUserQuestion === undefined;
-  const summaryRecency = Date.parse(summary.recencyAt ?? '');
-  const liveRecency = Date.parse(live.recencyAt ?? '');
-  const useLiveRecency =
-    Number.isFinite(liveRecency) &&
-    (!Number.isFinite(summaryRecency) || liveRecency > summaryRecency);
-  if (!needsPermission && !needsQuestion && !useLiveRecency) return summary;
+  const needsActivePrompt = summary.hasActivePrompt === undefined;
+  const needsTurnError =
+    summary.hasTurnError === undefined && live.hasTurnError !== undefined;
+  const needsActiveWorkState =
+    summary.activeWorkState === undefined && live.activeWorkState !== undefined;
+  const needsBackgroundTasks =
+    summary.hasRunningBackgroundTasks === undefined &&
+    live.hasRunningBackgroundTasks !== undefined;
+  const needsBackgroundTurn =
+    summary.backgroundTurn === undefined && live.backgroundTurn !== undefined;
+  const nextRecencyAt = laterIsoTimestamp(summary.recencyAt, live.recencyAt);
+  const nextUpdatedAt = laterIsoTimestamp(summary.updatedAt, live.updatedAt);
+  const useLiveRecency = nextRecencyAt !== summary.recencyAt;
+  const useLiveUpdated = nextUpdatedAt !== summary.updatedAt;
+  if (
+    !needsPermission &&
+    !needsQuestion &&
+    !needsActivePrompt &&
+    !needsTurnError &&
+    !needsActiveWorkState &&
+    !needsBackgroundTasks &&
+    !needsBackgroundTurn &&
+    !useLiveRecency &&
+    !useLiveUpdated
+  ) {
+    return summary;
+  }
   return {
     ...summary,
-    ...(useLiveRecency ? { recencyAt: live.recencyAt } : {}),
+    ...(useLiveRecency && nextRecencyAt !== undefined
+      ? { recencyAt: nextRecencyAt }
+      : {}),
+    ...(useLiveUpdated && nextUpdatedAt !== undefined
+      ? { updatedAt: nextUpdatedAt }
+      : {}),
     ...(needsPermission
       ? { isWaitingForPermission: live.isWaitingForPermission }
       : {}),
     ...(needsQuestion
       ? { isWaitingForUserQuestion: live.isWaitingForUserQuestion }
       : {}),
+    ...(needsActivePrompt ? { hasActivePrompt: live.hasActivePrompt } : {}),
+    ...(needsTurnError ? { hasTurnError: live.hasTurnError } : {}),
+    ...(needsActiveWorkState ? { activeWorkState: live.activeWorkState } : {}),
+    ...(needsBackgroundTasks
+      ? { hasRunningBackgroundTasks: live.hasRunningBackgroundTasks }
+      : {}),
+    ...(needsBackgroundTurn ? { backgroundTurn: live.backgroundTurn } : {}),
   };
 }
 
@@ -342,11 +396,28 @@ export function useEnvironmentSubSessions(deps: {
         resolved = {
           sessionId: task.sessionId,
           workspaceCwd: cwd,
+          clientCount: live.clientCount,
+          hasActivePrompt: live.hasActivePrompt,
+          ...(live.activeWorkState !== undefined
+            ? { activeWorkState: live.activeWorkState }
+            : {}),
+          ...(live.backgroundTurn !== undefined
+            ? { backgroundTurn: live.backgroundTurn }
+            : {}),
+          ...(live.hasRunningBackgroundTasks !== undefined
+            ? { hasRunningBackgroundTasks: live.hasRunningBackgroundTasks }
+            : {}),
           ...(live.recencyAt !== undefined
             ? { recencyAt: live.recencyAt }
             : {}),
+          ...(live.updatedAt !== undefined
+            ? { updatedAt: live.updatedAt }
+            : {}),
           isWaitingForPermission: live.isWaitingForPermission,
           isWaitingForUserQuestion: live.isWaitingForUserQuestion,
+          ...(live.hasTurnError !== undefined
+            ? { hasTurnError: live.hasTurnError }
+            : {}),
         };
       } else {
         continue;

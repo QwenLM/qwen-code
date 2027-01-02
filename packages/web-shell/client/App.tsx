@@ -27874,6 +27874,7 @@ export function App({
       git: selectedWorkspaceGitStatus,
       tasks: subSessions.currentTasks,
       acknowledgedTasks: subSessions.acknowledgedTasks,
+      catalogSummaries: subSessions.fleet.catalogSummaries,
       showTasks: environmentPanelItems.includes('subSessions'),
       onTasks: subSessions.fleet.onOpenPanel,
       onGit: handleOpenGitDiff,

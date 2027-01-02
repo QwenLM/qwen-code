@@ -22,23 +22,29 @@ function isDisplayableTimestamp(value: unknown): value is number {
 export function SubSessionProgress({ entry }: { entry: SubSessionFleetEntry }) {
   const { t } = useI18n();
   const { task, lastTurnAt, bucket } = entry;
-  const running = task.status === 'running';
-  const tracking = running ? task.trackingStatus : undefined;
+  const running = bucket === 'running' || bucket === 'waiting';
+  const tracking = task.status === 'running' ? task.trackingStatus : undefined;
   const notes = [
     entry.waitingForApproval && t('sidebar.waitingForApproval'),
     entry.waitingForAnswer && t('tasks.waitingForInput'),
     tracking === 'no-progress' &&
       t('sessionsOverview.subSessions.tracking.noProgress'),
   ].filter(Boolean);
+  const reconciledCompleted =
+    bucket === 'completed' && task.status !== 'completed';
+  const endedAt =
+    reconciledCompleted && isDisplayableTimestamp(lastTurnAt)
+      ? lastTurnAt
+      : task.endTime;
   const ended =
     !running &&
     bucket !== 'unknown' &&
     bucket !== 'interrupted' &&
-    task.endTime != null &&
+    endedAt != null &&
     isDisplayableTimestamp(task.startTime) &&
-    isDisplayableTimestamp(task.endTime) &&
-    task.endTime >= task.startTime;
-  const at = ended ? task.endTime : (lastTurnAt ?? task.startTime);
+    isDisplayableTimestamp(endedAt) &&
+    endedAt >= task.startTime;
+  const at = ended ? endedAt : (lastTurnAt ?? task.startTime);
   const iso = isDisplayableTimestamp(at)
     ? new Date(at).toISOString()
     : undefined;

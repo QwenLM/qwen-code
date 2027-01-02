@@ -14,6 +14,7 @@ import { indexAutofixPrWatches } from '../../utils/autofixPrWatches';
 import { WEB_SHELL_LANGUAGES } from '../../i18n-language';
 import { resetPrAttentionAckForTests } from '../../utils/prAttention';
 import { statusActions, type StatusInput } from './actions';
+import { subSessionSummaryKey } from '../panels/sub-session-fleet-model';
 import { statusMessages } from './messages';
 import { resetPrSuggestionDismissForTests } from './pr-suggestion-dismiss';
 import { useStatusTail } from './StatusTail';
@@ -136,6 +137,62 @@ it('requires reliable completion of every task for synthesis', () => {
   ]) {
     expect(kinds({ ...owner, tasks: [invalid, task] })).toEqual([]);
   }
+});
+
+it('drops the failed status action once a sub-session recovers via a later dispatch or live summary', () => {
+  const earlierFailure = {
+    ...task,
+    id: 'child:p1',
+    status: 'failed' as const,
+    startTime: now - 5_000,
+    endTime: now - 3_000,
+  };
+  const laterSuccess = {
+    ...task,
+    id: 'child:p2',
+    status: 'completed' as const,
+    startTime: now - 2_000,
+    endTime: now - 1_000,
+  };
+  expect(kinds({ ...owner, tasks: [earlierFailure, laterSuccess] })).toEqual([
+    'draft',
+  ]);
+  expect(
+    kinds({
+      ...owner,
+      tasks: [earlierFailure],
+      catalogSummaries: new Map([
+        [
+          subSessionSummaryKey('child', '/repo'),
+          {
+            sessionId: 'child',
+            workspaceCwd: '/repo',
+            hasActivePrompt: false,
+            hasTurnError: false,
+            updatedAt: new Date(now - 1_000).toISOString(),
+          },
+        ],
+      ]),
+    }),
+  ).toEqual([]);
+  expect(
+    kinds({
+      ...owner,
+      tasks: [earlierFailure],
+      catalogSummaries: new Map([
+        [
+          subSessionSummaryKey('child', '/repo'),
+          {
+            sessionId: 'child',
+            workspaceCwd: '/repo',
+            hasActivePrompt: false,
+            hasTurnError: true,
+            updatedAt: new Date(now - 1_000).toISOString(),
+          },
+        ],
+      ]),
+    }),
+  ).toEqual(['failed']);
 });
 
 it.each(WEB_SHELL_LANGUAGES)(
