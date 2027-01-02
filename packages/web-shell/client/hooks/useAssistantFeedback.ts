@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import {
   readAssistantFeedbackStore,
-  setAssistantFeedbackRating,
-  writeAssistantFeedbackStore,
+  saveAssistantFeedbackRating,
   type AssistantFeedbackRating,
   type AssistantFeedbackStore,
 } from '../utils/assistantFeedback';
@@ -32,17 +31,19 @@ export function useAssistantFeedback(
   const [store, setStore] = useState<AssistantFeedbackStore>(
     readAssistantFeedbackStore,
   );
-  // Hydrating is not an edit, so the first render must not write back.
-  const hydratedStore = useRef(store);
   const storeRef = useRef(store);
   storeRef.current = store;
 
   const rate = useCallback(
     (turnId: string, rating: AssistantFeedbackRating | null) => {
       if (!sessionId || !turnId) return;
-      setStore((current) =>
-        setAssistantFeedbackRating(current, sessionId, turnId, rating),
+      const next = saveAssistantFeedbackRating(
+        sessionId,
+        turnId,
+        rating,
+        storeRef.current,
       );
+      setStore(next);
     },
     [sessionId],
   );
@@ -52,11 +53,6 @@ export function useAssistantFeedback(
       sessionId && turnId ? storeRef.current[sessionId]?.[turnId] : undefined,
     [sessionId],
   );
-
-  useEffect(() => {
-    if (store === hydratedStore.current) return;
-    writeAssistantFeedbackStore(store);
-  }, [store]);
 
   return {
     ratings: (sessionId && store[sessionId]) || NO_RATINGS,

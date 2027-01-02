@@ -149,20 +149,29 @@ function keepMostRecentSessions(
   return kept;
 }
 
-/**
- * Reads the persisted marks, dropping anything unrecognizable rather than
- * guessing: a hand-edited or future payload must degrade to "nothing marked".
- */
+/** Malformed and future payloads are not a source of ratings. */
 export function readAssistantFeedbackStore(): AssistantFeedbackStore {
-  if (typeof window === 'undefined') return {};
+  return loadFeedback() ?? {};
+}
+
+function loadFeedback(): AssistantFeedbackStore | undefined {
+  if (typeof window === 'undefined') return undefined;
+  let raw: string | null;
+  try {
+    raw = window.localStorage.getItem(ASSISTANT_FEEDBACK_STORAGE_KEY);
+  } catch {
+    console.warn('[web-shell] failed to read assistant feedback');
+    return undefined;
+  }
+  return keepMostRecentSessions(parseFeedbackStore(raw));
+}
+
+function parseFeedbackStore(raw: string | null): AssistantFeedbackStore {
+  if (!raw) return {};
   let parsed: unknown;
   try {
-    const raw = window.localStorage.getItem(ASSISTANT_FEEDBACK_STORAGE_KEY);
-    if (!raw) return {};
     parsed = JSON.parse(raw);
   } catch {
-    // localStorage can be unavailable in private or embedded contexts, and the
-    // stored value may not be JSON at all.
     return {};
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
@@ -187,7 +196,24 @@ export function readAssistantFeedbackStore(): AssistantFeedbackStore {
     }
     if (Object.keys(ratings).length > 0) store[sessionId] = ratings;
   }
-  return keepMostRecentSessions(store);
+  return store;
+}
+
+// Each click edits one turn in the current payload. A later click must never
+// replay an earlier failure over a rating saved in another pane or tab.
+export function saveAssistantFeedbackRating(
+  sessionId: string,
+  turnId: string,
+  rating: AssistantFeedbackRating | null,
+  local: AssistantFeedbackStore = {},
+): AssistantFeedbackStore {
+  const latest = loadFeedback();
+  const store = keepMostRecentSessions(
+    setAssistantFeedbackRating(latest ?? local, sessionId, turnId, rating),
+  );
+  // If storage was unreadable, only update the pane. Its snapshot may be stale.
+  if (latest !== undefined) writeAssistantFeedbackStore(store);
+  return store;
 }
 
 export function writeAssistantFeedbackStore(
@@ -200,8 +226,6 @@ export function writeAssistantFeedbackStore(
       JSON.stringify({ v: STORAGE_VERSION, ...keepMostRecentSessions(store) }),
     );
   } catch (error) {
-    // A full or disabled localStorage must not break the click that just
-    // happened; the mark still shows for this page.
     console.warn('[web-shell] failed to persist assistant feedback:', error);
   }
 }

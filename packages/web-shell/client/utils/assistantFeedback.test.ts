@@ -13,6 +13,7 @@ import {
   feedbackUserMessageOf,
   notifyAssistantFeedback,
   readAssistantFeedbackStore,
+  saveAssistantFeedbackRating,
   setAssistantFeedbackRating,
   shouldOfferAssistantFeedback,
   writeAssistantFeedbackStore,
@@ -72,6 +73,7 @@ describe('readAssistantFeedbackStore', () => {
   });
 
   it('survives a localStorage that refuses to be read', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     const getItem = vi
       .spyOn(Storage.prototype, 'getItem')
       .mockImplementation(() => {
@@ -104,6 +106,134 @@ describe('writeAssistantFeedbackStore', () => {
     const stored = readAssistantFeedbackStore();
     expect(Object.keys(stored)).toHaveLength(MAX_ASSISTANT_FEEDBACK_SESSIONS);
     expect(Object.keys(stored)).toEqual(sessionIds(12).slice(2));
+  });
+});
+
+describe('saveAssistantFeedbackRating', () => {
+  const key = ASSISTANT_FEEDBACK_STORAGE_KEY;
+  const save = saveAssistantFeedbackRating;
+
+  function failNextWrite() {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new Error('quota');
+    });
+  }
+
+  it('does not retry a failed switch over a later identical rating', () => {
+    writeAssistantFeedbackStore({ s: { t: 'up' } });
+    failNextWrite();
+    expect(save('s', 't', 'down')).toEqual({ s: { t: 'down' } });
+    expect(readAssistantFeedbackStore()).toEqual({ s: { t: 'up' } });
+
+    // A second tab cleared t and deliberately chose up again.
+    writeAssistantFeedbackStore({});
+    writeAssistantFeedbackStore({ s: { t: 'up' } });
+    save('s', 'u', 'up');
+    expect(readAssistantFeedbackStore()).toEqual({ s: { t: 'up', u: 'up' } });
+  });
+
+  it('does not save either of two failed clicks when a different turn succeeds', () => {
+    writeAssistantFeedbackStore({ s: { keep: 'up' } });
+    for (const mark of ['up', 'down'] as const) {
+      failNextWrite();
+      expect(save('s', 'a', mark)).toEqual({ s: { keep: 'up', a: mark } });
+      expect(readAssistantFeedbackStore()).toEqual({ s: { keep: 'up' } });
+    }
+    save('s', 'b', 'up');
+    expect(readAssistantFeedbackStore()).toEqual({
+      s: { keep: 'up', b: 'up' },
+    });
+  });
+
+  it('clears an absent turn without persisting an earlier failed edit', () => {
+    failNextWrite();
+    expect(save('s', 'u', 'up')).toEqual({ s: { u: 'up' } });
+    expect(localStorage.getItem(key)).toBeNull();
+    save('s', 'turn-a', null);
+    expect(readAssistantFeedbackStore()).toEqual({});
+
+    writeAssistantFeedbackStore({ s: { 'turn-a': 'up' } });
+    save('s', 'x', 'down');
+    expect(readAssistantFeedbackStore()).toEqual({
+      s: { 'turn-a': 'up', x: 'down' },
+    });
+  });
+
+  it.each([key, null])(
+    'ignores removal event timing for key %s',
+    (removedKey) => {
+      for (const delayed of [false, true]) {
+        writeAssistantFeedbackStore({ s: { a: 'up' } });
+        const oldValue = removedKey ? localStorage.getItem(key) : null;
+        if (removedKey) localStorage.removeItem(removedKey);
+        else localStorage.clear();
+        const event = new StorageEvent('storage', {
+          storageArea: localStorage,
+          key: removedKey,
+          oldValue,
+          newValue: null,
+        });
+        if (!delayed) window.dispatchEvent(event);
+        failNextWrite();
+        expect(save('s', 'b', 'down')).toEqual({ s: { b: 'down' } });
+        expect(localStorage.getItem(key)).toBeNull();
+        if (delayed) window.dispatchEvent(event);
+        save('s', 'c', 'up');
+        expect(readAssistantFeedbackStore()).toEqual({ s: { c: 'up' } });
+      }
+    },
+  );
+
+  it.each(['not json', JSON.stringify({ v: 99, s: { t: 'up' } })])(
+    'saves the next click as v1 over an invalid payload %s',
+    (raw) => {
+      localStorage.setItem(key, raw);
+      save('s', 'fresh', 'down', { s: { stale: 'up' } });
+      const expected = { s: { fresh: 'down' } };
+      expect(readAssistantFeedbackStore()).toEqual(expected);
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
+        v: 1,
+        ...expected,
+      });
+    },
+  );
+
+  it('does not replace unreadable storage with a pane snapshot', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    writeAssistantFeedbackStore({ other: { keep: 'up' } });
+    const set = vi.spyOn(Storage.prototype, 'setItem');
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(() => {
+      throw new Error('unavailable');
+    });
+    const local = { s: { old: 'up' } } as const;
+    expect(save('s', 'b', 'down', local)).toEqual({
+      s: { old: 'up', b: 'down' },
+    });
+    expect(set).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      '[web-shell] failed to read assistant feedback',
+    );
+    save('s', 'c', 'up', local);
+    expect(readAssistantFeedbackStore()).toEqual({
+      other: { keep: 'up' },
+      s: { c: 'up' },
+    });
+  });
+
+  it('drops legacy metadata and never restores an evicted mark', () => {
+    const ids = sessionIds(MAX_ASSISTANT_FEEDBACK_SESSIONS);
+    localStorage.setItem(
+      key,
+      JSON.stringify({ v: 1, '': ['session-0'], ...storeOf(ids) }),
+    );
+    save('new', 'turn', 'up');
+    expect(readAssistantFeedbackStore()['session-0']).toBeUndefined();
+    const store = save('session-0', 'fresh', 'down');
+    expect(store['session-0']).toEqual({ fresh: 'down' });
+    expect(Object.keys(store)).toHaveLength(MAX_ASSISTANT_FEEDBACK_SESSIONS);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ v: 1, ...store });
   });
 });
 

@@ -84,19 +84,28 @@ view.
 
 - Storage key: `qwen-web-shell-assistant-feedback`, one versioned JSON payload
   `{ v: 1, <sessionId>: { <promptId>: 'up' | 'down' } }`.
+  Readers ignore the empty key emitted by some earlier builds. New writes
+  contain only the version and session entries.
 - The mark is keyed by the turn's admitted prompt id, not by a transcript block
   id. See "Turn identity" below for why that is the only value that survives a
   reload, and what happens when a turn has none.
-- At most `MAX_ASSISTANT_FEEDBACK_SESSIONS` (10) sessions are kept. The oldest is
-  dropped first, and editing a session moves it to the newest position so a
-  session in active use is not aged out by an untouched neighbour.
+- Storage keeps the last `MAX_ASSISTANT_FEEDBACK_SESSIONS` (10) edited sessions.
+  Eviction is final. A mounted pane may still display an old mark, but its next
+  edit starts with the current stored session or an empty one. Reconstructing
+  missing marks would also bring back turns cleared in another tab.
+- Each click reads the current payload, changes the selected turn and writes
+  the result once. An unrelated click can never replay a failed edit. Local
+  storage cannot tell whether a rating is unchanged or was cleared and set
+  back to the same value in a different tab.
 - Clearing the last mark of a session removes that session's entry.
 
-Storage is best effort. A private or embedded context can refuse `localStorage`
-entirely, and a hand-edited or future payload may not parse: writing never
-throws, and reading degrades to "nothing marked" rather than guessing. In all
-failure modes the click still lands and the host is still notified; only the
-memory across a reload is lost.
+Storage is best effort. A click updates the visible mark and notifies the host
+even when storage is unavailable. If a read throws, the pane keeps its other
+marks, applies the click locally and skips the write. The console warning
+contains no feedback data. If a write fails, the pane can show the new choice
+until the next successful read or a reload. Saving that choice requires
+another explicit edit of that turn. A malformed payload or an unknown version
+reads as an empty store. The next click writes a fresh v1 payload.
 
 ### Turn identity
 
@@ -199,11 +208,11 @@ marks on answers that still show Copy.
 - The mark is keyed by session and turn, so it requires both. A transcript
   without a session id is not offered the marks rather than accepting clicks that
   could not be stored.
-- Two tabs, or two panes, do not synchronize live, and a write replaces the whole
-  stored payload: each renders from the storage it read when it mounted, and a
-  mark made in one instance can be dropped by a write from another.
-- A session that is deleted, rewound, or forked leaves its marks behind until the
-  ten-session cap ages them out. They are never shown for a different session.
+- Each pane refreshes its copy on its own next click. There is no live
+  synchronization, storage-event listener or retry queue. Simultaneous
+  cross-tab updates can still race because the read and write are separate.
+- Deleting, rewinding, or forking a session can leave marks in local storage
+  or a page snapshot. They are never shown for a different session.
 
 ## Risks
 
@@ -215,20 +224,20 @@ marks on answers that still show Copy.
 
 ## Files
 
-| File                                                                        | Change                                                                                                                             |
-| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/web-shell/client/adapters/messageTypes.ts`                        | Declares `promptId` on rendered messages.                                                                                          |
-| `packages/web-shell/client/adapters/transcriptToMessages.ts`                | Pass that copies the id from the contributing blocks onto the messages built from them.                                            |
-| `packages/web-shell/client/utils/assistantFeedback.ts`                      | Store shape, pruning, tolerant read, best-effort write, the offer predicate, the prompt summary, and the host notification helper. |
-| `packages/web-shell/client/hooks/useAssistantFeedback.ts`                   | Owns the marks for one session and persists them.                                                                                  |
-| `packages/web-shell/client/components/messages/AssistantMessage.tsx`        | Renders the two marks in the answer action row.                                                                                    |
-| `packages/web-shell/client/components/messages/AssistantMessage.module.css` | Direction colour for the marked icon, and the glyph sizing that matches its neighbours.                                            |
-| `packages/web-shell/client/components/MessageItem.tsx`                      | Binds a row to its turn and prompt id.                                                                                             |
-| `packages/web-shell/client/components/MessageList.tsx`                      | Hosts the state, resolves each turn's prompt id, and builds the host payload.                                                      |
-| `packages/web-shell/client/customization.tsx`                               | `assistantFeedback` option and its payload types.                                                                                  |
-| `packages/web-shell/client/i18n.tsx`                                        | `assistant.satisfied` and `assistant.dissatisfied`.                                                                                |
-| `packages/web-shell/client/index.tsx`                                       | Exports the payload types from the package entry.                                                                                  |
-| `packages/web-shell/client/App.tsx`                                         | Forwards the host's option into the customization context.                                                                         |
+| File                                                                        | Change                                                                                                                      |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `packages/web-shell/client/adapters/messageTypes.ts`                        | Declares `promptId` on rendered messages.                                                                                   |
+| `packages/web-shell/client/adapters/transcriptToMessages.ts`                | Pass that copies the id from the contributing blocks onto the messages built from them.                                     |
+| `packages/web-shell/client/utils/assistantFeedback.ts`                      | Reads the latest marks on each click, limits stored sessions, checks eligibility, summarizes prompts and notifies the host. |
+| `packages/web-shell/client/hooks/useAssistantFeedback.ts`                   | Shows session marks and submits edits to the shared store. A failed write leaves the local mark visible.                    |
+| `packages/web-shell/client/components/messages/AssistantMessage.tsx`        | Renders the two marks in the answer action row.                                                                             |
+| `packages/web-shell/client/components/messages/AssistantMessage.module.css` | Direction colour for the marked icon, and the glyph sizing that matches its neighbours.                                     |
+| `packages/web-shell/client/components/MessageItem.tsx`                      | Binds a row to its turn and prompt id.                                                                                      |
+| `packages/web-shell/client/components/MessageList.tsx`                      | Hosts the state, resolves each turn's prompt id, and builds the host payload.                                               |
+| `packages/web-shell/client/customization.tsx`                               | `assistantFeedback` option and its payload types.                                                                           |
+| `packages/web-shell/client/i18n.tsx`                                        | `assistant.satisfied` and `assistant.dissatisfied`.                                                                         |
+| `packages/web-shell/client/index.tsx`                                       | Exports the payload types from the package entry.                                                                           |
+| `packages/web-shell/client/App.tsx`                                         | Forwards the host's option into the customization context.                                                                  |
 
 ## Verification
 
@@ -239,12 +248,21 @@ Unit tests:
   that never throws, pruning and re-ordering, mark/switch/clear, the offer
   predicate's five cases, the prompt summary (tail length, trimming, the
   attachment and image placeholders, an unknown prompt), and the notification
-  helper's throw containment.
+  helper's throw containment. The storage cases also cover a failed switch
+  followed by a clear and a repeated rating in another tab, consecutive
+  failures, delayed clear and removal events, read errors and the first save
+  over malformed data or an unknown version.
 - `adapters/transcriptToMessages.test.ts`: the prompt-id pass stamps the messages
   built from stamped blocks, and invents no id for a block that has none.
 - `hooks/useAssistantFeedback.test.tsx`: marks immediately without a host
   handler, notifies with `previousRating`, clears on a repeat click, restores the
-  mark after a remount, and keeps marks per session.
+  mark after a remount, and keeps marks per session. Mounted panes preserve
+  unrelated edits and deletions. The tests cover eviction, local feedback on
+  a failed write, preservation of earlier marks on a failed read and adoption
+  of the current store on the next successful read.
+- `build-artifact.test.ts` checks that the read-only transcript using
+  `hooks/useAssistantFeedback.transcript-stub.ts` omits the storage key.
+  The interactive bundle still includes feedback persistence.
 - `components/messages/AssistantMessage.test.tsx`: no marks unless opted in,
   `aria-pressed` projection, the per-direction colour class, pointer-versus-
   keyboard focus handling, click-to-notify payloads, and the localized titles.
