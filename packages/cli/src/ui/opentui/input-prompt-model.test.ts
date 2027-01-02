@@ -668,6 +668,22 @@ describe('large-paste collapsing', () => {
     expect(isLargePaste(emoji)).toBe(false);
   });
 
+  it.each([
+    ['', 2],
+    [' #2', 3],
+    [' #123', 2],
+  ] as const)(
+    'reserves an unmapped visible label ending in "%s"',
+    (suffix, id) => {
+      const base = '[Pasted Content 1200 chars]';
+      const active = new Map<number, Set<number>>();
+      expect(nextLargePastePlaceholder(1200, active, base + suffix)).toBe(
+        `${base} #${id}`,
+      );
+      expect(nextLargePastePlaceholder(1200, active, '')).toBe(base);
+    },
+  );
+
   it('allocates, disambiguates and frees placeholder ids', () => {
     const active = new Map<number, Set<number>>();
     expect(nextLargePastePlaceholder(42, active)).toBe(

@@ -28,6 +28,7 @@
  * completion and submission decisions here.
  */
 
+import { visiblePasteLabels } from '../utils/paste-placeholders.js';
 import { Fzf, type FzfResultItem } from 'fzf';
 import type { Suggestion, SuggestionCategory } from '../utils/suggestions.js';
 import { MAX_SUGGESTIONS_TO_SHOW } from '../utils/suggestions.js';
@@ -1060,10 +1061,12 @@ export function largePastePlaceholder(charCount: number, id: number): string {
 export function nextLargePastePlaceholder(
   charCount: number,
   activeIds: Map<number, Set<number>>,
+  currentText = '',
 ): string {
   const ids = activeIds.get(charCount) ?? new Set<number>();
+  const visible = visiblePasteLabels(currentText);
   let id = 1;
-  while (ids.has(id)) id++;
+  while (ids.has(id) || visible.has(largePastePlaceholder(charCount, id))) id++;
   ids.add(id);
   activeIds.set(charCount, ids);
   return largePastePlaceholder(charCount, id);

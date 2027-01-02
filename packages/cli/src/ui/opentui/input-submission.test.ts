@@ -59,6 +59,53 @@ it.each([false, true])(
   },
 );
 
+it('renames a pending paste when a literal numbered label is restored ahead of it', () => {
+  const base = '[Pasted Content 1200 chars]';
+  const map = new Map([[base, 'current']]);
+  const restored = restoreInputSubmissions(
+    [
+      { text: base + ' #2' },
+      { text: 'current', displayText: base, pasteExpansions: map },
+    ],
+    '\n',
+    map,
+  );
+  expect(restored.text).toBe(`${base} #2\n${base} #3`);
+  expect(restored.restoredDraft?.pasteExpansions).toEqual(
+    new Map([[base + ' #3', 'current']]),
+  );
+});
+
+it('protects a later literal label from an earlier paste', () => {
+  const base = '[Pasted Content 1200 chars]';
+  const body = 'N'.repeat(1200);
+  const restored = restoreInputSubmissions([
+    { text: body, displayText: base, pasteExpansions: new Map([[base, body]]) },
+    { text: base },
+  ]);
+  expect(restored.text).toBe(`${base} #2\n\n${base}`);
+  expect(restored.restoredDraft?.pasteExpansions).toEqual(
+    new Map([[base + ' #2', body]]),
+  );
+});
+
+it('keeps an earlier map-less placeholder inert when a later paste reuses its base', () => {
+  const base = '[Pasted Content 1200 chars]';
+  const body = 'N'.repeat(1200);
+  const restored = restoreInputSubmissions([
+    { text: base, displayText: base },
+    {
+      text: body,
+      displayText: base,
+      pasteExpansions: new Map([[base, body]]),
+    },
+  ]);
+  expect(restored.text).toBe(`${base}\n\n${base} #2`);
+  expect(restored.restoredDraft?.pasteExpansions).toEqual(
+    new Map([[`${base} #2`, body]]),
+  );
+});
+
 it.each(['', ' NOT EXACT'])(
   'does not unframe an untrusted lookalike or mark its text human: suffix=%s',
   (suffix) => {

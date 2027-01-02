@@ -969,6 +969,11 @@ describe('AppContainer State Management', () => {
       );
     vi.spyOn(mockConfig, 'initialize').mockResolvedValue(undefined);
     vi.spyOn(mockConfig, 'isInteractive').mockReturnValue(true);
+    vi.spyOn(mockConfig, 'getToolRegistry').mockReturnValue({
+      getMcpClientManager: () => ({
+        getDiscoveryState: () => MCPDiscoveryState.COMPLETED,
+      }),
+    } as unknown as ReturnType<Config['getToolRegistry']>);
     const drainQueue = vi.fn().mockReturnValue(['queued']);
     mockedUseMessageQueue.mockReturnValue({
       ...mockedUseMessageQueue(),
@@ -1022,6 +1027,26 @@ describe('AppContainer State Management', () => {
       buffer.text = 'next prompt';
       act(() => returnPrompt('key AKIA'));
       expect(setText).toHaveBeenLastCalledWith('key AKIA\nnext prompt');
+
+      const label = '[Pasted Content 1200 chars]';
+      const current = 'c'.repeat(1200);
+      const returned = 'r'.repeat(1200);
+      buffer.text = `draft ${label}`;
+      act(() =>
+        capturedUIActions.setPendingPastes?.(new Map([[label, current]])),
+      );
+      act(() =>
+        returnPrompt(`returned ${label}`, new Map([[label, returned]])),
+      );
+      expect(setText).toHaveBeenLastCalledWith(
+        `returned ${label} #2\ndraft ${label}`,
+      );
+      expect(capturedUIState.pendingPastes).toEqual(
+        new Map([
+          [label, current],
+          [label + ' #2', returned],
+        ]),
+      );
     } finally {
       owner.mockRestore();
     }
@@ -4399,17 +4424,45 @@ describe('AppContainer State Management', () => {
       );
     });
 
-    it('preserves unchanged queue provenance across the input clear before submit', () => {
+    it('keeps the live paste distinct from a literal label popped from the queue', () => {
+      const label = '[Pasted Content 1200 chars]';
+      const body = 'x'.repeat(1200);
+      const pastes = new Map([[label, body]]);
+      mockedUseTextBuffer.mockReturnValue({ text: label, setText: vi.fn() });
+      mockedUseMessageQueue.mockReturnValue({
+        ...mockedUseMessageQueue(),
+        popAllMessages: () => ({ modelText: label }),
+      });
+      render(
+        <AppContainer
+          config={mockConfig}
+          settings={mockSettings}
+          version="1.0.0"
+          initializationResult={mockInitResult}
+        />,
+      );
+      const history = () =>
+        mockedUseTextBuffer.mock.calls.at(-1)?.[0].pasteHistory;
+      act(() => history().restore(pastes));
+      expect(history().capture()).toEqual(pastes);
+      act(() => {
+        expect(capturedUIActions.popAllQueuedMessages()).toEqual({
+          text: label,
+          currentText: label + ' #2',
+          renamed: new Map([[label, label + ' #2']]),
+        });
+      });
+      expect(history().capture()).toEqual(new Map([[label + ' #2', body]]));
+    });
+
+    function renderWithQueuedPrompt() {
       const modelText =
         '<system-reminder>\nmanaged context\n</system-reminder>\n\nreview this';
       const mockQueueMessage = vi.fn();
       let onBufferChange: ((text: string) => void) | undefined;
       mockedUseTextBuffer.mockImplementation((options) => {
         onBufferChange = options.onChange;
-        return {
-          text: '',
-          setText: vi.fn(),
-        };
+        return { text: '', setText: vi.fn() };
       });
       mockedUseMessageQueue.mockReturnValue({
         messageQueue: [modelText],
@@ -4433,13 +4486,19 @@ describe('AppContainer State Management', () => {
           initializationResult={mockInitResult}
         />,
       );
+      const changeBuffer = (text: string) => onBufferChange?.(text);
+      return { modelText, mockQueueMessage, changeBuffer };
+    }
 
+    it('preserves unchanged queue provenance across the input clear before submit', () => {
+      const { modelText, mockQueueMessage, changeBuffer } =
+        renderWithQueuedPrompt();
       expect(capturedUIActions.popAllQueuedMessages()).toBe(modelText);
       capturedUIActions.handleFinalSubmit(modelText, {
         submittedPrompt: modelText,
       });
       act(() => {
-        onBufferChange?.('');
+        changeBuffer('');
       });
 
       expect(mockQueueMessage).toHaveBeenCalledWith(
@@ -4451,44 +4510,12 @@ describe('AppContainer State Management', () => {
     });
 
     it('separates edited restores from same-text history resubmissions', () => {
-      const modelText =
-        '<system-reminder>\nmanaged context\n</system-reminder>\n\nreview this';
-      const mockQueueMessage = vi.fn();
-      let onBufferChange: ((text: string) => void) | undefined;
-      mockedUseTextBuffer.mockImplementation((options) => {
-        onBufferChange = options.onChange;
-        return {
-          text: '',
-          setText: vi.fn(),
-        };
-      });
-      mockedUseMessageQueue.mockReturnValue({
-        messageQueue: [modelText],
-        addMessage: mockQueueMessage,
-        clearQueue: vi.fn(),
-        getQueuedMessagesText: vi.fn().mockReturnValue(modelText),
-        removeGoalTurns: vi.fn().mockReturnValue([]),
-        popAllMessages: vi.fn().mockReturnValue({
-          modelText,
-          submittedPrompt: 'review this',
-        }),
-        drainQueue: vi.fn().mockReturnValue([]),
-        popNextTurn: vi.fn().mockReturnValue(null),
-      });
-
-      render(
-        <AppContainer
-          config={mockConfig}
-          settings={mockSettings}
-          version="1.0.0"
-          initializationResult={mockInitResult}
-        />,
-      );
-
+      const { modelText, mockQueueMessage, changeBuffer } =
+        renderWithQueuedPrompt();
       expect(capturedUIActions.popAllQueuedMessages()).toBe(modelText);
       act(() => {
-        onBufferChange?.(`${modelText} with edits`);
-        onBufferChange?.(modelText);
+        changeBuffer(`${modelText} with edits`);
+        changeBuffer(modelText);
       });
       capturedUIActions.handleFinalSubmit(modelText, {
         submittedPrompt: modelText,
@@ -4530,9 +4557,9 @@ describe('AppContainer State Management', () => {
       mockQueueMessage.mockClear();
       expect(capturedUIActions.popAllQueuedMessages()).toBe(modelText);
       act(() => {
-        onBufferChange?.(`${modelText} with edits`);
-        onBufferChange?.('');
-        onBufferChange?.('fresh prompt');
+        changeBuffer(`${modelText} with edits`);
+        changeBuffer('');
+        changeBuffer('fresh prompt');
       });
       capturedUIActions.handleFinalSubmit('fresh prompt', {
         submittedPrompt: 'fresh prompt',
