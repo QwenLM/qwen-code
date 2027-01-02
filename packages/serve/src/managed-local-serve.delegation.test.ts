@@ -8,7 +8,7 @@ import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   applyInheritedEnvProvenanceFromEnv,
   recordWorkspaceSourcedEnvKeys,
@@ -20,6 +20,7 @@ import {
   managedLocalJavaEnvironment,
   runManagedLocalServe,
 } from './managed-local-serve.js';
+import { MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS } from './managed-local-worker-gateway.js';
 import { buildDaemonStartEnv } from './support/commands/daemon.js';
 import {
   buildManagedLocalRestartPlan,
@@ -134,6 +135,15 @@ async function launch(managedOnly: boolean, channels = false) {
 }
 
 describe('managed-local delegation', () => {
+  beforeEach(() => {
+    for (const gatewayKey of Object.values(
+      MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS,
+    )) {
+      vi.stubEnv(gatewayKey, '');
+    }
+    vi.stubEnv(MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled, 'false');
+  });
+
   it.each([false, true])(
     'only changes the requested grant (managedOnly=%s)',
     async (managedOnly) => {
@@ -373,13 +383,10 @@ describe('managed-local delegation', () => {
         managedLocal: { enabled: true, dataDirectory: dir, managedOnly },
       };
       for (const value of ['true', '1', undefined]) {
-        const plan = buildManagedLocalRestartPlan(
-          record,
-          {},
-          'qwen',
-          [],
-          value ? { [key]: value } : {},
-        );
+        const plan = buildManagedLocalRestartPlan(record, {}, 'qwen', [], {
+          [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]: 'false',
+          ...(value ? { [key]: value } : {}),
+        });
         expect(plan.error).toBeUndefined();
         const env = buildDaemonStartEnv(plan.env!, undefined);
         await prepareManagedStartChildEnv(

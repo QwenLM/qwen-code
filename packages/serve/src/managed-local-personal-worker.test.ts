@@ -528,6 +528,229 @@ if (action === 'connect') {
     expect(await worker.status()).toEqual(empty);
   });
 
+  it('kills an in-flight pairing child when its gateway dies', async () => {
+    const pairing = worker.pair({
+      ...input,
+      serverUrl: input.serverUrl + '/hang',
+    });
+    await vi.waitFor(() => expect(existsSync(file('pending'))).toBe(true));
+    const startedAt = Date.now();
+    await worker.stopIfPairedTo(input.serverUrl);
+    await expect(pairing).rejects.toThrow(/^Personal worker pairing failed\.$/);
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+  });
+
+  it('keeps a disabled bundled gateway pairing idle without blocking other gateways', async () => {
+    const origin = 'http://127.0.0.1:54321';
+    await worker.pair({ ...input, serverUrl: origin + '/' });
+    await writeFile(file('enabled'), '');
+    await worker.resume(['http://127.0.0.1:54999', origin], null);
+    expect(await worker.status()).toMatchObject({
+      enabled: true,
+      running: false,
+      serverUrl: origin + '/',
+    });
+    await worker.resume(['http://[::1]:54321'], null);
+    expect((await worker.status()).running).toBe(true);
+  });
+
+  it('resumes loopback host aliases on the active port and unrecorded loopback gateways when disabled', async () => {
+    await worker.pair({ ...input, serverUrl: 'http://localhost:8780' });
+    await writeFile(file('enabled'), '');
+    await worker.resume([], 'http://127.0.0.1:8780');
+    expect((await worker.status()).running).toBe(true);
+    await worker.disconnect();
+
+    await worker.pair({ ...input, serverUrl: 'http://[::1]:8780' });
+    await writeFile(file('enabled'), '');
+    await worker.resume([], 'http://127.0.0.1:8780');
+    expect((await worker.status()).running).toBe(true);
+    await worker.disconnect();
+
+    await worker.pair({ ...input, serverUrl: 'http://127.0.0.1:9000' });
+    await writeFile(file('enabled'), '');
+    await worker.resume([], null);
+    expect((await worker.status()).running).toBe(true);
+    await worker.disconnect();
+
+    await worker.pair({ ...input, serverUrl: 'http://127.0.0.1:54321' });
+    await writeFile(file('enabled'), '');
+    const raw = JSON.parse(readFileSync(file('config.json'), 'utf8')) as {
+      serverUrl: string;
+    };
+    await writeFile(
+      file('config.json'),
+      JSON.stringify({ ...raw, serverUrl: 'http://127.0.0.1:54321//sub' }),
+      { mode: 0o600 },
+    );
+    await worker.resume(['http://127.0.0.1:54321'], null);
+    expect((await worker.status()).running).toBe(false);
+
+    await writeFile(
+      file('config.json'),
+      JSON.stringify({
+        ...raw,
+        serverUrl: 'http://[::ffff:127.0.0.1]:54321',
+      }),
+      { mode: 0o600 },
+    );
+    await worker.resume(['http://127.0.0.1:54321'], 'http://127.0.0.1:54322');
+    expect((await worker.status()).running).toBe(false);
+    await worker.resume(['http://127.0.0.1:54321'], null);
+    expect((await worker.status()).running).toBe(false);
+    await writeFile(
+      file('config.json'),
+      JSON.stringify({ ...raw, serverUrl: 'http://localhost:54321' }),
+      { mode: 0o600 },
+    );
+    await worker.resume(['http://127.0.0.1:54321'], null);
+    expect((await worker.status()).running).toBe(false);
+  });
+
+  it('refuses manual start() and pair() for a dead bundled gateway without blocking distinct loopback hosts', async () => {
+    let alive = false;
+    const guarded = new ManagedLocalPersonalWorker(
+      directory,
+      entry,
+      {},
+      undefined,
+      undefined,
+      { origins: ['http://127.0.0.1:8780'], isAlive: () => alive },
+    );
+    try {
+      await expect(
+        guarded.pair({ ...input, serverUrl: 'http://localhost:8780' }),
+      ).rejects.toThrow(/Bundled Worker Gateway is not running/);
+      alive = true;
+      await guarded.pair({ ...input, serverUrl: 'http://localhost:8780' });
+      alive = false;
+      await expect(guarded.start()).rejects.toThrow(
+        /Bundled Worker Gateway is not running/,
+      );
+      alive = true;
+      expect((await guarded.start()).running).toBe(true);
+      await guarded.disconnect();
+
+      // An independent gateway on [::1]:8780 must not be killed or blocked when
+      // 127.0.0.1:8780 exits.
+      await guarded.pair({ ...input, serverUrl: 'http://[::1]:8780' });
+      expect((await guarded.start()).running).toBe(true);
+      alive = false;
+      await guarded.stopIfPairedTo('http://127.0.0.1:8780');
+      expect((await guarded.status()).running).toBe(true);
+      await guarded.disconnect();
+
+      // Dual-stack localhost inactiveOrigin must still pause [::1]:8780 when
+      // activeOrigin is single-stack 127.0.0.1:8780, and external localhost
+      // activeOrigin must not exempt inactive 127.0.0.1:8780.
+      await guarded.pair({ ...input, serverUrl: 'http://[::1]:8780' });
+      await writeFile(file('enabled'), '');
+      await guarded.resume(['http://localhost:8780'], 'http://127.0.0.1:8780');
+      expect((await guarded.status()).running).toBe(false);
+      await guarded.disconnect();
+
+      const externalGuarded = new ManagedLocalPersonalWorker(
+        directory,
+        entry,
+        {},
+        undefined,
+        undefined,
+        {
+          isAlive: () => false,
+          getActiveOrigin: () => 'http://localhost:8780',
+          getInactiveOrigins: () => ['http://127.0.0.1:8780'],
+        },
+      );
+      try {
+        await expect(
+          externalGuarded.pair({
+            ...input,
+            serverUrl: 'http://127.0.0.1:8780',
+          }),
+        ).rejects.toThrow(/Bundled Worker Gateway is not running/);
+        await externalGuarded.pair({
+          ...input,
+          serverUrl: 'http://localhost:8780',
+        });
+        expect((await externalGuarded.start()).running).toBe(true);
+      } finally {
+        await externalGuarded.close();
+      }
+    } finally {
+      await guarded.close();
+    }
+  });
+
+  it('stops a running worker only when paired to the dead bundled gateway port', async () => {
+    await worker.pair({ ...input, serverUrl: 'http://localhost:8780' });
+    await writeFile(file('enabled'), '');
+    await worker.resume([], 'http://127.0.0.1:8780');
+    expect((await worker.status()).running).toBe(true);
+    await worker.stopIfPairedTo('http://127.0.0.1:9999');
+    expect((await worker.status()).running).toBe(true);
+    await worker.stopIfPairedTo('http://127.0.0.1:8780');
+    expect(await worker.status()).toMatchObject({
+      enabled: true,
+      running: false,
+    });
+  });
+
+  it.each(['[::1]', '127.0.0.2', 'localhost'])(
+    'preserves a different gateway on the same port at %s',
+    async (host) => {
+      const serverUrl = `http://${host}:54321`;
+      await worker.pair({ ...input, serverUrl });
+      expect(
+        await worker.repointBundledGateway(
+          'http://127.0.0.1:54321',
+          'http://127.0.0.1:54999',
+        ),
+      ).toBe(false);
+      expect((await worker.status()).serverUrl).toBe(serverUrl);
+    },
+  );
+
+  it.each([
+    ['https://gateway.example.test', 'http://127.0.0.1:54999'],
+    ['http://gateway.example.test', 'http://127.0.0.1:54999'],
+    ['http://127.0.0.1:54321', 'https://gateway.example.test'],
+    ['http://127.0.0.1:54321', 'http://127.0.0.1:0'],
+  ])('rejects an invalid bundled migration from %s to %s', async (from, to) => {
+    await worker.pair({ ...input, serverUrl: from });
+    const before = readFileSync(file('config.json'), 'utf8');
+    expect(await worker.repointBundledGateway(from, to)).toBe(false);
+    expect(readFileSync(file('config.json'), 'utf8')).toBe(before);
+  });
+
+  it('repoints a paired loopback bundled gateway URL on port reallocation without touching external gateways', async () => {
+    await worker.pair({ ...input, serverUrl: 'http://127.0.0.1:54321' });
+    expect(
+      await worker.repointBundledGateway(
+        'http://127.0.0.1:54321',
+        'http://127.0.0.1:54999',
+      ),
+    ).toBe(true);
+    expect((await worker.status()).serverUrl).toBe('http://127.0.0.1:54999');
+    expect(
+      await worker.repointBundledGateway(
+        'http://127.0.0.1:54321',
+        'http://127.0.0.1:55000',
+      ),
+    ).toBe(false);
+    expect((await worker.status()).serverUrl).toBe('http://127.0.0.1:54999');
+    await worker.disconnect();
+    await worker.pair({ ...input, serverUrl: 'https://gateway.example.test' });
+    expect(
+      await worker.repointBundledGateway(
+        'http://127.0.0.1:54999',
+        'http://127.0.0.1:55001',
+      ),
+    ).toBe(false);
+    expect((await worker.status()).serverUrl).toBe(
+      'https://gateway.example.test',
+    );
+  });
+
   it('tracks cliVersion and runningVersion across IPC updates, package upgrades, and stop', async () => {
     await worker.close();
     let currentCliVersion = '0.35.0';
