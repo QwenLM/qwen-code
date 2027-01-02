@@ -562,7 +562,7 @@ function SideTaskSession({
       draft.restore = undefined;
       draft.restoreOwner = undefined;
     }
-  }, [draft, hasUserInteraction]);
+  }, [draft, hasUserInteraction, draft?.restore]);
   if (!connection.sessionId) {
     if (childUnavailable && recoverable) {
       return (
@@ -653,7 +653,9 @@ function SideTaskSession({
             choicesReady
             ? draft
             : undefined
-          : restoredEmptySession || editing || draft?.preparing
+          : restoredEmptySession ||
+              editing ||
+              (draft?.preparing && !hasUserInteraction)
             ? draft
             : undefined
       }

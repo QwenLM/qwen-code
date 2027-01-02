@@ -356,6 +356,47 @@ it('clears an unused restore once the child has user interaction', async () => {
   expect(latestChatPaneProps.current?.['sideTaskDraft']).toBeUndefined();
 });
 
+it('clears a restore notified after user interaction', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.status = 'connected';
+  transcript.blocks = [{ kind: 'user', text: 'Already sent' }];
+  const draft: NonNullable<ComponentProps<typeof SideTaskPanel>['draft']> = {};
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  const listener = [...(draft.listeners ?? [])][0];
+  draft.restore = {
+    sessionId: 'side-session-1',
+    text: 'Stale notified restore',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  act(() => listener());
+  expect(draft.restore).toBeUndefined();
+  expect(latestChatPaneProps.current?.['sideTaskDraft']).toBeUndefined();
+});
+
+it('does not hand a preparing draft to ChatPane after user interaction', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.status = 'connected';
+  transcript.blocks = [{ kind: 'user', text: 'Already sent' }];
+  const draft: NonNullable<ComponentProps<typeof SideTaskPanel>['draft']> = {
+    preparing: true,
+  };
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  expect(latestChatPaneProps.current?.['sideTaskDraft']).toBeUndefined();
+});
+
 it('hands a ready restore draft to ChatPane', async () => {
   connection.sessionId = 'side-session-1';
   connection.status = 'connected';
