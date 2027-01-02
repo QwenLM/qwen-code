@@ -9,8 +9,10 @@ import type { DaemonSessionSummary } from './types.js';
 /** One content-search hit: the matching session plus an excerpt of the match. */
 export interface DaemonSessionSearchMatch {
   session: DaemonSessionSummary;
-  /** Short single-line excerpt of the first matching message. */
+  /** Short single-line excerpt of the first matching message or former title. */
   snippet: string;
+  /** Present when the match came from a former title rather than transcript body. */
+  matchField?: 'content' | 'title_history';
 }
 
 export interface DaemonSessionSearchResult {

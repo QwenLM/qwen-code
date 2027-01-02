@@ -605,6 +605,55 @@ export function registerStandaloneSessionRoutes(
       ),
   );
 
+  app.get('/standalone/sessions/:id/title/history', (req, res) =>
+    handle('GET /standalone/sessions/:id/title/history', req, res, async () => {
+      if (!Object.keys(req.query).every((key) => key === 'archived')) {
+        sendInvalidRequest(res, 'The request query contains unknown fields.');
+        return;
+      }
+      const rawArchived = req.query['archived'];
+      let archived: boolean | undefined;
+      if (rawArchived === 'true' || rawArchived === '1') {
+        archived = true;
+      } else if (rawArchived === 'false' || rawArchived === '0') {
+        archived = false;
+      } else if (rawArchived !== undefined) {
+        sendInvalidRequest(
+          res,
+          '`archived` must be a boolean (`true` or `false`).',
+        );
+        return;
+      }
+      const historyAbort = new AbortController();
+      const onResponseClose = (): void => {
+        if (!res.writableEnded) {
+          historyAbort.abort();
+        }
+      };
+      res.once('close', onResponseClose);
+      if (isClientDisconnected(res)) {
+        historyAbort.abort();
+      }
+      try {
+        const result = await deps.service.getTitleHistory(
+          req.params['id'] ?? '',
+          {
+            ...(archived !== undefined ? { archived } : {}),
+            signal: historyAbort.signal,
+          },
+        );
+        if (historyAbort.signal.aborted || res.writableEnded) return;
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(200).json(result);
+      } catch (err) {
+        if (historyAbort.signal.aborted || res.writableEnded) return;
+        throw err;
+      } finally {
+        res.off('close', onResponseClose);
+      }
+    }),
+  );
+
   app.get('/standalone/sessions/:id/export', (req, res) =>
     handle('GET /standalone/sessions/:id/export', req, res, async () => {
       if (!Object.keys(req.query).every((key) => key === 'format')) {

@@ -177,6 +177,10 @@ export type {
   DaemonWorkspaceSessionCompactOptions,
 } from './session-compact.js';
 export type {
+  DaemonSessionTitleHistoryEntry,
+  DaemonSessionTitleHistoryOptions,
+  DaemonSessionTitleHistoryResult,
+  DaemonSessionTitleHistorySource,
   DaemonSessionTitleSuggestionOptions,
   DaemonSessionTitleSuggestionReason,
   DaemonSessionTitleSuggestionResult,

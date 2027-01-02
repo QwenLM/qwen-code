@@ -526,6 +526,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // title for live, cold, or archived sessions without mutating state.
   // Prefers the fast model and falls back to the workspace/session main model.
   session_title_suggestion: { since: 'v1' },
+  // Daemon hosts `GET /session/:id/title/history`,
+  // `GET /workspaces/:workspace/session/:id/title/history`, and
+  // `GET /standalone/sessions/:id/title/history` to read the bounded,
+  // deduplicated title history (including original prompt and prior auto/manual
+  // titles) for active or archived sessions.
+  session_title_history: { since: 'v1' },
   // `POST /session/:id/mod-row` asks the session's Mods for a transcript row
   // the client draws (Mod row sites on the `desktop` surface). Returns
   // `{status:'unhooked'|'unanswered'}` or `{status:'answered', props?}`.

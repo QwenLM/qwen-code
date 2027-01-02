@@ -255,6 +255,8 @@ describe('serve execution-sandbox guards', () => {
       ['POST', '/session/sess-1/prompt'],
       ['POST', '/session/sess-1/permission/req-1'],
       ['GET', '/session/sess-1/events'],
+      ['GET', '/session/sess-1/title/history'],
+      ['GET', '/workspaces/ws1/session/sess-1/title/history'],
       ['POST', '/acp'],
       ['GET', '/acp'],
       ['POST', '/workspaces/ws1/acp'],

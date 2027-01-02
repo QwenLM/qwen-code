@@ -80,6 +80,26 @@ function createHarness({
         title: 'Suggested standalone title',
       }),
     ),
+    getTitleHistory: vi.fn(
+      async (
+        id: string,
+        _options?: { archived?: boolean; signal?: AbortSignal },
+      ) => ({
+        sessionId: id,
+        current: {
+          displayName: 'Current standalone title',
+          source: 'manual' as const,
+          updatedAt: '2027-01-01T04:00:00.000Z',
+        },
+        history: [
+          {
+            displayName: 'Original standalone prompt',
+            source: 'prompt' as const,
+            updatedAt: '2026-12-31T12:00:00.000Z',
+          },
+        ],
+      }),
+    ),
     export: vi.fn(
       async (_sessionId: string, _format: string, _signal?: AbortSignal) => ({
         format: 'md' as const,
@@ -804,6 +824,52 @@ describe('standalone session routes', () => {
       'Named session',
       'client-1',
     );
+  });
+
+  it('returns standalone title history and rejects invalid query fields', async () => {
+    const { app, service } = createHarness();
+
+    const response = await request(app).get(
+      `/standalone/sessions/${sessionId}/title/history?archived=true`,
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.body).toEqual({
+      sessionId,
+      current: {
+        displayName: 'Current standalone title',
+        source: 'manual',
+        updatedAt: '2027-01-01T04:00:00.000Z',
+      },
+      history: [
+        {
+          displayName: 'Original standalone prompt',
+          source: 'prompt',
+          updatedAt: '2026-12-31T12:00:00.000Z',
+        },
+      ],
+    });
+    expect(service.getTitleHistory).toHaveBeenCalledWith(sessionId, {
+      archived: true,
+      signal: expect.any(AbortSignal),
+    });
+
+    expect(
+      (
+        await request(app).get(
+          `/standalone/sessions/${sessionId}/title/history?view=full`,
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await request(app).get(
+          `/standalone/sessions/${sessionId}/title/history?archived=maybe`,
+        )
+      ).status,
+    ).toBe(400);
+    expect(service.getTitleHistory).toHaveBeenCalledTimes(1);
   });
 
   it('suggests a title with the request client identity and abort signal', async () => {

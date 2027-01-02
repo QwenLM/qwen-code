@@ -352,6 +352,7 @@ import {
 } from './session-routing-errors.js';
 import { captureRuntimeGenerationAssertion as captureRuntimeGenerationAssertionShared } from './runtime-generation-assertion.js';
 import { registerSessionCompactRoutes } from './session-compact.js';
+import { registerSessionTitleHistoryRoutes } from './session-title-history.js';
 import { registerSessionTitleSuggestionRoutes } from './session-title-suggestion.js';
 import {
   branchExists,
@@ -688,6 +689,13 @@ export function registerSessionRoutes(
     workspaceRegistry,
     archiveCoordinator,
     mutate,
+    sendBridgeError,
+    daemonLog,
+  });
+
+  registerSessionTitleHistoryRoutes(app, {
+    workspaceRegistry,
+    archiveCoordinator,
     sendBridgeError,
     daemonLog,
   });
