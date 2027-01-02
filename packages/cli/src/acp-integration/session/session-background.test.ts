@@ -2255,6 +2255,7 @@ describe('Session', () => {
   it('rejects a prompt while an exclusive history mutation is active', async () => {
     const releaseMutation = session.beginHistoryMutation();
 
+    expect(session.hasActiveTurn()).toBe(true);
     expect(session.isIdle()).toBe(false);
     expect(session.isTurnIdle()).toBe(false);
     await expect(
@@ -2268,6 +2269,7 @@ describe('Session', () => {
     releaseMutation();
     expect(session.isIdle()).toBe(true);
     expect(session.isTurnIdle()).toBe(true);
+    expect(session.hasActiveTurn()).toBe(false);
   });
 
   it('rejects a prompt when a history mutation begins during writer admission', async () => {

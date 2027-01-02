@@ -52,6 +52,7 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
   let liveBeginClose: ReturnType<typeof vi.fn>;
   let liveIsIdle: ReturnType<typeof vi.fn>;
   let liveIsTurnIdle: ReturnType<typeof vi.fn>;
+  let liveHasActiveTurn: ReturnType<typeof vi.fn>;
   let liveAssertCanStartTurn: ReturnType<typeof vi.fn>;
   let liveBeginHistoryMutation: ReturnType<typeof vi.fn>;
   let liveReleaseHistoryMutation: ReturnType<typeof vi.fn>;
@@ -72,6 +73,7 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
     liveBeginClose = vi.fn().mockReturnValue(liveReleaseCloseGate);
     liveIsIdle = vi.fn().mockReturnValue(true);
     liveIsTurnIdle = vi.fn().mockReturnValue(true);
+    liveHasActiveTurn = vi.fn().mockReturnValue(false);
     liveAssertCanStartTurn = vi.fn().mockResolvedValue(undefined);
     liveReleaseHistoryMutation = vi.fn();
     liveBeginHistoryMutation = vi
@@ -212,6 +214,7 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
           waitForActiveTurnsToSettle: liveWaitForActiveTurnsToSettle,
           isIdle: liveIsIdle,
           isTurnIdle: liveIsTurnIdle,
+          hasActiveTurn: liveHasActiveTurn,
           recoverMessageDeletionContext: vi.fn().mockResolvedValue(undefined),
           assertCanStartTurn: liveAssertCanStartTurn,
           assertHistoryContextAvailable: vi.fn(),
@@ -390,6 +393,7 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
     expect(recording.runWithWriteBarrier).toHaveBeenCalledOnce();
     expect(innerConfig.getSessionService).toHaveBeenCalledOnce();
     expect(loadSession).toHaveBeenCalledWith(liveSessionId);
+    expect(liveHasActiveTurn).toHaveBeenCalled();
     expect(SessionService).not.toHaveBeenCalled();
 
     mockConnectionState.resolve();
@@ -673,6 +677,9 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
       skipLoadEnvironment: true,
     });
     expect(reloadEnvironment).not.toHaveBeenCalled();
+    // Scope must fail before any turn sampling on a session this request
+    // is not allowed to read.
+    expect(liveHasActiveTurn).not.toHaveBeenCalled();
 
     mockConnectionState.resolve();
     await agentPromise;

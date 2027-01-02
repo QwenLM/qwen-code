@@ -16,6 +16,7 @@ import { recordMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/a
 import { credentialsBindToConfiguredUrl } from '@qwen-code/qwen-code-core/mcp/silent-oauth-client-provider.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
 import * as baseUrlLayers from './base-url-layers.js';
+import { readBackwardTranscriptWithBarrier } from './acp-agent-transcript-barrier.js';
 import { handleChapterTitle } from './chapter-title.js';
 import {
   proposeMemoryImport,
@@ -6060,12 +6061,17 @@ class QwenAgent implements Agent {
    * turns, blocks new ones, and reports closing=true — so isTurnIdle()
    * there is structurally false and would keep genuinely abandoned calls
    * pending forever.
+   * Pass `ignoreClosing` on ungated transcript reads to sample `hasActiveTurn()`
+   * instead of `isTurnIdle()`, ANDed with `activePromptCalls` at the call site.
    */
   private finalizeDanglingForRestore(
     session: Session | undefined,
     turnIdleBeforeRead: boolean,
+    options?: { ignoreClosing?: boolean },
   ): boolean {
-    const idleAtReplay = session?.isTurnIdle() ?? true;
+    const idleAtReplay = options?.ignoreClosing
+      ? !(session?.hasActiveTurn() ?? false)
+      : (session?.isTurnIdle() ?? true);
     const finalize = turnIdleBeforeRead && idleAtReplay;
     // Template literal, not printf-style placeholders: createDebugLogger's
     // formatArgs does no util.format substitution, it space-joins the args.
@@ -11756,41 +11762,54 @@ class QwenAgent implements Agent {
             });
           }
           const readTranscriptPage = async (settings: LoadedSettings) => {
-            if (rawDirection === 'backward') {
-              await this.sessions
-                .get(sessionId)
-                ?.getConfig()
-                .getChatRecordingService()
-                ?.flush();
-            }
-            const reader = new SessionTranscriptReader(cwd);
-            const activePromptBeforeRead =
-              this.activePromptCalls.has(sessionId);
-            const page = await reader.readPage(sessionId, {
-              ...(typeof rawCursor === 'string' ? { cursor: rawCursor } : {}),
-              ...(typeof rawBeforeRecordId === 'string'
-                ? { beforeRecordId: rawBeforeRecordId }
-                : {}),
-              ...(typeof rawAtRecordId === 'string'
-                ? { atRecordId: rawAtRecordId }
-                : {}),
-              ...(typeof rawSnapshot === 'string'
-                ? { snapshot: rawSnapshot }
-                : {}),
-              ...(rawDirection === 'backward'
-                ? { direction: rawDirection }
-                : {}),
-              ...(typeof rawLimit === 'number' ? { limit: rawLimit } : {}),
-              maxBytes: SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
-            });
+            const liveSession = this.sessions.get(sessionId);
+            const recording = liveSession
+              ?.getConfig()
+              .getChatRecordingService();
+            const promptCallBeforeRead = this.activePromptCalls.has(sessionId);
+            const turnIdleBeforeRead = liveSession
+              ? !liveSession.hasActiveTurn()
+              : true;
+            const readPersistedPage = async () =>
+              await new SessionTranscriptReader(cwd).readPage(sessionId, {
+                ...(typeof rawCursor === 'string' ? { cursor: rawCursor } : {}),
+                ...(typeof rawBeforeRecordId === 'string'
+                  ? { beforeRecordId: rawBeforeRecordId }
+                  : {}),
+                ...(typeof rawAtRecordId === 'string'
+                  ? { atRecordId: rawAtRecordId }
+                  : {}),
+                ...(typeof rawSnapshot === 'string'
+                  ? { snapshot: rawSnapshot }
+                  : {}),
+                ...(rawDirection === 'backward'
+                  ? { direction: rawDirection }
+                  : {}),
+                ...(typeof rawLimit === 'number' ? { limit: rawLimit } : {}),
+                maxBytes: SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
+              });
+            const page =
+              recording !== undefined && rawDirection === 'backward'
+                ? await readBackwardTranscriptWithBarrier({
+                    recording,
+                    sessionId,
+                    readPersistedPage,
+                    logger: debugLogger,
+                  })
+                : await readPersistedPage();
             const config = await this.getTranscriptReplayConfig(cwd, settings);
             const replay = await replayTranscriptRecordPage({
               sessionId,
               page,
               config,
               finalizeDangling:
-                !activePromptBeforeRead &&
-                !this.activePromptCalls.has(sessionId),
+                !promptCallBeforeRead &&
+                !this.activePromptCalls.has(sessionId) &&
+                this.finalizeDanglingForRestore(
+                  liveSession,
+                  turnIdleBeforeRead,
+                  { ignoreClosing: true },
+                ),
               encodeCursor: (state) =>
                 encodeSessionTranscriptCursor(state, cwd),
               logger: debugLogger,
@@ -16355,9 +16374,9 @@ class QwenAgent implements Agent {
         const sessionId = sessionIdOf(params, SESSION_ID_RE);
 
         const liveSession = this.sessions.get(sessionId);
-        const turnIdleBeforeRead = liveSession?.isTurnIdle() ?? true;
         let replayConfig = this.config;
         let sessionData: ResumedSessionData | undefined;
+        let turnIdleBeforeRead = true;
         if (liveSession) {
           const config = liveSession.getConfig();
           await this.assertLiveSessionScope(
@@ -16365,6 +16384,10 @@ class QwenAgent implements Agent {
             loadSessionSettings(this.config.getTargetDir(), cwd),
             cwd,
           );
+          // Ungated read: isTurnIdle() is structurally false while the close
+          // gate is held, so sample hasActiveTurn() instead. Scope first so
+          // a foreign-cwd request never samples a session it cannot read.
+          turnIdleBeforeRead = !liveSession.hasActiveTurn();
           const recording = config.getChatRecordingService();
           const loadAuthoritative = () =>
             config.getSessionService().loadSession(sessionId);
@@ -16405,6 +16428,7 @@ class QwenAgent implements Agent {
           finalizeDangling: this.finalizeDanglingForRestore(
             liveSession,
             turnIdleBeforeRead,
+            { ignoreClosing: true },
           ),
         });
 
