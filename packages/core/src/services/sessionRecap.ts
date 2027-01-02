@@ -250,7 +250,7 @@ export class SessionRecapGenerator {
               ...recent,
               { role: 'user', parts: [{ text: RECAP_USER_PROMPT }] },
             ],
-            config: { maxOutputTokens: 300, temperature: 0.3 },
+            config: { maxOutputTokens: 300 },
             abortSignal: workSignal,
             maxAttempts: 1,
           }),
