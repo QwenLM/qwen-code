@@ -218,6 +218,9 @@ export interface SessionSupportedCommandsResult {
     workflowStepId: boolean;
     /** Whether `run-saved` reads `args` and `sourceRef` from the request. */
     runSavedArgs?: boolean;
+    runSavedBudget?: boolean;
+    saveCopy?: boolean;
+    captureRun?: boolean;
     /** Whether the `run-script` action exists. */
     runScript?: boolean;
     /**

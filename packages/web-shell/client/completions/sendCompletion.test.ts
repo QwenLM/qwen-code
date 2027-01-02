@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { parseSendCommand } from '../utils/sendCommand';
-import { createSendArgumentCompleter } from './sendCompletion';
+import {
+  createSendArgumentCompleter,
+  resolveSendCompletionCwd,
+} from './sendCompletion';
 import { getSlashCommandCompletionResult } from './slashCompletion';
 
 const complete = createSendArgumentCompleter({
@@ -32,6 +35,80 @@ const applies = (line: string) =>
   complete(line)?.items.map((item) => item.apply) ?? null;
 
 describe('send argument completion', () => {
+  it.each([
+    ['/send --session-id ', '/work/web'],
+    ['/send --workspace backend --session-id ', '/work/backend'],
+    ['/send --workspace managed:docs --session-id ', undefined],
+    ['/send --daemon peer --workspace backend --session-id ', undefined],
+  ])('selects the local session catalog while typing %s', (line, expected) => {
+    const workspaces = [
+      { id: 'backend', cwd: '/work/backend', primary: false, trusted: true },
+    ];
+    expect(resolveSendCompletionCwd(line, workspaces, '/work/web')).toBe(
+      expected,
+    );
+    expect(parseSendCommand(line.slice('/send'.length))).toMatchObject({
+      ok: false,
+      error: 'missing-value',
+      option: '--session-id',
+    });
+  });
+
+  it('never replaces a typed Managed target with a colliding local label', () => {
+    const managedComplete = createSendArgumentCompleter({
+      workspaces: [
+        { value: 'local', label: 'managed:docs', cwd: '/work/local' },
+      ],
+      currentWorkspaceCwd: '/work/local',
+      resolveWorkspace: (value) =>
+        value === 'managed:docs' ? '/work/local' : value,
+      sessionsFor: () => [{ value: 's1', label: 'Local session' }],
+      optionDetail: () => '',
+    });
+    expect(managedComplete('/send --workspace managed:docs')).toBeNull();
+    expect(
+      managedComplete('/send --workspace managed:docs --session-id '),
+    ).toBeNull();
+  });
+
+  it('keeps the status row out of the way once a query is typed', () => {
+    const managedComplete = createSendArgumentCompleter({
+      workspaces: [{ value: 'web', label: 'web', cwd: '/work/web' }],
+      managed: [],
+      managedStatus: 'Loading Managed workspaces…',
+      currentWorkspaceCwd: '/work/web',
+      resolveWorkspace: (value) => value,
+      sessionsFor: () => undefined,
+      optionDetail: () => '',
+    });
+    const result = managedComplete('/send --workspace ');
+    expect(
+      result?.items.some(
+        (item) => item.id === 'managed-status' && item.disabled,
+      ),
+    ).toBe(true);
+    expect(managedComplete('/send --workspace zzz')).toBeNull();
+  });
+
+  it('filters Managed targets while the workspace value is typed', () => {
+    const managedComplete = createSendArgumentCompleter({
+      workspaces: [{ value: 'web', label: 'web', cwd: '/work/web' }],
+      managed: [{ value: 'managed:docs', label: 'Managed · Docs · docs' }],
+      currentWorkspaceCwd: '/work/web',
+      resolveWorkspace: (value) => value,
+      sessionsFor: () => undefined,
+      optionDetail: () => '',
+    });
+    expect(
+      managedComplete('/send --workspace managed:do')?.items.map(
+        (item) => item.apply,
+      ),
+    ).toEqual(['/send --workspace managed:docs ']);
+    expect(
+      managedComplete('/send --workspace managed:docs --session-id'),
+    ).toBeNull();
+  });
+
   it('offers the options first, and nothing once the message starts', () => {
     expect(applies('/send ')).toEqual([
       '/send --workspace ',

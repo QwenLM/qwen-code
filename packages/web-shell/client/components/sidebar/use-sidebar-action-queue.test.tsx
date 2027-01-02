@@ -104,6 +104,8 @@ it('excludes failed workspaces before selecting the watch for a shared PR and ma
   function Harness() {
     queue = useSidebarActionQueue({
       visible: true,
+      attentionReady: true,
+      liveStateCwds: ['/a', '/b'],
       daemonScope: 'watch',
       includeStandalone: false,
       client,
@@ -197,6 +199,8 @@ it('stays available for standalone-only daemons and keeps winning-state-only rea
   function StandaloneOnly() {
     standaloneQueue = useSidebarActionQueue({
       visible: true,
+      attentionReady: true,
+      liveStateCwds: ['/a', '/b'],
       daemonScope: 'solo-only',
       includeStandalone: true,
       client,
@@ -211,6 +215,8 @@ it('stays available for standalone-only daemons and keeps winning-state-only rea
   function Mixed() {
     mixedQueue = useSidebarActionQueue({
       visible: true,
+      attentionReady: true,
+      liveStateCwds: ['/a', '/b'],
       daemonScope: 'mixed',
       includeStandalone: false,
       client,
@@ -261,6 +267,48 @@ it('stays available for standalone-only daemons and keeps winning-state-only rea
     });
   } finally {
     mockEntries = saved;
+    act(() => root.unmount());
+  }
+});
+
+it('never reports complete coverage while attention data is withheld', () => {
+  const client = {} as DaemonClient;
+  let queue: ReturnType<typeof useSidebarActionQueue>;
+  function Harness({ attentionReady }: { attentionReady: boolean }) {
+    queue = useSidebarActionQueue({
+      visible: true,
+      attentionReady,
+      liveStateCwds: ['/a'],
+      daemonScope: 'coverage-readiness',
+      includeStandalone: false,
+      client,
+      workspaces: [{ cwd: '/a', id: 'a', primary: true, trusted: true }],
+      currentIdentity: null,
+      onSelect: vi.fn(),
+      autofix: null,
+    });
+    return null;
+  }
+  const root = createRoot(document.createElement('div'));
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <Harness attentionReady={false} />
+        </I18nProvider>,
+      ),
+    );
+    act(() => queue!.view.setOpen(true));
+    expect(queue!.coverage).toBe('partial');
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <Harness attentionReady />
+        </I18nProvider>,
+      ),
+    );
+    expect(queue!.coverage).toBe('complete');
+  } finally {
     act(() => root.unmount());
   }
 });

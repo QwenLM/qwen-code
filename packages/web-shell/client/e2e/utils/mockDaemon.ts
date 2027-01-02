@@ -18,6 +18,7 @@ import {
   type DaemonSessionPrInfo,
   type DaemonSessionState,
   type DaemonSessionSummary,
+  type DaemonSessionSubSessionTaskStatus,
   type DaemonRestoredStandaloneSession,
   type DaemonStandaloneSession,
   type DaemonStandaloneSessionSummary,
@@ -84,6 +85,8 @@ export interface WebShellDaemonScenario {
   supportedCommands?: Record<string, unknown>;
   /** Tasks returned by `GET /session/:id/tasks` (workflow snapshots included). */
   workflowTasks?: unknown[];
+  /** Sent sub-session launches returned when `includeSubSessions=true`. */
+  subSessions?: DaemonSessionSubSessionTaskStatus[];
   /** Definitions served by `GET /session/:id/saved-workflows/:name`, keyed by name. */
   savedWorkflowDetails?: Record<string, Record<string, unknown>>;
   providers: DaemonWorkspaceProvidersStatus;
@@ -210,6 +213,12 @@ export interface WebShellDaemonScenario {
     snapshot: GoalSnapshotV2;
   }>;
   midTurnMessages: Array<{ messageId: string; text: string }>;
+  pendingPrompts: Array<{
+    promptId: string;
+    text: string;
+    state: 'queued' | 'running' | 'submitted';
+  }>;
+  queueSubmittedPrompts: boolean;
   /** Stateful response and replay used by historical branch E2E flows. */
   branch?: {
     sessionId: string;
@@ -544,6 +553,9 @@ export function createWebShellDaemonScenario(
     contextDelayMs: overrides.contextDelayMs,
     supportedCommands: overrides.supportedCommands,
     workflowTasks: overrides.workflowTasks,
+    subSessions: overrides.subSessions
+      ? structuredClone(overrides.subSessions)
+      : undefined,
     savedWorkflowDetails: overrides.savedWorkflowDetails,
     providersDelayMs: overrides.providersDelayMs,
     artifacts: overrides.artifacts ?? [],
@@ -571,6 +583,8 @@ export function createWebShellDaemonScenario(
       : undefined,
     allocatedSessions: [],
     midTurnMessages: structuredClone(overrides.midTurnMessages ?? []),
+    pendingPrompts: structuredClone(overrides.pendingPrompts ?? []),
+    queueSubmittedPrompts: overrides.queueSubmittedPrompts ?? false,
     branch: overrides.branch,
   };
 }
@@ -3226,10 +3240,17 @@ export async function handleDaemonRoute(
         await badRequest(route, 'Invalid prompt request.');
         return;
       }
+      const promptId = promptIdFor(body);
+      if (scenario.queueSubmittedPrompts) {
+        const text = body.prompt
+          .map((block) => (block.type === 'text' ? block.text : ''))
+          .join('');
+        scenario.pendingPrompts.push({ promptId, text, state: 'queued' });
+      }
       await json(
         route,
         {
-          promptId: promptIdFor(body),
+          promptId,
           lastEventId: maxEventId(scenario.events),
         },
         202,
@@ -3238,10 +3259,20 @@ export async function handleDaemonRoute(
     }
     if (action === 'pending-prompts') {
       if (method === 'DELETE') {
-        await json(route, { removed: true });
+        if (scenario.pendingPrompts.length === 0) {
+          await json(route, { removed: true });
+          return;
+        }
+        const before = scenario.pendingPrompts.length;
+        scenario.pendingPrompts = scenario.pendingPrompts.filter(
+          (prompt) => prompt.promptId !== extra,
+        );
+        await json(route, {
+          removed: scenario.pendingPrompts.length !== before,
+        });
         return;
       }
-      await json(route, { pendingPrompts: [] });
+      await json(route, { pendingPrompts: scenario.pendingPrompts });
       return;
     }
     if (action === 'permission') {
@@ -3321,11 +3352,21 @@ export async function handleDaemonRoute(
       return;
     }
     if (action === 'tasks') {
+      const includeSubSessions =
+        searchParams?.get('includeSubSessions') === 'true';
+      const includeRemoteSubSessions =
+        searchParams?.get('includeRemoteSubSessions') === 'true';
+      const subSessions = includeSubSessions
+        ? (scenario.subSessions ?? []).filter(
+            (task) => includeRemoteSubSessions || !task.daemonLink,
+          )
+        : undefined;
       await json(route, {
         v: 1,
         sessionId,
         now: Date.now(),
         tasks: scenario.workflowTasks ?? [],
+        ...(subSessions !== undefined ? { subSessions } : {}),
       });
       return;
     }
@@ -3501,7 +3542,15 @@ export async function handleDaemonRoute(
       return;
     }
     if (action === 'cancel') {
-      await json(route, {});
+      const task = scenario.subSessions?.find(
+        (candidate) =>
+          candidate.sessionId === sessionId && candidate.status === 'running',
+      );
+      if (task) {
+        task.status = 'cancelled';
+        task.endTime = Date.now();
+      }
+      await route.fulfill({ status: 204, body: '' });
       return;
     }
     if (action === 'detach') {

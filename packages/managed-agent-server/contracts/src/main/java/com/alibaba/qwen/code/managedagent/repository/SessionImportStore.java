@@ -28,6 +28,19 @@ public interface SessionImportStore {
 
     List<ClaimedImport> claimDueImports(String claimOwner, long leaseDurationMs, int limit);
 
+    /** Fast non-locking probe used by work-poll ticks to wake pollers with free import slots. */
+    default boolean hasDueImports() {
+        return false;
+    }
+
+    /**
+     * Verifies the target storage alias is open for admission (not migration-fenced or unmounted)
+     * and returns whether it is backed by {@code SSH_LOCAL} storage.
+     */
+    default boolean verifyStorageOpenForAdmission(String tenantId, String storageId) {
+        return false;
+    }
+
     HeartbeatResult heartbeat(String tenantId, String importId, long claimGeneration,
             HeartbeatCommand command, long leaseDurationMs);
 
@@ -37,6 +50,14 @@ public interface SessionImportStore {
     ImportRecord complete(String tenantId, String importId, long claimGeneration, CompleteCommand command);
 
     ImportRecord fail(String tenantId, String importId, long claimGeneration, FailCommand command);
+
+    /**
+     * Releases a claimed import whose dispatch reply was never delivered to the poller, restoring
+     * {@code attempt_count} while keeping {@code claim_generation} monotonic.
+     */
+    default boolean releaseUndelivered(String tenantId, String importId, long claimGeneration) {
+        return false;
+    }
 
     ImportRecord cancel(String tenantId, String actorId, String importId);
 

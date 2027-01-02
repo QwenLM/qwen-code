@@ -348,6 +348,9 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
 
     private void authorizeSource(String tenant, String actor, String workspace, Package entry) {
         if (entry.source() != null) {
+            if (isPlatform(entry.source().reference())) {
+                throw missing();
+            }
             var resolved = resolveSource(context(tenant, actor, workspace, UUID.randomUUID().toString()), entry.source().reference());
             if (!entry.source().reference().equals(resolved.reference())) {
                 throw new ManagedAgentException(409, "extension_source_changed", "The saved source identity has changed.");

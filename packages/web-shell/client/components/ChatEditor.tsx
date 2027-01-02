@@ -1,4 +1,7 @@
-import type { ModelRefreshState } from './ModelRefreshControl';
+import {
+  ModelRefreshError,
+  type ModelRefreshState,
+} from './ModelRefreshControl';
 import {
   forwardRef,
   memo,
@@ -143,7 +146,7 @@ import type {
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
 import { ModelChannel } from './ModelChannel';
-import { RunningRingIcon } from './sidebar/SessionStatusIcon';
+import { RunningRingIcon } from './ui/running-ring';
 import { useModelChannelsEnabled } from '../ModelChannelsEnabledContext';
 import { channelKeyIf } from '../utils/model-channel';
 import { useModelShortcuts } from './model-shortcuts';
@@ -1241,6 +1244,9 @@ function SlashCommandPanel({
                         type="button"
                         role="option"
                         aria-selected={index === menu.selectedIndex}
+                        aria-disabled={item.disabled || undefined}
+                        disabled={item.disabled}
+                        data-managed-target={item.beforeApply ? '' : undefined}
                         data-has-description={item.detail ? '' : undefined}
                         className={`${styles.slashItem} ${
                           index === menu.selectedIndex
@@ -1982,10 +1988,13 @@ export const ChatEditor = memo(
         clearImageDragState();
         event.preventDefault();
         event.stopPropagation();
-        if (!attachmentsEnabled || fileDropAction === 'upload') {
+        if (
+          fileDropAction === 'upload' ||
+          (!managedFileMenu && !attachmentsEnabled)
+        ) {
           uploadFiles(files, fileUploadDirectory ?? '.', insertUploadReference);
           focusComposer();
-        } else if (fileDropAction === 'attach') {
+        } else if (attachmentsEnabled && fileDropAction === 'attach') {
           ingestFiles(files);
           focusComposer();
         } else {
@@ -1997,6 +2006,7 @@ export const ChatEditor = memo(
         clearImageDragState,
         disabled,
         attachmentsEnabled,
+        managedFileMenu,
         fileDropAction,
         focusComposer,
         fileUploadDirectory,
@@ -2225,10 +2235,7 @@ export const ChatEditor = memo(
       // closes it.
       if (modeControlGone) setModeDropdownOpen(false);
       const hadFocus = modeControlHadFocusRef.current;
-      const toolbar =
-        mobileControlsRowRef.current ??
-        toolbarLeadingRef.current ??
-        toolbarRef.current;
+      const toolbar = mobileControlsRowRef.current ?? toolbarRef.current;
       const doc = toolbar?.ownerDocument;
       const active = getShadowAwareActiveElement(toolbar);
       if (active !== null && active !== doc?.body && active.isConnected) {
@@ -2376,6 +2383,7 @@ export const ChatEditor = memo(
       mode: false,
       plan: false,
       workflow: false,
+      modelEffort: false,
       model: false,
     });
     const toolbarLabelVisibilityRef = useRef(toolbarLabelVisibility);
@@ -2518,7 +2526,7 @@ export const ChatEditor = memo(
     // control beside where the chip was.
     const planChipHadFocusRef = useRef(false);
     const handOffChipFocus = useCallback(() => {
-      const toolbar = mobileControlsRowRef.current ?? toolbarLeadingRef.current;
+      const toolbar = mobileControlsRowRef.current ?? toolbarRef.current;
       // Focus that is anywhere but lost is somewhere the user put it.
       const doc = toolbar?.ownerDocument;
       const active = getShadowAwareActiveElement(toolbar);
@@ -2883,15 +2891,18 @@ export const ChatEditor = memo(
     const { modelLabel, modelLabelReady } = resolveToolbarModelLabel({
       currentModelLabel: onConnectModel
         ? t('auth.connectModel')
-        : currentModelLabel,
+        : currentModelLabel || (modelRefresh?.error ? t('model.select') : ''),
       lastConfirmedModelLabel,
     });
-    const modelChipLabel = reasoning
-      ? `${modelLabel} · ${getReasoningStatusLabel(reasoning, t)}`
-      : modelLabel;
-    const normalizedModelChipLabel = modelChipLabel.endsWith(' · ')
-      ? modelLabel
-      : modelChipLabel;
+    const effort = reasoning ? getReasoningStatusLabel(reasoning, t) : '';
+    const effortSuffix = effort ? ` · ${effort}` : '';
+    const normalizedModelChipLabel = modelLabel + effortSuffix;
+    const hasModelEffort = !isMobile && showModelAction && effortSuffix !== '';
+    const modelName = isMobile ? (
+      normalizedModelChipLabel
+    ) : (
+      <span className={styles.modelName}>{modelLabel}</span>
+    );
     const selectedWorkspace = workspaces?.find((entry) =>
       selectedWorkspaceCwd ? entry.cwd === selectedWorkspaceCwd : entry.primary,
     );
@@ -3228,6 +3239,7 @@ export const ChatEditor = memo(
             0,
             measureWidth(`${id}:expanded`) - measureWidth(`${id}:collapsed`),
           );
+        const effortWidth = measureWidth('model:effort');
         const items = [
           ...(!isMobile && workspaceChipInToolbar
             ? [
@@ -3274,11 +3286,20 @@ export const ChatEditor = memo(
           ...(showWorkflowChip || showWorkflowSwitch
             ? [{ id: 'workflow', expansionWidth: expansionWidth('workflow') }]
             : []),
+          ...(hasModelEffort
+            ? [
+                {
+                  id: 'modelEffort',
+                  expansionWidth: effortWidth,
+                  ready: modelLabelReady,
+                },
+              ]
+            : []),
           ...(showModelAction
             ? [
                 {
                   id: 'model',
-                  expansionWidth: expansionWidth('model'),
+                  expansionWidth: expansionWidth('model') - effortWidth,
                   ready: modelLabelReady,
                 },
               ]
@@ -3342,6 +3363,7 @@ export const ChatEditor = memo(
           mode: itemVisibility.mode ?? false,
           plan: itemVisibility.plan ?? false,
           workflow: itemVisibility.workflow ?? false,
+          modelEffort: itemVisibility.modelEffort ?? false,
           model: itemVisibility.model ?? false,
         };
         const unchanged = Object.keys(next).every(
@@ -3408,6 +3430,7 @@ export const ChatEditor = memo(
       showPrimaryButton,
       voiceBridge.liveVoiceSupported,
       voiceBridge.liveVoiceActive,
+      hasModelEffort,
       modelLabelReady,
       isSimple,
       isMobile,
@@ -3603,7 +3626,7 @@ export const ChatEditor = memo(
       );
 
     const showModeLabel = !showMobileControlsRow && toolbarLabelVisibility.mode;
-    const sessionControls = (
+    const modeControls = (
       <>
         {showModeAction && (
           <div
@@ -3868,81 +3891,90 @@ export const ChatEditor = memo(
             </Tooltip>
           </TooltipProvider>
         )}
-        {showModelAction && (
-          <div
-            className={`${styles.dropdownWrapper} ${
-              mobileControls.showModelLabel ? '' : styles.dropdownWrapperCompact
-            }`}
-          >
-            <ToolbarPopover
-              compact={compactOverlays}
-              hover={hover.model}
-              open={modelDropdownOpen}
-              items={modelItems}
-              modelRefresh={modelRefresh}
-              modelHealthById={modelHealthById}
-              onConnectModel={onConnectModel}
-              activeId={currentModel}
-              onOpenChange={(open) => {
-                setModelDropdownOpen(open);
-                if (open) {
-                  setModeDropdownOpen(false);
+      </>
+    );
+
+    const modelControl = showModelAction && (
+      <div
+        className={`${styles.dropdownWrapper} ${
+          mobileControls.showModelLabel ? '' : styles.dropdownWrapperCompact
+        }`}
+      >
+        <ToolbarPopover
+          compact={compactOverlays}
+          align={isMobile ? 'start' : 'end'}
+          hover={hover.model}
+          open={modelDropdownOpen}
+          items={modelItems}
+          modelRefresh={modelRefresh}
+          modelHealthById={modelHealthById}
+          onConnectModel={onConnectModel}
+          activeId={currentModel}
+          onOpenChange={(open) => {
+            setModelDropdownOpen(open);
+            if (open) {
+              setModeDropdownOpen(false);
+              void modelRefresh?.refresh?.();
+            }
+          }}
+          onSelect={handleModelSelect}
+          itemTooltipMount={mountUnavailableModelTooltip}
+          modelPicker={modelPicker}
+          pickerContext={pickerContext}
+          tooltip={(() => {
+            const baseTooltip = buildModelTriggerTooltip(
+              modelLabel,
+              modelHealthById?.get(currentModel),
+              language,
+            );
+            return modelPolicyHint
+              ? `${baseTooltip}\n${modelPolicyHint}`
+              : baseTooltip;
+          })()}
+          recentChoices={recent.length > 0 ? recent : null}
+          reasoningControls={reasoningControls}
+          currentReasoning={reasoning}
+          effortBusy={choices.busy || modelControlsDisabled}
+          onSelectEffort={
+            onSelectReasoningEffort
+              ? (modelId, value) => choices.selectModel(modelId, value)
+              : undefined
+          }
+          trigger={
+            <ModelTriggerButton
+              className={`${styles.toolBtn} ${styles.modelToolBtn} ${
+                mobileControls.showModelLabel ? '' : styles.toolBtnCompact
+              }`}
+              {...hover.model.trigger}
+              {...touchDownGuard}
+              disabled={modelControlsDisabled}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (hover.model.pinOnClick(e)) {
                   void modelRefresh?.refresh?.();
                 }
+                core.closeSlashMenu();
+                core.closeAtMenu();
               }}
-              onSelect={handleModelSelect}
-              itemTooltipMount={mountUnavailableModelTooltip}
-              modelPicker={modelPicker}
-              pickerContext={pickerContext}
-              tooltip={(() => {
-                const baseTooltip = buildModelTriggerTooltip(
-                  modelLabel,
-                  modelHealthById?.get(currentModel),
-                  language,
-                );
-                return modelPolicyHint
-                  ? `${baseTooltip}\n${modelPolicyHint}`
-                  : baseTooltip;
-              })()}
-              recentChoices={recent.length > 0 ? recent : null}
-              reasoningControls={reasoningControls}
-              currentReasoning={reasoning}
-              effortBusy={choices.busy || modelControlsDisabled}
-              onSelectEffort={
-                onSelectReasoningEffort
-                  ? (modelId, value) => choices.selectModel(modelId, value)
-                  : undefined
+              ariaLabel={`${t('model.select')}: ${normalizedModelChipLabel}`}
+              chipLabel={normalizedModelChipLabel}
+              displayText={
+                <>
+                  {modelName}
+                  {hasModelEffort && toolbarLabelVisibility.modelEffort && (
+                    <span className={styles.modelEffort}>{effortSuffix}</span>
+                  )}
+                </>
               }
-              trigger={
-                <ModelTriggerButton
-                  className={`${styles.toolBtn} ${styles.modelToolBtn} ${
-                    mobileControls.showModelLabel ? '' : styles.toolBtnCompact
-                  }`}
-                  {...hover.model.trigger}
-                  {...touchDownGuard}
-                  disabled={modelControlsDisabled}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (hover.model.pinOnClick(e)) {
-                      void modelRefresh?.refresh?.();
-                    }
-                    core.closeSlashMenu();
-                    core.closeAtMenu();
-                  }}
-                  ariaLabel={`${t('model.select')}: ${normalizedModelChipLabel}`}
-                  chipLabel={normalizedModelChipLabel}
-                  displayText={normalizedModelChipLabel}
-                  showModelLabel={mobileControls.showModelLabel}
-                  icon={<ModelIcon />}
-                  health={modelHealthById?.get(currentModel)}
-                  language={language}
-                  policyHint={modelPolicyHint}
-                />
-              }
+              showModelLabel={mobileControls.showModelLabel}
+              icon={<ModelIcon />}
+              health={modelHealthById?.get(currentModel)}
+              language={language}
+              policyHint={modelPolicyHint}
             />
-          </div>
-        )}
-      </>
+          }
+        />
+      </div>
     );
 
     const toolbarLeading = (
@@ -3965,7 +3997,8 @@ export const ChatEditor = memo(
         <div className={styles.toolbarLeft}>
           {renderAddMenu()}
           {!isMobile && workspaceControls(true)}
-          {!showMobileControlsRow && sessionControls}
+          {!showMobileControlsRow && modeControls}
+          {isMobile && !showMobileControlsRow && modelControl}
           {ToolbarEnd && (
             <div ref={toolbarEndRef} className={styles.toolbarEnd}>
               <ToolbarEnd
@@ -4089,6 +4122,7 @@ export const ChatEditor = memo(
             </span>
           </button>
         )}
+        {!isMobile && modelControl}
       </>
     );
 
@@ -4146,7 +4180,8 @@ export const ChatEditor = memo(
         className={styles.mobileControlsRow}
         data-web-shell-mobile-controls-row
       >
-        {sessionControls}
+        {modeControls}
+        {modelControl}
       </div>
     );
     const dictation = useCollapsedDictation(
@@ -4414,6 +4449,9 @@ export const ChatEditor = memo(
                 ? t('stream.cancelArmed')
                 : ''}
             </span>
+            {!isMobile && !isSimple && showModelAction && (
+              <span aria-hidden="true" className={styles.sendSlot} />
+            )}
           </div>
         </div>
       </>
@@ -4552,6 +4590,27 @@ export const ChatEditor = memo(
             })}
           </div>
         )}
+        {showModelAction &&
+          !modelDropdownOpen &&
+          modelRefresh?.refresh &&
+          modelRefresh.error && (
+            <div
+              className="mb-1.5 flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 [overflow-wrap:anywhere]"
+              data-web-shell-model-refresh-alert
+            >
+              <ModelRefreshError state={modelRefresh} />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={modelRefresh.refreshing}
+                data-web-shell-model-refresh-retry
+                onClick={() => void modelRefresh.refresh?.()}
+              >
+                {t('common.retry')}
+              </Button>
+            </div>
+          )}
         <div
           ref={containerRef}
           className={styles.container}
@@ -5381,12 +5440,6 @@ export const ChatEditor = memo(
                 <span className={styles.toolBtnModelIcon}>
                   <ModelIcon />
                 </span>
-                <span className={styles.toolBtnText}>
-                  {normalizedModelChipLabel}
-                </span>
-                <span className={styles.toolBtnArrow}>
-                  <ChevronDownIcon />
-                </span>
               </span>
               <span
                 data-toolbar-measure="model:expanded"
@@ -5396,7 +5449,15 @@ export const ChatEditor = memo(
                   <ModelIcon />
                 </span>
                 <span className={styles.toolBtnText}>
-                  {normalizedModelChipLabel}
+                  {modelName}
+                  {hasModelEffort && (
+                    <span
+                      data-toolbar-measure="model:effort"
+                      className={styles.modelEffort}
+                    >
+                      {effortSuffix}
+                    </span>
+                  )}
                 </span>
                 <span className={styles.toolBtnArrow}>
                   <ChevronDownIcon />
@@ -5587,6 +5648,7 @@ export const ChatEditor = memo(
               </Button>
               <Button
                 data-drop-action="reference"
+                disabled={!attachmentsEnabled}
                 onClick={referenceDroppedFiles}
               >
                 {t('composer.dropChoice.reference')}

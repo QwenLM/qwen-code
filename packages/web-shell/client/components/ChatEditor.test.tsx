@@ -1795,7 +1795,7 @@ describe('ChatEditor context usage ring', () => {
     expect(ring(container)!.textContent).toBe('12.3%');
   });
 
-  it('renders in toolbarRight before the voice actions', () => {
+  it('places the desktop model picker between context usage and voice', () => {
     const container = renderChatEditor({
       tokenCount: 34_298,
       contextWindow: 100_000,
@@ -1812,9 +1812,12 @@ describe('ChatEditor context usage ring', () => {
     const liveVoice = container.querySelector(
       '[data-testid="live-voice-button"]',
     )!;
-    // The ring sits immediately left of the voice cluster.
+    const model = container.querySelector('[data-web-shell-model-button]')!;
     expect(
-      button.compareDocumentPosition(liveVoice) &
+      button.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      model.compareDocumentPosition(liveVoice) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
@@ -6341,6 +6344,31 @@ describe('ChatEditor slash command popovers', () => {
     expect(
       document.querySelector('[data-web-shell-slash-menu]')?.textContent,
     ).not.toContain('Failed to load results');
+  });
+
+  it('marks a non-selectable status row disabled for assistive tech', () => {
+    composerCoreState.slashMenu = {
+      kind: 'command',
+      from: 0,
+      to: 3,
+      query: 'do',
+      selectedIndex: 0,
+      items: [
+        { id: 'theme', label: '/theme', apply: '/theme ' },
+        {
+          id: 'managed-status',
+          label: 'Loading Managed workspaces...',
+          apply: '',
+          disabled: true,
+        },
+      ],
+    };
+    renderChatEditor({});
+    const [option, status] = document.querySelectorAll<HTMLElement>(
+      '[data-web-shell-slash-menu] [role="option"]',
+    );
+    expect(option?.getAttribute('aria-disabled')).toBeNull();
+    expect(status?.getAttribute('aria-disabled')).toBe('true');
   });
 
   it('requests Skills when slash suggestions open and shows loading and failure states', () => {

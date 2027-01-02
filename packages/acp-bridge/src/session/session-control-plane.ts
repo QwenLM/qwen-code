@@ -10,6 +10,7 @@ import {
   publishReasoningEffortUpdateFromResponse,
   rememberAdvertisedSessionState,
   resolveAdvertisedReasoningEffort,
+  withEffortInitialSelection,
   type AdvertisedSessionState,
 } from './session-timeline-events.js';
 import { privateThreads } from './private-restricted-thread.js';
@@ -205,6 +206,7 @@ import {
   SERVE_STATUS_EXT_METHODS,
   SKIP_RETRY_DELAY_EXT_METHOD,
   STATUS_SCHEMA_VERSION,
+  workflowBudgetError,
   type ServeSessionContextStatus,
   type ServeWorkspaceMcpResourcesStatus,
   type ServeWorkspaceMcpStatus,
@@ -1748,6 +1750,7 @@ function broadcastTurnComplete(
         ...(meta?.[META_KEYS.promptBlocked] === true
           ? { promptBlocked: true }
           : {}),
+        ...(mutateTurnState ? {} : { queuedOnly: true }),
       },
       ...(originatorClientId ? { originatorClientId } : {}),
     });
@@ -2044,6 +2047,7 @@ function broadcastTurnError(
         ...(toolCallCount !== undefined ? { toolCallCount } : {}),
         ...(toolCallLimit !== undefined ? { toolCallLimit } : {}),
         ...(promptId ? { promptId } : {}),
+        ...(mutateTurnState ? {} : { queuedOnly: true }),
       },
       ...(originatorClientId ? { originatorClientId } : {}),
     });
@@ -2281,7 +2285,8 @@ function publishPromptTerminal(
     return;
   }
   pendingEntry.terminalPublished = true;
-  clearSessionRetryStatus(entry);
+  const mutateTurnState = pendingEntry.state === 'running';
+  if (mutateTurnState) clearSessionRetryStatus(entry);
   appendPromptLedgerBestEffort(
     entry,
     promptLedgerTerminalRecord(pendingEntry, terminal, awaitingUserInput),
@@ -2295,7 +2300,6 @@ function publishPromptTerminal(
   // `activePromptId` is already cleared when a genuine active terminal
   // lands here. Queued terminals publish their event alone and must
   // neither set nor clear session-scoped turn state.
-  const mutateTurnState = pendingEntry.state === 'running';
   if (mutateTurnState) {
     // Written before the terminal is published so a client that observed the
     // terminal and then starts a live-state request cannot read a stale
@@ -2680,6 +2684,10 @@ const WORKFLOW_ACTIONS_STARTING_WORK: ReadonlySet<string> = new Set([
   'retry',
   'rerun',
   'run-saved',
+  'preview-run',
+  'save-run',
+  'run-saved-with-budget',
+  'save-copy',
   'run-script',
 ]);
 
@@ -2744,12 +2752,18 @@ export function createSessionControlPlane(
   const shardingEnabled =
     !executionEngines && Number.isFinite(maxSessionsPerChild);
   const defaultSessionScope = opts.sessionScope ?? 'single';
-  // Resolved once beside the other option defaults: this default is
-  // load-bearing for every non-daemon consumer, and reading `?? true` inline
-  // would let a second `initialize` site drift away from it.
-  const delegateReadTextFileToClient =
-    opts.delegateReadTextFileToClient ?? true;
-  const stagingEnabled = opts.stageLargeSameHostWrites === true;
+  const hostFs = !opts.privateTranscript;
+  const readLocalTranscriptPage = hostFs
+    ? opts.readLocalTranscriptPage
+    : undefined;
+  const readLocalWorkflowHistory = hostFs
+    ? opts.readLocalWorkflowHistory
+    : undefined;
+  // Omitting the adapter would fall back to BridgeClient's inline host proxy.
+  const denyHostFile = async (): Promise<never> => {
+    throw new Error('Host filesystem is unavailable to private children');
+  };
+  const stagingEnabled = hostFs && opts.stageLargeSameHostWrites === true;
   const staging = createSameHostStagingManager(stagingEnabled);
   // `undefined` → default 128 (see `ServeOptions.maxSessions` for sizing).
   // `0` → explicitly unlimited (operator opt-out).
@@ -3452,7 +3466,7 @@ export function createSessionControlPlane(
   } = promptSettledClose;
   const attachFastPath = createSessionAttachFastPath({
     statusCache,
-    hasLocalTranscriptReader: opts.readLocalTranscriptPage !== undefined,
+    hasLocalTranscriptReader: readLocalTranscriptPage !== undefined,
     runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
     generatedUiRefreshCacheTtlMs: opts.generatedUiRefreshCacheTtlMs,
     isEntryLive: (entry: SessionEntry) => byId.get(entry.sessionId) === entry,
@@ -5198,7 +5212,9 @@ export function createSessionControlPlane(
       // adapter into BridgeClient's fs proxy methods. Tests + Mode A
       // consumers + channels / IDE companion omit it; BridgeClient
       // falls back to its inline fs proxy.
-      opts.fileSystem,
+      hostFs
+        ? opts.fileSystem
+        : { readText: denyHostFile, writeText: denyHostFile },
       // §2.3: centralised model_switched publish — keeps cache + generation
       // update atomic. BridgeClient calls this instead of inlining publish.
       (entry, modelId, originator, subscriptionSignedOut) =>
@@ -5375,6 +5391,7 @@ export function createSessionControlPlane(
       async (reportedEntry, timestamp) => {
         const entry = byId.get(reportedEntry.sessionId);
         if (entry === reportedEntry) entry.lastUserPromptAt = timestamp;
+        if (!hostFs) return;
         await new SessionService(reportedEntry.workspaceCwd, {
           runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
         }).setLastUserPromptAt(reportedEntry.sessionId, timestamp);
@@ -5628,7 +5645,10 @@ export function createSessionControlPlane(
     telemetry,
     initialRuntimeEpoch,
     runtimeEpochSource,
-    delegateReadTextFileToClient,
+    fileCapabilities: {
+      readTextFile: hostFs && (opts.delegateReadTextFileToClient ?? true),
+      writeTextFile: hostFs,
+    },
     desktopProject: Boolean(opts.previewDesktopProject),
     ...(stagingEnabled
       ? { getSameHostStaging: () => staging.getCapability() }
@@ -6272,6 +6292,7 @@ export function createSessionControlPlane(
         boundWorkspace,
         baseCommit,
         Boolean(branch || worktree),
+        hostFs,
       );
       const entry = createSessionEntry(
         ci,
@@ -7645,6 +7666,7 @@ export function createSessionControlPlane(
         modelId,
         previousModelId,
         modelsState: entry.advertisedModels,
+        initialSelection: !entry.hasAdmittedPrompt,
         reconciled: opts?.reconciled,
         subscriptionSignedOut,
       }),
@@ -7883,6 +7905,7 @@ export function createSessionControlPlane(
         recencyAt: options.recencyAt,
         freshZeroTurn: options.freshZeroTurn,
         lifecycleReason: options.lifecycleReason,
+        hostFs,
       },
     );
     const rawEntry: SessionEntry = {
@@ -7908,6 +7931,7 @@ export function createSessionControlPlane(
       artifacts: new SessionArtifactStore({
         sessionId,
         workspaceCwd,
+        allowWorkspaceArtifacts: hostFs,
         videoOutputCwd: () => entry.effectiveCwd,
         runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
         persistence: createSessionArtifactPersistence(ci.connection, sessionId),
@@ -7940,7 +7964,9 @@ export function createSessionControlPlane(
       sideRequestCount: 0,
       checkoutSideRequestCount: 0,
       branchSourceCapacityHoldCount: 0,
-      ...(opts.promptLedger ? { promptLedger: opts.promptLedger } : {}),
+      ...(hostFs && opts.promptLedger
+        ? { promptLedger: opts.promptLedger }
+        : {}),
       pendingPromptList: [],
       terminalTurnStatuses: new Map(),
       enrichedTerminalPromptIds: new Set(),
@@ -7982,9 +8008,11 @@ export function createSessionControlPlane(
       entry.prepareArtifactWorkspace = () =>
         prepareStandaloneArtifactWorkspace(entry);
     }
-    void new SessionService(entry.workspaceCwd, {
-      runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
-    }).setLastUserPromptAt(entry.sessionId, undefined);
+    if (hostFs) {
+      void new SessionService(entry.workspaceCwd, {
+        runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
+      }).setLastUserPromptAt(entry.sessionId, undefined);
+    }
     ci.sessionIds.add(entry.sessionId);
     byId.set(entry.sessionId, entry);
     sessionReaper.start();
@@ -8528,20 +8556,36 @@ export function createSessionControlPlane(
     req: BridgeSessionTranscriptPageRequest,
   ): Promise<BridgeSessionTranscriptPage> {
     try {
-      return await withSessionReadControl(req.sessionId, (info) =>
-        withTimeout(
-          raceLongLived(
-            requestChild(
-              info.connection,
-              SERVE_STATUS_EXT_METHODS.sessionTranscript,
-              { ...req, cwd: boundWorkspace },
+      const page: BridgeSessionTranscriptPage = await withSessionReadControl(
+        req.sessionId,
+        (info) =>
+          withTimeout(
+            raceLongLived(
+              requestChild(
+                info.connection,
+                SERVE_STATUS_EXT_METHODS.sessionTranscript,
+                { ...req, cwd: boundWorkspace },
+              ),
+              getChannelClosedReject(info),
             ),
-            getChannelClosedReject(info),
+            Math.max(initTimeoutMs, SESSION_TRANSCRIPT_TIMEOUT_MS),
+            SERVE_STATUS_EXT_METHODS.sessionTranscript,
           ),
-          Math.max(initTimeoutMs, SESSION_TRANSCRIPT_TIMEOUT_MS),
-          SERVE_STATUS_EXT_METHODS.sessionTranscript,
-        ),
       );
+      for (const event of page.events ?? []) {
+        if (event.type === 'session_update') {
+          event.data = withEffortInitialSelection(event.data, false);
+        } else if (event.type === 'model_switched' && isRecord(event.data)) {
+          // Unlike subscriptionSignedOut, only the daemon can set these flags.
+          const {
+            initialSelection: _initialSelection,
+            reconciled: _reconciled,
+            ...data
+          } = event.data;
+          event.data = data;
+        }
+      }
+      return page;
     } catch (err) {
       if (isAcpSessionResourceNotFound(err, req.sessionId)) {
         throw new SessionNotFoundError(req.sessionId);
@@ -8552,7 +8596,7 @@ export function createSessionControlPlane(
 
   const requestSessionTranscriptPage = createTranscriptPageReader({
     lookup: (id) => byId.get(id),
-    readLocal: opts.readLocalTranscriptPage,
+    readLocal: readLocalTranscriptPage,
     viaChannel: requestSessionTranscriptPageViaChannel,
     timeoutMs: Math.max(initTimeoutMs, SESSION_TRANSCRIPT_TIMEOUT_MS),
   });
@@ -9710,7 +9754,7 @@ export function createSessionControlPlane(
         : undefined;
       const prefetchController =
         action === 'load' &&
-        opts.readLocalTranscriptPage &&
+        readLocalTranscriptPage &&
         restoreChannel.harness.executionEngine !== 'managed'
           ? new AbortController()
           : undefined;
@@ -9973,7 +10017,7 @@ export function createSessionControlPlane(
       }
 
       const restoredTimeline =
-        ci.harness.executionEngine === 'managed'
+        !hostFs || ci.harness.executionEngine === 'managed'
           ? {}
           : await preloadRestoredSessionTimeline(
               workspaceKey,
@@ -10144,7 +10188,9 @@ export function createSessionControlPlane(
           state._meta['hasRunningBackgroundTasks'];
       }
       Object.assign(entry, extractAutomaticMemoryMeta(state._meta));
-      hydrateRestoredTitle(workspaceKey, req.sessionId, opts, entry);
+      if (hostFs) {
+        hydrateRestoredTitle(workspaceKey, req.sessionId, opts, entry);
+      }
       entry.resumeFromZero = resume;
       if (replayPartial === true) {
         entry.restoreReplayPartial = true;
@@ -14197,6 +14243,7 @@ export function createSessionControlPlane(
         const artifacts = new SessionArtifactStore({
           sessionId,
           workspaceCwd: expectation.child.canonicalPath,
+          allowWorkspaceArtifacts: hostFs,
           runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
           persistence: createSessionArtifactPersistence(
             entry.connection,
@@ -15678,7 +15725,7 @@ export function createSessionControlPlane(
             SERVE_STATUS_EXT_METHODS.sessionTasks,
             p,
           ),
-        readLocalWorkflowHistory: opts.readLocalWorkflowHistory,
+        readLocalWorkflowHistory,
         lookupEntry: () => entryBeforeTasks,
         fallbackCwd: boundWorkspace,
       });
@@ -15871,7 +15918,21 @@ export function createSessionControlPlane(
     ) {
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
-      resolveTrustedClientId(entry, context?.clientId);
+      const clientId = resolveTrustedClientId(entry, context?.clientId);
+      if ((action === 'preview-run' || action === 'save-run') && !clientId) {
+        throw RequestError.invalidParams(
+          { errorKind: 'client_id_required' },
+          'A session-bound client id is required',
+        );
+      }
+
+      const budgetError = workflowBudgetError(action, input?.budget);
+      if (budgetError) {
+        throw RequestError.invalidParams(
+          { errorKind: 'workflow_invalid_params' },
+          budgetError,
+        );
+      }
 
       // A workflow action runs a saved workflow, a script the caller supplied,
       // or restarts a live run, through this session's own tool registry in its
@@ -15891,6 +15952,8 @@ export function createSessionControlPlane(
             // Forwarded only when present, so a control action's request body
             // stays byte-identical to what it was before start input existed.
             ...(input?.args !== undefined ? { args: input.args } : {}),
+            ...(input?.capture !== undefined ? { capture: input.capture } : {}),
+            ...(input?.budget !== undefined ? { budget: input.budget } : {}),
             ...(input?.sourceRef !== undefined
               ? { sourceRef: input.sourceRef }
               : {}),
@@ -17883,6 +17946,7 @@ export function createSessionControlPlane(
         await clearLiveSessionPromptTime(
           entry,
           opts.artifactSnapshotRuntimeBaseDir,
+          hostFs,
         );
         entry.turnErrorEvent = undefined;
         // Clear both reconnect replay and compacted content before publishing
@@ -18173,6 +18237,7 @@ export function createSessionControlPlane(
         await clearLiveSessionPromptTime(
           entry,
           opts.artifactSnapshotRuntimeBaseDir,
+          hostFs,
         );
         entry.events.resetReplay();
         const survivingReplay = entry.events.seedReplayEvents(

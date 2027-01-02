@@ -48,6 +48,12 @@ it('keeps every action and PR accessible in the manual filter and selects the or
         rows={[
           row,
           { ...row, sessionId: 'two', title: '未知', manualReasons: undefined },
+          {
+            ...row,
+            sessionId: 'three',
+            title: '中断',
+            manualReasons: ['continuation', 'needsHuman'],
+          },
         ]}
         onSelect={onSelect}
       >
@@ -55,6 +61,11 @@ it('keeps every action and PR accessible in the manual filter and selects the or
       </SessionActionQueue>
     </I18nProvider>,
   );
+  const todo = screen.getByRole('button', { name: '待我处理' });
+  expect(todo.getAttribute('aria-description')).toBe('3');
+  expect(
+    screen.getByRole('button', { name: /中断 待继续 · 人工介入 · CI 失败/ }),
+  ).toBeTruthy();
   const button = screen.getByRole('button', {
     name: '检查构建 待批准 · 需输入 · 人工介入 · CI 失败 项目 · app#1 · lib#2',
   });

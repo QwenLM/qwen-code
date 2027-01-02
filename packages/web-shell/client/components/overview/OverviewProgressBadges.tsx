@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import { formatRetryStatusLabel } from '../sidebar/retry-status-label';
+import { RunningRingIcon } from '../ui/running-ring';
 import styles from '../SessionOverviewPanel.module.css';
 import {
   isRetryingCard,
@@ -87,6 +88,17 @@ function prSummaryToneClass(summary: OverviewPrSummary): string {
   }
 }
 
+export function getOverviewStatus(card: SessionCard, t: Translate) {
+  const retry = isRetryingCard(card) ? card.retryStatus : undefined;
+  const status = retry ? 'retrying' : card.status;
+  const label = t(`sessionsOverview.status.${status}`);
+  return {
+    status,
+    label,
+    title: retry ? formatRetryStatusLabel(retry, t) : label,
+  } as const;
+}
+
 export function OverviewRowStatusCue({
   card,
   t,
@@ -95,32 +107,24 @@ export function OverviewRowStatusCue({
   t: Translate;
 }) {
   if (card.status === 'idle') return null;
-  const retrying = isRetryingCard(card);
-  const retryLabel =
-    retrying && card.retryStatus
-      ? formatRetryStatusLabel(card.retryStatus, t)
-      : undefined;
+  const { status, title } = getOverviewStatus(card, t);
   return (
     <span
       className={cx(
         'inline-flex shrink-0',
-        card.status === 'error' ? styles.errorText : styles.attention,
+        status === 'error' ? styles.errorText : styles.attention,
       )}
-      data-web-shell-session-status-cue={retrying ? 'retrying' : card.status}
+      data-web-shell-session-status-cue={status}
       aria-hidden="true"
-      title={
-        retrying && retryLabel
-          ? retryLabel
-          : t(`sessionsOverview.status.${card.status}`)
-      }
+      title={title}
     >
-      {retrying ? (
+      {status === 'retrying' ? (
         <span className={styles.retryingDot} aria-hidden="true" />
-      ) : card.status === 'running' ? (
-        <span className={styles.loading} aria-hidden="true" />
-      ) : card.status === 'needsApproval' ? (
+      ) : status === 'running' ? (
+        <RunningRingIcon className="size-3 shrink-0 text-muted-foreground" />
+      ) : status === 'needsApproval' ? (
         <ShieldQuestionIcon className="size-3.5" aria-hidden="true" />
-      ) : card.status === 'error' ? (
+      ) : status === 'error' ? (
         <AlertCircleIcon className="size-3.5" aria-hidden="true" />
       ) : (
         <CircleHelpIcon className="size-3.5" aria-hidden="true" />
@@ -136,14 +140,8 @@ export function OverviewStatusCell({
   card: SessionCard;
   t: Translate;
 }) {
-  const { status, pendingPromptCount, hasRunningBackgroundTasks, prSummary } =
-    card;
-  const retrying = isRetryingCard(card);
-  const retryLabel =
-    retrying && card.retryStatus
-      ? formatRetryStatusLabel(card.retryStatus, t)
-      : undefined;
-  const statusKey = retrying ? 'retrying' : status;
+  const { pendingPromptCount, hasRunningBackgroundTasks, prSummary } = card;
+  const { status, label, title } = getOverviewStatus(card, t);
   const StatusIcon =
     status === 'needsApproval'
       ? ShieldQuestionIcon
@@ -159,21 +157,17 @@ export function OverviewStatusCell({
     <span
       className={cx(
         'inline-flex max-w-full items-center gap-1.5 truncate text-xs',
-        (retrying ||
+        (status === 'retrying' ||
           status === 'needsApproval' ||
           status === 'askUserQuestion') &&
           styles.attention,
         status === 'error' && styles.errorText,
         status === 'idle' && 'text-muted-foreground',
       )}
-      data-web-shell-session-status={statusKey}
-      title={
-        retrying && retryLabel
-          ? retryLabel
-          : t(`sessionsOverview.status.${status}`)
-      }
+      data-web-shell-session-status={status}
+      title={title}
     >
-      {retrying ? (
+      {status === 'retrying' ? (
         <span
           className={styles.retryingDot}
           data-web-shell-session-retrying
@@ -181,16 +175,16 @@ export function OverviewStatusCell({
         />
       ) : status === 'running' ? (
         <span
-          className={styles.loading}
+          className="inline-flex shrink-0"
           data-web-shell-session-loading
           aria-hidden="true"
-        />
+        >
+          <RunningRingIcon className="size-3 shrink-0 text-muted-foreground" />
+        </span>
       ) : (
         <StatusIcon className="size-3.5" aria-hidden="true" />
       )}
-      <span className="truncate">
-        {t(`sessionsOverview.status.${statusKey}`)}
-      </span>
+      <span className="truncate">{label}</span>
     </span>
   );
 
@@ -266,14 +260,8 @@ export function OverviewMobileProgressStrip({
   groupKind?: OverviewGroupKind;
   t: Translate;
 }) {
-  const { status, pendingPromptCount, hasRunningBackgroundTasks, prSummary } =
-    card;
-  const retrying = isRetryingCard(card);
-  const retryLabel =
-    retrying && card.retryStatus
-      ? formatRetryStatusLabel(card.retryStatus, t)
-      : undefined;
-  const statusKey = retrying ? 'retrying' : status;
+  const { pendingPromptCount, hasRunningBackgroundTasks, prSummary } = card;
+  const { status, label, title } = getOverviewStatus(card, t);
   const relativeTime = card.updatedAt
     ? formatRelativeTime(card.updatedAt, t)
     : '';
@@ -287,7 +275,7 @@ export function OverviewMobileProgressStrip({
           styles.progressPill,
           status === 'error'
             ? styles.progressPillError
-            : retrying ||
+            : status === 'retrying' ||
                 status === 'needsApproval' ||
                 status === 'askUserQuestion'
               ? styles.progressPillWarning
@@ -295,10 +283,10 @@ export function OverviewMobileProgressStrip({
                 ? styles.progressPillInfo
                 : styles.progressPillMuted,
         )}
-        data-web-shell-overview-mobile-status={statusKey}
-        title={retrying && retryLabel ? retryLabel : undefined}
+        data-web-shell-overview-mobile-status={status}
+        title={status === 'retrying' ? title : undefined}
       >
-        {t(`sessionsOverview.status.${statusKey}`)}
+        {label}
       </span>
       {pendingPromptCount > 0 && (
         <span

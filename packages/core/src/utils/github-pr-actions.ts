@@ -47,6 +47,7 @@ export type GitHubPrActionFailureReason =
   | 'cli_unavailable'
   | 'merge_conflict'
   | 'head_mismatch'
+  | 'base_mismatch'
   | 'forbidden'
   | 'not_found'
   | 'unprocessable'

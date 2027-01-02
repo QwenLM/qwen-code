@@ -148,9 +148,7 @@
   white-space: nowrap;
 }
 
-/* Stacked-session position. Deliberately narrower than the parent breadcrumb:
-   it carries a position, not a name, so the full phrase stays in aria-label
-   and title while the pill shows only `2/3`. */
+/* Keep the position compact even when a warning replaces the layers icon. */
 .stackEntry {
   display: inline-flex;
   flex: 0 0 auto;
@@ -256,10 +254,8 @@ button.stackEntry:focus-visible {
     max-width: min(110px, 34%);
   }
 
-  /* The position alone is enough here; the icon would cost a third of the
-     pill's width on a header that already truncates the session title. Match
-     the collapsed breadcrumb's 30px box. */
-  .stackEntry svg {
+  /* A direct jump has no chooser where a touch user could see the blocker. */
+  .stackEntry .stackEntryLayers {
     display: none;
   }
 
@@ -274,6 +270,18 @@ button.stackEntry:focus-visible {
      trigger may occupy the trailing slot; omit the non-interactive pill on
      phones so the back-to-parent button never clips. */
   .stackEntryReadOnly {
+    display: none;
+  }
+}
+
+.header > [data-web-shell-chat-model] {
+  flex: 0 1 auto;
+  max-width: min(18%, 160px);
+  margin-inline: 8px;
+}
+
+@container (max-width: 600px) {
+  .header > [data-web-shell-chat-model] {
     display: none;
   }
 }

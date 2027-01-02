@@ -8,6 +8,7 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import { canonicalSessionPrUrl } from '../../utils/pr-command';
 
 function isPrShape(value: unknown): value is DaemonSessionPrInfo {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -24,6 +25,34 @@ function isPrShape(value: unknown): value is DaemonSessionPrInfo {
 export function isDelivery(pr: DaemonSessionPrInfo): boolean {
   if (!isPrShape(pr)) return false;
   return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
+}
+
+export function stackDeliveriesNewestFirst(
+  prs: readonly DaemonSessionPrInfo[] | undefined,
+): DaemonSessionPrInfo[] {
+  if (!Array.isArray(prs)) return [];
+  const seen = new Set<string>();
+  const deliveries: DaemonSessionPrInfo[] = [];
+  for (let i = prs.length - 1; i >= 0; i -= 1) {
+    const pr = prs[i];
+    if (!isDelivery(pr)) continue;
+    // PR subpages share one snapshot; unrecognized URLs must stay distinct.
+    const repo = prRepoKey(pr);
+    const key = repo
+      ? `${pr.number}:repo:${repo}`
+      : `${pr.number}:url:${canonicalSessionPrUrl(pr.url)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deliveries.push(pr);
+  }
+  return deliveries;
+}
+
+export function selectStackMemberDeliveryPr(
+  prs: readonly DaemonSessionPrInfo[] | undefined,
+): DaemonSessionPrInfo | undefined {
+  const deliveries = stackDeliveriesNewestFirst(prs);
+  return deliveries.find(isActivePrState) ?? deliveries[0];
 }
 
 function isSessionRow(value: unknown): value is DaemonSessionSummary {
@@ -216,19 +245,39 @@ const RELATION_PRIORITY: Record<SessionStackRelationSource, number> = {
 const TRUNK_BRANCH_NAMES = new Set([
   'main',
   'master',
+  'develop',
+  'development',
+  'trunk',
+  'staging',
+  'stable',
   'HEAD',
   'origin/main',
   'origin/master',
+  'origin/develop',
+  'origin/development',
+  'origin/trunk',
+  'origin/staging',
+  'origin/stable',
 ]);
+
+/** True when `value` names the repository trunk rather than a stack branch. */
+export function isStackTrunkBranch(value: string | undefined): boolean {
+  const trimmed = value?.trim();
+  if (!trimmed) return false;
+  return (
+    TRUNK_BRANCH_NAMES.has(trimmed) ||
+    TRUNK_BRANCH_NAMES.has(shortBranchName(trimmed))
+  );
+}
 
 export interface SessionStackInfo {
   /** Sessions this one builds on, strongest evidence first. */
   upstreamSessionIds: readonly string[];
   /** Sessions that build on this one. */
   downstreamSessionIds: readonly string[];
-  /** 1-based position from the bottom of the stack. */
+  /** 1-based topological layer from the bottom of the stack; parallel branches share a layer. */
   stackPosition: number;
-  /** Members of the stack; always >= 2 for an entry in the map. */
+  /** Total topological layers in the stack; always >= 2 for an entry in the map. */
   stackSize: number;
   /** The stack's session ids, bottom → top. */
   stackChain: readonly string[];
@@ -245,13 +294,17 @@ interface StackEdge {
 export function stackDeliveryUrl({ url, number }: DaemonSessionPrInfo): string {
   if (typeof url !== 'string') return '';
   const match =
-    /^(https?:\/\/[^/?#@\s]+\/[\w.-]+\/[\w.-]+)\/pull\/([1-9]\d{0,9})([/?#].*)?$/i.exec(
+    /^(https?:\/\/[^/?#@\s]+\/[\w.-]+\/[\w.-]+)\/pull\/([1-9]\d{0,9})([./?#].*)?$/i.exec(
       url.trim(),
     );
   if (!match || Number(match[2]) !== number) return url;
   const parent = `${match[1]}/pull/${number}`;
   const suffix = match[3] ?? '';
-  return /^\/checks\/?(?:[?#]|$)/i.test(suffix) ? parent : parent + suffix;
+  if (/^(?:\/checks|\.(?:diff|patch))\/*(?:[?#]|$)/i.test(suffix))
+    return parent;
+  return (
+    parent + suffix.replace(/^(\/(?:files|commits))?\/{2,}(?=[?#]|$)/i, '$1')
+  );
 }
 
 /** `host/owner/repo` of a PR url, shared by stack derivation and lifecycle matching. */
@@ -398,7 +451,190 @@ function hasConflictingDeliverySnapshots(
   return false;
 }
 
-function explicitDeclarationPlan(session: DaemonSessionSummary): {
+/**
+ * True when the session declares dependency metadata (including an explicit
+ * cleared declaration carrying only `dependsOnPrsUpdatedAt`) or conflicting
+ * delivery snapshots, so branch-name inference must not invent a stack edge.
+ */
+export function stackBranchInferenceSuppressed(
+  session: DaemonSessionSummary,
+): boolean {
+  return explicitDeclarationPlan(session).suppressBranch;
+}
+
+export interface HandedOffPrIndex {
+  isHandedOffPr: (
+    session: DaemonSessionSummary,
+    pr: DaemonSessionPrInfo,
+  ) => boolean;
+  isHandedOffBranch: (
+    session: DaemonSessionSummary,
+    shortBranch: string,
+  ) => boolean;
+  isHandedOffBaseBranch: (
+    session: DaemonSessionSummary,
+    shortBaseBranch: string,
+  ) => boolean;
+}
+
+/**
+ * Identifies parent-session PR bindings that a descendant session in the same
+ * workspace has taken over as its own delivery. A parent orchestrator often
+ * opens a PR and then spawns a dedicated child session to maintain it; keeping
+ * both bound to the same PR as separate stack owners duplicates the PR in the
+ * stack and hijacks downstream upstream resolution.
+ */
+export function collectHandedOffPrs(
+  sessions: readonly DaemonSessionSummary[],
+): HandedOffPrIndex {
+  const rows = sessions.filter(isSessionRow);
+  const parentByScopeKey = new Map<string, string>();
+  const ownersByWorkspacePr = new Map<string, Set<string>>();
+
+  for (const session of rows) {
+    const workspaceKey = session.workspaceCwd ?? '';
+    const parentId = session.parentSessionId;
+    if (
+      typeof parentId === 'string' &&
+      parentId.length > 0 &&
+      parentId !== session.sessionId
+    ) {
+      parentByScopeKey.set(
+        `${workspaceKey}\u0000${session.sessionId}`,
+        parentId,
+      );
+    }
+    for (const pr of sessionPrs(session)) {
+      if (!isDelivery(pr)) continue;
+      const identity = prBindingIdentity(pr);
+      if (!identity) continue;
+      const key = `${workspaceKey}\u0000${identity.url}`;
+      const owners = ownersByWorkspacePr.get(key);
+      if (owners) owners.add(session.sessionId);
+      else ownersByWorkspacePr.set(key, new Set([session.sessionId]));
+    }
+  }
+
+  const handedOffPrKeys = new Set<string>();
+  for (const [workspacePrKey, ownerIds] of ownersByWorkspacePr) {
+    if (ownerIds.size < 2) continue;
+    const splitAt = workspacePrKey.indexOf('\u0000');
+    const workspaceKey = workspacePrKey.slice(0, splitAt);
+    const identityUrl = workspacePrKey.slice(splitAt + 1);
+    const superseded = new Set<string>();
+    for (const ownerId of ownerIds) {
+      const visited = new Set<string>([ownerId]);
+      let cursor = parentByScopeKey.get(`${workspaceKey}\u0000${ownerId}`);
+      while (cursor && !visited.has(cursor)) {
+        visited.add(cursor);
+        if (ownerIds.has(cursor)) superseded.add(cursor);
+        cursor = parentByScopeKey.get(`${workspaceKey}\u0000${cursor}`);
+      }
+    }
+    if (superseded.size === 0 || superseded.size >= ownerIds.size) continue;
+    for (const parentId of superseded) {
+      handedOffPrKeys.add(
+        `${workspaceKey}\u0000${parentId}\u0000${identityUrl}`,
+      );
+    }
+  }
+
+  const handedOffBranches = new Set<string>();
+  const handedOffBaseBranches = new Set<string>();
+  if (handedOffPrKeys.size > 0) {
+    const knownHeadsByWorkspacePr = new Map<string, Set<string>>();
+    const knownBasesByWorkspacePr = new Map<string, Set<string>>();
+    for (const session of rows) {
+      const workspaceKey = session.workspaceCwd ?? '';
+      for (const pr of sessionPrs(session)) {
+        if (!isDelivery(pr)) continue;
+        const identity = prBindingIdentity(pr);
+        if (!identity) continue;
+        const prKey = `${workspaceKey}\u0000${identity.url}`;
+        const head = trimmedBranch(pr.headRefName);
+        if (head) {
+          const set = knownHeadsByWorkspacePr.get(prKey) ?? new Set<string>();
+          set.add(shortBranchName(head));
+          knownHeadsByWorkspacePr.set(prKey, set);
+        }
+        const base = trimmedBranch(pr.baseRefName);
+        if (base) {
+          const set = knownBasesByWorkspacePr.get(prKey) ?? new Set<string>();
+          set.add(shortBranchName(base));
+          knownBasesByWorkspacePr.set(prKey, set);
+        }
+      }
+    }
+    for (const session of rows) {
+      const workspaceKey = session.workspaceCwd ?? '';
+      const activeHeads = new Set<string>();
+      const activeBases = new Set<string>();
+      const handedOffPrIds: string[] = [];
+      for (const pr of sessionPrs(session)) {
+        if (!isDelivery(pr)) continue;
+        const identity = prBindingIdentity(pr);
+        if (
+          identity &&
+          handedOffPrKeys.has(
+            `${workspaceKey}\u0000${session.sessionId}\u0000${identity.url}`,
+          )
+        ) {
+          handedOffPrIds.push(`${workspaceKey}\u0000${identity.url}`);
+          continue;
+        }
+        const head = trimmedBranch(pr.headRefName);
+        if (head) activeHeads.add(shortBranchName(head));
+        const base = trimmedBranch(pr.baseRefName);
+        if (base) activeBases.add(shortBranchName(base));
+      }
+      if (handedOffPrIds.length === 0) continue;
+      for (const prKey of handedOffPrIds) {
+        for (const shortHead of knownHeadsByWorkspacePr.get(prKey) ?? []) {
+          if (!activeHeads.has(shortHead)) {
+            handedOffBranches.add(
+              `${workspaceKey}\u0000${session.sessionId}\u0000${shortHead}`,
+            );
+          }
+        }
+        for (const shortBase of knownBasesByWorkspacePr.get(prKey) ?? []) {
+          if (!activeBases.has(shortBase)) {
+            handedOffBaseBranches.add(
+              `${workspaceKey}\u0000${session.sessionId}\u0000${shortBase}`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    isHandedOffPr(session, pr) {
+      if (handedOffPrKeys.size === 0) return false;
+      const identity = prBindingIdentity(pr);
+      if (!identity) return false;
+      return handedOffPrKeys.has(
+        `${session.workspaceCwd ?? ''}\u0000${session.sessionId}\u0000${identity.url}`,
+      );
+    },
+    isHandedOffBranch(session, shortBranch) {
+      if (handedOffBranches.size === 0) return false;
+      return handedOffBranches.has(
+        `${session.workspaceCwd ?? ''}\u0000${session.sessionId}\u0000${shortBranch}`,
+      );
+    },
+    isHandedOffBaseBranch(session, shortBaseBranch) {
+      if (handedOffBaseBranches.size === 0) return false;
+      return handedOffBaseBranches.has(
+        `${session.workspaceCwd ?? ''}\u0000${session.sessionId}\u0000${shortBaseBranch}`,
+      );
+    },
+  };
+}
+
+function explicitDeclarationPlan(
+  session: DaemonSessionSummary,
+  handoffs?: HandedOffPrIndex,
+): {
   suppressBranch: boolean;
   validPrs: DaemonSessionPrInfo[];
 } {
@@ -408,6 +644,7 @@ function explicitDeclarationPlan(session: DaemonSessionSummary): {
   const declaring = sessionPrs(session).filter(
     (pr) =>
       isDelivery(pr) &&
+      !handoffs?.isHandedOffPr(session, pr) &&
       (pr.dependsOnPrs !== undefined || pr.dependsOnPrsUpdatedAt !== undefined),
   );
   if (declaring.length === 0) {
@@ -468,11 +705,12 @@ function sessionBaseBranch(session: DaemonSessionSummary): string | undefined {
  */
 function latestPrBaseRef(
   session: DaemonSessionSummary,
+  handoffs?: HandedOffPrIndex,
 ): { repo: string; base: string } | undefined {
   const prs = sessionPrs(session);
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (!isDelivery(pr)) continue;
+    if (!isDelivery(pr) || handoffs?.isHandedOffPr(session, pr)) continue;
     const base = trimmedBranch(pr.baseRefName);
     if (!base) continue;
     const repo = prRepoKey(pr);
@@ -553,11 +791,71 @@ function topologicalOrder(
   return ordered;
 }
 
+interface HeadRefOwnerEntry {
+  sessionId: string;
+  workspaceCwd: string | undefined;
+  prIdentity: string | undefined;
+}
+
+function selectCanonicalHeadOwners(
+  entries: readonly HeadRefOwnerEntry[],
+  downstreamWorkspace: string | undefined,
+  deduplicateSamePrOwners: boolean,
+): string[] {
+  if (entries.length === 0) return [];
+  if (!deduplicateSamePrOwners) {
+    const unique: string[] = [];
+    for (const entry of entries) {
+      if (!unique.includes(entry.sessionId)) unique.push(entry.sessionId);
+    }
+    return unique;
+  }
+  // Collapse duplicate bindings of the exact same PR across sessions to one
+  // deterministic owner (preferring the downstream's workspace, then lowest
+  // session ID to match lifecycle resolution) so one PR never appears twice in
+  // a stack, while keeping distinct PRs sharing a recycled branch name visible
+  // so branch ambiguity stays observable in stack popovers.
+  const samePrOwners = new Map<string, HeadRefOwnerEntry>();
+  const unkeyedOwners: string[] = [];
+  for (const entry of entries) {
+    if (entry.prIdentity === undefined) {
+      if (!unkeyedOwners.includes(entry.sessionId)) {
+        unkeyedOwners.push(entry.sessionId);
+      }
+      continue;
+    }
+    const existing = samePrOwners.get(entry.prIdentity);
+    if (!existing) {
+      samePrOwners.set(entry.prIdentity, entry);
+      continue;
+    }
+    const entrySameWs = entry.workspaceCwd === downstreamWorkspace;
+    const existingSameWs = existing.workspaceCwd === downstreamWorkspace;
+    if (
+      (entrySameWs && !existingSameWs) ||
+      (entrySameWs === existingSameWs && entry.sessionId < existing.sessionId)
+    ) {
+      samePrOwners.set(entry.prIdentity, entry);
+    }
+  }
+  const selected: string[] = [];
+  for (const entry of samePrOwners.values()) {
+    if (!selected.includes(entry.sessionId)) selected.push(entry.sessionId);
+  }
+  for (const sessionId of unkeyedOwners) {
+    if (!selected.includes(sessionId)) selected.push(sessionId);
+  }
+  return selected;
+}
+
 /** All PR, Git and explicit edges before the sidebar breaks cycles for display. */
 export function collectStackCandidates(
   sessions: readonly DaemonSessionSummary[],
+  options?: { deduplicateSamePrOwners?: boolean },
 ) {
+  const deduplicateSamePrOwners = options?.deduplicateSamePrOwners ?? true;
   const rows = sessions.filter(isSessionRow);
+  const handoffs = collectHandedOffPrs(rows);
   // Count all PR owners, but the ID-keyed graph cannot represent a reused ID
   // that belongs to different workspaces.
   const byId = new Map<string, DaemonSessionSummary | undefined>();
@@ -575,7 +873,7 @@ export function collectStackCandidates(
 
   // head ref (repo-qualified) and branch name → the sessions owning them.
   const prOwners = new Map<string, string[]>();
-  const headRefOwners = new Map<string, string[]>();
+  const headRefOwners = new Map<string, HeadRefOwnerEntry[]>();
   const branchOwners = new Map<string, string[]>();
   const index = (
     map: Map<string, string[]>,
@@ -593,7 +891,8 @@ export function collectStackCandidates(
     // cut from the trunk chains into one false stack.
     if (
       branch !== undefined &&
-      !TRUNK_BRANCH_NAMES.has(shortBranchName(branch))
+      !TRUNK_BRANCH_NAMES.has(shortBranchName(branch)) &&
+      !handoffs.isHandedOffBranch(session, shortBranchName(branch))
     ) {
       // Branch names are repository-local, and one page can hold rows from
       // several workspaces; the workspace key keeps two checkouts that happen
@@ -605,22 +904,42 @@ export function collectStackCandidates(
       );
     }
     for (const pr of sessionPrs(session)) {
-      if (!isDelivery(pr)) continue;
+      if (!isDelivery(pr) || handoffs.isHandedOffPr(session, pr)) continue;
       const head = trimmedBranch(pr.headRefName);
       if (!head) continue;
       const repo = prRepoKey(pr);
       if (repo === undefined) continue;
-      index(
-        headRefOwners,
-        `${repo}\u0000${shortBranchName(head)}`,
-        session.sessionId,
-      );
+      const key = `${repo}\u0000${shortBranchName(head)}`;
+      const prIdentity = prBindingIdentity(pr)?.url;
+      const owners = headRefOwners.get(key);
+      if (!owners) {
+        headRefOwners.set(key, [
+          {
+            sessionId: session.sessionId,
+            workspaceCwd: session.workspaceCwd,
+            prIdentity,
+          },
+        ]);
+      } else if (
+        !owners.some(
+          (entry) =>
+            entry.sessionId === session.sessionId &&
+            entry.workspaceCwd === session.workspaceCwd &&
+            entry.prIdentity === prIdentity,
+        )
+      ) {
+        owners.push({
+          sessionId: session.sessionId,
+          workspaceCwd: session.workspaceCwd,
+          prIdentity,
+        });
+      }
     }
   }
   for (const session of rows) {
     if (!session.workspaceCwd) continue;
     for (const pr of sessionPrs(session)) {
-      if (!isDelivery(pr)) continue;
+      if (!isDelivery(pr) || handoffs.isHandedOffPr(session, pr)) continue;
       const identity = prBindingIdentity(pr);
       if (identity) {
         index(
@@ -646,27 +965,45 @@ export function collectStackCandidates(
   };
   for (const session of rows) {
     const downstream = session.sessionId;
-    const declaration = explicitDeclarationPlan(session);
+    const declaration = explicitDeclarationPlan(session, handoffs);
     if (!declaration.suppressBranch) {
-      const prBase = latestPrBaseRef(session);
+      const prBase = latestPrBaseRef(session, handoffs);
       if (
         prBase !== undefined &&
         !TRUNK_BRANCH_NAMES.has(shortBranchName(prBase.base))
       ) {
-        for (const upstream of headRefOwners.get(
-          `${prBase.repo}\u0000${shortBranchName(prBase.base)}`,
-        ) ?? []) {
+        const ownerEntries = (
+          headRefOwners.get(
+            `${prBase.repo}\u0000${shortBranchName(prBase.base)}`,
+          ) ?? []
+        ).filter((entry) => entry.sessionId !== downstream);
+        for (const upstream of selectCanonicalHeadOwners(
+          ownerEntries,
+          session.workspaceCwd,
+          deduplicateSamePrOwners,
+        )) {
           offer({ upstream, downstream, source: 'pr-branch' });
         }
       }
       const baseBranch = sessionBaseBranch(session);
       // No trunk check here: the index above already refuses to own a trunk
       // branch, so a trunk base can never find an upstream.
-      if (baseBranch !== undefined) {
-        for (const upstream of branchOwners.get(
-          `${session.workspaceCwd ?? ''}\u0000${shortBranchName(baseBranch)}`,
-        ) ?? []) {
+      if (
+        baseBranch !== undefined &&
+        !handoffs.isHandedOffBaseBranch(session, shortBranchName(baseBranch))
+      ) {
+        const owners = (
+          branchOwners.get(
+            `${session.workspaceCwd ?? ''}\u0000${shortBranchName(baseBranch)}`,
+          ) ?? []
+        ).filter((id) => id !== downstream);
+        if (deduplicateSamePrOwners && owners.length > 1) {
+          const upstream = owners.reduce((best, id) => (id < best ? id : best));
           offer({ upstream, downstream, source: 'worktree-branch' });
+        } else {
+          for (const upstream of owners) {
+            offer({ upstream, downstream, source: 'worktree-branch' });
+          }
         }
       }
     }
@@ -779,18 +1116,37 @@ export function deriveSessionStacks(
       orderedIds.add(s.sessionId);
       ordered.push(s.sessionId);
     }
-    const chain = topologicalOrder(ordered, upstreamOf, downstreamOf);
+    const topo = topologicalOrder(ordered, upstreamOf, downstreamOf);
+    const layerOf = new Map<string, number>();
+    let layerCount = 0;
+    for (const id of topo) {
+      let layer = 1;
+      for (const upstream of upstreamOf.get(id) ?? []) {
+        const upstreamLayer = layerOf.get(upstream);
+        if (upstreamLayer !== undefined && upstreamLayer + 1 > layer) {
+          layer = upstreamLayer + 1;
+        }
+      }
+      layerOf.set(id, layer);
+      if (layer > layerCount) layerCount = layer;
+    }
+    const pageIndex = new Map(ordered.map((id, index) => [id, index]));
+    const chain = [...topo].sort(
+      (a, b) =>
+        layerOf.get(a)! - layerOf.get(b)! ||
+        pageIndex.get(a)! - pageIndex.get(b)!,
+    );
     const stackMembers = chain.map((id) => byId.get(id)!);
-    chain.forEach((id, position) => {
+    for (const id of chain) {
       stacks.set(id, {
         upstreamSessionIds: upstreamOf.get(id) ?? [],
         downstreamSessionIds: downstreamOf.get(id) ?? [],
-        stackPosition: position + 1,
-        stackSize: chain.length,
+        stackPosition: layerOf.get(id)!,
+        stackSize: layerCount,
         stackChain: chain,
         stackMembers,
       });
-    });
+    }
   }
   return stacks;
 }

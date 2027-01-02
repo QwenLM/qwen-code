@@ -20,14 +20,18 @@ function compactRetryReason(
   return compactRetryReasonText(status.errorMessage);
 }
 
+function clampNonNegativeInt(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0;
+}
+
 export function formatRetryStatusLabel(
   status: DaemonSessionRetryStatus,
   t: Translate,
 ): string {
   const reason = compactRetryReason(status);
   return t('retryStatus.compact', {
-    attempt: Math.max(0, Math.trunc(status.attempt)),
-    maxRetries: Math.max(0, Math.trunc(status.maxRetries)),
+    attempt: clampNonNegativeInt(status.attempt),
+    maxRetries: clampNonNegativeInt(status.maxRetries),
     ...(reason ? { reason } : {}),
   });
 }
@@ -36,8 +40,8 @@ export function formatRetryShortLabel(
   status: DaemonSessionRetryStatus,
   t: Translate,
 ): string {
-  const attempt = Math.max(0, Math.trunc(status.attempt));
-  const maxRetries = Math.max(0, Math.trunc(status.maxRetries));
+  const attempt = clampNonNegativeInt(status.attempt);
+  const maxRetries = clampNonNegativeInt(status.maxRetries);
   return maxRetries > 0
     ? `${attempt}/${maxRetries}`
     : t('sessionsOverview.status.retrying');

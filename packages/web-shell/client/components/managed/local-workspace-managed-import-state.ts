@@ -16,8 +16,9 @@ export interface StoredManagedImportLink {
 
 type ImportLinkMap = Record<string, StoredManagedImportLink>;
 type WorkspaceRefreshListener = (restoredWorkspaceId?: string) => void;
-
+type WorkspaceRemovalListener = (removedWorkspaceId?: string) => void;
 const refreshListeners = new Map<string, Set<WorkspaceRefreshListener>>();
+const removalListeners = new Map<string, Set<WorkspaceRemovalListener>>();
 
 export function normalizeLocalWorkspacePath(rawPath: string): string {
   const trimmed = rawPath.trim();
@@ -164,6 +165,41 @@ export function notifyManagedWorkspaceRefresh(
   for (const listener of [...bucket]) {
     try {
       listener(restoredWorkspaceId);
+    } catch {
+      // Keep notifying other subscribers.
+    }
+  }
+}
+
+export function subscribeManagedWorkspaceRemoval(
+  storageKey: string | undefined,
+  listener: WorkspaceRemovalListener,
+): () => void {
+  if (!storageKey) return () => {};
+  let bucket = removalListeners.get(storageKey);
+  if (!bucket) {
+    bucket = new Set();
+    removalListeners.set(storageKey, bucket);
+  }
+  bucket.add(listener);
+  return () => {
+    bucket?.delete(listener);
+    if (bucket && bucket.size === 0) {
+      removalListeners.delete(storageKey);
+    }
+  };
+}
+
+export function notifyManagedWorkspaceRemoval(
+  storageKey: string | undefined,
+  removedWorkspaceId?: string,
+): void {
+  if (!storageKey) return;
+  const bucket = removalListeners.get(storageKey);
+  if (!bucket) return;
+  for (const listener of [...bucket]) {
+    try {
+      listener(removedWorkspaceId);
     } catch {
       // Keep notifying other subscribers.
     }

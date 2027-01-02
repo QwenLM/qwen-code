@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.druid.pool.DruidDataSource;
+import com.alibaba.qwen.code.managedagent.persistence.ExternalTextReferences;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcHostedCleanupDebtStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
@@ -59,6 +60,7 @@ class ManagedAgentEmbeddingTest {
         external.withBean(ExternalRuntimeClient.class, () -> client).run(context -> {
             assertThat(context).hasNotFailed();
             assertThat(context.getBean(ManagedAgentProperties.class).isExternalWorkspaceFilesConfigured()).isTrue();
+            assertThat(context).hasSingleBean(ExternalTextReferences.class);
             verifyNoInteractions(client);
         });
         external.run(context -> {

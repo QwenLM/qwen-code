@@ -127,6 +127,14 @@ public interface RuntimeProvisioner extends AutoCloseable {
     }
 
     /**
+     * Whether the provider says that the Worker of a saved binding still runs. It changes nothing. The default
+     * knows nothing, and {@code false} is never a proof that the Worker has stopped.
+     */
+    default CompletionStage<Boolean> isRunning(RuntimeBindingRecord binding) {
+        return CompletableFuture.completedFuture(false);
+    }
+
+    /**
      * Clears only physical holders of the saved generation after durable stop proof.
      * The same backstop as {@link #reconcile} applies: the claim stays
      * renewed for the call, and a never-answering call is retried later.
@@ -159,6 +167,11 @@ public interface RuntimeProvisioner extends AutoCloseable {
     }
 
     public default void trimIdleWorker(RuntimeBindingRecord released) { }
+
+    /** Read-only recovery. A null receipt still requires the full acknowledgement and stop sequence. */
+    default CompletionStage<RuntimeDrainReceipt> recoverDrainReceipt(RuntimeBindingRecord binding) {
+        return CompletableFuture.completedFuture(null);
+    }
 
     public default CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
         return CompletableFuture.failedFuture(new RuntimeBrokerException(409,

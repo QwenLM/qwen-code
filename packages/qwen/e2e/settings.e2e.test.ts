@@ -158,3 +158,47 @@ it('0.28 resolves a provider and key the new CLI saved', async () => {
   expect(fake.requests[0]?.model).toBe('vendor/chat');
   expect(await fs.readFile(file, 'utf8')).toBe(commented);
 });
+
+it('forwards legacy generationConfig.samplingParams and extra_body to Chat Completions endpoints (#23243)', async () => {
+  const fake = await startFakeModel([reply('hi')]);
+  onTestFinished(() => fake.close());
+  const r = await runQwen({
+    args: ['-p', 'say hi'],
+    auth: 'none',
+    settings: {
+      env: { E2E_KEY: 'sk-e2e' },
+      modelProviders: {
+        openai: [
+          {
+            id: 'tuned-model',
+            baseUrl: fake.baseUrl,
+            envKey: 'E2E_KEY',
+            generationConfig: {
+              samplingParams: {
+                temperature: 0.25,
+                top_p: 0.85,
+                max_tokens: 2048,
+              },
+              extra_body: {
+                enable_thinking: false,
+                custom_flag: 'v1',
+                temperature: 0.4,
+              },
+            },
+          },
+        ],
+      },
+      model: { name: 'tuned-model', baseUrl: fake.baseUrl },
+    },
+  });
+  expect(r.exitCode, r.stderr).toBe(0);
+  expect(r.stdout).toBe('hi\n');
+  expect(fake.requests[0]).toMatchObject({
+    model: 'tuned-model',
+    temperature: 0.4,
+    top_p: 0.85,
+    max_tokens: 2048,
+    enable_thinking: false,
+    custom_flag: 'v1',
+  });
+});

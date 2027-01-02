@@ -39,11 +39,16 @@ import {
 import { withSessionMessageConsumption } from '../hosted-session-message-session.js';
 import { hasHostedCleanupDebt } from '../hosted-turn-cleanup.js';
 import {
+  readHostedHostInstructions,
+  readHostedWakeSettings,
+} from '../hosted-turn-settings.js';
+import {
   isHostedWakeContinuationId,
   readHostedWakeContinuation,
 } from '../hosted-wake-continuation.js';
 import {
   pendingInputContentRef,
+  type PendingSessionInput,
   pendingSessionInputs,
 } from '../hosted-wake-intake.js';
 import {
@@ -61,6 +66,7 @@ import type { HostedSession } from './session-state.js';
 import { executeHostedTurn, hostedOriginalPromptText } from './turn.js';
 import {
   attemptedPendingWakeInput,
+  isLostWakeInput,
   isResumableWakeSource,
   isStoppedMessage,
   persistRecoveryUnobserved,
@@ -68,6 +74,12 @@ import {
   settleCrashedWakeTurnAftermath,
   unsettledInputs,
 } from './wake-recovery.js';
+
+/** A Store that cannot answer now says nothing about what it stores. */
+const isTransientStoreFault = (cause: unknown) =>
+  cause instanceof ManagedSessionStoreTransportError ||
+  (cause instanceof ManagedSessionStoreHttpError &&
+    (cause.status === 429 || cause.status >= 500));
 
 export function installHostedWakeScheduler({
   session,
@@ -127,6 +139,19 @@ export function installHostedWakeScheduler({
     // recovery retries on the busy cadence, and seven hundred
     // identical lines an hour hide the one that matters.
     const deferredWakeRecovery = new Set<string>();
+    const deferredWakeReads = new Set<string>();
+    const reportWakeReadWait = (
+      turnId: string,
+      read: 'input' | 'settings' | 'cancellation',
+      cause: unknown,
+    ) => {
+      const key = `${read}:${turnId}`;
+      if (deferredWakeReads.has(key)) return;
+      deferredWakeReads.add(key);
+      writeStderrLineSafe(
+        `qwen serve: Wake turn ${turnId} waits for the Store to answer its ${read}: ${String(cause)}`,
+      );
+    };
     const settleInterruptedChannelWake = async (
       turn: HostedMonitorWakeTurn,
     ): Promise<'settled' | 'held' | 'busy' | false> => {
@@ -246,6 +271,7 @@ export function installHostedWakeScheduler({
     // serialized per Session: the pump's recovery branch, its blocked
     // retry cycle and the reconcile route may all want it at once.
     let wakeAftermathInFlight = false;
+    const lostWakeAftermathInputs = new Map<string, unknown>();
     const wakeAftermath = (session.wakeAftermath = async (turnId) => {
       if (wakeAftermathInFlight) return 'pending';
       wakeAftermathInFlight = true;
@@ -271,17 +297,68 @@ export function installHostedWakeScheduler({
           if (outcome === 'held') liftRecoveryBlock(session);
           return outcome === 'settled' ? 'settled' : 'pending';
         }
-        return await settleCrashedWakeTurnAftermath({
+        const outcome = await settleCrashedWakeTurnAftermath({
           session,
           sessionId,
           cwd,
           brokerOptions,
           turnId,
+          lostInput: lostWakeAftermathInputs.get(turnId),
         });
+        if (outcome === 'settled') lostWakeAftermathInputs.delete(turnId);
+        return outcome;
       } finally {
         wakeAftermathInFlight = false;
       }
     });
+    const readWakeInput = async (
+      first: PendingSessionInput,
+    ): Promise<HostedMonitorWakeTurn> => {
+      if (isHostedWakeContinuationId(first.turnId)) {
+        return {
+          turnId: first.turnId,
+          source: first.source,
+          ...(await readHostedWakeContinuation(session.managed, first.turnId)),
+        };
+      }
+      if (first.source === CHANNEL_INPUT_SOURCE) {
+        let text: string | undefined;
+        try {
+          text = await session.channels!.turnText(first.inputId);
+        } catch (cause) {
+          // A Store fault reading the durable envelope is owed the
+          // pump's retry, never a terminal Session lock (R8 P1).
+          throw new MonitorWakeTransientReadError(String(cause), {
+            cause,
+          });
+        }
+        if (text === undefined)
+          throw new Error('Channel wake input has no envelope.');
+        return { turnId: first.turnId, text, source: first.source };
+      }
+      const ref = assertManagedSessionDurableRef(
+        pendingInputContentRef(session.managed.authority, first),
+        'notification wake input',
+      );
+      if (ref.kind !== 'managed-input')
+        throw new Error('Wake input is not an input resource.');
+      let bytes: Buffer;
+      try {
+        bytes = await session.managed.resources.read(ref);
+      } catch (cause) {
+        throw new MonitorWakeTransientReadError(String(cause), {
+          cause,
+        });
+      }
+      const body = object(JSON.parse(bytes.toString('utf8')));
+      if (typeof body?.['text'] !== 'string')
+        throw new Error('Wake input has no text.');
+      return {
+        turnId: first.turnId,
+        text: body['text'],
+        source: first.source,
+      };
+    };
     // The earliest future notBefore among the wake inputs the pick
     // below skips as not yet due. The pump's deferUntil reads the value
     // this same journal pass computed, so deferral costs no second read.
@@ -294,53 +371,20 @@ export function installHostedWakeScheduler({
         const { first, earliestDeferred } = pickWakeInputs(session, Date.now());
         deferredUntil = earliestDeferred;
         if (first === undefined) return undefined;
-        if (isHostedWakeContinuationId(first.turnId)) {
-          return {
-            turnId: first.turnId,
-            source: first.source,
-            ...(await readHostedWakeContinuation(
-              session.managed,
-              first.turnId,
-            )),
-          };
-        }
-        if (first.source === CHANNEL_INPUT_SOURCE) {
-          let text: string | undefined;
-          try {
-            text = await session.channels!.turnText(first.inputId);
-          } catch (cause) {
-            // A Store fault reading the durable envelope is owed the
-            // pump's retry, never a terminal Session lock (R8 P1).
-            throw new MonitorWakeTransientReadError(String(cause), {
-              cause,
-            });
-          }
-          if (text === undefined)
-            throw new Error('Channel wake input has no envelope.');
-          return { turnId: first.turnId, text, source: first.source };
-        }
-        const ref = assertManagedSessionDurableRef(
-          pendingInputContentRef(session.managed.authority, first),
-          'notification wake input',
-        );
-        if (ref.kind !== 'managed-input')
-          throw new Error('Wake input is not an input resource.');
-        let bytes: Buffer;
         try {
-          bytes = await session.managed.resources.read(ref);
+          return await readWakeInput(first);
         } catch (cause) {
-          throw new MonitorWakeTransientReadError(String(cause), {
-            cause,
-          });
+          if (isLostWakeInput(cause))
+            return {
+              turnId: first.turnId,
+              text: '',
+              source: first.source,
+              unreadable: cause.cause,
+            };
+          if (cause instanceof MonitorWakeTransientReadError)
+            reportWakeReadWait(first.turnId, 'input', cause);
+          throw cause;
         }
-        const body = object(JSON.parse(bytes.toString('utf8')));
-        if (typeof body?.['text'] !== 'string')
-          throw new Error('Wake input has no text.');
-        return {
-          turnId: first.turnId,
-          text: body['text'],
-          source: first.source,
-        };
       },
       deferUntil: () => deferredUntil,
       state: () => (wakeBlocked() ? 'blocked' : wakeBusy() ? 'busy' : 'idle'),
@@ -387,17 +431,48 @@ export function installHostedWakeScheduler({
               : Promise.resolve({ text, expanded: false }),
           busy: wakeBusy,
           held: (turn) => isStoppedMessage(session, turn.source),
-          cancelled: async (turn) =>
-            (turn.source === AUTOMATION_INPUT_SOURCE &&
-              session.automations?.cancelRequested(turn.turnId) === true) ||
-            (session.publicChildAgentsVersion === 1 &&
-              ((await session.childAgents!.cancelledNotification(
-                turn.turnId,
-              )) ||
-                (turn.notificationTurnId !== undefined &&
-                  (await session.childAgents!.cancelledNotification(
-                    turn.notificationTurnId,
-                  ))))),
+          cancelled: async (turn) => {
+            if (
+              turn.source === AUTOMATION_INPUT_SOURCE &&
+              session.automations?.cancelRequested(turn.turnId) === true
+            ) {
+              return true;
+            }
+            // Only the Store-free automation check runs for an unreadable turn:
+            // child cancellation reads the launch record from the Store and
+            // would turn a terminal lost-input settle back into a retry loop.
+            if (turn.unreadable !== undefined) return false;
+            try {
+              return (
+                session.publicChildAgentsVersion === 1 &&
+                ((await session.childAgents!.cancelledNotification(
+                  turn.turnId,
+                )) ||
+                  (turn.notificationTurnId !== undefined &&
+                    (await session.childAgents!.cancelledNotification(
+                      turn.notificationTurnId,
+                    ))))
+              );
+            } catch (cause) {
+              if (cause instanceof MonitorWakeTransientReadError)
+                reportWakeReadWait(turn.turnId, 'cancellation', cause);
+              throw cause;
+            }
+          },
+          readSettings: async (turnId) => {
+            try {
+              const { hostInstructionsRef } = await readHostedWakeSettings(
+                session,
+                turnId,
+              );
+              await readHostedHostInstructions(session, hostInstructionsRef);
+            } catch (cause) {
+              // The Turn reads them again and reports any other failure.
+              if (!isTransientStoreFault(cause)) return;
+              reportWakeReadWait(turnId, 'settings', cause);
+              throw new MonitorWakeTransientReadError(String(cause), { cause });
+            }
+          },
           needsRecovery: monitorWakeNeedsRecovery,
           // F5/direction (a): channel turns interrupted mid-flight get
           // terminal settlement from their own funnel; monitor turns
@@ -432,12 +507,7 @@ export function installHostedWakeScheduler({
               // so the pump retries it. Any other rejection is fixed in
               // the journal and would fail every pass: the Turn takes the
               // crash path instead, as it did before it could resume.
-              if (
-                cause instanceof ManagedSessionStoreTransportError ||
-                (cause instanceof ManagedSessionStoreHttpError &&
-                  (cause.status === 429 || cause.status >= 500))
-              )
-                throw cause;
+              if (isTransientStoreFault(cause)) throw cause;
               writeStderrLineSafe(
                 `qwen serve: Interrupted wake turn ${turn.turnId} cannot resume its approval wait: ${String(cause)}`,
               );
@@ -525,6 +595,11 @@ export function installHostedWakeScheduler({
             throw cause;
           }
           if (outcome === 'recovery' && turn.source !== CHANNEL_INPUT_SOURCE) {
+            if (turn.unreadable !== undefined) {
+              lostWakeAftermathInputs.set(turn.turnId, turn.unreadable);
+            } else {
+              lostWakeAftermathInputs.delete(turn.turnId);
+            }
             // The aftermath is keyed on the journal and the
             // checkpoint, not on which settle ran: an earlier pass
             // (or an earlier load) may have finished any prefix of

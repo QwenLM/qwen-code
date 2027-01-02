@@ -13,7 +13,7 @@ afterEach(cleanup);
 
 it('bumps the nonce on every deep-link open, including the URL already targeted', () => {
   const closeMobileDrawer = vi.fn();
-  const openFullPage = vi.fn();
+  const openFullPage = vi.fn(() => true);
   const { result } = renderHook(() =>
     usePrWatchesNavigation(closeMobileDrawer, openFullPage),
   );
@@ -39,4 +39,21 @@ it('bumps the nonce on every deep-link open, including the URL already targeted'
     ['prWatches', 'pr-watches'],
     ['prWatches', 'pr-watches'],
   ]);
+});
+
+it('keeps the drawer and target unchanged when navigation is denied', () => {
+  const closeMobileDrawer = vi.fn();
+  const openFullPage = vi.fn(() => false);
+  const { result } = renderHook(() =>
+    usePrWatchesNavigation(closeMobileDrawer, openFullPage),
+  );
+  const url = 'https://github.com/o/r/pull/7';
+  let opened: boolean | undefined;
+  act(() => {
+    opened = result.current.open(url);
+  });
+  expect(opened).toBe(false);
+  expect(closeMobileDrawer).not.toHaveBeenCalled();
+  expect(result.current.target).toBeUndefined();
+  expect(result.current.nonce).toBe(0);
 });

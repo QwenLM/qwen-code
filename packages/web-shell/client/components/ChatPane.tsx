@@ -145,6 +145,7 @@ import {
   invokeSlashCommandHandler,
   SLASH_COMMAND_PATTERN,
 } from '../utils/slash-command-action';
+import { isManagedSend, parseSendCommand } from '../utils/sendCommand';
 import * as slashQuotePolicy from '../utils/slash-quote-policy';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import {
@@ -237,6 +238,7 @@ import {
 } from './artifacts/turnOutputSelectors';
 import { nonEmptyCwd } from '../utils/autofixPrWatches';
 import { PaneHeaderActions } from './PaneHeaderActions';
+import { ChatModelLabel } from './ChatModelLabel';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
 import { useTouchSidebarActions } from './sidebar/use-touch-sidebar-actions';
 import { openableSessionPrs } from './SessionPrBadge';
@@ -586,6 +588,11 @@ export function ChatPane({
     supportsTasks && connection.status === 'connected',
     0,
     workflowsEnabled,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    sessionSummary?.hasRunningBackgroundTasks === true,
   );
   const transcriptHistory = useTranscriptHistory();
   const store = useTranscriptStore();
@@ -1168,7 +1175,7 @@ export function ChatPane({
       return connection.localPrompt.startedAt;
     }
     if (connection.backgroundTurn) return connection.backgroundTurn.startedAt;
-    if (!isResponding) return undefined;
+    if (!isResponding && !sessionHasActivePrompt) return undefined;
     for (let i = messages.length - 1; i >= 0; i--) {
       const message = messages[i];
       if (message?.role === 'user' && !message.agentMessage?.sentTo) {
@@ -1179,6 +1186,7 @@ export function ChatPane({
   }, [
     messages,
     isResponding,
+    sessionHasActivePrompt,
     connection.backgroundTurn,
     connection.localPrompt,
     connection.sessionId,
@@ -1452,6 +1460,12 @@ export function ChatPane({
       const planCommand = trimmed.match(/^\/plan(?:\s+(.*))?$/is);
       const slashMatch = trimmed.match(SLASH_COMMAND_PATTERN);
       const slashCommand = slashMatch?.[1]?.toLowerCase();
+      const draftForSend = (metadata?.draftText ?? trimmed).trim();
+      const draftMatch = draftForSend.match(SLASH_COMMAND_PATTERN);
+      const sendArgs =
+        draftMatch?.[1]?.toLowerCase() === 'send'
+          ? draftForSend.slice(draftMatch[0].length)
+          : undefined;
       if (
         slashCommand &&
         isBackendSlashCommandBlocked(slashCommand, backendCaps)
@@ -1477,6 +1491,24 @@ export function ChatPane({
             trimmed.slice(slashMatch?.[0].length ?? 0).trim(),
           );
           return true;
+        }
+      }
+      // Embedded panes share neither the main composer's caller session nor
+      // its binding context; never forward a Managed target to the model.
+      if (sendArgs !== undefined) {
+        const managed = isManagedSend(sendArgs);
+        const parsed = parseSendCommand(sendArgs);
+        if (managed || !parsed.ok) {
+          const message =
+            managed || parsed.ok
+              ? t('managed.unavailable')
+              : parsed.error === 'missing-message'
+                ? t('send.missingMessage')
+                : parsed.error === 'missing-value'
+                  ? t('send.missingValue', { option: parsed.option ?? '' })
+                  : t('send.duplicateOption', { option: parsed.option ?? '' });
+          reportError(new Error(message), message);
+          return false;
         }
       }
       const planOperation = planCommand
@@ -2873,49 +2905,57 @@ export function ChatPane({
               <span className={styles.workspaceTagText}>{workspaceLabel}</span>
             </span>
           )}
-          {showSessionDetails && sessionSummary && !hidden ? (
-            <SessionDetailsTooltip
-              session={{
-                ...sessionSummary,
-                ...(connection.sessionContext?.kind !== 'standalone'
-                  ? {
-                      workspaceCwd:
-                        nonEmptyCwd(sessionSummary.workspaceCwd) ??
-                        nonEmptyCwd(paneWorkspaceCwd),
-                    }
-                  : {}),
-                hasActivePrompt: sessionHasActivePrompt,
-              }}
-              label={headerLabel}
-              time={sessionStamp ? formatDateTime(sessionStamp) : ''}
-              completedUnread={false}
-              workspaceLabel={workspaceLabel}
-              readOnly={connection.sessionContext?.kind === 'standalone'}
-              onRefreshPr={headerPrBindings.onRefreshPr}
-              prActions={headerPrBindings.prActions}
-              openOnClick={isTouchActions}
-              side="bottom"
-            >
-              {isTouchActions ? (
-                <button
-                  type="button"
-                  className={`${styles.title} ${styles.titleButton}`}
-                  aria-label={t('sessionsOverview.details', {
-                    name: headerLabel,
-                  })}
-                  data-web-shell-pane-title-trigger=""
-                >
-                  <span className={styles.titleText}>{headerLabel}</span>
-                </button>
-              ) : (
-                <span className={styles.title}>{headerLabel}</span>
-              )}
-            </SessionDetailsTooltip>
-          ) : (
-            <span className={styles.title} title={headerLabel}>
-              {headerLabel}
-            </span>
-          )}
+          <div className={styles.titleGroup}>
+            {showSessionDetails && sessionSummary && !hidden ? (
+              <SessionDetailsTooltip
+                session={{
+                  ...sessionSummary,
+                  ...(connection.sessionContext?.kind !== 'standalone'
+                    ? {
+                        workspaceCwd:
+                          nonEmptyCwd(sessionSummary.workspaceCwd) ??
+                          nonEmptyCwd(paneWorkspaceCwd),
+                      }
+                    : {}),
+                  hasActivePrompt: sessionHasActivePrompt,
+                }}
+                label={headerLabel}
+                time={sessionStamp ? formatDateTime(sessionStamp) : ''}
+                completedUnread={false}
+                workspaceLabel={workspaceLabel}
+                readOnly={connection.sessionContext?.kind === 'standalone'}
+                onRefreshPr={headerPrBindings.onRefreshPr}
+                prActions={headerPrBindings.prActions}
+                openOnClick={isTouchActions}
+                side="bottom"
+              >
+                {isTouchActions ? (
+                  <button
+                    type="button"
+                    className={`${styles.title} ${styles.titleButton}`}
+                    aria-label={t('sessionsOverview.details', {
+                      name: headerLabel,
+                    })}
+                    data-web-shell-pane-title-trigger=""
+                  >
+                    <span className={styles.titleText}>{headerLabel}</span>
+                  </button>
+                ) : (
+                  <span className={styles.title}>{headerLabel}</span>
+                )}
+              </SessionDetailsTooltip>
+            ) : (
+              <span className={styles.title} title={headerLabel}>
+                {headerLabel}
+              </span>
+            )}
+            {connection.sessionId && (
+              <ChatModelLabel
+                modelId={connection.currentModel}
+                models={connection.models}
+              />
+            )}
+          </div>
           <PaneHeaderActions
             meta={headerMeta}
             status={paneStatus}
@@ -3202,6 +3242,7 @@ export function ChatPane({
                                       .catch(() => undefined);
                                   }
                             }
+                            cancelHint={!readOnly}
                             onCancel={
                               readOnly
                                 ? undefined

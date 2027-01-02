@@ -9,6 +9,7 @@ import {
   parseHostedAgentDefinition,
   parseHostedInstructionsRef,
   readHostedAgentInstructions,
+  readHostedInstructions,
   sameHostedAgentDefinition,
 } from './hosted-agent-definition.js';
 
@@ -120,6 +121,32 @@ it('accepts each instruction layer only under its own kind and bounds', () => {
       parseHostedInstructionsRef({ ...ref, ...invalid }, 'workspace'),
     ).toThrow('Invalid workspace instructions reference.');
   }
+  const rules = {
+    ...ref,
+    kind: 'managed-workspace-rules',
+    byteLength: 1024 * 1024,
+  };
+  expect(parseHostedInstructionsRef(rules, 'rules')).toEqual(rules);
+  expect(() =>
+    parseHostedInstructionsRef(
+      { ...rules, byteLength: 1024 * 1024 + 1 },
+      'rules',
+    ),
+  ).toThrow('Invalid rules instructions reference.');
+});
+
+it('reads a rules resource over the limit of the instruction layers', async () => {
+  const bytes = Buffer.from('规'.repeat(64 * 1024));
+  const ref = {
+    resourceId: 'rules',
+    kind: 'managed-workspace-rules',
+    schemaVersion: 1 as const,
+    byteLength: bytes.length,
+    digest: createHash('sha256').update(bytes).digest('hex'),
+  };
+  expect(await readHostedInstructions(ref, { read: async () => bytes })).toBe(
+    bytes.toString(),
+  );
 });
 
 it('accepts only bounded Skill resource references on create', () => {

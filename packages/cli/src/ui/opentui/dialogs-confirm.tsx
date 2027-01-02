@@ -1468,14 +1468,26 @@ const MCP_APPROVAL_OPTIONS: Array<DialogListItem<McpApprovalChoice>> = [
   { key: 'reject', value: McpApprovalChoice.REJECT },
 ];
 
-function mcpApprovalLabel(choice: McpApprovalChoice): string {
+const MCP_APPROVAL_OPTIONS_AFTER_SAVE_FAILURE: Array<
+  DialogListItem<McpApprovalChoice>
+> = [
+  ...MCP_APPROVAL_OPTIONS,
+  { key: 'skip_for_session', value: McpApprovalChoice.SKIP_FOR_SESSION },
+];
+
+function mcpApprovalLabel(
+  choice: McpApprovalChoice,
+  canSkipForSession: boolean,
+): string {
   switch (choice) {
     case McpApprovalChoice.APPROVE:
       return t('Approve this server');
     case McpApprovalChoice.APPROVE_ALL:
       return t('Approve all pending servers in this workspace');
+    case McpApprovalChoice.SKIP_FOR_SESSION:
+      return t('Keep this server off for this session (esc)');
     default:
-      return t('Reject (esc)');
+      return canSkipForSession ? t('Retry rejection') : t('Reject (esc)');
   }
 }
 
@@ -1489,14 +1501,22 @@ function mcpApprovalLabel(choice: McpApprovalChoice): string {
 export function OpenTuiMcpApprovalDialog(props: OpenTuiMcpApprovalProps) {
   const { server, pendingServers, remaining, onSelect } = props;
   const { width } = useTerminalDimensions();
+  const canSkipForSession = Boolean(server.rejectionSaveError);
+  const items = canSkipForSession
+    ? MCP_APPROVAL_OPTIONS_AFTER_SAVE_FAILURE
+    : MCP_APPROVAL_OPTIONS;
   const select = useDialogSelect<DialogListItem<McpApprovalChoice>>({
-    items: MCP_APPROVAL_OPTIONS,
+    items,
     onSelect: (value) => onSelect(value),
   });
 
   useKeyboard((key) => {
     if (toOriginalKey(key).name === 'escape') {
-      onSelect(McpApprovalChoice.REJECT);
+      onSelect(
+        canSkipForSession
+          ? McpApprovalChoice.SKIP_FOR_SESSION
+          : McpApprovalChoice.REJECT,
+      );
     }
   });
 
@@ -1540,8 +1560,11 @@ export function OpenTuiMcpApprovalDialog(props: OpenTuiMcpApprovalProps) {
               </box>
             ) : null}
           </box>
+          {server.rejectionSaveError ? (
+            <text fg={C.red}>{server.rejectionSaveError}</text>
+          ) : null}
           <DialogSelect
-            items={MCP_APPROVAL_OPTIONS}
+            items={items}
             activeIndex={select.activeIndex}
             scrollOffset={select.scrollOffset}
             onHover={select.highlightIndex}
@@ -1549,7 +1572,7 @@ export function OpenTuiMcpApprovalDialog(props: OpenTuiMcpApprovalProps) {
             onSelectIndex={select.selectIndex}
             renderLabel={(item, { isSelected }) => (
               <text fg={isSelected ? C.accent : C.text}>
-                {mcpApprovalLabel(item.value)}
+                {mcpApprovalLabel(item.value, canSkipForSession)}
               </text>
             )}
           />

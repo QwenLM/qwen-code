@@ -1602,6 +1602,23 @@ describe('web-shell zh-TW locale', () => {
       'userMessage.automatic.title',
       'workspaceArtifactLibrary.title',
       'workspaceArtifactLibrary.description',
+      'workspaceArtifactLibrary.type',
+      'workspaceArtifactLibrary.allTypes',
+      'workspaceArtifactLibrary.web',
+      'workspaceArtifactLibrary.document',
+      'workspaceArtifactLibrary.image',
+      'workspaceArtifactLibrary.table',
+      'workspaceArtifactLibrary.media',
+      'workspaceArtifactLibrary.other',
+      'workspaceArtifactLibrary.source',
+      'workspaceArtifactLibrary.allSessions',
+      'workspaceArtifactLibrary.state',
+      'workspaceArtifactLibrary.allStates',
+      'workspaceArtifactLibrary.sort',
+      'workspaceArtifactLibrary.time',
+      'workspaceArtifactLibrary.name',
+      'workspaceArtifactLibrary.size',
+      'workspaceArtifactLibrary.results',
       'workspaceArtifactLibrary.filterPlaceholder',
       'workspaceArtifactLibrary.scanning',
       'workspaceArtifactLibrary.enumerationComplete',
@@ -1808,6 +1825,27 @@ describe('model shortcut catalog parity', () => {
         if (language === 'zh-TW') {
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
+      }
+    }
+  });
+});
+
+describe('send command catalog parity', () => {
+  const SEND_REFUSAL_KEYS = [
+    'send.commandCase',
+    'send.managedNewOnly',
+    'send.managedUnavailable',
+    'send.managedInvalid',
+  ] as const;
+
+  it('localizes every /send refusal in each shipped catalog', () => {
+    for (const key of SEND_REFUSAL_KEYS) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
       }
     }
   });
@@ -2294,7 +2332,6 @@ const ZH_COVERAGE_NEW_KEYS = [
   'artifact.field.source',
   'artifact.field.size',
   'artifact.field.created',
-  'artifact.field.updated',
   'artifact.field.tool',
   'artifact.field.toolCall',
   'artifact.descriptionSection',
@@ -2355,8 +2392,6 @@ const ZH_COVERAGE_NEW_KEYS = [
   'artifact.value.source.hook',
   'artifact.value.source.client',
   'artifact.value.status.available',
-  'artifact.value.status.missing',
-  'artifact.value.status.changed',
   ...'managed.gitIndex,managed.gitRefs,managed.gitIndex.commitAria,managed.gitIndex.changes,managed.gitIndex.updating,managed.gitIndex.verifyFailed,managed.gitRetry,managed.gitIndex.empty,managed.gitIndex.stage,managed.gitIndex.unstage,managed.gitIndex.allStaged,managed.gitIndex.previewRequired,managed.gitIndex.authorName,managed.gitIndex.email,managed.gitIndex.message,managed.gitIndex.confirm,managed.gitIndex.commitButton,managed.gitRefs.branches,managed.gitRefs.updating,managed.gitRefs.verifyFailed,managed.gitRefs.noAttachedHead,managed.gitRefs.ahead,managed.gitRefs.behind,managed.gitRefs.noUpstream,managed.gitRefs.current,managed.gitRefs.inUse,managed.gitRefs.switch,managed.gitRefs.switchTo,managed.gitRefs.createBranch,managed.gitRefs.newBranchAria,managed.gitRefs.branchNamePlaceholder,managed.gitRefs.remotes,managed.gitRefs.noRemotes,managed.gitRefs.removeRemote,managed.gitRefs.urlHidden,managed.gitRefs.remoteName,managed.gitRefs.remoteNamePlaceholder,managed.gitRefs.githubUrl,managed.gitRefs.updateRemote,managed.gitRefs.addRemote,managed.gitCancel,managed.gitConfirm,managed.gitIndex.nameHelp,managed.gitIndex.emailHelp,managed.gitIndex.messageConfirmHelp,managed.gitRefs.nameUnsupported,managed.gitRevoked,managed.gitRecheck,managed.gitRefs.urlHelp'.split(
     ',',
   ),

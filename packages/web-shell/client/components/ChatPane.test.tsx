@@ -421,6 +421,7 @@ vi.mock('./StreamingStatus', () => ({
         data-background-label={props.backgroundLabel}
         data-background-kind={props.backgroundKind}
         data-has-cancel={String(typeof props.onCancel === 'function')}
+        data-cancel-hint={String(props.cancelHint !== false)}
       >
         <button
           type="button"
@@ -2051,6 +2052,34 @@ describe('ChatPane', () => {
     const stopped = testid('workspace-runtime-stopped');
     expect(stopped).not.toBeNull();
     expect(stopped?.querySelector('button')).toBeNull();
+  });
+
+  it('fetches tasks for a cold-restored pane with an active wait', async () => {
+    getTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'sess-1',
+      now: 1,
+      tasks: [],
+    });
+    messagesState = [
+      {
+        id: 'wait-group',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'wait-call',
+            toolName: 'run_shell_command',
+            status: 'in_progress',
+            args: { command: 'sleep 6', description: 'Wait' },
+          },
+        ],
+      },
+    ];
+    render();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(getTasks).toHaveBeenCalledWith({ silent: true });
   });
 
   it('opens a pane monitor in the shared right panel', async () => {
@@ -4810,15 +4839,20 @@ describe('ChatPane daemon keep-alive (#9487)', () => {
   it('passes the daemon active-prompt flag to the indicator and composer', () => {
     streamingStateValue = 'idle';
     sessionHasActivePromptValue = true;
+    messagesState = [
+      { id: 'u', role: 'user', content: 'question', timestamp: 2000 },
+    ];
     render({ onError: vi.fn() });
 
     const status = testid('pane-streaming');
     expect(status).not.toBeNull();
     expect(status!.getAttribute('data-has-active-prompt')).toBe('true');
+    expect(status!.getAttribute('data-started-at')).toBe('2000');
     // The stop/cancel affordance stays available during the silent gap:
     // the daemon still has an active prompt, so cancel genuinely works.
     expect(testid('pane-running')!.textContent).toBe('true');
     expect(status!.getAttribute('data-has-cancel')).toBe('true');
+    expect(status!.getAttribute('data-cancel-hint')).toBe('true');
   });
 
   it('forwards backgroundTurn label and kind to StreamingStatus', () => {
@@ -5808,6 +5842,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
     expect(status).not.toBeNull();
     expect(status!.getAttribute('data-has-active-prompt')).toBe('true');
     expect(status!.getAttribute('data-has-cancel')).toBe('false');
+    expect(status!.getAttribute('data-cancel-hint')).toBe('false');
     expect(testid('pane-streaming-cancel')!.hasAttribute('disabled')).toBe(
       true,
     );

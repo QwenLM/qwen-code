@@ -11,6 +11,7 @@ import net from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { platform } from 'node:os';
+import { isDevEntry, parseDevEngineArgs } from './dev.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, '..');
@@ -30,12 +31,12 @@ const serveOptionNames = new Set([
   '--initialize-timeout-ms',
 ]);
 
-function readOption(name) {
+function readOption(name, rawArgs = args) {
   const prefix = `${name}=`;
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
+  for (let i = 0; i < rawArgs.length; i++) {
+    const arg = rawArgs[i];
     if (arg === name) {
-      const value = args[i + 1];
+      const value = rawArgs[i + 1];
       return value && !value.startsWith('--') ? value : undefined;
     }
     if (arg.startsWith(prefix)) return arg.slice(prefix.length) || undefined;
@@ -43,43 +44,29 @@ function readOption(name) {
   return undefined;
 }
 
-function hasOption(name) {
-  return readOption(name) !== undefined;
+function hasOption(name, rawArgs = args) {
+  return readOption(name, rawArgs) !== undefined;
 }
 
-function validateLauncherArgs() {
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    const [name, inlineValue] = arg.split('=', 2);
-    if (!serveOptionNames.has(name)) {
+export function validateLauncherArgs(
+  rawArgs = args,
+  envEngine = process.env.QWEN_ENGINE,
+) {
+  for (let i = 0; i < rawArgs.length; i++) {
+    const arg = rawArgs[i];
+    const name = arg.split('=', 1)[0];
+    if (name !== '--engine' && !serveOptionNames.has(name)) {
       throw new Error(`Unsupported daemon-dev option: ${arg}`);
     }
     if (arg === '--require-auth') continue;
-    if (arg.includes('=')) {
-      if (!inlineValue) throw new Error(`${name} requires a value.`);
-      continue;
-    }
-    const value = args[i + 1];
-    if (!value || value.startsWith('--')) {
-      throw new Error(`${arg} requires a value.`);
-    }
-    i += 1;
-  }
-}
-
-function serveArgsFromLauncherArgs() {
-  const result = ['serve'];
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    const name = arg.split('=', 1)[0];
-    if (!serveOptionNames.has(name)) continue;
-    result.push(arg);
-    if (!arg.includes('=') && arg !== '--require-auth') {
-      result.push(args[i + 1]);
-      i += 1;
+    const inline = arg.includes('=');
+    const value = inline ? arg.slice(name.length + 1) : rawArgs[++i];
+    if (!value || (!inline && value.startsWith('--'))) {
+      throw new Error(`${name} requires a value.`);
     }
   }
-  return result;
+  const { engine, args: serveArgs } = parseDevEngineArgs(rawArgs, envEngine);
+  return { engine, serveArgs: ['serve', ...serveArgs] };
 }
 
 function daemonUrl(hostname, port) {
@@ -230,117 +217,131 @@ function shutdown(code) {
 const children = [];
 let shuttingDown = false;
 
-try {
-  validateLauncherArgs();
-} catch (err) {
-  console.error(
-    `[daemon-dev] ${err instanceof Error ? err.message : String(err)}`,
-  );
-  process.exit(1);
-}
-
-const hostname = readOption('--hostname') || '127.0.0.1';
-const rawPort = readOption('--port') || '4170';
-const startPort = parseInt(rawPort, 10);
-if (!Number.isInteger(startPort) || startPort < 0 || startPort > 65535) {
-  console.error(
-    `daemon-dev: --port must be an integer 0–65535, got "${rawPort}".`,
-  );
-  process.exit(1);
-}
-if (startPort === 0) {
-  console.error(
-    'daemon-dev: --port 0 is not supported; the launcher needs a fixed port to poll for health.',
-  );
-  process.exit(1);
-}
-const probeHostname =
-  hostname.startsWith('[') && hostname.endsWith(']')
-    ? hostname.slice(1, -1)
-    : hostname;
-let port;
-try {
-  port = hasOption('--port')
-    ? String(startPort)
-    : String(await findAvailablePort(probeHostname, startPort));
-} catch (err) {
-  console.error(
-    `[daemon-dev] ${err instanceof Error ? err.message : String(err)}`,
-  );
-  process.exit(1);
-}
-const token =
-  readOption('--token') ||
-  process.env.QWEN_SERVER_TOKEN ||
-  crypto.randomBytes(16).toString('hex');
-const workspace = resolve(readOption('--workspace') || process.cwd());
-
-const serveArgs = serveArgsFromLauncherArgs();
-if (!hasOption('--port')) serveArgs.push('--port', port);
-if (!hasOption('--workspace')) serveArgs.push('--workspace', workspace);
-
-const tsxLoaderUrl = pathToFileURL(
-  join(root, 'node_modules', 'tsx', 'dist', 'esm', 'index.mjs'),
-).href;
-const nodeOptions = [process.env.NODE_OPTIONS, `--import ${tsxLoaderUrl}`]
-  .filter(Boolean)
-  .join(' ');
-
-const serveEnv = {
-  ...process.env,
-  QWEN_SERVER_TOKEN: token,
-  QWEN_CODE_NO_RELAUNCH: 'true',
-  NODE_OPTIONS: nodeOptions,
-  // QWEN_CODE_CLI — the entry a `qwen …` subprocess should call to reach this
-  // build — is NOT set here: `scripts/dev.js`, which the daemon below is launched
-  // through, stamps it unconditionally. Setting it here too gave it two writers,
-  // and this one deferred to an inherited value (`??`) — so a daemon started from
-  // inside another qwen session's shell pointed every subprocess at the OUTER
-  // session's CLI: the exact skew the variable exists to prevent, one level up.
-};
-
-const webEnv = {
-  ...process.env,
-  QWEN_DAEMON_URL: daemonUrl(hostname, port),
-};
-
-console.log(`qwen daemon dev`);
-console.log(`  daemon:   ${webEnv.QWEN_DAEMON_URL}`);
-console.log(`  workspace: ${workspace}`);
-console.log(
-  `  web-shell: opening in browser (auto-increments from 5173 if busy — see Vite output for the actual URL, token: ${token.slice(0, 4)}...)`,
-);
-console.log('');
-
-process.on('SIGINT', () => shutdown(0));
-process.on('SIGTERM', () => shutdown(0));
-
-spawnDevProcess('daemon', 'node', ['scripts/dev.js', ...serveArgs], {
-  cwd: root,
-  env: serveEnv,
-});
-
-waitForDaemon(webEnv.QWEN_DAEMON_URL)
-  .then(() => {
-    spawnDevProcess(
-      'web-shell',
-      'npm',
-      [
-        'run',
-        'dev',
-        '--workspace=packages/web-shell',
-        '--',
-        '--open',
-        `/?token=${encodeURIComponent(token)}`,
-      ],
-      {
-        cwd: root,
-        env: webEnv,
-        shell: isWin,
-      },
+async function runDaemonDev() {
+  let engine;
+  let serveArgs;
+  try {
+    ({ engine, serveArgs } = validateLauncherArgs());
+  } catch (err) {
+    console.error(
+      `[daemon-dev] ${err instanceof Error ? err.message : String(err)}`,
     );
-  })
-  .catch((err) => {
-    console.error(`[daemon] ${err.message}`);
-    shutdown(1);
+    process.exit(1);
+    return;
+  }
+
+  const hostname = readOption('--hostname') || '127.0.0.1';
+  const rawPort = readOption('--port') || '4170';
+  const startPort = parseInt(rawPort, 10);
+  if (!Number.isInteger(startPort) || startPort < 0 || startPort > 65535) {
+    console.error(
+      `daemon-dev: --port must be an integer 0–65535, got "${rawPort}".`,
+    );
+    process.exit(1);
+    return;
+  }
+  if (startPort === 0) {
+    console.error(
+      'daemon-dev: --port 0 is not supported; the launcher needs a fixed port to poll for health.',
+    );
+    process.exit(1);
+    return;
+  }
+  const probeHostname =
+    hostname.startsWith('[') && hostname.endsWith(']')
+      ? hostname.slice(1, -1)
+      : hostname;
+  let port;
+  try {
+    port = hasOption('--port')
+      ? String(startPort)
+      : String(await findAvailablePort(probeHostname, startPort));
+  } catch (err) {
+    console.error(
+      `[daemon-dev] ${err instanceof Error ? err.message : String(err)}`,
+    );
+    process.exit(1);
+    return;
+  }
+  const token =
+    readOption('--token') ||
+    process.env.QWEN_SERVER_TOKEN ||
+    crypto.randomBytes(16).toString('hex');
+  const workspace = resolve(readOption('--workspace') || process.cwd());
+
+  if (!hasOption('--port')) serveArgs.push('--port', port);
+  if (!hasOption('--workspace')) serveArgs.push('--workspace', workspace);
+
+  const tsxLoaderUrl = pathToFileURL(
+    join(root, 'node_modules', 'tsx', 'dist', 'esm', 'index.mjs'),
+  ).href;
+  const nodeOptions = [process.env.NODE_OPTIONS, `--import ${tsxLoaderUrl}`]
+    .filter(Boolean)
+    .join(' ');
+
+  const serveEnv = {
+    ...process.env,
+    QWEN_ENGINE: engine,
+    QWEN_SERVER_TOKEN: token,
+    QWEN_CODE_NO_RELAUNCH: 'true',
+    NODE_OPTIONS: nodeOptions,
+    // QWEN_CODE_CLI — the entry a `qwen …` subprocess should call to reach this
+    // build — is NOT set here: `scripts/dev.js`, which the daemon below is
+    // launched through, stamps it unconditionally. Setting it here too gave it
+    // two writers, and this one deferred to an inherited value (`??`) — so a
+    // daemon started from inside another qwen session's shell pointed every
+    // subprocess at the OUTER session's CLI: the exact skew the variable exists
+    // to prevent, one level up.
+  };
+
+  const webEnv = {
+    ...process.env,
+    QWEN_DAEMON_URL: daemonUrl(hostname, port),
+  };
+
+  console.log(`qwen daemon dev`);
+  console.log(`  engine:    ${engine}`);
+  console.log(`  daemon:   ${webEnv.QWEN_DAEMON_URL}`);
+  console.log(`  workspace: ${workspace}`);
+  console.log(
+    `  web-shell: opening in browser (auto-increments from 5173 if busy — see Vite output for the actual URL, token: ${token.slice(0, 4)}...)`,
+  );
+  console.log('');
+
+  process.on('SIGINT', () => shutdown(0));
+  process.on('SIGTERM', () => shutdown(0));
+
+  spawnDevProcess('daemon', 'node', ['scripts/dev.js', ...serveArgs], {
+    cwd: root,
+    env: serveEnv,
   });
+
+  waitForDaemon(webEnv.QWEN_DAEMON_URL)
+    .then(() => {
+      spawnDevProcess(
+        'web-shell',
+        'npm',
+        [
+          'run',
+          'dev',
+          '--workspace=packages/web-shell',
+          '--',
+          '--open',
+          `/?token=${encodeURIComponent(token)}`,
+        ],
+        {
+          cwd: root,
+          env: webEnv,
+          shell: isWin,
+        },
+      );
+    })
+    .catch((err) => {
+      console.error(`[daemon] ${err.message}`);
+      shutdown(1);
+    });
+}
+
+if (isDevEntry(import.meta.url)) {
+  await runDaemonDev();
+}

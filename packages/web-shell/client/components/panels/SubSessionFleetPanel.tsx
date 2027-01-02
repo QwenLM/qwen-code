@@ -19,6 +19,7 @@ import {
   XCircleIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { isManagedSubSessionTask } from '../../utils/managed-sub-session';
 import { PrQuickSignalBadge } from '../monitor/PrQuickSignalBadge';
 import {
   buildSubSessionFleetEntries,
@@ -29,6 +30,7 @@ import {
   type SubSessionFleetFilter,
 } from './sub-session-fleet-model';
 import { SubSessionProgress } from './SubSessionProgress';
+import { RunningRingIcon } from '../ui/running-ring';
 import styles from './EnvironmentPanel.module.css';
 
 export interface SubSessionFleetPanelProps {
@@ -69,9 +71,7 @@ function SubSessionBucketIcon({ bucket }: { bucket: SubSessionFleetBucket }) {
     case 'waiting':
       return <CircleHelpIcon aria-hidden="true" />;
     case 'running':
-      return (
-        <LoaderCircleIcon className={styles.statusRunning} aria-hidden="true" />
-      );
+      return <RunningRingIcon />;
     case 'completed':
       return <CheckCircle2Icon aria-hidden="true" />;
     case 'failed':
@@ -348,7 +348,12 @@ export function SubSessionFleetPanel({
                   <span className={styles.taskIcon}>
                     <MessageSquareIcon aria-hidden="true" />
                   </span>
-                  <span className={styles.taskLabel}>
+                  <span
+                    className={styles.taskLabel}
+                    data-managed={
+                      isManagedSubSessionTask(task) ? '' : undefined
+                    }
+                  >
                     <span
                       className={styles.taskName}
                       title={entry.displayLabel}

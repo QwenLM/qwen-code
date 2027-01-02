@@ -16,3 +16,20 @@ export function isInteractiveInvocation(
     args.promptInteractive || (!args.query && !args.prompt && stdinIsTTY),
   );
 }
+
+/** An ordinary CLI session with nobody available to review approvals. */
+export function isUnattendedSession(config: {
+  isInteractive?(): boolean;
+  getExperimentalZedIntegration?(): boolean;
+}): boolean {
+  return (
+    config.isInteractive?.() === false &&
+    config.getExperimentalZedIntegration?.() !== true
+  );
+}
+
+export function shouldAutoStartProjectPrograms(unattended: boolean): boolean {
+  // A container child uses its own system settings and workspace path.
+  const sandbox = process.env['SANDBOX'];
+  return unattended && (!sandbox || sandbox === 'sandbox-exec');
+}

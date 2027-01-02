@@ -45,4 +45,31 @@ describe('0.28 tool filter flags', () => {
     expect(r.exitCode).toBe(0);
     expect(shellRan(r)).toBe(true);
   });
+
+  it('preserves base tools when --core-tools contains specifier-qualified entries (#23692)', async () => {
+    const r = await runQwen({
+      args: ['--core-tools', 'Write,Bash(echo hi)', '-p', 'say hi'],
+      model: [reply('hi')],
+    });
+    expect(r.exitCode, r.stderr).toBe(0);
+    const names = toolNames(r.model.requests[0]!);
+    expect(names).toContain('Write');
+    expect(names).toContain('Bash');
+    expect(names).not.toContain('Read');
+    expect(names).not.toContain('Edit');
+  });
+
+  it('preserves base tools when settings.tools.core contains specifier-qualified entries (#23692)', async () => {
+    const r = await runQwen({
+      args: ['-p', 'say hi'],
+      settings: { tools: { core: ['Write', 'Bash(echo hi)'] } },
+      model: [reply('hi')],
+    });
+    expect(r.exitCode, r.stderr).toBe(0);
+    const names = toolNames(r.model.requests[0]!);
+    expect(names).toContain('Write');
+    expect(names).toContain('Bash');
+    expect(names).not.toContain('Read');
+    expect(names).not.toContain('Edit');
+  });
 });

@@ -7,6 +7,7 @@
 import * as React from 'react';
 import {
   BanIcon,
+  CircleHelpIcon,
   FolderClosedIcon,
   FolderOpenIcon,
   Globe2Icon,
@@ -93,6 +94,7 @@ export const RemoteWorkerFolderIcon = React.forwardRef<
 
 const WORKER_STATUS_ICONS = {
   DRAINING: HourglassIcon,
+  UNKNOWN: CircleHelpIcon,
   OFFLINE: WifiOffIcon,
   REVOKED: BanIcon,
 } as const;
@@ -165,7 +167,7 @@ export const WorkspaceExecutionPill = React.forwardRef<
   );
 });
 
-function nodeStatusDotClass(
+export function nodeStatusDotClass(
   state: PersonalWorkerNodeState | undefined,
 ): string {
   switch (state) {
@@ -173,6 +175,8 @@ function nodeStatusDotClass(
       return 'bg-emerald-500';
     case 'DRAINING':
       return 'bg-amber-500';
+    case 'UNKNOWN':
+      return 'bg-muted-foreground';
     case 'OFFLINE':
     case 'REVOKED':
       return 'bg-destructive';

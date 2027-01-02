@@ -178,6 +178,16 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public CompletionStage<RuntimeDrainReceipt> recoverDrainReceipt(RuntimeBindingRecord binding) {
+        if (bindings == null || !WorkspaceExecutionProfile.isSessionFilesRequest(binding.getRequest())
+                || !executionStore.canStopExternalDrained(binding, bindings)) {
+            return CompletableFuture.failedFuture(new RuntimeBrokerException(
+                    409, "workspace_close_execution_unsettled", "Original Workspace holder remains.", false));
+        }
+        return delegate.recoverDrainReceipt(binding);
+    }
+
+    @Override
     public CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
         boolean external = WorkspaceExecutionProfile
                 .isExternalWorkspaceRequest(binding.getRequest());
@@ -198,6 +208,11 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     @Override
     public CompletionStage<Boolean> isTerminated(RuntimeBindingRecord binding) {
         return delegate.isTerminated(binding);
+    }
+
+    @Override
+    public CompletionStage<Boolean> isRunning(RuntimeBindingRecord binding) {
+        return delegate.isRunning(binding);
     }
 
     @Override

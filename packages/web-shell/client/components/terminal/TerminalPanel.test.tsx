@@ -48,6 +48,10 @@ const { terminal, terminalInstances, createMockTerminal } = vi.hoisted(() => {
     cols: 80,
     rows: 24,
     loadAddon: vi.fn(),
+    onSelectionChange: vi.fn(() => ({ dispose: vi.fn() })),
+    paste: vi.fn(),
+    clear: vi.fn(),
+    element: document.createElement('div'),
     open: vi.fn(),
     resize: vi.fn(),
     write: vi.fn<(text: string, callback?: () => void) => void>(),
@@ -107,6 +111,7 @@ vi.mock('../../i18n', () => {
         'terminal.notice.error': `Error: ${values?.['message'] ?? ''}`,
         'terminal.notice.unknownError': 'Unknown error',
         'terminal.notice.reconnecting': 'Connection lost — reconnecting…',
+        'terminal.notice.lost': 'This terminal is no longer available.',
         'terminal.notice.protocolMismatch':
           'Terminal protocol changed; restart the daemon and reload this page.',
       };
@@ -205,6 +210,9 @@ describe('TerminalPanel', () => {
     vi.unstubAllGlobals();
   });
 
+  const onUnavailable = vi.fn();
+  const onLive = vi.fn();
+
   async function render(active = true): Promise<FakeWebSocket> {
     act(() => {
       root.render(
@@ -212,6 +220,8 @@ describe('TerminalPanel', () => {
           terminalId="terminal:one"
           cwd="/workspace"
           active={active}
+          onUnavailable={onUnavailable}
+          onLive={onLive}
         />,
       );
     });
@@ -242,6 +252,8 @@ describe('TerminalPanel', () => {
     availabilityMock.available = false;
     await render();
     expect(FakeWebSocket.instances).toHaveLength(0);
+    act(() => container.querySelector('button')!.click());
+    expect(availabilityMock.controller.check).toHaveBeenCalledWith(true);
     releaseDetachedWebTerminal('http://localhost', 'detached');
     expect(FakeWebSocket.instances).toHaveLength(0);
     act(() => vi.advanceTimersByTime(60_000));
@@ -266,7 +278,7 @@ describe('TerminalPanel', () => {
   it('closes a live socket when the shared daemon becomes unavailable', async () => {
     availabilityMock.enabled = true;
     const ws = await render();
-    ws.open();
+    act(() => ws.open());
     act(() => {
       availabilityMock.available = false;
       for (const listener of availabilityMock.listeners) listener();
@@ -278,7 +290,7 @@ describe('TerminalPanel', () => {
   it('checks an unexpected close once and parks websocket retries until shared recovery', async () => {
     availabilityMock.enabled = true;
     const ws = await render();
-    ws.open();
+    act(() => ws.open());
     availabilityMock.controller.check.mockImplementationOnce(async () => {
       availabilityMock.available = false;
     });
@@ -304,7 +316,7 @@ describe('TerminalPanel', () => {
     async (lateClose) => {
       availabilityMock.enabled = true;
       const ws = await render();
-      ws.open();
+      act(() => ws.open());
       availabilityMock.available = false;
       if (lateClose) ws.close();
       else {
@@ -370,15 +382,11 @@ describe('TerminalPanel', () => {
       ws.message(
         new TextEncoder().encode('\x00{"type":"exit","exitCode":0}').buffer,
       );
-      ws.message('\x00{"type":"error","message":"denied"}');
       await Promise.resolve();
     });
 
     expect(restored.write).toHaveBeenCalledWith(
       '\x00{"type":"exit","exitCode":0}',
-    );
-    expect(restored.writeln).toHaveBeenCalledWith(
-      expect.stringContaining('[Error: denied]'),
     );
 
     const handleInput = restored.onData.mock.calls.at(-1)?.[0];
@@ -389,6 +397,13 @@ describe('TerminalPanel', () => {
     expect(new TextDecoder().decode(sent as Uint8Array)).toBe(
       '\x00{"type":"release"}',
     );
+    act(() => ws.message('\x00{"type":"error","message":"denied"}'));
+    expect(restored.writeln).toHaveBeenCalledWith(
+      expect.stringContaining('[Error: denied]'),
+    );
+    ws.send.mockClear();
+    act(() => handleInput?.('blocked'));
+    expect(ws.send).not.toHaveBeenCalled();
   });
 
   it.each(['held\r\n', ''])(
@@ -433,12 +448,272 @@ describe('TerminalPanel', () => {
     },
   );
 
+  it('does not reconnect a terminal that was already unavailable at mount', async () => {
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          unavailable
+        />,
+      );
+    });
+    await act(async () => vi.dynamicImportSettled());
+    expect(FakeWebSocket.instances).toHaveLength(0);
+    expect(container.textContent).toContain(
+      'This terminal is no longer available.',
+    );
+  });
+
+  it('keeps the mounted surface but stays inert after becoming unavailable', async () => {
+    const ws = await render();
+    const count = terminalInstances.length;
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          unavailable
+        />,
+      );
+    });
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(ws.close).not.toHaveBeenCalled();
+    expect(terminalInstances).toHaveLength(count);
+    expect(terminalInstances[0]!.dispose).not.toHaveBeenCalled();
+
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          enabled={false}
+          unavailable
+        />,
+      );
+    });
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          unavailable
+        />,
+      );
+    });
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    const pane = container.querySelector('[data-terminal-container]')!;
+    expect(pane.children).toHaveLength(1);
+    expect(pane.firstElementChild?.getAttribute('role')).toBe('status');
+    expect(container.textContent).toContain(
+      'This terminal is no longer available.',
+    );
+  });
+
+  it('keeps a reconnect eligible and restores it without reporting unavailable', async () => {
+    const ws = await render();
+    act(() => ws.open());
+    act(() => ws.closeWith(1006));
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    const next = FakeWebSocket.instances[1]!;
+    act(() => {
+      next.open();
+      next.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      );
+      next.message(new ArrayBuffer(0));
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+    });
+    expect(terminalInstances[0]!.dispose).toHaveBeenCalledOnce();
+    expect(onUnavailable).not.toHaveBeenCalled();
+  });
+
+  it('keeps a transient error close retryable', async () => {
+    const ws = await render();
+    act(() => ws.open());
+    act(() => {
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      );
+      ws.message(new ArrayBuffer(0));
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+      ws.message(
+        '\x00{"type":"error","message":"Terminal input backpressure"}',
+      );
+      ws.closeWith(1013);
+    });
+    expect(onUnavailable).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    const next = FakeWebSocket.instances[1]!;
+    act(() => next.open());
+    act(() => {
+      next.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      );
+      next.message(new ArrayBuffer(0));
+      terminalInstances[2]!.write.mock.calls[0]![1]!();
+    });
+    const restored = terminalInstances[2]!;
+    const handler = restored.onData.mock.calls.at(-1)?.[0];
+    next.send.mockClear();
+    act(() => handler?.('after retry'));
+    expect(next.send).toHaveBeenCalledOnce();
+    expect(new TextDecoder().decode(next.send.mock.calls[0]![0])).toBe(
+      'after retry',
+    );
+  });
+
+  it('keeps the retry control mounted while scheduled reconnect attempts connect', async () => {
+    const ws = await render();
+    const retryButton = () =>
+      Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent?.trim() === 'common.retry',
+      );
+    act(() => ws.open());
+    act(() => ws.closeWith(1006));
+    expect(retryButton()).toBeDefined();
+    for (const delay of [500, 1000, 2000]) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(delay);
+      });
+      const pending = FakeWebSocket.instances.at(-1)!;
+      expect(pending.readyState).toBe(FakeWebSocket.CONNECTING);
+      expect(retryButton()).toBeDefined();
+      act(() => pending.closeWith(1006));
+      expect(retryButton()).toBeDefined();
+    }
+  });
+
+  it('disables retry while probing an unavailable daemon', async () => {
+    availabilityMock.enabled = true;
+    availabilityMock.available = false;
+    await render();
+    const retryButton = () =>
+      Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent?.trim() === 'common.retry',
+      ) as HTMLButtonElement | undefined;
+    expect(retryButton()?.disabled).toBe(false);
+    const check = Promise.withResolvers<void>();
+    availabilityMock.controller.check.mockImplementationOnce(
+      () => check.promise,
+    );
+    act(() => retryButton()!.click());
+    expect(availabilityMock.controller.check).toHaveBeenCalledWith(true);
+    expect(retryButton()?.disabled).toBe(true);
+    await act(async () => {
+      check.resolve();
+    });
+    expect(retryButton()?.disabled).toBe(false);
+  });
+
+  it('clears live registration on disconnect and on unmount', async () => {
+    const disconnect = vi.fn();
+    const unmount = vi.fn();
+    onLive.mockReturnValueOnce(disconnect).mockReturnValueOnce(unmount);
+    const ws = await render();
+    const snapshot =
+      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false,"exited":false}';
+    act(() => ws.open());
+    act(() => ws.message(snapshot));
+    expect(disconnect).not.toHaveBeenCalled();
+    act(() => ws.closeWith(1006));
+    expect(disconnect).toHaveBeenCalledOnce();
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    const next = FakeWebSocket.instances[1]!;
+    act(() => {
+      next.open();
+      next.message(snapshot);
+      ws.closeWith(1006);
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(unmount).not.toHaveBeenCalled();
+    act(() => root.render(null));
+    expect(unmount).toHaveBeenCalledOnce();
+    act(() => next.closeWith(1006));
+    expect(unmount).toHaveBeenCalledOnce();
+    expect(disconnect).toHaveBeenCalledOnce();
+  });
+
+  it('reports exit before close and ignores late restore', async () => {
+    const ws = await render();
+    act(() => ws.open());
+    act(() => {
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false,"exited":true}',
+      );
+      ws.message(new ArrayBuffer(0));
+      ws.message('\x00{"type":"exit","exitCode":0}');
+    });
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith(
+      'terminal:one',
+      true,
+      true,
+    );
+    expect(onLive).not.toHaveBeenCalled();
+    act(() => terminalInstances[1]!.write.mock.calls[0]![1]!());
+    expect(onUnavailable).toHaveBeenCalledOnce();
+  });
+
+  it('does not flag a live exit after user input as a replayed exit', async () => {
+    const ws = await render();
+    act(() => ws.open());
+    act(() => {
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false,"exited":false}',
+      );
+      ws.message(new ArrayBuffer(0));
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+    });
+    act(() => terminalInstances[1]!.onData.mock.calls[0]![0]('exit\r'));
+    act(() => ws.message('\x00{"type":"exit","exitCode":0}'));
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith('terminal:one', true);
+    expect(onLive).toHaveBeenCalledExactlyOnceWith('terminal:one');
+  });
+
+  it('does not flag an exit after reconnecting to a live shell as a replayed exit', async () => {
+    const ws = await render();
+    act(() => ws.open());
+    act(() => {
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false,"exited":false}',
+      );
+      ws.message(new TextEncoder().encode('REVIEW_DONE\r\n').buffer);
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+    });
+    act(() => ws.message('\x00{"type":"exit","exitCode":7}'));
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith('terminal:one', true);
+    expect(onLive).toHaveBeenCalledExactlyOnceWith('terminal:one');
+  });
+
+  it('reports a non-retryable failure on close and ignores late restore', async () => {
+    const ws = await render();
+    act(() => ws.open());
+    act(() => {
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      );
+      ws.message(new ArrayBuffer(0));
+      ws.message('\x00{"type":"error","message":"resource limit reached"}');
+    });
+    expect(onUnavailable).not.toHaveBeenCalled();
+    act(() => ws.closeWith(4001));
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith('terminal:one', true);
+    act(() => terminalInstances[1]!.write.mock.calls[0]![1]!());
+    expect(onUnavailable).toHaveBeenCalledOnce();
+  });
+
   it.each([4000, 4001, 4002, 4004])(
     'does not reconnect after non-retryable close code %s',
     async (code) => {
       const ws = await render();
       act(() => ws.open());
       act(() => ws.closeWith(code));
+      expect(onUnavailable).toHaveBeenCalledExactlyOnceWith(
+        'terminal:one',
+        true,
+      );
       await act(async () => vi.advanceTimersByTimeAsync(30_000));
       expect(FakeWebSocket.instances).toHaveLength(1);
     },
@@ -460,7 +735,7 @@ describe('TerminalPanel', () => {
     expect(FakeWebSocket.instances).toHaveLength(2);
   });
 
-  it('keeps the old terminal interactive until reconnect replay finishes', async () => {
+  it('drops old input before, during and after reconnect replay', async () => {
     const ws = await render();
     act(() => ws.open());
     act(() => ws.closeWith(1006));
@@ -491,15 +766,17 @@ describe('TerminalPanel', () => {
     const oldInput = terminal.onData.mock.calls[0]![0];
     reconnected.send.mockClear();
     act(() => oldInput('k'));
-    expect(new TextDecoder().decode(reconnected.send.mock.calls[0]![0])).toBe(
-      'k',
-    );
+    expect(reconnected.send).not.toHaveBeenCalled();
     expect(terminal.dispose).not.toHaveBeenCalled();
 
     act(() => restored.write.mock.calls[0]![1]!());
     expect(terminal.dispose).toHaveBeenCalledOnce();
     expect(restored.onData).toHaveBeenCalledOnce();
     expect(restored.parser.registerCsiHandler.mock.calls[0]![1]()).toBe(true);
+    act(() => oldInput('late'));
+    expect(
+      reconnected.send.mock.calls.filter(([data]) => ArrayBuffer.isView(data)),
+    ).toHaveLength(0);
     act(() => restored.onData.mock.calls[0]![0]('live reply'));
     expect(
       new TextDecoder().decode(reconnected.send.mock.calls.at(-1)![0]),
@@ -539,6 +816,12 @@ describe('TerminalPanel', () => {
     act(() => next.write.mock.calls[0]![1]!());
     expect(terminal.dispose).not.toHaveBeenCalled();
     expect(next.onData).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    act(() => {
+      FakeWebSocket.instances[1]!.open();
+      FakeWebSocket.instances[1]!.closeWith(1006);
+    });
+    expect(terminal.writeln).toHaveBeenCalledOnce();
   });
 
   it('rejects an old server that does not mark the snapshot boundary', async () => {
@@ -553,6 +836,7 @@ describe('TerminalPanel', () => {
     );
     expect(ws.close).toHaveBeenCalledWith(4002, 'Terminal protocol mismatch');
     act(() => ws.closeWith(4002));
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith('terminal:one', true);
     // The localized restart notice is a named deliverable; without pinning it
     // the mock's `?? key` fallback would silently render the raw key instead.
     expect(terminal.writeln).toHaveBeenCalledWith(
@@ -697,6 +981,130 @@ describe('TerminalPanel', () => {
 
     expect(url.origin).toBe('wss://daemon.example');
     expect(url.pathname).toBe('/qwen/terminal');
+  });
+
+  it('retries with the original ID and keeps the previous screen until replay finishes', async () => {
+    const ws = await render();
+    const status = () =>
+      container
+        .querySelector('[data-terminal-status]')
+        ?.getAttribute('data-terminal-status');
+    expect(status()).toBe('connecting');
+    act(() => ws.open());
+    expect(status()).toBe('restoring');
+    ws.send.mockClear();
+    act(() => terminal.onData.mock.calls[0]![0]('early'));
+    expect(ws.send).not.toHaveBeenCalled();
+    const snapshot =
+      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}';
+    act(() => {
+      ws.message(snapshot);
+      ws.message(new TextEncoder().encode('previous output').buffer);
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+    });
+    const previous = terminalInstances[1]!;
+    const host = container.querySelector('[data-terminal-container]')!;
+    const previousScreen = host.firstElementChild;
+    expect(status()).toBe('connected');
+    act(() => ws.closeWith(1006));
+    expect(status()).toBe('reconnecting');
+    act(() => container.querySelector('button')!.click());
+    const next = FakeWebSocket.instances[1]!;
+    expect(next.url).toBe(ws.url);
+    act(() => {
+      next.open();
+      ws.message('\x00{"type":"exit","exitCode":5}');
+      ws.closeWith(1006);
+      next.message(snapshot);
+      next.message(new TextEncoder().encode('replayed output').buffer);
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(status()).toBe('restoring');
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(host.firstElementChild).toBe(previousScreen);
+    expect(previous.dispose).not.toHaveBeenCalled();
+    act(() => terminalInstances[2]!.write.mock.calls[0]![1]!());
+    expect(previous.dispose).toHaveBeenCalledOnce();
+    expect(host.firstElementChild).not.toBe(previousScreen);
+    expect(status()).toBe('connected');
+  });
+
+  it('ignores a daemon check from a connection replaced by manual retry', async () => {
+    availabilityMock.enabled = true;
+    const ws = await render();
+    const oldCheck = Promise.withResolvers<void>();
+    availabilityMock.controller.check.mockReturnValueOnce(oldCheck.promise);
+    act(() => ws.closeWith(1006));
+    act(() => container.querySelector('button')!.click());
+    const retried = FakeWebSocket.instances[1]!;
+    expect(retried.url).toBe(ws.url);
+
+    await act(async () => retried.closeWith(1006));
+    await act(async () => oldCheck.resolve());
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    await act(async () => FakeWebSocket.instances[2]!.closeWith(1006));
+    await act(async () => vi.advanceTimersByTimeAsync(999));
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(FakeWebSocket.instances).toHaveLength(4);
+  });
+
+  it('keeps a replayed exit visible and offers explicit restart', async () => {
+    const ws = await render();
+    const restart = vi.fn();
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          onRestart={restart}
+        />,
+      );
+      ws.open();
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":true}',
+      );
+      ws.message(new ArrayBuffer(0));
+      ws.message('\x00{"type":"exit","exitCode":7}');
+      ws.closeWith(4000);
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+    });
+    expect(
+      container.querySelector('[data-terminal-status="exited"]')?.textContent,
+    ).toContain('code 7');
+    expect(restart).not.toHaveBeenCalled();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="terminal.surface.restart"]',
+        )!
+        .click(),
+    );
+    expect(restart).toHaveBeenCalledExactlyOnceWith('terminal:one');
+  });
+
+  it('offers restart when mounting unavailable without opening a socket', async () => {
+    const restart = vi.fn();
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          unavailable
+          onRestart={restart}
+        />,
+      );
+    });
+    await act(async () => vi.dynamicImportSettled());
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="terminal.surface.restart"]',
+    );
+    expect(button).not.toBeNull();
+    expect(FakeWebSocket.instances).toHaveLength(0);
+    act(() => button!.click());
+    expect(restart).toHaveBeenCalledExactlyOnceWith('terminal:one');
+    expect(FakeWebSocket.instances).toHaveLength(0);
   });
 
   it('does not reconnect after an exit control frame', async () => {

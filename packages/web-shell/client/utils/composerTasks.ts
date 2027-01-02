@@ -7,6 +7,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { ArtifactPanelTab } from '../components/artifacts/ArtifactPanel';
 import { formatRuntime } from './formatRuntime';
+import { isManagedSubSessionTask } from './managed-sub-session';
 
 interface RemoteRunChipTask {
   kind: 'remote-run';
@@ -148,6 +149,8 @@ export function getComposerTaskChipGroups(
       const index = group.findIndex(
         (entry) =>
           entry.kind === 'session' &&
+          entry.daemonLink === task.daemonLink &&
+          entry.managedWorkspaceId === task.managedWorkspaceId &&
           entry.workspaceCwd === task.workspaceCwd &&
           entry.sessionId === task.sessionId,
       );
@@ -366,9 +369,10 @@ export function lockedWorkspaceTabs(
   if (!lockedWorkspaceCwd) return tabs;
   return tabs.filter(
     (tab) =>
-      tab.kind !== 'session' ||
-      tab.repliedHere ||
-      tab.workspaceCwd === lockedWorkspaceCwd,
+      (tab.kind !== 'session' ||
+        tab.repliedHere ||
+        tab.workspaceCwd === lockedWorkspaceCwd) &&
+      (tab.kind !== 'sub_sessions' || tab.workspaceCwd === lockedWorkspaceCwd),
   );
 }
 
@@ -385,6 +389,7 @@ export function findComposerTaskTab(
     case 'workflow':
       return undefined;
     case 'session': {
+      if (isManagedSubSessionTask(task)) return undefined;
       if (task.daemonLink) {
         const generation = task.workspaceGeneration;
         if (!generation) return undefined;

@@ -533,6 +533,29 @@ describe('SplitView', () => {
     expect(panes()[1].hasAttribute('data-pane-active')).toBe(false);
   });
 
+  it('reports the active pane and its workspace for host shortcuts', () => {
+    sessionsState = [
+      { sessionId: 's1', workspaceCwd: '/w', displayName: 'One' },
+      { sessionId: 's2', workspaceCwd: '/other', displayName: 'Two' },
+    ];
+    const onActivePaneChange = vi.fn();
+    render({ sessionIds: ['s1', 's2'], onActivePaneChange });
+    expect(onActivePaneChange).toHaveBeenLastCalledWith({
+      sessionId: 's1',
+      workspaceCwd: '/w',
+    });
+    act(() =>
+      panes()[1].dispatchEvent(new Event('pointerdown', { bubbles: true })),
+    );
+    expect(onActivePaneChange).toHaveBeenLastCalledWith({
+      sessionId: 's2',
+      workspaceCwd: '/other',
+    });
+    act(() => root!.unmount());
+    root = null;
+    expect(onActivePaneChange).toHaveBeenLastCalledWith(undefined);
+  });
+
   it('cycles hidden pending panes, focuses outside approvals and preserves drafts without confirming', () => {
     waitingSessions = new Set(['s2', 's3']);
     render({ sessionIds: ['s1', 's2', 's3'] });

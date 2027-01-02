@@ -109,6 +109,7 @@ class ManagedStoreDecompositionTest {
                 insertSessionCommand/11::REQUIRED:DEFAULT:false
                 insertSessionCommand/12::REQUIRED:DEFAULT:false
                 insertSessionCommand/15::REQUIRED:DEFAULT:false
+                resolveLocalDeliveries/5::REQUIRED:DEFAULT:false
                 insertWorkspaceSessionCommand/1::REQUIRED:DEFAULT:false insertInternalTeamLeadSessionCommand/6::REQUIRED:DEFAULT:false findWorkspaceCreateReplay/4:-
                 replayWorkspaceSessionCommand/4::REQUIRED:DEFAULT:false
                 insertChildSessionCommand/8::REQUIRED:DEFAULT:false insertChildSessionCommand/9::REQUIRED:DEFAULT:false findChildWorkspaceCwd/3:-
@@ -141,12 +142,12 @@ class ManagedStoreDecompositionTest {
                 findCommand/3:- hasExternalPackageChildAdmission/2:- externalPackageChildAdmissions/2:- findSession/2:- findSessionById/1:-
                 listSessions/5:- listSessions/6:- listSessions/7:- searchSessions/7:-
                 findLatestLifecycleOperations/2:- findTurn/3:- findActiveTurns/2:-
-                findLatestTurns/2:- findModelContexts/2:- modelOptions/0:- modelOptions/2:- modelOptions/4:-
+                findLatestTurns/2:- findSessionSummaryMetrics/3:- findModelContexts/2:- modelOptions/0:- modelOptions/2:- modelOptions/4:-
                 findModelSelections/2:- findTurnModelSelection/3:- findTurnModelSnapshot/3:- findSessionModelSnapshot/2:-
                 changeSessionModel/8::REQUIRED:DEFAULT:false changeSessionModel/12::REQUIRED:DEFAULT:false changeSessionModelDirectly/8::REQUIRED:DEFAULT:false
                 findApprovalSelections/2:- findApprovalOwners/3:- findTurnApprovalSelection/3:-
                 changeSessionApproval/9::REQUIRED:DEFAULT:false changeSessionApproval/11::REQUIRED:DEFAULT:false changeSessionApproval/12::REQUIRED:DEFAULT:false
-                changeSessionApproval/15::REQUIRED:DEFAULT:false listTurns/5:- findTurnSummary/3:-
+                changeSessionApproval/15::REQUIRED:DEFAULT:false changeSessionApproval/16::REQUIRED:DEFAULT:false listTurns/5:- findTurnSummary/3:-
                 findEvents/4:- findEventTails/1:- findLatestEnvironmentEvents/2:- findControlEvents/3:-
                 findTranscriptEvents/4:- findMessagePage/5:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true findMessagePage/6:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true
                 findMessageHandoffPage/4:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true
@@ -167,14 +168,14 @@ class ManagedStoreDecompositionTest {
                 listTurnPhaseDiagnosticsPage/4:- findTurnPhaseDiagnosticsByTurnIds/3:-
                 findTurnPhaseDiagnosticsByPromptIds/3:-
                 requireSession/2:- readBinding/1:- insertSessionCommand/9::REQUIRED:DEFAULT:false
-                actionParkingMetrics/0:-
-                insertTurnCommand/9::REQUIRED:DEFAULT:false findTurnSelection/3:- turnSettings/0:-
+                actionParkingMetrics/0:- projectRelative/2:-
+                insertTurnCommand/10::REQUIRED:DEFAULT:false findTurnSelection/3:- turnSettings/0:-
                 """);
         assertEntries(JdbcManagedSessionStore.class, """
                 authorizeLifecycle/5::REQUIRED:DEFAULT:false skipContended/2:- lockBounded/1:-
                 lockBoundedResult/1:- namedRootDeadlock/1:- authorizeOrdinary/4::REQUIRED:DEFAULT:false
                 authorizeOrdinaryReadOnly/4:- ordinaryClaimFindsNothing/4:- authorizeOrdinaryStatus/4::REQUIRED:DEFAULT:false creatorActor/2:-
-                approvalSelection/4:- usesDataSource/1:- lockSnapshotWriter/4:-
+                authorizeResourceWrite/5::REQUIRED:DEFAULT:false approvalSelection/4:- usesDataSource/1:- lockSnapshotWriter/4:-
                 lockPublicationWriter/6:- lockPublicationWriter/8:- acquireWriter/4::NOT_SUPPORTED:DEFAULT:false acquireWriter/5::NOT_SUPPORTED:DEFAULT:false
                 renewWriter/4::REQUIRED:DEFAULT:false renewWriter/5::REQUIRED:DEFAULT:false sealWriter/4::REQUIRED:DEFAULT:false
                 sealWriter/5::REQUIRED:DEFAULT:false quiesceOwnership/4::REQUIRED:DEFAULT:false releaseOwnership/4::REQUIRED:DEFAULT:false
@@ -228,11 +229,11 @@ class ManagedStoreDecompositionTest {
         assertThat(entryPopulation(readArm)).containsExactlyInAnyOrderElementsOf(List.of(
                 "replayCommand/4:-", "findCommand/3:-", "hasExternalPackageChildAdmission/2:-",
                 "externalPackageChildAdmissions/2:-", "findSession/2:-", "findSessionById/1:-",
-                "findSessionWorktree/2:-", "findSessionWorktrees/2:-", "findChildWorkspaceCwd/3:-",
+                "findSessionWorktree/2:-", "findSessionWorktrees/2:-", "findChildWorkspaceCwd/3:-", "projectRelative/2:-",
                 "findChildLineage/2:-", "findChildLineages/2:-", "hasCompletedWorkspaceClose/2:-", "completedWorkspaceCloses/2:-",
                 "listSessions/5:-", "listSessions/6:-", "listSessions/7:-", "searchSessions/7:-",
                 "findLatestLifecycleOperations/2:-", "findTurn/3:-", "findActiveTurns/2:-",
-                "findLatestTurns/2:-", "findModelContexts/2:-", "modelOptions/0:-", "modelOptions/2:-", "modelOptions/4:-",
+                "findLatestTurns/2:-", "findSessionSummaryMetrics/3:-", "findModelContexts/2:-", "modelOptions/0:-", "modelOptions/2:-", "modelOptions/4:-",
                 "findModelSelections/2:-", "findTurnModelSelection/3:-",
                 "findTurnModelSnapshot/3:-", "findSessionModelSnapshot/2:-",
                 "findApprovalSelections/2:-", "findApprovalOwners/3:-", "findTurnApprovalSelection/3:-",
@@ -255,7 +256,7 @@ class ManagedStoreDecompositionTest {
                 "markSubmissionAttempted/4:-", "findTurnPhaseDiagnostics/3:-",
                 "listTurnPhaseDiagnostics/2:-", "listTurnPhaseDiagnosticsPage/4:-",
                 "findTurnPhaseDiagnosticsByTurnIds/3:-", "findTurnPhaseDiagnosticsByPromptIds/3:-",
-                "findTurnSelection/3:-", "turnSettings/0:-"));
+                "findTurnSelection/3:-", "turnSettings/0:-", "readBinding/1:-"));
     }
 
     private static List<String> entryPopulation(Class<?> type) {

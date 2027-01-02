@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.mock.env.MockEnvironment;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -72,6 +73,24 @@ class ManagedLocalResourcesTest {
     }
 
     @Test
+    void externalIdleResourcesAreIndividualOnly() {
+        var settings = new ManagedAgentProperties();
+        settings.getHarness().setToken("secret");
+        var broker = mock(RuntimeBrokerService.class);
+        var resources = mock(ManagedLocalResources.class);
+        Map<String, Object> item = new java.util.HashMap<>(Map.of("id", "ext:1", "state", "unknown", "external", true));
+        when(resources.inventory(org.mockito.ArgumentMatchers.eq("tenant"), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(List.of(item));
+        when(broker.isIdleBinding("tenant", "ext", 1)).thenReturn(true);
+        var controller = new ManagedLocalResourcesController(settings, resources, broker, "tenant");
+        controller.inventory("Bearer secret");
+        assertThat(item).containsEntry("canReleaseExternal", true).containsEntry("state", "unknown");
+        assertThatThrownBy(() -> controller.release("Bearer secret", Map.of("ids", List.of("external/ext:1", "other:1"))))
+                .isInstanceOf(ManagedAgentException.class);
+        verify(broker, never()).releaseIdleBinding("tenant", "ext", 1);
+    }
+
+    @Test
     void returnsCompletedResultsAndStopsSubmittingDrainsAfterTimeout() {
         var settings = new ManagedAgentProperties();
         settings.getHarness().setToken("secret");
@@ -125,7 +144,8 @@ class ManagedLocalResourcesTest {
         jdbc.update("UPDATE ma_session SET owner_only=1, owner_actor_key=? WHERE session_id='a'", actor);
         jdbc.update("INSERT INTO ma_session VALUES ('t','w','hidden','foreign','PUBLIC',NULL,NULL,1,'other')");
         jdbc.update("INSERT INTO ma_runtime_session VALUES ('t','b0',1,'w','hidden',1000)");
-        var items = new ManagedLocalResources(jdbc).inventory("t", (request, handle) -> 123L);
+        var settings = new ManagedAgentProperties();
+        var items = new ManagedLocalResources(jdbc, settings).inventory("t", (request, handle) -> 123L);
         assertThat(items).hasSize(55);
         assertThat(items.getFirst()).containsEntry("id", "b0:1").containsEntry("state", "busy")
                 .containsEntry("pid", 123L).containsEntry("workspaceName", "Work")
@@ -135,5 +155,15 @@ class ManagedLocalResourcesTest {
         assertThat(items.get(2)).containsEntry("state", "unknown")
                 .containsEntry("sessions", List.of(Map.of("id", "a", "title", "a")));
         assertThat(items.toString()).doesNotContain("private", "foreign");
+
+        var env = new MockEnvironment().withProperty("QWEN_MANAGED_AGENT_LOCAL_WORKSPACE_MEMBERS_ENABLED", "true")
+                .withProperty("QWEN_MANAGED_AGENT_LOCAL_ADMIN_ACTOR_ID", "team-admin");
+        env.setActiveProfiles("managed-local");
+        settings.setEnvironment(env);
+        jdbc.update("UPDATE ma_session SET owner_only=1, owner_actor_key='team-admin' WHERE session_id='b'");
+        var team = new ManagedLocalResources(jdbc, settings).inventory("t", (request, handle) -> 123L);
+        assertThat(team.getFirst()).containsEntry("sessions", List.of(Map.of("id", "b", "title", "b")))
+                .containsEntry("state", "busy");
+        assertThat(team.get(2)).containsEntry("sessions", List.of());
     }
 }

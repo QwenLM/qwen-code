@@ -1,0 +1,12 @@
+.host {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
+  padding: 12px;
+  box-sizing: border-box;
+  overflow: hidden;
+  outline: none;
+  container-type: inline-size;
+}

@@ -3,12 +3,18 @@ import { useI18n } from '../../i18n';
 const EN = {
   mode: 'Session files',
   current: 'Current directory',
+  noIsolation: 'Edit files here without Git worktree isolation.',
+  creationUnavailable: 'Worktree creation is unavailable here.',
+  workspaceUnavailable:
+    'This workspace is unavailable for worktrees. Choose another workspace.',
   isolated: 'Independent worktree',
   base: 'Base branch or commit',
   head: 'Current HEAD',
   committed:
     'Starts from the committed version. Uncommitted changes stay in the current directory.',
   checking: 'Checking worktree support…',
+  reselect:
+    'Cannot verify the worktree target. Select the workspace and directory again.',
   files:
     'Select workspace files after the worktree is ready. Existing file references must be selected again.',
   manage: 'Session worktrees',
@@ -49,12 +55,19 @@ const EN = {
 const JA = {
   mode: 'セッションファイル',
   current: '現在のディレクトリ',
+  noIsolation:
+    'Git worktree で分離せず、このディレクトリのファイルを直接編集します。',
+  creationUnavailable: '現在、ここでは worktree を作成できません。',
+  workspaceUnavailable:
+    'このワークスペースでは worktree を作成できません。別のワークスペースを選択してください。',
   isolated: '独立した worktree',
   base: 'ベースブランチまたはコミット',
   head: '現在の HEAD',
   committed:
     'コミット済みのバージョンから開始します。未コミットの変更は現在のディレクトリに残ります。',
   checking: 'worktree のサポートを確認中…',
+  reselect:
+    'worktree の作成先を確認できません。ワークスペースとディレクトリを選び直してください。',
   files:
     'ワークツリーの準備ができてからワークスペースファイルを選択してください。既存のファイル参照は再度選択する必要があります。',
   manage: 'セッションのワークツリー',
@@ -97,11 +110,15 @@ const JA = {
 const ZH: Record<keyof typeof EN, string> = {
   mode: '会话文件',
   current: '当前目录',
+  noIsolation: '直接修改原目录，不使用 Git 工作树隔离。',
+  creationUnavailable: '此处暂时无法创建工作树。',
+  workspaceUnavailable: '当前工作区无法创建工作树，请选择其他工作区。',
   isolated: '独立 worktree',
   base: '起始分支或提交',
   head: '当前 HEAD',
   committed: '从已提交版本开始，未提交修改保留在当前目录。',
   checking: '正在检查 worktree 支持情况…',
+  reselect: '无法确认工作树的创建位置。请重新选择工作区和目录。',
   files: 'worktree 就绪后再选择工作区文件，已有文件引用需要重新选择。',
   manage: '会话 worktree',
   retained: '关闭、归档或删除会话后会保留 worktree。清理只删除目录，保留分支。',
@@ -139,11 +156,15 @@ const ZH: Record<keyof typeof EN, string> = {
 const ZH_TW: Record<keyof typeof EN, string> = {
   mode: '會話檔案',
   current: '當前目錄',
+  noIsolation: '直接修改原目錄，不使用 Git 工作樹隔離。',
+  creationUnavailable: '此處暫時無法建立工作樹。',
+  workspaceUnavailable: '目前的工作區無法建立工作樹，請選擇其他工作區。',
   isolated: '獨立 worktree',
   base: '起始分支或提交',
   head: '當前 HEAD',
   committed: '從已提交版本開始，未提交修改保留在當前目錄。',
   checking: '正在檢查 worktree 支援情況…',
+  reselect: '無法確認工作樹的建立位置。請重新選擇工作區和目錄。',
   files: 'worktree 就緒後再選擇工作區檔案，已有檔案引用需要重新選擇。',
   manage: '會話 worktree',
   retained: '關閉、歸檔或刪除會話後會保留 worktree。清理只刪除目錄，保留分支。',
@@ -181,12 +202,19 @@ const ZH_TW: Record<keyof typeof EN, string> = {
 const RU: Record<keyof typeof EN, string> = {
   mode: 'Файлы сессии',
   current: 'Текущий каталог',
+  noIsolation:
+    'Файлы меняются прямо в этом каталоге без изоляции через Git worktree.',
+  creationUnavailable: 'Сейчас здесь нельзя создать worktree.',
+  workspaceUnavailable:
+    'В этой рабочей области нельзя создать worktree. Выберите другую рабочую область.',
   isolated: 'Независимый worktree',
   base: 'Базовая ветка или коммит',
   head: 'Текущий HEAD',
   committed:
     'Начинается с зафиксированной версии. Незафиксированные изменения остаются в текущем каталоге.',
   checking: 'Проверка поддержки worktree…',
+  reselect:
+    'Не удалось проверить расположение worktree. Выберите рабочую область и каталог заново.',
   files:
     'Выберите файлы рабочей области после готовности worktree. Существующие ссылки на файлы нужно выбрать заново.',
   manage: 'Worktree сессий',
@@ -228,12 +256,18 @@ const RU: Record<keyof typeof EN, string> = {
 const AR: Record<keyof typeof EN, string> = {
   mode: 'ملفات الجلسة',
   current: 'المجلد الحالي',
+  noIsolation:
+    'تُعدَّل الملفات في هذا المجلد مباشرةً دون عزلها في شجرة عمل Git.',
+  creationUnavailable: 'يتعذّر إنشاء شجرة عمل هنا حاليًا.',
+  workspaceUnavailable:
+    'يتعذّر إنشاء شجرة عمل في مساحة العمل هذه. اختر مساحة عمل أخرى.',
   isolated: 'Worktree مستقلة',
   base: 'الفرع الأساسي أو الإيداع',
   head: 'HEAD الحالي',
   committed:
     'يبدأ من الإصدار المودَع. وتبقى التغييرات غير المودَعة في المجلد الحالي.',
   checking: 'جارٍ فحص دعم worktree…',
+  reselect: 'تعذّر التحقق من موقع شجرة العمل. اختر مساحة العمل والمجلد مجددًا.',
   files:
     'اختر ملفات مساحة العمل بعد جاهزية worktree. يجب إعادة اختيار إشارات الملفات الحالية.',
   manage: 'أشجار عمل الجلسة',
@@ -304,9 +338,16 @@ export function useManagedWorktreeText() {
 
 export function useManagedWorktreeReason() {
   const text = useManagedWorktreeText();
-  return (code?: string | null): string => {
+  return (code?: string | null, context?: 'creation'): string => {
     const key =
       code && Object.hasOwn(REASON_KEYS, code) ? REASON_KEYS[code] : undefined;
+    if (context === 'creation') {
+      if (code === 'workspace_unavailable') return text('workspaceUnavailable');
+      // 'unsupported' is a deployment-wide claim, while this hint renders beside
+      // the manager entry for worktrees the workspace already retains.
+      if (code === 'worktree_unsupported') return text('creationUnavailable');
+      return text(key ?? 'creationUnavailable');
+    }
     const message = text(key ?? 'reasonUnavailable');
     return code ? `${message} (${code})` : message;
   };

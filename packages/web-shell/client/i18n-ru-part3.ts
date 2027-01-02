@@ -197,6 +197,32 @@ export const RU_PART3: Record<
     'Планирование в текущем диалоге на этом демоне недоступно.',
   'scheduledTasks.session.currentUnavailable':
     'Сначала откройте существующий диалог, чтобы выбрать текущий.',
+  'scheduledTasks.session.currentManagedUnsupported':
+    'Недоступно для диалогов Managed. Задачи по расписанию выполняются только в диалогах локального демона.',
+  'scheduledTasks.scope.managedNotice': (v) =>
+    `Задачи по расписанию выполняются на локальном демоне, а не в Managed Workspace ${v?.workspace ?? ''}. Выберите локальный Workspace перед созданием задачи.`,
+  'scheduledTasks.scope.managedSessionNotice':
+    'Задачи по расписанию выполняются на локальном демоне, а не в активном диалоге Managed. Выберите локальный Workspace перед созданием задачи.',
+  'scheduledTasks.workspace.chooseLocal': 'Выберите локальный Workspace…',
+  'scheduledTasks.workspace.notSelected':
+    'Не выбрано (выберите локальный Workspace)',
+  'scheduledTasks.workspace.localDaemonHint':
+    'Выполняется на локальном демоне, а не в активном Managed Workspace.',
+  'scheduledTasks.error.workspaceRequired':
+    'Выберите локальный Workspace перед созданием задачи по расписанию.',
+  'workspaceTools.service.localDaemon': 'Локальный демон',
+  'workspaceTools.service.managed': 'Managed',
+  'workspaceTools.scope.localDaemonOnly': 'Только локальный демон',
+  'workspaceTools.scope.service': 'Сервис',
+  'autofixPrWatches.scope.managedNotice': (v) =>
+    `Наблюдение за PR проверяет и запускает задачи на локальном демоне (${v?.targets ?? ''}), а не в Managed Workspace ${v?.workspace ?? ''}.`,
+  'autofixPrWatches.scope.managedSessionNotice': (v) =>
+    `Наблюдение за PR проверяет и запускает задачи на локальном демоне (${v?.targets ?? ''}), а не в активном диалоге Managed.`,
+  'autofixPr.dialog.chooseLocalWorkspace': 'Выберите локальный Workspace…',
+  'autofixPr.dialog.workspaceRequired':
+    'Выберите локальный Workspace перед запуском наблюдения за PR.',
+  'autofixPr.dialog.localDaemonNotice':
+    'Наблюдение за PR выполняется на локальном демоне, а не в активном Managed Workspace. Выберите целевой локальный Workspace.',
   'scheduledTasks.session.currentBusy':
     'Дождитесь окончания текущего хода или ожидающего действия.',
   'scheduledTasks.session.currentIneligible':
@@ -694,6 +720,7 @@ export const RU_PART3: Record<
     'Артефакты ревью кода должны быть читаемыми файлами рабочей области.',
   'sideTask.title': 'Побочная задача',
   'sideTask.description': 'Просмотр и создание побочных задач',
+  'sideTask.listLoadFailed': 'Не удалось загрузить активные побочные задачи',
   'sideTask.new': 'Создать',
   'sideTask.create': 'Новая побочная задача',
   'sideTask.archiveCompleted': 'Архивировать завершённые',
@@ -724,6 +751,13 @@ export const RU_PART3: Record<
     'Живая страница. Ссылка из более раннего сообщения покажет текущее содержимое, а не сохранённую версию.',
   'webPreview.invalidUrl':
     'Укажите отдельный HTTP/HTTPS-адрес разработки с именем хоста или IPv4, без учётных данных. Адреса Web Shell и демона превьюить нельзя.',
+  'webPreview.reuse': 'Использовать пустое превью',
+  'webPreview.new': 'Новое веб-превью',
+  'webPreview.services.heading': 'Открыть превью из этой сессии',
+  'webPreview.services.monitor': 'Вывод задачи',
+  'webPreview.services.published': 'Опубликовано',
+  'webPreview.services.local':
+    'localhost и 127.0.0.1 указывают на устройство этого браузера, а не на удалённое рабочее пространство.',
   'webPreview.inspect': 'Инспектор',
   'webPreview.inspectHint':
     'Нажмите на любой элемент превью, чтобы отправить его селектор и HTML в чат',
@@ -743,6 +777,37 @@ export const RU_PART3: Record<
   'webPreview.stopCaptureHint':
     'Отозвать сессию моста инспектора и вернуться к прямому превью',
   'terminal.title': 'Терминал',
+  'terminal.tabs.new': 'Новый терминал',
+  'terminal.tabs.rename': 'Переименовать терминал',
+  'terminal.tabs.close': 'Завершить и закрыть',
+  'terminal.tabs.confirm':
+    'Завершить и закрыть эти терминалы? Выполнение команд может прерваться. Чтобы сохранить их, сверните панель.',
+  'terminal.tabs.duplicateTitle': 'Терминал с таким названием уже существует.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'terminal.surface.connecting': 'Подключение…',
+        'terminal.surface.reconnecting': 'Переподключение…',
+        'terminal.surface.restoring': 'Восстановление…',
+        'terminal.surface.connected': 'Подключено',
+        'terminal.surface.failed': 'Ошибка терминала',
+        'terminal.surface.restart': 'Перезапустить',
+        'terminal.surface.cwd': 'Начальная папка',
+        'terminal.surface.copyPath': 'Скопировать начальную папку',
+        'terminal.surface.search': 'Поиск в терминале',
+        'terminal.surface.previous': 'Предыдущее совпадение',
+        'terminal.surface.next': 'Следующее совпадение',
+        'terminal.surface.case': 'Учитывать регистр',
+        'terminal.surface.regex': 'Регулярное выражение',
+        'terminal.surface.invalid': 'Некорректное выражение',
+        'terminal.surface.clear': 'Очистить экран',
+        'terminal.surface.copy': 'Копировать выделение',
+        'terminal.surface.paste': 'Вставить',
+        'terminal.surface.preview':
+          'Вставка нескольких строк может запустить команды. Вставить?',
+        'terminal.surface.clipboard': 'Буфер обмена недоступен',
+        'terminal.surface.copied': 'Скопировано',
+      }),
   'terminal.open': 'Открыть терминал',
   'terminal.notice.exited': (v) =>
     `Процесс завершился с кодом ${v?.exitCode ?? '?'}`,
@@ -936,6 +1001,13 @@ export const RU_PART3: Record<
   'sidebar.filterAll': 'Все',
   'sidebar.restoreDefaults': 'Сбросить настройки',
   'sidebar.recentSessions': 'Недавние',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.viewBy': 'Режим просмотра',
+        'sidebar.recentlyVisited': 'Недавно открытые',
+        'sidebar.recentActivity': 'Недавняя активность',
+      }),
   'sidebar.standalonePinUnavailable':
     'Закрепление сессий без рабочей области пока не поддерживается.',
   'sidebar.workspaceSelectLabel': 'Рабочая область',
@@ -958,6 +1030,7 @@ export const RU_PART3: Record<
   'sidebar.workspaceOrderError':
     'Не удалось загрузить или сохранить порядок рабочих областей. Обновите и повторите.',
   'sidebar.workspaceReadOnly': 'только чтение',
+  'sidebar.workspaceDiff': 'Изменения',
   'sidebar.workspaceTrustToOpen':
     'Чтобы открыть сессию, доверьтесь этой рабочей области.',
   'sidebar.addWorkspace': 'Добавить рабочую область',
@@ -1063,6 +1136,7 @@ export const RU_PART3: Record<
   'workspaceDirectories.removeFailed': 'Не удалось удалить каталог',
   'sidebar.removeWorkspace': 'Удалить рабочую область',
   'sidebar.workspaceActions': 'Действия рабочей области',
+  'sidebar.workerWorkspaceActions': 'Действия удалённой рабочей области',
   'sidebar.renameWorkspace': 'Переименовать…',
   'sidebar.renameWorkspaceTitle': 'Переименовать рабочую область',
   'sidebar.workspaceNamePrompt': 'Отображаемое имя',

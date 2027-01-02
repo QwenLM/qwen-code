@@ -5,7 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, vi } from 'vitest';
 import {
@@ -330,6 +330,9 @@ conformance.daemonToChildRequest(
           preview: {
             agentCallSites: 0,
             argsMaxDepth: 64,
+            ...(result.workflow.preview.defaultModels !== undefined && {
+              defaultModels: ['openai:other-fake-model'],
+            }),
             warningAgents: 15,
             warningTokens: 1_500_000,
           },
@@ -392,6 +395,26 @@ conformance.daemonToChildRequest(
       pendingApprovalCount: 0,
       tokensSpent: 0,
     });
+    const limited = await started(
+      control('run-saved-with-budget', name, {
+        args: false,
+        budget: { maxOutputTokens: 42 },
+      }),
+    );
+    expect(limited).toMatchObject({
+      workflowName: name,
+      recentLogs: ['false'],
+      tokenBudgetTotal: 42,
+    });
+    for (const [action, input] of [
+      ['run-saved', { budget: { maxAgents: 1 } }],
+      ['run-saved-with-budget', {}],
+    ] as const) {
+      await expect(control(action, name, input)).rejects.toMatchObject({
+        ...INVALID_PARAMS,
+        data: { errorKind: 'workflow_invalid_params' },
+      });
+    }
     const sourceRef = { id: 'flow-1', revision: '7' };
     const script = await started(
       control('run-script', randomUUID(), {
@@ -401,7 +424,28 @@ conformance.daemonToChildRequest(
       }),
     );
     const given = { sourceRef, recentLogs: ['{"answer":42}'] };
-    expect(script).toMatchObject(given);
+    expect(script).toMatchObject({
+      ...given,
+      parentSessionId: sessionId,
+      captureAvailable: true,
+    });
+    expect(await control('preview-run', saved.id)).toEqual({ changed: false });
+    const { preview } = await control('preview-run', script.id);
+    expect(preview).toEqual({
+      script: workflow('scripted'),
+      digest: expect.any(String),
+    });
+    const capture = { name: 'captured', digest: (preview as Params)['digest'] };
+    expect(await control('save-run', script.id, { capture })).toEqual({
+      changed: true,
+    });
+    expect(
+      await readFile(path.join(project, '.qwen/workflows/captured.js'), 'utf8'),
+    ).toBe(workflow('scripted'));
+    expect(await control('save-run', script.id, { capture })).toEqual({
+      changed: false,
+      exists: true,
+    });
     const again = await started(control('rerun', script.id));
     expect(again).toMatchObject({
       ...given,
@@ -431,7 +475,7 @@ conformance.daemonToChildRequest(
       changed: true,
     });
     expect((await runs()).map(({ id }) => id).sort()).toEqual(
-      [script.id, again.id].sort(),
+      [limited.id, script.id, again.id].sort(),
     );
 
     await expect(control('unknown', saved.id)).rejects.toMatchObject(

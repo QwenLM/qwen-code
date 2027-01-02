@@ -260,8 +260,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.searchTruncated': 'يتم عرض أبرز النتائج. عدّل البحث لعرض المزيد.',
   'managed.prompt': 'أرسل رسالة إلى الوكيل المُدار',
   'managed.queue.title': 'الرسائل في قائمة الانتظار',
+  'managed.queue.pausedTitle': 'قائمة انتظار الرسائل · متوقف مؤقتًا',
+  'managed.queue.emptyPausedNotice':
+    'لا توجد رسائل في قائمة الانتظار. ستبقى الرسائل الجديدة متوقفة مؤقتًا في القائمة حتى تستأنفها.',
   'managed.queue.paused': 'متوقف مؤقتًا',
   'managed.queue.resume': 'متابعة الإرسال',
+  'managed.queue.resumeEmpty': 'استئناف القائمة',
   'managed.queue.edit': 'تعديل',
   'managed.queue.withdraw': 'سحب',
   'managed.queue.discard': 'تجاهل من قائمة الانتظار',
@@ -273,6 +277,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.queue.claimed': 'جارٍ التحضير للتسليم',
   'managed.queue.blocked': 'يتطلب التسليم استردادًا',
   'managed.queue.imagesIdleOnly': 'انتظر انتهاء الدور الحالي قبل إرسال الصور.',
+  'managed.queue.attachmentsIdleOnly':
+    'انتظر انتهاء الدور الحالي قبل إرسال المرفقات.',
   'managed.acp.attachments.imageUnsupported':
     'مرفقات الصور غير مدعومة في هذه الجلسة.',
   'managed.acp.attachments.fileUnsupported':
@@ -410,6 +416,13 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'مساحة العمل مرتبطة. لا يمكنك إرسال رسائل في هذه الجلسة.',
   'managed.workspaceSharedFiles':
     'تتشارك الجلسات في مساحة العمل نفسها الملفات. يُتحقق من توفر الدليل قبل التنفيذ.',
+  'send.commandCase': 'استخدم ‎/send بأحرف صغيرة.',
+  'send.managedNewOnly':
+    'ابدأ جلسة مُدارة جديدة من جلسة محلية من دون ‎--daemon أو ‎--session-id.',
+  'send.managedUnavailable':
+    'لا توجد مساحة عمل مُدارة مطابقة يمكن بدء جلسة فيها.',
+  'send.managedInvalid':
+    'استخدم محدد managed:<workspaceId> صالحًا بأحرف صغيرة.',
   'managed.workspaceEmpty': 'لا تتوفر مساحات عمل قابلة للقراءة.',
   'managed.newWorkspaceTitle': 'مساحة عمل جديدة',
   'managed.modelFixed':
@@ -1017,6 +1030,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'artifact.field.turn': 'الدور',
   'artifact.field.revision': 'الإصدار',
   'artifact.field.content': 'المحتوى',
+  'artifact.field.updated': 'آخر تحديث',
+  'artifact.value.status.changed': 'تم التعديل',
+  'artifact.value.status.missing': 'مفقود',
   'common.na': 'غير متاح',
   'common.auto': 'تلقائي',
   'common.runtime': 'بيئة التشغيل',
@@ -1790,6 +1806,31 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'الجدولة في المحادثة الحالية غير متاحة على هذه الخدمة الخلفية.',
   'scheduledTasks.session.currentUnavailable':
     'افتح محادثة قائمة قبل اختيار المحادثة الحالية.',
+  'scheduledTasks.session.currentManagedUnsupported':
+    'غير متاح لمحادثات Managed. تعمل المهام المجدولة في محادثات الخدمة المحلية فقط.',
+  'scheduledTasks.scope.managedNotice': (v) =>
+    `تعمل المهام المجدولة على الخدمة المحلية، وليس في مساحة عمل Managed (${v?.workspace ?? ''}). اختر مساحة عمل محلية قبل إنشاء مهمة.`,
+  'scheduledTasks.scope.managedSessionNotice':
+    'تعمل المهام المجدولة على الخدمة المحلية، وليس في محادثة Managed النشطة. اختر مساحة عمل محلية قبل إنشاء مهمة.',
+  'scheduledTasks.workspace.chooseLocal': 'اختر مساحة عمل محلية…',
+  'scheduledTasks.workspace.notSelected': 'غير محدد (اختر مساحة عمل محلية)',
+  'scheduledTasks.workspace.localDaemonHint':
+    'تعمل على الخدمة المحلية، وليس في مساحة عمل Managed النشطة.',
+  'scheduledTasks.error.workspaceRequired':
+    'اختر مساحة عمل محلية قبل إنشاء مهمة مجدولة.',
+  'workspaceTools.service.localDaemon': 'الخدمة المحلية',
+  'workspaceTools.service.managed': 'Managed',
+  'workspaceTools.scope.localDaemonOnly': 'الخدمة المحلية فقط',
+  'workspaceTools.scope.service': 'الخدمة',
+  'autofixPrWatches.scope.managedNotice': (v) =>
+    `تفحص مراقبات طلبات السحب وتعمل على الخدمة المحلية (${v?.targets ?? ''})، وليس في مساحة عمل Managed (${v?.workspace ?? ''}).`,
+  'autofixPrWatches.scope.managedSessionNotice': (v) =>
+    `تفحص مراقبات طلبات السحب وتعمل على الخدمة المحلية (${v?.targets ?? ''})، وليس في محادثة Managed النشطة.`,
+  'autofixPr.dialog.chooseLocalWorkspace': 'اختر مساحة عمل محلية…',
+  'autofixPr.dialog.workspaceRequired':
+    'اختر مساحة عمل محلية قبل بدء مراقبة طلب سحب.',
+  'autofixPr.dialog.localDaemonNotice':
+    'تعمل مراقبات طلبات السحب على الخدمة المحلية، وليس في مساحة عمل Managed النشطة. اختر مساحة العمل المحلية المستهدفة.',
   'scheduledTasks.session.currentBusy':
     'انتظر انتهاء الدور الحالي أو التفاعل المعلق.',
   'scheduledTasks.session.currentIneligible':
@@ -2193,6 +2234,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'يجب أن تكون عناصر مراجعة الشيفرة ملفات قابلة للقراءة في مساحة العمل.',
   'sideTask.title': 'مهمة جانبية',
   'sideTask.description': 'عرض المهام الجانبية أو إنشاؤها',
+  'sideTask.listLoadFailed': 'تعذّر تحميل المهام الجانبية النشطة',
   'sideTask.new': 'جديد',
   'sideTask.create': 'مهمة جانبية جديدة',
   'sideTask.archiveCompleted': 'أرشفة المكتملة',
@@ -2221,6 +2263,13 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'صفحة حية. يؤدي فتح رابط من رسالة سابقة إلى عرض محتواه الحالي، وليس نسخة محفوظة.',
   'webPreview.invalidUrl':
     'استخدم عنوان تطوير HTTP/HTTPS منفصلًا باسم مضيف أو عنوان IPv4، دون بيانات تسجيل دخول. لا يمكن معاينة عناوين Web Shell والخدمة الخلفية.',
+  'webPreview.reuse': 'إعادة استخدام المعاينة الفارغة',
+  'webPreview.new': 'معاينة ويب جديدة',
+  'webPreview.services.heading': 'فتح معاينة من هذه الجلسة',
+  'webPreview.services.monitor': 'مخرجات المهمة',
+  'webPreview.services.published': 'منشور',
+  'webPreview.services.local':
+    'يشير localhost و127.0.0.1 إلى جهاز هذا المتصفح، وليس إلى مساحة عمل بعيدة.',
   'webPreview.inspect': 'فحص',
   'webPreview.inspectHint':
     'انقر فوق أي عنصر في المعاينة لإرسال محدد CSS وHTML الخاص به إلى المحادثة',
@@ -2239,6 +2288,33 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'webPreview.stopCaptureHint':
     'إلغاء جلسة جسر الفحص والعودة إلى المعاينة المباشرة',
   'terminal.title': 'الطرفية',
+  'terminal.tabs.new': 'طرفية جديدة',
+  'terminal.tabs.rename': 'إعادة تسمية الطرفية',
+  'terminal.tabs.close': 'إنهاء وإغلاق',
+  'terminal.tabs.confirm':
+    'هل تريد إنهاء هذه الطرفيات وإغلاقها؟ قد تتوقف الأوامر الجارية. لإبقائها قيد التشغيل، اطوِ اللوحة بدلاً من ذلك.',
+  'terminal.tabs.duplicateTitle': 'توجد طرفية بهذا الاسم بالفعل.',
+  'terminal.surface.connecting': 'جارٍ الاتصال…',
+  'terminal.surface.reconnecting': 'جارٍ إعادة الاتصال…',
+  'terminal.surface.restoring': 'جارٍ الاستعادة…',
+  'terminal.surface.connected': 'متصل',
+  'terminal.surface.failed': 'فشلت الطرفية',
+  'terminal.surface.restart': 'إعادة التشغيل',
+  'terminal.surface.cwd': 'مجلد البدء',
+  'terminal.surface.copyPath': 'نسخ مجلد البدء',
+  'terminal.surface.search': 'البحث في الطرفية',
+  'terminal.surface.previous': 'التطابق السابق',
+  'terminal.surface.next': 'التطابق التالي',
+  'terminal.surface.case': 'مطابقة حالة الأحرف',
+  'terminal.surface.regex': 'تعبير نمطي',
+  'terminal.surface.invalid': 'تعبير غير صالح',
+  'terminal.surface.clear': 'مسح الشاشة',
+  'terminal.surface.copy': 'نسخ التحديد',
+  'terminal.surface.paste': 'لصق',
+  'terminal.surface.preview':
+    'قد يؤدي لصق عدة أسطر إلى تنفيذ أوامر. هل تريد اللصق؟',
+  'terminal.surface.clipboard': 'الحافظة غير متاحة',
+  'terminal.surface.copied': 'تم النسخ',
   'terminal.open': 'فتح طرفية',
   'terminal.notice.exited': (v) =>
     `انتهت العملية برمز الخروج ${v?.['exitCode'] ?? '?'}`,
@@ -2417,6 +2493,14 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.filterAll': 'الكل',
   'sidebar.restoreDefaults': 'استعادة الافتراضيات',
   'sidebar.recentSessions': 'الأخيرة',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.viewBy': 'العرض حسب',
+        'sidebar.groupWorkspace': 'مساحة العمل',
+        'sidebar.recentlyVisited': 'تمت زيارتها مؤخرًا',
+        'sidebar.recentActivity': 'النشاط الأخير',
+      }),
   'sidebar.standalonePinUnavailable':
     'تثبيت الجلسات التي بلا مساحة عمل غير مدعوم بعد.',
   'sidebar.workspaceSelectLabel': 'مساحة العمل',
@@ -2439,6 +2523,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.workspaceOrderError':
     'تعذر تحميل ترتيب مساحات العمل أو حفظه. أعد التحميل وحاول مرة أخرى.',
   'sidebar.workspaceReadOnly': 'للقراءة فقط',
+  'sidebar.workspaceDiff': 'التغييرات',
   'sidebar.workspaceTrustToOpen': 'ثِق في مساحة العمل هذه لفتح الجلسة.',
   'sidebar.addWorkspace': 'إضافة مساحة عمل',
   'sidebar.newWorkspace': 'مساحة عمل جديدة',
@@ -2538,6 +2623,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'workspaceDirectories.removeFailed': 'تعذرت إزالة الدليل',
   'sidebar.removeWorkspace': 'إزالة مساحة العمل',
   'sidebar.workspaceActions': 'إجراءات مساحة العمل',
+  'sidebar.workerWorkspaceActions': 'إجراءات مساحة العمل البعيدة',
   'sidebar.renameWorkspace': 'إعادة التسمية…',
   'sidebar.renameWorkspaceTitle': 'إعادة تسمية مساحة العمل',
   'sidebar.workspaceNamePrompt': 'اسم العرض',
@@ -2847,7 +2933,22 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.running': 'قيد التشغيل',
   'retryStatus.compact': (v) => {
     const reason = v?.['reason'];
-    return `إعادة المحاولة (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+    const rawAttempt = Number(v?.attempt ?? 0);
+    const rawMax = Number(v?.maxRetries ?? 0);
+    const attempt = Number.isFinite(rawAttempt)
+      ? Math.max(0, Math.trunc(rawAttempt))
+      : 0;
+    const maxRetries = Number.isFinite(rawMax)
+      ? Math.max(0, Math.trunc(rawMax))
+      : 0;
+    const counter =
+      maxRetries > 0
+        ? `${attempt}/${maxRetries}`
+        : attempt > 0
+          ? `#${attempt}`
+          : '';
+    const detail = [counter, reason].filter(Boolean).join(' · ');
+    return detail ? `إعادة المحاولة (${detail})` : 'إعادة المحاولة';
   },
   'sidebar.activeWork': 'عمل نشط',
   'sidebar.activityUnknown': 'نشاط الخلفية غير معروف',

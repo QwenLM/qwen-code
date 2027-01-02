@@ -127,17 +127,24 @@ export function toHarnessModelSetting(
   if (typeof contextWindow === 'number' && contextWindow > 0) {
     model.contextWindow = contextWindow;
   }
-  if (entry.capabilities) {
-    const caps: NonNullable<CustomProviderModelSetting['capabilities']> = {};
-    if (typeof entry.capabilities['vision'] === 'boolean') {
-      caps.vision = entry.capabilities['vision'];
+  const caps: NonNullable<CustomProviderModelSetting['capabilities']> = {};
+  if (typeof entry.capabilities?.['vision'] === 'boolean') {
+    caps.vision = entry.capabilities['vision'];
+  } else {
+    const modalities = entry.generationConfig?.['modalities'];
+    if (isRecord(modalities)) {
+      if (typeof modalities['image'] === 'boolean') {
+        caps.vision = modalities['image'];
+      } else if (!hasOwn(modalities, 'image')) {
+        caps.vision = false;
+      }
     }
-    if (typeof entry.capabilities['tools'] === 'boolean') {
-      caps.tools = entry.capabilities['tools'];
-    }
-    if (Object.keys(caps).length > 0) {
-      model.capabilities = caps;
-    }
+  }
+  if (typeof entry.capabilities?.['tools'] === 'boolean') {
+    caps.tools = entry.capabilities['tools'];
+  }
+  if (Object.keys(caps).length > 0) {
+    model.capabilities = caps;
   }
   return model;
 }
@@ -149,8 +156,14 @@ export interface DerivedProvider {
   readonly bucketId?: string;
   /** Positions in the bucket, repeated models included. */
   readonly indices: readonly number[];
+  readonly entries: readonly LegacyModelEntry[];
   readonly route: string;
   readonly setting: CustomProviderSetting;
+}
+
+export interface LegacyGenerationOverrides {
+  readonly samplingParams?: Readonly<Record<string, unknown>>;
+  readonly extraBody?: Readonly<Record<string, unknown>>;
 }
 
 export const providerRoute = (
@@ -238,13 +251,17 @@ export function deriveProviders(
     const id = extractConfiguredModelName(root);
     if (id) {
       const protocol = normalizeProtocol(auth['selectedType']) ?? 'openai';
+      const modelRecord = isRecord(root['model']) ? root['model'] : undefined;
+      const generationConfig = isRecord(modelRecord?.['generationConfig'])
+        ? modelRecord['generationConfig']
+        : undefined;
       groups.push({
         preferredId: protocol === 'openai-responses' ? 'openai' : protocol,
         protocol,
         baseUrl: authBaseUrl ?? DEFAULT_BASE_URL_BY_PROTOCOL[protocol],
         apiKey: authApiKey ?? DEFAULT_API_KEY_ENV_BY_PROTOCOL[protocol],
         indices: [],
-        entries: [{ id, notChat: false }],
+        entries: [{ id, notChat: false, generationConfig }],
       });
     }
   }
@@ -277,6 +294,7 @@ export function deriveProviders(
       id,
       bucketId: group.bucketId,
       indices: group.indices,
+      entries: group.entries,
       route: routeOf(group),
       setting: {
         protocol: group.protocol,
@@ -288,6 +306,70 @@ export function deriveProviders(
       },
     };
   });
+}
+
+function mergePlainRecords(
+  base: unknown,
+  override: unknown,
+): Readonly<Record<string, unknown>> | undefined {
+  const merged: Record<string, unknown> = {};
+  for (const source of [base, override]) {
+    if (!isRecord(source)) continue;
+    for (const [key, value] of Object.entries(source)) {
+      if (
+        value === undefined ||
+        key === '__proto__' ||
+        key === 'constructor' ||
+        key === 'prototype'
+      ) {
+        continue;
+      }
+      merged[key] = value;
+    }
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
+/**
+ * Looks up legacy 0.x `generationConfig.samplingParams` and `extra_body` for
+ * the given kernel provider/model pair from raw settings. Model-entry values
+ * in `modelProviders` override top-level `model.generationConfig` per key.
+ */
+export function resolveLegacyGenerationOverrides(
+  root: SettingsRoot,
+  ids: ProviderIds | undefined,
+  providerId: string,
+  modelKey: string,
+): LegacyGenerationOverrides | undefined {
+  const modelRecord = isRecord(root['model']) ? root['model'] : undefined;
+  const topGenConfig = isRecord(modelRecord?.['generationConfig'])
+    ? modelRecord['generationConfig']
+    : undefined;
+  const provider = deriveProviders(root, ids).find(
+    (candidate) => candidate.id === providerId,
+  );
+  const prefix = `${providerId}/`;
+  const bareModelId = modelKey.startsWith(prefix)
+    ? modelKey.slice(prefix.length)
+    : modelKey;
+  const entry = provider?.entries.find(
+    (candidate) => candidate.id === bareModelId || candidate.id === modelKey,
+  );
+  const entryGenConfig = entry?.generationConfig;
+
+  const samplingParams = mergePlainRecords(
+    topGenConfig?.['samplingParams'],
+    entryGenConfig?.['samplingParams'],
+  );
+  const extraBody = mergePlainRecords(
+    topGenConfig?.['extra_body'],
+    entryGenConfig?.['extra_body'],
+  );
+  if (!samplingParams && !extraBody) return undefined;
+  return {
+    ...(samplingParams ? { samplingParams } : {}),
+    ...(extraBody ? { extraBody } : {}),
+  };
 }
 
 /**
@@ -543,6 +625,61 @@ export function canonicalProvider(id: string, value: unknown): unknown {
 export const sameProvider = (id: string, a: unknown, b: unknown): boolean =>
   isDeepStrictEqual(canonicalProvider(id, a), canonicalProvider(id, b));
 
+function withDerivedCapabilities(
+  canonicalCopy: unknown,
+  canonicalDerived: unknown,
+): unknown {
+  if (!isRecord(canonicalCopy) || !isRecord(canonicalDerived)) {
+    return canonicalCopy;
+  }
+  const copyModels = canonicalCopy['models'];
+  const derivedModels = canonicalDerived['models'];
+  if (!Array.isArray(copyModels) || !Array.isArray(derivedModels)) {
+    return canonicalCopy;
+  }
+  const derivedCapsById = new Map<string, unknown>();
+  for (const entry of derivedModels) {
+    if (
+      isRecord(entry) &&
+      typeof entry['model'] === 'string' &&
+      entry['capabilities'] !== undefined
+    ) {
+      derivedCapsById.set(entry['model'], entry['capabilities']);
+    }
+  }
+  if (derivedCapsById.size === 0) return canonicalCopy;
+  return {
+    ...canonicalCopy,
+    models: copyModels.map((entry: unknown) => {
+      if (
+        !isRecord(entry) ||
+        entry['capabilities'] !== undefined ||
+        typeof entry['model'] !== 'string'
+      ) {
+        return entry;
+      }
+      const caps = derivedCapsById.get(entry['model']);
+      return caps !== undefined ? { ...entry, capabilities: caps } : entry;
+    }),
+  };
+}
+
+function repeatsDerivedProvider(
+  id: string,
+  value: unknown,
+  derived: unknown,
+): boolean {
+  const canonicalCopy = canonicalProvider(id, value);
+  const canonicalDerived = canonicalProvider(id, derived);
+  return (
+    isDeepStrictEqual(canonicalCopy, canonicalDerived) ||
+    isDeepStrictEqual(
+      withDerivedCapabilities(canonicalCopy, canonicalDerived),
+      canonicalDerived,
+    )
+  );
+}
+
 /**
  * Drops whole providers that only repeat what the 0.28 keys declare. Earlier
  * versions copied them there, and the copies would hide later 0.28 edits.
@@ -554,7 +691,7 @@ export function dropRepeatedProviders(root: SettingsRoot): boolean {
   const derived = viewProviders({ ...plain, providers: {} });
   let changed = false;
   for (const [id, value] of Object.entries(own)) {
-    if (hasOwn(derived, id) && sameProvider(id, value, derived[id])) {
+    if (hasOwn(derived, id) && repeatsDerivedProvider(id, value, derived[id])) {
       changed = deleteCommentJsonProperty(root, ['providers', id]) || changed;
     }
   }

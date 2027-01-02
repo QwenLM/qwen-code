@@ -36,6 +36,7 @@ import type {
   DaemonRemovePendingPromptResult,
   DaemonSessionContextStatus,
   DaemonSessionSavedWorkflowDetail,
+  DaemonWorkflowActionInput,
   DaemonSessionContextUsageStatus,
   DaemonSessionRecapResult,
   DaemonRewindResult,
@@ -114,6 +115,7 @@ export interface DaemonStandaloneConnectionState {
   workingDirectory?: DaemonStandaloneWorkingDirectory;
   creationRecovery?: DaemonStandaloneCreationRecovery;
   errorCode?: string;
+  optionsError?: string;
 }
 
 export interface DaemonWorkflowMode {
@@ -418,6 +420,8 @@ export interface DaemonPromptSettledEvent {
   promptId: string;
   outcome: DaemonPromptSettlementOutcome;
   replay?: boolean;
+  /** Terminal for a prompt that never became the session's active turn. */
+  queued?: boolean;
   /**
    * The client that submitted the prompt, from the terminal frame's
    * envelope. Lets a submitter recognise its own turn when the admission
@@ -625,6 +629,8 @@ export interface GetTasksActionOptions {
   includeSubSessions?: boolean;
   /** Include the ones on linked daemons. */
   includeRemoteSubSessions?: boolean;
+  /** Include launches delegated to same-instance Managed workspaces. */
+  includeManagedSubSessions?: boolean;
   /** Include bounded recent event buffers for monitor tasks. */
   includeMonitorEvents?: boolean;
 }
@@ -1048,6 +1054,7 @@ export interface DaemonSessionActions {
     taskId: string,
     kind: DaemonSessionCancelableTaskKind,
     source?: 'cron' | 'wakeup',
+    expectedSessionId?: string,
   ): Promise<{ cancelled: boolean }>;
   retryVideoDownload?(
     sessionId: string,
@@ -1056,14 +1063,31 @@ export interface DaemonSessionActions {
   controlWorkflowTask(
     taskId: string,
     action: 'pause' | 'resume' | 'retry' | 'rerun' | 'delete-history',
+    expectedSessionId?: string,
   ): Promise<{
     changed: boolean;
     status?: DaemonSessionWorkflowTaskStatus['status'];
     taskId?: string;
   }>;
+  saveWorkflowCopy(
+    name: string,
+    script: string,
+    expectedSessionId: string,
+  ): Promise<{ changed: boolean; exists?: true; notSent?: true }>;
+  captureWorkflow(
+    sessionId: string,
+    runId: string,
+    capture?: DaemonWorkflowActionInput['capture'],
+  ): Promise<{
+    changed: boolean;
+    preview?: { script: string; digest: string };
+    exists?: true;
+  }>;
   runSavedWorkflow(
     name: string,
     args?: unknown,
+    budget?: DaemonWorkflowActionInput['budget'],
+    expectedSessionId?: string,
   ): Promise<{
     started: boolean;
     status?: DaemonSessionWorkflowTaskStatus['status'];

@@ -372,6 +372,23 @@ export class JavaManagedAgentClient {
     );
   }
 
+  getWorkspaceOrder(
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellWorkspaceOrder']> {
+    return this.post('/workspaces/order/query', {}, signal);
+  }
+
+  setWorkspaceOrder(
+    workspaceIds: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellWorkspaceOrder']> {
+    return this.post(
+      '/workspaces/order/set',
+      { workspaceIds: [...workspaceIds] },
+      signal,
+    );
+  }
+
   bindSessionPr(
     request: {
       sessionId: string;
@@ -865,8 +882,13 @@ export class JavaManagedAgentClient {
   getSessionOptions(
     agentId: string,
     signal?: AbortSignal,
+    workspaceId?: string,
   ): Promise<Schemas['WebShellSessionOptions']> {
-    return this.post('/session-options/query', { agentId }, signal);
+    return this.post(
+      '/session-options/query',
+      { agentId, workspaceId },
+      signal,
+    );
   }
 
   lifecycleCommand(
@@ -897,6 +919,41 @@ export class JavaManagedAgentClient {
       request,
       signal,
     );
+  }
+
+  createSessionImport(
+    request: Schemas['WebShellSessionImportCreateRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImport']> {
+    return this.post('/session-imports/create', request, signal);
+  }
+
+  refreshSessionImportUploadUrls(
+    request: Schemas['WebShellSessionImportUploadUrlsRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImportUploadPlan']> {
+    return this.post('/session-imports/upload-urls', request, signal);
+  }
+
+  startSessionImport(
+    request: Schemas['WebShellSessionImportStartRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImport']> {
+    return this.post('/session-imports/start', request, signal);
+  }
+
+  getSessionImport(
+    request: Schemas['WebShellSessionImportRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImport']> {
+    return this.post('/session-imports/get', request, signal);
+  }
+
+  cancelSessionImport(
+    request: Schemas['WebShellSessionImportRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImport']> {
+    return this.post('/session-imports/cancel', request, signal);
   }
 
   getTranscript(

@@ -332,6 +332,22 @@ it.each(['policy', 'invalid', 'collateral'] as const)(
 );
 
 it.each([
+  [{ cwdRelative: 'x', contextRevision: '1', projectRelative: 'docs' }, 'docs'],
+  // An older server answers no project directory.
+  [{ cwdRelative: 'docs', contextRevision: '1' }, 'docs'],
+  [null, '.'],
+])(
+  'reads the project directory once per Turn from %j',
+  async (context, directory) => {
+    broker.readWorkspaceContext.mockResolvedValue(context);
+    const signal = new AbortController().signal;
+    expect(await turn.projectDirectory(signal)).toBe(directory);
+    expect(await turn.projectDirectory(signal)).toBe(directory);
+    expect(broker.readWorkspaceContext).toHaveBeenCalledExactlyOnceWith(signal);
+  },
+);
+
+it.each([
   [{ cwdRelative: 'docs', contextRevision: '7' }, 'docs/file.txt'],
   [null, null],
 ])(

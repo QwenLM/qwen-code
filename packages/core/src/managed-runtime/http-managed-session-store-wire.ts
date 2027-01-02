@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import {
   MANAGED_SESSION_LIMITS,
   ManagedSessionRecordError,
+  ManagedSessionResourceUnreadableError,
   assertManagedSessionStableId,
   parseManagedSessionRecordJson,
   type ManagedSessionEventInterner,
@@ -30,6 +31,8 @@ export interface WriterGrant {
   readonly shellEnvironment: boolean;
   /** The Store answers `turn-settings:query`. */
   readonly turnSettings: boolean;
+  /** `turn-settings:query` also answers the Session's model. */
+  readonly wakeModelSelection: boolean;
   readonly ephemeralTextDeltas: boolean;
   /** The Store binds recovery images published at seal. */
   readonly recoveryImages: boolean;
@@ -78,6 +81,7 @@ export function parseWriterGrant(value: unknown): WriterGrant {
     stepHandOver: record['stepHandOver'] === true,
     shellEnvironment: record['shellEnvironment'] === true,
     turnSettings: record['turnSettings'] === true,
+    wakeModelSelection: record['wakeModelSelection'] === true,
     ephemeralTextDeltas: record['ephemeralTextDeltas'] === true,
     recoveryImages: record['recoveryImages'] === true,
     bootLease: record['bootLease'] === true,
@@ -286,6 +290,14 @@ export function corrupt(message: string): ManagedSessionRecordError {
   return new ManagedSessionRecordError(`Managed Session Store: ${message}`);
 }
 
+export function unreadableResource(
+  message: string,
+): ManagedSessionResourceUnreadableError {
+  return new ManagedSessionResourceUnreadableError(
+    `Managed Session Store: ${message}`,
+  );
+}
+
 /** What became of a dispatched delegation; asking again answers the same. */
 export type ManagedDelegationAnswer =
   | {
@@ -368,8 +380,9 @@ export async function readBoundedBody(
   response: Response,
   limit: number,
   label: string,
+  onCorrupt: (message: string) => ManagedSessionRecordError = corrupt,
 ): Promise<Buffer> {
-  if (!response.body) throw corrupt(`${label} response has no body.`);
+  if (!response.body) throw onCorrupt(`${label} response has no body.`);
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let length = 0;
@@ -390,7 +403,7 @@ export async function readBoundedBody(
       length += chunk.value.byteLength;
       if (length > limit) {
         await reader.cancel();
-        throw corrupt(`${label} response exceeds its declared length.`);
+        throw onCorrupt(`${label} response exceeds its declared length.`);
       }
       chunks.push(chunk.value);
     }

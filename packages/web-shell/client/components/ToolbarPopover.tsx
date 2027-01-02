@@ -81,6 +81,7 @@ export function ToolbarPopover({
   effortBusy = false,
   onSelectEffort,
   compact = false,
+  align = 'start',
   modePopover = false,
   onSelectCloseAutoFocus,
   itemTooltipMount,
@@ -109,6 +110,7 @@ export function ToolbarPopover({
     value: ReasoningSelection,
   ) => SelectionResult;
   compact?: boolean;
+  align?: 'start' | 'end';
   modePopover?: boolean;
   onSelectCloseAutoFocus?: () => void;
   itemTooltipMount?: WebShellUnavailableModelTooltipMount;
@@ -295,8 +297,10 @@ export function ToolbarPopover({
         <div className="flex shrink-0 items-center gap-2 px-2 [overflow-wrap:anywhere]">
           <ModelRefreshError state={modelRefresh} />
           <Button
+            type="button"
             size="sm"
             variant="outline"
+            disabled={modelRefresh.refreshing}
             data-web-shell-model-sheet-retry={mobileSheet ? '' : undefined}
             onClick={() => void modelRefresh.refresh?.()}
           >
@@ -517,7 +521,7 @@ export function ToolbarPopover({
       <PopoverContent
         ref={setPopoverElement}
         side="top"
-        align="start"
+        align={align}
         collisionPadding={8}
         collisionBoundary={collisionBoundary ?? undefined}
         data-web-shell-toolbar-popover

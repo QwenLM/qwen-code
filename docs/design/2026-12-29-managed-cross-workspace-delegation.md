@@ -2,8 +2,10 @@
 
 [English](2026-12-29-managed-cross-workspace-delegation.md) | [简体中文](2026-12-29-managed-cross-workspace-delegation.zh-CN.md)
 
-Status: Slices 1 and 2 implemented, off by default (Date: 2026-12-30). Issue: [#22906](https://github.com/QwenLM/qwen-code/issues/22906).
+Status: Slices 1 and 2 implemented and covered by the fault tests of Slice 3, off by default (Date: 2026-12-31). Issue: [#22906](https://github.com/QwenLM/qwen-code/issues/22906).
 Baseline of the problem statement: `main` at `5cfafb5fa2e5`.
+
+[Originating Turn policy](2027-01-01-a1-delegation-policy.md) supersedes the original locking, authorization and notification rules in §§4.4–4.6 and 4.10. Creation locks the source before receipt lookup; follow-ups lock both Sessions in stable order. Both recheck grants and the originating Turn's policy in the transaction, tracing notifications to that Turn.
 
 This document specifies Slice 1, delegation into a new Session, and Slice 2,
 follow-ups to an existing Session (§4.10). Throughout, **A** is the Workspace and Session that delegate, and **B** is the
@@ -219,16 +221,30 @@ from A's committed record, not from the request.
    (§4.5) and the approval mode (§4.6).
 5. It calls the standard Workspace creation with the acting person as creator, the
    built-in `qwen-code` Agent (a Workspace has no Agent of its own), the
-   destination Workspace at its root, `name`, `prompt`, the effective approval
-   mode, and an idempotency key derived from A's Session ID and `childRunId`. B's
-   default Skill pins, platform packages, model and instructions are resolved as
-   for any new Session.
+   destination Workspace at its default project directory, `name`, `prompt`, the
+   effective approval mode, and an idempotency key derived from A's Session ID and
+   `childRunId`. B's default Skill pins, platform packages, model and instructions
+   are resolved as for any new Session.
 6. The creation transaction also checks the second person's access and inserts the
    ledger row. Both happen after the transaction's first Workspace lock, which
    keeps the InnoDB read-view rule that `insertWorkspaceSessionCommand` documents.
 7. The endpoint returns the target Session ID and Turn ID. The Harness commits
    them to A's record. `sent` returns to the model with the Task ID and the target
    IDs, and `first-turn` starts to wait.
+
+**Project directory (D9, 2026-12-31).** For a new Session only, use
+`defaultCwdRelative` from the acting person's authorized summary of B. With
+[local import](2026-10-21-managed-local-directory-import.md) or
+[directory selection](2026-10-16-managed-workspace-directory-selection.md), the
+storage root can be `projects` while the selected project is `projects/L`. Start
+in `L`, not `.`. A root selection stays `.`. This is a working directory, not a
+new access boundary. The tool accepts no path. Ordinary Session creation still
+uses `.` when the directory is omitted or explicitly `.`.
+
+The creation digest still covers the selected directory. Step 3 returns the
+committed Session and Turn IDs even for an older delegation created at `.`;
+concurrent dispatches use the winning row (§4.4). Neither replay nor a follow-up
+(§4.10) changes the existing Session's directory.
 
 Nothing else moves from A to B. In particular A's Agent definition, model,
 permission rules, Session Skills and
@@ -393,7 +409,8 @@ waiting Turn takes no Turn slot
 assumed chains of one level. Here A can wait for B while B waits for its own child
 agent, which is still finite, because a delegated Session cannot delegate. The wait
 survives a Harness restart in the same way as the wait for a foreground child, and
-A's Turn deadline bounds it.
+A's Turn deadline bounds it. A load that has to start the approved call again answers
+once that call waits: the relay can deliver the result only to a loaded Session.
 
 An External Workspace has one holder at a time, and a Session keeps its mount while
 it waits. Two Sessions that wait for work in each other's External Workspaces would
@@ -607,7 +624,8 @@ approval, and a follow-up right after a result would fail at random.
    another Turn in B's Workspace untouched and B's Session `ACTIVE`. With a limit
    of one Turn slot, a `first-turn` delegation on one Harness completes.
 6. **Faults.** In Slice 1, lose the endpoint's answer, and restart Java and each
-   Harness during the run. In Slice 3, stop at every step between two commits.
+   Harness during the run. In Slice 3, stop at every step between two commits, for a
+   new and an existing Session, and kill the Harness or restart Java there.
 7. **Unchanged paths.** The existing `agent`, workflow and close suites pass without
    changes to their assertions.
 8. **Follow-up admission (H2 and MySQL).** Each condition of §4.10 fails in turn, all
@@ -623,13 +641,17 @@ approval, and a follow-up right after a result would fail at random.
 10. **Follow-up end to end with real processes.** A follows up a Session that it
     delegated to and one that a person created in B, in both modes. The second Turn
     answers from the context of the first. The number of Sessions in B does not change.
+11. **Project directory.** Dispatch to a root Workspace and an imported `projects/L`.
+    Expect `.` and `L` respectively, and no creation without access. Replay both new
+    and legacy delegations without adding a Turn. A follow-up to the legacy Session
+    leaves its directory at `.`.
 
 ## Acceptance Criteria
 
 Slice 1 is complete when all of these hold with the setting on:
 
-- A delegation from A runs in B under B's directory, instructions, Skills and tools,
-  and A's binding is unchanged.
+- A new delegation from A runs in B's default project directory with B's
+  instructions, Skills and tools, and A's binding is unchanged.
 - `first-turn` returns the result of the Turn it started. `sent` returns at once
   with the Task ID and the target IDs, and its result later wakes A exactly once.
 - If the owner of A's Session or the submitter of the Turn lacks access to B, the call
@@ -667,3 +689,6 @@ These extensions wait for a concrete need:
 - **Narrowing a single Turn.** Slice 2 refuses instead (§4.10).
 - **Telling A about a failed `sent` delegation.** The daemon does this. Here a failure
   has no result to accept, so it would need its own notification record.
+- **Showing A's reply to a `sent` result.** Done for the public event stream, for loops
+  and background agents as well:
+  [Replies of Turns that the Hosted Harness starts itself](2027-01-01-managed-wake-turn-replies.md).

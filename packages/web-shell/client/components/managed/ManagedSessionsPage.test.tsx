@@ -1675,12 +1675,18 @@ describe('ManagedSessionsPage', () => {
     );
     await render('s1');
     expect(messageErrorTexts()).toEqual([
-      'The original command may have run. Checking its outcome will not run it again.',
+      'The command may have run. Do not submit it again. Check the result first.',
     ]);
     expect(container.querySelector('textarea')?.disabled).toBe(true);
   });
 
   it.each([
+    ['en', 'personal_worker_offline', 'Worker is offline', 'connection'],
+    ['zh-CN', 'workspace_busy', '工作区正被占用', '刷新会话'],
+    ['zh-TW', 'runtime_binding_changed', '繫結已變更', '重新連線'],
+    ['ja', 'runtime_broker_execution_unknown', '再送せず', '結果'],
+    ['ru', 'ssh_runtime_outcome_unknown', 'Не отправляйте', 'результат'],
+    ['ar', 'runtime_external_unavailable', 'السبب غير معروف', 'الجلسة'],
     ['en', 'model_payment_required', 'HTTP 402', 'billing'],
     ['zh-CN', 'model_payment_required', 'HTTP 402', '余额'],
     ['zh-TW', 'model_payment_required', 'HTTP 402', '餘額'],
@@ -1711,7 +1717,7 @@ describe('ManagedSessionsPage', () => {
     },
   );
 
-  it('preserves an unknown failure message rather than showing a translation key', async () => {
+  it('does not expose an unknown failure message or translation key', async () => {
     mocks.client.getSession.mockResolvedValue(
       summary('s1', {
         phase: 'failed',
@@ -1722,7 +1728,8 @@ describe('ManagedSessionsPage', () => {
       }),
     );
     await render('s1');
-    expect(container.textContent).toContain('A product-specific failure');
+    expect(container.textContent).not.toContain('A product-specific failure');
+    expect(container.textContent).toContain('The cause is unknown');
     expect(container.textContent).not.toContain(
       'managed.failure.custom_failure',
     );
@@ -3581,7 +3588,11 @@ describe('ManagedSessionsPage', () => {
           sessions: [{ ...first, phase: 'admitted', updatedAt: 19 }, second],
           nextCursor: 'next',
         })
-        .mockResolvedValue({ sessions: [paged] });
+        .mockImplementation(async ({ cursor }) =>
+          cursor === 'next'
+            ? { sessions: [paged] }
+            : { sessions: [first, second], nextCursor: 'next' },
+        );
       provider.workspaceBinding = {
         agentId: 'agent',
         list: vi.fn().mockResolvedValue({
@@ -3633,7 +3644,11 @@ describe('ManagedSessionsPage', () => {
         ).toBeNull();
         expect(details().textContent).toContain(statusLabel);
         expect(row('s3')).not.toBeNull();
-        expect(mocks.client.listSessions).toHaveBeenCalledTimes(2);
+        expect(
+          mocks.client.listSessions.mock.calls.map(
+            ([options]) => options.cursor,
+          ),
+        ).toEqual([undefined, 'next', undefined]);
         const firstReads = mocks.client.getSession.mock.calls.filter(
           ([id]) => id === 's1',
         ).length;
@@ -3641,6 +3656,7 @@ describe('ManagedSessionsPage', () => {
           await vi.advanceTimersByTimeAsync(6000);
           await flush();
         });
+        expect(mocks.client.listSessions).toHaveBeenCalledTimes(3);
         expect(
           mocks.client.getSession.mock.calls.filter(([id]) => id === 's1'),
         ).toHaveLength(firstReads);
@@ -6260,7 +6276,10 @@ describe('ManagedSessionsPage', () => {
     return messageErrors().map((message) => message.content);
   }
 
-  const sendError = (reason: string) => `Failed to send message\n${reason}`;
+  const unknownCause =
+    'The cause is unknown. Refresh the session and check its status before continuing.';
+  const sendError =
+    'Failed to send message\nThe previous message was not confirmed as submitted. Retrying reuses the same request and will not run twice.';
 
   async function retryMessage() {
     expect(mocks.messageListProps?.showRetryHint).toBe(true);
@@ -6772,7 +6791,7 @@ describe('ManagedSessionsPage', () => {
       }),
     );
     await render('s1');
-    expect(messageErrorTexts()).toEqual(['Runtime lost']);
+    expect(messageErrorTexts()).toEqual([unknownCause]);
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.textContent).not.toContain('Welcome to');
   });
@@ -6921,7 +6940,7 @@ describe('ManagedSessionsPage', () => {
     const failureTarget = document.createElement('nav');
     document.body.appendChild(failureTarget);
     await render('s1', 'en', provider, failureTarget);
-    expect(container.textContent).toContain('Runtime lost');
+    expect(container.textContent).toContain(unknownCause);
     expect(
       container
         .querySelector('[data-managed-home]')
@@ -6929,7 +6948,7 @@ describe('ManagedSessionsPage', () => {
     ).toBeNull();
     // 失败已进入消息流，不再叠加欢迎内容。
     expect(container.querySelector('[data-welcome-header]')).toBeNull();
-    expect(messageErrorTexts()).toContain('Runtime lost');
+    expect(messageErrorTexts()).toContain(unknownCause);
     failureTarget.remove();
   });
 
@@ -7015,7 +7034,7 @@ describe('ManagedSessionsPage', () => {
     await render();
     await input('Do the work');
     await click('Send');
-    expect(messageErrorTexts()).toContain(sendError('Network failed'));
+    expect(messageErrorTexts()).toContain(sendError);
     // Retry lives in the message, not in a box beside the composer; Discard
     // stays reachable because a permanent failure cannot be retried away.
     expect(
@@ -7088,7 +7107,7 @@ describe('ManagedSessionsPage', () => {
     await render('s1');
     await input('For session A only');
     await click('Send');
-    expect(messageErrorTexts()).toEqual([sendError('Network failed')]);
+    expect(messageErrorTexts()).toEqual([sendError]);
 
     await click('Task s2Completed');
     await render('s2');
@@ -7140,7 +7159,7 @@ describe('ManagedSessionsPage', () => {
     await render('s1');
     await input('Retry me elsewhere');
     await click('Send');
-    expect(messageErrorTexts()).toEqual([sendError('Lost response')]);
+    expect(messageErrorTexts()).toEqual([sendError]);
     const original = mocks.client.submitPrompt.mock.calls[0];
 
     await render('s2');
@@ -7193,7 +7212,7 @@ describe('ManagedSessionsPage', () => {
     await render();
     await input('Do the work');
     await click('Send');
-    expect(messageErrorTexts()).toContain(sendError('Network failed'));
+    expect(messageErrorTexts()).toContain(sendError);
     const textarea = () => container.querySelector('textarea');
     expect(textarea()?.disabled).toBe(true);
 
@@ -7659,7 +7678,7 @@ describe('ManagedSessionsPage', () => {
     };
     await render('s1');
     expect(messageErrorTexts()).toContain(
-      'The latest recovery state could not be confirmed. Existing restrictions remain in effect.',
+      'Could not read recovery status from the control plane. Existing restrictions remain in effect. Refresh the session later.',
     );
     // A recovery read failure is not a request the user can retry away.
     expect(messageErrors().some((message) => message.retryable)).toBe(false);
@@ -8030,7 +8049,7 @@ describe('ManagedSessionsPage', () => {
     await render('s1', 'en', provider, undefined, true, host);
     await input('For session A');
     await click('Send');
-    expect(messageErrorTexts()).toContain(sendError('Submit exploded'));
+    expect(messageErrorTexts()).toContain(sendError);
     // The notice describes the conversation it came from; session B must not
     // inherit it.
     await render('s2', 'en', provider, undefined, true, host);
@@ -8642,9 +8661,30 @@ describe('ManagedSessionsPage', () => {
     await input('Try again');
     await click('Send');
 
-    expect(messageErrorTexts()).toEqual([message, `发送消息失败\n${message}`]);
+    expect(messageErrorTexts()).toEqual([
+      message,
+      '发送消息失败\n上一条消息未确认是否提交成功。重试使用同一请求标识，不会重复执行。',
+    ]);
     expect(messageErrors()[1].retryable).toBe(true);
   });
+
+  it.each([
+    [402, 'model_payment_required', 'billing'],
+    [409, 'workspace_busy', 'workspace is in use'],
+    [403, 'session_operation_forbidden', 'permission'],
+  ] as const)(
+    'explains submit refusal %s without diagnostics',
+    async (status, code, guidance) => {
+      mocks.client.submitPrompt.mockRejectedValueOnce(
+        new JavaManagedAgentHttpError(status, code, 'private-diagnostic'),
+      );
+      await render('s1');
+      await input('Check');
+      await click('Send');
+      expect(messageErrorTexts().join()).toContain(guidance);
+      expect(messageErrorTexts().join()).not.toContain('private-diagnostic');
+    },
+  );
 
   it('shows a fresh action error alongside a sticky terminal stop', async () => {
     vi.useFakeTimers();
@@ -8670,7 +8710,7 @@ describe('ManagedSessionsPage', () => {
     });
     const alerts = messageErrorTexts();
     const actionError =
-      'Failed to send message\nBusy\nHTTP 409 · turn_active · Request ID: req-409';
+      'Failed to send message\nA turn is still active. Wait for it to finish, then refresh the session.';
     expect(alerts).toEqual(['Not found', actionError]);
     const actionId = messageErrors().find(
       (message) => message.content === actionError,
@@ -8740,7 +8780,7 @@ describe('ManagedSessionsPage', () => {
     await click('Send');
     const alerts = messageErrorTexts();
     expect(alerts).toEqual([
-      'Failed to send message\nNot found\nHTTP 404 · session_not_found',
+      'Failed to send message\nThis Session was not found or is no longer accessible.',
     ]);
     // 后续读取恢复时，同一错误保留消息 ID，避免重复追加消息。
     const standingId = messageErrors()[0].id;
@@ -8802,9 +8842,7 @@ describe('ManagedSessionsPage', () => {
     await input('Is anything there?');
     await click('Send');
     const alerts = messageErrorTexts();
-    expect(alerts).toEqual([
-      'Failed to send message\nBad gateway\nHTTP 502 · bad_gateway',
-    ]);
+    expect(alerts).toEqual([`Failed to send message\n${unknownCause}`]);
   });
 
   it('merges a gapped stream with a durable snapshot and keeps paged history', async () => {

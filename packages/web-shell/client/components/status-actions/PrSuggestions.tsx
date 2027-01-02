@@ -58,8 +58,15 @@ import {
 import { openableSessionPrs } from '../SessionPrBadge';
 import {
   runPrActionPrecompress,
+  shouldPrecompressBeforePrAction,
+  type PrActionPrecompressTriggerReason,
   type RunPrActionPrecompressInput,
 } from '../../utils/pr-action-precompress';
+import {
+  PrPrecompressStatusStrip,
+  type PrPrecompressDispatchMode,
+  type PrPrecompressStripState,
+} from './PrPrecompressStatusStrip';
 import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
 import { usePrConflictOptimisticState } from './pr-conflict-bar-state';
 import {
@@ -300,6 +307,23 @@ function pendingObservationKey(session: DaemonSessionSummary): string {
     .join('|');
 }
 
+type PrecompressAbortIntent =
+  | 'user_cancel'
+  | 'skip_compress'
+  | 'user_takeover'
+  | 'session_switch'
+  | 'session_invalid'
+  | 'unmount'
+  | 'config_removed';
+
+interface ActivePrecompressRun {
+  readonly controller: AbortController;
+  readonly targetKey: string;
+  readonly sessionId: string;
+  readonly cancelSession?: RunPrActionPrecompressInput['cancelSession'];
+  abortIntent?: PrecompressAbortIntent;
+}
+
 interface PendingPrDispatch {
   readonly sessionId: string;
   readonly workspaceCwd: string;
@@ -311,6 +335,7 @@ interface PendingPrDispatch {
   readonly headSha: string;
   readonly baseRefName?: string;
   readonly requiresConflict: boolean;
+  readonly strip?: Omit<PrPrecompressStripState, 'phase'>;
 }
 
 function isFixSubmitKind(kind: string): boolean {
@@ -360,11 +385,15 @@ interface ComputePrSuggestionsParams {
   barPendingOwnersRef: MutableRefObject<Set<string>>;
   preflightByKey: ReadonlyMap<string, PrConflictPreflightData>;
   conflictOptimistic: ReturnType<typeof usePrConflictOptimisticState>;
-  precompressRunsRef: MutableRefObject<Map<string, AbortController>>;
+  precompressRunsRef: MutableRefObject<Map<string, ActivePrecompressRun>>;
   activePrecompressTargetKeyRef: MutableRefObject<string>;
   precompressSessionInvalidRef: MutableRefObject<boolean>;
+  userIntervenedRef: MutableRefObject<boolean>;
   precompressBusyKeys: ReadonlySet<string>;
   setPrecompressBusyKey: (targetKey: string, busy: boolean) => void;
+  setActivePrecompress: Dispatch<
+    SetStateAction<PrPrecompressStripState | undefined>
+  >;
   pendingDispatchQueued: boolean;
   queuePendingDispatch: (dispatch: PendingPrDispatch) => boolean;
   mountedRef: MutableRefObject<boolean>;
@@ -551,8 +580,10 @@ function computePrSuggestions({
   precompressRunsRef,
   activePrecompressTargetKeyRef,
   precompressSessionInvalidRef,
+  userIntervenedRef,
   precompressBusyKeys,
   setPrecompressBusyKey,
+  setActivePrecompress,
   pendingDispatchQueued,
   queuePendingDispatch,
   mountedRef,
@@ -571,9 +602,15 @@ function computePrSuggestions({
   const actionBusy = options.preparing || precompressBusy;
   const startPrecompress = (
     input: RunPrActionPrecompressInput,
-    onFinished: () => void,
-    onAborted?: () => void,
+    meta: {
+      readonly actionLabel: string;
+      readonly reason: PrActionPrecompressTriggerReason;
+      readonly contextUsageRatio: number;
+    },
+    onProceed: (mode: PrPrecompressDispatchMode) => void,
   ): boolean => {
+    const sessionId = input.sessionId?.trim();
+    if (!sessionId) return false;
     const targetKey = `${input.sessionId}\u0000${input.workspaceCwd ?? ''}`;
     const runs = precompressRunsRef.current;
     if (runs.has(targetKey) || input.signal?.aborted) return false;
@@ -583,33 +620,65 @@ function computePrSuggestions({
     externalSignal?.addEventListener('abort', onExternalAbort, {
       once: true,
     });
-    runs.set(targetKey, controller);
+    const run: ActivePrecompressRun = {
+      controller,
+      targetKey,
+      sessionId,
+      cancelSession: input.cancelSession,
+    };
+    runs.set(targetKey, run);
     setPrecompressBusyKey(targetKey, true);
+    setActivePrecompress({
+      targetKey,
+      actionLabel: meta.actionLabel,
+      phase: 'compressing',
+      reason: meta.reason,
+      contextUsageRatio: meta.contextUsageRatio,
+    });
     void runPrActionPrecompress({
       ...input,
       signal: controller.signal,
     })
       .catch(() => undefined)
-      .finally(() => {
+      .then((result) => {
         externalSignal?.removeEventListener('abort', onExternalAbort);
-        if (runs.get(targetKey) === controller) {
+        if (runs.get(targetKey) === run) {
           runs.delete(targetKey);
         }
-        if (mountedRef.current) {
-          setPrecompressBusyKey(targetKey, false);
-        }
-        if (!mountedRef.current) {
-          onAborted?.();
+        if (!mountedRef.current) return;
+        setPrecompressBusyKey(targetKey, false);
+        setActivePrecompress((previous) =>
+          previous?.targetKey === targetKey ? undefined : previous,
+        );
+        const targetStillValid =
+          activePrecompressTargetKeyRef.current === targetKey &&
+          !precompressSessionInvalidRef.current &&
+          !userIntervenedRef.current;
+        const intent = run.abortIntent;
+        if (intent === 'skip_compress') {
+          if (targetStillValid) onProceed('skipped');
           return;
         }
-        if (controller.signal.aborted) {
-          onAborted?.();
-        } else {
-          try {
-            onFinished();
-          } catch {
-            onAborted?.();
-          }
+        if (
+          intent === 'user_cancel' ||
+          intent === 'user_takeover' ||
+          intent === 'session_switch' ||
+          intent === 'session_invalid' ||
+          intent === 'unmount'
+        ) {
+          return;
+        }
+        if (intent === 'config_removed') {
+          if (targetStillValid) onProceed('fallback');
+          return;
+        }
+        if (result?.status === 'cancelled' || controller.signal.aborted) {
+          return;
+        }
+        if (targetStillValid) {
+          onProceed(
+            result?.status === 'compressed' ? 'compressed' : 'fallback',
+          );
         }
       });
     return true;
@@ -823,27 +892,43 @@ function computePrSuggestions({
             };
             if (options.precompress && isFixSubmitKind(action.kind)) {
               const precompress = options.precompress;
-              const targetKey = `${precompress.sessionId}\u0000${precompress.workspaceCwd ?? ''}`;
-              const queueDispatch = () =>
-                queuePendingDispatch({
-                  sessionId: session.sessionId,
-                  workspaceCwd: session.workspaceCwd,
-                  prompt,
-                  commit,
-                  track: () =>
-                    fillTracker?.trackDetails(fillRecord(action), prompt),
-                  prNumber: target.number,
-                  prUrl: target.url,
-                  headSha,
-                  baseRefName,
-                  requiresConflict: conflictSubmit,
-                });
-              return startPrecompress(precompress, queueDispatch, () => {
-                if (!mountedRef.current) return;
-                if (activePrecompressTargetKeyRef.current !== targetKey) return;
-                if (precompressSessionInvalidRef.current) return;
-                queueDispatch();
-              });
+              const decision = shouldPrecompressBeforePrAction(precompress);
+              if (
+                decision.shouldCompress &&
+                typeof precompress.compactSession === 'function'
+              ) {
+                const targetKey = `${precompress.sessionId}\u0000${precompress.workspaceCwd ?? ''}`;
+                return startPrecompress(
+                  precompress,
+                  {
+                    actionLabel: action.label,
+                    reason: decision.reason,
+                    contextUsageRatio: decision.contextUsageRatio,
+                  },
+                  (dispatchMode) => {
+                    queuePendingDispatch({
+                      sessionId: session.sessionId,
+                      workspaceCwd: session.workspaceCwd,
+                      prompt,
+                      commit,
+                      track: () =>
+                        fillTracker?.trackDetails(fillRecord(action), prompt),
+                      prNumber: target.number,
+                      prUrl: target.url,
+                      headSha,
+                      baseRefName,
+                      requiresConflict: conflictSubmit,
+                      strip: {
+                        targetKey,
+                        actionLabel: action.label,
+                        reason: decision.reason,
+                        contextUsageRatio: decision.contextUsageRatio,
+                        dispatchMode,
+                      },
+                    });
+                  },
+                );
+              }
             }
             fillTracker?.trackDetails(fillRecord(action), prompt);
             return submit(prompt, commit) !== false;
@@ -902,7 +987,7 @@ function computePrSuggestions({
 
       const onOpenWatch =
         watchIntervention && watch && entry
-          ? () => watch.openWatch(entry)
+          ? () => watch.openWatch(entry).catch(() => undefined)
           : undefined;
 
       const onWatch =
@@ -1008,32 +1093,9 @@ function computePrSuggestions({
             directActions={directActions}
             onFill={(action) => {
               if (pendingDispatchQueued) return false;
-              const fill = () =>
-                options.fillRecord
-                  ? options.fillRecord(fillRecord(action))
-                  : options.fill(action.prompt);
-              if (
-                !readOnly &&
-                options.precompress &&
-                isFixSubmitKind(action.kind)
-              ) {
-                const precompress = options.precompress;
-                return new Promise<boolean>((resolve) => {
-                  const started = startPrecompress(
-                    precompress,
-                    () => {
-                      try {
-                        resolve(fill());
-                      } catch {
-                        resolve(false);
-                      }
-                    },
-                    () => resolve(false),
-                  );
-                  if (!started) resolve(false);
-                });
-              }
-              return fill();
+              return options.fillRecord
+                ? options.fillRecord(fillRecord(action))
+                : options.fill(action.prompt);
             }}
             onFallbackInspect={onInspect}
             onRefresh={onRefresh}
@@ -1091,6 +1153,7 @@ export function usePrSuggestions(
   visible: boolean,
   onInspect?: (button: HTMLButtonElement) => void,
   fillTracker?: PrSuggestionFillTracker,
+  userIntervened = false,
 ) {
   const [handled, setHandled] = useState(new Map<string, string>());
   const [barPendingOwners, setBarPendingOwners] = useState<ReadonlySet<string>>(
@@ -1106,11 +1169,19 @@ export function usePrSuggestions(
   const [precompressBusyKeys, setPrecompressBusyKeys] = useState<
     ReadonlySet<string>
   >(() => new Set());
+  const [activePrecompress, setActivePrecompress] = useState<
+    PrPrecompressStripState | undefined
+  >(undefined);
+  const [pendingDispatchStrip, setPendingDispatchStrip] = useState<
+    PrPrecompressStripState | undefined
+  >(undefined);
   const [pendingDispatchQueued, setPendingDispatchQueued] = useState(false);
   const barPendingOwnersRef = useRef<Set<string>>(new Set());
   const attemptedPreflightKeysRef = useRef<Set<string>>(new Set());
   const preflightRetryAttemptsRef = useRef<Map<string, number>>(new Map());
-  const precompressRunsRef = useRef<Map<string, AbortController>>(new Map());
+  const precompressRunsRef = useRef<Map<string, ActivePrecompressRun>>(
+    new Map(),
+  );
   const pendingDispatchRef = useRef<PendingPrDispatch | undefined>(undefined);
   const pendingRetryTimerRef = useRef<
     ReturnType<typeof setTimeout> | undefined
@@ -1141,6 +1212,8 @@ export function usePrSuggestions(
   );
   const precompressSessionInvalidRef = useRef(precompressSessionInvalid);
   precompressSessionInvalidRef.current = precompressSessionInvalid;
+  const userIntervenedRef = useRef(userIntervened);
+  userIntervenedRef.current = userIntervened;
   const activeConflictPr = session
     ? openableSessionPrs(session.prs ?? []).find(
         (pr) =>
@@ -1176,6 +1249,7 @@ export function usePrSuggestions(
     }
     if (wasPending && mountedRef.current) {
       setPendingDispatchQueued(false);
+      setPendingDispatchStrip(undefined);
     }
   }, []);
   const queuePendingDispatch = useCallback((dispatch: PendingPrDispatch) => {
@@ -1189,9 +1263,56 @@ export function usePrSuggestions(
     pendingWasBlockedRef.current = false;
     pendingDispatchRef.current = dispatch;
     setPendingDispatchQueued(true);
+    setPendingDispatchStrip(
+      dispatch.strip ? { ...dispatch.strip, phase: 'dispatching' } : undefined,
+    );
     setPendingDispatchVersion((version) => version + 1);
     return true;
   }, []);
+  const handleSkipPrecompress = useCallback(() => {
+    const run = precompressRunsRef.current.get(
+      activePrecompressTargetKeyRef.current,
+    );
+    if (!run || run.abortIntent) return;
+    run.abortIntent = 'skip_compress';
+    setActivePrecompress((previous) =>
+      previous?.targetKey === run.targetKey
+        ? { ...previous, pendingAction: 'skip' }
+        : previous,
+    );
+    if (run.cancelSession) {
+      try {
+        void Promise.resolve(run.cancelSession(run.sessionId)).catch(() => {});
+      } catch {
+        // Ignore best-effort cancel errors; abort proceeds immediately.
+      }
+    }
+    run.controller.abort();
+  }, []);
+  const handleCancelPrecompress = useCallback(() => {
+    const run = precompressRunsRef.current.get(
+      activePrecompressTargetKeyRef.current,
+    );
+    if (run && !run.abortIntent) {
+      run.abortIntent = 'user_cancel';
+      setActivePrecompress((previous) =>
+        previous?.targetKey === run.targetKey
+          ? { ...previous, pendingAction: 'cancel' }
+          : previous,
+      );
+      if (run.cancelSession) {
+        try {
+          void Promise.resolve(run.cancelSession(run.sessionId)).catch(
+            () => {},
+          );
+        } catch {
+          // Ignore best-effort cancel errors; local cancel still clears state.
+        }
+      }
+      run.controller.abort();
+    }
+    clearPendingDispatch();
+  }, [clearPendingDispatch]);
   const setPrecompressBusyKey = useCallback(
     (targetKey: string, busy: boolean) => {
       setPrecompressBusyKeys((previous) => {
@@ -1266,8 +1387,9 @@ export function usePrSuggestions(
     const runs = precompressRunsRef.current;
     return () => {
       mountedRef.current = false;
-      for (const controller of runs.values()) {
-        controller.abort();
+      for (const run of runs.values()) {
+        run.abortIntent ??= 'unmount';
+        run.controller.abort();
       }
       runs.clear();
       clearPendingDispatch();
@@ -1275,16 +1397,31 @@ export function usePrSuggestions(
   }, [clearPendingDispatch]);
 
   useEffect(() => {
-    for (const [key, controller] of precompressRunsRef.current) {
-      if (
-        !hasPrecompress ||
-        key !== activePrecompressTargetKey ||
-        precompressSessionInvalid
-      ) {
-        controller.abort();
+    if (userIntervened) {
+      clearPendingDispatch();
+    }
+    for (const [key, run] of precompressRunsRef.current) {
+      if (userIntervened) {
+        run.abortIntent ??= 'user_takeover';
+        run.controller.abort();
+      } else if (key !== activePrecompressTargetKey) {
+        run.abortIntent ??= 'session_switch';
+        run.controller.abort();
+      } else if (precompressSessionInvalid) {
+        run.abortIntent ??= 'session_invalid';
+        run.controller.abort();
+      } else if (!hasPrecompress) {
+        run.abortIntent ??= 'config_removed';
+        run.controller.abort();
       }
     }
-  }, [activePrecompressTargetKey, hasPrecompress, precompressSessionInvalid]);
+  }, [
+    activePrecompressTargetKey,
+    hasPrecompress,
+    precompressSessionInvalid,
+    userIntervened,
+    clearPendingDispatch,
+  ]);
 
   useEffect(() => {
     if (unsent && unsent.targetKey !== activePrecompressTargetKey) {
@@ -1534,8 +1671,10 @@ export function usePrSuggestions(
           precompressRunsRef,
           activePrecompressTargetKeyRef,
           precompressSessionInvalidRef,
+          userIntervenedRef,
           precompressBusyKeys,
           setPrecompressBusyKey,
+          setActivePrecompress,
           pendingDispatchQueued,
           queuePendingDispatch,
           mountedRef,
@@ -1646,9 +1785,25 @@ export function usePrSuggestions(
     });
   }, [activeBarScope]);
 
+  const visiblePrecompressState =
+    activePrecompress?.targetKey === activePrecompressTargetKey
+      ? activePrecompress
+      : pendingDispatchStrip?.targetKey === activePrecompressTargetKey
+        ? pendingDispatchStrip
+        : undefined;
+  const precompressStrip = visiblePrecompressState ? (
+    <PrPrecompressStatusStrip
+      state={visiblePrecompressState}
+      language={language}
+      onSkip={handleSkipPrecompress}
+      onCancel={handleCancelPrecompress}
+    />
+  ) : undefined;
+
   if (unsent && options && unsent.targetKey === activePrecompressTargetKey) {
     const text = prMessages[language];
     return {
+      precompressStrip,
       recovery: (
         <PrPromptEditDialog
           open
@@ -1673,7 +1828,9 @@ export function usePrSuggestions(
       ),
     };
   }
-  if (!computation?.barResult && !computation?.detailsResult) return;
+  if (!computation?.barResult && !computation?.detailsResult) {
+    return precompressStrip ? { precompressStrip } : undefined;
+  }
   return {
     barPrNumber: computation.barResult?.prNumber,
     suppressedPrNumbers: computation.suppressedPrNumbers,
@@ -1681,5 +1838,6 @@ export function usePrSuggestions(
     bar: computation.barResult?.element,
     details: computation.detailsResult,
     barDetails: computation.barDetailsResult,
+    precompressStrip,
   };
 }

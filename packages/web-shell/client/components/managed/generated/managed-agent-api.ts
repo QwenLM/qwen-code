@@ -398,7 +398,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Change the execution approval policy of an eligible Workspace Session: built-in qwen-code or a stored AgentDefinition on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3, hosted-workspace-shell/4, hosted-workspace-external-files/1 or hosted-workspace-external-shell/1 (top-level only for external profiles; hosted-workspace-external-shell/1 allows only default and auto-edit). With liveSupported, execution policy changes affect subsequent current-Turn permission checks and permit eligible pending ordinary tool approvals. Otherwise the Session must be idle. Plan changes remain idle-only. Requires its recorded owner, current OPERATOR or OWNER access and Session-specific Harness feature support. Changes are revision-checked and actor/session-scoped idempotent. Definition creation policy and pins remain immutable. Classifier auto requires auto-approval/1. Optional permissionRules requires permission-rules/1 and an idle Session. Omitted rules preserve the current selection; three empty arrays clear it. Mode, Plan and rules share one approval revision and receipt. Persisted rules are also snapshotted at Turn admission; replay preserves the original policy. Empty rules are omitted from responses and Harness payloads. */
+        /** @description Change the execution approval policy of an eligible Workspace Session: built-in qwen-code or a stored AgentDefinition on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3, hosted-workspace-shell/4, hosted-workspace-external-files/1 or hosted-workspace-external-shell/1 (top-level only for external profiles; hosted-workspace-external-shell/1 requires external-shell-approval-selection/1 for yolo and auto, and falls back to default and auto-edit on older Harnesses). With liveSupported, execution policy changes affect subsequent current-Turn permission checks and permit eligible pending ordinary tool approvals. Otherwise the Session must be idle. Plan changes remain idle-only. Requires its recorded owner, current OPERATOR or OWNER access and Session-specific Harness feature support. Changes are revision-checked and actor/session-scoped idempotent. Definition creation policy and pins remain immutable. Classifier auto requires auto-approval/1. Optional permissionRules requires permission-rules/1 and an idle Session. Omitted rules preserve the current selection; three empty arrays clear it. Mode, Plan and rules share one approval revision and receipt. Persisted rules are also snapshotted at Turn admission; replay preserves the original policy. Empty rules are omitted from responses and Harness payloads. */
         post: operations["changeWebShellSessionApproval"];
         delete?: never;
         options?: never;
@@ -704,7 +704,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Read effective approval policy options and the caller's allowedActorIds-filtered model catalog (when modelSelectionSupported is true) for an Agent in the authenticated tenant. Requires an actor. Does not create a Session or change an existing policy. */
+        /** @description Read effective approval policy options and the caller's allowedActorIds-filtered model catalog (when modelSelectionSupported is true) for an Agent in the authenticated tenant. Requires an actor. Supply workspaceId for the built-in Agent to select the target Workspace's creation modes. Without it, mixed deployments publish the common approval modes. Does not create a Session or change an existing policy. */
         post: operations["queryWebShellSessionOptions"];
         delete?: never;
         options?: never;
@@ -721,7 +721,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description WebShell adapter for owner-confirmed loss declaration on a private external-workspace Session. Dual-gated by deployment external-owner-recovery-enabled and per-storage privateOwnerActorId + ownerSelfRecovery policy. Atomically fences READY bindings to RECOVERY_BLOCKED before checking active or unsettled tool executions and persists durable audit evidence in ma_operation. */
+        /** @description WebShell adapter for owner-confirmed loss declaration on a private external-workspace Session. Dual-gated by deployment external-owner-recovery-enabled and per-storage privateOwnerActorId + ownerSelfRecovery policy. Atomically fences READY bindings to RECOVERY_BLOCKED before checking active or unsettled tool executions and persists durable audit evidence in ma_operation. The Session may be ACTIVE, CLOSING or DELETING: a close or delete that waits for a lost Worker finishes after the confirmation. A stop in progress returns 503 runtime_broker_busy, and a Worker that its provider still reports as running returns 409 external_owner_recovery_worker_running without changing anything. */
         post: operations["confirmWebShellExternalSessionReattach"];
         delete?: never;
         options?: never;
@@ -1803,7 +1803,7 @@ export interface paths {
         put?: never;
         /**
          * Read-only Workspace file query
-         * @description Browse directories or search file names within the persisted Workspace working directory. Requires a trusted actor with current OPERATOR or OWNER access to an ACTIVE Workspace, the deployment Workspace-files opt-in, and verified LOCAL or SSH_LOCAL storage. Authorization and binding are rechecked after I/O. Paths are relative to the working directory; host paths and Runtime credentials are never returned. Unsupported storage never falls back to the local daemon, and no Session, worker or model request is created.
+         * @description Browse directories or search file names within the persisted Workspace working directory. Requires a trusted actor with current OPERATOR or OWNER access to an ACTIVE Workspace and the deployment Workspace-files opt-in. Verified LOCAL or SSH_LOCAL storage supports browsing and search. For private EXTERNAL storage only the registered owner with an active bound sessionId and a capable Worker may list directories (empty query, no editing or upload limits). Authorization and binding are rechecked after I/O. Paths are relative to the working directory; host paths and Runtime credentials are never returned. Unsupported storage never falls back to the local daemon; no Session or Runtime is created and no model is called.
          */
         post: operations["webShellWorkspaceFilesQuery"];
         delete?: never;
@@ -1823,7 +1823,7 @@ export interface paths {
         put?: never;
         /**
          * Read-only Workspace file read
-         * @description Read a complete, NUL-free UTF-8 snapshot using the scope revision returned by query. Default attachment reads require 1 byte to 24 KiB. With editor=true and a compatible peer, empty files and files up to 256 KiB are supported, preserving any BOM. Requires a trusted actor with current OPERATOR or OWNER access to an ACTIVE Workspace, the deployment Workspace-files opt-in, and verified LOCAL or SSH_LOCAL storage. Authorization and binding are rechecked after I/O. Paths are relative to the working directory; host paths and Runtime credentials are never returned. Unsupported storage never falls back to the local daemon, and no Session, worker or model request is created.
+         * @description Read a complete, NUL-free UTF-8 snapshot using the scope revision returned by query. Default reads require 1 byte to 24 KiB. With editor=true and a compatible LOCAL or SSH_LOCAL peer, empty files and files up to 256 KiB are supported, preserving any BOM. Requires a trusted actor with current OPERATOR or OWNER access to an ACTIVE Workspace and the deployment Workspace-files opt-in. For private EXTERNAL storage only the registered owner with an active bound sessionId and a capable Worker may preview text; editor=true is refused. Authorization and binding are rechecked after I/O. Paths are relative to the working directory; host paths and Runtime credentials are never returned. Unsupported storage never falls back to the local daemon; no Session or Runtime is created and no model is called.
          */
         post: operations["webShellWorkspaceFilesRead"];
         delete?: never;
@@ -1901,7 +1901,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Read one authorized Workspace by its logical ID; absent or unreadable Workspaces return 404. No Runtime is started. */
+        /** @description Read one authorized Workspace by its logical ID; absent or unreadable Workspaces return 404. Removed Workspaces return 404 unless includeRemoved is true for an actor with read access. No Runtime is started. */
         post: operations["webShellGetWorkspace"];
         delete?: never;
         options?: never;
@@ -2140,6 +2140,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/workspaces/order/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Returns the authenticated actor's saved Managed Workspace presentation order, filtered in order to Workspaces the actor can currently read. Returns an empty list when no order has been saved. Unreadable, revoked and removed Workspace IDs are silently omitted from the answer; reading only filters, so it never rewrites the saved order and a Workspace restored before the next save keeps its rank. */
+        post: operations["webShellQueryWorkspaceOrder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/order/set": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Replaces the authenticated actor's saved Managed Workspace presentation order with up to 1000 Workspace IDs of at most 128 characters each. Deduplicates IDs preserving first occurrence and silently omits Workspaces the actor cannot read or that are removed, without disclosing existence. Submitting an empty array clears the saved order. */
+        post: operations["webShellSetWorkspaceOrder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/workspaces/query": {
         parameters: {
             query?: never;
@@ -2322,6 +2356,91 @@ export interface paths {
         get: operations["getSessionHookCatalog"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/session-imports/create": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Initiate a cloud-native Qwen JSONL Session import and obtain a direct-to-object-storage upload plan. */
+        post: operations["createWebShellSessionImport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/session-imports/upload-urls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Refresh presigned PUT URLs for awaiting single_put or multipart uploads. */
+        post: operations["refreshWebShellSessionImportUploadUrls"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/session-imports/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Finalize object-storage staging verification, create the importing Session, and queue asynchronous Hosted Harness import. */
+        post: operations["startWebShellSessionImport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/session-imports/get": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Query actor-scoped status, progress, diagnostics, and completed Session ID for a Session import. */
+        post: operations["getWebShellSessionImport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/session-imports/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Idempotently cancel an awaiting or in-flight Session import and clean up staging artifacts. */
+        post: operations["cancelWebShellSessionImport"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4640,7 +4759,7 @@ export interface components {
             cursor?: string | null;
             limit?: number | null;
         };
-        /** @description A committed event, replayed with the versions and identity it was accepted with. A stream.reconciled event is the exception: it means that Harness recovery retracted earlier deltas of its Turn, which now have empty text and no itemId or contentPartId, and that later deltas may name other Parts. Reload the transcript and resume after its lastSequence. A turn.recovery_blocked event means that the Turn stopped and waits for recovery. It is not terminal, and data.code is the errorCode of the Turn at that point. It is sent once for a block, not again for each recheck that finds the same block. A later event of the Turn other than stream.reconciled shows that the Turn went on or, if terminal, that it ended. The Session recovery query gives the current state and the allowed actions. */
+        /** @description A committed event, replayed with the versions and identity it was accepted with. A stream.reconciled event is the exception: it means that Harness recovery retracted earlier deltas of its Turn, which now have empty text and no itemId or contentPartId, and that later deltas may name other Parts. Reload the transcript and resume after its lastSequence. A turn.recovery_blocked event means that the Turn stopped and waits for recovery. It is not terminal, and data.code is the errorCode of the Turn at that point. It is sent once for a block, not again for each recheck that finds the same block. A later event of the Turn other than stream.reconciled shows that the Turn went on or, if terminal, that it ended. A turnId that starts with wake_ names a Turn that the Harness started itself, for example for a loop or for a finished background task. data.source of its turn.started event names what started it: loop, automation, monitor, child_agent, workflow, session_delegation, session_message or pr_event. Such a Turn has no Turn resource and no tool events, its text arrives once per model round, and it has events only if its reply has text. The Session recovery query gives the current state and the allowed actions. */
         WebShellEvent: {
             /** @default 1 */
             schemaVersion?: number;
@@ -5223,6 +5342,12 @@ export interface components {
             pendingQuestion?: boolean;
             /** @description GitHub pull requests bound to the Session, projected from durable Session records. */
             prs?: components["schemas"]["WebShellSessionPr"][];
+            /** @description Prompts admitted but not yet started for this Session. Absent when zero or when the Session is not ACTIVE. */
+            queuedMessageCount?: number;
+            /** @description True while a background shell, monitor, child agent or workflow record is in any non-terminal task state (not completed, failed, cancelled or recovery_blocked). Absent when false or when the Session is not ACTIVE. */
+            hasRunningBackgroundTasks?: boolean;
+            /** @description Visible public child Sessions this actor may open. Absent when zero. */
+            childSessionCount?: number;
         };
         WebShellSessionApproval: {
             /** @description Execution approval can change during a Turn when true. Missing means idle-only; Plan changes remain idle-only. */
@@ -5290,7 +5415,7 @@ export interface components {
             foregroundShell?: boolean;
             /** @description The caller may change the Session model selection for later Turns using the server model catalog, including while a Turn or approval is active. Missing means unsupported; authorization, recovery and revision admission still apply. */
             modelChange?: boolean;
-            /** @description The caller owns this eligible Workspace Session with current OPERATOR or OWNER access. Built-in qwen-code requires approval-selection/1; stored AgentDefinitions on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3, hosted-workspace-shell/4, hosted-workspace-external-files/1 or hosted-workspace-external-shell/1 (top-level only for external profiles; hosted-workspace-external-shell/1 allows only default and auto-edit) also require agent-definition-approval-selection/1. Idle-state admission is checked separately. Missing means false. */
+            /** @description The caller owns this eligible Workspace Session with current OPERATOR or OWNER access. Built-in qwen-code requires approval-selection/1; stored AgentDefinitions on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3, hosted-workspace-shell/4, hosted-workspace-external-files/1 or hosted-workspace-external-shell/1 (top-level only for external profiles; hosted-workspace-external-shell/1 supports yolo and auto with external-shell-approval-selection/1, falling back to default and auto-edit on older Harnesses) also require agent-definition-approval-selection/1. Idle-state admission is checked separately. Missing means false. */
             approvalModeChange?: boolean;
             /** @description True when the Harness supports input-attachments/1 and the visible Session admits attachment input: a Workspace-bound Session requires the fresh Workspace Turn admission (files opt-in, current OPERATOR access and the original binding's frozen execution facts), while an unbound Session requires ACTIVE status and must not be a public child. An active Turn does not itself make this false; the composer separately disables sending while a Turn runs. Missing means false. */
             inputAttachments?: boolean;
@@ -5374,8 +5499,11 @@ export interface components {
             models?: components["schemas"]["WebShellModelOption"][];
             /** @description Optional deployment capability; missing means false. Requires a compatible Harness and durable Session Store. */
             skillsSupported?: boolean;
+            /** @description Optional deployment capability for cloud-native JSONL Session import; missing means false. */
+            sessionImportSupported?: boolean;
         };
         WebShellSessionOptionsRequest: {
+            workspaceId?: string;
             agentId: string;
         };
         WebShellSessionPage: {
@@ -5845,6 +5973,13 @@ export interface components {
             /** Format: int64 */
             completedAt?: number | null;
             errorCode?: string | null;
+            /** @description Consecutive failed attempts of an active, not recovery-blocked, not action-parked Turn. This is consecutive_failures, not the cumulative retry_count pacing counter reported by the status resource. */
+            retryCount?: number | null;
+            /**
+             * Format: int64
+             * @description Epoch milliseconds of the next retry while the Turn backs off. Absent once that moment has passed; the retry may already be in flight.
+             */
+            retryAfter?: number | null;
         };
         /** @description Durable Turn input or cancellation admission. The operation identifies the saved command and remains stable across idempotent retries. */
         WebShellTurnAdmission: {
@@ -5950,6 +6085,8 @@ export interface components {
             state: "ready" | "changing" | "recovery_blocked";
             /** @description Whether this bound Workspace storage supports Server-side Workspace file browsing and editing; external storage reports false. */
             filesSupported?: boolean;
+            /** @description When true, this bound Session may request read-only directory listings and text previews. Worker availability and capability are checked at request time. Does not grant editing or uploads. */
+            filePreviewSupported?: boolean;
         };
         /** @description workspaceId is returned only after completed registration. recovery_blocked means the registration may have reached its node: it keeps the original ownership until Java reads the node and completes it, or fails it and releases the directory. A node that cannot be read, no longer admits the actor or holds another registration's marker leaves it for administrator review, and a new browser draft does not release it. failed releases the directory if the registration reserved it. replayed=true identifies an existing operation returned by a repeated key or a query. */
         WebShellWorkspaceCreateOperation: {
@@ -6085,6 +6222,11 @@ export interface components {
         };
         WebShellWorkspaceGetRequest: {
             workspaceId: string;
+            /**
+             * @description Return a removed Workspace registration readable by this actor instead of 404.
+             * @default false
+             */
+            includeRemoved?: boolean;
         };
         WebShellWorkspaceGitHubCredentialSetRequest: {
             workspaceId: string;
@@ -6498,6 +6640,13 @@ export interface components {
         WebShellWorkspaceOperationRequest: {
             operationId: string;
         };
+        WebShellWorkspaceOrder: {
+            workspaceIds: string[];
+        };
+        WebShellWorkspaceOrderQueryRequest: Record<string, never>;
+        WebShellWorkspaceOrderSetRequest: {
+            workspaceIds: string[];
+        };
         WebShellWorkspacePage: {
             data: components["schemas"]["WebShellWorkspace"][];
             hasMore: boolean;
@@ -6537,6 +6686,8 @@ export interface components {
                 githubPrPreviewCache?: 1;
                 /** @description Supports the workspace-wide artifact query across bound Sessions. Missing or false means unsupported; current actor and Workspace read-grant checks still apply. */
                 workspaceArtifactLibrary?: boolean;
+                /** @description Supports per-actor Managed Workspace sidebar presentation order query and update endpoints. Missing or false means unsupported. */
+                workspaceOrder?: boolean;
             };
             /** @description Same authorized explicit default as default_workspace, including when outside this page; null if absent or not creatable. A non-null default is active and has canCreateSession=true. */
             defaultWorkspace: (components["schemas"]["WebShellWorkspace"] & {
@@ -6571,6 +6722,99 @@ export interface components {
          * @example services/api
          */
         WorkspaceRelativePath: string;
+        ImportId128: string;
+        ImportRev64: string;
+        ImportSha256: string;
+        /** Format: int64 */
+        ImportInt64: number;
+        /** Format: int64 */
+        ImportBytes: number;
+        /** @enum {string} */
+        ImportApproval: "default" | "auto-edit" | "yolo";
+        /** @constant */
+        ImportFmt: "qwen-chat-record-jsonl/1";
+        /** @constant */
+        ImportHot: "auto_compaction_cutoff";
+        /** @enum {string} */
+        ImportMode: "single_put" | "multipart";
+        /** @enum {string} */
+        ImportState: "pending" | "running" | "succeeded" | "failed" | "cancelled" | "expired";
+        /** @enum {string} */
+        ImportPhase: "awaiting_upload" | "queued" | "indexing" | "ingesting_public" | "ingesting_journal" | "finalizing" | "completed" | "failed" | "cancelled" | "expired";
+        WebShellSessionImportCreateRequest: {
+            requestId?: string;
+            idempotencyKey: components["schemas"]["ImportId128"];
+            agentId: components["schemas"]["ImportId128"];
+            agentRevision?: components["schemas"]["ImportRev64"];
+            title?: string;
+            workspace?: components["schemas"]["WebShellWorkspaceSelection"];
+            modelId?: string;
+            approvalMode?: components["schemas"]["ImportApproval"];
+            sourceFormat: components["schemas"]["ImportFmt"];
+            expectedBytes: components["schemas"]["ImportBytes"];
+            expectedSha256?: components["schemas"]["ImportSha256"];
+            hotContextMode?: components["schemas"]["ImportHot"];
+        };
+        WebShellSessionImportUploadUrlsRequest: {
+            requestId?: string;
+            importId: components["schemas"]["ImportId128"];
+            partNumbers: number[];
+        };
+        WebShellSessionImportStartPart: {
+            partNumber: number;
+            etag: string;
+        };
+        WebShellSessionImportStartRequest: {
+            requestId?: string;
+            importId: components["schemas"]["ImportId128"];
+            parts?: components["schemas"]["WebShellSessionImportStartPart"][];
+            sha256?: components["schemas"]["ImportSha256"];
+        };
+        WebShellSessionImportRequest: {
+            requestId?: string;
+            importId: components["schemas"]["ImportId128"];
+        };
+        WebShellSessionImportUploadUrl: {
+            partNumber: number;
+            /** Format: uri */
+            url: string;
+            /** @constant */
+            method: "PUT";
+            headers: {
+                [key: string]: string;
+            };
+            expiresAt: components["schemas"]["ImportInt64"];
+        };
+        WebShellSessionImportUploadPlan: {
+            mode: components["schemas"]["ImportMode"];
+            partSizeBytes: number;
+            partCount: number;
+            urls: components["schemas"]["WebShellSessionImportUploadUrl"][];
+        };
+        WebShellSessionImportProgress: {
+            processedBytes: components["schemas"]["ImportInt64"];
+            totalBytes: components["schemas"]["ImportInt64"];
+            importedTurns?: number;
+            totalTurns?: number;
+        };
+        WebShellSessionImport: {
+            importId: string;
+            state: components["schemas"]["ImportState"];
+            phase: components["schemas"]["ImportPhase"];
+            /** Format: uuid */
+            sessionId?: string;
+            expiresAt?: components["schemas"]["ImportInt64"];
+            upload?: components["schemas"]["WebShellSessionImportUploadPlan"];
+            progress?: components["schemas"]["WebShellSessionImportProgress"];
+            report?: {
+                [key: string]: unknown;
+            };
+            failureCode?: string;
+            failureMessage?: string;
+            diagnostics?: {
+                [key: string]: unknown;
+            }[];
+        };
     };
     responses: {
         /** @description Invalid request. */
@@ -7043,6 +7287,42 @@ export interface components {
             };
             content: {
                 "application/json": components["schemas"]["ManagedDiagnosticTurnTimingsPage"];
+            };
+        };
+        /** @description Resource or upload window has expired. */
+        Gone: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
+        /** @description Per-tenant concurrency or rate limit exceeded. */
+        TooManyRequests: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
+        /** @description Cloud-native JSONL Session import state. */
+        WsImportRes: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["WebShellSessionImport"];
+            };
+        };
+        /** @description Presigned upload URL plan for a Session import. */
+        WsImportPlanRes: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["WebShellSessionImportUploadPlan"];
             };
         };
     };
@@ -8134,6 +8414,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
         };
     };
@@ -10512,6 +10793,66 @@ export interface operations {
             413: components["responses"]["PayloadTooLarge"];
         };
     };
+    webShellQueryWorkspaceOrder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceOrderQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Normalized actor-scoped Managed Workspace presentation order. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceOrder"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellSetWorkspaceOrder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceOrderSetRequest"];
+            };
+        };
+        responses: {
+            /** @description Persisted normalized actor-scoped Managed Workspace presentation order. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceOrder"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description workspace_order_conflict when a concurrent removal of this actor's saved order raced the write so the retry could not persist it; nothing is persisted and the request can be retried. Concurrent saves do not conflict: the last completed save wins and returns 200. */
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
     webShellQueryWorkspaces: {
         parameters: {
             query?: never;
@@ -10836,6 +11177,120 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    createWebShellSessionImport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionImportCreateRequest"];
+            };
+        };
+        responses: {
+            200: components["responses"]["WsImportRes"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    refreshWebShellSessionImportUploadUrls: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionImportUploadUrlsRequest"];
+            };
+        };
+        responses: {
+            200: components["responses"]["WsImportPlanRes"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            410: components["responses"]["Gone"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    startWebShellSessionImport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionImportStartRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["WsImportRes"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            410: components["responses"]["Gone"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getWebShellSessionImport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionImportRequest"];
+            };
+        };
+        responses: {
+            200: components["responses"]["WsImportRes"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    cancelWebShellSessionImport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionImportRequest"];
+            };
+        };
+        responses: {
+            200: components["responses"]["WsImportRes"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
         };
     };
 }

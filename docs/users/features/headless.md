@@ -287,11 +287,14 @@ input message.
 A one-shot run does not end while work that it started is still going on. When such work ends after the model has answered, the model gets a notice and one more turn. In text output its reply is printed after the earlier ones; in JSON and stream-JSON output the last reply is the `result`.
 
 - **Background agents and workflows** are waited for until they are done.
-- **Background shell commands** are waited for until they exit, for at most 10 minutes each. Only time in which the run has nothing else to do counts: not while the model answers or uses a tool, while a background agent or workflow works, or while a scheduled task is still to come. A command that reaches the limit is stopped and stderr names it; the exit code does not change. The model is told to stop servers and watchers before it answers.
+- **Background shell commands** are waited for until they exit, for at most 10 minutes each. Only time in which the run has nothing else to do counts: not while the model answers or uses a tool, while a background agent or workflow works, or while a scheduled task is still to come. The model is told to stop servers and watchers before it answers.
+- **Monitors** are followed until their command exits or they reach their silence timeout or event limit, for at most 10 minutes each, counted in the same way. Each event gives the model another turn. If a monitor keeps printing, at least 10 seconds pass between such turns, and the next one gets all events of that time together. The model is told to stop a monitor as soon as it needs no more events.
 
-A command started while processing a `SessionStart` message keeps running for the prompt that follows, and the run waits for it after the model answers. If the prompt returns locally or the hook message fails, the run stops the remaining commands and reports their final status before the result.
+A command or monitor that reaches the 10 minutes is stopped, the model gets a notice and one more turn, and stderr names it. The exit code does not change.
 
-In JSON and stream-JSON output, each background agent and command has a `task_started` and a `task_notification` system message. A command that the model stops itself starts no further turn.
+A command or monitor started while processing a `SessionStart` message keeps running for the prompt that follows, and the run waits for it after the model answers. If the prompt returns locally or the hook message fails, the run stops the remaining ones and reports their final status before the result.
+
+In JSON and stream-JSON output, each background agent, command and monitor has a `task_started` and a `task_notification` system message, and each event of a monitor has a `task_notification` with the status `running`. A command or monitor that the model stops itself starts no further turn.
 
 To limit the whole run, use `--max-wall-time`. When the run is cancelled, reaches a limit or ends with a `structured_output` call, it stops its background work at once.
 
@@ -365,12 +368,23 @@ For complete details on all available configuration options, settings files, and
 
 ### Tool approval in one-shot runs
 
-A `qwen -p` run without `--input-format stream-json` has nobody to ask, so a call that needs approval is declined. Allow such calls with rules in [`permissions.allow`](../configuration/settings.md#permissions) or `--allowed-tools`.
+A `qwen -p` run without `--input-format stream-json` has nobody to ask, so a call that needs approval is declined and the run goes on. It starts in Ask Permissions (`default`), in which reading the workspace needs no approval. Allow other calls with rules in [`permissions.allow`](../configuration/settings.md#permissions) or `--allowed-tools`, or choose another mode with `--approval-mode` or [`tools.approvalMode`](../configuration/settings.md#tools):
+
+```bash
+# Runs the tests, and still declines other commands that change something
+qwen -p "Run the tests and explain the failures" --allowed-tools 'Shell(npm test)'
+
+# Lets the classifier decide about calls that need approval
+qwen -p "Summarize the open issues of this repository" --approval-mode auto
+```
+
+- **Shell commands** that only read inside the workspace, such as `git status` or `cat README.md`, run without a rule. Any other command needs one, such as `Shell(npm test)`. Commands for the [`monitor` tool](../../developers/tools/monitor.md), such as `tail -f app.log`, are decided in the same way. In Ask Permissions, a command that writes files also needs the rules `Edit` and `WriteFile`. In an untrusted folder, with `--safe-mode` and in the [tool execution sandbox](./sandbox.md), the model gets neither the shell tool nor the monitor tool unless a rule names it.
+- **File edits** need a rule in Ask Permissions and Auto.
 
 - **Subagents** start without a rule and always use the mode of the run, whatever their definition names. Each call of an in-process subagent is checked like a call of the main agent, while an external executor handles its own tool approvals. A definition with an external `executor`, `mcpServers` or `hooks` starts programs, so it needs a rule such as `Agent(name)`. Creating a Git worktree with `isolation: worktree` or launching in another worktree with `working_dir` also needs approval.
 - **Skills** load without a rule if they have neither `allowedTools` nor `hooks`. Others need a rule such as `Skill(name)`, and so do custom commands and MCP prompts that the model calls.
 - **Auto-Edit** approves file edits only. Web fetches and searches, reading files outside the workspace, scheduled tasks and messages to other agents need a rule, as in Ask Permissions.
-- In **Auto**, the classifier judges the calls that need a rule here, and in **YOLO** they are approved.
+- In **Auto**, the classifier judges the other calls that need a rule here, and in **YOLO** they are approved.
 
 ### Tool schemas in small context windows
 
@@ -395,6 +409,21 @@ establish compatibility with a provider's context limit.
 ## Safety in unattended runs
 
 Headless / CI runs combined with `--yolo` (or `--approval-mode=yolo`) auto-approve every tool call, including `shell`, `write`, and `edit`. **`--yolo` does not enable a sandbox** — those tools run at the host process's privilege level. When Qwen Code detects this combination with no sandbox configured, it prints a one-line warning to stderr at startup. Suppress the warning with `QWEN_CODE_SUPPRESS_YOLO_WARNING=1` once you've reviewed the trade-off.
+
+### What the repository can start
+
+Outside the Docker and Podman whole-CLI sandboxes, a `qwen -p` run, a piped prompt and stream-JSON input start what the repository brings along in every approval mode:
+
+- MCP servers from `.mcp.json` and `.qwen/settings.json`. Calls to their tools are decided like all others, so in Ask Permissions they need a rule such as `mcp__<server>` or the server's `trust` setting.
+- Hooks from `.qwen/settings.json`. A hook can also approve calls.
+
+Together with `tools.approvalMode`, which the repository's settings can also set, this means that a repository you cloned can run programs with your privileges on the first `qwen -p`. To prevent that:
+
+- **Enable [folder trust](../configuration/trusted-folders.md)**, which is off by default. In a folder that you have not trusted, the repository's settings and hooks are ignored and no MCP server starts.
+- Pass `--safe-mode` to ignore the repository's configuration, and your own hooks and MCP servers too, for one run.
+- Reject single items: `qwen mcp reject <name>` for a server, or the approval prompt of an interactive session for a server or the hooks. Whatever you rejected stays off in later runs, also after it changed, and the run names it on stderr. The decision counts for that folder only, not for another clone of the repository.
+
+Docker and Podman whole-CLI sandboxes use the existing project approval rules. In a container without a TTY, an unattended run lists project MCP servers skipped for lack of approval on stderr. Pipe the prompt into `qwen` to see this notice when launching from a terminal. When folder trust is enabled inside the sandbox, unattended project hooks also require trust in the target folder.
 
 ### Run-level budgets
 

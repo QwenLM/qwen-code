@@ -5,7 +5,7 @@
  */
 
 import { afterEach, expect, it, vi } from 'vitest';
-import { BackupScheduler } from './scheduler.js';
+import { BackupScheduler, isValidBackupInterval } from './scheduler.js';
 
 const job = {
   id: 'a',
@@ -242,4 +242,12 @@ it('keeps a valid job after an invalid same-id job and handles unknown run ids',
   badFirst.start();
   expect(badFirst.run('missing')).toBe('unknown');
   await badFirst.close();
+});
+
+it('validates positive integer intervals within Node timer bounds', () => {
+  expect(isValidBackupInterval(1)).toBe(true);
+  expect(isValidBackupInterval(35791)).toBe(true);
+  for (const invalid of [0, -1, 0.5, 35792, Number.NaN, Infinity]) {
+    expect(isValidBackupInterval(invalid)).toBe(false);
+  }
 });

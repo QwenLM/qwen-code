@@ -279,7 +279,7 @@ class ManagedDisabledSkillsAdmissionTest {
     }
 
     private List<String> wake(String session, String inputId) {
-        return in(() -> host.settings().bindWake(tenant, session, inputId, () -> {})).disabledSkills();
+        return in(() -> host.settings().bindWake(tenant, session, inputId, false, () -> {})).disabledSkills();
     }
 
     /** The list that the Harness gets for the Turn, or null. */
@@ -310,7 +310,7 @@ class ManagedDisabledSkillsAdmissionTest {
         var skills = new JdbcDisabledSkillsStore(jdbc, json, Clock.systemUTC(), registry, properties);
         return new Fixture(store, new JdbcTurnSettingsStore(
                 new JdbcShellEnvironmentStore(jdbc, json, Clock.systemUTC(), registry, properties),
-                new JdbcHostInstructionsStore(jdbc, json, Clock.systemUTC(), registry, properties), skills), service,
+                new JdbcHostInstructionsStore(jdbc, json, Clock.systemUTC(), registry, properties), skills, null), service,
                 new SessionDisabledSkillsService(service, skills, harness, new RequestDigests()));
     }
 

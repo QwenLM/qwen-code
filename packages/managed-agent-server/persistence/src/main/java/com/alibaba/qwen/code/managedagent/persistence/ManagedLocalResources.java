@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -17,7 +18,7 @@ import java.util.function.BiFunction;
 @Profile("managed-local")
 public class ManagedLocalResources {
     private static final String INVENTORY = """
-            SELECT b.binding_id, b.runtime_generation, b.workspace_id, w.display_name,
+            SELECT b.binding_id, b.runtime_generation, b.workspace_id, w.display_name, b.provisioner_kind,
                    b.binding_state, b.last_active_at, r.last_active_at AS session_activity,
                    s.session_id, s.title, b.provision_request_id,
                    CASE WHEN b.provisioner_kind = 'local-process' AND b.binding_state = 'READY'
@@ -35,14 +36,16 @@ public class ManagedLocalResources {
                        CASE WHEN b.isolation_class = 'session' THEN b.isolation_key END)
                  AND s.workspace_id = b.workspace_id AND s.session_kind = 'PUBLIC'
                  AND s.deleted_at IS NULL AND s.retired_at IS NULL
-                 AND (s.owner_only = 0 OR s.owner_actor_key = 'local-user')
+                 AND (s.owner_only = 0 OR s.owner_actor_key = ?)
             WHERE b.tenant_id = ? ORDER BY b.binding_id, s.session_id
             """;
 
     private final JdbcTemplate jdbc;
+    private final String actorId;
 
-    public ManagedLocalResources(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
+    public ManagedLocalResources(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc, ManagedAgentSettings settings) {
         this.jdbc = jdbc;
+        this.actorId = settings.localOperatorActorId();
     }
 
     public List<Map<String, Object>> inventory(String tenantId, BiFunction<String, String, Long> processLookup) {
@@ -63,6 +66,9 @@ public class ManagedLocalResources {
                     item.put("workspaceId", workspace);
                     item.put("workspaceName", name == null ? workspace : name);
                     item.put("state", "RELEASED".equals(rows.getString("binding_state")) ? "retired" : "unknown");
+                    if ("external-workspace".equals(rows.getString("provisioner_kind"))) {
+                        item.put("external", true);
+                    }
                     String handle = rows.getString("local_handle");
                     if (handle != null) {
                         Long pid = processLookup.apply(rows.getString("provision_request_id"), handle);
@@ -90,6 +96,6 @@ public class ManagedLocalResources {
                 }
             }
             return items;
-        }, tenantId);
+        }, actorId, tenantId);
     }
 }

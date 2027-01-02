@@ -59,6 +59,11 @@ import static com.alibaba.qwen.code.managedagent.persistence.SessionImportRows.w
 @Repository
 public class JdbcSessionImportStore implements SessionImportStore {
     private static final String TARGET_KIND = "SESSION_IMPORT";
+    private static final String DUE_IMPORT_PREDICATE = "operation_kind = 'SESSION_IMPORT'"
+            + " AND state IN ('PENDING', 'RUNNING')"
+            + " AND phase IN ('QUEUED', 'INDEXING', 'INGESTING_PUBLIC', 'INGESTING_JOURNAL', 'FINALIZING')"
+            + " AND (claim_until IS NULL OR claim_until <= ?)"
+            + " AND available_at <= ?";
     private static final Set<Phase> WORKER_PHASES = Set.of(
             Phase.INDEXING, Phase.INGESTING_PUBLIC, Phase.INGESTING_JOURNAL, Phase.FINALIZING);
 
@@ -67,6 +72,7 @@ public class JdbcSessionImportStore implements SessionImportStore {
     private final TransactionTemplate initiateTransactions;
     private final ObjectMapper json;
     private final SessionImportPublicBatchWriter batchWriter;
+    private final int maxAttempts;
 
     @Autowired
     public JdbcSessionImportStore(
@@ -93,6 +99,8 @@ public class JdbcSessionImportStore implements SessionImportStore {
         this.initiateTransactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.json = json;
         this.batchWriter = new SessionImportPublicBatchWriter(jdbc, transactionManager, json, objects, settings);
+        this.maxAttempts = settings == null || settings.getSessionImport() == null
+                ? 3 : Math.max(1, settings.getSessionImport().getMaxAttempts());
     }
 
     @Override
@@ -262,6 +270,9 @@ public class JdbcSessionImportStore implements SessionImportStore {
         }
 
         ContextBinding binding = spec.workspaceBinding();
+        if (binding != null) {
+            WorkspaceMigrationAdmission.requireOpen(jdbc, tenantId, binding.getStorageId());
+        }
         try {
             jdbc.update(
                     "INSERT INTO ma_session (tenant_id, session_id, agent_id, agent_revision,"
@@ -362,16 +373,20 @@ public class JdbcSessionImportStore implements SessionImportStore {
         return transactions.execute(status -> claimDueLocked(claimOwner, leaseDurationMs, limit));
     }
 
+    @Override
+    public boolean hasDueImports() {
+        long now = databaseNow();
+        return !jdbc.queryForList(
+                "SELECT 1 FROM ma_operation WHERE " + DUE_IMPORT_PREDICATE + " LIMIT 1",
+                Integer.class, now, now).isEmpty();
+    }
+
     private List<ClaimedImport> claimDueLocked(String claimOwner, long leaseDurationMs, int limit) {
         long now = databaseNow();
         String lockClause = JdbcLockClauses.isH2(jdbc) ? " FOR UPDATE" : " FOR UPDATE SKIP LOCKED";
         List<ImportRecord> due = jdbc.query(
                 "SELECT " + SELECT_COLUMNS + " FROM ma_operation"
-                        + " WHERE operation_kind = 'SESSION_IMPORT'"
-                        + " AND state IN ('PENDING', 'RUNNING')"
-                        + " AND phase IN ('QUEUED', 'INDEXING', 'INGESTING_PUBLIC', 'INGESTING_JOURNAL', 'FINALIZING')"
-                        + " AND (claim_until IS NULL OR claim_until <= ?)"
-                        + " AND available_at <= ?"
+                        + " WHERE " + DUE_IMPORT_PREDICATE
                         + " ORDER BY available_at ASC, gmt_create ASC LIMIT ?" + lockClause,
                 (rs, rowNum) -> mapRow(rs),
                 now, now, limit);
@@ -381,9 +396,26 @@ public class JdbcSessionImportStore implements SessionImportStore {
         long leaseUntil = now + leaseDurationMs;
         List<ClaimedImport> claimed = new ArrayList<>(due.size());
         for (ImportRecord row : due) {
+            byte[] opRef = operationRefBytes(row.tenantId(), row.importId());
+            if (row.attemptCount() >= maxAttempts) {
+                ObjectNode resultNode = parseObjectNode(json, row.resultJson());
+                resultNode.put("phase", Phase.FAILED.name());
+                resultNode.put("failureMessage", "Session import exhausted maximum worker attempts after lease expiry.");
+                int failed = jdbc.update(
+                        "UPDATE ma_operation SET state = 'FAILED', phase = 'FAILED', delivery_state = 'FAILED',"
+                                + " claim_owner = NULL, claim_until = NULL,"
+                                + " failure_status = 500, failure_code = 'import_attempts_exhausted',"
+                                + " result_json = ?, completed_at = ?, gmt_modified = ?"
+                                + " WHERE operation_ref = ? AND operation_kind = 'SESSION_IMPORT'"
+                                + " AND claim_generation = ?",
+                        writeJson(json, resultNode), now, now, opRef, row.claimGeneration());
+                if (failed == 1) {
+                    SessionImportRows.retireImportingSession(jdbc, row.tenantId(), row.sessionId(), row.importId(), now);
+                }
+                continue;
+            }
             long nextGeneration = row.claimGeneration() + 1;
             int nextAttempts = row.attemptCount() + 1;
-            byte[] opRef = operationRefBytes(row.tenantId(), row.importId());
             int updated = jdbc.update(
                     "UPDATE ma_operation SET state = 'RUNNING', delivery_state = 'LEASED',"
                             + " claim_owner = ?, claim_generation = ?, claim_until = ?,"
@@ -591,11 +623,18 @@ public class JdbcSessionImportStore implements SessionImportStore {
                             + " gmt_modified = ?"
                             + " WHERE operation_ref = ? AND operation_kind = 'SESSION_IMPORT'",
                     failureStatus, code, writeJson(json, resultNode), now, now, opRef);
-            retireImportingSession(tenantId, current.sessionId(), importId, now);
+            SessionImportRows.retireImportingSession(jdbc, tenantId, current.sessionId(), importId, now);
         }
 
         return findByIdInternal(tenantId, importId)
                 .orElseThrow(() -> new IllegalStateException("Failed Session import row is missing."));
+    }
+
+    @Override
+    public boolean releaseUndelivered(String tenantId, String importId, long claimGeneration) {
+        Boolean released = transactions.execute(status ->
+                SessionImportRows.releaseUndelivered(jdbc, tenantId, importId, claimGeneration));
+        return Boolean.TRUE.equals(released);
     }
 
     @Override
@@ -628,7 +667,7 @@ public class JdbcSessionImportStore implements SessionImportStore {
                         + " result_json = ?, completed_at = ?, gmt_modified = ?"
                         + " WHERE operation_ref = ? AND operation_kind = 'SESSION_IMPORT'",
                 writeJson(json, resultNode), now, now, operationRefBytes(tenantId, importId));
-        retireImportingSession(tenantId, current.sessionId(), importId, now);
+        SessionImportRows.retireImportingSession(jdbc, tenantId, current.sessionId(), importId, now);
 
         return findByIdInternal(tenantId, importId)
                 .orElseThrow(() -> new IllegalStateException("Cancelled Session import row is missing."));
@@ -698,29 +737,6 @@ public class JdbcSessionImportStore implements SessionImportStore {
         });
     }
 
-    private void retireImportingSession(String tenantId, @Nullable String sessionId,
-            String importId, long now) {
-        if (StringUtils.isBlank(sessionId)) {
-            return;
-        }
-        int retired = jdbc.update(
-                "UPDATE ma_session SET status = 'DELETED', deleted_at = ?, retired_at = ?,"
-                        + " retirement_operation_id = ?, retirement_generation = retirement_generation + 1,"
-                        + " gmt_modified = ?, version = version + 1"
-                        + " WHERE tenant_id = ? AND session_id = ? AND status = 'IMPORTING'",
-                now, now, importId, now, tenantId, sessionId);
-        if (retired == 0) {
-            return;
-        }
-        jdbc.update(
-                "UPDATE ma_session_head SET state = 'DELETED', writer_id = NULL, writer_lease_until = NULL,"
-                        + " writer_boot_epoch = NULL, lease_token_hash = NULL, latest_checkpoint_resource_id = NULL,"
-                        + " is_wake_pending = 0, wake_retry_at = 0, gmt_modified = ?"
-                        + " WHERE head_kind = 'MANAGED_SESSION' AND tenant_id = ? AND harness_session_id = ?",
-                now, tenantId, sessionId);
-        SessionResourceCollectionCollector.enqueue(jdbc, tenantId, sessionId, now);
-    }
-
     private ImportRecord lockOperationForUpdate(String tenantId, String importId) {
         List<ImportRecord> rows = jdbc.query(
                 "SELECT " + SELECT_COLUMNS + " FROM ma_operation"
@@ -749,6 +765,12 @@ public class JdbcSessionImportStore implements SessionImportStore {
                 || record.claimUntil() <= now) {
             throw claimSuperseded();
         }
+    }
+
+    @Override
+    public boolean verifyStorageOpenForAdmission(String tenantId, String storageId) {
+        WorkspaceMigrationAdmission.requireOpen(jdbc, tenantId, storageId);
+        return SessionImportRows.isSshStorage(jdbc, tenantId, storageId);
     }
 
     private long databaseNow() {

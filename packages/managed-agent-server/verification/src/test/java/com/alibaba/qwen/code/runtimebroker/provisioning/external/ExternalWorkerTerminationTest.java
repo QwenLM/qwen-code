@@ -413,7 +413,7 @@ class ExternalWorkerTerminationTest {
         }
     }
 
-    private static <T> T join(CompletionStage<T> stage) {
+    static <T> T join(CompletionStage<T> stage) {
         try {
             return stage.toCompletableFuture().join();
         } catch (CompletionException error) {
@@ -421,11 +421,11 @@ class ExternalWorkerTerminationTest {
         }
     }
 
-    private static RuntimeBrokerException refusal(CompletionStage<?> stage) {
+    static RuntimeBrokerException refusal(CompletionStage<?> stage) {
         return assertThrows(RuntimeBrokerException.class, () -> join(stage));
     }
 
-    private static DataSource h2() {
+    static DataSource h2() {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:external-termination-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
@@ -433,8 +433,8 @@ class ExternalWorkerTerminationTest {
     }
 
     /** One container per provision request; a container that is not RUNNING answers no Worker request. */
-    private static final class Provider implements ExternalRuntimeClient {
-        private final AtomicInteger provisions = new AtomicInteger();
+    static final class Provider implements ExternalRuntimeClient {
+        final AtomicInteger provisions = new AtomicInteger();
         private final AtomicInteger observes = new AtomicInteger();
         private final Map<String, Map<String, Object>> states = new ConcurrentHashMap<>();
         private Map<String, Object> storage;
@@ -494,23 +494,23 @@ class ExternalWorkerTerminationTest {
         }
     }
 
-    private static final class Fixture implements AutoCloseable {
+    static final class Fixture implements AutoCloseable {
         private static final List<String> HARNESSES = List.of("s1", "s2");
         private final RuntimeScope scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
                 WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
-        private final Provider provider = new Provider();
+        final Provider provider = new Provider();
         private final List<AutoCloseable> closing = new ArrayList<>();
-        private final ManagedSchemaJdbcTemplate jdbc;
-        private final JdbcRuntimeBindingRepository bindings;
+        final ManagedSchemaJdbcTemplate jdbc;
+        final JdbcRuntimeBindingRepository bindings;
         private final JdbcRuntimeSessionRepository sessions;
         private final JdbcToolExecutionRepository executions;
         private final JdbcWorkspaceExecutionStore ownership;
         private final ExternalStorageRegistrationStore registrations;
         private final WorkspaceRuntimeResolver resolver = mock(WorkspaceRuntimeResolver.class);
-        private final WorkspacePhysicalTransport worker = mock(WorkspacePhysicalTransport.class);
+        final WorkspacePhysicalTransport worker = mock(WorkspacePhysicalTransport.class);
         private ExternalWorkspaceProvisioner external;
 
-        private Fixture(DataSource source) {
+        Fixture(DataSource source) {
             ManagedSchema.initialize(source);
             jdbc = new ManagedSchemaJdbcTemplate(source);
             var manager = new DataSourceTransactionManager(source);
@@ -561,7 +561,7 @@ class ExternalWorkerTerminationTest {
                     provider.answer(call.getArgument(0), Map.of("state", "executing")));
         }
 
-        private RuntimeBrokerService broker(String owner) {
+        RuntimeBrokerService broker(String owner) {
             var external = new ExternalWorkspaceProvisioner(provider, registrations, "provider", Duration.ofSeconds(5),
                     worker, null, bindings);
             this.external = external;
@@ -574,7 +574,7 @@ class ExternalWorkerTerminationTest {
         }
 
         /** A call whose Worker was asked to run it and never answered. */
-        private ToolExecutionRecord running(RuntimeBindingRecord binding, String harness, String runtime) {
+        ToolExecutionRecord running(RuntimeBindingRecord binding, String harness, String runtime) {
             String digest = "sha256:" + "a".repeat(64);
             Map<String, Object> reference = Map.of("sessionId", runtime, "promptId", "turn", "callId", "call",
                     "argsDigest", digest, "dispatchMode", "deferred");
@@ -588,7 +588,7 @@ class ExternalWorkerTerminationTest {
             return executing;
         }
 
-        private Map<String, Object> owner() {
+        Map<String, Object> owner() {
             return jdbc.queryForMap("SELECT holder_id, binding_id, runtime_generation, runtime_session_id"
                     + " FROM ma_storage_owner");
         }

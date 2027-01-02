@@ -29,6 +29,14 @@ const mocks = createSidebarMocks({
   connection: { capabilities: undefined },
 });
 const { connection, workspace, active } = mocks;
+let mockLivePresence: {
+  state: 'starting' | 'connected';
+  coordinator?: { sessionId?: string; workspaceCwd?: string };
+} | null = null;
+
+vi.mock('../../live/live-presence', () => ({
+  useLivePresence: () => mockLivePresence,
+}));
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   DAEMON_APPROVAL_MODES,
@@ -71,6 +79,9 @@ const LIVE_WORKTREE = {
 let root: Root;
 let container: HTMLDivElement;
 
+const openSessions = vi.fn();
+const loadSession = vi.fn();
+
 function renderSidebar(): void {
   act(() => {
     root.render(
@@ -82,10 +93,11 @@ function renderSidebar(): void {
           onOpenDaemonStatus={() => {}}
           onOpenScheduledTasks={() => {}}
           onOpenGoals={() => {}}
-          onOpenSessions={() => {}}
+          canOpenSessionsOverview={true}
+          onOpenSessions={openSessions}
           onOpenSplitView={() => {}}
           onNewSession={() => false}
-          onLoadSession={vi.fn()}
+          onLoadSession={loadSession}
           onError={() => {}}
           sessionActions={{ inlineItems: ['delete'] }}
         />
@@ -129,6 +141,7 @@ beforeEach(() => {
   root = createRoot(container);
   connection.capabilities = undefined;
   workspace.capabilities = undefined;
+  mockLivePresence = null;
   active.sessions = [];
   active.data = active.sessions;
 });
@@ -137,6 +150,84 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   window.localStorage.clear();
+});
+
+describe('sidebar worktree sleep', () => {
+  const removed = {
+    ...LIVE_WORKTREE,
+    worktreeRemoved: { archiveKey: 'snapshot' },
+    canRestore: true,
+  };
+
+  beforeEach(() => {
+    openSessions.mockClear();
+    loadSession.mockClear();
+    connection.capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: ['session_worktree_restore_v1'],
+    };
+    active.sessions = [
+      makeSidebarSession('sleep', {
+        displayName: 'Sleeping',
+        worktree: removed,
+      }),
+    ];
+    active.data = active.sessions;
+  });
+
+  it('opens history in a normal row without a restore warning', async () => {
+    renderSidebar();
+    await flushSidebar();
+    const row = sessionRow('Sleeping');
+    expect(row.className).not.toContain('sessionRowTwoLine');
+    expect(row.textContent).not.toContain('Worktree: restore blocked');
+    expect(row.textContent).not.toContain('Worktree: restore status unknown');
+    await act(async () => click(row));
+    expect(loadSession).toHaveBeenCalledTimes(1);
+    expect(openSessions).not.toHaveBeenCalled();
+  });
+
+  it('hides restore warnings while live-starting', async () => {
+    active.sessions[0].worktree = { ...removed, canRestore: false };
+    mockLivePresence = {
+      state: 'starting',
+      coordinator: { sessionId: 'sleep', workspaceCwd: '/tmp/project' },
+    };
+    renderSidebar();
+    await flushSidebar();
+    expect(container.textContent).not.toContain('Worktree: restore blocked');
+    expect(container.textContent).not.toContain(
+      'Worktree: restore status unknown',
+    );
+  });
+
+  it.each([false, undefined])(
+    'shows the matching restore warning for canRestore=%s',
+    async (canRestore) => {
+      active.sessions[0].worktree = { ...removed, canRestore };
+      renderSidebar();
+      await flushSidebar();
+      const row = sessionRow('Sleeping');
+      expect(row.textContent).toContain(
+        canRestore === false ? 'restore blocked' : 'restore status unknown',
+      );
+    },
+  );
+
+  it.each([
+    { hasActivePrompt: true },
+    { hasRunningBackgroundTasks: true },
+    { isArchived: true },
+    { isWaitingForPermission: true },
+    { worktree: LIVE_WORKTREE },
+  ])('does not show a restore warning for %o', async (state) => {
+    active.sessions[0].worktree = { ...removed, canRestore: false };
+    Object.assign(active.sessions[0], state);
+    renderSidebar();
+    await flushSidebar();
+    expect(container.textContent).not.toContain('restore blocked');
+    expect(container.textContent).not.toContain('restore status unknown');
+  });
 });
 
 describe('session delete worktree lifecycle hint', () => {

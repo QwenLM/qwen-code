@@ -82,6 +82,7 @@ export const GLOBAL_ROOT_FILES = new Set([
 ]);
 
 export const GLOBAL_BUILD_SCRIPTS = new Set([
+  'scripts/build-qwen-next-bundle.mjs',
   'scripts/build.js',
   'scripts/build_package.js',
   'scripts/ci-build-cache.mjs',
