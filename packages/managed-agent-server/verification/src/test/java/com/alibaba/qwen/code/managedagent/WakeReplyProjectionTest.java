@@ -60,7 +60,7 @@ class WakeReplyProjectionTest {
         DataSource source = dataSource();
         jdbc = new ManagedSchemaJdbcTemplate(source);
         transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
-        store = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> { },
+        store = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {},
                 new JdbcManagedWorkspaceRegistry(jdbc), new ManagedAgentProperties(), new SdkHarnessRules());
         // Spring hands out this repository as a class proxy, whose own fields are all null.
         var records = new ProxyFactory(new JdbcManagedExtensionRecordStore(jdbc, store));

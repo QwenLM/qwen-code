@@ -111,7 +111,7 @@ class SessionExternalMessageOssTest {
         DataSourceTransactionManager manager = new DataSourceTransactionManager(counted);
         transactions = new TransactionTemplate(manager);
         resourceObjects = new JdbcSessionResourceObjects(jdbc, observedObjects, settings);
-        store = VerificationFixtures.managedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> { },
+        store = VerificationFixtures.managedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {},
                 new JdbcManagedWorkspaceRegistry(jdbc), new ManagedAgentProperties(), new SdkHarnessRules());
         records = new JdbcManagedExtensionRecordStore(jdbc, store);
         sessions = new JdbcManagedSessionStore(jdbc, records, null, null, null, null,
