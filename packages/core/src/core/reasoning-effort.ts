@@ -61,7 +61,7 @@ export function getGptReasoningCapabilities(model: string | undefined):
     (model ?? '').trim().replace(/:batch(?=:|$)/gi, ''),
   )
     .replace(/-\d{4}-\d{2}-\d{2}$/, '')
-    .replace(/^(gpt-5\.\d+)(?:\.\d+)+(?=-|$)/, '$1');
+    .replace(/^(gpt-\d+\.\d+)(?:\.\d+)+(?=-|$)/, '$1');
   switch (normalized) {
     case 'gpt-5':
     case 'gpt-5-mini':
@@ -141,6 +141,26 @@ export function getGptReasoningCapabilities(model: string | undefined):
     case 'gpt-6-astra':
       return {
         efforts: REASONING_EFFORT_TIERS,
+        defaultEffort: 'medium',
+        defaultEnabled: true,
+        thinkingMandatory: true,
+      };
+    // The published model pages for these GPT-6 / 6.1 / 6.2 variants do not
+    // confirm a `max` tier; keep their documented xhigh ceiling.
+    case 'gpt-6-luna':
+    case 'gpt-6-sol':
+    case 'gpt-6.1-terra':
+      return {
+        efforts: ['low', 'medium', 'high', 'xhigh'],
+        defaultEffort: 'medium',
+        defaultEnabled: true,
+        thinkingMandatory: false,
+      };
+    case 'gpt-6.1-sol':
+    case 'gpt-6.2-astra':
+    case 'gpt-6.2-sol':
+      return {
+        efforts: ['low', 'medium', 'high', 'xhigh'],
         defaultEffort: 'medium',
         defaultEnabled: true,
         thinkingMandatory: true,
