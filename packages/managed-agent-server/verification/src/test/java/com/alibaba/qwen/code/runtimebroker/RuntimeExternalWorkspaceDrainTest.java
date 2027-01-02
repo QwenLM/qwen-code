@@ -639,9 +639,11 @@ class RuntimeExternalWorkspaceDrainTest {
             var jdbc = fixture.jdbc;
             var binding = fixture.binding();
             var claim = fixture.authority;
+            var expected = new AtomicReference<RuntimeLifecycleAuthority>();
             fixture.onDetach = session -> {
                 var row = fixture.sessions.findById(fixture.scope, "runtime");
                 assertEquals(RuntimeSessionRecord.State.RELEASING, row.getState());
+                assertEquals(expected.get(), session.getScope().getLifecycleAuthority());
                 assertNotNull(session.getMountOperationId());
                 assertEquals(jdbc.queryForObject("SELECT mount_operation_id FROM ma_runtime_session", String.class),
                         session.getMountOperationId());
@@ -661,15 +663,61 @@ class RuntimeExternalWorkspaceDrainTest {
             fixture.claimLifecycle();
             java.util.function.Function<RuntimeLifecycleAuthority, CompletionStage<Boolean>> release = authority ->
                     fixture.service.releaseOriginal("harness", "runtime", binding.getBindingId(), binding.getGeneration(), authority);
+            expected.set(null);
             assertEquals("runtime_admission_closed", retryFailure(release.apply(null)));
-            assertEquals("runtime_admission_closed", retryFailure(release.apply(new RuntimeLifecycleAuthority(claim.operationId(), 2))));
+            var wrong = new RuntimeLifecycleAuthority(claim.operationId(), 2);
+            expected.set(wrong);
+            assertEquals("runtime_admission_closed", retryFailure(release.apply(wrong)));
             jdbc.update("UPDATE ma_session_head SET claim_lease_until = 1");
+            expected.set(claim);
             assertEquals("runtime_admission_closed", retryFailure(release.apply(claim)));
             assertNotNull(jdbc.queryForObject("SELECT execution_storage_id FROM ma_runtime_session", String.class));
             assertEquals(RuntimeSessionRecord.State.RELEASING, fixture.sessions.findById(fixture.scope, "runtime").getState());
             fixture.claimLifecycle();
+            expected.set(claim);
             assertTrue(release.apply(claim).toCompletableFuture().join());
             assertNull(jdbc.queryForObject("SELECT execution_storage_id FROM ma_runtime_session", String.class));
+            assertEquals(RuntimeSessionRecord.State.RELEASED, fixture.sessions.findById(fixture.scope, "runtime").getState());
+        }
+    }
+
+    @Test
+    void cachedValidAcquisitionClaimIsStrippedWhenReleaseAuthorityIsNull() throws Exception {
+        try (var fixture = new Fixture()) {
+            var binding = fixture.service.warm("harness").toCompletableFuture().join();
+            var current = fixture.authority;
+            try (var connection = fixture.source.getConnection()) {
+                com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences.beginHarnessLifecycle(
+                        connection, "tenant", "harness", current.operationId());
+            }
+            fixture.jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                            + " tenant_id, session_id, target_kind, target_id, request_digest, request_json, state, phase,"
+                            + " lifecycle_protocol_version, gmt_create, gmt_modified) VALUES (?, 'SESSION', 'harness', ?,"
+                            + " 'CLOSE', 'tenant', 'harness', 'SESSION', 'harness', 'digest', '{}', 'RUNNING', 'RUNNING', 1, 1, 1)",
+                    "d".repeat(64), current.operationId());
+            fixture.claimLifecycle();
+            fixture.service.acquirePinned("harness", "runtime", "bootstrap", current, null,
+                    binding.getBindingId(), binding.getGeneration()).toCompletableFuture().join();
+            fixture.onDetach = session -> {
+                assertNull(session.getScope().getLifecycleAuthority());
+                assertNotNull(session.getMountOperationId());
+                var row = fixture.sessions.findById(fixture.scope, "runtime");
+                fixture.ownership.release(fixture.context, new RuntimeSessionRecord(session, row.getBindingId(),
+                        row.getRuntimeGeneration(), row.getState(), row.getVersion(), row.getLastActiveAt()), binding, fixture.bindings);
+            };
+            var failure = retryError(fixture.service.releaseOriginal("harness", "runtime",
+                    binding.getBindingId(), binding.getGeneration(), null));
+            assertEquals("runtime_admission_closed", failure.getCode());
+            assertEquals(RuntimeSessionRecord.State.RELEASING, fixture.sessions.findById(fixture.scope, "runtime").getState());
+            fixture.onDetach = session -> {
+                assertEquals(current, session.getScope().getLifecycleAuthority());
+                assertNotNull(session.getMountOperationId());
+                var row = fixture.sessions.findById(fixture.scope, "runtime");
+                fixture.ownership.release(fixture.context, new RuntimeSessionRecord(session, row.getBindingId(),
+                        row.getRuntimeGeneration(), row.getState(), row.getVersion(), row.getLastActiveAt()), binding, fixture.bindings);
+            };
+            assertTrue(fixture.service.releaseOriginal("harness", "runtime",
+                    binding.getBindingId(), binding.getGeneration(), current).toCompletableFuture().join());
             assertEquals(RuntimeSessionRecord.State.RELEASED, fixture.sessions.findById(fixture.scope, "runtime").getState());
         }
     }

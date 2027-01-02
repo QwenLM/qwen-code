@@ -726,10 +726,10 @@ final class RuntimeDrainCoordinator {
                             }
                             // Absence cannot confirm a Session release. Persist the
                             // original worker's stop receipt before releasing its rows.
-                            return stopAcknowledgedRuntime(renewal.requireDrainClaim(), renewal, authority)
+                            return stopAcknowledgedRuntime(renewal.requireDrainClaim(), renewal, null)
                                     .thenAccept(receipt -> {
-                                        renewal.persistDrainReceipt(receipt, authority);
-                                        renewal.releaseStoppedSession(record, authority);
+                                        renewal.persistDrainReceipt(receipt, null);
+                                        renewal.releaseStoppedSession(record, null);
                                     });
                         }
                         if (observation == null || observation.getOutcome() != RuntimeObservation.Outcome.READY
