@@ -236,10 +236,17 @@ export function getExecShellReadKey(
   for (const { callId, token } of replacements) {
     if (callId) normalizedOutput = normalizedOutput.replaceAll(callId, token);
   }
-  return getToolCallRepeatKey(ToolNames.EXEC, {
-    reads: reads.map((entry) => entry.key),
+  // Keep dispatch order, but never let a nested result change command identity.
+  const nested = reads.map(({ key }) => key.split(':'));
+  const readsKey = getToolCallRepeatKey(
+    ToolNames.EXEC,
+    nested.map(([command]) => command),
+  );
+  const outputKey = getToolCallRepeatKey(ToolNames.EXEC, {
+    results: nested.map(([, result]) => result),
     output: normalizedOutput,
   });
+  return `${readsKey}:${outputKey}`;
 }
 
 export function isToolOutputTruncated(parts: Part[]): boolean {
