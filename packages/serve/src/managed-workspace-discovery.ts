@@ -155,7 +155,8 @@ async function countContext(base: Directory, check: () => void) {
     check();
     if ((await optionalStat(path.join(base.dir, name)))?.isFile()) count++;
   }
-  if (await optionalStat(path.join(base.dir, '.git'))) {
+  const git = await optionalStat(path.join(base.dir, '.git'));
+  if (git?.isDirectory() || git?.isFile()) {
     await descend(base, QWEN_DIR, async (config) => {
       check();
       if (

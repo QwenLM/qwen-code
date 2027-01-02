@@ -154,6 +154,23 @@ describe('LOCAL workspace discovery', () => {
     expect(await discover()).toEqual(empty);
   });
 
+  it('counts the local slot in a worktree with a .git file', async () => {
+    await write('.git', 'gitdir: ../repo/.git/worktrees/project\n');
+    await write('.qwen/QWEN.local.md');
+    expect(await discover()).toEqual({ ...empty, contextFiles: 1 });
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'ignores a symlinked .git marker when counting the local slot',
+    async () => {
+      await write('../repo/.git/HEAD');
+      await fs.symlink('../repo/.git', path.join(cwd, '.git'), 'dir');
+      await write('.qwen/QWEN.local.md');
+      await write('AGENTS.md');
+      expect(await discover()).toEqual({ ...empty, contextFiles: 1 });
+    },
+  );
+
   it('refuses the local context slot through a symlinked config directory', async () => {
     const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-outside-'));
     try {
@@ -205,8 +222,8 @@ describe('LOCAL workspace discovery', () => {
     });
   });
 
-  it('does not publish counts after the scan deadline', async () => {
-    await write('.qwen/rules/a.md');
+  it('stops descending into rules when the scan deadline expires', async () => {
+    await write('.qwen/rules/sub/a.md');
     const opendir = fs.opendir;
     const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
     vi.spyOn(fs, 'opendir').mockImplementation(async (dir, options) => {
@@ -214,11 +231,28 @@ describe('LOCAL workspace discovery', () => {
       return opendir(dir, options);
     });
     expect(await discover()).not.toHaveProperty('rules');
+    expect(fs.opendir).toHaveBeenCalledOnce();
   });
 
-  it('omits a metric that exceeds the entry ceiling', async () => {
+  it('omits a count if the final file check finishes past the deadline', async () => {
+    await write('.git/HEAD');
+    await write('.qwen/QWEN.local.md');
+    const lstat = fs.lstat;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+    vi.spyOn(fs, 'lstat').mockImplementation(async (file, options) => {
+      if (path.basename(String(file)) === 'QWEN.local.md')
+        clock.mockReturnValue(2001);
+      return lstat(file, options);
+    });
+    expect(await discover()).not.toHaveProperty('contextFiles');
+  });
+
+  it('applies the entry ceiling independently to each metric', async () => {
     await write('.qwen/rules/ceiling-marker.md');
+    await write('.qwen/skills/one/SKILL.md', manifest('one'));
+    await write('AGENTS.md');
     const opendir = fs.opendir;
+    let ruleCount = 4096;
     vi.spyOn(fs, 'opendir').mockImplementation((async (
       dir: Parameters<typeof opendir>[0],
       options: Parameters<typeof opendir>[1],
@@ -228,7 +262,7 @@ describe('LOCAL workspace discovery', () => {
       for await (const entry of handle) entries.push(entry);
       if (entries.some((entry) => String(entry.name).startsWith('ceiling-'))) {
         return (async function* () {
-          for (let index = 0; index < 4097; index++)
+          for (let index = 0; index < ruleCount; index++)
             yield {
               name: `ceiling-${index}.md`,
               isFile: () => true,
@@ -240,7 +274,14 @@ describe('LOCAL workspace discovery', () => {
         yield* entries;
       })();
     }) as unknown as typeof fs.opendir);
-    expect(await discover()).not.toHaveProperty('rules');
+    const siblings = {
+      protocolVersion: 1,
+      discoveredSkills: 1,
+      contextFiles: 1,
+    };
+    expect(await discover()).toEqual({ ...siblings, rules: 4096 });
+    ruleCount++;
+    expect(await discover()).toEqual(siblings);
   });
 
   it('omits failed context stat without discarding other counts', async () => {
