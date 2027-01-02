@@ -62,6 +62,7 @@ function fixture(
           return events.length;
         },
         sessionHeader: { sessionKey: { sessionId: 'session-1' } },
+        settlePendingAppend: async () => undefined,
         readCommittedEvents: async ({
           afterSequence,
           limit,
@@ -425,6 +426,32 @@ describe('startHostedEventIngest', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('reports a block after a commit that landed without an answer', async () => {
+    const { session, events, requests, start } = fixture(2, [
+      async () => {
+        throw new ManagedSessionStoreHttpError(
+          409,
+          'managed_event_ingest_end_refused',
+          'The end marker does not follow the committed journal.',
+          false,
+          { reason: 'journal_behind', committedSequence: 3 },
+        );
+      },
+    ]);
+    session.managed.authority.settlePendingAppend = async () => {
+      events.push(delta(3));
+    };
+    session.active = undefined;
+    session.blocked = true;
+    start(0);
+
+    await vi.waitFor(() => expect(session.streams.size).toBe(0));
+    expect(requests.at(-1)).toMatchObject({
+      throughSequence: 3,
+      end: 'recovery_blocked',
+    });
   });
 
   it('drains multiple batches before sending the parked marker', async () => {
