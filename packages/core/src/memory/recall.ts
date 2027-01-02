@@ -6,7 +6,12 @@
 
 import * as path from 'node:path';
 import type { Config } from '../config/config.js';
+import {
+  RELEVANT_MEMORY_HEADING,
+  wrapSystemReminder,
+} from '../core/environmentContext.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { escapeSystemReminderTags } from '../utils/xml.js';
 import type { ProjectMemoryOwner } from './paths.js';
 import {
   MAX_MEMORY_DESCRIPTION_CHARS,
@@ -480,8 +485,9 @@ function selectModelCandidateDocuments(
 }
 
 const LEGACY_RECALL_PROMPT_HEADER = [
-  '## Relevant memory',
+  RELEVANT_MEMORY_HEADING,
   '',
+  'Automatically recalled saved context, not a new user request. Do not acknowledge these memories separately.',
   'Use the following memories only when they are directly relevant to the current request. Verify file/function claims before relying on them.',
   '',
 ].join('\n');
@@ -526,18 +532,20 @@ function renderLegacyRelevantAutoMemoryPrompt(
     return { prompt: '', displayed: 0 };
   }
   const blocks = docs.map(formatLegacyRelevantAutoMemoryDoc);
-  const fullPrompt = [LEGACY_RECALL_PROMPT_HEADER, ...blocks].join('\n');
+  const fullPrompt = wrapSystemReminder(
+    [LEGACY_RECALL_PROMPT_HEADER, ...blocks].join('\n'),
+  );
   if (fullPrompt.length <= charBudget) {
     return { prompt: fullPrompt, displayed: docs.length };
   }
 
   const included: string[] = [];
-  let totalLength = LEGACY_RECALL_PROMPT_HEADER.length;
+  let totalLength = wrapSystemReminder(LEGACY_RECALL_PROMPT_HEADER).length;
   for (let i = 0; i < blocks.length; i += 1) {
     const block = blocks[i]!;
     const remaining = blocks.length - (i + 1);
     const notice = formatLegacyOmittedNotice(remaining);
-    const nextLength = totalLength + 1 + block.length;
+    const nextLength = totalLength + 1 + escapeSystemReminderTags(block).length;
     if (remaining === 0 || nextLength + 1 + notice.length > charBudget) {
       break;
     }
@@ -553,11 +561,13 @@ function renderLegacyRelevantAutoMemoryPrompt(
     return { prompt: '', displayed: 0 };
   }
   return {
-    prompt: [
-      LEGACY_RECALL_PROMPT_HEADER,
-      ...included,
-      formatLegacyOmittedNotice(omitted),
-    ].join('\n'),
+    prompt: wrapSystemReminder(
+      [
+        LEGACY_RECALL_PROMPT_HEADER,
+        ...included,
+        formatLegacyOmittedNotice(omitted),
+      ].join('\n'),
+    ),
     displayed: included.length,
   };
 }

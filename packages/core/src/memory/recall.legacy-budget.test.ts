@@ -113,7 +113,7 @@ describe('buildLegacyRelevantAutoMemoryPrompt description and prompt budgets', (
     expect(prompt).toContain('### Feedback Doc 1 ');
     expect(prompt).not.toContain('### Feedback Doc 12 ');
     expect(prompt).toMatch(
-      /> NOTE: \d+ additional relevant memor(?:y|ies) omitted for prompt budget\.$/,
+      /> NOTE: \d+ additional relevant memor(?:y|ies) omitted for prompt budget\.\n<\/system-reminder>$/,
     );
   });
 
