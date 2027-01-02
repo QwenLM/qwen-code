@@ -115,7 +115,7 @@
 - 严格递归 JSON 重复键扫描：`9,728` 个对象，`0` 重复键。
 - `node scripts/check-contract-version.js`（`1.199.0` → `1.199.1`）：通过。
 - 路径与路由面零漂移：`239` 路径 / `265` 操作与 `HEAD` 完全一致，`managed-surface.txt` 未改动（`0` 漂移），其余 `479` 个 schema 与 `HEAD` 深度相等。
-- 等价性矩阵 `129` 例（覆盖 8 操作 × 双定位器与边界的 `22` 正例、覆盖双/半定位器、缺必填、跨操作混字段、未知属性、正则与码点上限的 `95` 负例，以及 `12` 个 `Object.prototype` 名字）：在**服务端自身的校验器**上实测——`networknt` 2.0.0、Draft 2020-12、以 `classpath:` 加载并用生产同款 `FAIL_ON_READING_DUP_TREE_KEY` 解析——两种写法 **0 分歧**。AJV 8.20.0 恰在这 `12` 个原型名上与之一致性不同（AJV 接受、服务端拒绝），因为其 `unevaluatedProperties` 会读原型链；另有 `2` 个埋在其它族里的同类用例因两版都拒绝而一致。
+- 等价性矩阵 `129` 例（覆盖 8 操作 × 双定位器及边界最大值的 `25` 个正例、覆盖双/半定位器、缺必填、跨操作混字段、未知属性、正则与码点上限的 `92` 个负例，以及 `12` 个 `Object.prototype` 名字）：在**服务端自身的校验器**上实测——`networknt` 2.0.0、Draft 2020-12、以 `classpath:` 加载并用生产同款 `FAIL_ON_READING_DUP_TREE_KEY` 解析——两种写法 **0 分歧**。AJV 8.20.0 恰在这 `12` 个原型名上与之一致性不同（AJV 接受、服务端拒绝），因为其 `unevaluatedProperties` 会读原型链。
 - `@redocly/openapi-core`：前后均为 `248` 条既有诊断（`0` 新增诊断）。
 - TypeScript 严格模式程序化校验：`0` 诊断，`OldMutate ↔ NewMutate ↔ WebShell ControlRequest` 双向可赋值。
 - `node scripts/check-contract-layout.js`（`1,026,946` 字节，`0` 字节差异）与 `node --test scripts/tests/check-contract-layout.test.mjs`（`11/11` 通过）。
