@@ -51,6 +51,7 @@ import {
 } from './worker-worktree-client';
 import {
   useWorkerWorkspaceMessages,
+  worktreeFailureMessage,
   type WorkerWorkspaceMessages,
 } from './worker-workspace-messages';
 
@@ -96,10 +97,13 @@ function formatCreateError(
       return copy.worktreeInvalidRef;
     case 'worktree_busy':
       return copy.worktreeBusy;
-    case 'personal_worker_offline':
-      return copy.worktreeWorkerOffline;
     default:
-      return failure.message || copy.worktreeCreateFailed;
+      return worktreeFailureMessage(
+        copy,
+        failure.code,
+        failure.message,
+        copy.worktreeCreateFailed,
+      );
   }
 }
 
@@ -209,11 +213,9 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
         if (controller.signal.aborted) return;
         setInspectResult(result);
         setBaseRef(result.currentBranch ?? 'HEAD');
-        const alternativeBranch =
-          result.branches.find((item) => item !== result.currentBranch) ??
-          result.branches[0] ??
-          '';
-        setSelectedExistingBranch(alternativeBranch);
+        setSelectedExistingBranch(
+          result.branches.find((item) => item !== result.currentBranch) ?? '',
+        );
         if (
           result.isGitRepo &&
           !result.canCreate &&
@@ -237,22 +239,14 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
           setUnsupported(true);
           return;
         }
-        if (
-          isWorkerGatewayClientError(failure) &&
-          failure.status === 409 &&
-          failure.code === 'worktree_parent_outside_allowed_roots'
-        ) {
-          const details = extractWorktreeErrorDetails(failure.details);
-          setParentOutsideRoots({
-            parentDir: details.parentDir,
-            hint: details.hint,
-            suggestedParents: details.suggestedParents ?? [],
-          });
-          return;
-        }
         setInspectError(
           isWorkerGatewayClientError(failure)
-            ? failure.message || copyRef.current.worktreeInspectFailed
+            ? worktreeFailureMessage(
+                copyRef.current,
+                failure.code,
+                failure.message,
+                copyRef.current.worktreeInspectFailed,
+              )
             : copyRef.current.worktreeInspectFailed,
         );
       },
@@ -266,6 +260,9 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
   const activeBranch = existingBranch
     ? selectedExistingBranch.trim()
     : branchName.trim();
+  const availableExistingBranches = (inspectResult?.branches ?? []).filter(
+    (branch) => branch !== inspectResult?.currentBranch,
+  );
   const trimmedBaseRef = baseRef.trim();
   const trimmedDisplayName = displayName.trim();
 
@@ -324,7 +321,7 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
       isValidWorktreeBranchName(activeBranch) &&
       !baseRefSyntaxInvalid &&
       !displayNameInvalid &&
-      (!existingBranch || (inspectResult?.branches.length ?? 0) > 0),
+      (!existingBranch || selectedExistingBranch.length > 0),
   );
 
   async function handleSubmit(event: React.FormEvent) {
@@ -541,41 +538,51 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
             {parentOutsideRoots && (
               <Alert variant="destructive">
                 <AlertTriangleIcon aria-hidden="true" />
-                <AlertTitle>{copy.worktreeParentOutsideRootsTitle}</AlertTitle>
+                <AlertTitle>
+                  {parentOutsideRoots.hint
+                    ? copy.worktreeParentOutsideRootsTitle
+                    : copy.worktreeParentNotEligibleTitle}
+                </AlertTitle>
                 <AlertDescription className="grid gap-2">
                   <p>
-                    {copy.worktreeParentOutsideRootsBody(
-                      parentOutsideRoots.parentDir,
-                    )}
+                    {parentOutsideRoots.hint
+                      ? copy.worktreeParentOutsideRootsBody(
+                          parentOutsideRoots.parentDir,
+                        )
+                      : copy.worktreeParentNotEligibleBody}
                   </p>
-                  <pre
-                    dir="ltr"
-                    tabIndex={0}
-                    className="max-w-full overflow-x-auto rounded border bg-background px-2.5 py-1.5 font-mono text-xs text-foreground"
-                  >
-                    {addRootCommand}
-                  </pre>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        void writeClipboardText(addRootCommand).then(
-                          () => setCommandCopied(true),
-                          () => setCommandCopied(false),
-                        );
-                      }}
+                  {parentOutsideRoots.hint && (
+                    <pre
+                      dir="ltr"
+                      tabIndex={0}
+                      className="max-w-full overflow-x-auto rounded border bg-background px-2.5 py-1.5 font-mono text-xs text-foreground"
                     >
-                      {commandCopied ? (
-                        <CheckIcon className="size-3.5" aria-hidden="true" />
-                      ) : (
-                        <CopyIcon className="size-3.5" aria-hidden="true" />
-                      )}
-                      {commandCopied
-                        ? copy.worktreeCommandCopied
-                        : copy.worktreeCopyCommand}
-                    </Button>
+                      {addRootCommand}
+                    </pre>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {parentOutsideRoots.hint && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          void writeClipboardText(addRootCommand).then(
+                            () => setCommandCopied(true),
+                            () => setCommandCopied(false),
+                          );
+                        }}
+                      >
+                        {commandCopied ? (
+                          <CheckIcon className="size-3.5" aria-hidden="true" />
+                        ) : (
+                          <CopyIcon className="size-3.5" aria-hidden="true" />
+                        )}
+                        {commandCopied
+                          ? copy.worktreeCommandCopied
+                          : copy.worktreeCopyCommand}
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       variant="outline"
@@ -680,7 +687,7 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
                     <Label htmlFor={existingBranchId}>
                       {copy.worktreeExistingBranchLabel}
                     </Label>
-                    {inspectResult.branches.length > 0 ? (
+                    {availableExistingBranches.length > 0 ? (
                       <select
                         id={existingBranchId}
                         dir="ltr"
@@ -693,7 +700,7 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
                         }}
                         className="h-9 w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1 font-mono text-sm transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30"
                       >
-                        {inspectResult.branches.map((branch) => (
+                        {availableExistingBranches.map((branch) => (
                           <option key={branch} value={branch}>
                             {branch}
                           </option>

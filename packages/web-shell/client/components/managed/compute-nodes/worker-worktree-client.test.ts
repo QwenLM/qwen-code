@@ -14,7 +14,10 @@ import {
   isValidWorktreeBaseRef,
   isValidWorktreeBranchName,
 } from './worker-worktree-client';
-import { getWorkerWorkspaceMessages } from './worker-workspace-messages';
+import {
+  getWorkerWorkspaceMessages,
+  worktreeFailureMessage,
+} from './worker-workspace-messages';
 
 describe('worker-worktree-client & gateway worktree API', () => {
   const workspaceId = 'pw_0123456789abcdef';
@@ -330,6 +333,24 @@ describe('worker-worktree-client & gateway worktree API', () => {
       );
       expect(msg.worktreeUnsupported.length).toBeGreaterThan(0);
       expect(msg.removeWorktreeTitle.length).toBeGreaterThan(0);
+      for (const text of [
+        msg.worktreeRequestTimedOut,
+        msg.worktreeRequestFailed,
+        msg.workspaceChanged,
+        msg.worktreeOperationInProgress,
+        msg.worktreeParentNotEligibleTitle,
+        msg.worktreeParentNotEligibleBody,
+      ])
+        expect(text.length).toBeGreaterThan(0);
+      expect(
+        worktreeFailureMessage(msg, 'personal_worker_offline', 'offline', 'F'),
+      ).not.toBe('offline');
+      expect(
+        worktreeFailureMessage(msg, 'worker_gateway_timeout', 'timeout', 'F'),
+      ).not.toBe('timeout');
+      expect(
+        worktreeFailureMessage(msg, 'unknown_code', 'server text', 'F'),
+      ).toBe('server text');
       const counts = msg.removeWorktreeCountsSummary(2, 1, 3, 4);
       for (const n of ['1', '2', '3', '4']) expect(counts).toContain(n);
       expect(msg.removeWorktreeScanIncomplete).not.toBe(

@@ -211,6 +211,38 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
     expect(createWorktree.mock.calls[0]?.[1]).not.toHaveProperty('baseRef');
   });
 
+  it('does not preselect or submit the source checkout branch as an existing branch', async () => {
+    const inspectWorktree = vi
+      .fn()
+      .mockResolvedValue(makeInspect({ branches: ['main'] }));
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerWorktreeCreateDialog
+            open
+            workspaceId="pw_0123456789abcdef"
+            label="qwen-code"
+            inspectWorktree={inspectWorktree}
+            createWorktree={vi.fn()}
+            onCreated={vi.fn()}
+            onOpenChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    await act(async () => {
+      buttonByText('Existing branch')!.click();
+    });
+
+    expect(dialog().querySelector('select')).toBeNull();
+    expect(dialog().textContent).toContain(
+      'No local branches found to check out.',
+    );
+    expect(buttonByText('Create worktree')!.disabled).toBe(true);
+  });
+
   it('shows D1 CLI guidance and disables submit on inspect 200 worktree_parent_outside_allowed_roots, enabling when a suggested parent is selected', async () => {
     const inspectWorktree = vi.fn().mockResolvedValue(
       makeInspect({
@@ -286,6 +318,46 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
       }),
       expect.any(AbortSignal),
     );
+  });
+
+  it('explains an ineligible parent that is inside a repository without suggesting a useless roots command', async () => {
+    const inspectWorktree = vi.fn().mockResolvedValue(
+      makeInspect({
+        defaultTargetParent: null,
+        canCreate: false,
+        createBlocker: 'worktree_parent_outside_allowed_roots',
+        parentDir: '/home/u/git',
+        suggestedParents: [],
+      }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerWorktreeCreateDialog
+            open
+            workspaceId="pw_0123456789abcdef"
+            label="qwen-code"
+            inspectWorktree={inspectWorktree}
+            createWorktree={vi.fn()}
+            onCreated={vi.fn()}
+            onOpenChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(dialog().textContent).toContain(
+      'Parent directory cannot host a worktree',
+    );
+    expect(dialog().textContent).toContain('inside a Git repository');
+    expect(dialog().querySelector('pre')).toBeNull();
+    expect(
+      Array.from(dialog().querySelectorAll('button')).some((button) =>
+        button.textContent?.includes('Copy command'),
+      ),
+    ).toBe(false);
+    expect(buttonByText('Create worktree')!.disabled).toBe(true);
   });
 
   it('shows D1 CLI guidance and disables submit on HTTP 409 worktree_parent_outside_allowed_roots from create', async () => {
@@ -507,22 +579,20 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
     },
   );
 
-  it('shows D1 CLI guidance on HTTP 409 from inspect and restores focus on close', async () => {
+  it('localizes an inspect failure and restores focus on close', async () => {
     const trigger = document.createElement('button');
     trigger.textContent = 'Open menu';
     document.body.appendChild(trigger);
     const returnFocusRef = { current: trigger };
-    const inspectWorktree = vi.fn().mockRejectedValue(
-      new WorkerGatewayClientError(
-        409,
-        'worktree_parent_outside_allowed_roots',
-        'outside roots',
-        {
-          parentDir: '/srv/forbidden',
-          hint: 'qwen worker roots add "/srv/forbidden"',
-        },
-      ),
-    );
+    const inspectWorktree = vi
+      .fn()
+      .mockRejectedValue(
+        new WorkerGatewayClientError(
+          503,
+          'personal_worker_offline',
+          'Personal worker device is currently offline.',
+        ),
+      );
     let open = true;
     const render = async () => {
       await act(async () => {
@@ -547,8 +617,8 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
     };
     try {
       await render();
-      expect(dialog().querySelector('pre')?.textContent).toBe(
-        'qwen worker roots add "/srv/forbidden"',
+      expect(dialog().textContent).toContain(
+        'The remote Worker node is offline.',
       );
       expect(buttonByText('Create worktree')!.disabled).toBe(true);
 

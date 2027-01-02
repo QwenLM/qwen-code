@@ -307,7 +307,7 @@ Following `packages/web-shell/AGENTS.md` (Simplicity First, hover-free touch rea
 - Only literal `workspaceUnbound: true` confirms retirement. Only `worktreeRemoved: true` without `alreadyRemoved` confirms disk deletion. Absence (including legacy dual flags) is not deletion. Keep ordinary unbinding separate.
 - On create failure, `workspaceBound: true` refreshes the catalog and prevents recreation. Otherwise show `compensation` cleaned/failed independently of the error code, including `java_workspace_materialization_failed`.
 - Capture the exact valid branch at confirmation only with `supportsExpectedBranch: true`. Recheck before submitting; a changed snapshot, detached HEAD, capability loss, 409 branch change or 501 unsupported response clears consent. Never substitute a refreshed name for `expectedBranch`. Directory-only cleanup omits all branch fields. Serve now reports `workspaceBound: true` on capability sync failure after Java confirmation; never infer it from a generic failure.
-- Validate menu → creation → cleanup in Chromium with mocked routes, including narrow layouts. This does not establish live Worker behavior. No backend changes in B2.
+- Validate menu → creation → cleanup in Chromium with mocked routes, including the removal dialog at narrow widths. This does not establish live Worker behavior. No backend changes in B2.
 
 ## 6. Implementation Slice Breakdown & Detailed Slice 1 Plan
 

@@ -702,6 +702,7 @@ describe('PersonalWorkerWorktreeRemoveDialog', () => {
     const preflightRemoveWorktree = vi.fn().mockResolvedValue(
       makePreflight({
         alreadyRemoved: true,
+        scanComplete: false,
       }),
     );
     const removeWorktree = vi
@@ -738,6 +739,7 @@ describe('PersonalWorkerWorktreeRemoveDialog', () => {
     expect(dialog().textContent).toContain(
       'The remote worktree directory is already gone',
     );
+    expect(dialog().textContent).not.toContain('Scan incomplete');
     expect(checkboxByLabel('Also delete local branch')).toBeUndefined();
 
     await act(async () => {

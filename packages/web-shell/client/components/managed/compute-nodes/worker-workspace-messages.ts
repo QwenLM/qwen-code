@@ -103,6 +103,8 @@ export interface WorkerWorkspaceMessages {
   readonly worktreeNotGitRepo: string;
   readonly worktreeUnsupported: string;
   readonly worktreeParentOutsideRootsTitle: string;
+  readonly worktreeParentNotEligibleTitle: string;
+  readonly worktreeParentNotEligibleBody: string;
   readonly worktreeParentOutsideRootsBody: (
     parentDir: string | undefined,
   ) => string;
@@ -119,6 +121,10 @@ export interface WorkerWorkspaceMessages {
   readonly worktreeInvalidRef: string;
   readonly worktreeBusy: string;
   readonly worktreeWorkerOffline: string;
+  readonly worktreeRequestTimedOut: string;
+  readonly worktreeRequestFailed: string;
+  readonly workspaceChanged: string;
+  readonly worktreeOperationInProgress: string;
   readonly worktreeRegistrationRollbackCleaned: string;
   readonly worktreeRegistrationRollbackFailed: string;
   readonly removeWorktreeTitle: string;
@@ -155,6 +161,8 @@ export interface WorkerWorkspaceMessages {
   readonly removeWorktreeClose: string;
   readonly removeWorktreeBranchKeptTitle: string;
   readonly removeWorktreeBranchNotMerged: (branch: string) => string;
+  readonly removeWorktreeBranchDefault: (branch: string) => string;
+  readonly removeWorktreeBranchRetentionUnknown: (branch: string) => string;
   readonly removeWorktreeBranchDeleteFailed: (branch: string) => string;
   readonly removeWorktreeFailed: string;
   readonly worktreeBlockerMessage: (code: string, fallback: string) => string;
@@ -259,6 +267,9 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   worktreeUnsupported:
     'This remote Worker does not support worktree operations yet. Upgrade the Worker and reconnect.',
   worktreeParentOutsideRootsTitle: 'Parent directory is outside allowed roots',
+  worktreeParentNotEligibleTitle: 'Parent directory cannot host a worktree',
+  worktreeParentNotEligibleBody:
+    'The parent directory is inside a Git repository or the worktree namespace. Worktrees must be created outside any repository. Add an allowed root outside the repository and retry.',
   worktreeParentOutsideRootsBody: (parentDir) =>
     parentDir
       ? `Worktrees are created outside the main repository to avoid polluting Git status. Add ${parentDir} to this worker's allowed roots and retry:`
@@ -279,6 +290,14 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   worktreeBusy:
     'Another worktree operation is already running on this repository. Try again shortly.',
   worktreeWorkerOffline: 'The remote Worker node is offline.',
+  worktreeRequestTimedOut:
+    'The Worker request timed out. Refresh the workspace list and check the current state before retrying.',
+  worktreeRequestFailed:
+    'The Worker Gateway request failed. Check the Worker connection and try again.',
+  workspaceChanged:
+    'The workspace changed since it was loaded. Refresh the workspace list and try again.',
+  worktreeOperationInProgress:
+    'Another worktree operation is running for this workspace. Try again shortly.',
   worktreeRegistrationRollbackCleaned:
     'Workspace registration failed; the newly created worktree directory was cleaned up automatically.',
   worktreeRegistrationRollbackFailed:
@@ -329,6 +348,10 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeBranchKeptTitle: 'Worktree deleted; local branch kept',
   removeWorktreeBranchNotMerged: (branch) =>
     `Local branch "${branch}" has unmerged commits and was kept safely in the main repository.`,
+  removeWorktreeBranchDefault: (branch) =>
+    `The worktree was deleted, but local branch "${branch}" was kept because it is the repository's default branch.`,
+  removeWorktreeBranchRetentionUnknown: (branch) =>
+    `The worktree was deleted, but local branch "${branch}" was kept because another ref retaining its commits could not be identified.`,
   removeWorktreeBranchDeleteFailed: (branch) =>
     `The worktree was deleted, but local branch "${branch}" could not be deleted.`,
   removeWorktreeFailed: 'Failed to delete worktree.',
@@ -457,6 +480,9 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   worktreeUnsupported:
     '当前远程 Worker 版本不支持 Worktree 操作。请升级 Worker 并重新连接。',
   worktreeParentOutsideRootsTitle: '父目录不在允许的根目录范围内',
+  worktreeParentNotEligibleTitle: '父目录不能承载 Worktree',
+  worktreeParentNotEligibleBody:
+    '该父目录位于某个 Git 仓库内或 Worktree 命名空间内。Worktree 必须创建在任何仓库之外。请添加仓库之外的允许根目录后重试。',
   worktreeParentOutsideRootsBody: (parentDir) =>
     parentDir
       ? `为避免污染主仓 Git 状态，Worktree 需创建在主仓目录之外。请在远程 Worker 上将父目录 ${parentDir} 加入允许根目录后重试：`
@@ -474,6 +500,12 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   worktreeInvalidRef: '分支名或基准引用无效。',
   worktreeBusy: '该仓库已有另一项 Worktree 操作正在执行，请稍后重试。',
   worktreeWorkerOffline: '远程 Worker 节点已离线。',
+  worktreeRequestTimedOut:
+    'Worker 请求超时。请刷新工作区列表，确认当前状态后再重试。',
+  worktreeRequestFailed: 'Worker Gateway 请求失败。请检查 Worker 连接后重试。',
+  workspaceChanged: '工作区在加载后已发生变化。请刷新工作区列表后重试。',
+  worktreeOperationInProgress:
+    '此工作区已有另一项 Worktree 操作正在执行，请稍后重试。',
   worktreeRegistrationRollbackCleaned:
     '工作区注册失败，已自动清理刚创建的 Worktree 目录。',
   worktreeRegistrationRollbackFailed:
@@ -520,6 +552,10 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeBranchKeptTitle: 'Worktree 已删除，本地分支已保留',
   removeWorktreeBranchNotMerged: (branch) =>
     `本地分支 “${branch}” 包含未合并提交，已安全保留在主仓库中。`,
+  removeWorktreeBranchDefault: (branch) =>
+    `Worktree 目录已删除，但本地分支 “${branch}” 是仓库默认分支，已保留。`,
+  removeWorktreeBranchRetentionUnknown: (branch) =>
+    `Worktree 目录已删除，但无法确认其他引用仍保留 “${branch}” 的提交，已保留该分支。`,
   removeWorktreeBranchDeleteFailed: (branch) =>
     `Worktree 目录已删除，但无法删除本地分支 “${branch}”。`,
   removeWorktreeFailed: '删除 Worktree 失败。',
@@ -648,6 +684,9 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   worktreeUnsupported:
     '目前遠端 Worker 版本不支援 Worktree 操作。請升級 Worker 並重新連線。',
   worktreeParentOutsideRootsTitle: '上層目錄不在允許的根目錄範圍內',
+  worktreeParentNotEligibleTitle: '上層目錄無法承載 Worktree',
+  worktreeParentNotEligibleBody:
+    '此上層目錄位於某個 Git 儲存庫內或 Worktree 命名空間內。Worktree 必須建立於任何儲存庫之外。請加入儲存庫之外的允許根目錄後重試。',
   worktreeParentOutsideRootsBody: (parentDir) =>
     parentDir
       ? `為避免污染主儲存庫 Git 狀態，Worktree 需建立在主儲存庫目錄之外。請在遠端 Worker 上將上層目錄 ${parentDir} 加入允許根目錄後重試：`
@@ -665,6 +704,12 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   worktreeInvalidRef: '分支名稱或基準參照無效。',
   worktreeBusy: '該儲存庫已有另一項 Worktree 操作正在執行，請稍後重試。',
   worktreeWorkerOffline: '遠端 Worker 節點已離線。',
+  worktreeRequestTimedOut:
+    'Worker 請求逾時。請重新整理工作區清單，確認目前狀態後再重試。',
+  worktreeRequestFailed: 'Worker Gateway 請求失敗。請檢查 Worker 連線後重試。',
+  workspaceChanged: '工作區在載入後已變更。請重新整理工作區清單後重試。',
+  worktreeOperationInProgress:
+    '此工作區已有另一項 Worktree 操作正在執行，請稍後重試。',
   worktreeRegistrationRollbackCleaned:
     '工作區註冊失敗，已自動清理剛建立的 Worktree 目錄。',
   worktreeRegistrationRollbackFailed:
@@ -711,6 +756,10 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeBranchKeptTitle: 'Worktree 已刪除，本機分支已保留',
   removeWorktreeBranchNotMerged: (branch) =>
     `本機分支「${branch}」包含未合併提交，已安全保留在主儲存庫中。`,
+  removeWorktreeBranchDefault: (branch) =>
+    `Worktree 目錄已刪除，但本機分支「${branch}」是儲存庫預設分支，已保留。`,
+  removeWorktreeBranchRetentionUnknown: (branch) =>
+    `Worktree 目錄已刪除，但無法確認其他參照仍保留「${branch}」的提交，已保留該分支。`,
   removeWorktreeBranchDeleteFailed: (branch) =>
     `Worktree 目錄已刪除，但無法刪除本機分支「${branch}」。`,
   removeWorktreeFailed: '刪除 Worktree 失敗。',
@@ -842,6 +891,10 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
   worktreeUnsupported:
     'このリモート Worker はワークツリー操作に未対応です。Worker を更新して再接続してください。',
   worktreeParentOutsideRootsTitle: '親ディレクトリが許可ルート外です',
+  worktreeParentNotEligibleTitle:
+    '親ディレクトリにワークツリーを作成できません',
+  worktreeParentNotEligibleBody:
+    '親ディレクトリが Git リポジトリまたはワークツリー名前空間の内側にあります。ワークツリーはリポジトリの外側に作成する必要があります。リポジトリ外の許可ルートを追加して再試行してください。',
   worktreeParentOutsideRootsBody: (parentDir) =>
     parentDir
       ? `メインリポジトリの Git 状態を汚さないため、ワークツリーはリポジトリ外に作成されます。リモート Worker で親ディレクトリ ${parentDir} を許可ルートに追加して再試行してください:`
@@ -863,6 +916,14 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
   worktreeBusy:
     'このリポジトリで別のワークツリー操作が実行中です。しばらくしてから再試行してください。',
   worktreeWorkerOffline: 'リモート Worker ノードがオフラインです。',
+  worktreeRequestTimedOut:
+    'Worker へのリクエストがタイムアウトしました。ワークスペース一覧を更新して現在の状態を確認してから再試行してください。',
+  worktreeRequestFailed:
+    'Worker Gateway へのリクエストに失敗しました。Worker の接続を確認して再試行してください。',
+  workspaceChanged:
+    '読み込み後にワークスペースが変更されました。ワークスペース一覧を更新して再試行してください。',
+  worktreeOperationInProgress:
+    'このワークスペースでは別のワークツリー操作が実行中です。しばらくしてから再試行してください。',
   worktreeRegistrationRollbackCleaned:
     'ワークスペース登録に失敗したため、新しく作成したワークツリーディレクトリを自動的にロールバックしました。',
   worktreeRegistrationRollbackFailed:
@@ -914,6 +975,10 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
     'ワークツリーを削除しました（ローカルブランチは保持）',
   removeWorktreeBranchNotMerged: (branch) =>
     `ローカルブランチ「${branch}」には未マージのコミットがあるため、メインリポジトリに安全に保持されました。`,
+  removeWorktreeBranchDefault: (branch) =>
+    `ワークツリーは削除されましたが、ローカルブランチ「${branch}」はリポジトリの既定ブランチのため保持されました。`,
+  removeWorktreeBranchRetentionUnknown: (branch) =>
+    `ワークツリーは削除されましたが、コミットを保持する別の参照を確認できなかったため、ローカルブランチ「${branch}」は保持されました。`,
   removeWorktreeBranchDeleteFailed: (branch) =>
     `ワークツリーは削除されましたが、ローカルブランチ「${branch}」を削除できませんでした。`,
   removeWorktreeFailed: 'ワークツリーの削除に失敗しました。',
@@ -1048,6 +1113,10 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
     'Эта версия удалённого Worker ещё не поддерживает операции worktree. Обновите Worker и переподключитесь.',
   worktreeParentOutsideRootsTitle:
     'Родительский каталог вне разрешённых корней',
+  worktreeParentNotEligibleTitle:
+    'Родительский каталог не может содержать worktree',
+  worktreeParentNotEligibleBody:
+    'Родительский каталог находится внутри репозитория Git или пространства имён worktree. Worktree нужно создавать вне любого репозитория. Добавьте разрешённый корень вне репозитория и повторите попытку.',
   worktreeParentOutsideRootsBody: (parentDir) =>
     parentDir
       ? `Worktree создаются вне основного репозитория, чтобы не засорять его статус Git. Добавьте ${parentDir} в разрешённые корни Worker и повторите попытку:`
@@ -1068,6 +1137,14 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
   worktreeBusy:
     'В этом репозитории уже выполняется другая операция worktree. Повторите попытку позже.',
   worktreeWorkerOffline: 'Удалённый узел Worker не в сети.',
+  worktreeRequestTimedOut:
+    'Запрос к Worker истёк по времени. Обновите список рабочих областей и проверьте состояние перед повтором.',
+  worktreeRequestFailed:
+    'Запрос к Worker Gateway не выполнен. Проверьте подключение Worker и повторите попытку.',
+  workspaceChanged:
+    'Рабочая область изменилась после загрузки. Обновите список рабочих областей и повторите попытку.',
+  worktreeOperationInProgress:
+    'Для этой рабочей области уже выполняется другая операция с worktree. Повторите попытку позже.',
   worktreeRegistrationRollbackCleaned:
     'Регистрация рабочей области не удалась; новый каталог worktree автоматически удалён.',
   worktreeRegistrationRollbackFailed:
@@ -1120,6 +1197,10 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeBranchKeptTitle: 'Worktree удалён; локальная ветка сохранена',
   removeWorktreeBranchNotMerged: (branch) =>
     `Локальная ветка «${branch}» содержит неслитые коммиты и была сохранена в основном репозитории.`,
+  removeWorktreeBranchDefault: (branch) =>
+    `Worktree удалён, но локальная ветка «${branch}» сохранена, так как является веткой по умолчанию этого репозитория.`,
+  removeWorktreeBranchRetentionUnknown: (branch) =>
+    `Worktree удалён, но локальная ветка «${branch}» сохранена, так как не удалось найти другую ссылку, сохраняющую её коммиты.`,
   removeWorktreeBranchDeleteFailed: (branch) =>
     `Worktree удалён, но локальную ветку «${branch}» удалить не удалось.`,
   removeWorktreeFailed: 'Не удалось удалить worktree.',
@@ -1251,6 +1332,9 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   worktreeUnsupported:
     'إصدار Worker البعيد هذا لا يدعم عمليات worktree بعد. حدّث Worker وأعد الاتصال.',
   worktreeParentOutsideRootsTitle: 'المجلد الأب خارج الجذور المسموح بها',
+  worktreeParentNotEligibleTitle: 'لا يمكن إنشاء شجرة العمل في المجلد الأب',
+  worktreeParentNotEligibleBody:
+    'يقع المجلد الأب داخل مستودع Git أو داخل نطاق أشجار العمل. يجب إنشاء أشجار العمل خارج أي مستودع. أضف جذرًا مسموحًا به خارج المستودع ثم أعد المحاولة.',
   worktreeParentOutsideRootsBody: (parentDir) =>
     parentDir
       ? `يُنشأ worktree خارج المستودع الرئيسي لتجنّب تلويث حالة Git. أضف \u2066${parentDir}\u2069 إلى الجذور المسموح بها على Worker ثم أعد المحاولة:`
@@ -1271,6 +1355,14 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   worktreeBusy:
     'توجد عملية worktree أخرى قيد التشغيل على هذا المستودع. أعد المحاولة قريبًا.',
   worktreeWorkerOffline: 'عقدة Worker البعيدة غير متصلة.',
+  worktreeRequestTimedOut:
+    'انتهت مهلة طلب Worker. حدّث قائمة مساحات العمل وتحقق من الحالة قبل إعادة المحاولة.',
+  worktreeRequestFailed:
+    'فشل طلب Worker Gateway. تحقق من اتصال Worker ثم أعد المحاولة.',
+  workspaceChanged:
+    'تغيّرت مساحة العمل بعد تحميلها. حدّث قائمة مساحات العمل ثم أعد المحاولة.',
+  worktreeOperationInProgress:
+    'هناك عملية worktree أخرى قيد التنفيذ لهذه المساحة. أعد المحاولة بعد قليل.',
   worktreeRegistrationRollbackCleaned:
     'فشل تسجيل مساحة العمل، وتمت إزالة مجلد worktree المُنشأ تلقائيًا.',
   worktreeRegistrationRollbackFailed:
@@ -1319,6 +1411,10 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeBranchKeptTitle: 'تم حذف worktree والاحتفاظ بالفرع المحلي',
   removeWorktreeBranchNotMerged: (branch) =>
     `يحتوي الفرع المحلي «\u2066${branch}\u2069» على إيداعات غير مدمجة، فتم الاحتفاظ به بأمان في المستودع الرئيسي.`,
+  removeWorktreeBranchDefault: (branch) =>
+    `تم حذف worktree، لكن أُبقي الفرع المحلي «\u2066${branch}\u2069» لأنه الفرع الافتراضي للمستودع.`,
+  removeWorktreeBranchRetentionUnknown: (branch) =>
+    `تم حذف worktree، لكن أُبقي الفرع المحلي «\u2066${branch}\u2069» لتعذّر العثور على مرجع آخر يحتفظ بإيداعاته.`,
   removeWorktreeBranchDeleteFailed: (branch) =>
     `تم حذف worktree، لكن تعذر حذف الفرع المحلي «\u2066${branch}\u2069».`,
   removeWorktreeFailed: 'فشل حذف worktree.',
@@ -1368,6 +1464,28 @@ export function getWorkerWorkspaceMessages(
       return AR_MESSAGES;
     default:
       return EN_MESSAGES;
+  }
+}
+
+export function worktreeFailureMessage(
+  copy: WorkerWorkspaceMessages,
+  code: string | undefined,
+  message: string | undefined,
+  fallback: string,
+): string {
+  switch (code) {
+    case 'personal_worker_offline':
+      return copy.worktreeWorkerOffline;
+    case 'worker_gateway_timeout':
+      return copy.worktreeRequestTimedOut;
+    case 'worker_gateway_request_failed':
+      return copy.worktreeRequestFailed;
+    case 'workspace_changed':
+      return copy.workspaceChanged;
+    case 'worktree_operation_in_progress':
+      return copy.worktreeOperationInProgress;
+    default:
+      return copy.worktreeBlockerMessage(code ?? '', message || fallback);
   }
 }
 

@@ -45,7 +45,10 @@ import {
   type WorktreePreflightRemoveResult,
   type WorktreeRemoveResult,
 } from './worker-worktree-client';
-import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
+import {
+  useWorkerWorkspaceMessages,
+  worktreeFailureMessage,
+} from './worker-workspace-messages';
 
 export interface PersonalWorkerWorktreeRemoveDialogProps {
   readonly open: boolean;
@@ -203,7 +206,12 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
         }
         setPreflightError(
           isWorkerGatewayClientError(failure)
-            ? failure.message || copyRef.current.removeWorktreePreflightFailed
+            ? worktreeFailureMessage(
+                copyRef.current,
+                failure.code,
+                failure.message,
+                copyRef.current.removeWorktreePreflightFailed,
+              )
             : copyRef.current.removeWorktreePreflightFailed,
         );
       },
@@ -254,6 +262,15 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
           : [];
 
   const scan = conflict ?? preflight;
+  const keptBranchMessage = !preflight?.branch
+    ? ''
+    : completedResult?.branchDeleteReason === 'branch_not_merged'
+      ? copy.removeWorktreeBranchNotMerged(preflight.branch)
+      : completedResult?.branchDeleteReason === 'branch_is_default'
+        ? copy.removeWorktreeBranchDefault(preflight.branch)
+        : completedResult?.branchDeleteReason === 'branch_retention_unknown'
+          ? copy.removeWorktreeBranchRetentionUnknown(preflight.branch)
+          : copy.removeWorktreeBranchDeleteFailed(preflight.branch);
   const countsSummary =
     scan &&
     copy.removeWorktreeCountsSummary(
@@ -350,12 +367,12 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
             ? copy.removeWorktreeChanged
             : error?.status === 501 || error?.code === 'worktree_unsupported'
               ? copy.worktreeUnsupported
-              : error?.code === 'personal_worker_offline'
-                ? copy.worktreeWorkerOffline
-                : copy.worktreeBlockerMessage(
-                    error?.code ?? '',
-                    copy.removeWorktreeFailed,
-                  ),
+              : worktreeFailureMessage(
+                  copy,
+                  error?.code,
+                  error?.message,
+                  copy.removeWorktreeFailed,
+                ),
       );
     } finally {
       if (submitControllerRef.current === controller) {
@@ -425,11 +442,7 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
           <Alert variant="success">
             <CheckIcon aria-hidden="true" />
             <AlertTitle>{copy.removeWorktreeBranchKeptTitle}</AlertTitle>
-            <AlertDescription>
-              {completedResult.branchDeleteReason === 'branch_not_merged'
-                ? copy.removeWorktreeBranchNotMerged(preflight.branch)
-                : copy.removeWorktreeBranchDeleteFailed(preflight.branch)}
-            </AlertDescription>
+            <AlertDescription>{keptBranchMessage}</AlertDescription>
           </Alert>
         ) : preflightLoading ? (
           <div
@@ -494,7 +507,7 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
 
             <div className="grid gap-1 text-sm tabular-nums">
               <p>{countsSummary}</p>
-              {scan?.scanComplete !== true && (
+              {scan?.scanComplete !== true && !preflight?.alreadyRemoved && (
                 <p className="font-medium text-destructive">
                   {scan?.scanComplete === false
                     ? copy.removeWorktreeScanIncomplete

@@ -12,7 +12,9 @@ import type {
 export const WORKTREE_CAPABILITY = 'workspace/worktree/1';
 const WORKTREE_CONTAINER_DIR = '.qwen-worker-worktrees';
 const MAX_REF_LENGTH = 256;
-export const WORKTREE_REQUEST_TIMEOUT_MS = 60_000;
+// Must exceed the Serve gateway call budget (60s) plus its Java confirmation
+// and capability sync, or the client can abort before learning a create bound.
+export const WORKTREE_REQUEST_TIMEOUT_MS = 120_000;
 
 export interface WorktreeBlockerInfo {
   readonly code: string;

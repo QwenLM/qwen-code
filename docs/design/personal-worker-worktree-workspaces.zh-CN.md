@@ -306,7 +306,7 @@ Personal Worker Agent（personal-worker-agent.ts -> personal-worker-worktree.ts�
 - 仅字面量 `workspaceUnbound: true` 确认解绑。仅 `worktreeRemoved: true` 且无 `alreadyRemoved` 确认磁盘删除。目录缺席（含旧双标记）不表示已删除。普通仅解绑入口独立保留。
 - 创建失败时，`workspaceBound: true` 优先触发目录刷新并阻止重建。否则按 `compensation` 展示清理成功或失败，不依赖错误码，包括 `java_workspace_materialization_failed`。
 - 仅在 `supportsExpectedBranch: true` 时记录用户勾选时的有效分支原名。提交前复检，快照变化、HEAD 分离、能力消失、409 分支变化或 501 不支持均清空确认，绝不用刷新后的名字替换 `expectedBranch`。普通清理省略全部分支字段。Serve 在 Java 确认后同步能力失败时返回 `workspaceBound: true`，不得从通用错误推断绑定状态。
-- 用模拟路由在 Chromium 验证菜单 → 创建 → 清理，覆盖窄屏。不据此断言真实 Worker 行为。B2 不改后端。
+- 用模拟路由在 Chromium 验证菜单 → 创建 → 清理，并覆盖窄屏删除弹窗。不据此断言真实 Worker 行为。B2 不改后端。
 
 ## 6. 实施切片拆解与切片 1 详细计划
 
