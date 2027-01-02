@@ -512,6 +512,36 @@ class WorkspaceMigrationStoreTest {
     }
 
     @Test
+    void refusesAStorageWithAnImportingSessionUntilItSettles() {
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified,"
+                + " workspace_id, workspace_generation, workspace_storage_id, cwd_relative, context_config_ref,"
+                + " context_revision, workspace_config_ref, workspace_policy_ref)"
+                + " VALUES ('tenant', 'session-imp', 'qwen-code', 'IMPORTING', 1, 1, 'workspace', 1, 'storage', '.', ?, 1, ?, ?)",
+                WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, WorkspaceExecutionProfile.CONFIG_REF,
+                WorkspaceExecutionProfile.POLICY_REF);
+        assertThatThrownBy(() -> store(true)).hasMessageContaining("migration_work_unsettled")
+                .hasMessageNotContaining("source_drift");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_operation WHERE operation_kind = 'STORAGE_MIGRATION'", Long.class)).isZero();
+
+        // Once the import fails and retires the IMPORTING session, migration gets past the idle check and accepts it.
+        ManagedReceipts.insertCreation(jdbc, "tenant", "owner".getBytes(StandardCharsets.UTF_8),
+                "session-import:imp_mig", "sha256:imp", "session-imp", null, 1);
+        jdbc.update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id, gmt_modified)"
+                + " VALUES ('tenant', 'session-imp', 'SESSION', ?, 1)", new byte[0]);
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_kind, operation_id,"
+                + " tenant_id, session_id, target_kind, target_id, request_digest, request_json, state, phase,"
+                + " delivery_state, available_at, completed_at, gmt_create, gmt_modified)"
+                + " VALUES (?, 'TENANT', ?, 'SESSION_IMPORT', 'imp_mig', 'tenant', 'session-imp', 'SESSION_IMPORT', ?,"
+                + " 'sha256:imp', '{}', 'FAILED', 'FAILED', 'FAILED', 0, 2, 1, 2)",
+                ManagedIdentityRefs.operationRef("SESSION_IMPORT", "tenant", "TENANT", "tenant", "imp_mig", "imp_mig"),
+                "tenant", "imp_mig");
+        jdbc.update("UPDATE ma_session SET status = 'DELETED', deleted_at = 2, retired_at = 2,"
+                + " retirement_operation_id = 'imp_mig', retirement_generation = 1"
+                + " WHERE tenant_id = 'tenant' AND session_id = 'session-imp'");
+        assertThat(store(true).inspect().path("state").asText()).isEqualTo("RETIRING");
+    }
+
+    @Test
     void rejectsDescriptorDriftBeforeRetirementAndReusesTheNormalBindingReader() {
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified,"
                 + " workspace_id, workspace_generation, workspace_storage_id, cwd_relative, context_config_ref,"

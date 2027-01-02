@@ -31,7 +31,9 @@ const config = JSON.parse(await readFile(configPath, 'utf8')) as {
   brokerUrl: string;
   controlUrl: string;
   harnessProxyPort?: number;
+  brokerToken?: string;
 };
+const brokerToken = config.brokerToken ?? 'hosted-tools-broker-token';
 const settlement = config.fault === 'recovery-settlement';
 type Transaction = {
   transactionId: string;
@@ -68,7 +70,7 @@ await writeFile(proof, 'x');
 let cli = new HostedHarnessProcess();
 let clientId = '';
 let restoring = false;
-let evictedHeartbeat = false;
+let evictionRequested = false;
 let injected = false;
 let serviceKilled = false;
 let proxyFailure: unknown;
@@ -183,6 +185,19 @@ const proxy = createServer(async (req, res) => {
   try {
     const work = req.url!.startsWith('/internal/managed-harness-work/v1/');
     const store = req.url!.startsWith('/internal/managed-session-store/');
+    if (
+      (work && !settlement) ||
+      (store && req.headers['x-qwen-tenant-id'] !== config.tenantId) ||
+      (!work && !store && req.headers.authorization !== `Bearer ${brokerToken}`)
+    ) {
+      req.resume();
+      res.writeHead(401, {
+        'Content-Type': 'application/json',
+        Connection: 'close',
+      });
+      res.end(JSON.stringify({ code: 'unauthorized', error: 'unauthorized' }));
+      return;
+    }
     const url = new URL(
       req.url!,
       work || store ? config.storeUrl : config.brokerUrl,
@@ -277,33 +292,7 @@ const proxy = createServer(async (req, res) => {
               report.postFailureCancellationLoads++;
           }
           if (
-            !evictedHeartbeat &&
-            meta.method === 'POST' &&
-            meta.path === `/session/${config.sessionId}/heartbeat` &&
-            existsSync(`${proof}.read-entered`)
-          ) {
-            await enteredTool();
-            evictedHeartbeat = true;
-            outgoingBody = Buffer.from(
-              JSON.stringify({
-                ...reply,
-                status: 404,
-                // Keep the real holder's boot header so the SDK can act on
-                // this 404 instead of treating it as a pre-contract reply.
-                headers: {
-                  ...reply.headers,
-                  'content-type': 'application/json',
-                },
-                body: Buffer.from(
-                  JSON.stringify({
-                    code: 'hosted_session_not_found',
-                    error: 'hosted_session_not_found',
-                  }),
-                ).toString('base64'),
-              }),
-            );
-          } else if (
-            evictedHeartbeat &&
+            evictionRequested &&
             !injected &&
             meta.method === 'POST' &&
             meta.path === `/session/${config.sessionId}/load`
@@ -461,7 +450,7 @@ const proxy = createServer(async (req, res) => {
     if (
       settlement &&
       store &&
-      evictedHeartbeat &&
+      evictionRequested &&
       !injected &&
       url.pathname.endsWith('/events:ingest')
     ) {
@@ -504,7 +493,11 @@ const proxy = createServer(async (req, res) => {
           '/internal/runtime-broker/v1/runtimes:capabilities',
           '/internal/runtime-broker/v1/tool-sessions:active-holds',
         ].includes(url.pathname);
-      assert.equal(fields.harnessSessionId, config.sessionId);
+      assert.equal(
+        fields.harnessSessionId,
+        config.sessionId,
+        `${req.method} ${url.pathname}`,
+      );
       assert.equal(
         fields.runtimeSessionId,
         harnessScoped ? undefined : report.promptId,
@@ -587,7 +580,7 @@ const proxy = createServer(async (req, res) => {
         upstream.status === 409 &&
         store &&
         settlement &&
-        evictedHeartbeat &&
+        evictionRequested &&
         url.pathname.endsWith('/events:ingest')
       ) {
         assert.equal(
@@ -747,7 +740,7 @@ async function start() {
       '--managed-runtime-broker-url',
       proxyUrl,
       '--managed-runtime-broker-token',
-      'hosted-tools-broker-token',
+      brokerToken,
     ],
     ...(settlement
       ? {
@@ -990,6 +983,11 @@ async function runRecoverySettlement() {
     },
     202,
   );
+  await enteredTool();
+  evictionRequested = true;
+  const root = path.dirname(configPath);
+  await writeFile(path.join(root, 'evict-attachment'), '');
+  await waitUntil(() => existsSync(path.join(root, 'attachment-evicted')));
   await waitUntil(() => {
     if (proxyFailure) throw proxyFailure;
     return report.signalEvidence.length === 1;

@@ -21,6 +21,7 @@ import type {
 import type { ModelContentBlock } from '../provider/event/modelCompleteEvent.js';
 import {
   normalizeMessagesForAPI,
+  normalizeMessagesWithInstructionBudget,
   type NormalizeMessagesForAPIOptions,
 } from '../protocol/provider/request-converter.js';
 import type { NonNullableUsage } from '../protocol/schemas/common.js';
@@ -29,6 +30,7 @@ import {
   estimateTextTokens,
   IMAGE_TOKEN_ESTIMATE,
 } from './tokenCalculation.js';
+import type { TokenCounter } from '../context-usage/types.js';
 
 export interface RequestTokenInput {
   model: string;
@@ -36,16 +38,30 @@ export interface RequestTokenInput {
   systemPrompt?: SystemPrompt;
   tools?: readonly ModelStreamTool[];
   projectionOptions?: NormalizeMessagesForAPIOptions;
+  /** Working directory used as fallback instruction focus when projecting history. */
+  workingDirectory?: string;
   /** Private persisted usage; reusable only for the exact latest response ID. */
   latestUsage?: NonNullableUsage | null;
   /** Exact provider projection, when the caller already built it. */
   normalizedMessages?: readonly ModelStreamMessage[];
+  /** Optional shared ruler so the total and the per-category leaves count alike. */
+  counter?: TokenCounter;
 }
 
 export interface RequestTokenCount {
   tokens: number;
   source: 'usage' | 'estimate';
 }
+
+const DEFAULT_COUNTER: Pick<
+  TokenCounter,
+  'countText' | 'countSystemPrompt' | 'countProjectedMessages'
+> = {
+  countText: estimateTextTokens,
+  countSystemPrompt: (blocks) =>
+    blocks.reduce((sum, block) => sum + estimateRequestBlockTokens(block), 0),
+  countProjectedMessages: estimateMessages,
+};
 
 /** Shared content rules for request counting and context breakdowns. */
 export function estimateRequestBlockTokens(
@@ -72,7 +88,7 @@ export function estimateRequestBlockTokens(
   }
 }
 
-function estimateMessages(messages: readonly ModelStreamMessage[]): number {
+export function estimateMessages(messages: readonly ModelStreamMessage[]): number {
   return messages.reduce((total, message) => {
     const contentTokens =
       typeof message.content === 'string'
@@ -113,6 +129,21 @@ function requestFingerprint(
   ]);
 }
 
+function projectMessagesForCounting(
+  messages: readonly Message[],
+  projectionOptions: NormalizeMessagesForAPIOptions,
+  workingDirectory?: string,
+): ModelStreamMessage[] {
+  return workingDirectory !== undefined
+    ? normalizeMessagesWithInstructionBudget(
+        messages,
+        projectionOptions,
+        undefined,
+        workingDirectory,
+      ).messages
+    : normalizeMessagesForAPI(messages, projectionOptions);
+}
+
 /** Capture immutable input identity before sampling; bind the full response later. */
 export function createRequestTokenAnchor(
   input: RequestTokenInput,
@@ -123,9 +154,10 @@ export function createRequestTokenAnchor(
   const request = requestFingerprint(
     input,
     input.normalizedMessages ??
-      normalizeMessagesForAPI(
+      projectMessagesForCounting(
         input.messages,
         input.projectionOptions ?? { targetModel: input.model },
+        input.workingDirectory,
       ),
   );
   return (responseContent, requestId) => ({
@@ -151,6 +183,7 @@ export function countRequestTokens(
   input: RequestTokenInput,
 ): RequestTokenCount {
   const { messages } = input;
+  const counter = input.counter ?? DEFAULT_COUNTER;
   const projectionOptions = input.projectionOptions ?? {
     targetModel: input.model,
   };
@@ -189,23 +222,33 @@ export function countRequestTokens(
       anchor.request ===
         requestFingerprint(
           input,
-          normalizeMessagesForAPI(messages.slice(0, first), projectionOptions),
+          projectMessagesForCounting(
+            messages.slice(0, first),
+            projectionOptions,
+            input.workingDirectory,
+          ),
         ) &&
       anchor.response === fingerprint(responseContent) &&
       (!input.normalizedMessages ||
         fingerprint(input.normalizedMessages) ===
-          fingerprint(normalizeMessagesForAPI(messages, projectionOptions)))
+          fingerprint(
+            projectMessagesForCounting(
+              messages,
+              projectionOptions,
+              input.workingDirectory,
+            ),
+          ))
     ) {
+      const tail = projectMessagesForCounting(
+        messages.slice(last + 1),
+        projectionOptions,
+        input.workingDirectory,
+      );
       return {
         tokens: Math.floor(
           usage.input_tokens +
             usage.output_tokens +
-            estimateMessages(
-              normalizeMessagesForAPI(
-                messages.slice(last + 1),
-                projectionOptions,
-              ),
-            ),
+            counter.countProjectedMessages(tail),
         ),
         source: 'usage',
       };
@@ -215,18 +258,14 @@ export function countRequestTokens(
 
   const normalized =
     input.normalizedMessages ??
-    normalizeMessagesForAPI(messages, projectionOptions);
-  const systemTokens = (input.systemPrompt ?? []).reduce(
-    (total, block) => total + estimateRequestBlockTokens(block),
-    0,
-  );
-  const toolTokens = input.tools?.length
-    ? estimateTextTokens(JSON.stringify(input.tools))
-    : 0;
-  return {
-    tokens: Math.floor(
-      estimateMessages(normalized) + systemTokens + toolTokens,
-    ),
-    source: 'estimate',
-  };
+    projectMessagesForCounting(
+      messages,
+      projectionOptions,
+      input.workingDirectory,
+    );
+  const total =
+    counter.countProjectedMessages(normalized) +
+    counter.countSystemPrompt(input.systemPrompt ?? []) +
+    (input.tools?.length ? counter.countText(JSON.stringify(input.tools)) : 0);
+  return { tokens: Math.floor(total), source: 'estimate' };
 }

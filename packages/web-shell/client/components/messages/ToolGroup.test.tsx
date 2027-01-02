@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { createRoot, type Root } from 'react-dom/client';
 import type {
   DaemonModRowAnswer,
@@ -16,6 +17,7 @@ import {
 import { transcriptBlocksToDaemonMessages } from '../../adapters/transcriptToMessages';
 import { getTranslator, I18nProvider } from '../../i18n';
 import { sanitizeControlChars } from './toolFormatting';
+import { VideoTasksContext } from './VideoTaskRow';
 import {
   WebShellCustomizationProvider,
   type MarkdownRenderContext,
@@ -89,6 +91,57 @@ function makeTool(overrides: Partial<ACPToolCall> = {}): ACPToolCall {
     ...overrides,
   };
 }
+
+it('matches video receipts when two turns share a provider call ID', () => {
+  const tasks = ['a', 'b'].map((key) => ({
+    sessionId: 'session',
+    taskId: 'vid_' + key.repeat(32),
+    toolCallId: 'call-1',
+    operation: 'text',
+    phase: 'failed' as const,
+    createdAt: 1,
+    outputs: [],
+    active: false,
+    canRetry: false,
+    error: key + '-only',
+  }));
+  const rawOutput = `Video task ${tasks[1]!.taskId} is queued.`;
+  const tool = makeTool({ toolName: 'video_gen', rawOutput });
+  const html = renderToStaticMarkup(
+    <I18nProvider language="en">
+      <VideoTasksContext.Provider value={{ tasks, refresh: vi.fn() }}>
+        <ToolLine tool={tool} />
+      </VideoTasksContext.Provider>
+    </I18nProvider>,
+  );
+  expect(html).toContain('b-only');
+  expect(html).not.toContain('a-only');
+});
+
+it('shows measured time on a failed Shell without timestamps', () => {
+  const card = renderToolLine(makeTool({ status: 'failed', durationMs: 5000 }));
+  expect(card.textContent).toContain('Failed');
+  expect(card.textContent).toContain('5s');
+});
+
+it.each([
+  [0, ''],
+  [2000, ''],
+  [2499, ''],
+  [2500, '3s'],
+  [5000, '5s'],
+] as const)(
+  'prefers the Shell measurement (%i ms) over the five-second span',
+  (durationMs, expected) => {
+    const card = renderToolLine(
+      makeTool({ startTime: 1000, endTime: 6000, durationMs }),
+      { forceExpanded: true },
+    );
+    const shell = card.querySelector('[data-shell-command-card]');
+    expect(shell).not.toBeNull();
+    expect(shell!.textContent?.match(/\d+s/)?.[0] ?? '').toBe(expected);
+  },
+);
 
 describe('ReadFile output availability', () => {
   it.each(['failed', 'completed'] as const)(
@@ -1708,6 +1761,35 @@ describe('tool group summary logic', () => {
 });
 
 describe('tool output session links', () => {
+  it('localizes plan execution and opens the full child session', () => {
+    const id = 'f0f41d4d-1c18-452b-9240-1e4f45a4e888';
+    const text = `Implementation started in [sub-session f0f41d4d](qwen-session://${id}). This session remains in plan mode.`;
+    const tool = makeTool({
+      toolName: 'exit_plan_mode',
+      content: [{ type: 'content', content: { type: 'text', text } }],
+    });
+    const card = renderToolLine(tool, { forceExpanded: true }, {}, 'zh-CN');
+    expect(card.textContent).toContain(
+      '已在子会话 f0f41d4d 中开始执行。当前会话仍处于计划模式。',
+    );
+    const open = vi.fn();
+    window.addEventListener('qwen:open-session', open, { once: true });
+    card.querySelector<HTMLAnchorElement>('a[role="button"]')!.click();
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ detail: id }));
+  });
+
+  it('keeps the launch diagnostic and leaves unrelated output alone', () => {
+    const rawOutput =
+      'Could not confirm the sub-session launch: timeout Remaining in plan mode. Check for a running sub-session before requesting approval again.';
+    const render = (toolName: string) => {
+      const tool = makeTool({ toolName, rawOutput });
+      return renderToolLine(tool, { forceExpanded: true }, {}, 'zh-CN')
+        .textContent;
+    };
+    expect(render('exit_plan_mode')).toContain('是否启动（timeout）。当前会话');
+    expect(render('custom_tool')).toContain(rawOutput);
+  });
+
   function renderSessionLinkTool(
     readonly: boolean,
     target = 'child-session',
@@ -2327,9 +2409,14 @@ describe('tool row rendering', () => {
     );
   });
 
-  it('does not show elapsed time in a running summary', () => {
+  it('does not show elapsed time in a non-shell running summary', () => {
     const container = renderToolGroup([
-      makeTool({ status: 'in_progress', startTime: 1_000 }),
+      makeTool({
+        toolName: 'ReadFile',
+        args: { file_path: 'package.json' },
+        status: 'in_progress',
+        startTime: 1_000,
+      }),
       makeTool({ callId: 'done', status: 'completed' }),
     ]);
 

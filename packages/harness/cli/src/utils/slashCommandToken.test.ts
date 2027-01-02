@@ -5,26 +5,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { existsSync } from 'node:fs';
+import { describe, it, expect } from 'vitest';
+import path from 'node:path';
 import {
   extractSlashCommandToken,
   extractCommandStyleToken,
   extractPotentialCommandStyleToken,
 } from './slashCommandToken.js';
 
-vi.mock('node:fs', () => ({
-  existsSync: vi.fn(() => false),
-}));
-
-const mockedExistsSync = vi.mocked(existsSync);
-
 describe('slashCommandToken', () => {
-  beforeEach(() => {
-    mockedExistsSync.mockReset();
-    mockedExistsSync.mockReturnValue(false);
-  });
-
   describe('extractSlashCommandToken', () => {
     it('returns the command name for a plain slash command', () => {
       expect(extractSlashCommandToken('/model')).toBe('model');
@@ -34,6 +23,12 @@ describe('slashCommandToken', () => {
     it('accepts the full command-name character set', () => {
       expect(extractSlashCommandToken('/server:prompt')).toBe('server:prompt');
       expect(extractSlashCommandToken('/my_command-2')).toBe('my_command-2');
+      expect(extractSlashCommandToken('/apps/web:deploy')).toBe(
+        'apps/web:deploy',
+      );
+      expect(
+        extractSlashCommandToken('/packages/frontend:jit-demo arg1'),
+      ).toBe('packages/frontend:jit-demo');
     });
 
     it('returns null for nested paths', () => {
@@ -41,10 +36,20 @@ describe('slashCommandToken', () => {
       expect(extractSlashCommandToken('/home/user/x.txt')).toBeNull();
     });
 
+    it.each(['/Users/me/src/app.ts:42', '/tmp/file.ts:10:8 看下这里'])(
+      'leaves source locations in the prompt when the catalog has no match: %s',
+      (input) => {
+        expect(extractSlashCommandToken(input)).toBeNull();
+        expect(extractCommandStyleToken(input)).toBeNull();
+      },
+    );
+
     it('returns null when the token names an existing absolute path', () => {
-      mockedExistsSync.mockReturnValue(true);
-      expect(extractSlashCommandToken('/tmp')).toBeNull();
-      expect(mockedExistsSync).toHaveBeenCalledWith('/tmp');
+      const cwd = process.cwd();
+      const rootEntry = path
+        .relative(path.parse(cwd).root, cwd)
+        .split(path.sep)[0];
+      expect(extractSlashCommandToken(`/${rootEntry}`)).toBeNull();
     });
 
     it('returns null for unsupported character sets', () => {
@@ -79,7 +84,13 @@ describe('slashCommandToken', () => {
       expect(extractPotentialCommandStyleToken('/中文命令')).toBe('中文命令');
     });
 
-    it('rejects unambiguous paths and source-code comments', () => {
+    it('keeps unambiguous directory-scoped commands and rejects paths without a command separator', () => {
+      expect(extractPotentialCommandStyleToken('/apps/web:deploy')).toBe(
+        'apps/web:deploy',
+      );
+      expect(extractPotentialCommandStyleToken('?apps/web:deploy')).toBe(
+        'apps/web:deploy',
+      );
       expect(extractPotentialCommandStyleToken('/Users/me/project')).toBeNull();
       expect(extractPotentialCommandStyleToken('// comment')).toBeNull();
       expect(extractPotentialCommandStyleToken('/* comment */')).toBeNull();

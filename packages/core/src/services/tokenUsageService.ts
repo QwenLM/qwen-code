@@ -21,6 +21,34 @@ import {
   isRustUsageScanDisabled,
   type RustTokenLedgerResult,
 } from './usage-scanner.js';
+import {
+  aggregateMonthWithRustRetry,
+  appendActiveMonthPrefixCrcBytes,
+  canResumeActiveMonthIncrementally,
+  canReuseActiveMonthUnchanged,
+  clearActiveMonthCache,
+  cloneActiveMonthPrefixCrc,
+  commitActiveMonthState,
+  computeStableActiveMonthPrefixCrcFromFile,
+  createEmptyActiveMonthPrefixCrc,
+  getActiveMonthCache,
+  getCurrentLocalTimeZone,
+  hydrateActiveMonthCheckpointState,
+  maybePersistActiveMonthDiskCheckpoint,
+  pruneActiveMonthCache,
+  pruneStaleActiveMonthDiskCheckpoints,
+  readActiveMonthDiskCheckpoint,
+  readCompletedMonthDiskSummary,
+  readTokenUsageByteRange,
+  verifyActiveMonthPrefixCrcState,
+  verifyFileAnchors,
+  writeCompletedMonthDiskSummary,
+  type ActiveMonthIncrementalState,
+  type CompletedMonthDiskDay,
+  type CompletedMonthDiskDayModel,
+  type CompletedMonthDiskSummary,
+  type MonthTableDiskBody,
+} from './token-usage-ledger-cache.js';
 
 const debugLogger = createDebugLogger('TOKEN_USAGE');
 const USAGE_DIR_NAME = 'usage';
@@ -125,18 +153,25 @@ function addRecordToTotals(
   totals: TokenUsageTotals,
   record: TokenUsageRecord,
 ): void {
-  const componentTotal = record.inputTokens + normalizedOutputTokens(record);
   totals.requests += 1;
   totals.inputTokens += record.inputTokens;
   totals.outputTokens += record.outputTokens;
   totals.cachedTokens += record.cachedTokens;
   totals.thoughtsTokens += record.thoughtsTokens;
-  // Some providers report a grand total without its component counts.
-  totals.totalTokens += componentTotal || record.totalTokens;
+  totals.totalTokens += recordTotalTokens(record);
   totals.apiDurationMs += record.apiDurationMs;
 }
 
-function normalizedOutputTokens(record: TokenUsageRecord): number {
+export function recordTotalTokens(
+  record: TokenUsageRecord,
+  output = normalizedOutputTokens(record),
+): number {
+  // Some providers report a grand total without its component counts.
+  const componentTotal = record.inputTokens + output;
+  return componentTotal || record.totalTokens;
+}
+
+export function normalizedOutputTokens(record: TokenUsageRecord): number {
   return outputIncludesThoughts(record.authType)
     ? record.outputTokens
     : record.outputTokens + record.thoughtsTokens;
@@ -363,11 +398,43 @@ export type TokenUsageDailyByModel = Map<
 /** Completed-month daily aggregates, keyed by absolute ledger file path. */
 export type TokenUsageCompletedMonthCache = Map<string, TokenUsageDailyByModel>;
 
+/** Trim a completed-month cache and its signature table to `maxEntries` (LRU). */
+export function pruneCompletedMonthCache(
+  cache: TokenUsageCompletedMonthCache,
+  maxEntries: number,
+): void {
+  const limit = Math.max(0, maxEntries);
+  const signatures = completedMonthSignatures.get(cache);
+  while (cache.size > limit) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+    signatures?.delete(oldest);
+  }
+  pruneActiveMonthCache(cache, limit);
+}
+
+/** Clear all cached completed-month and active-month incremental ledger state. */
+export function clearTokenUsageCache(
+  cache: TokenUsageCompletedMonthCache,
+): void {
+  cache.clear();
+  completedMonthSignatures.get(cache)?.clear();
+  clearActiveMonthCache(cache);
+}
+
 // Metadata stays internal so the caller-facing aggregate map keeps its shape.
 const completedMonthSignatures = new WeakMap<
   TokenUsageCompletedMonthCache,
-  Map<string, fs.Stats>
+  Map<string, LedgerMonth>
 >();
+
+interface LedgerMonth {
+  filePath: string;
+  stats: fs.Stats;
+  bytesRead: number;
+  dropped: boolean;
+}
 
 type LedgerSessionIds = Map<string, Map<string, Set<string>>>;
 const ledgerSessionIds = new WeakMap<
@@ -632,8 +699,7 @@ function applyTokenUsageRecordToDaily(
   totals.outputTokens += direction * normalizedOutput;
   totals.cachedTokens += direction * record.cachedTokens;
   totals.thoughtsTokens += direction * record.thoughtsTokens;
-  const componentTotal = record.inputTokens + normalizedOutput;
-  totals.totalTokens += direction * (componentTotal || record.totalTokens);
+  totals.totalTokens += direction * recordTotalTokens(record, normalizedOutput);
   totals.apiDurationMs += direction * record.apiDurationMs;
 }
 
@@ -742,30 +808,48 @@ async function accumulateMonthByDay(
   filePath: string,
   sinceLocalDate: string,
   table: TokenUsageDailyByModel,
-): Promise<void> {
-  if (!isRustUsageScanDisabled()) {
-    let fileSize: number | undefined;
-    try {
-      const stats = await fs.promises.stat(filePath);
-      if (stats.isFile()) {
-        fileSize = stats.size;
-      }
-    } catch {
-      // Let the legacy JS stream path surface the original filesystem error.
-    }
-    if (fileSize !== undefined && fileSize >= getRustTokenLedgerMinBytes()) {
-      const rustResult = await aggregateTokenUsageMonthWithRust(
+  stats: fs.Stats,
+): Promise<LedgerMonth> {
+  let effectiveStats = stats;
+  if (
+    !isRustUsageScanDisabled() &&
+    effectiveStats.isFile() &&
+    effectiveStats.size >= getRustTokenLedgerMinBytes()
+  ) {
+    const attempt = await aggregateMonthWithRustRetry({
+      filePath,
+      stats: effectiveStats,
+      requireTrailingNewline: false,
+      aggregate: (sizeBytes) =>
+        aggregateTokenUsageMonthWithRust(filePath, sinceLocalDate, sizeBytes),
+    });
+    effectiveStats = attempt.effectiveStats;
+    if (attempt.result !== null) {
+      applyRustTokenLedgerResult(table, attempt.result, filePath);
+      return {
         filePath,
-        sinceLocalDate,
-        fileSize,
-      );
-      if (rustResult !== null) {
-        applyRustTokenLedgerResult(table, rustResult, filePath);
-        return;
-      }
+        stats: effectiveStats,
+        bytesRead: effectiveStats.size,
+        dropped: attempt.result.dropped > 0,
+      };
     }
   }
-  const fileStream = fs.createReadStream(filePath);
+  const result = await streamLedgerRecords(filePath, (record) => {
+    if (record.localDate < sinceLocalDate) return;
+    rememberLatestLedgerDay(table, record);
+    rememberLedgerSession(table, record);
+    rememberLedgerExecution(table, record);
+    applyTokenUsageRecordToDaily(table, record, 1);
+  });
+  return { filePath, stats: effectiveStats, ...result };
+}
+
+async function streamLedgerRecords(
+  filePath: string,
+  visit: (row: TokenUsageRecord) => void,
+  options?: { fd: fs.promises.FileHandle; end: number },
+): Promise<{ dropped: boolean; bytesRead: number }> {
+  const fileStream = fs.createReadStream(filePath, options);
   const rl = readline.createInterface({
     input: fileStream,
     crlfDelay: Infinity,
@@ -774,16 +858,17 @@ async function accumulateMonthByDay(
   try {
     for await (const line of rl) {
       if (line.trim().length === 0) continue;
-      for (const record of jsonl.parseLineTolerant<unknown>(line, filePath)) {
+      const parsed = jsonl.parseLineTolerantWithIntegrity<unknown>(
+        line,
+        filePath,
+      );
+      if (!parsed.complete) dropped++;
+      for (const record of parsed.records) {
         if (!isTokenUsageRecord(record)) {
           dropped++;
           continue;
         }
-        if (record.localDate < sinceLocalDate) continue;
-        rememberLatestLedgerDay(table, record);
-        rememberLedgerSession(table, record);
-        rememberLedgerExecution(table, record);
-        applyTokenUsageRecordToDaily(table, record, 1);
+        visit(record);
       }
     }
   } finally {
@@ -793,6 +878,612 @@ async function accumulateMonthByDay(
   if (dropped > 0) {
     debugLogger.warn(`Dropped ${dropped} invalid record(s) from ${filePath}`);
   }
+  return { dropped: dropped > 0, bytesRead: fileStream.bytesRead };
+}
+
+function recordToMonthTable(
+  table: TokenUsageDailyByModel,
+  record: TokenUsageRecord,
+): void {
+  rememberLatestLedgerDay(table, record);
+  rememberLedgerSession(table, record);
+  rememberLedgerExecution(table, record);
+  applyTokenUsageRecordToDaily(table, record, 1);
+}
+
+function mergeDailyCounters(
+  destination: TokenUsageDailyByModel,
+  source: TokenUsageDailyByModel,
+  sinceLocalDate: string,
+): void {
+  for (const [day, byModel] of source) {
+    if (day < sinceLocalDate) continue;
+    let destinationByModel = destination.get(day);
+    if (!destinationByModel) {
+      destinationByModel = new Map();
+      destination.set(day, destinationByModel);
+    }
+    for (const [model, totals] of byModel) {
+      const existing = destinationByModel.get(model);
+      if (existing) {
+        existing.requests += totals.requests;
+        existing.inputTokens += totals.inputTokens;
+        existing.outputTokens += totals.outputTokens;
+        existing.cachedTokens += totals.cachedTokens;
+        existing.thoughtsTokens += totals.thoughtsTokens;
+        existing.totalTokens += totals.totalTokens;
+        existing.apiDurationMs += totals.apiDurationMs;
+      } else {
+        destinationByModel.set(model, { ...totals });
+      }
+    }
+  }
+}
+
+function mergeFilteredLedgerIds(
+  destination: TokenUsageDailyByModel,
+  source: TokenUsageDailyByModel,
+  index: WeakMap<TokenUsageDailyByModel, LedgerSessionIds>,
+  sinceLocalDate: string,
+): void {
+  const sourceMetadata = index.get(source);
+  if (!sourceMetadata) return;
+  let destinationMetadata = index.get(destination);
+  for (const [day, models] of sourceMetadata) {
+    if (day < sinceLocalDate) continue;
+    if (!destinationMetadata) {
+      destinationMetadata = new Map();
+      index.set(destination, destinationMetadata);
+    }
+    const destinationModels = destinationMetadata.get(day) ?? new Map();
+    destinationMetadata.set(day, destinationModels);
+    for (const [model, ids] of models) {
+      const merged = new Set(destinationModels.get(model));
+      for (const id of ids) merged.add(id);
+      destinationModels.set(model, merged);
+    }
+  }
+}
+
+function mergeFilteredLedgerExecutionRows(
+  destination: TokenUsageDailyByModel,
+  source: TokenUsageDailyByModel,
+  sinceLocalDate: string,
+): void {
+  mergeFilteredLedgerIds(
+    destination,
+    source,
+    unidentifiedLedgerSessionIds,
+    sinceLocalDate,
+  );
+  if (
+    incompleteLedgerEvidence.has(destination) ||
+    incompleteLedgerEvidence.has(source)
+  ) {
+    discardLedgerExecutionEvidence(destination);
+    return;
+  }
+  let filteredCount = 0;
+  for (const [day, byModel] of source) {
+    if (day < sinceLocalDate) continue;
+    for (const totals of byModel.values()) {
+      filteredCount += totals.requests;
+    }
+  }
+  if (filteredCount === 0) return;
+  const destinationCount = ledgerExecutionCounts.get(destination) ?? 0;
+  if (
+    destinationCount + filteredCount >
+    MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS
+  ) {
+    discardLedgerExecutionEvidence(destination);
+    return;
+  }
+  const sourceRows = ledgerExecutionRows.get(source);
+  if (sourceRows) {
+    let destinationRows = ledgerExecutionRows.get(destination);
+    for (const [day, models] of sourceRows) {
+      if (day < sinceLocalDate) continue;
+      if (!destinationRows) {
+        destinationRows = new Map();
+        ledgerExecutionRows.set(destination, destinationRows);
+      }
+      const destinationModels = destinationRows.get(day) ?? new Map();
+      destinationRows.set(day, destinationModels);
+      for (const [model, records] of models) {
+        const existing = destinationModels.get(model);
+        if (!existing) {
+          destinationModels.set(model, [...records]);
+          continue;
+        }
+        for (let index = 0; index < records.length; index++) {
+          existing.push(records[index]!);
+        }
+      }
+    }
+  }
+  ledgerExecutionCounts.set(destination, destinationCount + filteredCount);
+}
+
+function serializeMonthTableDiskBody(
+  monthTable: TokenUsageDailyByModel,
+): MonthTableDiskBody {
+  const days: CompletedMonthDiskDay[] = [];
+  const sessions = ledgerSessionIds.get(monthTable);
+  const unidentified = unidentifiedLedgerSessionIds.get(monthTable);
+  for (const [day, byModel] of monthTable) {
+    const models: CompletedMonthDiskDayModel[] = [];
+    for (const [model, totals] of byModel) {
+      const modelUnidentified = unidentified?.get(day)?.get(model);
+      models.push({
+        model,
+        totals: { ...totals },
+        sessionIds: [...(sessions?.get(day)?.get(model) ?? [])],
+        ...(modelUnidentified
+          ? { unidentifiedSessionIds: [...modelUnidentified] }
+          : {}),
+      });
+    }
+    days.push({ day, models });
+  }
+  const incomplete = incompleteLedgerEvidence.has(monthTable);
+  const validCount = ledgerExecutionCounts.get(monthTable) ?? 0;
+  let executionRecords: TokenUsageRecord[] | undefined;
+  if (!incomplete) {
+    const rows = ledgerExecutionRows.get(monthTable);
+    if (rows) {
+      const flat: TokenUsageRecord[] = [];
+      for (const models of rows.values()) {
+        for (const list of models.values()) {
+          for (const rec of list) flat.push(rec);
+        }
+      }
+      if (flat.length > 0) executionRecords = flat;
+    }
+  }
+  const latest = latestLedgerDayEvidence.get(monthTable);
+  return {
+    incompleteEvidence: incomplete,
+    validCount,
+    days,
+    ...(executionRecords ? { executionRecords } : {}),
+    ...(latest ? { latestDay: latest.day } : {}),
+    ...(latest?.records ? { latestDayRecords: [...latest.records] } : {}),
+  };
+}
+
+function hydrateMonthTableDiskBody(
+  summary: MonthTableDiskBody,
+): TokenUsageDailyByModel {
+  const monthTable: TokenUsageDailyByModel = new Map();
+  const sessions = mutableLedgerSessionIds(monthTable);
+  for (const { day, models } of summary.days) {
+    const byModel = new Map<string, TokenUsageDayModelTotals>();
+    monthTable.set(day, byModel);
+    const daySessions = new Map<string, Set<string>>();
+    sessions.set(day, daySessions);
+    for (const entry of models) {
+      byModel.set(entry.model, { ...entry.totals });
+      daySessions.set(entry.model, new Set(entry.sessionIds));
+      if (entry.unidentifiedSessionIds) {
+        let unidentified = unidentifiedLedgerSessionIds.get(monthTable);
+        if (!unidentified) {
+          unidentified = new Map();
+          unidentifiedLedgerSessionIds.set(monthTable, unidentified);
+        }
+        const dayUnidentified = unidentified.get(day) ?? new Map();
+        unidentified.set(day, dayUnidentified);
+        dayUnidentified.set(entry.model, new Set(entry.unidentifiedSessionIds));
+      }
+    }
+  }
+  if (summary.incompleteEvidence) {
+    discardLedgerExecutionEvidence(monthTable);
+  } else if (summary.validCount > 0) {
+    if (summary.executionRecords?.length) {
+      const rowsByDate: LedgerExecutionRows = new Map();
+      for (const record of summary.executionRecords) {
+        const models = rowsByDate.get(record.localDate) ?? new Map();
+        rowsByDate.set(record.localDate, models);
+        const list = models.get(record.model) ?? [];
+        list.push(record);
+        models.set(record.model, list);
+      }
+      ledgerExecutionRows.set(monthTable, rowsByDate);
+    }
+    ledgerExecutionCounts.set(monthTable, summary.validCount);
+  }
+  if (summary.latestDay !== undefined) {
+    latestLedgerDayEvidence.set(
+      monthTable,
+      summary.latestDayRecords !== undefined
+        ? { day: summary.latestDay, records: [...summary.latestDayRecords] }
+        : { day: summary.latestDay },
+    );
+  }
+  return monthTable;
+}
+
+function serializeCompletedMonthDiskSummary(
+  month: string,
+  monthTable: TokenUsageDailyByModel,
+  snapshot: LedgerMonth,
+  timeZone: string,
+): CompletedMonthDiskSummary {
+  return {
+    version: 1,
+    month,
+    filePath: snapshot.filePath,
+    timeZone,
+    dev: String(snapshot.stats.dev),
+    ino: String(snapshot.stats.ino),
+    size: snapshot.stats.size,
+    mtimeMs: snapshot.stats.mtimeMs,
+    bytesRead: snapshot.bytesRead,
+    dropped: snapshot.dropped,
+    ...serializeMonthTableDiskBody(monthTable),
+  };
+}
+
+function hydrateCompletedMonthDiskSummary(
+  summary: CompletedMonthDiskSummary,
+  stats: fs.Stats,
+): { monthTable: TokenUsageDailyByModel; snapshot: LedgerMonth } {
+  const monthTable = hydrateMonthTableDiskBody(summary);
+  return {
+    monthTable,
+    snapshot: {
+      filePath: summary.filePath,
+      stats,
+      bytesRead: summary.bytesRead,
+      dropped: summary.dropped,
+    },
+  };
+}
+
+async function loadActiveMonthWithIncrementalCache(options: {
+  runtimeBaseDir: string;
+  month: string;
+  filePath: string;
+  sinceLocalDate: string;
+  stats: fs.Stats;
+  completedMonthCache: TokenUsageCompletedMonthCache;
+  timeZone: string;
+  table: TokenUsageDailyByModel;
+}): Promise<LedgerMonth> {
+  const {
+    runtimeBaseDir,
+    month,
+    filePath,
+    sinceLocalDate,
+    stats,
+    completedMonthCache,
+    timeZone,
+    table,
+  } = options;
+  if (!stats.isFile()) {
+    return accumulateMonthByDay(filePath, sinceLocalDate, table, stats);
+  }
+  const activeCache = getActiveMonthCache(completedMonthCache);
+  let existing = activeCache.get(filePath);
+  let hydratedFromDisk = false;
+
+  if (!existing && stats.size > 0) {
+    const diskCheckpoint = await readActiveMonthDiskCheckpoint({
+      runtimeBaseDir,
+      month,
+      filePath,
+      stats,
+      timeZone,
+      maxEvidenceRecords: MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS,
+      isValidRecord: isTokenUsageRecord,
+    });
+    if (diskCheckpoint) {
+      existing = hydrateActiveMonthCheckpointState(
+        diskCheckpoint,
+        stats,
+        hydrateMonthTableDiskBody(diskCheckpoint.checkpoint),
+      );
+      hydratedFromDisk = true;
+    }
+  }
+
+  let effectiveStats = stats;
+  let state: ActiveMonthIncrementalState | undefined;
+  let trailingRecords: TokenUsageRecord[] = [];
+  let trailingDropped = false;
+  let bytesRead = stats.size;
+  const metadataUnchanged =
+    existing !== undefined &&
+    stats.size === existing.stats.size &&
+    stats.mtimeMs === existing.stats.mtimeMs &&
+    stats.ctimeMs === existing.stats.ctimeMs;
+
+  if (existing && canReuseActiveMonthUnchanged(existing, stats, timeZone)) {
+    if (hydratedFromDisk) {
+      commitActiveMonthState(activeCache, filePath, timeZone, existing);
+    } else {
+      activeCache.delete(filePath);
+      activeCache.set(filePath, existing);
+    }
+    state = existing;
+  } else if (
+    existing &&
+    canResumeActiveMonthIncrementally(existing, stats, timeZone) &&
+    (hydratedFromDisk ||
+      (metadataUnchanged
+        ? await verifyFileAnchors(
+            filePath,
+            existing.headAnchorBytes,
+            existing.tailAnchorOffset,
+            existing.tailAnchorBytes,
+          )
+        : await verifyActiveMonthPrefixCrcState(
+            filePath,
+            existing.prefixCrc,
+            existing.parsedBytes,
+          )))
+  ) {
+    const expectedStart = existing.parsedBytes;
+    const expectedDeltaBytes = stats.size - expectedStart;
+    const nextPrefixCrc = cloneActiveMonthPrefixCrc(existing.prefixCrc);
+    const delta = await readTokenUsageByteRange({
+      filePath,
+      startByte: expectedStart,
+      endByteInclusive: stats.size - 1,
+      initialHeadAnchorBytes: existing.headAnchorBytes,
+      initialTailAnchorBytes: existing.tailAnchorBytes,
+      isValidRecord: isTokenUsageRecord,
+      onCommittedBytes: (bytes) =>
+        appendActiveMonthPrefixCrcBytes(nextPrefixCrc, bytes),
+    });
+    const currentEntry = activeCache.get(filePath);
+    if (
+      delta.bytesReadTotal === expectedDeltaBytes &&
+      (hydratedFromDisk ||
+        (currentEntry === existing &&
+          existing.parsedBytes === expectedStart)) &&
+      nextPrefixCrc.hashedBytes === delta.completeEndBytes
+    ) {
+      for (const record of delta.committedRecords) {
+        recordToMonthTable(existing.monthTable, record);
+      }
+      existing.prefixCrc = nextPrefixCrc;
+      existing.parsedBytes = delta.completeEndBytes;
+      existing.headAnchorBytes = delta.headAnchorBytes;
+      existing.tailAnchorOffset = delta.tailAnchorOffset;
+      existing.tailAnchorBytes = delta.tailAnchorBytes;
+      existing.stats = stats;
+      existing.dropped = existing.dropped || delta.committedDropped;
+      if (hydratedFromDisk) {
+        commitActiveMonthState(activeCache, filePath, timeZone, existing);
+      } else {
+        activeCache.delete(filePath);
+        activeCache.set(filePath, existing);
+      }
+      state = existing;
+      trailingRecords = delta.trailingRecords;
+      trailingDropped = delta.trailingDropped;
+      bytesRead = stats.size;
+    } else if (
+      delta.bytesReadTotal === expectedDeltaBytes &&
+      currentEntry &&
+      canReuseActiveMonthUnchanged(currentEntry, stats, timeZone)
+    ) {
+      state = currentEntry;
+      bytesRead = stats.size;
+    }
+  }
+
+  if (!state) {
+    const monthTable: TokenUsageDailyByModel = new Map();
+    if (effectiveStats.size === 0) {
+      state = {
+        filePath,
+        stats: effectiveStats,
+        timeZone,
+        parsedBytes: 0,
+        prefixCrc: createEmptyActiveMonthPrefixCrc(),
+        headAnchorBytes: Buffer.alloc(0),
+        tailAnchorOffset: 0,
+        tailAnchorBytes: Buffer.alloc(0),
+        monthTable,
+        dropped: false,
+      };
+      bytesRead = 0;
+    } else {
+      let usedRust = false;
+      if (
+        !isRustUsageScanDisabled() &&
+        effectiveStats.isFile() &&
+        effectiveStats.size >= getRustTokenLedgerMinBytes()
+      ) {
+        const attempt = await aggregateMonthWithRustRetry({
+          filePath,
+          stats: effectiveStats,
+          requireTrailingNewline: true,
+          aggregate: (sizeBytes) =>
+            aggregateTokenUsageMonthWithRust(filePath, '', sizeBytes),
+          validate: (fileStats) =>
+            computeStableActiveMonthPrefixCrcFromFile(filePath, fileStats),
+        });
+        effectiveStats = attempt.effectiveStats;
+        if (attempt.result !== null && attempt.anchors && attempt.extra) {
+          const rustPrefixCrc = attempt.extra;
+          applyRustTokenLedgerResult(monthTable, attempt.result, filePath);
+          state = {
+            filePath,
+            stats: effectiveStats,
+            timeZone,
+            parsedBytes: effectiveStats.size,
+            prefixCrc: rustPrefixCrc,
+            headAnchorBytes: attempt.anchors.headAnchorBytes,
+            tailAnchorOffset: attempt.anchors.tailAnchorOffset,
+            tailAnchorBytes: attempt.anchors.tailAnchorBytes,
+            monthTable,
+            dropped: attempt.result.dropped > 0,
+          };
+          bytesRead = effectiveStats.size;
+          usedRust = true;
+        }
+      }
+      if (!usedRust) {
+        const prefixCrc = createEmptyActiveMonthPrefixCrc();
+        const full = await readTokenUsageByteRange({
+          filePath,
+          startByte: 0,
+          endByteInclusive: effectiveStats.size - 1,
+          isValidRecord: isTokenUsageRecord,
+          onCommittedBytes: (bytes) =>
+            appendActiveMonthPrefixCrcBytes(prefixCrc, bytes),
+        });
+        for (const record of full.committedRecords) {
+          recordToMonthTable(monthTable, record);
+        }
+        state = {
+          filePath,
+          stats: effectiveStats,
+          timeZone,
+          parsedBytes: full.completeEndBytes,
+          prefixCrc,
+          headAnchorBytes: full.headAnchorBytes,
+          tailAnchorOffset: full.tailAnchorOffset,
+          tailAnchorBytes: full.tailAnchorBytes,
+          monthTable,
+          dropped: full.committedDropped,
+        };
+        trailingRecords = full.trailingRecords;
+        trailingDropped = full.trailingDropped;
+        bytesRead = full.bytesReadTotal;
+      }
+    }
+    if (
+      state &&
+      effectiveStats.ino !== 0 &&
+      bytesRead === effectiveStats.size
+    ) {
+      commitActiveMonthState(activeCache, filePath, timeZone, state);
+    }
+  }
+
+  const finalState = state!;
+  const resultDropped = finalState.dropped || trailingDropped;
+  let scopedEvidence: TokenUsageDailyByModel | undefined;
+  let hasEarlierDay = false;
+  for (const day of finalState.monthTable.keys()) {
+    if (day < sinceLocalDate) {
+      hasEarlierDay = true;
+      break;
+    }
+  }
+  if (!hasEarlierDay) {
+    for (const record of trailingRecords) {
+      if (record.localDate < sinceLocalDate) {
+        hasEarlierDay = true;
+        break;
+      }
+    }
+  }
+
+  if (!hasEarlierDay) {
+    mergeDailyCounters(table, finalState.monthTable, sinceLocalDate);
+    mergeTokenUsageSessionIds(table, finalState.monthTable);
+    mergeTokenUsageExecutionIds(table, finalState.monthTable);
+    for (const record of trailingRecords) {
+      recordToMonthTable(table, record);
+    }
+  } else if (isCompleteLedgerExecutionEvidence(finalState.monthTable)) {
+    mergeDailyCounters(table, finalState.monthTable, sinceLocalDate);
+    mergeFilteredLedgerIds(
+      table,
+      finalState.monthTable,
+      ledgerSessionIds,
+      sinceLocalDate,
+    );
+    mergeFilteredLedgerExecutionRows(
+      table,
+      finalState.monthTable,
+      sinceLocalDate,
+    );
+    for (const record of trailingRecords) {
+      if (record.localDate < sinceLocalDate) continue;
+      recordToMonthTable(table, record);
+    }
+  } else {
+    let windowRequests = 0;
+    for (const [day, byModel] of finalState.monthTable) {
+      if (day < sinceLocalDate) continue;
+      for (const totals of byModel.values()) {
+        windowRequests += totals.requests;
+      }
+    }
+    for (const record of trailingRecords) {
+      if (record.localDate >= sinceLocalDate) windowRequests += 1;
+    }
+    if (windowRequests > MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS) {
+      mergeDailyCounters(table, finalState.monthTable, sinceLocalDate);
+      mergeFilteredLedgerIds(
+        table,
+        finalState.monthTable,
+        ledgerSessionIds,
+        sinceLocalDate,
+      );
+      mergeFilteredLedgerIds(
+        table,
+        finalState.monthTable,
+        unidentifiedLedgerSessionIds,
+        sinceLocalDate,
+      );
+      for (const record of trailingRecords) {
+        if (record.localDate < sinceLocalDate) continue;
+        rememberLedgerSession(table, record);
+        if (!record.executionId) rememberLedgerExecution(table, record);
+        applyTokenUsageRecordToDaily(table, record, 1);
+      }
+      discardLedgerExecutionEvidence(table);
+    } else {
+      const cachedEvidence =
+        trailingRecords.length === 0
+          ? reusableLatestDayEvidence(finalState.monthTable, sinceLocalDate)
+          : undefined;
+      if (cachedEvidence) {
+        mergeDailyCounters(table, finalState.monthTable, sinceLocalDate);
+        mergeTokenUsageSessionIds(table, cachedEvidence);
+        mergeTokenUsageExecutionIds(table, cachedEvidence);
+      } else {
+        scopedEvidence = new Map();
+      }
+    }
+  }
+
+  // All reads from the shared active state happen before this await so a
+  // concurrent load cannot mutate it underneath this request.
+  await maybePersistActiveMonthDiskCheckpoint({
+    runtimeBaseDir,
+    month,
+    state: finalState,
+    effectiveStats,
+    bytesRead,
+    serializeBody: serializeMonthTableDiskBody,
+  });
+  if (!scopedEvidence) {
+    return {
+      filePath,
+      stats: effectiveStats,
+      bytesRead,
+      dropped: resultDropped,
+    };
+  }
+  const scopedSnapshot = await accumulateMonthByDay(
+    filePath,
+    sinceLocalDate,
+    scopedEvidence,
+    effectiveStats,
+  );
+  mergeDailyCounters(table, scopedEvidence, sinceLocalDate);
+  mergeTokenUsageSessionIds(table, scopedEvidence);
+  mergeTokenUsageExecutionIds(table, scopedEvidence);
+  return scopedSnapshot;
 }
 
 /**
@@ -811,15 +1502,23 @@ async function accumulateMonthByDay(
  *
  * A missing usage directory yields an empty table (usage statistics may be
  * disabled). Any other read error propagates: a partially read month would
- * silently understate the window. A completed-month cache is reused only when file mtime/size still match, so appends invalidate its aggregate.
- * the current and future month files are always re-read.
+ * silently understate the window. A completed-month cache is reused only when
+ * file identity/mtime/size still match, backed by a lightweight on-disk month
+ * summary for cold restarts; active months incrementally resume from their last
+ * committed newline byte offset.
  */
 export async function loadTokenUsageDailyByModel(
   sinceLocalDate: string,
   completedMonthCache?: TokenUsageCompletedMonthCache,
 ): Promise<TokenUsageDailyByModel> {
   const table: TokenUsageDailyByModel = new Map();
-  const dir = usageDir();
+  const runtimeBaseDir = Storage.getRuntimeBaseDir();
+  const dir = path.join(runtimeBaseDir, USAGE_DIR_NAME);
+  const months = new Map<string, LedgerMonth>();
+  const currentMonth = getLocalDateParts(new Date()).month;
+  if (completedMonthCache) {
+    await pruneStaleActiveMonthDiskCheckpoints(runtimeBaseDir, currentMonth);
+  }
   let files: string[];
   try {
     files = await fs.promises.readdir(dir);
@@ -828,43 +1527,73 @@ export async function loadTokenUsageDailyByModel(
     throw error;
   }
   const sinceMonth = sinceLocalDate.slice(0, 7);
-  const currentMonth = getLocalDateParts(new Date()).month;
+  const timeZone = getCurrentLocalTimeZone();
   for (const file of files.sort()) {
     if (!file.startsWith(FILE_PREFIX) || !file.endsWith(FILE_EXTENSION)) {
       continue;
     }
     const month = file.slice(FILE_PREFIX.length, -FILE_EXTENSION.length);
     if (!isValidMonth(month) || month < sinceMonth) continue;
-    const filePath = path.join(dir, file);
+    const filePath = path.resolve(dir, file);
+    // Capture the byte boundary before reading so later appends cannot leak into a snapshot.
+    const stats = await fs.promises.stat(filePath);
     if (completedMonthCache && month < currentMonth) {
+      // Once a month has completed, drop any residual in-memory active state;
+      // stale on-disk checkpoints were swept above.
+      getActiveMonthCache(completedMonthCache).delete(filePath);
       let monthTable = completedMonthCache.get(filePath);
-      if (monthTable) {
-        const previous = completedMonthSignatures
-          .get(completedMonthCache)
-          ?.get(filePath);
-        if (!previous) {
-          monthTable = undefined;
-        } else {
-          const stats = await fs.promises.stat(filePath);
-          if (
-            stats.mtimeMs !== previous.mtimeMs ||
-            stats.size !== previous.size
-          ) {
-            monthTable = undefined;
-          }
-        }
-      }
-      if (!monthTable) {
-        // A later append must invalidate this snapshot, not inherit its new signature.
-        const stats = await fs.promises.stat(filePath);
-        monthTable = new Map();
-        await accumulateMonthByDay(filePath, '', monthTable);
-        completedMonthCache.set(filePath, monthTable);
-        const signatures =
-          completedMonthSignatures.get(completedMonthCache) ?? new Map();
-        signatures.set(filePath, stats);
+      let signatures = completedMonthSignatures.get(completedMonthCache);
+      if (!signatures) {
+        signatures = new Map();
         completedMonthSignatures.set(completedMonthCache, signatures);
       }
+      let snapshot = signatures.get(filePath);
+      if (
+        !monthTable ||
+        !snapshot ||
+        snapshot.stats.mtimeMs !== stats.mtimeMs ||
+        snapshot.stats.size !== stats.size ||
+        snapshot.stats.ino !== stats.ino ||
+        snapshot.stats.dev !== stats.dev
+      ) {
+        const diskSummary = await readCompletedMonthDiskSummary({
+          runtimeBaseDir,
+          month,
+          filePath,
+          stats,
+          timeZone,
+          maxEvidenceRecords: MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS,
+          isValidRecord: isTokenUsageRecord,
+        });
+        if (diskSummary) {
+          const hydrated = hydrateCompletedMonthDiskSummary(diskSummary, stats);
+          monthTable = hydrated.monthTable;
+          snapshot = hydrated.snapshot;
+        } else {
+          monthTable = new Map();
+          snapshot = await accumulateMonthByDay(
+            filePath,
+            '',
+            monthTable,
+            stats,
+          );
+          await writeCompletedMonthDiskSummary({
+            runtimeBaseDir,
+            summary: serializeCompletedMonthDiskSummary(
+              month,
+              monthTable,
+              snapshot,
+              timeZone,
+            ),
+            sourceStats: stats,
+          });
+        }
+        signatures.set(filePath, snapshot);
+      }
+      months.set(month, snapshot);
+      // Refresh insertion order so bounded LRU caches retain hot months.
+      completedMonthCache.delete(filePath);
+      completedMonthCache.set(filePath, monthTable);
       let aggregates = monthTable;
       if (sinceLocalDate > `${month}-01`) {
         // Reuse whole-month aggregates, but never their out-of-window evidence.
@@ -875,7 +1604,15 @@ export async function loadTokenUsageDailyByModel(
         const scopedEvidence: TokenUsageDailyByModel =
           cachedEvidence ?? new Map();
         if (!cachedEvidence) {
-          await accumulateMonthByDay(filePath, sinceLocalDate, scopedEvidence);
+          months.set(
+            month,
+            await accumulateMonthByDay(
+              filePath,
+              sinceLocalDate,
+              scopedEvidence,
+              stats,
+            ),
+          );
           aggregates = scopedEvidence;
         }
         mergeTokenUsageSessionIds(table, scopedEvidence);
@@ -884,33 +1621,86 @@ export async function loadTokenUsageDailyByModel(
         mergeTokenUsageSessionIds(table, monthTable);
         mergeTokenUsageExecutionIds(table, monthTable);
       }
-      for (const [day, byModel] of aggregates) {
-        if (day < sinceLocalDate) continue;
-        let destination = table.get(day);
-        if (!destination) {
-          destination = new Map();
-          table.set(day, destination);
-        }
-        for (const [model, totals] of byModel) {
-          const existing = destination.get(model);
-          if (existing) {
-            existing.requests += totals.requests;
-            existing.inputTokens += totals.inputTokens;
-            existing.outputTokens += totals.outputTokens;
-            existing.cachedTokens += totals.cachedTokens;
-            existing.thoughtsTokens += totals.thoughtsTokens;
-            existing.totalTokens += totals.totalTokens;
-            existing.apiDurationMs += totals.apiDurationMs;
-          } else {
-            destination.set(model, { ...totals });
-          }
-        }
-      }
+      mergeDailyCounters(table, aggregates, sinceLocalDate);
+    } else if (completedMonthCache) {
+      months.set(
+        month,
+        await loadActiveMonthWithIncrementalCache({
+          runtimeBaseDir,
+          month,
+          filePath,
+          sinceLocalDate,
+          stats,
+          completedMonthCache,
+          timeZone,
+          table,
+        }),
+      );
     } else {
-      await accumulateMonthByDay(filePath, sinceLocalDate, table);
+      months.set(
+        month,
+        await accumulateMonthByDay(filePath, sinceLocalDate, table, stats),
+      );
     }
   }
+  loadedLedgerMonths.set(table, months);
   return table;
+}
+
+// A later request need not run inside the loader's runtime scope. Never
+// reconstruct paths from ambient storage or from caller-supplied metadata.
+const loadedLedgerMonths = new WeakMap<
+  TokenUsageDailyByModel,
+  Map<string, LedgerMonth>
+>();
+
+export function copyLedgerMonths(
+  source: TokenUsageDailyByModel,
+  target: TokenUsageDailyByModel,
+): void {
+  const months = loadedLedgerMonths.get(source);
+  if (months) loadedLedgerMonths.set(target, months);
+}
+
+export function ledgerMonthDropped(
+  table: TokenUsageDailyByModel,
+  month: string,
+): boolean {
+  return loadedLedgerMonths.get(table)?.get(month)?.dropped ?? false;
+}
+
+/** True when the original month could not be fully recovered or changed. */
+export async function streamLedgerMonth(
+  table: TokenUsageDailyByModel,
+  month: string,
+  visit: (row: TokenUsageRecord) => void,
+): Promise<boolean> {
+  const snapshot = loadedLedgerMonths.get(table)?.get(month);
+  if (!snapshot?.bytesRead) return true;
+  const { filePath, stats, bytesRead } = snapshot;
+  const fd = await fs.promises.open(filePath, 'r');
+  try {
+    const current = await fd.stat();
+    if (
+      current.dev !== stats.dev ||
+      current.ino !== stats.ino ||
+      current.size < bytesRead ||
+      (current.size === stats.size && current.mtimeMs !== stats.mtimeMs)
+    )
+      return true;
+    // Ledgers are append-only. Pin both the open file and the original EOF.
+    const result = await streamLedgerRecords(filePath, visit, {
+      fd,
+      end: bytesRead - 1,
+    });
+    return (
+      result.dropped ||
+      result.bytesRead !== bytesRead ||
+      current.size !== bytesRead
+    );
+  } finally {
+    await fd.close();
+  }
 }
 
 /** The latest day can be copied without letting older rows exhaust its budget. */

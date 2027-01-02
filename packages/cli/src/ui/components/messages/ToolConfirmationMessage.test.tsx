@@ -39,7 +39,10 @@ import type {
   ToolCallConfirmationDetails,
   Config,
 } from '@qwen-code/qwen-code-core';
-import { IdeClient, ToolConfirmationOutcome } from '@qwen-code/qwen-code-core';
+import { IdeClient } from '@qwen-code/qwen-code-core/ide/ide-client.js';
+import { formatAutoModeMessage } from '@qwen-code/qwen-code-core/permissions/auto-mode-messages.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { getCurrentLanguage, setLanguageAsync } from '../../../i18n/index.js';
 import {
   renderWithProviders,
   withProviders,
@@ -142,6 +145,33 @@ describe('ToolConfirmationMessage', () => {
     expect(lastFrame()).toContain('URLs to fetch:');
     expect(lastFrame()).toContain('- https://example.com/target');
   });
+
+  it.each([true, false])(
+    'uses dedicated hook approval choices only for pinned skills (%s)',
+    (canTrustSkillHooks) => {
+      const { lastFrame } = renderWithProviders(
+        <ToolConfirmationMessage
+          confirmationDetails={{
+            type: 'info',
+            title: 'Skill',
+            prompt: 'Review hooks',
+            permissionRules: [],
+            canTrustSkillHooks,
+            onConfirm: vi.fn(),
+          }}
+          config={mockConfig}
+          availableTerminalHeight={30}
+          contentWidth={90}
+        />,
+      );
+      expect(lastFrame()?.includes('Always allow in this project')).toBe(
+        canTrustSkillHooks,
+      );
+      expect(lastFrame()?.includes('Always allow for this user')).toBe(
+        canTrustSkillHooks,
+      );
+    },
+  );
 
   it('renders plain-text info prompts without interpreting Markdown or links', () => {
     const prompt =
@@ -361,6 +391,36 @@ describe('ToolConfirmationMessage', () => {
     expect(lastFrame() ?? '').not.toContain('command substitution');
   });
 
+  it('localizes the AUTO warning and keeps the diagnostic', async ({
+    onTestFinished,
+  }) => {
+    const previous = getCurrentLanguage();
+    onTestFinished(() => setLanguageAsync(previous));
+    await setLanguageAsync('zh');
+    const reason = 'classifier_unavailable';
+    const { lastFrame } = renderWithProviders(
+      <ToolConfirmationMessage
+        confirmationDetails={{
+          type: 'exec',
+          title: 'Run',
+          command: 'ls',
+          rootCommand: 'ls',
+          onConfirm: vi.fn(),
+          autoModeFallback: {
+            reason,
+            detail: 'timeout',
+            message: formatAutoModeMessage(reason, 'timeout'),
+          },
+        }}
+        config={mockConfig}
+        availableTerminalHeight={20}
+        contentWidth={160}
+      />,
+    );
+    expect(lastFrame()).toContain('自动模式无法判断此操作是否安全 (timeout)');
+    expect(lastFrame()).not.toContain("Auto Mode couldn't classify");
+  });
+
   it('renders classifier fallback guidance and the Default Mode option', async () => {
     const onConfirm = vi.fn();
     const confirmationDetails: ToolCallConfirmationDetails = {
@@ -400,6 +460,35 @@ describe('ToolConfirmationMessage', () => {
         ToolConfirmationOutcome.ProceedOnceAndSwitchToDefault,
       ),
     );
+  });
+
+  it.each([
+    { reason: 'classifier_unavailable', compactMode: false },
+    { reason: 'consecutive_unavailable', compactMode: true },
+  ] as const)('keeps Plan active for $reason', ({ reason, compactMode }) => {
+    const { lastFrame } = renderWithProviders(
+      <ToolConfirmationMessage
+        confirmationDetails={{
+          type: 'exec',
+          title: 'Run',
+          command: 'ls',
+          rootCommand: 'ls',
+          hideAlwaysAllow: true,
+          autoModeFallback: {
+            reason,
+            message: 'Classifier unavailable.',
+            inPlan: true,
+          },
+          onConfirm: vi.fn(),
+        }}
+        compactMode={compactMode}
+        config={mockConfig}
+        availableTerminalHeight={20}
+        contentWidth={120}
+      />,
+    );
+    expect(lastFrame()).toContain('Yes, allow once');
+    expect(lastFrame()).not.toContain('Switch to Default Mode');
   });
 
   it('renders blocked retry guidance without offering a mode switch', () => {
@@ -1251,6 +1340,89 @@ describe('ToolConfirmationMessage', () => {
       expect(resolveDiffFromCli).not.toHaveBeenCalled();
 
       skipped.unmount();
+      getInstanceSpy.mockRestore();
+    });
+
+    it('passes sandboxed IdeClient and skips IDE diff resolution for read-only or out-of-workspace sandbox edits', async () => {
+      const resolveDiffFromCli = vi.fn().mockResolvedValue(undefined);
+      const isDiffingEnabled = vi.fn().mockReturnValue(true);
+      const getInstanceSpy = vi
+        .spyOn(IdeClient, 'getInstance')
+        .mockResolvedValue({
+          isDiffingEnabled,
+          resolveDiffFromCli,
+        } as unknown as IdeClient);
+
+      const writableConfig = {
+        isTrustedFolder: () => true,
+        getIdeMode: () => true,
+        getShellExecutionSandbox: () => ({
+          workspace: '/workspace',
+          installation: '/install',
+          state: '/state',
+          filesystem: 'workspace-write',
+          network: 'closed',
+        }),
+      } as unknown as Config;
+
+      const inWorkspace = renderWithProviders(
+        <ToolConfirmationMessage
+          confirmationDetails={{
+            ...editConfirmationDetails,
+            filePath: '/workspace/file.txt',
+            onConfirm: vi.fn().mockResolvedValue(undefined),
+          }}
+          config={writableConfig}
+          availableTerminalHeight={30}
+          contentWidth={80}
+        />,
+      );
+      await vi.waitFor(() => expect(isDiffingEnabled).toHaveBeenCalled());
+      expect(getInstanceSpy).toHaveBeenCalledWith({ sandboxed: true });
+      inWorkspace.stdin.write('\r');
+      await vi.waitFor(() =>
+        expect(resolveDiffFromCli).toHaveBeenCalledWith(
+          '/workspace/file.txt',
+          'accepted',
+        ),
+      );
+      inWorkspace.unmount();
+
+      resolveDiffFromCli.mockClear();
+      isDiffingEnabled.mockClear();
+      const readOnlyOnConfirm = vi.fn().mockResolvedValue(undefined);
+      const readOnlyConfig = {
+        ...writableConfig,
+        getShellExecutionSandbox: () => ({
+          workspace: '/workspace',
+          installation: '/install',
+          state: '/state',
+          filesystem: 'read-only',
+          network: 'closed',
+        }),
+      } as unknown as Config;
+      const readOnly = renderWithProviders(
+        <ToolConfirmationMessage
+          confirmationDetails={{
+            ...editConfirmationDetails,
+            filePath: '/workspace/file.txt',
+            onConfirm: readOnlyOnConfirm,
+          }}
+          config={readOnlyConfig}
+          availableTerminalHeight={30}
+          contentWidth={80}
+        />,
+      );
+      await vi.waitFor(() => expect(isDiffingEnabled).toHaveBeenCalled());
+      readOnly.stdin.write('\r');
+      await vi.waitFor(() =>
+        expect(readOnlyOnConfirm).toHaveBeenCalledWith(
+          ToolConfirmationOutcome.ProceedOnce,
+        ),
+      );
+      expect(resolveDiffFromCli).not.toHaveBeenCalled();
+
+      readOnly.unmount();
       getInstanceSpy.mockRestore();
     });
   });

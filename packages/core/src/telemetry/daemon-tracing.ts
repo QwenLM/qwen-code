@@ -20,7 +20,7 @@ import {
 } from '@opentelemetry/api';
 import { logs, type LogAttributes } from '@opentelemetry/api-logs';
 import { SERVICE_NAME } from './constants.js';
-import { isTelemetrySdkInitialized } from './sdk.js';
+import { isTelemetrySdkInitialized } from './sdk-state.js';
 import { shouldForceSampled } from './tracer.js';
 import { truncateSpanError } from './session-tracing.js';
 import {
@@ -28,6 +28,7 @@ import {
   getActiveSpanTraceContext,
 } from './trace-context.js';
 import { setSessionIdOnContext } from './session-context.js';
+import type { TurnTimingMetaSummary } from './turn-timing.js';
 
 export const DAEMON_TRACEPARENT_META_KEY = 'qwen.telemetry.traceparent';
 export const DAEMON_TRACESTATE_META_KEY = 'qwen.telemetry.tracestate';
@@ -464,6 +465,20 @@ export interface DaemonBridgeTelemetryMetrics {
     apiErrors?: number,
     apiRetries?: number,
   ): void;
+  /**
+   * Route-attributed model request outcome emitted directly by ACP children
+   * on both successes and failures (including immediate 401/403/429/5xx errors
+   * without a usage frame) to feed the daemon-wide model route health tracker.
+   */
+  modelRouteHealth?(
+    event: import('./model-route-health.js').ModelRouteHealthEvent,
+  ): void;
+  /**
+   * Per-turn critical-path breakdown and milestone latencies parsed from
+   * `PromptResponse._meta['qwen.turnTiming']`. Optional: only the daemon host
+   * wires it for rolling window diagnostics.
+   */
+  turnTiming?(summary: TurnTimingMetaSummary): void;
 }
 
 export function createDaemonBridgeTelemetry(): {

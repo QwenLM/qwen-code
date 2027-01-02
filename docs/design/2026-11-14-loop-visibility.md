@@ -2,7 +2,7 @@
 
 [English](2026-11-14-loop-visibility.md) | [简体中文](2026-11-14-loop-visibility.zh-CN.md)
 
-- **Status**: in implementation.
+- **Status**: implemented, then removed by #17045 block K: with the switches gone no surface has a loop path to choose, so there is nothing left to show.
 - **Tracker**: #17045 block B, slice 3. Specified by `2026-11-12-loop-rollout-switches.md` (Slice 3); slices 1–2 merged (#17050, #17055), slice 4 delivered by #17172.
 - **Checked at**: upstream `0de9ca2d91` (2026-11-14).
 

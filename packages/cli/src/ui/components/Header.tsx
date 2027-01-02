@@ -5,6 +5,7 @@
  */
 
 import type React from 'react';
+import { useContext, useState } from 'react';
 import { Box, Text } from 'ink';
 import Gradient from 'ink-gradient';
 import {
@@ -12,11 +13,19 @@ import {
   tildeifyPath,
 } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { theme } from '../semantic-colors.js';
+import { getInteractiveSurfaceBg } from '../utils/surface-color.js';
 import { shortAsciiLogo } from './AsciiArt.js';
-import { getAsciiArtWidth, getCachedStringWidth } from '../utils/textUtils.js';
+import {
+  getAsciiArtWidth,
+  getCachedStringWidth,
+  truncateToWidth,
+} from '../utils/textUtils.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { getRenderableGradientColors } from '../utils/gradientUtils.js';
 import { pickAsciiArtTier } from '../utils/customBanner.js';
+import { formatShortContextFileLabel } from '../utils/system-notice.js';
+import { MouseTarget } from './shared/MouseTarget.js';
+import { UIStateContext } from '../contexts/UIStateContext.js';
 import { t } from '../../i18n/index.js';
 import { formatVersionLabel } from '../../utils/version.js';
 
@@ -54,31 +63,38 @@ function formatAuthDisplayType(
 }
 
 interface HeaderProps {
-  /**
-   * Width-aware override for the logo column. Each tier is a sanitized
-   * ASCII string; the renderer picks `large` when it fits, then `small`,
-   * then falls through to the default Qwen logo. Either tier may be
-   * omitted: a missing tier simply skips that step.
-   */
   customAsciiArt?: { small?: string; large?: string };
-  /**
-   * Sanitized replacement for the bold ">_ Qwen Code" title in the info
-   * panel. The version suffix is always appended. When undefined or empty
-   * the default title is used; the leading `>_` glyph is part of the
-   * default brand and is dropped when a custom title is set.
-   */
   customBannerTitle?: string;
-  /**
-   * Sanitized subtitle string rendered between the title and the
-   * auth/model line. When undefined the existing blank spacer row is
-   * preserved so unset users see the same layout as before.
-   */
   customBannerSubtitle?: string;
   version: string;
   authDisplayType?: AuthDisplayType | string;
   subscriptionPlan?: 'plus' | 'pro';
   model: string;
   workingDirectory: string;
+  contextFiles?: readonly string[];
+  onModelClick?: () => void;
+}
+
+const META_LABEL_WIDTH = 9;
+
+function GradientLogo({ logo }: { logo: string }) {
+  const trimmed = logo.replace(/^\n/, '').replace(/\n$/, '');
+  const gradientColors = getRenderableGradientColors(theme.ui.gradient, [
+    theme.text.secondary,
+    theme.text.link,
+    theme.text.accent,
+  ]);
+  return (
+    <Box flexDirection="column" flexShrink={0}>
+      {gradientColors ? (
+        <Gradient colors={gradientColors}>
+          <Text>{trimmed}</Text>
+        </Gradient>
+      ) : (
+        <Text>{trimmed}</Text>
+      )}
+    </Box>
+  );
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -90,153 +106,211 @@ export const Header: React.FC<HeaderProps> = ({
   subscriptionPlan,
   model,
   workingDirectory,
+  contextFiles = [],
+  onModelClick,
 }) => {
   const { columns: terminalWidth } = useTerminalSize();
+  const dialogsVisible = useContext(UIStateContext)?.dialogsVisible ?? false;
+  const [contextExpanded, setContextExpanded] = useState(false);
 
   const formattedAuthType = formatAuthDisplayType(authDisplayType);
   const versionLabel = formatVersionLabel(version);
 
-  // Calculate available space properly:
-  // First determine if logo can be shown, then use remaining space for path
-  const containerMarginX = 2; // marginLeft + marginRight on the outer container
-  const logoGap = 2; // Gap between logo and info panel
-  const infoPanelPaddingX = 1;
-  const infoPanelBorderWidth = 2; // left + right border
-  const infoPanelChromeWidth = infoPanelBorderWidth + infoPanelPaddingX * 2;
-  const minPathLength = 40; // Minimum readable path length
-  const minInfoPanelWidth = minPathLength + infoPanelChromeWidth;
-
+  const containerMarginX = 2;
+  const logoGap = 3;
+  const minInfoWidth = 38;
   const availableTerminalWidth = Math.max(
     0,
     terminalWidth - containerMarginX * 2,
   );
 
-  // Two distinct fallback paths:
-  //   - User supplied a custom tier and at least one tier fits → render that.
-  //   - User supplied custom art but neither tier fits → hide the logo column.
-  //     Falling back to the bundled QWEN logo here would silently undo a
-  //     white-label deployment on narrow terminals.
-  //   - User supplied no custom art → fall through to `shortAsciiLogo` and let
-  //     the existing width gate decide whether to show or hide it.
-  const hasCustomArt = Boolean(customAsciiArt?.small || customAsciiArt?.large);
+  const hasCustomAsciiArt = Boolean(
+    customAsciiArt?.small || customAsciiArt?.large,
+  );
   const customTier = pickAsciiArtTier(
     customAsciiArt?.small,
     customAsciiArt?.large,
     availableTerminalWidth,
     logoGap,
-    minInfoPanelWidth,
+    minInfoWidth,
     getAsciiArtWidth,
   );
-  const displayLogo = customTier ?? (hasCustomArt ? '' : shortAsciiLogo);
+  const displayLogo = hasCustomAsciiArt ? (customTier ?? '') : shortAsciiLogo;
   const logoWidth = getAsciiArtWidth(displayLogo);
-
-  // Check if we have enough space for logo + gap + minimum info panel.
-  // When `displayLogo` is empty (custom art too wide for both tiers) showLogo
-  // will be false, hiding the column entirely.
-  const showLogo =
+  const showSideBySide =
     displayLogo !== '' &&
-    availableTerminalWidth >= logoWidth + logoGap + minInfoPanelWidth;
+    availableTerminalWidth >= logoWidth + logoGap + minInfoWidth;
+  const showStackedLogo =
+    displayLogo !== '' &&
+    !showSideBySide &&
+    availableTerminalWidth >= logoWidth;
 
-  // Calculate available width for info panel (use all remaining space)
-  // Cap at 60 when in two-column layout (with logo)
-  const maxInfoPanelWidth = 60;
-  const availableInfoPanelWidth = showLogo
-    ? Math.min(availableTerminalWidth - logoWidth - logoGap, maxInfoPanelWidth)
+  const infoContentWidth = showSideBySide
+    ? Math.max(0, availableTerminalWidth - logoWidth - logoGap)
     : availableTerminalWidth;
+  const valueWidth = Math.max(8, infoContentWidth - META_LABEL_WIDTH);
 
-  // Calculate max path lengths (subtract padding/borders from available space)
-  const maxPathLength = Math.max(
-    0,
-    availableInfoPanelWidth - infoPanelChromeWidth,
-  );
+  const isSubscription = authDisplayType === 'Qwen Subscription';
+  const subscriptionLabel = subscriptionPlan
+    ? `Qwen ${subscriptionPlan.charAt(0).toUpperCase() + subscriptionPlan.slice(1)} · Qwen Subscription`
+    : 'Qwen Subscription';
+  const authValue = isSubscription ? subscriptionLabel : formattedAuthType;
 
-  const infoPanelContentWidth = Math.max(
-    0,
-    availableInfoPanelWidth - infoPanelChromeWidth,
-  );
-  const authModelText =
-    authDisplayType === 'Qwen Subscription'
-      ? `${subscriptionPlan ? `Qwen ${subscriptionPlan.charAt(0).toUpperCase() + subscriptionPlan.slice(1)} | ` : ''}[Qwen Subscription] ${model}`
-      : `${formattedAuthType} | ${model}`;
-  const modelHintText = ' (/model to change)';
+  const modelHint = '  /model';
   const showModelHint =
-    infoPanelContentWidth > 0 &&
-    getCachedStringWidth(authModelText + modelHintText) <=
-      infoPanelContentWidth;
+    getCachedStringWidth(model) + getCachedStringWidth(modelHint) <= valueWidth;
 
-  // Now shorten the path to fit the available space
   const tildeifiedPath = tildeifyPath(workingDirectory);
-  const shortenedPath = shortenPath(tildeifiedPath, Math.max(3, maxPathLength));
+  const shortenedPath = shortenPath(tildeifiedPath, Math.max(3, valueWidth));
   const displayPath =
-    maxPathLength <= 0
+    valueWidth <= 0
       ? ''
-      : shortenedPath.length > maxPathLength
-        ? shortenedPath.slice(0, maxPathLength)
+      : shortenedPath.length > valueWidth
+        ? shortenedPath.slice(0, valueWidth)
         : shortenedPath;
 
-  const gradientColors = getRenderableGradientColors(theme.ui.gradient, [
-    theme.text.secondary,
-    theme.text.link,
-    theme.text.accent,
-  ]);
+  const contextShortLabels = contextFiles.map((file) =>
+    formatShortContextFileLabel(file, workingDirectory),
+  );
+  const contextSummaryRaw = contextShortLabels.join(' · ');
+  const contextSummary = truncateToWidth(
+    contextSummaryRaw,
+    Math.max(6, valueWidth - 3),
+  );
+
+  const dividerWidth = Math.max(0, Math.min(infoContentWidth, 44));
+
+  const infoPanel = (
+    <Box flexDirection="column" flexGrow={1} minWidth={0}>
+      <Text wrap="truncate-end">
+        <Text bold color={theme.text.primary}>
+          {customBannerTitle ? customBannerTitle : 'Qwen Code'}
+        </Text>
+        <Text color={theme.ui.comment}>{`  ${versionLabel}`}</Text>
+      </Text>
+      {customBannerSubtitle && (
+        <Text color={theme.text.secondary} wrap="truncate-end">
+          {customBannerSubtitle}
+        </Text>
+      )}
+      {dividerWidth > 0 && (
+        <Text color={theme.border.default}>{'─'.repeat(dividerWidth)}</Text>
+      )}
+      <Box flexDirection="row">
+        <Box width={META_LABEL_WIDTH} flexShrink={0}>
+          <Text color={theme.ui.comment}>model</Text>
+        </Box>
+        <MouseTarget
+          isActive={Boolean(onModelClick) && !dialogsVisible}
+          onClick={onModelClick}
+        >
+          {({ hovered }) => (
+            <Text
+              wrap="truncate-end"
+              backgroundColor={hovered ? getInteractiveSurfaceBg() : undefined}
+            >
+              <Text
+                color={hovered ? theme.text.accent : theme.text.primary}
+                underline={hovered}
+              >
+                {truncateToWidth(model, valueWidth)}
+              </Text>
+              {showModelHint && (
+                <Text color={hovered ? theme.text.accent : theme.ui.comment}>
+                  {modelHint}
+                </Text>
+              )}
+            </Text>
+          )}
+        </MouseTarget>
+      </Box>
+      <Box flexDirection="row">
+        <Box width={META_LABEL_WIDTH} flexShrink={0}>
+          <Text color={theme.ui.comment}>auth</Text>
+        </Box>
+        <Text color={theme.text.secondary} wrap="truncate-end">
+          {truncateToWidth(authValue, valueWidth)}
+        </Text>
+      </Box>
+      <Box flexDirection="row">
+        <Box width={META_LABEL_WIDTH} flexShrink={0}>
+          <Text color={theme.ui.comment}>cwd</Text>
+        </Box>
+        <Text color={theme.ui.comment} wrap="truncate-end">
+          {displayPath}
+        </Text>
+      </Box>
+      {contextFiles.length > 0 && (
+        <Box flexDirection="column">
+          <Box flexDirection="row">
+            <Box width={META_LABEL_WIDTH} flexShrink={0}>
+              <Text color={theme.ui.comment}>context</Text>
+            </Box>
+            <MouseTarget
+              isActive={!dialogsVisible}
+              onClick={() => setContextExpanded((v) => !v)}
+            >
+              {({ hovered }) => (
+                <Text
+                  wrap="truncate-end"
+                  backgroundColor={
+                    hovered ? getInteractiveSurfaceBg() : undefined
+                  }
+                >
+                  <Text
+                    color={hovered ? theme.text.primary : theme.text.secondary}
+                  >
+                    {contextSummary}
+                  </Text>
+                  <Text color={hovered ? theme.text.accent : theme.ui.comment}>
+                    {contextExpanded ? ' ▾' : ' ▸'}
+                  </Text>
+                </Text>
+              )}
+            </MouseTarget>
+          </Box>
+          {contextExpanded &&
+            contextFiles.map((filePath) => (
+              <Box key={filePath} paddingLeft={META_LABEL_WIDTH}>
+                <Text color={theme.ui.comment} wrap="truncate-end">
+                  {truncateToWidth(tildeifyPath(filePath), valueWidth)}
+                </Text>
+              </Box>
+            ))}
+        </Box>
+      )}
+    </Box>
+  );
+
+  if (showSideBySide) {
+    return (
+      <Box
+        flexDirection="row"
+        alignItems="center"
+        marginX={containerMarginX}
+        marginBottom={1}
+        width={availableTerminalWidth}
+      >
+        <GradientLogo logo={displayLogo} />
+        <Box width={logoGap} flexShrink={0} />
+        {infoPanel}
+      </Box>
+    );
+  }
 
   return (
     <Box
-      flexDirection="row"
-      alignItems="center"
+      flexDirection="column"
       marginX={containerMarginX}
+      marginBottom={1}
       width={availableTerminalWidth}
     >
-      {/* Left side: ASCII logo (only if enough space) */}
-      {showLogo && (
-        <>
-          <Box flexShrink={0}>
-            {gradientColors ? (
-              <Gradient colors={gradientColors}>
-                <Text>{displayLogo}</Text>
-              </Gradient>
-            ) : (
-              <Text>{displayLogo}</Text>
-            )}
-          </Box>
-          {/* Fixed gap between logo and info panel */}
-          <Box width={logoGap} />
-        </>
+      {showStackedLogo && (
+        <Box marginBottom={1}>
+          <GradientLogo logo={displayLogo} />
+        </Box>
       )}
-
-      {/* Right side: Info panel (flexible width, max 60 in two-column layout) */}
-      <Box
-        flexDirection="column"
-        borderStyle="single"
-        borderColor={theme.border.default}
-        paddingX={infoPanelPaddingX}
-        flexGrow={showLogo ? 0 : 1}
-        width={showLogo ? availableInfoPanelWidth : undefined}
-      >
-        {/* Title line: customBannerTitle (already sanitized) or the default
-            ">_ Qwen Code" brand. Version suffix is always appended. */}
-        <Text>
-          <Text bold color={theme.text.accent}>
-            {customBannerTitle ? customBannerTitle : '>_ Qwen Code'}
-          </Text>
-          <Text color={theme.text.secondary}> ({versionLabel})</Text>
-        </Text>
-        {/* Subscription headers omit the default spacer, while custom subtitles remain. */}
-        {customBannerSubtitle ? (
-          <Text color={theme.text.secondary}>{customBannerSubtitle}</Text>
-        ) : authDisplayType === 'Qwen Subscription' ? null : (
-          <Text> </Text>
-        )}
-        {/* Auth and Model line */}
-        <Text>
-          <Text color={theme.text.secondary}>{authModelText}</Text>
-          {showModelHint && (
-            <Text color={theme.text.secondary}>{modelHintText}</Text>
-          )}
-        </Text>
-        {/* Directory line */}
-        <Text color={theme.text.secondary}>{displayPath}</Text>
-      </Box>
+      {infoPanel}
     </Box>
   );
 };

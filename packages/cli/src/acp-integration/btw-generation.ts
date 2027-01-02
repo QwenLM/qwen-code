@@ -4,16 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {
+  BtwGenerationEvent,
+  GenerationResult,
+} from '@qwen-code/acp-protocol/child/families/generation.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { getBtwSession } from '@qwen-code/qwen-code-core/agents/btw-session.js';
 import { formatBtwToolCallNotice } from '../ui/utils/btw-view.js';
 import { t } from '../i18n/index.js';
-import type { GenerationEvent, GenerationResult } from './generation.js';
 
 export const BTW_STREAM_TIMEOUT_MS = 305_000;
-
-/** A reset discards text emitted by an earlier attempt. */
-export type BtwGenerationEvent = GenerationEvent | { type: 'reset' };
 
 export async function executeBtwGeneration(
   config: Config,

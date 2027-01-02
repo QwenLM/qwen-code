@@ -78,6 +78,7 @@ let workspaceLiveStateOptions: {
   enabled: boolean;
   pollIntervalMs?: number;
   workspaceCwds?: string[];
+  maxBatchWorkspaces?: number;
 };
 let statusReportOptions: { autoLoad?: boolean; detail?: string };
 const sessionCatalogController = vi.hoisted(() => ({
@@ -99,12 +100,15 @@ let workspaceClient: {
   detachSession: ReturnType<typeof vi.fn>;
   updateSessionMetadata: ReturnType<typeof vi.fn>;
 };
+const catalog = () =>
+  getSessionCatalogStore(workspaceClient as unknown as DaemonClient);
 // Primary-workspace actions surfaced by useWorkspace / useActions.
 let workspaceActions: {
   deleteSession: ReturnType<typeof vi.fn>;
   archiveSession: ReturnType<typeof vi.fn>;
   renameSession: ReturnType<typeof vi.fn>;
   bindSessionPr: ReturnType<typeof vi.fn>;
+  unbindSessionPr: ReturnType<typeof vi.fn>;
   exportSession: ReturnType<typeof vi.fn>;
   restoreWorktreeSession: ReturnType<typeof vi.fn>;
 };
@@ -171,6 +175,7 @@ vi.mock('../session-catalog/workspace-session-live-state', () => ({
       enabled: boolean;
       workspaceCwds?: string[];
       pollIntervalMs?: number;
+      maxBatchWorkspaces?: number;
     },
   ) => {
     workspaceLiveStateOptions = options;
@@ -276,6 +281,7 @@ beforeEach(() => {
     archiveSession: vi.fn(async () => true),
     renameSession: vi.fn(async () => ({ displayName: 'Renamed' })),
     bindSessionPr: vi.fn(async () => ({ prs: [] })),
+    unbindSessionPr: vi.fn(async () => ({ prs: [] })),
     exportSession: vi.fn(async () => ({
       content: '<html></html>',
       filename: 'session.html',
@@ -414,6 +420,7 @@ function render(
 
 function rerender(
   props: {
+    pollingPaused?: boolean;
     onOpenSplit?: (ids: string[]) => void;
     onCurrentSessionRemoved?: (session: {
       sessionId: string;
@@ -795,23 +802,43 @@ describe('SessionOverviewPanel', () => {
     expect(container!.textContent).toContain('Page 1 of 1');
     expect(footerButton('Open in new tab')).toBeNull();
     act(() => setInputValue(container!.querySelector('input')!, 'Run'));
-    expect(container!.textContent).toContain('No data');
+    expect(container!.textContent).toContain('No matching sessions');
     act(() => click(statusFilterButton('Running')));
     expect(rowTitles()).toHaveLength(10);
     expect(statusFilterButton('Idle').textContent).toContain('0');
+  });
+
+  it('distinguishes a status filter with no matches from first use', () => {
+    sessionsState.sessions = [];
+    render();
+    act(() => click(statusFilterButton('Needs attention')));
+    const empty = container!.querySelector('[data-slot="data-table-empty"]');
+    expect(empty?.textContent).toBe('No matching sessions');
   });
 
   it('renders an empty state when there are no sessions', () => {
     render();
     const empty = container!.querySelector('[data-slot="data-table-empty"]');
     expect(empty?.closest('tbody')).not.toBeNull();
-    expect(empty?.textContent).toContain('No sessions yet');
+    expect(empty?.textContent).toContain('Send a message to start a session');
+    act(() => setInputValue(container!.querySelector('input')!, 'zzz'));
+    expect(empty?.textContent).toBe('No matching sessions');
     expect(footerButton('Refresh')).not.toBeNull();
+  });
+
+  it('waits for sessions before showing guidance', () => {
+    sessionsState.loading = true;
+    render();
+    const empty = container!.querySelector('[data-slot="data-table-empty"]');
+    expect(empty?.textContent).toBe('Loading sessions…');
   });
 
   it('keeps manual refresh available when the initial load fails', async () => {
     sessionsState.error = new Error('offline');
     render();
+    expect(
+      container!.querySelector('[data-slot="data-table-empty"]')?.textContent,
+    ).toBe('Failed to load sessions: offline');
     act(() => click(footerButton('Refresh')!));
     await flushAsync();
     expect(sessionsReload).toHaveBeenCalledOnce();
@@ -880,14 +907,13 @@ describe('SessionOverviewPanel', () => {
       );
     }
     const runningCue = rows()[2]!.querySelector(
-      '[data-web-shell-session-status-cue="running"]',
-    )?.firstElementChild;
-    const statusSpinner = states[2]?.querySelector(
-      '[data-web-shell-session-loading]',
+      '[data-web-shell-session-status-cue="running"] [data-running-ring]',
     );
-    expect(runningCue).toBeInstanceOf(HTMLSpanElement);
-    expect(statusSpinner).toBeInstanceOf(HTMLSpanElement);
-    expect(runningCue?.className).toBe(statusSpinner?.className);
+    const statusSpinner = states[2]?.querySelector(
+      '[data-web-shell-session-loading] [data-running-ring]',
+    );
+    expect(runningCue).toBeTruthy();
+    expect(runningCue?.outerHTML).toBe(statusSpinner?.outerHTML);
     // An idle row renders no attention cue at all.
     expect(
       rows()[3]!.querySelector('[data-web-shell-session-status-cue]'),
@@ -1682,7 +1708,9 @@ describe('SessionOverviewPanel', () => {
     act(() => click(confirm));
     await flushAsync();
     expect(workspaceClient.workspaceByCwd).toHaveBeenCalledWith('/wsB');
-    const qualified = workspaceClient.workspaceByCwd.mock.results.at(-1)!.value;
+    const qualified = workspaceClient.workspaceByCwd.mock.results.find(
+      (result) => result.value.archiveSessionsData.mock.calls.length > 0,
+    )!.value;
     expect(qualified.archiveSessionsData).toHaveBeenCalledWith(['same']);
     expect(workspaceActions.archiveSession).not.toHaveBeenCalled();
     expect(onCurrentSessionRemoved).not.toHaveBeenCalled();
@@ -2036,7 +2064,7 @@ describe('SessionOverviewPanel', () => {
     });
     const empty = container!.querySelector('[data-slot="data-table-empty"]');
     expect(empty?.closest('tbody')).not.toBeNull();
-    expect(empty?.textContent).toContain('No data');
+    expect(empty?.textContent).toContain('No matching sessions');
   });
 
   it('filters rows by workspace via the multi-select panel', async () => {
@@ -2098,7 +2126,7 @@ describe('SessionOverviewPanel', () => {
     act(() => click(payments));
     expect(
       container!.querySelector('[data-slot="data-table-empty"]')?.textContent,
-    ).toContain('No data');
+    ).toContain('No matching sessions');
     expect(
       container!.querySelector('button[aria-label^="Filter by workspace:"]'),
     ).not.toBeNull();
@@ -2245,7 +2273,9 @@ describe('SessionOverviewPanel', () => {
     expect(rowActionButton(row, 'Archive')).not.toBeNull();
     expect(rowActionButton(row, 'Delete')).not.toBeNull();
     expect(rowActionButton(row, 'Rename').textContent).toBe('');
-    expect(rowActionButton(row, 'Rename').querySelector('svg')).not.toBeNull();
+    expect(
+      rowActionButton(row, 'Rename').querySelector('svg.lucide-pencil'),
+    ).not.toBeNull();
     expect(rowActionButton(row, 'Rename').className).toContain(
       'text-muted-foreground',
     );
@@ -2284,7 +2314,7 @@ describe('SessionOverviewPanel', () => {
       '[data-slot="table"]',
     ) as HTMLTableElement;
     expect(renderedTable.dataset.layout).toBe('scroll');
-    expect(renderedTable.style.minWidth).toBe('720px');
+    expect(renderedTable.style.minWidth).toBe('760px');
     expect(renderedTable.style.tableLayout).toBe('fixed');
     expect(renderedTable.querySelectorAll('col')).toHaveLength(headers.length);
     expect(
@@ -2293,8 +2323,8 @@ describe('SessionOverviewPanel', () => {
     ).toBe('260px');
     expect(headers.at(-1)?.textContent).toContain('Actions');
     expect(headers.at(-1)?.className).toContain('text-center');
-    expect((headers.at(-1) as HTMLElement).style.width).toBe('180px');
-    expect((cells.at(-1) as HTMLElement).style.width).toBe('180px');
+    expect((headers.at(-1) as HTMLElement).style.width).toBe('220px');
+    expect((cells.at(-1) as HTMLElement).style.width).toBe('220px');
     expect(cells.at(-1)?.firstElementChild?.className).toContain(
       'justify-center',
     );
@@ -2389,7 +2419,7 @@ describe('SessionOverviewPanel', () => {
         parseFloat((headers[1] as HTMLElement).style.width),
       ).toBeGreaterThan(260);
       expect((headers[1] as HTMLElement).style.minWidth).toBe('260px');
-      expect((headers.at(-1) as HTMLElement).style.width).toBe('180px');
+      expect((headers.at(-1) as HTMLElement).style.width).toBe('220px');
       const columnWidth = Array.from(table.querySelectorAll('col')).reduce(
         (total, column) => total + parseFloat(column.style.width),
         0,
@@ -2440,8 +2470,8 @@ describe('SessionOverviewPanel', () => {
       });
       Object.defineProperties(horizontalScroller, {
         scrollLeft: { configurable: true, writable: true, value: 0 },
-        clientWidth: { configurable: true, value: 500 },
-        scrollWidth: { configurable: true, value: 900 },
+        clientWidth: { configurable: true, value: 1200 },
+        scrollWidth: { configurable: true, value: 1800 },
       });
       Object.defineProperties(viewport, {
         clientHeight: { configurable: true, value: 400 },
@@ -2556,8 +2586,8 @@ describe('SessionOverviewPanel', () => {
     ) as HTMLElement;
     Object.defineProperties(scrollContainer, {
       scrollLeft: { configurable: true, value: 100 },
-      clientWidth: { configurable: true, value: 500 },
-      scrollWidth: { configurable: true, value: 900 },
+      clientWidth: { configurable: true, value: 1200 },
+      scrollWidth: { configurable: true, value: 1800 },
     });
     act(() => scrollContainer.dispatchEvent(new Event('scroll')));
     const cells = Array.from(rows()[0]!.querySelectorAll('td'));
@@ -2804,12 +2834,18 @@ describe('SessionOverviewPanel', () => {
       '[data-slot="alert-dialog-action"]',
     ) as HTMLElement;
     act(() => click(confirm));
+    otherWorkspaceSessions['/wsB'] = [];
     await flushAsync();
     expect(workspaceClient.workspaceByCwd).toHaveBeenCalledWith('/wsB');
-    // The mutation used the client returned by workspaceByCwd; grab that same
-    // instance from the mock results (each call builds a fresh object).
-    const qualified = workspaceClient.workspaceByCwd.mock.results.at(-1)!.value;
+    // The mutation and the following catalog reload each build a fresh client
+    // from workspaceByCwd; pick the one that actually received the mutation.
+    const qualified = workspaceClient.workspaceByCwd.mock.results.find(
+      (result) => result.value.archiveSessionsData.mock.calls.length > 0,
+    )!.value;
     expect(qualified.archiveSessionsData).toHaveBeenCalledWith(['b1']);
+    expect(catalog().isSessionArchived('b1', '/wsB')).toBe(true);
+    expect(catalog().isSessionArchived('b1', '/w')).toBe(false);
+    expect(catalog().isSessionArchived('b1')).toBe(false);
     expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
       '/wsB',
     );
@@ -2950,6 +2986,12 @@ describe('SessionOverviewPanel', () => {
     expect(capture.mock.calls).toEqual([['/w'], ['/wsB']]);
     expect(primaryDeleted).toHaveBeenCalledExactlyOnceWith(['same', 'missing']);
     expect(secondaryDeleted).toHaveBeenCalledExactlyOnceWith(['other']);
+    expect(catalog().isSessionDeleted('same', '/w')).toBe(true);
+    expect(catalog().isSessionDeleted('same', '/wsB')).toBe(false);
+    expect(catalog().isSessionDeleted('same')).toBe(false);
+    expect(catalog().isSessionDeleted('missing', '/w')).toBe(true);
+    expect(catalog().isSessionDeleted('failed', '/w')).toBe(false);
+    expect(catalog().isSessionDeleted('other', '/wsB')).toBe(true);
     expect(container!.textContent).toContain(
       'Failed to delete session: primary locked',
     );
@@ -3763,7 +3805,9 @@ describe('SessionOverviewPanel', () => {
       ),
     );
     await flushAsync();
-    const qualified = workspaceClient.workspaceByCwd.mock.results.at(-1)!.value;
+    const qualified = workspaceClient.workspaceByCwd.mock.results.find(
+      (result) => result.value.updateSessionMetadata.mock.calls.length > 0,
+    )!.value;
     expect(qualified.updateSessionMetadata).toHaveBeenCalledWith('b1', {
       displayName: 'Renamed Beta',
     });
@@ -3882,7 +3926,9 @@ describe('SessionOverviewPanel', () => {
     // Pin the cwd the qualified client was opened for, not just "the last
     // object": routing through the primary workspace must be caught.
     expect(workspaceClient.workspaceByCwd).toHaveBeenCalledWith('/wsB');
-    const qualified = workspaceClient.workspaceByCwd.mock.results.at(-1)!.value;
+    const qualified = workspaceClient.workspaceByCwd.mock.results.find(
+      (result) => result.value.updateSessionMetadata.mock.calls.length > 0,
+    )!.value;
     expect(qualified.updateSessionMetadata).toHaveBeenCalledWith('b1', {
       pr: { number: 42, url },
     });
@@ -4226,10 +4272,20 @@ describe('SessionOverviewPanel polling', () => {
       features: ['workspace_session_live_state'],
       workspaceCwd: '/w',
       sessionLiveStatePollIntervalMs: 10_000,
+      limits: { maxSessionLiveStateBatchWorkspaces: 100 },
     };
     render();
     expect(workspaceLiveStateOptions.enabled).toBe(true);
     expect(workspaceLiveStateOptions.pollIntervalMs).toBe(10_000);
+    expect(workspaceLiveStateOptions.maxBatchWorkspaces).toBe(100);
+
+    workspaceCapabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      sessionLiveStatePollIntervalMs: 10_000,
+    };
+    rerender();
+    expect(workspaceLiveStateOptions.maxBatchWorkspaces).toBeUndefined();
   });
 
   it('keeps the old status-report details fresh', async () => {
@@ -4799,9 +4855,9 @@ describe('SessionOverviewPanel polling', () => {
     }
   });
 
-  it('re-queries other workspaces on each list poll (multi-workspace)', async () => {
+  it('pauses and resumes other workspace and standalone list polls with the overview', async () => {
     connectionState.capabilities = {
-      features: [],
+      features: ['standalone_sessions_v1'],
       workspaceCwd: '/w',
       workspaces: [
         { id: 'w0', cwd: '/w', primary: true, trusted: true },
@@ -4817,6 +4873,9 @@ describe('SessionOverviewPanel polling', () => {
         await vi.advanceTimersByTimeAsync(10); // settle the initial fan-out
       });
       workspaceClient.listWorkspaceSessionsPage.mockClear();
+      workspaceClient.listWorkspaceSessionsPage.mockRejectedValueOnce(
+        new Error('temporary list failure'),
+      );
       await act(async () => {
         await vi.advanceTimersByTimeAsync(3100); // one list-poll tick
       });
@@ -4824,6 +4883,31 @@ describe('SessionOverviewPanel polling', () => {
         '/wsB',
         expect.objectContaining({ archiveState: 'active' }),
       );
+      expect(standaloneListPage).toHaveBeenCalled();
+      rerender({ pollingPaused: true });
+      workspaceClient.listWorkspaceSessionsPage.mockClear();
+      standaloneListPage.mockClear();
+      sessionsReload.mockClear();
+      statusReload.mockClear();
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('online'));
+        await vi.advanceTimersByTimeAsync(31_000); // includes the error retry
+      });
+      expect(workspaceClient.listWorkspaceSessionsPage).not.toHaveBeenCalled();
+      expect(standaloneListPage).not.toHaveBeenCalled();
+      expect(sessionsReload).not.toHaveBeenCalled();
+      expect(statusReload).not.toHaveBeenCalled();
+      rerender({ pollingPaused: false });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(workspaceClient.listWorkspaceSessionsPage).toHaveBeenCalled();
+      expect(standaloneListPage).toHaveBeenCalled();
+      await act(async () => {
+        window.dispatchEvent(new Event('online'));
+      });
+      expect(statusReload).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
     }
@@ -5413,6 +5497,9 @@ describe('SessionOverviewPanel standalone sessions', () => {
     expect(workspaceClient.archiveStandaloneSessions).toHaveBeenCalledWith([
       'st1',
     ]);
+    expect(catalog().isSessionArchived('st1')).toBe(true);
+    expect(catalog().isSessionArchived('st1', '/conv')).toBe(false);
+    expect(catalog().isSessionArchived('st1', '/w')).toBe(false);
     expect(workspaceClient.archiveSessionsData).not.toHaveBeenCalled();
     for (const call of workspaceClient.workspaceByCwd.mock.results) {
       expect(call.value.archiveSessionsData).not.toHaveBeenCalled();
@@ -5548,6 +5635,9 @@ describe('SessionOverviewPanel standalone sessions', () => {
     expect(workspaceClient.deleteStandaloneSessions).toHaveBeenCalledWith([
       'st1',
     ]);
+    expect(catalog().isSessionDeleted('st1')).toBe(true);
+    expect(catalog().isSessionDeleted('st1', '/conv')).toBe(false);
+    expect(catalog().isSessionDeleted('st1', '/w')).toBe(false);
     expect(workspaceClient.deleteSessionsData).not.toHaveBeenCalled();
     for (const call of workspaceClient.workspaceByCwd.mock.results) {
       expect(call.value.deleteSessionsData).not.toHaveBeenCalled();
@@ -5791,6 +5881,9 @@ describe('worktree snapshot restore in the session overview', () => {
   const cwd = '/work/secondary';
 
   function present(cardCanRestore = true): void {
+    onOpenSession.mockImplementation((_id, _cwd, _context, _client, options) =>
+      options.onRestoreAccepted(),
+    );
     connectionState.capabilities = {
       ...connectionState.capabilities,
       features: [
@@ -5815,7 +5908,7 @@ describe('worktree snapshot restore in the session overview', () => {
       ],
       loading: false,
     };
-    render();
+    render({ workspaceCwd: cwd });
   }
 
   function restoreButton(): HTMLButtonElement {
@@ -5884,6 +5977,7 @@ describe('worktree snapshot restore in the session overview', () => {
           cwd,
           undefined,
           restored,
+          { onRestoreAccepted: expect.any(Function) },
         ),
       );
       expect(restored.detach).not.toHaveBeenCalled();
@@ -5902,7 +5996,7 @@ describe('worktree snapshot restore in the session overview', () => {
 
     await vi.waitFor(() =>
       expect(container!.textContent).toContain(
-        'Snapshot restore failed: catalog unavailable',
+        'Snapshot restored, but the session did not open. Refresh the session list and open it again.',
       ),
     );
     expect(restored.detach).toHaveBeenCalledOnce();
@@ -5983,6 +6077,7 @@ describe('worktree snapshot restore in the session overview', () => {
         cwd,
         undefined,
         restored,
+        { onRestoreAccepted: expect.any(Function) },
       ),
     );
     expect(restored.detach).not.toHaveBeenCalled();
@@ -6049,7 +6144,7 @@ describe('worktree snapshot restore in the session overview', () => {
     });
     await vi.waitFor(() =>
       expect(container!.textContent).toContain(
-        'Snapshot restore failed: damaged snapshot',
+        'Could not confirm snapshot restoration. Check the connection and refresh the session list before retrying.',
       ),
     );
     expect(onOpenSession).not.toHaveBeenCalled();

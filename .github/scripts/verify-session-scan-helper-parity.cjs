@@ -15,6 +15,10 @@ const committed = process.argv[2];
 const rebuilt = process.argv[3];
 const execPrefix = process.env.EXEC_PREFIX || '';
 const helperTimeout = execPrefix ? 30000 : 10000;
+// FIFOs and the nofollow symlink-refusal fixtures are Unix-only: Windows has no
+// mkfifo and the helper's open_regular_nofollow refusal is cfg(unix). Skip those
+// fixtures there; the digest check and cross-platform behavioral parity still run.
+const isUnix = process.platform !== 'win32';
 const runHelper = (bin, args, opts = {}) =>
   execPrefix
     ? execFileSync(execPrefix, [bin, ...args], opts)
@@ -114,7 +118,8 @@ try {
       timestamp: '2026-12-03T00:00:00.000Z',
     }) + '\n',
   );
-  fs.symlinkSync(outsideTitle, path.join(chats, `${id3}.title.json`));
+  if (isUnix)
+    fs.symlinkSync(outsideTitle, path.join(chats, `${id3}.title.json`));
 
   // FIFO .title.json -> must NOT hang
   const id4 = '11111111-1111-4111-8111-111111111104';
@@ -127,7 +132,7 @@ try {
       timestamp: '2026-12-03T00:00:00.000Z',
     }) + '\n',
   );
-  execFileSync('mkfifo', [path.join(chats, `${id4}.title.json`)]);
+  if (isUnix) execFileSync('mkfifo', [path.join(chats, `${id4}.title.json`)]);
 
   // Tail lone surrogate custom_title -> must escalate to fallback
   const id5 = '11111111-1111-4111-8111-111111111105';
@@ -166,16 +171,18 @@ try {
     byName.get('11111111-1111-4111-8111-111111111102.jsonl')?.status,
     'skip',
   );
-  assert.equal(
-    byName.get(`${id3}.jsonl`)?.titleSidecar,
-    undefined,
-    'symlinked .title.json must be refused',
-  );
-  assert.equal(
-    byName.get(`${id4}.jsonl`)?.titleSidecar,
-    undefined,
-    'FIFO .title.json must not block',
-  );
+  if (isUnix) {
+    assert.equal(
+      byName.get(`${id3}.jsonl`)?.titleSidecar,
+      undefined,
+      'symlinked .title.json must be refused',
+    );
+    assert.equal(
+      byName.get(`${id4}.jsonl`)?.titleSidecar,
+      undefined,
+      'FIFO .title.json must not block',
+    );
+  }
   assert.equal(
     byName.get(`${id5}.jsonl`)?.status,
     'fallback',
@@ -742,21 +749,23 @@ try {
     }
     assert.equal(overflowCode, 3, 'line overflow must exit with code 3');
 
-    const symPt = path.join(
-      tmp,
-      'sym-transcript-' + path.basename(binPath) + '.jsonl',
-    );
-    if (!fs.existsSync(symPt)) fs.symlinkSync(ptFile, symPt);
-    let symFailed = false;
-    try {
-      runHelper(binPath, ['prune-transcript', symPt], {
-        stdio: 'pipe',
-        timeout: helperTimeout,
-      });
-    } catch {
-      symFailed = true;
+    if (isUnix) {
+      const symPt = path.join(
+        tmp,
+        'sym-transcript-' + path.basename(binPath) + '.jsonl',
+      );
+      if (!fs.existsSync(symPt)) fs.symlinkSync(ptFile, symPt);
+      let symFailed = false;
+      try {
+        runHelper(binPath, ['prune-transcript', symPt], {
+          stdio: 'pipe',
+          timeout: helperTimeout,
+        });
+      } catch {
+        symFailed = true;
+      }
+      assert.equal(symFailed, true, 'symlinked transcript must be refused');
     }
-    assert.equal(symFailed, true, 'symlinked transcript must be refused');
   }
 
   // Symlinked .jsonl pointing outside chats + FIFO .jsonl -> search-sessions must refuse both
@@ -772,9 +781,9 @@ try {
       message: { role: 'user', parts: [{ text: 'hello 🚀' }] },
     }) + '\n',
   );
-  fs.symlinkSync(outsideSession, path.join(chats, `${id6}.jsonl`));
+  if (isUnix) fs.symlinkSync(outsideSession, path.join(chats, `${id6}.jsonl`));
   const id7 = '11111111-1111-4111-8111-111111111107';
-  execFileSync('mkfifo', [path.join(chats, `${id7}.jsonl`)]);
+  if (isUnix) execFileSync('mkfifo', [path.join(chats, `${id7}.jsonl`)]);
 
   const searchCommitted = runHelper(
     committed,
@@ -945,23 +954,27 @@ try {
       '","type":"user"}{"uuid":"u2"}\n',
   );
   const artSym = path.join(artDir, 'sym.jsonl');
-  fs.symlinkSync(artPath1, artSym);
   const artFifo = path.join(artDir, 'fifo.jsonl');
-  execFileSync('mkfifo', [artFifo]);
-  const artReqLines =
-    [
-      {
-        key: 'k1',
-        path: artPath1,
-        expectedSessionId: artId1,
-        expectedSize: fs.statSync(artPath1).size,
-      },
-      {
-        key: 'k2',
-        path: artPath2,
-        expectedSessionId: artId2,
-        expectedSize: fs.statSync(artPath2).size,
-      },
+  if (isUnix) {
+    fs.symlinkSync(artPath1, artSym);
+    execFileSync('mkfifo', [artFifo]);
+  }
+  const artReq = [
+    {
+      key: 'k1',
+      path: artPath1,
+      expectedSessionId: artId1,
+      expectedSize: fs.statSync(artPath1).size,
+    },
+    {
+      key: 'k2',
+      path: artPath2,
+      expectedSessionId: artId2,
+      expectedSize: fs.statSync(artPath2).size,
+    },
+  ];
+  if (isUnix) {
+    artReq.push(
       {
         key: 'ksym',
         path: artSym,
@@ -974,9 +987,9 @@ try {
         expectedSessionId: artId1,
         expectedSize: 0,
       },
-    ]
-      .map((r) => JSON.stringify(r))
-      .join('\n') + '\n';
+    );
+  }
+  const artReqLines = artReq.map((r) => JSON.stringify(r)).join('\n') + '\n';
   const parseArtBatch = (raw) => {
     const evs = raw
       .trim()
@@ -1017,16 +1030,18 @@ try {
     'fallback',
     'glued JSON must fallback',
   );
-  assert.equal(
-    artCommittedMap.get('ksym')?.status,
-    'fallback',
-    'symlink must fallback',
-  );
-  assert.equal(
-    artCommittedMap.get('kfifo')?.status,
-    'fallback',
-    'FIFO must fallback',
-  );
+  if (isUnix) {
+    assert.equal(
+      artCommittedMap.get('ksym')?.status,
+      'fallback',
+      'symlink must fallback',
+    );
+    assert.equal(
+      artCommittedMap.get('kfifo')?.status,
+      'fallback',
+      'FIFO must fallback',
+    );
+  }
 
   const budgetReq =
     JSON.stringify({
@@ -1300,23 +1315,27 @@ try {
   assert.equal(ledParsed.validCount, 4500);
   assert.equal(ledParsed.dropped, 1);
 
-  const fifoLed = runHelper(
-    rebuilt,
-    [
-      'aggregate-token-ledger',
-      path.join(chats, `${id7}.jsonl`),
-      '--since',
-      '2026-12-01',
-    ],
-    { encoding: 'utf8', timeout: helperTimeout },
-  );
-  assert.equal(
-    JSON.parse(fifoLed.trim()).status,
-    'fallback',
-    'aggregate-token-ledger must return fallback on FIFO without blocking',
-  );
+  // The FIFO fixture above is mkfifo-only, so on Windows the path does not
+  // exist and the helper would exit with ENOENT instead of returning fallback.
+  if (isUnix) {
+    const fifoLed = runHelper(
+      rebuilt,
+      [
+        'aggregate-token-ledger',
+        path.join(chats, `${id7}.jsonl`),
+        '--since',
+        '2026-12-01',
+      ],
+      { encoding: 'utf8', timeout: helperTimeout },
+    );
+    assert.equal(
+      JSON.parse(fifoLed.trim()).status,
+      'fallback',
+      'aggregate-token-ledger must return fallback on FIFO without blocking',
+    );
+  }
 
-  // scan-pr-commands parity: system/user extraction, JSON escaping, falsy/truthy functionResponse, trailing-comma rejection, duplicate-key & parts-object fallback, unterminated EOF, symlink/FIFO skip, and --threads 4 parity
+  // scan-pr-commands parity: system/user extraction, JSON escaping, falsy/truthy functionResponse, trailing-comma rejection, duplicate-key & parts-object fallback, unterminated EOF, symlink/FIFO skip, and --threads 4 / default-threads parity
   const prCmdFile = path.join(tmp, 'pr-cmd.jsonl');
   fs.writeFileSync(
     prCmdFile,
@@ -1469,6 +1488,104 @@ try {
     prByIdx,
     'rebuilt scan-pr-commands --threads 4 diverges from --threads 1',
   );
+  const prCommittedDefault = runHelper(
+    committed,
+    ['scan-pr-commands', '--files-stdin'],
+    { input: prStdin, encoding: 'utf8', timeout: helperTimeout },
+  );
+  const prRebuiltDefault = runHelper(
+    rebuilt,
+    ['scan-pr-commands', '--files-stdin'],
+    { input: prStdin, encoding: 'utf8', timeout: helperTimeout },
+  );
+  assert.deepEqual(
+    parsePrFrames(prCommittedDefault),
+    prByIdx,
+    'committed scan-pr-commands default threads diverges from --threads 1',
+  );
+  assert.deepEqual(
+    parsePrFrames(prRebuiltDefault),
+    prByIdx,
+    'rebuilt scan-pr-commands default threads diverges from --threads 1',
+  );
+
+  // scan-posted-comments parity: candidate framing, escaped-key escape hatch,
+  // oversized skip with consumed accounting, offset start, and partial tail.
+  const postedFiles = [
+    JSON.stringify({ type: 'ui_telemetry', note: 'plain prose' }),
+    JSON.stringify({
+      type: 'assistant',
+      message: { parts: [{ functionCall: { id: 'a' } }] },
+    }),
+    JSON.stringify({
+      type: 'user',
+      message: { parts: [{ functionCall: { id: 'b' } }] },
+    }).replace('"functionCall"', '"\\u0066unctionCall"'),
+    JSON.stringify({
+      type: 'tool_result',
+      message: { parts: [{ functionResponse: { id: 'a' } }] },
+    }),
+    `{"type":"ui_telemetry","pad":"${'x'.repeat(1200)}","functionCall":1}`,
+    JSON.stringify({ type: 'ui_telemetry', note: 'after oversized' }),
+  ];
+  const postedBody = `${postedFiles.join('\n')}\n`;
+  const postedPath = path.join(tmp, 'posted-comments.jsonl');
+  fs.writeFileSync(postedPath, `${postedBody}{"partial":`);
+  const runPosted = (bin, offset) =>
+    runHelper(
+      bin,
+      [
+        'scan-posted-comments',
+        postedPath,
+        '--offset',
+        String(offset),
+        '--max-line-bytes',
+        '1024',
+      ],
+      { encoding: 'utf8', timeout: helperTimeout },
+    );
+  const postedCommitted = runPosted(committed, 0);
+  const postedRebuilt = runPosted(rebuilt, 0);
+  assert.equal(
+    postedCommitted,
+    postedRebuilt,
+    'committed and rebuilt scan-posted-comments outputs differ',
+  );
+  const parsePosted = (raw) => {
+    const frames = raw
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    assert.equal(frames[0]?.version, 1);
+    assert.equal(frames[0]?.type, 'header');
+    assert.equal(frames[frames.length - 1]?.type, 'done');
+    return {
+      lines: frames.filter((f) => f.type === 'line').map((f) => f.text),
+      consumed: frames[frames.length - 1]?.consumed,
+    };
+  };
+  const postedParsed = parsePosted(postedCommitted);
+  assert.equal(postedParsed.consumed, Buffer.byteLength(postedBody));
+  assert.equal(postedParsed.lines.length, 3);
+  assert.ok(postedParsed.lines[0].includes('functionCall'));
+  assert.ok(postedParsed.lines[1].includes('\\u0066unctionCall'));
+  assert.ok(postedParsed.lines[2].includes('functionResponse'));
+  assert.ok(
+    postedParsed.lines.every((line) => !line.includes('functionCall":1')),
+    'oversized record must not be emitted',
+  );
+  const postedOffset = Buffer.byteLength(`${postedFiles[0]}\n`);
+  const postedCommittedOffset = runPosted(committed, postedOffset);
+  const postedRebuiltOffset = runPosted(rebuilt, postedOffset);
+  assert.equal(
+    postedCommittedOffset,
+    postedRebuiltOffset,
+    'committed and rebuilt scan-posted-comments offset outputs differ',
+  );
+  assert.deepEqual(parsePosted(postedCommittedOffset), {
+    lines: postedParsed.lines,
+    consumed: postedParsed.consumed - postedOffset,
+  });
 
   // project-export parity: active-chain projection, internal-system exclusion
   // (including microcompaction and the has-message conjunct), parent stitching,
@@ -2149,7 +2266,11 @@ try {
       r,
       `committed and rebuilt project-export ${name} outputs differ`,
     );
-    if (expectStatus === 'changed') {
+    // The helper's dev/ino identity comparison is cfg(unix), so Windows cannot
+    // report `changed` for those two cases. Binary-vs-binary parity above still
+    // covers them on every platform.
+    const devInoCase = name === 'devonly' || name === 'inoonly';
+    if (expectStatus === 'changed' && (isUnix || !devInoCase)) {
       assert.ok(
         c.startsWith('s\t'),
         `project-export ${name} must emit a status frame`,
@@ -2159,7 +2280,7 @@ try {
         { status: 'changed' },
         `project-export ${name} must report changed`,
       );
-    } else {
+    } else if (expectStatus !== 'changed') {
       assert.ok(
         c.startsWith('h\t'),
         `project-export ${name} with matching expectations must project`,
@@ -2203,36 +2324,43 @@ try {
     peEnotdirR,
     'committed and rebuilt ENOTDIR project-export outputs differ',
   );
-  assert.deepEqual(
-    JSON.parse(peEnotdirC.slice(2)),
-    { status: 'fallback', reason: 'open_error' },
-    'an unopenable transcript must report open_error',
-  );
-  const peLink = path.join(tmp, 'pe-symlink.jsonl');
-  fs.symlinkSync(peFile, peLink);
-  const peLinkArgs = ['project-export', peLink, '--expected-session-id', id1];
-  const peLinkC = runHelper(committed, peLinkArgs, {
-    encoding: 'utf8',
-    timeout: helperTimeout,
-  });
-  const peLinkR = runHelper(rebuilt, peLinkArgs, {
-    encoding: 'utf8',
-    timeout: helperTimeout,
-  });
-  assert.equal(
-    peLinkC,
-    peLinkR,
-    'committed and rebuilt project-export symlink outputs differ',
-  );
-  assert.ok(
-    peLinkC.startsWith('s\t'),
-    'symlinked transcript must emit a status frame',
-  );
-  assert.deepEqual(
-    JSON.parse(peLinkC.slice(2)),
-    { status: 'fallback', reason: 'not_regular' },
-    'symlinked transcript must fall back as not_regular, not be read',
-  );
+  // The reason comes from the OS error kind: Unix reports ENOTDIR (→ Fallback →
+  // open_error) while Windows maps this path to NotFound (→ Skip), so only the
+  // Unix mapping is pinned here. The equality above still covers both platforms.
+  if (isUnix) {
+    assert.deepEqual(
+      JSON.parse(peEnotdirC.slice(2)),
+      { status: 'fallback', reason: 'open_error' },
+      'an unopenable transcript must report open_error',
+    );
+  }
+  if (isUnix) {
+    const peLink = path.join(tmp, 'pe-symlink.jsonl');
+    fs.symlinkSync(peFile, peLink);
+    const peLinkArgs = ['project-export', peLink, '--expected-session-id', id1];
+    const peLinkC = runHelper(committed, peLinkArgs, {
+      encoding: 'utf8',
+      timeout: helperTimeout,
+    });
+    const peLinkR = runHelper(rebuilt, peLinkArgs, {
+      encoding: 'utf8',
+      timeout: helperTimeout,
+    });
+    assert.equal(
+      peLinkC,
+      peLinkR,
+      'committed and rebuilt project-export symlink outputs differ',
+    );
+    assert.ok(
+      peLinkC.startsWith('s\t'),
+      'symlinked transcript must emit a status frame',
+    );
+    assert.deepEqual(
+      JSON.parse(peLinkC.slice(2)),
+      { status: 'fallback', reason: 'not_regular' },
+      'symlinked transcript must fall back as not_regular, not be read',
+    );
+  }
 
   // project-export parity: active-chain projection, identity/size guards, byte budgets.
   const expId = '33333333-3333-4333-8333-333333333301';
@@ -2502,8 +2630,12 @@ try {
   assert.equal(ptCommittedMap.get('mismatch')?.status, 'session_mismatch');
   assert.equal(ptCommittedMap.get('empty')?.status, 'empty');
   assert.equal(ptCommittedMap.get('glued')?.status, 'fallback');
-  assert.equal(ptCommittedMap.get('sym')?.status, 'fallback');
-  assert.equal(ptCommittedMap.get('fifo')?.status, 'fallback');
+  // Both fixtures are created only on Unix; on Windows the paths do not exist,
+  // so these would assert missing-file handling rather than symlink/FIFO refusal.
+  if (isUnix) {
+    assert.equal(ptCommittedMap.get('sym')?.status, 'fallback');
+    assert.equal(ptCommittedMap.get('fifo')?.status, 'fallback');
+  }
 
   const ptBudgetReq =
     JSON.stringify({
@@ -2611,6 +2743,276 @@ try {
     2,
     '--max-index-bytes on scan-artifacts must exit 2',
   );
+
+  // scan-catalog 5-bit sidecarMask + dir-fingerprint parity
+  const w10Dir = path.join(tmp, 'w10-chats');
+  fs.mkdirSync(w10Dir);
+  const w10None = '44444444-4444-4444-8444-444444444400';
+  const w10All = '44444444-4444-4444-8444-444444444401';
+  const w10Snap = '44444444-4444-4444-8444-444444444402';
+  for (const sid of [w10None, w10All, w10Snap]) {
+    fs.writeFileSync(
+      path.join(w10Dir, `${sid}.jsonl`),
+      JSON.stringify({
+        type: 'user',
+        cwd: tmp,
+        sessionId: sid,
+        timestamp: '2026-12-12T00:00:00.000Z',
+        message: { role: 'user', parts: [{ text: 'hi' }] },
+      }) + '\n',
+    );
+  }
+  fs.writeFileSync(path.join(w10Dir, `${w10All}.pr.json`), '[]');
+  fs.writeFileSync(path.join(w10Dir, `${w10All}.worktree.json`), '{}');
+  fs.writeFileSync(path.join(w10Dir, `${w10All}.artifacts.json`), '{}');
+  fs.writeFileSync(path.join(w10Dir, `${w10All}.goal.json`), '{}');
+  fs.writeFileSync(path.join(w10Dir, `${w10All}.ledger.jsonl`), '{}\n');
+  fs.writeFileSync(
+    path.join(w10Dir, `${w10Snap}.1700000000000.12.worktree-snapshot.tar.gz`),
+    '',
+  );
+  fs.writeFileSync(path.join(w10Dir, `${w10None}.title.json`), '{}');
+
+  const w10CatCommitted = runHelper(committed, ['scan-catalog', w10Dir], {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+  });
+  const w10CatRebuilt = runHelper(rebuilt, ['scan-catalog', w10Dir], {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+  });
+  assert.equal(
+    w10CatCommitted,
+    w10CatRebuilt,
+    'committed and rebuilt scan-catalog sidecarMask outputs differ',
+  );
+  const w10Entries = new Map(
+    JSON.parse(w10CatCommitted).entries.map((e) => [e.name, e]),
+  );
+  assert.equal(w10Entries.get(`${w10None}.jsonl`)?.sidecarMask, 0);
+  assert.equal(w10Entries.get(`${w10All}.jsonl`)?.sidecarMask, 31);
+  assert.equal(w10Entries.get(`${w10Snap}.jsonl`)?.sidecarMask, 2);
+
+  const fpCommitted = runHelper(
+    committed,
+    ['dir-fingerprint', w10Dir, '--threads', '2'],
+    { encoding: 'utf8', timeout: helperTimeout },
+  );
+  const fpRebuilt = runHelper(
+    rebuilt,
+    ['dir-fingerprint', w10Dir, '--threads', '2'],
+    { encoding: 'utf8', timeout: helperTimeout },
+  );
+  // dir-fingerprint is cfg(unix): the Windows build answers with a single
+  // `unsupported` frame instead of NDJSON, so pin that shape there and keep the
+  // entry-level parity assertions on Unix.
+  if (!isUnix) {
+    for (const [label, text] of [
+      ['committed', fpCommitted],
+      ['rebuilt', fpRebuilt],
+    ]) {
+      assert.deepEqual(
+        JSON.parse(text.trim()),
+        { version: 1, kind: 'unsupported' },
+        `dir-fingerprint ${label} must report unsupported on Windows`,
+      );
+    }
+  } else {
+    // dir-fingerprint is NDJSON: a header line plus one tuple per line.
+    const parseFingerprint = (text) => {
+      const lines = text.split('\n').filter((l) => l.trim() !== '');
+      const header = JSON.parse(lines[0]);
+      const entries = lines.slice(1).map((l) => JSON.parse(l));
+      assert.equal(
+        entries.length,
+        header.entryCount,
+        'dir-fingerprint entryCount does not match the emitted tuple lines',
+      );
+      return { header, entries };
+    };
+    const fpParsed = parseFingerprint(fpCommitted);
+    const fpRebuiltParsed = parseFingerprint(fpRebuilt);
+    assert.equal(fpParsed.header.version, 1);
+    assert.equal(fpParsed.header.kind, 'fingerprinted');
+    assert.deepEqual(
+      [...fpParsed.entries].sort((a, b) => a[0].localeCompare(b[0])),
+      [...fpRebuiltParsed.entries].sort((a, b) => a[0].localeCompare(b[0])),
+      'committed and rebuilt dir-fingerprint entries differ',
+    );
+    // This lane has no built TS, so it must not grow a third hand-synced copy of
+    // the relevance predicate. Rust against the live exported JS predicate over a
+    // generated filename matrix is pinned by the TS suite instead.
+    assert.ok(
+      fpParsed.entries.length > 0,
+      'dir-fingerprint emitted no entries',
+    );
+  }
+
+  // select-restore & select-transcript-page parity across rebuilt/committed and 1T/4T
+  const selSize = Buffer.byteLength(ptMtContent);
+  const selRestoreArgs1 = [
+    'select-restore',
+    ptMtPath,
+    '--session-id',
+    ptMtId,
+    '--snapshot-size',
+    String(selSize),
+    '--replay-kind',
+    'recent',
+    '--replay-limit',
+    '25',
+    '--threads',
+    '1',
+  ];
+  const selRestoreArgs4 = [
+    'select-restore',
+    ptMtPath,
+    '--session-id',
+    ptMtId,
+    '--snapshot-size',
+    String(selSize),
+    '--replay-kind',
+    'recent',
+    '--replay-limit',
+    '25',
+    '--threads',
+    '4',
+  ];
+  const selRestoreRebuilt1 = runHelper(rebuilt, selRestoreArgs1, {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  const selRestoreRebuilt4 = runHelper(rebuilt, selRestoreArgs4, {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  const selRestoreCommitted4 = runHelper(committed, selRestoreArgs4, {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  assert.equal(
+    selRestoreRebuilt4,
+    selRestoreRebuilt1,
+    'select-restore --threads 4 must match --threads 1 byte-for-byte',
+  );
+  assert.equal(
+    selRestoreRebuilt4,
+    selRestoreCommitted4,
+    'committed and rebuilt select-restore outputs differ',
+  );
+  assert.equal(JSON.parse(selRestoreRebuilt4).status, 'ok');
+
+  const selPageArgs1 = [
+    'select-transcript-page',
+    ptMtPath,
+    '--session-id',
+    ptMtId,
+    '--snapshot-size',
+    String(selSize),
+    '--direction',
+    'backward',
+    '--limit',
+    '25',
+    '--threads',
+    '1',
+  ];
+  const selPageArgs4 = [
+    'select-transcript-page',
+    ptMtPath,
+    '--session-id',
+    ptMtId,
+    '--snapshot-size',
+    String(selSize),
+    '--direction',
+    'backward',
+    '--limit',
+    '25',
+    '--threads',
+    '4',
+  ];
+  const selPageRebuilt1 = runHelper(rebuilt, selPageArgs1, {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+  });
+  const selPageRebuilt4 = runHelper(rebuilt, selPageArgs4, {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+  });
+  const selPageCommitted4 = runHelper(committed, selPageArgs4, {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+  });
+
+  // Persistent worker subcommand parity: ready handshake, ping/pong,
+  // scan-catalog byte-for-byte parity with one-shot, and clean shutdown.
+  const workerInput =
+    [
+      JSON.stringify({ id: 0, op: 'ping' }),
+      JSON.stringify({ id: 1, op: 'scan-catalog', args: [chats] }),
+      JSON.stringify({ id: 0, op: 'shutdown' }),
+    ].join('\n') + '\n';
+  const parseWorkerSession = (raw) =>
+    raw
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+  const wCommitted = parseWorkerSession(
+    runHelper(committed, ['worker', '--threads', '2'], {
+      input: workerInput,
+      encoding: 'utf8',
+      timeout: helperTimeout,
+    }),
+  );
+  const wRebuilt = parseWorkerSession(
+    runHelper(rebuilt, ['worker', '--threads', '2'], {
+      input: workerInput,
+      encoding: 'utf8',
+      timeout: helperTimeout,
+    }),
+  );
+  assert.equal(wCommitted[0]?.type, 'ready');
+  assert.equal(wCommitted[0]?.version, 1);
+  assert.equal(wCommitted[0]?.sourceSha256, expectedSha);
+  assert.equal(wRebuilt[0]?.type, 'ready');
+  assert.equal(wRebuilt[0]?.sourceSha256, expectedSha);
+  assert.ok(wCommitted.some((f) => f.type === 'pong' && f.id === 0));
+  assert.ok(wCommitted.some((f) => f.type === 'shutdown_ack' && f.id === 0));
+  assert.ok(wRebuilt.some((f) => f.type === 'pong' && f.id === 0));
+  assert.ok(wRebuilt.some((f) => f.type === 'shutdown_ack' && f.id === 0));
+  const wCommittedCat = wCommitted.find((f) => f.id === 1 && f.type === 'ok');
+  const wRebuiltCat = wRebuilt.find((f) => f.id === 1 && f.type === 'ok');
+  const latestOneShotCommitted = runHelper(committed, ['scan-catalog', chats], {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+  });
+  const latestOneShotRebuilt = runHelper(rebuilt, ['scan-catalog', chats], {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+  });
+  assert.equal(
+    wCommittedCat?.stdout,
+    latestOneShotCommitted,
+    'committed worker scan-catalog output must match one-shot byte-for-byte',
+  );
+  assert.equal(
+    wRebuiltCat?.stdout,
+    latestOneShotRebuilt,
+    'rebuilt worker scan-catalog output must match one-shot byte-for-byte',
+  );
+  assert.equal(
+    selPageRebuilt4,
+    selPageRebuilt1,
+    'select-transcript-page --threads 4 must match --threads 1 byte-for-byte',
+  );
+  assert.equal(
+    selPageRebuilt4,
+    selPageCommitted4,
+    'committed and rebuilt select-transcript-page outputs differ',
+  );
+  assert.equal(JSON.parse(selPageRebuilt4).status, 'ok');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

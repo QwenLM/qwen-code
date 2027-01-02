@@ -17,16 +17,11 @@ import { setLanguageAsync, t } from '../i18n/index.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as childProcess from 'node:child_process';
-import { isGitRepository } from '@qwen-code/qwen-code-core';
+import { isGitRepository } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    isGitRepository: vi.fn(),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/gitUtils.js', () => ({
+  isGitRepository: vi.fn(),
+}));
 
 vi.mock('fs', async (importOriginal) => {
   const actualFs = await importOriginal<typeof fs>();
@@ -655,6 +650,27 @@ describe('getInstallationInfo', () => {
 
     expect(info.updateMessage).not.toContain('Locally installed');
     expect(info.isGlobal).toBe(true);
+  });
+
+  it('keeps dual-engine @qwen-code/qwen-code installs out of the 0.x managed updater', () => {
+    process.argv[1] = '/usr/lib/node_modules/@qwen-code/qwen-code/cli.js';
+    mockedRealPathSync.mockReturnValue(process.argv[1]);
+    mockedExistsSync.mockImplementation(
+      (target) =>
+        String(target).replaceAll('\\', '/') ===
+        '/usr/lib/node_modules/@qwen-code/qwen-code/qwen-next.js',
+    );
+    mockedReadFileSync.mockReturnValue(
+      JSON.stringify({
+        name: '@qwen-code/qwen-code',
+        bin: { qwen: 'cli-entry.js' },
+      }),
+    );
+    const info = getInstallationInfo(projectRoot, true);
+    expect(info.updateCommand).toBeUndefined();
+    expect(formatUpdateInstructions(info, '1.0.0-beta.2').join(' ')).toContain(
+      'npm install -g @qwen-code/qwen-code@1.0.0-beta.2',
+    );
   });
 
   it('should default to global npm installation for unrecognized paths', () => {

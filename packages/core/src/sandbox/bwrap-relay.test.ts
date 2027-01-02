@@ -13,6 +13,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -25,7 +26,7 @@ import { once } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { resolveLandlockRunner } from './landlock-runner-path.js';
-import type { SandboxStatus } from './sandbox-status.js';
+import { MAX_STATUS_BYTES, type SandboxStatus } from './sandbox-status.js';
 
 interface RelayReport {
   content: string;
@@ -291,6 +292,62 @@ process.exit(125);
       } finally {
         closeSync(input);
       }
+    });
+
+    it('leaves no status wire file behind and rejects status overflow as unconfirmed', async () => {
+      await expect(runRelay('pipe', 'ok', '')).resolves.toMatchObject({
+        code: 0,
+        status: { state: 'confirmed', exitCode: 0 },
+      });
+      expect(
+        readdirSync(root).filter((name) => name.endsWith('.wire')),
+      ).toEqual([]);
+
+      const noisyBackend = path.join(root, 'overflow-backend.mjs');
+      writeFileSync(
+        noisyBackend,
+        `#!/usr/bin/env node
+import { writeSync } from 'node:fs';
+writeSync(3, 'x'.repeat(${MAX_STATUS_BYTES + 16}));
+`,
+        { mode: 0o755 },
+      );
+      chmodSync(noisyBackend, 0o755);
+      const id = sequence++;
+      const statusPath = path.join(root, `status-${id}.json`);
+      const envPath = path.join(root, `env-${id}.json`);
+      writeFileSync(
+        envPath,
+        JSON.stringify({ PATH: process.env['PATH'] ?? '/usr/bin:/bin' }),
+        { mode: 0o600 },
+      );
+      const relay = spawn(
+        process.execPath,
+        [
+          '--import',
+          'tsx',
+          fileURLToPath(new URL(`./${backend}-relay.ts`, import.meta.url)),
+          String(process.pid),
+          statusPath,
+          envPath,
+          '',
+          noisyBackend,
+        ],
+        { stdio: ['pipe', 'pipe', 'pipe'] },
+      );
+      relay.stdin?.end();
+      relay.stdout?.resume();
+      relay.stderr?.resume();
+      const [code] = (await once(relay, 'close')) as [number | null];
+      expect(code).toBe(0);
+      const status = JSON.parse(
+        readFileSync(statusPath, 'utf8'),
+      ) as SandboxStatus;
+      expect(status).toEqual({ state: 'unconfirmed' });
+      expect(status).not.toHaveProperty('payloadExitObserved');
+      expect(
+        readdirSync(root).filter((name) => name.endsWith('.wire')),
+      ).toEqual([]);
     });
   },
 );

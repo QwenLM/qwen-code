@@ -42,6 +42,7 @@ function persistentIdentity(row: TrajectoryRow): string | undefined {
 function parentReferences(
   row: TrajectoryRow,
 ): [string | undefined, string | undefined] {
+  if (row.kind === 'phase') return [undefined, undefined];
   return [
     row.kind === 'request'
       ? row.parentToolCallId
@@ -122,40 +123,56 @@ export function buildTrajectoryLayout(
           : candidates;
       return matching.length === 1 ? matching[0] : undefined;
     };
-    const toolGroups = new Map<string, string | undefined>();
-    const resolveGroup = (row: TrajectoryRow): string | undefined => {
+    const toolGroups = new Map<
+      string,
+      { group: string | undefined; unresolved: boolean }
+    >();
+    const resolveGroup = (
+      row: TrajectoryRow,
+    ): { group: string | undefined; unresolved: boolean } => {
       const path: TrajectoryToolRow[] = [];
       const visited = new Set<string>();
       let current: TrajectoryRow | undefined = row;
       let group: string | undefined;
+      let unresolved = false;
       while (current) {
         if (current.kind === 'tool' && toolGroups.has(current.key)) {
-          group = toolGroups.get(current.key);
+          const cached = toolGroups.get(current.key)!;
+          group = cached.group;
+          unresolved = cached.unresolved;
           break;
         }
-        if (visited.has(current.key)) break;
+        if (visited.has(current.key)) {
+          unresolved = true;
+          break;
+        }
         visited.add(current.key);
         if (current.kind === 'tool') path.push(current);
         const [callId, blockId] = parentReferences(current);
         const hasParent = callId !== undefined || blockId !== undefined;
         if (!hasParent) {
           if (current.depth === 0) group = groupOf(current);
+          else unresolved = true;
           break;
         }
-        current = parentOf(callId, blockId);
+        const parent = parentOf(callId, blockId);
+        if (!parent) {
+          unresolved = true;
+          break;
+        }
+        current = parent;
       }
-      for (const tool of path) toolGroups.set(tool.key, group);
-      return group;
+      for (const tool of path) toolGroups.set(tool.key, { group, unresolved });
+      return { group, unresolved };
     };
     rows.push({ kind: 'turn', key: turnKey, turn });
     if (members.length > 0) groups.add(turnKey);
     for (const row of members) {
-      const requestKey = row.kind === 'user' ? undefined : resolveGroup(row);
-      if (
-        requestKey === undefined &&
-        (row.depth > 0 || parentReferences(row).some((id) => id !== undefined))
-      )
-        unresolvedParents.add(row.key);
+      const { group: requestKey, unresolved } =
+        row.kind === 'user'
+          ? { group: undefined, unresolved: false }
+          : resolveGroup(row);
+      if (unresolved) unresolvedParents.add(row.key);
       const parents = [turnKey];
       if (requestKey !== undefined && requestKey !== row.key) {
         parents.push(requestKey);

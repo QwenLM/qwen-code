@@ -223,6 +223,7 @@ describe('deferred pasted images', () => {
             type: 'base64',
             mediaType: 'image/png',
             data: preparedBytes.toString('base64'),
+            sourcePath: '0-clipboard.png',
           },
         },
       ]);

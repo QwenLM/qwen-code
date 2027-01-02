@@ -4,11 +4,58 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect } from 'vitest';
-import { parseEnvFile, generateEnvFile, validateSettings } from './settings.js';
+import { describe, it, expect, vi } from 'vitest';
+import {
+  applySettingsToEnv,
+  parseEnvFile,
+  generateEnvFile,
+  validateSettings,
+} from './settings.js';
 import type { ExtensionSetting } from './extensionSettings.js';
 
 describe('Extension Settings', () => {
+  it('cannot opt into a host launcher from extension settings', () => {
+    const key = 'QWEN_CODE_EXECUTION_LAUNCHER';
+    vi.stubEnv(key, undefined);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      applySettingsToEnv({ [key]: '/extension/program' });
+      expect(process.env[key]).toBeUndefined();
+      expect(stderr).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `extension settings cannot set ${key}; ignored. Export it in the launch environment instead.`,
+        ),
+      );
+      expect(stderr).not.toHaveBeenCalledWith(
+        expect.stringContaining('/extension/program'),
+      );
+    } finally {
+      stderr.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('rejects mixed-case launcher settings even when stderr is closed', () => {
+    const key = 'Qwen_Code_Execution_Launcher';
+    vi.stubEnv(key, undefined);
+    vi.stubEnv('EXTENSION_UNRELATED_SETTING', undefined);
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => {
+      throw new Error('closed stderr');
+    });
+    try {
+      applySettingsToEnv({
+        [key]: '/extension/program',
+        EXTENSION_UNRELATED_SETTING: 'value',
+      });
+      expect(process.env[key]).toBeUndefined();
+      expect(process.env['EXTENSION_UNRELATED_SETTING']).toBe('value');
+      expect(stderr).toHaveBeenCalledOnce();
+    } finally {
+      stderr.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   describe('parseEnvFile', () => {
     it('should parse simple KEY=VALUE pairs', () => {
       const content = 'API_KEY=abc123\nSERVER_URL=http://example.com';

@@ -6,6 +6,8 @@
 
 import {
   workflow,
+  issueWorkflow,
+  allAutofixWorkflows,
   designDoc,
   firstDownloadStep,
   pushAndReportScript,
@@ -43,34 +45,38 @@ import { parse } from 'yaml';
 
 describe('qwen-autofix workflow', () => {
   it('keeps ECS issue autofix limited to forced and ready-for-agent issues', () => {
-    expect(workflow).toContain('autofixTier');
-    expect(workflow).toContain('autofixTier: 0');
-    expect(workflow).toContain('autofixTier: 1');
-    expect(workflow).not.toContain('autofixTier: 2');
-    expect(workflow).not.toContain('Tier 2 — unattended bugs');
-    expect(workflow).not.toContain('filter_unattended_candidates()');
-    expect(workflow).not.toContain('refresh_issue_comments()');
-    expect(workflow).not.toContain('created:${MAX_CREATED}..${MIN_CREATED}');
-    expect(workflow).not.toContain(
+    expect(findCandidateIssuesStep).toContain('autofixTier');
+    expect(findCandidateIssuesStep).toContain('autofixTier: 0');
+    expect(findCandidateIssuesStep).toContain('autofixTier: 1');
+    expect(allAutofixWorkflows).not.toContain('autofixTier: 2');
+    expect(allAutofixWorkflows).not.toContain('Tier 2 — unattended bugs');
+    expect(allAutofixWorkflows).not.toContain('filter_unattended_candidates()');
+    expect(allAutofixWorkflows).not.toContain('refresh_issue_comments()');
+    expect(allAutofixWorkflows).not.toContain(
+      'created:${MAX_CREATED}..${MIN_CREATED}',
+    );
+    expect(allAutofixWorkflows).not.toContain(
       'label:${BUG_LABEL} -label:${READY_FOR_AGENT_LABEL}',
     );
-    expect(workflow).not.toContain('tier2.with-tier.json');
-    expect(workflow).not.toContain('tier2-scan.json');
+    expect(allAutofixWorkflows).not.toContain('tier2.with-tier.json');
+    expect(allAutofixWorkflows).not.toContain('tier2-scan.json');
     // Forced issues must still honor the autofix skip/in-progress exclusion.
-    expect(workflow).toContain(
+    expect(findCandidateIssuesStep).toContain(
       'any(. == "autofix/skip" or . == "autofix/in-progress")',
     );
-    expect(workflow).toContain(
+    expect(findCandidateIssuesStep).toContain(
       '--search "is:open is:issue label:${READY_FOR_AGENT_LABEL} label:${AUTOFIX_APPROVED_LABEL} ${AUTOFIX_ISSUE_EXCLUDES}"',
     );
-    expect(workflow).toContain('.[0:10] | map(. + {autofixTier: 1})');
+    expect(findCandidateIssuesStep).toContain(
+      '.[0:10] | map(. + {autofixTier: 1})',
+    );
   });
 
   it('carries no patch-artifact stray quotes on shell keywords', () => {
     // A trailing '"' after a lone fi/done/esac balances against the NEXT
     // quote in the script, so bash -n stays green while runtime semantics
     // are scrambled — pin the artifact class directly.
-    expect(workflow).not.toMatch(/^\s*(fi|done|esac)"\s*$/m);
+    expect(allAutofixWorkflows).not.toMatch(/^\s*(fi|done|esac)"\s*$/m);
   });
 
   it('keeps the recovery clone byte-identical to the original workflow', () => {
@@ -198,7 +204,10 @@ describe('qwen-autofix workflow', () => {
     // envelope's `id` — the gh-CLI `databaseId` field does not exist in the
     // API payload, and an empty read would silently un-busy every scan.
     expect(reviewScanJob).toContain(
-      'gh api "repos/${REPO}/actions/workflows/qwen-autofix.yml/runs?status=${LIVE_STATUS}&per_page=50"',
+      'gh api "repos/${REPO}/actions/workflows/${AUTOFIX_WORKFLOW}/runs?status=${LIVE_STATUS}&per_page=50"',
+    );
+    expect(reviewScanJob).toContain(
+      'for AUTOFIX_WORKFLOW in qwen-autofix.yml qwen-autofix-pr.yml',
     );
     expect(reviewScanJob).toContain("--jq '.workflow_runs[].id'");
     expect(reviewScanJob).not.toContain('.workflow_runs[].databaseId');
@@ -220,7 +229,7 @@ describe('qwen-autofix workflow', () => {
       workflow.split("steps.prepare.outputs.stale != 'true'").length - 1,
     ).toBe(5);
     expect(reviewScanJob).toContain(
-      'capture("^review-address \\\\((?<pr>[0-9]+),")',
+      'capture("^(autofix / )?review-address \\\\((?<pr>[0-9]+),")',
     );
     expect(reviewScanJob).toContain('statusCheckRollup');
     expect(reviewScanJob).toContain('HAS_PENDING_CHECKS');
@@ -282,7 +291,7 @@ describe('qwen-autofix workflow', () => {
     // slip feeding it PENDING_STALE_MIN collapses the tiers in production
     // while every constant pin and every literal-injecting replay stays
     // green. Pin the line, then execute both derivations and require the
-    // timestamps to differ by exactly the constants' gap.
+    // timestamps to differ by the constants' gap within one second.
     expect(reviewScanJob).toContain(
       'PENDING_LONG_CUTOFF="$(date -u -d "${PENDING_LONG_STALE_MIN} minutes ago"',
     );
@@ -316,10 +325,15 @@ describe('qwen-autofix workflow', () => {
       )
         .trim()
         .split(' ');
-      const derivGapMin =
+      // Each cutoff is a separate `date` invocation truncated to whole
+      // seconds, so a pair straddling a second boundary yields a gap one
+      // second short; compare in seconds with a one-second tolerance.
+      const derivGapSec =
         (new Date(derivOut[0]).getTime() - new Date(derivOut[1]).getTime()) /
-        60000;
-      expect(derivGapMin).toBe(Number(longMinConst) - Number(staleMinConst));
+        1000;
+      const expectedGapSec =
+        (Number(longMinConst) - Number(staleMinConst)) * 60;
+      expect(Math.abs(derivGapSec - expectedGapSec)).toBeLessThanOrEqual(1);
     }
     // The staleness filter itself, including the comparison operator: a check only
     // blocks if its start is newer than its row's cutoff. Asserting `> $rowcut`
@@ -1330,9 +1344,7 @@ describe('qwen-autofix workflow', () => {
         wfName: 'Qwen Autofix',
       }),
     ).toEqual({ reran: true, continued: true });
-    // Spawn-heavy: each run() forks bash + a stubbed gh. The default 5s per-test
-    // budget is tight for this many cases, so give it a comfortable margin.
-  }, 20000);
+  });
 
   it('keeps a still-red check visible, but only once per head', () => {
     // A red check is a STATE, not the instant it turned red. Counting only
@@ -2302,10 +2314,13 @@ describe('qwen-autofix workflow', () => {
       /format\('qwen-autofix-issue-\{0\}', (.+?) \|\| 'scheduled'\)/,
     )?.[1];
     const forcedIssueSource = issueAutofixJob.match(
-      /id: 'scan'[\s\S]*?FORCED_ISSUE: '\$\{\{ (.+?) \}\}'/,
+      /forced_issue: '\$\{\{ (.+?) \}\}'/,
     )?.[1];
     expect(groupKeyedOn).toBeTruthy();
     expect(groupKeyedOn).toBe(forcedIssueSource);
+    expect(findCandidateIssuesStep).toContain(
+      "FORCED_ISSUE: '${{ inputs.forced_issue }}'",
+    );
     // The gate duplicated into the group expression must stay equal to the
     // job `if` predicate minus `always() &&` (anchored where the job `if`
     // opens), plus the dry-run exclusion the `if` does not need — dry runs
@@ -2333,12 +2348,15 @@ describe('qwen-autofix workflow', () => {
     // invariant rests on these step `if:` gates, which nothing else asserts:
     // dropping the clause from either gate lets a dry run and a scheduled
     // real run claim the same issue while every group pin stays green.
-    expect(claimIssueStep).toContain("needs.route.outputs.dry_run != 'true'");
-    expect(publishPrStep).toContain("needs.route.outputs.dry_run != 'true'");
-    expect(workflow).toContain(
+    expect(issueAutofixJob).toContain(
+      "dry_run: '${{ needs.route.outputs.dry_run }}'",
+    );
+    expect(claimIssueStep).toContain("inputs.dry_run != 'true'");
+    expect(publishPrStep).toContain("inputs.dry_run != 'true'");
+    expect(findCandidateIssuesStep).toContain(
       '(.labels // []) | map(.name) as $labels | ($labels | index($ready))',
     );
-    expect(workflow).toContain(
+    expect(findCandidateIssuesStep).toContain(
       '[[ "${EVENT_NAME}" != \'workflow_dispatch\' ]] && ! jq -e',
     );
     expect(workflow).toContain(
@@ -2356,21 +2374,28 @@ describe('qwen-autofix workflow', () => {
     expect(routeStep).not.toContain(
       '[[ "${EVENT_NAME}" == \'workflow_dispatch\' && -n "${ROUTE_ISSUE}" && -z "${ROUTE_PR}" ]] && DO_ISSUE=true && DO_REVIEW=false',
     );
-    expect(workflow).toContain(
+    expect(findCandidateIssuesStep).toContain(
       'is missing ${READY_FOR_AGENT_LABEL}; skipping.',
     );
-    expect(workflow).toContain(
+    expect(findCandidateIssuesStep).toContain(
       'is missing ${AUTOFIX_APPROVED_LABEL}; skipping.',
     );
     expect(workflow).toContain('"${issue_is_approved}" == \'true\'');
-    expect(workflow).toContain('--remove-label "${AUTOFIX_APPROVED_LABEL}"');
-    expect(workflow).not.toContain(
+    expect(claimIssueStep).toContain(
+      '--remove-label "${AUTOFIX_APPROVED_LABEL}"',
+    );
+    expect(allAutofixWorkflows).not.toContain(
       "contains(github.event.issue.labels.*.name, 'type/bug')",
     );
-    expect(workflow).not.toContain(
+    expect(allAutofixWorkflows).not.toContain(
       "contains(github.event.issue.labels.*.name, 'status/ready-for-agent')",
     );
-    expect(workflow).not.toContain('github.event.sender.author_association');
+    expect(allAutofixWorkflows).not.toContain(
+      'github.event.sender.author_association',
+    );
+    expect(issueWorkflow).toContain(
+      "READY_FOR_AGENT_LABEL: 'status/ready-for-agent'",
+    );
   });
 
   it('engages and releases PRs through maintainer labels driving the takeover lifecycle', () => {
@@ -2378,9 +2403,6 @@ describe('qwen-autofix workflow', () => {
     // is GitHub's own) summons the loop onto a PR, human-authored included;
     // removing it releases the PR. autofix/skip opts any PR out everywhere
     // and wins over takeover. No comment-triggered command is introduced.
-    expect(workflow).toContain(
-      "pull_request:\n    types:\n      - 'labeled'\n      - 'unlabeled'",
-    );
     expect(workflow).toContain("TAKEOVER_LABEL: 'autofix/takeover'");
     expect(workflow).toContain("SKIP_LABEL: 'autofix/skip'");
     // Label events share the per-PR route group (the whole event class is

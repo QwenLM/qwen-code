@@ -15,7 +15,8 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { selectNpmBunHandoff } from './npm-runtime.js';
+import { requiredOpenTuiAssetKeys } from './opentui-assets.js';
+import { getNpmCliPackage, selectNpmBunHandoff } from './npm-runtime.js';
 import { isInteractiveInvocation } from './interactive-mode.js';
 import { NPM_RUNTIME_CONTEXT } from './env-provenance.js';
 import { selectTuiRenderer } from '../ui/opentui/renderer-selection.js';
@@ -41,17 +42,25 @@ function file(path: string, content = '#!/bin/sh\nexit 0\n'): string {
   return path;
 }
 
-function fixture({ nested = false, platform = 'darwin', arch = 'arm64' } = {}) {
+function fixture({
+  nested = false,
+  platform = 'darwin',
+  arch = 'arm64',
+  packageName = 'qwen-code',
+} = {}) {
   const outer = mkdtempSync(join(tmpdir(), 'qwen-npm-runtime-'));
   roots.push(outer);
-  const root = join(outer, 'node_modules', '@qwen-code', 'qwen-code');
+  const root = join(outer, 'node_modules', '@qwen-code', packageName);
   const name = `@oven/bun-${platform}-${arch === 'arm64' ? 'aarch64' : 'x64'}`;
   const manifest = {
-    name: '@qwen-code/qwen-code',
+    name: `@qwen-code/${packageName}`,
     bin: { qwen: 'cli-entry.js' },
     optionalDependencies: { [name]: '1.3.14' },
   };
   file(join(root, 'package.json'), JSON.stringify(manifest));
+  for (const key of requiredOpenTuiAssetKeys(platform, arch, {}) ?? []) {
+    file(join(root, 'opentui-assets', key), 'asset');
+  }
   const script = file(join(root, 'cli.js'));
   file(join(root, 'cli-entry.js'));
   const dependency = join(nested ? root : outer, 'node_modules', name);
@@ -86,6 +95,9 @@ describe('npm Bun runtime admission', () => {
     (platform, arch, nested) => {
       const f = fixture({ platform, arch, nested });
       const result = selectNpmBunHandoff(f.options);
+      expect(result?.childEnv['OTUI_ASSET_ROOT']).toBe(
+        realpathSync(join(f.root, 'opentui-assets')),
+      );
       expect(result?.interpreter).toEqual({
         command: realpathSync(f.bun),
         runtime: 'bun',
@@ -97,6 +109,34 @@ describe('npm Bun runtime admission', () => {
       });
     },
   );
+
+  it('admits the legacy entry of the dual-engine @qwen-code/qwen-code package and flags isDualEngine', () => {
+    const f = fixture();
+    expect(getNpmCliPackage(f.script)?.isDualEngine).toBe(false);
+    file(join(f.root, 'qwen-next.js'));
+    expect(getNpmCliPackage(f.script)?.isDualEngine).toBe(true);
+    expect(selectNpmBunHandoff(f.options)?.interpreter.command).toBe(
+      realpathSync(f.bun),
+    );
+  });
+
+  it('keeps Node when assets are missing unless a root is explicitly provided', () => {
+    const f = fixture();
+    rmSync(join(f.root, 'opentui-assets'), { recursive: true });
+    expect(selectNpmBunHandoff(f.options)).toBeUndefined();
+    expect(() =>
+      selectNpmBunHandoff({
+        ...f.options,
+        env: { ...f.options.env, QWEN_TUI_RENDERER_STRICT: '1' },
+      }),
+    ).toThrow('missing or incomplete OpenTUI assets');
+    expect(
+      selectNpmBunHandoff({
+        ...f.options,
+        env: { ...f.options.env, OTUI_ASSET_ROOT: '/custom/root' },
+      })?.childEnv['OTUI_ASSET_ROOT'],
+    ).toBe('/custom/root');
+  });
 
   it.each(['26.4.0', '27.0.0'])(
     'hands Node %s npm OpenTUI to its installed private Bun',

@@ -2,39 +2,35 @@ import { createHash } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
-const load = (packageName, name) =>
-  import(
-    pathToFileURL(
-      `${process.cwd()}/packages/${packageName}/dist/src/${name}.js`,
-    )
-  );
+const load = (outputDir, name) =>
+  import(pathToFileURL(`${process.cwd()}/packages/${outputDir}/${name}.js`));
 const { LocalManagedSessionAuthority } = await load(
-  'core',
+  'core/dist/src',
   'managed-runtime/managed-session-authority',
 );
 const { scanManagedSessionJournal } = await load(
-  'core',
+  'core/dist/src',
   'managed-runtime/managed-session-storage',
 );
 const { describeTransaction, collectNestedResourceRefs } = await load(
-  'core',
+  'core/dist/src',
   'managed-runtime/http-managed-session-store',
 );
 const { createManagedHarnessHandle } = await load(
-  'core',
+  'core/dist/src',
   'managed-runtime/managed-harness-factory',
 );
 const { ManagedSessionRecordSink } = await load(
-  'core',
+  'core/dist/src',
   'managed-runtime/managed-session-record-sink',
 );
 const { HostedWorkspaceToolTurn } = await load(
-  'cli',
-  'serve/hosted-workspace-tool-turn',
+  'serve/dist',
+  'hosted-workspace-tool-turn',
 );
 const { HostedWorkspaceBroker } = await load(
-  'cli',
-  'serve/hosted-workspace-broker',
+  'serve/dist',
+  'hosted-workspace-broker',
 );
 const sessionKey = {
   tenantId: process.argv[2],

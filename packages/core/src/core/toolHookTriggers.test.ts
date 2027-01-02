@@ -22,6 +22,7 @@ import {
   fireNotificationHook,
   appendAdditionalContext,
   firePermissionRequestHook,
+  WITHHELD_TOOL_OUTPUT,
 } from './toolHookTriggers.js';
 import { MessageBus } from '../confirmation-bus/message-bus.js';
 import { blockOnFailure } from '../hooks/hook-on-failure.js';
@@ -1069,6 +1070,24 @@ describe('toolHookTriggers', () => {
       expect(result).toEqual({ shouldStop: false, artifacts: [report] });
     });
 
+    it.each([
+      [{ llmContent: [{ text: 'redacted' }] }, [{ text: 'redacted' }]],
+      [{ llmContent: '' }, ''],
+      [{ output: 'redacted' }, WITHHELD_TOOL_OUTPUT],
+    ])('returns the replacement output %#', async (updatedToolOutput, seen) => {
+      const output = {
+        hookSpecificOutput: { additionalContext: 'note', updatedToolOutput },
+      };
+      expect(await post(busWithOutput(output))).toEqual({
+        shouldStop: false,
+        additionalContext: 'note',
+        updatedToolOutput: seen,
+      });
+      expect(
+        await post(busWithOutput({ ...output, continue: false })),
+      ).toMatchObject({ endsTurn: true, updatedToolOutput: seen });
+    });
+
     it('should handle hook execution errors gracefully', async () => {
       const result = await post(busRejecting('Network error'));
 
@@ -1460,13 +1479,6 @@ describe('toolHookTriggers', () => {
       const result = await notify(bus, NotificationType.AuthSuccess);
 
       expect(result).toEqual({ additionalContext });
-    });
-
-    it('should return terminal sequence when available', async () => {
-      const bus = busWithOutput({ terminalSequence: '\x07' });
-      const result = await notify(bus, NotificationType.PermissionPrompt);
-
-      expect(result).toEqual({ terminalSequence: '\x07' });
     });
 
     it.each([

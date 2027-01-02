@@ -364,6 +364,9 @@ export function serializeManagedToolConfirmation(
           autoModeFallback: {
             reason: details.autoModeFallback.reason,
             message: details.autoModeFallback.message,
+            ...(details.autoModeFallback.detail && {
+              detail: details.autoModeFallback.detail,
+            }),
           },
         }
       : {}),

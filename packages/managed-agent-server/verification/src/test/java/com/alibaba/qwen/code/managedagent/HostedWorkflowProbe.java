@@ -209,10 +209,10 @@ final class HostedWorkflowProbe implements AutoCloseable {
     private Map<String, Object> relayCreate(String sessionId)
             throws Exception {
         relay.scan();
-        // The create is synchronous up to the child Session's own row:
-        // after one scan a session naming this parent must exist, or the
-        // drive failed. (The record's childSessionId is set later, at the
-        // acceptance — not the observable to wait on here.)
+        // The scan hands the create to the relay's pool, and that one create
+        // commits the child Session's own row: a session naming this parent
+        // must appear, or the drive failed. (The record's childSessionId is
+        // set later, at the acceptance — not the observable to wait on here.)
         long deadline = System.currentTimeMillis() + 30_000;
         while (System.currentTimeMillis() < deadline) {
             var children = jdbc.queryForList(

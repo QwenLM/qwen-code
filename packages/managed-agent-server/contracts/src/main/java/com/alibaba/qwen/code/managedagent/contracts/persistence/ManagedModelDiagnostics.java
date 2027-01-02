@@ -28,6 +28,11 @@ public final class ManagedModelDiagnostics {
             "memoryFiles", "skills", "startupContext", "messages");
     private static final long MAX_SAFE = 9_007_199_254_740_991L;
     private static final Set<String> TOKENS = Set.of("prompt", "candidates", "total", "cached", "thoughts");
+    private static final Set<String> TIMING_V1 = Set.of("ttftCount", "totalTtftMs", "generationCount",
+            "totalGenerationMs", "throughputOutputTokens");
+    private static final Set<String> TIMING_V2 = Set.of("ttftCount", "totalTtftMs", "generationCount",
+            "totalGenerationMs", "throughputOutputTokens", "totalTimedGenerationMs",
+            "totalOutputSpeedTokens", "totalOutputSpeedDurationMs");
     private static final List<String> OUTCOMES = List.of("success", "error", "cancelled", "interrupted");
     private static final List<String> FAILURES = List.of("http", "transport", "timeout", "other");
 
@@ -80,7 +85,8 @@ public final class ManagedModelDiagnostics {
         closed(statistics, Set.of("version", "snapshotRevision", "observedAt", "rawOutputTokensTotal", "coverage",
                 "totals", "sources", "models", "overflow", "recent", "modelBreakdownOmitted", "samplesTruncated"), "statistics");
         require(encodedSize(statistics) <= 40_960, "Statistics exceed 40 KiB.");
-        count(statistics.get("version"), 1, 1, "statistics.version");
+        count(statistics.get("version"), 1, 2, "statistics.version");
+        int version = statistics.get("version").intValue();
         count(statistics.get("snapshotRevision"), 1, MAX_SAFE, "snapshotRevision");
         counter(statistics.get("observedAt"), "observedAt");
         rawOutput(statistics.get("rawOutputTokensTotal"), "rawOutputTokensTotal");
@@ -95,10 +101,10 @@ public final class ManagedModelDiagnostics {
             require(index > previous, "Coverage gaps must be unique and ordered.");
             previous = index;
         }
-        bucket(statistics.get("totals"));
+        bucket(statistics.get("totals"), version);
         closed(statistics.get("sources"), Set.copyOf(SOURCES), "sources");
-        SOURCES.forEach(source -> bucket(statistics.get("sources").get(source)));
-        bucket(statistics.get("overflow"));
+        SOURCES.forEach(source -> bucket(statistics.get("sources").get(source), version));
+        bucket(statistics.get("overflow"), version);
         JsonNode models = statistics.get("models");
         require(models.isArray() && models.size() <= 16, "Statistics have too many models.");
         require(!statistics.get("modelBreakdownOmitted").booleanValue() || models.isEmpty(),
@@ -110,7 +116,7 @@ public final class ManagedModelDiagnostics {
             require(keys.add(model.get("key").textValue()), "Model keys must be unique.");
             text(model.get("name"), 128, true, "model.name");
             bool(model.get("nameTruncated"), "nameTruncated");
-            bucket(model.get("metrics"));
+            bucket(model.get("metrics"), version);
         }
         JsonNode recent = statistics.get("recent");
         require(recent.isArray() && recent.size() <= 20, "Statistics have too many samples.");
@@ -163,13 +169,13 @@ public final class ManagedModelDiagnostics {
         }
     }
 
-    private static void bucket(JsonNode bucket) {
+    private static void bucket(JsonNode bucket, int version) {
         closed(bucket, Set.of("requests", "tokens", "usageKnown", "latencyMs", "timing", "failures", "backoffRetries"), "metrics");
         counters(bucket.get("requests"), Set.of("total", "success", "error", "cancelled", "interrupted"), "requests");
         counters(bucket.get("tokens"), TOKENS, "tokens");
         counters(bucket.get("usageKnown"), TOKENS, "usageKnown");
         counter(bucket.get("latencyMs"), "latencyMs");
-        counters(bucket.get("timing"), Set.of("ttftCount", "totalTtftMs", "generationCount", "totalGenerationMs", "throughputOutputTokens"), "timing");
+        counters(bucket.get("timing"), version == 2 ? TIMING_V2 : TIMING_V1, "timing");
         counters(bucket.get("failures"), Set.copyOf(FAILURES), "failures");
         counter(bucket.get("backoffRetries"), "backoffRetries");
         long total = bucket.get("requests").get("total").longValue();

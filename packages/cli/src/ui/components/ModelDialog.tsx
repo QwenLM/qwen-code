@@ -32,17 +32,29 @@ import { ModelSlashCommandEvent } from '@qwen-code/qwen-code-core/telemetry/type
 import { logModelSlashCommand } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import { MAINLINE_CODER_MODEL } from '@qwen-code/qwen-code-core/config/models.js';
 import { isImageCapable } from '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js';
+import { listVideoGenerationModels } from '@qwen-code/qwen-code-core/models/video-generation-capability.js';
 import { isImageGenerationCapable } from '@qwen-code/qwen-code-core/models/image-generation-capability.js';
 import { parseVisionModelSetting } from '@qwen-code/qwen-code-core/config/config.js';
 import { SettingScope } from '../../config/settings.js';
+import { useModelSearch } from '../hooks/use-model-search.js';
 import { useKeypress } from '../hooks/useKeypress.js';
 import { theme } from '../semantic-colors.js';
+import { getInteractiveSurfaceBg } from '../utils/surface-color.js';
+import { themeManager } from '../themes/theme-manager.js';
 import { DescriptiveRadioButtonSelect } from './shared/DescriptiveRadioButtonSelect.js';
 import { DialogFrame } from './shared/DialogFrame.js';
+import { MouseTarget } from './shared/MouseTarget.js';
 import { ConfigContext } from '../contexts/ConfigContext.js';
 import { UIStateContext, type UIState } from '../contexts/UIStateContext.js';
 import { useSettings } from '../contexts/SettingsContext.js';
-import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
+import {
+  applyGenerationModel,
+  buildModelSelectionKey,
+  encodeAuxModelSelector,
+  encodeGenerationModelSelector,
+  parseModelSelectionKey,
+  resolveModelPersistScope as resolvePersistScope,
+} from '../models/model-selection.js';
 import { switchPrimaryModel } from '../models/primary-model-switch.js';
 import { t } from '../../i18n/index.js';
 import { publicProviderBaseUrl } from '../../utils/acpModelUtils.js';
@@ -51,7 +63,10 @@ import {
   sortModelEntriesForDisplay,
 } from '../../utils/model-display-order.js';
 import { useSubscriptionSignedIn } from '../hooks/use-subscription-command-visibility.js';
-import { refreshSubscriptionCatalog } from '../../utils/refresh-subscription-catalog.js';
+import {
+  isSubscriptionSceneModel,
+  refreshSubscriptionCatalog,
+} from '../../utils/refresh-subscription-catalog.js';
 import {
   persistSubscriptionModel,
   prepareSubscriptionModelPersistence,
@@ -81,69 +96,7 @@ function formatModalities(modalities?: InputModalities): string {
   return `${t('text')} · ${parts.join(' · ')}`;
 }
 
-/**
- * Build a unique selection key for a model entry in the model dialog.
- * When baseUrl is present, it's appended after a \0 separator to ensure
- * entries with the same model id but different baseUrls get distinct keys.
- */
-function buildModelSelectionKey(
-  authType: string,
-  modelId: string,
-  baseUrl?: string,
-): string {
-  const base = `${authType}::${modelId}`;
-  return baseUrl ? `${base}\0${baseUrl}` : base;
-}
-
-/**
- * Parse a model selection key back into its components.
- */
-function parseModelSelectionKey(key: string): {
-  authType: string;
-  modelId: string;
-  baseUrl?: string;
-} {
-  const sep = '::';
-  const idx = key.indexOf(sep);
-  if (idx < 0) return { authType: '', modelId: key };
-
-  const authType = key.slice(0, idx);
-  const rest = key.slice(idx + sep.length);
-  const nullIdx = rest.indexOf('\0');
-  if (nullIdx >= 0) {
-    return {
-      authType,
-      modelId: rest.slice(0, nullIdx),
-      baseUrl: rest.slice(nullIdx + 1),
-    };
-  }
-  return { authType, modelId: rest };
-}
-
-/**
- * Encode a dialog selection key into the `authType:modelId[\0baseUrl]` form
- * persisted for the fast/vision auxiliary models. The baseUrl is kept when
- * the row carries one so same-id endpoints under a single authType stay
- * unambiguous — the registry keys entries by id+baseUrl and otherwise falls
- * back to a first-match scan that can bind another provider's key (#12760).
- * Handles the three selection-key shapes:
- * `authType::modelId[\0baseUrl]`, `$runtime|authType|modelId`, and a bare id.
- */
-export function encodeAuxModelSelector(selected: string): string {
-  if (selected.includes('::')) {
-    const parsed = parseModelSelectionKey(selected);
-    const selector = `${parsed.authType}:${parsed.modelId}`;
-    // The suffix is persisted registry-exact: it is the routing key every
-    // consumer compares with `===`. Egress surfaces scrub it on the way out
-    // through `aux-model-selector.ts`.
-    return parsed.baseUrl ? `${selector}\0${parsed.baseUrl}` : selector;
-  }
-  if (selected.startsWith('$runtime|')) {
-    const parts = selected.split('|');
-    return parts[1] && parts[2] ? `${parts[1]}:${parts[2]}` : selected;
-  }
-  return selected;
-}
+export { encodeAuxModelSelector };
 
 interface ModelDialogProps {
   onClose: () => void;
@@ -153,25 +106,34 @@ interface ModelDialogProps {
   isVisionModelMode?: boolean;
   isCompactionModelMode?: boolean;
   isImageModelMode?: boolean;
+  isVideoModelMode?: boolean;
   /** Override which settings scope to persist the selection to. */
   persistScope?: 'workspace' | 'user';
   availableTerminalHeight?: number;
 }
 
-const MAX_MODEL_ITEMS_TO_SHOW = 10;
+const MAX_MODEL_ITEMS_TO_SHOW = 18;
 // Non-list dialog chrome to reserve when capping visible model rows: outer
-// round border (2) + outer padding (2) + title (1) + gap before the list (1)
-// + highlighted-entry detail panel (divider + up to 4 detail rows, ~6) +
-// footer gap and hint text (2). The list intentionally omits the ▲/▼ scroll
-// indicators other list dialogs enable: they are two always-rendered chrome
-// rows, and in a height-capped dialog those rows are better spent on two
-// more entries — the entry numbering already shows where the visible window
-// sits in the list. Adjust this whenever the surrounding layout changes, and
-// re-verify with an E2E height sweep rather than guessing.
-const MODEL_DIALOG_FIXED_ROWS = 14;
+// round border (2) + outer padding (2) + title (1) + search row + gap (2) +
+// compact 2-row metadata panel + gap (3) + footer gap and hint text (2).
+const MODEL_DIALOG_FIXED_ROWS = 12;
 const MODEL_OPTION_ROW_HEIGHT = 1;
 const MODEL_OPTION_ROW_HEIGHT_WITH_DESCRIPTION = 2;
 const ADVISOR_OFF_OPTION = '$advisor-off';
+
+function formatCompactContextWindow(size?: number): string {
+  if (!size) return `(${t('unknown')} context)`;
+  if (size >= 1_000_000) {
+    const m = size / 1_000_000;
+    const rounded = Math.round(m);
+    const label = Math.abs(m - rounded) < 0.06 ? rounded : Number(m.toFixed(1));
+    return `${label}M context`;
+  }
+  if (size >= 1_000) {
+    return `${Math.round(size / 1_000)}K context`;
+  }
+  return `${size} context`;
+}
 
 function maskApiKey(apiKey: string | undefined): string {
   if (!apiKey) return `(${t('not set')})`;
@@ -181,19 +143,6 @@ function maskApiKey(apiKey: string | undefined): string {
   const head = trimmed.slice(0, 3);
   const tail = trimmed.slice(-4);
   return `${head}…${tail}`;
-}
-
-function resolvePersistScope(
-  settings: ReturnType<typeof useSettings>,
-  persistScope: 'workspace' | 'user' | undefined,
-): SettingScope {
-  // Workspace settings are ignored when untrusted, so fall back to user scope.
-  if (persistScope === 'workspace' && !settings.isTrusted) {
-    return SettingScope.User;
-  }
-  if (persistScope === 'workspace') return SettingScope.Workspace;
-  if (persistScope === 'user') return SettingScope.User;
-  return getPersistScopeForModelSelection(settings);
 }
 
 /**
@@ -273,6 +222,7 @@ interface HandleModelSwitchSuccessParams {
   effectiveAuthType: AuthType | undefined;
   effectiveModelId: string;
   effectiveBaseUrl: string | undefined;
+  providerLabel?: string;
   isRuntime: boolean;
   persistScope?: 'workspace' | 'user';
 }
@@ -285,6 +235,7 @@ function handleModelSwitchSuccess({
   effectiveAuthType,
   effectiveModelId,
   effectiveBaseUrl,
+  providerLabel,
   isRuntime,
   persistScope,
 }: HandleModelSwitchSuccessParams): void {
@@ -314,6 +265,12 @@ function handleModelSwitchSuccess({
       : persistScope === 'user'
         ? t(' (global)')
         : '';
+  const providerLine =
+    providerLabel &&
+    providerLabel.toLowerCase() !==
+      String(effectiveAuthType ?? '').toLowerCase()
+      ? `Provider: ${providerLabel}\n`
+      : '';
   const feedbackItem = {
     type: 'info' as const,
     text:
@@ -323,6 +280,7 @@ function handleModelSwitchSuccess({
           `\n` +
           `Using ${isRuntime ? 'runtime ' : ''}model: ${effectiveModelId}${scopeSuffix}` +
           `\n` +
+          providerLine +
           `Base URL: ${baseUrl}` +
           `\n` +
           `API key: ${maskedKey}`,
@@ -335,30 +293,6 @@ function handleModelSwitchSuccess({
   });
 }
 
-function formatContextWindow(size?: number): string {
-  if (!size) return `(${t('unknown')})`;
-  return `${size.toLocaleString('en-US')} tokens`;
-}
-
-function DetailRow({
-  label,
-  value,
-}: {
-  label: string;
-  value: React.ReactNode;
-}): React.JSX.Element {
-  return (
-    <Box>
-      <Box minWidth={16} flexShrink={0}>
-        <Text color={theme.text.secondary}>{label}:</Text>
-      </Box>
-      <Box flexGrow={1} flexDirection="row" flexWrap="wrap">
-        <Text>{value}</Text>
-      </Box>
-    </Box>
-  );
-}
-
 export function ModelDialog({
   onClose,
   isFastModelMode,
@@ -367,6 +301,7 @@ export function ModelDialog({
   isVisionModelMode,
   isCompactionModelMode,
   isImageModelMode,
+  isVideoModelMode,
   persistScope,
   availableTerminalHeight,
 }: ModelDialogProps): React.JSX.Element {
@@ -379,17 +314,20 @@ export function ModelDialog({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [highlightedValue, setHighlightedValue] = useState<string | null>(null);
   const [catalogRevision, setCatalogRevision] = useState(0);
-  const scene = isImageModelMode
-    ? 'image'
-    : isVoiceModelMode
-      ? 'voice'
-      : isFastModelMode
-        ? 'fast'
-        : isVisionModelMode
-          ? 'vision'
-          : isCompactionModelMode
-            ? 'compaction'
-            : undefined;
+  const isGenerationMode = isVideoModelMode || isImageModelMode;
+  const scene = isVideoModelMode
+    ? 'video'
+    : isImageModelMode
+      ? 'image'
+      : isVoiceModelMode
+        ? 'voice'
+        : isFastModelMode
+          ? 'fast'
+          : isVisionModelMode
+            ? 'vision'
+            : isCompactionModelMode
+              ? 'compaction'
+              : undefined;
   useEffect(() => {
     if (!config || !subscriptionSignedIn) return;
     const controller = new AbortController();
@@ -412,7 +350,14 @@ export function ModelDialog({
   const availableModelEntries = useMemo(() => {
     // The Config identity stays stable when its catalog changes.
     void catalogRevision;
-    const allModels = config ? config.getAllConfiguredModels() : [];
+    const allModels: CoreAvailableModel[] = !config
+      ? []
+      : isVideoModelMode
+        ? listVideoGenerationModels(
+            config.getModelProvidersConfig(),
+            config.getProviderProtocolConfig(),
+          )
+        : config.getAllConfiguredModels();
     const advisorModel = config?.getAdvisorModel?.();
     const advisorContext = config ? buildModelIdContext(config) : {};
     let advisorSelector: ReturnType<typeof resolveModelId> | undefined;
@@ -442,35 +387,27 @@ export function ModelDialog({
               isAdvisorModelEligible(m, allowAdvisorFastOnly)),
         );
     const registryModels = allModels.filter((m) => {
-      if (m.authType === AuthType.QWEN_SUBSCRIPTION) {
-        const discovered = config?.getSubscriptionModelIds?.(scene);
-        if (discovered && !discovered.includes(m.id)) return false;
-        if (
-          scene
-            ? !m.subscriptionScenes?.includes(scene)
-            : m.subscriptionChatModel === false
-        ) {
-          return false;
-        }
-      }
-      const imageModelSelector = encodeAuxModelSelector(
-        buildModelSelectionKey(m.authType, m.id, m.baseUrl),
-      );
+      if (!isSubscriptionSceneModel(m, scene, config)) return false;
+      if (isVideoModelMode) return true;
       const advisorModelSelector = `${m.authType}:${m.id}\0${m.registryBaseUrl ?? ''}`;
       const isAvailableAdvisorModel =
         !isAdvisorModelMode ||
         (config !== undefined &&
           checkAdvisorModelAvailability(config, advisorModelSelector)
             .available);
-      const isSelectableImageModel = isImageModelMode
+      const isSelectableGenerationModel = isImageModelMode
         ? isImageGenerationCapable(m) &&
-          config?.resolveImageGenerationModel(imageModelSelector) !== undefined
+          config?.resolveImageGenerationModel(
+            encodeAuxModelSelector(
+              buildModelSelectionKey(m.authType, m.id, m.baseUrl),
+            ),
+          ) !== undefined
         : m.imageOnly !== true;
       return (
         !m.isRuntimeModel &&
         (m.authType !== AuthType.QWEN_OAUTH ||
           authType === AuthType.QWEN_OAUTH) &&
-        isSelectableImageModel &&
+        isSelectableGenerationModel &&
         (isFastModelMode ||
           (isAdvisorModelMode && isAvailableAdvisorModel) ||
           !m.fastOnly) &&
@@ -553,7 +490,7 @@ export function ModelDialog({
       isVoiceModelMode ||
       isVisionModelMode ||
       isCompactionModelMode ||
-      isImageModelMode
+      isGenerationMode
       ? visibleEntries
       : sortModelEntriesForDisplay(visibleEntries);
   }, [
@@ -564,14 +501,30 @@ export function ModelDialog({
     config,
     isFastModelMode,
     isAdvisorModelMode,
+    isGenerationMode,
     isImageModelMode,
+    isVideoModelMode,
     isVoiceModelMode,
     isVisionModelMode,
     isCompactionModelMode,
   ]);
 
+  const {
+    searchQuery,
+    searching,
+    matches,
+    handleKey,
+    enterSearch,
+    exitSearch,
+    ignoreListKey,
+    hint,
+    footer,
+  } = useModelSearch();
   const MODEL_OPTIONS = useMemo(() => {
-    const options = availableModelEntries.map(
+    const filteredEntries = availableModelEntries.filter(
+      ({ model, authType }) => matches(model.id, model.label, authType),
+    );
+    const options = filteredEntries.map(
       ({ authType: t2, model, isRuntime, snapshotId }) => {
         const value =
           isRuntime && snapshotId
@@ -583,34 +536,37 @@ export function ModelDialog({
               );
 
         const isQwenOAuth = t2 === AuthType.QWEN_OAUTH;
+        const bracketMatch = model.label.match(/^\[([^\]]+)\]\s*(.+)$/);
+        const providerTag = bracketMatch?.[1]?.trim();
+        const primaryName = bracketMatch?.[2]?.trim() || model.label;
+        const idAlreadyShown =
+          !model.id ||
+          primaryName.toLowerCase().includes(model.id.toLowerCase()) ||
+          model.label.toLowerCase().includes(model.id.toLowerCase());
+        const metaParts: string[] = [];
+        if (!idAlreadyShown) metaParts.push(model.id);
+        if (providerTag) metaParts.push(providerTag);
+        if (
+          t2 &&
+          (!providerTag ||
+            providerTag.toLowerCase() !== String(t2).toLowerCase())
+        ) {
+          metaParts.push(String(t2));
+        }
+        const metaSuffix = metaParts.join(' · ');
 
         const title = (
           <Text>
-            <Text
-              bold
-              color={
-                isQwenOAuth
-                  ? theme.status.warning
-                  : isRuntime
-                    ? theme.status.warning
-                    : theme.text.accent
-              }
-            >
-              [{t2}]
-            </Text>
-            <Text>{` ${model.label}`}</Text>
-            {model.id !== model.label && (
-              <Text color={theme.text.secondary} italic>
-                {' '}
-                ({model.id})
-              </Text>
-            )}
-            {isRuntime && <Text color={theme.status.warning}> (Runtime)</Text>}
+            <Text color={theme.text.primary}>{primaryName}</Text>
+            {isRuntime && <Text color={theme.status.warning}> · Runtime</Text>}
             {isQwenOAuth && !isRuntime && (
-              <Text color={theme.status.warning}> ({t('Discontinued')})</Text>
+              <Text color={theme.status.warning}> · {t('Discontinued')}</Text>
             )}
           </Text>
         );
+        const trailing = metaSuffix ? (
+          <Text color={theme.ui.comment}>{metaSuffix}</Text>
+        ) : undefined;
 
         // Include runtime / discontinued indicator in description
         let description =
@@ -627,12 +583,13 @@ export function ModelDialog({
         return {
           value,
           title,
+          trailing,
           description,
           key: value,
         };
       },
     );
-    return isAdvisorModelMode
+    return isAdvisorModelMode && matches('', t('Off'), '')
       ? [
           {
             value: ADVISOR_OFF_OPTION,
@@ -643,7 +600,7 @@ export function ModelDialog({
           ...options,
         ]
       : options;
-  }, [availableModelEntries, isAdvisorModelMode]);
+  }, [availableModelEntries, isAdvisorModelMode, matches]);
   const modelOptionRowHeight = MODEL_OPTIONS.some(
     ({ description }) =>
       typeof description !== 'string' || description.trim().length > 0,
@@ -660,9 +617,10 @@ export function ModelDialog({
   const compactDialog =
     availableTerminalHeight !== undefined &&
     availableTerminalHeight <
-      MODEL_DIALOG_FIXED_ROWS + modelOptionRowHeight + errorMessageRows;
-  // Short views omit two padding rows and the six-row model detail panel.
-  const fixedRows = MODEL_DIALOG_FIXED_ROWS - (compactDialog ? 8 : 0);
+      MODEL_DIALOG_FIXED_ROWS + 2 * modelOptionRowHeight + errorMessageRows;
+  // Short views omit two padding rows, the compact metadata panel (3 rows),
+  // and the blank gaps below the search row and above the footer (2 rows).
+  const fixedRows = MODEL_DIALOG_FIXED_ROWS - (compactDialog ? 7 : 0);
   const maxModelItemsToShow =
     availableTerminalHeight === undefined
       ? MAX_MODEL_ITEMS_TO_SHOW
@@ -687,9 +645,11 @@ export function ModelDialog({
   const visionModelSetting = settings?.merged?.visionModel as
     | string
     | undefined;
-  const imageModelSetting = settings?.merged?.imageModel as string | undefined;
+  const generationSetting = isVideoModelMode
+    ? settings?.merged.videoModel
+    : (settings?.merged?.imageModel as string | undefined);
   const parsedVisionModelValue = parseVisionModelSetting(visionModelSetting);
-  const parsedImageModelValue = parseVisionModelSetting(imageModelSetting);
+  const parsedGenerationValue = parseVisionModelSetting(generationSetting);
   const parsedFastModelSetting = useMemo(() => {
     if (!isFastModelMode) return undefined;
     try {
@@ -718,14 +678,14 @@ export function ModelDialog({
       return undefined;
     }
   }, [parsedVisionModelValue?.selector, isVisionModelMode]);
-  const parsedImageModelSetting = useMemo(() => {
-    if (!isImageModelMode) return undefined;
+  const parsedGenerationSetting = useMemo(() => {
+    if (!isGenerationMode) return undefined;
     try {
-      return resolveModelId(parsedImageModelValue?.selector);
+      return resolveModelId(parsedGenerationValue?.selector);
     } catch {
       return undefined;
     }
-  }, [parsedImageModelValue?.selector, isImageModelMode]);
+  }, [parsedGenerationValue?.selector, isGenerationMode]);
   const preferredModelId =
     isFastModelMode && parsedFastModelSetting
       ? parsedFastModelSetting.modelId
@@ -733,8 +693,8 @@ export function ModelDialog({
         ? parsedAdvisorModelSetting.modelId
         : isVisionModelMode && parsedVisionModelSetting
           ? parsedVisionModelSetting.modelId
-          : isImageModelMode && parsedImageModelSetting
-            ? parsedImageModelSetting.modelId
+          : isGenerationMode && parsedGenerationSetting
+            ? parsedGenerationSetting.modelId
             : config?.getModel() || MAINLINE_CODER_MODEL;
   const isAuxiliaryModelMode =
     isFastModelMode ||
@@ -742,7 +702,7 @@ export function ModelDialog({
     isVoiceModelMode ||
     isVisionModelMode ||
     isCompactionModelMode ||
-    isImageModelMode;
+    isGenerationMode;
   // Check if current model is a runtime model
   // Runtime snapshot ID is already in $runtime|${authType}|${modelId} format
   const activeRuntimeSnapshot = isAuxiliaryModelMode
@@ -826,8 +786,8 @@ export function ModelDialog({
   const preferredVisionModelEntry = isVisionModelMode
     ? findPreferredAuxEntry(parsedVisionModelSetting, visionModelSetting)
     : undefined;
-  const preferredImageModelEntry = isImageModelMode
-    ? findPreferredAuxEntry(parsedImageModelSetting, imageModelSetting)
+  const preferredGenerationEntry = isGenerationMode
+    ? findPreferredAuxEntry(parsedGenerationSetting, generationSetting)
     : undefined;
   const parsedCompactionSetting = useMemo(() => {
     if (!isCompactionModelMode) return undefined;
@@ -867,11 +827,11 @@ export function ModelDialog({
                 preferredCompactionModelEntry.model.id,
                 preferredCompactionModelEntry.model.baseUrl,
               )
-            : preferredImageModelEntry
+            : preferredGenerationEntry
               ? buildModelSelectionKey(
-                  preferredImageModelEntry.authType,
-                  preferredImageModelEntry.model.id,
-                  preferredImageModelEntry.model.baseUrl,
+                  preferredGenerationEntry.authType,
+                  preferredGenerationEntry.model.id,
+                  preferredGenerationEntry.model.baseUrl,
                 )
               : preferredAdvisorModelEntry
                 ? buildModelSelectionKey(
@@ -894,7 +854,7 @@ export function ModelDialog({
                     : '';
 
   // Escape can arrive twice in one stdin chunk before the parent unmounts
-  // the dialog; latch so the close feedback and onClose fire only once.
+  // the dialog; latch so onClose fires only once.
   const closeLatchRef = useRef(false);
   const selectionInFlightRef = useRef(false);
   const selectionCommittedRef = useRef(false);
@@ -912,41 +872,39 @@ export function ModelDialog({
   const closeWithoutSelection = useCallback(() => {
     if (closeLatchRef.current || selectionInFlightRef.current) return;
     closeLatchRef.current = true;
-    if (!isAuxiliaryModelMode && !selectionCommittedRef.current) {
-      const feedbackItem = {
-        type: 'info' as const,
-        text: t('Kept model as {{model}}', {
-          model: activeRuntimeSnapshot?.modelId ?? preferredModelId,
-        }),
-      };
-      uiState?.historyManager.addItem(feedbackItem, Date.now());
-      config?.getChatRecordingService?.()?.recordSlashCommand({
-        phase: 'result',
-        rawCommand: '/model',
-        outputHistoryItems: [feedbackItem],
-      });
-    }
     onClose();
-  }, [
-    activeRuntimeSnapshot,
-    config,
-    isAuxiliaryModelMode,
-    onClose,
-    preferredModelId,
-    uiState,
-  ]);
+  }, [onClose]);
 
+  const hasModels = availableModelEntries.length > 0 || isAdvisorModelMode;
   useKeypress(
     (key) => {
       if (
-        key.name === 'escape' ||
+        (key.name === 'escape' && (!hasModels || !exitSearch())) ||
         (key.name === 'left' && isAuxiliaryModelMode)
       ) {
         closeWithoutSelection();
+      } else if (hasModels) {
+        handleKey(key);
       }
     },
     { isActive: true },
   );
+
+  const displayModelOptions = useMemo(() => {
+    if (!preferredKey) return MODEL_OPTIONS;
+    return MODEL_OPTIONS.map((option) =>
+      option.value === preferredKey
+        ? {
+            ...option,
+            title: (
+              <Text color={theme.status.success} bold>
+                {option.title}
+              </Text>
+            ),
+          }
+        : option,
+    );
+  }, [MODEL_OPTIONS, preferredKey]);
 
   const initialIndex = useMemo(() => {
     const highlightedIndex = MODEL_OPTIONS.findIndex(
@@ -957,23 +915,20 @@ export function ModelDialog({
       (option) => option.value === preferredKey,
     );
     if (index !== -1) return index;
-    return isAdvisorModelMode && advisorModelSetting && MODEL_OPTIONS.length > 1
+    return MODEL_OPTIONS[0]?.value === ADVISOR_OFF_OPTION &&
+      advisorModelSetting &&
+      MODEL_OPTIONS.length > 1
       ? 1
       : 0;
-  }, [
-    MODEL_OPTIONS,
-    highlightedValue,
-    preferredKey,
-    isAdvisorModelMode,
-    advisorModelSetting,
-  ]);
+  }, [MODEL_OPTIONS, highlightedValue, preferredKey, advisorModelSetting]);
 
   const handleHighlight = useCallback((value: string) => {
     setHighlightedValue(value);
   }, []);
 
   const highlightedEntry = useMemo(() => {
-    const key = MODEL_OPTIONS[initialIndex]?.value ?? preferredKey;
+    const key = MODEL_OPTIONS[initialIndex]?.value;
+    if (!key) return undefined;
     return availableModelEntries.find(
       ({ authType: t2, model, isRuntime, snapshotId }) => {
         const v =
@@ -987,13 +942,7 @@ export function ModelDialog({
         return v === key;
       },
     );
-  }, [
-    MODEL_OPTIONS,
-    initialIndex,
-    preferredKey,
-    availableModelEntries,
-    isAdvisorModelMode,
-  ]);
+  }, [MODEL_OPTIONS, initialIndex, availableModelEntries, isAdvisorModelMode]);
 
   const handleSelect = useCallback(
     async (selected: string) => {
@@ -1234,33 +1183,43 @@ export function ModelDialog({
         return;
       }
 
-      if (isImageModelMode) {
+      if (isGenerationMode) {
         if (!selectedEntry || !config) {
-          setErrorMessage(t('Selected image model is unavailable.'));
+          setErrorMessage(
+            t(
+              isVideoModelMode
+                ? 'Selected video model is unavailable.'
+                : 'Selected image model is unavailable.',
+            ),
+          );
           return;
         }
-        const imageModel =
-          selectedEntry.authType === AuthType.QWEN_SUBSCRIPTION
-            ? `${AuthType.QWEN_SUBSCRIPTION}:${selectedEntry.model.id}`
-            : encodeAuxModelSelector(selected);
-        const imageModelDisplay =
-          parseVisionModelSetting(imageModel)?.selector ?? imageModel;
-        if (!config.resolveImageGenerationModel(imageModel)) {
+        const generationModel = encodeGenerationModelSelector(selected);
+        const generationModelDisplay =
+          parseVisionModelSetting(generationModel)?.selector ?? generationModel;
+        if (
+          !(isVideoModelMode
+            ? config.resolveVideoGenerationModel(generationModel)
+            : config.resolveImageGenerationModel(generationModel))
+        ) {
           setErrorMessage(
             t(
               "'{{model}}' must declare a valid HTTPS baseUrl and credential environment variable.",
-              { model: imageModelDisplay },
+              { model: generationModelDisplay },
             ),
           );
           return;
         }
         const scope = resolvePersistScope(settings, persistScope);
-        if (config)
-          persistSubscriptionModel(settings, config, imageModel, scope);
-        settings.setValue(scope, 'imageModel', imageModel);
         selectionInFlightRef.current = true;
         try {
-          await config.setImageModel(imageModel);
+          await applyGenerationModel(
+            settings,
+            config,
+            scope,
+            isVideoModelMode ? 'videoModel' : 'imageModel',
+            generationModel,
+          );
         } finally {
           selectionInFlightRef.current = false;
         }
@@ -1272,7 +1231,7 @@ export function ModelDialog({
               : '';
         reportAuxiliaryModelSelection({
           type: 'success',
-          text: `${t('Image Model')}: ${imageModelDisplay}${scopeSuffix}`,
+          text: `${t(isVideoModelMode ? 'Video Model' : 'Image Model')}: ${generationModelDisplay}${scopeSuffix}`,
         });
         onClose();
         return;
@@ -1388,6 +1347,8 @@ export function ModelDialog({
       }
 
       try {
+        const providerMatch =
+          selectedEntry?.model.label.match(/^\[([^\]]+)\]\s+/);
         handleModelSwitchSuccess({
           config,
           settings,
@@ -1404,6 +1365,7 @@ export function ModelDialog({
           effectiveBaseUrl: isRuntime
             ? undefined
             : (after?.baseUrl ?? selectedEntry?.model.baseUrl),
+          providerLabel: providerMatch?.[1]?.trim(),
           isRuntime,
           persistScope,
         });
@@ -1429,37 +1391,54 @@ export function ModelDialog({
       isVoiceModelMode,
       isVisionModelMode,
       isCompactionModelMode,
-      isImageModelMode,
+      isGenerationMode,
+      isVideoModelMode,
       availableModelEntries,
       persistScope,
       reportAuxiliaryModelSelection,
     ],
   );
 
-  const hasModels = MODEL_OPTIONS.length > 0;
+  const activeTheme = themeManager.getActiveTheme();
+  const metaSurfaceBg =
+    theme.background.surface ??
+    (activeTheme.name === 'NoColor'
+      ? undefined
+      : activeTheme.type === 'light'
+        ? '#EFEFF2'
+        : '#242428');
+  const totalModelCount = availableModelEntries.length;
+  const countLabel = searching
+    ? `${MODEL_OPTIONS.length} / ${totalModelCount} ${totalModelCount === 1 ? 'model' : 'models'}`
+    : `${MODEL_OPTIONS.length} ${MODEL_OPTIONS.length === 1 ? 'model' : 'models'}`;
 
   return (
     <DialogFrame paddingY={compactDialog ? 0 : 1}>
-      <Text bold>
-        {(isVoiceModelMode
-          ? t('Select Voice Model')
-          : isVisionModelMode
-            ? t('Select Vision Model')
-            : isCompactionModelMode
-              ? t('Select Compaction Model')
-              : isImageModelMode
-                ? t('Select Image Model')
-                : isAdvisorModelMode
-                  ? t('Select Advisor Model')
-                  : isFastModelMode
-                    ? t('Select Fast Model')
-                    : t('Select Model')) +
-          (persistScope === 'workspace'
-            ? t(' (this project)')
-            : persistScope === 'user'
-              ? t(' (global)')
-              : '')}
-      </Text>
+      <Box flexDirection="row" justifyContent="space-between" width="100%">
+        <Text bold>
+          {(isVoiceModelMode
+            ? t('Select Voice Model')
+            : isVisionModelMode
+              ? t('Select Vision Model')
+              : isCompactionModelMode
+                ? t('Select Compaction Model')
+                : isVideoModelMode
+                  ? t('Select Video Model')
+                  : isImageModelMode
+                    ? t('Select Image Model')
+                    : isAdvisorModelMode
+                      ? t('Select Advisor Model')
+                      : isFastModelMode
+                        ? t('Select Fast Model')
+                        : t('Select Model')) +
+            (persistScope === 'workspace'
+              ? t(' (this project)')
+              : persistScope === 'user'
+                ? t(' (global)')
+                : '')}
+        </Text>
+        {hasModels && <Text color={theme.ui.comment}>{countLabel}</Text>}
+      </Box>
 
       {!hasModels ? (
         <Box marginTop={1} flexDirection="column">
@@ -1480,59 +1459,67 @@ export function ModelDialog({
           </Box>
         </Box>
       ) : (
-        <Box marginTop={1}>
+        <Box flexDirection="column">
+          <Box marginBottom={compactDialog ? 0 : 1}>
+            <MouseTarget onClick={enterSearch}>
+              {({ hovered }) => (
+                <Text
+                  color={
+                    searching
+                      ? theme.text.primary
+                      : hovered
+                        ? theme.text.primary
+                        : theme.ui.comment
+                  }
+                  backgroundColor={
+                    hovered ? getInteractiveSurfaceBg() : undefined
+                  }
+                  wrap="truncate"
+                >
+                  {hint(MODEL_OPTIONS.length)}
+                </Text>
+              )}
+            </MouseTarget>
+          </Box>
+          {/* Ink defers selection to an effect. Discard pending indices when the filter changes. */}
           <DescriptiveRadioButtonSelect
+            key={searchQuery ?? ''}
             isFocused={true}
-            items={MODEL_OPTIONS}
+            items={displayModelOptions}
             onSelect={handleSelect}
             onHighlight={handleHighlight}
             initialIndex={initialIndex}
-            showNumbers={true}
+            showNumbers={!searching}
+            ignoreKey={ignoreListKey}
             maxItemsToShow={maxModelItemsToShow}
+            highlightStyle="palette"
           />
         </Box>
       )}
 
       {highlightedEntry && !compactDialog && (
-        <Box marginTop={1} flexDirection="column">
-          <Box
-            borderStyle="single"
-            borderTop
-            borderBottom={false}
-            borderLeft={false}
-            borderRight={false}
-            borderColor={theme.border.default}
-          />
+        <Box
+          marginTop={1}
+          paddingX={1}
+          flexDirection="column"
+          backgroundColor={metaSurfaceBg}
+        >
           {highlightedEntry.authType === AuthType.QWEN_OAUTH &&
             !highlightedEntry.isRuntime && (
-              <Box marginTop={1}>
-                <Text color={theme.status.warning}>
-                  ⚠ {t('Discontinued — switch to Coding Plan or API Key')}
-                </Text>
-              </Box>
+              <Text color={theme.status.warning} wrap="truncate-end">
+                ⚠ {t('Discontinued — switch to Coding Plan or API Key')}
+              </Text>
             )}
-          <DetailRow
-            label={t('Modality')}
-            value={formatModalities(highlightedEntry.model.modalities)}
-          />
-          <DetailRow
-            label={t('Context Window')}
-            value={formatContextWindow(
-              highlightedEntry.model.contextWindowSize,
-            )}
-          />
+          <Text color={theme.text.secondary} wrap="truncate-end">
+            {isVideoModelMode
+              ? `${t('Video API')} · ${highlightedEntry.model.videoProtocol ?? t('(not set)')}`
+              : `${formatCompactContextWindow(highlightedEntry.model.contextWindowSize)} · ${formatModalities(highlightedEntry.model.modalities)}`}
+          </Text>
           {highlightedEntry.authType !== AuthType.QWEN_OAUTH &&
             highlightedEntry.authType !== AuthType.QWEN_SUBSCRIPTION && (
-              <>
-                <DetailRow
-                  label="Base URL"
-                  value={highlightedEntry.model.baseUrl ?? t('(default)')}
-                />
-                <DetailRow
-                  label="API Key"
-                  value={highlightedEntry.model.envKey ?? t('(not set)')}
-                />
-              </>
+              <Text color={theme.ui.comment} wrap="truncate-end">
+                {`${highlightedEntry.model.baseUrl ?? t('(default)')} · ${highlightedEntry.model.envKey ?? t('(not set)')}`}
+              </Text>
             )}
         </Box>
       )}
@@ -1540,15 +1527,13 @@ export function ModelDialog({
       {errorMessage && (
         <Box marginTop={1} flexDirection="column" paddingX={1}>
           <Text color={theme.status.error} wrap="wrap">
-            ✕ {errorMessage}
+            × {errorMessage}
           </Text>
         </Box>
       )}
 
-      <Box marginTop={1} flexDirection="column">
-        <Text color={theme.text.secondary}>
-          {t('Enter to select, ↑↓ to navigate, Esc to close')}
-        </Text>
+      <Box marginTop={compactDialog ? 0 : 1} flexDirection="column">
+        <Text color={theme.ui.comment}>{footer}</Text>
       </Box>
     </DialogFrame>
   );

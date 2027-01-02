@@ -209,12 +209,13 @@ describe('WorkflowBudgetImpl.fromConfig', () => {
       getSessionId: () => sessionId,
       getTurnBudget: () => turns,
     } as unknown as Config;
-    const charge = (outputTokens: number) =>
+    const charge = (outputTokens: number, promptId = 'p', responseId = 'r') =>
       uiTelemetryService.addEvent(
         {
           'event.name': EVENT_API_RESPONSE,
           model: 'qwen-test',
-          prompt_id: 'p',
+          prompt_id: promptId,
+          response_id: responseId,
           duration_ms: 1,
           input_token_count: 1,
           output_token_count: outputTokens,
@@ -236,6 +237,55 @@ describe('WorkflowBudgetImpl.fromConfig', () => {
     return { sessionId, turns, config, charge, beginTurn };
   }
 
+  it.each([
+    [envCap('30'), 42, 30, 'env'],
+    [envCap('50'), 42, 42, 'run'],
+    [{}, HARD_MAX_TOKENS_CEILING + 1, HARD_MAX_TOKENS_CEILING, 'run'],
+  ] as const)(
+    'reports the effective per-run cap and source %#',
+    (env, requested, total, source) => {
+      const b = WorkflowBudgetImpl.fromConfig(session().config, env, requested);
+      expect(b.total).toBe(total);
+      expect(b.runCap()).toBe(total);
+      expect(b.source).toBe(source);
+    },
+  );
+
+  it('keeps per-run and turn accounting separate under a stricter host cap', () => {
+    const { config, beginTurn, charge } = session();
+    beginTurn(1000);
+    charge(950);
+    const b = WorkflowBudgetImpl.fromConfig(config, envCap('80'), 100);
+    expect(b.runCap()).toBe(80);
+    expect(b.remaining()).toBe(50);
+    b.recordSpent(81);
+    expect(b.remaining()).toBe(0);
+    expect(b.spent()).toBe(950);
+    expect(b.runSpent()).toBe(81);
+  });
+
+  it('enforces the host env cap under a turn directive even without a requested cap', () => {
+    const { config, beginTurn, charge } = session();
+    beginTurn(1000);
+    charge(200);
+    const b = WorkflowBudgetImpl.fromConfig(config, envCap('80'));
+    expect(b.source).toBe('directive');
+    expect(b.total).toBe(1000);
+    expect(b.runCap()).toBe(80);
+    expect(b.remaining()).toBe(80);
+    b.recordSpent(80);
+    expect(b.remaining()).toBe(0);
+  });
+
+  it('clamps runCap() to the turn target when a directive is tighter', () => {
+    const { config, beginTurn } = session();
+    beginTurn(5_000);
+    const fromRequest = WorkflowBudgetImpl.fromConfig(config, {}, 60_000);
+    expect(fromRequest.runCap()).toBe(5_000);
+    const fromEnv = WorkflowBudgetImpl.fromConfig(config, envCap('60000'));
+    expect(fromEnv.runCap()).toBe(5_000);
+  });
+
   it('prefers the turn directive over the env cap', () => {
     const { config, charge, beginTurn } = session();
     charge(70_000);
@@ -247,6 +297,24 @@ describe('WorkflowBudgetImpl.fromConfig', () => {
     expect(b.spent()).toBe(5_000);
     expect(b.directiveText).toBe('+300k');
   });
+
+  it.each(['voice', 'live'])(
+    'keeps %s usage out of the active turn budget',
+    (source) => {
+      const { config, charge, beginTurn } = session();
+      charge(50);
+      beginTurn(1_000);
+      const budget = WorkflowBudgetImpl.fromConfig(config, {});
+      charge(980);
+      expect(budget.remaining()).toBe(20);
+
+      charge(30, source, `${source}-${randomUUID()}`);
+      expect(budget.remaining()).toBe(20);
+
+      charge(20);
+      expect(budget.remaining()).toBe(0);
+    },
+  );
 
   it('falls back to the env cap when the turn set no target', () => {
     const { config, beginTurn } = session();

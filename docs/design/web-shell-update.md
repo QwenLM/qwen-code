@@ -79,7 +79,9 @@ existing graceful shutdown path; it does not resume an interrupted model turn.
   [Web Shell update coverage](web-shell-update-coverage.md).
 - Status is `available`, `up-to-date`, `installing` (background preparation only),
   `ready`, `restarting`, `unavailable`, or `error`, with current/latest versions,
-  `canInstall`, optional instructions, and optional message. Concurrent mutations
+  `canInstall`, optional `canAdoptRuntime` (true only when an explicit Managed
+  runtime needs operator consent and `canInstall` is false), optional
+  instructions, and optional message. Concurrent mutations
   share one operation; a prepared payload survives browser reloads. Clean staged
   files on cancellation, activation, failure, and ordinary daemon shutdown.
 - Advertise `daemon_update`; expose REST-only SDK check/prepare/restart methods.
@@ -101,16 +103,18 @@ existing graceful shutdown path; it does not resume an interrupted model turn.
   click: the daemon keeps answering while it re-resolves and stages, which can
   outlast any fixed click-time budget, and a reachable daemon is still working.
   If it has been unreachable for 60 seconds, show an error on the first completed
-  poll. Keep a generous absolute cap as well — 20 minutes — so a
+  poll. Keep a generous absolute cap as well — 60 minutes — so a
   daemon that stays reachable but never leaves restarting — a hung activation or
   process replacement — cannot disable the control forever with no error. Size
   it against the whole staging chain, not a single timeout constant: the
   standalone archive download tries OSS and then GitHub sequentially with a
-  five-minute budget _each_, and the checksum and signature fetches add up to
-  two more minutes, so one restage can spend about twelve minutes downloading
-  and verifying before activation; the managed npm child is capped at ten. The
-  cap must sit far enough above that chain that a slow but progressing update
-  never reaches it.
+  five-minute budget _each_, the checksum and signature fetches add up to two
+  more minutes, and a composite Managed runtime stage can wait up to ten minutes
+  for its cache lock plus another two five-minute mirror budgets (the managed
+  npm child can try install twice with a ten-minute budget each), so one restart
+  can spend about forty minutes preparing before activation plus orderly
+  shutdown. The cap must sit far enough above that chain that a slow but
+  progressing update never reaches it.
   Unreachability is not the only terminal condition. Restarting is sticky
   until the process is replaced, so once the restart is acknowledged a reachable
   daemon reporting any other state with an unchanged running version means the

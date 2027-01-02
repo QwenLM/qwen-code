@@ -12,9 +12,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.Closeable;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Executor;
@@ -23,7 +25,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
-import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Publishes the public {@code managed_agent_event} stream as
@@ -49,9 +51,7 @@ public class LiteTopicPublicEventTransport implements EventTransport, Closeable 
     private static final int QUEUE_CAPACITY = 1024;
     private static final int WORKSPACE_CACHE_SIZE = 4096;
 
-    private final Producer producer;
-    private final ClientServiceProvider provider;
-    private final String topic;
+    private final ProducerRetryBuffer buffer;
     private final ObjectMapper mapper;
     private final BiFunction<String, String, Optional<String>> workspaces;
     private final Executor executor;
@@ -70,7 +70,21 @@ public class LiteTopicPublicEventTransport implements EventTransport, Closeable 
     public LiteTopicPublicEventTransport(Producer producer,
             ClientServiceProvider provider, String topic, ObjectMapper mapper,
             BiFunction<String, String, Optional<String>> workspaces) {
-        this(producer, provider, topic, mapper, workspaces,
+        this(() -> producer, provider, topic, mapper, workspaces);
+    }
+
+    LiteTopicPublicEventTransport(Supplier<Producer> producer,
+            ClientServiceProvider provider, String topic, ObjectMapper mapper,
+            BiFunction<String, String, Optional<String>> workspaces) {
+        this(new ProducerRetryBuffer(producer, provider, topic, 0,
+                System::nanoTime, Duration.ofSeconds(1), Duration.ofSeconds(15)),
+                mapper, workspaces);
+    }
+
+    LiteTopicPublicEventTransport(ProducerRetryBuffer buffer,
+            ObjectMapper mapper,
+            BiFunction<String, String, Optional<String>> workspaces) {
+        this(buffer, mapper, workspaces,
                 new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
                         new ArrayBlockingQueue<>(QUEUE_CAPACITY),
                         Thread.ofPlatform().daemon().name("event-transport-public").factory(),
@@ -82,9 +96,23 @@ public class LiteTopicPublicEventTransport implements EventTransport, Closeable 
             ClientServiceProvider provider, String topic, ObjectMapper mapper,
             BiFunction<String, String, Optional<String>> workspaces,
             Executor executor) {
-        this.producer = producer;
-        this.provider = provider;
-        this.topic = topic;
+        this(() -> producer, provider, topic, mapper, workspaces, executor);
+    }
+
+    LiteTopicPublicEventTransport(Supplier<Producer> producer,
+            ClientServiceProvider provider, String topic, ObjectMapper mapper,
+            BiFunction<String, String, Optional<String>> workspaces,
+            Executor executor) {
+        this(new ProducerRetryBuffer(producer, provider, topic, 0,
+                System::nanoTime, Duration.ofSeconds(1), Duration.ofSeconds(15)),
+                mapper, workspaces, executor);
+    }
+
+    LiteTopicPublicEventTransport(ProducerRetryBuffer buffer,
+            ObjectMapper mapper,
+            BiFunction<String, String, Optional<String>> workspaces,
+            Executor executor) {
+        this.buffer = Objects.requireNonNull(buffer, "buffer");
         this.mapper = mapper;
         this.workspaces = workspaces;
         this.executor = executor;
@@ -162,14 +190,6 @@ public class LiteTopicPublicEventTransport implements EventTransport, Closeable 
     }
 
     private void send(ManagedEventEnvelope envelope) {
-        Consumer<Throwable> drop = failure -> dropped(envelope, failure);
-        RocketMqMessages.publishAsync(producer, provider, topic, envelope.sessionId(), envelope, tracer,
-                drop, drop);
-    }
-
-    private static void dropped(ManagedEventEnvelope envelope,
-            Throwable failure) {
-        LOG.warn("dropped public_event envelope eventId={} sessionId={}",
-                envelope.eventId(), envelope.sessionId(), failure);
+        buffer.publish(envelope.sessionId(), envelope, tracer);
     }
 }

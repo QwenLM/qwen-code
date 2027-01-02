@@ -120,10 +120,10 @@ export const MANAGED_SURFACE_DECISIONS: readonly ManagedSurfaceDecision[] = [
     id: 'github',
     category: 'configuration',
     issue: 15084,
-    label: ['GitHub setup and pull requests', 'GitHub 设置与 Pull Request'],
+    label: ['GitHub setup and PR write actions', 'GitHub 设置与 PR 写操作'],
     reason: [
-      'Managed has no GitHub setup, pull-request list or pull-request files surface.',
-      'Managed 没有 GitHub 设置、Pull Request 列表或 Pull Request 文件界面。',
+      'Managed supports Session PR bindings, status refresh and read-only Workspace PR list/files via the shared GitHub engine. GitHub Actions setup, PR merge/update-branch write actions and autofix watches remain daemon-only.',
+      'Managed 已通过共用 GitHub 引擎支持会话 PR 绑定、状态刷新与工作区 PR 只读列表/文件。GitHub Actions 初始化、PR 合并/更新分支等写操作以及 autofix 监视仍仅在 daemon 提供。',
     ],
   },
   {
@@ -185,8 +185,8 @@ export const MANAGED_SURFACE_DECISIONS: readonly ManagedSurfaceDecision[] = [
     issue: 16546,
     label: ['Hooks panel', 'Hooks 面板'],
     reason: [
-      'Managed exposes a backend Hooks catalog but has no sidebar provider slot or management panel.',
-      'Managed 提供后端 Hooks 目录，但没有侧栏 provider 槽位或管理面板。',
+      'Managed provides a read-only Session Hooks catalog in Session actions. Editing and management are unavailable.',
+      'Managed 在会话操作中提供只读 Hooks 目录，不支持编辑和管理。',
     ],
   },
   {
@@ -331,8 +331,8 @@ export const MANAGED_SURFACE_DECISIONS: readonly ManagedSurfaceDecision[] = [
       '评审、变更概览、网页预览与侧任务',
     ],
     reason: [
-      'Managed provides Outputs, Tasks and Diagnostics panels. The daemon review, change-overview, web-preview and side-task panels have no Managed equivalent.',
-      'Managed 提供输出、任务和诊断面板。daemon 的评审、变更概览、网页预览和侧任务面板没有对应功能。',
+      'Managed provides Outputs, Tasks, Diagnostics and a conversation Changes action for read-only workspace Git diffs. Per-turn review, daemon change-overview, web-preview and side-task panels have no Managed equivalent.',
+      'Managed 提供输出、任务、诊断面板以及会话内的工作区只读 Git 变更入口。按轮次评审、daemon 变更概览、网页预览和侧任务面板没有对应功能。',
     ],
   },
   {
@@ -394,8 +394,8 @@ export const MANAGED_SURFACE_DECISIONS: readonly ManagedSurfaceDecision[] = [
     issue: 15084,
     label: ['Mid-turn send now', '轮内立即发送'],
     reason: [
-      'Managed consumes queued guidance automatically at safe model boundaries. A separate immediate-send action is tracked rather than silently implied.',
-      'Managed 会在安全模型边界自动消费排队引导。是否需要单独的立即发送操作仍在跟踪，不会静默暗示已有入口。',
+      'Managed supports Send now / Send all now to interrupt an in-flight model stream and deliver queued guidance immediately. Moving foreground shells to the background, cutting off announced tool calls and Managed ACP mid-turn submission remain unavailable.',
+      'Managed 已支持「立即发送 / 全部发送」，可中断正在流式输出的模型回复并立即投递排队引导。将前台 shell 移到后台、截断已宣告工具调用以及 Managed ACP 轮内提交暂不可用。',
     ],
   },
   {

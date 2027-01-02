@@ -59,12 +59,16 @@ const WRITE_COPIES = [
   {
     lang: 'en',
     marker: '**If you have write access to this repository**',
-    terms: ['non-draft', 'branch lives in this repository', 'every push'],
+    terms: [
+      'non-draft',
+      'branch lives in this repository or in your own personal fork',
+      'every push',
+    ],
   },
   {
     lang: 'zh',
     marker: '**如果你对本仓库有 write 权限**',
-    terms: ['不是 draft', '分支在本仓库', '每次 push'],
+    terms: ['不是 draft', '分支在本仓库或你自己的个人 fork 中', '每次 push'],
   },
 ];
 const STRIPPED_GITHUB_VARS = [
@@ -249,9 +253,15 @@ function extractSkipRule(lines, anchorRe, label) {
   };
 }
 
-function skipRule(workflow) {
-  const verifyLines = jobLines(workflow, 'verify');
-  const parsed = extractSkipRule(verifyLines, /\bverdict=n\/a\b/, 'verify');
+// The docs-only skip block and its live PR-files producer moved out of the
+// `verify` job into the checkout-free pre-flight (Batch 2 / #20562), so the
+// rule is parsed where it lives now; the lane it gates is unchanged.
+function skipRule() {
+  const ruleLines = jobLines(
+    read('.github/workflows/qwen-verify-preflight.yml'),
+    'preflight',
+  );
+  const parsed = extractSkipRule(ruleLines, /\bverdict=n\/a\b/, 'verify');
 
   // Locate the live PR-files producer right above the verify skip block so the
   // end-to-end producer+skip test executes the actual workflow jq & pagination.
@@ -261,7 +271,7 @@ function skipRule(workflow) {
     i >= Math.max(0, parsed.startIdx - 12);
     i -= 1
   ) {
-    if (/gh api .*pulls\/\$\{PR_NUMBER\}\/files/.test(verifyLines[i])) {
+    if (/gh api .*pulls\/\$\{PR_NUMBER\}\/files/.test(ruleLines[i])) {
       producerStart = i;
       break;
     }
@@ -270,7 +280,7 @@ function skipRule(workflow) {
     producerStart >= 0,
     'skip-block file-list producer (gh api pulls/${PR_NUMBER}/files) not found',
   );
-  const producerAndBlockScript = verifyLines
+  const producerAndBlockScript = ruleLines
     .slice(producerStart, parsed.endIdx + 1)
     .join('\n');
 
@@ -470,7 +480,7 @@ describe('contributor merge-gate skip rule stays bound to the lane', () => {
       listVar,
       blockScript,
       producerAndBlockScript,
-    } = skipRule(workflow);
+    } = skipRule();
     assert.ok(extensions.length > 0, 'inert extensions parsed');
     assert.ok(prefixes.length > 0, 'path-exclusion prefixes parsed');
 
@@ -600,8 +610,7 @@ describe('contributor merge-gate skip rule stays bound to the lane', () => {
   for (const { file: page } of PAGES) {
     for (const { lang, marker, required } of NA_COPIES) {
       it(`${page} (${lang}) matches the lane's skip rule, anchoring, and comment form`, () => {
-        const workflow = read('.github/workflows/qwen-triage.yml');
-        const { extensions, prefixes } = skipRule(workflow);
+        const { extensions, prefixes } = skipRule();
         const para = paragraph(page, marker);
         assert.deepEqual(extractProseExtensions(para), [...extensions].sort());
         assert.deepEqual(tokens(para, /`([^`]+\/)`/g), [...prefixes].sort());
@@ -652,13 +661,13 @@ describe('contributor merge-gate skip rule stays bound to the lane', () => {
     );
     assert.match(
       autoBlock,
-      /^\s*if \[ "\$PR_HEAD_REPO" != "\$GITHUB_REPOSITORY" \]; then\n[\s\S]*?^\s*exit 0\n^\s*fi$/m,
-      'automatic verify requires a same-repo branch and exits',
+      /^\s*if \[ "\$PR_HEAD_REPO" != "\$GITHUB_REPOSITORY" \]; then\n[\s\S]*?\[ "\$\{PR_HEAD_OWNER_TYPE:-\}" != 'User' \][\s\S]*?\[ "\$pr_head_owner_lc" != "\$pr_author_lc" \][\s\S]*?^\s*exit 0\n[\s\S]*?^\s*is_author_personal_fork=true\n^\s*fi$/m,
+      'automatic verify requires a same-repo branch or an author-owned personal User fork and exits otherwise',
     );
     assert.match(
       autoBlock,
-      /^\s*case "\$author_perm" in\n^\s*admin\|maintain\|write\)\n[\s\S]*?^\s*echo "verify_lane=true" >> "\$GITHUB_OUTPUT"$/m,
-      'automatic verify gates verify_lane=true on write permission',
+      /^\s*case "\$author_perm" in\n^\s*admin\|maintain\|write\)\n[\s\S]*?if \[ "\$is_author_personal_fork" = true \]; then[\s\S]*?PR_SENDER[\s\S]*?^\s*echo "verify_lane=true" >> "\$GITHUB_OUTPUT"$/m,
+      'automatic verify gates verify_lane=true on write permission (plus sender write on personal forks)',
     );
     assert.match(
       autoBlock,

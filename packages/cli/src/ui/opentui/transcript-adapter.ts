@@ -14,8 +14,13 @@
  * [{ text?, thought?, functionCall?, functionResponse? }] } }.
  */
 
+import {
+  recordedSkillActivation,
+  toolSkillActivation,
+} from '@qwen-code/qwen-code-core/services/user-input-record-payloads.js';
 import { readFileSync } from 'node:fs';
 import { isInternalCodeModeToolResult } from '@qwen-code/qwen-code-core/transcriptRecords';
+import { restoreToolResultDisplayEnvelope } from '@qwen-code/qwen-code-core/utils/tool-result-display-envelope.js';
 import {
   extractStructuredResult,
   formatToolArgs,
@@ -31,6 +36,7 @@ interface SessionPart {
 }
 interface SessionLine {
   type?: string;
+  promptId?: string;
   /** ISO 8601 record time; ink's resume stamps it on the first display run. */
   timestamp?: string;
   message?: { role?: string; parts?: SessionPart[] };
@@ -59,6 +65,7 @@ export function transcribeSession(
 ): TranscriptResult {
   const events: OpenTuiStreamEvent[] = [];
   const prompts: string[] = [];
+  const invocationRows = new Map<string, { event: number; prompt: number }>();
   let toolSeq = 0;
   const pendingIdlessIds: string[] = [];
   for (const line of jsonl.split('\n')) {
@@ -70,6 +77,7 @@ export function transcribeSession(
         phase?: string;
         rawCommand?: string;
         hiddenInvocation?: boolean;
+        sentToModel?: boolean;
         displayText?: string;
         attachmentReferences?: unknown[];
       };
@@ -80,7 +88,7 @@ export function transcribeSession(
       };
     };
     try {
-      o = JSON.parse(t) as typeof o;
+      o = restoreToolResultDisplayEnvelope(JSON.parse(t) as object) as typeof o;
     } catch {
       continue;
     }
@@ -107,8 +115,26 @@ export function transcribeSession(
           ? '[User message with attachments]'
           : partsText);
       if (text) {
-        events.push({ type: 'user', text });
-        prompts.push(text);
+        const activation = recordedSkillActivation(o.systemPayload);
+        const skill = 'skillActivation' in activation;
+        const promptId =
+          skill && typeof o.promptId === 'string' ? o.promptId : undefined;
+        const row: OpenTuiStreamEvent = {
+          type: 'user',
+          text,
+          ...activation,
+          ...(skill && { sentToModel: true }),
+          ...(promptId && { promptId }),
+        };
+        const pending = promptId ? invocationRows.get(promptId) : undefined;
+        if (pending && promptId) {
+          events[pending.event] = row;
+          prompts[pending.prompt] = text;
+          invocationRows.delete(promptId);
+        } else {
+          events.push(row);
+          prompts.push(text);
+        }
       }
       continue;
     }
@@ -119,6 +145,16 @@ export function transcribeSession(
         o.systemPayload?.rawCommand &&
         !o.systemPayload?.hiddenInvocation
       ) {
+        if (
+          typeof o.promptId === 'string' &&
+          o.promptId &&
+          o.systemPayload.sentToModel === false
+        ) {
+          invocationRows.set(o.promptId, {
+            event: events.length,
+            prompt: prompts.length,
+          });
+        }
         const cmd = o.systemPayload.rawCommand;
         events.push({ type: 'user', text: cmd });
         prompts.push(cmd);
@@ -177,6 +213,7 @@ export function transcribeSession(
               type: 'tool-start',
               id,
               tool: name,
+              ...toolSkillActivation(name, p.functionCall.args),
               title: opts.toolTitle?.(name) ?? name,
             });
             const args = formatToolArgs(

@@ -299,6 +299,7 @@ describe.skipIf(process.platform === 'win32')(
             expect(realpathSync(initial.workspace.current_dir)).toBe(cwd);
             expect(initial.session_id).toBeTruthy();
             expect(initial.model.display_name).toContain('statusline-model');
+            expect('reasoning_effort' in initial.model).toBe(false);
             expect(initial.version).toBe(
               JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
                 .version,
@@ -478,5 +479,177 @@ describe.skipIf(process.platform === 'win32')(
       },
       120_000,
     );
+
+    it('passes live model.reasoning_effort updates to the status line command', async () => {
+      const scratch = realpathSync(
+        mkdtempSync(join(tmpdir(), 'qwen-statusline-effort-')),
+      );
+      const cwd = join(scratch, 'workspace');
+      const home = join(scratch, 'qwen-home');
+      const settings = join(home, 'settings.json');
+      const system = join(scratch, 'system.json');
+      const defaults = join(scratch, 'defaults.json');
+      const control = join(scratch, 'control.json');
+      const log = join(scratch, 'command.jsonl');
+      const script = join(
+        root,
+        'integration-tests/helpers/statusline-command.mjs',
+      );
+      let session: InteractiveSession | undefined;
+      let server: Awaited<ReturnType<typeof startFakeOpenAIServer>> | undefined;
+      const records = (): CommandRecord[] =>
+        existsSync(log)
+          ? readFileSync(log, 'utf8')
+              .split('\n')
+              .slice(0, -1)
+              .filter(Boolean)
+              .map((line) => JSON.parse(line) as CommandRecord)
+          : [];
+      const current = () => {
+        if (!session) throw new Error('No active statusline test session');
+        return session;
+      };
+      const visible = async (value: string, label: string) =>
+        until(async () => {
+          expect(current().exitResult()).toBeUndefined();
+          return (await current().viewport()).includes(value);
+        }, `${label}: ${value}`);
+      const press = async (key: string) => {
+        await current().idle(150, 700);
+        current().pressKey(key);
+        await current().idle(150, 700);
+      };
+      const type = async (text: string) => {
+        await current().idle(150, 700);
+        for (const char of text) {
+          current().pressKey(char);
+          await sleep(8);
+        }
+        await current().idle(150, 700);
+      };
+      try {
+        for (const dir of [cwd, home]) mkdirSync(dir, { recursive: true });
+        server = await startFakeOpenAIServer(() => ({
+          content: 'UNUSED',
+        }));
+        json(system, { $version: 4 });
+        json(defaults, { $version: 4 });
+        json(control, { phase: 'EFFORT' });
+        json(settings, {
+          $version: 4,
+          security: {
+            auth: { selectedType: 'openai' },
+            folderTrust: { enabled: false },
+          },
+          general: { enableAutoUpdate: false, showSessionRecap: false },
+          model: { name: 'statusline-effort-model' },
+          modelProviders: {
+            openai: [
+              {
+                id: 'statusline-effort-model',
+                baseUrl: server.baseUrl,
+                envKey: 'OPENAI_API_KEY',
+                capabilities: {
+                  reasoning: {
+                    profile: 'openai-effort',
+                    efforts: ['low', 'medium', 'high'],
+                    defaultEffort: 'medium',
+                  },
+                },
+              },
+            ],
+          },
+          ui: {
+            enableFollowupSuggestions: false,
+            statusLine: {
+              type: 'command',
+              command: `exec ${quote(process.execPath)} ${quote(script)} ${quote(log)} ${quote(control)}`,
+              respectUserColors: true,
+              hideContextIndicator: true,
+            },
+          },
+          memory: E2E_MEMORY_SETTINGS_DEFAULTS,
+        });
+
+        session = await InteractiveSession.start({
+          cwd,
+          cols: 120,
+          rows: 40,
+          inheritEnv: false,
+          env: {
+            PATH: process.env['PATH'],
+            HOME: scratch,
+            QWEN_HOME: home,
+            QWEN_RUNTIME_DIR: join(scratch, 'runtime'),
+            QWEN_CODE_SYSTEM_SETTINGS_PATH: system,
+            QWEN_CODE_SYSTEM_DEFAULTS_PATH: defaults,
+            OPENAI_API_KEY: 'fixture',
+            TERM: 'xterm-256color',
+            COLORTERM: 'truecolor',
+            LANG: 'en_US.UTF-8',
+            QWEN_CODE_LANG: 'en',
+            QWEN_SANDBOX: 'false',
+            QWEN_CODE_DISABLE_CRON: '1',
+            QWEN_CODE_SKIP_UPDATE_CHECK_ONCE: 'true',
+            QWEN_CODE_MODELS_DEV_REFRESH: 'off',
+            NO_PROXY: 'localhost,127.0.0.1',
+            no_proxy: 'localhost,127.0.0.1',
+          },
+          args: [
+            '--auth-type',
+            'openai',
+            '--openai-api-key',
+            'fixture',
+            '--openai-base-url',
+            server.baseUrl,
+            '--model',
+            'statusline-effort-model',
+            '--approval-mode',
+            'default',
+          ],
+        });
+
+        await visible('Type your message', 'effort-ready');
+        await visible('effort=medium', 'initial-effort');
+        await until(
+          () => records().at(-1)?.input.model.reasoning_effort === 'medium',
+          'initial stdin reasoning_effort is medium',
+        );
+
+        await type('/effort high');
+        await press('\r');
+        await visible('effort=high', 'updated-effort');
+        await until(
+          () => records().at(-1)?.input.model.reasoning_effort === 'high',
+          'updated stdin reasoning_effort is high',
+        );
+        expect(server.requests).toHaveLength(0);
+
+        await type('/quit ');
+        await press('\r');
+        await until(
+          () => current().exitResult() !== undefined,
+          '/quit exits effort session',
+        );
+        expect(current().exitResult()).toMatchObject({ exitCode: 0 });
+        await until(
+          () => records().every((record) => !sameCommand(record, script)),
+          'effort command child survives normal quit',
+        );
+      } finally {
+        await session?.close().catch(() => {});
+        for (const record of records()) {
+          if (sameCommand(record, script)) {
+            try {
+              process.kill(record.pid, 'SIGKILL');
+            } catch {
+              // Child already exited between ps check and kill.
+            }
+          }
+        }
+        await server?.close().catch(() => {});
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    }, 120_000);
   },
 );

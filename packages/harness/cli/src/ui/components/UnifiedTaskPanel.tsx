@@ -85,7 +85,10 @@ function taskLabel(task: UnifiedTask): string {
   return task.description;
 }
 
-function taskStatusColor(task: UnifiedTask): string {
+function taskStatusColor(task: UnifiedTask, waiting = false): string {
+  if (waiting) {
+    return theme.status.warning;
+  }
   if (isAgentTask(task) && task.isIdle) {
     return theme.text.secondary;
   }
@@ -104,8 +107,12 @@ function taskStatusColor(task: UnifiedTask): string {
   }
 }
 
-function taskStatusLabel(task: UnifiedTask): string {
+function taskStatusLabel(task: UnifiedTask, waiting = false): string {
+  if (waiting) {
+    return 'waiting on Bash';
+  }
   if (isBashTask(task)) {
+    if (task.status === 'killed') return 'stopped';
     return task.status === 'running'
       ? 'running'
       : `exited (${task.exitCode ?? '?'})`;
@@ -193,10 +200,12 @@ function UnifiedTaskRow({
   task,
   index,
   isActive,
+  waiting = false,
 }: {
   task: UnifiedTask;
   index: number;
   isActive: boolean;
+  waiting?: boolean;
 }) {
   const textColor = isActive ? theme.ui.focus : theme.text.primary;
   const bg = isActive ? theme.background.focus : undefined;
@@ -216,8 +225,10 @@ function UnifiedTaskRow({
         </Text>
       </Box>
       {/* Status */}
-      <Box flexShrink={0} width={14}>
-        <Text color={taskStatusColor(task)}>{taskStatusLabel(task)}</Text>
+      <Box flexShrink={0} width={16}>
+        <Text color={taskStatusColor(task, waiting)}>
+          {taskStatusLabel(task, waiting)}
+        </Text>
       </Box>
       {/* Info */}
       <Box flexShrink={0} width={20}>
@@ -530,6 +541,7 @@ export const UnifiedTaskPanel: React.FC<UnifiedTaskPanelProps> = ({
     return {
       displayTasks: [
         ...shells,
+        ...visibleTasks.filter((task) => task.type === 'monitor_ws'),
         ...workflows,
         ...internalAgents,
         ...ordinaryAgents,
@@ -699,7 +711,10 @@ export const UnifiedTaskPanel: React.FC<UnifiedTaskPanelProps> = ({
         const task = selectedTask;
         if (task) {
           onDismissTask?.(task);
-          if (isTerminalStatus(task.status)) {
+          if (
+            isTerminalStatus(task.status) &&
+            !registry?.isWaitingForBackgroundShell(task)
+          ) {
             setActiveIndex((prev) => Math.max(0, prev - 1));
           }
         }
@@ -707,7 +722,7 @@ export const UnifiedTaskPanel: React.FC<UnifiedTaskPanelProps> = ({
       }
       return false;
     },
-    [selectedTask, onDismissTask],
+    [selectedTask, onDismissTask, registry],
   );
   useRegisterFallbackHandler('Dialog', fallbackHandler, isListActive);
 
@@ -754,27 +769,36 @@ export const UnifiedTaskPanel: React.FC<UnifiedTaskPanelProps> = ({
   let runningCount = 0;
   let completedCount = 0;
   let failedCount = 0;
+  let stoppedCount = 0;
   let pausedCount = 0;
   for (const t of displayTasks) {
-    if (t.status === 'running') runningCount++;
+    if (t.status === 'running' || registry?.isWaitingForBackgroundShell(t))
+      runningCount++;
     else if (t.status === 'paused') pausedCount++;
     else if (t.status === 'completed') completedCount++;
-    else if (t.status === 'failed' || t.status === 'killed') failedCount++;
+    else if (t.status === 'failed') failedCount++;
+    else if (t.status === 'killed') stoppedCount++;
   }
 
   const summaryParts: string[] = [];
   if (runningCount > 0) summaryParts.push(`${runningCount} running`);
   if (completedCount > 0) summaryParts.push(`${completedCount} completed`);
+  if (stoppedCount > 0) summaryParts.push(`${stoppedCount} stopped`);
   if (failedCount > 0) summaryParts.push(`${failedCount} failed`);
   if (pausedCount > 0) summaryParts.push(`${pausedCount} paused`);
   const taskDetailHint =
     selectedTask && isBashTask(selectedTask)
       ? SHORTCUT_HINTS.ENTER_OUTPUT
       : 'Enter details';
+  const selectedTaskWaiting = Boolean(
+    selectedTask && registry?.isWaitingForBackgroundShell(selectedTask),
+  );
   const taskDismissHint =
-    selectedTask && isTerminalStatus(selectedTask.status)
+    selectedTask &&
+    isTerminalStatus(selectedTask.status) &&
+    !selectedTaskWaiting
       ? 'k clear'
-      : selectedTask && isKillableTask(selectedTask)
+      : selectedTask && (selectedTaskWaiting || isKillableTask(selectedTask))
         ? SHORTCUT_HINTS.K_KILL
         : undefined;
 
@@ -790,7 +814,9 @@ export const UnifiedTaskPanel: React.FC<UnifiedTaskPanelProps> = ({
         displayTasks.length > 0
           ? [
               { label: SHORTCUT_HINTS.NAVIGATE, order: 20 },
-              { label: taskDetailHint, order: 30 },
+              ...(selectedTask?.type === 'monitor_ws'
+                ? []
+                : [{ label: taskDetailHint, order: 30 }]),
               ...(taskDismissHint
                 ? [{ label: taskDismissHint, order: 50 }]
                 : []),
@@ -823,7 +849,9 @@ export const UnifiedTaskPanel: React.FC<UnifiedTaskPanelProps> = ({
             const sectionLabel =
               task.type === 'local_bash'
                 ? `Commands (${shellCount})`
-                : task.type === 'local_workflow'
+                : task.type === 'monitor_ws'
+                  ? 'WebSocket monitors'
+                  : task.type === 'local_workflow'
                   ? `Workflows (${workflowCount})`
                   : task.type === 'local_video_gen'
                     ? `Videos (${videoCount})`
@@ -850,6 +878,7 @@ export const UnifiedTaskPanel: React.FC<UnifiedTaskPanelProps> = ({
                   task={task}
                   index={index}
                   isActive={index === clampedIndex}
+                  waiting={Boolean(registry?.isWaitingForBackgroundShell(task))}
                 />
               </Box>
             );

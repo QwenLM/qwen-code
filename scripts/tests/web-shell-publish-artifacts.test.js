@@ -120,6 +120,69 @@ describe('web-shell publish artifact verifier', () => {
     });
     expect(result.status).toBe(0);
   });
+
+  it('ignores import/from keywords inside string literals, template literals, and comments', () => {
+    const result = runVerifier((fixture) => {
+      declarePackage(fixture, { '.': './dist/index.js' });
+      write(fixture, 'dist/index.js', 'export {};');
+      write(
+        fixture,
+        'dist/types/literals.d.ts',
+        [
+          "export type ActionState = 'open' | 'import' | 'importing';",
+          'export type Direction = "from" | "to";',
+          "export type Message = \"cannot import 'repo-only' or from 'repo-only'\";",
+          "export type Escaped = 'don\\'t import' | 'importing';",
+          "export type Template = `import 'repo-only'`;",
+          'export interface Options {',
+          "  from: 'a' | 'b';",
+          "  import: 'c' | 'd';",
+          '}',
+          "// import 'repo-only'",
+          "/* export * from 'repo-only' */",
+          '',
+        ].join('\n'),
+      );
+    });
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe('');
+  });
+
+  it('still refuses undeclared static, re-export, side-effect, and interpolated type imports', () => {
+    const result = runVerifier((fixture) => {
+      declarePackage(fixture, { '.': './dist/index.js' });
+      write(fixture, 'dist/index.js', 'export {};');
+      write(
+        fixture,
+        'dist/types/leaks.d.ts',
+        [
+          "import type { Foo } from 'repo-only-import';",
+          "export * from 'repo-only-export';",
+          "import 'repo-only-side-effect';",
+          "export type AfterUrl = 'https://example.com' | import('repo-only-after-url').Item;",
+          "export type InTemplate = `prefix-${import('repo-only-template').Key}`;",
+          '',
+        ].join('\n'),
+      );
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      'leaks.d.ts imports the repo-only repo-only-import',
+    );
+    expect(result.stderr).toContain(
+      'leaks.d.ts imports the repo-only repo-only-export',
+    );
+    expect(result.stderr).toContain(
+      'leaks.d.ts imports the repo-only repo-only-side-effect',
+    );
+    expect(result.stderr).toContain(
+      'leaks.d.ts imports the repo-only repo-only-after-url',
+    );
+    expect(result.stderr).toContain(
+      'leaks.d.ts imports the repo-only repo-only-template',
+    );
+  });
+
   it('refuses bundled dependency notices excluded from the npm package', () => {
     const result = runVerifier((fixture) => {
       write(fixture, 'NOTICES.txt', 'Bundled dependency licenses');

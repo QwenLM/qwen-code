@@ -18,6 +18,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDaemonAvailabilityController } from '../daemon/availability-context.js';
+import { randomUUID } from '../utils/random-uuid.js';
 import {
   LocalFilesBridge,
   openBrowserSocket,
@@ -44,6 +45,13 @@ import {
   ensureReadwritePermission,
   pickDirectoryHandle,
 } from './pick-directory.js';
+
+export interface LocalFilesBridgeApi {
+  grantId: string;
+  rootName: string;
+  listDirectory: (path: string) => ReturnType<LocalDirectory['list']>;
+  readFile: (path: string) => ReturnType<LocalDirectory['read']>;
+}
 
 export type LocalFilesPhase =
   | 'unavailable'
@@ -206,6 +214,7 @@ export function useLocalFilesBridge(options: UseLocalFilesBridgeOptions) {
   const statusRef = useRef(status);
   statusRef.current = status;
   const bridgeRef = useRef<LocalFilesBridge | undefined>(undefined);
+  const apiRef = useRef<LocalFilesBridgeApi | null>(null);
   /**
    * The session the current bridge bound to, stamped alongside bridgeRef so
    * the rebind effect can tell a live, correctly-routed bridge from one a
@@ -356,6 +365,7 @@ export function useLocalFilesBridge(options: UseLocalFilesBridgeOptions) {
   const stopBridge = useCallback(() => {
     const bridge = bridgeRef.current;
     bridgeRef.current = undefined;
+    apiRef.current = null;
     // The run ends here (or has already ended): the ownership latch must not
     // outlive it, or a later disconnect would skip arbitration over a lock
     // this mount no longer holds while a peer's live bridge depends on the
@@ -487,11 +497,12 @@ export function useLocalFilesBridge(options: UseLocalFilesBridgeOptions) {
       }
       const current = optionsRef.current;
       ownedRunRef.current = false;
+      const directory = new LocalDirectory(handle);
       const bridge = new LocalFilesBridge({
         availability: availabilityRef.current,
         baseUrl: current.baseUrl,
         sessionId: targetSession,
-        server: new LocalFilesMcpServer(new LocalDirectory(handle)),
+        server: new LocalFilesMcpServer(directory),
         openSocket: current.openSocket ?? openBrowserSocket,
         locks: current.locks === undefined ? defaultLocks() : current.locks,
         ...(current.token === undefined ? {} : { token: current.token }),
@@ -518,6 +529,21 @@ export function useLocalFilesBridge(options: UseLocalFilesBridgeOptions) {
         },
       });
       bridgeRef.current = bridge;
+      const connectedDirectory = () => {
+        if (
+          bridgeRef.current !== bridge ||
+          bridge.getState().phase !== 'connected'
+        ) {
+          throw new Error('Local files are not connected.');
+        }
+        return directory;
+      };
+      apiRef.current = {
+        grantId: randomUUID(),
+        rootName: directory.name,
+        listDirectory: async (path) => connectedDirectory().list(path),
+        readFile: async (path) => connectedDirectory().read(path),
+      };
       bridgeAvailabilityRef.current = availabilityRef.current;
       bridgeSessionRef.current = targetSession;
       bridgeSelectorKeyRef.current = selectorKeyOf(current.workspaceSelector);
@@ -1394,5 +1420,12 @@ export function useLocalFilesBridge(options: UseLocalFilesBridgeOptions) {
     setStatus(unclearedStatus(declined));
   }, [capability.blocker, recordRootName, sameEntryOrFalse, stopBridge, store]);
 
-  return { status, capability, connect, disconnect, restore };
+  return {
+    status,
+    capability,
+    connect,
+    disconnect,
+    restore,
+    localFilesApi: status.phase === 'connected' ? apiRef.current : null,
+  };
 }

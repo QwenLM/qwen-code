@@ -4,11 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { RecordFileEdit } from '../services/file-rewind.js';
 import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Config } from '../config/config.js';
-import { ApprovalMode } from '../config/config.js';
+import { ApprovalMode } from '../config/approval-mode.js';
+import {
+  captureRuntimeFileVersion,
+  writeRuntimeFile,
+} from '../sandbox/runtime-file.js';
 import { detectLineEnding } from '../services/fileSystemService.js';
 import type { LineEnding } from '../services/fileSystemService.js';
 import type {
@@ -56,12 +61,12 @@ import type {
   ModifiableDeclarativeTool,
   ModifyContext,
 } from './modifiable-tool.js';
-import { CommitAttributionService } from '../services/commitAttribution.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { checkTeamMemorySecrets } from '../memory/team-memory-secret-guard.js';
 import {
   buildWorkspaceArtifactCandidate,
   formatRecordArtifactReminder,
+  RECORD_AS_ARTIFACT_DESCRIPTION,
 } from './artifact/workspace-auto-record.js';
 import { backgroundFixHolding } from './autofix-pr-grants.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
@@ -77,10 +82,7 @@ export interface NotebookEditToolParams {
   cell_type?: EditableNotebookCellType;
   edit_mode?: NotebookEditMode;
 
-  /**
-   * When false, do not create a session artifact for this edit. An artifact
-   * the session already has for this path is still refreshed.
-   */
+  /** Override extension-based artifact creation. Existing entries still refresh. */
   record_as_artifact?: boolean;
 }
 
@@ -589,7 +591,15 @@ class NotebookEditInvocation extends BaseToolInvocation<
 
   override async execute(signal: AbortSignal): Promise<ToolResult> {
     let prepared: PreparedNotebookEdit;
+    const fileSystem = this.config.getFileSystemService();
+    let expected: ReturnType<typeof captureRuntimeFileVersion>;
     try {
+      if (!fileSystem.textFileIo) {
+        expected = captureRuntimeFileVersion(
+          this.config,
+          this.params.notebook_path,
+        );
+      }
       prepared = await this.prepareEdit(signal);
     } catch (error) {
       if (signal.aborted) {
@@ -630,8 +640,9 @@ class NotebookEditInvocation extends BaseToolInvocation<
     }
 
     try {
+      let recordFileEdit: RecordFileEdit | undefined;
       try {
-        await this.config
+        recordFileEdit = await this.config
           .getFileHistoryService()
           .trackEdit(this.params.notebook_path);
       } catch {
@@ -654,23 +665,36 @@ class NotebookEditInvocation extends BaseToolInvocation<
         };
       }
 
-      await this.config.getFileSystemService().writeTextFile({
+      const meta = {
+        bom: prepared.bom,
+        encoding: prepared.encoding,
+        lineEnding: prepared.lineEnding,
+      };
+      const writeParams = {
         path: this.params.notebook_path,
         content: prepared.updatedContent,
-        toolWriteOrigin: 'notebook_edit',
-        _meta: {
-          bom: prepared.bom,
-          encoding: prepared.encoding,
-          lineEnding: prepared.lineEnding,
-        },
-      });
+        toolWriteOrigin: 'notebook_edit' as const,
+        _meta: meta,
+      };
+      if (fileSystem.textFileIo) {
+        await fileSystem.writeTextFile(writeParams);
+      } else {
+        await writeRuntimeFile(this.config, writeParams, expected, signal);
+      }
+      await recordFileEdit?.(
+        prepared.originalContent,
+        prepared.updatedContent,
+        meta,
+      );
 
       if (!this.modifyMetadata?.modifiedByUser) {
-        CommitAttributionService.getInstance().recordEdit(
-          this.params.notebook_path,
-          prepared.originalContent,
-          prepared.updatedContent,
-        );
+        this.config
+          .getCommitAttributionService?.()
+          .recordEdit(
+            this.params.notebook_path,
+            prepared.originalContent,
+            prepared.updatedContent,
+          );
       }
 
       let postWriteSizeBytes: number | undefined;
@@ -824,7 +848,7 @@ export class NotebookEditTool
             enum: ['replace', 'insert', 'delete'],
           },
           record_as_artifact: {
-            description: 'Refresh existing only.',
+            description: RECORD_AS_ARTIFACT_DESCRIPTION,
             type: 'boolean',
           },
         },

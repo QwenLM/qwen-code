@@ -6,7 +6,7 @@
 
 // Server name the daemon registers for the runtime adapter. Matched by string
 // across the package boundary; capability-status.test.ts pins it against
-// CHROME_DEVTOOLS_MCP_SERVER_NAME in packages/cli/src/serve/acp-http/index.ts.
+// CHROME_DEVTOOLS_MCP_SERVER_NAME in packages/serve/src/acp-http/index.ts.
 export const CHROME_DEVTOOLS_SERVER_NAME = 'chrome-devtools';
 
 // Tunnel-endpoint path pattern; capability-status.test.ts pins the same

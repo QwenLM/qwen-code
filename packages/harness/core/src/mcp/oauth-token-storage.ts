@@ -420,7 +420,7 @@ class ServerTokenStorage extends MCPOAuthTokenStorage {
 
   override async getCredentials(): Promise<OAuthCredentials | null> {
     const direct = await super.getCredentials(this.identity.key);
-    if (direct) return direct;
+    if (direct || this.identity.projectScoped) return direct;
     const legacy = await this.legacyCredentials();
     if (legacy) return legacy;
     // A move may have run between the two reads; ask the new key once more.
@@ -613,7 +613,7 @@ class ServerTokenStorage extends MCPOAuthTokenStorage {
   }
 
   private async legacyCredentials(): Promise<OAuthCredentials | null> {
-    if (this.identity.enterprise) return null;
+    if (this.identity.enterprise || this.identity.projectScoped) return null;
     const bare = await super.getCredentials(this.identity.legacyKey);
     if (bare && this.isOurs(bare)) return bare;
     const pluginKey = this.identity.legacyPluginKey;
@@ -631,7 +631,7 @@ class ServerTokenStorage extends MCPOAuthTokenStorage {
   }
 
   private async dropLegacy(): Promise<void> {
-    if (this.identity.enterprise) return;
+    if (this.identity.enterprise || this.identity.projectScoped) return;
     await this.deleteLegacyIfOurs(this.identity.legacyKey);
     // The old plugin key names this plugin's server and nothing else, so a
     // save or a clear removes it even when it recorded no address.

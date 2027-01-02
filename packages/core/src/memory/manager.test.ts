@@ -2186,11 +2186,13 @@ describe('MemoryManager', () => {
       vi.restoreAllMocks();
     });
 
-    it('runs every turn while the experiment is off', async () => {
+    it('batches one ordinary turn after a no-op by default', async () => {
       const mgr = new MemoryManager();
       await turn(mgr, 2);
-      await turn(mgr, 4);
+      expect((await turn(mgr, 4)).skippedReason).toBe('cadence');
+      await turn(mgr, 6);
       expect(runAutoMemoryExtract).toHaveBeenCalledTimes(2);
+      expect(mgr.pendingExtractTurns('sess')).toBe(0);
     });
 
     it('skips up to N turns after a run that read memory and saved nothing', async () => {
@@ -4054,6 +4056,29 @@ describe('MemoryManager', () => {
       minSessionsBetweenDreams,
     });
 
+    it.each([false, true])(
+      'commits scheduled inputs only on completion (cancel: %s)',
+      async (cancel) => {
+        const sessionIds = ['a'.repeat(32)];
+        const mgr = new MemoryManager(async () => sessionIds);
+        const commitBaseline = vi.fn(async () => {});
+        const gate = deferred<ReturnType<typeof emptyDream>>();
+        vi.mocked(runManagedAutoMemoryDream).mockReturnValueOnce(gate.promise);
+        const task = await mgr.scheduleDream(
+          dreamParams('current', APR1_10, 0, 1),
+        );
+        await vi.waitFor(() =>
+          expect(
+            vi.mocked(runManagedAutoMemoryDream).mock.lastCall?.[4]?.sessionIds,
+          ).toEqual(sessionIds),
+        );
+        if (cancel) mgr.cancelTask(task.taskId!);
+        gate.resolve(Object.assign(emptyDream(), { commitBaseline }));
+        await task.promise;
+        expect(commitBaseline).toHaveBeenCalledTimes(cancel ? 0 : 1);
+      },
+    );
+
     it('runs a manual dream through the managed path and releases the lock', async () => {
       const mgr = new MemoryManager();
       const config = makeMockConfig();
@@ -4564,6 +4589,7 @@ describe('MemoryManager', () => {
   describe('resetExtractStateForTests()', () => {
     afterEach(() => {
       vi.unstubAllEnvs();
+      vi.mocked(runAutoMemoryExtract).mockReset();
     });
 
     it('clears in-flight extract state so subsequent calls are not blocked', async () => {

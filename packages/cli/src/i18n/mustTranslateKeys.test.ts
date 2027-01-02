@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setLanguageAsync, t } from './index.js';
 import { SUPPORTED_LANGUAGES } from './languages.js';
-import { MUST_TRANSLATE_KEYS } from './mustTranslateKeys.js';
+import { MUST_TRANSLATE_KEYS } from '@qwen-code/serve/support/i18n/mustTranslateKeys.js';
 import type { TranslationDict } from './translationDict.js';
 import { BuiltinCommandLoader } from '../services/BuiltinCommandLoader.js';
 import { advisorCommand } from '../ui/commands/advisor-command.js';
@@ -38,17 +38,30 @@ const FORK_COMMAND_REQUIRED_KEYS = [
 
 const PR_COMMAND_REQUIRED_KEYS = [
   'Bind a GitHub pull request to this session',
-  'Usage: /pr <number | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.',
   'Bound PRs: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.',
   'Bound PR #{{number}} to this session: {{url}}',
   'PR #{{number}} is already bound to this session: {{url}}',
   'Failed to bind PR #{{number}}.',
   'Failed to bind PR #{{number}}: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}',
+  'PR #{{number}} is not bound to this session.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.',
+  'PR dependency set: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.',
+  'A PR cannot depend on itself.',
+  'Cannot set a dependency on a review or verify PR.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.',
+  'Failed to update PR dependency: {{message}}',
+  'Failed to update PR dependency.',
+  'PR dependency conflict. Refresh with /pr before retrying.',
 ] as const;
 
 const NON_ENGLISH_LANGUAGES = SUPPORTED_LANGUAGES.filter(
@@ -61,7 +74,7 @@ const STRICT_PARITY_NON_ENGLISH_LANGUAGES = NON_ENGLISH_LANGUAGES.filter(
 async function loadEnglishBaselineTranslations(): Promise<TranslationDict> {
   const localePath = path.join(
     path.dirname(fileURLToPath(import.meta.url)),
-    'locales',
+    '../../../serve/src/support/i18n/locales',
     'en.js',
   );
   const module = (await import(pathToFileURL(localePath).href)) as {
@@ -118,7 +131,7 @@ describe('must-translate locale coverage', () => {
     const enTranslations = await loadEnglishBaselineTranslations();
     const localePath = path.join(
       path.dirname(fileURLToPath(import.meta.url)),
-      'locales',
+      '../../../serve/src/support/i18n/locales',
       'ru.js',
     );
     const ruTranslations =
@@ -135,6 +148,18 @@ describe('must-translate locale coverage', () => {
     expect(ruTranslations['Copied to clipboard']).toBe(
       'Скопировано в буфер обмена',
     );
+    const terminologyOffenders = Object.entries(ruTranslations).filter(
+      ([, value]) => {
+        const text =
+          typeof value === 'function'
+            ? value({})
+            : Array.isArray(value)
+              ? value.join('\n')
+              : value;
+        return /таймаут/i.test(text) || /мост[а-яё]*\s+зрен/i.test(text);
+      },
+    );
+    expect(terminologyOffenders).toEqual([]);
     await setLanguageAsync('ru');
     expect(t('{{count}} extensions', { count: '5' })).toBe('5 расширений');
   });

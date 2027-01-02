@@ -4,9 +4,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonClient, DaemonEvent } from '@qwen-code/sdk/daemon';
 import { DaemonHttpError } from '@qwen-code/sdk/daemon';
-import type {
-  SessionCatalogSnapshot,
-  SessionCatalogQuery,
+import {
+  getSessionCatalogQueryKey,
+  getSessionCatalogStore,
+  type SessionCatalogSnapshot,
+  type SessionCatalogQuery,
 } from '../../session-catalog/session-catalog-store';
 import {
   activityBatch,
@@ -15,26 +17,43 @@ import {
   useActivityCatalog,
 } from './use-activity-catalog';
 import { ActivityPreviewTooLargeError } from './activity-preview';
+import { useClosedActivityAttention } from './use-closed-activity-attention';
 
 const fixtures = vi.hoisted(() => ({
   snapshots: [] as SessionCatalogSnapshot[],
   queries: [] as readonly SessionCatalogQuery[],
+  lastOptions: undefined as
+    | {
+        enabled?: boolean;
+        autoLoad?: boolean;
+        pollIntervalMs?: number;
+        pollQueries?: (query: SessionCatalogQuery, index: number) => boolean;
+      }
+    | undefined,
   pollIntervals: [] as Array<number | undefined>,
   byCursor: undefined as Map<string, SessionCatalogSnapshot> | undefined,
   patch: vi.fn(),
-  invalidate: vi.fn(),
   reload: vi.fn().mockResolvedValue(undefined),
+  stage: vi.fn().mockResolvedValue({ workspaceCwd: '/work', pages: [] }),
+  commit: vi.fn(() => true),
+  getSnapshot: vi.fn(() => ({ loading: false, stale: false })),
+}));
+vi.mock('./use-closed-activity-attention', () => ({
+  useClosedActivityAttention: vi.fn(() => []),
 }));
 vi.mock('../../session-catalog/session-catalog-hooks', () => ({
   useSessionCatalogQueries: (
     _client: unknown,
     queries: readonly SessionCatalogQuery[],
     options?: {
+      enabled?: boolean;
+      autoLoad?: boolean;
       pollIntervalMs?: number;
       pollQueries?: (query: SessionCatalogQuery, index: number) => boolean;
     },
   ) => {
     fixtures.queries = queries;
+    fixtures.lastOptions = options;
     fixtures.pollIntervals = queries.map((query, index) =>
       options?.pollQueries?.(query, index) === false
         ? undefined
@@ -46,14 +65,6 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
         )
       : fixtures.snapshots;
   },
-}));
-vi.mock('../../session-catalog/session-catalog-store', () => ({
-  getSessionCatalogStore: () => ({
-    patchSession: fixtures.patch,
-    invalidateWorkspace: fixtures.invalidate,
-    loadOnce: fixtures.reload,
-    refresh: fixtures.reload,
-  }),
 }));
 
 function event(sessionUpdate: string, text: string): DaemonEvent {
@@ -116,34 +127,52 @@ describe('activity controller', () => {
   let currentKey: string | undefined;
   let open = true;
   let liveStateEnabled = true;
+  let activityEnabled = true;
   const client = {
     workspaceByCwd: vi.fn(() => ({
       updateSessionOrganization: organizationWrite,
       archiveSessionsData: archived,
-      unarchiveSessionsData: vi.fn(),
+      unarchiveSessionsData: vi.fn(async (ids: string[]) => ({
+        unarchived: ids,
+        alreadyActive: [],
+      })),
       getSessionTranscriptPage: vi.fn().mockResolvedValue({ events: [] }),
     })),
   } as unknown as DaemonClient;
-  function Harness() {
+  const store = getSessionCatalogStore(client);
+  function Harness({ sortBy }: { sortBy?: 'createdAt' }) {
     controller = useActivityCatalog({
       client,
       workspaceCwds: ['/work'],
-      enabled: true,
+      enabled: activityEnabled,
       open,
       liveStateEnabled,
+      sortBy,
+      groupByParent: true,
+      sourceType: 'default',
       currentKey,
       onArchivedCurrent,
     });
     return null;
   }
-  const render = async () => {
+  const render = async (sortBy?: 'createdAt') => {
     await act(async () => {
-      root.render(<Harness />);
+      root.render(<Harness sortBy={sortBy} />);
     });
   };
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.spyOn(store, 'patchSession').mockImplementation(fixtures.patch);
+    vi.spyOn(store, 'refresh').mockImplementation(fixtures.reload);
+    vi.spyOn(store, 'stageWorkspaceRefresh').mockImplementation(fixtures.stage);
+    vi.spyOn(store, 'commitWorkspaceRefresh').mockImplementation(
+      fixtures.commit,
+    );
+    vi.spyOn(store, 'getSnapshot').mockImplementation(fixtures.getSnapshot);
     fixtures.reload.mockResolvedValue(undefined);
+    fixtures.stage.mockResolvedValue({ workspaceCwd: '/work', pages: [] });
+    fixtures.commit.mockReturnValue(true);
+    fixtures.getSnapshot.mockReturnValue({ loading: false, stale: false });
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     fixtures.snapshots = [
       {
@@ -159,6 +188,7 @@ describe('activity controller', () => {
     currentKey = activityKey('/work', 'one');
     open = true;
     liveStateEnabled = true;
+    activityEnabled = true;
     fixtures.byCursor = undefined;
     fixtures.pollIntervals = [];
     container = document.createElement('div');
@@ -169,6 +199,7 @@ describe('activity controller', () => {
     await act(async () => root.unmount());
     container.remove();
     vi.restoreAllMocks();
+    store.dispose();
   });
   it('does not write read state when hydrating or previewing the current conversation', async () => {
     await render();
@@ -225,25 +256,65 @@ describe('activity controller', () => {
       ['a', { loading: false, stale: false, page: { sessions: [] } }],
       ['b', { loading: false, stale: false, page: { sessions: [] } }],
     ]);
-    await render();
+    await render('createdAt');
     expect(fixtures.queries.map((query) => query.options.cursor)).toEqual([
       undefined,
       'a',
+    ]);
+    for (const query of fixtures.queries) {
+      expect(query.options).toMatchObject({
+        groupByParent: true,
+        sourceType: 'default',
+      });
+    }
+    expect(fixtures.queries.map((query) => query.options.sortBy)).toEqual([
+      'createdAt',
+      'createdAt',
     ]);
     fixtures.byCursor.set('', {
       loading: false,
       stale: false,
       page: { sessions: [], nextCursor: 'b' },
     });
-    await render();
+    await render('createdAt');
     expect(fixtures.queries.map((query) => query.options.cursor)).toEqual([
       undefined,
       'b',
     ]);
     open = false;
     await render();
-    expect(fixtures.queries).toHaveLength(1);
+    expect(fixtures.queries).toHaveLength(0);
+    expect(fixtures.lastOptions).toEqual(
+      expect.objectContaining({ enabled: false, autoLoad: false }),
+    );
+    open = true;
+    await render();
+    expect(fixtures.queries).toHaveLength(2);
+    expect(fixtures.lastOptions).toEqual(
+      expect.objectContaining({ enabled: true, autoLoad: true }),
+    );
   });
+  it('forwards activity enable and open flags to closed attention', async () => {
+    const attention = vi.mocked(useClosedActivityAttention);
+    activityEnabled = false;
+    open = false;
+    await render('recencyAt');
+    expect(attention).toHaveBeenCalled();
+    expect(
+      attention.mock.calls.every(([input]) => input.activityEnabled === false),
+    ).toBe(true);
+    activityEnabled = true;
+    await render('recencyAt');
+    expect(attention.mock.lastCall?.[0]).toEqual(
+      expect.objectContaining({
+        activityEnabled: true,
+        activityOpen: false,
+        liveStateEnabled: true,
+        sortBy: 'recencyAt',
+      }),
+    );
+  });
+
   it('polls root queries without polling healthy historical pages', async () => {
     liveStateEnabled = false;
     fixtures.byCursor = new Map([
@@ -259,6 +330,71 @@ describe('activity controller', () => {
     ]);
     await render();
     expect(fixtures.pollIntervals).toEqual([30_000, undefined]);
+  });
+
+  it('REG-1: opening Activity reconciles its roots immediately instead of only arming a refresh request', async () => {
+    open = false;
+    await render();
+    expect(fixtures.stage).not.toHaveBeenCalled();
+
+    open = true;
+    await render();
+    // Arming a live-state refresh is not enough: the entry was evicted while
+    // closed, so a workspace whose catalog fails would never be read and the
+    // panel would sit on "Checking conversations…" with no failure notice.
+    expect(fixtures.stage).toHaveBeenCalledWith('/work', {
+      onlyKeys: [getSessionCatalogQueryKey(fixtures.queries[0]!)],
+    });
+    expect(fixtures.commit).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['already-read', false],
+    ['error', false],
+    ['legacy', false],
+    ['dependency-change', true],
+  ] as const)(
+    'REG-1: does not re-stage on open (%s)',
+    async (kind, alreadyOpen) => {
+      if (kind === 'already-read') {
+        fixtures.getSnapshot.mockReturnValue({
+          loading: false,
+          stale: false,
+          page: { sessions: [] },
+        });
+      } else if (kind === 'error') {
+        fixtures.getSnapshot.mockReturnValue({
+          loading: false,
+          stale: false,
+          error: new Error('fixture unavailable'),
+        });
+      } else {
+        liveStateEnabled = false;
+      }
+      open = alreadyOpen;
+      await render();
+      if (alreadyOpen) {
+        liveStateEnabled = true;
+        await render();
+      } else {
+        open = true;
+        await render();
+      }
+      expect(fixtures.stage).not.toHaveBeenCalled();
+      liveStateEnabled = true;
+    },
+  );
+
+  it('REG-1: a rejecting stage on open does not escape as an unhandled rejection', async () => {
+    fixtures.stage.mockRejectedValueOnce(new Error('daemon down'));
+    open = false;
+    await render();
+    open = true;
+    await render();
+    await act(async () => {
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+    expect(fixtures.stage).toHaveBeenCalled();
   });
 
   it.each(['error', 'truncated', 'liveMergeFailed'] as const)(
@@ -325,6 +461,18 @@ describe('activity controller', () => {
       interactive: true,
     });
     expect(organizationWrite).not.toHaveBeenCalled();
+  });
+  it('marks and undoes the activity archive only in its workspace', async () => {
+    archived.mockResolvedValueOnce({ archived: ['one'], alreadyArchived: [] });
+    await render();
+    const { succeeded, failed } = await controller.archive(controller.entries);
+    expect(failed).toBe(0);
+    expect(store.isSessionArchived('one', '/work')).toBe(true);
+    expect(store.isSessionArchived('one')).toBe(false);
+    store.markSessionsArchived(['one']);
+    expect((await controller.undo(succeeded)).failed).toBe(0);
+    expect(store.isSessionArchived('one', '/work')).toBe(false);
+    expect(store.isSessionArchived('one')).toBe(true);
   });
   it('does not navigate away from a different conversation when an archive finishes late', async () => {
     let complete!: (value: {

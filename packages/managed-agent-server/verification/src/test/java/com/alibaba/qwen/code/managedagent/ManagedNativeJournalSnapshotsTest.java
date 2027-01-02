@@ -44,13 +44,13 @@ class ManagedNativeJournalSnapshotsTest {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:native-snapshots-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setup() {
         DataSource source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new FaultJdbc(source);
         tx = new TransactionTemplate(new DataSourceTransactionManager(source));
         sessions = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc);
@@ -95,8 +95,8 @@ class ManagedNativeJournalSnapshotsTest {
             var hold = holder.submit(() -> tx.executeWithoutResult(status -> {
                 JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, TENANT);
                 jdbc.update("INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES (?,"
-                        + " 'output_publication') ON DUPLICATE KEY UPDATE tenant_id = tenant_id", TENANT);
-                jdbc.queryForList("SELECT tenant_id FROM ma_tenant_guard WHERE guard_domain = 'output_publication'"
+                        + " 'publication') ON DUPLICATE KEY UPDATE tenant_id = tenant_id", TENANT);
+                jdbc.queryForList("SELECT tenant_id FROM ma_tenant_guard WHERE guard_domain = 'publication'"
                         + " AND tenant_id = ? FOR UPDATE", TENANT);
                 held.countDown();
                 try {

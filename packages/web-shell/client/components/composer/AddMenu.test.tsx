@@ -185,7 +185,10 @@ describe('AddMenu', () => {
         if (mobile && key === 'file') continue;
         const row = menuItem(`composer-add-menu-${testId}`)!;
         const label = t(`composerAdd.${key}.label`);
-        const description = t(`composerAdd.${key}.description`);
+        const description =
+          key === 'file'
+            ? t('composer.dropChoice.reference')
+            : t(`composerAdd.${key}.description`);
         expect(row.textContent).toBe(`${label}${description}`);
         expect(row.getAttribute('aria-label')).toBe(label);
         const descriptionId = row.getAttribute('aria-describedby');
@@ -516,7 +519,22 @@ describe('AddMenu', () => {
     );
   });
 
-  it('lists all five items when capabilities are available', async () => {
+  it('shows Sessions when it is the only available add action', async () => {
+    renderWith(
+      baseProps({
+        addFileAvailable: false,
+        getWorkspaceActions: () => ({ listSessionReferences: async () => [] }),
+      }),
+    );
+    await openMenu();
+    expect(menuItem('composer-add-menu-empty')).toBeNull();
+    await openSubmenu('composer-add-menu-sessions');
+    const search = menuItem('composer-add-menu-sessions-search');
+    expect(search?.getAttribute('aria-label')).toBe('Search sessions');
+    expect(document.activeElement).toBe(search);
+  });
+
+  it('omits Sessions when other add actions are available without it', async () => {
     renderWith(
       baseProps({
         getWorkspaceActions: () => ({
@@ -530,11 +548,73 @@ describe('AddMenu', () => {
     await openMenu();
     expect(menuItem('composer-add-menu-file')).not.toBeNull();
     expect(menuItem('composer-add-menu-reference-file')).not.toBeNull();
+    expect(menuItem('composer-add-menu-sessions')).toBeNull();
     expect(menuItem('composer-add-menu-extensions')).not.toBeNull();
     expect(menuItem('composer-add-menu-mcp')).not.toBeNull();
     expect(menuItem('composer-add-menu-skills')).not.toBeNull();
     expect(menuItem('composer-add-menu-empty')).toBeNull();
   });
+
+  it.each([false, true])(
+    'keeps the photo picker without offering spreadsheets for image-only hosts (mobile %s)',
+    async (mobile) => {
+      const props = mobile ? mobileProps : baseProps;
+      renderWith(props({ imagesOnly: true }));
+      await openMenu();
+      expect(portalRoot!.textContent).toContain('Photos');
+      expect(portalRoot!.textContent).not.toMatch(/Excel|CSV|Attach files/);
+      expect(menuItem('composer-add-menu-file')).toBeNull();
+      expect(
+        container!.querySelector<HTMLInputElement>('input[type=file]')?.accept,
+      ).toBe('image/*');
+    },
+  );
+
+  it('explains spreadsheets without suggesting an unavailable workspace', async () => {
+    renderWith(baseProps({ uploadLimit: 50 * 1024 * 1024 }));
+    await openMenu();
+    await openSubmenu('composer-add-menu-file');
+    expect(portalRoot!.textContent).toContain('UTF-8 CSV/TSV');
+    expect(portalRoot!.textContent).not.toContain('50 MiB');
+    expect(portalRoot!.textContent).not.toContain('save the file');
+  });
+
+  it.each([
+    [false, true],
+    [false, false],
+    [true, true],
+    [true, false],
+  ])(
+    'uses available file destinations (mobile %s, attach %s)',
+    async (mobile, attach) => {
+      const props = mobile ? mobileProps : baseProps;
+      renderWith(
+        props({
+          addFileAvailable: attach,
+          uploadAvailable: true,
+          uploadLimit: 3 * 1024 * 1024,
+        }),
+      );
+      await openMenu();
+      if (!mobile) {
+        const trigger = menuItem('composer-add-menu-file')!;
+        const t = getTranslator('en');
+        expect(
+          document.getElementById(trigger.getAttribute('aria-describedby')!)
+            ?.textContent,
+        ).toBe(
+          t(
+            attach
+              ? 'composerAdd.file.description'
+              : 'composer.dropChoice.upload',
+          ),
+        );
+        await openSubmenu('composer-add-menu-file');
+      }
+      expect(portalRoot!.textContent).toContain('3 MiB');
+      expect(portalRoot!.textContent?.includes('8 MiB per file')).toBe(attach);
+    },
+  );
 
   it('picks files through the hidden input and reports them', async () => {
     const props = baseProps();
@@ -1098,18 +1178,19 @@ describe('AddMenu', () => {
   });
 });
 
+function mobileProps(overrides: Partial<AddMenuProps> = {}) {
+  return baseProps({
+    mobileActions: {
+      commands: [{ name: 'goal', description: 'Set a goal' }],
+      onHistory: vi.fn(),
+      onToggleShell: vi.fn(),
+      shellMode: false,
+    },
+    ...overrides,
+  });
+}
+
 describe('mobile AddMenu', () => {
-  function mobileProps(overrides: Partial<AddMenuProps> = {}) {
-    return baseProps({
-      mobileActions: {
-        commands: [{ name: 'goal', description: 'Set a goal' }],
-        onHistory: vi.fn(),
-        onToggleShell: vi.fn(),
-        shellMode: false,
-      },
-      ...overrides,
-    });
-  }
   async function tap(label: string) {
     const button = Array.from(portalRoot!.querySelectorAll('button')).find(
       (item) =>
@@ -1378,7 +1459,7 @@ describe('mobile AddMenu', () => {
       props.mobileActions!.onToggleShell = onToggle;
       renderWith(props);
       await openMenu();
-      await tap(shellMode ? 'Exit Shell' : 'Shell mode');
+      await tap(shellMode ? 'Exit shell mode' : 'Run command');
       expect(onToggle).toHaveBeenCalledOnce();
     },
   );
@@ -1507,6 +1588,38 @@ describe('AddMenu BTW entry', () => {
     );
     await openMenu();
     await act(async () => menuItem('composer-add-menu-btw')!.click());
+    await settle();
+    expect(onSelect).toHaveBeenCalledOnce();
+  });
+
+  it('replays a pending mobile close action on immediate reopen before onCloseAutoFocus fires', async () => {
+    const onSelect = vi.fn();
+    renderWith(
+      baseProps({
+        btw: { onSelect },
+        mobileActions: {
+          commands: [],
+          onHistory: vi.fn(),
+          onToggleShell: vi.fn(),
+          shellMode: false,
+        },
+      }),
+    );
+    await openMenu();
+    await act(async () => {
+      menuItem('composer-add-menu-btw')!.click();
+    });
+    // Reopen before the deferred onCloseAutoFocus timer fires: handleOpenChange
+    // must flush the pending action synchronously and clear it so a later close
+    // cannot invoke it a second time.
+    await act(async () => {
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="composer-add-menu-trigger"]',
+        )!
+        .click();
+    });
+    expect(onSelect).toHaveBeenCalledOnce();
     await settle();
     expect(onSelect).toHaveBeenCalledOnce();
   });

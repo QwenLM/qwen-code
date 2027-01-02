@@ -32,6 +32,7 @@ import {
   type DaemonSettingDescriptor,
 } from '@qwen-code/sdk/daemon';
 import type { WebShellApi } from './App';
+import type { WebShellFooterRenderInfo } from './customization';
 
 import { type WebShellSidebarPrimaryNavItem } from './components/sidebar/WebShellSidebar';
 
@@ -1275,6 +1276,13 @@ describe('Standalone writer-blocked navigation', () => {
 });
 
 it('runtime-stop does not leak shell drain lock', async () => {
+  mockWorkspace.capabilities = {
+    ...mockWorkspace.capabilities,
+    features: [
+      ...(mockWorkspace.capabilities?.features ?? []),
+      'session_shell_command',
+    ],
+  } as typeof mockWorkspace.capabilities;
   const onToast = vi.fn();
   const { rerender } = renderApp({ onToast });
   await flush();
@@ -1784,6 +1792,7 @@ describe('App sidebar toggle shortcut (#5074 rail follow-ups)', () => {
   });
 
   it('keeps a restored environment panel docked at 1084px of chat body when the rail is present', async () => {
+    let bodyWidth = 1084;
     window.localStorage.setItem(
       'qwen-code-web-shell-environment-panel-open',
       JSON.stringify({ v: 1, ['/tmp/project\0session-1']: true }),
@@ -1803,7 +1812,7 @@ describe('App sidebar toggle shortcut (#5074 rail follow-ups)', () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
       function () {
         if (this.dataset['testid'] !== 'context-body') return new DOMRect();
-        return new DOMRect(0, 0, 1084, 600);
+        return new DOMRect(0, 0, bodyWidth, 600);
       },
     );
     try {
@@ -1815,11 +1824,30 @@ describe('App sidebar toggle shortcut (#5074 rail follow-ups)', () => {
       // A 1440px window minus the 356px rail sidebar leaves 1084px of chat
       // body. The dock budget excludes the rail, so the restored panel docks
       // instead of being force-closed by the breakpoint crossing on load.
-      const panel = container.querySelector(
-        '[data-testid="environment-panel"]:not([hidden])',
-      );
-      expect(panel).not.toBeNull();
-      expect(panel?.getAttribute('data-floating')).toBe('false');
+      const visiblePanel = () =>
+        container.querySelector(
+          '[data-testid="environment-panel"]:not([hidden])',
+        );
+      const toggleSidebar = () =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="toggle-sidebar-collapse"]',
+          )!
+          .click();
+      expect(visiblePanel()?.getAttribute('data-floating')).toBe('false');
+
+      // The layout effect still sees the old width at the start of collapse.
+      act(toggleSidebar);
+      expect(visiblePanel()?.getAttribute('data-floating')).toBe('true');
+      bodyWidth = 1384;
+      const body = container.querySelector('[data-testid="context-body"]')!;
+      act(() => observers.get(body)!([], {} as ResizeObserver));
+      expect(visiblePanel()?.getAttribute('data-floating')).toBe('false');
+
+      // With reduced motion, expansion can apply the narrower width immediately.
+      bodyWidth = 956;
+      act(toggleSidebar);
+      expect(visiblePanel()).toBeNull();
     } finally {
       globalThis.ResizeObserver = originalResizeObserver;
     }
@@ -2483,6 +2511,33 @@ describe('App view navigation shortcuts (#13175)', () => {
   });
 });
 
+describe('host footer skills', () => {
+  it.each([false, true])(
+    'updates visible skills when hiddenSlashCommands changes (mobile welcome middle: %s)',
+    async (mobileWelcomeFooterMiddle) => {
+      mockConnection.sessionId = undefined;
+      mockWorkspaceActions.loadSkillsStatus.mockResolvedValue({
+        skills: ['Deploy', 'review'].map((name) => ({ name, status: 'ok' })),
+      });
+      let footerSkills: string[] = [];
+      const renderFooter = ({ skills }: WebShellFooterRenderInfo) => {
+        footerSkills = skills.map((skill) => skill.name);
+        return null;
+      };
+      const props = { renderFooter, mobileWelcomeFooterMiddle };
+      const { rerender } = renderApp({
+        ...props,
+        hiddenSlashCommands: [' /DEPLOY '],
+      });
+      await flush();
+      expect(footerSkills).toEqual(['review']);
+      rerender(props);
+      await flush();
+      expect(footerSkills).toEqual(['Deploy', 'review']);
+    },
+  );
+});
+
 describe('approval mode allowlist', () => {
   function configureModes(value: unknown) {
     approvalModesProbe.setting = value;
@@ -2742,6 +2797,36 @@ describe('Managed home integration', () => {
     },
   );
 
+  it('keeps Managed workspace extensions open without a daemon project', async () => {
+    mockWorkspace.capabilities = {
+      workspaces: [],
+    } as unknown as typeof mockWorkspace.capabilities;
+    window.history.replaceState(null, '', '/?managed=1&managedSession=one');
+    const { container } = renderApp({
+      managedAgentProvider: {
+        ...managedProvider(),
+        extensions: {
+          list: vi.fn(),
+        } as unknown as ManagedAgentProvider['extensions'],
+      },
+    });
+    await flush();
+    for (const label of ['Resolve Managed workspace', 'Managed extensions']) {
+      const button = [...container.querySelectorAll('button')].find(
+        (node) => node.textContent === label,
+      );
+      await act(async () => button!.click());
+      await flush();
+    }
+    const page = container.querySelector(
+      '[data-testid="extensions-manager-page"]',
+    );
+    expect(page?.getAttribute('data-managed-session')).toBe('one');
+    expect(page?.getAttribute('data-managed-workspace')).toBe(
+      'resolved-workspace',
+    );
+  });
+
   it('opens the Managed MCP manager from Plugins without falling back to daemon management', async () => {
     window.history.replaceState(null, '', '/?managed=1');
     const { container } = renderApp({
@@ -3000,6 +3085,35 @@ describe('Managed home integration', () => {
     );
     expect(managed.getAttribute('data-session')).toBe('history');
     expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+  });
+
+  it('labels the sidebar entry only when Managed can create workspaces', async () => {
+    window.history.replaceState(null, '', '/?managed=1');
+    const labeled = (c: HTMLElement) =>
+      c
+        .querySelector('[data-testid="open-add-workspace"]')
+        ?.getAttribute('data-new-workspace-labeled');
+    const publishTrue = () =>
+      act(() =>
+        testState.onSidebarSnapshotChange?.({
+          workspaces: [],
+          canCreateWorkspace: true,
+        }),
+      );
+    const first = renderApp({
+      managedAgentProvider: providerWithWorkspaceCreation(),
+    });
+    await flush();
+    publishTrue();
+    expect(labeled(first.container)).toBe('true');
+    first.unmount();
+    const noFn = providerWithWorkspaceCreation();
+    noFn.workspaceBinding!.createWorkspace = undefined;
+    const second = renderApp({ managedAgentProvider: noFn });
+    await flush();
+    publishTrue();
+    expect(labeled(second.container)).toBe('false');
+    second.unmount();
   });
 
   it('does not activate a late workspace completion after its dialog has been dismissed', async () => {
@@ -4055,6 +4169,13 @@ describe('overload pause guards in App', () => {
   };
 
   it('refuses !ls from an empty draft with one warning toast and no sendShellCommand', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [
+        ...(mockWorkspace.capabilities?.features ?? []),
+        'session_shell_command',
+      ],
+    } as typeof mockWorkspace.capabilities;
     armOverload();
     mockConnection.sessionId = null;
     const toasts: Array<[string, string]> = [];
@@ -4078,6 +4199,13 @@ describe('overload pause guards in App', () => {
   });
 
   it('refuses a paused shell command before a session-less busy draft can queue it', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [
+        ...(mockWorkspace.capabilities?.features ?? []),
+        'session_shell_command',
+      ],
+    } as typeof mockWorkspace.capabilities;
     armOverload();
     mockConnection.sessionId = null;
     testState.streamingState = 'waiting';

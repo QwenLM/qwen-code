@@ -1,10 +1,13 @@
 import type {
+  ChannelInputSource,
   Envelope,
   GroupPolicy,
   PrBindingRole,
 } from '@qwen-code/channel-base';
 import { PR_BINDING_ROLES } from '@qwen-code/channel-base';
 import process from 'node:process';
+import { isConfiguredCiBotAuthor } from './github-input-source.js';
+import { isPrCiFailure } from './pr-ci-failure.js';
 
 export type StaticGroupDenialReason =
   | 'group_disabled'
@@ -169,6 +172,61 @@ function isBoundDeliveryShape(value: unknown): boolean {
   );
 }
 
+type StoredEnvelope = Omit<Envelope, 'inputSource'> & {
+  automated?: unknown;
+  inputSource?: unknown;
+  ciFailure?: unknown;
+};
+
+function isChannelInputSource(value: unknown): value is ChannelInputSource {
+  return (
+    value === 'human' || value === 'human-mention' || value === 'automated'
+  );
+}
+
+export function normalizeInboundTaskSource(
+  task: InboundTaskRecord,
+  trustedCiBotLogin?: string,
+): InboundTaskRecord {
+  const stored: StoredEnvelope | undefined = task.envelope;
+  if (!stored) return task;
+  const storedSource = isChannelInputSource(stored.inputSource)
+    ? stored.inputSource
+    : undefined;
+  // In a mixed aggregate, senderId names only the first member.
+  const misclassifiedCiAuthor =
+    (storedSource === 'human' || storedSource === 'human-mention') &&
+    (!stored.messageId?.startsWith('agg:') ||
+      task.dedupe.dispatchedComments?.length === 1) &&
+    isConfiguredCiBotAuthor(stored.senderId, trustedCiBotLogin);
+  const source = misclassifiedCiAuthor ? 'automated' : storedSource;
+  const legacyNotice = !source && isPrCiFailure(stored.ciFailure);
+  if (
+    !('automated' in stored) &&
+    stored.inputSource === source &&
+    !legacyNotice
+  ) {
+    return task;
+  }
+
+  const { automated, inputSource, ...envelope } = stored;
+  const malformedSource =
+    !source &&
+    (inputSource !== undefined ||
+      (automated !== undefined && typeof automated !== 'boolean'));
+  const normalizedSource =
+    automated === true || legacyNotice || malformedSource
+      ? 'automated'
+      : source;
+  return {
+    ...task,
+    envelope: {
+      ...envelope,
+      ...(normalizedSource ? { inputSource: normalizedSource } : {}),
+    },
+  };
+}
+
 function isInboundEnvelope(value: unknown): value is Envelope | undefined {
   if (value === undefined) return true;
   if (value === null || typeof value !== 'object') return false;
@@ -287,6 +345,25 @@ export interface BoundTargetResolution {
   targets: Array<{ sessionId: string; role?: PrBindingRole }>;
   followed: boolean;
   excludedByAuthor?: boolean;
+}
+
+/**
+ * Rewrite a carrier's durable fan-out list against freshly resolved targets.
+ * The slot is the ROLE, so a finished mark is stamped onto the new target for
+ * that role, and a finished slot whose role did not re-resolve this pass is
+ * carried forward: the mark is the evidence that outlives the bounded ring,
+ * and dropping it lets a later pass re-claim a slot that already accepted.
+ */
+export function mergeFanoutSlots(
+  prev: NonNullable<InboundTaskRecord['fanout']>,
+  targets: BoundTargetResolution['targets'],
+): NonNullable<InboundTaskRecord['fanout']> {
+  const done = new Set(prev.flatMap((s) => (s.completed ? [s.role] : [])));
+  const roles = new Set(targets.map((t) => t.role));
+  return [
+    ...targets.map((t) => (done.has(t.role) ? { ...t, completed: true } : t)),
+    ...prev.filter((s) => s.completed && !roles.has(s.role)),
+  ];
 }
 
 export function selectLegacyBoundTargets(

@@ -83,7 +83,12 @@ final class HostedLifecycleRelay implements AutoCloseable {
             if (requestBody == null) {
                 return;
             }
-            var outgoing = HttpRequest.newBuilder(backend.get().resolve(request.path()))
+            URI target = backend.get();
+            if (target == null) {
+                // The fixture can receive startup probes before Spring publishes its address.
+                return;
+            }
+            var outgoing = HttpRequest.newBuilder(target.resolve(request.path()))
                     .method(request.method(), HttpRequest.BodyPublishers.ofByteArray(requestBody));
             copyHeaders(request.headers(), outgoing::header);
             var response = client.send(outgoing.build(), HttpResponse.BodyHandlers.ofInputStream());

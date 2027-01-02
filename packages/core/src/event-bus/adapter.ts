@@ -31,10 +31,8 @@ const debugLogger = createDebugLogger('EVENT_BUS');
 /**
  * The event-driven implementation of `runAgentLoop`. It creates the run
  * state, submits `loop.started`, and resolves with the run's result when
- * Conversation publishes `loop.finished` (or rejects when a handler fails,
- * matching the procedural loop's thrown errors). The host callbacks fire
- * from the handlers at the same points as the procedural loop, so surfaces
- * observe no difference.
+ * Conversation publishes `loop.finished` (or rejects when a handler fails).
+ * The host callbacks fire from the handlers.
  */
 export async function runAgentLoopOnBus(
   options: AgentLoopOptions,
@@ -45,8 +43,8 @@ export async function runAgentLoopOnBus(
     options.executor ??
     createSchedulerExecutor(config, options.scheduler, options.runtimeView);
   const runId = randomUUID();
-  // Execution marker: with QWEN_DEBUG_LOG_FILE on, this line proves a run
-  // took the bus path rather than the procedural loop.
+  // Execution marker: with QWEN_DEBUG_LOG_FILE on, the integration suites
+  // count the runs by this line.
   debugLogger.debug(
     'runAgentLoopOnBus started',
     runId,
@@ -102,8 +100,8 @@ export async function runAgentLoopOnBus(
       if (event.type === 'loop.finished') {
         resolve(event.data.result);
       } else if (event.type === 'handler.failed') {
-        // Reject with the original value, as the procedural loop throws it.
-        // Wrapping it (e.g. new Error(String(error))) can itself throw for a
+        // Reject with the original value the handler threw. Wrapping it
+        // (e.g. new Error(String(error))) can itself throw for a
         // null-prototype or non-stringifiable value and leave the run pending.
         reject(event.data.error);
       }

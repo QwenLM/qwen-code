@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import type { Agent } from '@agentclientprotocol/sdk';
+import { PROTOCOL_VERSION, type Agent } from '@agentclientprotocol/sdk';
 
 describe('mock ACP agent type compliance', () => {
   it('satisfies required Agent interface methods', () => {
@@ -14,7 +14,7 @@ describe('mock ACP agent type compliance', () => {
       'initialize' | 'authenticate' | 'newSession' | 'prompt' | 'cancel'
     > = {
       initialize: async () => ({
-        protocolVersion: '',
+        protocolVersion: PROTOCOL_VERSION,
         agentInfo: { name: '', version: '' },
         authMethods: [],
         agentCapabilities: {},

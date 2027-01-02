@@ -17,16 +17,13 @@ const mockLogger = vi.hoisted(() => ({
   debug: vi.fn(),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const actual = await vi.importActual<
-    typeof import('@qwen-code/qwen-code-core')
-  >('@qwen-code/qwen-code-core');
-  return {
-    ...actual,
-    createDebugLogger: vi.fn(() => mockLogger),
-    runSideQuery: mockRunSideQuery,
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: vi.fn(() => mockLogger),
+}));
+
+vi.mock('@qwen-code/qwen-code-core/utils/sideQuery.js', () => ({
+  runSideQuery: mockRunSideQuery,
+}));
 
 const config = {} as Config;
 

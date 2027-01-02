@@ -18,7 +18,7 @@ import type {
 
 // H4e-b1 of #12827: the pure construction side of the lead-side team
 // runtime — every team and board revision the team funnel
-// (packages/cli/src/serve/hosted-team-session.ts) commits, and the blocked
+// (packages/serve/src/hosted-team-session.ts) commits, and the blocked
 // state a reader derives from a board. See
 // docs/design/2026-10-10-managed-agent-team-lead-runtime.md.
 

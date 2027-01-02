@@ -20,7 +20,7 @@ decides when backend execution is useful. For speech-to-text prompt input, see
   microphone and speaker, and browsers only grant microphone access in a
   [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Secure_Contexts).
   For LAN or remote access, configure
-  [TLS](../qwen-serve.md#https--tls-for-mobile--cross-device-access).
+  [TLS](../qwen-serve-security.md#https--tls).
 - A DashScope Realtime API key, or a configured
   [`realtimeOnly` model route](../configuration/model-providers.md#live-voice-routes)
   whose `envKey` supplies the key.

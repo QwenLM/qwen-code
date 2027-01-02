@@ -491,8 +491,10 @@ database and a RocketMQ cluster in
 travels with a wake for the stale-wake row to bump). That design also records
 where the as-built rows differ from the required behavior above: a crash
 with a wake in flight holds the shared bootstrap lane for about two minutes; there is no producer retry buffer, so an envelope sent while the
-broker stays away is dropped; a node restarted during an outage needs the flag
-off to start; the Turn dispatch lease was on the JVM clock until
+broker stays away is dropped; a node restarted during an outage originally needed the flag
+off to start (fixed in
+[2026-12-12-managed-agent-event-transport-soft-degrade](2026-12-12-managed-agent-event-transport-soft-degrade.md),
+so nodes now start degraded when the broker is unreachable and reconnect in the background after re-running capability probes); the Turn dispatch lease was on the JVM clock until
 [2026-12-01-managed-turn-lease-database-clock](2026-12-01-managed-turn-lease-database-clock.md)
 moved it to database time.
 

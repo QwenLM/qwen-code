@@ -5,7 +5,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import {
+  enqueue as enqueueCommand,
   switchModel,
   modelSwitchSaved,
   type ModelSwitchContext,
@@ -39,6 +41,7 @@ import type {
 } from '../../session/session.js';
 import { createSessionMessageChannel } from '../../session/sessionMessageChannel.js';
 import type {
+  SessionMessageInput,
   SessionPort,
   SessionMessageSource,
 } from '../../session/sessionPort.js';
@@ -732,6 +735,21 @@ export class LocalTuiSessionAdapter implements LocalSessionHandle {
     this.publishExecution({ type: 'turn_complete' });
   }
 
+  private parseRichMessageContent(message: SessionMessageInput) {
+    const content = message.content.map((block) => {
+      const parsed = parseSdkInputBlock({
+        ...block,
+        cache_control: block['cache_control'] ?? block['cacheControl'],
+      });
+      if (!parsed)
+        throw new TypeError('Unsupported local session input content');
+      return parsed;
+    });
+    return content.some((block) => block.type === 'image')
+      ? content
+      : undefined;
+  }
+
   readonly submitMessage: SessionPort['submitMessage'] = async (
     message,
     options,
@@ -743,18 +761,7 @@ export class LocalTuiSessionAdapter implements LocalSessionHandle {
     if (isBridgeInput && !this.getExecutionState().canSubmitMessage)
       throw new Error('Local session is not ready for input');
     if (!message.content.length) return;
-    const content = message.content.map((block) => {
-      const parsed = parseSdkInputBlock({
-        ...block,
-        cache_control: block['cache_control'] ?? block['cacheControl'],
-      });
-      if (!parsed)
-        throw new TypeError('Unsupported local session input content');
-      return parsed;
-    });
-    const richContent = content.some((block) => block.type === 'image')
-      ? content
-      : undefined;
+    const richContent = this.parseRichMessageContent(message);
     this.submittedInputIds.add(message.id);
     this.messages.applyEvent({ type: 'input_prepared', message, source: LIVE });
     this.messages.applyEvent({ type: 'send_started', messageId: message.id });
@@ -768,6 +775,9 @@ export class LocalTuiSessionAdapter implements LocalSessionHandle {
           commandMode: options?.commandMode,
           queuedCommands: options?.queuedCommands,
           suppressWorkflowKeyword: options?.suppressWorkflowKeyword,
+          ...(options?.extraHeaders && {
+            extraHeaders: options.extraHeaders,
+          }),
         });
       } else {
         await source.runtime.submitQuery(message.text, {
@@ -820,6 +830,30 @@ export class LocalTuiSessionAdapter implements LocalSessionHandle {
       }
     }
   };
+  readonly enqueueBridgeMessage: LocalSessionHandle['enqueueBridgeMessage'] =
+    async (message, options) => {
+      this.source();
+      if (!message.content.length) {
+        throw new TypeError('Empty local session input content');
+      }
+      const richContent = this.parseRichMessageContent(message);
+      const queueId = randomUUID();
+      const sessionId = this.config.getSessionId();
+      enqueueCommand({
+        prompt: richContent ?? message.text,
+        preExpansionPrompt: message.text,
+        commandMode: 'prompt',
+        priority: 'next',
+        uuid: message.id,
+        source_uuid: message.id,
+        queueId,
+        sessionId,
+        origin: options.origin,
+        bridgeOrigin: true,
+        skipSlashCommands: true,
+      });
+      return { queueId, disposition: 'queued' };
+    };
   readonly interrupt: SessionPort['interrupt'] = async (options) => {
     const source = this.source();
     if (

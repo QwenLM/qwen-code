@@ -30,14 +30,9 @@ vi.mock('ink', async (importOriginal) => {
   };
 });
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    createDebugLogger: () => ({ warn: mocks.warn }),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: () => ({ warn: mocks.warn }),
+}));
 
 vi.mock('../hooks/useMouseEvents.js', () => ({ useMouseEvents: vi.fn() }));
 vi.mock('../utils/commandUtils.js', () => ({ copyToClipboard: vi.fn() }));

@@ -27,6 +27,32 @@ describe('autofix-pr watch workspace actions', () => {
     vi.unstubAllGlobals();
   });
 
+  it('reads links and channel history only for the requested workspace', async () => {
+    const workspaceByCwd = vi.fn().mockReturnValue({
+      workspaceChannelEvents: vi.fn().mockRejectedValue(new Error('offline')),
+    });
+    const actions = createDaemonWorkspaceActions({
+      getClient: () => ({ workspaceByCwd }) as never,
+      getWorkspaceCwd: () => '/primary',
+      baseUrl: '',
+    });
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ links: [], partial: false }),
+      })
+      .mockResolvedValueOnce({ ok: false });
+    expect(await actions.listPrLinks!('/other')).toMatchObject({
+      links: [],
+      partial: true,
+      bindingsPartial: false,
+    });
+    expect(fetchMock.mock.calls[0][0]).toBe('/workspaces/%2Fother/pr-links');
+    expect(workspaceByCwd).toHaveBeenCalledWith('/other');
+    await expect(actions.listPrLinks!('/denied')).rejects.toThrow();
+    expect(workspaceByCwd).toHaveBeenCalledTimes(1);
+  });
+
   it('reads the primary by its own route and another workspace by its id', async () => {
     fetchMock.mockResolvedValue({
       ok: true,
@@ -35,14 +61,14 @@ describe('autofix-pr watch workspace actions', () => {
         v: 1,
         available: true,
         now: '2026-10-27T00:00:00.000Z',
-        watches: [{ pr: 12 }],
+        watches: [{ pr: 12 }, { pr: 13, health: 'degraded', lastCheck: null }],
       }),
     });
     const actions = makeActions('tok');
     expect(await actions.listAutofixPrWatches()).toEqual({
       available: true,
       now: '2026-10-27T00:00:00.000Z',
-      watches: [{ pr: 12 }],
+      watches: [{ pr: 12 }, { pr: 13, health: 'degraded', lastCheck: null }],
     });
     await actions.listAutofixPrWatches('w/1');
     expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
@@ -76,6 +102,38 @@ describe('autofix-pr watch workspace actions', () => {
     );
   });
 
+  it('preserves a confirmed non-repository reason and drops unknown reasons', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        v: 1,
+        available: false,
+        reason: 'not-a-repository',
+        watches: [],
+      }),
+    });
+    expect(await makeActions().listAutofixPrWatches()).toEqual({
+      available: false,
+      reason: 'not-a-repository',
+      watches: [],
+    });
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        v: 1,
+        available: false,
+        reason: 'git-enumeration-failed',
+        watches: [],
+      }),
+    });
+    expect(await makeActions().listAutofixPrWatches()).toEqual({
+      available: false,
+      watches: [],
+    });
+  });
+
   it('batches workspace watch reads and shares normalized clone objects across linked checkouts', async () => {
     fetchMock.mockResolvedValueOnce({
       ok: true,
@@ -88,7 +146,10 @@ describe('autofix-pr watch workspace actions', () => {
             available: true,
             root: '/repo/main',
             now: '2026-10-27T00:00:00.000Z',
-            watches: [{ pr: 12 }],
+            watches: [
+              { pr: 12 },
+              { pr: 13, health: 'degraded', lastCheck: null },
+            ],
           },
         },
         workspaces: [
@@ -111,6 +172,14 @@ describe('autofix-pr watch workspace actions', () => {
             workspaceId: 'ws-nogit',
             cwd: '/plain',
             available: false,
+            reason: 'not-a-repository',
+          },
+          {
+            workspace: 'ws-bad-reason',
+            workspaceId: 'ws-bad-reason',
+            cwd: '/broken',
+            available: false,
+            reason: 'git-enumeration-failed',
           },
           {
             workspace: 'ws-untrusted',
@@ -131,6 +200,7 @@ describe('autofix-pr watch workspace actions', () => {
       'ws-main',
       'ws-wt',
       'ws-nogit',
+      'ws-bad-reason',
       'ws-untrusted',
     ]);
 
@@ -140,7 +210,13 @@ describe('autofix-pr watch workspace actions', () => {
     expect(init.method).toBe('POST');
     expect(new Headers(init.headers).get('authorization')).toBe('Bearer tok');
     expect(JSON.parse(String(init.body))).toEqual({
-      workspaces: ['ws-main', 'ws-wt', 'ws-nogit', 'ws-untrusted'],
+      workspaces: [
+        'ws-main',
+        'ws-wt',
+        'ws-nogit',
+        'ws-bad-reason',
+        'ws-untrusted',
+      ],
     });
 
     const mainEntry = result.get('ws-main');
@@ -154,10 +230,18 @@ describe('autofix-pr watch workspace actions', () => {
         available: true,
         root: '/repo/main',
         now: '2026-10-27T00:00:00.000Z',
-        watches: [{ pr: 12 }],
+        watches: [{ pr: 12 }, { pr: 13, health: 'degraded', lastCheck: null }],
       });
     }
     expect(result.get('ws-nogit')).toEqual({
+      ok: true,
+      list: {
+        available: false,
+        reason: 'not-a-repository',
+        watches: [],
+      },
+    });
+    expect(result.get('ws-bad-reason')).toEqual({
       ok: true,
       list: { available: false, watches: [] },
     });
@@ -345,6 +429,58 @@ describe('autofix-pr watch workspace actions', () => {
     expect(result.get('ws-200')).toMatchObject({
       ok: true,
       list: { available: true, root: '/repo/chunk3' },
+    });
+  });
+
+  it('does not flag listPrLinks as partial solely because workspace channel history is truncated (R1-23)', async () => {
+    const workspaceByCwd = vi.fn().mockReturnValue({
+      workspaceChannelEvents: vi.fn().mockResolvedValue({
+        events: [],
+        truncated: true,
+        channelLinkMeta: {},
+      }),
+    });
+    const actions = createDaemonWorkspaceActions({
+      getClient: () => ({ workspaceByCwd }) as never,
+      getWorkspaceCwd: () => '/primary',
+      baseUrl: '',
+    });
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ links: [], partial: false }),
+    });
+
+    const result = await actions.listPrLinks!('/primary');
+    expect(result).toEqual({
+      links: [],
+      partial: false,
+      linksPartial: false,
+      bindingsPartial: false,
+      journal: { events: [], truncated: true, channelLinkMeta: {} },
+    });
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ links: [], partial: true }),
+    });
+    expect(await actions.listPrLinks!('/primary')).toMatchObject({
+      partial: true,
+      bindingsPartial: true,
+    });
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        links: [],
+        partial: true,
+        bindingsPartial: false,
+      }),
+    });
+    expect(await actions.listPrLinks!('/primary')).toMatchObject({
+      partial: true,
+      linksPartial: true,
+      bindingsPartial: false,
     });
   });
 });

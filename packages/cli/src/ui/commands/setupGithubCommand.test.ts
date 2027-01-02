@@ -9,7 +9,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 
 import { vi, describe, expect, it, afterEach, beforeEach } from 'vitest';
-import * as gitUtils from '../../utils/gitUtils.js';
+import * as gitUtils from '@qwen-code/serve/support/utils/gitUtils.js';
 import {
   setupGithubCommand,
   updateGitignore,
@@ -23,7 +23,7 @@ vi.mock('child_process');
 // Mock fetch globally
 global.fetch = vi.fn();
 
-vi.mock('../../utils/gitUtils.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/gitUtils.js', () => ({
   isGitHubRepositoryAsync: vi.fn(),
   getGitRepoRootAsync: vi.fn(),
   getLatestGitHubRelease: vi.fn(),

@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   DASHSCOPE_RESPONSES_DIALECT,
   OPENAI_RESPONSES_DIALECT,
+  resolveResponsesReasoningReplay,
   resolveResponsesWireDialect,
 } from './responses-dialect.js';
 
@@ -92,5 +93,62 @@ describe('responses-dialect', () => {
       OPENAI_RESPONSES_DIALECT,
     );
     expect(resolveResponsesWireDialect('')).toBe(OPENAI_RESPONSES_DIALECT);
+  });
+
+  describe('resolveResponsesReasoningReplay', () => {
+    const plaintextPayload = { id: 'rs_1', plaintext: true };
+    const plaintextSig = JSON.stringify(plaintextPayload);
+    const encryptedPayload = { id: 'rs_2', encrypted_content: 'enc' };
+    const encryptedSig = JSON.stringify(encryptedPayload);
+
+    it('returns none for textless plaintext even on DashScope', () => {
+      expect(
+        resolveResponsesReasoningReplay(
+          { thought: true, thoughtSignature: plaintextSig },
+          DASHSCOPE_RESPONSES_DIALECT,
+        ),
+      ).toEqual({ mode: 'none' });
+    });
+
+    it('replays text-bearing plaintext only on DashScope', () => {
+      const part = {
+        thought: true,
+        text: 'plain reasoning',
+        thoughtSignature: plaintextSig,
+      };
+      expect(
+        resolveResponsesReasoningReplay(part, DASHSCOPE_RESPONSES_DIALECT),
+      ).toEqual({ mode: 'plaintext', payload: plaintextPayload });
+      expect(
+        resolveResponsesReasoningReplay(part, OPENAI_RESPONSES_DIALECT),
+      ).toEqual({ mode: 'none' });
+    });
+
+    it('replays encrypted payloads under both dialects', () => {
+      const part = {
+        thought: true,
+        text: '',
+        thoughtSignature: encryptedSig,
+      };
+      expect(
+        resolveResponsesReasoningReplay(part, DASHSCOPE_RESPONSES_DIALECT),
+      ).toEqual({ mode: 'encrypted', payload: encryptedPayload });
+      expect(
+        resolveResponsesReasoningReplay(part, OPENAI_RESPONSES_DIALECT),
+      ).toEqual({ mode: 'encrypted', payload: encryptedPayload });
+    });
+
+    it('returns none when the part is not a thought', () => {
+      expect(
+        resolveResponsesReasoningReplay(
+          {
+            thought: false,
+            text: 'plain reasoning',
+            thoughtSignature: encryptedSig,
+          },
+          OPENAI_RESPONSES_DIALECT,
+        ),
+      ).toEqual({ mode: 'none' });
+    });
   });
 });

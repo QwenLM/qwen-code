@@ -10,7 +10,7 @@ import {
   QUOTA_EXHAUSTED_PREFIX,
 } from './quotaErrorDetection.js';
 import { AuthType } from './auth-type.js';
-import { getErrorMessage } from './errors.js';
+import { getErrorMessage, getErrorStatus } from './errors.js';
 import { getHeaderValue } from './retryPolicy.js';
 import { getRateLimitErrorDetails } from './rateLimit.js';
 import {
@@ -45,6 +45,73 @@ const KNOWN_GUIDANCE_SUFFIXES = [
 /** Whether an API error is DashScope's repeated-tool-call rejection. */
 export function isRepetitiveToolCallsError(message: string): boolean {
   return REPETITIVE_TOOL_CALLS_MESSAGE.test(message);
+}
+
+export interface RepetitiveToolCallsErrorInfo {
+  isRepetitiveToolCalls: boolean;
+  message: string;
+  status?: number;
+}
+
+const MAX_REPETITIVE_CAUSE_DEPTH = 5;
+
+/**
+ * Every provider message field one error level can carry, most specific first.
+ * All of them are returned rather than just the first non-empty one: an
+ * axios-shaped failure pairs a generic `message` ("Request failed with status
+ * code 400") with the provider's own text under `response.data.error.message`,
+ * and only the latter can carry the rejection.
+ */
+function readProviderErrorMessages(current: object): string[] {
+  const record = current as {
+    message?: unknown;
+    error?: { message?: unknown };
+    response?: { data?: unknown };
+  };
+  const data = record.response?.data;
+  return [
+    record.message,
+    record.error?.message,
+    data,
+    (data as { error?: { message?: unknown } } | undefined)?.error?.message,
+  ].filter(
+    (value): value is string => typeof value === 'string' && value.length > 0,
+  );
+}
+
+/**
+ * Classifies a thrown provider/API error as a repetitive-tool-calls rejection
+ * by walking its `.cause` chain (bounded) and reusing
+ * {@link isRepetitiveToolCallsError}. Callers must only invoke this on model
+ * provider errors — never on user prompts or normal model output.
+ */
+export function getRepetitiveToolCallsErrorInfo(
+  error: unknown,
+): RepetitiveToolCallsErrorInfo {
+  if (!error || typeof error !== 'object') {
+    return { isRepetitiveToolCalls: false, message: '' };
+  }
+  let matchedMessage: string | undefined;
+  let status: number | undefined;
+  let current: unknown = error;
+  for (let depth = 0; depth < MAX_REPETITIVE_CAUSE_DEPTH; depth++) {
+    if (!current || typeof current !== 'object') break;
+    if (status === undefined) {
+      status = getErrorStatus(current);
+    }
+    if (matchedMessage === undefined) {
+      matchedMessage = readProviderErrorMessages(current).find(
+        isRepetitiveToolCallsError,
+      );
+    }
+    if (matchedMessage !== undefined && status !== undefined) break;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return {
+    isRepetitiveToolCalls: matchedMessage !== undefined,
+    message: matchedMessage ?? '',
+    status,
+  };
 }
 
 function withRepetitiveToolCallsHint(text: string, message: string): string {

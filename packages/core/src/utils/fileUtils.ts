@@ -25,6 +25,8 @@ import type { Config } from '../config/config.js';
 import { createDebugLogger } from './debugLogger.js';
 import { getErrorMessage, isAbortError, isNodeError } from './errors.js';
 import type { InputModalities } from '../core/contentGenerator.js';
+import type * as OmniModule from '../omni/index.js';
+import type { OmniTokenEstimate } from '../omni/estimation.js';
 import { detectEncodingFromBuffer } from './systemEncoding.js';
 import {
   base64ByteLength,
@@ -68,8 +70,11 @@ import {
   TEXT_RANGE_FAST_PATH_MAX_SIZE,
 } from './text-range-constants.js';
 import {
+  boundedSize,
+  fitsVisualBudget,
   IMAGE_MAX_SOURCE_BYTES,
   ImageViewError,
+  orientedSize,
   renderImageOverview,
   renderImageBufferOverview,
 } from './image-view.js';
@@ -1087,7 +1092,7 @@ export interface ProcessedFileReadResult {
    * missing. No consumer reads it yet — surfaces (context accounting,
    * telemetry) land with the S4 limits slice.
    */
-  tokenEstimate?: import('../omni/estimation.js').OmniTokenEstimate;
+  tokenEstimate?: OmniTokenEstimate;
 }
 
 export interface PDFVisionBridgeFallback {
@@ -1183,6 +1188,18 @@ function unsupportedModalityMessage(
 ): string {
   const hint = `This model does not support ${modality} input. The read_file tool cannot process this type of file either. To handle this file, try using skills if applicable, or any tools installed at system wide, or let the user know you cannot process this type of file.`;
   return `[Unsupported ${modality} file: "${displayName}". ${hint}]`;
+}
+
+/**
+ * The sandbox-mode PDF refusal owned by the read path. `read_file` refuses
+ * PDFs whenever a tool execution sandbox is configured; surfaces that guide
+ * the model about persisted PDFs (web_fetch's binary note and declaration)
+ * derive their wording from here so guidance cannot drift from the refusal.
+ */
+export function pdfSandboxRefusalMessage(config: Config): string | undefined {
+  return config.getShellExecutionSandbox?.()
+    ? 'PDF processing is unavailable in this sandbox mode. Use a PDF utility through the sandboxed Shell tool.'
+    : undefined;
 }
 
 /**
@@ -1332,15 +1349,16 @@ export async function processSingleFileContent(
         (bridgePreservesImage
           ? 'image'
           : await detectFileType(filePath, source, signal)));
-    if (fileType === 'pdf' && config.getShellExecutionSandbox?.()) {
-      const message =
-        'PDF processing is unavailable in this sandbox mode. Use a PDF utility through the sandboxed Shell tool.';
-      return {
-        llmContent: message,
-        returnDisplay: message,
-        error: message,
-        errorType: ToolErrorType.READ_CONTENT_FAILURE,
-      };
+    if (fileType === 'pdf') {
+      const message = pdfSandboxRefusalMessage(config);
+      if (message) {
+        return {
+          llmContent: message,
+          returnDisplay: message,
+          error: message,
+          errorType: ToolErrorType.READ_CONTENT_FAILURE,
+        };
+      }
     }
     const shouldRenderImageOverview =
       fileType === 'image' && CANONICAL_IMAGE_MIME_TYPES.has(mediaMimeType);
@@ -1492,7 +1510,7 @@ export async function processSingleFileContent(
     // `modalities` config the converter uses, so the omni path never
     // swallows a file the vision bridge would otherwise transcribe
     // (bridge only activates when modalities.image is false).
-    let omniModule: typeof import('../omni/index.js') | undefined;
+    let omniModule: typeof OmniModule | undefined;
     if (
       ((fileType === 'video' && modalities.video) ||
         (fileType === 'audio' && modalities.audio) ||
@@ -1951,19 +1969,84 @@ export async function processSingleFileContent(
         if (contentBuffer === undefined) return mediaTooLarge();
         signal?.throwIfAborted();
         if (mediaMimeType === 'image/gif') {
-          // GIFs skip the overview renderer, so nothing has validated the
-          // bytes yet: a corrupt or mislabeled .gif would reach the provider
-          // and trip the same request-validation 400 that aborts the session
-          // (#9291). Validate decodability before forwarding; when sharp is
-          // unavailable, keep the legacy forward-verbatim behaviour.
+          // GIFs skip the canonical overview renderer (which rejects GIF so
+          // zoom_image never treats it as static crop-eligible media). Validate
+          // decodability here (#9291) and downscale oversized GIFs to the same
+          // visual budget as JPEG/PNG/WebP so a high-resolution GIF cannot
+          // exceed provider pixel limits and trigger a 400 (#20115). Small
+          // GIFs stay verbatim to preserve animation and original bytes; when
+          // sharp is unavailable, keep the legacy forward-verbatim behaviour.
           const sharpModule = await import('sharp').catch(() => undefined);
           if (sharpModule) {
             try {
-              await sharpModule
+              const metadata = await sharpModule
                 .default(contentBuffer, {
                   failOn: 'error',
                 })
                 .metadata();
+              const { width, height } = orientedSize(metadata);
+              if (
+                !preserveUnsupportedImage &&
+                width > 0 &&
+                height > 0 &&
+                !fitsVisualBudget({ width, height })
+              ) {
+                const target = boundedSize(width, height, 1);
+                const resized = await sharpModule
+                  .default(contentBuffer, {
+                    failOn: 'error',
+                    limitInputPixels: true,
+                  })
+                  .rotate()
+                  .resize(target.width, target.height, {
+                    fit: 'fill',
+                    kernel: sharpModule.default.kernel.lanczos3,
+                  })
+                  .flatten({ background: '#ffffff' })
+                  .jpeg({
+                    quality: 92,
+                    chromaSubsampling: '4:4:4',
+                  })
+                  .toBuffer();
+                signal?.throwIfAborted();
+                const resizedBase64 = resized.toString('base64');
+                if (
+                  mediaLimits &&
+                  resizedBase64.length > mediaLimits.maxInlineMediaBase64Bytes
+                ) {
+                  return mediaTooLarge();
+                }
+                const resizedSizeInMB = resizedBase64.length / (1024 * 1024);
+                if (resizedSizeInMB > 9.9) {
+                  return {
+                    llmContent: `File exceeds the 10MB data URI limit after base64 encoding (${resizedSizeInMB.toFixed(2)}MB encoded).`,
+                    returnDisplay: `File exceeds the 10MB data URI limit after base64 encoding.`,
+                    error: `File exceeds the 10MB data URI limit after base64 encoding: ${displayPath} (${resizedSizeInMB.toFixed(2)}MB encoded)`,
+                    errorType: ToolErrorType.FILE_TOO_LARGE,
+                  };
+                }
+                const frameNote =
+                  (metadata.pages ?? 1) > 1
+                    ? ' (first frame of animated GIF)'
+                    : '';
+                return {
+                  llmContent: [
+                    {
+                      text:
+                        `Image overview: ${target.width}x${target.height}; ` +
+                        `source: ${width}x${height}${frameNote}.`,
+                    },
+                    {
+                      inlineData: {
+                        data: resizedBase64,
+                        mimeType: 'image/jpeg',
+                        displayName,
+                      },
+                    },
+                  ],
+                  returnDisplay: `Read image file: ${relativePathForDisplay}`,
+                };
+              }
             } catch {
               signal?.throwIfAborted();
               if (!preserveUnsupportedImage) {

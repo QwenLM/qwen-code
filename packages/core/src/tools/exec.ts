@@ -15,6 +15,7 @@ import {
   boundCodeModeOutput,
   EXEC_MAX_OUTPUT_CHARS,
 } from '../code-mode/output.js';
+import { CODE_MODE_MAX_OUTPUT_CHARS } from '../code-mode/protocol.js';
 import { ToolErrorType } from './tool-error.js';
 import {
   CodeModeTurnTerminated,
@@ -23,10 +24,41 @@ import {
 } from '../code-mode/tool-call-runtime.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import type { ToolResult } from './tools.js';
-import { ToolDisplayNames, ToolNames } from './tool-names.js';
+import {
+  canonicalToolName,
+  ToolDisplayNames,
+  ToolNames,
+} from './tool-names.js';
+import {
+  getExecShellReadKey,
+  getToolOutputProvenance,
+  isToolOutputTruncated,
+} from './tool-output-size.js';
 
 interface ExecParams {
   source: string;
+}
+
+function mergeActiveDurationMs(
+  ranges: ReadonlyArray<{ start: number; end: number }>,
+): number | undefined {
+  if (ranges.length === 0) return undefined;
+  const sorted = [...ranges].sort((a, b) => a.start - b.start);
+  let total = 0;
+  let { start, end } = sorted[0]!;
+  for (let i = 1; i < sorted.length; i++) {
+    const next = sorted[i]!;
+    if (next.start <= end) {
+      if (next.end > end) end = next.end;
+    } else {
+      total += end - start;
+      start = next.start;
+      end = next.end;
+    }
+  }
+  total += end - start;
+  const rounded = Math.round(total);
+  return rounded > 0 ? rounded : undefined;
 }
 
 class ExecInvocation extends BaseToolInvocation<ExecParams, ToolResult> {
@@ -82,10 +114,17 @@ class ExecInvocation extends BaseToolInvocation<ExecParams, ToolResult> {
     };
     const active = new Set<Promise<unknown>>();
     let goalBarrier: Promise<unknown> = Promise.resolve();
+    let nestedShellReadsOnly = true;
+    const nestedShellReads: Array<{ callId: string; key: string } | undefined> =
+      [];
+    const nestedShellReadRanges: Array<{ start: number; end: number }> = [];
     const contextRuntime: ToolCallRuntimeContext = {
       ...runtime,
       dispatch: (name, args, nestedSignal, onResult) => {
         const isSkill = name === ToolNames.SKILL;
+        const isShell = canonicalToolName(name) === ToolNames.SHELL;
+        const shellReadSlot = nestedShellReads.push(undefined) - 1;
+        if (!isShell) nestedShellReadsOnly = false;
         const predecessors =
           name === ToolNames.UPDATE_GOAL
             ? Promise.allSettled([...active])
@@ -95,6 +134,7 @@ class ExecInvocation extends BaseToolInvocation<ExecParams, ToolResult> {
           if (turnEnded()) throw new CodeModeTurnTerminated();
           if (nestedSignal.aborted) throw nestedSignal.reason;
           if (isSkill) skillAttempted = true;
+          const dispatchAt = performance.now();
           const pending = runtime.dispatch(
             name,
             args,
@@ -116,9 +156,10 @@ class ExecInvocation extends BaseToolInvocation<ExecParams, ToolResult> {
               ) {
                 clearSkillTracking();
               }
-              const native = response.responseParts.find(
+              const fnPart = response.responseParts.find(
                 (part) => part.functionResponse,
-              )?.functionResponse;
+              );
+              const native = fnPart?.functionResponse;
               if (
                 signal.aborted ||
                 nestedSignal.aborted ||
@@ -126,8 +167,40 @@ class ExecInvocation extends BaseToolInvocation<ExecParams, ToolResult> {
                 response.executionStatus === 'cancelled' ||
                 response.executionStatus === 'error' ||
                 native?.response?.['error']
-              )
+              ) {
+                nestedShellReadsOnly = false;
                 return;
+              }
+              const nestedSource = fnPart && getToolOutputProvenance(fnPart);
+              if (
+                isShell &&
+                !isToolOutputTruncated(response.responseParts) &&
+                nestedSource?.toolType === 'native' &&
+                nestedSource.callId === response.callId &&
+                nestedSource.callId === native?.id &&
+                nestedSource.truncated === false &&
+                nestedSource.shellReadKey
+              ) {
+                nestedShellReads[shellReadSlot] = {
+                  callId: response.callId,
+                  key: nestedSource.shellReadKey,
+                };
+                const durationMs = nestedSource.shellReadDurationMs;
+                if (
+                  typeof durationMs === 'number' &&
+                  Number.isFinite(durationMs) &&
+                  durationMs > 0
+                ) {
+                  const settledAt = performance.now();
+                  nestedShellReadRanges.push(
+                    settledAt - dispatchAt >= durationMs
+                      ? { start: settledAt - durationMs, end: settledAt }
+                      : { start: dispatchAt, end: dispatchAt + durationMs },
+                  );
+                }
+              } else {
+                nestedShellReadsOnly = false;
+              }
               if ('modelOverride' in response)
                 metadata.modelOverride = response.modelOverride;
               if (response.terminateTurn) metadata.terminateTurn = true;
@@ -150,14 +223,33 @@ class ExecInvocation extends BaseToolInvocation<ExecParams, ToolResult> {
             },
           );
           return pending
-            .then((result) => {
-              if (isSkill) skillOutputs.push(result.output);
-              if (name === 'capture_screen_context') {
-                const { content: _content, ...textResult } = result;
-                return textResult;
-              }
-              return result;
-            })
+            .then(
+              (result) => {
+                const noticeChars =
+                  result.notices?.reduce(
+                    (total, notice) => total + notice.length,
+                    0,
+                  ) ?? 0;
+                if (
+                  result.truncated ||
+                  noticeChars > CODE_MODE_MAX_OUTPUT_CHARS / 2 ||
+                  result.output.length >
+                    CODE_MODE_MAX_OUTPUT_CHARS - noticeChars
+                ) {
+                  nestedShellReadsOnly = false;
+                }
+                if (isSkill) skillOutputs.push(result.output);
+                if (name === 'capture_screen_context') {
+                  const { content: _content, ...textResult } = result;
+                  return textResult;
+                }
+                return result;
+              },
+              (error) => {
+                nestedShellReadsOnly = false;
+                throw error;
+              },
+            )
             .finally(() => {
               // A rejected tool call can carry the same stop signal.
               if (turnEnded()) throw new CodeModeTurnTerminated();
@@ -197,10 +289,32 @@ class ExecInvocation extends BaseToolInvocation<ExecParams, ToolResult> {
     const sections: string[] = [];
     if (result.output) sections.push(result.output);
     if (failure !== undefined) sections.push(`Script error:\n${failure}`);
-    const output = boundCodeModeOutput(
-      sections.join('\n'),
-      EXEC_MAX_OUTPUT_CHARS,
-    );
+    const rawOutput = sections.join('\n');
+    const outputTruncated = rawOutput.length > EXEC_MAX_OUTPUT_CHARS;
+    const output = boundCodeModeOutput(rawOutput, EXEC_MAX_OUTPUT_CHARS);
+    const completedShellReads =
+      nestedShellReadsOnly &&
+      active.size === 0 &&
+      failure === undefined &&
+      !signal.aborted &&
+      !outputTruncated &&
+      !retainedOmniMedia &&
+      media.length === 0 &&
+      !result.content?.length &&
+      Object.keys(metadata).length === 0 &&
+      nestedShellReads.length > 0 &&
+      nestedShellReads.every(
+        (entry): entry is { callId: string; key: string } =>
+          entry !== undefined,
+      )
+        ? nestedShellReads
+        : undefined;
+    const shellReadKey = completedShellReads
+      ? getExecShellReadKey(completedShellReads, output)
+      : undefined;
+    const shellReadDurationMs = shellReadKey
+      ? mergeActiveDurationMs(nestedShellReadRanges)
+      : undefined;
     // A skill result the script never printed did not reach the model, so
     // the skill must stay reloadable instead of answering "already loaded".
     // text() prints objects as JSON, which escapes the body.
@@ -238,6 +352,8 @@ class ExecInvocation extends BaseToolInvocation<ExecParams, ToolResult> {
         : llmContent,
       returnDisplay: display,
       ...metadata,
+      ...(shellReadKey ? { shellReadKey } : {}),
+      ...(shellReadDurationMs !== undefined ? { shellReadDurationMs } : {}),
       persistedOutputFiles: [],
       // The error path would drop native media and the nested turn metadata.
       ...(failure === undefined ||

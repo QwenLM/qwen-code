@@ -2,7 +2,7 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, type ViteDevServer } from 'vite';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -102,7 +102,7 @@ test.beforeEach(async ({ page }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
     capabilities: { features: ['session_events', 'session_artifacts'] },
     events: [
-      userTextEvent('Build a webpage.', { id: 1 }),
+      userTextEvent('Build a webpage.', { id: 1, promptId: 'build-webpage' }),
       toolCallEvent(
         'record-preview',
         'Artifact',
@@ -111,17 +111,42 @@ test.beforeEach(async ({ page }, testInfo) => {
       ),
       assistantTextEvent('The webpage is ready.', { id: 3 }),
       turnCompleteEvent('build-webpage', { id: 4 }),
-      userTextEvent('Change the heading.', { id: 5 }),
+      userTextEvent('Change the heading.', {
+        id: 5,
+        promptId: 'update-webpage',
+      }),
       toolCallEvent(
         'record-link',
         'record_artifact',
         { title: 'Recorded link', url: fixtureUrl },
         { id: 6, rawOutput: { recorded: true } },
       ),
-      assistantTextEvent('The heading has changed.', { id: 7 }),
-      turnCompleteEvent('update-webpage', { id: 8 }),
+      toolCallEvent(
+        'updated-preview',
+        'Artifact',
+        { title: 'Updated webpage', url: `${fixtureUrl}/` },
+        { id: 7, rawOutput: { recorded: true } },
+      ),
+      assistantTextEvent('The heading has changed.', { id: 8 }),
+      turnCompleteEvent('update-webpage', { id: 9 }),
     ],
     artifacts: [
+      {
+        id: 'updated-page',
+        turnId: 'update-webpage',
+        kind: 'html',
+        storage: 'published',
+        source: 'tool',
+        status: 'available',
+        title: 'Updated webpage',
+        url: `${fixtureUrl}/`,
+        retention: 'restorable',
+        clientRetained: false,
+        createdAt: '2026-09-07T00:01:00.000Z',
+        updatedAt: '2026-09-07T00:01:00.000Z',
+        toolCallId: 'updated-preview',
+        toolName: 'Artifact',
+      },
       {
         id: 'recorded-link',
         kind: 'link',
@@ -139,6 +164,7 @@ test.beforeEach(async ({ page }, testInfo) => {
       },
       {
         id: 'historical-webpage',
+        turnId: 'build-webpage',
         kind: 'html',
         storage: 'published',
         source: 'tool',
@@ -193,6 +219,76 @@ function appFrame(page: Page) {
     .frameLocator('iframe[title="Web preview frame"]')
     .frameLocator('iframe[title="Application preview"]');
 }
+
+test('@smoke reuses a blank preview unless explicitly creating another', async ({
+  page,
+}) => {
+  const add = page.getByRole('button', { name: 'Add panel', exact: true });
+  const previews = page.locator('[data-web-shell-web-preview]');
+  const address = page.getByRole('textbox', { name: 'Development URL' });
+  await address.fill('draft');
+  await add.click();
+  await page
+    .getByRole('menuitem', { name: 'Reuse blank preview', exact: true })
+    .click();
+  await expect(previews).toHaveCount(1);
+  await expect(address).toHaveValue('draft');
+  await expect(page.getByRole('menu')).toBeHidden();
+  await add.press('Enter');
+  await page
+    .getByRole('menuitem', {
+      name: 'New web preview',
+      exact: true,
+    })
+    .click();
+  await expect(previews).toHaveCount(2);
+  await expect(address).toHaveValue('');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.reload();
+  await add.click();
+  await expect(
+    page.getByRole('menuitem', { name: 'New web preview', exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole('menuitem', { name: 'Reuse blank preview', exact: true })
+    .click();
+  await expect(previews).toHaveCount(2);
+});
+
+test('@smoke keeps a live preview and its viewport across turns', async ({
+  page,
+}) => {
+  const transcript = page.locator('[data-web-shell-message-list]');
+  const first = transcript.locator('[title="Historical webpage"] > button');
+  const second = transcript.locator('[title="Updated webpage"] > button');
+  const frames = page.locator('iframe[title="Web preview frame"]');
+  await first.click();
+  await page.getByRole('button', { name: 'Mobile width (390 px)' }).click();
+  const input = appFrame(page).getByRole('textbox');
+  await input.fill('still mounted');
+  await second.click();
+  await expect(frames).toHaveCount(1);
+  await expect(
+    page.getByRole('tab', { name: 'Updated webpage', exact: true }),
+  ).toBeVisible();
+  await expect(input).toHaveValue('still mounted');
+  await expect(frames).toHaveCSS('width', '390px');
+  await page.reload();
+  await expect(input).toBeVisible();
+  await first.click();
+  await expect(frames).toHaveCount(1);
+  await expect(frames).toHaveCSS('width', '390px');
+  await page.getByRole('button', { name: 'Close Historical webpage' }).click();
+  await expect(frames).toHaveCount(0);
+  await second.click();
+  await expect(input).toHaveValue('');
+  await expect(frames).not.toHaveCSS('width', '390px');
+  await openPreview(page, `${fixtureUrl}/?manual`);
+  await openPreview(page, fixtureUrl);
+  await first.click();
+  await expect(frames).toHaveCount(2);
+});
 
 test('runs modules, storage and HMR, preserves tabs, and restores settings', async ({
   page,
@@ -385,7 +481,7 @@ test('opens recorded links in a new page instead of a panel tab', async ({
   const popupPromise = page.waitForEvent('popup');
   await card.locator('a').click();
   const popup = await popupPromise;
-  await popup.waitForLoadState('domcontentloaded');
+  await popup.waitForURL(`${fixtureUrl}/`, { waitUntil: 'domcontentloaded' });
   expect(new URL(popup.url()).origin).toBe(fixtureUrl);
   await expect(tabs).toHaveCount(tabsBefore);
   await expect(

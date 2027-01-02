@@ -1,0 +1,564 @@
+.panel {
+  display: flex;
+  min-height: 100%;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  color: var(--foreground);
+}
+
+.headerCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+}
+
+.headerTop {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.headerIdentity {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.eyebrowRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.eyebrow {
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.teamName {
+  margin: 0;
+  font-size: var(
+    --web-shell-text-lg,
+    calc(16px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.description {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
+}
+
+.headerActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.statePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 999px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.statePill[data-tone='live'] {
+  color: var(--status-running-fg);
+  background: color-mix(in srgb, var(--status-running-fg) 10%, transparent);
+}
+
+.statePill[data-tone='done'] {
+  color: var(--status-done-fg);
+  background: color-mix(in srgb, var(--status-done-fg) 10%, transparent);
+}
+
+.statePill[data-tone='attention'] {
+  color: var(--status-attention-fg);
+  background: color-mix(in srgb, var(--status-attention-fg) 12%, transparent);
+}
+
+.statePill[data-tone='error'] {
+  color: var(--status-error-fg, var(--destructive));
+  background: color-mix(
+    in srgb,
+    var(--status-error-fg, var(--destructive)) 12%,
+    transparent
+  );
+}
+
+.statePill[data-tone='idle'] {
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--muted-foreground) 10%, transparent);
+}
+
+.refreshButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.refreshButton:hover:not(:disabled) {
+  background: var(--accent);
+}
+
+.refreshButton:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.refreshButton svg {
+  width: 13px;
+  height: 13px;
+}
+
+.spinning {
+  animation: team-panel-spin 900ms linear infinite;
+}
+
+@keyframes team-panel-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.noticeBanner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid
+    color-mix(in srgb, var(--status-attention-fg) 35%, var(--border));
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--status-attention-fg) 10%, var(--card));
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
+}
+
+.noticeBanner svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  margin-top: 1px;
+  color: var(--status-attention-fg);
+}
+
+.tabBar {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--secondary);
+}
+
+.tabButton {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: calc(var(--radius-md) - 2px);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tabButton:hover {
+  color: var(--foreground);
+}
+
+.tabButton[aria-selected='true'] {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 12%);
+}
+
+.tabCount {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.progressSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+}
+
+.progressHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.progressTitle {
+  font-weight: 600;
+}
+
+.updatedMeta {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.progressTrack {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--secondary);
+}
+
+.progressFill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--status-done-fg);
+}
+
+.metricsRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.metricChip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.metricChip[data-tone='running'] {
+  color: var(--status-running-fg);
+}
+
+.metricChip[data-tone='attention'] {
+  color: var(--status-attention-fg);
+}
+
+.metricChip[data-tone='done'] {
+  color: var(--status-done-fg);
+}
+
+.metricChip[data-tone='error'] {
+  color: var(--status-error-fg, var(--destructive));
+}
+
+.listSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sectionHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+}
+
+.cardList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.taskCard,
+.memberCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+}
+
+.taskTop,
+.memberTop {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.taskTitleRow {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.taskId {
+  flex: none;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono, monospace);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+}
+
+.taskSubject {
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.badgeRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ownerBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+}
+
+.colorDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--muted-foreground);
+}
+
+.blockerChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid
+    color-mix(in srgb, var(--status-attention-fg) 28%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--status-attention-fg) 8%, transparent);
+  color: var(--status-attention-fg);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+}
+
+.blocksChip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.taskDescription,
+.memberActivity {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.taskSummaryNote {
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: var(--radius-md);
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+}
+
+.memberIdentity {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+}
+
+.memberName {
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.roleBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+}
+
+.memberFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.memberMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.openConversationButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.openConversationButton:hover {
+  background: var(--accent);
+}
+
+.openConversationButton svg {
+  width: 12px;
+  height: 12px;
+}
+
+.emptyCard {
+  padding: 18px 14px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-lg);
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  text-align: center;
+}

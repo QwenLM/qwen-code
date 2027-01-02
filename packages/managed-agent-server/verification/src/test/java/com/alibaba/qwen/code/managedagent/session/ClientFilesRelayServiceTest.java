@@ -335,7 +335,7 @@ class ClientFilesRelayServiceTest {
                 "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").get(5, TimeUnit.SECONDS);
         assertThat(recorder.spans("managed_agent.client_files.relay"))
                 .extracting(span -> SpanRecorder.attribute(span, "error.type"))
-                .containsExactly("ManagedAgentException", null, "client_files_offline", null);
+                .containsExactly("ManagedAgentException", null, "denied", null);
     }
 
     @Test

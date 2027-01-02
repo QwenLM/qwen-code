@@ -434,6 +434,10 @@ export function sanitizeCwd(cwd: string): string {
   return normalizedCwd.replace(/[^a-zA-Z0-9]/g, '-');
 }
 
+export function sanitizeFilenameComponent(value: string): string {
+  return value.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
 /**
  * Checks if a path is a subpath of another path.
  * @param parentPath The parent path.
@@ -486,15 +490,18 @@ function resolveLeafSymlink(inputPath: string): string {
     if (path.isAbsolute(target)) {
       current = target;
     } else {
-      // Resolve relative targets against the link's real parent so an
-      // intermediate directory symlink can't mis-resolve the target.
-      let parent: string;
-      try {
-        parent = fs.realpathSync(path.dirname(current));
-      } catch {
-        parent = path.dirname(current);
+      let step = path.dirname(current);
+      for (const seg of target.split(/[\\/]+/)) {
+        if (!seg || seg === '.') continue;
+        try {
+          const realpath = fs.realpathSync.native ?? fs.realpathSync;
+          step = realpath(step);
+        } catch {
+          // keep lexical prefix once path enters missing segments
+        }
+        step = seg === '..' ? path.dirname(step) : path.join(step, seg);
       }
-      current = path.resolve(parent, target);
+      current = step;
     }
   }
   return current; // chain too deep — caller still range-checks the result
@@ -510,8 +517,12 @@ function resolveLeafSymlink(inputPath: string): string {
  * resolving it would let a checked-in symlink relocate the boundary.
  */
 export function realpathNearestExisting(inputPath: string): string {
-  // Resolve a leading (possibly dangling) symlink first so a dangling link into
-  // an allowed root is classified by its target, not treated as a missing file.
+  try {
+    const realpath = fs.realpathSync.native ?? fs.realpathSync;
+    return realpath(path.resolve(inputPath));
+  } catch {
+    // Fall back to resolving a dangling leaf symlink + nearest existing ancestor.
+  }
   const resolved = resolveLeafSymlink(inputPath);
   const missingSegments: string[] = [];
   let current = resolved;
@@ -550,13 +561,17 @@ async function resolveLeafSymlinkAsync(inputPath: string): Promise<string> {
     if (path.isAbsolute(target)) {
       current = target;
     } else {
-      let parent: string;
-      try {
-        parent = await fs.promises.realpath(path.dirname(current));
-      } catch {
-        parent = path.dirname(current);
+      let step = path.dirname(current);
+      for (const seg of target.split(/[\\/]+/)) {
+        if (!seg || seg === '.') continue;
+        try {
+          step = await fs.promises.realpath(step);
+        } catch {
+          // keep lexical prefix once path enters missing segments
+        }
+        step = seg === '..' ? path.dirname(step) : path.join(step, seg);
       }
-      current = path.resolve(parent, target);
+      current = step;
     }
   }
   return current; // chain too deep — caller still range-checks the result
@@ -569,6 +584,11 @@ async function resolveLeafSymlinkAsync(inputPath: string): Promise<string> {
 export async function realpathNearestExistingAsync(
   inputPath: string,
 ): Promise<string> {
+  try {
+    return await fs.promises.realpath(path.resolve(inputPath));
+  } catch {
+    // Fall back to resolving a dangling leaf symlink + nearest existing ancestor.
+  }
   const resolved = await resolveLeafSymlinkAsync(inputPath);
   const missingSegments: string[] = [];
   let current = resolved;

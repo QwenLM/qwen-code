@@ -29,6 +29,7 @@ export const PROMPT_MODEL_BEHAVIOR_KEYS = [
   'mitigations',
   'frontendGuidance',
   'skillApplicabilityGuidance',
+  'agentExplicitRequestGuidance',
   'modernDefaults',
   'extendedDefaults',
   'turnUpdates',

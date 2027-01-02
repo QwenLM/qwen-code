@@ -6,7 +6,7 @@
 
 import { render } from 'ink-testing-library';
 import { describe, expect, it } from 'vitest';
-import { ApprovalMode } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { AgentFooter } from './AgentFooter.js';
 
 describe('AgentFooter', () => {

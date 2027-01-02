@@ -1,6 +1,6 @@
 ---
 name: workflow-authoring
-description: Reference for writing a Workflow tool script (script API and gotchas, agent() options, pipeline() vs parallel(), verification and convergence patterns, resume, worked example). Load before authoring a script for a workflow the user already opted into; it does not itself authorize running one.
+description: Load before authoring a Workflow tool script after user opt-in; this does not itself authorize execution.
 ---
 
 # Workflow authoring reference
@@ -9,22 +9,19 @@ Everything below is about _writing_ the script. Whether a workflow may run at
 all is decided by the Workflow tool's own opt-in rule — this reference does
 not authorize a run.
 
-Reach for one to be comprehensive (decompose the work and cover every part in
-parallel), to be confident (independent perspectives and adversarial checks
-before an answer is committed to), or to take on scale a single context cannot
-hold — migrations, audits, broad sweeps. The script is where that structure is
-encoded: what fans out, what verifies, what synthesizes. Parallelism on its own
-is not a reason; work that is already one short sequence of edits belongs in
-the main loop.
+Parallelism on its own is not a reason to add agents. Scope each prompt to
+one assignment. Pass only relevant paths and findings instead of copying the
+whole conversation or every prior result. Give parallel writers disjoint files.
+Serialize edits to shared files, or have read-only agents propose changes for
+one writer to apply.
 
 ## Scout first, then orchestrate
 
 The strongest pattern is hybrid: discover the work list in the main loop (list
 the files, scope the diff, read the failing test), then hand that list to a
 workflow. You do not need to know the shape of the work before the task — only
-before the orchestration step. When the work has distinct phases, run several
-small workflows across turns and read each result before choosing the next,
-rather than authoring one large script that runs unattended.
+before the orchestration step. If a later phase depends on a decision, read
+the results before planning that phase rather than launching it unattended.
 
 Common single-phase shapes: understand (parallel readers over subsystems,
 merged into one map), design (independent approaches, judged, then
@@ -117,12 +114,29 @@ say explicitly what each one should read and whether it may edit files.
   `phase()` between groups rather than per dispatch.
 - `schema` (JSON Schema object) — the subagent must deliver its result by
   calling `structured_output` with arguments matching the schema; agent()
-  resolves to the validated object. A schema that does not compile, or that
-  requires a property its own object forbids, makes agent() resolve to null
-  without starting the agent. Each failed submission hands its error back to
-  the agent, and the third failed submission stops it. With no valid result
-  agent() resolves to null and the failure states how many submissions failed
-  and the last error; check for null.
+  resolves to the validated object. The schema must be a JSON Schema object
+  whose root accepts an object, and it is compiled strictly. A schema that is
+  not an object, is not JSON (a circular object or a `BigInt` value), fails
+  strict compilation (for example an unknown keyword),
+  uses `$async`, or carries a contradiction the pre-flight check can prove (a
+  root `type`/`const`/`enum` that excludes objects, a required list longer than
+  `maxProperties` allows, or a required property its own object forbids) makes
+  agent() resolve to null without starting the agent. The check reads only a
+  node's own property rules and skips a node carrying reference, combinator,
+  conditional, dependency, unevaluated-property or property-name keywords;
+  newer-dialect spellings need the root `$schema` set to
+  `https://json-schema.org/draft/2020-12/schema` (a trailing `#` is
+  accepted). A schema with no `$schema`, or with
+  `http://json-schema.org/draft-07/schema#` as its `$schema`, is compiled
+  as draft-07, so those keywords are refused as unknown; every other
+  `$schema` URI — including the `https` spelling of the draft-07 URI — is
+  refused outright.
+  Otherwise the agent is dispatched and
+  the failure arrives as failed submissions. Each failed submission hands its
+  error back to the agent, and
+  the third failed submission stops it. With no valid result agent() resolves
+  to null and the failure states how many submissions failed and the last
+  error; check for null.
 - `agentType` (string) — resolves against the declarative-agents registry
   (`.qwen/agents/<name>.md`, project then user then built-in). Unresolved names
   make the admitted agent() resolve to null and record "agent({agentType}):
@@ -308,10 +322,9 @@ produces the next round of real work.
 
 ## Report honestly
 
-Scale the fleet to what was actually asked: a quick check gets a few agents and
-one verification pass; an explicit request to be thorough or exhaustive earns a
-larger pool and a multi-vote adversarial round. Whenever a run bounds its own
-coverage — top-N, sampling, no retry — `log()` what was dropped. Silent
+Match coverage to the request. Add verifiers only for distinct checks within
+the user's limits. Whenever a run bounds its own coverage — top-N, sampling,
+no retry — `log()` what was dropped. Silent
 truncation reads as full coverage, which is worse than a smaller honest result.
 
 ## Saved workflows and workflow()
@@ -510,10 +523,16 @@ verifier can be wrong too, and nothing is silently omitted.
 When the user's message sets a turn target with a `+500k`-style directive
 (`+1m`, "use 300k tokens"), `budget.total` is that target and `spent()` then
 counts every output token this turn — the main loop and every agent, not just
-this run. Otherwise `total` is an operator's per-run cap, or `null`. Once
-`spent()` reaches `total`, further `agent()` calls throw; agents already
-running are not stopped by it. Loop with
+this run. Otherwise `total` is a per-run cap (from this run's budget or an
+operator's env cap), or `null`. When a run also has a stricter per-run cap
+under a turn directive, `total` and `spent()` stay turn-scoped while
+`remaining()` is the smaller of the turn and per-run allowances, so
+`remaining()` can reach `0` before `spent()` reaches `total`. Once
+`remaining()` reaches `0` (either cap is reached), further `agent()` calls
+throw; agents already running are not stopped by it. Loop with
 `while (budget.total && budget.remaining() > 50_000) { ... }` — guard on
 `budget.total`, since with no target `remaining()` is `Infinity` and the loop
 runs to the 1000-agent cap — or size a fan-out once with
-`const FLEET = budget.total ? Math.floor(budget.total / 100_000) : 5;`.
+`const FLEET = budget.total ? Math.floor(budget.total / 100_000) : 5;` (use
+`budget.remaining()` when pacing work so a stricter per-run cap is also
+respected).

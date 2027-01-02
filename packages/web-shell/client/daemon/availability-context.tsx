@@ -1,4 +1,4 @@
-import type { Context } from 'react';
+import { useSyncExternalStore, type Context } from 'react';
 import {
   ServiceAvailabilityContext,
   useServiceAvailability,
@@ -7,7 +7,10 @@ import {
 import type {
   DaemonAvailability,
   DaemonAvailabilityState,
+  DaemonUnavailableReason,
 } from './availability.js';
+
+const noopUnsubscribe = () => {};
 
 export const DaemonAvailabilityContext =
   ServiceAvailabilityContext as unknown as Context<
@@ -22,4 +25,15 @@ export function useDaemonAvailabilityController():
 
 export function useDaemonAvailability(): DaemonAvailabilityState {
   return useServiceAvailability();
+}
+
+export function useDaemonAvailabilityReason():
+  | DaemonUnavailableReason
+  | undefined {
+  const controller = useServiceAvailabilityController();
+  return useSyncExternalStore(
+    (listener) => controller?.subscribe(listener) ?? noopUnsubscribe,
+    () => controller?.getReason?.(),
+    () => undefined,
+  );
 }

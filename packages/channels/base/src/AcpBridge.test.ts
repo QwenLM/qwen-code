@@ -20,6 +20,7 @@ import {
   ACP_PRIVATE_PARENT_CAPABILITY_ENV,
   ACP_PRIVATE_PARENT_CAPABILITY_META_KEY,
   CHANNEL_BTW_METHOD,
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
   CHANNEL_OUTPUT_MODE_META_KEY,
   CHANNEL_TASK_RESULT_META_KEY,
@@ -34,6 +35,7 @@ import {
   type ChannelPromptImage,
   type ChannelToolDefinition,
 } from './ChannelAgentBridge.js';
+import { CHANNEL_TOOL_CALL_CAP_CODE } from './channel-tool-call-cap.js';
 
 const child = vi.hoisted(() => {
   class MockEmitter {
@@ -133,7 +135,7 @@ type TestableAcpBridge = AcpBridge & {
     extMethod: ReturnType<typeof vi.fn>;
     newSession?: ReturnType<typeof vi.fn>;
     loadSession?: ReturnType<typeof vi.fn>;
-    unstable_resumeSession?: ReturnType<typeof vi.fn>;
+    resumeSession?: ReturnType<typeof vi.fn>;
     setSessionMode?: ReturnType<typeof vi.fn>;
     prompt?: ReturnType<typeof vi.fn>;
   };
@@ -216,6 +218,9 @@ describe('AcpBridge', () => {
     expect(capability!.length).toBeGreaterThan(0);
     const initializeParams = child.connections[0]!.initialize.mock
       .calls[0]![0] as { _meta?: Record<string, unknown> };
+    expect(initializeParams).toMatchObject({
+      clientCapabilities: { _meta: { 'qwen.structuredQuestions': true } },
+    });
     expect(
       initializeParams._meta?.[ACP_PRIVATE_PARENT_CAPABILITY_META_KEY],
     ).toBe(capability);
@@ -242,6 +247,7 @@ describe('AcpBridge', () => {
       expect.objectContaining({
         sessionId: 's-1',
         name: CHANNEL_LOOP_MCP_SERVER_NAME,
+        firstParty: true,
         config: expect.objectContaining({ type: 'sdk' }),
       }),
     );
@@ -497,13 +503,13 @@ describe('AcpBridge', () => {
 
   it('binds a resumed session through the session-scoped runtime add', async () => {
     const extMethod = vi.fn().mockResolvedValue({});
-    const unstable_resumeSession = vi.fn().mockResolvedValue({});
+    const resumeSession = vi.fn().mockResolvedValue({});
     const bridge = new AcpBridge({
       cliEntryPath: '/tmp/qwen',
       cwd: '/tmp',
     }) as unknown as TestableAcpBridge;
     bridge.child = { killed: false, exitCode: null };
-    bridge.connection = { extMethod, unstable_resumeSession };
+    bridge.connection = { extMethod, resumeSession };
     bridge.channelLoopMcpServer = {};
 
     await expect(
@@ -533,7 +539,7 @@ describe('AcpBridge', () => {
 
     expect(extMethod).toHaveBeenCalledWith(
       SESSION_MCP_RUNTIME_REMOVE_METHOD,
-      expect.objectContaining({ sessionId: 's-1' }),
+      expect.objectContaining({ sessionId: 's-1', firstParty: true }),
     );
     expect(extMethod).toHaveBeenCalledWith('qwen/control/session/close', {
       sessionId: 's-1',
@@ -615,37 +621,49 @@ describe('AcpBridge', () => {
       bridge.handleExtMethod('craft/drainMidTurnQueue', {
         sessionId: 's-1',
       }),
-    ).resolves.toStrictEqual({ messages: [], hasQueuedPrompt: false });
+    ).resolves.toStrictEqual({ messages: [] });
   });
 
-  it('returns queued mid-turn messages once, per session', async () => {
+  it('returns queued mid-turn messages and signals human input once', async () => {
     const bridge = new AcpBridge({
       cliEntryPath: '/tmp/qwen',
       cwd: '/tmp',
     }) as unknown as TestableAcpBridge;
     bridge.knownSessionIds.add('s-1');
     bridge.knownSessionIds.add('s-2');
+    const extMethod = vi.fn().mockResolvedValue({});
+    bridge.connection = { extMethod };
     expect(bridge.queueMidTurnMessage('s-1', 'first')).toStrictEqual({
       accepted: true,
     });
     bridge.queueMidTurnMessage('s-1', 'second');
     bridge.queueMidTurnMessage('s-2', 'other');
+    const attendanceKeys = ['a'.repeat(64)];
+    await expect(
+      bridge.reportUserMessageAccepted('s-unknown', attendanceKeys),
+    ).resolves.toBe(false);
+    await expect(
+      bridge.reportUserMessageAccepted('s-1', attendanceKeys),
+    ).resolves.toBe(true);
+    expect(extMethod).toHaveBeenCalledExactlyOnceWith(
+      'qwen/control/session/user_message_accepted',
+      { sessionId: 's-1', attendanceKeys },
+    );
 
     await expect(
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-1' }),
     ).resolves.toStrictEqual({
       messages: ['first', 'second'],
-      hasQueuedPrompt: false,
     });
     await expect(
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-1' }),
-    ).resolves.toStrictEqual({ messages: [], hasQueuedPrompt: false });
+    ).resolves.toStrictEqual({ messages: [] });
     await expect(
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-2' }),
     ).resolves.toStrictEqual({
       messages: ['other'],
-      hasQueuedPrompt: false,
     });
+    expect(extMethod).toHaveBeenCalledOnce();
   });
 
   it('ignores mid-turn messages for unknown sessions', async () => {
@@ -664,7 +682,7 @@ describe('AcpBridge', () => {
       bridge.handleExtMethod('craft/drainMidTurnQueue', {
         sessionId: 's-unknown',
       }),
-    ).resolves.toStrictEqual({ messages: [], hasQueuedPrompt: false });
+    ).resolves.toStrictEqual({ messages: [] });
   });
 
   it('rejects blank mid-turn messages', () => {
@@ -703,17 +721,15 @@ describe('AcpBridge', () => {
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-1' }),
     ).resolves.toStrictEqual({
       messages: queued.slice(0, MID_TURN_DRAIN_BATCH),
-      hasQueuedPrompt: false,
     });
     await expect(
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-1' }),
     ).resolves.toStrictEqual({
       messages: queued.slice(MID_TURN_DRAIN_BATCH),
-      hasQueuedPrompt: false,
     });
     await expect(
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-1' }),
-    ).resolves.toStrictEqual({ messages: [], hasQueuedPrompt: false });
+    ).resolves.toStrictEqual({ messages: [] });
   });
 
   it('bounds the mid-turn queue by message count', async () => {
@@ -753,7 +769,6 @@ describe('AcpBridge', () => {
           }),
         ).resolves.toStrictEqual({
           messages: allQueued.slice(offset, offset + MID_TURN_DRAIN_BATCH),
-          hasQueuedPrompt: false,
         });
       }
       expect(
@@ -797,7 +812,6 @@ describe('AcpBridge', () => {
         bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-1' }),
       ).resolves.toStrictEqual({
         messages: ['x'.repeat(MID_TURN_QUEUE_MAX_CHARS)],
-        hasQueuedPrompt: false,
       });
       expect(
         stderr.mock.calls.some(
@@ -863,7 +877,7 @@ describe('AcpBridge', () => {
     // The next drain must not hand the previous turn's text to the next turn.
     await expect(
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-1' }),
-    ).resolves.toStrictEqual({ messages: [], hasQueuedPrompt: false });
+    ).resolves.toStrictEqual({ messages: [] });
     // It was surfaced to the channel (which replays it as its own turn).
     expect(bridge.takeUndrainedMidTurnMessages('s-1')).toStrictEqual([
       'leftover',
@@ -894,7 +908,7 @@ describe('AcpBridge', () => {
     // would hide a queue that was never settled.)
     await expect(
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-1' }),
-    ).resolves.toStrictEqual({ messages: [], hasQueuedPrompt: false });
+    ).resolves.toStrictEqual({ messages: [] });
     expect(bridge.takeUndrainedMidTurnMessages('s-1')).toStrictEqual([
       'queued through the failure',
     ]);
@@ -983,7 +997,7 @@ describe('AcpBridge', () => {
 
     await expect(
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-1' }),
-    ).resolves.toStrictEqual({ messages: [], hasQueuedPrompt: false });
+    ).resolves.toStrictEqual({ messages: [] });
     expect(bridge.takeUndrainedMidTurnMessages('s-1')).toStrictEqual([]);
   });
 
@@ -1031,7 +1045,6 @@ describe('AcpBridge', () => {
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-2' }),
     ).resolves.toStrictEqual({
       messages: ['kept'],
-      hasQueuedPrompt: false,
     });
   });
 
@@ -1103,37 +1116,6 @@ describe('AcpBridge', () => {
     bridge.stop();
 
     expect(bridge.takeUndrainedMidTurnMessages('s-1')).toStrictEqual([]);
-  });
-
-  it('claims Guard continuations only for a session owned by this bridge', async () => {
-    const bridge = new AcpBridge({
-      cliEntryPath: '/tmp/qwen',
-      cwd: '/tmp',
-    }) as unknown as TestableAcpBridge;
-    bridge.child = { killed: false, exitCode: null };
-    bridge.connection = {
-      extMethod: vi.fn(),
-      newSession: vi.fn().mockResolvedValue({ sessionId: 's-1' }),
-    };
-
-    await expect(bridge.newSession('/tmp')).resolves.toBe('s-1');
-    await expect(
-      bridge.handleExtMethod('craft/claimTodoStopGuardContinuation', {
-        sessionId: 's-1',
-        promptId: 'bridge-owner',
-      }),
-    ).resolves.toStrictEqual({
-      claimed: true,
-      hasQueuedPrompt: false,
-    });
-    await expect(
-      bridge.handleExtMethod('craft/claimTodoStopGuardContinuation', {
-        sessionId: 'other-session',
-      }),
-    ).resolves.toStrictEqual({
-      claimed: false,
-      hasQueuedPrompt: false,
-    });
   });
 
   it('forwards BTW through the ACP extension method for an owned session', async () => {
@@ -1219,7 +1201,7 @@ describe('AcpBridge', () => {
     await expect(result).rejects.toMatchObject({ name: 'AbortError' });
   });
 
-  it('keeps a cancelled session claimable but rejects it after discard', async () => {
+  it('keeps a cancelled session but forgets it after discard', async () => {
     const bridge = new AcpBridge({
       cliEntryPath: '/tmp/qwen',
       cwd: '/tmp',
@@ -1235,24 +1217,10 @@ describe('AcpBridge', () => {
 
     await bridge.newSession('/tmp');
     await bridge.cancelSession('s-1');
-    await expect(
-      bridge.handleExtMethod('craft/claimTodoStopGuardContinuation', {
-        sessionId: 's-1',
-      }),
-    ).resolves.toStrictEqual({
-      claimed: true,
-      hasQueuedPrompt: false,
-    });
+    expect(bridge.knownSessionIds.has('s-1')).toBe(true);
 
     await bridge.discardSession('s-1');
-    await expect(
-      bridge.handleExtMethod('craft/claimTodoStopGuardContinuation', {
-        sessionId: 's-1',
-      }),
-    ).resolves.toStrictEqual({
-      claimed: false,
-      hasQueuedPrompt: false,
-    });
+    expect(bridge.knownSessionIds.has('s-1')).toBe(false);
     expect(extMethod).toHaveBeenCalledWith('qwen/control/session/close', {
       sessionId: 's-1',
     });
@@ -1358,7 +1326,7 @@ describe('AcpBridge', () => {
     bridge.child = { killed: false, exitCode: null };
     bridge.connection = {
       extMethod: vi.fn(),
-      unstable_resumeSession: resumeSession,
+      resumeSession,
       setSessionMode,
     } as TestableAcpBridge['connection'];
     const bindingToken = {};
@@ -1397,7 +1365,7 @@ describe('AcpBridge', () => {
     bridge.child = { killed: false, exitCode: null };
     bridge.connection = {
       extMethod,
-      unstable_resumeSession: vi.fn().mockResolvedValue({}),
+      resumeSession: vi.fn().mockResolvedValue({}),
       setSessionMode: vi.fn().mockRejectedValue(modeError),
     } as TestableAcpBridge['connection'];
 
@@ -1424,7 +1392,7 @@ describe('AcpBridge', () => {
     bridge.connection = {
       extMethod: vi.fn(),
       newSession: vi.fn().mockResolvedValue({ sessionId: 'new-session' }),
-      unstable_resumeSession: vi.fn().mockResolvedValue({}),
+      resumeSession: vi.fn().mockResolvedValue({}),
       setSessionMode,
     } as TestableAcpBridge['connection'];
 
@@ -1489,6 +1457,7 @@ describe('AcpBridge', () => {
         threadId: 'launch-thread',
         userInitiated: true as const,
       };
+      const attendance = outputMode ? undefined : ['a'.repeat(64)];
       const bridge = new AcpBridge({
         cliEntryPath: '/tmp/qwen',
         cwd: '/tmp',
@@ -1526,12 +1495,19 @@ describe('AcpBridge', () => {
       });
       bridge.connection = { extMethod: vi.fn(), prompt };
       await expect(
-        bridge.prompt('s-1', 'question', { outputMode, workflowOrigin }),
+        bridge.prompt('s-1', 'question', {
+          outputMode,
+          workflowOrigin,
+          attendance,
+        }),
       ).resolves.toBe(outputMode ? 'Task result' : 'Main result');
       expect(prompt).toHaveBeenCalledWith(
         expect.objectContaining({
           _meta: {
             [CHANNEL_PROMPT_META_KEY]: true,
+            ...(attendance
+              ? { [CHANNEL_ATTENDANCE_META_KEY]: attendance }
+              : {}),
             [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: workflowOrigin,
             ...(outputMode
               ? { [CHANNEL_OUTPUT_MODE_META_KEY]: outputMode }
@@ -1814,6 +1790,31 @@ describe('AcpBridge', () => {
     });
 
     expect(textChunks).toEqual([['s-1', 'Vision bridge cancelled.']]);
+  });
+
+  it('emits discrete chat compression notices as text chunks', () => {
+    const bridge = new AcpBridge({
+      cliEntryPath: '/tmp/qwen',
+      cwd: '/tmp',
+    }) as unknown as TestableAcpBridge;
+    const textChunks: Array<[string, string]> = [];
+    bridge.on('textChunk', (sessionId, text) => {
+      textChunks.push([sessionId, text]);
+    });
+
+    bridge.handleSessionUpdate({
+      sessionId: 's-1',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Context compressed.' },
+        _meta: {
+          source: 'chat_compression',
+          qwenDiscreteMessage: true,
+        },
+      },
+    });
+
+    expect(textChunks).toEqual([['s-1', 'Context compressed.']]);
   });
 
   it('emits a completed background response separately from the active turn', () => {
@@ -2154,6 +2155,30 @@ describe('AcpBridge', () => {
     };
 
     await expect(bridge.prompt('s-1', 'question')).resolves.toBe('Model text');
+  });
+
+  it('keeps streamed text when direct ACP rejects a per-task turn at the cap', async () => {
+    const bridge = new AcpBridge({
+      cliEntryPath: '/tmp/qwen',
+      cwd: '/tmp',
+    }) as unknown as TestableAcpBridge;
+    bridge.child = { killed: false, exitCode: null };
+    bridge.connection = {
+      extMethod: vi.fn(),
+      prompt: vi.fn(async () => {
+        bridge.emit('textChunk', 's-1', 'Partial draft');
+        throw new RequestError(-32603, 'Reached the tool-call cap', {
+          code: CHANNEL_TOOL_CALL_CAP_CODE,
+        });
+      }),
+    };
+    await expect(
+      bridge.prompt('s-1', 'question', { outputMode: 'per_task' }),
+    ).rejects.toMatchObject({
+      name: 'ChannelToolCallCapError',
+      message: 'Reached the tool-call cap',
+      partialText: 'Partial draft',
+    });
   });
 
   it('clears slash-command output at response boundaries', async () => {

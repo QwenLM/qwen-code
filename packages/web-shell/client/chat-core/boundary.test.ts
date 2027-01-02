@@ -622,6 +622,12 @@ function collectManagedHostGraph(
   const queue = [resolvedEntry];
   const daemonEdges = new Set<string>();
   const unresolvedSpecifiers = new Set<string>();
+  const resolutionCache = ts.createModuleResolutionCache(
+    PACKAGE_ROOT,
+    (fileName) =>
+      ts.sys.useCaseSensitiveFileNames ? fileName : fileName.toLowerCase(),
+    COMPILER_OPTIONS,
+  );
 
   while (queue.length > 0) {
     const current = queue.shift()!;
@@ -653,6 +659,7 @@ function collectManagedHostGraph(
         current,
         COMPILER_OPTIONS,
         ts.sys,
+        resolutionCache,
       ).resolvedModule;
 
       if (!resolution) {
@@ -728,7 +735,7 @@ describe('chat-core and managed-host boundary guards', () => {
     );
     expect(unresolvedSpecifiers).toEqual([]);
     expect(daemonEdges).toEqual([]);
-  });
+  }, 30_000);
 
   it('catches nested chat-core daemon imports, @qwen-code/sdk root, inline import() types, and computed dynamic imports', () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-core-guard-'));

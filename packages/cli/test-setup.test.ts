@@ -10,7 +10,9 @@ import { homedir, tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { getUserSettingsDir } from './src/config/settings.js';
 import { getLowlightInstance } from './src/ui/utils/lowlightLoader.js';
-import { pinQwenHome, reapStaleQwenHomePins } from './test-setup.js';
+import reapStaleQwenHomePins, {
+  pinQwenHome,
+} from '../../scripts/vitest-qwen-home-pin.js';
 
 // Witness for the QWEN_HOME pin in test-setup.ts: the suite must never
 // resolve operator settings from the ambient $HOME/.qwen, where one malformed

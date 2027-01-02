@@ -33,7 +33,7 @@ public class JdbcManagedSessionSkills
     private final JdbcManagedAgentDefinitionStore definitions;
     @Autowired
     @Lazy
-    private JdbcManagedExtensionRecordStore resources;
+    private ManagedExtensionRecordReader resources;
 
     public JdbcManagedSessionSkills(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc, @Qualifier("managedAgentObjectMapper") ObjectMapper json,
             RequestDigests digests, JdbcManagedAgentDefinitionStore definitions) {

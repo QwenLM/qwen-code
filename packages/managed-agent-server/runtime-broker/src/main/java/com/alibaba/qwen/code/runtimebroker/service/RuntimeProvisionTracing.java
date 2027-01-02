@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
@@ -12,11 +13,11 @@ import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.safeStage;
-import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unwrap;
 
 /** Brackets Runtime Broker lifecycle operations with their spans. */
 final class RuntimeProvisionTracing {
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+    private volatile ManagedMetrics metrics = ManagedMetrics.NOOP;
 
     void configureTracer(ManagedTracer value, RuntimeProvisioner provisioner) {
         ManagedTracer resolved = value == null ? ManagedTracer.NOOP : value;
@@ -26,19 +27,28 @@ final class RuntimeProvisionTracing {
         }
     }
 
+    void configureMetrics(ManagedMetrics value) {
+        this.metrics = value == null ? ManagedMetrics.NOOP : value;
+    }
+
     ManagedTracer tracer() {
         return tracer;
     }
 
     <T> CompletionStage<T> trace(RuntimeBindingRecord record, RuntimeProvisionRequest request,
             Supplier<CompletionStage<T>> provision) {
+        long startedAt = System.nanoTime();
+        String rawKind = request.getProvisionerKind();
+        String provisionerKind = rawKind == null || rawKind.isBlank() ? "unknown" : rawKind;
         Executor inParent = tracer.inCurrentContext();
         ManagedTracer.SpanHandle span = bindingSpan("managed_agent.runtime.provision", record, request)
                 .startDetached();
         return run(span, inParent, provision, (ignored, error) -> {
             if (error != null) {
-                span.setError(unwrap(error).getClass().getSimpleName(), null);
+                span.recordSafeError(error);
             }
+            metrics.recordRuntimeProvision(provisionerKind, error == null ? "ok" : "error",
+                    Math.max(0L, System.nanoTime() - startedAt));
         });
     }
 
@@ -49,7 +59,7 @@ final class RuntimeProvisionTracing {
                 .startDetached();
         return run(span, inParent, work, (ignored, error) -> {
             if (error != null) {
-                span.setError(unwrap(error).getClass().getSimpleName(), null);
+                span.recordSafeError(error);
             }
         });
     }
@@ -64,7 +74,7 @@ final class RuntimeProvisionTracing {
                 .startDetached();
         return run(span, inCaller, work, (reclaimed, error) -> {
             if (error != null) {
-                span.setError(unwrap(error).getClass().getSimpleName(), null);
+                span.recordSafeError(error);
             } else {
                 span.setAttribute("managed_agent.runtime.reclaimed", Boolean.TRUE.equals(reclaimed));
             }

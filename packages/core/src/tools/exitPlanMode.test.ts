@@ -77,6 +77,12 @@ describe('ExitPlanModeTool', () => {
 
   const leaderDecides = (decision: object) => vi.fn(async () => decision);
 
+  it('supports approval for configuration and dependency changes', () => {
+    expect(tool.schema.description).toContain(
+      'including code, configuration and dependency changes',
+    );
+  });
+
   it('exposes the plan schema without the removed gate fields', () => {
     expect(tool.name).toBe('exit_plan_mode');
     expect(tool.kind).toBe('think');
@@ -251,6 +257,99 @@ describe('ExitPlanModeTool', () => {
       const approved = await invocation.execute(newSignal());
       expect(approved.error).toBeUndefined();
       expect(approvalMode).toBe(ApprovalMode.YOLO);
+    },
+  );
+
+  it('applies a valid requestedPlanExecutionMode override on current-session approval', async () => {
+    config.getPlanExecutionMode = vi.fn(() => ApprovalMode.AUTO_EDIT);
+    const invocation = tool.build({ plan: 'DAC plan' });
+    const confirmation = await invocation.getConfirmationDetails(newSignal());
+    await confirmation.onConfirm(ToolConfirmationOutcome.RestorePrevious, {
+      expectedPlanExecutionMode: ApprovalMode.AUTO_EDIT,
+      requestedPlanExecutionMode: ApprovalMode.YOLO,
+    });
+    const result = await invocation.execute(newSignal());
+    expect(result.error).toBeUndefined();
+    expect(approvalMode).toBe(ApprovalMode.YOLO);
+    expect(config.setApprovalMode).toHaveBeenCalledWith(ApprovalMode.YOLO, {
+      fromApprovedPlanExit: true,
+    });
+  });
+
+  it('rejects an invalid or plan requestedPlanExecutionMode override', async () => {
+    config.getPlanExecutionMode = vi.fn(() => ApprovalMode.AUTO_EDIT);
+    const invocation = tool.build({ plan: 'DAC plan' });
+    const confirmation = await invocation.getConfirmationDetails(newSignal());
+    await expect(
+      confirmation.onConfirm(ToolConfirmationOutcome.RestorePrevious, {
+        expectedPlanExecutionMode: ApprovalMode.AUTO_EDIT,
+        requestedPlanExecutionMode: ApprovalMode.PLAN,
+      }),
+    ).rejects.toThrow('Execution permission changed');
+    const rejected = await invocation.execute(newSignal());
+    expect(rejected.llmContent).toContain('Plan execution was not approved');
+    expect(approvalMode).toBe(ApprovalMode.PLAN);
+  });
+
+  it('hands off only the frozen plan exactly once and ends the planner turn', async () => {
+    const spawn = vi.fn(async () => ({ sessionId: 'child' }));
+    config.getPlanExecutionMode = () => ApprovalMode.AUTO_EDIT;
+    config.getSubSessionSpawner = () => spawn;
+    const params = { plan: 'Approved plan', researchSummary: 'private notes' };
+    const invocation = tool.build(params);
+    const details = await invocation.getConfirmationDetails(newSignal());
+    expect(details).toMatchObject({ canExecuteInSubSession: true });
+    await details.onConfirm(ToolConfirmationOutcome.RestorePrevious, {
+      expectedPlanExecutionMode: ApprovalMode.AUTO_EDIT,
+      planApprovalId: 'choice',
+    });
+    params.plan = 'changed';
+    const result = await invocation.execute(newSignal());
+    await invocation.execute(newSignal());
+    expect(spawn).toHaveBeenCalledExactlyOnceWith({
+      prompt: 'Approved plan',
+      completion: 'sent',
+      planApprovalId: 'choice',
+    });
+    expect(result).toMatchObject({
+      terminateTurn: true,
+      returnDisplay: {
+        type: 'plan_summary',
+        plan: 'Approved plan',
+        childSessionId: 'child',
+        planApprovalId: 'choice',
+      },
+    });
+    expect(config.savePlan).toHaveBeenCalledWith('Approved plan');
+    expect(config.setApprovalMode).not.toHaveBeenCalled();
+  });
+
+  it.each(['cancel', 'stale', 'refused'])(
+    'never implements in the planner when child execution is %s',
+    async (reason) => {
+      const spawn = vi.fn(async () => {
+        throw new Error('launch refused');
+      });
+      config.getPlanExecutionMode = () => ApprovalMode.DEFAULT;
+      config.getSubSessionSpawner = () => spawn;
+      const invocation = tool.build({ plan: 'Approved' });
+      const details = await invocation.getConfirmationDetails(newSignal());
+      await details.onConfirm(ToolConfirmationOutcome.RestorePrevious, {
+        expectedPlanExecutionMode: ApprovalMode.DEFAULT,
+        planApprovalId: 'req',
+      });
+      if (reason === 'stale') approvalModeRevision++;
+      const result = await invocation.execute(
+        reason === 'cancel' ? AbortSignal.abort() : newSignal(),
+      );
+      if (reason === 'refused') {
+        expect(result.terminateTurn).toBe(true);
+        expect(result.llmContent).toContain('launch refused');
+      } else {
+        expect(spawn).not.toHaveBeenCalled();
+      }
+      expect(result.returnDisplay).not.toHaveProperty('childSessionId');
+      expect(config.setApprovalMode).not.toHaveBeenCalled();
     },
   );
 

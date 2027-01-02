@@ -1,19 +1,33 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DaemonSessionArtifact,
+  DaemonSessionGoalStage,
   DaemonSessionTaskStatus,
+  GoalSnapshotV2,
 } from '@qwen-code/sdk/daemon';
 import {
   AlertCircleIcon,
   ArrowUpRightIcon,
   ChevronRightIcon,
   GitBranchIcon,
+  PauseIcon,
+  PlayIcon,
 } from 'lucide-react';
-import type { ACPToolCall, TodoItem } from '../../adapters/types';
+import type { ACPToolCall, Message, TodoItem } from '../../adapters/types';
 import { useI18n } from '../../i18n';
+import type { GoalControlExpectation } from '../../utils/goalControlRequest';
+import { canResumeGoal } from '../../utils/goalGate';
+import { focusIfFocusLost } from '../../utils/goalFocus';
+import { goalStatusTone } from '../GoalStatusStrip';
 import { artifactDisplayName } from '../artifacts/artifactUtils';
 import { getSubagentDetailsUnavailableReason } from '../messages/toolFormatting';
 import { formatRuntime } from '../../utils/formatRuntime';
+import {
+  matchStageArtifacts,
+  type GoalStageDetail,
+} from './goal-stages-adapter';
+import { GoalWorkflowInspector } from './GoalWorkflowInspector';
+import { useGoalResumeConfirmation } from './useGoalResumeConfirmation';
 import {
   buildSessionWorkflowProjection,
   getDefaultWorkflowTodoId,
@@ -23,6 +37,28 @@ import {
   type SessionWorkflowProjection,
 } from './session-workflow-model';
 import styles from './SessionWorkflowInspector.module.css';
+
+export interface SessionWorkflowGoalContext {
+  snapshot: GoalSnapshotV2 | null;
+  busy?: boolean;
+  readOnly?: boolean;
+  hasPendingApproval?: boolean;
+  isTurnRunning?: boolean;
+  blockedBannerAcknowledged?: boolean;
+  onPause?: () => void;
+  onResume?: (expected?: GoalControlExpectation) => void;
+  onConfirmContinue?: (stageId: string, pendingAction?: string) => void;
+  onDismissConfirmation?: (stageId: string, pendingAction?: string) => void;
+  stageDetails?: ReadonlyMap<string, GoalStageDetail>;
+  stages?: readonly DaemonSessionGoalStage[];
+  messages?: readonly Message[];
+}
+
+export interface SessionWorkflowAttentionEntry {
+  todo: TodoItem;
+  pendingAction?: string;
+  artifacts: DaemonSessionArtifact[];
+}
 
 /**
  * Activity rows shown before the list asks to be expanded. The summary beside
@@ -47,6 +83,165 @@ export interface SessionWorkflowInspectorProps {
   onOpenSubagent: (tool: ACPToolCall) => void;
   onOpenArtifact?: (artifactId: string) => void;
   canvasMode?: boolean;
+  goalContext?: SessionWorkflowGoalContext;
+}
+
+function GoalEmptyInspector({
+  goalContext,
+  goal,
+}: {
+  goalContext: SessionWorkflowGoalContext;
+  goal: NonNullable<GoalSnapshotV2['goal']>;
+}) {
+  const { t } = useI18n();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const restoreFocusAfterDismissRef = useRef(false);
+  const { requestResume, confirmDialog } = useGoalResumeConfirmation({
+    goal,
+    onResume: goalContext.onResume,
+    busy: goalContext.busy,
+    readOnly: goalContext.readOnly,
+    focusFallback: () =>
+      rootRef.current?.querySelector<HTMLElement>(
+        '[data-testid="workflow-goal-pause"], [data-testid="workflow-goal-resume"]',
+      ) ?? rootRef.current,
+  });
+  const isTurnRunning = Boolean(goalContext.isTurnRunning);
+  const canPause = Boolean(
+    !goalContext.readOnly && goal.status === 'active' && goalContext.onPause,
+  );
+  const canResume = Boolean(
+    !goalContext.readOnly &&
+      !isTurnRunning &&
+      canResumeGoal(goal) &&
+      goalContext.onResume,
+  );
+  const goalBlockedUnacknowledged = Boolean(
+    goal.status === 'blocked' &&
+      !goalContext.blockedBannerAcknowledged &&
+      !isTurnRunning,
+  );
+  const canConfirmContinue = Boolean(
+    goalContext.onConfirmContinue && !goalContext.readOnly,
+  );
+  const canDismissConfirmation = Boolean(goalContext.onDismissConfirmation);
+  useEffect(() => {
+    if (!restoreFocusAfterDismissRef.current || goalBlockedUnacknowledged) {
+      return;
+    }
+    restoreFocusAfterDismissRef.current = false;
+    focusIfFocusLost(() => {
+      (
+        rootRef.current?.querySelector<HTMLElement>(
+          '[data-testid="workflow-goal-pause"], [data-testid="workflow-goal-resume"]',
+        ) ?? rootRef.current
+      )?.focus();
+    });
+  }, [goalBlockedUnacknowledged]);
+  const handleDismissConfirmation = () => {
+    restoreFocusAfterDismissRef.current = true;
+    goalContext.onDismissConfirmation?.('', undefined);
+  };
+  return (
+    <div
+      ref={rootRef}
+      className={styles.inspector}
+      data-testid="workflow-inspector-goal-empty"
+      tabIndex={-1}
+    >
+      <section className={styles.summary}>
+        <div className={styles.goalHeader}>
+          <span
+            className={styles.goalStatusBadge}
+            data-status={
+              isTurnRunning ? 'running' : goalStatusTone(goal.status)
+            }
+            data-testid="workflow-goal-status"
+          >
+            {t(
+              isTurnRunning
+                ? 'goal.status.active'
+                : `goal.status.${goal.status}`,
+            )}
+          </span>
+          {(canPause || canResume) && (
+            <div className={styles.goalControls}>
+              {canPause && (
+                <button
+                  className={styles.goalControlButton}
+                  data-plan-interactive
+                  data-testid="workflow-goal-pause"
+                  disabled={goalContext.busy}
+                  onClick={goalContext.onPause}
+                  type="button"
+                >
+                  <PauseIcon aria-hidden="true" />
+                  {t('workflow.goal.pause')}
+                </button>
+              )}
+              {canResume && (
+                <button
+                  className={styles.goalPrimaryButton}
+                  data-plan-interactive
+                  data-testid="workflow-goal-resume"
+                  disabled={goalContext.busy}
+                  onClick={requestResume}
+                  type="button"
+                >
+                  <PlayIcon aria-hidden="true" />
+                  {t('workflow.goal.resume')}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+        <p className={styles.goalObjective} title={goal.objective}>
+          {goal.objective}
+        </p>
+        {goalBlockedUnacknowledged && (
+          <div
+            className={styles.goalBlockedNotice}
+            data-testid="workflow-goal-attention"
+          >
+            <p>{goal.lastReason || t('goal.blocked')}</p>
+            {(canDismissConfirmation || canConfirmContinue) && (
+              <div className={styles.attentionActionGroup}>
+                {canDismissConfirmation && (
+                  <button
+                    className={styles.goalControlButton}
+                    data-plan-interactive
+                    data-testid="workflow-goal-dismiss-confirmation"
+                    onClick={handleDismissConfirmation}
+                    type="button"
+                  >
+                    {t('workflow.goal.dismissConfirmation')}
+                  </button>
+                )}
+                {canConfirmContinue && (
+                  <button
+                    className={styles.confirmContinueButton}
+                    data-plan-interactive
+                    data-testid="workflow-goal-confirm-continue"
+                    disabled={goalContext.busy}
+                    onClick={() =>
+                      goalContext.onConfirmContinue?.('', goal.lastReason)
+                    }
+                    type="button"
+                  >
+                    {t('workflow.goal.confirmContinue')}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+        <p className={styles.goalEmptyHint}>
+          {t('workflow.goal.emptyNoStages')}
+        </p>
+      </section>
+      {confirmDialog}
+    </div>
+  );
 }
 
 export function SessionWorkflowInspector({
@@ -61,6 +256,7 @@ export function SessionWorkflowInspector({
   onOpenSubagent,
   onOpenArtifact,
   canvasMode = false,
+  goalContext,
 }: SessionWorkflowInspectorProps) {
   const { language, t } = useI18n();
   // Fallback only: with the app's shared projection this returns the
@@ -70,16 +266,86 @@ export function SessionWorkflowInspector({
       sharedProjection ?? buildSessionWorkflowProjection(todos, tools, tasks),
     [sharedProjection, tasks, todos, tools],
   );
-  const defaultTodoId = getDefaultWorkflowTodoId(todos, projection);
+  const goal = goalContext?.snapshot?.goal ?? null;
+  const goalComplete = goal?.status === 'complete';
+  const stageDetails = goalContext?.stageDetails;
+  const emptyViewRef = useRef<HTMLDivElement>(null);
+  const previousGoalRef = useRef(Boolean(goal));
+  useEffect(() => {
+    const hadGoal = previousGoalRef.current;
+    previousGoalRef.current = Boolean(goal);
+    if (hadGoal && !goal && todos.length === 0) {
+      focusIfFocusLost(() => emptyViewRef.current?.focus());
+    }
+  }, [goal, todos.length]);
+
+  const attentionEntries = useMemo<SessionWorkflowAttentionEntry[]>(() => {
+    if (!goalContext) {
+      return projection.attentionTodos.map((todo) => ({
+        todo,
+        pendingAction: undefined,
+        artifacts: [],
+      }));
+    }
+    const seen = new Set<string>();
+    const entries: SessionWorkflowAttentionEntry[] = [];
+    const pushEntry = (todo: TodoItem, pendingAction: string | undefined) => {
+      seen.add(todo.id);
+      const detail = stageDetails?.get(todo.id);
+      entries.push({
+        todo,
+        pendingAction,
+        artifacts: pendingAction
+          ? matchStageArtifacts(detail?.artifactIds ?? [], artifacts)
+          : [],
+      });
+    };
+    for (const todo of projection.attentionTodos) {
+      pushEntry(
+        todo,
+        !goalComplete ? stageDetails?.get(todo.id)?.pendingAction : undefined,
+      );
+    }
+    if (stageDetails && !goalComplete) {
+      for (const todo of todos) {
+        if (seen.has(todo.id)) continue;
+        const pendingAction = stageDetails.get(todo.id)?.pendingAction;
+        if (pendingAction) pushEntry(todo, pendingAction);
+      }
+    }
+    return entries;
+  }, [
+    artifacts,
+    goalComplete,
+    goalContext,
+    projection.attentionTodos,
+    stageDetails,
+    todos,
+  ]);
+
+  const pendingActionIds = useMemo(
+    () =>
+      new Set(
+        attentionEntries.filter((e) => e.pendingAction).map((e) => e.todo.id),
+      ),
+    [attentionEntries],
+  );
+
+  const defaultTodoId =
+    projection.attentionTodos[0]?.id ??
+    attentionEntries.find((e) => e.pendingAction)?.todo.id ??
+    getDefaultWorkflowTodoId(todos, projection);
+
   // Dependencies are stated as Todo ids, which are addresses, not labels. The
   // step number is what the list and the graph both show, so carry it into
   // every dependency reference.
-  const stepNumberById = useMemo(() => {
-    const numbers = new Map<string, number>();
-    todos.forEach((todo, index) => numbers.set(todo.id, index + 1));
-    return numbers;
-  }, [todos]);
+  const stepNumberById = useMemo(
+    () => new Map(todos.map((todo, index) => [todo.id, index + 1])),
+    [todos],
+  );
+
   const [showAllActivity, setShowAllActivity] = useState(false);
+
   const effectiveSelectedTodoId = projection.todosById.has(selectedTodoId ?? '')
     ? selectedTodoId
     : defaultTodoId;
@@ -96,8 +362,16 @@ export function SessionWorkflowInspector({
   };
 
   if (todos.length === 0) {
+    if (goalContext && goal) {
+      return <GoalEmptyInspector goalContext={goalContext} goal={goal} />;
+    }
     return (
-      <div className={styles.empty} data-testid="workflow-inspector-empty">
+      <div
+        ref={emptyViewRef}
+        className={styles.empty}
+        data-testid="workflow-inspector-empty"
+        tabIndex={-1}
+      >
         <GitBranchIcon aria-hidden="true" />
         <strong>{t('workflow.empty.title')}</strong>
         <p>{t('workflow.empty.copy')}</p>
@@ -111,26 +385,15 @@ export function SessionWorkflowInspector({
   const selectedTools = selectedTodo
     ? (projection.agentToolsByTodo.get(selectedTodo.id) ?? [])
     : [];
-  // blockedBy is model-authored and can repeat an id — or name the todo
-  // itself. Dedup before mapping so a repeated reference cannot emit a
-  // duplicate key or a second link, and drop self-references with the same
-  // rule the projection's dependentsByTodo builder applies, so the
-  // inspector never shows a step blocked by itself.
   const upstream = selectedTodo
     ? [...new Set(selectedTodo.blockedBy ?? [])].filter(
         (id) => id !== selectedTodo.id && projection.todosById.has(id),
       )
     : undefined;
-  // The projection already derives this for the graph's edges; recomputing it
-  // here rescanned every todo's `blockedBy` for the same answer. It also drops
-  // a todo that lists itself in `blockedBy`, which the previous filter kept as
-  // its own downstream step.
   const downstream = selectedTodo
     ? (projection.dependentsByTodo.get(selectedTodo.id) ?? [])
     : [];
 
-  // A dependency reference selects the step it names: the list of ids was
-  // read-only text, so following an edge meant finding the row by eye.
   const dependencyLink = (todoId: string) => {
     const target = projection.todosById.get(todoId);
     const number = stepNumberById.get(todoId);
@@ -153,18 +416,134 @@ export function SessionWorkflowInspector({
     );
   };
 
-  const detail = selectedTodo && selectedState && (
-    <section className={styles.detail} data-testid="workflow-step-detail">
-      <div className={styles.sectionHeading}>
-        <div>
-          <span>{t('workflow.inspector.selectedStep')}</span>
-          <h2>{selectedTodo.content}</h2>
-        </div>
-        <span className={styles.status} data-status={selectedState.status}>
-          {t(`planExecution.status.${selectedState.status}`)}
+  const selectedStageDetail = selectedTodo
+    ? stageDetails?.get(selectedTodo.id)
+    : undefined;
+  const selectedStageNarrative =
+    selectedStageDetail?.summary ||
+    selectedStageDetail?.description.trim() ||
+    undefined;
+  const selectedStageArtifacts = selectedStageDetail?.artifactIds.length
+    ? matchStageArtifacts(selectedStageDetail.artifactIds, artifacts)
+    : [];
+
+  const renderDeliverables = (items: readonly DaemonSessionArtifact[]) =>
+    items.map((artifact) => (
+      <button
+        disabled={!onOpenArtifact}
+        key={artifact.id}
+        onClick={() => onOpenArtifact?.(artifact.id)}
+        type="button"
+      >
+        <span className={styles.itemText}>
+          <strong>{artifactDisplayName(artifact)}</strong>
+          <small className={styles.metrics}>
+            <span>{artifact.kind}</span>
+            <span>{artifact.status}</span>
+          </small>
         </span>
-      </div>
-      <code className={styles.stepId}>{selectedTodo.id}</code>
+        <ArrowUpRightIcon aria-hidden="true" />
+      </button>
+    ));
+
+  const renderLinkedAgents = () => (
+    <div className={styles.linkedAgents}>
+      <h3>{t('planExecution.subagents')}</h3>
+      {selectedTools.length ? (
+        selectedTools.map((tool) => {
+          const task = projection.tasksByTool.get(tool);
+          const metrics = task
+            ? [
+                task.startTime > 0 ? formatRuntime(task.runtimeMs) : '',
+                task.stats?.toolUses === undefined
+                  ? ''
+                  : t('planExecution.toolCalls', {
+                      count: task.stats.toolUses,
+                    }),
+                task.stats?.totalTokens === undefined
+                  ? ''
+                  : t('planExecution.tokens', {
+                      count: task.stats.totalTokens.toLocaleString(),
+                    }),
+              ].filter(Boolean)
+            : [];
+          return (
+            <button
+              key={tool.callId}
+              aria-disabled={
+                !!getSubagentDetailsUnavailableReason(tool) || undefined
+              }
+              title={t(
+                getSubagentDetailsUnavailableReason(tool) ??
+                  'planExecution.openDetails',
+              )}
+              onClick={() => openSubagentDetails(tool)}
+              type="button"
+            >
+              <span className={styles.itemText}>
+                <strong>
+                  {tool.title || String(tool.args?.description ?? 'Agent')}
+                </strong>
+                {task && (
+                  <small>
+                    {task.recentActivities?.at(-1)?.description ||
+                      task.description}
+                  </small>
+                )}
+                {metrics.length > 0 && (
+                  <small className={styles.metrics}>
+                    {metrics.map((metric) => (
+                      <span key={metric}>{metric}</span>
+                    ))}
+                  </small>
+                )}
+              </span>
+              {task && (
+                <span className={styles.stateLabel} data-status={task.status}>
+                  {t(workflowTaskStatusKey(task.status))}
+                </span>
+              )}
+              <ArrowUpRightIcon aria-hidden="true" />
+            </button>
+          );
+        })
+      ) : (
+        <p>{t('planExecution.noSubagents')}</p>
+      )}
+    </div>
+  );
+
+  const renderStageDetailBody = (showLinkedAgentsWhenEmpty: boolean) => (
+    <>
+      {selectedStageNarrative && (
+        <div
+          className={styles.stageNarrative}
+          data-testid="workflow-stage-summary"
+        >
+          <h3>{t('workflow.goal.stageSummary')}</h3>
+          <p>{selectedStageNarrative}</p>
+        </div>
+      )}
+      {selectedStageDetail?.pendingAction && !goalComplete && (
+        <div
+          className={styles.stagePendingAction}
+          data-testid="workflow-stage-pending-action"
+        >
+          <strong>{t('workflow.goal.pendingAction')}</strong>
+          <p>{selectedStageDetail.pendingAction}</p>
+        </div>
+      )}
+      {selectedStageArtifacts.length > 0 && (
+        <div
+          className={styles.stageDeliverables}
+          data-testid="workflow-stage-deliverables"
+        >
+          <h3>{t('workflow.goal.stageDeliverables')}</h3>
+          <div className={styles.deliverables}>
+            {renderDeliverables(selectedStageArtifacts)}
+          </div>
+        </div>
+      )}
       <dl className={styles.dependencies}>
         <div>
           <dt>{t('workflow.dependencies.upstream')}</dt>
@@ -191,70 +570,24 @@ export function SessionWorkflowInspector({
           </dd>
         </div>
       </dl>
-      <div className={styles.linkedAgents}>
-        <h3>{t('planExecution.subagents')}</h3>
-        {selectedTools.length ? (
-          selectedTools.map((tool) => {
-            const task = projection.tasksByTool.get(tool);
-            const metrics = task
-              ? [
-                  task.startTime > 0 ? formatRuntime(task.runtimeMs) : '',
-                  task.stats?.toolUses === undefined
-                    ? ''
-                    : t('planExecution.toolCalls', {
-                        count: task.stats.toolUses,
-                      }),
-                  task.stats?.totalTokens === undefined
-                    ? ''
-                    : t('planExecution.tokens', {
-                        count: task.stats.totalTokens.toLocaleString(),
-                      }),
-                ].filter(Boolean)
-              : [];
-            return (
-              <button
-                key={tool.callId}
-                aria-disabled={
-                  !!getSubagentDetailsUnavailableReason(tool) || undefined
-                }
-                title={t(
-                  getSubagentDetailsUnavailableReason(tool) ??
-                    'planExecution.openDetails',
-                )}
-                onClick={() => openSubagentDetails(tool)}
-                type="button"
-              >
-                <span className={styles.itemText}>
-                  <strong>
-                    {tool.title || String(tool.args?.description ?? 'Agent')}
-                  </strong>
-                  {task && (
-                    <small>
-                      {task.recentActivities?.at(-1)?.description ||
-                        task.description}
-                    </small>
-                  )}
-                  {metrics.length > 0 && (
-                    <small className={styles.metrics}>
-                      {metrics.map((metric) => (
-                        <span key={metric}>{metric}</span>
-                      ))}
-                    </small>
-                  )}
-                </span>
-                {task && (
-                  <span className={styles.stateLabel} data-status={task.status}>
-                    {t(workflowTaskStatusKey(task.status))}
-                  </span>
-                )}
-                <ArrowUpRightIcon aria-hidden="true" />
-              </button>
-            );
-          })
-        ) : (
-          <p>{t('planExecution.noSubagents')}</p>
-        )}
+      {(showLinkedAgentsWhenEmpty || selectedTools.length > 0) &&
+        renderLinkedAgents()}
+    </>
+  );
+
+  const detail = selectedTodo && selectedState && (
+    <section className={styles.detail} data-testid="workflow-step-detail">
+      <div className={styles.sectionHeading}>
+        <div>
+          <span>{t('workflow.inspector.selectedStep')}</span>
+          <h2>{selectedTodo.content}</h2>
+        </div>
+        <span className={styles.status} data-status={selectedState.status}>
+          {t(`planExecution.status.${selectedState.status}`)}
+        </span>
       </div>
+      <code className={styles.stepId}>{selectedTodo.id}</code>
+      {renderStageDetailBody(true)}
     </section>
   );
 
@@ -267,6 +600,26 @@ export function SessionWorkflowInspector({
         </div>
         {detail}
       </div>
+    );
+  }
+
+  if (goalContext) {
+    return (
+      <GoalWorkflowInspector
+        todos={todos}
+        projection={projection}
+        artifacts={artifacts}
+        goalContext={goalContext}
+        attentionEntries={attentionEntries}
+        pendingActionIds={pendingActionIds}
+        effectiveSelectedTodoId={effectiveSelectedTodoId}
+        onSelectedTodoIdChange={onSelectedTodoIdChange}
+        onExpandGraph={onExpandGraph}
+        onOpenArtifact={onOpenArtifact}
+        openSubagentDetails={openSubagentDetails}
+        renderSelectedStageDetails={() => renderStageDetailBody(false)}
+        renderDeliverables={renderDeliverables}
+      />
     );
   }
 
@@ -460,23 +813,7 @@ export function SessionWorkflowInspector({
           <small>{artifacts.length}</small>
         </summary>
         <div className={styles.deliverables}>
-          {artifacts.map((artifact) => (
-            <button
-              disabled={!onOpenArtifact}
-              key={artifact.id}
-              onClick={() => onOpenArtifact?.(artifact.id)}
-              type="button"
-            >
-              <span className={styles.itemText}>
-                <strong>{artifactDisplayName(artifact)}</strong>
-                <small className={styles.metrics}>
-                  <span>{artifact.kind}</span>
-                  <span>{artifact.status}</span>
-                </small>
-              </span>
-              <ArrowUpRightIcon aria-hidden="true" />
-            </button>
-          ))}
+          {renderDeliverables(artifacts)}
           {artifacts.length === 0 && <p>{t('workflow.deliverables.none')}</p>}
         </div>
       </details>

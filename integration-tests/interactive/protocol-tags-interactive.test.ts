@@ -71,6 +71,7 @@ describe('Interactive protocol tag retry guard', () => {
 
       await rig.setup('interactive-protocol-tag-filtering-http-retry', {
         settings: {
+          ui: { enableFollowupSuggestions: false },
           memory: {
             enableManagedAutoMemory: false,
             enableManagedAutoDream: false,

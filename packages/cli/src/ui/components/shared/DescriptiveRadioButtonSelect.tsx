@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Key } from '../../hooks/useKeypress.js';
 import type React from 'react';
 import { Text, Box } from 'ink';
 import { theme } from '../../semantic-colors.js';
@@ -13,6 +14,8 @@ import type { SelectionListItem } from '../../hooks/useSelectionList.js';
 export interface DescriptiveRadioSelectItem<T> extends SelectionListItem<T> {
   title: React.ReactNode;
   description: React.ReactNode;
+  /** Optional right-aligned metadata element rendered on the same row as title. */
+  trailing?: React.ReactNode;
 }
 
 export interface DescriptiveRadioButtonSelectProps<T> {
@@ -28,12 +31,14 @@ export interface DescriptiveRadioButtonSelectProps<T> {
   isFocused?: boolean;
   /** Whether to show numbers next to items. */
   showNumbers?: boolean;
+  ignoreKey?: (key: Key) => boolean;
   /** Whether to show the scroll arrows. */
   showScrollArrows?: boolean;
   /** The maximum number of items to show at once. */
   maxItemsToShow?: number;
   /** Gap (in rows) between each item. */
   itemGap?: number;
+  highlightStyle?: 'classic' | 'palette';
 }
 
 /**
@@ -47,10 +52,12 @@ export function DescriptiveRadioButtonSelect<T>({
   onSelect,
   onHighlight,
   isFocused = true,
+  ignoreKey,
   showNumbers = false,
   showScrollArrows = false,
   maxItemsToShow = 10,
   itemGap = 0,
+  highlightStyle = 'classic',
 }: DescriptiveRadioButtonSelectProps<T>): React.JSX.Element {
   return (
     <BaseSelectionList<T, DescriptiveRadioSelectItem<T>>
@@ -60,21 +67,57 @@ export function DescriptiveRadioButtonSelect<T>({
       onHighlight={onHighlight}
       isFocused={isFocused}
       showNumbers={showNumbers}
+      ignoreKey={ignoreKey}
       showScrollArrows={showScrollArrows}
       maxItemsToShow={maxItemsToShow}
       itemGap={itemGap}
-      renderItem={(item, { titleColor }) => {
+      highlightStyle={highlightStyle}
+      renderItem={(item, { isSelected, titleColor, rowBackground }) => {
         const hasDescription =
           typeof item.description === 'string'
             ? item.description.trim().length > 0
             : item.description != null;
+        const boldSelected = highlightStyle === 'palette' && isSelected;
 
         return (
-          <Box flexDirection="column" key={item.key}>
-            <Text color={titleColor}>{item.title}</Text>
+          <Box flexDirection="column" width="100%" key={item.key}>
+            {item.trailing != null ? (
+              <Box
+                flexDirection="row"
+                justifyContent="space-between"
+                width="100%"
+              >
+                <Box flexShrink={1}>
+                  <Text
+                    color={titleColor}
+                    bold={boldSelected}
+                    backgroundColor={rowBackground}
+                    wrap="truncate-end"
+                  >
+                    {item.title}
+                  </Text>
+                </Box>
+                <Box flexShrink={0} marginLeft={2}>
+                  {item.trailing}
+                </Box>
+              </Box>
+            ) : (
+              <Text
+                color={titleColor}
+                bold={boldSelected}
+                backgroundColor={rowBackground}
+              >
+                {item.title}
+              </Text>
+            )}
             {hasDescription &&
               (typeof item.description === 'string' ? (
-                <Text color={theme.text.secondary}>{item.description}</Text>
+                <Text
+                  color={theme.text.secondary}
+                  backgroundColor={rowBackground}
+                >
+                  {item.description}
+                </Text>
               ) : (
                 item.description
               ))}

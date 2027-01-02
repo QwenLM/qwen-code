@@ -38,7 +38,7 @@ import { FRAME_INTERVAL_MS } from './constants.js';
 import * as dom from './dom.js';
 import { emptyFrame, type Frame, type FrameEvent } from './frame.js';
 import instances from './instances.js';
-import { LogUpdate } from './log-update.js';
+import { LogUpdate, type LogUpdateRenderOptions } from './log-update.js';
 import { nodeCache } from './node-cache.js';
 import { optimize } from './optimizer.js';
 import reconciler, {
@@ -57,6 +57,9 @@ import {
   StylePool,
 } from './screen.js';
 import {
+  isStreamWritable,
+  isTerminalDisconnectError,
+  safeWriteToStream,
   SYNC_OUTPUT_SUPPORTED,
   supportsExtendedKeys,
   type Terminal,
@@ -67,6 +70,7 @@ import {
   CURSOR_HOME,
   cursorMove,
   cursorPosition,
+  cursorTo,
   DISABLE_KITTY_KEYBOARD,
   DISABLE_MODIFY_OTHER_KEYS,
   ENABLE_KITTY_KEYBOARD,
@@ -134,6 +138,28 @@ function makeAltScreenParkPatch(terminalRows: number) {
     content: cursorPosition(terminalRows, 1),
   });
 }
+
+/**
+ * Move main-screen cursor using vertical relative movement (clamped to the
+ * active viewport) paired with absolute horizontal positioning (CR / CHA).
+ * Never emits relative CSI C/D so horizontal drift from CJK wide chars or
+ * IME composition cannot accumulate across frames.
+ */
+function moveMainScreenCursorAbsolute(
+  targetX: number,
+  dy: number,
+  terminalWidth: number,
+  terminalRows: number,
+): string {
+  const clampedDy = clampCursorMoveY(dy, terminalRows);
+  const col = Math.min(Math.max(targetX, 0), Math.max(0, terminalWidth - 1));
+  if (clampedDy !== 0) {
+    return (
+      '\r' + cursorMove(0, clampedDy) + (col > 0 ? cursorTo(col + 1) : '')
+    );
+  }
+  return col === 0 ? '\r' : cursorTo(col + 1);
+}
 export type Options = {
   stdout: NodeJS.WriteStream;
   stdin: NodeJS.ReadStream;
@@ -152,6 +178,7 @@ export default class Ink {
   // Ignore last render after unmounting a tree to prevent empty output before exit
   private isUnmounted = false;
   private isPaused = false;
+  private isTerminalDisconnected = false;
   private readonly container: FiberRoot;
   private rootNode: dom.DOMElement;
   private renderer: Renderer;
@@ -169,6 +196,7 @@ export default class Ink {
   private backFrame: Frame;
   private lastPoolResetTime = performance.now();
   private drainTimer: ReturnType<typeof setTimeout> | null = null;
+  private nextFrameListeners: Array<(event: FrameEvent) => void> = [];
   // Set by onComputeLayout after every commit; cleared by computeLayoutNow.
   private layoutDirty = false;
   // Re-entrancy guard for the per-frame settle loop, which commits React work
@@ -260,7 +288,8 @@ export default class Ink {
     // discard stale cells below it, and give the first frame a blank viewport.
     // Saving the cursor is necessary because DECSTBM homes it on some terminals.
     if (options.stdout.isTTY) {
-      options.stdout.write(
+      safeWriteToStream(
+        options.stdout,
         LINK_END +
           '\x1b[0m' +
           SAVE_CURSOR +
@@ -270,6 +299,7 @@ export default class Ink {
           '\r\n'.repeat(this.terminalRows) +
           CURSOR_HOME +
           SHOW_CURSOR,
+        () => this.handleTerminalDisconnect(),
       );
     }
 
@@ -484,7 +514,7 @@ export default class Ink {
       this.options.stdout.isTTY &&
       this.currentNode !== null
     ) {
-      this.options.stdout.write(
+      this.writeStdout(
         ERASE_SCREEN +
           CURSOR_HOME +
           (this.altScreenMouseTracking ? ENABLE_MOUSE_TRACKING : ''),
@@ -560,10 +590,26 @@ export default class Ink {
    * SIGINT. That path drops input in software instead — see inputLockedRef in
    * KeypressContext.
    */
+  private handleTerminalDisconnect(): void {
+    this.isTerminalDisconnected = true;
+    this.isPaused = true;
+    this.scheduleRender.cancel?.();
+    if (this.drainTimer !== null) {
+      clearTimeout(this.drainTimer);
+      this.drainTimer = null;
+    }
+  }
+
+  private writeStdout(data: string): boolean {
+    return safeWriteToStream(this.options.stdout, data, () => {
+      this.handleTerminalDisconnect();
+    });
+  }
+
   private suspendTerminalModes(): void {
     this.pause();
     this.suspendStdin();
-    this.options.stdout.write(
+    this.writeStdout(
       // Disable extended key reporting first — editors that don't speak
       // CSI-u (e.g. nano) show "Unknown sequence" for every Ctrl-<key> if
       // kitty/modifyOtherKeys stays active.
@@ -584,7 +630,7 @@ export default class Ink {
    * ctrl+<letter> until we re-assert ours.
    */
   private writeRestoredInputModes(): void {
-    this.options.stdout.write(
+    this.writeStdout(
       '\x1b[?1004h' +
         (supportsExtendedKeys()
           ? DISABLE_KITTY_KEYBOARD +
@@ -603,7 +649,7 @@ export default class Ink {
   enterAlternateScreen(): void {
     // Input-mode suspension, then the screen switch.
     this.suspendTerminalModes();
-    this.options.stdout.write(
+    this.writeStdout(
       // If already in alt screen, must exit first so that the erase below
       // clears MAIN screen scrollback (not alt buffer scrollback). iTerm2
       // shows main-screen scrollback when user scrolls up in alt mode.
@@ -636,7 +682,7 @@ export default class Ink {
     if (this.altScreenActive) {
       // Fullscreen mode: vim's rmcup dropped us to main. Clear main screen
       // scrollback first (so iTerm2 scroll-up shows nothing), then re-enter alt.
-      this.options.stdout.write(
+      this.writeStdout(
         '\x1b[2J\x1b[3J\x1b[H' +
           // clear main screen + scrollback + home
           ENTER_ALT_SCREEN +
@@ -650,7 +696,7 @@ export default class Ink {
       // Non-fullscreen: clear the temporary alt screen, then restore the main
       // screen. The alt buffer is discarded, so CSI 3J is unnecessary and
       // could be interpreted by some terminals as clearing main scrollback.
-      this.options.stdout.write(
+      this.writeStdout(
         ERASE_SCREEN +
           CURSOR_HOME +
           EXIT_ALT_SCREEN +
@@ -669,6 +715,10 @@ export default class Ink {
   }
   onRender() {
     if (this.isUnmounted || this.isPaused || this.isSettling) {
+      return;
+    }
+    if (!isStreamWritable(this.options.stdout)) {
+      this.handleTerminalDisconnect();
       return;
     }
     // Entering a render cancels any pending drain tick — this render will
@@ -730,19 +780,66 @@ export default class Ink {
     // The CSI H write is deferred until after the diff is computed so we
     // can skip it for empty diffs (no writes → physical cursor unused).
     let prevFrame = this.frontFrame;
+    // Resolve declared native-cursor target ahead of LogUpdate so steady-state
+    // main-screen typing on non-DEC-2026 terminals can start from and park
+    // directly at the input row without bouncing down to frame.cursor and back
+    // up, and so Apple_Terminal can redraw changed input rows cleanly from
+    // column 0 (in both main and alternate screen).
+    const decl = this.cursorDeclaration;
+    const rect = decl !== null ? nodeCache.get(decl.node) : undefined;
+    const maxCol = Math.max(0, terminalWidth - 1);
+    const target =
+      decl !== null && rect !== undefined
+        ? {
+            x: Math.min(Math.max(rect.x + decl.relativeX, 0), maxCol),
+            y: rect.y + decl.relativeY,
+          }
+        : null;
+    const parked = this.displayCursor;
+    const isAppleTerminal = process.env['TERM_PROGRAM'] === 'Apple_Terminal';
+
+    let fullRedrawRows: Set<number> | undefined;
+    if (isAppleTerminal && rect !== undefined && target !== null) {
+      fullRedrawRows = new Set<number>();
+      const startRow = Math.max(0, rect.y);
+      const endRow = Math.max(target.y, rect.y + Math.max(rect.height, 1) - 1);
+      for (let row = startRow; row <= endRow; row++) {
+        fullRedrawRows.add(row);
+      }
+    }
+
+    const cursorBypass =
+      !this.altScreenActive &&
+      (isAppleTerminal || !SYNC_OUTPUT_SUPPORTED) &&
+      parked !== null &&
+      target !== null
+        ? {
+            startY: parked.y,
+            end: target,
+            used: false,
+          }
+        : undefined;
+
+    const renderOptions: LogUpdateRenderOptions | undefined =
+      fullRedrawRows !== undefined || cursorBypass !== undefined
+        ? { fullRedrawRows, cursorBypass }
+        : undefined;
+
     // Main-screen preamble: if we previously parked the cursor at a
-    // declared position, the diff engine assumes it starts at
-    // prevFrame.cursor. Prepend a move back before the diff.
+    // declared position and LogUpdate did not reuse it via cursorBypass,
+    // prepend an absolute-column move back to prevFrame.cursor before the diff.
     let cursorPreamble: string | null = null;
-    if (this.displayCursor !== null && !this.altScreenActive) {
-      const pdx = this.frontFrame.cursor.x - this.displayCursor.x;
+    if (parked !== null && !this.altScreenActive) {
       const pdy = clampCursorMoveY(
-        this.frontFrame.cursor.y - this.displayCursor.y,
+        this.frontFrame.cursor.y - parked.y,
         terminalRows,
       );
-      if (pdx !== 0 || pdy !== 0) {
-        cursorPreamble = cursorMove(pdx, pdy);
-      }
+      cursorPreamble = moveMainScreenCursorAbsolute(
+        this.frontFrame.cursor.x,
+        pdy,
+        terminalWidth,
+        terminalRows,
+      );
     }
     if (this.altScreenActive) {
       prevFrame = {
@@ -751,17 +848,27 @@ export default class Ink {
       };
     }
     const tDiff = performance.now();
-    const diff = this.log.render(
-      prevFrame,
-      frame,
-      this.altScreenActive,
-      // DECSTBM needs BSU/ESU atomicity — without it the outer terminal
-      // renders the scrolled-but-not-yet-repainted intermediate state.
-      // tmux is the main case (re-emits DECSTBM with its own timing and
-      // doesn't implement DEC 2026, so SYNC_OUTPUT_SUPPORTED is false).
-      SYNC_OUTPUT_SUPPORTED,
-    );
+    const diff =
+      renderOptions !== undefined
+        ? this.log.render(
+            prevFrame,
+            frame,
+            this.altScreenActive,
+            // DECSTBM needs BSU/ESU atomicity — without it the outer terminal
+            // renders the scrolled-but-not-yet-repainted intermediate state.
+            // tmux is the main case (re-emits DECSTBM with its own timing and
+            // doesn't implement DEC 2026, so SYNC_OUTPUT_SUPPORTED is false).
+            SYNC_OUTPUT_SUPPORTED,
+            renderOptions,
+          )
+        : this.log.render(
+            prevFrame,
+            frame,
+            this.altScreenActive,
+            SYNC_OUTPUT_SUPPORTED,
+          );
     const diffMs = performance.now() - tDiff;
+    const usedCursorBypass = cursorBypass?.used === true;
     // Swap buffers
     this.backFrame = this.frontFrame;
     this.frontFrame = frame;
@@ -794,11 +901,13 @@ export default class Ink {
       (patch) =>
         patch.type === 'eraseViewport' || patch.type === 'clearTerminal',
     );
-    // Main-screen preamble: move cursor back from park position before diff.
+    // Main-screen preamble: move cursor back from park position before diff
+    // unless LogUpdate already started from the parked row via cursorBypass.
     if (
       cursorPreamble !== null &&
       hasDiff &&
       !hasTerminalReset &&
+      !usedCursorBypass &&
       !this.altScreenActive
     ) {
       optimized.unshift({ type: 'stdout' as const, content: cursorPreamble });
@@ -825,17 +934,13 @@ export default class Ink {
     // rect populated by renderNodeToOutput this frame — if the declared
     // node didn't render (stale declaration after remount, or scrolled out
     // of view), it won't be in the cache and no move is emitted.
-    const decl = this.cursorDeclaration;
-    const rect = decl !== null ? nodeCache.get(decl.node) : undefined;
-    const target =
-      decl !== null && rect !== undefined
-        ? { x: rect.x + decl.relativeX, y: rect.y + decl.relativeY }
-        : null;
-    const parked = this.displayCursor;
     const targetMoved =
       target !== null &&
       (parked === null || parked.x !== target.x || parked.y !== target.y);
-    if (hasDiff || targetMoved || (target === null && parked !== null)) {
+    if (usedCursorBypass && target !== null) {
+      // LogUpdate already parked directly at target via absolute CHA.
+      this.displayCursor = target;
+    } else if (hasDiff || targetMoved || (target === null && parked !== null)) {
       if (target !== null) {
         if (this.altScreenActive) {
           // Absolute CUP (1-indexed); replaces the default bottom-row park.
@@ -862,30 +967,37 @@ export default class Ink {
             }
           }
         } else {
-          // Main screen: move cursor from frame.cursor to target.
+          // Main screen: move cursor from frame.cursor (or previous parked
+          // row when no diff ran) to target using absolute horizontal CHA.
           const from =
             !hasDiff && parked !== null
               ? parked
               : { x: frame.cursor.x, y: frame.cursor.y };
-          const dx = target.x - from.x;
-          const dy = clampCursorMoveY(target.y - from.y, terminalRows);
-          if (dx !== 0 || dy !== 0) {
-            optimized.push({
-              type: 'stdout' as const,
-              content: cursorMove(dx, dy),
-            });
-          }
+          const dy = target.y - from.y;
+          optimized.push({
+            type: 'stdout' as const,
+            content: moveMainScreenCursorAbsolute(
+              target.x,
+              dy,
+              terminalWidth,
+              terminalRows,
+            ),
+          });
         }
         this.displayCursor = target;
       } else {
         // Declaration cleared (input blur, unmount).
         if (parked !== null && !this.altScreenActive && !hasDiff) {
-          const rdx = frame.cursor.x - parked.x;
-          const rdy = clampCursorMoveY(frame.cursor.y - parked.y, terminalRows);
-          if (rdx !== 0 || rdy !== 0) {
+          const rdy = frame.cursor.y - parked.y;
+          if (frame.cursor.x !== parked.x || rdy !== 0) {
             optimized.push({
               type: 'stdout' as const,
-              content: cursorMove(rdx, rdy),
+              content: moveMainScreenCursorAbsolute(
+                frame.cursor.x,
+                rdy,
+                terminalWidth,
+                terminalRows,
+              ),
             });
           }
         }
@@ -899,6 +1011,7 @@ export default class Ink {
       optimized,
       this.altScreenActive && !SYNC_OUTPUT_SUPPORTED,
       terminalRows,
+      () => this.handleTerminalDisconnect(),
     );
     const writeMs = performance.now() - tWrite;
 
@@ -935,7 +1048,7 @@ export default class Ink {
       cacheHits: 0,
       live: 0,
     };
-    this.options.onFrame?.({
+    const frameEvent: FrameEvent = {
       durationMs: performance.now() - renderStart,
       phases: {
         renderer: rendererMs,
@@ -951,7 +1064,24 @@ export default class Ink {
         yogaLive: yc.live,
       },
       flickers,
-    });
+    };
+    this.options.onFrame?.(frameEvent);
+    if (this.nextFrameListeners.length > 0) {
+      const listeners = this.nextFrameListeners;
+      this.nextFrameListeners = [];
+      for (const listener of listeners) {
+        try {
+          listener(frameEvent);
+        } catch {
+          // One-shot diagnostic observers must never break rendering.
+        }
+      }
+    }
+  }
+  /** Subscribe to the next completed render frame once (used for diagnostics). */
+  onceFrame(listener: (event: FrameEvent) => void): void {
+    if (this.isUnmounted) return;
+    this.nextFrameListeners.push(listener);
   }
   pause(): void {
     // Flush pending React updates and render before pausing.
@@ -1014,7 +1144,7 @@ export default class Ink {
   clearConversation(): void {
     if (!this.options.stdout.isTTY || this.isUnmounted || this.isPaused) return;
     if (this.altScreenActive) {
-      this.options.stdout.write(
+      this.writeStdout(
         LINK_END +
           '\x1b[0m' +
           EXIT_ALT_SCREEN +
@@ -1027,7 +1157,7 @@ export default class Ink {
       );
       this.resetFramesForAltScreen();
     } else {
-      this.options.stdout.write(
+      this.writeStdout(
         LINK_END +
           '\x1b[0m' +
           ERASE_SCREEN +
@@ -1107,7 +1237,7 @@ export default class Ink {
     // Pop-before-push keeps Kitty stack depth at 1 instead of accumulating
     // on each call.
     if (supportsExtendedKeys()) {
-      this.options.stdout.write(
+      this.writeStdout(
         DISABLE_KITTY_KEYBOARD +
           ENABLE_KITTY_KEYBOARD +
           ENABLE_MODIFY_OTHER_KEYS,
@@ -1116,7 +1246,7 @@ export default class Ink {
     if (!this.altScreenActive) return;
     // Mouse tracking — idempotent, safe to re-assert on every stdin gap.
     if (this.altScreenMouseTracking) {
-      this.options.stdout.write(ENABLE_MOUSE_TRACKING);
+      this.writeStdout(ENABLE_MOUSE_TRACKING);
     }
     // Alt-screen re-entry — destructive (ERASE_SCREEN). Only for callers that
     // have a strong signal the terminal actually dropped mode 1049.
@@ -1138,6 +1268,7 @@ export default class Ink {
    */
   detachForShutdown(): void {
     this.isUnmounted = true;
+    this.nextFrameListeners = [];
     // Cancel any pending throttled render so it doesn't fire between
     // cleanupTerminalModes() and process.exit() and write to main screen.
     this.scheduleRender.cancel?.();
@@ -1172,7 +1303,7 @@ export default class Ink {
     // Exit alt screen first so the subsequent ERASE clears the MAIN screen's
     // scrollback (iTerm2 shows main-screen scrollback when scrolling up in
     // alt mode). Then re-enter alt and clear the alt buffer.
-    this.options.stdout.write(
+    this.writeStdout(
       EXIT_ALT_SCREEN +
         ERASE_SCREEN +
         ERASE_SCROLLBACK +
@@ -1368,6 +1499,7 @@ export default class Ink {
       optimize(diff),
       false,
       this.options.stdout.rows || 24,
+      () => this.handleTerminalDisconnect(),
     );
 
     // Clean up terminal modes synchronously before process exit.
@@ -1379,41 +1511,64 @@ export default class Ink {
     // terminals that don't support them.
     /* eslint-disable custom-rules/no-sync-fs -- process exiting; async writes would be dropped */
     if (this.options.stdout.isTTY) {
+      let stdoutDisconnected =
+        this.isTerminalDisconnected || !isStreamWritable(this.options.stdout);
+      const writeResetSequence = (sequence: string): boolean => {
+        if (stdoutDisconnected) {
+          return false;
+        }
+        try {
+          writeSync(1, sequence);
+          return true;
+        } catch (writeError) {
+          if (isTerminalDisconnectError(writeError)) {
+            stdoutDisconnected = true;
+            this.handleTerminalDisconnect();
+            return false;
+          }
+          throw writeError;
+        }
+      };
+
       if (this.altScreenActive) {
         // <AlternateScreen>'s unmount effect won't run during signal-exit.
         // Exit alt screen FIRST so other cleanup sequences go to the main screen.
-        writeSync(1, EXIT_ALT_SCREEN);
+        writeResetSequence(EXIT_ALT_SCREEN);
       }
       // Disable mouse tracking — unconditional because altScreenActive can be
       // stale if AlternateScreen's unmount (which flips the flag) raced a
       // blocked event loop + SIGINT. No-op if tracking was never enabled.
-      writeSync(1, DISABLE_MOUSE_TRACKING);
+      writeResetSequence(DISABLE_MOUSE_TRACKING);
       // Drain stdin so in-flight mouse events don't leak to the shell
-      this.drainStdin();
+      if (!stdoutDisconnected) {
+        this.drainStdin();
+      }
       // Disable extended key reporting (both kitty and modifyOtherKeys)
-      writeSync(1, DISABLE_MODIFY_OTHER_KEYS);
-      writeSync(1, DISABLE_KITTY_KEYBOARD);
+      writeResetSequence(DISABLE_MODIFY_OTHER_KEYS);
+      writeResetSequence(DISABLE_KITTY_KEYBOARD);
       // Disable focus events (DECSET 1004)
-      writeSync(1, DFE);
+      writeResetSequence(DFE);
       // Disable bracketed paste mode
-      writeSync(1, DBP);
+      writeResetSequence(DBP);
       // Show cursor
-      writeSync(1, SHOW_CURSOR);
+      writeResetSequence(SHOW_CURSOR);
       // Clear iTerm2 progress bar
-      writeSync(1, CLEAR_ITERM2_PROGRESS);
+      writeResetSequence(CLEAR_ITERM2_PROGRESS);
       // Clear tab status (OSC 21337) so a stale dot doesn't linger
-      if (supportsTabStatus())
-        writeSync(1, wrapForMultiplexer(CLEAR_TAB_STATUS));
+      if (supportsTabStatus()) {
+        writeResetSequence(wrapForMultiplexer(CLEAR_TAB_STATUS));
+      }
       // Drop our OSC 7501 records. Never multiplexer-wrapped: the outer
       // terminal cannot tell panes apart.
       if (hasReportedProgramStatus()) {
-        writeSync(1, CLEAR_PROGRAM_STATUS);
+        writeResetSequence(CLEAR_PROGRAM_STATUS);
         markProgramStatusReported(false);
       }
     }
     /* eslint-enable custom-rules/no-sync-fs */
 
     this.isUnmounted = true;
+    this.nextFrameListeners = [];
 
     // Cancel any pending throttled renders to prevent accessing freed Yoga nodes
     this.scheduleRender.cancel?.();

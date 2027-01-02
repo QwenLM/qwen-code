@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import type {
   AgentEventEmitter,
   AgentStartEvent,
@@ -13,6 +14,7 @@ import type {
   AgentApprovalRequestEvent,
   AgentUsageEvent,
   AgentStreamTextEvent,
+  AgentTask,
   ToolCallConfirmationDetails,
   AnyDeclarativeTool,
   AnyToolInvocation,
@@ -22,6 +24,7 @@ import { TOOL_LIFECYCLE_DRAIN_MS } from '@qwen-code/qwen-code-core/telemetry/too
 import { AgentEventType } from '@qwen-code/qwen-code-core/agents/runtime/agent-events.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 import type { AgentIdentity, SessionContext, SubagentMeta } from './types.js';
 import { ROOT_AGENT_IDENTITY, deriveSubagentIdentity } from './types.js';
@@ -38,8 +41,16 @@ import {
   type PermissionPersistencePolicy,
   requestPermissionWithAbort,
   resolvePermissionOutcome,
+  stripFallbackQuestionData,
   toPermissionOptions,
 } from './permissionUtils.js';
+import {
+  createElicitationWithAbort,
+  hasStructuredQuestionsCapability,
+  type ElicitationRequester,
+  shouldUseFormElicitationForAskUser,
+  tryAskUserQuestionViaElicitation,
+} from './ask-user-elicitation.js';
 
 const debugLogger = createDebugLogger('ACP_SUBAGENT_TRACKER');
 
@@ -71,6 +82,7 @@ export class SubAgentTracker {
     }
   >();
   private readonly approvalNotified = new Set<string>();
+  private agentId?: string;
 
   constructor(
     private readonly ctx: SessionContext,
@@ -84,9 +96,21 @@ export class SubAgentTracker {
     ) => requestPermissionWithAbort(this.client, params, signal),
     private readonly permissionPersistencePolicy?: PermissionPersistencePolicy,
     private readonly parentAgent: AgentIdentity = ROOT_AGENT_IDENTITY,
+    private readonly elicitationRequester: ElicitationRequester = (
+      params,
+      signal,
+    ) => createElicitationWithAbort(this.client, params, signal),
   ) {
     this.toolCallEmitter = new ToolCallEmitter(ctx);
-    this.messageEmitter = new MessageEmitter(ctx);
+    // Subagent text is sent per-chunk (coalesce: false). Each chunk still goes
+    // through `ctx.sendUpdate` (the session ordering barrier), which keeps it
+    // ordered against tool cards but resets the parent's coalescing segment, so
+    // parent text interleaved with a streaming subagent degenerates to one frame
+    // per chunk. Coalescing subagent text behind that barrier is left as a
+    // deliberate tradeoff rather than done here.
+    this.messageEmitter = new MessageEmitter(ctx, undefined, {
+      coalesce: false,
+    });
     this.subagentMeta = {
       parentToolCallId,
       subagentType,
@@ -113,6 +137,7 @@ export class SubAgentTracker {
     const onStart = (...args: unknown[]) => {
       const event = args[0] as AgentStartEvent;
       if (abortSignal.aborted) return;
+      this.agentId = event.subagentId;
       this.subagentMeta.subagentType = event.name;
       this.subagentMeta.agent = deriveSubagentIdentity(
         event.name,
@@ -169,6 +194,15 @@ export class SubAgentTracker {
     eventEmitter.on(AgentEventType.TOOL_WAITING_APPROVAL, onApproval);
     eventEmitter.on(AgentEventType.USAGE_METADATA, onUsageMetadata);
     eventEmitter.on(AgentEventType.STREAM_TEXT, onStreamText);
+    // The calls of an agent that this agent starts, at any depth, wait on the
+    // emitter of that agent.
+    const stopNestedApprovals = this.ctx.config
+      .getBackgroundTaskRegistry()
+      .onInlineApproval((event, entry) => {
+        if (this.isAncestorOf(entry)) {
+          void onApproval(event, entry.abortController.signal);
+        }
+      });
 
     return [
       () => {
@@ -183,6 +217,7 @@ export class SubAgentTracker {
           drainTimer.unref();
         }
         eventEmitter.off(AgentEventType.TOOL_WAITING_APPROVAL, onApproval);
+        stopNestedApprovals();
         eventEmitter.off(AgentEventType.USAGE_METADATA, onUsageMetadata);
         eventEmitter.off(AgentEventType.STREAM_TEXT, onStreamText);
         // Clean up any remaining states
@@ -304,17 +339,37 @@ export class SubAgentTracker {
     };
   }
 
+  private isAncestorOf(entry: AgentTask): boolean {
+    if (this.agentId === undefined) return false;
+    const registry = this.ctx.config.getBackgroundTaskRegistry();
+    let parentId = entry.parentAgentId;
+    while (parentId && parentId !== this.agentId) {
+      parentId = registry.get(parentId)?.parentAgentId;
+    }
+    return parentId === this.agentId;
+  }
+
   /**
    * Creates a handler for tool approval request events.
    */
   private createApprovalHandler(
-    abortSignal: AbortSignal,
-  ): (...args: unknown[]) => Promise<void> {
-    return async (...args: unknown[]) => {
-      const event = args[0] as AgentApprovalRequestEvent;
+    parentSignal: AbortSignal,
+  ): (
+    event: AgentApprovalRequestEvent,
+    agentSignal?: AbortSignal,
+  ) => Promise<void> {
+    return async (event, agentSignal) => {
+      const { approvalSignal } = event;
+      const abortSignal = AbortSignal.any(
+        [parentSignal, agentSignal, approvalSignal].filter(
+          (signal) => signal !== undefined,
+        ),
+      );
+      const isObsolete = () => agentSignal?.aborted || approvalSignal?.aborted;
       if (abortSignal.aborted) return;
 
       const state = this.toolStates.get(this.toolKey(event));
+      const toolArgs = state?.args ?? event.args;
 
       // Update parent progress to indicate permission is needed
       if (!this.approvalNotified.has(event.callId) && !abortSignal.aborted) {
@@ -344,12 +399,16 @@ export class SubAgentTracker {
       } as unknown as ToolCallConfirmationDetails;
 
       const { title, titleIsMachine, locations, kind } =
-        this.toolCallEmitter.resolveToolMetadata(event.name, state?.args);
+        this.toolCallEmitter.resolveToolMetadata(event.name, toolArgs);
 
+      const structuredQuestions = hasStructuredQuestionsCapability(
+        this.ctx.clientCapabilities,
+      );
       const permissionOptions = toPermissionOptions(
         fullConfirmationDetails,
         false,
         this.permissionPersistencePolicy,
+        structuredQuestions,
       );
       const offeredPermissionOptions = permissionOptions.map((option) => ({
         ...option,
@@ -361,10 +420,13 @@ export class SubAgentTracker {
           toolCallId: event.callId,
           status: 'pending',
           title,
-          content: buildPermissionRequestContent(fullConfirmationDetails),
+          content: buildPermissionRequestContent(
+            fullConfirmationDetails,
+            structuredQuestions,
+          ),
           locations,
           kind,
-          rawInput: state?.args,
+          rawInput: toolArgs,
           // Mirror the tool name so consumers can give specific tools (e.g. the
           // Agent tool) dedicated permission UI without relying on a protocol
           // `kind` ACP can't carry. This is the second producer path (nested
@@ -379,26 +441,48 @@ export class SubAgentTracker {
       };
 
       try {
-        // Request permission from client
-        const output = await this.permissionRequester(params, abortSignal);
-        const outcome = resolvePermissionOutcome(
-          output,
-          offeredPermissionOptions,
-        );
-        // Respond to subagent with the outcome
-        await event.respond(outcome, {
-          answers:
-            'answers' in output
-              ? (output.answers as Record<string, string> | undefined)
-              : undefined,
-        });
+        const elicitationResult =
+          fullConfirmationDetails.type === 'ask_user_question' &&
+          shouldUseFormElicitationForAskUser(this.ctx.clientCapabilities)
+            ? await tryAskUserQuestionViaElicitation({
+                sessionId: this.ctx.sessionId,
+                toolCallId: event.callId,
+                details: fullConfirmationDetails,
+                signal: abortSignal,
+                requestElicitation: this.elicitationRequester,
+                logWarn: (message, error) => debugLogger.warn(message, error),
+              })
+            : undefined;
+
+        let outcome: ToolConfirmationOutcome;
+        let answers: Record<string, string> | undefined;
+        if (elicitationResult) {
+          outcome = elicitationResult.outcome;
+          answers = elicitationResult.answers;
+        } else {
+          stripFallbackQuestionData(params.toolCall, structuredQuestions);
+          if (approvalSignal || agentSignal) {
+            params._meta = {
+              [META_KEYS.childPermissionRequestId]: randomUUID(),
+            };
+          }
+          const output = await this.permissionRequester(params, abortSignal);
+          ({ outcome, answers } = resolvePermissionOutcome(
+            output,
+            offeredPermissionOptions,
+            fullConfirmationDetails,
+          ));
+        }
+        if (isObsolete()) return;
+        await event.respond(outcome, { answers });
         if (
           outcome === ToolConfirmationOutcome.Cancel &&
-          !abortSignal.aborted
+          !parentSignal.aborted
         ) {
           this.onPermissionCancel?.();
         }
       } catch (error) {
+        if (isObsolete()) return;
         // If permission request fails, cancel the tool call
         debugLogger.error(
           `Permission request failed for subagent tool ${event.name}:`,
@@ -407,7 +491,7 @@ export class SubAgentTracker {
         // Fail closed: if the client cannot answer a nested permission
         // request, stop the parent turn instead of letting later tools run
         // without the required user input.
-        if (!abortSignal.aborted) {
+        if (!parentSignal.aborted) {
           this.onPermissionCancel?.();
         }
         try {

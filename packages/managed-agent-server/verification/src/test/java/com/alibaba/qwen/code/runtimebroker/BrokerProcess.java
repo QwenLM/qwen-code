@@ -75,6 +75,9 @@ public final class BrokerProcess implements AutoCloseable {
         ProcessBuilder builder = new ProcessBuilder(
                 Path.of(System.getProperty("java.home"), "bin", "java")
                         .toString(),
+                // One refused socket per repository call; H2 would retry the
+                // connect itself and inflate the relay's refused count.
+                "-Dh2.socketConnectRetry=0",
                 "-cp", System.getProperty("java.class.path"),
                 FaultGateBroker.class.getName(), config.toString())
                 .redirectError(log.toFile());

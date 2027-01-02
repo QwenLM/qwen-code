@@ -26,13 +26,24 @@
  */
 
 import type { PermissionMode } from '../../permissions/manager/decision/index.js';
-import { isAutoMode } from '../../permissions/permission-modes/modes.js';
+import {
+  isAutoMode,
+  isYoloMode,
+} from '../../permissions/permission-modes/modes.js';
 import type { AutoClassifier } from '../../permissions/permission-modes/auto/auto-classifier.js';
+import {
+  CODE_MODE_TOOL_NAME,
+  EDIT_TOOL_NAME,
+  SHELL_TOOL_NAME,
+  WRITE_FILE_TOOL_NAME,
+} from '../../tools/tool-names.js';
 import {
   AutoModeAttachment,
   AutoModeExitAttachment,
   UltraEffortEnterAttachment,
   UltraEffortExitAttachment,
+  type AttachmentExternalContext,
+  type AttachmentToolUseContext,
 } from '../types.js';
 import type { Message } from '../../protocol/transcript/message.js';
 import { isToolResultUserMessage } from '../../protocol/transcript/message-utils.js';
@@ -50,6 +61,74 @@ export const ULTRA_EFFORT_ATTACHMENT_CONFIG = {
   /** Completed ordinary user turns between persistent UltraCode reminders. */
   TURNS_BETWEEN_MAINTENANCE: 10,
 } as const;
+
+// Only structured mode markers affect this state. The caller supplies the
+// retained transcript, including any preserved messages after compaction.
+function latestAutoMode(messages: readonly Message[] = []) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.type !== 'attachment') continue;
+    if (message.attachment.type === 'auto_mode_exit') return undefined;
+    if (message.attachment.type === 'auto_mode') return message.attachment;
+  }
+  return undefined;
+}
+
+export function getYoloBashReminderAttachments(
+  ctx: Pick<
+    AttachmentToolUseContext,
+    'config' | 'permission' | 'getSubagentPermissionMode'
+  >,
+  externalContext?: AttachmentExternalContext,
+  messages?: readonly Message[],
+): AutoModeAttachment[] {
+  const config = ctx.config;
+  if (!config?.getSessionState?.()?.leanBashGuidanceEnabled) return [];
+  const mode = ctx.getSubagentPermissionMode
+    ? ctx.getSubagentPermissionMode()
+    : (ctx.permission?.getPermissionMode() ?? config.getPermissionMode?.());
+  if (!isYoloMode(mode)) return [];
+  if (!ctx.getSubagentPermissionMode && config.isPlanMode?.()) return [];
+  if (latestAutoMode(messages)) return [];
+
+  const registry = externalContext?.toolRegistry ?? config.getToolRegistry?.();
+  const declared: AttachmentExternalContext['declaredTools'] =
+    externalContext?.declaredTools ??
+    registry?.getModelFunctionDeclarations?.(
+      externalContext?.effectiveModel ||
+        config.getActiveModel?.() ||
+        config.getModel?.(),
+    );
+  const offered = (name: string, builtinOnly = false) =>
+    declared?.some(
+      (tool) =>
+        (!builtinOnly || !tool.isMcp) &&
+        (tool.name === name || tool.aliases?.includes(name)),
+    ) ?? registry?.hasToolEnabled(name);
+  if (!offered(SHELL_TOOL_NAME)) return [];
+  if (!offered(EDIT_TOOL_NAME) && !offered(WRITE_FILE_TOOL_NAME)) return [];
+  // A script tool only replaces direct Bash guidance when the agent is
+  // actually in CodeMode and its built-in tool is visible in this request.
+  if (
+    offered(CODE_MODE_TOOL_NAME, true) &&
+    (registry?.getCodeModeExposure
+      ? registry.getCodeModeExposure()
+      : config.getCodeModeExposure?.())
+  )
+    return [];
+
+  return [
+    new AutoModeAttachment({
+      type: 'auto_mode',
+      autoModeConsentFlow: false,
+      finishExposedWork: false,
+      bashFirst: true,
+      bashFirstSteer: 'relaxed',
+      steerOnly: true,
+      bypass: true,
+    }),
+  ];
+}
 
 /**
  * Derive the persistent UltraCode enter/maintenance/exit reminder from the
@@ -128,6 +207,12 @@ export function getAutoModeAttachments(
   messages?: readonly Message[],
 ): AutoModeAttachment[] {
   if (!isAutoMode(permissionMode)) return [];
+  // A bypass steer carries no classifier instructions for ordinary Auto.
+  if (latestAutoMode(messages)?.['steerOnly'] === true) {
+    return [
+      new AutoModeAttachment({ type: 'auto_mode', reminderType: 'full' }),
+    ];
+  }
 
   const { turnCount, foundAutoModeAttachment } =
     countTurnsSinceLastAutoModeAttachment(messages);
@@ -167,11 +252,23 @@ export function getAutoModeExitAttachment(
   classifier: AutoClassifier | undefined,
   sessionId: string | undefined,
   permissionMode: PermissionMode | undefined,
+  messages?: readonly Message[],
 ): AutoModeExitAttachment[] {
   if (!classifier || sessionId === undefined) return [];
   if (!classifier.consumeNeedsExitAttachment(sessionId)) return [];
   if (isAutoMode(permissionMode)) return [];
-  return [new AutoModeExitAttachment({ type: 'auto_mode_exit' as const })];
+  const previous = latestAutoMode(messages);
+  if (!previous) return [];
+  return [
+    new AutoModeExitAttachment({
+      type: 'auto_mode_exit',
+      ...(previous['steerOnly'] === true && {
+        steerOnly: true,
+        bashFirst: previous['bashFirst'] === true,
+        finishExposedWork: previous['finishExposedWork'] === true,
+      }),
+    }),
+  ];
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

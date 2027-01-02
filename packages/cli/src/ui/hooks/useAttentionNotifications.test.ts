@@ -7,6 +7,8 @@
 
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { MessageBusType } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
+import { emitHookTerminalSequences } from '@qwen-code/qwen-code-core/hooks/hook-terminal-sequence.js';
+import type { HookExecutionResult } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { renderHook } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { StreamingState } from '../types.js';
@@ -101,6 +103,25 @@ describe('useAttentionNotifications', () => {
         },
       },
     });
+
+  it('writes hook terminal sequences while mounted', () => {
+    const config = {
+      getMessageBus: () => undefined,
+      getDisableAllHooks: () => true,
+    } as unknown as Config;
+    const terminal = { ...mockTerminal, writeTerminalSequence: vi.fn() };
+    const results = [
+      { output: { terminalSequence: '\x07' } },
+    ] as HookExecutionResult[];
+    const { unmount } = render({ config, terminal });
+
+    emitHookTerminalSequences(config, results);
+    expect(terminal.writeTerminalSequence).toHaveBeenCalledWith('\x07');
+
+    unmount();
+    emitHookTerminalSequences(config, results);
+    expect(terminal.writeTerminalSequence).toHaveBeenCalledTimes(1);
+  });
 
   it('sends the main-session owner with idle hook notifications', () => {
     const request = vi.fn().mockResolvedValue({ success: true });

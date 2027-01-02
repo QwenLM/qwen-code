@@ -1,8 +1,9 @@
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
+import type { ComposerSubmitMetadata } from '../hooks/composer-submission';
 import { workspaceLabel } from './workspace';
 
 /**
- * `/send [--workspace <name|path|id>] [--session-id <id>] <message>`.
+ * `/send [[--daemon <link>] --workspace <name|path|id>] [--session-id <id>] <message>`.
  *
  * Options come first; everything after them is the message, newlines
  * included. A value may be quoted ("…" or '…') when it holds spaces, and
@@ -10,15 +11,34 @@ import { workspaceLabel } from './workspace';
  * session; without `--workspace` it goes to the current workspace.
  */
 export type SendCommandParse =
-  | { ok: true; workspace?: string; sessionId?: string; message: string }
+  | {
+      ok: true;
+      daemon?: string;
+      workspace?: string;
+      sessionId?: string;
+      message: string;
+    }
   | {
       ok: false;
       error: 'missing-message' | 'missing-value' | 'duplicate-option';
       option?: string;
     };
 
-export const SEND_COMMAND_OPTIONS = ['--workspace', '--session-id'] as const;
+export const SEND_COMMAND_OPTIONS = [
+  '--workspace',
+  '--session-id',
+  '--daemon',
+] as const;
 type SendOption = (typeof SEND_COMMAND_OPTIONS)[number];
+
+function optionAt(args: string, pos: number) {
+  return SEND_COMMAND_OPTIONS.find(
+    (name) =>
+      args.startsWith(name, pos) &&
+      (pos + name.length === args.length ||
+        /[\s=]/.test(args[pos + name.length]!)),
+  );
+}
 
 function readValue(
   text: string,
@@ -43,12 +63,7 @@ function readSendOptions(args: string): {
   let pos = 0;
   for (;;) {
     while (pos < args.length && /\s/.test(args[pos]!)) pos += 1;
-    const option = SEND_COMMAND_OPTIONS.find(
-      (name) =>
-        args.startsWith(name, pos) &&
-        (pos + name.length === args.length ||
-          /[\s=]/.test(args[pos + name.length]!)),
-    );
+    const option = optionAt(args, pos);
     if (!option) break;
     if (values[option] !== undefined) {
       return {
@@ -64,7 +79,12 @@ function readSendOptions(args: string): {
       while (pos < args.length && /[^\S\n]/.test(args[pos]!)) pos += 1;
     }
     const read = readValue(args, pos);
-    if (!read || !read.value.trim()) {
+    const nextOption = optionAt(args, pos);
+    const localWorkspace =
+      option === '--workspace' &&
+      !values['--daemon'] &&
+      nextOption !== '--daemon';
+    if (!read || !read.value.trim() || (nextOption && !localWorkspace)) {
       return {
         values,
         pos,
@@ -77,17 +97,93 @@ function readSendOptions(args: string): {
   return { values, pos };
 }
 
-export function getSendWorkspace(args: string): string | undefined {
-  return readSendOptions(args).values['--workspace'];
+function hasManagedWorkspaceToken(args: string): boolean {
+  let pos = 0;
+  for (;;) {
+    while (pos < args.length && /\s/.test(args[pos]!)) pos += 1;
+    if (pos >= args.length) return false;
+    const option = optionAt(args, pos);
+    if (!option) return false;
+    pos += option.length;
+    if (args[pos] === '=') {
+      pos += 1;
+    } else {
+      while (pos < args.length && /[^\S\n]/.test(args[pos]!)) pos += 1;
+    }
+    if (
+      option === '--workspace' &&
+      /^['"]?\s*managed:/i.test(args.slice(pos))
+    ) {
+      return true;
+    }
+    if (optionAt(args, pos)) continue;
+    const afterWhitespace =
+      pos + (args.slice(pos).match(/^\s*/)?.[0].length ?? 0);
+    if (afterWhitespace > pos && optionAt(args, afterWhitespace)) {
+      pos = afterWhitespace;
+      continue;
+    }
+    const read = readValue(args, pos);
+    if (!read) {
+      return args[pos] === '"' || args[pos] === "'"
+        ? /managed:/i.test(args.slice(pos))
+        : false;
+    }
+    pos = read.end;
+  }
+}
+
+export function isManagedSend(args: string): boolean {
+  return hasManagedWorkspaceToken(args);
+}
+
+export function isReservedSendOptions(args: string): boolean {
+  return readSendOptions(args).error !== undefined || isManagedSend(args);
+}
+
+export function shouldRefuseManagedDraft(
+  text: string,
+  metadata: ComposerSubmitMetadata | undefined,
+  hiddenCommands: ReadonlySet<string>,
+): boolean {
+  const draft = (metadata?.draftText ?? text).trim();
+  return (
+    /^\/send(?:\s|$)/i.test(draft) &&
+    isReservedSendOptions(draft.slice('/send'.length)) &&
+    (draft !== text.trim() ||
+      text !== text.trimStart() ||
+      metadata?.codexTags !== undefined ||
+      hiddenCommands.has('send'))
+  );
+}
+
+/** Linked and Managed sends have no local workspace to complete. */
+export function getSendWorkspace(
+  args: string,
+  mode: 'submit' | 'complete' = 'submit',
+): string | undefined | null {
+  const { values, error, pos } = readSendOptions(args);
+  const pendingSessionId =
+    mode === 'complete' &&
+    error?.error === 'missing-value' &&
+    error.option === '--session-id' &&
+    pos === args.length;
+  if (values['--daemon'] || (error && !pendingSessionId) || isManagedSend(args))
+    return null;
+  return values['--workspace'];
 }
 
 export function parseSendCommand(args: string): SendCommandParse {
   const { values, pos, error } = readSendOptions(args);
   if (error) return error;
+  if (values['--daemon'] && !values['--workspace']) {
+    return { ok: false, error: 'missing-value', option: '--workspace' };
+  }
   const message = args.slice(pos).trim();
   if (!message) return { ok: false, error: 'missing-message' };
   return {
     ok: true,
+    ...(values['--daemon'] ? { daemon: values['--daemon'] } : {}),
     ...(values['--workspace'] ? { workspace: values['--workspace'] } : {}),
     ...(values['--session-id'] ? { sessionId: values['--session-id'] } : {}),
     message,
@@ -105,6 +201,7 @@ export function resolveSendWorkspace(
   workspaces: readonly DaemonWorkspaceCapability[],
   value: string,
 ): string {
+  if (/^managed:/i.test(value.trim())) return value;
   const exact = workspaces.find(
     (workspace) => workspace.cwd === value || workspace.id === value,
   );

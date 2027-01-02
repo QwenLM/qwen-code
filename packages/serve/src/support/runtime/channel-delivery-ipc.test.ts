@@ -38,6 +38,33 @@ describe('channel delivery IPC', () => {
     expect(isChannelDeliveryMessage(message)).toBe(true);
   });
 
+  it('accepts strictly increasing reply offsets inside the text', () => {
+    const combined = {
+      ...request,
+      text: 'progress\n\nreport\n\ndone',
+      replyStarts: [10, 18],
+    };
+    expect(
+      isChannelDeliveryMessage(createChannelDeliveryMessage(combined)),
+    ).toBe(true);
+    expect(
+      isChannelDeliveryMessage(
+        createChannelDeliveryMessage({
+          ...combined,
+          replyStarts: [18, 10],
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isChannelDeliveryMessage(
+        createChannelDeliveryMessage({
+          ...combined,
+          replyStarts: [10, combined.text.length],
+        }),
+      ),
+    ).toBe(false);
+  });
+
   it.each([
     null,
     {},

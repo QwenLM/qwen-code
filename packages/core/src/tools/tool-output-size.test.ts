@@ -3,12 +3,20 @@
  * Copyright 2026 Qwen
  * SPDX-License-Identifier: Apache-2.0
  */
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Part } from '@google/genai';
 import type { Config } from '../config/config.js';
 import { estimatePartChars } from '../services/compactionInputSlimming.js';
+import type { ShellResultDisplay } from '../utils/shell-result.js';
 import {
   attachToolOutputProvenance,
+  getExecShellReadKey,
+  getShellReadKey,
+  getShellStallKeys,
   getToolOutputProvenance,
   measureToolOutput,
 } from './tool-output-size.js';
@@ -124,4 +132,122 @@ it('uses the same configured image estimate as compaction', () => {
   } as unknown as Config;
   const part = { inlineData: { mimeType: 'image/png', data: 'base64' } };
   expect(measureToolOutput([part], config).estimatedTokens).toBe(800);
+});
+
+describe('getShellReadKey', () => {
+  function completedRead(directory: string): ShellResultDisplay {
+    return {
+      type: 'shell_result',
+      version: 1,
+      text: 'ready',
+      output: 'ready',
+      directory,
+      exitCode: 0,
+      signal: null,
+      pid: 7,
+      error: null,
+      outcome: 'completed',
+      notices: [],
+      truncated: false,
+      outputFiles: [],
+    };
+  }
+
+  it('asks the directory that ran the command whether it is read-only', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'shell-read-key-'));
+    const result = { returnDisplay: completedRead(dir) };
+    try {
+      execFileSync('git', ['init', '-q', dir]);
+      execFileSync('git', ['-C', dir, 'config', 'diff.external', './driver']);
+      // The ladder forces compaction and then a tool-free answer on the
+      // premise that the command had no effects, and here git diff runs the
+      // external driver. A command no local git config can reach stays eligible.
+      await expect(
+        getShellReadKey({ command: 'git diff' }, result),
+      ).resolves.toBeUndefined();
+      await expect(
+        getShellReadKey({ command: 'cat fixture.txt' }, result),
+      ).resolves.toBeDefined();
+      await expect(
+        getShellStallKeys(
+          { command: "cat fixture.json | jq -r '.writer.table'" },
+          result,
+        ),
+      ).resolves.toEqual({ shellReadKey: expect.any(String) });
+      // Unsafe jq flags or environment disclosure stay unknown, never read-only.
+      for (const unsafeJq of [
+        "cat fixture.json | jq 'env'",
+        "cat fixture.json | jq '$ENV'",
+        'jq -f filter.jq fixture.json',
+        'jq --argfile extra secret.json . fixture.json',
+        'jq \'import "mod" as m; .\' fixture.json',
+      ]) {
+        await expect(
+          getShellStallKeys({ command: unsafeJq }, result),
+        ).resolves.toEqual({ shellUnknownKey: expect.any(String) });
+      }
+      // Custom CLI + inline parser stays unknown (never read-only), writes get neither key.
+      await expect(
+        getShellStallKeys(
+          {
+            command:
+              'my-cli get-resource --id 123 2>/dev/null | python3 -c "import sys; print(sys.stdin.read())"',
+          },
+          result,
+        ),
+      ).resolves.toEqual({ shellUnknownKey: expect.any(String) });
+      await expect(
+        getShellStallKeys({ command: 'cat fixture.txt >> log' }, result),
+      ).resolves.toEqual({});
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('getExecShellReadKey', () => {
+  it('returns undefined for empty reads or oversized output', () => {
+    expect(getExecShellReadKey([], 'ready')).toBeUndefined();
+    expect(
+      getExecShellReadKey(
+        [{ callId: 'exec-1:code:1', key: 'k1' }],
+        'x'.repeat(256_001),
+      ),
+    ).toBeUndefined();
+  });
+
+  it('normalizes per-call nested callIds including prefix-overlapping IDs and separates changed outputs', () => {
+    const first = getExecShellReadKey(
+      [
+        { callId: 'exec-1:code:1', key: 'k1' },
+        { callId: 'exec-1:code:10', key: 'k2' },
+      ],
+      '{"a":"exec-1:code:1","b":"exec-1:code:10","output":"ready"}',
+    );
+    const second = getExecShellReadKey(
+      [
+        { callId: 'exec-2:code:1', key: 'k1' },
+        { callId: 'exec-2:code:10', key: 'k2' },
+      ],
+      '{"a":"exec-2:code:1","b":"exec-2:code:10","output":"ready"}',
+    );
+    const changedOutput = getExecShellReadKey(
+      [
+        { callId: 'exec-3:code:1', key: 'k1' },
+        { callId: 'exec-3:code:10', key: 'k2' },
+      ],
+      '{"a":"exec-3:code:1","b":"exec-3:code:10","output":"updated"}',
+    );
+    const changedRead = getExecShellReadKey(
+      [
+        { callId: 'exec-4:code:1', key: 'k1' },
+        { callId: 'exec-4:code:10', key: 'k3' },
+      ],
+      '{"a":"exec-4:code:1","b":"exec-4:code:10","output":"ready"}',
+    );
+    expect(first).toBeDefined();
+    expect(second).toBe(first);
+    expect(changedOutput).not.toBe(first);
+    expect(changedRead).not.toBe(first);
+  });
 });

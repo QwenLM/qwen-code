@@ -216,6 +216,13 @@ export function useSessionScheduledTasks(options: {
   const workspace = useWorkspace();
   const workspaceClientRef = useRef(workspace.client);
   workspaceClientRef.current = workspace.client;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const scopeRef = useRef({ sessionId, workspaceId });
   scopeRef.current = { sessionId, workspaceId };
   const ownerGuard = useDaemonSessionOwnerGuard();
@@ -496,6 +503,7 @@ export function useSessionScheduledTasks(options: {
               }
             },
             isCurrent,
+            isDirectDispatchCurrent: () => mountedRef.current,
             isOwnerCurrent: () => originalOwner.isCurrent(),
             onOneShotError: onError,
             isStale: () =>

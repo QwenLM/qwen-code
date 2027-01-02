@@ -1,0 +1,572 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import {
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import path from 'node:path';
+
+// Allow two 20s polls or three 15s stream heartbeats before losing confidence.
+const GATEWAY_ACK_TTL_MS = 45_000;
+const MAX_VERSION_LENGTH = 64;
+const MAX_PACKAGE_JSON_BYTES = 1024 * 1024;
+const DISALLOWED_VERSION_CHAR_RE =
+  /[\p{Cc}\p{Cf}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\u2028\u2029]/u;
+const ALLOWED_CLI_PACKAGE_NAMES = new Set([
+  '@qwen-code/qwen-code',
+  '@qwen-code/qwen-code-next',
+]);
+
+function normalizeWorkerVersion(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_VERSION_LENGTH ||
+    DISALLOWED_VERSION_CHAR_RE.test(trimmed)
+  ) {
+    return undefined;
+  }
+  const stripped = /^[vV]\d/.test(trimmed) ? trimmed.slice(1) : trimmed;
+  const lowered = stripped.toLowerCase();
+  if (lowered === 'unknown' || lowered === 'dev' || lowered === 'test') {
+    return undefined;
+  }
+  return stripped;
+}
+
+export function readCliEntryPackageVersion(
+  cliEntry: string,
+): string | undefined {
+  if (!cliEntry.trim()) return undefined;
+  let resolvedEntry = cliEntry;
+  try {
+    resolvedEntry = realpathSync(cliEntry);
+  } catch {
+    // Fall back to the provided path when realpath is unavailable.
+  }
+  const entryDir = path.dirname(resolvedEntry);
+  for (const candidate of [
+    path.join(entryDir, 'package.json'),
+    path.join(entryDir, '..', 'package.json'),
+  ]) {
+    try {
+      const stat = lstatSync(candidate, { throwIfNoEntry: false });
+      if (
+        !stat ||
+        stat.isSymbolicLink() ||
+        !stat.isFile() ||
+        stat.size > MAX_PACKAGE_JSON_BYTES
+      ) {
+        continue;
+      }
+      const parsed: unknown = JSON.parse(readFileSync(candidate, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>;
+        if (
+          typeof record['name'] !== 'string' ||
+          !ALLOWED_CLI_PACKAGE_NAMES.has(record['name'])
+        ) {
+          continue;
+        }
+        const version = normalizeWorkerVersion(record['version']);
+        if (version) return version;
+      }
+    } catch {
+      // Try next candidate.
+    }
+  }
+  return undefined;
+}
+
+type GatewayState =
+  | 'connecting'
+  | 'online'
+  | 'reconnecting'
+  | 'offline'
+  | 'unknown';
+
+interface WorkerStatus {
+  paired: boolean;
+  running: boolean;
+  enabled: boolean;
+  serverUrl?: string;
+  gatewayState?: GatewayState;
+  lastGatewayAckAt?: number;
+  allowedRoots?: string[];
+  allowShell?: boolean;
+  cliVersion?: string;
+  runningVersion?: string;
+}
+
+export class ManagedLocalPersonalWorker {
+  private readonly home: string;
+  private readonly config: string;
+  private readonly enabled: string;
+  private readonly childEnv: {
+    PATH?: string;
+    SystemRoot?: string;
+  };
+  private child?: ChildProcess;
+  private runningVersion?: string;
+  private gatewayState: GatewayState = 'offline';
+  private gatewayEventAt = 0;
+  private pairing?: ChildProcess;
+  private queue = Promise.resolve();
+  private closed = false;
+
+  constructor(
+    directory: string,
+    private readonly cliEntry: string,
+    launcherEnv: NodeJS.ProcessEnv,
+    private readonly broker?: {
+      internalUrl: string;
+      harnessToken: string;
+      isAlive: () => boolean;
+    },
+    private readonly resolveCliVersion?: () => string | undefined,
+  ) {
+    this.home = path.join(directory, 'personal-worker');
+    this.config = path.join(this.home, 'config.json');
+    this.enabled = path.join(this.home, 'enabled');
+    const envValue = (name: string): string | undefined => {
+      const key = Object.keys(launcherEnv).find(
+        (candidate) => candidate.toLowerCase() === name.toLowerCase(),
+      );
+      return key ? launcherEnv[key] : undefined;
+    };
+    this.childEnv = {
+      PATH: envValue('PATH'),
+      SystemRoot: envValue('SystemRoot'),
+    };
+  }
+
+  private serialize<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.closed)
+      return Promise.reject(new Error('Personal worker controller closed.'));
+    const result = this.queue.then(operation);
+    this.queue = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
+  }
+
+  private checkDirectory() {
+    const dir = lstatSync(this.home, { throwIfNoEntry: false });
+    if (
+      dir &&
+      (!dir.isDirectory() || (process.platform !== 'win32' && dir.mode & 0o077))
+    ) {
+      throw new Error('Invalid personal worker directory.');
+    }
+  }
+
+  private readCliVersion(): string | undefined {
+    try {
+      return normalizeWorkerVersion(this.resolveCliVersion?.());
+    } catch {
+      return undefined;
+    }
+  }
+
+  private versionFields(running: boolean): {
+    cliVersion?: string;
+    runningVersion?: string;
+  } {
+    const cliVersion = this.readCliVersion();
+    const runningVersion = running ? this.runningVersion : undefined;
+    return {
+      ...(cliVersion ? { cliVersion } : {}),
+      ...(runningVersion ? { runningVersion } : {}),
+    };
+  }
+
+  async status(): Promise<WorkerStatus> {
+    this.checkDirectory();
+    const running = !!this.child;
+    const versions = this.versionFields(running);
+    const file = lstatSync(this.config, { throwIfNoEntry: false });
+    if (this.pairing || !file)
+      return {
+        paired: false,
+        running,
+        enabled: false,
+        gatewayState: 'offline',
+        ...versions,
+      };
+    const age = Date.now() - this.gatewayEventAt;
+    if (
+      (this.gatewayState === 'online' ||
+        this.gatewayState === 'connecting' ||
+        this.gatewayState === 'reconnecting') &&
+      (age < 0 || age >= GATEWAY_ACK_TTL_MS)
+    ) {
+      this.gatewayState = 'unknown';
+    }
+    try {
+      if (
+        !file.isFile() ||
+        (process.platform !== 'win32' && file.mode & 0o077)
+      ) {
+        throw new Error();
+      }
+      const {
+        version,
+        serverUrl,
+        displayName,
+        allowedRoots,
+        allowShell,
+        nodeId,
+        deviceToken,
+      } = JSON.parse(readFileSync(this.config, 'utf8'));
+      if (
+        version !== 1 ||
+        typeof serverUrl !== 'string' ||
+        typeof displayName !== 'string' ||
+        typeof allowShell !== 'boolean' ||
+        typeof nodeId !== 'string' ||
+        !nodeId ||
+        typeof deviceToken !== 'string' ||
+        !deviceToken ||
+        !Array.isArray(allowedRoots) ||
+        !allowedRoots.length ||
+        !allowedRoots.every(
+          (root: unknown) => typeof root === 'string' && path.isAbsolute(root),
+        )
+      )
+        throw new Error();
+      return {
+        paired: true,
+        running,
+        enabled:
+          lstatSync(this.enabled, { throwIfNoEntry: false })?.isFile() ?? false,
+        gatewayState: this.gatewayState,
+        ...(this.gatewayState === 'online'
+          ? { lastGatewayAckAt: this.gatewayEventAt }
+          : {}),
+        serverUrl,
+        allowedRoots,
+        allowShell,
+        ...versions,
+      };
+    } catch {
+      throw new Error('Invalid personal worker configuration.');
+    }
+  }
+
+  private launch(args: string[], token?: string) {
+    if (this.closed) throw new Error('Personal worker controller closed.');
+    const child = spawn(
+      process.execPath,
+      [this.cliEntry, 'worker', ...args, `--config=${this.config}`],
+      {
+        cwd: this.home,
+        env: {
+          ...this.childEnv,
+          HOME: this.home,
+          USERPROFILE: this.home,
+          QWEN_HOME: this.home,
+          QWEN_MANAGED_WORKER_IPC: args[0] === 'start' ? '1' : undefined,
+        },
+        // The launcher drains the worker before forwarding termination.
+        detached: args[0] === 'start' && process.platform !== 'win32',
+        stdio:
+          args[0] === 'start'
+            ? ['ignore', 'ignore', 'ignore', 'ipc']
+            : ['pipe', 'ignore', 'ignore'],
+        windowsHide: true,
+      },
+    );
+    child.on('error', () => {
+      // Spawn failures are handled by once(); later signal errors must not crash serve.
+    });
+    child.stdin?.on('error', () => child.kill('SIGKILL'));
+    child.stdin?.end(token);
+    return child;
+  }
+
+  pair(input: {
+    serverUrl: string;
+    token: string;
+    allowedRoots: string[];
+    allowShell: boolean;
+  }): Promise<WorkerStatus> {
+    return this.serialize(async () => {
+      let existingPaired = false;
+      try {
+        existingPaired = (await this.status()).paired;
+      } catch {
+        // A damaged private configuration can be replaced by pairing again.
+      }
+      if (existingPaired || this.child) {
+        throw new Error('Disconnect the personal worker before pairing again.');
+      }
+      if (this.closed || !input.allowedRoots.length || !input.token.trim()) {
+        throw new Error('Cannot pair personal worker.');
+      }
+      mkdirSync(this.home, { recursive: true, mode: 0o700 });
+      rmSync(this.enabled, { force: true });
+      const child = this.launch(
+        [
+          'connect',
+          `--server=${input.serverUrl}`,
+          ...input.allowedRoots.map((root) => `--root=${root}`),
+          input.allowShell ? '--shell' : '--no-shell',
+          '--token-stdin',
+        ],
+        input.token,
+      );
+      this.pairing = child;
+      const timer = setTimeout(() => child.kill('SIGKILL'), 30_000);
+      try {
+        const [code] = await once(child, 'close');
+        this.pairing = undefined;
+        const result = await this.status();
+        if (this.closed || code !== 0 || !result.paired) throw new Error();
+        return result;
+      } catch {
+        rmSync(this.config, { force: true });
+        throw new Error('Personal worker pairing failed.');
+      } finally {
+        clearTimeout(timer);
+        this.pairing = undefined;
+      }
+    });
+  }
+
+  start(): Promise<WorkerStatus> {
+    return this.serialize(() => this.startWorker(false));
+  }
+
+  private async startWorker(resume: boolean): Promise<WorkerStatus> {
+    const status = await this.status();
+    if (resume && !status.enabled) return status;
+    if (!status.paired || this.closed)
+      throw new Error('Cannot start personal worker.');
+    if (!this.child) {
+      const child = this.launch(['start']);
+      this.child = child;
+      this.runningVersion = this.readCliVersion();
+      this.gatewayState = 'connecting';
+      this.gatewayEventAt = Date.now();
+      child.on('message', (message: unknown) => {
+        if (this.child !== child || !child.connected || child.killed) return;
+        if (!message || typeof message !== 'object') return;
+        const { type, event, at, clientVersion } = message as Record<
+          string,
+          unknown
+        >;
+        if (
+          type !== 'worker.gateway' ||
+          typeof at !== 'number' ||
+          !Number.isSafeInteger(at) ||
+          at > Date.now()
+        )
+          return;
+        const validEvent =
+          event === 'ack' || event === 'reconnecting' || event === 'offline';
+        if (!validEvent) return;
+        const reportedVersion = normalizeWorkerVersion(clientVersion);
+        if (reportedVersion) this.runningVersion = reportedVersion;
+        if (at < this.gatewayEventAt) return;
+        this.gatewayState = event === 'ack' ? 'online' : event;
+        this.gatewayEventAt = at;
+      });
+      child.once('disconnect', () => {
+        if (this.child === child) this.gatewayState = 'unknown';
+      });
+      child.once('close', () => {
+        if (this.child !== child) return;
+        this.child = undefined;
+        this.runningVersion = undefined;
+        this.gatewayState = 'offline';
+      });
+      try {
+        await once(child, 'spawn');
+        if (!status.enabled)
+          writeFileSync(this.enabled, '', { flag: 'wx', mode: 0o600 });
+      } catch {
+        await this.terminate();
+        throw new Error('Personal worker start failed.');
+      }
+    }
+    return this.status();
+  }
+
+  async resume(): Promise<void> {
+    try {
+      await this.serialize(() => this.startWorker(true));
+    } catch {
+      // An optional worker must never block managed-local startup.
+    }
+  }
+
+  private async terminate() {
+    const child = this.child;
+    if (!child) return;
+    const closed = new Promise<void>((resolve) =>
+      child.once('close', () => resolve()),
+    );
+    const timer = setTimeout(() => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      if (process.platform !== 'win32' && child.pid) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+          return;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ESRCH') return;
+        }
+      }
+      child.kill('SIGKILL');
+    }, 5_000);
+    try {
+      child.kill('SIGTERM');
+      await closed;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async drainAndTerminate() {
+    try {
+      await this.drainFiles();
+    } finally {
+      await this.terminate();
+    }
+  }
+
+  private async disable() {
+    try {
+      this.checkDirectory();
+      rmSync(this.enabled, { force: true });
+    } finally {
+      await this.drainAndTerminate();
+    }
+  }
+
+  stop(): Promise<WorkerStatus> {
+    return this.serialize(async () => {
+      await this.disable();
+      return this.status();
+    });
+  }
+
+  disconnect(): Promise<WorkerStatus> {
+    return this.serialize(async () => {
+      try {
+        await this.disable();
+      } finally {
+        this.checkDirectory();
+        rmSync(this.config, { force: true });
+      }
+      return this.status();
+    });
+  }
+
+  private async drainFiles() {
+    const child = this.child;
+    const broker = this.broker;
+    if (!broker || !child?.connected) return;
+    const deadline = AbortSignal.timeout(50_000);
+    const requestSignal = () =>
+      AbortSignal.any([deadline, AbortSignal.timeout(10_000)]);
+    const leases = await new Promise<unknown[]>((resolve) => {
+      const finish = (items: unknown[]) => {
+        clearTimeout(timer);
+        child.off('message', receive);
+        resolve(items);
+      };
+      const receive = (message: unknown) => {
+        if (
+          message &&
+          typeof message === 'object' &&
+          'type' in message &&
+          message.type === 'worker.files' &&
+          'leases' in message &&
+          Array.isArray(message.leases)
+        )
+          finish(message.leases);
+      };
+      const timer = setTimeout(() => finish([]), 1000);
+      child.on('message', receive);
+      child.send('worker.listFiles', (error) => {
+        if (error) finish([]);
+      });
+    });
+    if (!leases.length || !child.connected || !broker.isAlive()) return;
+    const ops = `${broker.internalUrl}/internal/managed-ops/v1`;
+    const authorization = `Bearer ${broker.harnessToken}`;
+    const status = await fetch(`${ops}/status`, {
+      headers: { Authorization: authorization },
+      redirect: 'error',
+      cache: 'no-store',
+      signal: requestSignal(),
+    });
+    await status.body?.cancel();
+    if (!status.ok) {
+      throw new Error(
+        `Personal worker capability check failed (HTTP ${status.status}).`,
+      );
+    }
+    if (status.headers.get('X-Qwen-Personal-Files-Drain') !== '1') return;
+    let failure: Error | undefined;
+    for (const lease of leases) {
+      if (!lease || typeof lease !== 'object') continue;
+      const { storageId, leaseId, runtimeInstanceId } = lease as Record<
+        string,
+        unknown
+      >;
+      if (
+        ![storageId, leaseId, runtimeInstanceId].every(
+          (id) =>
+            typeof id === 'string' && id.length <= 2048 && id.trim() !== '',
+        )
+      )
+        continue;
+      if (deadline.aborted || !child.connected || !broker.isAlive()) {
+        failure ??= new Error('Personal worker drain was interrupted.');
+        break;
+      }
+      try {
+        const response = await fetch(`${ops}/resources/drain-personal-files`, {
+          method: 'POST',
+          redirect: 'error',
+          signal: requestSignal(),
+          headers: {
+            Authorization: authorization,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ storageId, leaseId, runtimeInstanceId }),
+        });
+        if (!response.ok)
+          failure ??= new Error(
+            `Personal worker drain failed (HTTP ${response.status}).`,
+          );
+        await response.body?.cancel();
+      } catch (error) {
+        failure ??= error instanceof Error ? error : new Error(String(error));
+      }
+    }
+    if (failure) throw failure;
+  }
+
+  close(): Promise<void> {
+    if (!this.closed) {
+      this.closed = true;
+      this.pairing?.kill('SIGKILL');
+      this.queue = this.queue.then(() => this.drainAndTerminate());
+    }
+    return this.queue;
+  }
+}

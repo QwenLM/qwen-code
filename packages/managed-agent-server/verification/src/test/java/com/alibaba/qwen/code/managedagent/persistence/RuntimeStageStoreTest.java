@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.SealWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WakeStamp;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
@@ -295,10 +296,11 @@ class RuntimeStageStoreTest {
         // Reserved terminal slot ALWAYS admits terminal even above the Session hard cap!
         StageOutcome terminalAtCap = stageStore.stageBatch(new StageBatchRequest(
                 claim, TENANT, WORKSPACE, session, callId,
-                List.of(terminalEntry(callId, 3L, "man-term", "stop_requested", "cancelled", true))));
+                List.of(terminalEntry(callId, 3L, "man-term", "stop_requested", "error", true))));
         assertThat(terminalAtCap.stagedThrough()).isEqualTo(3L);
         assertThat(terminalAtCap.terminalSettled()).isTrue();
-        assertThat(executionRepo.findByExecutionCallId(callId + ":process").getExecutionStatus()).isEqualTo("cancelled");
+        // A requested stop keeps the status that the Worker wrote to the output manifest.
+        assertThat(executionRepo.findByExecutionCallId(callId + ":process").getExecutionStatus()).isEqualTo("error");
     }
 
     @Test
@@ -395,6 +397,14 @@ class RuntimeStageStoreTest {
         seedPreparedBackgroundProcess(callId);
         PullerClaim claim = stageStore.claimBindingPuller(bindingId, 1L, "broker-1", Duration.ofSeconds(30));
         long before = System.currentTimeMillis();
+        List<String> unparkEvents = new java.util.ArrayList<>();
+        stageStore.configureActionParkingMetrics(new ActionParkingMetrics() {
+            @Override
+            public void recordUnparked(String tenantId, String sessionId, String turnId,
+                    String reason, long parkedDurationMs, long unparkedAtMs) {
+                unparkEvents.add(turnId + ":" + reason + ":" + (parkedDurationMs >= 0));
+            }
+        });
         sealWriter(new WakeStamp(1, false, 0, true,
                 new ParkedTurn("prompt-parked", before + 3_600_000L, 3L)));
         jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json,"
@@ -406,6 +416,7 @@ class RuntimeStageStoreTest {
         assertThat(stageStore.stageBatch(new StageBatchRequest(claim, TENANT, WORKSPACE, session, callId,
                 List.of(terminalEntry(callId, 1L, "man-1", "exited", "success", false)))).wakeMarked())
                 .isTrue();
+        assertThat(unparkEvents).containsExactly("turn-parked:background_stage:true");
 
         assertThat(headInt("is_wake_pending")).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT wake_seal_background FROM ma_session_head WHERE session_id = ?",
@@ -493,6 +504,17 @@ class RuntimeStageStoreTest {
         }
         List<PullableRun> runs = stageStore.findPullableRuns();
         assertThat(runs).extracting(PullableRun::executionCallId).containsExactly("call-bg");
+    }
+
+    @Test
+    void everyRunOnAnExternalWorkerIsPullable() {
+        for (int i = 0; i < 300; i++) {
+            seedPreparedBackgroundProcess("call-" + i);
+        }
+        assertThat(stageStore.findPullableRuns()).hasSize(256);
+        jdbc.update("UPDATE ma_runtime_binding SET provisioner_kind = 'external-workspace'");
+        assertThat(stageStore.findPullableRuns()).extracting(PullableRun::executionCallId)
+                .hasSize(300).doesNotHaveDuplicates();
     }
 
     @Test

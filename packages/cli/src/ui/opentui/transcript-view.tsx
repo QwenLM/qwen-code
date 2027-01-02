@@ -17,6 +17,7 @@
  */
 
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -38,6 +39,7 @@ import {
   capToolCardDescription,
   hiddenLinesLabel,
   hiddenTailLinesLabel,
+  isExpandableConfirmationType,
   maxHistoryItemRows,
   pendingCardMaxRows,
   selectionProps,
@@ -61,6 +63,7 @@ import {
   type LiveThinkingItem,
   type LiveToolItem,
   type LiveArenaSessionItem,
+  type LiveWarningItem,
 } from './live-session-model.js';
 import { renderDiffBody } from './diff-render.js';
 import {
@@ -84,6 +87,12 @@ import {
   getCachedStringWidth,
   sanitizeTerminalText,
 } from '../utils/textUtils.js';
+import {
+  getSystemNoticeGroup,
+  isSameContextFileSet,
+  parseSystemNotice,
+  summarizeStartupWarning,
+} from '../utils/system-notice.js';
 import { getCompressionStatusText } from '../utils/compression-text.js';
 import { ICON } from '../constants.js';
 import { formatClockTime, formatDuration } from '../utils/formatters.js';
@@ -159,15 +168,36 @@ export interface TranscriptViewProps {
    * the session preview.
    */
   modRows?: { config: Config; sessionId: string };
+  /** Working directory for compact relative labels in system notices. */
+  workingDirectory?: string;
+  /** Execute a slash command clicked inside an interactive system notice. */
+  onRunCommand?: (command: string) => void;
+  /** Context file paths already visible in the top banner (dedupes unchanged notices). */
+  bannerContextFiles?: readonly string[];
 }
 
 /** ink HistoryItemDisplay getHistoryItemMarginTop: conversation turns and the
- * arena cards get a blank row above them, while status, tool and goal rows stay
- * flush against whatever precedes them. `user` reaches the same total in ink by
- * declaring the margin inside its own message component. `task` and `image`
- * have no ink counterpart; both follow the tool rows they render beside. */
-function itemMarginTop(kind: LiveHistoryItem['kind']): number {
-  switch (kind) {
+ * arena cards get a blank row above them; distinct system notice categories
+ * also separate with one blank row so status events never glue into a wall. */
+function itemMarginTop(
+  item: LiveHistoryItem,
+  previousItem?: LiveHistoryItem,
+): number {
+  if (item.kind === 'info') {
+    if (!previousItem) return 0;
+    const group = getSystemNoticeGroup(item.text);
+    if (previousItem.kind === 'info') {
+      return getSystemNoticeGroup(previousItem.text) !== group ? 1 : 0;
+    }
+    if (previousItem.kind === 'warning') {
+      return group === 'update' ? 0 : 1;
+    }
+    if (previousItem.kind === 'user') {
+      return 0;
+    }
+    return 1;
+  }
+  switch (item.kind) {
     case 'user':
     case 'assistant':
     case 'thinking':
@@ -496,11 +526,19 @@ function useTranscriptWindow(
       const entered = enteredRef.current;
       let revised = false;
       let owed = 0;
+      const currentItems = itemsRef.current;
+      const indexByKey = new Map<string, number>();
+      for (let i = 0; i < currentItems.length; i++) {
+        indexByKey.set(itemKey(currentItems[i]!), i);
+      }
       for (const { item, node } of nodesRef.current.values()) {
         const laidOut = laidOutRows(node);
         if (laidOut === undefined) continue;
         const key = itemKey(item);
-        const rows = Math.round(laidOut) + itemMarginTop(item.kind);
+        const itemIndex = indexByKey.get(key) ?? -1;
+        const prevItem =
+          itemIndex > 0 ? currentItems[itemIndex - 1] : undefined;
+        const rows = Math.round(laidOut) + itemMarginTop(item, prevItem);
         // Consumed on every measurement, not only the first: a height recorded
         // before the item left the window can go stale while it is unmounted (a
         // resize, or ctrl+O flipping every card at once), so what says the
@@ -566,10 +604,13 @@ function useTranscriptWindow(
     };
   }, [renderer, trackThinkingVisibility, screenReader]);
 
-  const thoughtVisibility: ThoughtVisibility = {
-    visible: visibleThoughts,
-    register: registerThought,
-  };
+  const thoughtVisibility = useMemo<ThoughtVisibility>(
+    () => ({
+      visible: visibleThoughts,
+      register: registerThought,
+    }),
+    [visibleThoughts, registerThought],
+  );
   return { rootRef, nodesRef, win, thoughtVisibility };
 }
 
@@ -667,6 +708,9 @@ export function OpenTuiTranscriptView({
   focusedShellCallId,
   initialAnchor = 'bottom',
   modRows,
+  workingDirectory,
+  onRunCommand,
+  bannerContextFiles,
 }: TranscriptViewProps) {
   const visibleItems = useMemo(
     () =>
@@ -693,13 +737,16 @@ export function OpenTuiTranscriptView({
     ],
   );
   const maxRows = maxHistoryItemRows(availableTerminalHeight);
-  const awaitingItem = visibleItems.findLast(
-    (item) =>
-      item.kind === 'tool' &&
-      item.confirm === 'pending' &&
-      !item.done &&
-      item.id === awaitingCallId,
-  );
+  const awaitingItem =
+    awaitingCallId === undefined
+      ? undefined
+      : visibleItems.findLast(
+          (item) =>
+            item.kind === 'tool' &&
+            item.confirm === 'pending' &&
+            !item.done &&
+            item.id === awaitingCallId,
+        );
   const helpText = t(
     'Shift+Up/Down or PageUp/Down to read history; Ctrl+Home/End for first/latest.',
   );
@@ -731,14 +778,17 @@ export function OpenTuiTranscriptView({
       }}
     >
       <box height={win.topPad} flexShrink={0} />
-      {visibleItems.slice(win.start, win.end).map((item) => {
+      {visibleItems.slice(win.start, win.end).map((item, sliceIdx) => {
         const key = itemKey(item);
+        const globalIdx = win.start + sliceIdx;
+        const prevItem =
+          globalIdx > 0 ? visibleItems[globalIdx - 1] : undefined;
         return (
           <box
             key={key}
             id={screenReader ? `screen-reader-item-${key}` : undefined}
             flexDirection="column"
-            marginTop={itemMarginTop(item.kind)}
+            marginTop={itemMarginTop(item, prevItem)}
             ref={(el) => {
               if (el) {
                 nodesRef.current.set(key, { item, node: el as Renderable });
@@ -751,7 +801,7 @@ export function OpenTuiTranscriptView({
               fallback={renderNothing}
               onError={(error, info) => logItemFailure(error, item, info)}
             >
-              <TranscriptItem
+              <MemoTranscriptItem
                 item={item}
                 maxRows={maxRows}
                 terminalHeight={availableTerminalHeight}
@@ -764,6 +814,10 @@ export function OpenTuiTranscriptView({
                 mouseTracking={mouseTracking}
                 awaitingApproval={item === awaitingItem}
                 modRows={modRows}
+                screenReader={screenReader}
+                workingDirectory={workingDirectory}
+                onRunCommand={onRunCommand}
+                bannerContextFiles={bannerContextFiles}
                 shellFocus={
                   item.kind === 'tool' &&
                   !item.done &&
@@ -795,6 +849,8 @@ export function OpenTuiTranscriptView({
   );
 }
 
+const MemoTranscriptItem = memo(TranscriptItem);
+
 function TranscriptItem({
   item,
   maxRows,
@@ -809,6 +865,10 @@ function TranscriptItem({
   awaitingApproval,
   shellFocus,
   modRows,
+  screenReader,
+  workingDirectory,
+  onRunCommand,
+  bannerContextFiles,
 }: {
   item: LiveHistoryItem;
   maxRows: number;
@@ -823,6 +883,10 @@ function TranscriptItem({
   awaitingApproval: boolean;
   shellFocus?: 'available' | 'focused';
   modRows?: TranscriptViewProps['modRows'];
+  screenReader?: boolean;
+  workingDirectory?: string;
+  onRunCommand?: (command: string) => void;
+  bannerContextFiles?: readonly string[];
 }) {
   switch (item.kind) {
     case 'user':
@@ -874,39 +938,15 @@ function TranscriptItem({
     case 'compaction':
       return <CompactionRow compression={item.compression} />;
     case 'info':
-      if (item.presentation === 'subscription-success') {
-        return (
-          <box flexDirection="column">
-            {item.text.split('\n').map((line, index) =>
-              index < 2 ? (
-                <box key={index} flexDirection="row">
-                  <text fg={C.green} flexShrink={0}>
-                    {'✓ '}
-                  </text>
-                  <text fg={C.text} {...selectionProps()}>
-                    {sanitizeTerminalText(line.slice(2))}
-                  </text>
-                </box>
-              ) : (
-                <box key={index} paddingLeft={2}>
-                  <text fg={C.dim} {...selectionProps()}>
-                    {sanitizeTerminalText(line.trimStart())}
-                  </text>
-                </box>
-              ),
-            )}
-          </box>
-        );
-      }
       return (
-        <box flexDirection="row">
-          {/* A wrapped message would otherwise shrink the prefix and drop its
-              trailing space. */}
-          <text fg={C.dim} flexShrink={0}>{`${ICON.CIRCLE_FILLED} `}</text>
-          <text fg={C.dim} {...selectionProps()}>
-            {sanitizeTerminalText(item.text)}
-          </text>
-        </box>
+        <InfoRow
+          text={item.text}
+          presentation={item.presentation}
+          screenReader={screenReader}
+          workingDirectory={workingDirectory}
+          onRunCommand={onRunCommand}
+          bannerContextFiles={bannerContextFiles}
+        />
       );
     case 'error':
       return (
@@ -922,12 +962,11 @@ function TranscriptItem({
       );
     case 'warning':
       return (
-        <box flexDirection="row">
-          <text fg={C.yellow} flexShrink={0}>{`${ICON.TRIANGLE} `}</text>
-          <text fg={C.yellow} {...selectionProps()}>
-            {sanitizeTerminalText(item.text)}
-          </text>
-        </box>
+        <WarningRow
+          text={item.text}
+          presentation={item.presentation}
+          screenReader={screenReader}
+        />
       );
     case 'retry':
       return (
@@ -962,16 +1001,26 @@ function TranscriptItem({
 
 function UserRow({ text }: { text: string }) {
   const meta = userMessageMeta();
+  const userBarBg = C.text === '' ? undefined : C.bg ? '#F1F1F4' : '#222226';
   return (
-    <box flexDirection="row" backgroundColor={C.surface}>
-      {/* A trailing space in the glyph's own text node is squeezed out as soon
-          as the sibling needs the full width, so the gap is structural. */}
-      <box width={STATUS_INDICATOR_WIDTH}>
-        <text fg={meta.color}>{meta.glyph}</text>
+    <box flexDirection="column" marginBottom={1}>
+      <box
+        flexDirection="row"
+        paddingLeft={1}
+        paddingRight={1}
+        backgroundColor={userBarBg}
+      >
+        {/* A trailing space in the glyph's own text node is squeezed out as soon
+            as the sibling needs the full width, so the gap is structural. */}
+        <box width={STATUS_INDICATOR_WIDTH} flexShrink={0}>
+          <text fg={meta.color}>{meta.glyph}</text>
+        </box>
+        <box flexGrow={1} flexShrink={1}>
+          <text fg={C.text} {...selectionProps()}>
+            {sanitizeTerminalText(text)}
+          </text>
+        </box>
       </box>
-      <text fg={C.text} {...selectionProps()}>
-        {sanitizeTerminalText(text)}
-      </text>
     </box>
   );
 }
@@ -1015,13 +1064,16 @@ function AssistantRow({
   // reuse the unstamped one's and keep the flexGrow it was given (Decision 11).
   const row = (
     <box key="bare" flexDirection="row">
-      <box width={STATUS_INDICATOR_WIDTH}>
-        <text fg={meta.color}>{meta.glyph}</text>
-      </box>
+      {meta.glyph ? (
+        <box width={STATUS_INDICATOR_WIDTH}>
+          <text fg={meta.color}>{meta.glyph}</text>
+        </box>
+      ) : null}
       <box flexGrow={1}>
         <markdown
           content={content}
           syntaxStyle={SYNTAX}
+          fg={C.markdownFg}
           streaming={streaming}
         />
       </box>
@@ -1032,6 +1084,428 @@ function AssistantRow({
     <box key="stamped" flexDirection="column">
       <text fg={C.dim}>{formatClockTime(timestamp)}</text>
       {row}
+    </box>
+  );
+}
+
+function InfoRow({
+  text,
+  presentation,
+  screenReader,
+  workingDirectory,
+  onRunCommand,
+  bannerContextFiles,
+}: {
+  text: string;
+  presentation?: string;
+  screenReader?: boolean;
+  workingDirectory?: string;
+  onRunCommand?: (command: string) => void;
+  bannerContextFiles?: readonly string[];
+}) {
+  const [dismissed, setDismissed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [contextHovered, setContextHovered] = useState(false);
+  const [actionHovered, setActionHovered] = useState(false);
+  const [dismissHovered, setDismissHovered] = useState(false);
+
+  if (dismissed) return null;
+
+  if (presentation === 'subscription-success') {
+    return (
+      <box flexDirection="column">
+        {text.split('\n').map((line, index) =>
+          index < 2 ? (
+            <box key={index} flexDirection="row">
+              <text fg={C.green} flexShrink={0}>
+                {'✓ '}
+              </text>
+              <text fg={C.text} {...selectionProps()}>
+                {sanitizeTerminalText(line.slice(2))}
+              </text>
+            </box>
+          ) : (
+            <box key={index} paddingLeft={2}>
+              <text fg={C.dim} {...selectionProps()}>
+                {sanitizeTerminalText(line.trimStart())}
+              </text>
+            </box>
+          ),
+        )}
+      </box>
+    );
+  }
+
+  if (screenReader) {
+    return (
+      <box>
+        <text fg={C.secondary ?? C.dim} {...selectionProps()}>
+          {sanitizeTerminalText(text)}
+        </text>
+      </box>
+    );
+  }
+
+  const parsed = parseSystemNotice(text, workingDirectory);
+
+  if (parsed.kind === 'context-files') {
+    if (
+      bannerContextFiles &&
+      isSameContextFileSet(parsed.files, bannerContextFiles)
+    ) {
+      return null;
+    }
+    const summary = parsed.shortLabels.join(' · ');
+    return (
+      <box flexDirection="column">
+        <box
+          flexDirection="row"
+          backgroundColor={contextHovered ? C.hover : undefined}
+          onMouseOver={() => setContextHovered(true)}
+          onMouseOut={() => setContextHovered(false)}
+          onMouseUp={() => setExpanded((v) => !v)}
+        >
+          <box width={8} flexShrink={0}>
+            <text fg={C.dim}>context</text>
+          </box>
+          <box flexShrink={1}>
+            <text
+              fg={contextHovered ? C.text : (C.secondary ?? C.dim)}
+              wrapMode="none"
+              {...selectionProps()}
+            >
+              {sanitizeTerminalText(summary)}
+            </text>
+          </box>
+          <text fg={contextHovered ? C.accent : C.dim} flexShrink={0}>
+            {expanded ? '  ▾' : '  ▸'}
+          </text>
+        </box>
+        {expanded &&
+          parsed.files.map((filePath) => (
+            <box key={filePath} paddingLeft={8}>
+              <text fg={C.dim} {...selectionProps()}>
+                {sanitizeTerminalText(filePath)}
+              </text>
+            </box>
+          ))}
+      </box>
+    );
+  }
+
+  if (parsed.kind === 'model-switch') {
+    const detailRows: Array<{ label: string; value: string }> = [];
+    if (parsed.baseUrl) {
+      detailRows.push({ label: 'Base URL', value: parsed.baseUrl });
+    }
+    if (parsed.apiKey) {
+      detailRows.push({ label: 'API key', value: parsed.apiKey });
+    }
+    const hasDetails = detailRows.length > 0;
+    const providerMeta = [
+      parsed.authType,
+      parsed.provider ? `(${parsed.provider})` : undefined,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const runtimeLabel = parsed.isRuntime ? 'runtime ' : '';
+
+    return (
+      <box flexDirection="column">
+        <box
+          flexDirection="row"
+          backgroundColor={hasDetails && contextHovered ? C.hover : undefined}
+          onMouseOver={hasDetails ? () => setContextHovered(true) : undefined}
+          onMouseOut={hasDetails ? () => setContextHovered(false) : undefined}
+          onMouseUp={hasDetails ? () => setExpanded((v) => !v) : undefined}
+        >
+          <box width={8} flexShrink={0}>
+            <text fg={C.dim}>model</text>
+          </box>
+          <box flexShrink={1} flexDirection="row">
+            <text fg={C.secondary ?? C.dim} wrapMode="none">
+              {`Switched to ${runtimeLabel}`}
+            </text>
+            <text fg={C.text} wrapMode="none" {...selectionProps()}>
+              {sanitizeTerminalText(parsed.model)}
+            </text>
+            {parsed.scopeSuffix ? (
+              <text fg={C.dim} wrapMode="none">
+                {` ${sanitizeTerminalText(parsed.scopeSuffix)}`}
+              </text>
+            ) : null}
+            {providerMeta ? (
+              <text fg={C.dim} wrapMode="none">
+                {` · ${sanitizeTerminalText(providerMeta)}`}
+              </text>
+            ) : null}
+          </box>
+          {hasDetails ? (
+            <text fg={contextHovered ? C.accent : C.dim} flexShrink={0}>
+              {expanded ? '   ▾' : '   ▸'}
+            </text>
+          ) : null}
+        </box>
+        {expanded &&
+          detailRows.map((row) => (
+            <box key={row.label} paddingLeft={8} flexDirection="row">
+              <box width={10} flexShrink={0}>
+                <text fg={C.dim}>{row.label}</text>
+              </box>
+              <box flexShrink={1}>
+                <text
+                  fg={C.secondary ?? C.dim}
+                  wrapMode="none"
+                  {...selectionProps()}
+                >
+                  {sanitizeTerminalText(row.value)}
+                </text>
+              </box>
+            </box>
+          ))}
+      </box>
+    );
+  }
+
+  if (parsed.kind === 'app-update') {
+    const summaryText = parsed.actionHint
+      ? `${parsed.summary} (${parsed.actionHint})`
+      : parsed.summary;
+    return (
+      <box flexDirection="row">
+        <box width={8} flexShrink={0}>
+          <text fg={C.yellow}>update</text>
+        </box>
+        <box flexShrink={1}>
+          <text fg={C.secondary ?? C.dim} wrapMode="none" {...selectionProps()}>
+            {sanitizeTerminalText(summaryText)}
+          </text>
+        </box>
+        {parsed.command ? (
+          <>
+            <text flexShrink={0}>{'   '}</text>
+            <box
+              flexShrink={0}
+              backgroundColor={actionHovered ? C.hover : undefined}
+              onMouseOver={() => setActionHovered(true)}
+              onMouseOut={() => setActionHovered(false)}
+              onMouseUp={() => onRunCommand?.(parsed.command!)}
+            >
+              <text
+                fg={actionHovered ? C.text : C.accent}
+                attributes={actionHovered ? 8 : 0}
+              >
+                {parsed.command}
+              </text>
+            </box>
+          </>
+        ) : null}
+        <text flexShrink={0}>{'   '}</text>
+        <box
+          flexShrink={0}
+          backgroundColor={dismissHovered ? C.hover : undefined}
+          onMouseOver={() => setDismissHovered(true)}
+          onMouseOut={() => setDismissHovered(false)}
+          onMouseUp={() => setDismissed(true)}
+        >
+          <text fg={dismissHovered ? C.text : C.dim}>×</text>
+        </box>
+      </box>
+    );
+  }
+
+  if (parsed.kind === 'extension-update' || parsed.kind === 'command-notice') {
+    const tag = parsed.kind === 'extension-update' ? 'update' : parsed.tag;
+    const tagColor = parsed.kind === 'extension-update' ? C.yellow : C.accent;
+    const summary =
+      parsed.kind === 'extension-update' ? parsed.summary : parsed.body;
+    return (
+      <box flexDirection="row">
+        <box width={8} flexShrink={0}>
+          <text fg={tagColor}>{tag}</text>
+        </box>
+        <box flexShrink={1}>
+          <text fg={C.secondary ?? C.dim} wrapMode="none" {...selectionProps()}>
+            {sanitizeTerminalText(summary)}
+          </text>
+        </box>
+        <text flexShrink={0}>{'   '}</text>
+        <box
+          flexShrink={0}
+          backgroundColor={actionHovered ? C.hover : undefined}
+          onMouseOver={() => setActionHovered(true)}
+          onMouseOut={() => setActionHovered(false)}
+          onMouseUp={() => onRunCommand?.(parsed.command)}
+        >
+          <text
+            fg={actionHovered ? C.text : C.accent}
+            attributes={actionHovered ? 8 : 0}
+          >
+            {parsed.command}
+          </text>
+        </box>
+        <text flexShrink={0}>{'   '}</text>
+        <box
+          flexShrink={0}
+          backgroundColor={dismissHovered ? C.hover : undefined}
+          onMouseOver={() => setDismissHovered(true)}
+          onMouseOut={() => setDismissHovered(false)}
+          onMouseUp={() => setDismissed(true)}
+        >
+          <text fg={dismissHovered ? C.text : C.dim}>×</text>
+        </box>
+      </box>
+    );
+  }
+
+  if (parsed.kind === 'tagged-info') {
+    return (
+      <box flexDirection="row">
+        <box width={8} flexShrink={0}>
+          <text fg={C.dim}>{parsed.tag}</text>
+        </box>
+        <box flexGrow={1} flexShrink={1}>
+          <text fg={C.secondary ?? C.dim} {...selectionProps()}>
+            {sanitizeTerminalText(parsed.body)}
+          </text>
+        </box>
+      </box>
+    );
+  }
+
+  // Multi-line command reports render naturally at the standard 2-col baseline
+  // without squeezing the body into the 8-col status tag gutter.
+  if (text.trim().includes('\n')) {
+    const reportLines = text.split('\n');
+    const firstNonEmpty = reportLines.findIndex((line) => line.trim() !== '');
+    const hasHeading =
+      firstNonEmpty >= 0 &&
+      !reportLines[firstNonEmpty]!.startsWith(' ') &&
+      reportLines[firstNonEmpty]!.trim().length <= 80;
+    return (
+      <box flexDirection="column">
+        {reportLines.map((line, idx) =>
+          idx === firstNonEmpty && hasHeading ? (
+            <text key={idx} fg={C.text} attributes={1} {...selectionProps()}>
+              {sanitizeTerminalText(line)}
+            </text>
+          ) : (
+            <text key={idx} fg={C.secondary ?? C.dim} {...selectionProps()}>
+              {sanitizeTerminalText(line)}
+            </text>
+          ),
+        )}
+      </box>
+    );
+  }
+
+  return (
+    <box flexDirection="row">
+      <box width={8} flexShrink={0}>
+        <text fg={C.dim}>info</text>
+      </box>
+      <box flexGrow={1} flexShrink={1}>
+        <text fg={C.secondary ?? C.dim} {...selectionProps()}>
+          {sanitizeTerminalText(text)}
+        </text>
+      </box>
+    </box>
+  );
+}
+
+function WarningRow({
+  text,
+  presentation,
+  screenReader,
+}: {
+  text: string;
+  presentation?: LiveWarningItem['presentation'];
+  screenReader?: boolean;
+}) {
+  const [dismissed, setDismissed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [rowHovered, setRowHovered] = useState(false);
+  const [dismissHovered, setDismissHovered] = useState(false);
+
+  if (dismissed) return null;
+
+  if (screenReader) {
+    return (
+      <box>
+        <text fg={C.yellow} {...selectionProps()}>
+          {sanitizeTerminalText(text)}
+        </text>
+      </box>
+    );
+  }
+
+  if (presentation !== 'startup-warning') {
+    const body = sanitizeTerminalText(text);
+    return (
+      <box flexDirection="row">
+        {body.startsWith('✕') ? null : (
+          <text fg={C.yellow} flexShrink={0}>{`${ICON.TRIANGLE} `}</text>
+        )}
+        <text fg={C.yellow} {...selectionProps()}>
+          {body}
+        </text>
+      </box>
+    );
+  }
+
+  const { summary, hasMore } = summarizeStartupWarning(text);
+  return (
+    <box flexDirection="column">
+      <box flexDirection="row">
+        <box
+          flexDirection="row"
+          flexGrow={1}
+          flexShrink={1}
+          backgroundColor={rowHovered && hasMore ? C.hover : undefined}
+          onMouseOver={() => {
+            if (hasMore) setRowHovered(true);
+          }}
+          onMouseOut={() => setRowHovered(false)}
+          onMouseUp={() => {
+            if (hasMore) setExpanded((v) => !v);
+          }}
+        >
+          <box width={8} flexShrink={0}>
+            <text fg={C.yellow}>warn</text>
+          </box>
+          <box flexShrink={1}>
+            <text
+              fg={rowHovered && hasMore ? C.text : (C.secondary ?? C.dim)}
+              wrapMode="none"
+              {...selectionProps()}
+            >
+              {sanitizeTerminalText(summary)}
+            </text>
+          </box>
+          {hasMore ? (
+            <text fg={rowHovered ? C.accent : C.dim} flexShrink={0}>
+              {expanded ? '  ▾' : '  ▸'}
+            </text>
+          ) : null}
+        </box>
+        <text flexShrink={0}>{'   '}</text>
+        <box
+          flexShrink={0}
+          backgroundColor={dismissHovered ? C.hover : undefined}
+          onMouseOver={() => setDismissHovered(true)}
+          onMouseOut={() => setDismissHovered(false)}
+          onMouseUp={() => setDismissed(true)}
+        >
+          <text fg={dismissHovered ? C.text : C.dim}>×</text>
+        </box>
+      </box>
+      {expanded && hasMore ? (
+        <box paddingLeft={8}>
+          <text fg={C.dim} {...selectionProps()}>
+            {sanitizeTerminalText(text)}
+          </text>
+        </box>
+      ) : null}
     </box>
   );
 }
@@ -1049,7 +1523,10 @@ function ThinkingRow({
   modRows?: TranscriptViewProps['modRows'];
   thoughtVisibility: ThoughtVisibility;
 }) {
+  const renderer = useRenderer();
   const [clickedOpen, setClickedOpen] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const pressRef = useRef<{ x: number; y: number } | null>(null);
   // ink resolves a thought as the global ctrl+O toggle or its own clicked-open
   // head id, so switching the global back off leaves a hand-opened thought open.
   const expanded = allExpanded || clickedOpen;
@@ -1089,12 +1566,54 @@ function ThinkingRow({
   return (
     <box
       flexDirection="column"
-      onMouseUp={() => {
-        if (item.done) setClickedOpen((v) => !v);
+      onMouseOver={() => {
+        if (item.done) setHovered(true);
+      }}
+      onMouseOut={() => setHovered(false)}
+      onMouseDown={(event?: { button?: number; x?: number; y?: number }) => {
+        if (!item.done) return;
+        if (event && event.button !== undefined && event.button !== 0) {
+          pressRef.current = null;
+          return;
+        }
+        pressRef.current =
+          event && typeof event.x === 'number' && typeof event.y === 'number'
+            ? { x: event.x, y: event.y }
+            : { x: -1, y: -1 };
+      }}
+      onMouseUp={(event?: {
+        button?: number;
+        x?: number;
+        y?: number;
+        isDragging?: boolean;
+      }) => {
+        const press = pressRef.current;
+        pressRef.current = null;
+        if (!item.done) return;
+        if (event) {
+          if (event.button !== undefined && event.button !== 0) return;
+          if (event.isDragging) return;
+          if (
+            press &&
+            press.x >= 0 &&
+            typeof event.x === 'number' &&
+            typeof event.y === 'number' &&
+            (event.x !== press.x || event.y !== press.y)
+          ) {
+            return;
+          }
+        }
+        if ((renderer as { hasSelection?: boolean } | null)?.hasSelection) {
+          return;
+        }
+        setClickedOpen((v) => !v);
       }}
     >
-      <box flexDirection="row">
-        <text fg={meta.color}>
+      <box
+        flexDirection="row"
+        backgroundColor={hovered && item.done ? C.hover : undefined}
+      >
+        <text fg={hovered && item.done ? C.text : meta.color}>
           {meta.icon} {meta.label}
           {meta.hint ? ` ${meta.hint}` : ''}
         </text>
@@ -1139,7 +1658,10 @@ function ToolCard({
   awaitingApproval: boolean;
   shellFocus?: 'available' | 'focused';
 }) {
+  const renderer = useRenderer();
   const [clickedOpen, setClickedOpen] = useState(false);
+  const [headerHovered, setHeaderHovered] = useState(false);
+  const pressRef = useRef<{ x: number; y: number } | null>(null);
   const status = toolStatusMeta(item);
   if (item.compactToolSummary !== undefined) {
     return (
@@ -1156,11 +1678,9 @@ function ToolCard({
   const name = toolCardName(item.tool);
   // ink's CollapsibleToolGroupMessage keeps a call open while it needs an
   // answer: the card is the only surface carrying the payload being approved.
-  const collapsed =
-    !showToolCallDetails &&
-    !clickedOpen &&
-    !fullDetail &&
-    item.confirm !== 'pending';
+  const canToggle =
+    !showToolCallDetails && !fullDetail && item.confirm !== 'pending';
+  const collapsed = canToggle && !clickedOpen;
   const description =
     item.description ?? toolCardDescription(item.tool, item.args);
   // Measure on the same basis the render uses: a live description (e.g. a
@@ -1172,16 +1692,22 @@ function ToolCard({
   // confirmation body shows only the server and tool names, so the card is
   // the only surface carrying the arguments (R5-9) — the settled 5-row cap
   // would hide the tail of exactly the payload being approved. The pending
-  // budget stays viewport- and payload-aware (pendingCardMaxRows): the
-  // confirmation renders in flow below the transcript, and a hook-forced
-  // confirmation renders this same payload in its body, so the card must
-  // yield rows for it or ctrl-s expansion pushes the options off screen.
+  // budget stays viewport-aware (pendingCardMaxRows), and only yields extra
+  // rows for ctrl-s expansion when the confirmation kind renders an expandable
+  // TextBody (info / plan — e.g. a hook-forced confirmation that duplicates
+  // the payload). Non-expandable kinds (mcp / exec / edit / ask_user_question)
+  // keep the full collapsed budget.
   const cap = capToolCardDescription(
     text,
     name,
     width,
     item.confirm === 'pending' && !item.done
-      ? pendingCardMaxRows(terminalHeight, getCachedStringWidth(text), width)
+      ? pendingCardMaxRows(
+          terminalHeight,
+          getCachedStringWidth(text),
+          width,
+          isExpandableConfirmationType(item.confirmType),
+        )
       : TOOL_CARD_DESCRIPTION_ROWS,
   );
   const suffix = toolCardSummarySuffix(item.done, item.summary);
@@ -1202,12 +1728,54 @@ function ToolCard({
   // re-render drops, so a collapsed branch of its own shape would leave its
   // glyph box's width stuck on the reconciled header row and clip the title.
   return (
-    <box flexDirection="column">
+    <box
+      flexDirection="column"
+      onMouseOver={() => {
+        if (canToggle) setHeaderHovered(true);
+      }}
+      onMouseOut={() => setHeaderHovered(false)}
+      onMouseDown={(event?: { button?: number; x?: number; y?: number }) => {
+        if (!canToggle) return;
+        if (event && event.button !== undefined && event.button !== 0) {
+          pressRef.current = null;
+          return;
+        }
+        pressRef.current =
+          event && typeof event.x === 'number' && typeof event.y === 'number'
+            ? { x: event.x, y: event.y }
+            : { x: -1, y: -1 };
+      }}
+      onMouseUp={(event?: {
+        button?: number;
+        x?: number;
+        y?: number;
+        isDragging?: boolean;
+      }) => {
+        const press = pressRef.current;
+        pressRef.current = null;
+        if (!canToggle) return;
+        if (event) {
+          if (event.button !== undefined && event.button !== 0) return;
+          if (event.isDragging) return;
+          if (
+            press &&
+            press.x >= 0 &&
+            typeof event.x === 'number' &&
+            typeof event.y === 'number' &&
+            (event.x !== press.x || event.y !== press.y)
+          ) {
+            return;
+          }
+        }
+        if ((renderer as { hasSelection?: boolean } | null)?.hasSelection) {
+          return;
+        }
+        setClickedOpen((v) => !v);
+      }}
+    >
       <box
         flexDirection="row"
-        onMouseUp={() => {
-          if (collapsed) setClickedOpen(true);
-        }}
+        backgroundColor={headerHovered && canToggle ? C.hover : undefined}
       >
         <box width={STATUS_INDICATOR_WIDTH}>
           <text fg={status.color} attributes={status.strikethrough ? 128 : 0}>
@@ -1225,7 +1793,7 @@ function ToolCard({
             </text>
             <text
               key="hint"
-              fg={C.dim}
+              fg={headerHovered && canToggle ? C.accent : C.dim}
             >{` · ${expandHint(mouseTracking)}`}</text>
           </>
         ) : (
@@ -1237,6 +1805,9 @@ function ToolCard({
             <span fg={C.text} attributes={status.strikethrough ? 129 : 1}>
               {name}
             </span>
+            {headerHovered && canToggle && mouseTracking ? (
+              <span fg={C.accent}>{' · click to collapse'}</span>
+            ) : null}
             {cap.description ? (
               <span fg={C.dim}>
                 {` ${sanitizeTerminalText(cap.description)}`}
@@ -1422,12 +1993,13 @@ function CompactionRow({
     compressionStatus: compression.compressionStatus,
     originalTokenCountIsEstimated: compression.originalTokenCountIsEstimated,
     newTokenCountIsEstimated: compression.newTokenCountIsEstimated,
+    apiErrorDetail: compression.apiErrorDetail,
   });
-  const color = compression.isPending ? C.accent : C.green;
+  const color = compression.isPending ? C.dim : C.green;
   return (
     <box flexDirection="row">
       <box width={2}>
-        <text fg={color}>{compression.isPending ? '…' : ICON.DIAMOND}</text>
+        <text fg={color}>{compression.isPending ? '…' : ICON.CHECK}</text>
       </box>
       <text fg={color} {...selectionProps()}>
         {text}
@@ -1439,9 +2011,9 @@ function CompactionRow({
 function ErrorRow({ text, hint }: { text: string; hint?: string }) {
   return (
     <box flexDirection="row">
-      {/* ink's error prefix is a literal ✕, not the shared ICON.CROSS. */}
+      {/* Parity with ink ErrorMessage's clean geometric cross prefix. */}
       <text fg={C.red} flexShrink={0}>
-        {'✕ '}
+        {'× '}
       </text>
       <text fg={C.red} {...selectionProps()}>
         {sanitizeTerminalText(text)}
@@ -1619,6 +2191,7 @@ function AdvisorRow({ text, model }: { text: string; model: string }) {
         <markdown
           content={sanitizeTerminalText(text)}
           syntaxStyle={SYNTAX}
+          fg={C.markdownFg}
           streaming={false}
         />
       </box>
@@ -1658,10 +2231,10 @@ function ArenaAgentRow({ agent }: { agent: ArenaAgentCardData }) {
         {`  Tool Calls: ${agent.toolCalls}`}
         {failed ? ' (' : null}
         {failed ? (
-          <span fg={C.green}>{`✓ ${agent.successfulToolCalls}`}</span>
+          <span fg={C.green}>{`● ${agent.successfulToolCalls}`}</span>
         ) : null}
         {failed ? (
-          <span fg={C.red}>{` ✕ ${agent.failedToolCalls}`}</span>
+          <span fg={C.red}>{` × ${agent.failedToolCalls}`}</span>
         ) : null}
         {failed ? ')' : null}
       </text>

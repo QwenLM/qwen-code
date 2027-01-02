@@ -2,7 +2,7 @@
 
 ## Overview
 
-Every SSE frame emitted by the daemon on `GET /session/:id/events` has the shape `{ id, v, type, data, originatorClientId?, _meta? }`. `v: 1` is the current `EVENT_SCHEMA_VERSION`. `type` comes from the closed, version-pinned `DAEMON_KNOWN_EVENT_TYPE_VALUES` set in `packages/sdk-typescript/src/daemon/events.ts`. The envelope `_meta` field is stamped at the SSE write boundary by `formatSseFrame()` in `packages/cli/src/serve/routes/sse-events.ts`; see [Envelope-level metadata](#envelope-level-metadata).
+Every SSE frame emitted by the daemon on `GET /session/:id/events` has the shape `{ id, v, type, data, originatorClientId?, _meta? }`. `v: 1` is the current `EVENT_SCHEMA_VERSION`. `type` comes from the closed, version-pinned `DAEMON_KNOWN_EVENT_TYPE_VALUES` set in `packages/sdk-typescript/src/daemon/events.ts`. The envelope `_meta` field is stamped at the SSE write boundary by `formatSseFrame()` in `packages/serve/src/routes/sse-events.ts`; see [Envelope-level metadata](#envelope-level-metadata).
 
 The SDK exposes `asKnownDaemonEvent(evt)`. It returns a discriminated `KnownDaemonEvent` for known event types and `undefined` for other types. SDK consumers can therefore handle forward compatibility without requiring a lockstep SDK upgrade when a newer daemon adds an event type; the session reducer records those as `unrecognizedKnownEventCount`.
 
@@ -158,9 +158,10 @@ These events are workspace-keyed, not session-keyed. The session reducer treats 
 
 ### Mid-turn message injection
 
-| Type                        | Direction | Trigger                                                                                         | Key payload fields                                                                                                                 |
-| --------------------------- | --------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `mid_turn_message_injected` | S->C      | Web-shell or remote client injected messages into a running turn via `POST /session/:id/inject` | `sessionId, messages: string[], originatorClientId?`; consumers MUST compare `originatorClientId` to their own id before deduping. |
+| Type                          | Direction | Trigger                                                                                         | Key payload fields                                                                                                                 |
+| ----------------------------- | --------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `mid_turn_message_injected`   | S->C      | Web-shell or remote client injected messages into a running turn via `POST /session/:id/inject` | `sessionId, messages: string[], originatorClientId?`; consumers MUST compare `originatorClientId` to their own id before deduping. |
+| `mid_turn_messages_reordered` | S->C      | A queued message moved. Refresh `GET /session/:id/mid-turn-messages`.                           | `sessionId`                                                                                                                        |
 
 ### Pending prompt queue
 
@@ -271,7 +272,7 @@ Beyond each event's `data` payload, the daemon stamps two envelope-level fields.
 
 ### `_meta.serverTimestamp` - daemon clock
 
-`EventBus.publish()` in `packages/acp-bridge/src/eventBus.ts` stamps `_meta.serverTimestamp` when the event enters the bus. The `BridgeEvent` type includes `_meta?: Record<string, unknown>`, so internal daemon consumers **do** see `_meta` on every bus-published event. `formatSseFrame()` in `packages/cli/src/serve/routes/sse-events.ts` provides a fallback timestamp only for synthetic frames (e.g. `stream_error`) that bypass `EventBus.publish`.
+`EventBus.publish()` in `packages/acp-bridge/src/eventBus.ts` stamps `_meta.serverTimestamp` when the event enters the bus. The `BridgeEvent` type includes `_meta?: Record<string, unknown>`, so internal daemon consumers **do** see `_meta` on every bus-published event. `formatSseFrame()` in `packages/serve/src/routes/sse-events.ts` provides a fallback timestamp only for synthetic frames (e.g. `stream_error`) that bypass `EventBus.publish`.
 
 ```jsonc
 {
@@ -298,7 +299,7 @@ Events triggered by a request that carried a registered `X-Qwen-Client-Id` may s
 
 ## Tool-call `_meta` (provenance / serverId)
 
-This is separate from envelope `_meta`: ACP `session/update` payloads can carry their own `_meta` in `event.data._meta`. `ToolCallEmitter` (`packages/cli/src/acp-integration/session/emitters/tool-call-emitter.ts`) stamps two fields on `emitStart`, `emitResult`, and `emitError`:
+This is separate from envelope `_meta`: ACP `session/update` payloads can carry their own `_meta` in `event.data._meta`. `ToolCallEmitter` (`packages/serve/src/support/acp-integration/session/emitters/tool-call-emitter.ts`) stamps two fields on `emitStart`, `emitResult`, and `emitError`:
 
 | Field        | Type                                      | Resolution rule                                                                                                                                                            |
 | ------------ | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -369,5 +370,5 @@ per-event shapes listed above.
 
 - `packages/sdk-typescript/src/daemon/events.ts`
 - `packages/acp-bridge/src/eventBus.ts` (`EVENT_SCHEMA_VERSION`)
-- `packages/cli/src/serve/capabilities.ts` (`typed_event_schema`, `mcp_guardrail_events`, `permission_mediation`)
+- `packages/serve/src/capabilities.ts` (`typed_event_schema`, `mcp_guardrail_events`, `permission_mediation`)
 - Wire reference: [`../qwen-serve-protocol.md`](../qwen-serve-protocol.md)

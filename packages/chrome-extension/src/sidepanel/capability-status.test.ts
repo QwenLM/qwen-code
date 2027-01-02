@@ -455,7 +455,7 @@ describe('cross-package contracts', () => {
 
   it('keeps the runtime MCP server name aligned with the daemon', () => {
     const daemonSource = readFileSync(
-      path.join(repoRoot, 'packages/cli/src/serve/acp-http/index.ts'),
+      path.join(repoRoot, 'packages/serve/src/acp-http/index.ts'),
       'utf8',
     );
     const declaration = daemonSource.match(
@@ -468,7 +468,7 @@ describe('cross-package contracts', () => {
     const runnerSource = readFileSync(
       path.join(
         repoRoot,
-        'packages/cli/src/serve/cdp-tunnel/acceptance/run-real-chrome.mjs',
+        'packages/serve/src/cdp-tunnel/acceptance/run-real-chrome.mjs',
       ),
       'utf8',
     );

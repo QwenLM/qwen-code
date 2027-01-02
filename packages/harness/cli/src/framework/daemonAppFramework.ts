@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { processMcpSelection } from '../config/mcpSelection.js';
 import { AsyncInitializer } from './asyncInitializer.js';
 import { AppFramework, type FrameworkInitInput } from './appFramework.js';
 import { ResourceService, type SettingsService } from '@qwen-code/resource';
@@ -140,6 +141,7 @@ export class DaemonAppFramework extends AppFramework {
           modelTransportManager: this.modelTransportManager!.get(),
           customProviderManager: this.customProviderManager!.get(),
           mcpManager,
+          mcpSelection: processMcpSelection(this.input.argv),
           queryEventRuntime: this.queryEventRuntime!.get(),
         });
       },
@@ -183,7 +185,11 @@ export class DaemonAppFramework extends AppFramework {
     await this.modelTransportManager.whenReady();
     this.assertStarting();
     this.customProviderManager ??= new AsyncInitializer({
-      create: () => new CustomProviderManager(this.settingsService),
+      create: () =>
+        new CustomProviderManager(
+          this.settingsService,
+          this.proxyInstance!.get(),
+        ),
       dispose: async () => {},
     });
     await this.customProviderManager.whenReady();
@@ -229,19 +235,20 @@ export class DaemonAppFramework extends AppFramework {
    * 启停。公共层贡献 user scope settings 解析的 CustomModelProvider；产品子类
    * 覆写时追加自己的 provider。
    */
-  protected createModelProviders(): readonly ModelProvider[] {
+  protected createModelProviders(_modelScene?: string): readonly ModelProvider[] {
     return createPublicProviders(
       this.settingsService,
       this.modelTransportManager!.get(),
       this.input.settings.merged.security?.auth?.selectedType,
       this.input.settings.merged.security?.auth?.qoderRegion,
+      this.proxyInstance!.get(),
     );
   }
   /** 会话装配点的取用面：只交出工厂，实例在会话 Config 构造时才建。 */
   getModelProviderFactory(): NonNullable<
     ConfigParameters['modelProviderFactory']
   > {
-    return () => this.createModelProviders();
+    return (selection) => this.createModelProviders(selection?.modelScene);
   }
   protected createAppPlugins(): readonly AppPlugin[] {
     return [new QwenInstallationPlugin(), new AuthPlugin()];
@@ -337,16 +344,20 @@ export class DaemonAppFramework extends AppFramework {
   private async collectStartupUserMcpRegistrations(): Promise<
     McpServerRegistration[]
   > {
-    const userSettings = this.settingsService.resolve(
-      getSettingsResolveOptions(process.cwd(), ['user']),
-    );
+    // Prewarm runs before the shared ThreadManager is initialized. The
+    // daemon's launch directory must not supply a project's .env here.
+    const userSettings = this.settingsService.resolve({
+      ...getSettingsResolveOptions(process.cwd(), ['user']),
+      loadEnvironment: false,
+    });
     return (
       (await collectDaemonUserMcpRegistrations(userSettings, {
+        selection: this.input.argv,
         factory: this.pluginManagerFactory,
         // Identity arrives with the SDK handshake; product plugins join on
         // the organization-change reload instead of touching auth here.
         skipAdditionalPlugins: true,
-      })) ?? collectUserMcpRegistrations(this.input.settings)
+      })) ?? collectUserMcpRegistrations(userSettings, this.input.argv)
     );
   }
 

@@ -10,14 +10,11 @@ import { renderHook, act } from '@testing-library/react';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import {
-  writeWorktreeSession,
-  clearWorktreeSession,
-  type Config,
-  type WorktreeSession,
-} from '@qwen-code/qwen-code-core';
+import type { Config, WorktreeSession } from '@qwen-code/qwen-code-core';
 import { useWorktreeSession } from './useWorktreeSession.js';
 import * as WorktreeSessionService from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+
+const { writeWorktreeSession, clearWorktreeSession } = WorktreeSessionService;
 
 const SESSION_ID = 'test-session-id';
 

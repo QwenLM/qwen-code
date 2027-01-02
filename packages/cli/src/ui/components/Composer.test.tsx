@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { act } from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { render } from 'ink-testing-library';
 import { Text } from 'ink';
@@ -32,7 +33,8 @@ vi.mock('../contexts/VimModeContext.js', () => ({
     setVimMode: vi.fn(),
   })),
 }));
-import { ApprovalMode, type Config } from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { MessageType, StreamingState } from '../types.js';
 
 // Mock child components
@@ -43,24 +45,29 @@ vi.mock('./LoadingIndicator.js', () => ({
     taskStartTokens,
     taskStartStreamingChars,
     showResponseTokensPerSecond,
+    isStreaming,
   }: {
     currentLoadingPhrase?: string;
     candidatesTokens?: number;
     taskStartTokens?: number;
     taskStartStreamingChars?: number;
     showResponseTokensPerSecond?: boolean;
-  }) => (
-    <Text>
-      LoadingIndicator
-      {currentLoadingPhrase ? `: ${currentLoadingPhrase}` : ''}
-      {typeof candidatesTokens === 'number' ? `: ${candidatesTokens}` : ''}
-      {typeof taskStartTokens === 'number' ? `: start ${taskStartTokens}` : ''}
-      {typeof taskStartStreamingChars === 'number'
-        ? `: chars ${taskStartStreamingChars}`
-        : ''}
-      {showResponseTokensPerSecond ? ': show t/s' : ''}
-    </Text>
-  ),
+    isStreaming?: boolean;
+  }) =>
+    isStreaming ? (
+      <Text>
+        LoadingIndicator
+        {currentLoadingPhrase ? `: ${currentLoadingPhrase}` : ''}
+        {typeof candidatesTokens === 'number' ? `: ${candidatesTokens}` : ''}
+        {typeof taskStartTokens === 'number'
+          ? `: start ${taskStartTokens}`
+          : ''}
+        {typeof taskStartStreamingChars === 'number'
+          ? `: chars ${taskStartStreamingChars}`
+          : ''}
+        {showResponseTokensPerSecond ? ': show t/s' : ''}
+      </Text>
+    ) : null,
 }));
 
 vi.mock('./ContextSummaryDisplay.js', () => ({
@@ -193,17 +200,23 @@ function ComposerOwner({
   config,
   uiActions,
   showComposer,
+  isBackgrounded = false,
 }: {
   uiState: UIState;
   config: ReturnType<typeof createMockConfig>;
   uiActions: UIActions;
   showComposer: boolean;
+  isBackgrounded?: boolean;
 }) {
   return (
     <ConfigContext.Provider value={config as unknown as Config}>
       <UIStateContext.Provider value={uiState}>
         <UIActionsContext.Provider value={uiActions}>
-          {showComposer ? <Composer /> : <Text>Auth dialog</Text>}
+          {showComposer ? (
+            <Composer isBackgrounded={isBackgrounded} />
+          ) : (
+            <Text>Auth dialog</Text>
+          )}
         </UIActionsContext.Provider>
       </UIStateContext.Provider>
     </ConfigContext.Provider>
@@ -215,12 +228,14 @@ const composerElement = (
   config = createMockConfig(),
   uiActions = createMockUIActions(),
   showComposer = true,
+  isBackgrounded = false,
 ) => (
   <ComposerOwner
     uiState={uiState}
     config={config}
     uiActions={uiActions}
     showComposer={showComposer}
+    isBackgrounded={isBackgrounded}
   />
 );
 
@@ -228,7 +243,8 @@ const renderComposer = (
   uiState: UIState,
   config = createMockConfig(),
   uiActions = createMockUIActions(),
-) => render(composerElement(uiState, config, uiActions));
+  isBackgrounded = false,
+) => render(composerElement(uiState, config, uiActions, true, isBackgrounded));
 
 describe('Composer', () => {
   describe('Footer Display', () => {
@@ -268,6 +284,41 @@ describe('Composer', () => {
       expect(lastFrame()).toContain('Footer');
       // The race this change closes must stay closed: no input before init.
       expect(lastFrame()).not.toContain('InputPrompt');
+    });
+
+    it('keeps InputPrompt unmounted when backgrounded before config initialization completes', () => {
+      const uiState = createMockUIState({
+        isInputActive: false,
+        isConfigInitialized: false,
+      });
+
+      const { lastFrame } = renderComposer(
+        uiState,
+        createMockConfig(),
+        createMockUIActions(),
+        true,
+      );
+
+      expect(lastFrame()).toContain('Footer');
+      expect(lastFrame()).not.toContain('InputPrompt');
+    });
+
+    it('keeps InputPrompt visible but unfocused when backgrounded after config initialization', () => {
+      const uiState = createMockUIState({
+        isInputActive: false,
+        isConfigInitialized: true,
+      });
+
+      const { lastFrame } = renderComposer(
+        uiState,
+        createMockConfig(),
+        createMockUIActions(),
+        true,
+      );
+
+      expect(lastFrame()).toContain('InputPrompt');
+      expect(lastFrame()).toContain('Footer');
+      expect(vi.mocked(InputPrompt).mock.calls.at(-1)?.[0].focus).toBe(false);
     });
 
     it('keeps the footer hidden when input is inactive and initialization is done', () => {
@@ -622,6 +673,84 @@ describe('Composer', () => {
 
       // ShellModeIndicator is now inside Footer, verify Footer renders
       expect(lastFrame()).toContain('Footer');
+    });
+
+    it('keeps height constant across Responding and Idle in VP mode', () => {
+      const responding = renderComposer(
+        createMockUIState({
+          useTerminalBuffer: true,
+          terminalHeight: 30,
+          streamingState: StreamingState.Responding,
+        }),
+      );
+      const idle = renderComposer(
+        createMockUIState({
+          useTerminalBuffer: true,
+          terminalHeight: 30,
+          streamingState: StreamingState.Idle,
+        }),
+      );
+      expect(responding.lastFrame()).toContain('LoadingIndicator');
+      expect(idle.lastFrame()).not.toContain('LoadingIndicator');
+      expect(idle.lastFrame()!.split('\n').length).toBe(
+        responding.lastFrame()!.split('\n').length,
+      );
+
+      // Non-VP mode does not reserve the slot and shrinks by 1 row when Idle.
+      const nonVpResponding = renderComposer(
+        createMockUIState({
+          useTerminalBuffer: false,
+          terminalHeight: 30,
+          streamingState: StreamingState.Responding,
+        }),
+      );
+      const nonVpIdle = renderComposer(
+        createMockUIState({
+          useTerminalBuffer: false,
+          terminalHeight: 30,
+          streamingState: StreamingState.Idle,
+        }),
+      );
+      expect(nonVpIdle.lastFrame()!.split('\n').length).toBe(
+        nonVpResponding.lastFrame()!.split('\n').length - 1,
+      );
+    });
+
+    it('floats autocomplete above input and keeps Footer visible in VP mode', () => {
+      const onSuggestionsOverlayChange = vi.fn();
+      const { lastFrame, unmount } = render(
+        <ConfigContext.Provider value={createMockConfig() as unknown as Config}>
+          <UIActionsContext.Provider value={createMockUIActions()}>
+            <UIStateContext.Provider
+              value={createMockUIState({
+                useTerminalBuffer: true,
+                terminalHeight: 30,
+              })}
+            >
+              <Composer
+                onSuggestionsOverlayChange={onSuggestionsOverlayChange}
+              />
+            </UIStateContext.Provider>
+          </UIActionsContext.Provider>
+        </ConfigContext.Provider>,
+      );
+
+      const props = vi.mocked(InputPrompt).mock.calls.at(-1)![0];
+      expect(props.floatSuggestionsAbove).toBe(true);
+      act(() => {
+        props.onSuggestionsVisibilityChange?.(true);
+        props.onSuggestionsOverlayChange?.(true);
+      });
+      expect(lastFrame()).toContain('Footer');
+      expect(onSuggestionsOverlayChange).toHaveBeenLastCalledWith(true);
+
+      // Inline fallback (e.g. Ctrl+R reverse search) hides Footer and clears overlay
+      act(() => {
+        props.onSuggestionsOverlayChange?.(false);
+      });
+      expect(lastFrame()).not.toContain('Footer');
+      expect(onSuggestionsOverlayChange).toHaveBeenLastCalledWith(false);
+      unmount();
     });
   });
 });

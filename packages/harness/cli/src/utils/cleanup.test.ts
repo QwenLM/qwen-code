@@ -11,12 +11,13 @@ import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 const threadHost = vi.hoisted(() => ({ isMainThread: true }));
 vi.mock('node:worker_threads', () => threadHost);
 
+const mockClearProgramResumeOnUserQuit = vi.hoisted(() => vi.fn());
+vi.mock('../ink/program-resume.js', () => ({
+  clearProgramResumeOnUserQuit: mockClearProgramResumeOnUserQuit,
+}));
+
 vi.mock('@qwen-code/core', () => ({
-  EVENT_NAMES: {
-    CLI_EXIT_STARTED: 'qwen_cli_exit_started',
-    CLI_ENDED: 'qwen_cli_ended',
-    CLI_CRASH: 'qwen_cli_crash',
-  },
+  BRAND_FIXED_ENV_PREFIX: 'QODER_',
   completeAbnormalExitTracking: vi.fn().mockResolvedValue(undefined),
 
   stopDetachedProcessGuard: vi.fn(),
@@ -25,9 +26,7 @@ vi.mock('@qwen-code/core', () => ({
   ExitCodes: { SUCCESS: 0, FATAL_CANCELLATION_ERROR: 130 },
   SessionEndReason: { Clear: 'clear', Other: 'other' },
   sessionLogger: { setExitContext: vi.fn(), event: vi.fn() },
-  getCliSessionTelemetryCounts: vi.fn().mockReturnValue({}),
-  buildCliEndedAttributes: vi.fn(),
-  buildCliCrashAttributes: vi.fn().mockReturnValue({}),
+
   ExecutionLifecycleService: {
     terminateAll: vi.fn().mockResolvedValue(undefined),
   },
@@ -1097,6 +1096,16 @@ describe('signal and TTY handling', () => {
       await handlers.at(-1)?.();
       expect(process.exit).toHaveBeenCalledWith(129);
     });
+
+    it('handleTtyLossShutdown exits 129 once without recording a crash', async () => {
+      const { handleTtyLossShutdown } = await import('./cleanup.js');
+      await Promise.all([handleTtyLossShutdown(), handleTtyLossShutdown()]);
+      expect(process.exit).toHaveBeenCalledTimes(1);
+      expect(process.exit).toHaveBeenCalledWith(129);
+      expect(sessionLogger.event).not.toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'process.crash' }),
+      );
+    });
   });
 });
 
@@ -1154,4 +1163,54 @@ it('waits for cancelled session finalizers before disposing shared resources', a
   await closing;
   expect(dispose).toHaveBeenCalledOnce();
   resetCleanupForTesting();
+});
+
+describe('OSC 7577 program resume cleanup gating', () => {
+  beforeEach(() => {
+    mockClearProgramResumeOnUserQuit.mockReset();
+    resetCleanupForTesting();
+  });
+
+  it('clears OSC 7577 registration on intentional user_quit', async () => {
+    await runExitCleanup({ exitReason: 'user_quit' });
+    expect(mockClearProgramResumeOnUserQuit).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears OSC 7577 synchronously before async drains/cleanup can stall or time out', async () => {
+    let finishDrain!: () => void;
+    registerExitCancellation(
+      () =>
+        new Promise<void>((resolve) => {
+          finishDrain = resolve;
+        }),
+    );
+    registerCleanup(
+      () =>
+        new Promise<void>(() => {
+          // Deliberately stalled cleanup; clear=1 must already have been sent.
+        }),
+    );
+
+    const cleanupPromise = runExitCleanup({ exitReason: 'user_quit' });
+    // Even before any async drain or cleanup resolves, clear=1 has fired.
+    expect(mockClearProgramResumeOnUserQuit).toHaveBeenCalledTimes(1);
+
+    finishDrain();
+    void cleanupPromise;
+    resetCleanupForTesting();
+  });
+
+  it.each([
+    'signal_term',
+    'signal_int',
+    'error',
+    'idle_timeout',
+    'natural_end',
+  ] as const)(
+    'preserves OSC 7577 registration on %s so the terminal can auto-resume',
+    async (exitReason) => {
+      await runExitCleanup({ exitReason });
+      expect(mockClearProgramResumeOnUserQuit).not.toHaveBeenCalled();
+    },
+  );
 });

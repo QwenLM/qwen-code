@@ -17,6 +17,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedTaskEventStore;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.managedagent.repository.ChannelInstanceStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedTaskEventStore;
+import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.session.ManagedTaskService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -47,6 +48,7 @@ import java.util.function.UnaryOperator;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:managed-extension-records;"
@@ -78,6 +80,37 @@ class ManagedExtensionRecordStoreTest {
     @Autowired
     @Qualifier("managedJdbcTemplate")
     private JdbcTemplate jdbc;
+
+    @Test
+    void limitsUsageTasksByRecordIdWithinTimestampTiesAndSessionScope() {
+        String session = UUID.randomUUID().toString();
+        String insert = "INSERT INTO ma_session_record (tenant_id, session_id, domain, record_id,"
+                + " revision, task_kind, task_state, gmt_create, workspace_id, record_resource_id)"
+                + " VALUES (?, ?, ?, ?, 1, ?, 'completed', 1000, 'workspace', 'resource')";
+        jdbc.update(insert, TENANT, session, "child_run", "c", "workflow");
+        jdbc.update(insert, TENANT, session, "child_run", "b", "child_agent");
+        jdbc.update(insert, TENANT, session, "child_run", "a", "workflow");
+        jdbc.update(insert, TENANT, session, "child_run", "0", "background_shell");
+        jdbc.update(insert, TENANT, session, "monitor_run", "1", "child_agent");
+        jdbc.update(insert, TENANT, session + "-other", "child_run", "2", "workflow");
+        jdbc.update(insert, "other-tenant", session, "child_run", "3", "child_agent");
+        assertThat(records.listUsageTasks(TENANT, session, 2))
+                .extracting(JdbcManagedExtensionRecordStore.TaskRow::recordId).containsExactly("a", "b");
+        assertThat(records.listUsageTasks(TENANT, session, 3))
+                .extracting(JdbcManagedExtensionRecordStore.TaskRow::recordId).containsExactly("a", "b", "c");
+
+        var latestTwo = records.listChildRuns(TENANT, session, 2);
+        assertThat(latestTwo.hasMore()).isTrue();
+        assertThat(latestTwo.tasks())
+                .extracting(JdbcManagedExtensionRecordStore.TaskRow::recordId).containsExactly("c", "b");
+        var allRuns = records.listChildRuns(TENANT, session, 3);
+        assertThat(allRuns.hasMore()).isFalse();
+        assertThat(allRuns.tasks())
+                .extracting(JdbcManagedExtensionRecordStore.TaskRow::recordId).containsExactly("c", "b", "a");
+        assertThat(records.listChildRuns("other-tenant", session, 3).tasks())
+                .extracting(JdbcManagedExtensionRecordStore.TaskRow::recordId).containsExactly("3");
+        assertThat(records.listChildRuns("unknown-tenant", session, 3).tasks()).isEmpty();
+    }
 
     @Test
     void commitsAndProjectsTheSharedMonitorChains() throws Exception {
@@ -2634,7 +2667,7 @@ class ManagedExtensionRecordStoreTest {
             }
         };
         ManagedTaskService service = new ManagedTaskService(agents, records,
-                racing);
+                racing, mock(SessionDelegationStore.class));
         String cursor = ManagedTaskEventStore.encodeCursor(TENANT, sessionId, taskId, 2);
         assertThatThrownBy(() -> service.queryWebShellTaskEvents(TENANT,
                 TENANT, sessionId, taskId, cursor, 10))

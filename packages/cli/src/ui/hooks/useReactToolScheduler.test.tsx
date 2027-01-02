@@ -16,12 +16,10 @@ import { describe, it, expect, vi } from 'vitest';
 import type { InteractiveToolCall } from '../../services/interactive-mod-tool-scheduler.js';
 import type { Part } from '@google/genai';
 import type { Config, ToolResult } from '@qwen-code/qwen-code-core';
-import {
-  ApprovalMode,
-  CoreToolScheduler,
-  makeFakeConfig,
-  MockTool,
-} from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { CoreToolScheduler } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
+import { makeFakeConfig } from '@qwen-code/qwen-code-core/test-utils/config.js';
+import { MockTool } from '@qwen-code/qwen-code-core/test-utils/mock-tool.js';
 import {
   mapToDisplay,
   type TrackedToolCall,

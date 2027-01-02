@@ -9,28 +9,56 @@ import { mcpCommand } from './mcpCommand.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 import {
   MCPServerStatus,
-  MCPDiscoveryState,
   getMCPServerStatus,
+} from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import {
+  MCPDiscoveryState,
   getMCPDiscoveryState,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
+vi.mock(
+  '@qwen-code/qwen-code-core/tools/mcp-status.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/tools/mcp-status.js')
+      >();
+    return {
+      ...actual,
+      getMCPServerStatus: vi.fn(),
+    };
+  },
+);
+
+vi.mock(
+  '@qwen-code/qwen-code-core/tools/mcp-client.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/tools/mcp-client.js')
+      >();
+    return {
+      ...actual,
+      getMCPDiscoveryState: vi.fn(),
+    };
+  },
+);
+
+vi.mock('@qwen-code/qwen-code-core/mcp/oauth-provider.js', () => {
   const mockAuthenticate = vi.fn();
   return {
-    ...actual,
-    getMCPServerStatus: vi.fn(),
-    getMCPDiscoveryState: vi.fn(),
     MCPOAuthProvider: vi.fn(() => ({
       authenticate: mockAuthenticate,
     })),
-    MCPOAuthTokenStorage: vi.fn(() => ({
-      getToken: vi.fn(),
-      isTokenExpired: vi.fn(),
-    })),
   };
 });
+
+vi.mock('@qwen-code/qwen-code-core/mcp/oauth-token-storage.js', () => ({
+  MCPOAuthTokenStorage: vi.fn(() => ({
+    getToken: vi.fn(),
+    isTokenExpired: vi.fn(),
+  })),
+}));
 
 describe('mcpCommand', () => {
   let mockContext: ReturnType<typeof createMockCommandContext>;

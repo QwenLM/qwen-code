@@ -40,13 +40,13 @@ export function registerLazyMcpMetaTools(
   registry: ToolRegistry,
   config: Config,
 ): void {
-  if (!registry.getTool(MCP_LIST_TOOL_NAME)) {
+  if (!registry.getKnownTool(MCP_LIST_TOOL_NAME)) {
     registry.registerTool(new McpListTool(config));
   }
-  if (!registry.getTool(MCP_GET_TOOL_NAME)) {
+  if (!registry.getKnownTool(MCP_GET_TOOL_NAME)) {
     registry.registerTool(new McpGetTool(config));
   }
-  if (!registry.getTool(MCP_CALL_TOOL_NAME)) {
+  if (!registry.getKnownTool(MCP_CALL_TOOL_NAME)) {
     registry.registerTool(new McpCallTool(config));
   }
 }

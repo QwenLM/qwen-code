@@ -14,13 +14,13 @@ import {
   WORKTREE_MCP_DEFER_META_KEY,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../runtime/agent-session-source.js';
-import type { LoadedSettings } from '../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 
 const hoisted = vi.hoisted(() => ({
   isPathTrusted: vi.fn<(p: string) => boolean | undefined>(() => true),
 }));
 
-vi.mock('../config/trustedFolders.js', () => ({
+vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   loadTrustedFolders: () => ({
     isPathTrusted: hoisted.isPathTrusted,
   }),
@@ -120,6 +120,17 @@ describe('ACP initial-cwd helpers', () => {
     expect(result.initializeOptions).toEqual({ signal: controller.signal });
   });
 
+  function resolveCwd(initialCwd: unknown, folderTrust = false) {
+    return resolveInitialSessionWorkingDir({
+      meta: { [SESSION_INITIAL_CWD_META_KEY]: initialCwd },
+      workspaceCwd: workspaceDir,
+      settings: makeSettings(folderTrust),
+      trustedManagedParent: true,
+      provisionalStandalone: false,
+      agentHostReadOnly: false,
+    });
+  }
+
   it('canonicalizes symlinked allowedRoots and permits child directories starting with ..', async () => {
     const symlinkedRoots = path.join(tmpRoot, 'worktrees-link');
     await fs.symlink(worktreesRoot, symlinkedRoots);
@@ -127,20 +138,41 @@ describe('ACP initial-cwd helpers', () => {
     await fs.mkdir(dotdotChild, { recursive: true });
 
     await expect(
-      resolveInitialSessionWorkingDir({
-        meta: {
-          [SESSION_INITIAL_CWD_META_KEY]: {
-            path: dotdotChild,
-            allowedRoots: [symlinkedRoots],
-          },
-        },
-        workspaceCwd: workspaceDir,
-        settings: makeSettings(false),
-        trustedManagedParent: true,
-        provisionalStandalone: false,
-        agentHostReadOnly: false,
+      resolveCwd({
+        path: dotdotChild,
+        allowedRoots: [symlinkedRoots],
       }),
     ).resolves.toBe(dotdotChild);
+  });
+
+  it('rejects an untrusted deferred lazy worktree before materializing it', async () => {
+    const untrustedRepo = path.join(tmpRoot, 'untrusted');
+    const lazyRoot = path.join(untrustedRepo, '.qwen', 'worktrees', 'lazy');
+    await fs.mkdir(lazyRoot, { recursive: true });
+    const marker = path.join(
+      untrustedRepo,
+      '.git',
+      'worktrees',
+      'lazy',
+      'qwen-lazy',
+    );
+    await fs.mkdir(path.dirname(marker), { recursive: true });
+    await fs.writeFile(marker, 'base\n');
+    const deferred = path.join(lazyRoot, 'src');
+    const alias = path.join(workspaceDir, 'alias');
+    await fs.symlink(deferred, alias);
+    hoisted.isPathTrusted.mockImplementation(
+      (candidate) =>
+        candidate === workspaceDir ||
+        candidate.startsWith(workspaceDir + path.sep),
+    );
+
+    await expect(resolveCwd({ path: 'alias' }, true)).rejects.toMatchObject({
+      code: -32001,
+      data: { errorKind: 'directory_not_trusted', path: deferred },
+    });
+    await expect(fs.stat(deferred)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.stat(marker)).resolves.toBeDefined();
   });
 
   it('keeps deferMcpDiscovery active when only WORKTREE_MCP_DEFER_META_KEY is sent', async () => {
@@ -165,36 +197,18 @@ describe('ACP initial-cwd helpers', () => {
     await fs.symlink(outsideDir, escapeLink);
 
     await expect(
-      resolveInitialSessionWorkingDir({
-        meta: {
-          [SESSION_INITIAL_CWD_META_KEY]: {
-            path: escapeLink,
-            allowedRoots: [worktreesRoot],
-          },
-        },
-        workspaceCwd: workspaceDir,
-        settings: makeSettings(false),
-        trustedManagedParent: true,
-        provisionalStandalone: false,
-        agentHostReadOnly: false,
+      resolveCwd({
+        path: escapeLink,
+        allowedRoots: [worktreesRoot],
       }),
     ).rejects.toMatchObject({
       code: -32004,
       data: { errorKind: 'containment_violation', path: outsideDir },
     });
     await expect(
-      resolveInitialSessionWorkingDir({
-        meta: {
-          [SESSION_INITIAL_CWD_META_KEY]: {
-            path: path.dirname(worktreesRoot),
-            allowedRoots: [worktreesRoot],
-          },
-        },
-        workspaceCwd: workspaceDir,
-        settings: makeSettings(false),
-        trustedManagedParent: true,
-        provisionalStandalone: false,
-        agentHostReadOnly: false,
+      resolveCwd({
+        path: path.dirname(worktreesRoot),
+        allowedRoots: [worktreesRoot],
       }),
     ).rejects.toMatchObject({
       code: -32004,
@@ -210,18 +224,9 @@ describe('ACP initial-cwd helpers', () => {
     );
     await fs.mkdir(siblingPrefixDir, { recursive: true });
     await expect(
-      resolveInitialSessionWorkingDir({
-        meta: {
-          [SESSION_INITIAL_CWD_META_KEY]: {
-            path: siblingPrefixDir,
-            allowedRoots: [worktreesRoot],
-          },
-        },
-        workspaceCwd: workspaceDir,
-        settings: makeSettings(false),
-        trustedManagedParent: true,
-        provisionalStandalone: false,
-        agentHostReadOnly: false,
+      resolveCwd({
+        path: siblingPrefixDir,
+        allowedRoots: [worktreesRoot],
       }),
     ).rejects.toMatchObject({
       code: -32004,
@@ -230,46 +235,23 @@ describe('ACP initial-cwd helpers', () => {
   });
 
   it('rejects missing directories and regular files with directory_not_found', async () => {
-    const missing = path.join(worktreesRoot, 'missing');
-    await expect(
-      resolveInitialSessionWorkingDir({
-        meta: {
-          [SESSION_INITIAL_CWD_META_KEY]: {
-            path: missing,
-            allowedRoots: [worktreesRoot],
-          },
-        },
-        workspaceCwd: workspaceDir,
-        settings: makeSettings(false),
-        trustedManagedParent: true,
-        provisionalStandalone: false,
-        agentHostReadOnly: false,
-      }),
-    ).rejects.toMatchObject({
-      code: -32002,
-      data: { errorKind: 'directory_not_found' },
-    });
-
-    const regularFile = path.join(worktreesRoot, 'not-a-dir.txt');
+    const regularFile = path.join(worktreeDir, 'not-a-dir.txt');
     await fs.writeFile(regularFile, 'hello');
-    await expect(
-      resolveInitialSessionWorkingDir({
-        meta: {
-          [SESSION_INITIAL_CWD_META_KEY]: {
-            path: regularFile,
-            allowedRoots: [worktreesRoot],
-          },
-        },
-        workspaceCwd: workspaceDir,
-        settings: makeSettings(false),
-        trustedManagedParent: true,
-        provisionalStandalone: false,
-        agentHostReadOnly: false,
-      }),
-    ).rejects.toMatchObject({
-      code: -32002,
-      data: { errorKind: 'directory_not_found' },
-    });
+    for (const target of [
+      path.join(worktreesRoot, 'missing'),
+      regularFile,
+      path.join(regularFile, 'child'),
+    ]) {
+      await expect(
+        resolveCwd({
+          path: target,
+          allowedRoots: [worktreesRoot],
+        }),
+      ).rejects.toMatchObject({
+        code: -32002,
+        data: { errorKind: 'directory_not_found', path: target },
+      });
+    }
   });
 
   it('enforces folder trust on the canonical path when enabled on the admission workspace', async () => {
@@ -278,19 +260,13 @@ describe('ACP initial-cwd helpers', () => {
     hoisted.isPathTrusted.mockReturnValue(false);
 
     await expect(
-      resolveInitialSessionWorkingDir({
-        meta: {
-          [SESSION_INITIAL_CWD_META_KEY]: {
-            path: trustLink,
-            allowedRoots: [worktreesRoot],
-          },
+      resolveCwd(
+        {
+          path: trustLink,
+          allowedRoots: [worktreesRoot],
         },
-        workspaceCwd: workspaceDir,
-        settings: makeSettings(true),
-        trustedManagedParent: true,
-        provisionalStandalone: false,
-        agentHostReadOnly: false,
-      }),
+        true,
+      ),
     ).rejects.toMatchObject({
       code: -32001,
       data: { errorKind: 'directory_not_trusted', path: worktreeDir },
@@ -300,19 +276,13 @@ describe('ACP initial-cwd helpers', () => {
     hoisted.isPathTrusted.mockClear();
     hoisted.isPathTrusted.mockReturnValue(undefined);
     await expect(
-      resolveInitialSessionWorkingDir({
-        meta: {
-          [SESSION_INITIAL_CWD_META_KEY]: {
-            path: trustLink,
-            allowedRoots: [worktreesRoot],
-          },
+      resolveCwd(
+        {
+          path: trustLink,
+          allowedRoots: [worktreesRoot],
         },
-        workspaceCwd: workspaceDir,
-        settings: makeSettings(true),
-        trustedManagedParent: true,
-        provisionalStandalone: false,
-        agentHostReadOnly: false,
-      }),
+        true,
+      ),
     ).rejects.toMatchObject({
       code: -32001,
       data: { errorKind: 'directory_not_trusted', path: worktreeDir },
@@ -322,131 +292,48 @@ describe('ACP initial-cwd helpers', () => {
     hoisted.isPathTrusted.mockClear();
     hoisted.isPathTrusted.mockReturnValue(true);
     await expect(
-      resolveInitialSessionWorkingDir({
-        meta: {
-          [SESSION_INITIAL_CWD_META_KEY]: {
-            path: trustLink,
-            allowedRoots: [worktreesRoot],
-          },
+      resolveCwd(
+        {
+          path: trustLink,
+          allowedRoots: [worktreesRoot],
         },
-        workspaceCwd: workspaceDir,
-        settings: makeSettings(true),
-        trustedManagedParent: true,
-        provisionalStandalone: false,
-        agentHostReadOnly: false,
-      }),
+        true,
+      ),
     ).resolves.toBe(worktreeDir);
     expect(hoisted.isPathTrusted).toHaveBeenCalledWith(worktreeDir);
   });
 
   it('rejects unsupported session types and malformed payloads', async () => {
-    await expect(
-      resolveNewSessionCwdOptions(
-        {
-          cwd: workspaceDir,
-          _meta: { [SESSION_INITIAL_CWD_META_KEY]: { path: worktreeDir } },
-        },
-        makeSettings(false),
-        true,
-        'legacy',
-        'standalone',
-        undefined,
-      ),
-    ).rejects.toMatchObject({ code: -32602 });
-
-    await expect(
-      resolveInitialSessionWorkingDir({
-        meta: { [SESSION_INITIAL_CWD_META_KEY]: null },
-        workspaceCwd: workspaceDir,
-        settings: makeSettings(false),
-        trustedManagedParent: true,
-        provisionalStandalone: false,
-        agentHostReadOnly: false,
-      }),
-    ).rejects.toMatchObject({ code: -32602 });
-
-    for (const blank of ['', '   ']) {
+    for (const [engine, source] of [
+      ['legacy', 'standalone'],
+      ['managed', 'default'],
+      ['legacy', AGENT_HOST_SESSION_SOURCE_TYPE],
+    ] as const) {
       await expect(
-        resolveInitialSessionWorkingDir({
-          meta: { [SESSION_INITIAL_CWD_META_KEY]: { path: blank } },
-          workspaceCwd: workspaceDir,
-          settings: makeSettings(false),
-          trustedManagedParent: true,
-          provisionalStandalone: false,
-          agentHostReadOnly: false,
-        }),
+        resolveNewSessionCwdOptions(
+          {
+            cwd: workspaceDir,
+            _meta: { [SESSION_INITIAL_CWD_META_KEY]: { path: worktreeDir } },
+          },
+          makeSettings(false),
+          true,
+          engine,
+          source,
+          undefined,
+        ),
       ).rejects.toMatchObject({ code: -32602 });
     }
-    await expect(
-      resolveNewSessionCwdOptions(
-        {
-          cwd: workspaceDir,
-          _meta: { [SESSION_INITIAL_CWD_META_KEY]: { path: worktreeDir } },
-        },
-        makeSettings(false),
-        true,
-        'managed',
-        'default',
-        undefined,
-      ),
-    ).rejects.toMatchObject({ code: -32602 });
 
-    await expect(
-      resolveNewSessionCwdOptions(
-        {
-          cwd: workspaceDir,
-          _meta: { [SESSION_INITIAL_CWD_META_KEY]: { path: worktreeDir } },
-        },
-        makeSettings(false),
-        true,
-        'legacy',
-        AGENT_HOST_SESSION_SOURCE_TYPE,
-        undefined,
-      ),
-    ).rejects.toMatchObject({ code: -32602 });
-
-    await expect(
-      resolveInitialSessionWorkingDir({
-        meta: {
-          [SESSION_INITIAL_CWD_META_KEY]: {
-            path: worktreeDir,
-            allowedRoots: [],
-          },
-        },
-        workspaceCwd: workspaceDir,
-        settings: makeSettings(false),
-        trustedManagedParent: true,
-        provisionalStandalone: false,
-        agentHostReadOnly: false,
-      }),
-    ).rejects.toMatchObject({ code: -32602 });
-
-    await expect(
-      resolveInitialSessionWorkingDir({
-        meta: {
-          [SESSION_INITIAL_CWD_META_KEY]: {
-            path: worktreeDir,
-            allowedRoots: ['   '],
-          },
-        },
-        workspaceCwd: workspaceDir,
-        settings: makeSettings(false),
-        trustedManagedParent: true,
-        provisionalStandalone: false,
-        agentHostReadOnly: false,
-      }),
-    ).rejects.toMatchObject({ code: -32602 });
-
-    await expect(
-      resolveInitialSessionWorkingDir({
-        meta: { [SESSION_INITIAL_CWD_META_KEY]: { path: 'bad\0path' } },
-        workspaceCwd: workspaceDir,
-        settings: makeSettings(false),
-        trustedManagedParent: true,
-        provisionalStandalone: false,
-        agentHostReadOnly: false,
-      }),
-    ).rejects.toMatchObject({ code: -32602 });
+    for (const payload of [
+      null,
+      { path: '' },
+      { path: '   ' },
+      { path: worktreeDir, allowedRoots: [] },
+      { path: worktreeDir, allowedRoots: ['   '] },
+      { path: 'bad\0path' },
+    ]) {
+      await expect(resolveCwd(payload)).rejects.toMatchObject({ code: -32602 });
+    }
   });
 
   it('rejects restrictive sandboxes and remote execution environments in assertConfigAllowed', () => {
@@ -467,6 +354,18 @@ describe('ACP initial-cwd helpers', () => {
     } as unknown as Config;
     expect(() => assertConfigAllowed(remoteEnvConfig, worktreeDir)).toThrow(
       expect.objectContaining({ code: -32602 }),
+    );
+
+    const shellSandboxConfig = {
+      isRestrictiveSandbox: () => false,
+      getShellExecutionSandbox: () => ({ network: 'closed' }),
+      getExecutionEnvironment: () => undefined,
+    } as unknown as Config;
+    expect(() => assertConfigAllowed(shellSandboxConfig, worktreeDir)).toThrow(
+      expect.objectContaining({
+        code: -32602,
+        data: { errorKind: 'unsupported_operation' },
+      }),
     );
 
     // No-op when initialWorkingDir is unset.

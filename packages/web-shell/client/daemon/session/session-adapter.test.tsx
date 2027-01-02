@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DaemonClient,
+  DaemonHttpError,
   DaemonSessionClient,
   type DaemonEvent,
 } from '@qwen-code/sdk/daemon';
@@ -20,7 +21,11 @@ import {
   useDaemonSession,
   useDaemonPromptSettled,
 } from './DaemonSessionProvider.js';
-import type { WebShellSessionAdapter } from './session-adapter.js';
+import {
+  requireWorkspaceSession,
+  type WebShellSessionAdapter,
+  type WebShellWorkspaceSessionAdapter,
+} from './session-adapter.js';
 import type { DaemonSessionContextValue } from './types.js';
 
 class FakeAdapterClient extends DaemonClient {
@@ -147,6 +152,7 @@ describe('WebShellSessionAdapter provider lifecycle', () => {
     const renderTree = () => (
       <DaemonWorkspaceProvider
         baseUrl="http://host.example"
+        clientType="vscode"
         sessionAdapter={buildAdapter()}
       >
         <DaemonSessionProvider
@@ -166,6 +172,9 @@ describe('WebShellSessionAdapter provider lifecycle', () => {
     await act(async () => root!.render(renderTree()));
     await act(async () => new Promise((r) => setTimeout(r, 20)));
     expect(createClient).toHaveBeenCalledTimes(1);
+    expect(createClient.mock.calls[0]?.[0]).toMatchObject({
+      clientType: 'vscode',
+    });
     expect(load).toHaveBeenCalledTimes(1);
 
     await act(async () => root!.render(renderTree()));
@@ -214,6 +223,215 @@ describe('WebShellSessionAdapter provider lifecycle', () => {
       ),
     ).toHaveLength(0);
   });
+
+  it('stops reconnecting when a workspace adapter reports a retained worktree', async () => {
+    const baseUrl = 'http://host.example';
+    const client = new FakeAdapterClient({ baseUrl });
+    const cwd = '/registered';
+    const sessionId = 'existing';
+    const adapter: WebShellWorkspaceSessionAdapter = {
+      supportsWorkspace: true,
+      createClient: () => client,
+      create: vi.fn(),
+      submitPrompt: vi.fn(),
+      load: vi
+        .fn()
+        .mockRejectedValue(
+          new DaemonHttpError(
+            409,
+            { code: 'worktree_restore_unavailable', sessionId },
+            'retained',
+          ),
+        ),
+    };
+    let session: DaemonSessionContextValue | undefined;
+    function Harness() {
+      session = useDaemonSession();
+      return null;
+    }
+    root = createRoot(document.createElement('div'));
+    await act(async () =>
+      root!.render(
+        <DaemonWorkspaceProvider baseUrl={baseUrl} sessionAdapter={adapter}>
+          <DaemonSessionProvider
+            sessionContext={{ kind: 'workspace', cwd }}
+            sessionId={sessionId}
+            sessionAdapter={adapter}
+            prefetchSkills={false}
+            prefetchGitBranch={false}
+          >
+            <Harness />
+          </DaemonSessionProvider>
+        </DaemonWorkspaceProvider>,
+      ),
+    );
+    expect(session?.connection.retainedWorktree).toEqual({
+      sessionId,
+      workspaceCwd: cwd,
+    });
+    expect(adapter.load).toHaveBeenCalledOnce();
+  });
+
+  it('routes workspace restore, prompt, cancel and create through one adapter client', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response('{}', { status: 404 }),
+    );
+    const client = new FakeAdapterClient({ baseUrl: 'http://host.example' });
+    const capabilities = vi.spyOn(client, 'capabilities');
+    const nativeCreate = vi.spyOn(client, 'createOrAttachSession');
+    const nativeLoad = vi.spyOn(client, 'loadSession');
+    const cancel = vi.spyOn(client, 'cancel').mockResolvedValue(undefined);
+    const cwd = '/registered';
+    const owner = (sessionId: string) =>
+      new DaemonSessionClient({
+        client,
+        session: { sessionId, workspaceCwd: cwd, attached: false },
+      });
+    const load = vi.fn<WebShellWorkspaceSessionAdapter['load']>(async (_, id) =>
+      owner(id),
+    );
+    const create = vi.fn<WebShellWorkspaceSessionAdapter['create']>(async () =>
+      owner('next'),
+    );
+    const submitPrompt = vi.fn<WebShellSessionAdapter['submitPrompt']>(
+      async () => ({
+        promptId: 'p-1',
+        completion: Promise.resolve(),
+      }),
+    );
+    const adapter: WebShellWorkspaceSessionAdapter = {
+      supportsWorkspace: true,
+      createClient: () => client,
+      create,
+      load,
+      submitPrompt,
+    };
+    let session: DaemonSessionContextValue | undefined;
+    function Harness() {
+      session = useDaemonSession();
+      return null;
+    }
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () =>
+      root!.render(
+        <DaemonWorkspaceProvider
+          baseUrl="http://host.example"
+          sessionAdapter={adapter}
+        >
+          <DaemonSessionProvider
+            sessionContext={{ kind: 'workspace', cwd }}
+            sessionId="existing"
+            sessionAdapter={adapter}
+            prefetchSkills={false}
+            prefetchGitBranch={false}
+          >
+            <Harness />
+          </DaemonSessionProvider>
+        </DaemonWorkspaceProvider>,
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(session?.connection.status).toBe('connected'),
+    );
+    expect(capabilities).toHaveBeenCalled();
+    expect(load.mock.calls[0]?.[2].workspaceCwd).toBe(cwd);
+    expect(session!.connection.workspaceCwd).toBe(cwd);
+    await act(async () => {
+      client.streamReady.resolve();
+      await session!.actions.sendPrompt('hello');
+      await session!.actions.cancel();
+      await session!.actions.createSession();
+    });
+    expect(submitPrompt.mock.calls[0]?.[0].sessionId).toBe('existing');
+    expect(cancel.mock.calls[0]?.[0]).toBe('existing');
+    expect(create.mock.calls[0]?.[1]).toMatchObject({
+      workspaceCwd: cwd,
+      sessionScope: 'thread',
+    });
+    expect(nativeCreate).not.toHaveBeenCalled();
+    expect(nativeLoad).not.toHaveBeenCalled();
+  });
+
+  it('parks a retained worktree 409 raised by workspace adapter load', async () => {
+    const client = new FakeAdapterClient({
+      baseUrl: 'http://host.example',
+    });
+    const cwd = '/registered';
+    const load = vi
+      .fn<WebShellWorkspaceSessionAdapter['load']>()
+      .mockRejectedValue(
+        new DaemonHttpError(
+          409,
+          { code: 'worktree_restore_unavailable', sessionId: 'retained' },
+          'retained',
+        ),
+      );
+    const adapter: WebShellWorkspaceSessionAdapter = {
+      supportsWorkspace: true,
+      createClient: () => client,
+      create: vi.fn(),
+      load,
+      submitPrompt: vi.fn(),
+    };
+    let session: DaemonSessionContextValue | undefined;
+    function Harness() {
+      session = useDaemonSession();
+      return null;
+    }
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () =>
+      root!.render(
+        <DaemonWorkspaceProvider
+          baseUrl="http://host.example"
+          sessionAdapter={adapter}
+        >
+          <DaemonSessionProvider
+            sessionContext={{ kind: 'workspace', cwd }}
+            sessionId="retained"
+            sessionAdapter={adapter}
+            prefetchSkills={false}
+            prefetchGitBranch={false}
+            autoReconnect
+            reconnectDelayMs={1}
+            maxReconnectDelayMs={1}
+          >
+            <Harness />
+          </DaemonSessionProvider>
+        </DaemonWorkspaceProvider>,
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(session?.connection).toMatchObject({
+        status: 'error',
+        sessionId: 'retained',
+        workspaceCwd: cwd,
+        retainedWorktree: { sessionId: 'retained', workspaceCwd: cwd },
+      }),
+    );
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['existing', '/other'],
+    ['different', '/registered'],
+  ])(
+    'detaches a mismatched workspace result (%s, %s)',
+    (sessionId, workspaceCwd) => {
+      const client = new FakeAdapterClient({ baseUrl: 'http://host.example' });
+      const owner = new DaemonSessionClient({
+        client,
+        session: { sessionId, workspaceCwd, attached: false },
+      });
+      expect(() =>
+        requireWorkspaceSession(owner, '/registered', 'existing'),
+      ).toThrow('different session or workspace');
+      expect(client.detachMock).toHaveBeenCalledWith(sessionId);
+    },
+  );
 
   it('detaches an action-created adapter session whose host omits clientId', async () => {
     const fetchSpy = vi

@@ -4,9 +4,78 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { configDefaults, defineConfig } from 'vitest/config';
 
+const CORE_DIR = path.resolve(__dirname, '../../packages/core');
+const CORE_SRC = path.join(CORE_DIR, 'src');
+const SERVE_SRC = path.resolve(__dirname, '../../packages/serve/src');
+
+// Mirror packages/core/package.json exports to TypeScript source so scripts
+// tests (notably the Java-only CI lane, which builds neither core nor serve)
+// resolve @qwen-code/qwen-code-core imports without packages/core/dist.
+function coreSourceAliases(): Array<{
+  find: RegExp;
+  replacement: string;
+}> {
+  const pkg = JSON.parse(
+    fs.readFileSync(path.join(CORE_DIR, 'package.json'), 'utf8'),
+  ) as { exports?: Record<string, string | { import?: string }> };
+  const named: Array<{ find: RegExp; replacement: string }> = [];
+  for (const [subpath, target] of Object.entries(pkg.exports ?? {})) {
+    if (
+      subpath === '.' ||
+      subpath.includes('*') ||
+      subpath === './package.json'
+    ) {
+      continue;
+    }
+    const importTarget = typeof target === 'string' ? target : target?.import;
+    if (
+      typeof importTarget === 'string' &&
+      importTarget.startsWith('./dist/') &&
+      importTarget.endsWith('.js')
+    ) {
+      const escaped = subpath
+        .slice('./'.length)
+        .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      named.push({
+        find: new RegExp(`^@qwen-code/qwen-code-core/${escaped}$`),
+        replacement: path.resolve(
+          CORE_DIR,
+          importTarget.slice('./dist/'.length).replace(/\.js$/, '.ts'),
+        ),
+      });
+    }
+  }
+  return [
+    ...named,
+    {
+      find: /^@qwen-code\/qwen-code-core\/(?!package\.json$|dist\/|src\/)(.*)$/,
+      replacement: `${CORE_SRC}/$1`,
+    },
+    {
+      find: /^@qwen-code\/qwen-code-core$/,
+      replacement: path.join(CORE_DIR, 'index.ts'),
+    },
+  ];
+}
+
 export default defineConfig({
+  resolve: {
+    alias: [
+      // As in packages/cli/vitest.config.ts and packages/serve/vitest.config.ts:
+      // core and serve are read from source. The CI lane for a Java-only change
+      // runs a suite that loads serve modules (which import core subpaths) and
+      // builds neither package.
+      ...coreSourceAliases(),
+      {
+        find: /^@qwen-code\/serve\/(.*)$/,
+        replacement: `${SERVE_SRC}/$1`,
+      },
+    ],
+  },
   test: {
     globals: true,
     environment: 'node',
@@ -24,6 +93,7 @@ export default defineConfig({
             // Bash-driven workflow suites cannot run on Windows; pure
             // YAML-parse workflow suites still do.
             'scripts/tests/qwen-*-workflow.test.js',
+            'scripts/tests/qwen-triage-workflow.apt-resilience.test.js',
             // Bash-driven too, and its name does not match the glob above:
             // it runs real guard/checkout bodies against `#!/bin/sh` stubs
             // joined onto PATH with ':'.

@@ -1361,7 +1361,7 @@ test('the Broker settings change after backup and before start', async (t) => {
   assert.equal(await host.upgrade('start'), 1);
   assert.match(
     host.output.join('\n'),
-    /start refused: both .* set the Broker token/,
+    /start refused: both .* set the Broker token, which this release refuses/,
   );
   assert.ok(
     host.calls.every(

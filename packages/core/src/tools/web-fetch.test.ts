@@ -6,6 +6,9 @@
 
 import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { convertToFunctionResponse } from '../core/coreToolScheduler.js';
+import { microcompactHistory } from '../services/microcompaction/microcompact.js';
+import { content, fnCall, fnResponse } from '../test-utils/model-fixtures.js';
+import { getToolOutputRecovery } from './tool-output-recovery.js';
 import { finalizeToolResponses } from './tool-response-finalizer.js';
 import { isPersistedOutputStub } from './truncation.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -520,13 +523,20 @@ describe('WebFetchTool', () => {
           mockGenerateContent.mockRejectedValue(new Error('API error'));
         else mockGenerateContent.mockResolvedValue({ text: summary });
         const result = await run('https://example.com/large');
-        expect(result.persistedOutputFiles).toHaveLength(1);
-        const originalArtifact = result.persistedOutputFiles![0]!;
+        const originalArtifact = (result.llmContent as string).match(
+          /Full extracted text saved to: (.*)\. Page in/,
+        )?.[1];
+        expect(originalArtifact).toBeDefined();
         if (processingFailure) {
+          expect(result.persistedOutputFiles).toEqual([originalArtifact]);
           expect(isPersistedOutputStub(result.llmContent as string)).toBe(true);
+        } else {
+          expect(result.persistedOutputFiles).toBeUndefined();
+          expect(result.llmContent).toContain(summary.trim());
+          expect(fs.readFileSync(originalArtifact!, 'utf8')).toBe(body);
         }
         const [finalized] = await finalizeToolResponses(
-          { ...mockConfig, getToolOutputBatchBudget: () => 500 } as Config,
+          { ...mockConfig, getToolOutputBatchBudget: () => 2_000 } as Config,
           [
             {
               callId: 'web',
@@ -541,19 +551,95 @@ describe('WebFetchTool', () => {
           ],
         );
         const artifact = finalized.persistedOutputFiles![0]!;
-        expect(artifact).toBe(originalArtifact);
         const saved = fs.readFileSync(artifact, 'utf8');
-        expect(saved).toBe(body);
-        if (!processingFailure)
-          expect(result.llmContent).toContain(summary.trim());
         const output = finalized.responseParts[0].functionResponse!.response![
           'output'
         ] as string;
+        if (processingFailure) {
+          expect(artifact).toBe(originalArtifact);
+          expect(saved).toBe(body);
+        } else {
+          expect(artifact).not.toBe(originalArtifact);
+          expect(saved).toBe(result.llmContent);
+          expect(saved).toContain(summary.trim());
+          expect(saved).not.toBe(body);
+          expect(output).toContain(
+            `Full extracted text saved to: ${originalArtifact}. Page in`,
+          );
+        }
         expect(isPersistedOutputStub(output)).toBe(true);
         expect(output).toContain(artifact);
-        expect(output.length).toBeLessThanOrEqual(500);
+        expect(output.length).toBeLessThanOrEqual(2_000);
       },
     );
+
+    it('keeps a spilled success recoverable when the finalizer cannot write', async () => {
+      stubFetch({
+        contentType: 'text/plain',
+        body: Buffer.from('word '.repeat(30_000)),
+      });
+      mockGenerateContent.mockResolvedValue({ text: 'summary '.repeat(1000) });
+      const result = await run('https://example.com/large');
+      const originalArtifact = (result.llmContent as string).match(
+        /Full extracted text saved to: (.*)\. Page in/,
+      )?.[1];
+      expect(originalArtifact).toBeDefined();
+
+      const [finalized] = await finalizeToolResponses(
+        {
+          ...mockConfig,
+          getToolOutputBatchBudget: () => 2_000,
+          getToolResultBytesWritten: () => Number.MAX_SAFE_INTEGER,
+        } as Config,
+        [
+          {
+            callId: 'web',
+            toolName: 'web_fetch',
+            responseParts: convertToFunctionResponse(
+              'web_fetch',
+              'web',
+              result.llmContent,
+              result,
+            ),
+          },
+        ],
+      );
+
+      const output = finalized.responseParts[0].functionResponse!.response![
+        'output'
+      ] as string;
+      expect(output).toContain(
+        `Persisted tool-output artifact: ${originalArtifact}`,
+      );
+      expect(isPersistedOutputStub(output)).toBe(true);
+    });
+
+    it('keeps a spilled success recoverable when its metadata header exceeds 4 KB', async () => {
+      const longUrl = `https://example.com/large?${'x'.repeat(5_000)}`;
+      stubFetch({
+        contentType: 'text/plain',
+        body: Buffer.from('word '.repeat(30_000)),
+      });
+      mockGenerateContent.mockResolvedValue({ text: 'Summary' });
+
+      const result = await run(longUrl);
+
+      expect(result.llmContent).toContain('Full extracted text saved to:');
+      expect(isPersistedOutputStub(result.llmContent as string)).toBe(true);
+    });
+
+    it('recognizes a spilled success when the URL contains a blank line', async () => {
+      stubFetch({
+        contentType: 'text/plain',
+        body: Buffer.from('word '.repeat(30_000)),
+      });
+      mockGenerateContent.mockResolvedValue({ text: 'Summary' });
+
+      const result = await run('https://example.com/large\n\nignored');
+
+      expect(result.llmContent).toContain('Full extracted text saved to:');
+      expect(isPersistedOutputStub(result.llmContent as string)).toBe(true);
+    });
 
     it('keeps default result budgets without shrinking side-query input', async () => {
       stubFetch({
@@ -718,7 +804,11 @@ describe('WebFetchTool', () => {
     /** Fetches example.com under a fresh controller; `answer` plays the side query. */
     async function runAnswering(
       answer: (
-        options: { abortSignal: AbortSignal; model?: string },
+        options: {
+          abortSignal: AbortSignal;
+          model?: string;
+          promptCacheSystemOnly?: boolean;
+        },
         controller: AbortController,
       ) => Promise<unknown>,
     ) {
@@ -766,6 +856,16 @@ describe('WebFetchTool', () => {
       expect(receivedModel).toBe('qwen-coder');
     });
 
+    it('should mark only the system prompt for prompt caching', async () => {
+      let promptCacheSystemOnly: boolean | undefined;
+      await runAnswering((options) => {
+        promptCacheSystemOnly = options.promptCacheSystemOnly;
+        return Promise.resolve({ text: 'Summary' });
+      });
+
+      expect(promptCacheSystemOnly).toBe(true);
+    });
+
     it('should keep the persisted PDF and its extracted text when processing fails', async () => {
       stubFetch(PDF);
       mockExtractPDFText.mockResolvedValue({
@@ -783,6 +883,7 @@ describe('WebFetchTool', () => {
       expect(result.llmContent).toContain('Content processing failed');
       expect(result.llmContent).toContain('Bid item 24Z010: $1,234.56');
       expect(result.resultFilePaths).toHaveLength(1);
+      expect(isPersistedOutputStub(result.llmContent as string)).toBe(true);
       expect(result.llmContent).toContain('saved to');
     });
 
@@ -1042,6 +1143,8 @@ describe('WebFetchTool', () => {
       expect(sent).toContain('$718.00');
       expect(sent).not.toContain('�');
       expect(result.llmContent).toContain('The rate is $718.00.');
+      expect(isPersistedOutputStub(result.llmContent as string)).toBe(true);
+      expect(result.persistedOutputFiles).toBeUndefined();
       expect(result.llmContent).toMatch(
         /\[Binary content \(application\/pdf, .+\) saved to .+webfetch-.+\.pdf\. Use read_file to examine it \(reads PDFs natively; pass pages for large files\)\.\]/,
       );
@@ -1071,6 +1174,57 @@ describe('WebFetchTool', () => {
       expect(repeat.llmContent).toContain(`saved to ${savedPath}`);
     });
 
+    it.each(['idle', 'size'])(
+      'keeps a binary download through %s compaction and resume',
+      async (trigger) => {
+        vi.stubEnv('QWEN_MC_KEEP_RECENT', '1');
+        stubFetch(PDF);
+        const result = await run('https://example.com/doc.pdf');
+        const parts = convertToFunctionResponse(
+          'web_fetch',
+          'a',
+          result.llmContent,
+          result,
+        );
+        expect(result.resultFilePaths).toHaveLength(1);
+        expect(getToolOutputRecovery(parts[0]!)?.persistedOutputFiles).toEqual(
+          result.resultFilePaths,
+        );
+        const history = [
+          content('model', fnCall('web_fetch', {}, 'a')),
+          content('user', ...parts),
+          content('model', fnCall('web_fetch', {}, 'b')),
+          content(
+            'user',
+            fnResponse('web_fetch', { output: 'ordinary'.repeat(100) }, 'b'),
+          ),
+          content('model', fnCall('web_fetch', {}, 'c')),
+          content('user', fnResponse('web_fetch', { output: 'newest' }, 'c')),
+        ];
+        const resumed = JSON.parse(JSON.stringify(history)) as typeof history;
+        for (const input of [history, resumed]) {
+          const compacted = microcompactHistory(
+            input,
+            Date.now() - (trigger === 'idle' ? 120_000 : 0),
+            {
+              toolResultsThresholdMinutes: 1,
+              toolResultsNumToKeep: 1,
+              toolResultsTotalCharsThreshold: 100,
+            },
+          );
+          expect(compacted.meta).toMatchObject({
+            triggerReason: trigger,
+            toolsCleared: 1,
+          });
+          expect(
+            compacted.history[1]!.parts![0]!.functionResponse!.response![
+              'output'
+            ],
+          ).toBe(result.llmContent);
+        }
+      },
+    );
+
     it('should skip the side-query when PDF extraction fails, with no mojibake', async () => {
       stubFetch(PDF);
       // beforeEach default: extraction unavailable
@@ -1087,6 +1241,41 @@ describe('WebFetchTool', () => {
       );
       expect(result.llmContent).not.toContain('�');
       expect(result.llmContent).toContain('saved to');
+    });
+
+    it('points the PDF hint at the sandboxed shell when a tool sandbox is configured', async () => {
+      stubFetch(PDF);
+      // beforeEach default: extraction unavailable
+      const sandboxedConfig = {
+        ...mockConfig,
+        getShellExecutionSandbox: vi.fn(() => ({
+          backend: 'bwrap',
+          filesystem: 'workspace-write',
+          network: 'open',
+        })),
+      } as unknown as Config;
+
+      const result = await run(
+        'https://example.com/doc.pdf',
+        'what does it say?',
+        { config: sandboxedConfig },
+      );
+
+      expect(result.llmContent).toContain(
+        'No text could be extracted from this binary content',
+      );
+      expect(result.llmContent).not.toContain('reads PDFs natively');
+      // The hint carries the read path's own refusal wording (fileUtils).
+      expect(result.llmContent).toContain(
+        'PDF processing is unavailable in this sandbox mode. Use a PDF utility through the sandboxed Shell tool.',
+      );
+      // The sandbox note must still read as a persisted-output stub, or
+      // microcompaction would orphan the saved PDF path.
+      expect(isPersistedOutputStub(result.llmContent as string)).toBe(true);
+      // The model-facing declaration must not promise native PDF reads either.
+      const declaration = new WebFetchTool(sandboxedConfig).description;
+      expect(declaration).toContain('read_file refuses PDFs in this mode');
+      expect(declaration).not.toContain('reads PDFs and images natively');
     });
 
     it('should sniff mislabeled PDFs (application/octet-stream) via magic bytes', async () => {
@@ -1285,6 +1474,7 @@ describe('WebFetchTool', () => {
         body: Buffer.from('# Docs\n' + 'word '.repeat(30_000)),
         finalUrl: 'https://docs.python.org/3/library/json.md',
       });
+      mockGenerateContent.mockResolvedValue({ text: 'summary '.repeat(1_000) });
 
       const result = await run(
         'https://docs.python.org/3/library/json.md',
@@ -1293,7 +1483,29 @@ describe('WebFetchTool', () => {
       );
 
       expect(mockGenerateContent).toHaveBeenCalled();
-      expect(result.llmContent).toContain('Summary');
+      expect(result.llmContent).toContain('summary');
+      expect(result.persistedOutputFiles).toBeUndefined();
+
+      const [finalized] = await finalizeToolResponses(
+        {
+          ...configWithBrokenSpill,
+          getToolOutputBatchBudget: () => 500,
+        } as Config,
+        [
+          {
+            callId: 'web',
+            toolName: 'web_fetch',
+            responseParts: convertToFunctionResponse(
+              'web_fetch',
+              'web',
+              result.llmContent,
+              result,
+            ),
+          },
+        ],
+      );
+      const artifact = finalized.persistedOutputFiles![0]!;
+      expect(fs.readFileSync(artifact, 'utf8')).toBe(result.llmContent);
     });
   });
 

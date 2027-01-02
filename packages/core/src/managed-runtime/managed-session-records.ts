@@ -97,6 +97,7 @@ export const MANAGED_SESSION_DOMAINS = [
   'monitor_run',
   'goal_state',
   'todo_state',
+  'rules_state',
   'plan_mode',
   'team_state',
   'team_task',
@@ -124,6 +125,7 @@ export const MANAGED_SESSION_ENABLED_DOMAINS: readonly ManagedSessionDomain[] =
     'skill_activation',
     'goal_state',
     'todo_state',
+    'rules_state',
     'session_metadata',
     'file_history',
     'session_source',
@@ -183,11 +185,12 @@ export function assertManagedSessionScheduleSessionModeEnabled(
 
 /**
  * The `child_run` body kinds a caller may actually submit today.
- * `child_run` carries three capabilities with independent enablement gates
- * — H3's background Shell, H4's child agent and H4's workflow — so it never
- * joins the plain enabled list as a whole. H4b admitted `child_agent`; the
- * shell kind joined once H3's hold semantics and physical acceptance landed
- * (#13856); the workflow kind joined with its runtime slice (#13803). The
+ * `child_run` carries four capabilities with independent enablement gates
+ * — H3's background Shell, H4's child agent, H4's workflow and #22906's
+ * delegation — so it never joins the plain enabled list as a whole. H4b
+ * admitted `child_agent`; the shell kind joined once H3's hold semantics and
+ * physical acceptance landed (#13856); the workflow and delegation kinds
+ * joined with their runtime slices (#13803, #22906). The
  * kind gate fires on every `child_run` revision commitment, so a kind joins
  * this list only together with the runtime whose verbs commit its later
  * revisions (relay, cascade, funnel). The Java store validates every kind
@@ -197,21 +200,22 @@ export const MANAGED_SESSION_ENABLED_CHILD_RUN_KINDS = Object.freeze([
   'child_agent',
   'shell',
   'workflow',
+  'session_delegation',
 ] as const);
 
 /**
- * The input sources a child run's completion notification carries — the
- * child Session kinds of the gate above. A background `shell` run is not a
- * child Session and never posts an acceptance notification, so it stays
- * off this list. Consumers spread this constant instead of re-listing
- * `'child_agent', 'workflow'` by hand.
+ * The input sources a child run's completion notification carries: every
+ * kind of the gate above that returns a result. A background `shell` run
+ * never posts an acceptance notification, so it stays off this list.
+ * Consumers spread this constant instead of re-listing the kinds by hand.
  */
 export const CHILD_NOTIFICATION_SOURCES = Object.freeze([
   'child_agent',
   'workflow',
+  'session_delegation',
 ] as const);
 
-/** True when an input's source names one of the child Session kinds. */
+/** True when an input's source names a run that returns an accepted result. */
 export function isChildNotificationSource(source: unknown): boolean {
   return (
     typeof source === 'string' &&
@@ -264,6 +268,14 @@ export const MANAGED_SESSION_ENABLED_CHANNEL_ADAPTERS = Object.freeze([
   'dingtalk',
   'github',
   'wecom',
+  'feishu',
+  'weixin',
+  'qq',
+  'aone',
+  'msteams',
+  'gitlab',
+  'dws',
+  'telegram',
 ] as const);
 
 /**
@@ -298,6 +310,7 @@ export const MANAGED_SESSION_ENVELOPE_DOMAINS: readonly ManagedSessionDomain[] =
     'skill_activation',
     'goal_state',
     'todo_state',
+    'rules_state',
     'session_metadata',
     'file_history',
     'session_source',
@@ -472,6 +485,19 @@ export class ManagedSessionModeGateError extends ManagedSessionRecordError {
       `schedule session mode ${sessionMode} is not enabled for submission.`,
     );
     this.name = 'ManagedSessionModeGateError';
+  }
+}
+
+/**
+ * A durable resource the Store cannot serve intact: absent or failing its
+ * recorded kind, schema version, length or digest check.
+ */
+export class ManagedSessionResourceUnreadableError extends ManagedSessionRecordError {
+  override readonly code: string = 'managed_session_resource_unreadable';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'ManagedSessionResourceUnreadableError';
   }
 }
 
@@ -692,11 +718,16 @@ export function boundedString(
   return value;
 }
 
+const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
+
 export function assertManagedSessionStableId(
   value: ManagedSessionJsonValue | undefined,
   label: string,
 ): string {
   const id = boundedString(value, label, MANAGED_SESSION_LIMITS.maxIdBytes);
+  // ASCII left after the control-character check is printable, and such text
+  // is valid UTF-8 already in NFC.
+  if (PRINTABLE_ASCII.test(id)) return id;
   if (Buffer.from(id, 'utf8').toString('utf8') !== id) {
     fail(`${label} must be valid UTF-8 text.`);
   }
@@ -1583,6 +1614,27 @@ export function parseManagedSessionEvent(
   intern?: ManagedSessionEventInterner,
 ): ManagedSessionEvent {
   assertJsonValue(value, 'event');
+  return parseEventFields(value, intern);
+}
+
+/**
+ * Parses an event taken unchanged from what parseManagedSessionRecordJson
+ * returned. That parse has already held the whole record to the JSON rules,
+ * so the structural check would only walk the event again.
+ */
+export function parseManagedSessionEventFromRecordJson(
+  value: unknown,
+  intern?: ManagedSessionEventInterner,
+): ManagedSessionEvent {
+  // Only an absent body, read as undefined, can still fail the check.
+  if (value === undefined) assertJsonValue(value, 'event');
+  return parseEventFields(value, intern);
+}
+
+function parseEventFields(
+  value: unknown,
+  intern: ManagedSessionEventInterner | undefined,
+): ManagedSessionEvent {
   const record = object(value, 'event');
   assertNoUnknownKeys(
     record,
@@ -1942,6 +1994,18 @@ export function parseManagedSessionCommitMarker(
   value: unknown,
 ): ManagedSessionCommitMarker {
   assertJsonValue(value, 'commit');
+  return parseCommitMarkerFields(value);
+}
+
+/** The commit marker counterpart of parseManagedSessionEventFromRecordJson. */
+export function parseManagedSessionCommitMarkerFromRecordJson(
+  value: unknown,
+): ManagedSessionCommitMarker {
+  if (value === undefined) assertJsonValue(value, 'commit');
+  return parseCommitMarkerFields(value);
+}
+
+function parseCommitMarkerFields(value: unknown): ManagedSessionCommitMarker {
   const record = object(value, 'commit');
   assertNoUnknownKeys(
     record,
@@ -2023,15 +2087,33 @@ export function managedSessionEventsDigest(
 }
 
 /**
- * `managedSessionEventsDigest` for events a journal reader decoded from record
- * text. They hold only values `JSON.parse` built, and the only objects they
- * share are interned session keys and subjects with nothing shared inside, so
- * the walk that bounds non-JSON values and shared expansion is skipped.
+ * `managedSessionEventsDigest` for events the record parser built, so the walk
+ * that bounds non-JSON values and shared expansion is skipped. Events a
+ * journal reader decoded hold only values `JSON.parse` built and share only
+ * interned session keys and subjects with nothing shared inside. The
+ * authority's own events were walked when it parsed them, and a commit checks
+ * their exact encoded size before digesting them.
  */
-export function decodedManagedSessionEventsDigest(
+export function parsedManagedSessionEventsDigest(
   events: readonly ManagedSessionEvent[],
 ): string {
   return eventsDigest(events, false);
+}
+
+/**
+ * `managedToolDigest` of a commit marker the record parser built. Both
+ * canonical forms sort its keys the same way and write its strings, safe
+ * integers and null alike. Its bounded fields keep it far below the commit
+ * marker size cap, so the tool form's checks have nothing to find.
+ */
+export function parsedManagedSessionCommitDigest(
+  marker: ManagedSessionCommitMarker,
+): string {
+  return createHash('sha256')
+    .update(
+      canonicalManagedSessionJson(marker as unknown as ManagedSessionJsonValue),
+    )
+    .digest('hex');
 }
 
 function eventsDigest(
@@ -2123,7 +2205,7 @@ export function assertManagedSessionTransaction(
 
 /**
  * Parses one raw record line. Duplicate keys survive in the wire bytes but are
- * silently collapsed by `JSON.parse`, so they are rejected before parsing.
+ * silently collapsed by `JSON.parse`, so they are rejected too.
  */
 export function parseManagedSessionRecordJson(
   text: string,
@@ -2135,27 +2217,76 @@ export function parseManagedSessionRecordJson(
   if (Buffer.byteLength(text, 'utf8') > maxBytes) {
     fail(`record exceeds ${maxBytes} UTF-8 bytes.`);
   }
-  assertNoDuplicateJsonKeys(text);
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
+    // The full scan reports a duplicate key, a bad escape or excess depth
+    // ahead of the parse error, as it did when it ran first.
+    assertNoDuplicateJsonKeys(text);
     return fail('record is not valid JSON.');
   }
-  // JSON.parse builds only plain objects and dense arrays, and the scan above
-  // has bounded their depth, so the full check can fail only on an exponent
-  // overflow such as 1e400. It still runs then, to name the offending path.
-  if (!hasOnlyFiniteNumbers(parsed)) assertJsonValue(parsed, 'record');
+  // JSON.parse keeps one property per distinct key, so the text spells more
+  // keys than the value holds exactly when a key repeats. The full scan then
+  // names it, or the excess depth.
+  const summary = { keys: 0, finite: true };
+  if (
+    !summarizeParsedJson(parsed, 1, summary) ||
+    countJsonKeys(text) !== summary.keys
+  ) {
+    assertNoDuplicateJsonKeys(text);
+  }
+  // JSON.parse builds only plain objects and dense arrays, and their depth is
+  // bounded above, so the full check can fail only on an exponent overflow
+  // such as 1e400. It still runs then, to name the offending path.
+  if (!summary.finite) assertJsonValue(parsed, 'record');
   return parsed as ManagedSessionJsonValue;
 }
 
-function hasOnlyFiniteNumbers(value: unknown): boolean {
-  if (typeof value === 'number') return Number.isFinite(value);
+function summarizeParsedJson(
+  value: unknown,
+  depth: number,
+  summary: { keys: number; finite: boolean },
+): boolean {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) summary.finite = false;
+    return true;
+  }
   if (typeof value !== 'object' || value === null) return true;
-  for (const child of Array.isArray(value) ? value : Object.values(value)) {
-    if (!hasOnlyFiniteNumbers(child)) return false;
+  if (depth > MANAGED_SESSION_LIMITS.maxJsonDepth) return false;
+  const isArray = Array.isArray(value);
+  const children = isArray ? value : Object.values(value);
+  if (!isArray) summary.keys += children.length;
+  for (const child of children) {
+    if (!summarizeParsedJson(child, depth + 1, summary)) return false;
   }
   return true;
+}
+
+// Only for text JSON.parse accepted: every quote outside a string opens one,
+// and only JSON whitespace can separate a key from its colon.
+function countJsonKeys(text: string): number {
+  let keys = 0;
+  let quote = text.indexOf('"');
+  while (quote !== -1) {
+    let end = text.indexOf('"', quote + 1);
+    while (isEscapedQuote(text, end)) end = text.indexOf('"', end + 1);
+    let next = end + 1;
+    while (isJsonWhitespace(text.charCodeAt(next))) next++;
+    if (text.charCodeAt(next) === 0x3a) keys++;
+    quote = text.indexOf('"', next);
+  }
+  return keys;
+}
+
+function isEscapedQuote(text: string, quote: number): boolean {
+  let slashes = 0;
+  while (text.charCodeAt(quote - slashes - 1) === 0x5c) slashes++;
+  return slashes % 2 === 1;
+}
+
+function isJsonWhitespace(code: number): boolean {
+  return code === 0x20 || code === 0x0a || code === 0x0d || code === 0x09;
 }
 
 const JSON_ESCAPES: Readonly<Record<string, string>> = {

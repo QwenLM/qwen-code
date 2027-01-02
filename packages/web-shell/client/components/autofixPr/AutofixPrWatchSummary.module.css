@@ -4,6 +4,14 @@
   gap: 6px;
   font-size: 12px;
   line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: coarse) {
+  .summary button.action,
+  .needsHuman summary {
+    min-height: 44px;
+  }
 }
 
 .headline {
@@ -29,7 +37,7 @@
   border-radius: 999px;
   border: 1px solid var(--border);
   color: var(--foreground);
-  white-space: nowrap;
+  max-width: 100%;
 }
 
 .phase_fixing {
@@ -42,6 +50,10 @@
   color: var(--success-color);
 }
 
+.phase_stalled,
+.phase_degraded,
+.phase_needs_human,
+.phase_paused,
 .phase_abandonedFix,
 .phase_idle {
   border-color: var(--warning-color);
@@ -51,7 +63,8 @@
 .phase_merged,
 .phase_closed,
 .phase_ended,
-.phase_unscheduled {
+.phase_unscheduled,
+.phase_completed {
   color: var(--muted-foreground);
 }
 

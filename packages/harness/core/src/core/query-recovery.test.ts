@@ -17,6 +17,7 @@ import {
   buildPromptTooLongRecoveryState,
   buildReactiveCompactRecoveryState,
   getEscalatedMaxOutputTokens,
+  getOutputLimitScene,
 } from './query-recovery.js';
 import type { QueryRuntimeState } from './query-runtime-state.js';
 import { MAX_PTL_RETRIES } from '../compression-v2/ptl-retry.js';
@@ -47,7 +48,6 @@ describe('query-recovery', () => {
       messages: [originalUser],
       turnCount: 0,
       stopHookActive: false,
-      maxOutputTokensRecoveryCount: 0,
       malformedToolUseRetryCount: 0,
       hasAttemptedReactiveCompact: false,
       autoCompactTracking: { consecutiveFailures: 0 },
@@ -82,32 +82,15 @@ describe('query-recovery', () => {
     );
   });
 
-  it('does not escalate an explicit output token limit from the caller', () => {
-    expect(
-      getEscalatedMaxOutputTokens({
-        currentOverride: 256,
-        requestedMaxOutputTokens: 256,
-        modelMaxOutputTokens: 1024,
-      }),
-    ).toBeNull();
-  });
-
-  it('escalates an internal output token cap when the model allows a larger limit', () => {
-    expect(
-      getEscalatedMaxOutputTokens({
-        currentOverride: 256,
-        requestedMaxOutputTokens: undefined,
-        modelMaxOutputTokens: 1024,
-      }),
-    ).toBe(1024);
-
-    expect(
-      getEscalatedMaxOutputTokens({
-        currentOverride: 1024,
-        requestedMaxOutputTokens: 1024,
-        modelMaxOutputTokens: 1024,
-      }),
-    ).toBeNull();
+  it.each([
+    [32_000, 64_000],
+    [64_000, 128_000],
+    [96_000, 128_000],
+    [128_000, null],
+    [160_000, null],
+    [undefined, null],
+  ])('doubles the sent limit %s with a 128k ceiling', (current, expected) => {
+    expect(getEscalatedMaxOutputTokens(current)).toBe(expected);
   });
 
   it('appends a recovery user message after hitting the output token limit', () => {
@@ -115,30 +98,34 @@ describe('query-recovery', () => {
       messages: [createUserMessage('Earlier prompt'), makeAssistant('Partial')],
       turnCount: 1,
       stopHookActive: false,
-      maxOutputTokensRecoveryCount: 0,
       malformedToolUseRetryCount: 0,
       hasAttemptedReactiveCompact: false,
       autoCompactTracking: { consecutiveFailures: 0 },
     };
 
+    const escalation = {
+      modelKey: 'test-model',
+      previousLimit: 32_000,
+      limit: 64_000,
+    };
     const nextState = buildMaxOutputTokensRecoveryState({
       state,
       promptId: 'prompt-1',
       permissionMode: 'default',
+      escalation,
     });
 
-    expect(nextState).not.toBeNull();
-    expect(nextState?.transition).toEqual({
-      reason: 'max_output_tokens_recovery',
-      attempt: 1,
+    expect(nextState.transition).toEqual({
+      reason: 'max_output_tokens_escalate',
+      nextMaxOutputTokens: 64_000,
     });
-    expect(nextState?.maxOutputTokensRecoveryCount).toBe(1);
-    expect(nextState?.messages.at(-1)).toMatchObject({
+    expect(nextState.outputTokenEscalation).toEqual(escalation);
+    expect(nextState.messages.at(-1)).toMatchObject({
       type: 'user',
       message: {
         content: `Output token limit hit. Resume directly — no apology or recap.
 Continue from the last verifiable point in the visible conversation and tool results.
-Break the remaining work into smaller pieces.`,
+Break the remaining work into smaller pieces and continue until the original task is complete. Do not stop after completing only one piece.`,
       },
       isMeta: true,
       promptId: 'prompt-1',
@@ -152,7 +139,6 @@ Break the remaining work into smaller pieces.`,
       messages: [createUserMessage('Earlier prompt')],
       turnCount: 1,
       stopHookActive: false,
-      maxOutputTokensRecoveryCount: 0,
       malformedToolUseRetryCount: 0,
       hasAttemptedReactiveCompact: false,
       autoCompactTracking: { consecutiveFailures: 0 },
@@ -166,20 +152,25 @@ Break the remaining work into smaller pieces.`,
         { index: 1, id: '', name: 'Edit' },
         { index: 2, id: '', name: '' },
       ],
+      escalation: {
+        modelKey: 'test-model',
+        previousLimit: 32_000,
+        limit: 64_000,
+      },
     });
 
-    expect(nextState?.messages.at(-1)).toMatchObject({
+    expect(nextState.messages.at(-1)).toMatchObject({
       type: 'user',
       isMeta: true,
       message: {
         content: `Output token limit hit. Resume directly — no apology or recap.
 Continue from the last verifiable point in the visible conversation and tool results.
-Break the remaining work into smaller pieces.
+Break the remaining work into smaller pieces and continue until the original task is complete. Do not stop after completing only one piece.
 
 The following tool calls were cut off by the output limit and were not executed:
 - tool-1 (Write)
 - Edit
-Reissue them in smaller pieces if still needed.`,
+Reissue them in smaller pieces if still needed. Do not repeat tool calls that already completed.`,
       },
     });
   });
@@ -192,7 +183,6 @@ Reissue them in smaller pieces if still needed.`,
       messages: [firstUser, assistant, pendingUser],
       turnCount: 0,
       stopHookActive: false,
-      maxOutputTokensRecoveryCount: 0,
       malformedToolUseRetryCount: 0,
       hasAttemptedReactiveCompact: false,
       autoCompactTracking: { consecutiveFailures: 0 },
@@ -204,6 +194,7 @@ Reissue them in smaller pieces if still needed.`,
         },
       ],
       preProjectedMessageCount: 1,
+      preProjectedProjectInstructionRemainingBytes: { agentsMd: 400, rules: 200 },
       compressionState: {
         promptTooLongRetryCount: 0,
       },
@@ -223,7 +214,47 @@ Reissue them in smaller pieces if still needed.`,
     });
     expect(nextState?.preProjectedMessages).toBeUndefined();
     expect(nextState?.preProjectedMessageCount).toBeUndefined();
+    expect(
+      nextState?.preProjectedProjectInstructionRemainingBytes,
+    ).toBeUndefined();
     expect(nextState?.messages.at(-1)?.uuid).toBe(pendingUser.uuid);
+  });
+
+  it('preserves pendingUserMessageUuid on PTL retry when trailing attachments follow the pending user message', () => {
+    const firstUser = createUserMessage('Earlier prompt');
+    const assistant = makeAssistant('Earlier response');
+    const pendingUser = createUserMessage('Current prompt');
+    const attachment = {
+      type: 'attachment' as const,
+      uuid: 'att-yolo-1',
+      attachment: {
+        type: 'critical_system_reminder' as const,
+        content: 'reminder',
+      },
+      timestamp: '2026-12-04T00:00:00.000Z',
+    };
+    const state: QueryRuntimeState = {
+      messages: [firstUser, assistant, pendingUser, attachment],
+      turnCount: 0,
+      stopHookActive: false,
+      malformedToolUseRetryCount: 0,
+      hasAttemptedReactiveCompact: false,
+      autoCompactTracking: { consecutiveFailures: 0 },
+      pendingUserMessageUuid: pendingUser.uuid,
+      compressionState: {
+        promptTooLongRetryCount: 0,
+      },
+    };
+
+    const nextState = buildPromptTooLongRecoveryState({
+      state,
+      error: new Error(
+        'Prompt is too long: 120000 tokens exceeds the limit 100000',
+      ),
+    });
+
+    expect(nextState).not.toBeNull();
+    expect(nextState?.pendingUserMessageUuid).toBe(pendingUser.uuid);
   });
 
   it('rejects another truncation after three retries without a successful main response, including after compaction', () => {
@@ -234,7 +265,6 @@ Reissue them in smaller pieces if still needed.`,
       messages: [firstUser, assistant, pendingUser],
       turnCount: 0,
       stopHookActive: false,
-      maxOutputTokensRecoveryCount: 0,
       malformedToolUseRetryCount: 0,
       hasAttemptedReactiveCompact: false,
       autoCompactTracking: { consecutiveFailures: 0 },
@@ -266,5 +296,50 @@ Reissue them in smaller pieces if still needed.`,
         error: new Error('Prompt is too long'),
       }),
     ).toBeNull();
+  });
+});
+
+describe('output limit scene', () => {
+  it('prioritizes abandoned tools over thinking and preserves visible text as ordinary continuation', () => {
+    const base = {
+      messageId: 'm',
+      model: 'test',
+      stopReason: 'max_tokens' as const,
+    };
+    const thinking = {
+      type: 'thinking' as const,
+      thinking: 'private reasoning',
+    };
+    expect(getOutputLimitScene({ ...base, blocks: [thinking] })).toBe(
+      'thinking_only',
+    );
+    expect(
+      getOutputLimitScene({
+        ...base,
+        blocks: [thinking, { type: 'text', text: '  ' }],
+      }),
+    ).toBe('thinking_only');
+    expect(
+      getOutputLimitScene({
+        ...base,
+        blocks: [thinking, { type: 'text', text: 'Visible partial answer' }],
+      }),
+    ).toBe('other');
+    expect(
+      getOutputLimitScene({
+        ...base,
+        blocks: [thinking],
+        abandonedToolCalls: [{ id: 'tool-1', name: 'Write', index: 1 }],
+      }),
+    ).toBe('tool_cut');
+    expect(
+      getOutputLimitScene({
+        ...base,
+        blocks: [
+          thinking,
+          { type: 'tool_use', id: 'done', name: 'Read', input: {} },
+        ],
+      }),
+    ).toBe('other');
   });
 });

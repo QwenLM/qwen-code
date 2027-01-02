@@ -6,26 +6,28 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { directoryCommand, getDirPathCompletions } from './directoryCommand.js';
-import {
-  expandHomeDir,
-  loadServerHierarchicalMemory,
-  type Config,
-  type WorkspaceContext,
-} from '@qwen-code/qwen-code-core';
+import type { Config, WorkspaceContext } from '@qwen-code/qwen-code-core';
+import { loadServerHierarchicalMemory } from '@qwen-code/qwen-code-core/memory/memoryDiscovery.js';
+import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
 import type { CommandContext, SlashCommandActionReturn } from './types.js';
 import { SettingScope } from '../../config/settings.js';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    loadServerHierarchicalMemory: vi.fn(),
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/memory/memoryDiscovery.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/memory/memoryDiscovery.js')
+      >();
+    return {
+      ...actual,
+      loadServerHierarchicalMemory: vi.fn(),
+    };
+  },
+);
 
 describe('directoryCommand', () => {
   let mockContext: CommandContext;

@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.TcpRelay;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -368,6 +369,20 @@ public final class FaultGateRig implements AutoCloseable {
                 .getDispatchLeaseUntil() == null
                 || databaseNow().isAfter(record.getDispatchLeaseUntil()),
                 "dispatch lease of " + executionCallId + " lapsed");
+    }
+
+    /** Waits for a killed Broker's mount operation to stop excluding its successor. */
+    public void awaitMountOperationLapse(String runtimeSessionId) throws InterruptedException {
+        await(() -> JdbcRepositorySupport.read(dataSource, connection -> {
+            try (var statement = connection.prepareStatement(
+                    "SELECT 1 FROM ma_runtime_session WHERE runtime_session_id = ?"
+                            + " AND mount_operation_id IS NOT NULL AND mount_operation_until > " + ManagedSchemaTime.SQL_NOW)) {
+                statement.setString(1, runtimeSessionId);
+                try (var rows = statement.executeQuery()) {
+                    return !rows.next();
+                }
+            }
+        }), Boolean.TRUE::equals, "mount operation of " + runtimeSessionId + " to lapse");
     }
 
     public Instant databaseNow() {

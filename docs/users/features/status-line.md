@@ -187,7 +187,8 @@ The command receives a JSON object via stdin with the following fields:
   "session_id": "abc-123",
   "version": "0.14.1",
   "model": {
-    "display_name": "qwen-3-235b"
+    "display_name": "qwen-3-235b",
+    "reasoning_effort": "high"
   },
   "context_window": {
     "context_window_size": 131072,
@@ -238,30 +239,31 @@ The command receives a JSON object via stdin with the following fields:
 }
 ```
 
-| Field                                 | Type             | Description                                                                        |
-| ------------------------------------- | ---------------- | ---------------------------------------------------------------------------------- |
-| `session_id`                          | string           | Unique session identifier                                                          |
-| `version`                             | string           | Qwen Code version                                                                  |
-| `model.display_name`                  | string           | Current model name                                                                 |
-| `context_window.context_window_size`  | number           | Total context window size in tokens                                                |
-| `context_window.used_percentage`      | number           | Context window usage as percentage (0–100)                                         |
-| `context_window.remaining_percentage` | number           | Context window remaining as percentage (0–100)                                     |
-| `context_window.current_usage`        | number           | Token count from the last API call (current context size)                          |
-| `context_window.total_input_tokens`   | number           | Total input tokens consumed this session                                           |
-| `context_window.total_output_tokens`  | number           | Total output tokens consumed this session                                          |
-| `workspace.current_dir`               | string           | Current working directory                                                          |
-| `git`                                 | object \| absent | Present only inside a git repository.                                              |
-| `git.branch`                          | string           | Current branch name                                                                |
-| `worktree`                            | object \| absent | Present only when inside an active worktree (created by `enter_worktree`).         |
-| `worktree.name`                       | string           | Worktree slug name                                                                 |
-| `worktree.path`                       | string           | Absolute path to the worktree directory                                            |
-| `worktree.branch`                     | string           | Branch checked out in the worktree                                                 |
-| `worktree.original_cwd`               | string           | Working directory before entering the worktree                                     |
-| `worktree.original_branch`            | string           | Branch that was active before entering the worktree                                |
-| `metrics.models.<id>.api`             | object           | Per-model API stats: `total_requests`, `total_errors`, `total_latency_ms`          |
-| `metrics.models.<id>.tokens`          | object           | Per-model token usage: `prompt`, `completion`, `total`, `cached`, `thoughts`       |
-| `metrics.files`                       | object           | File change stats: `total_lines_added`, `total_lines_removed`                      |
-| `vim`                                 | object \| absent | Present only when vim mode is enabled. Contains `mode` (`"INSERT"` or `"NORMAL"`). |
+| Field                                 | Type             | Description                                                                                                                                                            |
+| ------------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `session_id`                          | string           | Unique session identifier                                                                                                                                              |
+| `version`                             | string           | Qwen Code version                                                                                                                                                      |
+| `model.display_name`                  | string           | Current model name                                                                                                                                                     |
+| `model.reasoning_effort`              | string \| absent | Current reasoning effort level (`"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`), `"off"` when reasoning is disabled, or absent when the model has no effort setting |
+| `context_window.context_window_size`  | number           | Total context window size in tokens                                                                                                                                    |
+| `context_window.used_percentage`      | number           | Context window usage as percentage (0–100)                                                                                                                             |
+| `context_window.remaining_percentage` | number           | Context window remaining as percentage (0–100)                                                                                                                         |
+| `context_window.current_usage`        | number           | Token count from the last API call (current context size)                                                                                                              |
+| `context_window.total_input_tokens`   | number           | Total input tokens consumed this session                                                                                                                               |
+| `context_window.total_output_tokens`  | number           | Total output tokens consumed this session                                                                                                                              |
+| `workspace.current_dir`               | string           | Current working directory                                                                                                                                              |
+| `git`                                 | object \| absent | Present only inside a git repository.                                                                                                                                  |
+| `git.branch`                          | string           | Current branch name                                                                                                                                                    |
+| `worktree`                            | object \| absent | Present only when inside an active worktree (created by `enter_worktree`).                                                                                             |
+| `worktree.name`                       | string           | Worktree slug name                                                                                                                                                     |
+| `worktree.path`                       | string           | Absolute path to the worktree directory                                                                                                                                |
+| `worktree.branch`                     | string           | Branch checked out in the worktree                                                                                                                                     |
+| `worktree.original_cwd`               | string           | Working directory before entering the worktree                                                                                                                         |
+| `worktree.original_branch`            | string           | Branch that was active before entering the worktree                                                                                                                    |
+| `metrics.models.<id>.api`             | object           | Per-model API stats: `total_requests`, `total_errors`, `total_latency_ms`                                                                                              |
+| `metrics.models.<id>.tokens`          | object           | Per-model token usage: `prompt`, `completion`, `total`, `cached`, `thoughts`                                                                                           |
+| `metrics.files`                       | object           | File change stats: `total_lines_added`, `total_lines_removed`                                                                                                          |
+| `vim`                                 | object \| absent | Present only when vim mode is enabled. Contains `mode` (`"INSERT"` or `"NORMAL"`).                                                                                     |
 
 > **Important:** stdin can only be read once. Always store it in a variable first: `input=$(cat)`.
 
@@ -371,7 +373,7 @@ Then reference it in settings:
 
 **Both modes:**
 
-- **Update triggers**: The status line updates when the model changes, a new message is sent (token count changes), vim mode is toggled, git branch changes, tool calls complete, or file changes occur. Updates are debounced (300ms).
+- **Update triggers**: The status line updates when the model or reasoning effort changes, a new message is sent (token count changes), vim mode is toggled, git branch changes, tool calls complete, or file changes occur. Updates are debounced (300ms).
 - **Output**: Up to 2 lines. Each line is rendered as a separate row in the footer's left section. Lines that exceed the available width are truncated.
 - **Hot reload**: Changes to `ui.statusLine` in settings take effect immediately — no restart required.
 - **Removal**: Delete the `ui.statusLine` key from settings to disable. The "? for shortcuts" hint returns.

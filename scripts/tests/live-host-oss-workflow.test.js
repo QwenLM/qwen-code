@@ -89,7 +89,7 @@ describe('Live Host OSS mirror workflow', () => {
 
   it('publishes qwen-live from the committed pnpm graph', () => {
     const install = getWorkflowStep(
-      getWorkflowJob(releaseWorkflow, 'publish'),
+      getWorkflowJob(releaseWorkflow, 'build_qwen_live'),
       'Install dependencies',
     );
     expect(install).toContain(
@@ -140,6 +140,18 @@ describe('Live Host OSS mirror workflow', () => {
       getWorkflowJob(syncWorkflow, 'sync'),
       'Install ossutil',
     );
-    expect(install).toContain('"$HOME/.local/bin/ossutil" >/dev/null');
+    expect(install).toContain('"$RUNNER_TEMP/ossutil-bin/ossutil" >/dev/null');
+  });
+
+  it('verifies Live Host signing against the configured APPLE_TEAM_ID', () => {
+    const verify = getWorkflowStep(
+      getWorkflowJob(releaseWorkflow, 'build'),
+      'Verify signing and notarization',
+    );
+    expect(verify).toContain('if [ -z "${APPLE_TEAM_ID:-}" ]; then');
+    expect(verify).toContain(
+      'grep -qxF "TeamIdentifier=${APPLE_TEAM_ID}" <<<"$signature"',
+    );
+    expect(verify).not.toContain('NF4574S59H');
   });
 });

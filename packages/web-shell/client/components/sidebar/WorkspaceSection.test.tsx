@@ -140,6 +140,7 @@ function renderSection(
     temporarilyCollapsed: boolean;
     expansionRequest: { scope: string; expanded: boolean };
     sourceType: string;
+    groupByParent: boolean;
     channelGroupingEnabled: boolean;
     organizationEnabled: boolean;
     sessionCatalogRequestsEnabled: boolean;
@@ -205,6 +206,7 @@ function renderSection(
             editingSessionId={overrides.editingSessionId}
             searchQuery={overrides.searchQuery}
             sourceType={overrides.sourceType}
+            groupByParent={overrides.groupByParent}
             channelGroupingEnabled={overrides.channelGroupingEnabled}
             ungroupedLabel="Ungrouped"
             renderSession={
@@ -522,7 +524,7 @@ describe('WorkspaceSection label', () => {
     });
     expect(
       document.querySelector('[data-testid="autofix-pr-action"]')?.textContent,
-    ).toBe('Autofix');
+    ).toBe('Watch and fix');
     vi.useRealTimers();
   });
 
@@ -1126,14 +1128,12 @@ describe('WorkspaceSection session loading', () => {
     expect(
       taskGroup?.querySelector('[data-web-shell-scheduled-task-group]'),
     ).not.toBeNull();
+    expect(taskGroup?.textContent).toBe('Review PRs· 2');
+    act(() => taskGroup!.querySelector('button')!.click());
     expect(taskGroup?.textContent).toContain('Review PRs · 08-31 09:30');
     expect(taskGroup?.textContent).toContain('Review PRs · 08-31 08:30');
-    expect(
-      container.querySelector('section[aria-label="Ungrouped"]')?.textContent,
-    ).toContain('Ordinary session');
-    expect(
-      container.querySelector('section[aria-label="Ungrouped"]')?.textContent,
-    ).not.toContain('Review PRs ·');
+    expect(taskGroup?.textContent).not.toContain('Ordinary session');
+    expect(container.textContent).toContain('Ordinary session');
   });
 
   it('forms the scheduled-task section while organization is enabled', async () => {
@@ -1174,8 +1174,9 @@ describe('WorkspaceSection session loading', () => {
       taskGroup?.querySelector('[data-web-shell-scheduled-task-group]'),
     ).not.toBeNull();
     expect(
-      container.querySelector('section[aria-label="Ungrouped"]')?.textContent,
-    ).toContain('Ordinary session');
+      container.querySelector('section[aria-label="Ungrouped"]'),
+    ).toBeNull();
+    expect(container.textContent).toContain('Ordinary session');
   });
 
   it('keeps a manually grouped scheduled-task run under its manual group', async () => {
@@ -3155,6 +3156,33 @@ describe('WorkspaceSection session tree', () => {
     updatedAt: '2026-01-03T00:00:00.000Z',
   } as DaemonSessionSummary;
 
+  it('keeps a grouped family ahead across expansion', async () => {
+    const updatedAt = '2026-01-02T12:00:00Z';
+    const peer = { ...parent, sessionId: 'peer', updatedAt };
+    const list = vi.fn().mockResolvedValue({ sessions: [child, peer, parent] });
+    const workspaceByCwd = () => ({
+      workspaceGit,
+      listWorkspaceSessionsPage: list,
+    });
+    renderSection({
+      client: { workspaceByCwd } as unknown as DaemonClient,
+      groupByParent: true,
+      expanded: true,
+      renderSession: treeRow,
+    });
+    await flush();
+    expect(list.mock.calls[0]![0].groupByParent).toBe(true);
+    const ids = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>('[data-session-id]'),
+        (row) => row.dataset.sessionId,
+      );
+    expect(ids()).toEqual(['parent', 'peer']);
+    const toggle = container.querySelector('[aria-label="toggle parent"]');
+    await act(async () => (toggle as HTMLButtonElement).click());
+    expect(ids()).toEqual(['parent', 'child', 'peer']);
+  });
+
   it('renders a derived session under its collapsed parent', async () => {
     renderSection({
       client: treeClient([parent, child]),
@@ -4019,12 +4047,19 @@ describe('WorkspaceSection selectionToggle', () => {
       container.querySelector<HTMLButtonElement>(
         'button[aria-label="Select all sessions in repo"]',
       )!;
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          'section[aria-label="Review PRs"] button[aria-expanded="false"]',
+        )!
+        .click(),
+    );
     act(() => selectBtn().click());
     const firstSelected = onToggleAll.mock
       .calls[0]![0] as DaemonSessionSummary[];
     expect(firstSelected.map((s) => s.sessionId)).toEqual([
-      'sched-run-1',
       'ordinary-1',
+      'sched-run-1',
     ]);
     // Collector stamps workspace.cwd onto sessions that omit workspaceCwd (D4-2).
     expect(

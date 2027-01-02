@@ -39,6 +39,33 @@ import {
 } from '../utils/message-group-deletion.js';
 import { prepareTranscriptRecords } from '../utils/transcript-records.js';
 import { computeInitialTurnFromHistory } from './session-turn-state.js';
+import { sessionTelemetrySidecarPath } from './session-telemetry-sidecar.js';
+
+function telemetrySidecarPath(transcriptPath: string): string {
+  return sessionTelemetrySidecarPath(
+    path.dirname(transcriptPath),
+    path.basename(transcriptPath, '.jsonl'),
+  );
+}
+
+async function readSidecarText(transcriptPath: string): Promise<string> {
+  return fs
+    .readFile(telemetrySidecarPath(transcriptPath), 'utf8')
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return '';
+      throw error;
+    });
+}
+
+async function readSidecarRecords(
+  transcriptPath: string,
+): Promise<ChatRecord[]> {
+  const text = await readSidecarText(transcriptPath);
+  return text
+    .split('\n')
+    .filter((line) => line.trim().length > 0)
+    .map((line) => JSON.parse(line) as ChatRecord);
+}
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -124,62 +151,69 @@ describe('recorded message deletion', () => {
     },
   );
 
-  it('upgrades a default legacy recorder to a writer lease, deletes, appends and releases ownership', async () => {
-    const root = await fs.mkdtemp(
-      path.join(os.tmpdir(), 'qwen-delete-default-'),
-    );
-    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
-    const transcriptPath = path.join(root, 'chats', 'session.jsonl');
-    const config = {
-      storage: { getProjectDir: () => root, getRuntimeBaseDir: () => root },
-      isSessionWriterLeaseEnabled: () => false,
-      getSessionId: () => 'session',
-      getResumedSessionData: () => undefined,
-      getProjectRoot: () => root,
-      getCliVersion: () => 'test',
-      getModel: () => 'model',
-      getAuthType: () => undefined,
-      getApprovalMode: () => ApprovalMode.DEFAULT,
-    } as unknown as Config;
-    const recorder = new ChatRecordingService(config);
-    cleanups.push(() => recorder.close().catch(() => undefined));
-    expect(recorder.supportsMessageGroupDeletion()).toBe(true);
-    recorder.recordUserMessage(
-      'default delete',
-      undefined,
-      undefined,
-      'api-first',
-      'daemon-first',
-    );
-    const before = await recorder.getMessageGroups();
-    expect(recorder.hasWriteOwnership()).toBe(false);
-    await recorder.deleteMessageGroups({
-      snapshot: before.snapshot,
-      groupIds: [before.groups[0]!.id],
-    });
-    expect(await fs.readFile(transcriptPath, 'utf8')).not.toContain(
-      'default delete',
-    );
-    expect(recorder.hasWriteOwnership()).toBe(true);
-    recorder.recordUserMessage(
-      'default next',
-      undefined,
-      undefined,
-      'api-next',
-      'daemon-next',
-    );
-    await recorder.flush();
-    expect((await recorder.getMessageGroups()).groups).toHaveLength(1);
-    expect(await fs.readFile(transcriptPath, 'utf8')).toContain('default next');
-    await recorder.close();
-    const successor = await SessionWriterLease.acquire({
-      runtimeBaseDir: root,
-      sessionId: 'session',
-      transcriptPath,
-    });
-    cleanups.push(() => successor.release());
-    await expect(successor.assertOwnedAndUnchanged()).resolves.toBeUndefined();
-  });
+  it.each([false, true])(
+    'releases the default deletion lease on close (handoff=%s)',
+    async (handoff) => {
+      const root = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-delete-default-'),
+      );
+      cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+      const transcriptPath = path.join(root, 'chats', 'session.jsonl');
+      const config = {
+        storage: { getProjectDir: () => root, getRuntimeBaseDir: () => root },
+        isSessionWriterLeaseEnabled: () => false,
+        getSessionId: () => 'session',
+        getResumedSessionData: () => undefined,
+        getProjectRoot: () => root,
+        getCliVersion: () => 'test',
+        getModel: () => 'model',
+        getAuthType: () => undefined,
+        getApprovalMode: () => ApprovalMode.DEFAULT,
+      } as unknown as Config;
+      const recorder = new ChatRecordingService(config);
+      cleanups.push(() => recorder.close().catch(() => undefined));
+      expect(recorder.supportsMessageGroupDeletion()).toBe(true);
+      recorder.recordUserMessage(
+        'default delete',
+        undefined,
+        undefined,
+        'api-first',
+        'daemon-first',
+      );
+      const before = await recorder.getMessageGroups();
+      expect(recorder.hasWriteOwnership()).toBe(false);
+      await recorder.deleteMessageGroups({
+        snapshot: before.snapshot,
+        groupIds: [before.groups[0]!.id],
+      });
+      expect(await fs.readFile(transcriptPath, 'utf8')).not.toContain(
+        'default delete',
+      );
+      expect(recorder.hasWriteOwnership()).toBe(true);
+      recorder.recordUserMessage(
+        'default next',
+        undefined,
+        undefined,
+        'api-next',
+        'daemon-next',
+      );
+      await recorder.flush();
+      expect((await recorder.getMessageGroups()).groups).toHaveLength(1);
+      expect(await fs.readFile(transcriptPath, 'utf8')).toContain(
+        'default next',
+      );
+      await recorder.close(handoff ? { handoff: true } : undefined);
+      const successor = await SessionWriterLease.acquire({
+        runtimeBaseDir: root,
+        sessionId: 'session',
+        transcriptPath,
+      });
+      cleanups.push(() => successor.release());
+      await expect(
+        successor.assertOwnedAndUnchanged(),
+      ).resolves.toBeUndefined();
+    },
+  );
 
   it('physically removes the only turn and permits appends and a successor writer', async () => {
     const { transcriptPath, options, lease, recorder } = await fixture();
@@ -291,7 +325,9 @@ describe('recorded message deletion', () => {
       true,
     );
     expect(
-      kept.filter((record) => record.subtype === 'ui_telemetry'),
+      (await readSidecarRecords(transcriptPath)).filter(
+        (record) => record.subtype === 'ui_telemetry',
+      ),
     ).toHaveLength(2);
     expect(
       kept.find((record) => record.subtype === 'custom_title')?.systemPayload,
@@ -358,7 +394,7 @@ describe('recorded message deletion', () => {
     classify('late-classifier', true);
     await recorder.flush();
 
-    const saved = await fs.readFile(transcriptPath, 'utf8');
+    const saved = await readSidecarText(transcriptPath);
     expect(saved).toContain('retained-classifier');
     expect(saved).not.toContain('deleted-classifier');
     expect(saved).not.toContain('late-classifier');
@@ -397,21 +433,13 @@ describe('recorded message deletion', () => {
     });
     await recorder.flush();
 
-    const records = parseMessageGroupTranscript(
-      await fs.readFile(transcriptPath, 'utf8'),
-    );
-    const retained = new Set(
-      (await recorder.getMessageGroups()).groups[0]!.recordIds,
-    );
+    const sidecar = await readSidecarRecords(transcriptPath);
     const saved = JSON.stringify(
-      records.filter(
-        (record) =>
-          record.subtype === 'ui_telemetry' && retained.has(record.uuid),
-      ),
+      sidecar.filter((record) => record.subtype === 'ui_telemetry'),
     );
     expect(saved).toContain('new-main-classifier');
     expect(saved).toContain('new-child-classifier');
-    expect(JSON.stringify(records)).not.toContain('old-late-classifier');
+    expect(saved).not.toContain('old-late-classifier');
   });
 
   it('retains the deleted legacy launch identity across recorder restart', async () => {
@@ -470,7 +498,7 @@ describe('recorded message deletion', () => {
     classify('fresh-legacy-classifier');
     await reopened.flush();
 
-    const saved = await fs.readFile(transcriptPath, 'utf8');
+    const saved = await readSidecarText(transcriptPath);
     expect(saved).not.toContain('old-legacy-classifier');
     expect(saved).toContain('fresh-legacy-classifier');
   });
@@ -510,7 +538,7 @@ describe('recorded message deletion', () => {
       snapshot: before.snapshot,
       groupIds: [before.groups[0]!.id],
     });
-    expect(await fs.readFile(transcriptPath, 'utf8')).not.toContain(
+    expect(await readSidecarText(transcriptPath)).not.toContain(
       'workflow-classifier',
     );
   });
@@ -677,9 +705,17 @@ it.each(['before', 'read', 'replace', 'after'] as const)(
     } as UiEvent);
     await recorder.flush();
     const text = await fs.readFile(transcriptPath, 'utf8');
-    expect(text).not.toContain('private deleted response');
-    expect(text).not.toContain('deleted-hook-execution');
-    expect(text).toContain('retained response');
+    const sidecarText = await readSidecarText(transcriptPath);
+    // response_text is no longer persisted on the telemetry mirror (it
+    // duplicates the assistant message), so assert deletion/retention by the
+    // stable response_id identity instead of the response body content.
+    expect(sidecarText).not.toContain('"response_id":"response"');
+    expect(sidecarText).not.toContain('deleted-hook-execution');
+    expect(sidecarText).toContain('"response_id":"kept"');
+    // Pins the recorder's slim wrap (the fork copy boundary is pinned by
+    // session-fork-record-remap.test.ts and the fork case in
+    // sessionService.test.ts): reverting it would persist `response_text` again.
+    expect(sidecarText).not.toContain('"response_text"');
     expect(
       prepareTranscriptRecords(parseMessageGroupTranscript(text)).gaps,
     ).toEqual([]);

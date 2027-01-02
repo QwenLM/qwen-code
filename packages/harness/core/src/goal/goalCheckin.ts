@@ -40,6 +40,7 @@ export function getGoalWaitingTasks(
       return false;
     if (isTerminalStatus(task.status)) return false;
     switch (task.type) {
+      case 'monitor_ws':
       case 'local_bash':
       case 'local_workflow':
       case 'local_agent':

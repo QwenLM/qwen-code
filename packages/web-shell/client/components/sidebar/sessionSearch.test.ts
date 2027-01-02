@@ -90,6 +90,21 @@ describe('sessionMatchesGitQuery', () => {
 });
 
 describe('sessionMatchesSource', () => {
+  it('omits pending task rows from unfiltered and source-scoped lists', () => {
+    const row = session({
+      sourceType: 'scheduled_task',
+      scheduledTaskPending: true,
+    });
+    expect(sessionMatchesSource(row, undefined)).toBe(false);
+    expect(sessionMatchesSource(row, 'scheduled_task')).toBe(false);
+    expect(
+      sessionMatchesSource(
+        session({ sourceType: 'scheduled_task' }),
+        'scheduled_task',
+      ),
+    ).toBe(true);
+  });
+
   it('scopes the channel tab to channel-source sessions', () => {
     expect(
       sessionMatchesSource(session({ sourceType: 'channel' }), 'channel'),

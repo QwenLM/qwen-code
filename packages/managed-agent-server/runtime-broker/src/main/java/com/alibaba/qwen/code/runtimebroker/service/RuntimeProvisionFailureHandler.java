@@ -53,8 +53,10 @@ final class RuntimeProvisionFailureHandler {
         return "local-process".equals(request.getProvisionerKind())
                 && unwrap(error) instanceof RuntimeBrokerException failure
                 && failure.getStatusCode() == 503 && failure.isRetryable()
-                && "runtime_local_capacity".equals(failure.getCode())
-                && failure.getCause() instanceof RejectedExecutionException;
+                && ("runtime_pool_capacity".equals(failure.getCode())
+                    || "runtime_pool_slot_refused".equals(failure.getCode())
+                    || "runtime_local_capacity".equals(failure.getCode())
+                        && failure.getCause() instanceof RejectedExecutionException);
     }
 
     RuntimeException failure(RuntimeBindingRecord original,
@@ -68,35 +70,88 @@ final class RuntimeProvisionFailureHandler {
                     ? new CompletionException(brokerFailure)
                     : unavailable("runtime_provision_failed", "Runtime provisioning failed", cause);
         }
-        if (current != null) {
-            if (localCapacityRefused && retainLocalCapacityRetry(original, current)) {
+        boolean deniedBeforeStart = isAdmissionDenial(cause);
+        if (deniedBeforeStart && original.getResourceHandle() == null && current != null
+                && current.getResourceHandle() == null) {
+            return new CompletionException(cause);
+        }
+        boolean firstStart = isFirstStart(current);
+        boolean retainRetry = localCapacityRefused || deniedBeforeStart && firstStart;
+        RuntimeBindingRecord claim = current != null || !localCapacityRefused
+                ? current : claimForRetainedRetry(original, cause);
+        if (claim != null) {
+            if (retainRetry && retainStartupRetry(original, claim)) {
                 return new CompletionException(cause);
             }
-            if (current.getRequest().isManagedContext() || !retryable) {
+            if (claim.getRequest().isManagedContext() || !retryable) {
                 // A retry cannot succeed once the binding is blocked, so say so.
-                if (blockRecovery.test(current, cause) && retryable) {
+                if (blockRecovery.test(claim, cause) && retryable) {
                     return conflict("runtime_broker_recovery_blocked",
                             "Managed Runtime recovery is blocked.", cause);
                 }
-            } else if (current.getResourceHandle() == null
+            } else if (claim.getResourceHandle() == null
                     // External ensureResource commits nothing before returning the handle.
-                    && !ExternalRuntimeKinds.isExternal(current.getRequest().getProvisionerKind())) {
-                blockRecovery.test(current, cause);
+                    && !ExternalRuntimeKinds.isExternal(claim.getRequest().getProvisionerKind())) {
+                blockRecovery.test(claim, cause);
             }
         }
         return cause instanceof RuntimeBrokerException ? new CompletionException(cause)
                 : unavailable("runtime_provision_failed", "Runtime provisioning failed", cause);
     }
 
-    private boolean retainLocalCapacityRetry(RuntimeBindingRecord original, RuntimeBindingRecord current) {
+    static boolean isFirstStart(RuntimeBindingRecord record) {
+        return record != null && record.getState() == RuntimeBindingRecord.State.PROVISIONING
+                && record.getLease() == null && record.getAttestationGeneration() == 0;
+    }
+
+    static boolean retainsRetryOnProvisionFailure(RuntimeProvisionRequest request,
+            RuntimeBindingRecord record, RuntimeBrokerException failure) {
+        return externalRetryable(request, failure) || isFirstStart(record)
+                && isAdmissionDenial(failure);
+    }
+
+    static boolean isAdmissionDenial(Throwable cause) {
+        return cause instanceof RuntimeBrokerException denied
+                && denied.getCause() instanceof DeploymentEvidence.AdmissionDenied;
+    }
+
+    RuntimeBrokerException legacyFailure(RuntimeBindingRecord current, Throwable cause) {
+        if (isAdmissionDenial(cause)) {
+            return (RuntimeBrokerException) cause;
+        }
+        if (current != null) {
+            bindingRepository.compareAndSet(current, current.withState(
+                    RuntimeBindingRecord.State.FAILED, null, clock.instant()));
+        }
+        return unavailable("runtime_provision_failed", "Runtime provisioning failed", cause);
+    }
+
+    private RuntimeBindingRecord claimForRetainedRetry(RuntimeBindingRecord original, Throwable cause) {
+        try {
+            RuntimeBindingRecord latest = bindingRepository.findById(original.getBindingId());
+            return latest != null
+                    && original.getOperationOwner() != null
+                    && original.getOperationOwner().equals(latest.getOperationOwner())
+                    && original.getOperationGeneration() == latest.getOperationGeneration()
+                    ? latest : null;
+        } catch (RuntimeException failure) {
+            cause.addSuppressed(failure);
+            return null;
+        }
+    }
+
+    private boolean retainStartupRetry(RuntimeBindingRecord original, RuntimeBindingRecord current) {
         if (!current.getRequest().isManagedContext()
                 || provisioner.supportsStartupRecovery(current.getResourceHandle())) {
             return true;
         }
         RuntimeResourceHandle placeholder = new RuntimeResourceHandle("local-process", 1,
                 Map.of("provider", "local-process"));
-        if (original.getResourceHandle() != null || current.getState() != RuntimeBindingRecord.State.PROVISIONING
-                || current.getLease() != null || current.getAttestationGeneration() != 0) {
+        if (!original.getBindingId().equals(current.getBindingId())
+                || original.getOperationOwner() == null
+                || !original.getOperationOwner().equals(current.getOperationOwner())
+                || original.getOperationGeneration() != current.getOperationGeneration()
+                || original.getResourceHandle() != null || !isFirstStart(current)) {
             return false;
         }
         if (current.getResourceHandle() == null) {

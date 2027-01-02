@@ -5,14 +5,18 @@ import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
+import org.flywaydb.core.Flyway;
+import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.flyway.FlywayMigrationInitializer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 import org.springframework.http.converter.json.Jackson2ObjectMapperBuilder;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.util.ClassUtils;
 
 import javax.sql.DataSource;
 
@@ -37,10 +41,43 @@ public class ManagedAgentPersistenceConfiguration {
         return source;
     }
 
+    JdbcTemplate managedJdbcTemplate(DataSource source, ManagedAgentProperties properties) {
+        return managedJdbcTemplate(source, properties, null);
+    }
+
     @Bean(defaultCandidate = false)
-    JdbcTemplate managedJdbcTemplate(@Qualifier("managedAgentDataSource") DataSource source) {
-        ManagedSchema.initialize(source);
+    JdbcTemplate managedJdbcTemplate(
+            @Qualifier("managedAgentDataSource") DataSource source,
+            ManagedAgentProperties properties,
+            ListableBeanFactory beanFactory) {
+        if (properties.getSchema().isInitializeEnabled()) {
+            if (!migratedBySpringBootFlyway(source, beanFactory)) {
+                ManagedSchema.initialize(source);
+            }
+        } else {
+            ManagedSchema.validate(source);
+        }
         return new ManagedSchemaJdbcTemplate(source);
+    }
+
+    private static boolean migratedBySpringBootFlyway(DataSource source, ListableBeanFactory beanFactory) {
+        ClassLoader loader = ManagedAgentPersistenceConfiguration.class.getClassLoader();
+        if (beanFactory == null
+                || !ClassUtils.isPresent("org.flywaydb.core.Flyway", loader)
+                || !ClassUtils.isPresent("org.springframework.boot.autoconfigure.flyway.FlywayMigrationInitializer", loader)) {
+            return false;
+        }
+        return FlywaySupport.migratedSameDataSource(source, beanFactory);
+    }
+
+    private static final class FlywaySupport {
+        private static boolean migratedSameDataSource(DataSource source, ListableBeanFactory beanFactory) {
+            if (beanFactory.getBeanProvider(FlywayMigrationInitializer.class).getIfAvailable() == null) {
+                return false;
+            }
+            Flyway flyway = beanFactory.getBeanProvider(Flyway.class).getIfAvailable();
+            return flyway != null && flyway.getConfiguration().getDataSource() == source;
+        }
     }
 
     @Bean(defaultCandidate = false)

@@ -49,8 +49,8 @@ describe('settingsTabLabel', () => {
     expect([...SETTINGS_TAB_ORDER]).toEqual(['settings', 'status', 'stats']);
   });
 
-  it('keeps the original list window height', () => {
-    expect(SETTINGS_LIST_MAX_ITEMS).toBe(8);
+  it('uses the expanded 18-row list window cap', () => {
+    expect(SETTINGS_LIST_MAX_ITEMS).toBe(18);
   });
 });
 
@@ -185,12 +185,9 @@ describe('nextToggleValue', () => {
     expect(nextToggleValue({ type: 'boolean' }, undefined)).toBe(false);
   });
 
-  it('turns the unset unified agent loop setting on', () => {
+  it('turns an unset boolean on when its definition asks for it', () => {
     expect(
-      nextToggleValue(
-        getSettingDefinition('experimental.unifiedAgentLoop'),
-        undefined,
-      ),
+      nextToggleValue({ type: 'boolean', unsetToggleValue: true }, undefined),
     ).toBe(true);
   });
 

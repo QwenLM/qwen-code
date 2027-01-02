@@ -43,6 +43,10 @@ const CLOSE_SETTLEMENT_CAP_MS = 10_000;
 
 const NO_RESULT: AnyHandleResult = { source: 'query', result: undefined };
 
+type BufferedEntry =
+  | { kind: 'event'; event: QueryEvent }
+  | { kind: 'barrier'; barrierId: string };
+
 type ListenerItem =
   | { kind: 'event'; event: QueryEvent }
   | { kind: 'finished' }
@@ -54,7 +58,9 @@ type ListenerItem =
  * into query.cancelled. Never references a handler or decides a next step.
  */
 class QueryListener {
-  private readonly buffer: QueryEvent[] = [];
+  private readonly buffer: BufferedEntry[] = [];
+  // Non-empty only while neither finished nor cancelled; both transitions release it.
+  private readonly pendingBarriers = new Map<string, () => void>();
   private wake?: () => void;
   private cancelled = false;
   private conversationFailure?: { error: unknown };
@@ -73,11 +79,21 @@ class QueryListener {
     const { queryId } = state.input;
     this.unsubscribe = bus.subscribe(
       'query',
-      ['query.output', 'query.finished', 'handler.failed'],
+      ['query.output', 'query.drain', 'query.finished', 'handler.failed'],
       (event) => {
         if (event.type === 'query.output') {
           if (!this.closed && !this.finished) {
-            this.buffer.push(event.data.event);
+            this.buffer.push({ kind: 'event', event: event.data.event });
+            this.notify();
+          }
+          return NO_RESULT;
+        }
+        if (event.type === 'query.drain') {
+          if (!this.closed && !this.finished) {
+            this.buffer.push({
+              kind: 'barrier',
+              barrierId: event.data.barrierId,
+            });
             this.notify();
           }
           return NO_RESULT;
@@ -102,6 +118,20 @@ class QueryListener {
     return this.conversationFailure;
   }
 
+  private resolveBarrier(barrierId: string): void {
+    const resolve = this.pendingBarriers.get(barrierId);
+    if (!resolve) return;
+    this.pendingBarriers.delete(barrierId);
+    resolve();
+  }
+
+  private resolveAllBarriers(): void {
+    for (const resolve of this.pendingBarriers.values()) {
+      resolve();
+    }
+    this.pendingBarriers.clear();
+  }
+
   private notify(): void {
     const wake = this.wake;
     this.wake = undefined;
@@ -111,8 +141,31 @@ class QueryListener {
   private markFinished(): void {
     if (this.finished) return;
     this.finished = true;
+    this.resolveAllBarriers();
     this.resolveFinished();
     this.notify();
+  }
+
+  /**
+   * Publishes a FIFO barrier on the same bus chain as `query.output`, resolving
+   * only after the consumer has finished processing every earlier yielded event
+   * and asked for the next one (or when the query is cancelled/closed/finished).
+   */
+  drain(): Promise<void> {
+    if (
+      this.closed ||
+      this.finished ||
+      this.state.control.abort.signal.aborted
+    ) {
+      return Promise.resolve();
+    }
+    const barrierId = randomUUID();
+    return new Promise<void>((resolve) => {
+      this.pendingBarriers.set(barrierId, resolve);
+      this.bus.publish(
+        createBusEvent('query.drain', this.state.input, { barrierId }),
+      );
+    });
   }
 
   submit(): void {
@@ -136,6 +189,7 @@ class QueryListener {
     }
     // Handlers read the shared signal; the event tells them it happened.
     this.state.control.abort.abort(signalReason);
+    this.resolveAllBarriers();
     this.bus.publish(
       createBusEvent('query.cancelled', this.state.input, {
         reason,
@@ -156,8 +210,14 @@ class QueryListener {
   async next(): Promise<ListenerItem> {
     for (;;) {
       if (this.closed) return { kind: 'closed' };
-      const event = this.buffer.shift();
-      if (event) return { kind: 'event', event };
+      const entry = this.buffer.shift();
+      if (entry) {
+        if (entry.kind === 'barrier') {
+          this.resolveBarrier(entry.barrierId);
+          continue;
+        }
+        return entry;
+      }
       if (this.finished) return { kind: 'finished' };
       await new Promise<void>((resolve) => {
         this.wake = resolve;
@@ -376,6 +436,7 @@ async function* listen(
   );
   control.state = state;
   const listener = new QueryListener(runtime.bus, state);
+  state.control.drainOutputs = () => listener.drain();
   control.listener = listener;
   if (control.closeReason) listener.close(control.closeReason);
   // The caller is never aborted back; outputs keep flowing until finished.

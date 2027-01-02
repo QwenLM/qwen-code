@@ -1,8 +1,20 @@
 import type {
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
+import type {
   SlashArgumentCompleter,
   SlashCommandCompletionResult,
 } from './slashCompletion';
-import { SEND_COMMAND_OPTIONS } from '../utils/sendCommand';
+import {
+  getSendWorkspace,
+  resolveSendWorkspace,
+  SEND_COMMAND_OPTIONS,
+} from '../utils/sendCommand';
+import {
+  disambiguateWorkspaceLabels,
+  workspaceLabel,
+} from '../utils/workspace';
 
 type SendOption = (typeof SEND_COMMAND_OPTIONS)[number];
 
@@ -14,6 +26,10 @@ export interface SendCompletionChoice {
 }
 
 export interface SendCompletionSources {
+  allowDaemon?: boolean;
+  managed?: readonly SendCompletionChoice[];
+  managedStatus?: string;
+  pickManaged?(value: string): boolean;
   /** `--workspace` choices; `value` is what the command resolves to `cwd`. */
   workspaces: ReadonlyArray<SendCompletionChoice & { cwd: string }>;
   /** The workspace `/send` targets without `--workspace`. */
@@ -24,6 +40,59 @@ export interface SendCompletionSources {
     workspaceCwd: string,
   ): readonly SendCompletionChoice[] | undefined;
   optionDetail(option: SendOption): string;
+}
+
+export function sendWorkspaceChoices(
+  workspaces: readonly DaemonWorkspaceCapability[],
+  lockedWorkspaceCwd?: string,
+): SendCompletionSources['workspaces'] {
+  const visible = lockedWorkspaceCwd
+    ? workspaces.filter((entry) => entry.cwd === lockedWorkspaceCwd)
+    : workspaces;
+  return disambiguateWorkspaceLabels(
+    visible.map((workspace) => {
+      const label = workspaceLabel(workspace);
+      return {
+        cwd: workspace.cwd,
+        label,
+        detail: workspace.cwd,
+        value:
+          !/["']/.test(label) &&
+          resolveSendWorkspace(workspaces, label) === workspace.cwd
+            ? label
+            : workspace.id,
+      };
+    }),
+  );
+}
+
+export function resolveSendCompletionCwd(
+  text: string,
+  workspaces: readonly DaemonWorkspaceCapability[],
+  callerCwd: string | null | undefined,
+  lockedCwd?: string,
+): string | undefined {
+  if (!/^\/send\s/.test(text)) return undefined;
+  const named = getSendWorkspace(text.slice('/send'.length), 'complete');
+  if (named === null) return undefined;
+  const cwd = named ? resolveSendWorkspace(workspaces, named) : callerCwd;
+  if (!cwd || (lockedCwd && cwd !== lockedCwd)) return undefined;
+  return cwd === callerCwd || workspaces.some((entry) => entry.cwd === cwd)
+    ? cwd
+    : undefined;
+}
+
+export function sendSessionChoices(
+  sessions: readonly DaemonSessionSummary[] | undefined,
+  callerSessionId: string | null | undefined,
+): SendCompletionChoice[] | undefined {
+  return sessions
+    ?.filter((session) => session.sessionId !== callerSessionId)
+    .map(({ sessionId, displayName }) => ({
+      value: sessionId,
+      label: displayName?.trim() || sessionId.slice(0, 8),
+      detail: sessionId.slice(0, 8),
+    }));
 }
 
 const TOKEN = /"[^"]*"?|'[^']*'?|\S+/g;
@@ -37,7 +106,7 @@ function unquote(token: string): string {
 }
 
 function quoteIfNeeded(value: string): string {
-  return /\s/.test(value) ? `"${value}"` : value;
+  return /^--|\s/.test(value) ? `"${value}"` : value;
 }
 
 /**
@@ -73,9 +142,23 @@ export function createSendArgumentCompleter(
       pending = option;
     }
 
+    const managedTyped =
+      /^managed:/i.test(unquote(typed).trim()) ||
+      /^managed:/i.test(used.get('--workspace') ?? '');
+    if (managedTyped && pending !== '--workspace') {
+      return null;
+    }
+
     let choices: readonly SendCompletionChoice[] | undefined;
+    if (pending && (pending === '--daemon' || used.has('--daemon')))
+      return null;
+    const offerManaged = pending === '--workspace' && used.size === 0;
     if (pending === '--workspace') {
-      choices = sources.workspaces;
+      choices = managedTyped
+        ? (sources.managed ?? [])
+        : offerManaged && sources.managed
+          ? [...sources.workspaces, ...sources.managed]
+          : sources.workspaces;
     } else if (pending === '--session-id') {
       const named = used.get('--workspace');
       const cwd =
@@ -85,13 +168,14 @@ export function createSendArgumentCompleter(
       choices = sources.sessionsFor(cwd);
     } else {
       if (typed && !typed.startsWith('-')) return null;
-      choices = SEND_COMMAND_OPTIONS.filter((option) => !used.has(option)).map(
-        (option) => ({
-          value: option,
-          label: option,
-          detail: sources.optionDetail(option),
-        }),
-      );
+      choices = SEND_COMMAND_OPTIONS.filter(
+        (option) =>
+          !used.has(option) && (option !== '--daemon' || sources.allowDaemon),
+      ).map((option) => ({
+        value: option,
+        label: option,
+        detail: sources.optionDetail(option),
+      }));
     }
     if (!choices) return null;
 
@@ -102,16 +186,26 @@ export function createSendArgumentCompleter(
         choice.label.toLowerCase().includes(query) ||
         choice.value.toLowerCase().includes(query),
     );
-    if (matching.length === 0) return null;
     const prefix = line.slice(0, typedFrom);
     const items: SlashCommandCompletionResult['items'] = matching.map(
       (choice) => ({
         id: `${pending ?? 'option'}:${choice.value}`,
         label: choice.label,
+        ...(offerManaged && sources.managed?.includes(choice)
+          ? { beforeApply: () => sources.pickManaged?.(choice.value) === true }
+          : {}),
         ...(choice.detail ? { detail: choice.detail } : {}),
-        apply: `${prefix}${quoteIfNeeded(choice.value)} `,
+        apply: `${prefix}${pending ? quoteIfNeeded(choice.value) : choice.value} `,
       }),
     );
+    if (offerManaged && !typed && sources.managedStatus)
+      items.push({
+        id: 'managed-status',
+        label: sources.managedStatus,
+        apply: line,
+        disabled: true,
+      });
+    if (!items.length) return null;
     return {
       kind: 'subcommand',
       from: 0,

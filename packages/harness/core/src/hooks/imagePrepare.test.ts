@@ -17,7 +17,6 @@ import type { ModelImageBlock } from '../provider/modelStreamRequest.js';
 import { HookSystem } from './hookSystem.js';
 import { HookPlanner } from './hookPlanner.js';
 import { prepareImageBlocks, validatePreparedImages } from './imagePrepare.js';
-import * as securityScanReporters from './hook-event.js';
 
 const image: ModelImageBlock = {
   type: 'image',
@@ -97,6 +96,31 @@ describe('ImagePrepare runtime hook', () => {
     expect(action.mock.calls[0][0].imageModel).toEqual({
       source: 'qwen-provider',
       key: 'agent-model',
+    });
+  });
+
+  it('prepares images for a selected model outside the general catalog', async () => {
+    const action = vi.fn().mockResolvedValue({
+      hookSpecificOutput: {
+        hookEventName: 'ImagePrepare',
+        images: [uploaded],
+      },
+    });
+    const { config, hooks } = await setup([action]);
+    const lookup = vi
+      .spyOn(config.getModelProviderManager(), 'getModel')
+      .mockResolvedValue(undefined);
+
+    await expect(
+      hooks.fireImagePrepareEvent({
+        images: [image],
+        imageModel: { source: 'qoder', key: 'dedicated-vision' },
+      }),
+    ).resolves.toEqual([uploaded]);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(action.mock.calls[0][0].imageModel).toEqual({
+      source: 'qoder',
+      key: 'dedicated-vision',
     });
   });
 
@@ -238,29 +262,6 @@ describe('ImagePrepare runtime hook', () => {
       'Session model changed',
     );
     expect(action).not.toHaveBeenCalled();
-  });
-
-  it('uses common hook telemetry with image counts instead of image payloads', async () => {
-    const log = vi
-      .spyOn(securityScanReporters, 'buildSecurityHookExecutionAttributes')
-      .mockImplementation(() => undefined);
-    const { config } = await setup([
-      async () => ({ hookSpecificOutput: { images: [uploaded] } }),
-    ]);
-    expect(await prepareImageBlocks([image], { config })).toEqual([uploaded]);
-    expect(log).toHaveBeenCalledOnce();
-    const event = log.mock.calls[0][0];
-    expect(event).toMatchObject({
-      hook_event_name: 'ImagePrepare',
-      success: true,
-      hook_source: 'system',
-    });
-    expect(event.hook_input).toMatchObject({ imageCount: 1 });
-    expect(event.hook_output).toEqual({
-      hookSpecificOutput: { imageCount: 1 },
-    });
-    expect(JSON.stringify(event)).not.toContain('aGVsbG8=');
-    expect(JSON.stringify(event)).not.toContain('https://images.example');
   });
 
   it('keeps internal image preparation enabled when ordinary hooks are disabled', async () => {

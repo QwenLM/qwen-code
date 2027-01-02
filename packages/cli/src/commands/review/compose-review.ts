@@ -766,7 +766,7 @@ export function renderDeferredEntry(entry: DeferredEntry): string {
  * model-written with no length cap — one such entry stalled a measured
  * probe for seconds at 80k characters.
  */
-function collapseToLine(text: string): string {
+export function collapseToLine(text: string): string {
   return text
     .split(/\r\n?|\n/)
     .map((seg) => seg.trim())
@@ -8995,7 +8995,7 @@ export function repositoryContextGate(planPath: string): string[] {
   const dimensions = context?.unverifiedDimensions ?? [];
   // The same cap discipline testPlanGate applies: unbounded entries joined
   // into one disclosure drown the verdict they ride on — and at the schema
-  // bounds (256 x 512 chars) the paragraph outruns the review body's own
+  // bounds (512 x 512 chars) the paragraph outruns the review body's own
   // budget before any other content gets a word in.
   const MAX_DIMENSIONS = 5;
   const disclosed = dimensions

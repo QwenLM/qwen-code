@@ -54,7 +54,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: vi.fn(),
   writeStderrLine: vi.fn(),
   writeStderrLineSafe: vi.fn(),
@@ -63,7 +63,7 @@ import {
   writeStdoutLine,
   writeStderrLine,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { agentPromptCommand } from './agent-prompt.js';
 import {
   findingsPointerOf,
