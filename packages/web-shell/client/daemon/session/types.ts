@@ -1241,6 +1241,8 @@ export interface PendingSessionLoad {
   sessionId: string;
   mode: 'load' | 'resume' | 'attach';
   sessionContext?: DaemonProductSessionContext;
+  /** Internal: no explicit context was supplied; classify via the daemon. */
+  resolveContextFromSession?: boolean;
   timeout?: ReturnType<typeof setTimeout>;
   /** SDK timeout for load/resume; `0` disables its timer. */
   requestTimeoutMs?: number;

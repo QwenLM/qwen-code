@@ -173,6 +173,15 @@ import {
   restoreSessionContextMatches,
   sessionContextKey,
 } from './session-context.js';
+import {
+  RestoreSessionContextTracker,
+  type RestoreContextResult,
+} from './restore-session-context.js';
+import {
+  applyConnectionUpdate,
+  clearNonWorkspaceSessionState,
+  useStableProductSessionContext,
+} from './session-connection-state.js';
 import { useOptionalDaemonWorkspace } from '../workspace/DaemonWorkspaceProvider.js';
 import { loadReadyWorkspaceSkills } from '../workspace/load-ready-skills.js';
 import {
@@ -1032,46 +1041,6 @@ const INITIAL_WORKSPACE_EVENT_SIGNALS: DaemonWorkspaceEventSignals = {
 
 const UNHANDLED_SESSION = Symbol('unhandled session');
 
-function applyConnectionUpdate(
-  current: DaemonConnectionState,
-  update: SetStateAction<DaemonConnectionState>,
-): DaemonConnectionState {
-  const next = typeof update === 'function' ? update(current) : update;
-  if (next.contextSummaryCount === undefined) return next;
-  const sameSession =
-    next.sessionId === current.sessionId &&
-    (next.sessionContext === current.sessionContext ||
-      sessionContextKey(next.sessionContext) ===
-        sessionContextKey(current.sessionContext));
-  return sameSession ? next : { ...next, contextSummaryCount: undefined };
-}
-
-function clearNonWorkspaceSessionState(
-  current: DaemonConnectionState,
-): DaemonConnectionState {
-  if (
-    current.sessionContext !== undefined &&
-    current.sessionContext.kind !== 'workspace'
-  ) {
-    return {
-      ...getConnectionAfterSessionClear(current, current.sessionId),
-      newSessionPolicy: undefined,
-    };
-  }
-  return current;
-}
-
-function useStableProductSessionContext(
-  context: DaemonProductSessionContext | undefined,
-): DaemonProductSessionContext | undefined {
-  const identity = sessionContextKey(context);
-  const stableRef = useRef({ identity, context });
-  if (stableRef.current.identity !== identity) {
-    stableRef.current = { identity, context };
-  }
-  return stableRef.current.context;
-}
-
 type LocallyBoundPromptIds = Map<string, Set<string>>;
 
 function bindPrompt(
@@ -1647,6 +1616,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const [restoreSessionContext, setRestoreSessionContext] = useState<
     DaemonProductSessionContext | undefined
   >(resolvedSessionContext);
+  const restoreContextTrackerRef = useRef<
+    RestoreSessionContextTracker | undefined
+  >(undefined);
+  restoreContextTrackerRef.current ??= new RestoreSessionContextTracker(
+    initialRestoreSessionId,
+    sessionContext,
+  );
+  const restoreContextTracker = restoreContextTrackerRef.current;
   const [restoreMode, setRestoreMode] = useState<'load' | 'resume'>('load');
   const [restoreSessionNonce, setRestoreSessionNonce] = useState(0);
   const [attachSessionNonce, setAttachSessionNonce] = useState(0);
@@ -2486,7 +2463,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               caps.features.includes('client_heartbeat');
             const legacyWorkspaceCwd =
               resolvedWorkspaceCwdRef.current ?? caps.workspaceCwd;
-            const effectSessionContext =
+            const requestedSessionContext =
               restoreSessionContext ??
               resolvedSessionContextRef.current ??
               (legacyWorkspaceCwd
@@ -2495,6 +2472,30 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     cwd: legacyWorkspaceCwd,
                   }
                 : undefined);
+            let restoredContext: RestoreContextResult;
+            try {
+              const resolution = restoreContextTracker.resolve({
+                sessionId: restoreSessionId ?? reconnectSessionId,
+                context: requestedSessionContext,
+                defaultWorkspaceCwd: caps.workspaceCwd,
+                client,
+                daemonKey: resolvedBaseUrl ?? '',
+                capabilities: caps,
+                pendingLoad: pendingSessionLoadRef.current,
+                getCurrentPendingLoad: () => pendingSessionLoadRef.current,
+                signal: abort.signal,
+                hasAdapter: sessionAdapterRef.current !== undefined,
+              });
+              restoredContext =
+                resolution instanceof Promise ? await resolution : resolution;
+            } catch (error) {
+              loadingRequestedSession = Boolean(restoreSessionId);
+              throw error;
+            }
+            if (restoredContext.cancelled || disposed || abort.signal.aborted) {
+              return;
+            }
+            const effectSessionContext = restoredContext.context;
             let effectWorkspaceCwd: string | undefined;
             if (effectSessionContext?.kind === 'workspace') {
               effectWorkspaceCwd = effectSessionContext.cwd;
@@ -3196,6 +3197,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               'The session did not identify its workspace or standalone context',
             );
           }
+          restoreContextTracker.rememberLoaded(
+            activeSession.sessionId,
+            activeProductSessionContext,
+          );
           turnNotifications.remember(
             activeSession,
             activeProductSessionContext,
@@ -5965,6 +5970,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     freshSession,
     restoreSessionId,
     restoreSessionContext,
+    restoreContextTracker,
     restoreMode,
     restoreSessionNonce,
     attachSessionNonce,
@@ -6849,16 +6855,24 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     lastHandledClientIdRef.current = clientId;
 
     const currentSessionId = connectionRef.current.sessionId;
+    const resolvedContextlessStandalone =
+      !sessionContext &&
+      sessionId === currentSessionId &&
+      restoreContextTracker.isResolvedStandalone(sessionId) &&
+      connectionRef.current.sessionContext?.kind === 'standalone' &&
+      !connectionRef.current.error;
     if (
       sessionId === currentSessionId &&
-      sessionContextKey(targetSessionContext) ===
-        sessionContextKey(connectionRef.current.sessionContext) &&
+      (sessionContextKey(targetSessionContext) ===
+        sessionContextKey(connectionRef.current.sessionContext) ||
+        resolvedContextlessStandalone) &&
       !connectionRef.current.standaloneSession?.creationRecovery
     ) {
       return;
     }
     setRestoreSessionContext(targetSessionContext);
 
+    const previousPendingLoad = pendingSessionLoadRef.current;
     const request = sessionId
       ? actions.loadSession(sessionId, {
           ...(targetSessionContext !== undefined
@@ -6868,6 +6882,16 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       : currentSessionId
         ? actions.clearSession()
         : undefined;
+
+    if (sessionId && !sessionContext) {
+      restoreContextTracker.registerControlledLoad(
+        previousPendingLoad,
+        pendingSessionLoadRef.current,
+        sessionId,
+      );
+    } else {
+      restoreContextTracker.clear();
+    }
 
     if (!request) return;
 
@@ -6881,6 +6905,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     actions,
     clientId,
     resolvedSessionContext,
+    restoreContextTracker,
+    sessionContext,
     sessionContextResolutionError,
     sessionId,
   ]);

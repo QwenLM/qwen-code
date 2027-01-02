@@ -339,6 +339,13 @@ const sdkMocks = vi.hoisted(() => {
     listWorkspaceSessions = listWorkspaceSessions;
     listStandaloneSessions = listStandaloneSessions;
     getStandaloneSessionOptions = getStandaloneSessionOptions;
+    getStandaloneSession = vi.fn(async (_sessionId: string) => {
+      throw new DaemonHttpError(
+        404,
+        { code: 'standalone_session_not_found' },
+        'No standalone session',
+      );
+    });
     closeSession = closeSession;
     setSessionApprovalMode = setSessionApprovalMode;
     workspaceMcp = workspaceMcp;
