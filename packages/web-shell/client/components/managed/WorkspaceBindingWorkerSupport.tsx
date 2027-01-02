@@ -29,12 +29,16 @@ import {
   type WorkerWorkspaceBindDialogProps,
 } from './compute-nodes/WorkerWorkspaceBindDialog';
 import {
+  formatPersonalWorkerBadgeParts,
   formatPersonalWorkerBadgeText,
   formatPersonalWorkerTooltip,
 } from './compute-nodes/personal-worker-workspace-meta';
 import type { WorkerGatewayNode } from './compute-nodes/worker-gateway-client';
 import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
-import { subscribeManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
+import {
+  subscribeManagedWorkspaceRefresh,
+  subscribeManagedWorkspaceRemoval,
+} from './local-workspace-managed-import-state';
 import type { ManagedAgentWorkspace } from './managed-agent-provider';
 
 export interface WorkspaceBindingWorkerSupportOptions {
@@ -46,7 +50,7 @@ export interface WorkspaceBindingWorkerSupportOptions {
   readonly hasPendingWorkspace: boolean;
   readonly busy: boolean;
   readonly managedModeLabel: string;
-  readonly onRefreshRevision: () => void;
+  readonly onRefreshRevision: (removedWorkspaceId?: string) => void;
   readonly onCloseDirectoryPicker: () => void;
   readonly onCloseWorkspaceDialog: () => void;
   readonly onWorkspaceCreationOpenChange?: (open: boolean) => void;
@@ -104,6 +108,13 @@ export function useWorkspaceBindingWorkerSupport({
       }),
     [providerStorageKey],
   );
+  useEffect(
+    () =>
+      subscribeManagedWorkspaceRemoval(providerStorageKey, (removedId) => {
+        onRefreshRevisionRef.current(removedId);
+      }),
+    [providerStorageKey],
+  );
 
   // Clear stale bind dialog state when creation UI is deactivated or client disappears (C5, S2).
   useEffect(() => {
@@ -154,6 +165,10 @@ export function useWorkspaceBindingWorkerSupport({
     items.map((item) => {
       const workerMeta = catalog.getWorkspaceMeta(item.workspaceId);
       if (workerMeta) {
+        const { host, status } = formatPersonalWorkerBadgeParts(
+          workerMeta,
+          workerCopy,
+        );
         return {
           id: item.workspaceId,
           cwd: item.workspaceId,
@@ -161,7 +176,8 @@ export function useWorkspaceBindingWorkerSupport({
           primary: false,
           trusted: supported && item.canCreateSession,
           remoteWorker: true,
-          executionBadge: formatPersonalWorkerBadgeText(workerMeta, workerCopy),
+          executionBadge: host,
+          executionStatus: status,
           tooltip: formatPersonalWorkerTooltip(
             item.displayName,
             workerMeta,
@@ -199,7 +215,10 @@ export function useWorkspaceBindingWorkerSupport({
         {isRemoteHost ? (
           remoteHostLabel
         ) : item.executionBadge ? (
-          <WorkspaceExecutionPill className="ms-auto">
+          <WorkspaceExecutionPill
+            className="ms-auto"
+            status={item.executionStatus}
+          >
             {item.executionBadge}
           </WorkspaceExecutionPill>
         ) : null}
@@ -290,6 +309,7 @@ export function useWorkspaceBindingWorkerSupport({
           }
         }}
         node={bindWorkerNode}
+        catalogNodes={catalog.nodes}
         client={catalog.client}
         returnFocusRef={returnFocusRef}
         managedBinding={managedBinding}

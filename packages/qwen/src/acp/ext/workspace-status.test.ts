@@ -13,7 +13,7 @@ import {
   type LoadedPlugin,
   type SkillDefinition,
 } from '@qwen-code/core';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   handleWorkspaceExtensionsStatus,
   projectWorkspaceExtensionsStatus,
@@ -21,6 +21,7 @@ import {
 import {
   HOOK_PUBLIC_PROJECTION,
   handleWorkspaceHooksStatus,
+  hasUrlCredentials,
   projectWorkspaceHooksStatus,
   serializeKernelHookConfig,
 } from './workspace-hooks-status.js';
@@ -453,6 +454,310 @@ describe('workspace hooks status', () => {
       initialized: false,
       disabled: false,
       hooks: [],
+    });
+  });
+
+  describe('HTTP hook template URL redaction and mute notice filtering (#23192)', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it.each([
+      [
+        'https://user:s3cret@h.invalid/a@b',
+        'https://***REDACTED***@h.invalid/a@b',
+      ],
+      ['https://s3cret@h.invalid', 'https://***REDACTED***@h.invalid'],
+      ['https://user:s3@cret@h.invalid/', 'https://***REDACTED***@h.invalid/'],
+      ['https://user:s3 cret@h.invalid/', 'https://***REDACTED***@h.invalid/'],
+      ['https:user:s3cret@h.invalid/', 'https:***REDACTED***@h.invalid/'],
+      [
+        'https:\n/\t/user:s3cret@h.invalid/',
+        'https:\n/\t/***REDACTED***@h.invalid/',
+      ],
+      ['https://user:s3cret@${HOST}/x', 'https://***REDACTED***@${HOST}/x'],
+      [
+        'https://user:s3cret@h.invalid:${PORT}/hook',
+        'https://***REDACTED***@h.invalid:${PORT}/hook',
+      ],
+      [
+        'https://${USER}:s3cret@h.invalid/',
+        'https://***REDACTED***@h.invalid/',
+      ],
+      [
+        'https://${USER}:s3cret@h.invalid:${PORT}/hook',
+        'https://***REDACTED***@h.invalid:${PORT}/hook',
+      ],
+      [
+        'https://${USER}:${PASS}@h.invalid/',
+        'https://${USER}:${PASS}@h.invalid/',
+      ],
+      [
+        'https://${HOOK_USER}:${HOOK_TOKEN}@h.invalid:${HOOK_PORT}/hook',
+        'https://${HOOK_USER}:${HOOK_TOKEN}@h.invalid:${HOOK_PORT}/hook',
+      ],
+      ['https://h.invalid/a@b?to=c@d', 'https://h.invalid/a@b?to=c@d'],
+      ['https://h.invalid?to=c@d', 'https://h.invalid?to=c@d'],
+      ['https://:@h.invalid/', 'https://:@h.invalid/'],
+      ['https://:@h.invalid:${PORT}/', 'https://:@h.invalid:${PORT}/'],
+      ['${BASE_URL}/hook', '${BASE_URL}/hook'],
+      ['https//user:s3cret@h.invalid/stop', '***REDACTED***'],
+      ['"https://user:s3cret@h.invalid/stop"', '***REDACTED***'],
+      [' "https://user:s3cret@h.invalid/stop"', '***REDACTED***'],
+      ['{{SCHEME}}://user:s3cret@h.invalid/stop', '***REDACTED***'],
+      ['$(SCHEME)://user:s3cret@h.invalid/stop', '***REDACTED***'],
+      ['<https://user:s3cret@h.invalid/stop>', '***REDACTED***'],
+      [
+        'https//${USER}:${PASS}@h.invalid/stop',
+        'https//${USER}:${PASS}@h.invalid/stop',
+      ],
+    ])('redacts HTTP hook URL %s as %s', (url, expected) => {
+      expect(serializeKernelHookConfig({ type: HookType.Http, url })).toEqual({
+        type: 'http',
+        url: expected,
+      });
+    });
+
+    it.each<[string, Record<string, string>, string]>([
+      [
+        '${PREFIX}user:s3cret@h.invalid/hook',
+        { PREFIX: 'https://' },
+        '${PREFIX}***REDACTED***@h.invalid/hook',
+      ],
+      [
+        '$PREFIX://user:s3cret@h.invalid/hook',
+        { PREFIX: 'https' },
+        '$PREFIX://***REDACTED***@h.invalid/hook',
+      ],
+      [
+        'https://user:s3cret@label-${PREFIX}/hook',
+        { PREFIX: '@h.invalid' },
+        '***REDACTED***',
+      ],
+      [
+        'https://${USER}:${TOKEN}@label-${PREFIX}/hook',
+        { PREFIX: '@h.invalid', USER: 'u', TOKEN: 't' },
+        '***REDACTED***',
+      ],
+      [
+        '${PREFIX}team@org',
+        { PREFIX: 'https://h.invalid/hooks/' },
+        '${PREFIX}team@org',
+      ],
+      [
+        'https://${HOOK_USER}:${HOOK_TOKEN}@h.invalid:${HOOK_PORT}/hook',
+        {
+          HOOK_USER: 'fixture@h.invalid',
+          HOOK_TOKEN: 'fixture-value',
+          HOOK_PORT: '9443',
+        },
+        'https://${HOOK_USER}:${HOOK_TOKEN}@h.invalid:${HOOK_PORT}/hook',
+      ],
+      [
+        '${HOOK_BASE_URL}/hooks/${HOOK_PATH}',
+        {
+          HOOK_BASE_URL: 'https://fixture:fixture-value@h.invalid',
+          HOOK_PATH: 'notification',
+        },
+        '${HOOK_BASE_URL}/hooks/${HOOK_PATH}',
+      ],
+      [
+        '$HOOK_BASE_URL?event=${HOOK_PATH}',
+        {
+          HOOK_BASE_URL: 'https://fixture:fixture-value@h.invalid',
+          HOOK_PATH: 'notification',
+        },
+        '$HOOK_BASE_URL?event=${HOOK_PATH}',
+      ],
+      [
+        '${HOOK_PREFIX}h.invalid/stop',
+        { HOOK_PREFIX: 'https://alice:s3cr3t@' },
+        '${HOOK_PREFIX}h.invalid/stop',
+      ],
+      [
+        'https://user:s3cret${AT_HOST}/stop',
+        { AT_HOST: '@h.invalid' },
+        'https://***REDACTED***/stop',
+      ],
+    ])(
+      'interprets runtime-expanded HTTP hook URL %s as %s',
+      (url, env, expected) => {
+        const allowedEnvVars = Object.keys(env);
+        for (const [k, v] of Object.entries(env)) {
+          vi.stubEnv(k, v);
+        }
+        expect(
+          serializeKernelHookConfig({
+            type: HookType.Http,
+            url,
+            allowedEnvVars,
+          }),
+        ).toEqual({
+          type: 'http',
+          url: expected,
+          allowedEnvVars,
+        });
+      },
+    );
+
+    it('suppresses muteMessage for credential-bearing or templated HTTP hooks and preserves it for plain hooks', () => {
+      const status = projectWorkspaceHooksStatus(
+        '/work',
+        [
+          {
+            eventName: HookEventName.Notification,
+            source: ConfigSource.Project,
+            enabled: true,
+            muteMessage: 'Hook failed: https://user:secret@h.invalid/hook',
+            config: {
+              type: HookType.Http,
+              url: 'https://user:secret@h.invalid/hook',
+            },
+          },
+          {
+            eventName: HookEventName.Notification,
+            source: ConfigSource.Project,
+            enabled: true,
+            muteMessage: 'Hook failed: https://user:secret@h.invalid:9443/hook',
+            config: {
+              type: HookType.Http,
+              url: 'https://user:secret@h.invalid:${PORT}/hook',
+            },
+          },
+          {
+            eventName: HookEventName.Notification,
+            source: ConfigSource.Project,
+            enabled: true,
+            muteMessage: 'Hook failed: https://fixture:secret@h.invalid/hook',
+            config: {
+              type: HookType.Http,
+              url: '${HOOK_BASE_URL}/hook',
+            },
+          },
+          {
+            eventName: HookEventName.Notification,
+            source: ConfigSource.Project,
+            enabled: true,
+            muteMessage: 'Hook failed: Authorization Bearer secret',
+            config: {
+              type: HookType.Http,
+              url: 'https://h.invalid/hook',
+              headers: { Authorization: 'Bearer ${TOKEN}' },
+            },
+          },
+          {
+            eventName: HookEventName.Notification,
+            source: ConfigSource.Project,
+            enabled: true,
+            muteMessage: 'Hook refused by allowedHttpHookUrls',
+            config: {
+              type: HookType.Http,
+              url: 'https://h.invalid/hook',
+            },
+          },
+        ],
+        false,
+      );
+
+      expect(status.hooks[0]?.muteMessage).toBeUndefined();
+      expect(status.hooks[1]?.muteMessage).toBeUndefined();
+      expect(status.hooks[2]?.muteMessage).toBeUndefined();
+      expect(status.hooks[3]?.muteMessage).toBeUndefined();
+      expect(status.hooks[4]?.muteMessage).toBe(
+        'Hook refused by allowedHttpHookUrls',
+      );
+    });
+
+    it('restores original matcher template and suppresses muteMessage when matcher was env-expanded', () => {
+      const configWithOriginals = {
+        type: HookType.Command,
+        command: 'lint.sh',
+        __qwenOriginalValues: { matcher: 'notify-$HOOK_TOKEN' },
+      } as unknown as HookRegistryEntry['config'];
+      const status = projectWorkspaceHooksStatus(
+        '/work',
+        [
+          {
+            eventName: HookEventName.Notification,
+            source: ConfigSource.Project,
+            matcher: 'notify-abc123',
+            enabled: true,
+            muteMessage: 'Hook failed for notify-abc123',
+            config: configWithOriginals,
+          },
+        ],
+        false,
+      );
+
+      expect(status.hooks).toHaveLength(1);
+      expect(status.hooks[0]?.matcher).toBe('notify-$HOOK_TOKEN');
+      expect(status.hooks[0]?.muteMessage).toBeUndefined();
+    });
+
+    it('redacts malformed credential-bearing URLs in projectWorkspaceHooksStatus', () => {
+      const status = projectWorkspaceHooksStatus(
+        '/work',
+        [
+          {
+            eventName: HookEventName.Stop,
+            source: ConfigSource.Project,
+            enabled: true,
+            muteMessage: 'Hook failed: https//user:s3cret@h.invalid/stop',
+            config: {
+              type: HookType.Http,
+              url: 'https//user:s3cret@h.invalid/stop',
+            },
+          },
+          {
+            eventName: HookEventName.Stop,
+            source: ConfigSource.Project,
+            enabled: true,
+            config: {
+              type: HookType.Http,
+              url: ' "https://user:s3cret@h.invalid/stop"',
+            },
+          },
+        ],
+        false,
+      );
+
+      for (const entry of status.hooks) {
+        expect(entry.config.type).toBe('http');
+        const url = (entry.config as { url: string }).url;
+        expect(url).not.toContain('s3cret');
+        expect(url).toBe('***REDACTED***');
+        expect(entry.muteMessage).toBeUndefined();
+      }
+    });
+
+    it('handles malformed non-string HTTP hook URLs without crashing and reports placeholder credentials consistently', () => {
+      expect(
+        hasUrlCredentials('https://${USER}:${PASS}@h.invalid:${PORT}/hook'),
+      ).toBe(true);
+      expect(hasUrlCredentials('https://${USER}:${PASS}@h.invalid/hook')).toBe(
+        true,
+      );
+      expect(hasUrlCredentials(undefined as unknown as string)).toBe(false);
+
+      const status = projectWorkspaceHooksStatus(
+        '/work',
+        [
+          {
+            eventName: HookEventName.Notification,
+            source: ConfigSource.Project,
+            enabled: true,
+            muteMessage: 'must be suppressed',
+            config: {
+              type: HookType.Http,
+              url: undefined as unknown as string,
+            },
+          },
+        ],
+        false,
+      );
+      expect(status.hooks).toHaveLength(1);
+      expect(status.hooks[0]?.config).toEqual({ type: 'http', url: '' });
+      expect(status.hooks[0]?.muteMessage).toBeUndefined();
     });
   });
 });

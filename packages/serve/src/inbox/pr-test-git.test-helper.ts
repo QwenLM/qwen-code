@@ -15,6 +15,7 @@ export async function createGitShim(
     log?: string;
     logEnv?: boolean;
     stripNoLazy?: boolean;
+    silentNoLazy?: boolean;
   } = {},
 ) {
   const bin = join(root, 'bin');
@@ -35,6 +36,10 @@ export async function createGitShim(
       `case " $* " in *" --version "*) printf '%s\\n' '${options.version}'; exit 0;; esac`,
     );
   if (options.stripNoLazy) lines.push('unset GIT_NO_LAZY_FETCH');
+  if (options.silentNoLazy)
+    lines.push(
+      `case " $* " in *" cat-file -e "*) if [ -n "\${GIT_NO_LAZY_FETCH-}" ]; then exit 1; fi;; esac`,
+    );
   lines.push(`exec '${realGit}' "$@"`);
   await writeFile(join(bin, 'git'), `${lines.join('\n')}\n`, { mode: 0o755 });
   return bin;

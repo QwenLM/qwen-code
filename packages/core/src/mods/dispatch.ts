@@ -12,6 +12,7 @@ import {
   MOD_MODEL_EFFORTS,
   type ModSettingsSource,
 } from './types.js';
+import type { ModRoot } from './mod-root.js';
 import {
   validateToolInput,
   validToolResult,
@@ -937,7 +938,7 @@ export interface ModModelScope {
 
 export interface ModInvocation {
   id: number;
-  epoch: number;
+  root: ModRoot;
   parent?: ModInvocation;
   modelScope?: ModModelScope;
   closed: boolean;

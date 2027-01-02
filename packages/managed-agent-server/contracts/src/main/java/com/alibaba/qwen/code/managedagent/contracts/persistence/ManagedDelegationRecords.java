@@ -45,6 +45,9 @@ public final class ManagedDelegationRecords {
             "cancelled", List.of("not_started_proven", "settled"));
     /** The control plane keys the delegation's ledger row by this identity. */
     private static final int MAX_ID_CHARS = 128;
+    // The Task API publishes both target IDs with these bounds.
+    private static final int MAX_TARGET_WORKSPACE_ID_CHARS = 128;
+    private static final int MAX_TARGET_TURN_ID_CHARS = 64;
 
     private ManagedDelegationRecords() {
     }
@@ -55,12 +58,12 @@ public final class ManagedDelegationRecords {
      */
     static void require(JsonNode child) {
         ManagedExtensionRecords.closed(child, KEYS, "childRun");
+        // The shared check allows one physical identity, and a deliveryId only
+        // for a channel delivery, so the two checks below also exclude both.
         JsonNode run = child.get("run");
         ManagedExtensionRecords.requireRun(run);
         require(!run.get("executionCallId").isNull()
-                && run.get("effectId").isNull()
                 && run.get("dispatchId").isNull()
-                && run.get("deliveryId").isNull()
                 && run.get("definition").isNull()
                 && run.get("runtime").isNull(),
                 "Session delegation must name its start call and nothing"
@@ -85,7 +88,8 @@ public final class ManagedDelegationRecords {
         }
         JsonNode turn = child.get("targetTurnId");
         if (!turn.isNull()) {
-            ManagedExtensionRecords.id(turn, "targetTurnId");
+            ManagedExtensionRecords.id(turn, "targetTurnId",
+                    MAX_TARGET_TURN_ID_CHARS);
         }
         boolean targeted = "running_attached".equals(execution)
                 || "settled".equals(execution);
@@ -125,7 +129,7 @@ public final class ManagedDelegationRecords {
                 MAX_ID_CHARS);
         ManagedExtensionRecords.id(child.get("ownerScopeId"), "ownerScopeId");
         ManagedExtensionRecords.id(child.get("targetWorkspaceId"),
-                "targetWorkspaceId");
+                "targetWorkspaceId", MAX_TARGET_WORKSPACE_ID_CHARS);
     }
 
     private static void requireStop(JsonNode child, JsonNode run,

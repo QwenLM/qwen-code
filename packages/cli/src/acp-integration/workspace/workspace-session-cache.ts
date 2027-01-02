@@ -21,6 +21,7 @@ import type {
 } from '@qwen-code/qwen-code-core/extension/compiled-extension-catalog.js';
 import {
   getExtensionMutationEpoch,
+  verifyExtensionWatchedStamps,
   type ExtensionManagerCacheSnapshot,
 } from '@qwen-code/qwen-code-core/extension/workspace-extension-cache.js';
 import { getWorkspaceExtensionsManifestPath } from '@qwen-code/qwen-code-core/extension/workspace-extension-manifest.js';
@@ -299,13 +300,20 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
     const key = this.buildExtensionKey(dimensions);
     const snapshot = this.extensionSnapshots.get(key);
     if (snapshot) {
-      setBoundedLru(
-        this.extensionSnapshots,
-        key,
-        snapshot,
-        MAX_EXTENSION_CACHE_ENTRIES,
-      );
-      return snapshot;
+      if (
+        !snapshot.compiledCatalog ||
+        (snapshot.mutationEpoch === getExtensionMutationEpoch() &&
+          verifyExtensionWatchedStamps(snapshot.watchedStamps))
+      ) {
+        setBoundedLru(
+          this.extensionSnapshots,
+          key,
+          snapshot,
+          MAX_EXTENSION_CACHE_ENTRIES,
+        );
+        return snapshot;
+      }
+      this.extensionSnapshots.delete(key);
     }
     const compiled = this.tryBuildCompiledExtensionSnapshot(dimensions);
     if (compiled) {

@@ -62,11 +62,14 @@ import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.j
 import type { DualOutputBridge } from '../../dualOutput/DualOutputBridge.js';
 import {
   foldLiveEvent,
+  foldLiveEvents,
   settleOpenTools,
   snapshotCanonicalHistory,
   allocateCanonicalHistoryId,
   type LiveHistoryItem,
 } from './live-session-model.js';
+import { batchTextEvents } from './text-batcher.js';
+import { shouldUseSmoothStreamPacing } from '../model/stream-pacer.js';
 import {
   getInteractiveModSession,
   MODS_FAILED_TO_INITIALIZE,
@@ -168,6 +171,7 @@ export interface OpenTuiSubmitOptions {
    * also submits without provenance.
    */
   submittedPrompt?: string;
+  skillInvocation?: import('@qwen-code/qwen-code-core/services/user-input-record-payloads.js').SkillInvocation;
   promptHook?: OpenTuiSteeringSubmission['promptHook'];
   humanInput?: HumanPromptInput;
   hasUnknownInput?: boolean;
@@ -301,9 +305,7 @@ function isSlashForm(
 export function foldBatch(
   events: readonly OpenTuiStreamEvent[],
 ): readonly LiveHistoryItem[] {
-  let items: readonly LiveHistoryItem[] = [];
-  for (const ev of events) items = foldLiveEvent(items, ev);
-  return items;
+  return foldLiveEvents([], events);
 }
 
 /**
@@ -737,130 +739,138 @@ export function useOpenTuiLiveTurn(
           );
         }
         if (seq !== turnSeqRef.current || abort.signal.aborted) return;
-        for await (const ev of livePromptEvents(config, prompt, abort.signal, {
-          promptId,
-          checkpointHistory: {
-            allocateId: () => allocateCanonicalHistoryId(itemsRef.current),
-            snapshot: () =>
-              snapshotCanonicalHistory(
-                itemsRef.current.filter(
-                  (item) =>
-                    item.canonicalPending !== true &&
-                    !(item.kind === 'assistant' && item.streaming) &&
-                    !(item.kind === 'thinking' && !item.done) &&
-                    !(item.kind === 'tool' && !item.done),
+        for await (const ev of batchTextEvents(
+          livePromptEvents(config, prompt, abort.signal, {
+            promptId,
+            checkpointHistory: {
+              allocateId: () => allocateCanonicalHistoryId(itemsRef.current),
+              snapshot: () =>
+                snapshotCanonicalHistory(
+                  itemsRef.current.filter(
+                    (item) =>
+                      item.canonicalPending !== true &&
+                      !(item.kind === 'assistant' && item.streaming) &&
+                      !(item.kind === 'thinking' && !item.done) &&
+                      !(item.kind === 'tool' && !item.done),
+                  ),
                 ),
-              ),
-          },
-          dualOutput,
-          modelOverride: turnOptions?.modelOverride,
-          toolCall: turnOptions?.toolCall,
-          retry,
-          onAcceptedSteering: (messages) => {
-            if (seq !== turnSeqRef.current) return;
-            // The person's words reached the model inside this turn.
-            mods?.notePersonPrompt();
-            active.canUndoLog = false;
-            for (const message of messages) {
-              void logger
-                ?.logMessage(MessageSenderType.USER, message)
-                .catch((error: unknown) =>
-                  debugLogger.debug('Could not log steering input', error),
+            },
+            dualOutput,
+            modelOverride: turnOptions?.modelOverride,
+            toolCall: turnOptions?.toolCall,
+            retry,
+            onAcceptedSteering: (messages) => {
+              if (seq !== turnSeqRef.current) return;
+              // The person's words reached the model inside this turn.
+              mods?.notePersonPrompt();
+              active.canUndoLog = false;
+              for (const message of messages) {
+                void logger
+                  ?.logMessage(MessageSenderType.USER, message)
+                  .catch((error: unknown) =>
+                    debugLogger.debug('Could not log steering input', error),
+                  );
+              }
+            },
+            onPreparedRequest: (request) => {
+              sent = true;
+              if (seq === turnSeqRef.current) prepared = request;
+            },
+            ...(turnOptions?.skillInvocation && {
+              skillInvocation: turnOptions.skillInvocation,
+            }),
+            submittedPrompt: turnOptions?.submittedPrompt,
+            promptHook: turnOptions?.promptHook,
+            humanInput: turnOptions?.humanInput,
+            promptContext,
+            modPrompt: turnOptions?.modPrompt,
+            recordedVideoTaskId: turnOptions?.recordedVideoTaskId,
+            workflowModeEligible: editablePrompt !== undefined,
+            refreshContextFilesOnWrite: turnOptions?.refreshContextFilesOnWrite,
+            isCurrentTurn: () => seq === turnSeqRef.current,
+            onStreamEvent: (event) => {
+              if (
+                event.type === LlmEventType.LoopDetected &&
+                event.value?.loopReason === LoopReason.PROVIDER_DUPLICATE_ID
+              )
+                failed = true;
+              modTurn?.saw(event);
+            },
+            ...(mods && {
+              onPromptAdmitted: () => {
+                // A notice naming the Mod, not a row the person typed: it is not
+                // recalled, rewound to or logged as the person's input. It shows
+                // once the prompt is admitted, so one that goes back has none.
+                if (modPrompt && seq === turnSeqRef.current)
+                  apply({
+                    type: 'info',
+                    text: modPromptRow(modPrompt.plugin, modPrompt.text),
+                  });
+                // A retry, like ink's, has no typed prompt. A prompt whose
+                // composer provenance was lost is still heard as it is sent,
+                // pastes expanded, matching `prompt.submit` above and ink.
+                const sentText = editablePrompt
+                  ? expandPendingPastePlaceholders(
+                      editablePrompt.displayText ?? editablePrompt.text,
+                      editablePrompt.pasteExpansions ??
+                        new Map<string, string>(),
+                    )
+                  : '';
+                modTurn = mods.startTurn(
+                  retry
+                    ? ''
+                    : (turnOptions?.humanInput?.text ??
+                        turnOptions?.submittedPrompt ??
+                        sentText),
+                  abort.signal,
+                  () => {
+                    if (abort.signal.aborted) return false;
+                    // Ends the turn as Esc does; nothing returns to the composer.
+                    modEnded = true;
+                    abort.abort();
+                    return true;
+                  },
+                  promptId,
                 );
-            }
-          },
-          onPreparedRequest: (request) => {
-            sent = true;
-            if (seq === turnSeqRef.current) prepared = request;
-          },
-          submittedPrompt: turnOptions?.submittedPrompt,
-          promptHook: turnOptions?.promptHook,
-          humanInput: turnOptions?.humanInput,
-          promptContext,
-          modPrompt: turnOptions?.modPrompt,
-          recordedVideoTaskId: turnOptions?.recordedVideoTaskId,
-          workflowModeEligible: editablePrompt !== undefined,
-          refreshContextFilesOnWrite: turnOptions?.refreshContextFilesOnWrite,
-          isCurrentTurn: () => seq === turnSeqRef.current,
-          onStreamEvent: (event) => {
-            if (
-              event.type === LlmEventType.LoopDetected &&
-              event.value?.loopReason === LoopReason.PROVIDER_DUPLICATE_ID
-            )
-              failed = true;
-            modTurn?.saw(event);
-          },
-          ...(mods && {
-            onPromptAdmitted: () => {
-              // A notice naming the Mod, not a row the person typed: it is not
-              // recalled, rewound to or logged as the person's input. It shows
-              // once the prompt is admitted, so one that goes back has none.
-              if (modPrompt && seq === turnSeqRef.current)
-                apply({
-                  type: 'info',
-                  text: modPromptRow(modPrompt.plugin, modPrompt.text),
-                });
-              // A retry, like ink's, has no typed prompt. A prompt whose
-              // composer provenance was lost is still heard as it is sent,
-              // pastes expanded, matching `prompt.submit` above and ink.
-              const sentText = editablePrompt
-                ? expandPendingPastePlaceholders(
-                    editablePrompt.displayText ?? editablePrompt.text,
-                    editablePrompt.pasteExpansions ?? new Map<string, string>(),
-                  )
-                : '';
-              modTurn = mods.startTurn(
-                retry
-                  ? ''
-                  : (turnOptions?.humanInput?.text ??
-                      turnOptions?.submittedPrompt ??
-                      sentText),
-                abort.signal,
-                () => {
-                  if (abort.signal.aborted) return false;
-                  // Ends the turn as Esc does; nothing returns to the composer.
-                  modEnded = true;
-                  abort.abort();
-                  return true;
-                },
-                promptId,
+              },
+              onToolsCancelled: () => {
+                toolsCancelled = true;
+                // The person declined every tool, which stops the session's
+                // work as Esc does; Esc and a Mod's `$.turn.abort` abort first.
+                if (!abort.signal.aborted) mods.stopSubmittedPrompts();
+              },
+            }),
+            // Steering reaches the model mid-turn as no prompt of its own, so
+            // while the Mods hear prompts, may hear them once they load, or
+            // refuse them after a failed load, queued ones wait to become turns.
+            drainSteering: () =>
+              seq === turnSeqRef.current &&
+              !mods?.hearsPrompts &&
+              !mods?.starting &&
+              !mods?.failed
+                ? drainQueue()
+                : [],
+            restoreSteering: (submissions) => {
+              if (seq === turnSeqRef.current) restoreQueue(submissions);
+            },
+            onExecutingShells: (calls) => {
+              if (mountedRef.current && seq === turnSeqRef.current) {
+                updateExecutingShells(abort.signal.aborted ? [] : calls);
+              }
+            },
+            onWaitingCall: (call) => {
+              if (seq !== turnSeqRef.current) return;
+              active.toolStarted = true;
+              setWaitingCalls((prev) =>
+                prev.some((c) => c.callId === call.callId)
+                  ? prev
+                  : [...prev, call],
               );
             },
-            onToolsCancelled: () => {
-              toolsCancelled = true;
-              // The person declined every tool, which stops the session's
-              // work as Esc does; Esc and a Mod's `$.turn.abort` abort first.
-              if (!abort.signal.aborted) mods.stopSubmittedPrompts();
-            },
           }),
-          // Steering reaches the model mid-turn as no prompt of its own, so
-          // while the Mods hear prompts, may hear them once they load, or
-          // refuse them after a failed load, queued ones wait to become turns.
-          drainSteering: () =>
-            seq === turnSeqRef.current &&
-            !mods?.hearsPrompts &&
-            !mods?.starting &&
-            !mods?.failed
-              ? drainQueue()
-              : [],
-          restoreSteering: (submissions) => {
-            if (seq === turnSeqRef.current) restoreQueue(submissions);
-          },
-          onExecutingShells: (calls) => {
-            if (mountedRef.current && seq === turnSeqRef.current) {
-              updateExecutingShells(abort.signal.aborted ? [] : calls);
-            }
-          },
-          onWaitingCall: (call) => {
-            if (seq !== turnSeqRef.current) return;
-            active.toolStarted = true;
-            setWaitingCalls((prev) =>
-              prev.some((c) => c.callId === call.callId)
-                ? prev
-                : [...prev, call],
-            );
-          },
-        })) {
+          undefined,
+          { leading: true, smooth: shouldUseSmoothStreamPacing() },
+        )) {
           if (seq !== turnSeqRef.current) return;
           if (ev.type === 'retry-countdown')
             skipRetryDelayRef.current = ev.skipDelay;

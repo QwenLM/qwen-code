@@ -1,11 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { composeSignals } from '../../utils/compose-signals';
-import type {
-  ManagedAgentProvider,
-  ManagedAgentSessionEvent,
-  ManagedAgentSessionSummary,
-  ManagedAgentRequestOptions,
-  ManagedAgentSessionTranscript,
+import {
+  isManagedLifecycleRegression,
+  type ManagedAgentProvider,
+  type ManagedAgentSessionEvent,
+  type ManagedAgentSessionSummary,
+  type ManagedAgentRequestOptions,
+  type ManagedAgentSessionTranscript,
 } from './managed-agent-provider';
 import {
   isAuthFailure,
@@ -17,6 +25,40 @@ function isSummaryClosed(summary: ManagedAgentSessionSummary): boolean {
   return (
     summary.lifecycleStatus === 'closed' ||
     summary.recovery?.reasonCode === 'session_not_active'
+  );
+}
+
+function invalidatesEnvironment(event: ManagedAgentSessionEvent) {
+  // Rename and approval events also surface as `context_changed`; only a
+  // workspace context change carries the revision and moves the Worker.
+  return (
+    event.type === 'runtime_released' ||
+    (event.type === 'context_changed' &&
+      typeof (event.data as Record<string, unknown> | undefined)
+        ?.contextRevision === 'number')
+  );
+}
+
+interface EnvironmentBoundary {
+  sequence: number;
+  event?: ManagedAgentSessionEvent;
+}
+
+function coversEnvironmentChange(
+  summary: ManagedAgentSessionSummary,
+  { sequence, event }: EnvironmentBoundary,
+) {
+  if (summary.lastSequence !== undefined)
+    return summary.lastSequence >= sequence;
+  if (!event) return true;
+  const data = event.data;
+  return (
+    event.type === 'context_changed' &&
+    !!data &&
+    typeof data === 'object' &&
+    'contextRevision' in data &&
+    typeof data.contextRevision === 'number' &&
+    (summary.workspace?.contextRevision ?? -1) >= data.contextRevision
   );
 }
 
@@ -120,6 +162,8 @@ function itemContent(event: ManagedAgentSessionEvent): boolean {
     'tool_started',
     'tool_completed',
     'tool_result_updated',
+    'workspace_wait',
+    'workspace_wait_ended',
   ].includes(event.type);
 }
 
@@ -282,6 +326,8 @@ export function useManagedSession(
   const lifetime = useRef<AbortController | undefined>(undefined);
   const summaryRef = useRef<ManagedAgentSessionSummary | undefined>(undefined);
   const appliedSummaryRequestSeqRef = useRef(0);
+  const environmentGeneration = useRef(0);
+  const environmentChange = useRef<EnvironmentBoundary>({ sequence: 0 });
   const acceptedSummaryRequestSeqRef = useRef(0);
   const summaryTurnConflictRef = useRef(false);
   const summaryConflictSignatureRef = useRef<string | undefined>(undefined);
@@ -290,6 +336,29 @@ export function useManagedSession(
   >(undefined);
   const selectedSession = useRef(sessionId);
   selectedSession.current = sessionId;
+  const sessionOwner = useMemo(
+    () => ({ provider, clientId }),
+    [provider, clientId],
+  );
+  const activeOwner = useRef<typeof sessionOwner | null>(null);
+  const prsGenerationRef = useRef(0);
+  const confirmedPrs = useRef<
+    | {
+        owner: typeof sessionOwner;
+        sessionId: string;
+        prs: NonNullable<ManagedAgentSessionSummary['prs']>;
+        generation: number;
+      }
+    | undefined
+  >(undefined);
+  useLayoutEffect(() => {
+    activeOwner.current = sessionOwner;
+    confirmedPrs.current = undefined;
+    return () => {
+      activeOwner.current = null;
+      confirmedPrs.current = undefined;
+    };
+  }, [sessionOwner, sessionId]);
   const confirmedTitle = useRef<
     | {
         sessionId: string;
@@ -302,11 +371,20 @@ export function useManagedSession(
     async (id: string, options: ManagedAgentRequestOptions) => {
       const requestSeq = clock.next();
       const generation = confirmedTitle.current?.generation ?? 0;
+      const prsGeneration = prsGenerationRef.current;
+      const binding = environmentGeneration.current;
       const summary = await provider.getSession(id, options);
       options.signal?.throwIfAborted();
-      return { summary, generation, requestSeq };
+      return {
+        summary,
+        generation,
+        prsGeneration,
+        owner: sessionOwner,
+        requestSeq,
+        binding,
+      };
     },
-    [provider, clock],
+    [provider, clock, sessionOwner],
   );
   const applyTitle = useCallback((id: string, title: string) => {
     if (selectedSession.current !== id) return;
@@ -324,20 +402,41 @@ export function useManagedSession(
   }, []);
   const applyPrs = useCallback(
     (id: string, prs: NonNullable<ManagedAgentSessionSummary['prs']>) => {
-      if (selectedSession.current !== id) return;
+      if (
+        activeOwner.current !== sessionOwner ||
+        selectedSession.current !== id
+      )
+        return;
+      const nextPrs = [...prs];
+      const generation = ++prsGenerationRef.current;
+      confirmedPrs.current = {
+        owner: sessionOwner,
+        sessionId: id,
+        prs: nextPrs,
+        generation,
+      };
       const current = summaryRef.current;
       if (current?.sessionId !== id) return;
-      const summary = { ...current, prs };
+      const summary = { ...current, prs: nextPrs };
       summaryRef.current = summary;
       setState((state) => ({ ...state, summary }));
     },
-    [],
+    [sessionOwner],
   );
   const retainSummary = useCallback(
-    (read: { summary: ManagedAgentSessionSummary; generation: number }) => {
+    (
+      read: {
+        summary: ManagedAgentSessionSummary;
+        generation: number;
+        prsGeneration: number;
+        owner: typeof sessionOwner;
+      },
+      stale: boolean,
+    ) => {
       const incoming = read.summary;
       const previous = summaryRef.current;
       const confirmation = confirmedTitle.current;
+      const prsConfirmation = confirmedPrs.current;
       const workspace = previous?.workspace;
       let next =
         previous?.sessionId === incoming.sessionId &&
@@ -357,6 +456,22 @@ export function useManagedSession(
             previous?.sessionId === incoming.sessionId
               ? previous.title
               : confirmation.title,
+        };
+      }
+      if (stale && previous?.sessionId === incoming.sessionId) {
+        next = { ...next, prs: previous.prs };
+      } else if (
+        prsConfirmation &&
+        prsConfirmation.owner === read.owner &&
+        prsConfirmation.sessionId === incoming.sessionId &&
+        read.prsGeneration < prsConfirmation.generation
+      ) {
+        next = {
+          ...next,
+          prs:
+            previous?.sessionId === incoming.sessionId
+              ? previous.prs
+              : prsConfirmation.prs,
         };
       }
       if (
@@ -403,7 +518,10 @@ export function useManagedSession(
     (read: {
       summary: ManagedAgentSessionSummary;
       generation: number;
+      prsGeneration: number;
+      owner: typeof sessionOwner;
       requestSeq: number;
+      binding: number;
     }) => {
       const previous = summaryRef.current;
       const stale = read.requestSeq < appliedSummaryRequestSeqRef.current;
@@ -411,7 +529,7 @@ export function useManagedSession(
         appliedSummaryRequestSeqRef.current,
         read.requestSeq,
       );
-      const retained = retainSummary(read);
+      const retained = retainSummary(read, stale);
       let summary = retained;
       let extraSeq = 0;
       let keptPreviousOrder = false;
@@ -433,12 +551,18 @@ export function useManagedSession(
           turnConflict = false;
         } else if (previousClosed && incomingClosed) {
           const freshness = compareSummaryFreshness(read.summary, previous);
+          const regressed = isManagedLifecycleRegression(
+            previous.lifecycleStatus,
+            read.summary.lifecycleStatus,
+          );
+          const takeIncoming =
+            !regressed && (freshness > 0 || (freshness === 0 && !stale));
           summary = {
             ...retained,
-            ...liveSummaryFields(freshness > 0 ? read.summary : previous),
+            ...liveSummaryFields(takeIncoming ? read.summary : previous),
           };
-          keptPreviousOrder = freshness <= 0;
-          if (freshness > 0) turnConflict = false;
+          keptPreviousOrder = !takeIncoming;
+          if (takeIncoming) turnConflict = false;
         } else {
           const freshness = compareSummaryFreshness(read.summary, previous);
           if (freshness > 0) {
@@ -505,6 +629,34 @@ export function useManagedSession(
       } else {
         turnConflict = false;
       }
+      if (
+        (summary.workerEnvironment || previous?.workerEnvironment) &&
+        (!coversEnvironmentChange(read.summary, environmentChange.current) ||
+          stale ||
+          read.binding !== environmentGeneration.current ||
+          summary.workspace?.contextRevision !==
+            read.summary.workspace?.contextRevision ||
+          summary.workspace?.workspaceId !==
+            read.summary.workspace?.workspaceId ||
+          (previous && compareSummaryFreshness(read.summary, previous) < 0))
+      ) {
+        const sameBinding =
+          previous?.sessionId === summary.sessionId &&
+          previous.workspace?.workspaceId === summary.workspace?.workspaceId &&
+          previous.workspace?.contextRevision ===
+            summary.workspace?.contextRevision;
+        summary = {
+          ...summary,
+          workerEnvironment:
+            sameBinding &&
+            coversEnvironmentChange(previous, environmentChange.current)
+              ? previous.workerEnvironment
+              : undefined,
+        };
+      }
+      if (summary.workerEnvironment && isSummaryClosed(summary)) {
+        summary = { ...summary, workerEnvironment: undefined };
+      }
       summary = restrictCapabilitiesForWorktree(summary);
       summaryRef.current = summary;
       const requestSeq = keptPreviousOrder
@@ -527,12 +679,25 @@ export function useManagedSession(
   const refreshSummary = useCallback(
     async (signal?: AbortSignal) => {
       const abort = lifetime.current;
-      if (!sessionId || !abort || abort.signal.aborted) return undefined;
+      if (
+        !sessionId ||
+        !abort ||
+        abort.signal.aborted ||
+        activeOwner.current !== sessionOwner ||
+        selectedSession.current !== sessionId
+      )
+        return undefined;
       const read = await readSummary(sessionId, {
         clientId,
         signal: signal ? composeSignals([signal, abort.signal]) : abort.signal,
       });
-      if (abort.signal.aborted || signal?.aborted) return undefined;
+      if (
+        abort.signal.aborted ||
+        signal?.aborted ||
+        activeOwner.current !== sessionOwner ||
+        selectedSession.current !== sessionId
+      )
+        return undefined;
       const retained = acceptSummaryRead(read);
       setState((current) => ({
         ...current,
@@ -542,7 +707,7 @@ export function useManagedSession(
       }));
       return retained.summary;
     },
-    [readSummary, acceptSummaryRead, clientId, sessionId],
+    [readSummary, acceptSummaryRead, clientId, sessionId, sessionOwner],
   );
   refreshSummaryRef.current = refreshSummary;
   const cursorRef = useRef<string | undefined>(undefined);
@@ -589,6 +754,7 @@ export function useManagedSession(
     exhaustedRef.current = false;
     endedRef.current = false;
     if (rearmSessionRef.current !== sessionId) {
+      environmentChange.current = { sequence: 0 };
       rearmSessionRef.current = sessionId;
       rearmRef.current = 0;
     }
@@ -600,6 +766,32 @@ export function useManagedSession(
     setState({ sessionId, events: [], loading: Boolean(sessionId) });
     if (!sessionId) return () => abort.abort();
     const opts = { clientId, signal: abort.signal };
+
+    function observeEnvironmentChange(
+      events: ManagedAgentSessionEvent[],
+      coveredSequence = 0,
+    ) {
+      const boundary = environmentChange.current;
+      boundary.sequence = Math.max(boundary.sequence, coveredSequence);
+      for (const event of events) {
+        if (
+          invalidatesEnvironment(event) &&
+          event.id > (boundary.event?.id ?? -1)
+        ) {
+          boundary.event = event;
+          boundary.sequence = Math.max(boundary.sequence, event.id);
+        }
+      }
+      const current = summaryRef.current;
+      if (
+        current?.workerEnvironment &&
+        !coversEnvironmentChange(current, boundary)
+      ) {
+        const summary = { ...current, workerEnvironment: undefined };
+        summaryRef.current = summary;
+        setState((state) => ({ ...state, summary }));
+      }
+    }
 
     let pendingDeltas: ManagedAgentSessionEvent[] = [];
     let cancelDeltaFlush: (() => void) | undefined;
@@ -914,7 +1106,18 @@ export function useManagedSession(
       // gone session is decided by the answer, not by response ordering.
       const [sessionRead, transcriptRead] = await Promise.allSettled([
         readSummary(sessionId, opts),
-        provider.getTranscript(sessionId, { ...opts, limit: 100 }),
+        provider
+          .getTranscript(sessionId, { ...opts, limit: 100 })
+          .then((page) => {
+            // Item snapshots advance the stream cursor past session-level
+            // context changes that aren't included in the turn events.
+            if (!abort.signal.aborted)
+              observeEnvironmentChange(
+                page.events,
+                page.history === 'items' ? page.lastEventId : 0,
+              );
+            return page;
+          }),
       ]);
       if (sessionRead.status === 'rejected') {
         // A fulfilled transcript read is that leg's own success evidence:
@@ -937,12 +1140,21 @@ export function useManagedSession(
         retire('session');
         throw new SnapshotLegError('transcript', transcriptRead.reason);
       }
-      const retained = acceptSummaryRead(sessionRead.value);
-      const summary = retained.summary;
-      const summaryRequestSeq = retained.requestSeq;
-      const summaryTurnConflict = retained.turnConflict;
       const transcript = transcriptRead.value;
       if (abort.signal.aborted) return transcript.lastEventId;
+      const retained = acceptSummaryRead(sessionRead.value);
+      const summary = retained.summary;
+      const incoming = sessionRead.value.summary;
+      if (
+        transcript.history === 'items' &&
+        incoming.workerEnvironment &&
+        incoming.lastSequence !== undefined &&
+        incoming.lastSequence < transcript.lastEventId &&
+        !summary.workerEnvironment
+      )
+        triggerSummaryPollNow();
+      const summaryRequestSeq = retained.requestSeq;
+      const summaryTurnConflict = retained.turnConflict;
       itemPagesRef.current = transcript.history === 'items';
       itemCoverageRef.current.clear();
       if (itemPagesRef.current)
@@ -1211,6 +1423,10 @@ export function useManagedSession(
                     ),
                   }));
                 }
+              }
+              if (invalidatesEnvironment(event)) {
+                environmentGeneration.current++;
+                observeEnvironmentChange([event]);
               }
               if (event.type === 'artifact_changed') {
                 setDeliverablesVersion((current) => current + 1);
@@ -1508,8 +1724,10 @@ export function useManagedSession(
   const markSessionClosed = useCallback(() => {
     const current = summaryRef.current;
     if (!current) return;
+    environmentGeneration.current++;
     const closed: ManagedAgentSessionSummary = {
       ...current,
+      workerEnvironment: undefined,
       lifecycleStatus: 'closed',
       capabilities: {
         ...current.capabilities,

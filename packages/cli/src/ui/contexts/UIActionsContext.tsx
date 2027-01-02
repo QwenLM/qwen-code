@@ -44,6 +44,7 @@ export interface UIActions {
     mode: ApprovalMode | undefined,
     scope: SettingScope,
   ) => void;
+  cycleApprovalMode?: () => void;
   handleEffortSelect: (effort: ReasoningEffort | undefined) => void;
   handleOutputStyleSelect: (styleName: string | undefined) => void;
   auth: AuthController['actions'];

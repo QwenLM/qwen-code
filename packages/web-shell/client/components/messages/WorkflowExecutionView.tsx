@@ -24,9 +24,11 @@ import {
 import { useI18n } from '../../i18n';
 import type { OpenSubagentDetails } from '../../subagentDetailsContext';
 import { useWorkflowAgentDetails } from './workflow-agent-details';
+import { WorkflowRunProgress } from './WorkflowRunProgress';
 import { formatRuntime } from '../../utils/formatRuntime';
 import { formatContextTokens } from '../../utils/formatTokenCount';
 import { formatTimestamp } from '../MessageTimestamp';
+import { RunningRingIcon } from '../ui/running-ring';
 import styles from './WorkflowExecutionView.module.css';
 
 /**
@@ -228,8 +230,9 @@ function statusIcon(status: DaemonWorkflowDispatchStatus): ReactNode {
       return <BanIcon aria-hidden="true" />;
     case 'queued':
       return <ClockIcon aria-hidden="true" />;
+    case 'running':
+      return <RunningRingIcon className={styles.runningRing} />;
     default:
-      // Running draws its own spinner in CSS.
       return null;
   }
 }
@@ -473,18 +476,9 @@ export function WorkflowExecutionView({
   const labelById = new Map(
     task.dispatches.map((dispatch) => [dispatch.id, dispatch.label]),
   );
-  const running = task.dispatches.filter(
-    (dispatch) => dispatch.status === 'running',
-  ).length;
-  const queued = task.dispatches.filter(
-    (dispatch) => dispatch.status === 'queued',
-  ).length;
   const cached = task.dispatches.filter(
     (dispatch) => dispatch.status === 'cached',
   ).length;
-  const tokenText = task.tokenBudgetTotal
-    ? `${formatContextTokens(task.tokensSpent)} / ${formatContextTokens(task.tokenBudgetTotal)}`
-    : formatContextTokens(task.tokensSpent);
   const historicalRuns = useMemo(() => {
     const byId = new Map<string, DaemonSessionWorkflowTaskStatus>();
     if (sourceTask && sourceTask.id !== task.id) {
@@ -771,14 +765,11 @@ export function WorkflowExecutionView({
     return (
       <div className={styles.root} data-plan-interactive>
         {history}
-        {actions && (
-          <div className={styles.toolbar}>
-            <div className={styles.metrics} />
-            <div className={styles.toolbarActions}>{actions}</div>
-          </div>
-        )}
+        <WorkflowRunProgress task={task} actions={actions} />
         <div className={styles.empty}>
-          {task.isHistorical
+          {task.isHistorical ||
+          !ACTIVE_RUN_STATUSES.has(task.status) ||
+          task.agentsDispatched > 0
             ? t('workflow.graph.notRecorded')
             : t('workflow.graph.waiting')}
         </div>
@@ -793,36 +784,7 @@ export function WorkflowExecutionView({
       data-selected-dispatch={selected?.id}
     >
       {history}
-      <div className={styles.toolbar} data-workflow-summary>
-        <div className={styles.metrics}>
-          <span>
-            <strong>
-              {task.agentsCompleted}/{task.agentsDispatched}
-            </strong>{' '}
-            {t('workflow.metric.agents')}
-          </span>
-          {running > 0 && (
-            <span>
-              <strong>{running}</strong> {t('workflow.metric.running')}
-            </span>
-          )}
-          {queued > 0 && (
-            <span>
-              <strong>{queued}</strong> {t('workflow.metric.queued')}
-            </span>
-          )}
-          <span>
-            <strong>{tokenText}</strong> {t('workflow.metric.tokens')}
-          </span>
-          {task.pendingApprovalCount > 0 && (
-            <span className={styles.approvalMetric}>
-              <strong>{task.pendingApprovalCount}</strong>{' '}
-              {t('workflow.approvalNeeded')}
-            </span>
-          )}
-        </div>
-        {actions && <div className={styles.toolbarActions}>{actions}</div>}
-      </div>
+      <WorkflowRunProgress task={task} actions={actions} />
       {(layout.omittedLanes > 0 ||
         layout.omittedNodes > 0 ||
         layout.omittedEdges > 0) && (

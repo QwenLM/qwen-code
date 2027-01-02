@@ -494,15 +494,6 @@ async function assertChangedBlobsBounded(
   }
 }
 
-function probeStderr(error: unknown) {
-  if (typeof error === 'object' && error && 'stderr' in error) {
-    const stderr = (error as { stderr?: unknown }).stderr;
-    if (typeof stderr === 'string') return stderr;
-    if (Buffer.isBuffer(stderr)) return stderr.toString('utf8');
-  }
-  return error instanceof Error ? error.message : '';
-}
-
 async function probeNoLazyFetchSupport(
   env: NodeJS.ProcessEnv,
   signal: AbortSignal,
@@ -519,7 +510,11 @@ async function probeNoLazyFetchSupport(
     const target = join(root, 'target');
     await mkdir(source);
     await mkdir(target);
-    const probeGit = async (cwd: string, args: string[]) =>
+    const probeGit = async (
+      cwd: string,
+      args: string[],
+      gitEnv: NodeJS.ProcessEnv = probeEnv,
+    ) =>
       (
         await execute(
           'git',
@@ -532,7 +527,7 @@ async function probeNoLazyFetchSupport(
             'commit.gpgsign=false',
             ...args,
           ],
-          { cwd, env: probeEnv, signal, timeout: 30000 },
+          { cwd, env: gitEnv, signal, timeout: 30000 },
         )
       ).stdout.trim();
     await probeGit(source, ['init', '--template=', '-q', '-b', 'main']);
@@ -575,22 +570,17 @@ async function probeNoLazyFetchSupport(
       'origin',
       `${headOid}:refs/heads/probe`,
     ]);
+    const catFileArgs = ['--no-replace-objects', 'cat-file', '-e', blobOid!];
     try {
-      await probeGit(target, [
-        '--no-replace-objects',
-        'cat-file',
-        '-e',
-        blobOid!,
-      ]);
+      await probeGit(target, catFileArgs);
       return { supported: false as const };
-    } catch (error) {
-      if (
-        /lazy fetching disabled|could not fetch .* from promisor remote/i.test(
-          probeStderr(error),
-        )
-      )
-        return { supported: true as const };
-      throw error;
+    } catch {
+      signal.throwIfAborted();
+      const controlEnv: NodeJS.ProcessEnv = { ...probeEnv };
+      delete controlEnv['GIT_NO_LAZY_FETCH'];
+      await probeGit(target, catFileArgs, controlEnv);
+      signal.throwIfAborted();
+      return { supported: true as const };
     }
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -635,6 +625,7 @@ export async function fetchPrCommits(
   try {
     probe = await probeNoLazyFetchSupport(env, signal);
   } catch (error) {
+    signal.throwIfAborted();
     const version = await git('--version').catch(() => 'unavailable');
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(

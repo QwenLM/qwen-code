@@ -10,7 +10,7 @@
 
 `SessionPr`、`SessionPrInfo` 和 `DaemonSessionPrInfo` 在下游绑定上携带 `dependsOnPrs?: readonly { number: number; url: string }[]`。采用规范 HTTPS pull URL（主机、所有者、仓库及正整数编号），身份不区分大小写，禁止凭据与查询参数。A2 为每条交付写一个上游，不设置会话默认值。
 
-`/pr depends <delivery-url> <upstream-url|clear>` 在 core sidecar 锁内仅更新已有 create/worktree 绑定，先规范化命令输入的 token，并按规范 PR 身份匹配已存绑定。拒绝非 HTTPS 或非 pull request 路径（如 GitLab/Aone）、review/verify、自依赖、归属歧义、交付缺失及存储不可读。绝不创建或替换绑定。`/pr` 列出依赖。忽略畸形依赖元数据，不丢失其他绑定。同 PR 重绑在拼写有效时保留其已存 URL 与依赖边；切换仓库不继承二者。写入依赖会刷新独立的依赖更新时间而不改变绑定时间，因此较新的设置或清除在拆分 sidecar 合并中胜出；时间戳相同时保留已有依赖边。ACP 对账及目录摘要以磁盘依赖为准，包括清除，不取决于 GitHub 快照新旧。
+`/pr depends <delivery-url> (<upstream-url> [--if-empty] | clear)` 在 core sidecar 锁内仅更新已有 create/worktree 绑定，先规范化命令输入的 token，并按规范 PR 身份匹配已存绑定。受保护的 `--if-empty` 模式见 [A3：PR 正文依赖候选](pr-body-dependency.zh-CN.md)；手动设置和清除语义保持不变。拒绝非 HTTPS 或非 pull request 路径（如 GitLab/Aone）、review/verify、自依赖、归属歧义、交付缺失及存储不可读。绝不创建或替换绑定。`/pr` 列出依赖。忽略畸形依赖元数据，不丢失其他绑定。同 PR 重绑在拼写有效时保留其已存 URL 与依赖边；切换仓库不继承二者。写入依赖会刷新独立的依赖更新时间而不改变绑定时间，因此较新的设置或清除在拆分 sidecar 合并中胜出；时间戳相同时保留已有依赖边。ACP 对账及目录摘要以磁盘依赖为准，包括清除，不取决于 GitHub 快照新旧。
 
 归档和恢复时采用与编辑依赖相同的 PR 地址匹配规则，兼容已存的 `/files` 和 `.diff` 变体。即使上游从未设置过依赖，目录也会返回优先级更高的来源。若任一副本带有 review 或 verify 角色，该绑定不参与归属判定。
 

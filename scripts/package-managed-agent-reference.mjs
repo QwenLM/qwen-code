@@ -208,6 +208,12 @@ export const DOCUMENTATION = Object.freeze([
     'docs/design/managed-git-d30b-clone.zh-CN.md',
     'docs/design/managed-git-d31.md',
     'docs/design/managed-git-d31.zh-CN.md',
+    'docs/design/managed-git-d45-egress.md',
+    'docs/design/managed-git-d45-egress.zh-CN.md',
+    'docs/design/managed-git-d47-capacity.md',
+    'docs/design/managed-git-d47-capacity.zh-CN.md',
+    'docs/design/managed-git-d48-wiring.md',
+    'docs/design/managed-git-d48-wiring.zh-CN.md',
   ].map((source) => [source, source]),
   ['packages/managed-agent-server/README.md', 'docs/server-reference.md'],
   [

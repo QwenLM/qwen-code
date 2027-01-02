@@ -389,7 +389,7 @@ describe('message meta (ink glyph/color parity)', () => {
   // selector is invisible in source, so it must not be stripped as a typo.
   it('keeps the user/assistant prefixes', () => {
     expect(userMessageMeta().glyph).toBe('>');
-    expect(assistantMessageMeta().glyph).toBe('◆\uFE0E');
+    expect(assistantMessageMeta().glyph).toBe('');
   });
 
   it('keeps the thinking collapse hint semantics', () => {

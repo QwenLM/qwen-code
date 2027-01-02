@@ -5,6 +5,10 @@
  */
 
 import type { RestoreToolResponseBinding } from '../utils/restore-tool-response.js';
+import {
+  manualSkillActivation,
+  type SkillInvocation,
+} from '@qwen-code/qwen-code-core/services/user-input-record-payloads.js';
 import type { MutableRefObject, ReactNode } from 'react';
 import type { Content, PartListUnion } from '@google/genai';
 import type {
@@ -376,6 +380,23 @@ export type CommandSource =
 // Reserved for future loaders (not implemented in Phase 1):
 // | 'plugin-skill'
 // | 'dynamic-skill'
+
+export function slashInvocationSentToModel(
+  sentToModel: boolean,
+  invocation: SkillInvocation | undefined,
+  promptId: string | undefined,
+): boolean {
+  return sentToModel && !(invocation && promptId);
+}
+
+export function skillInvocation(command: SlashCommand, displayText: string) {
+  if (command.kind !== CommandKind.SKILL) return undefined;
+  const source =
+    command.source === 'bundled-skill'
+      ? 'bundled'
+      : (command.skillDetail?.level ?? command.sourceDetail);
+  return { displayText, skillActivation: manualSkillActivation(source) };
+}
 
 export type CommandSourceDetail =
   | 'user'

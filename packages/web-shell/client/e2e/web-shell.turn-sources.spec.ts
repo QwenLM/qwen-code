@@ -13,6 +13,7 @@ import {
   turnCompleteEvent,
   userTextEvent,
 } from './utils/mockDaemon';
+import { openSidebarSettings } from './utils/sidebar';
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/workspace/models', async (route) => {
@@ -710,6 +711,8 @@ test('delayed remote session lookup from Sources does not override a newer selec
 test('switching to Settings mid-lookup suppresses stale remote session outcomes and preserves fresh clicks on return', async ({
   page,
 }, info) => {
+  // Expanding Home during Back can cross the dock breakpoint and close Sources.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   const {
     sourcesSection,
     ensureSourcesVisible,
@@ -727,7 +730,7 @@ test('switching to Settings mid-lookup suppresses stale remote session outcomes 
     .getByRole('button', { name: 'Open session Linked Session A' })
     .click();
   await matchGate.waitEntered();
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await openSidebarSettings(page);
   await expect(
     page.getByRole('navigation', { name: 'Settings' }),
   ).toBeVisible();
@@ -757,7 +760,7 @@ test('switching to Settings mid-lookup suppresses stale remote session outcomes 
     .getByRole('button', { name: 'Open session Linked Session A' })
     .click();
   await missGate.waitEntered();
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await openSidebarSettings(page);
   await expect(
     page.getByRole('navigation', { name: 'Settings' }),
   ).toBeVisible();

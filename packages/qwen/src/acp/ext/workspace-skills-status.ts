@@ -4,37 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { SkillDefinition, SkillManager } from '@qwen-code/core';
 import {
   STATUS_SCHEMA_VERSION,
   type ServeStatusCell,
-} from './workspace-mcp-status.js';
+} from '@qwen-code/acp-protocol/child/families/context-status.js';
+import type {
+  ServeSkillLevel,
+  ServeWorkspaceSkillStatus,
+  WorkspaceSkillsResult,
+} from '@qwen-code/acp-protocol/child/families/skills.js';
+import type { SkillDefinition, SkillManager } from '@qwen-code/core';
+import { asWireRecord } from '../child-protocol.js';
 
-export type ServeSkillLevel = 'project' | 'user' | 'extension' | 'bundled';
-
-export interface ServeWorkspaceSkillStatus extends ServeStatusCell {
-  kind: 'skill';
-  name: string;
-  description: string;
-  level: ServeSkillLevel;
-  modelInvocable: boolean;
-  disabledReason?: 'hard' | 'default' | 'inactive_extension';
-  lockedScope?: 'system' | 'user' | 'systemDefaults';
-  userInvocable?: false;
-  installedPath?: string;
-  argumentHint?: string;
-  model?: string;
-  extensionName?: string;
-  extensionDisplayName?: string;
-}
-
-export interface ServeWorkspaceSkillsStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  workspaceCwd: string;
-  initialized: boolean;
-  skills: ServeWorkspaceSkillStatus[];
-  errors?: ServeStatusCell[];
-}
+export type { ServeSkillLevel, ServeWorkspaceSkillStatus };
+export type ServeWorkspaceSkillsStatus = WorkspaceSkillsResult;
 
 export type SkillManagerView = Pick<
   SkillManager,
@@ -127,10 +110,10 @@ export function projectWorkspaceSkillsStatus(
 }
 
 export function handleWorkspaceSkillsStatus(
-  params: Record<string, unknown>,
+  rawParams: { cwd?: string },
   host: WorkspaceSkillsHost,
 ): ServeWorkspaceSkillsStatus {
-  const { workspaceCwd, skillManager } = host.resolve(params);
+  const { workspaceCwd, skillManager } = host.resolve(asWireRecord(rawParams));
   if (!skillManager) {
     // Returning `initialized: false` lets serve fall back to local config
     // enumeration instead of latching an empty snapshot.

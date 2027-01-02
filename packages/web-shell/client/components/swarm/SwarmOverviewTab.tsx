@@ -5,9 +5,15 @@
  */
 
 import { useMemo, useState } from 'react';
-import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
+import {
+  AlertTriangleIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+} from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
+  computeOpenFails,
+  formatCompactTokens,
   getSwarmMemberColor,
   isWorkItemInReview,
   isWorkItemVerificationFailed,
@@ -15,7 +21,11 @@ import {
   projectOverview,
   summarizeOneLine,
 } from './swarm-helpers';
-import type { SwarmHydratedSnapshot } from './swarm-types';
+import type {
+  SwarmDreamConsolidationStatus,
+  SwarmHydratedSnapshot,
+  SwarmWorkflowRunStatus,
+} from './swarm-types';
 import styles from './SwarmPanel.module.css';
 
 export interface SwarmOverviewTabProps {
@@ -36,6 +46,38 @@ function threadStatusTone(
     case 'blocked':
       return 'attention';
     case 'queued':
+      return 'idle';
+  }
+}
+
+function workflowRunTone(
+  status: SwarmWorkflowRunStatus,
+): 'done' | 'live' | 'error' | 'idle' {
+  switch (status) {
+    case 'completed':
+      return 'done';
+    case 'running':
+      return 'live';
+    case 'failed':
+    case 'budget_exceeded':
+      return 'error';
+    case 'cancelled':
+      return 'idle';
+  }
+}
+
+function dreamStatusTone(
+  status: SwarmDreamConsolidationStatus,
+): 'done' | 'attention' | 'error' | 'idle' {
+  switch (status) {
+    case 'merged':
+      return 'done';
+    case 'conflict':
+      return 'attention';
+    case 'failed':
+      return 'error';
+    case 'noop':
+    case 'skipped':
       return 'idle';
   }
 }
@@ -66,6 +108,37 @@ export function SwarmOverviewTab({
       new Map(snapshot.members.map((m) => [m.name.toLowerCase(), m] as const)),
     [snapshot.members],
   );
+
+  const openFails = useMemo(
+    () => computeOpenFails(snapshot.posts),
+    [snapshot.posts],
+  );
+
+  const usage = snapshot.usage;
+  const showUsageCard = Boolean(
+    usage &&
+      (usage.totalOutputTokens > 0 ||
+        usage.budgetTokens != null ||
+        usage.workflowRuns.length > 0),
+  );
+  const budgetTokens =
+    usage?.budgetTokens != null && usage.budgetTokens > 0
+      ? usage.budgetTokens
+      : null;
+  const usagePct =
+    usage && budgetTokens !== null
+      ? (usage.totalOutputTokens / budgetTokens) * 100
+      : null;
+  const usageBarTone =
+    usagePct === null
+      ? 'live'
+      : usagePct >= 100
+        ? 'error'
+        : usagePct >= 80
+          ? 'attention'
+          : 'live';
+
+  const dream = snapshot.dream ?? null;
 
   const toggleThread = (threadId: string) => {
     setExpandedThreads((prev) => ({ ...prev, [threadId]: !prev[threadId] }));
@@ -193,6 +266,43 @@ export function SwarmOverviewTab({
           </div>
         )}
       </section>
+
+      {openFails.length > 0 && (
+        <section
+          className={styles.openFailsCard}
+          data-testid="swarm-open-fails-card"
+        >
+          <div className={styles.openFailsHeader}>
+            <AlertTriangleIcon aria-hidden="true" />
+            <span>
+              {t('swarm.overview.openFailsHeading', {
+                count: openFails.length,
+              })}
+            </span>
+          </div>
+          <div className={styles.openFailsList}>
+            {openFails.map((fail) => (
+              <button
+                key={fail.seq}
+                type="button"
+                className={styles.openFailRow}
+                data-testid={`swarm-open-fail-${fail.seq}`}
+                onClick={() => onJumpToPost(fail.seq)}
+              >
+                <span className={styles.seqBadge}>#{fail.seq}</span>
+                {fail.scope && (
+                  <span className={styles.scopeChip} title={fail.scope}>
+                    {fail.scope}
+                  </span>
+                )}
+                <span className={styles.openFailSummary}>
+                  {summarizeOneLine(fail.text, 120)}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       <section className={styles.sectionBlock} data-testid="swarm-running-card">
         <div className={styles.sectionRuleHeader}>
@@ -480,6 +590,138 @@ export function SwarmOverviewTab({
         >
           {t('swarm.overview.noPlanNotice')}
         </div>
+      )}
+
+      {showUsageCard && usage && (
+        <section className={styles.sectionCard} data-testid="swarm-usage-card">
+          <div className={styles.sectionHeaderRow}>
+            <span className={styles.sectionEyebrow}>
+              {t('swarm.overview.usageHeading')}
+            </span>
+            {usagePct !== null && (
+              <span className={styles.progressPct}>
+                {Math.round(usagePct)}%
+              </span>
+            )}
+          </div>
+
+          <div className={styles.usageSummaryRow}>
+            <span className={styles.usagePrimaryStat}>
+              {budgetTokens !== null
+                ? t('swarm.overview.usageBudgetRatio', {
+                    used: formatCompactTokens(usage.totalOutputTokens),
+                    budget: formatCompactTokens(budgetTokens),
+                  })
+                : t('swarm.overview.usageTotalTokens', {
+                    tokens: formatCompactTokens(usage.totalOutputTokens),
+                  })}
+            </span>
+          </div>
+
+          {usagePct !== null && (
+            <div className={styles.usageBarTrack} aria-hidden="true">
+              <span
+                className={styles.usageBarFill}
+                data-tone={usageBarTone}
+                data-testid="swarm-usage-progress"
+                style={{ width: `${Math.min(100, Math.max(0, usagePct))}%` }}
+              />
+            </div>
+          )}
+
+          {(usage.memberOutputTokens > 0 || usage.workflowOutputTokens > 0) && (
+            <div className={styles.usageSplitRow}>
+              <span className={styles.metricChip}>
+                {t('swarm.overview.usageMembersSplit', {
+                  tokens: formatCompactTokens(usage.memberOutputTokens),
+                })}
+              </span>
+              <span className={styles.metricChip}>
+                {t('swarm.overview.usageWorkflowsSplit', {
+                  tokens: formatCompactTokens(usage.workflowOutputTokens),
+                })}
+              </span>
+            </div>
+          )}
+
+          {usage.workflowRuns.length > 0 && (
+            <div className={styles.workflowRunList}>
+              {usage.workflowRuns.map((run) => (
+                <div
+                  key={run.runId}
+                  className={styles.workflowRunRow}
+                  data-testid={`swarm-workflow-run-${run.runId}`}
+                >
+                  <div className={styles.workflowRunIdentity}>
+                    <span className={styles.workflowRunTitle}>
+                      {run.title || run.runId}
+                    </span>
+                    {run.error && (
+                      <p className={styles.dreamDetail}>{run.error}</p>
+                    )}
+                  </div>
+                  <div className={styles.workflowRunMeta}>
+                    <span className={styles.subtleMeta}>
+                      {t('swarm.overview.workflowItems', {
+                        done: run.dispatchedCount,
+                        total: run.itemCount,
+                      })}
+                    </span>
+                    <span className={styles.subtleMeta}>
+                      {t('swarm.members.outputTokens', {
+                        tokens: formatCompactTokens(run.outputTokens),
+                      })}
+                    </span>
+                    <span
+                      className={styles.statePill}
+                      data-tone={workflowRunTone(run.status)}
+                    >
+                      {t(`swarm.overview.workflowStatus.${run.status}`)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {dream && (
+        <section className={styles.sectionCard} data-testid="swarm-dream-card">
+          <div className={styles.sectionHeaderRow}>
+            <span className={styles.sectionEyebrow}>
+              {t('swarm.overview.dreamHeading')}
+            </span>
+            <span
+              className={styles.statePill}
+              data-tone={dreamStatusTone(dream.status)}
+              data-testid="swarm-dream-status"
+            >
+              {t(`swarm.overview.dreamStatus.${dream.status}`)}
+            </span>
+          </div>
+
+          <div className={styles.dreamMetaRow}>
+            <span className={styles.sectionTitle}>
+              {t('swarm.overview.dreamEntries', { count: dream.entryCount })}
+            </span>
+            {dream.status === 'merged' && dream.mergedCommitSha && (
+              <span
+                className={styles.commitShaPill}
+                data-testid="swarm-dream-sha"
+                title={dream.mergedCommitSha}
+              >
+                {dream.mergedCommitSha.slice(0, 8)}
+              </span>
+            )}
+          </div>
+
+          {dream.status !== 'merged' && (dream.error || dream.reason) && (
+            <p className={styles.dreamDetail} data-testid="swarm-dream-detail">
+              {dream.error || dream.reason}
+            </p>
+          )}
+        </section>
       )}
 
       <section className={styles.teamStrip} data-testid="swarm-the-team-strip">

@@ -705,6 +705,29 @@ describe('web-shell i18n catalog', () => {
     },
   );
 
+  it.each(WEB_SHELL_LANGUAGES)(
+    'only recommends switching to Default outside Plan in %s',
+    (language) => {
+      const t = getTranslator(language);
+      const defaultMode = {
+        en: 'Default Mode',
+        'zh-CN': '默认模式',
+        'zh-TW': '預設模式',
+        ru: 'режим по умолчанию',
+        ar: 'الوضع الافتراضي',
+        ja: 'デフォルトモード',
+      }[language];
+      const plan = t('approval.autoMode.plan_classifier_unavailable', {
+        detail: ' (timeout)',
+      });
+      expect(plan).toContain('(timeout)');
+      expect(plan).not.toContain(defaultMode);
+      expect(t('approval.autoMode.classifier_unavailable')).toContain(
+        defaultMode,
+      );
+    },
+  );
+
   it('keeps every browser notification translation in both locales', () => {
     const en = getTranslator('en');
     const zh = getTranslator('zh-CN');
@@ -1579,6 +1602,23 @@ describe('web-shell zh-TW locale', () => {
       'userMessage.automatic.title',
       'workspaceArtifactLibrary.title',
       'workspaceArtifactLibrary.description',
+      'workspaceArtifactLibrary.type',
+      'workspaceArtifactLibrary.allTypes',
+      'workspaceArtifactLibrary.web',
+      'workspaceArtifactLibrary.document',
+      'workspaceArtifactLibrary.image',
+      'workspaceArtifactLibrary.table',
+      'workspaceArtifactLibrary.media',
+      'workspaceArtifactLibrary.other',
+      'workspaceArtifactLibrary.source',
+      'workspaceArtifactLibrary.allSessions',
+      'workspaceArtifactLibrary.state',
+      'workspaceArtifactLibrary.allStates',
+      'workspaceArtifactLibrary.sort',
+      'workspaceArtifactLibrary.time',
+      'workspaceArtifactLibrary.name',
+      'workspaceArtifactLibrary.size',
+      'workspaceArtifactLibrary.results',
       'workspaceArtifactLibrary.filterPlaceholder',
       'workspaceArtifactLibrary.scanning',
       'workspaceArtifactLibrary.enumerationComplete',
@@ -2271,7 +2311,6 @@ const ZH_COVERAGE_NEW_KEYS = [
   'artifact.field.source',
   'artifact.field.size',
   'artifact.field.created',
-  'artifact.field.updated',
   'artifact.field.tool',
   'artifact.field.toolCall',
   'artifact.descriptionSection',
@@ -2332,8 +2371,6 @@ const ZH_COVERAGE_NEW_KEYS = [
   'artifact.value.source.hook',
   'artifact.value.source.client',
   'artifact.value.status.available',
-  'artifact.value.status.missing',
-  'artifact.value.status.changed',
   ...'managed.gitIndex,managed.gitRefs,managed.gitIndex.commitAria,managed.gitIndex.changes,managed.gitIndex.updating,managed.gitIndex.verifyFailed,managed.gitRetry,managed.gitIndex.empty,managed.gitIndex.stage,managed.gitIndex.unstage,managed.gitIndex.allStaged,managed.gitIndex.previewRequired,managed.gitIndex.authorName,managed.gitIndex.email,managed.gitIndex.message,managed.gitIndex.confirm,managed.gitIndex.commitButton,managed.gitRefs.branches,managed.gitRefs.updating,managed.gitRefs.verifyFailed,managed.gitRefs.noAttachedHead,managed.gitRefs.ahead,managed.gitRefs.behind,managed.gitRefs.noUpstream,managed.gitRefs.current,managed.gitRefs.inUse,managed.gitRefs.switch,managed.gitRefs.switchTo,managed.gitRefs.createBranch,managed.gitRefs.newBranchAria,managed.gitRefs.branchNamePlaceholder,managed.gitRefs.remotes,managed.gitRefs.noRemotes,managed.gitRefs.removeRemote,managed.gitRefs.urlHidden,managed.gitRefs.remoteName,managed.gitRefs.remoteNamePlaceholder,managed.gitRefs.githubUrl,managed.gitRefs.updateRemote,managed.gitRefs.addRemote,managed.gitCancel,managed.gitConfirm,managed.gitIndex.nameHelp,managed.gitIndex.emailHelp,managed.gitIndex.messageConfirmHelp,managed.gitRefs.nameUnsupported,managed.gitRevoked,managed.gitRecheck,managed.gitRefs.urlHelp'.split(
     ',',
   ),

@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Dual-gated owner-confirmed loss declaration for private {@code external-workspace}
@@ -27,6 +28,8 @@ import java.util.Objects;
 @Service
 public class ExternalOwnerRecoveryService {
     private static final String IDEMPOTENCY_PATTERN = "[A-Za-z0-9._:-]{1,128}";
+    // A close or delete whose Worker is gone can only finish after the owner confirms the loss.
+    private static final Set<String> RECOVERABLE_STATUSES = Set.of("ACTIVE", "CLOSING", "DELETING");
 
     private final ManagedAgentService sessions;
     private final ManagedWorkspaceRegistry workspaces;
@@ -50,7 +53,7 @@ public class ExternalOwnerRecoveryService {
     }
 
     public boolean isConfirmReattachAvailable(SessionRecord session, String actorId) {
-        if (session == null || actorId == null || !"ACTIVE".equals(session.status())) {
+        if (session == null || actorId == null || !RECOVERABLE_STATUSES.contains(session.status())) {
             return false;
         }
         ContextBinding binding = session.workspace();
@@ -89,9 +92,9 @@ public class ExternalOwnerRecoveryService {
             throw new ManagedAgentException(403, "session_operation_forbidden",
                     "Only the Session owner may confirm external recovery.");
         }
-        if (!"ACTIVE".equals(session.status())) {
+        if (!RECOVERABLE_STATUSES.contains(session.status())) {
             throw new ManagedAgentException(409, "session_not_active",
-                    "Session must be ACTIVE to confirm external recovery.");
+                    "Session must be ACTIVE, CLOSING or DELETING to confirm external recovery.");
         }
         ContextBinding binding = session.workspace();
         ExternalOwnerLossDeclarer declarer = lossDeclarers.getIfAvailable();

@@ -6,7 +6,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -21,6 +21,8 @@ import {
 
 const PROMPT = 'Remember that this project uses pnpm for every script.';
 const DELEGATED = 'DELEGATED-TASK';
+const BACKGROUND_COMMAND =
+  "echo $$ > pid; trap '' TERM; while [ ! -f go ]; do sleep 0.1; done; echo late > late.txt";
 
 type Frame = {
   type: string;
@@ -37,11 +39,16 @@ type Situation =
   | 'a subagent works'
   | 'the run waits for a task'
   | 'a hook message was answered'
+  | 'a hook starts a background command'
   | 'a Stop hook asks for another round'
   | 'a notification needs a tool'
   | 'a subagent failed'
   | 'a task reports back'
   | 'a Goal is reached'
+  | 'a command runs on'
+  | 'a command of a subagent runs on'
+  | 'the model stops its command'
+  | 'a command exits before the answer'
   | 'memory is saved after the answer';
 
 function readRun(exitCode: number | null, stdout: string, stderr: string) {
@@ -83,10 +90,12 @@ describe('The end of a one-shot run', () => {
     {
       prompt = PROMPT,
       stdin = 'ignore',
+      answer = { content: 'The answer.' },
       report = {},
     }: {
       prompt?: string;
       stdin?: 'ignore' | 'pipe' | 'tty';
+      answer?: FakeOpenAIResponse;
       report?: FakeOpenAIResponse;
     } = {},
   ) => {
@@ -97,7 +106,8 @@ describe('The end of a one-shot run', () => {
           enableManagedAutoMemory:
             situation === 'memory is saved after the answer',
         },
-        ...(situation === 'a hook message was answered'
+        ...(situation === 'a hook message was answered' ||
+        situation === 'a hook starts a background command'
           ? {
               hooks: {
                 SessionStart: [
@@ -139,8 +149,12 @@ describe('The end of a one-shot run', () => {
       reached();
       return new Promise<FakeOpenAIResponse>(() => {});
     };
-    let finishTask!: () => void;
-    const taskFinished = new Promise<void>((resolve) => (finishTask = resolve));
+    let taskIsDone!: () => void;
+    const taskFinished = new Promise<void>((resolve) => (taskIsDone = resolve));
+    const finishTask = () => {
+      taskIsDone();
+      writeFileSync(join(dir, 'go'), '');
+    };
     server = await startFakeOpenAIServer(({ body }) => {
       if (typeof situation !== 'string') return situation;
       if (isIncrementalMemoryRequest(body)) return forever();
@@ -151,7 +165,8 @@ describe('The end of a one-shot run', () => {
       const text = JSON.stringify(
         messages.filter(({ role }) => role === 'user'),
       );
-      const answered = messages.some(({ role }) => role === 'tool');
+      const toolResults = messages.filter(({ role }) => role === 'tool');
+      const answered = toolResults.length > 0;
       const delegated = text.includes(DELEGATED);
       const agent = (run_in_background: boolean) => ({
         toolCalls: [
@@ -163,6 +178,14 @@ describe('The end of a one-shot run', () => {
           }),
         ],
       });
+      const startCommand = {
+        toolCalls: [
+          fakeToolCall('run_shell_command', {
+            command: BACKGROUND_COMMAND,
+            is_background: true,
+          }),
+        ],
+      };
       switch (situation) {
         case 'the model answers':
           return {
@@ -186,6 +209,13 @@ describe('The end of a one-shot run', () => {
           return answered ? { content: 'Started it.' } : agent(true);
         case 'a hook message was answered':
           return text.includes(PROMPT) ? forever() : { content: 'Hello.' };
+        case 'a hook starts a background command':
+          if (!text.includes(PROMPT)) {
+            return answered ? { content: 'Hook reply.' } : startCommand;
+          }
+          if (text.includes('<task-notification>')) return report;
+          finishTask();
+          return answer;
         case 'a Stop hook asks for another round':
           return { content: 'The first answer.' };
         case 'a notification needs a tool':
@@ -200,6 +230,43 @@ describe('The end of a one-shot run', () => {
           if (delegated) return taskFinished.then(() => ({ content: 'Done.' }));
           if (text.includes('<task-notification>')) return report;
           return answered ? { content: 'The answer.' } : agent(true);
+        case 'a command of a subagent runs on':
+          if (delegated) return answered ? { content: 'Done.' } : startCommand;
+          if (text.includes('<task-notification>')) return report;
+          return answered ? answer : agent(false);
+        case 'a command runs on':
+          if (text.includes('<task-notification>')) return report;
+          if (!answered) return startCommand;
+          reached();
+          return answer;
+        case 'a command exits before the answer':
+          if (text.includes('<task-notification>')) return answer;
+          if (!answered) return startCommand;
+          if (toolResults.length === 1) finishTask();
+          return toolResults.length < 20
+            ? {
+                toolCalls: [
+                  fakeToolCall('run_shell_command', {
+                    command: `sleep 0.${toolResults.length + 10}`,
+                    is_background: false,
+                  }),
+                ],
+              }
+            : { content: 'No notice came.' };
+        case 'the model stops its command':
+          if (text.includes('<task-notification>')) return report;
+          if (!answered) return startCommand;
+          return toolResults.length > 1
+            ? answer
+            : {
+                toolCalls: [
+                  fakeToolCall('task_stop', {
+                    task_id: /bg_[0-9a-f]+/.exec(
+                      JSON.stringify(toolResults),
+                    )![0],
+                  }),
+                ],
+              };
         case 'a Goal is reached':
           if (body['stream'] !== true) {
             return {
@@ -571,6 +638,126 @@ describe('The end of a one-shot run', () => {
       exitCode: 0,
       stdout: 'The answer.\nA remark.\n',
     });
+  }, 60_000);
+
+  it.each(['a command runs on', 'a command of a subagent runs on'] as const)(
+    'waits until it exits: %s',
+    async (situation) => {
+      const { ended, output, finishTask } = await start(situation, [], {
+        report: { content: 'A remark.' },
+      });
+      await vi.waitFor(() => expect(output()).toBe('The answer.\n'), 30_000);
+      await delay(500);
+      expect(child!.exitCode).toBeNull();
+      finishTask();
+      expect(await ended).toMatchObject({
+        exitCode: 0,
+        stdout: 'The answer.\nA remark.\n',
+      });
+      expect(existsSync(join(rig.testDir!, 'late.txt'))).toBe(true);
+    },
+    60_000,
+  );
+
+  it.each([
+    ['SIGTERM', 143],
+    ['--max-wall-time', 55],
+    ['structured_output', 0],
+    ['task_stop', 0],
+  ] as const)(
+    'stops a background command: %s',
+    async (ending, exitCode) => {
+      const args = ['--output-format', 'stream-json'];
+      if (ending === '--max-wall-time') args.push(ending, '5s');
+      if (ending === 'structured_output') {
+        args.push('--json-schema', '{"type":"object"}');
+      }
+      const { inSituation, ended, interrupt } = await start(
+        ending === 'task_stop'
+          ? 'the model stops its command'
+          : 'a command runs on',
+        args,
+        {
+          report: { content: 'A remark.' },
+          ...(ending === 'structured_output' && {
+            answer: { toolCalls: [fakeToolCall(ending, { ok: true })] },
+          }),
+        },
+      );
+      if (ending === 'SIGTERM') {
+        await Promise.race([inSituation, ended]);
+        await delay(400);
+        interrupt(ending);
+      }
+
+      const run = await ended;
+      expect(run.exitCode).toBe(exitCode);
+      expect(
+        run.frames
+          .filter(
+            ({ type, subtype }) =>
+              type === 'result' || subtype?.startsWith('task_'),
+          )
+          .map(({ type, subtype }) => (type === 'result' ? type : subtype)),
+      ).toEqual(['task_started', 'task_notification', 'result']);
+      expect(run.stdout).not.toContain('A remark.');
+      if (ending === 'structured_output') {
+        expect(run.results[0]).toMatchObject({
+          structured_result: { ok: true },
+        });
+      }
+      const pid = Number(readFileSync(join(rig.testDir!, 'pid'), 'utf8'));
+      await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+      expect(existsSync(join(rig.testDir!, 'late.txt'))).toBe(false);
+    },
+    60_000,
+  );
+
+  it('gives the model a notice before it answers', async () => {
+    const { ended } = await start('a command exits before the answer', []);
+    expect(await ended).toMatchObject({
+      exitCode: 0,
+      stdout: 'The answer.\n',
+    });
+  }, 60_000);
+
+  it('runs the user prompt before waiting for the startup hook shell', async () => {
+    const { ended } = await start(
+      'a hook starts a background command',
+      ['--output-format', 'json', '--max-wall-time', '15s'],
+      { report: { content: 'The command finished.' } },
+    );
+    const run = await ended;
+    expect(run.exitCode).toBe(0);
+    expect(run.stdout).toContain('The answer.');
+    expect(run.stdout).not.toContain('Hook reply.');
+    expect(existsSync(join(rig.testDir!, 'late.txt'))).toBe(true);
+    expect(
+      run.frames
+        .filter(
+          ({ type, subtype }) =>
+            type === 'result' || subtype?.startsWith('task_'),
+        )
+        .map(({ type, subtype }) => (type === 'result' ? type : subtype)),
+    ).toEqual(['task_started', 'task_notification', 'result']);
+  }, 60_000);
+
+  it('reports the startup hook shell when the prompt returns locally', async () => {
+    const { ended } = await start(
+      'a hook starts a background command',
+      ['--output-format', 'json', '--max-wall-time', '15s'],
+      { prompt: '/goal' },
+    );
+    const run = await ended;
+    expect(run.exitCode).toBe(0);
+    expect(
+      run.frames
+        .filter(
+          ({ type, subtype }) =>
+            type === 'result' || subtype?.startsWith('task_'),
+        )
+        .map(({ type, subtype }) => (type === 'result' ? type : subtype)),
+    ).toEqual(['task_started', 'task_notification', 'result']);
   }, 60_000);
 
   it('prints the reply of each Goal turn', async () => {

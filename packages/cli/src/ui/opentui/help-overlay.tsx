@@ -20,6 +20,7 @@
  * hints remain visible on an 80x24 terminal.
  */
 
+import { useState } from 'react';
 import { C } from './theme.js';
 import type { SlashCommand } from '../commands/types.js';
 import { t } from '../../i18n/index.js';
@@ -204,15 +205,19 @@ export function HelpOverlay(props: {
    * narrow terminals truncate with an ellipsis instead of overlapping.
    */
   width: number;
+  onTabChange?: (tab: HelpTab) => void;
+  onWheel?: (direction: 'up' | 'down') => void;
 }) {
-  const { commands, tab, scroll, bodyRows } = props;
+  const { commands, tab, scroll, bodyRows, onTabChange, onWheel } = props;
+  const [hoveredTab, setHoveredTab] = useState<HelpTab | null>(null);
   const layout = computeHelpWidthLayout(props.width);
+  const activeTabBg = C.text === '' ? undefined : C.bg ? '#ECEAF8' : '#252236';
   return (
     <box flexShrink={1} flexGrow={1}>
       <box
         flexDirection="column"
-        borderStyle="single"
-        borderColor={C.accent}
+        borderStyle="rounded"
+        borderColor={C.borderDefault}
         width={layout.safeWidth}
       >
         <box
@@ -222,25 +227,45 @@ export function HelpOverlay(props: {
           paddingY={1}
         >
           <box flexDirection="row">
-            <text fg={C.accent} attributes={1}>
+            <text fg={C.text} attributes={1}>
               Qwen Code
             </text>
             <text fg={C.dim}> </text>
             {HELP_TABS.map(({ tab: tabId, label }) => {
               const active = tabId === tab;
+              const isHovered = hoveredTab === tabId;
               return (
-                <box key={tabId} marginLeft={1}>
-                  <text
-                    id={
-                      active
-                        ? 'screen-reader-selected-tab'
-                        : 'screen-reader-unselected-tab'
-                    }
-                    fg={active ? C.hover : C.text}
-                    bg={active ? C.accent : undefined}
-                  >
-                    {` ${t(label)} `}
-                  </text>
+                <box
+                  key={tabId}
+                  marginLeft={1}
+                  backgroundColor={
+                    active ? activeTabBg : isHovered ? C.hover : undefined
+                  }
+                  onMouseOver={() => setHoveredTab(tabId)}
+                  onMouseOut={() =>
+                    setHoveredTab((cur) => (cur === tabId ? null : cur))
+                  }
+                  onMouseUp={() => onTabChange?.(tabId)}
+                >
+                  {active ? (
+                    <box flexDirection="row">
+                      <text fg={C.accent}>{'▏'}</text>
+                      <text
+                        id="screen-reader-selected-tab"
+                        fg={C.text}
+                        attributes={1}
+                      >
+                        {` ${t(label)} `}
+                      </text>
+                    </box>
+                  ) : (
+                    <text
+                      id="screen-reader-unselected-tab"
+                      fg={isHovered ? C.text : C.dim}
+                    >
+                      {` ${t(label)} `}
+                    </text>
+                  )}
                 </box>
               );
             })}
@@ -250,6 +275,14 @@ export function HelpOverlay(props: {
             flexDirection="column"
             maxHeight={bodyRows}
             overflow="hidden"
+            onMouseScroll={(event) => {
+              const direction = event.scroll?.direction;
+              if (direction !== 'up' && direction !== 'down') return;
+              event.stopPropagation?.();
+              if (tab !== 'general') {
+                onWheel?.(direction);
+              }
+            }}
           >
             {tab === 'general' && <GeneralHelp layout={layout} />}
             {tab === 'commands' && (

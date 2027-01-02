@@ -92,6 +92,7 @@ export interface AddMenuProps {
   disabled?: boolean;
   availabilityKey: string;
   workspaceClient?: object;
+  directFilePicker?: boolean;
   addFileAvailable: boolean;
   imagesOnly?: boolean;
   uploadAvailable: boolean;
@@ -427,6 +428,7 @@ export function AddMenu({
   disabled,
   availabilityKey,
   workspaceClient,
+  directFilePicker = false,
   addFileAvailable,
   imagesOnly,
   uploadAvailable,
@@ -536,7 +538,7 @@ export function AddMenu({
   const anyAvailable =
     addFileAvailable ||
     uploadAvailable ||
-    availability.referenceFile ||
+    (!directFilePicker && availability.referenceFile) ||
     availability.sessions ||
     availability.extensions ||
     availability.mcp ||
@@ -933,32 +935,38 @@ export function AddMenu({
                               >
                                 <ActionContent
                                   icon={<PaperclipIcon />}
-                                  label={t('composerMobile.files')}
+                                  label={t(
+                                    directFilePicker
+                                      ? 'composerAdd.file.label'
+                                      : 'composerMobile.files',
+                                  )}
                                 />
                               </Button>
                             )}
                           </>
                         )}
-                        {uploadAvailable && (
-                          <Button
-                            variant="ghost"
-                            className={mobileQuickTileClass}
-                            onClick={() => pickMobileFiles('upload')}
-                          >
-                            <ActionContent
-                              icon={<UploadIcon />}
-                              label={t('composer.dropChoice.upload')}
-                            />
-                          </Button>
-                        )}
+                        {uploadAvailable &&
+                          (!directFilePicker || !addFileAvailable) && (
+                            <Button
+                              variant="ghost"
+                              className={mobileQuickTileClass}
+                              onClick={() => pickMobileFiles('upload')}
+                            >
+                              <ActionContent
+                                icon={<UploadIcon />}
+                                label={t('composer.dropChoice.upload')}
+                              />
+                            </Button>
+                          )}
                       </div>
                     )}
-                    {showMobileFiles && fileHint}
+                    {showMobileFiles && !directFilePicker && fileHint}
                     {(
                       [
                         [
                           'files',
-                          availability.referenceFile &&
+                          !directFilePicker &&
+                            availability.referenceFile &&
                             !mobileActions.shellMode,
                           FileTextIcon,
                         ],
@@ -1377,6 +1385,20 @@ export function AddMenu({
                       label={t('composerMobile.photos')}
                     />
                   </DropdownMenuItem>
+                ) : directFilePicker &&
+                  (addFileAvailable || uploadAvailable) ? (
+                  <DropdownMenuItem
+                    className={menuStyles.desktopRow}
+                    data-testid="composer-add-menu-file"
+                    onSelect={() =>
+                      pickFiles(addFileAvailable ? 'attach' : 'upload')
+                    }
+                  >
+                    <ActionContent
+                      icon={<PaperclipIcon />}
+                      label={t('composerAdd.file.label')}
+                    />
+                  </DropdownMenuItem>
                 ) : addFileAvailable || uploadAvailable ? (
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger
@@ -1426,44 +1448,46 @@ export function AddMenu({
                     </DropdownMenuSubContent>
                   </DropdownMenuSub>
                 ) : null}
-                <DropdownMenuSub>
-                  <DropdownMenuSubTrigger
-                    className={menuStyles.desktopRow}
-                    aria-label={pageLabels.files}
-                    aria-describedby={`${actionDescriptionId}-files`}
-                    disabled={!availability.referenceFile}
-                    data-testid="composer-add-menu-reference-file"
-                    onPointerMove={() => setReferenceSearchAutoFocus(false)}
-                    onClick={() => setReferenceSearchAutoFocus(true)}
-                  >
-                    <ActionContent
-                      icon={<FileTextIcon />}
-                      label={pageLabels.files}
-                      description={pageDescriptions.files}
-                      descriptionId={`${actionDescriptionId}-files`}
-                    />
-                    {!availability.referenceFile ? (
-                      <span className="text-xs text-muted-foreground">
-                        {t('composerAdd.unavailable')}
-                      </span>
-                    ) : null}
-                  </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent
-                    collisionPadding={8}
-                    className="max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto p-0"
-                  >
-                    <SearchableProviderSubmenu
-                      provider={referenceFileProvider}
-                      onInsertReference={insertReference}
-                      placeholder={t(
-                        'composerAdd.referenceFile.searchPlaceholder',
-                      )}
-                      testIdPrefix="composer-add-menu-reference-file"
-                      allowDirectories
-                      autoFocusSearch={referenceSearchAutoFocus}
-                    />
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
+                {!directFilePicker && (
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger
+                      className={menuStyles.desktopRow}
+                      aria-label={pageLabels.files}
+                      aria-describedby={`${actionDescriptionId}-files`}
+                      disabled={!availability.referenceFile}
+                      data-testid="composer-add-menu-reference-file"
+                      onPointerMove={() => setReferenceSearchAutoFocus(false)}
+                      onClick={() => setReferenceSearchAutoFocus(true)}
+                    >
+                      <ActionContent
+                        icon={<FileTextIcon />}
+                        label={pageLabels.files}
+                        description={pageDescriptions.files}
+                        descriptionId={`${actionDescriptionId}-files`}
+                      />
+                      {!availability.referenceFile ? (
+                        <span className="text-xs text-muted-foreground">
+                          {t('composerAdd.unavailable')}
+                        </span>
+                      ) : null}
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent
+                      collisionPadding={8}
+                      className="max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto p-0"
+                    >
+                      <SearchableProviderSubmenu
+                        provider={referenceFileProvider}
+                        onInsertReference={insertReference}
+                        placeholder={t(
+                          'composerAdd.referenceFile.searchPlaceholder',
+                        )}
+                        testIdPrefix="composer-add-menu-reference-file"
+                        allowDirectories
+                        autoFocusSearch={referenceSearchAutoFocus}
+                      />
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                )}
                 {availability.sessions && (
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger

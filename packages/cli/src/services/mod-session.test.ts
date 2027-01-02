@@ -8,8 +8,8 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type { ModToolRunner } from '@qwen-code/qwen-code-core/mods/tool-events.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
-import type { ModToolCall } from '@qwen-code/qwen-code-core/mods/tool-events.js';
 import { convertClaudePluginPackage } from '@qwen-code/qwen-code-core/extension/claude-converter.js';
 import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import {
@@ -115,7 +115,8 @@ describe('Mod session ownership', () => {
     const adapter = { emitSystemMessage: vi.fn() };
     const runtime = {
       hasToolHooks: false,
-      runTool: vi.fn<ModToolCall>(async (input, next, signal) =>
+      hearsTool: () => true,
+      runTool: vi.fn<ModToolRunner>(async (input, next, signal) =>
         next(input, signal, async (_input, verdict) => verdict),
       ),
       getCommands: vi.fn<() => ModCommand[]>(() => [

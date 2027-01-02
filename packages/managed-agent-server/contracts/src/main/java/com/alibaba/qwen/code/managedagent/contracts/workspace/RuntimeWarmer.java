@@ -25,6 +25,11 @@ public interface RuntimeWarmer {
      */
     public CompletionStage<Void> warm(String sessionId);
 
+    /** Whether this Session already holds a recently confirmed live binding, whose container was not deleted since. */
+    default boolean isWarm(String sessionId) {
+        return false;
+    }
+
     default CompletionStage<Void> retryInitialWorkspaceRuntime(String tenantId, String sessionId) {
         return CompletableFuture.failedFuture(WorkspaceExecutionStore.unavailable());
     }

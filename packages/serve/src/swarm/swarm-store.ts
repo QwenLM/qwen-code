@@ -15,13 +15,23 @@ import {
   SWARM_COORDINATOR_NAME,
   SWARM_MEMBER_NAME_REGEX,
   type SwarmBoardMessage,
+  type SwarmBoardMessageType,
+  type SwarmDirectMessageRecord,
+  type SwarmDreamConsolidationResult,
   type SwarmMemberRecord,
   type SwarmMetadata,
   type SwarmPlanDocument,
   type SwarmPlanPatch,
   type SwarmSnapshotResponse,
+  type SwarmUsageLedger,
   type SwarmWorkItem,
+  type SwarmWorkItemStatus,
 } from './types.js';
+import { validatePostGrounding } from './swarm-evidence.js';
+
+export const SWARM_POST_WARN_CHARS = 1500;
+export const SWARM_POST_EXTERNALIZE_CHARS = 8000;
+export const SWARM_POST_SUMMARY_CHARS = 800;
 
 const SWARM_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const SESSION_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
@@ -170,6 +180,16 @@ async function atomicWriteJson(filePath: string, data: unknown): Promise<void> {
   await fs.rename(tmpPath, filePath);
 }
 
+async function atomicWriteText(
+  filePath: string,
+  content: string,
+): Promise<void> {
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${randomUUID()}.tmp`;
+  await fs.writeFile(tmpPath, content, 'utf8');
+  await fs.rename(tmpPath, filePath);
+}
+
 async function readJsonOrNull<T>(filePath: string): Promise<T | null> {
   try {
     const raw = await fs.readFile(filePath, 'utf8');
@@ -190,11 +210,28 @@ export interface SwarmReadSnapshotOptions {
   state?: 'live' | 'persisted';
 }
 
+export function defaultSwarmUsageLedger(now = 0): SwarmUsageLedger {
+  return {
+    schemaVersion: 1,
+    budgetTokens: null,
+    totalOutputTokens: 0,
+    workflowOutputTokens: 0,
+    memberOutputTokens: 0,
+    memberTokensByName: {},
+    workflowRuns: [],
+    updatedAt: now,
+  };
+}
+
 export class SwarmStore {
   private readonly metaPath: string;
   private readonly rosterPath: string;
   private readonly boardPath: string;
+  private readonly dmPath: string;
   private readonly planPath: string;
+  private cachedHead: number | null = null;
+  private readonly usagePath: string;
+  private readonly dreamPath: string;
   private writeChain: Promise<void> = Promise.resolve();
 
   constructor(
@@ -206,7 +243,10 @@ export class SwarmStore {
     this.metaPath = path.join(dir, 'meta.json');
     this.rosterPath = path.join(dir, 'roster.json');
     this.boardPath = path.join(dir, 'board.jsonl');
+    this.dmPath = path.join(dir, 'dm.jsonl');
     this.planPath = path.join(dir, 'plan.json');
+    this.usagePath = path.join(dir, 'usage.json');
+    this.dreamPath = path.join(dir, 'dream.json');
   }
 
   get dir(): string {
@@ -265,7 +305,6 @@ export class SwarmStore {
       postsCount: 0,
       lastPostSeq: 0,
       lastReadSeq: 0,
-      lastNudgedSeq: 0,
       lastDeliveredSeq: 0,
     };
     const initialPlan: SwarmPlanDocument = {
@@ -281,6 +320,7 @@ export class SwarmStore {
     await atomicWriteJson(store.rosterPath, [coordinator]);
     await atomicWriteJson(store.planPath, initialPlan);
     await fs.writeFile(store.boardPath, '', { flag: 'a' });
+    store.cachedHead = 0;
     return { store, meta };
   }
 
@@ -393,6 +433,17 @@ export class SwarmStore {
     });
   }
 
+  async getHead(): Promise<number> {
+    if (this.cachedHead !== null) return this.cachedHead;
+    return this.runSerialized(async () => {
+      if (this.cachedHead !== null) return this.cachedHead;
+      const { posts } = await this.readBoardFile();
+      const head = posts.length > 0 ? posts[posts.length - 1]!.seq : 0;
+      this.cachedHead = head;
+      return head;
+    });
+  }
+
   async readBoard(): Promise<SwarmBoardMessage[]> {
     return (await this.readBoardFile()).posts;
   }
@@ -414,10 +465,14 @@ export class SwarmStore {
           // Ignore partial trailing line
         }
       }
+      const head = posts.length > 0 ? posts[posts.length - 1]!.seq : 0;
+      this.cachedHead = Math.max(this.cachedHead ?? 0, head);
       return { posts, separator: raw && !raw.endsWith('\n') ? '\n' : '' };
     } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT')
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        if (this.cachedHead === null) this.cachedHead = 0;
         return { posts: [], separator: '' };
+      }
       throw err;
     }
   }
@@ -428,10 +483,15 @@ export class SwarmStore {
     requestId?: string;
     waitingOn?: string[];
     kind?: 'brief' | 'post' | 'system';
+    messageType?: SwarmBoardMessageType;
+    scope?: string;
+    basis?: string;
+    resolvesFailSeqs?: number[];
   }): Promise<{
     post: SwarmBoardMessage;
     head: number;
     deduplicated: boolean;
+    warnings?: string[];
   }> {
     return this.runSerialized(async () => {
       const { posts: existing, separator } = await this.readBoardFile();
@@ -442,25 +502,62 @@ export class SwarmStore {
         if (dup) {
           const head =
             existing.length > 0 ? existing[existing.length - 1]!.seq : 0;
+          this.cachedHead = head;
           return { post: dup, head, deduplicated: true };
         }
       }
       const nextSeq =
         existing.length > 0 ? existing[existing.length - 1]!.seq + 1 : 1;
       const { mentions, all, refs } = parseBoardMentions(input.text);
+      const grounding = validatePostGrounding({
+        messageType: input.messageType,
+        scope: input.scope,
+        basis: input.basis,
+        resolvesFailSeqs: input.resolvesFailSeqs,
+        parsedRefs: refs,
+        existingPosts: existing,
+      });
+      const warnings: string[] = [...grounding.warnings];
+      let storedText = input.text;
+      let attachmentPath: string | undefined;
+      if (input.text.length > SWARM_POST_EXTERNALIZE_CHARS) {
+        attachmentPath = path.join(
+          this.dir,
+          'attachments',
+          `post-${nextSeq}.txt`,
+        );
+        await atomicWriteText(attachmentPath, input.text);
+        storedText = `${input.text.slice(0, SWARM_POST_SUMMARY_CHARS)}\n[Full content (${input.text.length} chars) saved to ${attachmentPath}; read only if needed]`;
+        warnings.push(
+          `Post exceeded ${SWARM_POST_EXTERNALIZE_CHARS} chars (${input.text.length}); full content saved to ${attachmentPath}. Prefer concise summaries with file paths or #seq refs.`,
+        );
+      } else if (input.text.length > SWARM_POST_WARN_CHARS) {
+        warnings.push(
+          `Post is ${input.text.length} chars (recommended <= ${SWARM_POST_WARN_CHARS}); prefer concise summaries with file paths or #seq refs.`,
+        );
+      }
       const post: SwarmBoardMessage = {
         seq: nextSeq,
         ts: Date.now(),
         agent: input.agent,
-        text: input.text,
+        text: storedText,
         mentions,
         all,
-        refs,
+        refs: grounding.groundedRefs,
         kind: input.kind ?? 'post',
+        ...(grounding.messageType
+          ? { messageType: grounding.messageType }
+          : {}),
+        ...(grounding.scope ? { scope: grounding.scope } : {}),
+        ...(grounding.basis ? { basis: grounding.basis } : {}),
+        ...(grounding.resolvesFailSeqs
+          ? { resolvesFailSeqs: grounding.resolvesFailSeqs }
+          : {}),
         ...(input.requestId ? { requestId: input.requestId } : {}),
         ...(input.waitingOn && input.waitingOn.length > 0
           ? { waitingOn: [...input.waitingOn] }
           : {}),
+        ...(attachmentPath ? { attachmentPath } : {}),
       };
       await fs.mkdir(this.dir, { recursive: true });
       await fs.appendFile(
@@ -468,6 +565,7 @@ export class SwarmStore {
         `${separator}${JSON.stringify(post)}\n`,
         'utf8',
       );
+      this.cachedHead = nextSeq;
 
       const roster = await this.readRoster();
       const sender = roster.find((m) => m.name === input.agent);
@@ -478,7 +576,102 @@ export class SwarmStore {
         await atomicWriteJson(this.rosterPath, roster);
       }
 
-      return { post, head: nextSeq, deduplicated: false };
+      return {
+        post,
+        head: nextSeq,
+        deduplicated: false,
+        ...(warnings.length > 0 ? { warnings } : {}),
+      };
+    });
+  }
+
+  private async readDirectMessageFile() {
+    try {
+      const raw = await fs.readFile(this.dmPath, 'utf8');
+      const messages: SwarmDirectMessageRecord[] = [];
+      for (const line of raw.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          messages.push(JSON.parse(trimmed) as SwarmDirectMessageRecord);
+        } catch {
+          // Ignore partial trailing line
+        }
+      }
+      return { messages, separator: raw && !raw.endsWith('\n') ? '\n' : '' };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        return { messages: [], separator: '' };
+      }
+      throw err;
+    }
+  }
+
+  async readDirectMessages(
+    memberName?: string,
+    since?: number,
+  ): Promise<SwarmDirectMessageRecord[]> {
+    const { messages } = await this.readDirectMessageFile();
+    return messages.filter((m) => {
+      if (
+        memberName !== undefined &&
+        m.to !== memberName &&
+        m.from !== memberName
+      ) {
+        return false;
+      }
+      if (since !== undefined && m.seq <= since) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  async appendDirectMessage(input: {
+    from: string;
+    to: string;
+    text: string;
+    requestId?: string;
+    urgent?: boolean;
+  }): Promise<{
+    message: SwarmDirectMessageRecord;
+    head: number;
+    deduplicated: boolean;
+  }> {
+    return this.runSerialized(async () => {
+      const { messages: existing, separator } =
+        await this.readDirectMessageFile();
+      if (input.requestId) {
+        const dup = existing.find(
+          (m) =>
+            m.from === input.from &&
+            m.to === input.to &&
+            m.requestId === input.requestId,
+        );
+        if (dup) {
+          const head =
+            existing.length > 0 ? existing[existing.length - 1]!.seq : 0;
+          return { message: dup, head, deduplicated: true };
+        }
+      }
+      const nextSeq =
+        existing.length > 0 ? existing[existing.length - 1]!.seq + 1 : 1;
+      const message: SwarmDirectMessageRecord = {
+        seq: nextSeq,
+        ts: Date.now(),
+        from: input.from,
+        to: input.to,
+        text: input.text,
+        ...(input.urgent ? { urgent: true } : {}),
+        ...(input.requestId ? { requestId: input.requestId } : {}),
+      };
+      await fs.mkdir(this.dir, { recursive: true });
+      await fs.appendFile(
+        this.dmPath,
+        `${separator}${JSON.stringify(message)}\n`,
+        'utf8',
+      );
+      return { message, head: nextSeq, deduplicated: false };
     });
   }
 
@@ -487,6 +680,14 @@ export class SwarmStore {
   }
 
   async updatePlan(patch: SwarmPlanPatch): Promise<SwarmPlanDocument> {
+    const { plan } = await this.updatePlanWithTransitions(patch);
+    return plan;
+  }
+
+  async updatePlanWithTransitions(patch: SwarmPlanPatch): Promise<{
+    plan: SwarmPlanDocument;
+    completedOrSubmittedIds: string[];
+  }> {
     return this.runSerialized(async () => {
       const now = Date.now();
       const existing = (await this.readPlan()) ?? {
@@ -514,9 +715,10 @@ export class SwarmStore {
       for (const id of patch.removeWorkItemIds ?? []) {
         delete nextItems[id];
       }
+      const completedOrSubmittedIds: string[] = [];
       for (const input of patch.upsertWorkItems ?? []) {
         const prev = nextItems[input.id];
-        nextItems[input.id] = {
+        const nextItem: SwarmWorkItem = {
           ...prev,
           ...input,
           submissionState:
@@ -525,6 +727,15 @@ export class SwarmStore {
             input.verificationState ?? prev?.verificationState ?? 'unverified',
           updatedAt: now,
         };
+        nextItems[input.id] = nextItem;
+        const becameDone =
+          nextItem.status === 'done' && prev?.status !== 'done';
+        const becameSubmitted =
+          nextItem.submissionState === 'submitted' &&
+          prev?.submissionState !== 'submitted';
+        if (becameDone || becameSubmitted) {
+          completedOrSubmittedIds.push(input.id);
+        }
       }
 
       const next: SwarmPlanDocument = {
@@ -540,7 +751,155 @@ export class SwarmStore {
         updatedAt: now,
       };
       await atomicWriteJson(this.planPath, next);
-      return next;
+      return { plan: next, completedOrSubmittedIds };
+    });
+  }
+
+  async claimWorkItem(
+    workItemId: string,
+    callerName: string,
+  ): Promise<
+    | {
+        claimed: true;
+        revision: number;
+        workItem: SwarmWorkItem;
+      }
+    | {
+        claimed: false;
+        reason: 'not_found' | 'not_queued' | 'already_owned' | 'caller_busy';
+        message: string;
+        currentStatus?: SwarmWorkItemStatus;
+        currentOwners?: string[];
+        runningWorkItemIds?: string[];
+      }
+  > {
+    const trimmedId = workItemId.trim();
+    if (!trimmedId || isPrototypeKey(trimmedId)) {
+      throw new Error(`Invalid work item id "${workItemId}".`);
+    }
+    return this.runSerialized(async () => {
+      const [plan, roster] = await Promise.all([
+        this.readPlan(),
+        this.readRoster(),
+      ]);
+      if (
+        !plan ||
+        !Object.prototype.hasOwnProperty.call(plan.workItems, trimmedId)
+      ) {
+        return {
+          claimed: false,
+          reason: 'not_found',
+          message: `Work item "${trimmedId}" does not exist in the current plan.`,
+        };
+      }
+      const target = plan.workItems[trimmedId]!;
+      const killedNames = new Set(
+        roster.filter((m) => m.state === 'killed').map((m) => m.name),
+      );
+      if (target.status !== 'queued') {
+        return {
+          claimed: false,
+          reason: 'not_queued',
+          message: `Work item "${trimmedId}" has status "${target.status}" (must be "queued" to claim).`,
+          currentStatus: target.status,
+          currentOwners: [...target.owners],
+        };
+      }
+      const activeOwners = target.owners.filter(
+        (owner) => !killedNames.has(owner),
+      );
+      if (activeOwners.length > 0) {
+        return {
+          claimed: false,
+          reason: 'already_owned',
+          message: `Work item "${trimmedId}" is already assigned to ${activeOwners.map((o) => `@${o}`).join(', ')}.`,
+          currentStatus: target.status,
+          currentOwners: activeOwners,
+        };
+      }
+      const runningWorkItemIds = Object.values(plan.workItems)
+        .filter(
+          (item) =>
+            item.status === 'running' && item.owners.includes(callerName),
+        )
+        .map((item) => item.id);
+      if (runningWorkItemIds.length > 0) {
+        return {
+          claimed: false,
+          reason: 'caller_busy',
+          message: `Member @${callerName} already owns running work item(s): ${runningWorkItemIds.join(', ')}. Finish or hand off existing work before claiming another.`,
+          runningWorkItemIds,
+        };
+      }
+
+      const now = Date.now();
+      const updatedItem: SwarmWorkItem = {
+        ...target,
+        status: 'running',
+        owners: [callerName],
+        updatedAt: now,
+      };
+      const next: SwarmPlanDocument = {
+        ...plan,
+        revision: plan.revision + 1,
+        workItems: {
+          ...plan.workItems,
+          [trimmedId]: updatedItem,
+        },
+        updatedAt: now,
+      };
+      await atomicWriteJson(this.planPath, next);
+      return {
+        claimed: true,
+        revision: next.revision,
+        workItem: updatedItem,
+      };
+    });
+  }
+
+  async readUsage(): Promise<SwarmUsageLedger> {
+    const raw = await readJsonOrNull<SwarmUsageLedger>(this.usagePath);
+    if (!raw) return defaultSwarmUsageLedger(0);
+    return {
+      schemaVersion: 1,
+      budgetTokens: raw.budgetTokens ?? null,
+      totalOutputTokens: raw.totalOutputTokens ?? 0,
+      workflowOutputTokens: raw.workflowOutputTokens ?? 0,
+      memberOutputTokens: raw.memberOutputTokens ?? 0,
+      memberTokensByName: raw.memberTokensByName
+        ? { ...raw.memberTokensByName }
+        : {},
+      workflowRuns: Array.isArray(raw.workflowRuns)
+        ? raw.workflowRuns.map((run) => ({ ...run }))
+        : [],
+      updatedAt: raw.updatedAt ?? 0,
+    };
+  }
+
+  async updateUsage(
+    mutator: (ledger: SwarmUsageLedger) => void,
+  ): Promise<SwarmUsageLedger> {
+    return this.runSerialized(async () => {
+      const current = await this.readUsage();
+      mutator(current);
+      current.memberOutputTokens = Object.values(
+        current.memberTokensByName,
+      ).reduce((sum, n) => sum + (Number.isFinite(n) && n > 0 ? n : 0), 0);
+      current.totalOutputTokens =
+        current.workflowOutputTokens + current.memberOutputTokens;
+      current.updatedAt = Date.now();
+      await atomicWriteJson(this.usagePath, current);
+      return current;
+    });
+  }
+
+  async readDreamResult(): Promise<SwarmDreamConsolidationResult | null> {
+    return readJsonOrNull<SwarmDreamConsolidationResult>(this.dreamPath);
+  }
+
+  async writeDreamResult(result: SwarmDreamConsolidationResult): Promise<void> {
+    await this.runSerialized(async () => {
+      await atomicWriteJson(this.dreamPath, result);
     });
   }
 
@@ -548,11 +907,13 @@ export class SwarmStore {
     options: SwarmReadSnapshotOptions = {},
     liveSessions?: Pick<ReadonlyMap<string, string>, 'has'>,
   ): Promise<SwarmSnapshotResponse> {
-    const [meta, members, allPosts, plan] = await Promise.all([
+    const [meta, members, allPosts, plan, usage, dream] = await Promise.all([
       this.readMeta(),
       this.readRoster(),
       this.readBoard(),
       options.includePlan === false ? Promise.resolve(null) : this.readPlan(),
+      this.readUsage(),
+      this.readDreamResult(),
     ]);
     if (!meta) {
       return {
@@ -577,7 +938,8 @@ export class SwarmStore {
     const rosterKey = computeRosterKey(members);
     const stateDigest = computeMemberStateDigest(members);
     const state = options.state ?? 'live';
-    const etag = `${meta.swarmId}:${state}:${head}:${revision}:${rosterKey}:${stateDigest}:${meta.updatedAt}`;
+    const dreamTag = dream ? `:${dream.status}:${dream.completedAt}` : '';
+    const etag = `${meta.swarmId}:${state}:${head}:${revision}:${rosterKey}:${stateDigest}:${meta.updatedAt}:${usage.updatedAt}${dreamTag}`;
 
     if (
       options.etag &&
@@ -626,6 +988,8 @@ export class SwarmStore {
       },
       members,
       plan: options.includePlan === false ? null : plan,
+      usage,
+      ...(dream ? { dream } : {}),
       head,
       posts,
       incremental,

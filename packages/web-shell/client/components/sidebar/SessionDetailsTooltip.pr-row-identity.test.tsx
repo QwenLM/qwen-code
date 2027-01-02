@@ -77,7 +77,7 @@ describe('SessionDetailsContent PR row identity', () => {
     }
   });
 
-  it('keeps the merge-base DOM for an all-terminal session: inline rows, no toggle, no collapse list', () => {
+  it('keeps all terminal PRs inline on the mobile sheet', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -102,6 +102,7 @@ describe('SessionDetailsContent PR row identity', () => {
                   },
                 ],
               }}
+              variant="sheet"
               label="All terminal"
               time="1m ago"
               completedUnread={false}
@@ -284,7 +285,7 @@ describe('SessionDetailsContent PR row identity', () => {
     }
   });
 
-  it('keeps parent and child lineage ahead of active and terminal PR rows', () => {
+  it('keeps active and expanded historical PRs ahead of parent and child lineage', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -310,6 +311,7 @@ describe('SessionDetailsContent PR row identity', () => {
                   },
                 ],
               }}
+              variant="sidebar"
               label="Lineage and PRs"
               time="1m ago"
               completedUnread={false}
@@ -323,6 +325,13 @@ describe('SessionDetailsContent PR row identity', () => {
           </I18nProvider>,
         );
       });
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-session-pr-terminal-toggle]',
+          )!
+          .click(),
+      );
       const order = Array.from(
         container.querySelectorAll(
           '[data-web-shell-session-details-parent], [data-web-shell-session-details-children], [data-web-shell-session-pr-group]',
@@ -334,7 +343,7 @@ describe('SessionDetailsContent PR row identity', () => {
             ? 'children'
             : node.getAttribute('data-web-shell-session-pr-group'),
       );
-      expect(order).toEqual(['parent', 'children', '601', '602']);
+      expect(order).toEqual(['601', '602', 'parent', 'children']);
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -365,6 +374,7 @@ describe('SessionDetailsContent PR row identity', () => {
                 workspaceCwd: '/work/qwen-code',
                 prs,
               }}
+              variant="sidebar"
               label="Focus flip"
               time="1m ago"
               completedUnread={false}

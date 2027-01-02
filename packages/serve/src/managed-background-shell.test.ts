@@ -200,11 +200,13 @@ function rig(
     prepareRejects?: boolean;
     sleepBlocked?: boolean;
     ledger?: ManagedRuntimeLedger;
+    retiresOnDrainProof?: boolean;
   } = {},
 ): Rig {
   const process = fakeProcess('qwen-bg-call-1');
   const sink = fakeSink();
   const publisher = {
+    retiresOnDrainProof: options.retiresOnDrainProof,
     prepares: 0,
     preparedRequests: [] as unknown[],
     finished: [] as ToolResultEnvelope[],
@@ -1256,6 +1258,31 @@ describe('managed v3 pre-launch cancellation', () => {
 
 describe.skipIf(process.platform === 'win32')('managed v3 retirement', () => {
   const MONITOR_INPUT = { command: 'tail -f build.log', is_monitor: true };
+
+  it('needs no acknowledgement of a start whose Broker saved it (#23129)', async () => {
+    const ledger = ManagedRuntimeLedger.create({
+      workFile: join(directory, 'runtime', 'ledger.json'),
+      worker: {
+        pid: process.pid,
+        pgid: process.pid,
+        incarnation: 'inc-1',
+        startedAt: Date.now(),
+      },
+    });
+    const ctx = rig({ ledger, retiresOnDrainProof: true });
+    await execute(ctx);
+    // The run itself still has to end first.
+    (ctx.process.child as unknown as ReturnType<typeof fakeChild>).emitExit(
+      0,
+      null,
+    );
+    await vi.waitFor(() =>
+      expect(ctx.executor.hasActiveSession('rs-1')).toBe(false),
+    );
+    await expect(
+      ctx.executor.retireSsh('550e8400-e29b-41d4-a716-446655440000'),
+    ).resolves.toBeUndefined();
+  });
 
   it.each([
     ['background Shell', INPUT, 'qwen-bg-call-1'],

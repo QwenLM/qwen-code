@@ -565,6 +565,8 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
 
   it('waits for this pairing, not a same-name node, then opens binding with the reported root', async () => {
     let checks = 0;
+    let pairedReady = false;
+    let resolveNodes: ((response: Response) => void) | undefined;
     const request = vi.fn(async (path: string) => {
       if (path.endsWith('/pairings/pair-1/node')) {
         checks++;
@@ -578,17 +580,26 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
             }),
           });
       }
-      if (path.endsWith('/nodes')) return jsonResponse({ nodes: [makeNode()] });
+      if (path.endsWith('/nodes')) {
+        if (pairedReady) {
+          return new Promise<Response>((resolve) => {
+            resolveNodes = resolve;
+          });
+        }
+        return jsonResponse({ nodes: [makeNode()] });
+      }
       if (path.endsWith('/enrollment-tokens'))
         return jsonResponse({
           pairingId: 'pair-1',
           enrollmentToken: 'once',
           expiresAt: Date.now() + 1000,
         });
-      if (path.endsWith('/pairings/pair-1/node'))
+      if (path.endsWith('/pairings/pair-1/node')) {
+        pairedReady = true;
         return jsonResponse({
           node: makeNode({ nodeId: 'new', allowedRoots: ['/srv/new'] }),
         });
+      }
       return jsonResponse({ workspaces: [] });
     });
     await renderWithShell(
@@ -701,6 +712,27 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
       portalRoot.querySelector<HTMLInputElement>('#worker-workspace-path')
         ?.value,
     ).toBe('/srv/new');
+    expect(
+      container.querySelector('[data-testid="compute-node-row-new"]'),
+    ).not.toBeNull();
+    expect(findButtonByText(portalRoot, 'Probe directory')!.disabled).toBe(
+      false,
+    );
+    expect(resolveNodes).toBeDefined();
+    await act(async () => {
+      resolveNodes!(
+        jsonResponse({
+          nodes: [
+            makeNode(),
+            makeNode({ nodeId: 'new', allowedRoots: ['/srv/new'] }),
+          ],
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(findButtonByText(portalRoot, 'Probe directory')!.disabled).toBe(
+      false,
+    );
   });
 
   const startEnrollment = async (request: WorkerGatewayRequester) => {
@@ -1083,6 +1115,7 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
           isDirectory: true,
           allowed: true,
           canonicalPath: '/srv/repos/app',
+          diskFreeBytes: 0,
         });
       }
       if (
@@ -1149,6 +1182,7 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
       dialog.querySelector('[data-testid="directory-probe-result"]')
         ?.textContent,
     ).toContain('/srv/repos/app');
+    expect(dialog.textContent).toContain('Folder: 0 KiB free · Low resources');
 
     await act(async () => {
       findButtonByText(dialog, 'workspace')!.click();
@@ -1275,6 +1309,59 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
     });
     expect(createBodies[0]?.['path']).toBe('/srv/repos/B');
     expect(createBodies[0]?.['path']).not.toBe('/srv/repos/A');
+  });
+
+  it('falls back to the root estimate when a probe cannot report folder space', async () => {
+    const node = makeNode({
+      allowedRoots: ['/srv/repos'],
+      resources: {
+        singleRootFreeBytes: 12 * 1024 ** 3,
+        sampledAt: new Date().toISOString(),
+      },
+    });
+    const request = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === '/v1/personal-workers/nodes') {
+        return jsonResponse({ nodes: [node] });
+      }
+      if (
+        path === '/v1/personal-workers/workspaces' &&
+        init?.method === 'GET'
+      ) {
+        return jsonResponse({ workspaces: [] });
+      }
+      if (path === '/v1/personal-workers/probe-directory') {
+        return jsonResponse({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: '/srv/repos/app',
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+    await renderWithShell(<RemoteComputeNodesCard request={request} />);
+    await vi.waitFor(() => {
+      expect(findButtonByText(container, 'Bind workspace')).toBeDefined();
+    });
+    await act(async () => {
+      findButtonByText(container, 'Bind workspace')!.click();
+    });
+    const dialog = portalRoot.querySelector(
+      '[data-testid="worker-workspace-bind-dialog"]',
+    )!;
+    const pathInput = dialog.querySelector<HTMLInputElement>(
+      '#worker-workspace-path',
+    )!;
+    await act(async () => {
+      setInputValue(pathInput, '/srv/repos/app');
+    });
+    await act(async () => {
+      findButtonByText(dialog, 'Probe directory')!.click();
+    });
+    expect(
+      dialog.querySelector('[data-testid="directory-probe-result"]')
+        ?.textContent,
+    ).toContain('Root: 12.0 GiB free');
   });
 
   it('renders localized Chinese copy cleanly and keeps responsive narrow-viewport layout classes', async () => {

@@ -6,6 +6,7 @@
 
 import { SERVE_STATUS_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import type { Config } from '@qwen-code/core';
+import { protocolEntry, type ProtocolHandlerEntry } from '../child-protocol.js';
 import { handleWorkspaceExtensionsStatus } from './workspace-extensions-status.js';
 import { handleWorkspaceHooksStatus } from './workspace-hooks-status.js';
 import {
@@ -25,9 +26,15 @@ import { handleWorkspaceProvidersStatus } from './workspace-providers-status.js'
 import { handleWorkspaceSkillsStatus } from './workspace-skills-status.js';
 import { handleWorkspaceToolsStatus } from './workspace-tools-status.js';
 
-export type WorkspaceStatusExtHandler = (
-  params: Record<string, unknown>,
-) => Record<string, unknown> | Promise<Record<string, unknown>>;
+export type WorkspaceStatusMethod =
+  | typeof SERVE_STATUS_EXT_METHODS.workspaceMcp
+  | typeof SERVE_STATUS_EXT_METHODS.workspaceMcpTools
+  | typeof SERVE_STATUS_EXT_METHODS.workspaceMcpResources
+  | typeof SERVE_STATUS_EXT_METHODS.workspaceSkills
+  | typeof SERVE_STATUS_EXT_METHODS.workspaceTools
+  | typeof SERVE_STATUS_EXT_METHODS.workspaceProviders
+  | typeof SERVE_STATUS_EXT_METHODS.workspaceHooks
+  | typeof SERVE_STATUS_EXT_METHODS.workspaceExtensions;
 
 export interface WorkspaceStatusHost {
   getActiveSessionIds(): readonly string[];
@@ -110,7 +117,16 @@ export function resolveWorkspaceConfig(
 
 export function createWorkspaceStatusHandlers(
   host: WorkspaceStatusHost,
-): Array<[string, WorkspaceStatusExtHandler]> {
+): readonly [
+  ProtocolHandlerEntry<typeof SERVE_STATUS_EXT_METHODS.workspaceMcp>,
+  ProtocolHandlerEntry<typeof SERVE_STATUS_EXT_METHODS.workspaceMcpTools>,
+  ProtocolHandlerEntry<typeof SERVE_STATUS_EXT_METHODS.workspaceMcpResources>,
+  ProtocolHandlerEntry<typeof SERVE_STATUS_EXT_METHODS.workspaceSkills>,
+  ProtocolHandlerEntry<typeof SERVE_STATUS_EXT_METHODS.workspaceTools>,
+  ProtocolHandlerEntry<typeof SERVE_STATUS_EXT_METHODS.workspaceProviders>,
+  ProtocolHandlerEntry<typeof SERVE_STATUS_EXT_METHODS.workspaceHooks>,
+  ProtocolHandlerEntry<typeof SERVE_STATUS_EXT_METHODS.workspaceExtensions>,
+] {
   const mcpHost = {
     resolveSession: (params: Record<string, unknown>) => {
       const { workspaceCwd, config } = resolveWorkspaceConfig(params, host);
@@ -128,113 +144,90 @@ export function createWorkspaceStatusHandlers(
   };
 
   return [
-    [
-      SERVE_STATUS_EXT_METHODS.workspaceMcp,
-      async (params) =>
-        (await handleWorkspaceMcpStatus(params, mcpHost)) as unknown as Record<
-          string,
-          unknown
-        >,
-    ],
-    [
-      SERVE_STATUS_EXT_METHODS.workspaceMcpTools,
-      async (params) =>
-        (await handleWorkspaceMcpToolsStatus(
-          params,
-          mcpHost,
-        )) as unknown as Record<string, unknown>,
-    ],
-    [
-      SERVE_STATUS_EXT_METHODS.workspaceMcpResources,
-      async (params) =>
-        (await handleWorkspaceMcpResourcesStatus(
-          params,
-          mcpHost,
-        )) as unknown as Record<string, unknown>,
-    ],
-    [
-      SERVE_STATUS_EXT_METHODS.workspaceSkills,
-      (params) =>
-        handleWorkspaceSkillsStatus(params, {
-          resolve: (request) => {
-            const { workspaceCwd, config } = resolveWorkspaceConfig(
-              request,
-              host,
-            );
-            return {
-              workspaceCwd,
-              skillManager: config?.getSkillManager?.(),
-            };
-          },
-        }) as unknown as Record<string, unknown>,
-    ],
-    [
-      SERVE_STATUS_EXT_METHODS.workspaceTools,
-      (params) =>
-        handleWorkspaceToolsStatus(params, {
-          resolve: (request) => {
-            const { workspaceCwd, config } = resolveWorkspaceConfig(
-              request,
-              host,
-            );
-            const toolRegistry = config?.getToolRegistry?.();
-            return {
-              workspaceCwd,
-              toolRegistry,
-              excludeTools: config?.getExcludeTools?.(),
-            };
-          },
-        }) as unknown as Record<string, unknown>,
-    ],
-    [
-      SERVE_STATUS_EXT_METHODS.workspaceProviders,
-      async (params) =>
-        (await handleWorkspaceProvidersStatus(params, {
-          resolve: (request) => {
-            const { workspaceCwd, config } = resolveWorkspaceConfig(
-              request,
-              host,
-            );
-            return {
-              workspaceCwd,
-              hasSession: config !== undefined,
-              listModels: config
-                ? () => config.getModelProviderManager().listModels()
-                : undefined,
-              getCurrentModelKey: config ? () => config.getModel() : undefined,
-              listCustomProviders: config
-                ? () => config.getCustomProviderManager().list()
-                : undefined,
-            };
-          },
-        })) as unknown as Record<string, unknown>,
-    ],
-    [
-      SERVE_STATUS_EXT_METHODS.workspaceHooks,
-      (params) =>
-        handleWorkspaceHooksStatus(params, {
-          resolve: (request) => {
-            const { workspaceCwd, config } = resolveWorkspaceConfig(
-              request,
-              host,
-            );
-            const hookSystem = config?.getHookSystem?.();
-            return {
-              workspaceCwd,
-              hasSession: config !== undefined,
-              getAllHooks: hookSystem
-                ? () => hookSystem.getAllHooks()
-                : undefined,
-              isAllHooksDisabled: config
-                ? () => config.isAllHooksDisabled()
-                : undefined,
-            };
-          },
-        }) as unknown as Record<string, unknown>,
-    ],
-    [
+    protocolEntry(SERVE_STATUS_EXT_METHODS.workspaceMcp, (params) =>
+      handleWorkspaceMcpStatus(params, mcpHost),
+    ),
+    protocolEntry(SERVE_STATUS_EXT_METHODS.workspaceMcpTools, (params) =>
+      handleWorkspaceMcpToolsStatus(params, mcpHost),
+    ),
+    protocolEntry(SERVE_STATUS_EXT_METHODS.workspaceMcpResources, (params) =>
+      handleWorkspaceMcpResourcesStatus(params, mcpHost),
+    ),
+    protocolEntry(SERVE_STATUS_EXT_METHODS.workspaceSkills, async (params) =>
+      handleWorkspaceSkillsStatus(params, {
+        resolve: (request) => {
+          const { workspaceCwd, config } = resolveWorkspaceConfig(
+            request,
+            host,
+          );
+          return {
+            workspaceCwd,
+            skillManager: config?.getSkillManager?.(),
+          };
+        },
+      }),
+    ),
+    protocolEntry(SERVE_STATUS_EXT_METHODS.workspaceTools, async (params) =>
+      handleWorkspaceToolsStatus(params, {
+        resolve: (request) => {
+          const { workspaceCwd, config } = resolveWorkspaceConfig(
+            request,
+            host,
+          );
+          const toolRegistry = config?.getToolRegistry?.();
+          return {
+            workspaceCwd,
+            toolRegistry,
+            excludeTools: config?.getExcludeTools?.(),
+          };
+        },
+      }),
+    ),
+    protocolEntry(SERVE_STATUS_EXT_METHODS.workspaceProviders, (params) =>
+      handleWorkspaceProvidersStatus(params, {
+        resolve: (request) => {
+          const { workspaceCwd, config } = resolveWorkspaceConfig(
+            request,
+            host,
+          );
+          return {
+            workspaceCwd,
+            hasSession: config !== undefined,
+            listModels: config
+              ? () => config.getModelProviderManager().listModels()
+              : undefined,
+            getCurrentModelKey: config ? () => config.getModel() : undefined,
+            listCustomProviders: config
+              ? () => config.getCustomProviderManager().list()
+              : undefined,
+          };
+        },
+      }),
+    ),
+    protocolEntry(SERVE_STATUS_EXT_METHODS.workspaceHooks, async (params) =>
+      handleWorkspaceHooksStatus(params, {
+        resolve: (request) => {
+          const { workspaceCwd, config } = resolveWorkspaceConfig(
+            request,
+            host,
+          );
+          const hookSystem = config?.getHookSystem?.();
+          return {
+            workspaceCwd,
+            hasSession: config !== undefined,
+            getAllHooks: hookSystem
+              ? () => hookSystem.getAllHooks()
+              : undefined,
+            isAllHooksDisabled: config
+              ? () => config.isAllHooksDisabled()
+              : undefined,
+          };
+        },
+      }),
+    ),
+    protocolEntry(
       SERVE_STATUS_EXT_METHODS.workspaceExtensions,
-      (params) =>
+      async (params) =>
         handleWorkspaceExtensionsStatus(params, {
           resolve: (request) => {
             const { workspaceCwd, config } = resolveWorkspaceConfig(
@@ -250,7 +243,7 @@ export function createWorkspaceStatusHandlers(
                 : undefined,
             };
           },
-        }) as unknown as Record<string, unknown>,
-    ],
+        }),
+    ),
   ];
 }

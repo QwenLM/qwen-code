@@ -170,7 +170,11 @@ export interface EventInboxPanelProps {
     workspaceCwd?: string,
     sessionContext?: DaemonProductSessionContext,
     restoredSession?: DaemonSessionClient,
-  ) => void;
+    options?: {
+      historyMode?: 'replace';
+      onRestoreAccepted?: () => void;
+    },
+  ) => Promise<void> | void;
   onCurrentSessionRemoved?: (
     session: SessionIdentity,
   ) => Promise<boolean | void> | boolean | void;
@@ -182,6 +186,8 @@ export interface EventInboxPanelProps {
   hostLiveStateWorkspaceCwds?: readonly string[];
   sideSessionHost?: EventInboxSideSessionHost;
   initialFocusRef?: Ref<HTMLHeadingElement>;
+  onSettingsDirtyChange?: (dirty: boolean) => void;
+  onOpenModelSettings?: () => void;
 }
 
 function isInboxRoute(basePath: string | undefined) {
@@ -204,6 +210,8 @@ export function EventInboxPanel({
   hostLiveStateWorkspaceCwds,
   sideSessionHost,
   initialFocusRef,
+  onSettingsDirtyChange,
+  onOpenModelSettings,
 }: EventInboxPanelProps) {
   const { t } = useI18n();
   const portalRoot = useWebShellPortalRoot();
@@ -223,6 +231,8 @@ export function EventInboxPanel({
   const [agentOpen, setAgentOpen] = useState<Bucket | 'settings' | false>();
   const [autoOpened, setAutoOpened] = useState(false);
   const [askOpen, setAskOpen] = useState(false);
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const [settingsResetToken, setSettingsResetToken] = useState(0);
   const [manualTrigger, setManualTrigger] = useState(0);
   const [manualHandoff, setManualHandoff] = useState<
     InboxAskManualHandoff & { seq: number }
@@ -267,6 +277,13 @@ export function EventInboxPanel({
   decisionsSnapshotRef.current = decisions;
   const mountSnapshotRef = useRef(decisions);
   const showingAgent = Boolean(agent && agentOpen);
+  useEffect(() => {
+    onSettingsDirtyChange?.(settingsDirty);
+  }, [onSettingsDirtyChange, settingsDirty]);
+  useEffect(
+    () => () => onSettingsDirtyChange?.(false),
+    [onSettingsDirtyChange],
+  );
   const hasAgent = Boolean(agent);
   const [searchQuery, setSearchQuery] = useState(() =>
     isInboxRoute(basePath) ? linkedInboxQuery() : '',
@@ -345,6 +362,17 @@ export function EventInboxPanel({
     retryFocusRef.current = true;
     revalidateDecisions();
   }, [revalidateDecisions]);
+  function openAgent(tab: 'decisions' | 'settings') {
+    setAutoOpened(false);
+    setManualTrigger(0);
+    setManualHandoff(undefined);
+    void agent?.refresh().catch(() => {
+      // The panel can open with the last known models if background refresh fails.
+    });
+    if (tab === 'decisions') revalidateDecisions();
+    setAgentOpen(tab);
+  }
+
   useEffect(() => {
     if (!autoOpened || agentOpen !== 'decisions' || decisions.reason !== 'off')
       return;
@@ -1518,11 +1546,19 @@ export function EventInboxPanel({
             client={workspace.client}
             initial={agent}
             workspaces={visibleWorkspaces}
+            currentCwd={workspaceCwd || connection.workspaceCwd || primaryCwd}
             narrow={isNarrow}
             allowNumberLink={allowNumberLink}
             decisions={decisions}
             start={agentOpen}
-            onExitInbox={onClose}
+            onExitInbox={
+              onClose
+                ? () => {
+                    onSettingsDirtyChange?.(false);
+                    onClose();
+                  }
+                : undefined
+            }
             onOpenAsk={() => setAskOpen(true)}
             wakeContext={wakeContext}
             briefing={briefing}
@@ -1534,6 +1570,9 @@ export function EventInboxPanel({
             onSelectedCaseChange={setSelectedCase}
             onViewContextChange={handleViewContextChange}
             onStatusChange={setSchedulerStatus}
+            onSettingsDirtyChange={setSettingsDirty}
+            onOpenModelSettings={onOpenModelSettings}
+            settingsResetToken={settingsResetToken}
             manualTrigger={manualTrigger}
             manualHandoff={manualHandoff}
             analysisSequence={analysisSequence}
@@ -1573,7 +1612,8 @@ export function EventInboxPanel({
                       onClick={() => {
                         if (watches?.openPrLinks)
                           watches.openPrLinks(entry.watch.url);
-                        else void watches?.openWatch(entry);
+                        else
+                          void watches?.openWatch(entry).catch(() => undefined);
                       }}
                     >
                       {t('eventInbox.home.watches')} · {entry.needsHumanCount} ·{' '}
@@ -1615,8 +1655,15 @@ export function EventInboxPanel({
           advanceAnalysisSequence={advanceAnalysisSequence}
           analysisRequestGate={analysisRequestGate}
           onOpenManual={(handoff) => {
+            if (
+              settingsDirty &&
+              !window.confirm(t('eventInbox.schedulerSettings.confirmDiscard'))
+            ) {
+              return;
+            }
             setAskOpen(false);
             setAgentOpen('decisions');
+            setSettingsResetToken((value) => value + 1);
             manualHandoffSeqRef.current += 1;
             setManualHandoff({
               ...handoff,
@@ -1688,14 +1735,7 @@ export function EventInboxPanel({
                     size="icon-sm"
                     aria-label={t('eventInbox.agent.title')}
                     title={t('eventInbox.agent.title')}
-                    onClick={() => {
-                      setAutoOpened(false);
-                      setManualTrigger(0);
-                      setManualHandoff(undefined);
-                      void agent.refresh();
-                      revalidateDecisions();
-                      setAgentOpen('decisions');
-                    }}
+                    onClick={() => openAgent('decisions')}
                   >
                     <BotIcon size={16} aria-hidden="true" />
                   </Button>
@@ -1704,13 +1744,7 @@ export function EventInboxPanel({
                       type="button"
                       variant="outline"
                       size="xs"
-                      onClick={() => {
-                        setAutoOpened(false);
-                        setManualTrigger(0);
-                        setManualHandoff(undefined);
-                        void agent.refresh();
-                        setAgentOpen('settings');
-                      }}
+                      onClick={() => openAgent('settings')}
                     >
                       {t('eventInbox.scheduler.modelSettings')}
                     </Button>

@@ -19,11 +19,16 @@ import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
-import { SWARM_MCP_SERVER_NAME } from '../swarm/index.js';
+import {
+  SWARM_MCP_SERVER_NAME,
+  getSwarmOrchestrator,
+  readSwarmDreamStopPolicy,
+} from '../swarm/index.js';
 import { resolveSseAdmissionCaps } from '../daemon-status.js';
 import { getSseOccupancy } from '../sse-occupancy.js';
 import {
   readSwarmEnabled,
+  readSwarmKvCacheWarmingConfig,
   registerSessionSwarmRoutes,
 } from './session-swarm.js';
 
@@ -95,6 +100,7 @@ describe('session-swarm routes', () => {
   let tmpDir: string;
   let server: Server;
   let baseUrl: string;
+  let secondaryRuntime: WorkspaceRuntime;
 
   beforeEach(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-swarm-routes-'));
@@ -121,6 +127,7 @@ describe('session-swarm routes', () => {
       trusted: true,
       sessions: ['sess-secondary'],
     });
+    secondaryRuntime = secondary;
     const untrusted = createRuntime({
       id: 'ws-untrusted',
       cwd: untrustedCwd,
@@ -232,6 +239,63 @@ describe('session-swarm routes', () => {
     );
     expect(stopRes.status).toBe(200);
     expect(await stopRes.json()).toEqual({ stopped: true });
+  });
+
+  it('validates and forwards optional budget on POST /session/:id/swarm/activate', async () => {
+    const badRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Bad Budget',
+          budget: { maxTokens: -10 },
+        }),
+      },
+    );
+    expect(badRes.status).toBe(400);
+    expect(await badRes.json()).toMatchObject({
+      code: 'invalid_swarm_budget',
+    });
+
+    const unknownKeyRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Unknown Budget Key',
+          budget: { max_tokens: 50_000 },
+        }),
+      },
+    );
+    expect(unknownKeyRes.status).toBe(400);
+    expect(await unknownKeyRes.json()).toMatchObject({
+      code: 'invalid_swarm_budget',
+    });
+
+    const okRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Budgeted Swarm',
+          budget: { maxTokens: 50_000, maxCostUsd: 2.5 },
+        }),
+      },
+    );
+    expect(okRes.status).toBe(200);
+    expect(await okRes.json()).toMatchObject({
+      state: 'live',
+      swarm: { title: 'Budgeted Swarm' },
+    });
+
+    await fetch(`${baseUrl}/session/sess-secondary/swarm/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
   });
 
   it('rejects stale panel mutations after the coordinator switches Swarms', async () => {
@@ -555,9 +619,165 @@ describe('session-swarm routes', () => {
       await new Promise<void>((r) => gatedServer.close(() => r()));
     }
   });
+
+  it('validates and persists budgetTokens on POST /session/:id/swarm/activate', async () => {
+    const invalidRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Bad Budget', budgetTokens: 0 }),
+      },
+    );
+    expect(invalidRes.status).toBe(400);
+    expect(await invalidRes.json()).toMatchObject({
+      code: 'invalid_budget_tokens',
+    });
+
+    const okRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Budgeted Swarm', budgetTokens: 25_000 }),
+      },
+    );
+    expect(okRes.status).toBe(200);
+    const activated = (await okRes.json()) as {
+      usage?: { budgetTokens: number | null; totalOutputTokens: number };
+    };
+    expect(activated.usage?.budgetTokens).toBe(25_000);
+    expect(activated.usage?.totalOutputTokens).toBe(0);
+
+    await fetch(`${baseUrl}/session/sess-secondary/swarm/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+  });
+
+  it('validates and applies opt-in kvCacheWarming on POST /session/:id/swarm/activate', async () => {
+    const unknownKeyRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Bad KV Field',
+          kvCacheWarming: { enabled: true, bogus: 1 },
+        }),
+      },
+    );
+    expect(unknownKeyRes.status).toBe(400);
+    expect(await unknownKeyRes.json()).toMatchObject({
+      code: 'invalid_kv_cache_warming',
+    });
+
+    const badIntervalRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Too Fast KV',
+          kvCacheWarming: { enabled: true, intervalMs: 500 },
+        }),
+      },
+    );
+    expect(badIntervalRes.status).toBe(400);
+    expect(await badIntervalRes.json()).toMatchObject({
+      code: 'invalid_kv_cache_warming',
+    });
+
+    const okRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Warmed Swarm',
+          kvCacheWarming: {
+            enabled: true,
+            intervalMs: 120_000,
+            minContextTokens: 40_000,
+          },
+        }),
+      },
+    );
+    expect(okRes.status).toBe(200);
+    const snap = (await okRes.json()) as { swarmId: string };
+    const status = await getSwarmOrchestrator(secondaryRuntime).getStatus(
+      snap.swarmId,
+      'coordinator',
+    );
+    expect(status.kvCacheWarming).toMatchObject({
+      enabled: true,
+      intervalMs: 120_000,
+      minContextTokens: 40_000,
+    });
+
+    await fetch(`${baseUrl}/session/sess-secondary/swarm/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+  });
+
+  it('validates optional dreamConsolidation overrides on activate', async () => {
+    const unknownKeyRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Bad Dream Key',
+          dreamConsolidation: { enabled: true, bogus: 1 },
+        }),
+      },
+    );
+    expect(unknownKeyRes.status).toBe(400);
+    expect(await unknownKeyRes.json()).toMatchObject({
+      code: 'invalid_dream_consolidation',
+    });
+
+    const badMaxRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Bad Dream Max',
+          dreamConsolidation: { enabled: true, maxEntries: 999 },
+        }),
+      },
+    );
+    expect(badMaxRes.status).toBe(400);
+    expect(await badMaxRes.json()).toMatchObject({
+      code: 'invalid_dream_consolidation',
+    });
+
+    const okRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Dream Opt-In Swarm',
+          dreamConsolidation: { enabled: true, maxEntries: 12 },
+        }),
+      },
+    );
+    expect(okRes.status).toBe(200);
+
+    await fetch(`${baseUrl}/session/sess-secondary/swarm/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+  });
 });
 
-describe('readSwarmEnabled', () => {
+describe('readSwarmEnabled, readSwarmKvCacheWarmingConfig & readSwarmDreamStopPolicy', () => {
   let tmpDir: string;
 
   beforeEach(async () => {
@@ -568,12 +788,18 @@ describe('readSwarmEnabled', () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
-  const writeWorkspace = async (swarm: boolean) => {
+  const writeWorkspace = async (
+    experimental: Record<string, unknown>,
+    memory?: Record<string, unknown>,
+  ): Promise<WorkspaceRuntime> => {
     const cwd = path.join(tmpDir, 'ws');
     await fs.mkdir(path.join(cwd, '.qwen'), { recursive: true });
     await fs.writeFile(
       path.join(cwd, '.qwen', 'settings.json'),
-      JSON.stringify({ experimental: { swarm } }),
+      JSON.stringify({
+        experimental,
+        ...(memory ? { memory } : {}),
+      }),
     );
     await fs.writeFile(path.join(cwd, '.qwen', '.env'), 'SWARM_PROBE=blue\n');
     return {
@@ -588,10 +814,80 @@ describe('readSwarmEnabled', () => {
   };
 
   it('reads the switch without exporting the workspace env to the daemon', async () => {
-    expect(readSwarmEnabled(await writeWorkspace(false))).toBe(false);
+    expect(readSwarmEnabled(await writeWorkspace({ swarm: false }))).toBe(
+      false,
+    );
     expect(process.env['SWARM_PROBE']).toBeUndefined();
 
-    expect(readSwarmEnabled(await writeWorkspace(true))).toBe(true);
+    expect(readSwarmEnabled(await writeWorkspace({ swarm: true }))).toBe(true);
     expect(process.env['SWARM_PROBE']).toBeUndefined();
+  });
+
+  it('reads experimental.swarmKvCacheWarming opt-in settings without exporting .env and fails closed on invalid bounds', async () => {
+    expect(
+      readSwarmKvCacheWarmingConfig(await writeWorkspace({ swarm: true })),
+    ).toBeUndefined();
+
+    expect(
+      readSwarmKvCacheWarmingConfig(
+        await writeWorkspace({
+          swarm: true,
+          swarmKvCacheWarming: {
+            enabled: true,
+            intervalMs: 180_000,
+            minContextTokens: 48_000,
+          },
+        }),
+      ),
+    ).toEqual({
+      enabled: true,
+      intervalMs: 180_000,
+      minContextTokens: 48_000,
+    });
+    expect(process.env['SWARM_PROBE']).toBeUndefined();
+
+    expect(
+      readSwarmKvCacheWarmingConfig(
+        await writeWorkspace({
+          swarm: true,
+          swarmKvCacheWarming: { enabled: true, intervalMs: 10 },
+        }),
+      ),
+    ).toEqual({ enabled: false });
+  });
+
+  it('reads experimental.swarmDreamConsolidation and memory.enableTeamMemory stop policy without exporting .env and fails closed on invalid bounds', async () => {
+    const defaultRuntime = await writeWorkspace({ swarm: true });
+    expect(readSwarmDreamStopPolicy(defaultRuntime)).toEqual({
+      swarmEnabled: true,
+      teamMemoryEnabled: false,
+    });
+
+    const enabledRuntime = await writeWorkspace(
+      {
+        swarm: true,
+        swarmDreamConsolidation: { enabled: true, maxEntries: 15 },
+      },
+      { enableTeamMemory: true },
+    );
+    expect(readSwarmDreamStopPolicy(enabledRuntime)).toEqual({
+      swarmEnabled: true,
+      teamMemoryEnabled: true,
+      dreamConfig: { enabled: true, maxEntries: 15 },
+    });
+    expect(process.env['SWARM_PROBE']).toBeUndefined();
+
+    const invalidRuntime = await writeWorkspace(
+      {
+        swarm: true,
+        swarmDreamConsolidation: { enabled: true, maxEntries: 0 },
+      },
+      { enableTeamMemory: true },
+    );
+    expect(readSwarmDreamStopPolicy(invalidRuntime)).toEqual({
+      swarmEnabled: true,
+      teamMemoryEnabled: true,
+      dreamConfig: { enabled: false },
+    });
   });
 });

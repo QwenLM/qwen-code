@@ -37,6 +37,7 @@ import type {
 import type { ManagedComponentTimingsReader } from './managed-component-timings-types';
 import type { ManagedTurnTimelineSnapshot } from './managed-usage-timeline-types';
 import type { ManagedDeliverablesProvider } from './managed-deliverables-types';
+import type { ManagedSessionImportsProvider } from './managed-session-import-types';
 import { isInternalPromptId } from '@qwen-code/qwen-code-core/utils/internalPromptIds.js';
 import type { ManagedStatusProvider } from './status/managed-status-types';
 export type { ManagedStatusProvider } from './status/managed-status-types';
@@ -310,11 +311,20 @@ export type ManagedReasoningEffort =
   | 'xhigh'
   | 'max';
 
+/** What can be selected for a model: a tier, or `none` to turn thinking off. */
+export type ManagedReasoningSelection = ManagedReasoningEffort | 'none';
+
 export interface ManagedModelOption {
   modelId: string;
   label: string;
   contextWindowSize?: number;
   reasoningEfforts?: ManagedReasoningEffort[];
+  /** Present when the host declared how thinking is controlled. */
+  reasoning?: {
+    canDisable: boolean;
+    toggleOnly: boolean;
+    defaultEffort?: ManagedReasoningEffort;
+  };
 }
 
 export interface ManagedSessionOptions {
@@ -326,6 +336,7 @@ export interface ManagedSessionOptions {
   modelSelectionSupported?: boolean;
   reasoningEffortSupported?: boolean;
   models?: ManagedModelOption[];
+  sessionImportSupported?: boolean;
 }
 
 export interface ManagedSessionApproval extends ManagedSessionOptions {
@@ -356,7 +367,7 @@ export interface ManagedModelContext {
 export interface ManagedModelSelection {
   modelId?: string;
   revision: number;
-  reasoningEffort?: ManagedReasoningEffort;
+  reasoningEffort?: ManagedReasoningSelection;
 }
 
 export interface ManagedSessionModels {
@@ -379,6 +390,157 @@ export type ManagedLifecycleAction =
   | 'close_archive';
 export type ManagedLifecycleOperation =
   components['schemas']['WebShellCommandOperation'];
+
+export interface ManagedLifecycleDisplayInput {
+  readonly action?: ManagedLifecycleAction;
+  readonly status: string;
+  readonly kind?: ManagedLifecycleKind | 'unarchive';
+  readonly canConfirm?: boolean;
+}
+
+const TRANSITION_LIFECYCLE_OPERATION_STATUSES = new Set([
+  'submitting',
+  'pending',
+  'running',
+  'recovery_blocked',
+  'unconfirmed',
+]);
+
+export function canRetryManagedLifecycleOperation(
+  session: Pick<ManagedAgentSessionSummary, 'capabilities'> | undefined,
+  state: Pick<ManagedLifecycleDisplayInput, 'kind'>,
+): boolean {
+  if (!session) return false;
+  switch (state.kind) {
+    case 'close':
+      return Boolean(session.capabilities.sessionClose);
+    case 'delete':
+      return Boolean(session.capabilities.sessionDelete);
+    case 'archive':
+      return Boolean(session.capabilities.sessionArchive);
+    case 'unarchive':
+      return Boolean(session.capabilities.sessionUnarchive);
+    default:
+      return Boolean(
+        session.capabilities.sessionClose ||
+          session.capabilities.sessionDelete ||
+          session.capabilities.sessionArchive ||
+          session.capabilities.sessionUnarchive,
+      );
+  }
+}
+
+export function isManagedLifecycleRegression(
+  previousStatus?: string,
+  incomingStatus?: string,
+): boolean {
+  if (!previousStatus || !incomingStatus || previousStatus === incomingStatus) {
+    return false;
+  }
+  switch (previousStatus) {
+    case 'deleted':
+      return true;
+    case 'deleting':
+      return ['active', 'closing', 'closed', 'archived'].includes(
+        incomingStatus,
+      );
+    case 'closed':
+    case 'archived':
+      return incomingStatus === 'active' || incomingStatus === 'closing';
+    case 'closing':
+      return incomingStatus === 'active';
+    default:
+      return false;
+  }
+}
+
+export function isManagedSessionTransitioningLifecycle(
+  summary?: Pick<
+    ManagedAgentSessionSummary,
+    'lifecycleStatus' | 'lifecycleOperation'
+  >,
+  lifecycleState?: ManagedLifecycleDisplayInput,
+): boolean {
+  const status = summary?.lifecycleStatus;
+  if (status === 'deleted') {
+    return false;
+  }
+  if (status === 'closing' || status === 'deleting') {
+    return true;
+  }
+  const activeKind =
+    lifecycleState?.kind ??
+    (lifecycleState?.action === 'close_archive'
+      ? 'close'
+      : lifecycleState?.action);
+  const unsettled =
+    TRANSITION_LIFECYCLE_OPERATION_STATUSES.has(lifecycleState?.status ?? '') ||
+    (lifecycleState?.status === 'failed' && Boolean(lifecycleState.canConfirm));
+  if (activeKind === 'delete') {
+    return unsettled;
+  }
+  if (status === 'closed' || status === 'archived') {
+    return false;
+  }
+  return activeKind === 'close' && unsettled;
+}
+
+export function managedSessionDisplayLifecycleState(
+  summary: Pick<
+    ManagedAgentSessionSummary,
+    'lifecycleStatus' | 'lifecycleOperation'
+  >,
+  lifecycleState?: ManagedLifecycleDisplayInput,
+): string | undefined {
+  const status = summary.lifecycleStatus;
+  if (status === 'deleted') {
+    return status;
+  }
+  const activeKind =
+    lifecycleState?.kind ??
+    (lifecycleState?.action === 'close_archive'
+      ? 'close'
+      : lifecycleState?.action);
+  if (
+    (activeKind === 'delete' &&
+      lifecycleState?.status === 'failed' &&
+      (status === 'deleting' || Boolean(lifecycleState.canConfirm))) ||
+    (status === 'deleting' &&
+      summary.lifecycleOperation?.type === 'delete' &&
+      summary.lifecycleOperation.status === 'failed')
+  ) {
+    return 'delete_failed';
+  }
+  if (
+    activeKind === 'delete' &&
+    TRANSITION_LIFECYCLE_OPERATION_STATUSES.has(lifecycleState?.status ?? '')
+  ) {
+    return 'deleting';
+  }
+  if (status === 'closed' || status === 'archived') {
+    return status;
+  }
+  if (
+    (activeKind === 'close' &&
+      lifecycleState?.status === 'failed' &&
+      (status === 'closing' || Boolean(lifecycleState.canConfirm))) ||
+    (status === 'closing' &&
+      summary.lifecycleOperation?.type === 'close' &&
+      summary.lifecycleOperation.status === 'failed')
+  ) {
+    return 'close_failed';
+  }
+  if (status && status !== 'active') {
+    return status;
+  }
+  if (
+    activeKind === 'close' &&
+    TRANSITION_LIFECYCLE_OPERATION_STATUSES.has(lifecycleState?.status ?? '')
+  ) {
+    return 'closing';
+  }
+  return undefined;
+}
 export type ManagedExportPage = components['schemas']['WebShellExportPage'];
 export type ManagedExportItem = components['schemas']['WebShellItem'];
 
@@ -392,6 +554,18 @@ export type ManagedSessionWorktreeOptions =
 
 export interface ManagedAgentSessionSummary {
   sessionId: string;
+  workerEnvironment?: {
+    platform: string;
+    arch: string;
+    osVersion?: string;
+    shell?: string;
+    executionEnvironment?: string;
+    capabilities?: {
+      shell?: 'enabled' | 'approval_required' | 'disabled';
+      files?: boolean;
+      git?: boolean;
+    };
+  };
   agentId?: string;
   worktree?: ManagedSessionWorktree | null;
   prs?: DaemonSessionPrInfo[];
@@ -417,6 +591,7 @@ export interface ManagedAgentSessionSummary {
     contextRevision?: number;
     state?: 'ready' | 'changing' | 'recovery_blocked';
     filesSupported?: boolean;
+    filePreviewSupported?: boolean;
   };
   createdAt: number;
   admittedAt: number;
@@ -468,6 +643,8 @@ export type ManagedAgentSessionEventType =
   | 'agent_started'
   | 'assistant_thought'
   | 'assistant_delta'
+  | 'workspace_wait'
+  | 'workspace_wait_ended'
   | 'tool_requested'
   | 'tool_started'
   | 'tool_completed'
@@ -961,7 +1138,7 @@ export interface ManagedAgentProvider {
       request: {
         modelId: string;
         expectedRevision: number;
-        reasoningEffort?: ManagedReasoningEffort;
+        reasoningEffort?: ManagedReasoningSelection;
       },
       options: ManagedAgentCommandOptions,
     ): Promise<ManagedModelChangeResult>;
@@ -1010,6 +1187,7 @@ export interface ManagedAgentProvider {
         isDirectory: boolean;
         allowed: boolean;
         canonicalPath?: string;
+        diskFreeBytes?: number;
         reason?: string;
       }>;
       createWorkspace(
@@ -1034,16 +1212,33 @@ export interface ManagedAgentProvider {
       canCreateWorkspace?: boolean;
       canSelectDirectory?: boolean;
       canImportLocalDirectory?: boolean;
+      canRestoreWorkspace?: boolean;
       supportsApprovalModeSelection?: boolean;
       githubPrCiPreview?: boolean;
       githubPrPreviewCache?: boolean;
       githubPrListCache?: boolean;
       artifactLibrary?: boolean;
+      workspaceOrder?: boolean;
     }>;
     get(
       workspaceId: string,
       options: ManagedAgentRequestOptions,
     ): Promise<ManagedAgentWorkspace>;
+    renameWorkspace?(workspaceId: string, displayName: string): Promise<void>;
+    removeWorkspace?(workspaceId: string): Promise<void>;
+    listRemovedWorkspaces?(
+      request: { localPath?: string },
+      options: ManagedAgentRequestOptions,
+    ): Promise<{ data: Array<{ workspaceId: string; displayName: string }> }>;
+    restoreWorkspace?(
+      request: { workspaceId: string; localPath?: string },
+      options: ManagedAgentRequestOptions,
+    ): Promise<ManagedAgentWorkspace>;
+    getOrder?(options: ManagedAgentRequestOptions): Promise<string[]>;
+    setOrder?(
+      workspaceIds: readonly string[],
+      options: ManagedAgentRequestOptions,
+    ): Promise<string[]>;
     createWorkspace?(
       request: {
         displayName: string;
@@ -1061,13 +1256,13 @@ export interface ManagedAgentProvider {
     ): Promise<components['schemas']['WebShellWorkspaceDirectoryPage']>;
     getSessionOptions?(
       agentId: string,
-      options: ManagedAgentRequestOptions,
+      options: ManagedAgentRequestOptions & { workspaceId?: string },
     ): Promise<ManagedSessionOptions>;
     createEmpty(
       request: {
         agentId: string;
         modelId?: string;
-        reasoningEffort?: ManagedReasoningEffort;
+        reasoningEffort?: ManagedReasoningSelection;
         memoryStoreId?: string;
         workspaceId: string;
         cwdRelative: string;
@@ -1084,7 +1279,7 @@ export interface ManagedAgentProvider {
       request: {
         agentId: string;
         modelId?: string;
-        reasoningEffort?: ManagedReasoningEffort;
+        reasoningEffort?: ManagedReasoningSelection;
         memoryStoreId?: string;
         workspaceId: string;
         cwdRelative: string;
@@ -1120,6 +1315,7 @@ export interface ManagedAgentProvider {
       options: ManagedAgentCommandOptions,
     ): Promise<ManagedSessionWorktree>;
   };
+  readonly sessionImports?: ManagedSessionImportsProvider;
   readonly workspaceGit?: WorkspaceGitReadClient;
   readonly gitDiscovery?: Pick<
     WorkspaceGitReadClient,
@@ -1320,6 +1516,12 @@ export interface ManagedAgentWorkspace {
   displayName: string;
   state: string;
   canCreateSession: boolean;
+  capabilities?: {
+    rename?: boolean;
+    remove?: boolean;
+    sharedStorage?: boolean;
+    blocked?: boolean;
+  };
   defaultCwdRelative?: string;
   canSelectDirectory?: boolean;
 }

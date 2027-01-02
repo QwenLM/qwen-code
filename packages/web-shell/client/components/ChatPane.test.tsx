@@ -2053,6 +2053,34 @@ describe('ChatPane', () => {
     expect(stopped?.querySelector('button')).toBeNull();
   });
 
+  it('fetches tasks for a cold-restored pane with an active wait', async () => {
+    getTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'sess-1',
+      now: 1,
+      tasks: [],
+    });
+    messagesState = [
+      {
+        id: 'wait-group',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'wait-call',
+            toolName: 'run_shell_command',
+            status: 'in_progress',
+            args: { command: 'sleep 6', description: 'Wait' },
+          },
+        ],
+      },
+    ];
+    render();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(getTasks).toHaveBeenCalledWith({ silent: true });
+  });
+
   it('opens a pane monitor in the shared right panel', async () => {
     connectionState.capabilities = {
       features: ['session_monitor_tool_correlation'],
@@ -6108,7 +6136,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
             expect.objectContaining({
               type: 'status',
               clearActiveText: false,
-              text: 'Bound PRs: #7 (open)\nUsage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+              text: 'Bound PRs: #7 (open)\nUsage: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
             }),
           ]);
         });

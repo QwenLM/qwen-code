@@ -22,6 +22,7 @@ interface PendingRelayEntry {
   readonly nodeId: string;
   readonly request: RelayedWorkerRequest;
   claimedByConnectionId: string | null;
+  claimedByOwnerToken: symbol | null;
   readonly timer: NodeJS.Timeout;
   readonly resolve: (reply: RelayedWorkerReply) => void;
   readonly reject: (error: Error) => void;
@@ -141,6 +142,7 @@ export class RelayCoordinator {
         nodeId,
         request,
         claimedByConnectionId: null,
+        claimedByOwnerToken: null,
         timer,
         resolve,
         reject,
@@ -170,6 +172,7 @@ export class RelayCoordinator {
     nodeId: string,
     connectionId: string,
     maxItems: number,
+    ownerToken?: symbol,
   ): RelayedWorkerRequest[] {
     const key = nodeKey(tenantId, nodeId);
     const queue = this.#queuesByNode.get(key);
@@ -191,6 +194,7 @@ export class RelayCoordinator {
         continue;
       }
       entry.claimedByConnectionId = connectionId;
+      entry.claimedByOwnerToken = ownerToken ?? null;
       claimed.push(entry.request);
     }
     return claimed;
@@ -279,6 +283,7 @@ export class RelayCoordinator {
     requestId: string,
     connectionId: string | null,
     reply: RelayedWorkerReply,
+    ownerToken?: symbol,
   ): boolean {
     const entry = this.#byRequestId.get(requestId);
     if (!entry) {
@@ -294,6 +299,13 @@ export class RelayCoordinator {
     ) {
       return false;
     }
+    if (ownerToken !== undefined) {
+      if (entry.claimedByOwnerToken !== ownerToken) {
+        return false;
+      }
+    } else if (entry.claimedByOwnerToken !== null) {
+      return false;
+    }
     this.#removeEntry(requestId);
     entry.resolve(reply);
     return true;
@@ -304,14 +316,17 @@ export class RelayCoordinator {
     nodeId: string,
     connectionId: string,
     errorCode: string,
+    ownerToken?: symbol,
   ): void {
     const key = nodeKey(tenantId, nodeId);
     const queue = this.#queuesByNode.get(key);
     if (!queue) {
       return;
     }
-    const toFail = queue.filter(
-      (entry) => entry.claimedByConnectionId === connectionId,
+    const toFail = queue.filter((entry) =>
+      ownerToken !== undefined
+        ? entry.claimedByOwnerToken === ownerToken
+        : entry.claimedByConnectionId === connectionId,
     );
     for (const entry of toFail) {
       this.#removeEntry(entry.request.requestId);

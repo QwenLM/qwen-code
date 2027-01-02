@@ -5,7 +5,7 @@
  */
 
 import { useRef, type ReactNode } from 'react';
-import { ChevronUpIcon, MoreHorizontal } from 'lucide-react';
+import { ChevronUpIcon } from 'lucide-react';
 import { useBrandName } from '../brandContext';
 import { useI18n } from '../i18n';
 import {
@@ -44,7 +44,6 @@ export interface SidebarUnifiedFooterProps {
   railFooterSlot?: ReactNode;
   statusLevel?: 'normal' | 'elevated' | 'warning' | 'critical';
   showStatusRing?: boolean;
-  settings?: ReactNode;
   moreVisible: boolean;
   moreActive?: boolean;
   moreOpen: boolean;
@@ -62,7 +61,6 @@ export function SidebarUnifiedFooter({
   railFooterSlot,
   statusLevel = 'normal',
   showStatusRing = true,
-  settings,
   moreVisible,
   moreActive,
   moreOpen,
@@ -74,13 +72,12 @@ export function SidebarUnifiedFooter({
   const brandName = useBrandName();
   const overflowOpener = useRef<HTMLButtonElement | null>(null);
   const { waterline, primary, actions, versionLabel } = expanded ?? {};
-  const hasRow = Boolean(
-    moreVisible || primary || actions || (expanded && settings),
-  );
+  const hasRow = Boolean(moreVisible || primary || actions);
   if (!waterline && !above && !hasRow) return null;
 
-  const useEllipsis = !expanded && !mobileOpen && railFooterSlot == null;
-  const showDisconnect = useEllipsis && disconnected;
+  const desktopRail = !expanded && !mobileOpen;
+  const defaultRail = desktopRail && railFooterSlot == null;
+  const showDisconnect = desktopRail && disconnected;
   const label = expanded ? (
     (primary ?? (
       <>
@@ -104,14 +101,10 @@ export function SidebarUnifiedFooter({
     ))
   ) : (
     <>
-      {useEllipsis ? (
-        <MoreHorizontal size={17} strokeWidth={1.8} aria-hidden="true" />
-      ) : (
-        (railFooterSlot ?? (
-          <SidebarBrandMark theme={theme} className={styles.railBrandMark} />
-        ))
+      {railFooterSlot ?? (
+        <SidebarBrandMark theme={theme} className={styles.railBrandMark} />
       )}
-      {(useEllipsis ? disconnected : showStatusRing) && (
+      {(showDisconnect || (!defaultRail && showStatusRing)) && (
         <span
           className={styles.railStatusRing}
           data-web-shell-status-ring
@@ -149,7 +142,7 @@ export function SidebarUnifiedFooter({
                   className={
                     expanded
                       ? styles.unifiedPrimaryTrigger
-                      : useEllipsis
+                      : defaultRail
                         ? `${styles.collapseButton} ${styles.railMoreButton}`
                         : styles.railBrandButton
                   }
@@ -200,7 +193,6 @@ export function SidebarUnifiedFooter({
           ) : (
             primary
           )}
-          {expanded && settings}
           {actions && (
             <div className={styles.unifiedFooterActions}>{actions}</div>
           )}

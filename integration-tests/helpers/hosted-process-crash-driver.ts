@@ -31,7 +31,9 @@ const config = JSON.parse(await readFile(configPath, 'utf8')) as {
   brokerUrl: string;
   controlUrl: string;
   harnessProxyPort?: number;
+  brokerToken?: string;
 };
+const brokerToken = config.brokerToken ?? 'hosted-tools-broker-token';
 const settlement = config.fault === 'recovery-settlement';
 type Transaction = {
   transactionId: string;
@@ -183,6 +185,19 @@ const proxy = createServer(async (req, res) => {
   try {
     const work = req.url!.startsWith('/internal/managed-harness-work/v1/');
     const store = req.url!.startsWith('/internal/managed-session-store/');
+    if (
+      (work && !settlement) ||
+      (store && req.headers['x-qwen-tenant-id'] !== config.tenantId) ||
+      (!work && !store && req.headers.authorization !== `Bearer ${brokerToken}`)
+    ) {
+      req.resume();
+      res.writeHead(401, {
+        'Content-Type': 'application/json',
+        Connection: 'close',
+      });
+      res.end(JSON.stringify({ code: 'unauthorized', error: 'unauthorized' }));
+      return;
+    }
     const url = new URL(
       req.url!,
       work || store ? config.storeUrl : config.brokerUrl,
@@ -478,7 +493,11 @@ const proxy = createServer(async (req, res) => {
           '/internal/runtime-broker/v1/runtimes:capabilities',
           '/internal/runtime-broker/v1/tool-sessions:active-holds',
         ].includes(url.pathname);
-      assert.equal(fields.harnessSessionId, config.sessionId);
+      assert.equal(
+        fields.harnessSessionId,
+        config.sessionId,
+        `${req.method} ${url.pathname}`,
+      );
       assert.equal(
         fields.runtimeSessionId,
         harnessScoped ? undefined : report.promptId,
@@ -721,7 +740,7 @@ async function start() {
       '--managed-runtime-broker-url',
       proxyUrl,
       '--managed-runtime-broker-token',
-      'hosted-tools-broker-token',
+      brokerToken,
     ],
     ...(settlement
       ? {

@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.WorkspaceRules;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -162,6 +163,20 @@ class ManagedPublishedAgentConfigurationTest {
                 TENANT, sessionId, instructions.resourceId());
         assertThatThrownBy(() -> records.readCommittedResource(TENANT, sessionId, ref(instructions)))
                 .hasMessageContaining("Missing committed MCP resource");
+    }
+
+    @Test
+    void workspaceRulesLargerThanTheInstructionLimitArePublishedAndReadable() {
+        String sessionId = session();
+        String rules = WorkspaceRules.encode(List.of(
+                new WorkspaceRules.RuleFile(".qwen/rules/a.md", "a".repeat(WorkspaceRules.MAX_FILE_BYTES)),
+                new WorkspaceRules.RuleFile(".qwen/rules/b.md", "b".repeat(WorkspaceRules.MAX_FILE_BYTES))));
+        var published = sessionStore.publishSessionInstructions(TENANT, WORKSPACE, sessionId, WorkspaceRules.KIND, rules);
+        assertThat(state(sessionId, published.resourceId())).isEqualTo("PUBLISHED");
+        assertThat(new String(records.readCommittedResource(TENANT, sessionId, ref(published)).bytes(),
+                StandardCharsets.UTF_8)).isEqualTo(rules);
+        assertThat(ManagedSessionStoreModels.inlineResourceBytes(WorkspaceRules.KIND))
+                .isEqualTo(WorkspaceRules.MAX_ENCODED_BYTES);
     }
 
     @Test

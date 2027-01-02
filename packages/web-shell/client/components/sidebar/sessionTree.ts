@@ -16,6 +16,7 @@ const STORAGE_PREFIX = 'qwen.web-shell.sidebar.session-tree-expanded:';
 export type SessionTreeChildStatus =
   | 'approval'
   | 'input'
+  | 'continuation'
   | 'error'
   | 'running'
   | 'unread'
@@ -27,9 +28,10 @@ const CHILD_STATUS_RANK: Record<
 > = {
   approval: 0,
   input: 1,
-  error: 2,
-  running: 3,
-  unread: 4,
+  continuation: 2,
+  error: 3,
+  running: 4,
+  unread: 5,
 };
 
 export interface SessionTreeOptions {
@@ -70,6 +72,7 @@ export interface SessionTreeRow {
   isLastChild: boolean;
   childStatus: SessionTreeChildStatus;
   childStatusCount?: number;
+  completedChildGoals?: number;
   /** Present only when the session belongs to a stack of two or more. */
   stack?: SessionStackInfo;
 }
@@ -82,6 +85,7 @@ export interface SessionTreeRenderOptions {
   isLastChild: boolean;
   childStatus: SessionTreeChildStatus;
   childStatusCount?: number;
+  completedChildGoals?: number;
   stack?: SessionStackInfo;
   onToggle: () => void;
   onRowFocus?: (rowElement: HTMLElement) => void;
@@ -89,12 +93,37 @@ export interface SessionTreeRenderOptions {
   onRowMenuOpenChange?: (open: boolean) => void;
 }
 
+function countCompletedGoals(children: readonly DaemonSessionSummary[]) {
+  let completed = 0;
+  for (const child of children) {
+    if (!child.goal) return undefined;
+    if (child.goal.status === 'complete') completed++;
+  }
+  return completed;
+}
+
 function childStatusOf(
   child: DaemonSessionSummary,
   isUnread?: SessionTreeOptions['isSessionUnread'],
 ): SessionTreeChildStatus {
-  if (child.isWaitingForPermission) return 'approval';
-  if (child.isWaitingForUserQuestion) return 'input';
+  if (child.isWaitingForPermission === true) return 'approval';
+  if (child.isWaitingForUserQuestion === true) return 'input';
+  if (
+    child.isWaitingForPermission === undefined &&
+    child.isWaitingForUserQuestion === undefined
+  ) {
+    if (
+      child.pendingInteractions?.some(
+        (request) => request.kind === 'permission',
+      )
+    )
+      return 'approval';
+    if (
+      child.pendingInteractions?.length ||
+      (child.pendingInteractionCount ?? 0) > 0
+    )
+      return 'input';
+  }
   if (child.hasTurnError) return 'error';
   if (hasLiveWork(child)) return 'running';
   return isUnread?.(child) ? 'unread' : null;
@@ -217,6 +246,10 @@ export function buildSessionTree(
         isLastChild: false,
         childStatus,
         childStatusCount,
+        completedChildGoals:
+          !expanded && !childStatus && children.length > 0
+            ? countCompletedGoals(children)
+            : undefined,
         ...(stacks?.get(session.sessionId)
           ? { stack: stacks.get(session.sessionId) }
           : {}),

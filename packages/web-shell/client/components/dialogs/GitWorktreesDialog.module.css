@@ -98,6 +98,93 @@
   color: var(--muted-foreground);
 }
 
+.releasePanel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--muted) 32%, var(--background));
+  font-size: var(--web-shell-text-xs, 12px);
+}
+
+.releaseHeader,
+.releaseActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.releaseHeader {
+  justify-content: space-between;
+}
+
+.releaseTitle {
+  margin: 0;
+  font-size: var(--web-shell-text-sm, 13px);
+}
+
+.releasePaths {
+  min-width: 0;
+}
+
+.releasePaths ul {
+  max-height: 120px;
+  margin: 4px 0 0;
+  padding: 0 0 0 18px;
+  overflow: auto;
+}
+
+.releasePath {
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono, monospace);
+  color: var(--muted-foreground);
+}
+
+.releaseEmpty,
+.releaseMeta,
+.releaseStatus {
+  color: var(--muted-foreground);
+}
+
+.releaseMeta,
+.releaseBlocked,
+.releaseError,
+.releaseSuccess,
+.releaseConfirm p {
+  margin: 0;
+}
+
+.releaseBlocked,
+.releaseError {
+  color: var(--error-color, var(--destructive));
+}
+
+.releaseSuccess {
+  color: var(--success-color);
+}
+
+.releaseConfirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+}
+
+.releaseStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .notice {
   margin: 0 0 8px;
   padding: 8px 10px;
@@ -202,6 +289,27 @@
 
 .spacer {
   flex: 1 1 auto;
+}
+
+.releaseBtn {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--web-shell-text-2xs, 11px);
+}
+
+.releaseBtn:hover:not(:disabled) {
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.06));
+}
+
+.releaseBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .removeBtn {
@@ -371,6 +479,7 @@
 
   .newButton,
   .btn,
+  .releaseBtn,
   .sessionChip {
     justify-content: center;
     min-width: 44px;
@@ -436,6 +545,10 @@
     display: none;
   }
 
+  .releaseBtn {
+    order: 4;
+  }
+
   .removeBtn {
     order: 5;
     margin-inline-start: auto;
@@ -469,11 +582,16 @@
     min-width: 0;
   }
 
-  .confirmActions .btn {
+  .confirmActions .btn,
+  .releaseActions .btn {
     flex: 1 1 auto;
     justify-content: center;
     min-width: 0;
     min-height: 44px;
+  }
+
+  .releasePanel {
+    max-width: 100%;
   }
 }
 

@@ -104,6 +104,7 @@ class ManagedDynamicModelCatalogTest {
         when(harness.supportsModelSelection()).thenReturn(true);
         when(harness.supportsReasoningEffort()).thenReturn(true);
         when(harness.supportsHostModelCatalog()).thenReturn(true);
+        when(harness.supportsModelReasoning()).thenReturn(true);
         when(harness.supportsContextCompression()).thenReturn(true);
         when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
         service = new ManagedAgentService(store, new RequestDigests(), mock(HarnessCoordinator.class),
@@ -466,6 +467,48 @@ class ManagedDynamicModelCatalogTest {
         assertThat(mismatchModel.contextWindowSize()).isNull();
         assertThat(mismatchModel.hostCatalog()).isFalse();
         assertThat(mismatchModel.reasoningEffort()).isNull();
+    }
+
+    @Test
+    void publishesReasoningDeclarationsAndRefusesEveryOtherForm() throws Exception {
+        String path = "/internal/managed-model-catalog/v1/catalog";
+        JsonNode declared = json.readTree("""
+                {"models":[
+                 {"modelId":"tiered","label":"Tiered","reasoning":{"profile":"openai-effort",
+                  "efforts":["low","high"],"defaultEffort":"high"}},
+                 {"modelId":"always","label":"Always","reasoning":{"profile":"qwen-chat-template","canDisable":false}}]}""");
+        JsonNode published = catalogJson("PUT", path, declared, 200);
+        assertThat(published.at("/models/0/reasoning")).isEqualTo(declared.at("/models/0/reasoning"));
+        assertThat(published.at("/models/0/reasoningEfforts")).isEqualTo(declared.at("/models/0/reasoning/efforts"));
+        assertThat(published.at("/models/1")).isEqualTo(declared.at("/models/1"));
+        assertThat(catalogJson("PUT", path, declared, 200).path("revision").asLong()).isEqualTo(1L);
+        // A host can send back what it read.
+        JsonNode read = catalogJson("GET", path, null, 200);
+        assertThat(read.path("models")).isEqualTo(published.path("models"));
+        assertThat(catalogJson("PUT", path, Map.of("expectedRevision", 1, "models", read.path("models")), 200)
+                .path("models")).isEqualTo(published.path("models"));
+
+        String tiers = "\"efforts\":[\"low\"],\"defaultEffort\":\"low\"";
+        for (String entry : List.of(
+                "\"reasoning\":true",
+                "\"reasoning\":{" + tiers + "}",
+                "\"reasoning\":{\"profile\":\"gemini-thinking\"}",
+                "\"reasoning\":{\"profile\":\"openai-effort\"}",
+                "\"reasoning\":{\"profile\":\"openai-effort\",\"efforts\":[\"low\"],\"defaultEffort\":\"high\"}",
+                "\"reasoning\":{\"profile\":\"openai-effort\",\"efforts\":[\"none\"],\"defaultEffort\":\"none\"}",
+                "\"reasoning\":{\"profile\":\"dashscope-thinking\"," + tiers + "}",
+                "\"reasoning\":{\"profile\":\"dashscope-thinking\",\"canDisable\":true}",
+                "\"reasoning\":{\"profile\":\"dashscope-thinking\",\"toggleOnly\":true}",
+                "\"reasoning\":{\"profile\":\"dashscope-thinking\",\"thinking\":true}",
+                "\"reasoning\":{\"profile\":\"dashscope-thinking\",\"disableField\":\"enable_thinking\"}",
+                "\"reasoningEfforts\":[\"none\",\"low\"]",
+                "\"reasoningEfforts\":[\"low\"],\"reasoning\":{\"profile\":\"dashscope-thinking\"}",
+                "\"reasoningEfforts\":[\"high\"],\"reasoning\":{\"profile\":\"openai-effort\"," + tiers + "}")) {
+            JsonNode body = json.readTree("{\"expectedRevision\":2,\"models\":[{\"modelId\":\"bad\"," + entry + "}]}");
+            assertThat(catalogJson("PUT", path, body, 400).at("/error/code").asText())
+                    .as(entry).isEqualTo("invalid_model_catalog");
+        }
+        assertThat(catalogJson("GET", path, null, 200).path("revision").asLong()).isEqualTo(2L);
     }
 
     private JsonNode catalogJson(String method, String path, Object body, int expectedStatus) throws Exception {

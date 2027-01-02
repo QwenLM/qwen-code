@@ -12,6 +12,14 @@ export interface BackupJob {
   run(signal: AbortSignal): Promise<void>;
 }
 
+export function isValidBackupInterval(intervalMinutes: number): boolean {
+  return (
+    Number.isInteger(intervalMinutes) &&
+    intervalMinutes >= 1 &&
+    intervalMinutes * 60_000 <= 0x7fffffff
+  );
+}
+
 export type BackupWarning =
   | 'Invalid id'
   | 'Invalid type'
@@ -65,11 +73,7 @@ export class BackupScheduler {
         this.#warn(position, 'Invalid name');
         continue;
       }
-      if (
-        !Number.isInteger(intervalMinutes) ||
-        intervalMinutes < 1 ||
-        intervalMinutes * 60_000 > 0x7fffffff
-      ) {
+      if (!isValidBackupInterval(intervalMinutes)) {
         this.#warn(position, 'Invalid intervalMinutes');
         continue;
       }

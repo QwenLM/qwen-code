@@ -55,7 +55,10 @@ import {
   publishReasoningSelectionPersistedFromUpdate,
   type ReasoningSelectionPersistedHandler,
 } from './bridgeClient-reasoning-persistence.js';
-import { rememberAdvertisedSessionState } from './session/session-timeline-events.js';
+import {
+  rememberAdvertisedSessionState,
+  withEffortInitialSelection,
+} from './session/session-timeline-events.js';
 import {
   CHILD_NOTIFICATIONS,
   MOD_LOG_NOTIFICATION,
@@ -63,7 +66,9 @@ import {
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type { LiveSpeakToUserResult } from '@qwen-code/acp-protocol/child/families/live.js';
 import type * as mcp from '@qwen-code/acp-protocol/child/families/mcp.js';
+import type { SessionAccessResult } from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import type * as subSessions from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
 import {
   MAX_SCHEDULED_TASK_CRON_CHARS,
@@ -133,6 +138,8 @@ import { isValidExternalToolGuardDenialReason } from './permission/externalToolG
 import { WORKSPACE_REGISTRATION_CHANGED_EVENT } from './daemonEventTypes.js';
 import { PlanSubSessionApprovals } from './plan-sub-session.js';
 import {
+  assertValidManagedWorkspaceSelector,
+  parseManagedSubSessionKey,
   parseCompletionNotice,
   parseWorktreeStack,
 } from './sub-session-launch-params.js';
@@ -151,7 +158,9 @@ import type {
   CreateSubSessionHandler,
   CurrentSessionScheduledTaskCreateHandler,
   ExternalToolGuardHandler,
+  ExternalToolGuardPrepareResult,
   LiveScreenContextCaptureHandler,
+  LiveScreenContextCaptureResult,
   LiveSpeakToUserHandler,
   LiveTaskToolRequestHandler,
   ResolveSubSessionWorkspaceHandler,
@@ -360,7 +369,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function normalizeExternalToolGuardResult(
   value: unknown,
-): Record<string, unknown> {
+): ExternalToolGuardPrepareResult {
   if (!isRecord(value)) {
     throw new Error('External tool guard handler returned an invalid result.');
   }
@@ -804,6 +813,7 @@ export interface BridgeClientSessionEntry {
   sendNowAfterDrains?: () => void;
   /** Tail of the session's prompt FIFO, including prompts not yet dispatched. */
   promptQueue?: Promise<void>;
+  hasAdmittedPrompt?: boolean;
   /**
    * True while a child-driven Goal turn is running. Set by the
    * `_qwencode/start_turn` notification and cleared by the matching
@@ -1441,10 +1451,10 @@ export class BridgeClient implements Client {
     const events =
       entry?.events ?? this.resolvePendingRestoreEvents(params.sessionId);
     if (!events) return;
-    if (entry && params.update.sessionUpdate === 'config_option_update') {
-      rememberAdvertisedSessionState(entry, params.update);
-    }
     const update = params.update;
+    if (entry && update.sessionUpdate === 'config_option_update') {
+      rememberAdvertisedSessionState(entry, update);
+    }
     if (
       entry &&
       update.sessionUpdate === 'tool_call_update' &&
@@ -1602,7 +1612,10 @@ export class BridgeClient implements Client {
     const publishParams = sanitizeSessionUpdateArtifacts(params, updateMeta);
     frames.push({
       type: 'session_update',
-      data: publishParams,
+      data: withEffortInitialSelection(
+        publishParams,
+        source === 'live' && entry?.hasAdmittedPrompt === false,
+      ),
       ...turn,
       ...(serverTimestamp !== undefined ? { _meta: { serverTimestamp } } : {}),
     });
@@ -1941,7 +1954,8 @@ export class BridgeClient implements Client {
         );
       }
       if (entry.sourceType === 'channel') return {};
-      return this.resolveSessionAccess?.(entry.workspaceCwd, directory) ?? {};
+      return (this.resolveSessionAccess?.(entry.workspaceCwd, directory) ??
+        {}) satisfies SessionAccessResult;
     }
     if (method === SERVE_CONTROL_EXT_METHODS.resolveSubSessionWorkspace) {
       const resolve = this.onResolveSubSessionWorkspace;
@@ -1958,6 +1972,13 @@ export class BridgeClient implements Client {
       const daemon = params['daemon'];
       if (daemon !== undefined && !isDaemonLinkName(daemon)) {
         throw RequestError.invalidParams(undefined, 'Invalid daemon link name');
+      }
+      const sessionId = params['sessionId'];
+      assertValidManagedWorkspaceSelector(workspace, daemon, sessionId);
+      if (sessionId !== undefined) {
+        return {
+          ...(await resolve(callerSessionId, workspace, daemon, sessionId)),
+        };
       }
       return { ...(await resolve(callerSessionId, workspace, daemon)) };
     }
@@ -2339,7 +2360,7 @@ export class BridgeClient implements Client {
 
   private async handleExternalToolGuardPrepare(
     params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<ExternalToolGuardPrepareResult> {
     if (!this.externalToolGuard) {
       throw RequestError.methodNotFound(
         SERVE_CONTROL_EXT_METHODS.externalToolGuardPrepare,
@@ -2484,7 +2505,7 @@ export class BridgeClient implements Client {
 
   private async handleChannelDelivery(
     params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<ChannelDeliveryHostResult> {
     if (!this.onChannelDelivery) {
       throw RequestError.methodNotFound(
         SERVE_CONTROL_EXT_METHODS.channelDelivery,
@@ -2798,6 +2819,9 @@ export class BridgeClient implements Client {
         `\`workspace\` must be a non-empty string of at most ${MAX_SUB_SESSION_WORKSPACE_CHARS} characters without control characters, and is not supported for scheduled-task runs`,
       );
     }
+    if (typeof workspace === 'string') {
+      assertValidManagedWorkspaceSelector(workspace, daemon);
+    }
     if (
       workspace === undefined
         ? workspaceGeneration !== undefined
@@ -2889,6 +2913,7 @@ export class BridgeClient implements Client {
       ...stack,
       completion,
       ...notice,
+      ...parseManagedSubSessionKey(params),
       ...(typeof model === 'string' ? { model } : {}),
       ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
       ...(typeof groupId === 'string' ? { groupId } : {}),
@@ -2921,6 +2946,15 @@ export class BridgeClient implements Client {
         ? { parentSessionPersisted: result.parentSessionPersisted }
         : {}),
       ...(result.taskId !== undefined ? { taskId: result.taskId } : {}),
+      ...(result.managedWorkspaceId !== undefined
+        ? { managedWorkspaceId: result.managedWorkspaceId }
+        : {}),
+      ...(result.managedWorkspaceDisplayName !== undefined
+        ? { managedWorkspaceDisplayName: result.managedWorkspaceDisplayName }
+        : {}),
+      ...(result.managedTurnId !== undefined
+        ? { managedTurnId: result.managedTurnId }
+        : {}),
     } satisfies subSessions.CreateSubSessionResult;
   }
 
@@ -3179,7 +3213,7 @@ export class BridgeClient implements Client {
       ...(result.windowTitle ? { windowTitle: result.windowTitle } : {}),
       accessibilityText: result.accessibilityText,
       screenshotPath: result.screenshotPath,
-    };
+    } satisfies LiveScreenContextCaptureResult;
   }
 
   private async handleLiveTaskTool(
@@ -3218,7 +3252,7 @@ export class BridgeClient implements Client {
 
   private async handleLiveSpeakToUser(
     params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<LiveSpeakToUserResult> {
     const handler = this.getLiveSpeakToUserHandler();
     if (!handler) {
       throw RequestError.methodNotFound(

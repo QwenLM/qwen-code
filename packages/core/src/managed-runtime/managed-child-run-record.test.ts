@@ -103,8 +103,8 @@ function templateOf(fixture: {
 describe('managed-child-run-record/1 shared contract', () => {
   it('projects per-kind tasks behind a per-kind enablement gate', () => {
     // H4b admitted the child_agent kind, H3's enablement (#13856) admitted
-    // shell and the workflow runtime slice (#13803) admits the workflow
-    // kind with its runtime in place; the domain itself still stays off the
+    // shell, the workflow runtime slice (#13803) admits the workflow kind
+    // and #22906 the delegation kind; the domain itself still stays off the
     // plain enabled list.
     const body = MANAGED_EXTENSION_RECORD_BODIES.child_run!;
     expect(
@@ -124,6 +124,7 @@ describe('managed-child-run-record/1 shared contract', () => {
       'child_agent',
       'shell',
       'workflow',
+      'session_delegation',
     ]);
     expect(() =>
       assertManagedSessionChildRunKindEnabled('child_agent'),
@@ -147,16 +148,14 @@ describe('managed-child-run-record/1 shared contract', () => {
     expect(isChildNotificationSource('shell')).toBe(false);
   });
 
-  it('projects a delegation that no Harness may submit yet', () => {
+  it('projects a delegation as its own Task kind', () => {
     const delegation = parseChildRun(fixtures.templates['session_delegation']);
     expect(
       MANAGED_EXTENSION_RECORD_BODIES.child_run!.taskKindOf(delegation),
     ).toBe('session_delegation');
     expect(() =>
       assertManagedSessionChildRunKindEnabled('session_delegation'),
-    ).toThrow(
-      'domain child_run kind session_delegation is registered but not enabled for submission.',
-    );
+    ).not.toThrow();
   });
 
   it('pins the closed keys and the closed stop-reason vocabulary', () => {

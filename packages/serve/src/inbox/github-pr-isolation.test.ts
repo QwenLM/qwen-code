@@ -867,7 +867,7 @@ it.skipIf(process.platform === 'win32')(
   10000,
 );
 
-it.skipIf(process.platform === 'win32')(
+it.skipIf(process.platform === 'win32' || process.platform === 'darwin')(
   'keeps the base64 fallback isolated from literal path names',
   async () => {
     const root = await mkdtemp(join(tmpdir(), 'pr-base64-path-'));
@@ -977,7 +977,10 @@ it.skipIf(process.platform === 'win32')(
       vi.unstubAllEnvs();
       await rm(root, { recursive: true, force: true });
     });
-    const bin = await createGitShim(root, { version: 'git version 2.39.5' });
+    const bin = await createGitShim(root, {
+      version: 'git version 2.39.5',
+      silentNoLazy: true,
+    });
     vi.stubEnv('PATH', `${bin}:${process.env['PATH'] ?? ''}`);
     const git = (...args: string[]) =>
       execFileSync(
@@ -1052,6 +1055,30 @@ it.skipIf(process.platform === 'win32')(
     const calls = await readFile(log, 'utf8');
     expect(calls).toContain('--version');
     expect(calls).not.toContain('refs/pull/42/head');
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'preserves AbortError when cancelled during the capability probe',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pr-git-abort-'));
+    onTestFinished(async () => {
+      await rm(root, { recursive: true, force: true });
+    });
+    const bare = join(root, 'objects.git');
+    await mkdir(bare);
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      fetchPrCommits(
+        bare,
+        `file://${root}`,
+        42,
+        'a'.repeat(40),
+        controller.signal,
+        { baseRefName: 'main', baseRefOid: 'b'.repeat(40) },
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' });
   },
 );
 

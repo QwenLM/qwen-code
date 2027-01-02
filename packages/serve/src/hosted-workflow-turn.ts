@@ -22,6 +22,7 @@ import {
 } from './hosted-harness-model.js';
 import {
   HostedModelUnavailableError,
+  hostInstructionsSection,
   type HostedAgentDefinition,
 } from './hosted-agent-definition.js';
 
@@ -192,6 +193,8 @@ export async function runHostedWorkflowTurn(input: {
    * carries in its system prompt as the sibling text Turn does. */
   readonly userInstructions?: string;
   readonly workspaceInstructions?: string;
+  /** The text the host set for this Turn. */
+  readonly hostInstructions?: string;
 }): Promise<HostedHarnessModelResult> {
   // The pin binds the bytes that run: the launch's digest must equal the
   // script's own, or this Turn never starts (decision 2).
@@ -285,6 +288,7 @@ export async function runHostedWorkflowTurn(input: {
         ? `# User instructions\n\n${input.userInstructions}`
         : undefined,
       input.workspaceInstructions,
+      hostInstructionsSection(input.hostInstructions),
     ]
       .filter(Boolean)
       .join('\n\n');

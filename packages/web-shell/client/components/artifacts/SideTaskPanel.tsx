@@ -1,8 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { isAskUserPermissionBlock } from '../../adapters/transcriptAdapter';
+import { useDaemonPromptSettled } from '../../daemon/session/DaemonSessionProvider';
+import {
+  resolveSidebarSessionStatus,
+  type SidebarSessionStatusKind,
+} from '../sidebar/SessionStatusIcon';
 import {
   DaemonSessionProvider,
   useActions,
   useConnection,
+  usePromptStatus,
   useTranscriptBlocks,
   useTranscriptHistory,
   useWorkspace,
@@ -43,6 +57,8 @@ interface SideTaskPanelProps {
     title: string,
   ) => Promise<{ sessionId: string; displayName?: string }>;
   onCreated: (tabId: string, sessionId: string) => void;
+  onStatus?: (kind: SidebarSessionStatusKind | null | undefined) => void;
+  onCancelled?: () => void;
   onTitleChange: (
     tabId: string,
     title: string,
@@ -98,6 +114,8 @@ export function SideTaskPanel({
   initialPrompt,
   createSession,
   onCreated,
+  onStatus,
+  onCancelled,
   onTitleChange,
   onRightPanelOpen,
   onArtifactsChange,
@@ -134,6 +152,15 @@ export function SideTaskPanel({
       maxBlocks={WEB_SHELL_MAX_TRANSCRIPT_BLOCKS}
       suppressOwnUserEcho
     >
+      {onStatus && onCancelled && (
+        <SideTaskStatusBridge
+          key={JSON.stringify([workspaceCwd, sessionId])}
+          sessionId={sessionId}
+          workspaceCwd={workspaceCwd}
+          onStatus={onStatus}
+          onCancelled={onCancelled}
+        />
+      )}
       <SideTaskSession
         tabId={tabId}
         title={title}
@@ -240,6 +267,93 @@ function SideTaskCreation({
       <span>{t('sideTask.creating')}</span>
     </div>
   );
+}
+
+function SideTaskStatusBridge({
+  sessionId,
+  workspaceCwd,
+  onStatus,
+  onCancelled,
+}: Required<
+  Pick<SideTaskPanelProps, 'sessionId' | 'onStatus' | 'onCancelled'>
+> & {
+  workspaceCwd?: string;
+}) {
+  const connection = useConnection();
+  const prompt = usePromptStatus();
+  const blocks = useTranscriptBlocks();
+  const connected =
+    connection.status === 'connected' &&
+    connection.sessionId === sessionId &&
+    connection.workspaceCwd === workspaceCwd &&
+    !connection.loadingTranscript &&
+    !connection.catchingUp;
+  const pending = useMemo(
+    () =>
+      blocks.filter(
+        (block) =>
+          block.kind === 'permission' &&
+          block.resolved === undefined &&
+          (block.sessionId === undefined || block.sessionId === sessionId),
+      ),
+    [blocks, sessionId],
+  );
+  const kind = resolveSidebarSessionStatus(
+    {
+      isWaitingForPermission: pending.some(
+        (block) => !isAskUserPermissionBlock(block),
+      ),
+      isWaitingForUserQuestion: pending.length > 0,
+      hasActivePrompt: prompt !== 'idle' || Boolean(connection.backgroundTurn),
+      retryStatus: connection.retryStatus ?? undefined,
+    },
+    false,
+  );
+  const [terminal, setTerminal] = useState<
+    SidebarSessionStatusKind | null | undefined
+  >();
+  const pendingSettlementRef = useRef<{
+    kind: SidebarSessionStatusKind | null;
+  } | null>(null);
+  useDaemonPromptSettled((event) => {
+    if (event.sessionId !== sessionId || event.queued) return;
+    const settled: SidebarSessionStatusKind | null =
+      event.outcome === 'failed'
+        ? 'error'
+        : event.outcome === 'completed'
+          ? 'unread'
+          : null;
+    if (settled === null) onCancelled();
+    if (!connected) {
+      pendingSettlementRef.current = { kind: settled };
+      return;
+    }
+    pendingSettlementRef.current = null;
+    setTerminal(settled);
+  });
+  const activeKindRef = useRef<SidebarSessionStatusKind | undefined>(kind);
+  useLayoutEffect(() => {
+    if (!connected) {
+      activeKindRef.current = undefined;
+      setTerminal(undefined);
+      return;
+    }
+    if (pendingSettlementRef.current) {
+      const settled = pendingSettlementRef.current.kind;
+      pendingSettlementRef.current = null;
+      activeKindRef.current = kind;
+      setTerminal(settled);
+      return;
+    }
+    if (kind && !activeKindRef.current) setTerminal(undefined);
+    activeKindRef.current = kind;
+  }, [connected, kind]);
+  const status = connected ? (kind ?? terminal) : undefined;
+  useLayoutEffect(() => {
+    onStatus(status);
+    return () => onStatus(undefined);
+  }, [onStatus, status]);
+  return null;
 }
 
 function SideTaskSession({

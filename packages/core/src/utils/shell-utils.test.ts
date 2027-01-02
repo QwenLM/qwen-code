@@ -365,19 +365,123 @@ describe('checkCommandPermissions', () => {
       });
     });
 
+    it('checks relative reads against the directory changes and original text', async () => {
+      const cwd = fs.realpathSync(process.cwd());
+      const canRead = vi.fn<(file: string) => boolean>(() => true);
+      const pm = new PermissionManager(
+        {
+          getPermissionsAllow: () => [
+            'Bash(npm test)',
+            'Bash(command npm test)',
+            'Bash(command cd example)',
+            'Bash(command cd -- example)',
+            'Bash(command cd -P example/..)',
+            'Bash(command cd . < /dev/null)',
+            'Bash(printf *)',
+          ],
+          getPermissionsAsk: () => [],
+          getPermissionsDeny: () => [],
+          getCwd: () => cwd,
+          getProjectRoot: () => cwd,
+        },
+        canRead,
+      );
+      pm.initialize();
+      config.getPermissionManager = () => pm;
+      const result = await checkCommandPermissions(
+        '! cd example; command npm test && pwd && cat "sample  report.txt"',
+        config,
+        new Set(),
+      );
+      expect(result.allAllowed).toBe(true);
+      expect(canRead).toHaveBeenCalledWith(
+        path.join(cwd, 'example', 'sample  report.txt'),
+      );
+      for (const [changeDirectory, output] of [
+        ['cd example', 'pwd'],
+        ['command cd example', 'pwd'],
+        ['command cd example', 'echo "build ready"'],
+        ['command cd example', 'echo "build status: $?"'],
+        ['command cd example', "printf '%s %02d\\n' ready 1"],
+        ['command cd -- example', 'pwd'],
+        ['command cd -P example/..', 'echo ready'],
+        ['command cd . < /dev/null', 'pwd'],
+      ]) {
+        const command = `${changeDirectory} && npm test && ${output}`;
+        expect(
+          await checkCommandPermissions(command, config, new Set()),
+        ).toMatchObject({ allAllowed: true });
+      }
+      const variableCd = 'command cd "$BUILD_DIR"';
+      expect(
+        await checkCommandPermissions(
+          `${variableCd} && echo ready`,
+          config,
+          new Set([variableCd]),
+        ),
+      ).toMatchObject({ allAllowed: true });
+      expect(
+        await checkCommandPermissions(
+          'cd example && printf \'%s\\n\' "$PWD" && echo ready',
+          config,
+          new Set(),
+        ),
+      ).toMatchObject({ allAllowed: true });
+      for (const read of [
+        'cat "sample  report.txt"',
+        'echo ready < "sample  report.txt"',
+      ]) {
+        expect(
+          await checkCommandPermissions(
+            `command cd example && ${read}`,
+            config,
+            new Set(),
+          ),
+        ).toMatchObject({ allAllowed: false });
+      }
+
+      canRead.mockImplementation(
+        (file) =>
+          !['sample  report.txt', 'sample.txt\u00a0'].includes(
+            path.basename(file),
+          ),
+      );
+      for (const command of [
+        'cat "sample  report.txt"',
+        'cd example && cat "sample  report.txt"',
+        'command cd example && cat "sample  report.txt"',
+      ]) {
+        expect(
+          await checkCommandPermissions(command, config, new Set()),
+        ).toMatchObject({ allAllowed: false, disallowedCommands: [command] });
+        expect(
+          await checkCommandPermissions(command, config, new Set([command])),
+        ).toMatchObject({ allAllowed: true });
+      }
+      if (getShellConfiguration().shell === 'bash') {
+        const read = 'cat sample.txt\u00a0';
+        expect(
+          await checkCommandPermissions(`${read}; pwd`, config, new Set()),
+        ).toMatchObject({ allAllowed: false, disallowedCommands: [read] });
+      }
+    });
+
     it('applies the heredoc prefix-allow floor and full-command deny rules through PermissionManager (R3-4)', async () => {
       const makeConfigWithPm = (opts: {
         allow?: string[];
         ask?: string[];
         deny?: string[];
       }) => {
-        const pm = new PermissionManager({
-          getPermissionsAllow: () => opts.allow,
-          getPermissionsAsk: () => opts.ask,
-          getPermissionsDeny: () => opts.deny,
-          getCwd: () => '/repo',
-          getProjectRoot: () => '/repo',
-        });
+        const pm = new PermissionManager(
+          {
+            getPermissionsAllow: () => opts.allow,
+            getPermissionsAsk: () => opts.ask,
+            getPermissionsDeny: () => opts.deny,
+            getCwd: () => '/repo',
+            getProjectRoot: () => '/repo',
+          },
+          () => true,
+        );
         pm.initialize();
         return {
           ...config,

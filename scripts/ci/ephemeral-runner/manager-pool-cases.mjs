@@ -93,6 +93,37 @@ test('rejects a runner list without total_count', async (t) => {
   );
 });
 
+test('only a complete instance label identifies diagnostics after slot state is lost', async (t) => {
+  for (const [instance, expected, blocked] of [
+    [name, name, false],
+    [`ecs-${name}`, `ecs-${name}`, false],
+    [name.slice(0, -1), 'qwen-trial-1-orphan', true],
+    [`${name}a`, 'qwen-trial-1-orphan', true],
+  ]) {
+    const f = await fixture(t);
+    const id = f.addOrphanContainer({
+      'qwen.pool': f.config.poolId,
+      'qwen.slot': '1',
+      'qwen.instance': instance,
+    });
+    const cleanup = createManager(f.config, f).cleanup(1);
+    if (blocked) {
+      await assert.rejects(
+        cleanup,
+        /Orphaned resources carry no unambiguous slot identity/,
+      );
+      assert.equal(
+        f.calls.some((call) => call.program === 'gh'),
+        false,
+      );
+    } else {
+      await cleanup;
+    }
+    const file = join(f.config.logDir, `${expected}-${id.slice(0, 12)}.log`);
+    assert.equal(await readFile(file, 'utf8'), 'runner log');
+  }
+});
+
 test('a deterministic JIT rejection stays recoverable after failed cleanup', async (t) => {
   const f = await fixture(t);
   let rejectJit = true;

@@ -175,7 +175,10 @@ describe('WebShellSidebar workspace removal', () => {
       },
     );
 
+    archived.unarchiveSession.mockResolvedValueOnce(true);
+    const onError = vi.fn();
     renderSidebar({
+      onError,
       sessionActions: {
         items: ['details', 'archive', 'delete', 'export'],
       },
@@ -189,6 +192,7 @@ describe('WebShellSidebar workspace removal', () => {
     expect(archived.unarchiveSession).toHaveBeenCalledWith(
       'primary-archived-controlled',
     );
+    expect(onError).not.toHaveBeenCalled();
 
     expect(sessionAction('Stale archived controlled')).toBeUndefined();
     expect(deleteSessionsData).not.toHaveBeenCalled();

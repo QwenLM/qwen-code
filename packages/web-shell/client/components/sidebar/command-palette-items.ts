@@ -144,6 +144,7 @@ export interface PaletteActionItem {
   keywords: readonly string[];
   defaultPriority: number;
   disabled?: boolean;
+  navigates?: boolean;
   icon: CommandPaletteIconName;
   run: () => void;
 }
@@ -476,6 +477,7 @@ export function buildActionAndCommandPaletteItems(
       description: pt('palette.action.openTokenUsageDesc'),
       keywords: ['usage', 'tokens', 'cost', 'stats', '用量', '统计'],
       defaultPriority: 82,
+      navigates: false,
       icon: 'usage',
       run: open,
     });
@@ -490,6 +492,7 @@ export function buildActionAndCommandPaletteItems(
       description: pt('palette.action.openContextUsageDesc'),
       keywords: ['context', 'window', 'usage', 'compact', '上下文', '用量'],
       defaultPriority: 80,
+      navigates: false,
       icon: 'usage',
       run: open,
     });
@@ -638,6 +641,7 @@ export function buildActionAndCommandPaletteItems(
           language,
         ],
         defaultPriority: 10,
+        navigates: false,
         icon: 'settings',
         run: () => languageAction.change(language),
       });

@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import {
   HOSTED_HARNESS_HEALTH_FILENAME,
@@ -80,25 +80,18 @@ vi.mock('./managed-local-models.js', () => ({
 vi.mock('./managed-local-gateway.js', () => ({
   startManagedLocalGateway: mocks.startGateway,
 }));
-vi.mock('./run-qwen-serve.js', async () => {
-  const { existsSync } = await import('node:fs');
-  const path = await import('node:path');
+vi.mock('./run-qwen-serve.js', () => ({
+  prewarmServeRuntimeModules: vi.fn(),
+  runQwenServe: mocks.startWeb,
+}));
+vi.mock('./serve-option-validation.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./serve-option-validation.js')>();
   return {
-    prewarmServeRuntimeModules: vi.fn(),
-    runQwenServe: mocks.startWeb,
+    ...actual,
     validateAndCanonicalizeWorkspaceInput: (raw: string) => {
       mocks.validateWorkspace(raw);
-      if (!path.isAbsolute(raw)) {
-        throw new Error(
-          `Invalid --workspace "${raw}": must be an absolute path.`,
-        );
-      }
-      if (!existsSync(raw)) {
-        throw new Error(
-          `Invalid --workspace "${raw}": directory does not exist.`,
-        );
-      }
-      return raw;
+      return actual.validateAndCanonicalizeWorkspaceInput(raw);
     },
   };
 });
@@ -108,6 +101,7 @@ vi.mock('./web-shell-resolver.js', () => ({
 vi.mock('./support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLine: mocks.stderr,
+  writeStderrLineSafe: mocks.stderr,
 }));
 
 describe('Managed local service environment', () => {
@@ -156,6 +150,8 @@ describe('Managed local service environment', () => {
       'qwen.managed-agent.runtime-broker.local-github-auth-enabled': true,
       'qwen.managed-agent.runtime-broker.tool-measurements': true,
       'qwen.managed-agent.runtime-broker.web-terminal': true,
+      'qwen.managed-agent.runtime-broker.external-user-shell': false,
+      'qwen.managed-agent.runtime-broker.external-web-terminal': false,
       'qwen.managed-agent.telemetry.session-component-timings-enabled': true,
       'qwen.managed-agent.model-catalog': models,
       'qwen.managed-agent.definition-models': ['a,comma-model'],
@@ -1249,8 +1245,8 @@ describe('Managed local startup supervision', () => {
 
   it.each(['none', 'interrupt', 'explicit'])('imports: %s', async (mode) => {
     const explicit = mode !== 'none';
-    const directory = await mkdtemp(
-      path.join(os.tmpdir(), 'managed-local-only-serve-'),
+    const directory = realpathSync.native(
+      await mkdtemp(path.join(os.tmpdir(), 'managed-local-only-serve-')),
     );
     await mkdir(path.join(directory, 'logs'), { recursive: true });
     await mkdir(path.join(directory, 'harness'), { recursive: true });

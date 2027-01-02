@@ -415,12 +415,12 @@ export function validateHostedFileToolInput(
   return { input, toolResult: false };
 }
 
-export function needsBrokerAcquireAfterHooks<T>(
+export function brokerRequestAfterHooks<T>(
   requests: readonly T[],
   decided: ReadonlyArray<string | undefined>,
   skipsBroker: (request: T) => boolean,
-): boolean {
-  return requests.some(
+): T | undefined {
+  return requests.find(
     (request, index) => decided[index] === undefined && !skipsBroker(request),
   );
 }

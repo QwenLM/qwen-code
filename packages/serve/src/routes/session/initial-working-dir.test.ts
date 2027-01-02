@@ -206,6 +206,43 @@ describe('POST /session workingDir / initialCwd, 0-git-spawn, and fresh 0-turn t
     expect(killSession).toHaveBeenCalled();
   });
 
+  it('maps JSON-RPC -32601 from fallback changeSessionCwd to HTTP 501 and rolls back', async () => {
+    const methodNotFoundCd = vi.fn().mockRejectedValue({
+      code: -32601,
+      message: 'Method not found',
+      data: { method: 'qwen/control/session/cd' },
+    });
+    const killSession = vi.fn().mockResolvedValue(true);
+    const bridge = fakeBridge({
+      spawnImpl: async (req) => ({
+        sessionId: 'no-cd-child',
+        workspaceCwd: req.workspaceCwd,
+        attached: false,
+        clientId: 'client-1',
+      }),
+    });
+    bridge.changeSessionCwd = methodNotFoundCd;
+    bridge.killSession = killSession;
+    const app = createServeApp(
+      { ...baseOpts, workspace: workspaceDir },
+      undefined,
+      { bridge },
+    );
+
+    const res = await request(app)
+      .post('/session')
+      .set('Host', `127.0.0.1:${baseOpts.port}`)
+      .send({ workingDir: subdir });
+
+    expect(res.status).toBe(501);
+    expect(res.body).toMatchObject({
+      code: 'not_implemented',
+      errorKind: 'not_implemented',
+      method: 'qwen/control/session/cd',
+    });
+    expect(killSession).toHaveBeenCalled();
+  });
+
   it('preserves a newly created branch and clears inFlightBranchWorkspaces when relocation fails on a surviving attached session', async () => {
     const createBranch = vi.fn().mockResolvedValue(undefined);
     const checkoutRef = vi.fn().mockResolvedValue(undefined);

@@ -451,7 +451,7 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
       { sessionId: 'coord-1', name: SWARM_MCP_SERVER_NAME },
     ]);
 
-    // 2. Coordinator MCP exposes all 5 tools (including swarm_plan)
+    // 2. Coordinator MCP exposes all 6 tools (including swarm_plan and swarm_workflow)
     const mcpDispatch = fake.registry.lookup(SWARM_MCP_SERVER_NAME);
     expect(mcpDispatch).toBeDefined();
     const coordSender = (payload: unknown) =>
@@ -464,8 +464,13 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
     expect(coordToolsResp.result.tools.map((t) => t.name)).toEqual([
       'swarm',
       'swarm_plan',
+      'read_plan',
+      'swarm_workflow',
       'post_message',
+      'send_direct_message',
       'read_board',
+      'search_board',
+      'inspect_worker_diff',
       'swarm_wait',
     ]);
 
@@ -553,8 +558,14 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
     })) as { result: { tools: Array<{ name: string }> } };
     expect(workerToolsResp.result.tools.map((t) => t.name)).toEqual([
       'swarm',
+      'read_plan',
+      'claim_work_item',
       'post_message',
+      'send_direct_message',
       'read_board',
+      'search_board',
+      'inspect_worker_diff',
+      'apply_worker_patch',
       'swarm_wait',
     ]);
 

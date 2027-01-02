@@ -58,7 +58,8 @@ export function paletteFromInkTheme(theme: Theme): Palette {
   const semantic = theme.semanticColors;
   return {
     text: semantic.text.primary || theme.defaultColor,
-    dim: semantic.text.secondary,
+    secondary: semantic.text.secondary,
+    dim: semantic.ui.comment || semantic.text.secondary,
     accent: semantic.text.accent,
     green: semantic.status.success,
     red: semantic.status.error,
@@ -69,7 +70,7 @@ export function paletteFromInkTheme(theme: Theme): Palette {
     symbol: semantic.ui.symbol,
     borderFocused: semantic.border.focused,
     borderDefault: semantic.border.default,
-    hover: semantic.background.primary,
+    hover: semantic.background.surface ?? semantic.background.primary,
     surface: semantic.background.surface,
   };
 }

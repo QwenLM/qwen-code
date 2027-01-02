@@ -1732,6 +1732,10 @@ describe('StandaloneSessionService', () => {
     const lease = mockWriterLease();
     vi.spyOn(
       SessionService.prototype,
+      'cleanupRemovedSessionStateForLifecycle',
+    ).mockResolvedValue();
+    vi.spyOn(
+      SessionService.prototype,
       'getSessionTranscriptLocationForLifecycle',
     )
       .mockResolvedValueOnce('active')
