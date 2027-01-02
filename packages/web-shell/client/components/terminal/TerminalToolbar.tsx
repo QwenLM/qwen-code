@@ -239,6 +239,7 @@ export function TerminalToolbar({
         !terminalElement.contains(selection.anchorNode);
       const canCopyTerminalSelection =
         insideTerminal ||
+        (inOverlay && term.hasSelection()) ||
         (!textEntryOutsideTerminal &&
           !domSelectionOutsideTerminal &&
           term.hasSelection());

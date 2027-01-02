@@ -225,6 +225,7 @@ describe('TerminalSurface font-scale synchronization', () => {
       expect(tooltip.parentElement).toBe(document.body);
       expect(tooltip.getAttribute('role')).toBe('tooltip');
       expect(tooltip.getAttribute('aria-live')).toBe('polite');
+      expect(tooltip.getAttribute('dir')).toBe('ltr');
       expect(tooltip.hidden).toBe(true);
       handler.activate(new MouseEvent('click'), linkText);
       expect(tooltip.hidden).toBe(false);
@@ -313,6 +314,54 @@ describe('TerminalSurface font-scale synchronization', () => {
     expect(
       document.querySelectorAll('[data-terminal-link-preview]'),
     ).toHaveLength(0);
+  });
+
+  it('mounts and remounts link tooltips inside the Web Shell portal root', () => {
+    applyFontScaleToElement(rootEl, 'standard', 1);
+    const portalRoot = document.createElement('div');
+    portalRoot.dataset.webShellPortalRoot = '';
+    document.body.append(portalRoot);
+    const replacement = document.createElement('div');
+    replacement.dataset.webShellPortalRoot = '';
+    const shadowHost = document.createElement('div');
+    shadowHost.dataset.webShellShadowHost = 'portals';
+    const shadowRoot = shadowHost.attachShadow({ mode: 'open' });
+    const shadowPortalRoot = document.createElement('div');
+    shadowPortalRoot.dataset.webShellPortalRoot = '';
+    shadowRoot.append(shadowPortalRoot);
+    try {
+      surface = createSurface();
+      const tooltip = document.querySelector<HTMLElement>(
+        '[data-terminal-link-preview]',
+      )!;
+      expect(tooltip.parentElement).toBe(portalRoot);
+      expect(tooltip.style.zIndex).toBe(
+        'calc(var(--web-shell-dialog-backdrop-z-index, 50) + 10)',
+      );
+      portalRoot.remove();
+      document.body.append(replacement);
+      createdTerminals[0]!.options.linkHandler!.hover(
+        new MouseEvent('mousemove', { clientX: 10, clientY: 10 }),
+        'https://example.org/',
+      );
+      expect(tooltip.parentElement).toBe(replacement);
+      surface.dispose();
+      surface = undefined;
+      replacement.remove();
+      document.body.append(shadowHost);
+      surface = createSurface();
+      const shadowTooltip = shadowPortalRoot.querySelector<HTMLElement>(
+        '[data-terminal-link-preview]',
+      )!;
+      expect(shadowTooltip).not.toBeNull();
+      expect(shadowTooltip.parentElement).toBe(shadowPortalRoot);
+    } finally {
+      surface?.dispose();
+      surface = undefined;
+      portalRoot.remove();
+      replacement.remove();
+      shadowHost.remove();
+    }
   });
 
   it('resizes a snapshot-restored successor terminal while it is still restoring', () => {

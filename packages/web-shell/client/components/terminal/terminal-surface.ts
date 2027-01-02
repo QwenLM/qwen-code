@@ -60,6 +60,17 @@ interface TerminalHost {
   tooltip: HTMLDivElement;
 }
 
+function tooltipMount(): HTMLElement {
+  const portalHost = document.querySelector<HTMLElement>(
+    '[data-web-shell-shadow-host="portals"]',
+  );
+  const portalRoot =
+    portalHost?.shadowRoot?.querySelector<HTMLElement>(
+      '[data-web-shell-portal-root]',
+    ) ?? document.querySelector<HTMLElement>('[data-web-shell-portal-root]');
+  return portalRoot ?? document.body;
+}
+
 /**
  * The xterm rendering and interaction layer shared by the daemon terminal tab
  * and the Managed terminal dialog. It owns terminal creation, theme, fit and
@@ -182,10 +193,11 @@ export class TerminalSurface {
     tooltip.setAttribute('data-terminal-link-preview', '');
     tooltip.setAttribute('role', 'tooltip');
     tooltip.setAttribute('aria-live', 'polite');
+    tooltip.setAttribute('dir', 'ltr');
     tooltip.hidden = true;
     Object.assign(tooltip.style, {
       position: 'fixed',
-      zIndex: '20',
+      zIndex: 'calc(var(--web-shell-dialog-backdrop-z-index, 50) + 10)',
       pointerEvents: 'none',
       maxWidth: 'min(28rem, calc(100vw - 1rem))',
       padding: '0.25rem 0.5rem',
@@ -207,6 +219,8 @@ export class TerminalSurface {
         hideTooltip();
         return;
       }
+      const mount = tooltipMount();
+      if (tooltip.parentElement !== mount) mount.append(tooltip);
       tooltip.textContent = text;
       tooltip.hidden = false;
       tooltip.style.left = '0px';
@@ -247,7 +261,7 @@ export class TerminalSurface {
     term.loadAddon(fit);
     term.parser.registerCsiHandler({ final: 'c' }, () => handlesPrimaryDa);
     term.open(host);
-    document.body.append(tooltip);
+    tooltipMount().append(tooltip);
     return { term, fit, host, tooltip };
   }
 

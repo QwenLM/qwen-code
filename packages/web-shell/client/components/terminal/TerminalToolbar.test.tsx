@@ -76,8 +76,8 @@ function render(status = 'connected', active = true, renderedTerm = term) {
     ),
   );
 }
-function select() {
-  termHasSelection = true;
+function select(hasSelection = true) {
+  termHasSelection = hasSelection;
   act(() => selectionListener?.());
 }
 function click(label: string) {
@@ -157,6 +157,17 @@ function tap(label: string) {
     host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click(),
   );
 }
+
+it('toggles the copy action with terminal selection changes', () => {
+  const copy = host.querySelector<HTMLButtonElement>(
+    'button[aria-label="terminal.surface.copy"]',
+  )!;
+  expect(copy.disabled).toBe(true);
+  select();
+  expect(copy.disabled).toBe(false);
+  select(false);
+  expect(copy.disabled).toBe(true);
+});
 
 it('uses live cursor mode and explicit one-shot Ctrl without stealing selection', () => {
   touch();

@@ -48,18 +48,52 @@ export function isSafeTerminalCommand(text: string): boolean {
 }
 
 const SHELL_PROMPT_PATTERNS: Record<ShellKind | 'fish', RegExp> = {
-  bash: /^(?:\[[^\]\r\n]+\][#$%]|[^\s@]+@[^\s:]+(?::[^\s]*)?[#$%]|[$%])(?:[ \t]+|$)/,
-  fish: /^(?:[^\s@]+@[^\s]+[ \t]+[^\s>]+[>#]|\[[^\]\r\n]+\][#$%]|[^\s@]+@[^\s:]+(?::[^\s]*)?[#$%]|[$%])(?:[ \t]+|$)/,
+  bash: /^(?:[$%]|(?:\[[^\]\r\n]*@[^\]\r\n]*\]|[^\s@]+@[^\s@:]+)(?:[ \t]+[^\s]+|:[^\s]*)?[ \t]*[#$%])(?:[ \t]+|$)/,
+  fish: /^(?:[$%]|(?:\[[^\]\r\n]*@[^\]\r\n]*\]|[^\s@]+@[^\s@:]+)(?:[ \t]+[^\s>]+|:[^\s]*)?[ \t]*[>#%$])(?:[ \t]+|$)/,
   powershell:
-    /^PS(?:[ \t](?:[A-Za-z]:|\\\\|~|\/)(?:[^\s.>|&;"'\r\n])*)?>[ \t]*/,
-  cmd: /^[A-Za-z]:(?:[^\s.>|&;"'\r\n])+>(?:[ \t]+|$|(?=\S+[ \t]+))/,
+    /^PS(?:[ \t]+(?:[A-Za-z]:|\\\\|~|\/)(?:[^>|&;"'\r\n ]| [^ />|&;"'\r\n-])*)?>/,
+  cmd: /^[A-Za-z]:(?:[^>|&;"'\r\n ]| [^ />|&;"'\r\n-])*>/,
 };
+
+const SCRIPT_COMMAND_EXTENSION = /\.(?:exe|com|bat|cmd|ps1|sh)$/i;
+const KNOWN_CMDLET =
+  /^(?:Get|Set|New|Remove|Start|Stop|Test|Invoke|Restart|Add|Clear|Copy|Move|Rename|Select|Sort|Where|ForEach|Format|Out|Write|Read|Import|Export)-/;
+
+function stripCommandPrompt(
+  trimmed: string,
+  shell: ShellKind | 'fish',
+): string {
+  const match = SHELL_PROMPT_PATTERNS[shell].exec(trimmed);
+  if (!match) return trimmed;
+  const restRaw = trimmed.slice(match[0].length);
+  const rest = restRaw.replace(/^[ \t]+/, '');
+  if (
+    (shell === 'cmd' || shell === 'powershell') &&
+    rest &&
+    !/^[ \t]/.test(restRaw)
+  ) {
+    const firstToken = rest.split(/[ \t]/, 1)[0]!;
+    const promptPath = match[0].slice(0, -1).replace(/^PS[ \t]+/i, '');
+    const lastSegment = promptPath.split('\\').pop() ?? promptPath;
+    if (SCRIPT_COMMAND_EXTENSION.test(firstToken)) return rest;
+    if (SCRIPT_COMMAND_EXTENSION.test(lastSegment)) return trimmed;
+    if (firstToken.includes('.')) return trimmed;
+    const depth = promptPath.split('\\').length - 1;
+    if (
+      depth > 1 &&
+      !/[ \t.]/.test(lastSegment) &&
+      !KNOWN_CMDLET.test(firstToken)
+    )
+      return trimmed;
+  }
+  return rest;
+}
 
 export function normalizeTerminalCommand(
   text: string,
   shell: ShellKind | 'fish',
 ): string {
-  return text.trim().replace(SHELL_PROMPT_PATTERNS[shell], '');
+  return stripCommandPrompt(text.trim(), shell);
 }
 
 export function terminalAiComposer(
@@ -214,6 +248,27 @@ export function TerminalCommand({
   );
 }
 
+function isImeComposing(
+  event: Pick<KeyboardEvent, 'isComposing' | 'keyCode'>,
+): boolean {
+  return event.isComposing || event.keyCode === 229;
+}
+
+function preserveOverlayFocus(event: {
+  target: EventTarget | null;
+  preventDefault(): void;
+}): void {
+  const target = event.target;
+  if (
+    !(target instanceof Element) ||
+    target.closest(
+      'button, label, textarea, input, a, select, [role="menuitem"], [contenteditable="true"]',
+    ) === null
+  ) {
+    event.preventDefault();
+  }
+}
+
 export function TerminalPreview({
   bridge,
   term,
@@ -250,6 +305,7 @@ export function TerminalPreview({
   return (
     <section
       className="absolute inset-x-2 bottom-2 z-10 flex max-h-[45%] flex-col gap-1 overflow-auto rounded border bg-background p-2 text-xs text-foreground shadow-md"
+      onMouseDown={preserveOverlayFocus}
       onBlur={(event) => {
         const next = event.relatedTarget;
         if (
@@ -264,7 +320,7 @@ export function TerminalPreview({
       onKeyDown={(event) => {
         if (event.key === 'Tab') return;
         event.stopPropagation();
-        if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+        if (event.key === 'Escape' && !isImeComposing(event.nativeEvent)) {
           event.preventDefault();
           dismiss();
         }
@@ -275,6 +331,9 @@ export function TerminalPreview({
         <textarea
           ref={inputRef}
           dir="ltr"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
           className="block w-full rounded border bg-background p-1 font-mono"
           rows={2}
           value={text}

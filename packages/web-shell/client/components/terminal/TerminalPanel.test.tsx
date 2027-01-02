@@ -1590,6 +1590,14 @@ describe('TerminalPanel', () => {
     vi.stubGlobal('navigator', { clipboard: { writeText } });
     terminal.getSelection.mockClear();
     terminal.focus.mockClear();
+    const outside = document.createElement('p');
+    outside.textContent = 'outside selection';
+    document.body.append(outside);
+    const range = document.createRange();
+    range.selectNodeContents(outside);
+    const domSelection = window.getSelection()!;
+    domSelection.removeAllRanges();
+    domSelection.addRange(range);
     const event = new KeyboardEvent('keydown', {
       key: 'c',
       metaKey: true,
@@ -1605,6 +1613,8 @@ describe('TerminalPanel', () => {
     expect(copy.textContent).toBe('code.copied');
     expect(document.activeElement).toBe(copy);
     expect(terminal.focus).not.toHaveBeenCalled();
+    outside.remove();
+    domSelection.removeAllRanges();
     const findEvent = new KeyboardEvent('keydown', {
       key: 'f',
       metaKey: true,
