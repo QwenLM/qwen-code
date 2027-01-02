@@ -30,7 +30,7 @@ import {
   statusScope,
   isPrivatePathSegment,
 } from '../../workspace-private-paths.js';
-import { fitsMetadata } from '../metadata.js';
+import { fitsMetadata, MAX_METADATA_ENTRIES } from '../metadata.js';
 
 export type Context = {
   root: string;
@@ -82,6 +82,7 @@ const MAX_CONVERTED_BLOBS = 64;
 // `nameCount - root.nameCount >= 128` and stops after 100000 visited entries.
 const MAX_TARGET_DEPTH = 128;
 const MAX_TARGET_ENTRIES = 100000;
+const PATH_MAX = process.platform === 'darwin' ? 1024 : 4096;
 // Bounds the one-pass blob scan used to find CR-bearing blobs.
 const MAX_SCAN_BYTES = 256 * 1024 * 1024;
 const safeUrl =
@@ -412,6 +413,7 @@ async function worker(
     const seenFiles = ignoreCase ? new Set<string>() : undefined;
     const seenDirs = ignoreCase ? new Set<string>() : undefined;
     const dirs = new Set<string>();
+    const rootBytes = Buffer.byteLength(root) + 1;
     let files = 0;
     let partial = '';
     let valid = true;
@@ -439,6 +441,7 @@ async function worker(
           obj.length !== oidLength ||
           filePath.startsWith('/') ||
           filePath.endsWith('/') ||
+          rootBytes + Buffer.byteLength(filePath) >= PATH_MAX ||
           parts.length >= MAX_TARGET_DEPTH ||
           parts.some(
             (part) =>
@@ -487,7 +490,40 @@ async function worker(
     });
     const [code] = await once(child, 'close');
     requireState(code === 0 && valid && !partial);
-    return digest.digest('hex');
+    return { index: digest.digest('hex'), files, dirs };
+  }
+
+  async function checkSwitchCapacity(
+    target: Awaited<ReturnType<typeof projectTargetIndex>>,
+    currentFiles: number,
+    growth: number,
+  ) {
+    if (metadataEntries)
+      requireState(metadataEntries.size + growth <= MAX_METADATA_ENTRIES, 503);
+
+    // Java walks the whole checkout, including .git and ignored paths. Replace
+    // the clean index's files and count shared directories only once. Git may
+    // prune empty directories, but admission cannot rely on it doing so.
+    let entries = 1;
+    const pending = [''];
+    while (pending.length) {
+      const dir = pending.pop()!;
+      for await (const entry of await opendir(join(root, dir), {
+        bufferSize: 256,
+      })) {
+        deadline.throwIfAborted();
+        requireState(++entries <= MAX_TARGET_ENTRIES);
+        if (!entry.isDirectory()) continue;
+        requireState(!entry.name.includes('\uFFFD'));
+        const path = dir ? `${dir}/${entry.name}` : entry.name;
+        target.dirs.delete(path);
+        pending.push(path);
+      }
+    }
+    requireState(
+      entries - currentFiles + target.files + target.dirs.size + growth <=
+        MAX_TARGET_ENTRIES,
+    );
   }
 
   /**
@@ -686,7 +722,8 @@ async function worker(
       '-r',
       '--no-commit-id',
       '--no-renames',
-      '--name-status',
+      '--raw',
+      '--no-abbrev',
       '-z',
       fromOid,
       toOid,
@@ -697,10 +734,11 @@ async function worker(
     const added: string[] = [];
     const deleted = new Set<string>();
     const changed: string[] = [];
+    const blobs = new Set<string>();
     let ignoreRules = false;
     let attributes = false;
     for (let i = 0; i < fields.length; i += 2) {
-      const status = fields[i]!;
+      const [, , , blob, status] = fields[i]!.split(' ');
       const filePath = fields[i + 1]!;
       requireState(
         (status === 'A' ||
@@ -721,13 +759,25 @@ async function worker(
       else if (rule === '.gitattributes') attributes = true;
       if (status === 'A') added.push(filePath);
       else if (status === 'D') deleted.add(filePath);
-      if (status !== 'D') changed.push(filePath);
+      if (status !== 'D') {
+        requireState(oid.test(blob));
+        blobs.add(blob);
+        changed.push(filePath);
+      }
     }
     // A changed attribute file can renormalize tracked content on checkout, and
     // a changed ignore rule can turn an ignored file into an untracked one; both
     // hazards are decided here so prepare never predicts a clean worktree.
     requireState(!attributes);
     if (ignoreRules) requireState(await noIgnoredFiles());
+    // ls-tree reports the recorded mode even if checkout cannot find the blob.
+    if (blobs.size) {
+      const types = await rawGit(
+        ['cat-file', '--batch-check=%(objecttype)'],
+        Buffer.from([...blobs].join('\n') + '\n'),
+      );
+      requireState(types.toString() === 'blob\n'.repeat(blobs.size));
+    }
     await checkConvertedBlobs(toOid, changed, autocrlf);
     if (!added.length) return;
     const deletedByFold = new Map<string, string[]>();
@@ -759,6 +809,11 @@ async function worker(
     for (const targetPath of added) {
       deadline.throwIfAborted();
       const parts = targetPath.split('/');
+      // A missing ancestor can mask ENAMETOOLONG. Probe long components at
+      // the existing root so APFS can still accept multibyte names.
+      for (const part of parts) {
+        if (Buffer.byteLength(part) > 255) await exists(join(root, part));
+      }
       let skipped = false;
       let prefix = '';
       for (let i = 0; i < parts.length - 1; i++) {
@@ -1146,6 +1201,17 @@ async function worker(
           `${target.oid}^{commit}`,
         );
         requireState(target.oid === targetOid);
+        // for-each-ref reports the final target. A chain through HEAD changes
+        // that field even when both branch tips point at the same commit.
+        const currentRef = `refs/heads/${current.name}`;
+        for (const line of allRefs) {
+          if (!line.endsWith(`\0${currentRef}`)) continue;
+          let ref = line.split('\0', 1)[0]!;
+          while (ref !== currentRef) {
+            ref = await git('symbolic-ref', '--no-recurse', '--', ref);
+            requireState(ref !== 'HEAD');
+          }
+        }
         const ignoreCase =
           truthy(settings.get('core.ignorecase')) ||
           process.platform === 'darwin' ||
@@ -1153,9 +1219,11 @@ async function worker(
         // Symlink and runtime-private entries are refused on both sides: the
         // access layer rejects symlinks, and a private path would be hidden by
         // the status probe while still landing in the checkout.
+        let currentFiles = 0;
         const currentIndex = await scanListing(
           ['ls-files', '-svz'],
           (entry) => {
+            currentFiles++;
             const tab = entry.indexOf('\t');
             if (!/^H (?:100644|100755) /.test(entry) || tab < 0) return true;
             const parts = entry.slice(tab + 1).split('/');
@@ -1166,7 +1234,7 @@ async function worker(
           },
         );
         if (before) requireState(currentIndex === before.index);
-        const projectedIndex = await projectTargetIndex(
+        const projected = await projectTargetIndex(
           targetOid,
           head.length,
           ignoreCase,
@@ -1175,6 +1243,20 @@ async function worker(
         requireState(
           status.clean && (!before || before.files === status.digest),
         );
+        let growth = 0;
+        if (dot.isDirectory()) {
+          if (!(await exists(join(dir, 'index')))) growth++;
+          if (settings.get('extensions.refstorage') === 'reftable') growth++;
+          else {
+            if (!(await exists(join(dir, 'logs')))) growth++;
+            if (!(await exists(join(dir, 'logs/HEAD')))) growth++;
+          }
+          const split = settings.has('core.splitindex')
+            ? (await git('config', '--bool', 'core.splitindex')) === 'true'
+            : await git('rev-parse', '--shared-index-path');
+          if (split) growth++;
+        }
+        await checkSwitchCapacity(projected, currentFiles, growth);
         const autocrlfValue = (
           settings.get('core.autocrlf') ?? ''
         ).toLowerCase();
@@ -1201,7 +1283,7 @@ async function worker(
             ...before,
             head: targetOid,
             symbolicRef,
-            index: projectedIndex,
+            index: projected.index,
             files: hash('[]'),
           };
           return { operation: 'prepare', data: { v: 1, before, intended } };
@@ -1344,7 +1426,11 @@ async function worker(
       'Git refs worker unavailable: %s',
       error instanceof Error ? error.message : String(error),
     );
-    if (error instanceof Error && 'status' in error && error.status === 400)
+    if (
+      error instanceof Error &&
+      'status' in error &&
+      (error.status === 400 || error.status === 503)
+    )
       throw error;
     throw Object.assign(new Error('Refs unavailable'), { status: 409 });
   }

@@ -44,7 +44,7 @@ D73 补齐引用工作器的 `switchBranch` 预演与观测契约，并使探针
 - `symbolicRef`：`sha256('refs/heads/' + name)`（确保与 `before.symbolicRef` 不同）
 - `index`：由剥离后的目标 commit 树流式投影为 `git ls-files -svz` 逐字节格式的 SHA-256 摘要
 - `files`：`sha256('[]')`
-- `refs`：与 `before.refs` 保持不变
+- `refs`：与 `before.refs` 保持不变。工作器逐跳检查解析到当前分支的符号引用链。经由 `HEAD` 的链会随切换改变 `%(symref)`，即使两个分支指向同一提交也会被拒绝。直接指向分支的稳定别名仍可使用。
 - `config`：与 `before.config` 保持不变
 
 ## 只读 `prepare` 守卫与索引投影
@@ -53,8 +53,13 @@ D73 补齐引用工作器的 `switchBranch` 预演与观测契约，并使探针
 
 1. **通用守卫**：严格普通对象与分支名语法校验（`400`）；规范 `.git` / 工作树 / 防符号链接校验；禁用敏感配置键（`include*`、`extensions.worktreeconfig`、`url.*`、`filter.*`、`credential.*`、`submodule.*`、`core.worktree`、`core.attributesfile`、`core.excludesfile`、`core.sparsecheckout`、`core.fsmonitor`、`core.hookspath`、`core.ignorestat`、`extensions.partialclone`）；`1 MiB` 引用证据上限（统一覆盖含 `switchBranch` 在内的全部五种计划写操作）；附加分支检出（`current.oid === head`）；`expectedHead` 与 `refsVersion` CAS 匹配；禁止存在 `MERGE_HEAD`、`CHERRY_PICK_HEAD`、`REVERT_HEAD`、`REBASE_HEAD`、`rebase-apply`、`rebase-merge`、`sequencer`、`BISECT_LOG`、`index.lock`、`HEAD.lock`；`ls-files -u` 为空；`checkBranchPaths()` 校验分支引用与 reflog 路径防符号链接及 macOS/Windows 大小写冲突。
 2. **目标与索引守卫**：目标分支存在、非当前分支且未被其他 worktree 占用；目标尖端必须本身即为 commit，因此指向 annotated tag 对象的松散分支引用被拒绝（`rev-parse <oid>^{commit}` 必须等于 `<oid>`）；当前 `git ls-files -svz` 仅允许正常 stage-0 的 `H` 条目且模式为 `100644` 或 `100755`（拒绝 assume-unchanged `[a-z]`、skip-worktree `S`/`s`、未合并 `M`、子模块 gitlink `160000` 与符号链接 `120000`），且任一路径段不得为运行时私有（`.git`、`.qwen-child-workspaces`、任意 `.qwen-managed-*`，按不区分大小写匹配）。
-3. **`ls-tree -rz` 到 `ls-files -svz` 精确投影**：流式读取 `git ls-tree -rz <目标 commit>`，无需将整棵树缓冲进内存。由于 Git 树排序对子树名附加虚拟尾部 `/` 比较，与索引 `cache_name_compare` 的逐字节序完全等价，`ls-tree -rz` 输出顺序与 `ls-files -svz` 逐字节一致。每条记录必须匹配 `^(100644|100755) blob <oid>\t<path>$`（拒绝 `120000` 符号链接、`160000` 子模块和非规范模式）、OID 长度与仓库一致、UTF-8 合法且无 `\uFFFD`、路径段不含空段、`.`、`..`、`.git`、`.qwen-child-workspaces` 或 `.qwen-managed-*`。运行时自有名称在任何平台上都以任意别名形态被拒绝（大小写、尾随点/空格、`:` 数据流），因为卷或服务端可能把它们规范化；`GIT~1` 这类 8.3 短名在 Windows 上拒绝。通过校验的条目按 `H <mode> <oid> 0\t<path>\0` 顺序喂入 SHA-256（空树对应空输入哈希，与空索引 `ls-files -svz` 一致）。当 `core.ignorecase` 为 `true`（或在 `darwin`/`win32` 平台）时，前置拒绝目标树内存在大小写或 NFD 归一化碰撞的文件/文件或文件/目录路径，避免切换后留下脏工作区。符号链接在目标树与当前索引两侧均被拒绝，因为托管工作区访问层拒绝任何符号链接；运行时私有路径段同样被拒绝，因为它们会写入兄弟检出，而状态探测却把它们隐藏。投影还与 `WorkspaceGitAccess.checkTree` 保持一致：相对检出根达到 128 段及以上即拒绝（最大 127 段：126 层目录加 1 个文件），目标树的文件数与不同目录数之和超过 100000 条也拒绝，两者都在任何写入前返回 `409`，使预演通过的切换不会落到 Java 访问层事后拒绝的状态；当前索引扫描同样施加深度上限。
-4. **工作区干净检查与 `--no-overwrite-ignore` 冲突预检**：先确认 `observeFiles().clean` 为 `true`——状态探测与忽略探测均套用共享 `statusScope` pathspec，使运行时托管目录永不视为工作区内容。再执行 `git diff-tree -r --no-commit-id --no-renames --name-status -z <head> <目标 commit>` 收集新增路径（`A`）与删除路径（`D`）。对每个新增路径：
+3. **`ls-tree -rz` 到 `ls-files -svz` 精确投影**：流式读取 `git ls-tree -rz <目标 commit>`，无需将整棵树缓冲进内存。由于 Git 树排序对子树名附加虚拟尾部 `/` 比较，与索引 `cache_name_compare` 的逐字节序完全等价，`ls-tree -rz` 输出顺序与 `ls-files -svz` 逐字节一致。每条记录必须匹配 `^(100644|100755) blob <oid>\t<path>$`（拒绝 `120000` 符号链接、`160000` 子模块和非规范模式）、OID 长度与仓库一致、UTF-8 合法且无 `\uFFFD`、路径段不含空段、`.`、`..`、`.git`、`.qwen-child-workspaces` 或 `.qwen-managed-*`。运行时自有名称在任何平台上都以任意别名形态被拒绝（大小写、尾随点/空格、`:` 数据流），因为卷或服务端可能把它们规范化；`GIT~1` 这类 8.3 短名在 Windows 上拒绝。通过校验的条目按 `H <mode> <oid> 0\t<path>\0` 顺序喂入 SHA-256（空树对应空输入哈希，与空索引 `ls-files -svz` 一致）。当 `core.ignorecase` 为 `true`（或在 `darwin`/`win32` 平台）时，前置拒绝目标树内存在大小写或 NFD 归一化碰撞的文件/文件或文件/目录路径，避免切换后留下脏工作区。符号链接在目标树与当前索引两侧均被拒绝，因为托管工作区访问层拒绝任何符号链接；运行时私有路径段同样被拒绝，因为它们会写入兄弟检出，而状态探测却把它们隐藏。目标路径和当前索引路径均不得达到 128 段，最多为 126 层目录加一个文件。工作器遍历整个检出目录，计入根目录、`.git`、被忽略的文件和运行时私有路径。用目标文件数替换当前干净索引的文件数，只增加尚不存在的目标目录，并为新增元数据预留空间。即使 Git 可能清除空目录，预演也会保守地将其计入。预计总数超过 `WorkspaceGitAccess.checkTree` 的 100,000 项上限时，写入前返回 `409`。
+
+   工作区探针另有 20,000 项 Git 元数据上限。预演和直接执行都会为缺失的索引、HEAD 引用日志及其目录、可能新增的共享索引或 reftable 文件预留空间。容量不足时返回 `503`（`workspace_git_unavailable`）。`actual` 仍能读取原检出状态。
+
+   为避免 Git 在文件未落盘时仍报告干净，工作器要求目标绝对路径的 UTF-8 字节数小于 1024（macOS）或 4096（Linux）。对新增路径中超过 255 字节的路径段，工作器在已存在的检出根目录下用 `lstat` 检查名称长度。这样缺失的上级目录不会掩盖 `ENAMETOOLONG`，同时 APFS 仍能接受合法的多字节名称。
+
+4. **工作区干净检查与 `--no-overwrite-ignore` 冲突预检**：先确认 `observeFiles().clean` 为 `true`——状态探测与忽略探测均套用共享 `statusScope` pathspec，使运行时托管目录永不视为工作区内容。再执行 `git diff-tree -r --no-commit-id --no-renames --raw --no-abbrev -z <head> <目标 commit>` 收集新增路径（`A`）与删除路径（`D`）。使用 `git cat-file --batch-check` 批量确认需要检出的每个不同对象都存在且类型为 blob，包括没有转换属性的文件。缺少对象或对象类型不符时，预演和直接执行在写入前返回 `409`。对每个新增路径：
    - 自顶向下使用 `lstat` 检查严格祖先目录前缀（带记忆化、永不跟随符号链接）。祖先不存在或命中 `D` 中即将删除的已跟踪非目录项时短路跳过深层检查；祖先命中未跟踪/忽略的文件或符号链接则立即返回 `409`。
    - 使用 `lstat` 检查目标路径本身。若存在未跟踪/忽略的文件或符号链接则返回 `409`（在大小写不敏感平台上，通过 NFD 折叠路径与 `(dev, ino)` 核对区分 `D` 中的合法纯大小写重命名）。若目标路径当前为目录，则使用 `opendir` 遍历（永不跟随符号链接，拒绝 `.git` 子目录），仅当内部所有非目录条目均属于 `D` 时放行（允许空目录及干净的已跟踪目录转文件替换，拒绝目录内存在被忽略文件或子仓库）。
    - 与新增目标路径无冲突的无害忽略文件与目录（如 `.env`、`node_modules/` 或同目录下不同名的被忽略文件）保持不动且正常放行。
@@ -96,7 +101,7 @@ D73 补齐引用工作器的 `switchBranch` 预演与观测契约，并使探针
 
 - **引用证据上限统一**：将 `switchBranch` 纳入 `plan` 契约后，直接调用 `run` 执行 `switchBranch` 也与 `createBranch` 及远端写入一致受 `1 MiB` 引用证据上限约束，保证 `prepare`、`run`、`actual` 三者准入语义一致。
 - **非事务边界**：与 D12b 相同，`prepare` 与 `recheck` 无法消除非合作外部进程恰在 `git switch` 瞬间并发改写的竞态；受监督调用方（D74）仍须持有独占检出围栏，并通过 `actual` 完成结果对账。
-- **大小写不敏感文件系统**：在 `darwin`/`win32`（或 `core.ignorecase=true`）上，`projectTargetIndex` 会在内存中记录折叠后的目标路径以提前拦截大小写碰撞目标树；Linux 默认未开启 `core.ignorecase` 时保持 `O(1)` 流式内存占用。
+- **内存与遍历开销**：工作器流式计算摘要，保留不同的目标目录、变更路径和对象 ID，并遍历检出目录以核对条目总数。`darwin`、`win32` 或 `core.ignorecase=true` 下还会记录折叠后的目标路径。
 - **无符号链接检出**：`switchBranch` 拒绝目标树与当前索引中任何模式为 `120000` 的条目，与托管工作区访问层拒绝全部符号链接的规则一致。跟踪符号链接的仓库仍可读取，仅分支切换被拒绝。
 - **忽略与属性规则变更**：存在被忽略文件时新增、删除或修改 `.gitignore` 的切换，以及任何触及 `.gitattributes` 的切换，都会被拒绝，确保预测为干净的切换不会留下脏检出。仅持有无害忽略文件本身不会阻止切换。
 - **运行时私有路径**：目标树或当前索引跟踪 `.git`、`.qwen-child-workspaces` 或任意 `.qwen-managed-*` 路径段时一律拒绝，因为状态探测会隐藏这些路径，而检出仍会把它们写入工作区（包括兄弟链接工作树）。
@@ -108,5 +113,6 @@ D73 补齐引用工作器的 `switchBranch` 预演与观测契约，并使探针
 - 前置守卫与冲突矩阵用例验证 detached `HEAD`、目标缺失/为当前分支/被其他工作树占用、`160000` 子模块、目标树或当前索引中的 `120000` 符号链接、目标树或当前索引中的运行时私有路径段、指向 annotated tag 对象的分支引用、`--assume-unchanged`/`--skip-worktree`、脏工作区、进行中状态与锁文件（含 `HEAD.lock`）、过期 CAS 令牌、并发脏写、涉及被忽略文件的 `.gitignore` 规则变更（含大小写折叠的 `.GitIgnore`）、任意 `.gitattributes` 变更（含大小写折叠的 `.GitAttributes`）、在既有 `.gitattributes` 或 `core.autocrlf` 下检出即脏的目标 blob，以及各类 `--no-overwrite-ignore` 冲突均在 `prepare` 阶段返回 `409`，同时放行无害忽略文件及干净的已跟踪目录/文件互换。
 - 私有路径用例验证 `.qwen-managed-worktrees`、`.qwen-child-workspaces` 与 `.qwen-managed-*` 条目不会污染切换预测或 `createBranch` 基线。
 - 异常观测用例验证切换残缺或工作区漂移（含残留 `.git/index.lock`）时 `actual.files !== intended.files` 能 fail-closed 捕获，同时 `createBranch` 与远端写入在干净和脏工作区下均保持自洽。
+- 回归测试覆盖目标 blob 缺失、新目录下超长的文件名和完整路径、经由 `HEAD` 的符号引用与稳定别名、引用日志和分离索引增长，以及保留忽略文件后恰好达到或超出工作区上限的情况。
 - 能力与探针测试验证打包及进程握手均宣告 `workspaceGitSwitchPlan: 1` 且保留 `workspaceGitRefs: 1` 与 `workspaceGitRefsPlan: 1`，验证经由 `runGitProbe` 的工作区级 `gitPlan(prepare)` → `gitRefs(switchBranch)` → `gitPlan(actual)` 闭环，并验证会话链接工作区持续以 `workspace_git_unsupported` 拒绝。
 - 完整本地及 CI vitest 验收清单见 `.qwen/e2e-tests/managed-git-d73-switch-plan.md`。

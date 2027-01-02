@@ -218,6 +218,33 @@ describe.skipIf(process.platform === 'win32')('LOCAL Git worker', () => {
     expect(git('show', ':item')).toBe('here');
   });
 
+  async function switchInput(name: string) {
+    const latest = (await send({ gitRefs: refs }))['gitRefs'] as {
+      data: { head: string; refsVersion: string };
+    };
+    return {
+      operation: 'switchBranch',
+      name,
+      expectedHead: latest.data.head,
+      refsVersion: latest.data.refsVersion,
+    };
+  }
+
+  async function expectSwitchConflict(name: string) {
+    const input = await switchInput(name);
+    const plan = (phase: string) =>
+      send({ gitPlan: { protocolVersion: 1, phase, input } });
+    const before = await plan('actual');
+    expect(before).toMatchObject({ gitPlan: { operation: 'actual' } });
+    const conflict = { error: { code: 'workspace_git_conflict' } };
+    expect(await plan('prepare')).toMatchObject({ gitPlan: conflict });
+    expect(await send({ gitRefs: { ...refs, ...input } })).toMatchObject({
+      gitRefs: conflict,
+    });
+    expect(await plan('actual')).toEqual(before);
+    expect(git('branch', '--show-current')).toBe('main');
+  }
+
   it('plans a conditional branch without switching HEAD, then plans and switches workspace branches', async () => {
     const { gitRefs } = await send({ gitRefs: refs });
     expect(gitRefs).toMatchObject({
@@ -250,19 +277,72 @@ describe.skipIf(process.platform === 'win32')('LOCAL Git worker', () => {
       'feature',
     );
     git('switch', '-q', 'main');
-    const latest = (await send({ gitRefs: refs }))['gitRefs'] as {
-      data: { head: string; refsVersion: string };
-    };
-    await settle('gitRefs', {
-      operation: 'switchBranch',
-      name: 'feature',
-      expectedHead: latest.data.head,
-      refsVersion: latest.data.refsVersion,
-    });
+    await settle('gitRefs', await switchInput('feature'));
     expect(git('branch', '--show-current')).toBe('feature');
     expect(readFileSync(join(root, 'feature.txt'), 'utf8')).toBe(
       'from-feature',
     );
+  });
+
+  it('checks for missing target blobs even without conversion attributes', async () => {
+    const file = join(root, 'tracked');
+    const commit = (value: string) => {
+      writeFileSync(file, value);
+      git('add', 'tracked');
+      git(
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.test',
+        'commit',
+        '-qm',
+        value,
+      );
+    };
+    commit('base');
+    git('switch', '-qc', 'topic');
+    commit('changed');
+    git('switch', '-q', 'main');
+    const oid = git('rev-parse', 'topic:tracked');
+    const blob = join(root, '.git/objects', oid.slice(0, 2), oid.slice(2));
+    renameSync(blob, blob + '.held');
+    await expectSwitchConflict('topic');
+    expect(readFileSync(file, 'utf8')).toBe('base');
+    renameSync(blob + '.held', blob);
+    await settle('gitRefs', await switchInput('topic'));
+    expect(readFileSync(file, 'utf8')).toBe('changed');
+  });
+
+  it('distinguishes symbolic refs through HEAD from stable branch aliases', async () => {
+    git('branch', 'topic');
+    git('symbolic-ref', 'refs/tags/current', 'HEAD');
+    git('symbolic-ref', 'refs/tags/chain', 'refs/tags/current');
+    await expectSwitchConflict('topic');
+    git('symbolic-ref', 'refs/tags/current', 'refs/heads/main');
+    await settle('gitRefs', await switchInput('topic'));
+  });
+
+  it.each([
+    ['component', 'new/' + 'a'.repeat(256)],
+    ['full path', ('a'.repeat(210) + '/').repeat(20) + 'file'],
+  ])('rejects a too-long %s below an absent directory', async (_, path) => {
+    const blob = git('hash-object', '-w', '.git/HEAD');
+    git('update-index', '--add', '--cacheinfo', `100644,${blob},${path}`);
+    const tree = git('write-tree');
+    git('read-tree', 'HEAD');
+    const tip = git(
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.test',
+      'commit-tree',
+      tree,
+      '-m',
+      'long path',
+    );
+    git('branch', 'topic', tip);
+    await expectSwitchConflict('topic');
+    expect(readdirSync(root)).toEqual(['.git']);
   });
 
   it('checks the projected reflog depth before planning or creating a branch', async () => {

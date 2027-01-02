@@ -12,6 +12,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -125,6 +126,63 @@ it('reserves both the loose ref and reflog before creating a branch', async () =
   expect(await observe('actual')).toMatchObject({
     data: { actual: prepared.data.before },
   });
+});
+
+it.each(['reflog', 'split index'])(
+  'reserves room for a new %s before switching',
+  async (kind) => {
+    git('branch', 'topic');
+    if (kind === 'split index') git('update-index', '--split-index');
+    else rmSync(join(root, '.git/logs/HEAD'));
+    const input = {
+      operation: 'switchBranch' as const,
+      name: 'topic',
+      ...(await guard()),
+    };
+    const metadataEntries = new Set(
+      Array.from({ length: 19_999 }, (_, i) => String(i)),
+    );
+    const context = { ...ctx(), metadataEntries };
+    const observe = (phase: string) => plan(context, { phase, input });
+    const prepared = await observe('prepare');
+    if (prepared.operation !== 'prepare') throw new Error();
+    metadataEntries.add('last-slot');
+    await expect(observe('prepare')).rejects.toMatchObject({ status: 503 });
+    await expect(run(context, input)).rejects.toMatchObject({ status: 503 });
+    expect(await observe('actual')).toMatchObject({
+      data: { actual: prepared.data.before },
+    });
+  },
+);
+
+it('counts metadata and retained ignored files in the workspace limit', async () => {
+  const tree = (count: number, entry: string) =>
+    execFileSync('git', ['mktree'], {
+      cwd: root,
+      encoding: 'utf8',
+      input: Array.from({ length: count }, (_, i) => `${entry}\tf${i}\n`).join(
+        '',
+      ),
+    }).trim();
+  const sub = tree(998, `100644 blob ${git('rev-parse', ':tracked')}`);
+  const target = tree(100, `040000 tree ${sub}`);
+  git('branch', 'topic', git('commit-tree', target, '-m', 'large'));
+  const input = {
+    operation: 'switchBranch' as const,
+    name: 'topic',
+    ...(await guard()),
+  };
+  writeFileSync(join(root, '.git/info/exclude'), 'ignored-*\n');
+  const metadata =
+    1 + readdirSync(join(root, '.git'), { recursive: true }).length;
+  const free = 100_000 - (1 + 100 + 100 * 998 + metadata);
+  expect(free).toBeGreaterThan(0);
+  for (let i = 0; i < free; i++) writeFileSync(join(root, `ignored-${i}`), '');
+  const prepare = () => plan(ctx(), { phase: 'prepare', input });
+  await expect(prepare()).resolves.toMatchObject({ operation: 'prepare' });
+  writeFileSync(join(root, 'ignored-extra'), '');
+  await expect(prepare()).rejects.toMatchObject({ status: 409 });
+  expect(git('branch', '--show-current')).toBe('main');
 });
 
 it('refuses a branch that would resolve an unlisted symbolic tag', async () => {
