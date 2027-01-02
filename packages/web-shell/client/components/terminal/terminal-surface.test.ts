@@ -18,6 +18,12 @@ class FakeResizeObserver {
   unobserve = vi.fn();
 }
 
+type FakeLinkHandler = {
+  activate: (event: MouseEvent, text: string, range?: unknown) => void;
+  hover?: (event: MouseEvent, text: string, range?: unknown) => void;
+  leave?: (event: MouseEvent, text: string, range?: unknown) => void;
+};
+
 describe('TerminalSurface font-scale synchronization', () => {
   let rootEl: HTMLDivElement;
   let container: HTMLDivElement;
@@ -26,7 +32,7 @@ describe('TerminalSurface font-scale synchronization', () => {
     options: {
       fontSize: number;
       theme?: unknown;
-      linkHandler?: { activate: (...args: never[]) => void } | null;
+      linkHandler?: FakeLinkHandler | null;
     };
     cols: number;
     rows: number;
@@ -91,7 +97,7 @@ describe('TerminalSurface font-scale synchronization', () => {
       options: {
         fontSize: number;
         theme?: unknown;
-        linkHandler?: { activate: (...args: never[]) => void } | null;
+        linkHandler?: FakeLinkHandler | null;
       };
       cols = 80;
       rows = 24;
@@ -100,7 +106,7 @@ describe('TerminalSurface font-scale synchronization', () => {
       constructor(opts: {
         fontSize: number;
         theme?: unknown;
-        linkHandler?: { activate: (...args: never[]) => void } | null;
+        linkHandler?: FakeLinkHandler | null;
       }) {
         this.options = { ...opts };
         createdTerminals.push(this);
@@ -209,12 +215,43 @@ describe('TerminalSurface font-scale synchronization', () => {
   it('disables OSC 8 navigation on initial and snapshot-restored terminals', () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null);
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const linkText = 'https://hidden.example/path';
+    const checkTooltip = (handler: FakeLinkHandler) => {
+      const tooltips = document.querySelectorAll<HTMLElement>(
+        '[data-terminal-link-preview]',
+      );
+      expect(tooltips).toHaveLength(1);
+      const tooltip = tooltips[0]!;
+      expect(tooltip.parentElement).toBe(document.body);
+      expect(tooltip.getAttribute('role')).toBe('tooltip');
+      expect(tooltip.getAttribute('aria-live')).toBe('polite');
+      expect(tooltip.hidden).toBe(true);
+      handler.activate(new MouseEvent('click'), linkText);
+      expect(tooltip.hidden).toBe(false);
+      expect(tooltip.textContent).toBe(linkText);
+      handler.leave?.(new MouseEvent('mouseleave'), linkText);
+      expect(tooltip.hidden).toBe(true);
+      handler.hover?.(
+        new MouseEvent('mousemove', { clientX: 99999, clientY: 99999 }),
+        linkText,
+      );
+      expect(tooltip.hidden).toBe(false);
+      expect(tooltip.textContent).toBe(linkText);
+      expect(parseFloat(tooltip.style.left)).toBeLessThanOrEqual(
+        window.innerWidth - 4,
+      );
+      expect(parseFloat(tooltip.style.top)).toBeLessThanOrEqual(
+        window.innerHeight - 4,
+      );
+      handler.leave?.(new MouseEvent('mouseleave'), linkText);
+      expect(tooltip.hidden).toBe(true);
+    };
     applyFontScaleToElement(rootEl, 'standard', 1);
     surface = createSurface({ deferWrites: true });
     expect(createdTerminals[0]!.options.linkHandler?.activate).toEqual(
       expect.any(Function),
     );
-    createdTerminals[0]!.options.linkHandler!.activate();
+    checkTooltip(createdTerminals[0]!.options.linkHandler!);
     const socket = currentSocket;
     surface.handleMessage(
       {
@@ -234,12 +271,48 @@ describe('TerminalSurface font-scale synchronization', () => {
     expect(createdTerminals[1]!.options.linkHandler?.activate).toEqual(
       expect.any(Function),
     );
-    createdTerminals[1]!.options.linkHandler!.activate();
+    for (const resume of pendingWriteCallbacks.splice(0)) resume();
+    checkTooltip(createdTerminals[1]!.options.linkHandler!);
     expect(open).not.toHaveBeenCalled();
     expect(confirm).not.toHaveBeenCalled();
     open.mockRestore();
     confirm.mockRestore();
-    for (const resume of pendingWriteCallbacks) resume();
+  });
+
+  it('removes link tooltips when a restore is aborted or the surface is disposed', () => {
+    applyFontScaleToElement(rootEl, 'standard', 1);
+    surface = createSurface({ deferWrites: true });
+    expect(
+      document.querySelectorAll('[data-terminal-link-preview]'),
+    ).toHaveLength(1);
+    const socket = currentSocket;
+    surface.handleMessage(
+      {
+        data: `${'\x00'}${JSON.stringify({
+          type: 'snapshot',
+          replay: true,
+          handlesPrimaryDa: false,
+        })}`,
+      } as MessageEvent,
+      socket,
+    );
+    surface.handleMessage(
+      { data: new TextEncoder().encode('screen').buffer } as MessageEvent,
+      socket,
+    );
+    expect(createdTerminals).toHaveLength(2);
+    expect(
+      document.querySelectorAll('[data-terminal-link-preview]'),
+    ).toHaveLength(2);
+    surface.abortRestore();
+    expect(
+      document.querySelectorAll('[data-terminal-link-preview]'),
+    ).toHaveLength(1);
+    surface.dispose();
+    surface = undefined;
+    expect(
+      document.querySelectorAll('[data-terminal-link-preview]'),
+    ).toHaveLength(0);
   });
 
   it('resizes a snapshot-restored successor terminal while it is still restoring', () => {

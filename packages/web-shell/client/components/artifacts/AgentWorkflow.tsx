@@ -4,12 +4,12 @@ import {
   CirclePauseIcon,
   CircleStopIcon,
   CircleXIcon,
-  LoaderCircleIcon,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { formatDuration } from '../messages/StatsMessage';
 import type { EnvironmentAgentTask } from '../panels/EnvironmentPanel';
+import { RunningRingIcon } from '../ui/running-ring';
 import { Skeleton } from '../ui/skeleton';
 import styles from './AgentWorkflow.module.css';
 
@@ -225,9 +225,7 @@ export function AgentWorkflow({
             <span className={styles.nodeMeta}>
               <span className={styles.status} data-status={task.status}>
                 {task.status === 'completed' && <CircleCheckIcon />}
-                {task.status === 'running' && (
-                  <LoaderCircleIcon className={styles.statusRunning} />
-                )}
+                {task.status === 'running' && <RunningRingIcon />}
                 {task.status === 'paused' && <CirclePauseIcon />}
                 {task.status === 'failed' && <CircleXIcon />}
                 {task.status === 'cancelled' && <CircleStopIcon />}

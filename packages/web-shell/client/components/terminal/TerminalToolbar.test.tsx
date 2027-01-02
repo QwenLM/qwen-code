@@ -14,9 +14,14 @@ import { TerminalToolbar } from './TerminalToolbar';
 
 vi.mock('../../i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 
+// Russian layout reports these characters for physical KeyC / KeyF.
+const NON_LATIN_C = 'с'; // U+0441
+const NON_LATIN_F = 'а'; // U+0430
+
 let root: Root;
 let host: HTMLDivElement;
 let selectionListener: (() => void) | undefined;
+let termHasSelection = true;
 const term = {
   element: document.createElement('div'),
   onSelectionChange: vi.fn((listener: () => void) => {
@@ -24,22 +29,28 @@ const term = {
     return { dispose: vi.fn() };
   }),
   getSelection: () => 'selected text',
-  hasSelection: vi.fn(() => false),
+  hasSelection: vi.fn(() => termHasSelection),
   modes: { applicationCursorKeysMode: false },
   input: vi.fn(),
   loadAddon: vi.fn(),
   paste: vi.fn(),
   clear: vi.fn(),
-  clearSelection: vi.fn(),
+  clearSelection: vi.fn(() => {
+    termHasSelection = false;
+  }),
   focus: vi.fn(),
 };
 const next = vi.fn();
 const previous = vi.fn();
+const searchInstances: Search[] = [];
 class Search {
   findNext = next;
   findPrevious = previous;
   clearDecorations = vi.fn();
   dispose = vi.fn();
+  constructor() {
+    searchInstances.push(this);
+  }
   onDidChangeResults(
     fn: (value: { resultIndex: number; resultCount: number }) => void,
   ) {
@@ -66,9 +77,8 @@ function render(status = 'connected', active = true, renderedTerm = term) {
   );
 }
 function select() {
-  term.hasSelection.mockReturnValue(true);
+  termHasSelection = true;
   act(() => selectionListener?.());
-  term.hasSelection.mockReturnValue(false);
 }
 function click(label: string) {
   act(() =>
@@ -93,7 +103,6 @@ function key(
     ...init,
     cancelable: true,
     bubbles: true,
-    ...init,
   });
   act(() => {
     (target ?? host.querySelector('input') ?? host).dispatchEvent(event);
@@ -107,10 +116,22 @@ function stagePaste(text: string) {
   });
   act(() => term.element.dispatchEvent(event));
 }
+function setQuery(value: string) {
+  const input = host.querySelector('input')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
 beforeEach(() => {
   mobile = false;
   vi.clearAllMocks();
   selectionListener = undefined;
+  termHasSelection = true;
+  searchInstances.length = 0;
   document.body.append(term.element);
   host = document.createElement('div');
   document.body.append(host);
@@ -139,6 +160,7 @@ function tap(label: string) {
 
 it('uses live cursor mode and explicit one-shot Ctrl without stealing selection', () => {
   touch();
+  termHasSelection = false;
   term.hasSelection.mockReturnValueOnce(true);
   tap('Esc');
   expect(term.focus).not.toHaveBeenCalled();
@@ -211,6 +233,7 @@ it('blocks native paste and clipboard reads during composition', () => {
   vi.stubGlobal('navigator', {
     clipboard: { readText, writeText: vi.fn() },
   });
+  render();
   act(() => {
     term.element.dispatchEvent(new CompositionEvent('compositionstart'));
   });
@@ -245,6 +268,7 @@ it('blocks clipboard paste while search is open and invalidates pending reads', 
   vi.stubGlobal('navigator', {
     clipboard: { readText, writeText: vi.fn() },
   });
+  render();
   click('paste');
   click('search');
   const search = host.querySelector('input')!;
@@ -353,6 +377,7 @@ it('keeps desktop paste available during a composition event', async () => {
   vi.stubGlobal('navigator', {
     clipboard: { readText, writeText: vi.fn() },
   });
+  render();
   act(() => {
     term.element.dispatchEvent(new CompositionEvent('compositionstart'));
   });
@@ -392,6 +417,7 @@ it('keeps desktop paste available while search is open', async () => {
   vi.stubGlobal('navigator', {
     clipboard: { readText, writeText: vi.fn() },
   });
+  render();
   await act(async () => click('paste'));
   expect(term.paste).toHaveBeenCalledWith('x');
   click('search');
@@ -429,6 +455,7 @@ it('keeps a visible multiline paste preview when IME composition starts', async 
       writeText: vi.fn(),
     },
   });
+  render();
   await act(async () => click('paste'));
   expect(host.querySelector('pre')?.textContent).toBe('a\nb');
   const confirm = () =>
@@ -595,6 +622,7 @@ it('keeps keyboard focus on Ctrl while opening and closing the letter picker', (
 
 it('wraps all 26 Ctrl letters in a grid and sends one-shot Ctrl+Z', () => {
   touch();
+  termHasSelection = false;
   tap('Ctrl');
   expect(host.querySelectorAll('[aria-label^="Ctrl+"]')).toHaveLength(26);
   const strip = host.querySelector('[aria-label="Ctrl+A"]')!.parentElement!;
@@ -617,6 +645,7 @@ it('shares the multiline paste preview and invalidates reads when IME starts', a
         .mockResolvedValue('a\nb'),
     },
   });
+  render();
   click('paste');
   act(() => {
     term.element.dispatchEvent(new CompositionEvent('compositionstart'));
@@ -664,15 +693,13 @@ it('keeps Ctrl+C for the PTY and routes search keys without typing into it', () 
     }),
   );
   expect(previous).toHaveBeenCalledOnce();
-  act(() => {
-    Object.getOwnPropertyDescriptor(
-      HTMLInputElement.prototype,
-      'value',
-    )!.set!.call(input, '[');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  const clearSelectionCallsBeforeInvalid =
+    term.clearSelection.mock.calls.length;
+  setQuery('[');
   expect(host.textContent).toContain('terminal.surface.invalid');
-  expect(term.clearSelection).toHaveBeenCalledOnce();
+  expect(term.clearSelection.mock.calls.length).toBe(
+    clearSelectionCallsBeforeInvalid + 1,
+  );
   key('Escape');
   expect(host.querySelector('input')).toBeNull();
   expect(term.focus).toHaveBeenCalled();
@@ -696,6 +723,7 @@ it('previews even a trailing newline, dismisses on disconnect and never replays 
   expect(host.querySelector('pre')).toBeNull();
   const read = Promise.withResolvers<string>();
   vi.stubGlobal('navigator', { clipboard: { readText: () => read.promise } });
+  render();
   click('paste');
   render('restoring');
   render();
@@ -838,11 +866,20 @@ it('leaves Cmd+V and editable-field copy native while copying from the terminal'
   writeText.mockClear();
   term.focus.mockClear();
   expect(key('c', false, false, { metaKey: true, code: 'KeyC' })).toBe(false);
-  expect(key('с', true, true, { code: 'KeyC' })).toBe(false);
+  expect(key(NON_LATIN_C, true, true, { code: 'KeyC' })).toBe(false);
   await act(async () => {});
   expect(writeText).not.toHaveBeenCalled();
   expect(term.focus).not.toHaveBeenCalled();
 
+  act(() =>
+    host
+      .querySelector<HTMLButtonElement>('button[aria-label="common.close"]')!
+      .click(),
+  );
+  expect(host.querySelector('input')).toBeNull();
+  termHasSelection = true;
+  writeText.mockClear();
+  term.focus.mockClear();
   const textarea = document.createElement('textarea');
   term.element.appendChild(textarea);
   try {
@@ -854,11 +891,164 @@ it('leaves Cmd+V and editable-field copy native while copying from the terminal'
     expect(term.focus).toHaveBeenCalled();
 
     writeText.mockClear();
-    expect(key('с', true, true, { code: 'KeyC' }, textarea)).toBe(true);
+    expect(key(NON_LATIN_C, true, true, { code: 'KeyC' }, textarea)).toBe(true);
     await act(async () => {});
     expect(writeText).toHaveBeenCalledWith('selected text');
   } finally {
     textarea.remove();
+  }
+});
+
+it('opens find via the physical KeyF fallback on non-Latin layouts', () => {
+  expect(host.querySelector('input')).toBeNull();
+  expect(key(NON_LATIN_F, true, true, { code: 'KeyF' })).toBe(true);
+  expect(host.querySelector('input')).not.toBeNull();
+});
+
+it('leaves DOM selections outside the terminal to native copy', async () => {
+  const writeText = vi.fn(async () => {});
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  stagePaste('echo hello\r');
+  const pre = host.querySelector('pre')!;
+  const range = document.createRange();
+  range.selectNodeContents(pre);
+  const selection = window.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  try {
+    expect(key('c', false, false, { metaKey: true, code: 'KeyC' }, pre)).toBe(
+      false,
+    );
+    await act(async () => {});
+    expect(writeText).not.toHaveBeenCalled();
+
+    selection.removeAllRanges();
+    termHasSelection = false;
+    expect(key('c', false, false, { metaKey: true, code: 'KeyC' }, host)).toBe(
+      false,
+    );
+    await act(async () => {});
+    expect(writeText).not.toHaveBeenCalled();
+  } finally {
+    selection.removeAllRanges();
+  }
+});
+
+it('pastes single-line text directly and blocks it while a preview is staged', () => {
+  stagePaste('echo single');
+  expect(term.paste).toHaveBeenCalledExactlyOnceWith('echo single');
+  expect(term.focus).toHaveBeenCalled();
+
+  term.paste.mockClear();
+  term.focus.mockClear();
+  stagePaste('echo staged\nnext');
+  expect(host.querySelector('pre')?.textContent).toBe('echo staged\nnext');
+  stagePaste('echo blocked');
+  expect(term.paste).not.toHaveBeenCalled();
+  expect(host.querySelector('pre')?.textContent).toBe('echo staged\nnext');
+});
+
+it('strips control bytes and bracketed-paste markers before pasting', () => {
+  stagePaste('echo\u0003 ok\u001b[201~');
+  expect(term.paste).toHaveBeenCalledExactlyOnceWith('echo ok');
+
+  term.paste.mockClear();
+  stagePaste('line1\nline2\u001b[200~');
+  expect(host.querySelector('pre')?.textContent).toBe('line1\nline2');
+  act(() =>
+    host
+      .querySelector<HTMLButtonElement>('[role="group"] button:last-child')!
+      .click(),
+  );
+  expect(term.paste).toHaveBeenCalledExactlyOnceWith('line1\nline2');
+});
+
+it('disables paste when clipboard reads are unavailable and keeps copy usable', () => {
+  vi.stubGlobal('navigator', {});
+  render();
+  const paste = host.querySelector<HTMLButtonElement>(
+    'button[aria-label="terminal.surface.paste"]',
+  )!;
+  const copyPath = host.querySelector<HTMLButtonElement>(
+    'button[aria-label^="terminal.surface.copyPath:"]',
+  )!;
+  expect(paste.disabled).toBe(true);
+  expect(copyPath.disabled).toBe(false);
+});
+
+it('reports clipboard read and write failures', async () => {
+  const readText = vi.fn(async () => {
+    throw new Error('denied');
+  });
+  vi.stubGlobal('navigator', { clipboard: { readText } });
+  render();
+  click('paste');
+  await act(async () => {});
+  expect(host.textContent).toContain('terminal.surface.clipboard');
+  expect(term.paste).not.toHaveBeenCalled();
+
+  const writeText = vi.fn(async () => {
+    throw new Error('denied');
+  });
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  render();
+  await act(async () => {
+    host
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label^="terminal.surface.copyPath:"]',
+      )!
+      .click();
+  });
+  expect(host.textContent).toContain('terminal.surface.clipboard');
+});
+
+it('clears search decorations and selection on empty query and disposes the addon on close', () => {
+  key('F', true, true);
+  const instance = searchInstances.at(-1)!;
+  expect(instance).toBeDefined();
+  select();
+  setQuery('needle');
+  termHasSelection = true;
+  instance.clearDecorations.mockClear();
+  term.clearSelection.mockClear();
+  setQuery('');
+  expect(term.clearSelection).toHaveBeenCalledOnce();
+  expect(term.hasSelection()).toBe(false);
+  expect(instance.clearDecorations).toHaveBeenCalledTimes(2);
+  act(() =>
+    host
+      .querySelector<HTMLButtonElement>('button[aria-label="common.close"]')!
+      .click(),
+  );
+  expect(host.querySelector('input')).toBeNull();
+  expect(instance.dispose).toHaveBeenCalledOnce();
+});
+
+it('keeps focus in an open find row when copying', async () => {
+  const textarea = document.createElement('textarea');
+  term.element.appendChild(textarea);
+  term.focus.mockImplementation(() => textarea.focus());
+  const writeText = vi.fn(async () => {});
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  try {
+    click('search');
+    const find = host.querySelector('input')!;
+    expect(document.activeElement).toBe(find);
+    termHasSelection = true;
+    select();
+    term.focus.mockClear();
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="terminal.surface.copy"]',
+        )!
+        .click();
+    });
+    expect(document.activeElement).toBe(find);
+    expect(term.focus).not.toHaveBeenCalled();
+  } finally {
+    textarea.remove();
+    term.focus.mockReset();
   }
 });
 

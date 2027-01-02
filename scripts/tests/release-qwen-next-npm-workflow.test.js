@@ -43,7 +43,7 @@ describe('release-qwen-next-npm workflow', () => {
     expect(inputs.version).toMatchObject({
       type: 'string',
       required: true,
-      default: '1.0.0-beta.1',
+      default: 'auto',
     });
     expect(inputs.npm_tag).toMatchObject({
       type: 'choice',
@@ -101,6 +101,10 @@ describe('release-qwen-next-npm workflow', () => {
   it('builds the dual-engine bundle, packs @qwen-code/qwen-code, guards prerelease tags, and smoke-tests both engines', () => {
     const buildJob = getWorkflowJob(rawWorkflow, 'build');
     const validateStep = getWorkflowStep(buildJob, 'Validate release inputs');
+    expect(validateStep).toContain('[[ "${INPUT_VERSION}" == \'auto\' ]]');
+    expect(validateStep).toContain(
+      'https://registry.npmjs.org/@qwen-code%2fqwen-code',
+    );
     expect(validateStep).toContain(
       '^[0-9]+\\.[0-9]+\\.[0-9]+-(beta|next|rc)\\.(0|[1-9][0-9]*)$',
     );

@@ -20,6 +20,8 @@ const workflow = parse(
 );
 const triageJob = workflow.jobs.triage;
 const triageStep = triageJob.steps.find((step) => step.id === 'triage');
+const verifyJob = workflow.jobs.verify;
+const verifyRunStep = verifyJob.steps.find((step) => step.id === 'run');
 
 describe('qwen-triage dual-engine 1.x canary', () => {
   it('pins the dual-engine 1.x canary CLI and forwards QWEN_ENGINE through env -i', () => {
@@ -45,6 +47,42 @@ describe('qwen-triage dual-engine 1.x canary', () => {
     expect(
       triageStep.run.includes('"QWEN_ENGINE=${QWEN_ENGINE:-next}"'),
       'triage env -i list must forward QWEN_ENGINE into the agent process',
+    ).toBe(true);
+  });
+
+  it('pins the dual-engine 1.x canary CLI for verify and forwards QWEN_ENGINE through env -i', () => {
+    const installStep = verifyJob.steps.find(
+      (step) => step.id === 'install_tools',
+    );
+    expect(
+      installStep,
+      'verify job must keep install_tools step',
+    ).toBeDefined();
+    expect(
+      String(installStep.env?.QWEN_CLI_VERSION),
+      'verify canary must pin an exact 1.x prerelease version, not a dist-tag',
+    ).toMatch(/^1\.\d+\.\d+-(?:beta|next|rc)\.\d+$/);
+    expect(installStep.env?.REPO_ENGINE).toBe(
+      "${{ vars.QWEN_VERIFY_ENGINE || 'next' }}",
+    );
+    expect(
+      installStep.run.includes(
+        'timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org "@qwen-code/qwen-code@${QWEN_CLI_VERSION}"',
+      ),
+      'verify CLI install must stay bounded and pinned to QWEN_CLI_VERSION',
+    ).toBe(true);
+    expect(
+      installStep.run.includes(
+        'if [[ "${qwen_engine}" != \'next\' && "${qwen_engine}" != \'legacy\' ]]; then',
+      ),
+      'verify install step must reject invalid QWEN_VERIFY_ENGINE values',
+    ).toBe(true);
+    expect(verifyRunStep.env?.QWEN_ENGINE).toBe(
+      '${{ steps.install_tools.outputs.qwen_engine }}',
+    );
+    expect(
+      verifyRunStep.run.includes('"QWEN_ENGINE=${QWEN_ENGINE:-next}"'),
+      'verify env -i list must forward QWEN_ENGINE into the agent process',
     ).toBe(true);
   });
 });

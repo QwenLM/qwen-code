@@ -438,6 +438,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/utils/selectionClipboard.transcript-stub.ts',
     ],
     [
+      './client/components/messages/WorkflowRecoveryAction.tsx',
+      './client/components/messages/WorkflowRecoveryAction.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/workflow-agent-details.ts',
       './client/components/messages/workflow-agent-details.transcript-stub.ts',
     ],
@@ -468,6 +472,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/artifacts/workspace-artifact-library-messages.ts',
       './client/components/artifacts/workspace-artifact-library-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/artifacts/artifact-list-messages.ts',
+      './client/components/artifacts/artifact-list-messages.transcript-stub.ts',
     ],
     [
       './client/components/workspace-tool-scope-messages.ts',
@@ -592,6 +600,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/managed/local-workspace-managed-import-messages.ts',
       './client/components/managed/local-workspace-managed-import-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/managed/managed-session-import-messages.ts',
+      './client/components/managed/managed-session-import-messages.transcript-stub.ts',
     ],
     [
       './client/components/dialogs/workspace-prs-s2-messages.ts',

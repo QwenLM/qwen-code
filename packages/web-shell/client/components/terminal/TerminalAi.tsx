@@ -14,15 +14,9 @@ import {
 import type { Terminal } from '@xterm/xterm';
 import { useI18n } from '../../i18n';
 import { terminalAi } from '../../i18n/terminal-ai';
-import { TerminalLinks, type TerminalLinkActions } from './TerminalLinks';
-import { useCopiedFlash } from '../../hooks/useCopiedFlash';
-import {
-  warnClipboardWriteFailure,
-  writeClipboardText,
-} from '../../utils/clipboard';
+import type { ShellKind } from '../../hooks/shell-path-escape';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
 import type { ArtifactPanelTab } from '../artifacts/ArtifactPanel';
-import { isCommandPrefix } from '../composer/shell-mode-input';
 import type { TableComposer } from '../table-selection/TableSelectionAction';
 import { Button } from '../ui/button';
 import {
@@ -51,6 +45,21 @@ export interface TerminalBridge {
 
 export function isSafeTerminalCommand(text: string): boolean {
   return !!text.trim() && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text);
+}
+
+const SHELL_PROMPT_PATTERNS: Record<ShellKind | 'fish', RegExp> = {
+  bash: /^(?:\[[^\]\r\n]+\][#$%]|[^\s@]+@[^\s:]+(?::[^\s]*)?[#$%]|[$%])(?:[ \t]+|$)/,
+  fish: /^(?:[^\s@]+@[^\s]+[ \t]+[^\s>]+[>#]|\[[^\]\r\n]+\][#$%]|[^\s@]+@[^\s:]+(?::[^\s]*)?[#$%]|[$%])(?:[ \t]+|$)/,
+  powershell:
+    /^PS(?:[ \t](?:[A-Za-z]:|\\\\|~|\/)(?:[^\s.>|&;"'\r\n])*)?>[ \t]*/,
+  cmd: /^[A-Za-z]:(?:[^\s.>|&;"'\r\n])+>(?:[ \t]+|$|(?=\S+[ \t]+))/,
+};
+
+export function normalizeTerminalCommand(
+  text: string,
+  shell: ShellKind | 'fish',
+): string {
+  return text.trim().replace(SHELL_PROMPT_PATTERNS[shell], '');
 }
 
 export function terminalAiComposer(
@@ -253,6 +262,7 @@ export function TerminalPreview({
         }
       }}
       onKeyDown={(event) => {
+        if (event.key === 'Tab') return;
         event.stopPropagation();
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
           event.preventDefault();
@@ -291,181 +301,6 @@ export function TerminalPreview({
           {t('common.cancel')}
         </Button>
       </div>
-    </section>
-  );
-}
-
-export function TerminalSelection({
-  term,
-  composer,
-  links,
-}: {
-  term: Terminal;
-  composer?: TableComposer;
-  links?: TerminalLinkActions;
-}) {
-  const { language, t } = useI18n();
-  const m = terminalAi[language];
-  const [selection, setSelection] = useState('');
-  const [blocked, setBlocked] = useState<
-    'draft' | 'prefix' | 'unavailable' | undefined
-  >(undefined);
-  const [copied, flash] = useCopiedFlash();
-  const sectionRef = useRef<HTMLElement>(null);
-  const copyButtonRef = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => {
-    let hadSelection = false;
-    const update = () => {
-      const next = term.getSelection();
-      const cleared = hadSelection && !next && !term.hasSelection();
-      hadSelection = !!next;
-      if (!next && sectionRef.current?.contains(document.activeElement))
-        term.focus();
-      // xterm's clearSelection leaves its last reported coordinates cached.
-      if (cleared) term.select(0, 0, 0);
-      setSelection(next);
-      setBlocked(undefined);
-    };
-    update();
-    const listener = term.onSelectionChange(update);
-    const terminalElement = term.element;
-    const focusActions = (event: KeyboardEvent) => {
-      const copy = copyButtonRef.current;
-      if (
-        !copy ||
-        event.target !== term.textarea ||
-        event.defaultPrevented ||
-        event.key !== 'Tab' ||
-        event.shiftKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.altKey ||
-        event.isComposing
-      ) {
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      copy.focus();
-    };
-    // Capture Tab before xterm can send it to the shell.
-    terminalElement?.addEventListener('keydown', focusActions, true);
-    return () => {
-      listener.dispose();
-      terminalElement?.removeEventListener('keydown', focusActions, true);
-    };
-  }, [term]);
-  if (!selection) return null;
-  const excerpt = selection.slice(0, 4096).replace(/[\uD800-\uDBFF]$/u, '');
-  function add(ask: boolean) {
-    if (!composer) return;
-    const editor = composer.editor.current;
-    if (editor?.isShellMode()) {
-      setBlocked('draft');
-      return;
-    }
-    if (!composer.enabled || !composer.isCurrent() || !editor?.insertText) {
-      setBlocked('unavailable');
-      return;
-    }
-    const original = editor.getText();
-    if (isCommandPrefix(original)) {
-      setBlocked('prefix');
-      return;
-    }
-    setBlocked(undefined);
-    const prefix = original ? '\n' : '';
-    const quote = excerpt
-      .split(/\r\n?|\n/)
-      .map((line) => `> ${line}`)
-      .join('\n');
-    editor.insertText(
-      prefix + (ask ? m['terminal.ai.prompt'] + '\n' : '') + quote + '\n',
-      { position: 'end', suppressSessionSuggestion: true },
-    );
-    term.clearSelection();
-    const focus = () => {
-      if (composer.isCurrent() && composer.editor.current === editor)
-        editor.focus();
-    };
-    if (composer.reveal) {
-      composer.reveal(focus);
-      requestAnimationFrame(focus);
-    } else focus();
-  }
-  // Resizing xterm to make room for actions clears its selection.
-  const end = term.getSelectionPosition()?.end.y;
-  const above =
-    end !== undefined && end - term.buffer.active.viewportY >= term.rows / 2;
-  const blockedMessage =
-    blocked === 'prefix'
-      ? m['terminal.ai.blockedPrefix']
-      : blocked === 'draft'
-        ? m['terminal.ai.blocked']
-        : blocked === 'unavailable'
-          ? m['terminal.ai.blockedUnavailable']
-          : undefined;
-  return (
-    <section
-      ref={sectionRef}
-      aria-label={
-        composer ? m['terminal.ai.warning'] : t('artifact.selectionMenuLabel')
-      }
-      className={`absolute inset-x-2 z-10 max-h-[40%] overflow-auto rounded border bg-background p-2 text-xs text-foreground shadow-md ${above ? 'top-2' : 'bottom-2'}`}
-      onKeyDown={(event) => {
-        event.stopPropagation();
-        if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
-          event.preventDefault();
-          term.clearSelection();
-          setSelection('');
-          setBlocked(undefined);
-          term.focus();
-        }
-      }}
-    >
-      <pre dir="ltr" className="whitespace-pre-wrap break-all">
-        {excerpt}
-      </pre>
-      {composer && (
-        <p>
-          {m['terminal.ai.warning']}{' '}
-          {selection.length > excerpt.length && m['terminal.ai.clip']}
-        </p>
-      )}
-      <div className="flex flex-wrap gap-1">
-        <Button
-          ref={copyButtonRef}
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() =>
-            void writeClipboardText(selection)
-              .then(() => flash())
-              .catch(warnClipboardWriteFailure)
-          }
-        >
-          {t(copied ? 'code.copied' : 'code.copy')}
-        </Button>
-        {composer && (
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => add(false)}
-            >
-              {m['terminal.ai.add']}
-            </Button>
-            <Button type="button" size="sm" onClick={() => add(true)}>
-              {m['terminal.ai.ask']}
-            </Button>
-          </>
-        )}
-        {links && (
-          <TerminalLinks selection={selection} term={term} links={links} />
-        )}
-      </div>
-      {composer && blockedMessage && <p role="alert">{blockedMessage}</p>}
     </section>
   );
 }

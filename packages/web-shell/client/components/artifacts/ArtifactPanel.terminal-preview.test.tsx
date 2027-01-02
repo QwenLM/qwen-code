@@ -177,14 +177,24 @@ describe('ArtifactPanel located file previews', () => {
   it('positions a located source preview at its line and column', async () => {
     const content = 'line one\nline two\nline three';
     previewFile(content);
+    const scrollIntoView = vi.spyOn(EditorView, 'scrollIntoView');
     await renderPanel(
       [fileTab('src/a.ts', { line: 2, column: 4 })],
       'file:src/a.ts',
     );
     const view = editorView();
-    expect(view.state.selection.main.anchor).toBe(
-      view.state.doc.line(2).from + 3,
-    );
+    const anchor = view.state.doc.line(2).from + 3;
+    expect(view.state.selection.main.anchor).toBe(anchor);
+    expect(scrollIntoView).toHaveBeenCalledWith(anchor, { y: 'center' });
+    scrollIntoView.mockRestore();
+  });
+
+  it('positions a line-only location at column 1', async () => {
+    const content = 'line one\nline two\nline three';
+    previewFile(content);
+    await renderPanel([fileTab('src/a.ts', { line: 2 })], 'file:src/a.ts');
+    const view = editorView();
+    expect(view.state.selection.main.anchor).toBe(view.state.doc.line(2).from);
   });
 
   it('clamps a column past the end of its line', async () => {

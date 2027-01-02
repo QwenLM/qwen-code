@@ -24,9 +24,11 @@ import {
   isDocxFile,
   isPdfArtifact,
   isSessionNotFoundArtifactError,
+  isSamePath,
   normalizePath,
   readDaemonHttpErrorInfo,
   readWorkspaceFileAsBlob,
+  stripWorkspacePath,
   createProviderArtifactDownloader,
 } from './artifactUtils';
 import type {
@@ -334,6 +336,75 @@ describe('artifactUtils', () => {
       '/workspace/app/src/main.ts',
     );
     expect(normalizePath('../outside/file.ts')).toBe('../outside/file.ts');
+  });
+
+  it('strips Windows workspace roots case-insensitively and keeps remainder case', () => {
+    expect(stripWorkspacePath('C:\\PROJECT\\SRC\\a.ts', 'c:\\project')).toBe(
+      'SRC/a.ts',
+    );
+    expect(
+      stripWorkspacePath(
+        '\\\\SERVER\\Share\\Repo\\SRC\\a.ts',
+        '\\\\server\\share\\repo',
+      ),
+    ).toBe('SRC/a.ts');
+    expect(
+      isSamePath(
+        'C:\\PROJECT\\SRC\\a.ts',
+        'C:\\project\\src\\a.ts',
+        'c:\\project',
+      ),
+    ).toBe(true);
+  });
+
+  it('preserves POSIX literal backslashes in workspace path helpers', () => {
+    expect(stripWorkspacePath('/project/src/foo\\bar.ts', '/project')).toBe(
+      'src/foo\\bar.ts',
+    );
+    expect(
+      isSamePath(
+        '/project/src/foo\\bar.ts',
+        '/project/src/foo/bar.ts',
+        '/project',
+      ),
+    ).toBe(false);
+    expect(
+      isSamePath(
+        '/project/src/foo\\bar.ts',
+        '/project/src/foo\\bar.ts',
+        '/project',
+      ),
+    ).toBe(true);
+  });
+
+  it('does not strip single-slash absolute paths against a UNC root', () => {
+    expect(
+      stripWorkspacePath('/server/share/repo/A.ts', '\\\\server\\share\\repo'),
+    ).toBe('/server/share/repo/A.ts');
+    expect(
+      isSamePath(
+        '/server/share/repo/A.ts',
+        '\\\\server\\share\\repo\\a.ts',
+        '\\\\server\\share\\repo',
+      ),
+    ).toBe(false);
+  });
+
+  it('does not conflate a workspace root with a same-named child', () => {
+    expect(
+      isSamePath(
+        '/workspace/project',
+        '/workspace/project',
+        '/workspace/project',
+      ),
+    ).toBe(true);
+    expect(
+      isSamePath(
+        '/workspace/project/project',
+        '/workspace/project',
+        '/workspace/project',
+      ),
+    ).toBe(false);
   });
 
   it('prefers the artifact type from metadata', () => {

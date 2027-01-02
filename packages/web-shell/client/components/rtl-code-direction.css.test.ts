@@ -57,7 +57,7 @@ const LTR_MACHINE_RENDERS: Array<[string, string, string, number]> = [
   ['./StandaloneAuth.tsx', 'CardDescription', 'font-mono', 1],
   ['./StandaloneAuth.tsx', 'Input', 'id="daemon-address"', 1],
   ['./StandaloneAuth.tsx', 'Input', 'id="daemon-bearer-token"', 1],
-  ['./terminal/TerminalAi.tsx', 'pre', 'whitespace-pre-wrap', 1],
+  ['./terminal/TerminalSelection.tsx', 'pre', 'whitespace-pre-wrap', 1],
   ['./terminal/TerminalAi.tsx', 'textarea', 'font-mono', 1],
 ];
 

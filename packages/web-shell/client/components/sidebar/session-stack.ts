@@ -8,6 +8,7 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import { canonicalSessionPrUrl } from '../../utils/pr-command';
 
 function isPrShape(value: unknown): value is DaemonSessionPrInfo {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -26,15 +27,32 @@ export function isDelivery(pr: DaemonSessionPrInfo): boolean {
   return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
 }
 
+export function stackDeliveriesNewestFirst(
+  prs: readonly DaemonSessionPrInfo[] | undefined,
+): DaemonSessionPrInfo[] {
+  if (!Array.isArray(prs)) return [];
+  const seen = new Set<string>();
+  const deliveries: DaemonSessionPrInfo[] = [];
+  for (let i = prs.length - 1; i >= 0; i -= 1) {
+    const pr = prs[i];
+    if (!isDelivery(pr)) continue;
+    // PR subpages share one snapshot; unrecognized URLs must stay distinct.
+    const repo = prRepoKey(pr);
+    const key = repo
+      ? `${pr.number}:repo:${repo}`
+      : `${pr.number}:url:${canonicalSessionPrUrl(pr.url)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deliveries.push(pr);
+  }
+  return deliveries;
+}
+
 export function selectStackMemberDeliveryPr(
   prs: readonly DaemonSessionPrInfo[] | undefined,
 ): DaemonSessionPrInfo | undefined {
-  if (!Array.isArray(prs)) return undefined;
-  for (let i = prs.length - 1; i >= 0; i -= 1) {
-    const pr = prs[i];
-    if (pr && isDelivery(pr)) return pr;
-  }
-  return undefined;
+  const deliveries = stackDeliveriesNewestFirst(prs);
+  return deliveries.find(isActivePrState) ?? deliveries[0];
 }
 
 function isSessionRow(value: unknown): value is DaemonSessionSummary {
@@ -227,10 +245,30 @@ const RELATION_PRIORITY: Record<SessionStackRelationSource, number> = {
 const TRUNK_BRANCH_NAMES = new Set([
   'main',
   'master',
+  'develop',
+  'development',
+  'trunk',
+  'staging',
+  'stable',
   'HEAD',
   'origin/main',
   'origin/master',
+  'origin/develop',
+  'origin/development',
+  'origin/trunk',
+  'origin/staging',
+  'origin/stable',
 ]);
+
+/** True when `value` names the repository trunk rather than a stack branch. */
+export function isStackTrunkBranch(value: string | undefined): boolean {
+  const trimmed = value?.trim();
+  if (!trimmed) return false;
+  return (
+    TRUNK_BRANCH_NAMES.has(trimmed) ||
+    TRUNK_BRANCH_NAMES.has(shortBranchName(trimmed))
+  );
+}
 
 export interface SessionStackInfo {
   /** Sessions this one builds on, strongest evidence first. */
@@ -256,13 +294,17 @@ interface StackEdge {
 export function stackDeliveryUrl({ url, number }: DaemonSessionPrInfo): string {
   if (typeof url !== 'string') return '';
   const match =
-    /^(https?:\/\/[^/?#@\s]+\/[\w.-]+\/[\w.-]+)\/pull\/([1-9]\d{0,9})([/?#].*)?$/i.exec(
+    /^(https?:\/\/[^/?#@\s]+\/[\w.-]+\/[\w.-]+)\/pull\/([1-9]\d{0,9})([./?#].*)?$/i.exec(
       url.trim(),
     );
   if (!match || Number(match[2]) !== number) return url;
   const parent = `${match[1]}/pull/${number}`;
   const suffix = match[3] ?? '';
-  return /^\/checks\/?(?:[?#]|$)/i.test(suffix) ? parent : parent + suffix;
+  if (/^(?:\/checks|\.(?:diff|patch))\/*(?:[?#]|$)/i.test(suffix))
+    return parent;
+  return (
+    parent + suffix.replace(/^(\/(?:files|commits))?\/{2,}(?=[?#]|$)/i, '$1')
+  );
 }
 
 /** `host/owner/repo` of a PR url, shared by stack derivation and lifecycle matching. */
@@ -407,6 +449,17 @@ function hasConflictingDeliverySnapshots(
     if (hasConflictingStackSnapshots(list)) return true;
   }
   return false;
+}
+
+/**
+ * True when the session declares dependency metadata (including an explicit
+ * cleared declaration carrying only `dependsOnPrsUpdatedAt`) or conflicting
+ * delivery snapshots, so branch-name inference must not invent a stack edge.
+ */
+export function stackBranchInferenceSuppressed(
+  session: DaemonSessionSummary,
+): boolean {
+  return explicitDeclarationPlan(session).suppressBranch;
 }
 
 function explicitDeclarationPlan(session: DaemonSessionSummary): {

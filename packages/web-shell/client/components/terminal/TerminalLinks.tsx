@@ -8,11 +8,10 @@ import type { Terminal } from '@xterm/xterm';
 import type { DaemonCapabilities } from '@qwen-code/sdk/daemon';
 import type { DaemonFileScope } from '../artifacts/daemon-workspace-files';
 import { resolveArtifactWorkspaceOwner } from '../artifacts/artifact-workspace-target';
-import { isLocalDaemon } from '../../config/daemon';
+import { isLocalDaemon, isLoopbackHostname } from '../../config/daemon';
 import { useI18n } from '../../i18n';
 import { isDesktopShell } from '../../utils/externalOpen';
 import { workspaceRelativeChangePath } from '../artifacts/workspace-file-changes';
-import { isLoopbackPreviewUrl } from '../preview/preview-bridge';
 import {
   isLoopbackPreviewHost,
   parseWebPreviewUrl,
@@ -111,7 +110,7 @@ function target(
       if (
         remote ||
         !(isDesktopShell() || isLocalDaemon()) ||
-        !isLoopbackPreviewUrl(new URL(baseUrl, window.location.href))
+        !isLoopbackHostname(new URL(baseUrl, window.location.href).hostname)
       )
         return;
     }

@@ -474,20 +474,48 @@ export function normalizePosixPath(value: string): string {
   return isAbsolute ? `/${path}` : path;
 }
 
+function workspaceUsesWindowsPaths(workspaceCwd: string | undefined) {
+  return (
+    workspaceCwd !== undefined &&
+    workspaceCwd !== '' &&
+    !/^\/(?!\/)/.test(workspaceCwd)
+  );
+}
+
 export function stripWorkspacePath(
   path: string,
   workspaceCwd?: string,
 ): string {
-  const normalizedPath = normalizePath(path);
-  const normalizedCwd = normalizePath(workspaceCwd);
+  const windows = workspaceUsesWindowsPaths(workspaceCwd);
+  const normalizeInput =
+    workspaceCwd && !windows ? normalizePosixPath : normalizePath;
+  const normalizedPath = normalizeInput(path);
+  const normalizedCwd = workspaceCwd ? normalizeInput(workspaceCwd) : '';
   if (!normalizedCwd) return normalizedPath;
-  if (normalizedPath === normalizedCwd) {
+  const rootIsUnc =
+    workspaceCwd?.startsWith('\\\\') || workspaceCwd?.startsWith('//');
+  const pathIsUnc = path.startsWith('\\\\') || path.startsWith('//');
+  if (rootIsUnc && !pathIsUnc) return normalizedPath;
+  const samePath = windows
+    ? normalizedPath.toLowerCase() === normalizedCwd.toLowerCase()
+    : normalizedPath === normalizedCwd;
+  if (samePath) {
     return normalizedPath.split('/').pop() ?? normalizedPath;
   }
   const prefix = `${normalizedCwd}/`;
-  return normalizedPath.startsWith(prefix)
-    ? normalizedPath.slice(prefix.length)
-    : normalizedPath;
+  const contained = windows
+    ? normalizedPath.slice(0, prefix.length).toLowerCase() ===
+      prefix.toLowerCase()
+    : normalizedPath.startsWith(prefix);
+  return contained ? normalizedPath.slice(prefix.length) : normalizedPath;
+}
+
+function isSameNormalizedPath(
+  left: string,
+  right: string,
+  windows: boolean,
+): boolean {
+  return windows ? left.toLowerCase() === right.toLowerCase() : left === right;
 }
 
 export function isSamePath(
@@ -495,9 +523,26 @@ export function isSamePath(
   right: string | undefined,
   workspaceCwd?: string,
 ): boolean {
+  const windows = workspaceUsesWindowsPaths(workspaceCwd);
+  if (workspaceCwd) {
+    const normalizeInput = windows ? normalizePath : normalizePosixPath;
+    const normalizedCwd = normalizeInput(workspaceCwd);
+    const leftRoot = isSameNormalizedPath(
+      normalizeInput(left ?? ''),
+      normalizedCwd,
+      windows,
+    );
+    const rightRoot = isSameNormalizedPath(
+      normalizeInput(right ?? ''),
+      normalizedCwd,
+      windows,
+    );
+    if (leftRoot !== rightRoot) return false;
+  }
   const normalizedLeft = stripWorkspacePath(left ?? '', workspaceCwd);
   const normalizedRight = stripWorkspacePath(right ?? '', workspaceCwd);
-  return Boolean(normalizedLeft) && normalizedLeft === normalizedRight;
+  if (!normalizedLeft) return false;
+  return isSameNormalizedPath(normalizedLeft, normalizedRight, windows);
 }
 
 const ARTIFACT_PREVIEW_CSP =
@@ -918,7 +963,11 @@ export async function runArtifactLibrarySessionJump(
 }
 
 export function fileExtensionLabel(value: string): string {
-  const name = normalizePath(value).split('/').filter(Boolean).at(-1) ?? value;
+  const normalized = /^[a-zA-Z]:[\\/]|^\\\\|^\/\//.test(value)
+    ? normalizePath(value)
+    : value;
+  const name =
+    normalized.replace(/\/+$/, '').split('/').filter(Boolean).at(-1) ?? value;
   const extension = name.includes('.')
     ? name.split('.').pop()?.toLowerCase()
     : '';

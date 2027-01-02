@@ -10,7 +10,17 @@ import {
   SidebarActionSheet,
   type SidebarSheetAction,
 } from '../../sidebar-core/SidebarActionSheet';
-import { ManagedSheetContext } from './ManagedStandaloneSidebar';
+import { StandaloneContext } from '../../config/standalone';
+import { useWebShellNavigation } from '../../navigation';
+import { useWebShellPortalRoot } from '../../portalRoot';
+import { writeClipboardText } from '../../utils/clipboard';
+import { hasManagedAppMarker } from '../../utils/managed-app-marker';
+import { requestToast } from '../ToastHost';
+import {
+  ManagedGatewayContext,
+  ManagedSheetContext,
+} from './ManagedStandaloneSidebar';
+import { buildManagedSessionLink } from './managed-session-storage';
 import { useManagedGitMenu } from './use-managed-git-menu';
 import { useI18n } from '../../i18n';
 import { SessionMenuTrigger } from '../../sidebar-core/SessionActions';
@@ -118,8 +128,33 @@ export function ManagedSessionActions({
   const { t } = useI18n();
   const actions = lifecycle ? managedSessionActions(session) : [];
   const sheet = useContext(ManagedSheetContext);
+  const gateway = useContext(ManagedGatewayContext);
+  const standalone = useContext(StandaloneContext);
+  const basePath = useWebShellNavigation()?.basePath;
+  const toastScope = useWebShellPortalRoot();
+  const link =
+    sidebar &&
+    typeof window !== 'undefined' &&
+    (gateway || (standalone && basePath !== undefined && hasManagedAppMarker()))
+      ? buildManagedSessionLink(window.location, session.sessionId, basePath)
+      : undefined;
+  const copyLink = link
+    ? () => {
+        void writeClipboardText(link).then(
+          () =>
+            requestToast('success', t('sidebar.sessionLinkCopied'), toastScope),
+          () =>
+            requestToast(
+              'error',
+              t('sidebar.sessionLinkCopyFailed'),
+              toastScope,
+            ),
+        );
+      }
+    : undefined;
   const hasSessionItems = Boolean(
     actions.length ||
+      copyLink ||
       onExport ||
       state ||
       onRename ||
@@ -157,6 +192,13 @@ export function ManagedSessionActions({
       : undefined;
   if (sheet) {
     const items: SidebarSheetAction[] = [];
+    if (copyLink)
+      items.push({
+        id: 'copyLink',
+        icon: null,
+        label: t('sidebar.copySessionLink'),
+        onSelect: copyLink,
+      });
     if (onRename)
       items.push({
         id: 'rename',
@@ -304,6 +346,11 @@ export function ManagedSessionActions({
         className={onExport ? 'w-72 max-w-[calc(100vw-1rem)]' : undefined}
         {...(hasDialogHandoff && menuHandoff.menuProps)}
       >
+        {copyLink && (
+          <DropdownMenuItem onSelect={copyLink}>
+            {t('sidebar.copySessionLink')}
+          </DropdownMenuItem>
+        )}
         {onRename && (
           <DropdownMenuItem
             disabled={disabled}

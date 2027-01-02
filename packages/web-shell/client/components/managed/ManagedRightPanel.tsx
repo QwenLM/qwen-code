@@ -466,12 +466,14 @@ export function ManagedRightPanel({
       ...(files &&
       files.api === provider.workspaceFiles &&
       files.sessionId === sessionId &&
-      capabilities?.workspaceTurns === true
+      (files.readOnly || capabilities?.workspaceTurns === true)
         ? [
             {
               kind: 'files',
               title: t('files.title'),
-              hint: t('files.description'),
+              hint: files.readOnly
+                ? t('sidebar.workspaceReadOnly')
+                : t('files.description'),
               icon: (
                 <FolderIcon
                   className={shellStyles.tabIconSvg}
@@ -488,7 +490,12 @@ export function ManagedRightPanel({
                   api={files.api}
                   sessionId={panelHost.sessionId}
                   clientId={panelHost.clientId}
-                  draftKey={`${files.key}:${panelHost.clientId}`}
+                  readOnly={files.readOnly}
+                  draftKey={
+                    files.readOnly
+                      ? undefined
+                      : `${files.key}:${panelHost.clientId}`
+                  }
                 />
               ),
             },

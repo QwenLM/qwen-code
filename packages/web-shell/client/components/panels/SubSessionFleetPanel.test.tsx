@@ -102,6 +102,11 @@ describe('SubSessionFleetPanel', () => {
     expect(overview.textContent).toContain('2 running');
     expect(overview.textContent).not.toContain('failed');
     const list = container.querySelector('ul')!;
+    expect(
+      list.querySelectorAll(
+        '[data-status="running"] svg circle[stroke-opacity]',
+      ),
+    ).toHaveLength(2);
     expect(list.textContent).toContain('Slice run-a');
     expect(list.textContent).toContain('Slice run-b');
     expect(list.textContent).not.toContain('Slice past');

@@ -141,6 +141,7 @@ it('requires the same trusted owner and file root and forwards scoped preview id
     )?.openFile,
   ).toBeUndefined();
   const links = terminalLinks(workspace, '/work', scope, openFile)!;
+  expect(links.remote).toBe(false);
   links.openFile!('a.ts', { line: 7 });
   expect(openFile).toHaveBeenCalledExactlyOnceWith(
     'a.ts',
@@ -175,6 +176,7 @@ it('resolves SSH workspace file links against the remote directory', () => {
     features: [],
     workspaceCwd: '/main',
     workspaces: [
+      { cwd: '/main', id: 'primary', primary: true, trusted: true },
       {
         ...owner,
         ssh: { host: 'remote.example', directory: '/srv/app' },
