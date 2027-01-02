@@ -220,6 +220,59 @@ function appFrame(page: Page) {
     .frameLocator('iframe[title="Application preview"]');
 }
 
+test('keeps the preview interactive with Console open in landscape', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 812, height: 375 });
+  await page.route('**/api/preview-bridge/sessions', (route) =>
+    route.fulfill({
+      status: 201,
+      json: {
+        bridgeId: 'landscape',
+        proxyUrl: `${fixtureUrl}/?bridge`,
+        proxyOrigin: fixtureUrl,
+        nonce: 'landscape',
+      },
+    }),
+  );
+  await page.addInitScript(() => {
+    if (location.search !== '?bridge') return;
+    window.addEventListener('message', ({ data, origin }) => {
+      if (data?.type !== 'check-ready') return;
+      window.parent.postMessage(
+        { ...data, type: 'bridge-ready', payload: { href: location.href } },
+        origin,
+      );
+    });
+  });
+  await openPreview(page, fixtureUrl);
+  await page.getByRole('button', { name: 'Console', exact: true }).click();
+  await expect(page.getByText('Console (0)', { exact: true })).toBeVisible();
+  const frame = page.locator('iframe[title="Web preview frame"]');
+  await expect(frame).toBeVisible();
+  const input = frame.contentFrame().getByRole('textbox');
+  await input.click();
+  await expect(input).toBeFocused();
+});
+
+test('Escape cancels the address draft before closing the preview drawer', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 900 });
+  const address = page.getByRole('textbox', { name: 'Development URL' });
+  await expect(page.getByRole('dialog').filter({ has: address })).toBeVisible();
+  await openPreview(page, fixtureUrl);
+  const input = appFrame(page).getByRole('textbox');
+  await input.fill('still mounted');
+  await address.fill('');
+  await address.press('Escape');
+  await expect(address).toHaveValue(`${fixtureUrl}/`);
+  await expect(address).toBeFocused();
+  await expect(input).toHaveValue('still mounted');
+  await address.press('Escape');
+  await expect(address).toBeHidden();
+});
+
 test('@smoke reuses a blank preview unless explicitly creating another', async ({
   page,
 }) => {
@@ -432,7 +485,9 @@ test('keeps the external fallback available for frame-blocked applications', asy
       violations.some((message) => message.includes('frame-ancestors')),
     )
     .toBe(true);
-  await expect(page.getByText('Blank page?', { exact: false })).toBeVisible();
+  await expect(
+    page.getByText('If the preview stays blank', { exact: false }),
+  ).toBeVisible();
   await expect(
     page.getByRole('link', { name: 'Open externally' }),
   ).toHaveAttribute('href', `${fixtureUrl}/unframeable`);

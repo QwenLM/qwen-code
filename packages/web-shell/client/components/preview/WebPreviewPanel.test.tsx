@@ -6,7 +6,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
 import { PREVIEW_BRIDGE_CHANNEL } from './preview-bridge';
@@ -37,12 +37,21 @@ type TauriWindow = Window & {
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 
-function renderPanel(url: string, onInsertContext?: (text: string) => void) {
+type OnPreviewChange = (state: {
+  url: string;
+  viewport: 'desktop' | 'mobile';
+}) => void;
+
+function renderPanel(
+  url: string,
+  onInsertContext?: (text: string) => void,
+  onChange: OnPreviewChange = () => {},
+) {
   return (
     <I18nProvider language="en">
       <WebPreviewPanel
         state={{ url, viewport: 'desktop' }}
-        onChange={() => {}}
+        onChange={onChange}
         onInsertContext={onInsertContext}
       />
     </I18nProvider>
@@ -100,12 +109,13 @@ function findButton(label: string) {
 async function mountPanel(
   url: string,
   onInsertContext?: (text: string) => void,
+  onChange?: OnPreviewChange,
 ) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
   await act(async () => {
-    root!.render(renderPanel(url, onInsertContext));
+    root!.render(renderPanel(url, onInsertContext, onChange));
   });
 }
 
@@ -122,10 +132,13 @@ function fakeBridgeWindow() {
   return contentWindow;
 }
 
-async function openBridge(button: 'Inspect' | 'Console') {
+async function openBridge(
+  button: 'Inspect' | 'Console',
+  onChange?: OnPreviewChange,
+) {
   mockBridgeFetch();
   const onInsertContext = vi.fn();
-  await mountPanel('http://localhost:4000', onInsertContext);
+  await mountPanel('http://localhost:4000', onInsertContext, onChange);
   await act(async () => {
     findButton(button)!.click();
   });
@@ -140,15 +153,16 @@ async function dispatchBridgeMessage(
   contentWindow: unknown,
   type: string,
   payload: unknown,
+  session = { origin: 'http://localhost:55101', nonce: 'nonce-1' },
 ) {
   await act(async () => {
     window.dispatchEvent(
       new MessageEvent('message', {
-        origin: 'http://localhost:55101',
+        origin: session.origin,
         source: contentWindow as MessageEventSource,
         data: {
           channel: PREVIEW_BRIDGE_CHANNEL,
-          nonce: 'nonce-1',
+          nonce: session.nonce,
           type,
           payload,
         },
@@ -406,12 +420,83 @@ describe('WebPreviewPanel', () => {
     }
   });
 
-  it('opens Console on the first retry after session creation fails', async () => {
+  it('does not treat a slow frame or its load event as a reachability verdict', async () => {
+    vi.useFakeTimers();
+    const holdLoad = (event: Event) => {
+      if (event.target instanceof HTMLIFrameElement) event.stopPropagation();
+    };
+    document.addEventListener('load', holdLoad, true);
+    try {
+      await mountPanel('https://example.org/');
+      expect(container!.textContent).toContain('Loading preview');
+      expect(container!.textContent).toContain('local daemon');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(container!.textContent).toContain('Blank page?');
+      expect(container!.querySelector('[role="alert"]')).toBeNull();
+      document.removeEventListener('load', holdLoad, true);
+      await act(async () => {
+        mountedIframe().dispatchEvent(new Event('load'));
+      });
+      expect(container!.textContent).not.toContain('Blank page?');
+      expect(container!.textContent).not.toContain('Loading preview');
+      expect(container!.textContent).toContain('If the preview stays blank');
+      expect(container!.querySelector('[role="alert"]')).toBeNull();
+      document.addEventListener('load', holdLoad, true);
+      await act(async () =>
+        container!
+          .querySelector<HTMLButtonElement>('[aria-label="Refresh preview"]')!
+          .click(),
+      );
+      expect(container!.textContent).toContain('Loading preview');
+    } finally {
+      document.removeEventListener('load', holdLoad, true);
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds creation waits and retries the requested inspection mode', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = mockBridgeFetch().mockImplementationOnce(
+        () => new Promise(() => {}),
+      );
+      await mountPanel('http://localhost:4000', vi.fn());
+      expect(container!.textContent).toContain('First use of Inspect');
+      await act(async () => findButton('Inspect')!.click());
+      expect(container!.textContent).toContain(
+        'Waiting for the capture bridge',
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(fetchMock.mock.calls[0]![1].signal.aborted).toBe(true);
+      expect(mountedIframe().getAttribute('srcdoc')).toContain(
+        'localhost:4000',
+      );
+      await act(async () => findButton('Retry capture')!.click());
+      await dispatchBridgeMessage(fakeBridgeWindow(), 'bridge-ready', {
+        href: 'http://localhost:55101/',
+      });
+      expect(container!.textContent).toContain('Inspect mode active');
+      expect(container!.textContent).toContain('Stopping capture');
+      expect(container!.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens Console on the first retry after session creation fails without a composer callback', async () => {
     mockBridgeFetch().mockRejectedValueOnce(new Error('preview unavailable'));
-    await mountPanel('http://localhost:4000', vi.fn());
+    await mountPanel('http://localhost:4000');
     await act(async () => findButton('Console')!.click());
-    expect(container!.textContent).toContain('preview unavailable');
-    await act(async () => findButton('Console')!.click());
+    expect(container!.textContent).not.toContain('preview unavailable');
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+      'Could not start',
+    );
+    expect(externalLinkHref()).toBe('http://localhost:4000/');
+    await act(async () => findButton('Retry capture')!.click());
     await dispatchBridgeMessage(fakeBridgeWindow(), 'bridge-ready', {
       href: 'http://localhost:55101/',
     });
@@ -550,12 +635,47 @@ describe('WebPreviewPanel', () => {
   it('cancels inspection on Escape pressed while the host holds focus', async () => {
     const { onInsertContext, contentWindow } = await openBridge('Inspect');
     expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
-
+    const input = container!.querySelector('input')!;
     await act(async () => {
-      document.body.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-      );
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'localhost:5000');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
     });
+    await act(async () => {
+      const ime = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      input.dispatchEvent(ime);
+      expect(ime.defaultPrevented).toBe(false);
+    });
+    expect(input.value).toBe('localhost:5000');
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
+    const draftEscape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      input.dispatchEvent(draftEscape);
+    });
+    expect(draftEscape.defaultPrevented).toBe(true);
+    expect(input.value).toBe('http://localhost:4000/');
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
+
+    const bodyEscape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      document.body.dispatchEvent(bodyEscape);
+    });
+    expect(bodyEscape.defaultPrevented).toBe(true);
     expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
     expect(contentWindow.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -571,6 +691,18 @@ describe('WebPreviewPanel', () => {
       PICKED_ELEMENT,
     );
     expect(onInsertContext).not.toHaveBeenCalled();
+    await act(async () => findButton('Inspect')!.click());
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
+    const emptyEscape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      input.dispatchEvent(emptyEscape);
+    });
+    expect(emptyEscape.defaultPrevented).toBe(true);
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
   });
 
   it('drops bridge messages whose payload does not match the declared shape', async () => {
@@ -609,6 +741,126 @@ describe('WebPreviewPanel', () => {
     expect(externalLinkHref()).toBe('http://localhost:4000/');
   });
 
+  it('expands localhost only on submission and still rejects protected addresses', async () => {
+    await mountPanel('');
+    const input = container!.querySelector('input')!;
+    const submit = async (address: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!.call(input, address);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => findButton('Open')!.click());
+    };
+    for (const address of [
+      'localhost:49152',
+      'localhost:0',
+      'localhost:4000@other.test',
+      'example.org:4000',
+    ]) {
+      await submit(address);
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+    }
+    await submit('localhost:4000/test?q=1#x');
+    expect(input.getAttribute('aria-invalid')).toBe('false');
+  });
+
+  it('only replays validated bridge routes and keeps drafts separate', async () => {
+    const { contentWindow } = await openBridge('Console');
+    const input = container!.querySelector('input')!;
+    expect(
+      container!.querySelector(
+        '[aria-label="Reload previous preview address"]',
+      ),
+    ).toBeNull();
+    expect(
+      container!.querySelector('[aria-label="Reload next preview address"]'),
+    ).toBeNull();
+    const next = 'http://localhost:4000/next?q=1#part';
+    await dispatchBridgeMessage(contentWindow, 'navigation-changed', {
+      href: 'http://localhost:55101/next?q=1#part',
+    });
+    expect(input.value).toBe(next);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'localhost:5000');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await dispatchBridgeMessage(contentWindow, 'navigation-changed', {
+      href: 'http://localhost:55101/last',
+    });
+    expect(input.value).toBe('localhost:5000');
+    expect(
+      container!.querySelector<HTMLButtonElement>(
+        '[aria-label="Reload next preview address"]',
+      )!.disabled,
+    ).toBe(true);
+    expect(
+      container!.querySelector<HTMLButtonElement>(
+        '[aria-label="Reload previous preview address"]',
+      )!.disabled,
+    ).toBe(false);
+    await act(async () => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(input.value).toBe('http://localhost:4000/last');
+    for (const href of [
+      'https://example.org/',
+      'http://localhost:55101@other.test/',
+      'http://127.0.0.1:49152/',
+    ]) {
+      await dispatchBridgeMessage(contentWindow, 'navigation-changed', {
+        href,
+      });
+      expect(externalLinkHref()).toBe(input.value);
+      expect(input.value).toBe('http://localhost:4000/last');
+    }
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Reload previous preview address"]',
+        )!
+        .click(),
+    );
+    expect(input.value).toBe(next);
+    expect(externalLinkHref()).toBe(next);
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/sessions'),
+      expect.objectContaining({ body: expect.stringContaining(next) }),
+    );
+    const nextArrow = container!.querySelector<HTMLButtonElement>(
+      '[aria-label="Reload next preview address"]',
+    );
+    expect(nextArrow).not.toBeNull();
+    expect(nextArrow!.disabled).toBe(false);
+  });
+
+  it('refreshes the reported route without navigating the host', async () => {
+    const { contentWindow } = await openBridge('Inspect');
+    const initial = window.location.href;
+    await dispatchBridgeMessage(contentWindow, 'navigation-changed', {
+      href: 'http://localhost:55101/settings',
+    });
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>('[aria-label="Refresh preview"]')!
+        .click(),
+    );
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/sessions'),
+      expect.objectContaining({
+        body: expect.stringContaining('http://localhost:4000/settings'),
+      }),
+    );
+    expect(window.location.href).toBe(initial);
+  });
+
   it('closes the diagnostics drawer when the preview target changes', async () => {
     const { contentWindow } = await openBridge('Inspect');
 
@@ -631,5 +883,116 @@ describe('WebPreviewPanel', () => {
     expect(
       container!.querySelector('[data-web-shell-preview-diagnostics]'),
     ).toBeNull();
+  });
+
+  it('reloads the current route on an unedited submit without retiring capture', async () => {
+    const onChange = vi.fn();
+    const { contentWindow } = await openBridge('Inspect', onChange);
+    await dispatchBridgeMessage(contentWindow, 'navigation-changed', {
+      href: 'http://localhost:55101/settings',
+    });
+    await dispatchBridgeMessage(contentWindow, 'diagnostic-event', {
+      id: 'd-1',
+      kind: 'console-error',
+      message: 'boom',
+    });
+    const input = container!.querySelector('input')!;
+    expect(input.value).toBe('http://localhost:4000/settings');
+    await act(async () => findButton('Open')!.click());
+    expect(onChange).not.toHaveBeenCalled();
+    expect(findButton('Stop capture')).toBeDefined();
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/sessions'),
+      expect.objectContaining({
+        body: expect.stringContaining('http://localhost:4000/settings'),
+      }),
+    );
+    const replayWindow = fakeBridgeWindow();
+    await dispatchBridgeMessage(
+      replayWindow,
+      'bridge-ready',
+      { href: 'http://localhost:55102/settings' },
+      { origin: 'http://localhost:55102', nonce: 'nonce-2' },
+    );
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
+    expect(findButton('Console')!.textContent).toContain('1');
+  });
+
+  it('collapses the idle status line after a fast direct load', async () => {
+    const holdLoad = (event: Event) => {
+      if (event.target instanceof HTMLIFrameElement) event.stopPropagation();
+    };
+    document.addEventListener('load', holdLoad, true);
+    try {
+      await mountPanel('http://localhost:4000', vi.fn());
+      expect(container!.textContent).toContain('Loading preview');
+      document.removeEventListener('load', holdLoad, true);
+      await act(async () => {
+        mountedIframe().dispatchEvent(new Event('load'));
+      });
+      expect(container!.textContent).not.toContain('Loading preview');
+      expect(container!.textContent).not.toContain('Blank page?');
+      expect(container!.textContent).toContain('First use of Inspect');
+      expect(container!.textContent).toContain('If the preview stays blank');
+    } finally {
+      document.removeEventListener('load', holdLoad, true);
+    }
+  });
+
+  it('keeps address input focus and resets stale drafts when the entry changes', async () => {
+    function Harness() {
+      const [state, setState] = useState<{
+        url: string;
+        viewport: 'desktop' | 'mobile';
+      }>({ url: 'http://localhost:4000/', viewport: 'desktop' });
+      return (
+        <I18nProvider language="en">
+          <WebPreviewPanel
+            state={state}
+            onChange={setState}
+            onInsertContext={vi.fn()}
+          />
+          <button
+            type="button"
+            onClick={() =>
+              setState({
+                url: 'http://localhost:5173/external',
+                viewport: 'desktop',
+              })
+            }
+          >
+            External entry
+          </button>
+        </I18nProvider>
+      );
+    }
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(<Harness />);
+    });
+    const input = container.querySelector('input')!;
+    input.focus();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, '127.0.0.1:5173/app');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => findButton('Open')!.click());
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe('http://127.0.0.1:5173/app');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'localhost:9999');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(input.value).toBe('localhost:9999');
+    await act(async () => findButton('External entry')!.click());
+    expect(input.value).toBe('http://localhost:5173/external');
   });
 });

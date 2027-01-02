@@ -2235,6 +2235,26 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'webPreview.title': 'معاينة الويب',
   'webPreview.openHint': 'معاينة تطبيقات الويب',
   'webPreview.address': 'رابط التطوير',
+  'webPreview.copyAddress': 'نسخ عنوان المعاينة',
+  'webPreview.loadingFrame': 'جارٍ تحميل المعاينة…',
+  'webPreview.checkFrame':
+    'صفحة فارغة؟ تحقق من الخادم أو حدّث الصفحة أو افتحها خارجيًا.',
+  'webPreview.waitingBridge': 'بانتظار جسر الالتقاط…',
+  'webPreview.retryCapture': 'إعادة محاولة الالتقاط',
+  'webPreview.startReload':
+    'أول استخدام للفحص أو وحدة التحكم يعيد تحميل الصفحة. احفظ التعديلات أولًا.',
+  'webPreview.stopReload':
+    'يؤدي إيقاف الالتقاط إلى إعادة تحميل العنوان الأولي.',
+  'webPreview.remoteCapture':
+    'يتطلب الفحص ووحدة التحكم خدمة محلية وعنوان استرجاع محلي. استخدم عنوانًا يمكن للمتصفح الوصول إليه للتطبيقات البعيدة.',
+  'webPreview.addressCopied': 'تم نسخ العنوان',
+  'webPreview.copyFailed': 'تعذر نسخ العنوان',
+  'webPreview.previousRoute': 'إعادة تحميل عنوان المعاينة السابق',
+  'webPreview.nextRoute': 'إعادة تحميل عنوان المعاينة التالي',
+  'webPreview.entryAddress':
+    'العنوان الأولي · لا يتم تتبع التنقل داخل الصفحة. إذا بقيت المعاينة فارغة، فقد تمنع الصفحة التضمين — افتحها في نافذة خارجية.',
+  'webPreview.currentAddress':
+    'العنوان الحالي · يؤدي التنقل إلى إعادة تحميل المعاينة.',
   'webPreview.open': 'فتح',
   'webPreview.refresh': 'تحديث المعاينة',
   'webPreview.desktop': 'عرض سطح المكتب',

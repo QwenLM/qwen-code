@@ -16,10 +16,12 @@ import { isLocalDaemon } from '../../config/daemon';
 import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { isDesktopShell } from '../../utils/externalOpen';
+import { isImeComposingEscape } from '../overlays/overlay-stack';
 import { Button } from '../ui/button';
-import { Input } from '../ui/input';
 import { WebPreviewServices } from './WebPreviewServices';
 import type { PreviewSources } from './web-preview-services';
+import { PreviewAddress, PreviewHistory } from './PreviewAddress';
+import { PreviewStatus } from './PreviewStatus';
 import {
   PREVIEW_BRIDGE_CHANNEL,
   appendPreviewDiagnostic,
@@ -68,9 +70,17 @@ function mapProxyHrefToTarget(
   if (proxyHref.startsWith(`${proxyOrigin}/`)) {
     return `${targetOrigin}${proxyHref.slice(proxyOrigin.length)}`;
   }
-  // A proxied page can read its own inline bridge script and forge this href;
-  // only a navigable URL may reach the "open externally" link.
-  return /^https?:/i.test(proxyHref) ? proxyHref : '';
+  return '';
+}
+
+const emptyHistory = { routes: [] as string[], index: -1 };
+
+function recordRoute(history: typeof emptyHistory, href: string) {
+  if (history.routes[history.index] === href) return history;
+  const routes = [...history.routes.slice(0, history.index + 1), href].slice(
+    -50,
+  );
+  return { routes, index: routes.length - 1 };
 }
 
 export function WebPreviewPanel({
@@ -89,20 +99,22 @@ export function WebPreviewPanel({
   const openExternal = useExternalLinkOpener();
   const panelId = useId();
   const desktop = isDesktopShell();
-  const [address, setAddress] = useState(state.url);
-  const [invalid, setInvalid] = useState(false);
+  const [history, setHistory] = useState(emptyHistory);
+  const [replayHref, setReplayHref] = useState<string>();
   const [revision, setRevision] = useState(0);
   const [allowedDesktopHref, setAllowedDesktopHref] = useState<string>();
   const registerRequestRef = useRef(0);
 
+  const targetKey = JSON.stringify([baseUrl, state.url]);
   const [captureTarget, setCaptureTarget] = useState<string>();
   const [bridgeSession, setBridgeSession] = useState<PreviewBridgeSession>();
   const [readySession, setReadySession] = useState<PreviewBridgeSession>();
-  const [bridgeError, setBridgeError] = useState<string>();
+  const [bridgeFailed, setBridgeFailed] = useState(false);
+  const [directLoaded, setDirectLoaded] = useState(false);
   const [inspecting, setInspecting] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [diagnostics, setDiagnostics] = useState<PreviewDiagnosticEvent[]>([]);
-  const [currentRouteHref, setCurrentRouteHref] = useState<string>();
+  const currentRouteHref = history.routes[history.index];
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const url = parseWebPreviewUrl(state.url, window.location.href, baseUrl);
   const urlHref = url?.href;
@@ -115,8 +127,56 @@ export function WebPreviewPanel({
       (desktop || isLocalDaemon()) &&
       isLoopbackPreviewUrl(new URL(baseUrl, window.location.href)),
   );
-  const bridgeEnabled = loopbackSupported && captureTarget === state.url;
-  const bridgeReady = !!bridgeSession && readySession === bridgeSession;
+  const bridgeEnabled = loopbackSupported && captureTarget === targetKey;
+  const bridgeReady =
+    bridgeEnabled && !!bridgeSession && readySession === bridgeSession;
+  const bridgeHref = replayHref ?? urlHref;
+
+  const [captureMode, setCaptureMode] = useState<'inspect' | 'console'>(
+    'console',
+  );
+  function startCapture(mode: 'inspect' | 'console') {
+    setCaptureMode(mode);
+    setInspecting(mode === 'inspect');
+    setDiagnosticsOpen(mode === 'console');
+    setBridgeFailed(false);
+    setDirectLoaded(false);
+    if (currentRouteHref) {
+      setReplayHref(currentRouteHref);
+    }
+    setCaptureTarget(targetKey);
+  }
+
+  const stopCapture = useCallback((failed: boolean) => {
+    setBridgeFailed(failed);
+    setCaptureTarget(undefined);
+    setInspecting(false);
+    setDiagnosticsOpen(false);
+    setDiagnostics([]);
+    if (!failed) {
+      setHistory(emptyHistory);
+      setReplayHref(undefined);
+    }
+  }, []);
+
+  function reload(index: number) {
+    setDirectLoaded(false);
+    if (bridgeEnabled) {
+      const route = history.routes[index];
+      if (route !== undefined) {
+        setHistory({ ...history, index });
+        setReplayHref(route);
+        if (route !== currentRouteHref) {
+          setDiagnostics([]);
+        }
+      }
+      setBridgeSession(undefined);
+      setReadySession(undefined);
+    } else {
+      setBridgeFailed(false);
+    }
+    setRevision((value) => value + 1);
+  }
   const effectiveHref =
     bridgeEnabled && bridgeSession ? bridgeSession.proxyUrl : urlHref;
   const iframeReady =
@@ -124,41 +184,29 @@ export function WebPreviewPanel({
     (effectiveHref !== undefined && allowedDesktopHref === effectiveHref);
 
   useEffect(() => {
-    setAddress(state.url);
-    setInvalid(false);
     setDiagnostics([]);
-    setDiagnosticsOpen(false);
-    setBridgeError(undefined);
-    setCurrentRouteHref(undefined);
-    setInspecting(false);
-    setCaptureTarget(undefined);
-  }, [state.url, baseUrl]);
+    setDirectLoaded(false);
+    stopCapture(false);
+  }, [state.url, baseUrl, stopCapture]);
 
   useEffect(() => {
-    if (!bridgeSession || !iframeReady || bridgeReady) return;
-    const timer = window.setTimeout(() => {
-      setBridgeError(t('webPreview.bridgeFailed'));
-      setCaptureTarget(undefined);
-      setInspecting(false);
-      setDiagnosticsOpen(false);
-      setCurrentRouteHref(undefined);
-    }, 10_000);
+    if (!bridgeEnabled || bridgeReady) return;
+    const timer = window.setTimeout(() => stopCapture(true), 10_000);
     return () => window.clearTimeout(timer);
-  }, [bridgeSession, iframeReady, bridgeReady, t]);
+  }, [bridgeEnabled, bridgeSession, bridgeReady, revision, stopCapture]);
 
   useEffect(() => {
-    if (!bridgeEnabled || !urlHref) return;
+    if (!bridgeEnabled || !bridgeHref) return;
     const controller = new AbortController();
     let bridgeId: string | undefined;
     const release = (id: string) => {
       void deletePreviewBridgeSession(baseUrl, token, id).catch(() => {});
     };
-    setBridgeError(undefined);
 
     void createPreviewBridgeSession(
       baseUrl,
       token,
-      urlHref,
+      bridgeHref,
       window.location.origin,
       controller.signal,
     )
@@ -167,14 +215,8 @@ export function WebPreviewPanel({
         bridgeId = session.bridgeId;
         setBridgeSession(session);
       })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        setBridgeError(
-          error instanceof Error ? error.message : t('webPreview.bridgeFailed'),
-        );
-        setCaptureTarget(undefined);
-        setInspecting(false);
-        setDiagnosticsOpen(false);
+      .catch(() => {
+        if (!controller.signal.aborted) stopCapture(true);
       });
 
     return () => {
@@ -189,9 +231,9 @@ export function WebPreviewPanel({
     // Refresh must mint a new session: the daemon evicts idle bridges, and a
     // session whose proxy is already gone would otherwise be reloaded as-is.
     revision,
-    t,
+    stopCapture,
     token,
-    urlHref,
+    bridgeHref,
   ]);
 
   useEffect(() => {
@@ -255,7 +297,19 @@ export function WebPreviewPanel({
   useEffect(() => {
     if (!inspecting) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      const target = event.composedPath()[0];
+      const addressHasDraft =
+        target instanceof HTMLInputElement &&
+        target.dataset.webPreviewAddress === 'true' &&
+        target.dataset.webPreviewDraft === 'true';
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        isImeComposingEscape(event) ||
+        addressHasDraft
+      ) {
+        return;
+      }
       event.preventDefault();
       setInspecting(false);
     };
@@ -279,7 +333,14 @@ export function WebPreviewPanel({
         parsed.type === 'bridge-ready' ||
         parsed.type === 'navigation-changed'
       ) {
-        setCurrentRouteHref(displayUrl(parsed.payload.href));
+        if (parsed.type === 'navigation-changed' && !bridgeReady) return;
+        const route = parseWebPreviewUrl(
+          displayUrl(parsed.payload.href),
+          window.location.href,
+          baseUrl,
+        );
+        if (route?.origin !== targetOrigin) return;
+        setHistory((previous) => recordRoute(previous, route.href));
         if (parsed.type === 'bridge-ready') {
           setReadySession(bridgeSession);
           postInspectState(bridgeSession, inspecting);
@@ -314,6 +375,7 @@ export function WebPreviewPanel({
     bridgeReady,
     postInspectState,
     targetOrigin,
+    baseUrl,
     inspecting,
     onInsertContext,
   ]);
@@ -321,7 +383,7 @@ export function WebPreviewPanel({
   const errorCount = diagnostics.filter(
     (item) => item.kind !== 'console-warn',
   ).length;
-  const activeDisplayUrl = currentRouteHref || url?.href || '';
+  const activeDisplayUrl = (bridgeEnabled && currentRouteHref) || urlHref || '';
 
   return (
     <section
@@ -329,47 +391,33 @@ export function WebPreviewPanel({
       data-web-shell-web-preview
       aria-label={t('webPreview.title')}
     >
-      <form
-        className="flex shrink-0 gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const next = parseWebPreviewUrl(
-            address,
-            window.location.href,
-            baseUrl,
-          );
-          setInvalid(!next);
-          if (!next) return;
-          setAddress(next.href);
+      <PreviewAddress
+        entry={state.url}
+        href={activeDisplayUrl}
+        baseUrl={baseUrl}
+        onOpen={(href) => {
+          if (href === activeDisplayUrl) {
+            reload(history.index);
+            return;
+          }
+          setDirectLoaded(false);
+          setBridgeFailed(false);
+          setDiagnostics([]);
+          setHistory(emptyHistory);
+          setReplayHref(undefined);
+          setBridgeSession(undefined);
           setRevision((value) => value + 1);
-          onChange({ ...state, url: next.href });
+          onChange({ ...state, url: href });
         }}
-      >
-        <Input
-          aria-label={t('webPreview.address')}
-          aria-invalid={invalid || (!!state.url && !url)}
-          placeholder="http://localhost:3000"
-          value={address}
-          onChange={(event) => {
-            setAddress(event.target.value);
-            setInvalid(false);
-          }}
-          autoComplete="off"
-          spellCheck={false}
-        />
-        <Button type="submit">{t('webPreview.open')}</Button>
-      </form>
-      {invalid || (state.url && !url) ? (
-        <p role="alert" className="text-sm text-destructive">
-          {t('webPreview.invalidUrl')}
-        </p>
-      ) : null}
-      {bridgeError ? (
-        <p role="alert" className="text-xs text-destructive">
-          {bridgeError}
-        </p>
-      ) : null}
+      />
       <div className="flex shrink-0 flex-wrap items-center gap-1">
+        {bridgeEnabled && history.routes.length > 1 && (
+          <PreviewHistory
+            index={history.index}
+            count={history.routes.length}
+            onGo={reload}
+          />
+        )}
         <Button
           type="button"
           variant="ghost"
@@ -377,7 +425,7 @@ export function WebPreviewPanel({
           disabled={!url}
           title={t('webPreview.refresh')}
           aria-label={t('webPreview.refresh')}
-          onClick={() => setRevision((value) => value + 1)}
+          onClick={() => reload(history.index)}
         >
           <RotateCwIcon />
         </Button>
@@ -410,9 +458,9 @@ export function WebPreviewPanel({
               }
               onClick={() => {
                 if (!bridgeEnabled) {
-                  setCaptureTarget(state.url);
-                  setInspecting(true);
+                  startCapture('inspect');
                 } else {
+                  setCaptureMode('inspect');
                   setInspecting((value) => !value);
                 }
               }}
@@ -428,8 +476,11 @@ export function WebPreviewPanel({
                 aria-pressed={diagnosticsOpen}
                 title={t('webPreview.diagnosticsHint')}
                 onClick={() => {
-                  if (!bridgeEnabled) setCaptureTarget(state.url);
-                  setDiagnosticsOpen((value) => !value);
+                  if (!bridgeEnabled) startCapture('console');
+                  else {
+                    setCaptureMode('console');
+                    setDiagnosticsOpen((value) => !value);
+                  }
                 }}
               >
                 <AlertTriangleIcon />
@@ -447,14 +498,7 @@ export function WebPreviewPanel({
                 variant="ghost"
                 size="sm"
                 title={t('webPreview.stopCaptureHint')}
-                onClick={() => {
-                  setInspecting(false);
-                  setDiagnosticsOpen(false);
-                  setCaptureTarget(undefined);
-                  // The direct iframe is restored, so a route learned through
-                  // the proxy no longer describes what is on screen.
-                  setCurrentRouteHref(undefined);
-                }}
+                onClick={() => stopCapture(false)}
               >
                 <CircleStopIcon />
                 {t('webPreview.stopCapture')}
@@ -474,6 +518,22 @@ export function WebPreviewPanel({
           </>
         )}
       </div>
+      {url && (
+        <PreviewStatus
+          key={`${targetKey}:${revision}:${bridgeEnabled}`}
+          loading={!bridgeEnabled && !directLoaded}
+          capturing={bridgeEnabled}
+          ready={bridgeReady}
+          local={loopbackSupported}
+          onRetry={
+            bridgeFailed &&
+            loopbackSupported &&
+            (captureMode === 'console' || onInsertContext)
+              ? () => startCapture(captureMode)
+              : undefined
+          }
+        />
+      )}
       {diagnosticsOpen && bridgeReady && url ? (
         <div
           className="flex max-h-40 shrink-0 flex-col gap-1.5 overflow-hidden rounded-lg border border-border bg-muted/40 p-2 text-xs"
@@ -539,7 +599,7 @@ export function WebPreviewPanel({
         </div>
       ) : null}
       {url ? (
-        <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-border bg-muted">
+        <div className="min-h-40 flex-1 overflow-auto rounded-lg border border-border bg-muted">
           {iframeReady && (!bridgeEnabled || bridgeSession) && (
             <iframe
               key={
@@ -570,7 +630,10 @@ export function WebPreviewPanel({
                     sandbox: 'allow-scripts allow-same-origin allow-forms',
                     src: bridgeSession.proxyUrl,
                   }
-                : { srcDoc: webPreviewDocument(url, t('webPreview.page')) })}
+                : {
+                    srcDoc: webPreviewDocument(url, t('webPreview.page')),
+                    onLoad: () => setDirectLoaded(true),
+                  })}
             />
           )}
         </div>
@@ -592,7 +655,13 @@ export function WebPreviewPanel({
         </p>
       )}
       <p className="shrink-0 text-xs text-muted-foreground">
-        {t(url ? 'webPreview.fallback' : 'webPreview.reachable')}
+        {t(
+          !url
+            ? 'webPreview.reachable'
+            : bridgeReady
+              ? 'webPreview.currentAddress'
+              : 'webPreview.entryAddress',
+        )}
       </p>
     </section>
   );

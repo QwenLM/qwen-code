@@ -2882,6 +2882,23 @@ export const ZH: Messages = {
     : ({
         'webPreview.reuse': '复用空白预览',
         'webPreview.new': '新建网页预览',
+        'webPreview.copyAddress': '复制预览地址',
+        'webPreview.loadingFrame': '正在加载预览…',
+        'webPreview.checkFrame': '页面空白？请检查服务、刷新或在外部打开。',
+        'webPreview.waitingBridge': '正在等待捕获桥接…',
+        'webPreview.retryCapture': '重试捕获',
+        'webPreview.startReload':
+          '首次使用点选或控制台会重载页面，请先保存编辑。',
+        'webPreview.stopReload': '停止捕获会重新加载初始地址。',
+        'webPreview.remoteCapture':
+          '点选和控制台需要本地守护进程与回环地址。远程应用请使用浏览器可访问的地址。',
+        'webPreview.addressCopied': '地址已复制',
+        'webPreview.copyFailed': '无法复制地址',
+        'webPreview.previousRoute': '重新加载上一个预览地址',
+        'webPreview.nextRoute': '重新加载下一个预览地址',
+        'webPreview.entryAddress':
+          '初始地址 · 无法跟踪页面内跳转。若预览持续空白，页面可能禁止嵌入，请从外部打开。',
+        'webPreview.currentAddress': '当前地址 · 前进或后退会重新加载预览。',
         'webPreview.services.heading': '打开当前会话中的预览',
         'webPreview.services.monitor': '任务输出',
         'webPreview.services.published': '已发布',

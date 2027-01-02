@@ -2669,6 +2669,23 @@ export const ZH_TW: Record<string, MessageValue> = {
   'webPreview.title': '網頁預覽',
   'webPreview.openHint': '預覽網頁應用',
   'webPreview.address': '開發地址',
+  'webPreview.copyAddress': '複製預覽網址',
+  'webPreview.loadingFrame': '正在載入預覽…',
+  'webPreview.checkFrame': '頁面空白？請檢查服務、重新整理或在外部開啟。',
+  'webPreview.waitingBridge': '正在等待擷取橋接…',
+  'webPreview.retryCapture': '重試擷取',
+  'webPreview.startReload':
+    '首次使用點選或主控台會重新載入頁面，請先儲存變更。',
+  'webPreview.stopReload': '停止擷取會重新載入初始網址。',
+  'webPreview.remoteCapture':
+    '點選和主控台需要本機守護程序與回環網址。遠端應用請使用瀏覽器可存取的網址。',
+  'webPreview.addressCopied': '網址已複製',
+  'webPreview.copyFailed': '無法複製網址',
+  'webPreview.previousRoute': '重新載入上一個預覽網址',
+  'webPreview.nextRoute': '重新載入下一個預覽網址',
+  'webPreview.entryAddress':
+    '初始網址 · 無法追蹤頁面內跳轉。若預覽持續空白，頁面可能禁止嵌入，請從外部開啟。',
+  'webPreview.currentAddress': '目前網址 · 上一頁或下一頁會重新載入預覽。',
   'webPreview.open': '開啟',
   'webPreview.refresh': '重新整理預覽',
   'webPreview.desktop': '桌面寬度',

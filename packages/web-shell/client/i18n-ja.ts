@@ -2898,6 +2898,25 @@ ${v.url}`
   'webPreview.title': 'Web プレビュー',
   'webPreview.openHint': 'Webアプリをプレビュー',
   'webPreview.address': '開発 URL',
+  'webPreview.copyAddress': 'プレビュー URL をコピー',
+  'webPreview.loadingFrame': 'プレビューを読み込み中…',
+  'webPreview.checkFrame':
+    '空白の場合はサーバーを確認し、再読み込みするか外部で開いてください。',
+  'webPreview.waitingBridge': 'キャプチャブリッジを待機中…',
+  'webPreview.retryCapture': 'キャプチャを再試行',
+  'webPreview.startReload':
+    '「要素を選択」または「コンソール」の初回使用時に再読み込みします。先に変更を保存してください。',
+  'webPreview.stopReload':
+    'キャプチャを停止すると初期 URL を再読み込みします。',
+  'webPreview.remoteCapture':
+    '「要素を選択」と「コンソール」にはローカルデーモンとループバック URL が必要です。リモートではブラウザーからアクセス可能な URL を使用してください。',
+  'webPreview.addressCopied': 'URL をコピーしました',
+  'webPreview.copyFailed': 'URL をコピーできません',
+  'webPreview.previousRoute': '前のプレビュー URL を再読み込み',
+  'webPreview.nextRoute': '次のプレビュー URL を再読み込み',
+  'webPreview.entryAddress':
+    '初期 URL · ページ内の移動は追跡されません。プレビューが空白のままなら、埋め込みが拒否されている可能性があります。外部で開いてください。',
+  'webPreview.currentAddress': '現在の URL · 戻る・進むと再読み込みします。',
   'webPreview.open': '開く',
   'webPreview.refresh': 'プレビューを更新',
   'webPreview.desktop': 'デスクトップ幅',

@@ -729,6 +729,24 @@ export const RU_PART3: Record<
   'webPreview.title': 'Веб-превью',
   'webPreview.openHint': 'Превью веб-приложений',
   'webPreview.address': 'Адрес разработки',
+  'webPreview.copyAddress': 'Копировать адрес предпросмотра',
+  'webPreview.loadingFrame': 'Загрузка предпросмотра…',
+  'webPreview.checkFrame':
+    'Пустая страница? Проверьте сервер, обновите или откройте отдельно.',
+  'webPreview.waitingBridge': 'Ожидание моста захвата…',
+  'webPreview.retryCapture': 'Повторить захват',
+  'webPreview.startReload':
+    'Первый запуск инспектора или консоли перезагрузит страницу. Сохраните изменения.',
+  'webPreview.stopReload': 'Остановка захвата перезагрузит начальный адрес.',
+  'webPreview.remoteCapture':
+    'Для инспектора и консоли нужны локальный демон и адрес обратной петли. Для удалённых приложений укажите доступный браузеру URL.',
+  'webPreview.addressCopied': 'Адрес скопирован',
+  'webPreview.copyFailed': 'Не удалось скопировать адрес',
+  'webPreview.previousRoute': 'Загрузить предыдущий адрес предпросмотра',
+  'webPreview.nextRoute': 'Загрузить следующий адрес предпросмотра',
+  'webPreview.entryAddress':
+    'Начальный адрес · Переходы не отслеживаются. Если предпросмотр остаётся пустым, страница может запрещать встраивание — откройте её во внешнем окне.',
+  'webPreview.currentAddress': 'Текущий адрес · Переход перезагрузит страницу.',
   'webPreview.open': 'Открыть',
   'webPreview.refresh': 'Обновить превью',
   'webPreview.desktop': 'Ширина для компьютера',
