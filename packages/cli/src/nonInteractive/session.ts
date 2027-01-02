@@ -588,8 +588,6 @@ class Session {
         memoryWaitStopSignal: this.memoryWaitStopController.signal,
         adapter: this.outputAdapter,
         controlService: this.controlService ?? undefined,
-        captureMonitorNotifications: false,
-        captureMonitorRegistrations: false,
         sessionTurn: true,
         recoverableCancellation: true,
       });
@@ -691,8 +689,6 @@ class Session {
         adapter: this.outputAdapter,
         controlService: this.controlService ?? undefined,
         continueInterrupted: true,
-        captureMonitorNotifications: false,
-        captureMonitorRegistrations: false,
         sessionTurn: true,
         recoverableCancellation: true,
         onResultEmitted: () => {
@@ -766,8 +762,6 @@ class Session {
           controlService: this.controlService ?? undefined,
           sendMessageType: SendMessageType.Notification,
           notificationDisplayText: combinedDisplayText,
-          captureMonitorNotifications: false,
-          captureMonitorRegistrations: false,
           sessionTurn: true,
           recoverableCancellation: true,
         },

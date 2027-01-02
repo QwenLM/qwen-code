@@ -648,6 +648,7 @@ export interface HostedHarnessCapabilities {
 
 export interface CapabilitiesEnvelope {
   v: 1;
+  managedSubSessionBinding?: string;
   firstTaskAvailable?: true;
   /** Private process generation and protocol for the Hosted Harness client. */
   hostedHarness?: HostedHarnessCapabilities;

@@ -27,18 +27,18 @@ final class TurnDeltaReconciliation {
             String tenantId, String sessionId, String turnId,
             String sourcePrefix, String reconciliationKey,
             boolean bounded, long fromSourceId, Long throughSourceId,
-            String messageId, long now, PreparedBatch prepared) {
+            String messageId, long now, PreparedBatch prepared, boolean emitWhenEmpty) {
         retractMatchingDeltas(jdbc, storeRows, eventJournal, messageProjection,
                 tenantId, sessionId, turnId, reconciliationKey,
                 event -> matchesRetraction(event.sourceKey(), sourcePrefix, messageId,
                         bounded, fromSourceId, throughSourceId),
-                now, prepared);
+                now, prepared, emitWhenEmpty);
     }
 
     static void retractMatchingDeltas(JdbcTemplate jdbc, AgentStoreRows storeRows,
             AgentEventJournal eventJournal, AgentMessageProjection messageProjection,
             String tenantId, String sessionId, String turnId, String reconciliationKey,
-            Predicate<EventRecord> matcher, long now, PreparedBatch prepared) {
+            Predicate<EventRecord> matcher, long now, PreparedBatch prepared, boolean emitWhenEmpty) {
         if (eventJournal.hasSourceEvent(tenantId, sessionId, reconciliationKey)) {
             return;
         }
@@ -63,7 +63,11 @@ final class TurnDeltaReconciliation {
                     storeRows.writeJson(data), tenantId, sessionId, event.sequence());
             firstRetracted = Math.min(firstRetracted, event.sequence());
         }
-        if (firstRetracted != Long.MAX_VALUE) {
+        if (firstRetracted == Long.MAX_VALUE) {
+            if (!emitWhenEmpty) {
+                return;
+            }
+        } else {
             eventJournal.reassignIdentity(tenantId, sessionId, firstRetracted);
         }
         messageProjection.rebuildTurnText(tenantId, sessionId, turnId, now, prepared);

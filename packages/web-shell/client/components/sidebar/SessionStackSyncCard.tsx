@@ -34,6 +34,8 @@ import { extractErrorDetail } from '../../utils/errorDetail';
 import { Button } from '../ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import {
+  buildStackRetargetInstruction,
+  buildStackRetargetInstructionHeader,
   buildStackSyncFollowUpPrompt,
   collectStackDownstream,
   pendingRetarget,
@@ -1160,11 +1162,12 @@ function StackSyncPanel({
       ? stateLabel
       : t('sidebar.stackSync.action');
   const retargetHeader = retarget
-    ? `First verify ${retarget.repo} PR #${retarget.targetPr.number} is open on this checkout, still targets ${retarget.from}, and #${retarget.upstreamPr.number} merged into ${retarget.to}. Stop on mismatch or uncertainty. Preserve only this PR's changes even after a squash merge. Check downstream dependencies. Do not merge or delete branches. Verify the final remote base, diff and CI.`
+    ? buildStackRetargetInstructionHeader(retarget)
     : undefined;
-  const instruction = retargetHeader
-    ? `${retargetHeader}\n\n${prompt}`
-    : prompt;
+  const instruction =
+    retarget && prompt
+      ? buildStackRetargetInstruction(retarget, prompt)
+      : prompt;
   const [queuedInstruction, setQueuedInstruction] = useState<string>();
   const queued = queuedPrompts?.some(
     (item) =>

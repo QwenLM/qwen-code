@@ -194,6 +194,10 @@ import { SideTaskPanel } from './SideTaskPanel';
 import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
 import { useSideTaskStatus } from './use-side-task-status';
 import { SessionPanel, type RemoteSessionTarget } from './SessionPanel';
+import {
+  useSubSessionStop,
+  type SubSessionStopProps,
+} from './use-sub-session-stop';
 import { imageDownloadName } from './image-download-name';
 import type { WebShellModelManagementOptions } from '../../modelManagement';
 import type {
@@ -563,7 +567,7 @@ const DEFAULT_RIGHT_PANEL_ITEMS: readonly WebShellRightPanelItem[] = [
   'changeOverview',
 ];
 
-interface ArtifactPanelProps {
+interface ArtifactPanelProps extends SubSessionStopProps {
   contextUsageControls?: Readonly<Record<string, ContextUsageControls>>;
   artifacts: readonly DaemonSessionArtifact[];
   /**
@@ -948,6 +952,9 @@ export function ArtifactPanel({
   onNestedArtifactsChange,
   onOpenNestedSubagent,
   agentTasks = [],
+  subSessionTasks = [],
+  onCancelSubSession,
+  cancellingSubSessionIds,
   explainTask,
   onExplainTask,
   taskExplanation,
@@ -1036,6 +1043,12 @@ export function ArtifactPanel({
     [],
   );
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const { showStop, stopDisabled, cancelActiveSubSession } = useSubSessionStop({
+    activeTab,
+    tasks: subSessionTasks,
+    onCancelSubSession,
+    cancellingSubSessionIds,
+  });
   const artifactsTabScopeKey =
     activeTab?.kind === 'artifacts'
       ? `${workspaceCwd ?? ''}:${activeTab.id}`
@@ -1626,19 +1639,34 @@ export function ArtifactPanel({
       menuTriggerRef={rename.menuTriggerRef}
       emptyActions={emptyActions}
       headerLeading={
-        explainTask && onExplainTask ? (
-          <button
-            type="button"
-            className={styles.iconButton}
-            aria-label={t('tasks.explain.aria', {
-              label: explainDisplayLabel(explainTask.label),
-            })}
-            title={t('tasks.explain.tooltip')}
-            data-testid="artifact-panel-explain"
-            onClick={() => onExplainTask(explainTask)}
-          >
-            <CircleHelpIcon className={styles.toolbarIcon} aria-hidden />
-          </button>
+        showStop || (explainTask && onExplainTask) ? (
+          <>
+            {showStop && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={stopDisabled}
+                onClick={() => void cancelActiveSubSession()}
+              >
+                {t('tasks.action.stop')}
+              </Button>
+            )}
+            {explainTask && onExplainTask && (
+              <button
+                type="button"
+                className={styles.iconButton}
+                aria-label={t('tasks.explain.aria', {
+                  label: explainDisplayLabel(explainTask.label),
+                })}
+                title={t('tasks.explain.tooltip')}
+                data-testid="artifact-panel-explain"
+                onClick={() => onExplainTask(explainTask)}
+              >
+                <CircleHelpIcon className={styles.toolbarIcon} aria-hidden />
+              </button>
+            )}
+          </>
         ) : undefined
       }
       banner={<DaemonConnectionBanner />}

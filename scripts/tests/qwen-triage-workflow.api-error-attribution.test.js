@@ -225,4 +225,78 @@ describe('qwen-triage mid-run API error attribution (#22078)', () => {
     expect(nonEmptyLines[0]).not.toContain('%0A');
     expect(nonEmptyLines[0]).not.toContain('::warning::');
   });
+
+  it('attributes Next 1.x stream-json errors[] and error_code frames to API errors (#23547 H7)', () => {
+    const extracted = runResultExtractor([
+      JSON.stringify({ type: 'system', subtype: 'init' }),
+      JSON.stringify({
+        type: 'result',
+        subtype: 'error_during_execution',
+        is_error: true,
+        error_code: 'concurrency_limit_exceeded',
+        errors: [
+          '429 concurrency_limit_exceeded: too many concurrent requests',
+        ],
+      }),
+    ]);
+
+    expect(extracted.summary).toBe('');
+    expect(extracted.terminal_reason).toBe('api_error');
+    expect(extracted.error_message).toBe(
+      '429 concurrency_limit_exceeded: too many concurrent requests',
+    );
+
+    const checked = runCheckResponse({
+      RESPONSE: extracted.summary,
+      TERMINAL_REASON: extracted.terminal_reason,
+      ERROR_MESSAGE: extracted.error_message,
+      TRIAGE_OUTCOME: 'failure',
+    });
+
+    expect(checked.status).toBe(1);
+    expect(checked.out).toContain('title=Triage aborted by an API error');
+    expect(checked.out).toContain('concurrency_limit_exceeded');
+    expect(checked.out).not.toContain('Triage did not start');
+  });
+
+  it('prefixes provider error_code when absent from Next errors[] and keeps non-API Next failures distinct', () => {
+    const providerFailure = runResultExtractor([
+      JSON.stringify({
+        type: 'result',
+        subtype: 'error_during_execution',
+        is_error: true,
+        error_code: '140',
+        errors: ['HTTP 503 Service Unavailable'],
+      }),
+    ]);
+    expect(providerFailure.terminal_reason).toBe('api_error');
+    expect(providerFailure.error_message).toBe(
+      '[140] HTTP 503 Service Unavailable',
+    );
+
+    const hookBlocked = runResultExtractor([
+      JSON.stringify({
+        type: 'result',
+        subtype: 'error_during_execution',
+        is_error: true,
+        error_code: 'hook_blocked',
+        errors: ['Hook rejected the input'],
+      }),
+    ]);
+    expect(hookBlocked.terminal_reason).toBe('hook_blocked');
+    expect(hookBlocked.error_message).toBe(
+      '[hook_blocked] Hook rejected the input',
+    );
+
+    const checkedHook = runCheckResponse({
+      RESPONSE: hookBlocked.summary,
+      TERMINAL_REASON: hookBlocked.terminal_reason,
+      ERROR_MESSAGE: hookBlocked.error_message,
+      TRIAGE_OUTCOME: 'failure',
+    });
+    expect(checkedHook.status).toBe(1);
+    expect(checkedHook.out).toContain('title=Triage aborted during execution');
+    expect(checkedHook.out).not.toContain('Triage aborted by an API error');
+    expect(checkedHook.out).not.toContain('Triage did not start');
+  });
 });

@@ -37,6 +37,7 @@ export interface PersonalWorkerWorkspaceMeta {
   /** Last confirmed node state before a transient status refresh failed. */
   readonly lastKnownNodeState?: Exclude<PersonalWorkerNodeState, 'UNKNOWN'>;
   readonly canonicalRoot?: string;
+  readonly sourceWorkspaceId?: string;
   readonly capacity?: PersonalWorkerNodeCapacity;
 }
 
@@ -144,6 +145,9 @@ export function resolvePersonalWorkerWorkspaceMeta(
           : { nodeState: resolvedState }
         : {}),
       canonicalRoot: record.canonicalRoot,
+      ...(record.sourceWorkspaceId
+        ? { sourceWorkspaceId: record.sourceWorkspaceId }
+        : {}),
       ...(capacity ? { capacity } : {}),
     };
   }

@@ -35,6 +35,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_side_task: ['tasks'],
   session_sub_session_send: [],
   session_sub_session_send_daemon: [],
+  session_sub_session_send_managed: [],
   session_prompt: [],
   session_references: [],
   turn_extension_lease_only: [],

@@ -1152,7 +1152,12 @@ export async function verifyRecoverySession(
       new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     } else if (ref.kind === 'managed-workspace-rules') {
       requireValue(bytes.byteLength <= 1024 * 1024, 'rules exceed 1 MiB');
-      parseHostedRules(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      parseHostedRules(
+        new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+        {
+          strictLimits: true,
+        },
+      );
     } else if (ref.kind === 'managed-agent-skills') {
       await readHostedSkills(ref, { read: async () => bytes });
     } else if (ref.kind === 'managed-api-history') {

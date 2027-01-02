@@ -21,7 +21,7 @@ function completedEditIds(messages: readonly Message[], cwd: string): string[] {
   const visit = (tool: ACPToolCall) => {
     if (
       tool.status === 'completed' &&
-      ['edit', 'write_file'].includes(tool.toolName.toLowerCase()) &&
+      ['edit', 'write_file', 'write'].includes(tool.toolName.toLowerCase()) &&
       workspaceRelativeChangePath(getToolFilePath(tool) ?? '', cwd) !==
         undefined
     )

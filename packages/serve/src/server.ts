@@ -681,6 +681,7 @@ export interface ServeAppDeps
   sessionPortabilityPolicy?: SessionPortabilityPolicy;
   inboxAgentAdapters?: InboxAgentAdapters;
   managedLocalWeb?: ManagedLocalWebOptions;
+  managedSubSessionBinding?: string;
   disableChannels?: boolean;
   /** Preloaded hosted-harness mounter injected by `runQwenServe` when `profile === 'hosted-harness'`. */
   mountHostedHarnessSubsystem?: typeof MountHostedHarnessSubsystemFn;
@@ -1397,8 +1398,13 @@ export function createServeApp(
     deps.localPathOpenAvailable ?? isLocalPathOpenAvailable();
   const localFileOpenAvailable =
     !sandboxed && localPathOpenAvailable && isLoopbackBind(opts.hostname);
+  const managedSubSessionBinding =
+    deps.managedLocalWeb && !deps.managedLocalWeb.managedOnly
+      ? deps.managedSubSessionBinding
+      : undefined;
   const { languageCodes, currentServeFeatures, ...serveFeatures } =
     createServeFeatures({
+      managedSubSessionBinding,
       opts,
       boundWorkspace,
       executionSandboxEnabled: sandboxed,
@@ -3069,6 +3075,7 @@ export function createServeApp(
     );
     mountManagedLocalWeb(app, {
       ...deps.managedLocalWeb,
+      managedSubSessionBinding,
       resolveTrustedWorkspaceCwd: (cwd) => {
         const entry = workspaceRegistry.getEntryByWorkspaceCwd(
           path.resolve(cwd),
@@ -3513,6 +3520,7 @@ export function createServeApp(
     qwenCodeVersion: deps.qwenCodeVersion,
     mode: opts.mode,
     currentServeFeatures,
+    managedSubSessionBinding,
     boundWorkspace: primaryBoundWorkspace,
     workspaceRegistry,
     permissionPolicy: primaryBridge.permissionPolicy,
@@ -4504,6 +4512,7 @@ export function createServeApp(
     if (!portability.policy) registerTransferRoutes(app, portability, strict);
   }
   const { resolveSubagentSessionRuntime } = registerSessionRoutes(app, {
+    managedSubSessionBinding,
     resolveHistory:
       historyScope && deps.workspaceRegistrationStore
         ? createHistoryResolver(
