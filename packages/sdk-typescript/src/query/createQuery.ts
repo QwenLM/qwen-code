@@ -3,7 +3,6 @@
  */
 
 import type { SDKUserMessage } from '../types/protocol.js';
-import { serializeJsonLine } from '../utils/jsonLines.js';
 import { ProcessTransport } from '../transport/ProcessTransport.js';
 import { prepareSpawnInfo, type SpawnInfo } from '../utils/cliPath.js';
 import { Query } from './Query.js';
@@ -99,30 +98,24 @@ export function query({
   const queryInstance = new Query(transport, queryOptions, isSingleTurn);
 
   if (isSingleTurn) {
-    (async () => {
-      try {
-        await queryInstance.initialized;
-        // Skip writing if transport has already exited with an error
-        if (transport.exitError) {
-          return;
-        }
-        const message: SDKUserMessage = {
-          type: 'user',
-          session_id: queryInstance.getSessionId(),
-          message: {
-            role: 'user',
-            content: prompt,
-          },
-          parent_tool_use_id: null,
-        };
-        transport.write(serializeJsonLine(message));
-      } catch (err) {
-        // Only log error if it's not due to transport already being closed
-        if (!transport.exitError) {
-          logger.error('Error sending single-turn prompt:', err);
-        }
+    async function* singlePrompt(
+      content: string,
+    ): AsyncGenerator<SDKUserMessage> {
+      // streamInput starts iteration after initialization assigns the fork ID.
+      if (transport.exitError) return;
+      yield {
+        type: 'user',
+        session_id: queryInstance.getSessionId(),
+        message: { role: 'user', content },
+        parent_tool_use_id: null,
+      };
+    }
+    queryInstance.streamInput(singlePrompt(prompt)).catch((err) => {
+      // Only log error if it's not due to transport already being closed
+      if (!transport.exitError) {
+        logger.error('Error sending single-turn prompt:', err);
       }
-    })();
+    });
   } else {
     queryInstance
       .streamInput(prompt as AsyncIterable<SDKUserMessage>)

@@ -72,6 +72,24 @@ interface TransportWithEndInput extends Transport {
 
 const logger = SdkLogger.createLogger('Query');
 
+function promptInputError(reason: unknown): Error {
+  try {
+    if (reason instanceof Error) return reason;
+    if (reason === null || typeof reason !== 'object') {
+      return new Error(String(reason), { cause: reason });
+    }
+    const message: unknown = Object.getOwnPropertyDescriptor(
+      reason,
+      'message',
+    )?.value;
+    if (typeof message === 'string')
+      return new Error(message, { cause: reason });
+  } catch {
+    // An opaque rejection (e.g. a revoked proxy) must not prevent cleanup.
+  }
+  return new Error('Prompt input failed', { cause: reason });
+}
+
 function parseEffortStatus(value: unknown): EffortStatus | undefined {
   if (
     typeof value !== 'object' ||
@@ -184,7 +202,9 @@ export class Query implements AsyncIterable<SDKMessage> {
       });
     } else {
       this.abortHandler = () => {
-        this.inputStream.error(new AbortError('Query aborted by user'));
+        if (this.inputStream.hasError === undefined) {
+          this.inputStream.error(new AbortError('Query aborted by user'));
+        }
         this.close().catch((err) => {
           logger.error('Error during abort cleanup:', err);
         });
@@ -194,19 +214,20 @@ export class Query implements AsyncIterable<SDKMessage> {
 
     this.initialized = this.initialize();
     this.initialized.catch((error) => {
-      // Propagate initialization errors to inputStream so users can catch them
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      if (
-        errorMessage.includes('Query is closed') &&
-        this.transport.exitError
-      ) {
-        // If query was closed due to transport error, propagate the transport error
-        this.inputStream.error(this.transport.exitError);
-      } else {
-        this.inputStream.error(
-          error instanceof Error ? error : new Error(errorMessage),
-        );
+      // Initialization can reject because an abort already closed the query.
+      if (this.inputStream.hasError === undefined) {
+        const errorMessage =
+          error instanceof Error ? error.message : String(error);
+        if (
+          errorMessage.includes('Query is closed') &&
+          this.transport.exitError
+        ) {
+          this.inputStream.error(this.transport.exitError);
+        } else {
+          this.inputStream.error(
+            error instanceof Error ? error : new Error(errorMessage),
+          );
+        }
       }
       this.close().catch((cleanupError) => {
         logger.error('Error during initialization cleanup:', cleanupError);
@@ -529,7 +550,8 @@ export class Query implements AsyncIterable<SDKMessage> {
     }
     this.pendingMcpResponses.clear();
 
-    // Skip stream finalization if close() already settled the stream.
+    // Preserve a recorded error. A clean done() can still be followed by
+    // an abort or transport failure during teardown.
     if (this.inputStream.hasError === undefined) {
       if (this.abortController.signal.aborted) {
         this.inputStream.error(new AbortError('Query aborted'));
@@ -890,15 +912,6 @@ export class Query implements AsyncIterable<SDKMessage> {
 
     this.closed = true;
 
-    // Remove abort listener to prevent memory leak
-    if (this.abortHandler) {
-      this.abortController.signal.removeEventListener(
-        'abort',
-        this.abortHandler,
-      );
-      this.abortHandler = null;
-    }
-
     // Start teardown so the transport can record an already-visible exit
     // failure before we settle pending requests. Still clean them up if a
     // transport throws synchronously instead of returning a rejected promise.
@@ -926,17 +939,26 @@ export class Query implements AsyncIterable<SDKMessage> {
     }
     this.pendingMcpResponses.clear();
 
-    await closing;
+    // Keep the abort listener active while transport shutdown is pending.
+    try {
+      await closing;
+    } finally {
+      if (this.abortHandler) {
+        this.abortController.signal.removeEventListener(
+          'abort',
+          this.abortHandler,
+        );
+        this.abortHandler = null;
+      }
 
-    /**
-     * Complete input stream - check if aborted first.
-     * Only set error/done if stream doesn't already have an error state.
-     */
-    if (this.inputStream.hasError === undefined) {
-      if (this.abortController.signal.aborted) {
-        this.inputStream.error(new AbortError('Query aborted'));
-      } else {
-        this.inputStream.done();
+      // A prior error wins. An abort during close can still supersede a
+      // clean completion, so checking settled here would hide that abort.
+      if (this.inputStream.hasError === undefined) {
+        if (this.abortController.signal.aborted) {
+          this.inputStream.error(new AbortError('Query aborted'));
+        } else {
+          this.inputStream.done();
+        }
       }
     }
 
@@ -993,6 +1015,10 @@ export class Query implements AsyncIterable<SDKMessage> {
         this.transport.write(serializeJsonLine(message));
       }
 
+      // Single-turn input is closed by the result message, not by exhaustion
+      // of the one-message source used by the query factory.
+      if (this.isSingleTurn) return;
+
       /**
        * After all user messages are sent (for-await loop ended), determine when to
        * close the CLI's stdin via endInput().
@@ -1029,10 +1055,26 @@ export class Query implements AsyncIterable<SDKMessage> {
     } catch (error) {
       if (this.abortController.signal.aborted) {
         logger.info('Aborted during input streaming');
-        this.inputStream.error(
-          new AbortError('Query aborted during input streaming'),
-        );
+        if (!this.inputStream.settled) {
+          this.inputStream.error(
+            new AbortError('Query aborted during input streaming'),
+          );
+        }
         return;
+      }
+      if (this.closed) {
+        throw error;
+      }
+      // A late prompt write must preserve both clean EOF and prior errors.
+      if (!this.inputStream.settled) {
+        this.inputStream.error(
+          this.transport.exitError ?? promptInputError(error),
+        );
+      }
+      try {
+        await this.close();
+      } catch (cleanupError) {
+        logger.error('Error during input failure cleanup:', cleanupError);
       }
       throw error;
     }
