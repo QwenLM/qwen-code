@@ -51,6 +51,8 @@ export interface ToolOutputProvenance {
   shellFailure?: ShellFailure;
   /** Executed read-only command and complete output, without renderer metadata. */
   shellReadKey?: string;
+  /** Active execution duration (ms) of the verified read-only shell command(s), excluding approval waits. */
+  shellReadDurationMs?: number;
 }
 
 const provenanceKey = Symbol('tool-output-provenance');
