@@ -52,7 +52,7 @@
 
 - `SessionDetailsContent` 调用 `openableSessionPrs(session.prs ?? []).reverse()`，再逐条配对为 `{ catalogPr, pr }`（`pr` 已应用单条刷新覆盖 `refreshedPrOverrides`），随后用 `isTerminalSessionPr(entry.pr)` 分区为 `activeEntries` 和 `terminalEntries`。必须先去重再反转，重复绑定才会保留最新出现的一次。
 - 将 `catalogPr` 与 `pr` 成对绑定，避免活跃 PR 提前到终态 PR 之前后触发单条刷新时索引错位。
-- 关联 Issue 去重仍按 `newestFirstEntries`（最新绑定 PR 优先）遍历，保证较新终态 PR 的 `completed` Issue 状态不会被较旧活跃 PR 的过期 `open` 快照覆盖，同时被折叠的终态 PR 所关闭的 Issue 仍完整展示。
+- 关联 Issue 去重先遍历会持续刷新的非 merged 绑定，再遍历 merged 绑定冻结的快照；每组内部仍按最新绑定优先。这样 Issue 重开后的最新 `open` 不会被冻结的 `completed` 覆盖。没有非 merged 绑定携带同一 Issue 时仍展示 merged 快照，被折叠终态 PR 关闭的 Issue 也保持可见。
 - 折叠条件为 `shouldCollapseTerminalPrs = activeEntries.length > 0 && terminalEntries.length > 1`：
   - 当仅存在 1 条终态 PR 且与活跃 PR 共存时直接保留在末尾 1 行，避免用 1 行折叠按钮替换 1 行直达链接（不省高度反而增加一次点击）。
   - 当存在 2 条及以上终态 PR 且与活跃 PR 共存时，默认收起在切换按钮后（带 `aria-expanded`，`variant="sheet"` 下 `min-height: 44px`），点击就地展开/收起且不关闭弹窗或抽屉。
@@ -70,7 +70,7 @@
   - 活跃优先分区、组内最新在前、草稿/无状态处理、全终态回退及非法 URL 过滤；
   - 尾部 PR 合入后主 PR 切换、信号恢复、autofix 监视圆点展示，以及全终态不误报监视；
   - Tooltip「其他 PR」小节在 0 条、1–2 条、3+ 条终态 PR 及活跃 PR 信号配色下的渲染；
-  - 详情列表排序、1 条终态不折叠 vs 2+ 条终态折叠、全终态不折叠、重开/切会话重置、Issue 去重优先级、以及重排后单 PR 刷新配对；
+  - 详情列表排序、1 条终态不折叠 vs 2+ 条终态折叠、全终态不折叠、重开/切会话重置、Issue 去重在不同新鲜度组之间的优先级与各组内部最新绑定顺序、closed/无状态分支、状态驱动重排时的 Issue 行标识稳定，以及重排后单 PR 刷新配对；
   - 五语种完整度与 `zh-TW` 字形校验。
 - 通过 typecheck、lint、format 检查、`ts-file-size-ratchet.mjs`，以及 `packages/web-shell` 单元测试与 Playwright 桌面/移动端验证。
 
