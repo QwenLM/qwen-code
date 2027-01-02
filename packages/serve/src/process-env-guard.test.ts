@@ -1405,6 +1405,22 @@ const allowedProcessEnvAccesses = normalizeAllowances([
       },
     },
   ],
+  [
+    'packages/serve/src/inbox/github-pr-isolation.ts',
+    {
+      reason:
+        'The PR isolation reader resolves git through the daemon host PATH (localGitEnv) and, for fetch and diff, through the shared gitEnv(), which inherits the daemon environment minus every GIT_* key.',
+      accesses: { 'key:PATH': 1 },
+    },
+  ],
+  [
+    'packages/serve/src/inbox/github-pr-docker.ts',
+    {
+      reason:
+        'The PR container client starts from the daemon environment after removing every file-sourced key by provenance, so a reviewed checkout cannot select the engine while the operator engine settings still reach Docker.',
+      accesses: { whole: 1 },
+    },
+  ],
 ]);
 
 function listTypeScriptFiles(dir: string): string[] {
