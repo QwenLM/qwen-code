@@ -509,14 +509,6 @@ describe('WebPreviewPanel route recovery', () => {
 
   it('cancels inspection before competing document-capture Escape handlers', async () => {
     mockBridgeFetch();
-    await mountPanel();
-    await act(async () => findButton('Console')!.click());
-    const contentWindow = fakeBridgeWindow();
-    await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
-      href: 'http://localhost:55101/',
-    });
-    await act(async () => findButton('Inspect')!.click());
-    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
     let preventedBeforeDocumentHandler = false;
     const observeEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -525,6 +517,14 @@ describe('WebPreviewPanel route recovery', () => {
     };
     document.addEventListener('keydown', observeEscape, true);
     try {
+      await mountPanel();
+      await act(async () => findButton('Console')!.click());
+      const contentWindow = fakeBridgeWindow();
+      await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
+        href: 'http://localhost:55101/',
+      });
+      await act(async () => findButton('Inspect')!.click());
+      expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
       const event = new KeyboardEvent('keydown', {
         key: 'Escape',
         bubbles: true,
