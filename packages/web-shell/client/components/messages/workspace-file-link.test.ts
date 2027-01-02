@@ -27,7 +27,10 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function mountHandler(options: UseWorkspaceFileLinkHandlerOptions) {
+type TestOptions = Omit<UseWorkspaceFileLinkHandlerOptions, 'onFailure'> &
+  Partial<Pick<UseWorkspaceFileLinkHandlerOptions, 'onFailure'>>;
+
+function mountHandler(options: TestOptions) {
   let latest: WorkspaceFileLinkHandler | null = null;
   function Harness({ opts }: { opts: UseWorkspaceFileLinkHandlerOptions }) {
     const handler = useWorkspaceFileLinkHandler(opts);
@@ -40,12 +43,18 @@ function mountHandler(options: UseWorkspaceFileLinkHandlerOptions) {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => {
-    root.render(createElement(Harness, { opts: options }));
-  });
+  function rerender(next: TestOptions) {
+    act(() => {
+      root.render(
+        createElement(Harness, { opts: { onFailure: vi.fn(), ...next } }),
+      );
+    });
+  }
+  rerender(options);
   const entry = { root, container };
   mounted.push(entry);
   return {
+    rerender,
     get current() {
       return latest;
     },
@@ -80,6 +89,9 @@ describe('parseWorkspaceFileLink', () => {
       path: 'screenshots/my shot.png',
       isAbsolute: false,
     });
+    expect(parseWorkspaceFileLink('screenshots\\my%20shot.png')?.path).toBe(
+      'screenshots/my shot.png',
+    );
     expect(parseWorkspaceFileLink('%E6%88%AA%E5%9B%BE/demo.png')).toEqual({
       path: '截图/demo.png',
       isAbsolute: false,
@@ -195,6 +207,12 @@ describe('resolveWorkspaceFileLinkCandidates', () => {
   it('blocks directory traversal escaping workspace and worktree', () => {
     expect(
       resolveWorkspaceFileLinkCandidates(
+        parseWorkspaceFileLink('..\\..\\..\\..\\..\\..\\outside.png')!,
+        { workspaceCwd: WS, baseCwd: WT },
+      ),
+    ).toEqual([]);
+    expect(
+      resolveWorkspaceFileLinkCandidates(
         parseWorkspaceFileLink('../../../../../../etc/passwd')!,
         { workspaceCwd: WS, baseCwd: WT },
       ),
@@ -235,29 +253,38 @@ describe('useWorkspaceFileLinkHandler', () => {
   const WS = '/repo';
   const WT = '/repo/.qwen/worktrees/wt-1';
 
-  it('returns null when workspaceCwd or onOpenFile is missing', () => {
+  const missing = { status: 404, body: { errorKind: 'path_not_found' } };
+
+  it('requires a workspace, an opener and a stat action', () => {
     const noWs = mountHandler({
       workspaceCwd: undefined,
+      stat: vi.fn(),
       onOpenFile: vi.fn(),
     });
     expect(noWs.current).toBeNull();
 
     const noOpen = mountHandler({
       workspaceCwd: WS,
+      stat: vi.fn(),
       onOpenFile: undefined,
     });
     expect(noOpen.current).toBeNull();
+    expect(
+      mountHandler({ workspaceCwd: WS, onOpenFile: vi.fn() }).current,
+    ).toBeNull();
   });
 
-  it('opens a single candidate immediately without calling stat', () => {
-    const stat = vi.fn();
+  it('checks a single candidate before opening it', async () => {
+    const stat = vi.fn(async () => ({ type: 'file' }));
     const onOpenFile = vi.fn();
     const h = mountHandler({ workspaceCwd: WS, stat, onOpenFile });
 
     const link = parseWorkspaceFileLink('docs/shot.png')!;
     expect(h.current?.canOpen(link)).toBe(true);
     expect(h.current?.open(link)).toBe(true);
-    expect(stat).not.toHaveBeenCalled();
+    expect(stat).toHaveBeenCalledWith('docs/shot.png');
+    expect(onOpenFile).not.toHaveBeenCalled();
+    await Promise.resolve();
     expect(onOpenFile).toHaveBeenCalledWith({
       name: 'shot.png',
       workspacePath: 'docs/shot.png',
@@ -268,7 +295,7 @@ describe('useWorkspaceFileLinkHandler', () => {
     const stat = vi.fn(async (p: string) => {
       if (p === '.qwen/worktrees/wt-1/in-wt.png') return { type: 'file' };
       if (p === 'only-in-root.png') return { type: 'file' };
-      throw new Error('ENOENT');
+      throw missing;
     });
     const onOpenFile = vi.fn();
     const h = mountHandler({ workspaceCwd: WS, baseCwd: WT, stat, onOpenFile });
@@ -291,20 +318,129 @@ describe('useWorkspaceFileLinkHandler', () => {
     );
   });
 
-  it('falls back to primary candidate when neither exists so caller reports preview error', async () => {
-    const stat = vi.fn(async () => {
-      throw new Error('ENOENT');
-    });
+  it('reports a missing file once after checking both candidates', async () => {
+    const stat = vi.fn().mockRejectedValue(missing);
     const onOpenFile = vi.fn();
-    const h = mountHandler({ workspaceCwd: WS, baseCwd: WT, stat, onOpenFile });
+    const onFailure = vi.fn();
+    const h = mountHandler({
+      workspaceCwd: WS,
+      baseCwd: WT,
+      stat,
+      onOpenFile,
+      onFailure,
+    });
 
     h.current!.open(parseWorkspaceFileLink('missing.png')!);
-    await vi.waitFor(() =>
-      expect(onOpenFile).toHaveBeenCalledWith({
-        name: 'missing.png',
-        workspacePath: '.qwen/worktrees/wt-1/missing.png',
-      }),
-    );
+    await vi.waitFor(() => expect(onFailure).toHaveBeenCalledWith(missing));
+    expect(stat).toHaveBeenCalledTimes(2);
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: 500, body: { errorKind: 'internal_error' } },
+    { status: 404, body: { errorKind: 'workspace_not_found' } },
+    new Error('timeout'),
+  ])('does not fall back after %j', async (error) => {
+    const stat = vi
+      .fn()
+      .mockRejectedValueOnce(error)
+      .mockResolvedValue({ type: 'file' });
+    const onFailure = vi.fn();
+    const onOpenFile = vi.fn();
+    const h = mountHandler({
+      workspaceCwd: WS,
+      baseCwd: WT,
+      stat,
+      onFailure,
+      onOpenFile,
+    });
+    h.current!.open(parseWorkspaceFileLink('report.md')!);
+    await Promise.resolve();
+    expect(onFailure).toHaveBeenCalledWith(error);
+    expect(stat).toHaveBeenCalledTimes(1);
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, WT])(
+    'reports a directory without opening it (base %s)',
+    async (baseCwd) => {
+      const stat = vi.fn().mockResolvedValue({ type: 'directory' });
+      const onFailure = vi.fn();
+      const onOpenFile = vi.fn();
+      const h = mountHandler({
+        workspaceCwd: WS,
+        baseCwd,
+        stat,
+        onFailure,
+        onOpenFile,
+      });
+      h.current!.open(parseWorkspaceFileLink('shots')!);
+      await Promise.resolve();
+      expect(onFailure).toHaveBeenCalledTimes(1);
+      expect(stat).toHaveBeenCalledTimes(1);
+      expect(onOpenFile).not.toHaveBeenCalled();
+    },
+  );
+
+  it('waits for a checkout and cancels an in-flight open when it changes', async () => {
+    const pending = Promise.withResolvers<{ type: string }>();
+    const stat = vi
+      .fn()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue({ type: 'file' });
+    const opts = {
+      workspaceCwd: WS,
+      stat,
+      onOpenFile: vi.fn(),
+      onFailure: vi.fn(),
+    };
+    const h = mountHandler({ ...opts, baseCwd: null });
+    const link = parseWorkspaceFileLink('a.png')!;
+    expect(h.current!.canOpen(link)).toBe(false);
+    expect(h.current!.open(link)).toBe(false);
+    expect(stat).not.toHaveBeenCalled();
+    h.rerender({ ...opts, baseCwd: WT });
+    h.current!.open(link);
+    expect(stat).toHaveBeenCalledWith('.qwen/worktrees/wt-1/a.png');
+    h.rerender({ ...opts, baseCwd: WT + '-next' });
+    pending.resolve({ type: 'file' });
+    await Promise.resolve();
+    expect(opts.onOpenFile).not.toHaveBeenCalled();
+    h.current!.open(link);
+    await Promise.resolve();
+    expect(opts.onOpenFile).toHaveBeenCalledWith({
+      name: 'a.png',
+      workspacePath: '.qwen/worktrees/wt-1-next/a.png',
+    });
+  });
+
+  it('discards a stale error without probing the workspace or showing a toast', async () => {
+    const pending = Promise.withResolvers<{ type: string }>();
+    const stat = vi
+      .fn()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue({ type: 'file' });
+    const onOpenFile = vi.fn();
+    const onFailure = vi.fn();
+    const h = mountHandler({
+      workspaceCwd: WS,
+      baseCwd: WT,
+      stat,
+      onOpenFile,
+      onFailure,
+    });
+    h.current!.open(parseWorkspaceFileLink('a.png')!);
+    h.current!.open(parseWorkspaceFileLink('b.png')!);
+    await Promise.resolve();
+    pending.reject(missing);
+    await Promise.resolve();
+    expect(stat).toHaveBeenCalledTimes(2);
+    expect(onOpenFile).toHaveBeenCalledTimes(1);
+    expect(onOpenFile).toHaveBeenCalledWith({
+      name: 'b.png',
+      workspacePath: '.qwen/worktrees/wt-1/b.png',
+    });
+    expect(onFailure).not.toHaveBeenCalled();
   });
 
   it('ignores stale stat resolution after session switch, newer click, or unmount', async () => {

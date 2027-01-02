@@ -48,7 +48,7 @@ interface SideTaskPanelProps {
   sessionId?: string;
   parentSessionId: string;
   workspaceCwd?: string;
-  sessionWorktreePath?: string;
+  sessionWorktreePath?: string | null;
   title: string;
   shouldNameFromFirstPrompt?: boolean;
   initialPrompt?: string;

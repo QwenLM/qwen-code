@@ -586,7 +586,7 @@ interface ArtifactPanelProps extends SubSessionStopProps {
   selectedReviewPath: string | null;
   panelWidth?: number;
   workspaceCwd?: string;
-  sessionWorktreePath?: string;
+  sessionWorktreePath?: string | null;
   currentSessionId?: string;
   fileScope?: DaemonFileScope;
   currentModel?: string;

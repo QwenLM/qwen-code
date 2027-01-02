@@ -49,6 +49,7 @@ const WORKTREE_SUMMARY: DaemonSessionSummary = {
 
 let connectionState: {
   sessionId?: string;
+  workspaceCwd?: string;
   capabilities?: DaemonCapabilities;
   status: string;
   sessionContext?: { kind: string };
@@ -60,6 +61,7 @@ const clientMock = {
   })),
   sessionStatus: vi.fn(),
 };
+const stat = vi.fn(async (_path: string) => ({ type: 'file' }));
 const daemonActions = {
   getContext: vi.fn(),
   refreshModels: vi.fn().mockResolvedValue(undefined),
@@ -111,6 +113,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   usePromptStatus: () => 'idle',
   useOptionalWorkspace: () => undefined,
   useWorkspaceActions: () => ({
+    stat,
     getSubscriptionConfig: vi.fn().mockResolvedValue({ enabled: false }),
     loadProviders: vi.fn().mockResolvedValue({ current: null }),
     signOutSubscription: vi.fn().mockResolvedValue(undefined),
@@ -203,6 +206,7 @@ describe('ChatPane workspace file links', () => {
     vi.clearAllMocks();
     connectionState = {
       sessionId: 'pane-links-1',
+      workspaceCwd: WORKSPACE_CWD,
       status: 'connected',
       capabilities: {
         features: ['workspace_qualified_rest_core'],
@@ -228,7 +232,8 @@ describe('ChatPane workspace file links', () => {
   const renderPane = (opts: {
     sessionSummary?: DaemonSessionSummary;
     sessionWorktreePath?: string;
-    onRightPanelOpen: ReturnType<typeof vi.fn>;
+    readOnly?: boolean;
+    onRightPanelOpen?: ReturnType<typeof vi.fn>;
   }) => {
     container = document.createElement('div');
     portalRoot = document.createElement('div');
@@ -244,6 +249,7 @@ describe('ChatPane workspace file links', () => {
                 workspaceCwd={WORKSPACE_CWD}
                 sessionSummary={opts.sessionSummary}
                 sessionWorktreePath={opts.sessionWorktreePath}
+                readOnly={opts.readOnly}
                 onRightPanelOpen={opts.onRightPanelOpen}
               />
             </WebShellPortalRootContext.Provider>
@@ -265,11 +271,12 @@ describe('ChatPane workspace file links', () => {
     });
   };
 
-  it('resolves worktree-relative links from sessionSummary through onRightPanelOpen', () => {
+  it('resolves worktree-relative links from sessionSummary through onRightPanelOpen', async () => {
     const onRightPanelOpen = vi.fn();
     renderPane({ sessionSummary: WORKTREE_SUMMARY, onRightPanelOpen });
 
     clickTableScreenshotLink();
+    await vi.waitFor(() => expect(onRightPanelOpen).toHaveBeenCalledTimes(1));
 
     expect(onRightPanelOpen).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -282,7 +289,7 @@ describe('ChatPane workspace file links', () => {
     );
   });
 
-  it('uses sessionWorktreePath fallback when no sessionSummary is available', () => {
+  it('uses sessionWorktreePath fallback when no sessionSummary is available', async () => {
     const onRightPanelOpen = vi.fn();
     renderPane({
       sessionWorktreePath: WORKTREE_PATH,
@@ -290,6 +297,7 @@ describe('ChatPane workspace file links', () => {
     });
 
     clickTableScreenshotLink();
+    await vi.waitFor(() => expect(onRightPanelOpen).toHaveBeenCalledTimes(1));
 
     expect(onRightPanelOpen).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -301,11 +309,53 @@ describe('ChatPane workspace file links', () => {
     );
   });
 
-  it('falls back to the workspace-root candidate without worktree context', () => {
+  it('uses the displayed session checkout in a local read-only panel', async () => {
+    const onRightPanelOpen = vi.fn();
+    const pending = Promise.withResolvers<DaemonSessionSummary>();
+    clientMock.sessionStatus.mockReturnValueOnce(pending.promise);
+    renderPane({ readOnly: true, onRightPanelOpen });
+    expect(container!.querySelector('table a[role="button"]')).toBeNull();
+    expect(clientMock.sessionStatus).toHaveBeenCalledWith('pane-links-1');
+    await act(async () => pending.resolve(WORKTREE_SUMMARY));
+    clickTableScreenshotLink();
+    await vi.waitFor(() =>
+      expect(onRightPanelOpen).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspacePath: WORKTREE_REL,
+          workspaceFileChecked: true,
+        }),
+      ),
+    );
+    expect(stat).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves remote panels without a local preview target inert', () => {
+    renderPane({ readOnly: true });
+    expect(container!.querySelector('table a[role="button"]')).toBeNull();
+    expect(clientMock.sessionStatus).not.toHaveBeenCalled();
+    expect(stat).not.toHaveBeenCalled();
+  });
+
+  it.each([{ sessionId: 'another-session' }, { workspaceCwd: '/other' }])(
+    'ignores a status response from a different owner %j',
+    async (mismatch) => {
+      const pending = Promise.withResolvers<DaemonSessionSummary>();
+      clientMock.sessionStatus.mockReturnValueOnce(pending.promise);
+      renderPane({ readOnly: true, onRightPanelOpen: vi.fn() });
+      await act(async () =>
+        pending.resolve({ ...WORKTREE_SUMMARY, ...mismatch }),
+      );
+      expect(container!.querySelector('table a[role="button"]')).toBeNull();
+      expect(stat).not.toHaveBeenCalled();
+    },
+  );
+
+  it('falls back to the workspace-root candidate without worktree context', async () => {
     const onRightPanelOpen = vi.fn();
     renderPane({ onRightPanelOpen });
 
     clickTableScreenshotLink();
+    await vi.waitFor(() => expect(onRightPanelOpen).toHaveBeenCalledTimes(1));
 
     expect(onRightPanelOpen).toHaveBeenCalledWith(
       expect.objectContaining({

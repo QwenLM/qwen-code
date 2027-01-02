@@ -125,6 +125,7 @@ export type TurnOutputOpenRequest = (
       id: string;
       kind: 'attachment';
       silentUnavailable?: boolean;
+      workspaceFileChecked?: true;
       title: string;
       turnId: string;
       mimeType?: string;

@@ -235,6 +235,7 @@ import type {
 } from './artifacts/TurnOutputs';
 import { TURN_OUTPUT_KINDS } from './artifacts/TurnOutputs';
 import { useArtifactWorkspaceTarget } from './artifacts/useArtifactWorkspaceTarget';
+import { supportsSessionWorktrees } from './artifacts/daemon-workspace-files';
 import {
   getArtifactsByTurn,
   getFileChangesByTurn,
@@ -351,7 +352,7 @@ export interface ChatPaneProps {
   /** Session-list metadata for the shared title details. */
   sessionSummary?: DaemonSessionSummary;
   /** Worktree checkout path used to resolve relative workspace file links. */
-  sessionWorktreePath?: string;
+  sessionWorktreePath?: string | null;
   showSessionDetails?: boolean;
   renderTurnRecovery?: (
     models: NonNullable<ReturnType<typeof buildRecoveryModels>>,
@@ -2309,7 +2310,7 @@ export function ChatPane({
     [connection.sessionId, handleRightPanelOpen, t],
   );
   const handleAttachmentPreview = useCallback(
-    (file: AttachmentPreviewRequest) => {
+    (file: AttachmentPreviewRequest & { workspaceFileChecked?: true }) => {
       const sessionId = connection.sessionId;
       if (!sessionId) return;
       const open = (resolvedFile: AttachmentPreviewRequest) =>
@@ -2317,6 +2318,7 @@ export function ChatPane({
           id: `attachment:${resolvedFile.attachmentId ?? resolvedFile.workspacePath ?? resolvedFile.name}`,
           kind: 'attachment',
           title: resolvedFile.name,
+          ...(file.workspaceFileChecked ? { workspaceFileChecked: true } : {}),
           turnId: sessionId,
           ...(resolvedFile.mimeType ? { mimeType: resolvedFile.mimeType } : {}),
           ...(resolvedFile.data ? { data: resolvedFile.data } : {}),
@@ -2363,16 +2365,56 @@ export function ChatPane({
       t,
     ],
   );
+  const [loadedSummary, setLoadedSummary] = useState<DaemonSessionSummary>();
+  const needsSummary =
+    Boolean(onRightPanelOpen) &&
+    !sessionSummary &&
+    sessionWorktreePath === undefined &&
+    (readOnly || supportsSessionWorktrees(workspace.capabilities));
+  useEffect(() => {
+    const id = connection.sessionId;
+    if (!needsSummary || !id || !paneWorkspaceCwd) return;
+    let active = true;
+    void workspace.client
+      .sessionStatus(id)
+      .then((summary) => {
+        if (
+          active &&
+          summary.sessionId === id &&
+          summary.workspaceCwd === paneWorkspaceCwd
+        )
+          setLoadedSummary(summary);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [needsSummary, connection.sessionId, paneWorkspaceCwd, workspace.client]);
+  const linkSummary =
+    sessionSummary ?? (needsSummary ? loadedSummary : undefined);
+  const invalidSummary =
+    linkSummary &&
+    (linkSummary.sessionId !== connection.sessionId ||
+      linkSummary.workspaceCwd !== paneWorkspaceCwd ||
+      linkSummary.worktree?.worktreeRemoved);
   const workspaceFileLinkHandler = useWorkspaceFileLinkHandler({
     workspaceCwd: paneWorkspaceCwd,
-    baseCwd: sessionSummary?.worktree?.path ?? sessionWorktreePath,
+    baseCwd:
+      invalidSummary || (needsSummary && !linkSummary)
+        ? null
+        : (linkSummary?.worktree?.path ?? sessionWorktreePath),
     stat:
       attachmentWorkspaceTarget &&
       attachmentWorkspaceTarget.workspaceCwd === paneWorkspaceCwd
         ? attachmentWorkspaceTarget.actions.stat
         : undefined,
     captureOwner: () => sessionOwnerGuard.capture(),
-    onOpenFile: onRightPanelOpen ? handleAttachmentPreview : undefined,
+    onOpenFile:
+      onRightPanelOpen && connection.sessionId
+        ? (file) =>
+            handleAttachmentPreview({ ...file, workspaceFileChecked: true })
+        : undefined,
+    onFailure: (error) => reportError(error, t('files.previewFailed')),
   });
 
   // Composer wiring, all scoped to THIS pane's own DaemonSession context. The

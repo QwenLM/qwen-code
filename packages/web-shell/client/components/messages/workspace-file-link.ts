@@ -8,7 +8,7 @@ import {
   createContext,
   createElement,
   useContext,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   type KeyboardEvent,
@@ -40,9 +40,11 @@ export interface WorkspaceFileLinkHandler {
 
 export interface UseWorkspaceFileLinkHandlerOptions {
   workspaceCwd: string | undefined;
-  baseCwd?: string;
+  /** null while the session checkout is unresolved. */
+  baseCwd?: string | null;
   stat?: (workspacePath: string) => Promise<{ type: string }>;
   captureOwner?: () => { isCurrent: () => boolean };
+  onFailure: (error?: unknown) => void;
   onOpenFile:
     | ((file: { name: string; workspacePath: string }) => void)
     | undefined;
@@ -231,15 +233,17 @@ function formatAbsolute(target: NormalizedRoot): string {
 
 export function resolveWorkspaceFileLinkCandidates(
   parsed: ParsedWorkspaceFileLink,
-  options: { workspaceCwd: string | undefined; baseCwd?: string },
+  options: { workspaceCwd: string | undefined; baseCwd?: string | null },
 ): string[] {
   if (!options.workspaceCwd) return [];
+  if (options.baseCwd === null && !parsed.isAbsolute) return [];
   const wsRoot = parseAbsoluteRoot(options.workspaceCwd);
   if (!wsRoot) return [];
 
   const parsedBase = options.baseCwd
     ? parseAbsoluteRoot(options.baseCwd)
     : null;
+  if (options.baseCwd && !parsedBase) return [];
   const effectiveBase = parsedBase ?? wsRoot;
   const baseDiffers = parsedBase !== null && !sameRoot(parsedBase, wsRoot);
 
@@ -281,36 +285,33 @@ export function resolveWorkspaceFileLinkCandidates(
   return candidates;
 }
 
-function extractFileName(workspacePath: string): string {
-  const parts = workspacePath.split('/').filter(Boolean);
-  return parts.at(-1) ?? workspacePath;
+function isMissingFile(error: unknown): boolean {
+  const failure = error as { status?: number; body?: { errorKind?: string } };
+  return (
+    failure?.status === 404 && failure.body?.errorKind === 'path_not_found'
+  );
 }
 
-export function useWorkspaceFileLinkHandler({
-  workspaceCwd,
-  baseCwd,
-  stat,
-  captureOwner,
-  onOpenFile,
-}: UseWorkspaceFileLinkHandlerOptions): WorkspaceFileLinkHandler | null {
-  const statRef = useRef(stat);
-  statRef.current = stat;
-  const captureOwnerRef = useRef(captureOwner);
-  captureOwnerRef.current = captureOwner;
-  const onOpenFileRef = useRef(onOpenFile);
-  onOpenFileRef.current = onOpenFile;
-  const requestSeqRef = useRef(0);
-  const hasOnOpenFile = Boolean(onOpenFile);
+export function useWorkspaceFileLinkHandler(
+  options: UseWorkspaceFileLinkHandlerOptions,
+): WorkspaceFileLinkHandler | null {
+  const { workspaceCwd, baseCwd, stat } = options;
+  const enabled = Boolean(options.onOpenFile);
+  const latest = useRef(options);
+  const sequence = useRef(0);
 
-  useEffect(
+  useLayoutEffect(() => {
+    latest.current = options;
+  });
+  useLayoutEffect(
     () => () => {
-      requestSeqRef.current += 1;
+      sequence.current += 1;
     },
-    [workspaceCwd, baseCwd, hasOnOpenFile],
+    [workspaceCwd, baseCwd, stat, enabled],
   );
 
   return useMemo(() => {
-    if (!workspaceCwd || !hasOnOpenFile) return null;
+    if (!workspaceCwd || !stat || !enabled) return null;
     const resolutionOpts = { workspaceCwd, baseCwd };
     return {
       canOpen(link) {
@@ -323,49 +324,38 @@ export function useWorkspaceFileLinkHandler({
           link,
           resolutionOpts,
         );
-        if (candidates.length === 0) return false;
-        const openFile = onOpenFileRef.current;
-        if (!openFile) return false;
-
-        const requestSeq = ++requestSeqRef.current;
-        const probeStat = statRef.current;
-        if (candidates.length === 1 || !probeStat) {
-          openFile({
-            name: extractFileName(candidates[0]),
-            workspacePath: candidates[0],
-          });
-          return true;
-        }
-
-        const owner = captureOwnerRef.current?.();
+        if (!candidates.length) return false;
+        const request = ++sequence.current;
+        const owner = latest.current.captureOwner?.();
         const isCurrent = () =>
-          requestSeqRef.current === requestSeq &&
-          (owner ? owner.isCurrent() : true);
+          sequence.current === request && (!owner || owner.isCurrent());
 
         void (async () => {
-          for (const candidate of candidates) {
+          for (const [index, workspacePath] of candidates.entries()) {
+            let info;
             try {
-              const info = await probeStat(candidate);
+              info = await stat(workspacePath);
+            } catch (error) {
               if (!isCurrent()) return;
-              if (info.type === 'file') {
-                onOpenFileRef.current?.({
-                  name: extractFileName(candidate),
-                  workspacePath: candidate,
-                });
-                return;
-              }
-            } catch {
-              if (!isCurrent()) return;
+              if (index + 1 < candidates.length && isMissingFile(error))
+                continue;
+              latest.current.onFailure(error);
+              return;
             }
+            if (!isCurrent()) return;
+            if (info.type !== 'file') {
+              latest.current.onFailure();
+              return;
+            }
+            latest.current.onOpenFile?.({
+              name: workspacePath.slice(workspacePath.lastIndexOf('/') + 1),
+              workspacePath,
+            });
+            return;
           }
-          if (!isCurrent()) return;
-          onOpenFileRef.current?.({
-            name: extractFileName(candidates[0]),
-            workspacePath: candidates[0],
-          });
         })();
         return true;
       },
     };
-  }, [workspaceCwd, baseCwd, hasOnOpenFile]);
+  }, [workspaceCwd, baseCwd, stat, enabled]);
 }

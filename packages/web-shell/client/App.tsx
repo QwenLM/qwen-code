@@ -683,6 +683,8 @@ import {
   filePreviewId,
   reconcileDaemonFilesTabs,
   resolveDaemonPanelFileScope,
+  resolveDaemonWorktreePath,
+  supportsSessionWorktrees,
 } from './components/artifacts/daemon-workspace-files';
 import { retireStaleWorkspaceArtifacts } from './components/artifacts/workspace/stale-workspace-artifacts';
 import { statWorkspaceFile } from './utils/workspace-file-guard.js';
@@ -7565,33 +7567,12 @@ export function App({
   );
   const openAttachmentPanel = useCallback(
     (
-      file: AttachmentPreviewRequest,
+      file: AttachmentPreviewRequest & { workspaceFileChecked?: true },
       workspaceCwd = connection.workspaceCwd,
       sourceSessionId = connection.sessionId,
       sourcePreview = false,
       silentUnavailable = false,
     ) => {
-      if (
-        onWorkspaceFileOpen &&
-        file.workspacePath &&
-        file.text === undefined &&
-        file.data === undefined
-      ) {
-        // The host opens the path blindly; stat-guard it like the in-app
-        // preview (#10585 R3-14).
-        statWorkspaceFile({
-          statActions: artifactWorkspaceActionsRef.current,
-          workspacePath: file.workspacePath,
-          workspaceCwd,
-          artifactWorkspaceCwd: artifactWorkspaceCwdRef.current,
-          captureOwner: () => sessionOwnerGuard.capture(),
-          silentUnavailable,
-          onOpen: onWorkspaceFileOpen,
-          onFailure: (message) => pushToast('error', message),
-          failureMessage: t('files.previewFailed'),
-        });
-        return;
-      }
       const open = (resolvedFile: AttachmentPreviewRequest) => {
         const workspacePath = resolvedFile.workspacePath ?? resolvedFile.name;
         const workspaceId = resolveArtifactWorkspaceOwner(
@@ -7644,11 +7625,31 @@ export function App({
         );
         setArtifactPanelOpen(true);
       };
+      const needsContent = file.text === undefined && file.data === undefined;
       if (
-        file.attachmentId &&
-        file.text === undefined &&
-        file.data === undefined
+        needsContent &&
+        file.workspacePath &&
+        (onWorkspaceFileOpen || !file.attachmentId)
       ) {
+        const onOpen = onWorkspaceFileOpen ?? (() => open(file));
+        if (file.workspaceFileChecked) {
+          onOpen(file.workspacePath);
+          return;
+        }
+        statWorkspaceFile({
+          statActions: artifactWorkspaceActionsRef.current,
+          workspacePath: file.workspacePath,
+          workspaceCwd,
+          artifactWorkspaceCwd: artifactWorkspaceCwdRef.current,
+          captureOwner: () => sessionOwnerGuard.capture(),
+          silentUnavailable,
+          onOpen,
+          onFailure: (message) => pushToast('error', message),
+          failureMessage: t('files.previewFailed'),
+        });
+        return;
+      }
+      if (needsContent && file.attachmentId) {
         const owner = sessionOwnerGuard.capture();
         void sessionActions
           .readAttachment(file.attachmentId)
@@ -7669,24 +7670,6 @@ export function App({
           });
         return;
       }
-      if (
-        file.workspacePath &&
-        file.text === undefined &&
-        file.data === undefined
-      ) {
-        statWorkspaceFile({
-          statActions: artifactWorkspaceActionsRef.current,
-          workspacePath: file.workspacePath,
-          workspaceCwd,
-          artifactWorkspaceCwd: artifactWorkspaceCwdRef.current,
-          captureOwner: () => sessionOwnerGuard.capture(),
-          silentUnavailable,
-          onOpen: () => open(file),
-          onFailure: (message) => pushToast('error', message),
-          failureMessage: t('files.previewFailed'),
-        });
-        return;
-      }
       open(file);
     },
     [
@@ -7700,12 +7683,20 @@ export function App({
       t,
     ],
   );
+  const checkout = resolveDaemonWorktreePath(
+    sessionWorktree,
+    currentSessionSummary?.sessionId === connection.sessionId
+      ? currentSessionSummary?.worktree
+      : undefined,
+  );
   const currentSessionWorktreePath =
-    sessionWorktree?.path ??
-    (currentSessionSummary &&
-    currentSessionSummary.sessionId === connection.sessionId
-      ? currentSessionSummary.worktree?.path
-      : undefined);
+    !checkout.consistent ||
+    checkout.removed ||
+    (!checkout.path &&
+      supportsSessionWorktrees(workspace.capabilities) &&
+      worktreeResolvedSessionId !== connection.sessionId)
+      ? null
+      : checkout.path;
   const workspaceFileLinkHandler = useWorkspaceFileLinkHandler({
     workspaceCwd: connection.workspaceCwd,
     baseCwd: currentSessionWorktreePath,
@@ -7715,7 +7706,10 @@ export function App({
         ? artifactWorkspaceTarget.actions.stat
         : undefined,
     captureOwner: () => sessionOwnerGuard.capture(),
-    onOpenFile: openAttachmentPanel,
+    onOpenFile: (file) =>
+      openAttachmentPanel({ ...file, workspaceFileChecked: true }),
+    onFailure: (error) =>
+      pushToast('error', formatError(error, t('files.previewFailed'))),
   });
   const hydrateRestoredAttachmentTab = useCallback(
     async (tab: ArtifactPanelTab | undefined) => {
@@ -9526,6 +9520,7 @@ export function App({
             ...(request.workspacePath
               ? { workspacePath: request.workspacePath }
               : {}),
+            workspaceFileChecked: request.workspaceFileChecked,
           },
           request.workspaceCwd,
           request.sourceSessionId,
@@ -28844,7 +28839,10 @@ export function App({
       reviewChanges.length > 0 ? reviewChanges : latestReviewChanges,
     selectedReviewPath,
     workspaceCwd: panelWorkspaceCwd || '',
-    sessionWorktreePath: currentSessionWorktreePath,
+    sessionWorktreePath:
+      currentSessionWorktreePath === undefined
+        ? connection.workspaceCwd
+        : currentSessionWorktreePath,
     fileScope,
     currentSessionId: connection.sessionId ?? undefined,
     currentModel: currentModel || undefined,

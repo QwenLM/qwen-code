@@ -48,7 +48,11 @@ function ProviderHarness({
   children: ReactNode;
 }) {
   const handler = useWorkspaceFileLinkHandler(
-    handlerOptions ?? { workspaceCwd: undefined, onOpenFile: undefined },
+    handlerOptions ?? {
+      workspaceCwd: undefined,
+      onOpenFile: undefined,
+      onFailure: vi.fn(),
+    },
   );
   return (
     <WorkspaceFileLinkOpenerContext.Provider value={handler}>
@@ -98,6 +102,7 @@ describe('Markdown workspace file links', () => {
   ].join('\n');
 
   it('opens table and standalone relative screenshot links in a worktree session', async () => {
+    externalOpenMock.isDesktopShell.mockReturnValue(true);
     const onOpenFile = vi.fn();
     const stat = vi.fn(async () => ({ type: 'file' }));
     const container = renderMarkdown(SCREENSHOT_REPORT, {
@@ -106,6 +111,7 @@ describe('Markdown workspace file links', () => {
         baseCwd: WT,
         stat,
         onOpenFile,
+        onFailure: vi.fn(),
       },
     });
 
@@ -158,7 +164,8 @@ describe('Markdown workspace file links', () => {
     );
   });
 
-  it('intercepts in-workspace absolute paths while leaving non-workspace root paths and external links alone', () => {
+  it('intercepts in-workspace absolute paths while leaving non-workspace root paths and external links alone', async () => {
+    externalOpenMock.isDesktopShell.mockReturnValue(true);
     const onOpenFile = vi.fn();
     const container = renderMarkdown(
       [
@@ -169,7 +176,12 @@ describe('Markdown workspace file links', () => {
         '[XSS](javascript:alert(1))',
       ].join(' '),
       {
-        handlerOptions: { workspaceCwd: WS, onOpenFile },
+        handlerOptions: {
+          workspaceCwd: WS,
+          onOpenFile,
+          stat: async () => ({ type: 'file' }),
+          onFailure: vi.fn(),
+        },
       },
     );
 
@@ -186,6 +198,8 @@ describe('Markdown workspace file links', () => {
         new MouseEvent('click', { bubbles: true, cancelable: true }),
       );
     });
+    await Promise.resolve();
+    expect(externalOpenMock.openExternalUrl).not.toHaveBeenCalled();
     expect(onOpenFile).toHaveBeenCalledWith({
       name: 'arch.md',
       workspacePath: 'docs/arch.md',
@@ -194,6 +208,8 @@ describe('Markdown workspace file links', () => {
     const appRoute = byText('AppRoute');
     expect(appRoute.getAttribute('href')).toBe('/docs/api');
     expect(appRoute.getAttribute('role')).toBeNull();
+    act(() => appRoute.click());
+    expect(externalOpenMock.openExternalUrl).toHaveBeenCalledWith('/docs/api');
 
     const external = byText('External');
     expect(external.getAttribute('href')).toBe('https://example.com/page');
@@ -214,7 +230,12 @@ describe('Markdown workspace file links', () => {
       const container = renderMarkdown(
         '[查看截图](.qwen/e2e-tests/s1-preview-35849/desktop-history.png)',
         {
-          handlerOptions: { workspaceCwd: WS, onOpenFile },
+          handlerOptions: {
+            workspaceCwd: WS,
+            onOpenFile,
+            stat: async () => ({ type: 'file' }),
+            onFailure: vi.fn(),
+          },
           renderMode,
         },
       );
