@@ -1,0 +1,402 @@
+.queuedPrompts {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: calc(100% - 32px);
+  margin: 0 auto -8px;
+  padding-block: 10px 11px;
+  padding-inline: 11px 6px;
+  border: 1px solid var(--border);
+  border-radius: 12px 12px 0 0;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: var(--web-shell-text-base, 14px);
+  line-height: 22px;
+}
+
+.queuedPrompt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 24px;
+  color: var(--foreground);
+}
+
+.queuedPrompt + .queuedPrompt {
+  border-top: 0;
+}
+
+.queuedPrompt[data-queue-index] {
+  position: relative;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.queuedPrompts:has([data-dragging]),
+.queuedPrompts:has([data-dragging]) .queuedPrompt {
+  cursor: grabbing;
+}
+
+.queuedPrompt[data-dragging] {
+  opacity: 0.5;
+}
+
+.queuedPrompt[data-drop]::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--primary);
+  pointer-events: none;
+}
+
+.queuedPrompt[data-drop='before']::after {
+  top: -6px;
+}
+
+.queuedPrompt[data-drop='after']::after {
+  bottom: -6px;
+}
+
+.queuedPromptIcon {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--secondary-foreground);
+}
+
+.queuedPromptMaskIcon,
+.queuedPromptActionIcon {
+  display: inline-block;
+  flex-shrink: 0;
+  background: currentColor;
+  mask: var(--queued-icon-url) center / contain no-repeat;
+  -webkit-mask: var(--queued-icon-url) center / contain no-repeat;
+}
+
+.queuedPromptMaskIcon {
+  width: 14px;
+  height: 14px;
+}
+
+.queuedPromptText {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queuedShellBadge {
+  display: inline-flex;
+  width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: var(--primary);
+  font-family: var(--font-mono);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 700;
+  line-height: 1;
+}
+
+.queuedShellCommandEdit {
+  display: inline-flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+}
+
+.queuedShellCommandEdit:hover .queuedPromptText,
+.queuedShellCommandEdit:focus-visible .queuedPromptText {
+  text-decoration: underline;
+}
+
+.queuedShellCommandEdit:disabled {
+  cursor: default;
+}
+
+.queuedPromptImages {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.queuedPromptImage {
+  width: 18px;
+  height: 18px;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+}
+
+.queuedPromptImageInteractive {
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+
+.queuedPromptImageInteractive:hover {
+  opacity: 0.85;
+}
+
+.queuedPromptFile {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 120px;
+  height: 22px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1;
+}
+
+button.queuedPromptFile {
+  cursor: pointer;
+}
+
+.queuedPromptFile:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.queuedPromptFile span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queuedPromptState {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-inline-start: 8px;
+  color: var(--secondary-foreground);
+  white-space: nowrap;
+}
+
+.queuedPromptStateDanger {
+  color: var(--error-color, var(--destructive));
+  font-weight: 500;
+}
+
+.queuedPromptNotice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline-start: 24px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 18px;
+  color: var(--secondary-foreground);
+}
+
+.queuedPromptSpinner {
+  flex-shrink: 0;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 999px;
+  animation: queuedPromptSpin 0.8s linear infinite;
+}
+
+@keyframes queuedPromptSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.queuedPromptActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  color: var(--secondary-foreground);
+}
+
+.queuedPromptAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 24px;
+  min-height: 24px;
+  appearance: none;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--secondary-foreground);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--web-shell-text-base, 14px);
+  line-height: 22px;
+  padding: 1px 4px;
+  white-space: nowrap;
+}
+
+.queuedPromptActionIcon {
+  width: 14px;
+  height: 14px;
+}
+
+@supports (container-type: inline-size) {
+  @container (max-width: 699px) {
+    .queuedPromptState:not(.queuedPromptStateDanger) .queuedPromptStateLabel {
+      display: none;
+    }
+
+    .queuedPromptState:not(.queuedPromptStateLoading):not(
+        .queuedPromptStateDanger
+      ) {
+      display: none;
+    }
+  }
+
+  @container (max-width: 520px) {
+    .queuedPrompt:has(.queuedPromptStateDanger) {
+      flex-wrap: wrap;
+      row-gap: 4px;
+    }
+
+    .queuedPrompt:has(.queuedPromptStateDanger) .queuedPromptText {
+      flex: 1 1 calc(100% - 24px);
+    }
+
+    .queuedPrompt:has(.queuedPromptStateDanger) .queuedPromptImages,
+    .queuedPrompt:has(.queuedPromptStateDanger) .queuedPromptStateDanger {
+      margin-inline-start: 24px;
+    }
+
+    .queuedPrompt:has(.queuedPromptStateDanger)
+      .queuedPromptImages
+      + .queuedPromptStateDanger {
+      margin-inline-start: 0;
+    }
+
+    .queuedPrompt:has(.queuedPromptStateDanger) .queuedPromptActions {
+      margin-inline-start: auto;
+    }
+  }
+}
+
+.queuedPromptAction:not(:disabled):hover,
+.queuedPromptAction:focus-visible {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.queuedPromptAction:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.queuedPromptAction:disabled:hover {
+  color: var(--secondary-foreground);
+}
+
+.queuedPromptActionPrimary {
+  color: var(--primary);
+  font-weight: 500;
+}
+
+.queuedPromptActionPrimary:not(:disabled):hover,
+.queuedPromptActionPrimary:focus-visible {
+  color: var(--primary);
+}
+
+.queuedPromptError {
+  padding-inline-start: 24px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 18px;
+  color: var(--error-color, var(--destructive));
+}
+
+.queuedPromptEdit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding-inline-end: 5px;
+}
+
+.queuedPromptEditQuotes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.queuedPromptEditQuote {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 18px;
+  color: var(--secondary-foreground);
+}
+
+.queuedPromptEditInput {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 48px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--web-shell-text-base, 14px);
+  line-height: 20px;
+  outline: none;
+}
+
+.queuedPromptEditInput:focus-visible {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 25%, transparent);
+}
+
+.queuedPromptEditFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.queuedPromptEditStatus {
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 18px;
+  color: var(--secondary-foreground);
+}
+
+.queuedHint {
+  display: none;
+}

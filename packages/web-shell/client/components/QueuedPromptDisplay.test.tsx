@@ -891,4 +891,82 @@ describe('QueuedPromptDisplay', () => {
     expect(insert?.disabled).toBe(true);
     expect(insert?.title).toBe(t('queue.insertCommandDisabled'));
   });
+
+  it('renders banner, danger status, per-row notice, inline editor, and error alerts', () => {
+    const onResume = vi.fn();
+    const onSave = vi.fn();
+    const onCancel = vi.fn();
+    const { container } = setup({
+      ariaLabel: 'Queued messages',
+      paused: true,
+      banner: {
+        title: 'Queued messages · Paused',
+        notice: 'Paused notice',
+        action: { label: 'Resume', onClick: onResume },
+      },
+      prompts: [
+        {
+          id: 1,
+          text: 'blocked item',
+          statusLabel: 'Delivery needs recovery',
+          statusTone: 'danger',
+          notice: 'Unknown delivery',
+          canEdit: false,
+          deleteLabel: 'Discard from queue',
+          deleteShowLabel: true,
+          dataState: 'recovery_blocked',
+          files: [{ name: 'notes.md', media_type: 'text/markdown' }],
+        },
+        { id: 2, text: 'editing item', dataState: 'queued' },
+      ],
+      inlineEditor: {
+        promptId: 2,
+        value: 'edited text',
+        ariaLabel: 'Edit',
+        statusLabel: 'Waiting to insert',
+        saveLabel: 'Save',
+        cancelLabel: 'Cancel',
+        onChange: vi.fn(),
+        onSave,
+        onCancel,
+      },
+      error: 'Request failed',
+    });
+
+    const section = container.querySelector<HTMLElement>(
+      'section[data-web-shell-queued-prompts][data-queue-paused="true"]',
+    );
+    expect(section?.getAttribute('aria-label')).toBe('Queued messages');
+    expect(
+      container.querySelector('span[class*="queuedPromptFile"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[class*="queuedPromptStateDanger"]')
+        ?.textContent,
+    ).toBe('Delivery needs recovery');
+    expect(container.textContent).toContain('Unknown delivery');
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      'Request failed',
+    );
+
+    const resumeBtn = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Resume',
+    );
+    act(() => resumeBtn?.click());
+    expect(onResume).toHaveBeenCalledOnce();
+
+    const textarea = container.querySelector('textarea')!;
+    expect(textarea.value).toBe('edited text');
+    act(() => {
+      textarea.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(onCancel).toHaveBeenCalledOnce();
+    const saveBtn = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Save',
+    );
+    act(() => saveBtn?.click());
+    expect(onSave).toHaveBeenCalledOnce();
+  });
 });

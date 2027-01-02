@@ -19,6 +19,7 @@ function render(
   snapshot: ManagedUserMessageSnapshot,
   command = vi.fn().mockResolvedValue(undefined),
   active = false,
+  docked = false,
 ) {
   const container = document.createElement('div');
   document.body.append(container);
@@ -29,6 +30,7 @@ function render(
         snapshot={snapshot}
         command={command}
         active={active}
+        docked={docked}
       />,
     ),
   );
@@ -63,7 +65,9 @@ const snapshot: ManagedUserMessageSnapshot = {
 };
 function button(container: HTMLElement, label: string) {
   const found = [...container.querySelectorAll('button')].find(
-    (button) => button.textContent === label,
+    (button) =>
+      button.textContent === label ||
+      button.getAttribute('aria-label') === label,
   );
   if (!found) throw new Error(`Missing button ${label}`);
   return found;
@@ -130,9 +134,13 @@ describe('ManagedUserMessageQueue', () => {
       ],
     });
     expect(container.textContent).toContain('managed.queue.unknownDelivery');
-    expect(container.textContent).not.toContain('managed.queue.edit');
+    expect(
+      container.querySelector('[aria-label="managed.queue.edit"]'),
+    ).toBeNull();
     expect(button(container, 'managed.queue.resume').disabled).toBe(true);
-    await act(async () => button(container, 'managed.queue.discard').click());
+    const discardBtn = button(container, 'managed.queue.discard');
+    expect(discardBtn.textContent).toBe('managed.queue.discard');
+    await act(async () => discardBtn.click());
     expect(command).toHaveBeenCalledWith({
       action: 'withdraw',
       messageId: 'umsg_1',
@@ -238,7 +246,7 @@ describe('ManagedUserMessageQueue', () => {
     expect(command).toHaveBeenCalledWith({ action: 'send_now' });
   });
 
-  it('hides Send now when idle, paused, or editing disables it', () => {
+  it('hides Send now when idle, paused, or editing single/multiple items', () => {
     const idle = render(snapshot, undefined, false);
     expect(idle.container.textContent).not.toContain('queue.sendNow');
 
@@ -246,13 +254,65 @@ describe('ManagedUserMessageQueue', () => {
     expect(paused.container.textContent).not.toContain('queue.sendNow');
 
     const active = render(snapshot, undefined, true);
-    const sendNowBtn = button(active.container, 'queue.sendNow');
-    expect(sendNowBtn.disabled).toBe(false);
+    expect(button(active.container, 'queue.sendNow').disabled).toBe(false);
     act(() => button(active.container, 'managed.queue.edit').click());
-    expect(sendNowBtn.disabled).toBe(true);
+    expect(active.container.textContent).not.toContain('queue.sendNow');
+    const textarea = active.container.querySelector('textarea')!;
+    act(() => {
+      textarea.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(button(active.container, 'queue.sendNow').disabled).toBe(false);
+
+    const multi = render(
+      {
+        paused: false,
+        messages: [
+          snapshot.messages[0],
+          {
+            id: 'umsg_2',
+            sequence: 2,
+            revision: 1,
+            state: 'queued',
+            input: [{ type: 'text', text: 'second' }],
+          },
+        ],
+      },
+      undefined,
+      true,
+    );
+    const sendAllBtn = button(multi.container, 'queue.sendAll');
+    expect(sendAllBtn.disabled).toBe(false);
+    act(() => button(multi.container, 'managed.queue.edit').click());
+    expect(sendAllBtn.disabled).toBe(true);
   });
 
-  it('uses compact inline secondary/ghost actions and marks the root for ComposerStatusStack docking', async () => {
+  it('shares QueuedPromptDisplay row chrome and ComposerStatusStack docking', async () => {
+    const activeSingle = render(snapshot, undefined, true, true);
+    const stack = activeSingle.container.querySelector<HTMLElement>(
+      '[data-testid="composer-status-stack"][data-has-queued="true"]',
+    );
+    expect(stack).not.toBeNull();
+    const activeRoot = stack?.querySelector<HTMLElement>(
+      'section[data-web-shell-queued-prompts]',
+    );
+    expect(activeRoot).not.toBeNull();
+    expect(activeRoot?.getAttribute('aria-label')).toBe('managed.queue.title');
+    // Single active queued message renders inline without an extra title header.
+    expect(activeRoot?.textContent).not.toContain('managed.queue.title');
+    const sendNowBtn = button(activeSingle.container, 'queue.sendNow');
+    const withdrawBtn = button(
+      activeSingle.container,
+      'managed.queue.withdraw',
+    );
+    const editBtn = button(activeSingle.container, 'managed.queue.edit');
+    expect(sendNowBtn.className).toContain('queuedPromptAction');
+    expect(withdrawBtn.className).toContain('queuedPromptAction');
+    expect(editBtn.className).toContain('queuedPromptAction');
+    expect(withdrawBtn.textContent).toBe('');
+    expect(editBtn.textContent).toBe('');
+
     const { container, command } = render({ ...snapshot, paused: true });
     const root = container.querySelector<HTMLElement>(
       'section[data-web-shell-queued-prompts]',
@@ -261,21 +321,13 @@ describe('ManagedUserMessageQueue', () => {
     expect(root?.getAttribute('aria-label')).toBe('managed.queue.title');
 
     const resumeBtn = button(container, 'managed.queue.resume');
-    expect(resumeBtn.dataset.variant).toBe('secondary');
-    expect(resumeBtn.dataset.size).toBe('xs');
-    // Resume lives inline inside the header row alongside the paused title,
+    expect(resumeBtn.className).toContain('queuedPromptAction');
+    // Resume lives inline inside the banner row alongside the paused title,
     // never as a direct stretched flex-col child of the section.
     expect(resumeBtn.parentElement?.parentElement?.textContent).toContain(
       'managed.queue.paused',
     );
     expect(resumeBtn.parentElement).not.toBe(root);
-
-    const editBtn = button(container, 'managed.queue.edit');
-    const withdrawBtn = button(container, 'managed.queue.withdraw');
-    expect(editBtn.dataset.variant).toBe('ghost');
-    expect(editBtn.dataset.size).toBe('xs');
-    expect(withdrawBtn.dataset.variant).toBe('ghost');
-    expect(withdrawBtn.dataset.size).toBe('xs');
 
     await act(async () => resumeBtn.click());
     expect(command).toHaveBeenCalledWith({ action: 'resume' });

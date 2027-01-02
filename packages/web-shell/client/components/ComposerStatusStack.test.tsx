@@ -219,6 +219,29 @@ describe('ComposerStatusStack', () => {
     expect(node.textContent).toContain('Compressing…');
   });
 
+  it('marks data-has-queued when queued renders a paused empty banner', () => {
+    render({
+      queued: {
+        ...queuedProps,
+        prompts: [],
+        ariaLabel: 'Paused',
+        paused: true,
+        empty: true,
+        banner: {
+          title: 'Message queue · Paused',
+          notice: 'No queued messages',
+          action: { label: 'Resume queue', onClick: vi.fn() },
+        },
+      },
+    });
+    const node = stack();
+    expect(node.getAttribute('data-has-queued')).toBe('true');
+    expect(node.children).toHaveLength(1);
+    expect(node.children[0].hasAttribute('data-web-shell-queued-prompts')).toBe(
+      true,
+    );
+  });
+
   it('defines a live root rule and the child-coupling selectors in the stylesheet', () => {
     // Without test.css, vitest resolves `styles.<key>` from an emulated map
     // regardless of the file's contents, so the className assertion above

@@ -10,7 +10,7 @@ import type {
   DaemonInputAnnotation,
   PromptContentBlock,
 } from '@qwen-code/sdk/daemon';
-import { GripVerticalIcon } from 'lucide-react';
+import { GripVerticalIcon, PlayIcon } from 'lucide-react';
 import { Fragment, type PointerEvent, useState } from 'react';
 import deleteIconUrl from '../assets/icons/delete.svg';
 import editIconUrl from '../assets/icons/edit.svg';
@@ -39,7 +39,7 @@ import {
 import { ReadonlyComposerTag } from './messages/UserMessage';
 import { FileTypeIcon } from './FileTypeIcon';
 import { isSafeImageSrc } from './messages/Markdown';
-import styles from '../App.module.css';
+import styles from './QueuedPromptDisplay.module.css';
 
 const MAX_QUEUED_PROMPT_PREVIEW_CHARS = 240;
 
@@ -215,6 +215,41 @@ export interface QueuedPrompt {
   isEditing?: boolean;
   isRemoving?: boolean;
   payloadCompleteness?: 'complete' | 'summary-only';
+  statusLabel?: string;
+  statusTone?: 'default' | 'loading' | 'danger';
+  notice?: string;
+  dataState?: string;
+  canEdit?: boolean;
+  canDelete?: boolean;
+  editLabel?: string;
+  deleteLabel?: string;
+  deleteShowLabel?: boolean;
+  actionsDisabled?: boolean;
+}
+
+export interface QueuedPromptBanner {
+  title: string;
+  notice?: string;
+  action?: {
+    label: string;
+    disabled?: boolean;
+    onClick: () => void | Promise<void>;
+  };
+}
+
+export interface QueuedPromptInlineEditor {
+  promptId: number;
+  value: string;
+  ariaLabel: string;
+  statusLabel?: string;
+  quotePreviews?: readonly string[];
+  saveLabel: string;
+  cancelLabel: string;
+  saveDisabled?: boolean;
+  cancelDisabled?: boolean;
+  onChange: (value: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
 }
 
 export type ReorderQueuedPrompt = (
@@ -227,6 +262,14 @@ export function QueuedPromptDisplay({
   prompts,
   shellCommands = [],
   t,
+  ariaLabel,
+  paused = false,
+  empty = false,
+  banner,
+  inlineEditor,
+  error,
+  sendNowDisabled = false,
+  showTurnScopeBadge = true,
   canMutateMidTurn = false,
   canInsertMidTurn = true,
   canSendMidTurnNow = false,
@@ -244,6 +287,14 @@ export function QueuedPromptDisplay({
   prompts: readonly QueuedPrompt[];
   shellCommands?: readonly QueuedShellCommand[];
   t: ReturnType<typeof getTranslator>;
+  ariaLabel?: string;
+  paused?: boolean;
+  empty?: boolean;
+  banner?: QueuedPromptBanner;
+  inlineEditor?: QueuedPromptInlineEditor;
+  error?: string;
+  sendNowDisabled?: boolean;
+  showTurnScopeBadge?: boolean;
   canMutateMidTurn?: boolean;
   canInsertMidTurn?: boolean;
   /** Whether `!`-prefixed prompts are shell commands on this daemon. */
@@ -251,7 +302,7 @@ export function QueuedPromptDisplay({
   /** The daemon can deliver queued mid-turn messages on request. */
   canSendMidTurnNow?: boolean;
   onDelete: (id: number) => void;
-  onInsert: (id: number) => void;
+  onInsert?: (id: number) => void;
   onSendNow?: (id: number) => void | Promise<void>;
   onReorder?: ReorderQueuedPrompt;
   onEdit: (id: number) => void;
@@ -274,7 +325,8 @@ export function QueuedPromptDisplay({
     from: number;
     to: number;
   } | null>(null);
-  if (prompts.length === 0 && shellCommands.length === 0) return null;
+  if (prompts.length === 0 && shellCommands.length === 0 && !banner && !error)
+    return null;
   const queued = prompts.filter(
     (prompt) => prompt.midTurnState === 'queued' && prompt.midTurnMessageId,
   );
@@ -290,10 +342,12 @@ export function QueuedPromptDisplay({
   const queueBusy =
     pendingAction !== null && pendingAction.sessionId === first?.sessionId;
   const actionDisabled =
+    sendNowDisabled ||
     queueBusy ||
     sendingNow ||
     queued.some(
       (prompt) =>
+        prompt.actionsDisabled ||
         prompt.isEditing ||
         prompt.isRemoving ||
         prompt.isInserting ||
@@ -313,7 +367,7 @@ export function QueuedPromptDisplay({
   };
   const canDrag = canMutateMidTurn && onReorder && sendAll && !actionDisabled;
   const activeDrag = canDrag && drag?.prompts === prompts ? drag : null;
-  const startDrag = (event: PointerEvent<HTMLDivElement>) => {
+  const startDrag = (event: PointerEvent<HTMLElement>) => {
     if (!canDrag || activeDrag || !event.isPrimary || event.button !== 0)
       return;
     const target = event.target as Element;
@@ -325,7 +379,7 @@ export function QueuedPromptDisplay({
     const from = Number(row.dataset.queueIndex);
     setDrag({ pointerId: event.pointerId, prompts, from, to: -1 });
   };
-  const trackDrag = (event: PointerEvent<HTMLDivElement>) => {
+  const trackDrag = (event: PointerEvent<HTMLElement>) => {
     if (!activeDrag || activeDrag.pointerId !== event.pointerId || !onReorder)
       return;
     const { from } = activeDrag;
@@ -354,7 +408,7 @@ export function QueuedPromptDisplay({
       onReorder(messageId, targetId, from > to ? 'before' : 'after'),
     );
   };
-  const cancelDrag = (event: PointerEvent<HTMLDivElement>) => {
+  const cancelDrag = (event: PointerEvent<HTMLElement>) => {
     if (drag?.pointerId === event.pointerId) setDrag(null);
   };
   const sendButtonLabel = sendingNow
@@ -390,22 +444,60 @@ export function QueuedPromptDisplay({
     latestPrompt.midTurnState === undefined &&
     latestPrompt.serverState !== 'submitting' &&
     latestPrompt.serverState !== 'running' &&
+    latestPrompt.canEdit !== false &&
+    latestPrompt.dataState === undefined &&
+    latestPrompt.statusLabel === undefined &&
     !latestPrompt.isEditing &&
     !latestPrompt.isRemoving &&
     !latestPrompt.isInserting &&
     latestPrompt.payloadCompleteness !== 'summary-only' &&
     !parseAsyncUserReply(latestPrompt.text);
+  const Root = ariaLabel ? 'section' : 'div';
 
   return (
-    <div
+    <Root
+      aria-label={ariaLabel}
       className={styles.queuedPrompts}
       data-web-shell-queued-prompts=""
+      data-queue-paused={paused ? 'true' : undefined}
+      data-queue-empty={empty ? 'true' : undefined}
       onPointerDown={startDrag}
       onPointerMove={trackDrag}
       onPointerUp={trackDrag}
       onPointerCancel={cancelDrag}
       onLostPointerCapture={cancelDrag}
     >
+      {banner && (
+        <>
+          <div className={styles.queuedPrompt}>
+            {prompts.length === 0 && (
+              <span className={styles.queuedPromptIcon} aria-hidden="true">
+                <span
+                  className={styles.queuedPromptMaskIcon}
+                  style={cssUrlVar('--queued-icon-url', queueIconUrl)}
+                />
+              </span>
+            )}
+            <span className={styles.queuedPromptText}>{banner.title}</span>
+            {banner.action && (
+              <span className={styles.queuedPromptActions}>
+                <button
+                  type="button"
+                  className={styles.queuedPromptAction}
+                  disabled={banner.action.disabled}
+                  onClick={() => void banner.action!.onClick()}
+                >
+                  <PlayIcon size={13} aria-hidden="true" />
+                  {banner.action.label}
+                </button>
+              </span>
+            )}
+          </div>
+          {banner.notice && (
+            <div className={styles.queuedPromptNotice}>{banner.notice}</div>
+          )}
+        </>
+      )}
       {sendAll && sendButton && (
         <div className={styles.queuedPrompt}>
           <span className={styles.queuedPromptText}>
@@ -415,6 +507,73 @@ export function QueuedPromptDisplay({
         </div>
       )}
       {prompts.map((prompt) => {
+        if (inlineEditor?.promptId === prompt.id) {
+          return (
+            <Fragment key={prompt.id}>
+              <div
+                className={styles.queuedPromptEdit}
+                data-queue-state={prompt.dataState}
+              >
+                {inlineEditor.quotePreviews &&
+                  inlineEditor.quotePreviews.length > 0 && (
+                    <div className={styles.queuedPromptEditQuotes}>
+                      {inlineEditor.quotePreviews.map((quote, index) => (
+                        <div
+                          key={index}
+                          className={styles.queuedPromptEditQuote}
+                        >
+                          {quote}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                <textarea
+                  aria-label={inlineEditor.ariaLabel}
+                  rows={2}
+                  autoFocus
+                  className={styles.queuedPromptEditInput}
+                  value={inlineEditor.value}
+                  onChange={(event) =>
+                    inlineEditor.onChange(event.target.value)
+                  }
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      inlineEditor.onCancel();
+                    }
+                  }}
+                />
+                <div className={styles.queuedPromptEditFooter}>
+                  <span className={styles.queuedPromptEditStatus}>
+                    {inlineEditor.statusLabel ?? ''}
+                  </span>
+                  <span className={styles.queuedPromptActions}>
+                    <button
+                      type="button"
+                      className={`${styles.queuedPromptAction} ${styles.queuedPromptActionPrimary}`}
+                      disabled={inlineEditor.saveDisabled}
+                      onClick={inlineEditor.onSave}
+                    >
+                      {inlineEditor.saveLabel}
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.queuedPromptAction}
+                      disabled={inlineEditor.cancelDisabled}
+                      onClick={inlineEditor.onCancel}
+                    >
+                      {inlineEditor.cancelLabel}
+                    </button>
+                  </span>
+                </div>
+              </div>
+              {prompt.notice && (
+                <div className={styles.queuedPromptNotice}>{prompt.notice}</div>
+              )}
+            </Fragment>
+          );
+        }
         const reply = parseAsyncUserReply(prompt.text);
         const preview = truncateQueuedPromptParts(
           reply
@@ -445,6 +604,7 @@ export function QueuedPromptDisplay({
         const isRemoving = prompt.isRemoving === true;
         const isInserting = prompt.isInserting === true;
         const canInsert =
+          Boolean(onInsert) &&
           canMutateMidTurn &&
           canInsertMidTurn &&
           prompt.serverState === undefined &&
@@ -454,11 +614,13 @@ export function QueuedPromptDisplay({
           fileCount === 0 &&
           (prompt.inputAnnotations?.length ?? 0) === 0;
         const hasStateSpinner =
+          prompt.statusTone === 'loading' ||
           isSubmitting ||
           prompt.midTurnState === 'submitting' ||
           prompt.isEditing === true ||
           isRemoving ||
           isInserting;
+        const isDangerState = prompt.statusTone === 'danger';
         const isBusy =
           isSubmitting ||
           isRunning ||
@@ -469,15 +631,21 @@ export function QueuedPromptDisplay({
         const queueIndex = queued.indexOf(prompt);
         const draggable = canDrag && queueIndex >= 0;
         const isEditDisabled =
-          isBusy || isSummaryOnly || (queueBusy && isMidTurnPending);
+          Boolean(prompt.actionsDisabled) ||
+          isBusy ||
+          isSummaryOnly ||
+          (queueBusy && isMidTurnPending);
         const isDeleteDisabled =
+          Boolean(prompt.actionsDisabled) ||
           (queueBusy && isMidTurnPending) ||
           isRunning ||
           isMidTurnLocked ||
           prompt.isEditing === true ||
           isRemoving ||
           isInserting;
-        let editTitle = t('queue.editTip');
+        const editAriaLabel = prompt.editLabel ?? t('queue.edit');
+        const deleteAriaLabel = prompt.deleteLabel ?? t('queue.delete');
+        let editTitle = prompt.editLabel ?? t('queue.editTip');
         if (isEditDisabled) {
           editTitle = isSummaryOnly
             ? t('queue.summaryEditDisabled')
@@ -485,168 +653,191 @@ export function QueuedPromptDisplay({
         }
         const deleteTitle = isDeleteDisabled
           ? t('queue.submittingDisabled')
-          : t('queue.deleteTip');
+          : (prompt.deleteLabel ?? t('queue.deleteTip'));
+        const resolvedStatusLabel =
+          prompt.statusLabel ??
+          (isRemoving
+            ? t('queue.removing')
+            : prompt.isEditing
+              ? t('queue.editing')
+              : isInserting
+                ? t('queue.inserting')
+                : isMidTurnPending
+                  ? t('queue.midTurnQueued')
+                  : isQueued
+                    ? t('queue.serverQueued')
+                    : isSubmitting
+                      ? t('queue.submitting')
+                      : undefined);
+        const showInlineSendNow = Boolean(
+          !sendAll && prompt === first && sendButton,
+        );
+        const showDelete = showActions && prompt.canDelete !== false;
+        const showEdit = showActions && prompt.canEdit !== false;
+        const hasAnyAction =
+          showActions &&
+          (canInsert || showInlineSendNow || showDelete || showEdit);
         return (
-          <div
-            key={prompt.id}
-            className={styles.queuedPrompt}
-            data-queue-index={draggable ? queueIndex : undefined}
-            data-dragging={activeDrag?.from === queueIndex || undefined}
-            data-drop={
-              draggable && activeDrag?.to === queueIndex
-                ? activeDrag.from > queueIndex
-                  ? 'before'
-                  : 'after'
-                : undefined
-            }
-            title={draggable ? t('queue.dragToReorder') : undefined}
-          >
-            <span className={styles.queuedPromptIcon} aria-hidden="true">
-              {draggable ? (
-                <GripVerticalIcon size={16} />
-              ) : (
-                <span
-                  className={styles.queuedPromptMaskIcon}
-                  style={cssUrlVar('--queued-icon-url', queueIconUrl)}
-                />
-              )}
-            </span>
-            {sendAll &&
-              sendButton &&
-              queued.length < prompts.length &&
-              queueIndex >= 0 && <span>{t('queue.thisTurn')}</span>}
-            <span className={styles.queuedPromptText}>
-              {preview.parts.map((part, index) =>
-                part.type === 'text' ? (
-                  <Fragment key={index}>{part.text}</Fragment>
+          <Fragment key={prompt.id}>
+            <div
+              className={styles.queuedPrompt}
+              data-queue-state={prompt.dataState}
+              data-queue-index={draggable ? queueIndex : undefined}
+              data-dragging={activeDrag?.from === queueIndex || undefined}
+              data-drop={
+                draggable && activeDrag?.to === queueIndex
+                  ? activeDrag.from > queueIndex
+                    ? 'before'
+                    : 'after'
+                  : undefined
+              }
+              title={draggable ? t('queue.dragToReorder') : undefined}
+            >
+              <span className={styles.queuedPromptIcon} aria-hidden="true">
+                {draggable ? (
+                  <GripVerticalIcon size={16} />
                 ) : (
-                  <ReadonlyComposerTag
-                    key={`${part.tag.id}:${index}`}
-                    tag={part.tag}
-                    composerTagIcons={composerTagIcons}
-                    renderComposerTag={renderComposerTag}
-                    renderComposerTagTooltip={renderComposerTagTooltip}
-                    onComposerTagClick={onComposerTagClick}
-                    preserveCustomKindLabel={part.preserveCustomKindLabel}
+                  <span
+                    className={styles.queuedPromptMaskIcon}
+                    style={cssUrlVar('--queued-icon-url', queueIconUrl)}
                   />
-                ),
-              )}
-              {preview.truncated ? '...' : null}
-            </span>
-            {imageCount > 0 || fileCount > 0 ? (
-              <span
-                className={styles.queuedPromptImages}
-                aria-label={attachmentLabel}
-                title={attachmentLabel}
-              >
-                {safeImages.map(({ index, src }) => {
-                  const alt = t('user.uploadedImage', { index: index + 1 });
-                  return (
-                    <img
-                      key={index}
-                      className={`${styles.queuedPromptImage}${
-                        onImagePreview
-                          ? ` ${styles.queuedPromptImageInteractive}`
-                          : ''
-                      }`}
-                      src={src}
-                      alt={alt}
-                      role={onImagePreview ? 'button' : undefined}
-                      tabIndex={onImagePreview ? 0 : undefined}
-                      onClick={
-                        onImagePreview
-                          ? () => onImagePreview(src, alt)
-                          : undefined
-                      }
-                      onKeyDown={
-                        onImagePreview
-                          ? (event) => {
-                              if (event.key !== 'Enter' && event.key !== ' ')
-                                return;
-                              event.preventDefault();
-                              onImagePreview(src, alt);
-                            }
-                          : undefined
-                      }
-                    />
-                  );
-                })}
-                {prompt.files?.map((file, index) => {
-                  const previewable = Boolean(
-                    onAttachmentPreview &&
-                      (file.data !== undefined ||
-                        file.text !== undefined ||
-                        file.attachmentId),
-                  );
-                  return (
-                    <button
-                      key={`${file.name}-${index}`}
-                      type="button"
-                      className={styles.queuedPromptFile}
-                      disabled={!previewable}
-                      title={file.name}
-                      onClick={() =>
-                        onAttachmentPreview?.({
-                          name: file.name,
-                          mimeType: file.media_type,
-                          ...(file.data !== undefined
-                            ? { data: file.data }
-                            : {}),
-                          ...(file.text !== undefined
-                            ? { text: file.text }
-                            : {}),
-                          ...(file.attachmentId
-                            ? { attachmentId: file.attachmentId }
-                            : {}),
-                        })
-                      }
-                    >
-                      <FileTypeIcon
-                        name={file.name}
-                        mimeType={file.media_type}
-                        size={14}
-                        aria-hidden="true"
-                      />
-                      <span>{file.name}</span>
-                    </button>
-                  );
-                })}
-              </span>
-            ) : null}
-            {isSubmitting ||
-            isQueued ||
-            isMidTurnPending ||
-            prompt.isEditing ||
-            isRemoving ||
-            isInserting ? (
-              <span
-                className={`${styles.queuedPromptState}${
-                  hasStateSpinner ? ` ${styles.queuedPromptStateLoading}` : ''
-                }`}
-                role="status"
-              >
-                {hasStateSpinner && (
-                  <span className={styles.queuedPromptSpinner} />
                 )}
-                <span className={styles.queuedPromptStateLabel}>
-                  {isRemoving
-                    ? t('queue.removing')
-                    : prompt.isEditing
-                      ? t('queue.editing')
-                      : isInserting
-                        ? t('queue.inserting')
-                        : isMidTurnPending
-                          ? t('queue.midTurnQueued')
-                          : isQueued
-                            ? t('queue.serverQueued')
-                            : t('queue.submitting')}
-                </span>
               </span>
-            ) : null}
-            <span className={styles.queuedPromptActions}>
-              {showActions ? (
-                <>
-                  {canInsert && (
+              {showTurnScopeBadge &&
+                sendAll &&
+                sendButton &&
+                queued.length < prompts.length &&
+                queueIndex >= 0 && <span>{t('queue.thisTurn')}</span>}
+              <span className={styles.queuedPromptText}>
+                {preview.parts.map((part, index) =>
+                  part.type === 'text' ? (
+                    <Fragment key={index}>{part.text}</Fragment>
+                  ) : (
+                    <ReadonlyComposerTag
+                      key={`${part.tag.id}:${index}`}
+                      tag={part.tag}
+                      composerTagIcons={composerTagIcons}
+                      renderComposerTag={renderComposerTag}
+                      renderComposerTagTooltip={renderComposerTagTooltip}
+                      onComposerTagClick={onComposerTagClick}
+                      preserveCustomKindLabel={part.preserveCustomKindLabel}
+                    />
+                  ),
+                )}
+                {preview.truncated ? '...' : null}
+              </span>
+              {imageCount > 0 || fileCount > 0 ? (
+                <span
+                  className={styles.queuedPromptImages}
+                  aria-label={attachmentLabel}
+                  title={attachmentLabel}
+                >
+                  {safeImages.map(({ index, src }) => {
+                    const alt = t('user.uploadedImage', { index: index + 1 });
+                    return (
+                      <img
+                        key={index}
+                        className={`${styles.queuedPromptImage}${
+                          onImagePreview
+                            ? ` ${styles.queuedPromptImageInteractive}`
+                            : ''
+                        }`}
+                        src={src}
+                        alt={alt}
+                        role={onImagePreview ? 'button' : undefined}
+                        tabIndex={onImagePreview ? 0 : undefined}
+                        onClick={
+                          onImagePreview
+                            ? () => onImagePreview(src, alt)
+                            : undefined
+                        }
+                        onKeyDown={
+                          onImagePreview
+                            ? (event) => {
+                                if (event.key !== 'Enter' && event.key !== ' ')
+                                  return;
+                                event.preventDefault();
+                                onImagePreview(src, alt);
+                              }
+                            : undefined
+                        }
+                      />
+                    );
+                  })}
+                  {prompt.files?.map((file, index) => {
+                    const chipContent = (
+                      <>
+                        <FileTypeIcon
+                          name={file.name}
+                          mimeType={file.media_type}
+                          size={14}
+                          aria-hidden="true"
+                        />
+                        <span>{file.name}</span>
+                      </>
+                    );
+                    if (!onAttachmentPreview) {
+                      return (
+                        <span
+                          key={`${file.name}-${index}`}
+                          className={styles.queuedPromptFile}
+                          title={file.name}
+                        >
+                          {chipContent}
+                        </span>
+                      );
+                    }
+                    const previewable =
+                      file.data !== undefined ||
+                      file.text !== undefined ||
+                      Boolean(file.attachmentId);
+                    return (
+                      <button
+                        key={`${file.name}-${index}`}
+                        type="button"
+                        className={styles.queuedPromptFile}
+                        disabled={!previewable}
+                        title={file.name}
+                        onClick={() =>
+                          onAttachmentPreview({
+                            name: file.name,
+                            mimeType: file.media_type,
+                            ...(file.data !== undefined
+                              ? { data: file.data }
+                              : {}),
+                            ...(file.text !== undefined
+                              ? { text: file.text }
+                              : {}),
+                            ...(file.attachmentId
+                              ? { attachmentId: file.attachmentId }
+                              : {}),
+                          })
+                        }
+                      >
+                        {chipContent}
+                      </button>
+                    );
+                  })}
+                </span>
+              ) : null}
+              {resolvedStatusLabel ? (
+                <span
+                  className={`${styles.queuedPromptState}${
+                    hasStateSpinner ? ` ${styles.queuedPromptStateLoading}` : ''
+                  }${isDangerState ? ` ${styles.queuedPromptStateDanger}` : ''}`}
+                  role="status"
+                >
+                  {hasStateSpinner && (
+                    <span className={styles.queuedPromptSpinner} />
+                  )}
+                  <span className={styles.queuedPromptStateLabel}>
+                    {resolvedStatusLabel}
+                  </span>
+                </span>
+              ) : null}
+              {hasAnyAction && (
+                <span className={styles.queuedPromptActions}>
+                  {canInsert && onInsert && (
                     <button
                       type="button"
                       className={styles.queuedPromptAction}
@@ -672,39 +863,47 @@ export function QueuedPromptDisplay({
                       {t('queue.insert')}
                     </button>
                   )}
-                  {!sendAll && prompt === first && sendButton}
-                  <button
-                    type="button"
-                    className={styles.queuedPromptAction}
-                    onClick={() => onDelete(prompt.id)}
-                    disabled={isDeleteDisabled}
-                    aria-label={t('queue.delete')}
-                    title={deleteTitle}
-                  >
-                    <span
-                      className={styles.queuedPromptActionIcon}
-                      style={cssUrlVar('--queued-icon-url', deleteIconUrl)}
-                      aria-hidden="true"
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.queuedPromptAction}
-                    onClick={() => onEdit(prompt.id)}
-                    disabled={isEditDisabled || !!reply}
-                    aria-label={t('queue.edit')}
-                    title={reply ? undefined : editTitle}
-                  >
-                    <span
-                      className={styles.queuedPromptActionIcon}
-                      style={cssUrlVar('--queued-icon-url', editIconUrl)}
-                      aria-hidden="true"
-                    />
-                  </button>
-                </>
-              ) : null}
-            </span>
-          </div>
+                  {showInlineSendNow && sendButton}
+                  {showDelete && (
+                    <button
+                      type="button"
+                      className={styles.queuedPromptAction}
+                      onClick={() => onDelete(prompt.id)}
+                      disabled={isDeleteDisabled}
+                      aria-label={deleteAriaLabel}
+                      title={deleteTitle}
+                    >
+                      <span
+                        className={styles.queuedPromptActionIcon}
+                        style={cssUrlVar('--queued-icon-url', deleteIconUrl)}
+                        aria-hidden="true"
+                      />
+                      {prompt.deleteShowLabel ? deleteAriaLabel : null}
+                    </button>
+                  )}
+                  {showEdit && (
+                    <button
+                      type="button"
+                      className={styles.queuedPromptAction}
+                      onClick={() => onEdit(prompt.id)}
+                      disabled={isEditDisabled || !!reply}
+                      aria-label={editAriaLabel}
+                      title={reply ? undefined : editTitle}
+                    >
+                      <span
+                        className={styles.queuedPromptActionIcon}
+                        style={cssUrlVar('--queued-icon-url', editIconUrl)}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  )}
+                </span>
+              )}
+            </div>
+            {prompt.notice && (
+              <div className={styles.queuedPromptNotice}>{prompt.notice}</div>
+            )}
+          </Fragment>
         );
       })}
       {sendNowPending && (
@@ -754,9 +953,14 @@ export function QueuedPromptDisplay({
           </span>
         </div>
       ))}
+      {error && (
+        <div role="alert" className={styles.queuedPromptError}>
+          {error}
+        </div>
+      )}
       {showQueueShortcuts ? (
         <div className={styles.queuedHint}>{t('queue.footer')}</div>
       ) : null}
-    </div>
+    </Root>
   );
 }
