@@ -243,18 +243,22 @@ function serverActions(
       label: server.disabled ? t('mcp.action.enable') : t('mcp.action.disable'),
     });
   }
+  const canClearAuth =
+    server.mcpStatus !== 'disconnected' || server.requiresAuth;
   if (
     !server.disabled &&
     !awaitingApproval &&
-    (server.mcpStatus !== 'disconnected' || server.requiresAuth)
+    (canClearAuth || server.hasOAuthTokens)
   ) {
+    // A sign-in service that is gone for good looks like one that is down for
+    // a moment, so a new login stays on offer while a stored one is not used.
     actions.push({
       id: 'authenticate',
       label: server.hasOAuthTokens
         ? t('mcp.action.reauth')
         : t('mcp.action.auth'),
     });
-    if (server.hasOAuthTokens) {
+    if (canClearAuth && server.hasOAuthTokens) {
       actions.push({ id: 'clear-auth', label: t('mcp.action.clearAuth') });
     }
   }
