@@ -375,7 +375,9 @@ export function SubSessionFleetPanel({
                     className={styles.taskStatus}
                     data-status={bucket}
                     data-tracking-status={
-                      bucket === 'running' ? task.trackingStatus : undefined
+                      task.status === 'running'
+                        ? task.trackingStatus
+                        : undefined
                     }
                   >
                     <SubSessionBucketIcon bucket={bucket} />

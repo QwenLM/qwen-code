@@ -720,6 +720,7 @@ describe('SubSessionFleetPanel', () => {
           workspaceCwd: '/work/qwen-code',
           hasActivePrompt: false,
           hasTurnError: false,
+          recencyAt: new Date(failedAt + 1_000).toISOString(),
           updatedAt: new Date(failedAt + 3_000).toISOString(),
         },
       ],

@@ -9,7 +9,10 @@ import type {
   DaemonSessionSubSessionTaskStatus,
   DaemonWorkspaceGitStatus,
 } from '@qwen-code/sdk/daemon';
-import { buildSubSessionFleetEntries } from '../panels/sub-session-fleet-model';
+import {
+  isSubSessionIssueBucket,
+  resolveSubSessionTaskBucket,
+} from '../panels/sub-session-fleet-model';
 import { openableSessionPrs } from '../SessionPrBadge';
 
 export interface StatusInput {
@@ -135,29 +138,41 @@ export function statusActions(
     (task) => !task.daemonLink && task.workspaceCwd === workspaceCwd,
   );
   if (scopedTasks?.length) {
-    const activeFailedTasks = new Set<DaemonSessionSubSessionTaskStatus>();
-    for (const entry of buildSubSessionFleetEntries(scopedTasks, {
-      baseWorkspaceCwd: workspaceCwd,
-      catalogSummaries,
-    })) {
-      if (entry.bucket === 'failed' && entry.task.status === 'failed') {
-        activeFailedTasks.add(entry.task);
-      }
-    }
+    const activityTime = (
+      item: Pick<DaemonSessionSubSessionTaskStatus, 'startTime' | 'endTime'>,
+    ) => item.endTime ?? item.startTime;
+    const supersededFailure = (task: DaemonSessionSubSessionTaskStatus) => {
+      const failedAt = activityTime(task);
+      return scopedTasks.some(
+        (other) =>
+          other !== task &&
+          other.sessionId === task.sessionId &&
+          activityTime(other) > failedAt,
+      );
+    };
+    const stagedTasks = scopedTasks.filter((task) => {
+      if (task.status !== 'failed') return true;
+      const resolved = resolveSubSessionTaskBucket(task, {
+        baseWorkspaceCwd: workspaceCwd,
+        catalogSummaries,
+      });
+      if (!isSubSessionIssueBucket(resolved)) return false;
+      return task.lostContact || !supersededFailure(task);
+    });
     let latestFailure = 0;
     let latestPendingFailure = 0;
     let earliestEnd = Infinity;
     let settled = true;
     const completedTasks: string[] = [];
     const pendingFailedTasks: string[] = [];
-    const labels = scopedTasks.map(taskLabel);
+    const labels = stagedTasks.map(taskLabel);
     const seen = new Set<string>();
     const duplicates = new Set<string>();
     for (const label of labels) {
       if (seen.has(label)) duplicates.add(label);
       seen.add(label);
     }
-    for (const [index, task] of scopedTasks.entries()) {
+    for (const [index, task] of stagedTasks.entries()) {
       const label = labels[index];
       let name = label;
       if (duplicates.has(label)) {
@@ -165,13 +180,6 @@ export function statusActions(
         name = base;
         for (let n = 2; seen.has(name); n++) name = `${base} #${n}`;
         seen.add(name);
-      }
-      if (
-        task.status === 'failed' &&
-        !task.lostContact &&
-        !activeFailedTasks.has(task)
-      ) {
-        continue;
       }
       const end = task.endTime ?? 0;
       if (task.lostContact || !fresh(end) || end < task.startTime) {

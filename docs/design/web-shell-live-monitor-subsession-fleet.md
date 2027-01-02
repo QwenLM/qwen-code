@@ -166,8 +166,9 @@ Web Shell surfaces leave two blind spots:
   `prSignal` (without exposing catalog `displayName`), and to reconcile stale
   `failed`/`interrupted`/`unknown` entries when the sub-session is manually resumed
   or recovers (`isWaitingForPermission`/`isWaitingForUserQuestion` -> `waiting`,
-  active work without `hasTurnError` -> `running`, or `hasTurnError === false` with
-  `updatedAt` strictly after the failed task -> `completed`).
+  active foreground prompt without `hasTurnError` (or a queued prompt) -> `running`,
+  background work alone is not treated as recovery, or `hasTurnError === false` with
+  a newer logical turn start (`recencyAt`) strictly after the failed task -> `completed`).
 - Computes aggregate counts (`total`, `completed`, `running`, `waiting`,
   `failed`, `interrupted`, `unknown`, `cancelled`) and `shouldShowFleetChip`.
 - Preserves input ordering within the same priority bucket so existing

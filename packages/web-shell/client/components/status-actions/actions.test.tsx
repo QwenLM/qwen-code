@@ -158,6 +158,12 @@ it('drops the failed status action once a sub-session recovers via a later dispa
     'draft',
   ]);
   expect(
+    statusActions(
+      { ...owner, tasks: [earlierFailure, laterSuccess] },
+      now,
+    ).find((action) => action.kind === 'draft')?.completedTasks,
+  ).toEqual(['child']);
+  expect(
     kinds({
       ...owner,
       tasks: [earlierFailure],
@@ -169,6 +175,7 @@ it('drops the failed status action once a sub-session recovers via a later dispa
             workspaceCwd: '/repo',
             hasActivePrompt: false,
             hasTurnError: false,
+            recencyAt: new Date(now - 2_000).toISOString(),
             updatedAt: new Date(now - 1_000).toISOString(),
           },
         ],
@@ -193,6 +200,46 @@ it('drops the failed status action once a sub-session recovers via a later dispa
       ]),
     }),
   ).toEqual(['failed']);
+
+  const lostContactFailure = {
+    ...task,
+    id: 'lost',
+    sessionId: 'lost',
+    label: 'Lost',
+    status: 'failed' as const,
+    lostContact: true,
+    startTime: now - 5_000,
+    endTime: now - 3_000,
+  };
+  const completedSibling = {
+    ...task,
+    id: 'done',
+    sessionId: 'done',
+    label: 'Done',
+    status: 'completed' as const,
+    startTime: now - 2_000,
+    endTime: now - 1_000,
+  };
+  expect(
+    kinds({ ...owner, tasks: [lostContactFailure, completedSibling] }),
+  ).toEqual([]);
+  expect(
+    kinds({
+      ...owner,
+      tasks: [lostContactFailure, completedSibling],
+      catalogSummaries: new Map([
+        [
+          subSessionSummaryKey('lost', '/repo'),
+          {
+            sessionId: 'lost',
+            workspaceCwd: '/repo',
+            hasActivePrompt: true,
+            hasTurnError: false,
+          },
+        ],
+      ]),
+    }),
+  ).toEqual(['draft']);
 });
 
 it.each(WEB_SHELL_LANGUAGES)(

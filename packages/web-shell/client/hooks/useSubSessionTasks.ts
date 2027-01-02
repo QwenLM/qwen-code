@@ -22,7 +22,11 @@ import { useSubSessionAttention } from './use-sub-session-attention';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { requestToast } from '../components/ToastHost';
 import { getSessionCatalogStore } from '../session-catalog/session-catalog-store';
-import { subSessionSummaryKey } from '../components/panels/sub-session-fleet-model';
+import {
+  isSubSessionIssueBucket,
+  resolveSubSessionTaskBucket,
+  subSessionSummaryKey,
+} from '../components/panels/sub-session-fleet-model';
 
 // The daemon pushes a change event; this only backs it up if one is missed.
 const RUNNING_POLL_INTERVAL_MS = 10_000;
@@ -33,13 +37,16 @@ function laterIsoTimestamp(
   a: string | undefined,
   b: string | undefined,
 ): string | undefined {
-  if (!a) return b;
-  if (!b) return a;
-  const aMs = Date.parse(a);
-  const bMs = Date.parse(b);
-  if (!Number.isFinite(aMs)) return b;
+  const bMs = b ? Date.parse(b) : Number.NaN;
   if (!Number.isFinite(bMs)) return a;
+  const aMs = a ? Date.parse(a) : Number.NaN;
+  if (!Number.isFinite(aMs)) return b;
   return bMs > aMs ? b : a;
+}
+
+function isoOrUndefined(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  return Number.isFinite(Date.parse(value)) ? value : undefined;
 }
 
 function sameFleetSummary(
@@ -389,6 +396,8 @@ export function useEnvironmentSubSessions(deps: {
         typeof store.getLiveSession === 'function'
           ? store.getLiveSession(cwd, task.sessionId)
           : undefined;
+      const liveRecencyAt = isoOrUndefined(live?.recencyAt);
+      const liveUpdatedAt = isoOrUndefined(live?.updatedAt);
       let resolved: DaemonSessionSummary;
       if (summary) {
         resolved = fillMissingSummaryFields(summary, live);
@@ -407,12 +416,8 @@ export function useEnvironmentSubSessions(deps: {
           ...(live.hasRunningBackgroundTasks !== undefined
             ? { hasRunningBackgroundTasks: live.hasRunningBackgroundTasks }
             : {}),
-          ...(live.recencyAt !== undefined
-            ? { recencyAt: live.recencyAt }
-            : {}),
-          ...(live.updatedAt !== undefined
-            ? { updatedAt: live.updatedAt }
-            : {}),
+          ...(liveRecencyAt !== undefined ? { recencyAt: liveRecencyAt } : {}),
+          ...(liveUpdatedAt !== undefined ? { updatedAt: liveUpdatedAt } : {}),
           isWaitingForPermission: live.isWaitingForPermission,
           isWaitingForUserQuestion: live.isWaitingForUserQuestion,
           ...(live.hasTurnError !== undefined
@@ -521,6 +526,21 @@ export function useEnvironmentSubSessions(deps: {
     [persistEnvironmentPanelOpen, setEnvironmentPanelOpen],
   );
 
+  const fleetSubSessions = useMemo(
+    () =>
+      tasks.filter(
+        (task) =>
+          !acknowledged.has(task) ||
+          !isSubSessionIssueBucket(
+            resolveSubSessionTaskBucket(task, {
+              baseWorkspaceCwd: workspaceCwd,
+              catalogSummaries,
+            }),
+          ),
+      ),
+    [acknowledged, catalogSummaries, tasks, workspaceCwd],
+  );
+
   return useMemo(
     () => ({
       tasks,
@@ -537,7 +557,7 @@ export function useEnvironmentSubSessions(deps: {
         cancellingSubSessionIds: cancellingIds,
       },
       fleet: {
-        subSessions: tasks.filter((task) => !acknowledged.has(task)),
+        subSessions: fleetSubSessions,
         hasOverviewHistory: tasks.length > 0,
         onAcknowledge: acknowledge,
         baseWorkspaceCwd: workspaceCwd,
@@ -554,6 +574,7 @@ export function useEnvironmentSubSessions(deps: {
       cancellingIds,
       catalogSummaries,
       currentTasks,
+      fleetSubSessions,
       hasTaskSnapshot,
       onCancelSubSession,
       onOpenPanel,

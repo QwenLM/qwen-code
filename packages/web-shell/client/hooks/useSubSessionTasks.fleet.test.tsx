@@ -230,6 +230,35 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
     expect(ref.current!.fleet.subSessions).toEqual([retry]);
   });
 
+  it('restores an acknowledged issue task to the fleet after live recovery', async () => {
+    const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
+    const Probe = makeProbe(ref);
+    const failed = {
+      ...localTask,
+      status: 'failed' as const,
+      startTime: 1,
+      endTime: 100,
+    };
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: [failed],
+    });
+    harness.peekSessionSummary.mockReturnValue({
+      sessionId: 'child-local',
+      workspaceCwd: '/work/qwen-code',
+      hasActivePrompt: false,
+      hasTurnError: false,
+      recencyAt: new Date(200).toISOString(),
+      updatedAt: new Date(200).toISOString(),
+    });
+    await act(async () => root!.render(<Probe />));
+    act(() => ref.current!.fleet.onAcknowledge!([failed]));
+    expect(ref.current!.acknowledgedTasks?.has(failed)).toBe(true);
+    expect(ref.current!.fleet.subSessions).toEqual([failed]);
+    expect(ref.current!.props.subSessions).toEqual([failed]);
+    expect(ref.current!.props.acknowledgedSubSessions?.has(failed)).toBe(true);
+  });
+
   it('withholds the overview entry until a snapshot for this session succeeds', async () => {
     const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
     const Probe = makeProbe(ref);
@@ -1162,6 +1191,7 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
             isWaitingForUserQuestion: false,
             hasTurnError: false,
             updatedAt: '2027-01-02T02:36:00.000Z',
+            recencyAt: 'not-a-date',
           },
     );
 
@@ -1192,5 +1222,9 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
       hasTurnError: false,
       updatedAt: '2027-01-02T02:36:00.000Z',
     });
+    expect(
+      summaries.get(subSessionSummaryKey('child-offpage', '/work/qwen-code'))
+        ?.recencyAt,
+    ).toBeUndefined();
   });
 });

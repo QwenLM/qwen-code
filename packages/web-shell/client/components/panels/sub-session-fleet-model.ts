@@ -98,8 +98,10 @@ function subSessionTargetKey(
     DaemonSessionSubSessionTaskStatus,
     'daemonLink' | 'workspaceCwd' | 'sessionId'
   >,
+  baseWorkspaceCwd?: string,
 ): string {
-  return `${task.daemonLink ?? ''}\0${task.workspaceCwd}\0${task.sessionId}`;
+  const workspaceCwd = task.workspaceCwd || baseWorkspaceCwd || '';
+  return `${task.daemonLink ?? ''}\0${workspaceCwd}\0${task.sessionId}`;
 }
 
 function isPlaceholderLabel(label: string, sessionId: string): boolean {
@@ -131,11 +133,8 @@ export function isSubSessionIssueBucket(
 
 function hasLiveSessionWork(summary: DaemonSessionSummary): boolean {
   return (
-    summary.hasActivePrompt === true ||
-    summary.activeWorkState === 'active' ||
-    (summary.pendingPromptCount ?? 0) > 0 ||
-    summary.hasRunningBackgroundTasks === true ||
-    Boolean(summary.backgroundTurn)
+    (summary.hasActivePrompt === true && !summary.backgroundTurn) ||
+    (summary.pendingPromptCount ?? 0) > 0
   );
 }
 
@@ -158,8 +157,8 @@ function reconcileBucketWithSummary(
     return 'running';
   }
   if (summary.hasTurnError === false) {
-    const updatedAt = parseTimestampMs(summary.updatedAt);
-    if (updatedAt !== undefined && updatedAt > taskActivityTime(task)) {
+    const recencyAt = parseTimestampMs(summary.recencyAt);
+    if (recencyAt !== undefined && recencyAt > taskActivityTime(task)) {
       return 'completed';
     }
   }
@@ -173,10 +172,11 @@ interface CollapsedSubSessionTask {
 
 function collapseSubSessionTasks(
   tasks: readonly DaemonSessionSubSessionTaskStatus[],
+  baseWorkspaceCwd?: string,
 ): CollapsedSubSessionTask[] {
   const grouped = new Map<string, DaemonSessionSubSessionTaskStatus[]>();
   for (const task of tasks) {
-    const key = subSessionTargetKey(task);
+    const key = subSessionTargetKey(task, baseWorkspaceCwd);
     const list = grouped.get(key);
     if (list) list.push(task);
     else grouped.set(key, [task]);
@@ -246,6 +246,49 @@ export function resolveSubSessionLocation(
   return workspaceBasename(task.workspaceCwd);
 }
 
+function lookupSubSessionSummary(
+  task: Pick<
+    DaemonSessionSubSessionTaskStatus,
+    'daemonLink' | 'workspaceCwd' | 'sessionId'
+  >,
+  options: {
+    baseWorkspaceCwd?: string;
+    catalogSummaries?: ReadonlyMap<string, DaemonSessionSummary>;
+  },
+): {
+  taskWorkspaceCwd: string | undefined;
+  summary: DaemonSessionSummary | undefined;
+} {
+  const taskWorkspaceCwd = task.workspaceCwd || options.baseWorkspaceCwd;
+  const rawSummary =
+    !task.daemonLink && taskWorkspaceCwd
+      ? options.catalogSummaries?.get(
+          subSessionSummaryKey(task.sessionId, taskWorkspaceCwd),
+        )
+      : undefined;
+  const summary =
+    rawSummary?.sessionId === task.sessionId &&
+    rawSummary.workspaceCwd === taskWorkspaceCwd
+      ? rawSummary
+      : undefined;
+  return { taskWorkspaceCwd, summary };
+}
+
+export function resolveSubSessionTaskBucket(
+  task: DaemonSessionSubSessionTaskStatus,
+  options: {
+    baseWorkspaceCwd?: string;
+    catalogSummaries?: ReadonlyMap<string, DaemonSessionSummary>;
+  } = {},
+): SubSessionFleetBucket {
+  const { summary } = lookupSubSessionSummary(task, options);
+  return reconcileBucketWithSummary(
+    classifySubSessionBucket(task),
+    task,
+    summary,
+  );
+}
+
 export function buildSubSessionFleetEntries(
   tasks: readonly DaemonSessionSubSessionTaskStatus[],
   options: {
@@ -253,61 +296,55 @@ export function buildSubSessionFleetEntries(
     catalogSummaries?: ReadonlyMap<string, DaemonSessionSummary>;
   } = {},
 ): SubSessionFleetEntry[] {
-  const entries = collapseSubSessionTasks(tasks).map<SubSessionFleetEntry>(
-    ({ task, fallbackLabel }) => {
-      const taskWorkspaceCwd = task.workspaceCwd || options.baseWorkspaceCwd;
-      const rawSummary =
-        !task.daemonLink && taskWorkspaceCwd
-          ? options.catalogSummaries?.get(
-              subSessionSummaryKey(task.sessionId, taskWorkspaceCwd),
-            )
-          : undefined;
-      const summary =
-        rawSummary?.sessionId === task.sessionId &&
-        rawSummary.workspaceCwd === taskWorkspaceCwd
-          ? rawSummary
-          : undefined;
-      const bucket = reconcileBucketWithSummary(
-        classifySubSessionBucket(task),
-        task,
-        summary,
-      );
-      const isLive = bucket === 'running' || bucket === 'waiting';
-      const live = isLive && taskWorkspaceCwd ? summary : undefined;
-      const turn = parseTimestampMs(live?.recencyAt);
-      const recoveredAt =
-        bucket === 'completed' && task.status !== 'completed'
-          ? parseTimestampMs(summary?.updatedAt)
-          : undefined;
-      const gitBranch =
-        summary?.worktree?.branch ||
-        summary?.worktree?.slug ||
-        summary?.branch?.name;
-      const taskLabel = task.label.trim();
-      const displayLabel =
-        (!isPlaceholderLabel(task.label, task.sessionId)
-          ? taskLabel
-          : fallbackLabel) ||
-        taskLabel ||
-        task.sessionId.slice(0, 8);
-      return {
-        task,
-        displayLabel,
-        location: resolveSubSessionLocation(task, options.baseWorkspaceCwd),
-        bucket,
-        lastTurnAt:
-          turn !== undefined && turn >= task.startTime ? turn : recoveredAt,
-        waitingForApproval:
-          bucket === 'waiting' && live?.isWaitingForPermission === true,
-        waitingForAnswer:
-          bucket === 'waiting' && live?.isWaitingForUserQuestion === true,
-        gitBranch,
-        prs: summary?.prs,
-        prSignal: derivePrQuickSignal(summary?.prs),
-        canCancel: isLive && !task.daemonLink,
-      };
-    },
-  );
+  const entries = collapseSubSessionTasks(
+    tasks,
+    options.baseWorkspaceCwd,
+  ).map<SubSessionFleetEntry>(({ task, fallbackLabel }) => {
+    const { taskWorkspaceCwd, summary } = lookupSubSessionSummary(
+      task,
+      options,
+    );
+    const bucket = reconcileBucketWithSummary(
+      classifySubSessionBucket(task),
+      task,
+      summary,
+    );
+    const isLive = bucket === 'running' || bucket === 'waiting';
+    const live = isLive && taskWorkspaceCwd ? summary : undefined;
+    const turn = parseTimestampMs(live?.recencyAt);
+    const recoveredAt =
+      bucket === 'completed' && task.status !== 'completed'
+        ? (parseTimestampMs(summary?.updatedAt) ??
+          parseTimestampMs(summary?.recencyAt))
+        : undefined;
+    const gitBranch =
+      summary?.worktree?.branch ||
+      summary?.worktree?.slug ||
+      summary?.branch?.name;
+    const taskLabel = task.label.trim();
+    const displayLabel =
+      (!isPlaceholderLabel(task.label, task.sessionId)
+        ? taskLabel
+        : fallbackLabel) ||
+      taskLabel ||
+      task.sessionId.slice(0, 8);
+    return {
+      task,
+      displayLabel,
+      location: resolveSubSessionLocation(task, options.baseWorkspaceCwd),
+      bucket,
+      lastTurnAt:
+        turn !== undefined && turn >= task.startTime ? turn : recoveredAt,
+      waitingForApproval:
+        bucket === 'waiting' && live?.isWaitingForPermission === true,
+      waitingForAnswer:
+        bucket === 'waiting' && live?.isWaitingForUserQuestion === true,
+      gitBranch,
+      prs: summary?.prs,
+      prSignal: derivePrQuickSignal(summary?.prs),
+      canCancel: isLive && !task.daemonLink,
+    };
+  });
 
   // Stable sort by priority bucket so rows within the same state keep their
   // incoming launch order.

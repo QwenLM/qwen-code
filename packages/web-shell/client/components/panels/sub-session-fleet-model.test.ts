@@ -568,6 +568,34 @@ describe('sub-session-fleet-model', () => {
         startTime: failedAt - 10_000,
         endTime: failedAt,
       }),
+      makeTask('background-not-recovery', {
+        sessionId: 'sess-bg',
+        label: 'Background Only',
+        status: 'failed',
+        startTime: failedAt - 10_000,
+        endTime: failedAt,
+      }),
+      makeTask('mtime-only', {
+        sessionId: 'sess-mtime-only',
+        label: 'Mtime only',
+        status: 'failed',
+        startTime: failedAt - 10_000,
+        endTime: failedAt,
+      }),
+      makeTask('old-turn-finish', {
+        sessionId: 'sess-old-turn-finish',
+        label: 'Old turn finish',
+        status: 'failed',
+        startTime: failedAt - 10_000,
+        endTime: failedAt,
+      }),
+      makeTask('queued-prompt-recovery', {
+        sessionId: 'sess-pending',
+        label: 'Pending Prompt',
+        status: 'failed',
+        startTime: failedAt - 10_000,
+        endTime: failedAt,
+      }),
     ];
 
     const catalogSummaries = new Map<string, DaemonSessionSummary>([
@@ -606,6 +634,7 @@ describe('sub-session-fleet-model', () => {
             retryable: true,
             timestamp: new Date(failedAt).toISOString(),
           },
+          recencyAt: new Date(failedAt + 1_000).toISOString(),
           updatedAt: new Date(failedAt + 5_000).toISOString(),
         },
       ],
@@ -635,7 +664,56 @@ describe('sub-session-fleet-model', () => {
           sessionId: 'sess-cold',
           workspaceCwd: '/work/qwen-code',
           hasActivePrompt: false,
+          recencyAt: new Date(failedAt + 50).toISOString(),
           updatedAt: new Date(failedAt + 50).toISOString(),
+        },
+      ],
+      [
+        subSessionSummaryKey('sess-mtime-only', '/work/qwen-code'),
+        {
+          sessionId: 'sess-mtime-only',
+          workspaceCwd: '/work/qwen-code',
+          hasActivePrompt: false,
+          hasTurnError: false,
+          updatedAt: new Date(failedAt + 50).toISOString(),
+        },
+      ],
+      [
+        subSessionSummaryKey('sess-old-turn-finish', '/work/qwen-code'),
+        {
+          sessionId: 'sess-old-turn-finish',
+          workspaceCwd: '/work/qwen-code',
+          hasActivePrompt: false,
+          hasTurnError: false,
+          recencyAt: new Date(failedAt - 20_000).toISOString(),
+          updatedAt: new Date(failedAt + 50).toISOString(),
+        },
+      ],
+      [
+        subSessionSummaryKey('sess-bg', '/work/qwen-code'),
+        {
+          sessionId: 'sess-bg',
+          workspaceCwd: '/work/qwen-code',
+          hasActivePrompt: true,
+          hasTurnError: false,
+          activeWorkState: 'active',
+          hasRunningBackgroundTasks: true,
+          backgroundTurn: {
+            turnId: 'turn-bg',
+            taskId: 'task-bg',
+            kind: 'shell',
+          },
+          updatedAt: new Date(failedAt).toISOString(),
+        },
+      ],
+      [
+        subSessionSummaryKey('sess-pending', '/work/qwen-code'),
+        {
+          sessionId: 'sess-pending',
+          workspaceCwd: '/work/qwen-code',
+          hasActivePrompt: false,
+          pendingPromptCount: 1,
+          hasTurnError: false,
         },
       ],
     ]);
@@ -667,5 +745,17 @@ describe('sub-session-fleet-model', () => {
     expect(byId.get('unrecovered-queued-timeout')?.bucket).toBe('failed');
     expect(byId.get('cold-summary')?.bucket).toBe('failed');
     expect(byId.get('remote-failed')?.bucket).toBe('failed');
+    // File-mtime / previous-turn completion cannot prove a new turn ran.
+    expect(byId.get('mtime-only')?.bucket).toBe('failed');
+    expect(byId.get('old-turn-finish')?.bucket).toBe('failed');
+    // Background work alone is not evidence the failed sub-session recovered.
+    expect(byId.get('background-not-recovery')).toMatchObject({
+      bucket: 'failed',
+      canCancel: false,
+    });
+    expect(byId.get('queued-prompt-recovery')).toMatchObject({
+      bucket: 'running',
+      canCancel: true,
+    });
   });
 });

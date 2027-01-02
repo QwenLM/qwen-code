@@ -135,8 +135,9 @@
   `workspaceCwd + sessionId` 匹配，**零新增网络请求**）为本地子会话补充 `gitBranch`
   与 `prSignal`（不读取 catalog 私有 `displayName`），并在子会话于自身对话内手动恢复
   时校正陈旧的 `failed` / `interrupted` / `unknown` 态（待审批/待问答 → `waiting`，
-  无 `hasTurnError` 且在途活跃 → `running`，`hasTurnError === false` 且 `updatedAt`
-  严格晚于失败结束时间 → `completed`）。
+  无 `hasTurnError` 的前台活跃提示或在途排队提示 → `running`，仅后台任务不被视为
+  恢复，`hasTurnError === false` 且新的逻辑回合开始时间（`recencyAt`）严格晚于失败
+  结束时间 → `completed`）。
 - 计算汇总计数（`total`、`completed`、`running`、`waiting`、`failed`、
   `interrupted`、`unknown`、`cancelled`）与集群胶囊可见性条件
   `shouldShowFleetChip`。
