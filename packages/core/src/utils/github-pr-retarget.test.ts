@@ -140,6 +140,12 @@ describe('github-pr-retarget', () => {
         'feat/\ufe0fvs',
         '\ud800main',
         'feat/\udc00child',
+        ' main',
+        'main ',
+        '\u00a0main',
+        'main\u3000',
+        'feat/a\u2028b',
+        'feat/a\u2029b',
       ]) {
         expect({ bad, valid: isValidGitHubBaseBranchName(bad) }).toEqual({
           bad,
@@ -249,6 +255,27 @@ describe('github-pr-retarget', () => {
         expect(execFile).toHaveBeenCalledTimes(2);
       },
     );
+
+    it.each(['MERGED', 'CLOSED'])(
+      'drops an unsafe base for %s pull requests without unprocessable',
+      async (state) => {
+        mockExecOnce({
+          stdout: pullInfo({ state, baseRefName: '\ufeffmain' }),
+        });
+        const res = await fetchGitHubPullRequestRetargetInfo(INFO_URL, tmpDir);
+        expect(res).toMatchObject({ kind: 'ok', state: state.toLowerCase() });
+        expect(res).not.toHaveProperty('baseRefName');
+      },
+    );
+
+    it('keeps open retarget info usable when live base is absent', async () => {
+      mockExecOnce({
+        stdout: pullInfo({ state: 'OPEN', headRefName: 'feat/child' }),
+      });
+      const res = await fetchGitHubPullRequestRetargetInfo(INFO_URL, tmpDir);
+      expect(res).toMatchObject({ kind: 'ok', state: 'open' });
+      expect(res).not.toHaveProperty('baseRefName');
+    });
 
     it('keeps a matching branch name when the pull request is cross-repository', async () => {
       mockExecOnce({

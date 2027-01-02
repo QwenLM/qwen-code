@@ -224,6 +224,67 @@ it('treats linked explicit HTTP rejections as retryable and generic 409 as unkno
   expect(missing?.status).toBe('failure');
 });
 
+it('treats local launch refusal reasons as retryable while generic 409 stays unknown', async () => {
+  const target = {
+    row: { key: 'local', label: 'Local' },
+    request: { prompt: 'check', targetSessionId: 'child' },
+  };
+  const signal = new AbortController().signal;
+  for (const reason of [
+    'too_many',
+    'session_not_found',
+    'parent_not_persisted',
+    'unauthorized',
+    'approval_mode_incompatible',
+    'model_policy_rejected',
+    'disk_space_critical',
+  ]) {
+    const [item] = await sendFollowUpBatch(
+      [target],
+      async () => {
+        throw new DaemonHttpError(
+          409,
+          { code: 'sub_session_send_refused', reason },
+          'refused before dispatch',
+        );
+      },
+      signal,
+      () => {},
+    );
+    expect(item?.status).toBe('failure');
+  }
+  for (const body of [
+    {},
+    null,
+    'refused',
+    { code: 'sub_session_send_refused' },
+    { code: 'sub_session_send_refused', reason: 'unknown' },
+  ]) {
+    const [item] = await sendFollowUpBatch(
+      [target],
+      async () => {
+        throw new DaemonHttpError(409, body, 'ambiguous');
+      },
+      signal,
+      () => {},
+    );
+    expect(item?.status).toBe('unknown');
+  }
+  const [binding] = await sendFollowUpBatch(
+    [target],
+    async () => {
+      throw new DaemonHttpError(
+        409,
+        { code: 'managed_sub_session_binding_mismatch' },
+        'binding changed',
+      );
+    },
+    signal,
+    () => {},
+  );
+  expect(binding?.status).toBe('failure');
+});
+
 it('treats managed pre-dispatch worker codes as retryable', async () => {
   const target = {
     row: { key: 'managed', label: 'Managed' },

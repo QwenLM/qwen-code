@@ -142,6 +142,32 @@ describe('session-pr-stack-context', () => {
     expect(ctx.isStackedTarget).toBe(false);
     expect(ctx.upstreamPr).toBeUndefined();
   });
+  it('keeps an explicit empty head sentinel when the catalog holds the PR', () => {
+    const parent = makeSession('parent', [
+      pr(101, {
+        state: 'merged',
+        headRefName: 'feat/parent',
+        baseRefName: 'main',
+      }),
+    ]);
+    const child = makeSession('child', [
+      pr(102, { headRefName: 'feat/child', baseRefName: 'feat/parent' }),
+    ]);
+    const ctx = deriveSessionPrStackRetargetContextForPr(
+      [parent, child],
+      {
+        number: 102,
+        url: child.prs![0]!.url,
+        headRefName: '',
+        baseRefName: 'feat/parent',
+        state: 'open',
+      },
+      'main',
+    );
+    expect(ctx?.targetsOpenUpstreamPr).toBe(false);
+    expect(ctx?.isStackedTarget).toBe(false);
+    expect(ctx?.upstreamPr).toBeUndefined();
+  });
   it('detects open upstream target and lists open downstream PRs', () => {
     const { upstreamPr, downstreamPr, parent, child } = stackPair('open');
     const childCtx = deriveSessionPrStackRetargetContext(
@@ -219,6 +245,13 @@ describe('session-pr-stack-context', () => {
       'feat/\u034fcgj',
       'feat/\ufe0fvs',
       'feat/\ud800child',
+      'feat bar',
+      'feat\nbar',
+      'feat\u0000bar',
+      '\u00a0main',
+      'main\u00a0',
+      ' \u00a0main',
+      'main\u3000 ',
     ]) {
       expect({ invalid, ok: isValidTargetBranchName(invalid) }).toEqual({
         invalid,

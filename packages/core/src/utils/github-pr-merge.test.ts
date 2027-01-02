@@ -158,6 +158,8 @@ describe('github-pr-merge', () => {
     'feat/\ufe0fparent',
     'feat/a b',
     'feat/\ud800parent',
+    'feat/a\u2028b',
+    'feat/a\u2029b',
   ])('omits unsafe ref fields without trimming them', async (ref) => {
     mockExecOnce({
       stdout: makeMergeInfoGraphqlPayload({
@@ -173,6 +175,24 @@ describe('github-pr-merge', () => {
     if (result.kind === 'ok') {
       expect(result.headRefName).toBeUndefined();
       expect(result.baseRefName).toBeUndefined();
+    }
+  });
+
+  it('omits an unsafe head while preserving a safe base', async () => {
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({
+        headRefName: '\ufefffeat/a',
+        baseRefName: 'feat/upstream',
+      }),
+    });
+    const result = await fetchGitHubPullRequestMergeInfo(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+    );
+    expect(result.kind).toBe('ok');
+    if (result.kind === 'ok') {
+      expect(result.headRefName).toBeUndefined();
+      expect(result.baseRefName).toBe('feat/upstream');
     }
   });
 

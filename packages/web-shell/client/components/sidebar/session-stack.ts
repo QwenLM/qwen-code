@@ -369,6 +369,34 @@ export function trimmedBranch(value: unknown): string | undefined {
   return value.trim() || undefined;
 }
 
+const ASCII_BLANK_REF = /^ *$/;
+
+export function hasProvidedBranchRef(value: unknown): boolean {
+  return typeof value === 'string' && !ASCII_BLANK_REF.test(value);
+}
+
+export function hasUnsupportedBranchRef(value: unknown): boolean {
+  return hasProvidedBranchRef(value) && trimmedBranch(value) === undefined;
+}
+
+export function hasUnsupportedTargetRefs(
+  session: DaemonSessionSummary,
+  handoffs?: HandedOffPrIndex,
+): boolean {
+  const prs = sessionPrs(session);
+  for (let i = prs.length - 1; i >= 0; i -= 1) {
+    const pr = prs[i]!;
+    if (!isDelivery(pr) || handoffs?.isHandedOffPr(session, pr)) continue;
+    const rawBase = pr.baseRefName;
+    if (trimmedBranch(rawBase) === undefined) {
+      if (hasUnsupportedBranchRef(rawBase)) return true;
+      continue;
+    }
+    return hasUnsupportedBranchRef(pr.headRefName);
+  }
+  return false;
+}
+
 function isActivePrState(pr: DaemonSessionPrInfo): boolean {
   const state: unknown = pr.state;
   return state === undefined || state === 'open' || state === 'draft';
@@ -399,7 +427,7 @@ function normalizedSnapshotBranch(value: unknown): string {
   if (typeof value !== 'string') return '';
   const branch = trimmedBranch(value);
   if (branch) return branch.replace(/^origin\//, '');
-  return value.trim() === '' ? '' : value;
+  return hasUnsupportedBranchRef(value) ? value : '';
 }
 
 function normalizedSnapshotSha(value: unknown): string | undefined {
@@ -743,11 +771,11 @@ function latestPrBaseRef(
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr) || handoffs?.isHandedOffPr(session, pr)) continue;
+    if (hasUnsupportedBranchRef(pr.headRefName)) return undefined;
     const rawBase = pr.baseRefName;
     const base = trimmedBranch(rawBase);
     if (!base) {
-      if (typeof rawBase === 'string' && rawBase.trim() !== '')
-        return undefined;
+      if (hasUnsupportedBranchRef(rawBase)) return undefined;
       continue;
     }
     const repo = prRepoKey(pr);
@@ -1002,6 +1030,7 @@ export function collectStackCandidates(
   };
   for (const session of rows) {
     const downstream = session.sessionId;
+    if (hasUnsupportedTargetRefs(session, handoffs)) continue;
     const declaration = explicitDeclarationPlan(session, handoffs);
     if (!declaration.suppressBranch) {
       const prBase = latestPrBaseRef(session, handoffs);

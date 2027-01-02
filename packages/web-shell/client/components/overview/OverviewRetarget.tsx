@@ -43,6 +43,7 @@ interface RetargetContextValue extends RetargetScope {
   receipts: ReadonlyMap<string, Receipt>;
   inFlight: ReadonlySet<string>;
   submit: (row: RetargetRow) => Promise<void>;
+  acknowledge: (key: string) => void;
 }
 
 const RetargetContext = createContext<RetargetContextValue | null>(null);
@@ -141,6 +142,15 @@ export function OverviewRetargetProvider({
     },
     [callerId, workspaceCwd, sessions, send],
   );
+  const acknowledge = useCallback((key: string) => {
+    setReceipts((previous) => {
+      if (previous.get(key) !== 'uncertain') return previous;
+      claimed.current.delete(key);
+      const next = new Map(previous);
+      next.delete(key);
+      return next;
+    });
+  }, []);
   const value = useMemo<RetargetContextValue>(
     () => ({
       callerId,
@@ -150,8 +160,18 @@ export function OverviewRetargetProvider({
       receipts,
       inFlight,
       submit,
+      acknowledge,
     }),
-    [callerId, workspaceCwd, sessions, send, receipts, inFlight, submit],
+    [
+      callerId,
+      workspaceCwd,
+      sessions,
+      send,
+      receipts,
+      inFlight,
+      submit,
+      acknowledge,
+    ],
   );
   return (
     <RetargetContext.Provider value={value}>
@@ -271,6 +291,7 @@ export function OverviewRetarget({
       receipt={scope.receipts.get(row.key)}
       busy={scope.inFlight.has(targetLockKey(workspaceCwd, row.id))}
       onConfirm={() => void scope.submit(row)}
+      onAcknowledge={() => scope.acknowledge(row.key)}
     />
   ));
 }
@@ -281,12 +302,14 @@ function RetargetAction({
   receipt,
   busy,
   onConfirm,
+  onAcknowledge,
 }: {
   row: RetargetRow;
   restoreFocus: { current: RetargetFocus | null };
   receipt?: Receipt;
   busy: boolean;
   onConfirm: () => void;
+  onAcknowledge: () => void;
 }) {
   const { t } = useI18n();
   const [confirming, setConfirming] = useState(false);
@@ -352,14 +375,30 @@ function RetargetAction({
         </p>
       )}
       {receipt === 'uncertain' && !sending ? (
-        <p
-          role="alert"
-          tabIndex={-1}
-          ref={alertRef}
-          className="text-destructive"
-        >
-          {t('sidebar.stackSync.deliveryUncertain')}
-        </p>
+        <>
+          <p
+            role="alert"
+            tabIndex={-1}
+            ref={alertRef}
+            className="text-destructive"
+          >
+            {t('sidebar.stackSync.deliveryUncertain')}
+          </p>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="pointer-coarse:min-h-11"
+            data-testid="overview-retarget-acknowledge"
+            onClick={() => {
+              focusAfterRender.current = 'trigger';
+              setConfirming(false);
+              onAcknowledge();
+            }}
+          >
+            {t('sidebar.stackSync.close')}
+          </Button>
+        </>
       ) : receipt === 'sent' || sending ? (
         <p role="status" tabIndex={-1} ref={statusRef}>
           #{targetPr.number} ·{' '}

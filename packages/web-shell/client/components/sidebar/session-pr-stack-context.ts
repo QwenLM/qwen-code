@@ -520,16 +520,13 @@ export function deriveSessionPrStackRetargetContext(
 }
 
 function promptBranchToken(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  const trimmed = raw.trim();
+  if (!raw || !isValidTargetBranchName(raw)) return undefined;
+  const trimmed = trimmedBranch(raw);
+  if (!trimmed) return undefined;
   // Git accepts `$`, `;`, backticks and friends in a ref, and this prompt puts
   // refs in a command position. A ref outside this safe set is dropped rather
   // than escaped, matching buildStackSyncFollowUpPrompt's refToken rule.
-  if (
-    !isValidTargetBranchName(trimmed) ||
-    !SAFE_BRANCH_RE.test(trimmed) ||
-    trimmed.startsWith('#')
-  ) {
+  if (!SAFE_BRANCH_RE.test(trimmed) || trimmed.startsWith('#')) {
     return undefined;
   }
   return `\`${trimmed}\``;
@@ -714,8 +711,8 @@ export function deriveSessionPrStackRetargetContextForPr(
   const displayedPr: DaemonSessionPrInfo = {
     ...(matched?.pr ?? { number: pr.number, url: pr.url }),
     url: pr.url,
-    ...(pr.headRefName ? { headRefName: pr.headRefName } : {}),
-    ...(pr.baseRefName ? { baseRefName: pr.baseRefName } : {}),
+    ...(pr.headRefName !== undefined ? { headRefName: pr.headRefName } : {}),
+    ...(pr.baseRefName !== undefined ? { baseRefName: pr.baseRefName } : {}),
     ...(normalizedState ? { state: normalizedState } : {}),
   };
   return deriveSessionPrStackRetargetContext(

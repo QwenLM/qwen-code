@@ -37,12 +37,37 @@ const PRE_DISPATCH_MANAGED_CODES = new Set([
   'worker_gateway_unavailable',
 ]);
 
+const PRE_DISPATCH_LAUNCH_REFUSAL_REASONS = new Set([
+  'too_many',
+  'session_not_found',
+  'parent_not_persisted',
+  'unauthorized',
+  'approval_mode_incompatible',
+  'model_policy_rejected',
+  'disk_space_critical',
+]);
+
 function managedPreDispatchRefusal(error: DaemonHttpError): boolean {
   const body = error.body;
   if (typeof body !== 'object' || body === null) return false;
   const code =
     'code' in body && typeof body.code === 'string' ? body.code : undefined;
   return code !== undefined && PRE_DISPATCH_MANAGED_CODES.has(code);
+}
+
+function launchPreDispatchRefusal(error: DaemonHttpError): boolean {
+  if (error.status !== 409) return false;
+  const body = error.body;
+  if (typeof body !== 'object' || body === null) return false;
+  if (
+    !('code' in body) ||
+    body.code !== 'sub_session_send_refused' ||
+    !('reason' in body) ||
+    typeof body.reason !== 'string'
+  ) {
+    return false;
+  }
+  return PRE_DISPATCH_LAUNCH_REFUSAL_REASONS.has(body.reason);
 }
 
 export function isFollowUpRefused(error: unknown): boolean {
@@ -59,7 +84,8 @@ export function isFollowUpRefused(error: unknown): boolean {
           error.body !== null &&
           'code' in error.body &&
           error.body.code === 'managed_sub_session_binding_mismatch') ||
-        managedPreDispatchRefusal(error)))
+        managedPreDispatchRefusal(error) ||
+        launchPreDispatchRefusal(error)))
   );
 }
 

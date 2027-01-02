@@ -188,10 +188,12 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
     delivery-unknown (admission started but outcome lost), and accepted are
     distinct outcomes. Only pre-dispatch refusals and explicit rejections are
     retryable. A lost or mismatched acknowledgement, including an ambiguous
-    downstream `409`, is unknown. The overview retains this receipt. The sync
-    card asks the user to check the session and hides confirmation until they
-    explicitly click Close and reopen it. Escape or clicking outside does not
-    clear the warning. A result arriving while closed appears on the next open.
+    downstream `409`, is unknown. The overview retains this receipt and exposes
+    an explicit Close acknowledgement that clears it before allowing another
+    confirmation. The sync card asks the user to check the session and hides
+    confirmation until they explicitly click Close and reopen it. Escape or
+    clicking outside does not clear the warning. A result arriving while closed
+    appears on the next open.
   - The interactive entry supplies cached session pages through
     `StackCatalogSessionsContext` using `peekSessionCatalogWorkspaceSessions`
     and `subscribeCatalog`, so opening a popover never mints a new query key or

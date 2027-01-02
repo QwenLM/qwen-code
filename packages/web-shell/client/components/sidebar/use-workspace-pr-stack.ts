@@ -62,21 +62,21 @@ export function useWorkspacePrStack({
     (target: DaemonSessionPrInfo) => {
       const request = actions.getRetargetInfo(target);
       pending.current = request;
-      const finish = (branch: string | undefined, keepPrevious: boolean) => {
+      const finish = (branch?: string) => {
         if (pending.current !== request) return;
         pending.current = null;
         setLookup((previous) => {
           const previousResult = previous?.key === key ? previous : undefined;
           return {
             key,
-            branch: keepPrevious ? (branch ?? previousResult?.branch) : branch,
+            branch: branch ?? previousResult?.branch,
             retried: Boolean(previousResult),
           };
         });
       };
       void request.then(
-        (info) => finish(trimmedBranch(info.defaultBranch), false),
-        () => finish(undefined, true),
+        (info) => finish(trimmedBranch(info.defaultBranch)),
+        () => finish(),
       );
       return request;
     },

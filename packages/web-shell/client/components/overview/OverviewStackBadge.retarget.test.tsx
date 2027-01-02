@@ -650,7 +650,7 @@ describe('overview stack retarget', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
-  it('retains an uncertain receipt across popovers without offering a second send', async () => {
+  it('retains an uncertain receipt until explicitly acknowledged without offering a second send', async () => {
     send.mockRejectedValueOnce(new StackSyncDeliveryUncertainError('unknown'));
     render();
     await click(0);
@@ -658,12 +658,20 @@ describe('overview stack retarget', () => {
     await click('confirm');
     await closeWithEscape(0);
     await click(1);
-    expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
-      'check the session before retrying',
-    );
+    const alert = portal.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('check the session before retrying');
+    expect(document.activeElement).toBe(alert);
     expect(action('trigger')).toBeNull();
     expect(action('confirm')).toBeNull();
+    expect(action('acknowledge')).not.toBeNull();
     expect(send).toHaveBeenCalledOnce();
+    await click('acknowledge');
+    expect(portal.querySelector('[role="alert"]')).toBeNull();
+    expect(document.activeElement).toBe(action('trigger'));
+    expect(send).toHaveBeenCalledOnce();
+    await click('trigger');
+    await click('confirm');
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   it('invalidates confirmation on base change and permits retry only after rejection', async () => {

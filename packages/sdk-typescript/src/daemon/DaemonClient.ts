@@ -4981,8 +4981,8 @@ export class DaemonClient {
   ): Promise<DaemonSubSessionSendResult> {
     const { prompt, daemon, workspace, targetSessionId } = req;
     const binding = req.managedSubSessionBinding;
-    const selector = workspace?.trim();
     try {
+      const selector = workspace?.trim();
       if (selector?.startsWith('managed:') || binding !== undefined) {
         if (
           !selector ||

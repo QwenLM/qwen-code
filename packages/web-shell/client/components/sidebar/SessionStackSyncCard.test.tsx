@@ -621,6 +621,21 @@ describe('SessionStackSyncCard confirmation gate', () => {
     act(() => trigger()!.click());
     expect(button('session-stack-sync-confirm')?.disabled).toBe(false);
   });
+  it('treats a handler-returned uncertain result as delivery unknown', async () => {
+    const { upstream, downstream } = makeStack();
+    catalog.sessions = [upstream, downstream];
+    const send = vi.fn().mockResolvedValue('uncertain');
+    const { trigger, button, panel } = renderCard(upstream, {
+      onSendSyncFollowUp: send,
+    });
+    act(() => trigger()!.click());
+    await act(async () => button('session-stack-sync-confirm')!.click());
+    expect(panel()?.querySelector('[role="alert"]')?.textContent).toContain(
+      'check the session before retrying',
+    );
+    expect(button('session-stack-sync-confirm')).toBeNull();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
   it('shows a late uncertain result on reopen if the send was still pending at dismissal', async () => {
     const { upstream, downstream } = makeStack();
     catalog.sessions = [upstream, downstream];

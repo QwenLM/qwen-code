@@ -74,17 +74,77 @@ describe('App stack sync to a downstream session', () => {
         workspace: '/tmp/project',
       })
       .catch((error: unknown) => error);
+    const bindingChanged = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: vi.fn(async () =>
+        Response.json({
+          features: ['session_sub_session_send_managed'],
+          managedSubSessionBinding: 'other',
+        }),
+      ),
+    });
+    const bindingError = await bindingChanged
+      .sendToSubSession('session-1', {
+        prompt,
+        workspace: 'managed:ws',
+        managedSubSessionBinding: 'here',
+      })
+      .catch((error: unknown) => error);
+    const capabilitiesDown = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: vi.fn(async () => Response.json({}, { status: 500 })),
+    });
+    const capabilitiesError = await capabilitiesDown
+      .sendToSubSession('session-1', {
+        prompt,
+        daemon: 'peer',
+        workspace: '/tmp/project',
+      })
+      .catch((error: unknown) => error);
     const post = mockWorkspace.client.sendToSubSession
       .mockReset()
       .mockRejectedValueOnce(marked)
+      .mockRejectedValueOnce(bindingError)
+      .mockRejectedValueOnce(capabilitiesError)
       .mockResolvedValueOnce({ sessionId: 'session-2' });
     renderApp({ language: 'en' });
     await flush();
     await act(async () => {
       await expect(send()).rejects.toThrow('not accepted');
+      await expect(send()).rejects.toThrow('not accepted');
+      await expect(send()).rejects.toThrow('not accepted');
       await expect(send()).resolves.toBeUndefined();
     });
-    expect(post).toHaveBeenCalledTimes(2);
+    expect(post).toHaveBeenCalledTimes(4);
+  });
+
+  it('treats local launch refusal reasons and binding mismatches as retryable', async () => {
+    const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
+    const post = mockWorkspace.client.sendToSubSession
+      .mockReset()
+      .mockRejectedValueOnce(
+        new DaemonHttpError(
+          409,
+          { code: 'sub_session_send_refused', reason: 'too_many' },
+          'Too many concurrent sub-sessions.',
+        ),
+      )
+      .mockRejectedValueOnce(
+        new DaemonHttpError(
+          409,
+          { code: 'managed_sub_session_binding_mismatch' },
+          'binding changed',
+        ),
+      )
+      .mockResolvedValueOnce({ sessionId: 'session-2' });
+    renderApp({ language: 'en' });
+    await flush();
+    await act(async () => {
+      await expect(send()).rejects.toMatchObject({ name: 'Error' });
+      await expect(send()).rejects.toMatchObject({ name: 'Error' });
+      await expect(send()).resolves.toBeUndefined();
+    });
+    expect(post).toHaveBeenCalledTimes(3);
   });
 
   it('keeps preflight and explicit rejections retryable', async () => {

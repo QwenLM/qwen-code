@@ -390,6 +390,46 @@ describe('PrDecisionConsole retarget support', () => {
     expect(select.value).toBe('release/2');
     expect(select.selectedOptions[0]?.textContent).toContain('Recommended');
   });
+  it('keeps the merged warning when the live Change base read fails after prefetch', async () => {
+    const sessions = makeStackedPrSessions();
+    Object.assign(sessions[0]!.prs![0]!, {
+      state: 'merged',
+      baseRefName: 'release/2',
+    });
+    const lookup = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ...retargetInfoResponse(),
+        branches: ['main', 'release/2'],
+      })
+      .mockRejectedValueOnce(new Error('offline'));
+    workspaceJsonRequest.mockImplementation(async (_ws, path) => {
+      if (path.includes('/decision')) return sampleDecisionResponse();
+      if (path.includes('/retarget-info')) return lookup();
+      if (path.includes('/merge-info')) return mergeInfoResponse('feat/parent');
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    await renderConsole(vi.fn(), sessions);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    await act(async () =>
+      qhBtn('[data-testid="pr-decision-retarget-btn"]')!.click(),
+    );
+    expect(lookup).toHaveBeenCalledTimes(2);
+    const cancel = [...portal.querySelectorAll('button')].find(
+      (button) => button.textContent?.trim() === 'Cancel',
+    );
+    await act(async () => cancel!.click());
+    await act(async () =>
+      qhBtn('[data-testid="pr-decision-merge-btn"]')!.click(),
+    );
+    await vi.waitFor(() =>
+      expect(
+        q('[data-web-shell-merge-pr-stack-warning="upstream-merged"]')
+          ?.textContent,
+      ).toContain('#101'),
+    );
+    expect(lookup).toHaveBeenCalledTimes(2);
+  });
   it('ignores the previous PR lookup even when it resolves after the new one', async () => {
     const sessions = makeStackedPrSessions();
     const next = sessions[2]!.prs![0]!;

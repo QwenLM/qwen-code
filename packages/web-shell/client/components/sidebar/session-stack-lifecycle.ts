@@ -13,6 +13,9 @@ import {
   collectStackCandidates,
   exactDeclaredDependency,
   hasConflictingStackSnapshots,
+  hasProvidedBranchRef,
+  hasUnsupportedBranchRef,
+  hasUnsupportedTargetRefs,
   isDelivery,
   isStackTrunkBranch,
   prBindingIdentity,
@@ -177,7 +180,7 @@ function snapshotRefName(value: unknown): string {
   if (typeof value !== 'string') return '';
   const branch = trimmedBranch(value);
   if (branch) return shortBranchName(branch);
-  return value.trim() === '' ? '' : `raw:${value}`;
+  return hasUnsupportedBranchRef(value) ? `raw:${value}` : '';
 }
 
 export function conflictingUpstreamPrs(matches: StackPrInfo[]): boolean {
@@ -390,14 +393,14 @@ function baseNamingPr(
   session: StackSession,
   handoffs?: HandedOffPrIndex,
 ): StackPrInfo | undefined {
+  if (hasUnsupportedTargetRefs(session, handoffs)) return undefined;
   const prs = sessionPrs(session);
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr) || handoffs?.isHandedOffPr(session, pr)) continue;
     const rawBase = pr.baseRefName;
     if (!trimmedBranch(rawBase)) {
-      if (typeof rawBase === 'string' && rawBase.trim() !== '')
-        return undefined;
+      if (hasUnsupportedBranchRef(rawBase)) return undefined;
       continue;
     }
     if (!prRepoKey(pr)) return undefined;
@@ -597,6 +600,7 @@ function resolveUpstreamEdge(
       ? workspaceSessions
       : [...workspaceSessions, target],
   );
+  if (hasUnsupportedTargetRefs(target, handoffs)) return undefined;
   const targetPr = baseNamingPr(target, handoffs);
   const targetBase = trimmedBranch(targetPr?.baseRefName);
   const targetRepo = targetPr ? prRepoKey(targetPr) : undefined;
@@ -1003,6 +1007,14 @@ export function pendingRetarget(
   if (lifecycle?.state !== 'upstream-merged-retarget') return;
   const { upstreamPr, targetPr } = lifecycle;
   if (!upstreamPr || !targetPr?.state) return;
+  if (
+    hasUnsupportedBranchRef(targetPr.headRefName) ||
+    hasUnsupportedBranchRef(targetPr.baseRefName) ||
+    hasUnsupportedBranchRef(upstreamPr.headRefName) ||
+    hasUnsupportedBranchRef(upstreamPr.baseRefName)
+  ) {
+    return;
+  }
   const repo = prRepoKey(targetPr);
   const from = branchRefToken(targetPr.baseRefName);
   const to = branchRefToken(upstreamPr.baseRefName);
@@ -1096,7 +1108,7 @@ export function buildStackSyncFollowUpPrompt(
   if (state === 'upstream-merged-retarget') {
     const upstreamPrBase = upstreamPr?.baseRefName;
     const mergedBase = branchRefToken(
-      typeof upstreamPrBase === 'string' && upstreamPrBase.trim() !== ''
+      hasProvidedBranchRef(upstreamPrBase)
         ? upstreamPrBase
         : baseBranch(upstream),
     );

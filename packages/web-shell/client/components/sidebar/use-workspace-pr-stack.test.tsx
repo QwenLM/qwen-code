@@ -135,7 +135,7 @@ describe('useWorkspacePrStack', () => {
     expect(current?.stackContext?.needsRetargetAfterUpstreamMerge).toBe(true);
   });
 
-  it('clears a resolved default when a later successful read has none', async () => {
+  it('keeps a resolved default when a later successful read has none', async () => {
     const getRetargetInfo = vi
       .fn()
       .mockResolvedValueOnce(makeInfo('main'))
@@ -161,7 +161,8 @@ describe('useWorkspacePrStack', () => {
       await current!.retargetActions.getRetargetInfo(childPr);
     });
     await flush();
-    expect(current?.stackContext?.needsRetargetAfterUpstreamMerge).toBe(false);
+    expect(current?.stackContext?.needsRetargetAfterUpstreamMerge).toBe(true);
+    expect(current?.stackContext?.recommendedBaseBranch).toBe('release/2');
   });
 
   it('refetches after leaving and returning to the same PR', async () => {
@@ -192,5 +193,51 @@ describe('useWorkspacePrStack', () => {
     await flush();
     expect(getRetargetInfo).toHaveBeenCalledTimes(2);
     expect(current?.stackContext?.needsRetargetAfterUpstreamMerge).toBe(true);
+  });
+
+  it('ignores a superseded same-key request that settles last', async () => {
+    const first = Promise.withResolvers<DaemonSessionPrRetargetInfo>();
+    const second = Promise.withResolvers<DaemonSessionPrRetargetInfo>();
+    const getRetargetInfo = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const actions = {
+      getRetargetInfo,
+      retarget: vi.fn(),
+    } as unknown as SessionPrRetargetHandlers;
+    const props: HookProps = {
+      workspaceCwd: '/repo',
+      sessions,
+      pr: childPr,
+      retargetSupported: true,
+      mergeDialogOpen: false,
+      retargetDialogOpen: false,
+      actions,
+    };
+    await act(async () => renderHook(props));
+    await flush();
+    expect(getRetargetInfo).toHaveBeenCalledTimes(1);
+
+    let liveRead: Promise<DaemonSessionPrRetargetInfo> | undefined;
+    await act(async () => {
+      liveRead = current!.retargetActions.getRetargetInfo(childPr);
+    });
+    expect(getRetargetInfo).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      first.resolve(makeInfo('main'));
+      await Promise.resolve();
+    });
+    await flush();
+    expect(current?.stackContext?.needsRetargetAfterUpstreamMerge).not.toBe(
+      true,
+    );
+    await act(async () => {
+      second.resolve(makeInfo(undefined));
+      await liveRead;
+    });
+    await flush();
+    expect(current?.stackContext?.needsRetargetAfterUpstreamMerge).toBe(false);
+    expect(getRetargetInfo).toHaveBeenCalledTimes(2);
   });
 });

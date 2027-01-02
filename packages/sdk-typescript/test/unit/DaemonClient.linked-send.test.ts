@@ -253,5 +253,18 @@ describe('sendToSubSession on a linked daemon', () => {
       .catch((error: unknown) => error);
     expect(lostError).toBeInstanceOf(TypeError);
     expect(isSubSessionSendPreflightRefusal(lostError)).toBe(false);
+
+    const nonStringWorkspace = await new DaemonClient({
+      baseUrl,
+      fetch: vi.fn(),
+    })
+      .sendToSubSession('main-1', {
+        daemon: 'peer',
+        workspace: 7 as unknown as string,
+        prompt: 'look',
+      })
+      .catch((error: unknown) => error);
+    expect(nonStringWorkspace).toBeInstanceOf(TypeError);
+    expect(isSubSessionSendPreflightRefusal(nonStringWorkspace)).toBe(true);
   });
 });
