@@ -103,6 +103,19 @@ public class ChildWorktreeGitTest {
     }
 
     @Test
+    public void sharedDeadlineStopsLaterCommandsBeforeTheyStart() {
+        var runner = new ChildWorktreeGit("git", Duration.ofSeconds(60));
+        try {
+            runner.shareDeadline(System.nanoTime() - 1);
+            assertThatThrownBy(runner::requireSupportedVersion)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("timed out");
+        } finally {
+            runner.close();
+        }
+    }
+
+    @Test
     public void snapshotCarriesTheDirtyTreeAndLeavesTheParentUntouched() throws Exception {
         write(project, "f.txt", "A\nb\nc\nd\ne\n");
         write(project, "untracked.txt", "u\n");

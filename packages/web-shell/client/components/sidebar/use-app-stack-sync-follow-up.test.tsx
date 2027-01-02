@@ -8,6 +8,7 @@
 import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  activeGoalSnapshot,
   deferred,
   editorClear,
   flush,
@@ -92,6 +93,18 @@ describe('App stack sync in the current session', () => {
       await expect(sync()).rejects.toThrow('Delivery could not be confirmed');
     });
     expect(mockSessionActions.sendPrompt).toHaveBeenCalledOnce();
+    expect(editorClear).not.toHaveBeenCalled();
+  });
+
+  it('blocks provider-driven sync while a Goal gate owns the session', async () => {
+    mockConnection.goalState = activeGoalSnapshot('ship it');
+    renderApp({ language: 'en' });
+    await flush();
+    await act(async () => {
+      await expect(sync()).rejects.toThrow('not accepted');
+    });
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
     expect(editorClear).not.toHaveBeenCalled();
   });
 

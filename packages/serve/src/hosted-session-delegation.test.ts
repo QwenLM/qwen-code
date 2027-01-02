@@ -25,13 +25,23 @@ import type { SessionDelegationRun } from '@qwen-code/qwen-code-core/managed-run
 import { decodeDelegationLaunchEnvelope } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-delegation-operations.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
-import { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
+import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
+import type { HostedHookSession } from './hosted-hook-session.js';
+import {
+  HostedToolRecoveryRequiredError,
+  HostedWorkspaceToolTurn,
+} from './hosted-workspace-tool-turn.js';
+import { findHostedApprovalContinuation } from './hosted-approval-continuation.js';
+import * as hostedPlan from './hosted-plan-mode.js';
+import { HostedApprovalWaiters } from './hosted-tool-approval.js';
 import {
   HostedChildAgentSession,
   childRunEndedText,
 } from './hosted-child-agent-session.js';
 import {
   applyHostedDelegationOperation,
+  DELEGATION_STATUS_UNAVAILABLE,
+  HOSTED_DELEGATION_UNAVAILABLE_TEXT,
   hostedDelegationArgumentError,
   type HostedDelegationDispatch,
 } from './hosted-session-delegation.js';
@@ -57,6 +67,7 @@ vi.mock('./hosted-workspace-broker.js', async (importOriginal) => ({
 }));
 
 const TOOL = 'create_sub_session';
+const LIST = 'list_sub_sessions';
 const RUN = 'prompt:call-1';
 const TARGET = {
   state: 'dispatched' as const,
@@ -94,9 +105,22 @@ function call(
 }
 
 function createTurn(
-  options: { depth?: number; offered?: boolean; local?: boolean } = {},
+  options: {
+    depth?: number;
+    offered?: boolean;
+    local?: boolean;
+    worktree?: boolean;
+    delegation?: boolean;
+    publicPlanMode?: boolean;
+    memberPlanMode?: boolean;
+    childWait?: () => () => void;
+    allowedToolNames?: string[];
+    deny?: string[];
+    allow?: string[];
+    hooks?: HostedHookSession;
+  } = {},
 ): HostedWorkspaceToolTurn {
-  return new HostedWorkspaceToolTurn(
+  const turn = new HostedWorkspaceToolTurn(
     { baseUrl: 'http://127.0.0.1:1', token: 'test' },
     session,
     createManagedHarnessHandle(session),
@@ -120,19 +144,37 @@ function createTurn(
     () => true,
     undefined,
     { resources: session.resources, assertWritable: async () => undefined },
-    undefined,
+    options.deny && {
+      settings: {
+        mode: 'yolo',
+        timeoutMs: 1000,
+        permissionRules: {
+          deny: options.deny,
+          ask: [],
+          allow: options.allow ?? [],
+        },
+      },
+      waiters: new HostedApprovalWaiters(),
+    },
     {
       profile: 'hosted-workspace-shell/1',
+      allowedToolNames: options.allowedToolNames,
+      hooks: options.hooks,
+      publicPlanMode: options.publicPlanMode === true,
+      memberPlanMode: options.memberPlanMode === true,
       childAgents: {
         funnel: children,
         depth: options.depth ?? 0,
+        childWait: options.childWait,
         queueConsumption: (childRunId) => consumed.push(childRunId),
         ...(options.offered === false ? {} : { delegate: dispatch }),
-        worktreeDelegationEnabled: () => options.local === true,
-        delegationEnabled: () => !options.local,
+        worktreeDelegationEnabled: () =>
+          options.worktree ?? options.local === true,
+        delegationEnabled: () => options.delegation ?? !options.local,
       },
     },
   );
+  return turn;
 }
 
 async function execute(
@@ -243,6 +285,645 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
+describe('local worktree follow-up', () => {
+  const local = (request: ToolCallRequestInfo) =>
+    execute([request], { turn: createTurn({ local: true }) });
+  const start = () => local(call({ isolation: 'worktree', prompt: 'Start' }));
+  const follow = (sessionId: string, id: string) => {
+    const workspace = sessionKey.workspaceId;
+    return local(
+      call({ workspace, sessionId, prompt: 'Go', completion: 'sent' }, id),
+    );
+  };
+  const wait = (taskId: string, timeoutMs: number, id: string) =>
+    local(call({ taskId, timeoutMs }, id, 'wait_sub_sessions'));
+
+  it('waits without dispatch, cancellation or notification consumption and continues the attached target', async () => {
+    await start();
+    const taskId = children.taskIdOf(RUN);
+    expect(JSON.parse(await wait(taskId, 10, 'poll'))).toEqual({
+      taskId,
+      status: 'running',
+      timedOut: true,
+    });
+    expect(record()!.stopRequested).toBe(false);
+    await deliver('done');
+    expect(JSON.parse(await wait(taskId, 0, 'snapshot'))).toEqual({
+      taskId,
+      status: 'settled',
+    });
+    expect(consumed).toEqual([]);
+    for (let i = 0; i < 2; i++)
+      await children.accept(RUN, { notification: { description: 'done' } });
+    expect(
+      session.authority.extensionRecordsInDomain('child_acceptance'),
+    ).toHaveLength(1);
+    expect(dispatch).toHaveBeenCalledOnce();
+    dispatch.mockResolvedValueOnce({ ...TARGET, targetTurnId: 'next-turn' });
+    await follow(TARGET.targetSessionId, 'next');
+    const next = record('prompt:next')!;
+    expect(next.targetTurnId).toBe('next-turn');
+    expect(
+      decodeDelegationLaunchEnvelope(
+        await session.resources.read(next.inputRef),
+      ),
+    ).toMatchObject({
+      targetSessionId: TARGET.targetSessionId,
+      prompt: 'Go',
+    });
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['settlement', 'abort', 'timeout', 'revocation'])(
+    'yields the turn slot only while polling and restores it on %s',
+    async (outcome) => {
+      await start();
+      let entered!: () => void;
+      const polling = new Promise<void>((resolve) => (entered = resolve));
+      const endWait = vi.fn();
+      const childWait = vi.fn(() => {
+        entered();
+        return endWait;
+      });
+      const options = { local: true, childWait };
+      const controller = new AbortController();
+      const poll = (id: string, timeoutMs: number) =>
+        execute(
+          [
+            call(
+              { taskId: children.taskIdOf(RUN), timeoutMs },
+              id,
+              'wait_sub_sessions',
+            ),
+          ],
+          {
+            turn: createTurn(options),
+            signal: controller.signal,
+          },
+        );
+      expect(await poll('snapshot', 0)).toContain('timedOut');
+      expect(childWait).not.toHaveBeenCalled();
+      const waiting = poll('waiting', outcome === 'timeout' ? 100 : 30000);
+      if (outcome !== 'timeout') {
+        await polling;
+        expect(endWait).not.toHaveBeenCalled();
+        if (outcome === 'abort') controller.abort();
+        else if (outcome === 'revocation') options.local = false;
+        else await deliver('done');
+      }
+      const answer = await waiting;
+      if (outcome === 'settlement') expect(answer).toContain('settled');
+      if (outcome === 'timeout') expect(answer).toContain('timedOut');
+      if (outcome === 'revocation') expect(answer).toContain('unavailable');
+      if (outcome === 'abort') {
+        expect(answer).toContain('cancelled');
+        expect(answer).not.toContain('unavailable');
+        const response = (await session.sink.project())
+          .filter((entry) => entry.type === 'tool_result')
+          .at(-1)?.message?.parts?.[0].functionResponse?.response;
+        expect(response?.['error']).toContain('not stopped');
+        expect(response?.['error']).not.toBe(DELEGATION_STATUS_UNAVAILABLE);
+      }
+      expect(childWait).toHaveBeenCalledOnce();
+      expect(endWait).toHaveBeenCalledOnce();
+      expect(record()!.stopRequested).toBe(false);
+      expect(dispatch).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('refuses foreign tasks, invalid timeouts and unbound or self targets', async () => {
+    const task = `task_${'a'.repeat(64)}`;
+    for (const n of [-1, 60001])
+      expect(await wait(task, n, `poll${n}`)).toContain(
+        'wait_sub_sessions requires',
+      );
+    expect(await wait(task, 0, 'poll0')).toContain('unavailable');
+    expect(await wait('bad-shape', 0, 'badShape')).toContain(
+      'wait_sub_sessions requires',
+    );
+    for (const sessionId of [sessionKey.sessionId, 'unrelated']) {
+      await follow(sessionId, sessionId);
+      expect(record(`prompt:${sessionId}`)).toBeUndefined();
+    }
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('reports invalid wait arguments on an existing task as invalid', async () => {
+    await start();
+    const taskId = children.taskIdOf(RUN);
+    const turn = createTurn({ local: true });
+    expect(
+      await execute(
+        [
+          call(
+            { taskId, timeoutMs: 60001 },
+            'bad-timeout',
+            'wait_sub_sessions',
+          ),
+        ],
+        { turn },
+      ),
+    ).toContain('wait_sub_sessions requires');
+    expect(
+      (
+        turn as unknown as {
+          diagnosticOverrides: Map<string, { admission?: string }>;
+        }
+      ).diagnosticOverrides.get('bad-timeout')?.admission,
+    ).toBe('invalid');
+    expect(await wait(taskId, 0, 'snapshot')).toContain('timedOut');
+    expect(record()!.stopRequested).toBe(false);
+  });
+
+  it('reports a ledger fault during polling and releases the turn slot', async () => {
+    await start();
+    const taskId = children.taskIdOf(RUN);
+    const endWait = vi.fn();
+    let fault = false;
+    const read = session.authority.extensionRecordsInDomain.bind(
+      session.authority,
+    );
+    vi.spyOn(session.authority, 'extensionRecordsInDomain').mockImplementation(
+      (domain) => {
+        if (domain === 'child_run' && fault)
+          throw new Error('private journal failure');
+        return read(domain);
+      },
+    );
+    const childWait = vi.fn(() => {
+      fault = true;
+      return endWait;
+    });
+    const answer = await execute(
+      [call({ taskId, timeoutMs: 30000 }, 'faulty', 'wait_sub_sessions')],
+      { turn: createTurn({ local: true, childWait }) },
+    );
+    expect(answer).toContain('unavailable');
+    expect(childWait).toHaveBeenCalledOnce();
+    expect(endWait).toHaveBeenCalledOnce();
+    expect(record()!.stopRequested).toBe(false);
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
+  it('ignores cross-workspace and foreign-owner records for wait and continuation', async () => {
+    await start();
+    const entry = session.authority.extensionRecord('child_run', RUN)!;
+    const base = record()!;
+    const cross = {
+      ...base,
+      childRunId: 'cross-run',
+      targetWorkspaceId: 'workspace-b',
+      targetSessionId: 'cross-target',
+    };
+    const foreign = {
+      ...base,
+      childRunId: 'foreign-run',
+      ownerScopeId: 'other-owner',
+      targetSessionId: 'foreign-target',
+    };
+    const read = session.authority.extensionRecordsInDomain.bind(
+      session.authority,
+    );
+    vi.spyOn(session.authority, 'extensionRecordsInDomain').mockImplementation(
+      (domain) =>
+        domain === 'child_run'
+          ? [entry, { ...entry, record: cross }, { ...entry, record: foreign }]
+          : read(domain),
+    );
+    for (const run of [cross.childRunId, foreign.childRunId]) {
+      const taskId = children.taskIdOf(run);
+      expect(
+        await execute(
+          [call({ taskId, timeoutMs: 0 }, `wait-${run}`, 'wait_sub_sessions')],
+          { turn: createTurn({ local: true }) },
+        ),
+      ).toContain('unavailable');
+    }
+    for (const sessionId of [cross.targetSessionId, foreign.targetSessionId]) {
+      await follow(sessionId, `follow-${sessionId}`);
+      expect(record(`prompt:follow-${sessionId}`)).toBeUndefined();
+      expect(answered).toContain('error');
+    }
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
+  it('refuses local continuation unless worktree delegation is enabled', async () => {
+    await start();
+    const turn = createTurn({ worktree: false, delegation: true });
+    const answer = await execute(
+      [
+        call(
+          {
+            workspace: sessionKey.workspaceId,
+            sessionId: TARGET.targetSessionId,
+            prompt: 'Go',
+            completion: 'sent',
+          },
+          'cross-only',
+        ),
+      ],
+      { turn },
+    );
+    expect(answer).toContain('unavailable');
+    expect(record('prompt:cross-only')).toBeUndefined();
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
+  it('returns a refusal when the journal read fails during local continuation', async () => {
+    await start();
+    const read = session.authority.extensionRecordsInDomain.bind(
+      session.authority,
+    );
+    vi.spyOn(session.authority, 'extensionRecordsInDomain').mockImplementation(
+      (domain) => {
+        if (domain === 'child_run') throw new Error('private journal failure');
+        return read(domain);
+      },
+    );
+    const answer = await execute(
+      [
+        call(
+          {
+            workspace: sessionKey.workspaceId,
+            sessionId: TARGET.targetSessionId,
+            prompt: 'Go',
+            completion: 'sent',
+          },
+          'faulty-follow',
+        ),
+      ],
+      { turn: createTurn({ local: true }) },
+    );
+    expect(answer).toContain('could not read its recorded delegations');
+    expect(record('prompt:faulty-follow')).toBeUndefined();
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { worktree: false, delegation: true },
+    { deny: ['WaitSubSessions'] },
+    { deny: ['wait_sub_sessions'] },
+    { deny: ['WaitSubSessions'], allow: [TOOL, 'wait_sub_sessions'] },
+    { deny: ['CreateSubSession'], allow: [TOOL, 'wait_sub_sessions'] },
+  ])('withholds wait and rejects forced calls: %o', async (options) => {
+    const turn = createTurn({ local: true, ...options });
+    const tools = await turn.declarations(new AbortController().signal);
+    expect(tools.map((tool) => tool.name)).not.toContain('wait_sub_sessions');
+    await expect(
+      execute(
+        [
+          call(
+            { taskId: children.taskIdOf(RUN), timeoutMs: 0 },
+            'forced-wait',
+            'wait_sub_sessions',
+          ),
+        ],
+        { turn },
+      ),
+    ).rejects.toThrow('Hosted Workspace profile refused a tool call');
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it.each([{ publicPlanMode: true }, { memberPlanMode: true }])(
+    'withholds list and wait in plan mode: %o',
+    async (options) => {
+      vi.spyOn(hostedPlan, 'hostedPublicPlanActive').mockResolvedValue(
+        options.publicPlanMode === true,
+      );
+      const turn = createTurn({
+        worktree: true,
+        delegation: true,
+        ...options,
+      });
+      const tools = await turn.declarations(new AbortController().signal);
+      expect(tools.map((tool) => tool.name)).not.toContain(LIST);
+      expect(tools.map((tool) => tool.name)).not.toContain('wait_sub_sessions');
+      await expect(
+        execute([call({}, 'plan-list', LIST)], { turn }),
+      ).rejects.toThrow('Hosted Workspace profile refused a tool call');
+      await expect(
+        execute(
+          [
+            call(
+              { taskId: children.taskIdOf(RUN), timeoutMs: 0 },
+              'plan-wait',
+              'wait_sub_sessions',
+            ),
+          ],
+          { turn },
+        ),
+      ).rejects.toThrow('Hosted Workspace profile refused a tool call');
+      expect(dispatch).not.toHaveBeenCalled();
+    },
+  );
+
+  it('fires PostToolUse and PostToolUseFailure hooks for list and wait', async () => {
+    const fire = vi.fn(async (..._args: unknown[]) => undefined);
+    const hooks = {
+      fire: fire as unknown as HostedHookSession['fire'],
+      broker: {
+        ...broker,
+        runtimeSessionId: 'prompt',
+        harnessSessionId: sessionKey.sessionId,
+        warm: broker.warm,
+      },
+      acquire: async () => undefined,
+      recordBackgroundShell: vi.fn(),
+      mountHeld: false,
+      hasMountableToolResultHooks: false,
+      mountHandback: () => undefined,
+    } as unknown as HostedHookSession;
+    const hookTurn = createTurn({
+      worktree: true,
+      delegation: true,
+      hooks,
+    });
+    expect(
+      await execute([call({}, 'hook-list', LIST)], { turn: hookTurn }),
+    ).toContain('tasks');
+    await start();
+    await deliver('done');
+    const taskId = children.taskIdOf(RUN);
+    expect(
+      await execute(
+        [call({ taskId, timeoutMs: 0 }, 'hook-wait-ok', 'wait_sub_sessions')],
+        { turn: createTurn({ local: true, hooks }) },
+      ),
+    ).toContain('settled');
+    expect(
+      await execute(
+        [
+          call(
+            { taskId: `task_${'f'.repeat(64)}`, timeoutMs: 0 },
+            'hook-wait-fail',
+            'wait_sub_sessions',
+          ),
+        ],
+        { turn: createTurn({ local: true, hooks }) },
+      ),
+    ).toContain('unavailable');
+    const fired = fire.mock.calls.map(([event, , input]) => [
+      event,
+      (input as unknown as Record<string, unknown>)['tool_name'],
+    ]);
+    expect(fired).toContainEqual([HookEventName.PostToolUse, LIST]);
+    expect(fired).toContainEqual([
+      HookEventName.PostToolUse,
+      'wait_sub_sessions',
+    ]);
+    expect(fired).toContainEqual([
+      HookEventName.PostToolUseFailure,
+      'wait_sub_sessions',
+    ]);
+  });
+});
+
+describe('list_sub_sessions', () => {
+  const list = (id = 'check') => call({}, id, LIST);
+
+  it.each([
+    { offered: false },
+    { depth: 1 },
+    { depth: 2 },
+    { allowedToolNames: [LIST] },
+    { allowedToolNames: [TOOL] },
+    { deny: ['CreateSubSession'] },
+    { deny: [TOOL] },
+    { deny: ['ListSubSessions'] },
+    { deny: [LIST] },
+    { deny: ['ListSubSessions'], allow: [TOOL, LIST] },
+  ])('withholds the tool and rejects forced calls: %o', async (options) => {
+    const turn = createTurn(options);
+    const tools = await turn.declarations(new AbortController().signal);
+    expect(tools.map((tool) => tool.name)).not.toContain(LIST);
+    await expect(execute([list()], { turn })).rejects.toThrow(
+      'Hosted Workspace profile refused a tool call',
+    );
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('withholds list under deny rules even in yolo mode', async () => {
+    const turn = createTurn({
+      deny: ['ListSubSessions'],
+      allow: [TOOL, LIST],
+    });
+    const read = vi.spyOn(session.authority, 'extensionRecordsInDomain');
+    await expect(execute([list()], { turn })).rejects.toThrow(
+      'Hosted Workspace profile refused a tool call',
+    );
+    expect(read).not.toHaveBeenCalledWith('child_run');
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('exposes no parameters and journals a result without dispatching', async () => {
+    const turn = createTurn();
+    const declarations = await turn.declarations(new AbortController().signal);
+    expect(
+      declarations.find((tool) => tool.name === LIST)?.parametersJsonSchema,
+    ).toEqual({
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    });
+    await execute([list()], { turn });
+    const entries = await session.sink.project();
+    expect(entries.slice(-2).map((entry) => entry.type)).toEqual([
+      'assistant',
+      'tool_result',
+    ]);
+    expect(entries.at(-1)?.message?.parts?.[0].functionResponse).toMatchObject({
+      name: LIST,
+      id: 'check',
+      response: { tasks: [], executionStatus: 'success' },
+    });
+    broker.warm.mockRejectedValueOnce(new Error('no Worker'));
+    await createTurn().resumeCommittedResults();
+    expect(broker.acquire).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('rejects selectors rather than using or echoing them', async () => {
+    const error = await execute([
+      call({ ownerScopeId: '/private', includeResult: true }, 'check', LIST),
+    ]);
+    expect(error).toBe('list_sub_sessions takes no arguments.');
+    expect(answered).toEqual(['error']);
+  });
+
+  it('reads only recorded states and never returns the target or result', async () => {
+    await launchChildAgent();
+    expect(JSON.parse(await execute([list('empty')]))).toEqual({
+      tasks: [],
+      truncated: false,
+    });
+    dispatch.mockRejectedValueOnce(
+      new ManagedSessionStoreTransportError('private endpoint'),
+    );
+    const receipt = await execute([call({ ...ARGS, completion: 'sent' })]);
+    expect(receipt).toContain(LIST);
+    const taskId = children.taskIdOf(RUN);
+    const check = async (status: string) => {
+      expect(JSON.parse(await execute([list(status)]))).toEqual({
+        tasks: [{ taskId, status }],
+        truncated: false,
+      });
+    };
+    await check('unconfirmed');
+    await operate('attach', TARGET);
+    await check('running');
+    await deliver('private result');
+    const read = vi.spyOn(session.resources, 'read');
+    await check('settled');
+    expect(read).not.toHaveBeenCalledWith(record()!.resultRef);
+    expect(read).not.toHaveBeenCalledWith(record()!.inputRef);
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(consumed).toEqual([]);
+  });
+
+  it.each([0, 64, 65])(
+    'filters owners before bounding %i launches',
+    async (count) => {
+      await execute([call({ ...ARGS, completion: 'sent' })]);
+      const entry = session.authority.extensionRecord('child_run', RUN)!;
+      const base = record()!;
+      const rows = Array.from({ length: count }, (_, index) => ({
+        ...entry,
+        record: { ...base, childRunId: `task-${index}` },
+      }));
+      const read = session.authority.extensionRecordsInDomain.bind(
+        session.authority,
+      );
+      vi.spyOn(
+        session.authority,
+        'extensionRecordsInDomain',
+      ).mockImplementation((domain) =>
+        domain === 'child_run'
+          ? [
+              ...rows,
+              { ...entry, record: { ...base, ownerScopeId: 'other-owner' } },
+            ]
+          : read(domain),
+      );
+      expect(JSON.parse(await execute([list()]))).toEqual({
+        tasks: rows
+          .slice(-64)
+          .reverse()
+          .map(({ record }) => ({
+            taskId: children.taskIdOf(record.childRunId),
+            status: 'running',
+          })),
+        truncated: count > 64,
+      });
+      expect(dispatch).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('answers a ledger fault as a redacted error, not an empty success', async () => {
+    const read = session.authority.extensionRecordsInDomain.bind(
+      session.authority,
+    );
+    vi.spyOn(session.authority, 'extensionRecordsInDomain').mockImplementation(
+      (domain) => {
+        if (domain === 'child_run') throw new Error('private failure /secret');
+        return read(domain);
+      },
+    );
+    const error = await execute([list()]);
+    expect(error).toBe(
+      'Delegation status is unavailable. Do not resend the task.',
+    );
+    expect(answered).toContain('error');
+    const response = (await session.sink.project()).at(-1)?.message?.parts?.[0]
+      .functionResponse?.response;
+    expect(response).toMatchObject({ error, executionStatus: 'error' });
+    expect(response).not.toHaveProperty('tasks');
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('keeps a stop request distinct from cancellation', async () => {
+    await execute([call({ ...ARGS, completion: 'sent' })]);
+    await operate('cancel');
+    const taskId = children.taskIdOf(RUN);
+    expect(JSON.parse(await execute([list('stopping')])).tasks).toEqual([
+      { taskId, status: 'running' },
+    ]);
+    await operate('close_scope', { started: true });
+    expect(JSON.parse(await execute([list()])).tasks).toEqual([
+      { taskId, status: 'cancelled' },
+    ]);
+  });
+
+  it('replays a committed snapshot and reads only the unanswered call', async () => {
+    await execute([call({ ...ARGS, completion: 'sent' })]);
+    const turn = createTurn();
+    turn['broker'].runtime = {
+      bindingId: 'binding',
+      generation: '1',
+      workspaceGeneration: '1',
+    };
+    const write = session.sink.write.bind(session.sink);
+    let count = 0;
+    const fault = vi
+      .spyOn(session.sink, 'write')
+      .mockImplementation(async (entry) => {
+        if (entry.type === 'tool_result' && ++count === 2)
+          throw new Error('interrupted');
+        return write(entry);
+      });
+    await expect(
+      execute([list('a'), list('b')], { turn }),
+    ).rejects.toBeInstanceOf(HostedToolRecoveryRequiredError);
+    fault.mockRestore();
+    expect(count).toBe(2);
+    const saved = await findHostedApprovalContinuation(session, 'prompt');
+    expect(saved?.plan.stage).toBe('final');
+    await operate('fail', {
+      stopReason: 'target_failed',
+      reason: null,
+      started: true,
+    });
+    const parts = await createTurn().resumeSavedNativeBatch(
+      saved!,
+      2,
+      new AbortController().signal,
+    );
+    const taskId = children.taskIdOf(RUN);
+    expect(
+      parts.map((part) => part.functionResponse?.response?.['tasks']),
+    ).toEqual([
+      [{ taskId, status: 'running' }],
+      [{ taskId, status: 'failed' }],
+    ]);
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(broker.acquire).not.toHaveBeenCalled();
+  });
+
+  it('recovers a failed sent task without another dispatch', async () => {
+    const receipt = await execute([call({ ...ARGS, completion: 'sent' })]);
+    const taskId = children.taskIdOf(RUN);
+    expect(receipt).toContain(taskId);
+    await operate('fail', {
+      stopReason: 'target_failed',
+      reason: null,
+      started: true,
+    });
+    const before = record();
+    expect(before?.run).toMatchObject({
+      state: 'failed',
+      execution: 'settled',
+    });
+    const output = await execute([list()]);
+    expect(JSON.parse(output)).toEqual({
+      tasks: [{ taskId, status: 'failed' }],
+      truncated: false,
+    });
+    expect(record()).toEqual(before);
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(consumed).toEqual([]);
+    expect(broker.acquire).not.toHaveBeenCalled();
+  });
+});
+
 describe('create_sub_session admission', () => {
   it('offers the tool only while the control plane lets a root Session delegate', async () => {
     expect(await offers(createTurn())).toBe(true);
@@ -259,7 +940,8 @@ describe('create_sub_session admission', () => {
       { completion: 'first-turn' },
       { sessionId: 'id' },
       { baseRef: 'main' },
-      { baseSessionId: 'id' },
+      { baseSessionId: '' },
+      { dependsOnSessionIds: [] },
       { name: 'n' },
       { prompt: ' ' },
     ]) {
@@ -285,6 +967,14 @@ describe('create_sub_session admission', () => {
       [{ ...ARGS, name: '' }, 'name must be a nonempty string'],
       [{ ...ARGS, model: 'other' }, 'unsupported argument "model"'],
       [
+        { prompt: 'x', baseSessionId: 'child-a' },
+        'takes baseSessionId only with isolation "worktree"',
+      ],
+      [
+        { prompt: 'x', dependsOnSessionIds: ['child-a'] },
+        'takes dependsOnSessionIds only with isolation "worktree"',
+      ],
+      [
         { ...ARGS, sessionId: 'target-session', name: 'Build' },
         'takes no name with sessionId',
       ],
@@ -303,6 +993,25 @@ describe('create_sub_session admission', () => {
       expect(hostedDelegationArgumentError(args, 'workspace-a')).toContain(
         message,
       );
+  });
+
+  it('routes stack arguments without isolation to the worktree refusal', async () => {
+    for (const [mode, turn] of [
+      createTurn({ local: true }),
+      createTurn({}),
+    ].entries()) {
+      for (const [index, args] of [
+        { prompt: 'x', baseSessionId: 'child-a' },
+        { prompt: 'x', dependsOnSessionIds: ['child-a'] },
+      ].entries()) {
+        const id = `stack-no-isolation-${mode}-${index}`;
+        const output = await execute([call(args, id)], { turn });
+        expect(output).toContain('only with isolation "worktree"');
+        expect(output).not.toContain(HOSTED_DELEGATION_UNAVAILABLE_TEXT);
+        expect(record(`prompt:${id}`)).toBeUndefined();
+      }
+    }
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it('refuses the own Workspace without a record or a request', async () => {
@@ -496,6 +1205,11 @@ describe('create_sub_session with completion "sent"', () => {
       targetSessionId: null,
       run: { state: 'failed', execution: 'not_started_proven' },
     });
+    expect(JSON.parse(await execute([call({}, 'check', LIST)]))).toEqual({
+      tasks: [{ taskId: children.taskIdOf(RUN), status: 'failed' }],
+      truncated: false,
+    });
+    expect(dispatch).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -630,7 +1344,7 @@ describe('create_sub_session that waits for the first Turn', () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
-  it('asks again for the same target after the owner that asked died', async () => {
+  async function startUnansweredDispatch() {
     let asked!: () => void;
     const first = new Promise<void>((resolve) => (asked = resolve));
     dispatch.mockImplementationOnce(() => {
@@ -639,7 +1353,12 @@ describe('create_sub_session that waits for the first Turn', () => {
     });
     void execute();
     await first;
+    expect(dispatch).toHaveBeenCalledOnce();
     expect(record()?.run.execution).toBe('dispatch_started');
+  }
+
+  it('asks again for the same target after the owner that asked died', async () => {
+    await startUnansweredDispatch();
     await deliverAfterAttach();
     await resume();
     expect(dispatch).toHaveBeenCalledTimes(2);
@@ -651,9 +1370,7 @@ describe('create_sub_session that waits for the first Turn', () => {
   });
 
   it('tells a recovered wait why its delegation was refused', async () => {
-    dispatch.mockImplementationOnce(() => new Promise(() => undefined));
-    void execute();
-    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
+    await startUnansweredDispatch();
     dispatch.mockResolvedValue(REFUSED);
     await resume();
     const answers = (await session.sink.project())

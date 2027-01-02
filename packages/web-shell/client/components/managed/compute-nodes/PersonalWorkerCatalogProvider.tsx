@@ -36,6 +36,18 @@ import {
   type WorkerGatewayRequester,
 } from './worker-gateway-client';
 
+const MAX_CONSECUTIVE_FAILURES = 3;
+
+function isPermanentFailure(failure: unknown): boolean {
+  return (
+    isWorkerGatewayClientError(failure) &&
+    failure.status >= 400 &&
+    failure.status < 500 &&
+    failure.status !== 408 &&
+    failure.status !== 429
+  );
+}
+
 export interface PersonalWorkerCatalogValue {
   /** True when provided by an active enabled PersonalWorkerCatalogProvider. */
   readonly active: boolean;
@@ -53,9 +65,15 @@ export interface PersonalWorkerCatalogValue {
   readonly client: WorkerGatewayClient | null;
   readonly readWorkspaceGit?: WorkerGatewayClient['readWorkspaceGit'];
   readonly manageWorkspace?: WorkerGatewayClient['manageWorkspace'];
+  readonly inspectWorktree?: WorkerGatewayClient['inspectWorktree'];
+  readonly createWorktree?: WorkerGatewayClient['createWorktree'];
+  readonly preflightRemoveWorktree?: WorkerGatewayClient['preflightRemoveWorktree'];
+  readonly removeWorktree?: WorkerGatewayClient['removeWorktree'];
   readonly scopeKey?: string;
+  readonly managedProviderStorageKey?: string;
   readonly refresh: () => void;
-  readonly notifyWorkspaceBound: (workspace: PersonalWorkspaceRecord) => void;
+  readonly notifyWorkspaceBound: (workspace?: PersonalWorkspaceRecord) => void;
+  readonly notifyWorkspaceRemoved?: (workspaceId?: string) => void;
 }
 
 export function hasWorkerWorkspaceContext(
@@ -133,12 +151,20 @@ export function usePersonalWorkerCatalogController({
   );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [nodes, setNodes] = useState<readonly WorkerGatewayNode[]>([]);
+  const [lastNodes, setNodes] = useState<readonly WorkerGatewayNode[]>([]);
+  const [nodesStale, setNodesStale] = useState(false);
+  const [nodeFailures, setNodeFailures] = useState(0);
+  const [initialNodesRetryable, setInitialNodesRetryable] = useState(false);
   const [workspaces, setWorkspaces] = useState<
     readonly PersonalWorkspaceRecord[]
   >([]);
-  const [workspacesFailed, setWorkspacesFailed] = useState(false);
-  const workspacesFailedRef = useRef(false);
+  const [workspaceFailures, setWorkspaceFailures] = useState(0);
+  const needsWorkspacesRef = useRef(true);
+  const nodeFailuresRef = useRef(0);
+  const initialNodesRetryableRef = useRef(false);
+  const workspaceFailuresRef = useRef(0);
+  const hasWorkspacesRef = useRef(false);
+  hasWorkspacesRef.current = workspaces.length > 0;
   const optimisticBoundRef = useRef<
     Map<string, { record: PersonalWorkspaceRecord; addedAt: number }>
   >(new Map());
@@ -149,12 +175,27 @@ export function usePersonalWorkerCatalogController({
   const prevScopeKeyRef = useRef<string | undefined>(scopeKey);
 
   const load = useCallback(
-    async (poll = false) => {
+    async (poll = false, resetFailureBudget = false) => {
       const scopeOrClientChanged =
         prevClientRef.current !== client ||
         prevScopeKeyRef.current !== scopeKey;
       prevClientRef.current = client;
       prevScopeKeyRef.current = scopeKey;
+
+      const resetState = () => {
+        setNodes([]);
+        setNodesStale(false);
+        nodeFailuresRef.current = 0;
+        setNodeFailures(0);
+        initialNodesRetryableRef.current = false;
+        setInitialNodesRetryable(false);
+        hasWorkspacesRef.current = false;
+        setWorkspaces([]);
+        optimisticBoundRef.current.clear();
+        needsWorkspacesRef.current = true;
+        workspaceFailuresRef.current = 0;
+        setWorkspaceFailures(0);
+      };
 
       if (!effectiveEnabled || !client) {
         abortRef.current?.abort();
@@ -163,22 +204,14 @@ export function usePersonalWorkerCatalogController({
         setSupported(false);
         setLoading(false);
         setError(null);
-        setNodes([]);
-        setWorkspaces([]);
-        optimisticBoundRef.current.clear();
-        workspacesFailedRef.current = false;
-        setWorkspacesFailed(false);
+        resetState();
         return;
       }
 
       if (scopeOrClientChanged) {
         setSupported(null);
-        setNodes([]);
-        setWorkspaces([]);
-        optimisticBoundRef.current.clear();
         setError(null);
-        workspacesFailedRef.current = false;
-        setWorkspacesFailed(false);
+        resetState();
       }
 
       abortRef.current?.abort();
@@ -186,6 +219,10 @@ export function usePersonalWorkerCatalogController({
       abortRef.current = controller;
       inFlightRef.current = poll ? 'poll' : 'load';
       if (!poll) setLoading(true);
+      if (!poll || resetFailureBudget) {
+        workspaceFailuresRef.current = 0;
+        setWorkspaceFailures(0);
+      }
 
       // Keep the retry controls mounted until the next node result arrives.
       try {
@@ -195,18 +232,25 @@ export function usePersonalWorkerCatalogController({
         );
         if (controller.signal.aborted) return;
         setError(null);
+        setNodesStale(false);
+        nodeFailuresRef.current = 0;
+        setNodeFailures(0);
+        initialNodesRetryableRef.current = false;
+        setInitialNodesRetryable(false);
         if (!nodeResult.supported) {
           setSupported(false);
-          setNodes([]);
-          setWorkspaces([]);
-          optimisticBoundRef.current.clear();
-          workspacesFailedRef.current = false;
-          setWorkspacesFailed(false);
+          resetState();
           return;
         }
         setSupported(true);
         setNodes(sortPersonalWorkerNodes(nodeResult.nodes));
-        if (poll && !workspacesFailedRef.current) return;
+        if (
+          poll &&
+          (!needsWorkspacesRef.current ||
+            workspaceFailuresRef.current >= MAX_CONSECUTIVE_FAILURES)
+        ) {
+          return;
+        }
 
         try {
           const wsResult = await withWorkerTimeout(
@@ -228,24 +272,29 @@ export function usePersonalWorkerCatalogController({
               if (!loadedIds.has(record.workspaceId))
                 mergedWorkspaces.push(record);
             }
+            hasWorkspacesRef.current = mergedWorkspaces.length > 0;
             setWorkspaces(mergedWorkspaces);
-            workspacesFailedRef.current = false;
-            setWorkspacesFailed(false);
+            needsWorkspacesRef.current = false;
+            workspaceFailuresRef.current = 0;
+            setWorkspaceFailures(0);
           } else if (!controller.signal.aborted) {
-            workspacesFailedRef.current = false;
-            setWorkspacesFailed(false);
+            needsWorkspacesRef.current = false;
+            workspaceFailuresRef.current = 0;
+            setWorkspaceFailures(0);
           }
         } catch (failure) {
           // Supplemental metadata lookup; retry transient failures on background polls while nodes stay available.
           if (!controller.signal.aborted) {
-            const permanentFailure =
-              isWorkerGatewayClientError(failure) &&
-              failure.status >= 400 &&
-              failure.status < 500 &&
-              failure.status !== 408 &&
-              failure.status !== 429;
-            workspacesFailedRef.current = !permanentFailure;
-            setWorkspacesFailed(!permanentFailure);
+            const permanentFailure = isPermanentFailure(failure);
+            const nextWorkspaceFailures = permanentFailure
+              ? 0
+              : Math.min(
+                  workspaceFailuresRef.current + 1,
+                  MAX_CONSECUTIVE_FAILURES,
+                );
+            workspaceFailuresRef.current = nextWorkspaceFailures;
+            needsWorkspacesRef.current = !permanentFailure;
+            setWorkspaceFailures(nextWorkspaceFailures);
           }
         }
       } catch (failure) {
@@ -253,12 +302,27 @@ export function usePersonalWorkerCatalogController({
         if (isWorkerGatewayClientError(failure) && failure.isUnsupported) {
           setError(null);
           setSupported(false);
-          setNodes([]);
-          setWorkspaces([]);
-          optimisticBoundRef.current.clear();
-          workspacesFailedRef.current = false;
-          setWorkspacesFailed(false);
+          resetState();
           return;
+        }
+        setNodesStale(true);
+        const permanentNodeFailure = isPermanentFailure(failure);
+        const nextNodeFailures = permanentNodeFailure
+          ? MAX_CONSECUTIVE_FAILURES
+          : !poll || resetFailureBudget
+            ? 1
+            : Math.min(nodeFailuresRef.current + 1, MAX_CONSECUTIVE_FAILURES);
+        nodeFailuresRef.current = nextNodeFailures;
+        setNodeFailures(nextNodeFailures);
+        const canRetryInitialNodes =
+          !permanentNodeFailure &&
+          !hasWorkspacesRef.current &&
+          needsWorkspacesRef.current;
+        initialNodesRetryableRef.current = canRetryInitialNodes;
+        setInitialNodesRetryable(canRetryInitialNodes);
+        if (permanentNodeFailure && !hasWorkspacesRef.current) {
+          workspaceFailuresRef.current = 0;
+          setWorkspaceFailures(0);
         }
         // Preserve identity and limits for retries, but don't display stale occupancy.
         setNodes((current) =>
@@ -298,26 +362,76 @@ export function usePersonalWorkerCatalogController({
     };
   }, [load, refreshTick]);
 
-  const pollCapacity =
-    effectiveEnabled &&
-    (workspaces.length > 0 || workspacesFailed) &&
-    nodes.some((node) =>
-      [node.maxSessions, node.maxTurns].some(
-        (limit) => Number.isSafeInteger(limit) && (limit ?? 0) > 0,
-      ),
+  const nodes = useMemo<readonly WorkerGatewayNode[]>(() => {
+    if (!nodesStale) return lastNodes;
+    return lastNodes.map((node) =>
+      node.status === 'REVOKED'
+        ? node
+        : { ...node, online: false, onlineState: 'UNKNOWN' },
     );
+  }, [lastNodes, nodesStale]);
+
+  const retryWorkspaces =
+    workspaceFailures > 0 && workspaceFailures < MAX_CONSECUTIVE_FAILURES;
+  const retryInitialNodes =
+    initialNodesRetryable && nodeFailures < MAX_CONSECUTIVE_FAILURES;
+  const hasBoundWatch =
+    effectiveEnabled &&
+    (workspaces.length > 0 || workspaceFailures > 0 || initialNodesRetryable);
+  const hasCapacityLimits = lastNodes.some((node) =>
+    [node.maxSessions, node.maxTurns].some(
+      (limit) => Number.isSafeInteger(limit) && (limit ?? 0) > 0,
+    ),
+  );
+  const pollIntervalMs = !hasBoundWatch
+    ? null
+    : nodeFailures >= MAX_CONSECUTIVE_FAILURES
+      ? null
+      : workspaces.length === 0
+        ? retryWorkspaces || retryInitialNodes
+          ? 10_000
+          : null
+        : hasCapacityLimits || nodeFailures > 0 || retryWorkspaces
+          ? 10_000
+          : 30_000;
+
   useEffect(() => {
-    if (!pollCapacity) return;
+    if (!hasBoundWatch) return;
     const poll = () => {
-      if (!document.hidden && !inFlightRef.current) void load(true);
+      if (document.hidden || inFlightRef.current) return;
+      if (nodeFailuresRef.current >= MAX_CONSECUTIVE_FAILURES) return;
+      if (
+        !hasWorkspacesRef.current &&
+        !initialNodesRetryableRef.current &&
+        (!needsWorkspacesRef.current ||
+          workspaceFailuresRef.current === 0 ||
+          workspaceFailuresRef.current >= MAX_CONSECUTIVE_FAILURES)
+      ) {
+        return;
+      }
+      void load(true);
     };
-    const timer = window.setInterval(poll, 10_000);
-    document.addEventListener('visibilitychange', poll);
+    const onVisibilityChange = () => {
+      if (document.hidden || inFlightRef.current) return;
+      if (
+        !hasWorkspacesRef.current &&
+        !initialNodesRetryableRef.current &&
+        workspaceFailuresRef.current === 0
+      ) {
+        return;
+      }
+      void load(true, true);
+    };
+    const timer =
+      pollIntervalMs !== null
+        ? window.setInterval(poll, pollIntervalMs)
+        : undefined;
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', poll);
+      if (timer !== undefined) window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [load, pollCapacity]);
+  }, [hasBoundWatch, load, pollIntervalMs]);
 
   useEffect(() => {
     if (!effectiveEnabled) return;
@@ -332,20 +446,39 @@ export function usePersonalWorkerCatalogController({
   }, [effectiveEnabled]);
 
   const notifyWorkspaceBound = useCallback(
-    (workspace: PersonalWorkspaceRecord) => {
-      optimisticBoundRef.current.set(workspace.workspaceId, {
-        record: workspace,
-        addedAt: Date.now(),
-      });
-      setSupported((current) => (current === false ? current : true));
-      setWorkspaces((current) => [
-        ...current.filter((item) => item.workspaceId !== workspace.workspaceId),
-        workspace,
-      ]);
+    (workspace?: PersonalWorkspaceRecord) => {
+      if (workspace) {
+        optimisticBoundRef.current.set(workspace.workspaceId, {
+          record: workspace,
+          addedAt: Date.now(),
+        });
+        hasWorkspacesRef.current = true;
+        setSupported((current) => (current === false ? current : true));
+        setWorkspaces((current) => [
+          ...current.filter(
+            (item) => item.workspaceId !== workspace.workspaceId,
+          ),
+          workspace,
+        ]);
+      }
       if (managedProviderStorageKey) {
         notifyManagedWorkspaceRefresh(managedProviderStorageKey);
       }
       notifyPersonalWorkerCatalogRefresh();
+    },
+    [managedProviderStorageKey],
+  );
+
+  const notifyWorkspaceRemoved = useCallback(
+    (workspaceId?: string) => {
+      if (workspaceId) {
+        optimisticBoundRef.current.delete(workspaceId);
+        setWorkspaces((current) =>
+          current.filter((item) => item.workspaceId !== workspaceId),
+        );
+      }
+      notifyPersonalWorkerCatalogRefresh();
+      notifyManagedWorkspaceRemoval(managedProviderStorageKey, workspaceId);
     },
     [managedProviderStorageKey],
   );
@@ -377,8 +510,13 @@ export function usePersonalWorkerCatalogController({
 
   const getWorkspaceMeta = useCallback(
     (workspaceId: string | undefined) =>
-      resolvePersonalWorkerWorkspaceMeta(workspaceId, workspaces, nodes),
-    [workspaces, nodes],
+      resolvePersonalWorkerWorkspaceMeta(
+        workspaceId,
+        workspaces,
+        lastNodes,
+        nodesStale,
+      ),
+    [workspaces, lastNodes, nodesStale],
   );
 
   const hasPersonalWorkerContext =
@@ -397,10 +535,16 @@ export function usePersonalWorkerCatalogController({
       getWorkspaceMeta,
       readWorkspaceGit: client?.readWorkspaceGit,
       manageWorkspace,
+      inspectWorktree: client?.inspectWorktree,
+      createWorktree: client?.createWorktree,
+      preflightRemoveWorktree: client?.preflightRemoveWorktree,
+      removeWorktree: client?.removeWorktree,
       client,
       scopeKey,
+      managedProviderStorageKey,
       refresh,
       notifyWorkspaceBound,
+      notifyWorkspaceRemoved,
     };
   }, [
     effectiveEnabled,
@@ -414,8 +558,10 @@ export function usePersonalWorkerCatalogController({
     manageWorkspace,
     client,
     scopeKey,
+    managedProviderStorageKey,
     refresh,
     notifyWorkspaceBound,
+    notifyWorkspaceRemoved,
   ]);
 
   return hasActiveParent ? outerCatalog : localValue;

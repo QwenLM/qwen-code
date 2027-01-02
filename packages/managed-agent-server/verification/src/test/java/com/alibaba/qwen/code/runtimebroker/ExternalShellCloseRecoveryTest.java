@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionReposito
 import com.alibaba.qwen.code.runtimebroker.provisioning.external.ExternalWorkspaceProvisioner;
 import com.alibaba.qwen.code.runtimebroker.service.BrokerServiceTestAccess;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
+import com.alibaba.qwen.code.runtimebroker.service.RuntimeOwnerLossDeclaration;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -216,6 +217,29 @@ class ExternalShellCloseRecoveryTest {
         assertEquals(RuntimeBindingRecord.State.RELEASED, fixture.binding().getState());
     }
 
+    @Test
+    @Timeout(60)
+    void ownerConfirmedLossFinishesACloseThatLostItsWorker() {
+        fixture = new Fixture(dataSource());
+        fixture.settle(fixture.executingShell());
+        fixture.finished = true;
+        fixture.workerGone = true;
+
+        // The close fences the binding before it stops the worker, so a worker
+        // that no longer answers leaves it DRAINING without a live claim.
+        assertThrows(CompletionException.class, fixture::drain);
+        assertEquals(RuntimeBindingRecord.State.DRAINING, fixture.binding().getState());
+        assertNull(fixture.binding().getOperationOwner());
+        assertThrows(CompletionException.class, fixture::drain);
+
+        fixture.confirmLoss();
+        var released = fixture.binding();
+        assertEquals(RuntimeBindingRecord.State.RELEASED, released.getState());
+        assertTrue(released.hasStoppedWriters());
+        assertNull(released.getDrainReceipt());
+        fixture.drain();
+    }
+
     private static String code(Throwable failure) {
         var cause = failure instanceof CompletionException wrapped && wrapped.getCause() != null
                 ? wrapped.getCause() : failure;
@@ -242,6 +266,7 @@ class ExternalShellCloseRecoveryTest {
                 WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
         private final List<String> events = new ArrayList<>();
         private boolean finished;
+        private boolean workerGone;
         private RuntimeBindingRecord lost;
         private final RuntimeBindingRecord binding;
         private final RuntimeSessionRecord session;
@@ -343,6 +368,14 @@ class ExternalShellCloseRecoveryTest {
             return lost;
         }
 
+        /** The owner's own statement that the worker is gone, as confirm-reattach records it. */
+        private void confirmLoss() {
+            var declaration = new RuntimeOwnerLossDeclaration(bindings, sessions, executions,
+                    provider(), released -> { }, "owner", LEASE, clock);
+            assertEquals(1, declaration.declareOwnerConfirmedLoss("tenant", "harness", "storage", "storage",
+                    "operation", declaration.findTargets("tenant", "harness", "storage", "storage")).size());
+        }
+
         private void drain() {
             service.requestHarnessDrain("tenant", "harness");
             service.drainHarnessSession("tenant", "harness").toCompletableFuture().join();
@@ -395,6 +428,10 @@ class ExternalShellCloseRecoveryTest {
                 }
                 public CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord claimed) {
                     events.add("stop");
+                    if (workerGone) {
+                        return CompletableFuture.failedFuture(new RuntimeBrokerException(404,
+                                "managed_runtime_incompatible", "Managed Runtime attest request failed (HTTP 404).", false));
+                    }
                     assertEquals(binding.getBindingId(), claimed.getBindingId());
                     return CompletableFuture.completedFuture(new RuntimeDrainReceipt(
                             claimed.getBindingId(), claimed.getGeneration(),

@@ -38,7 +38,7 @@ async function openRunning(page: Page, testInfo: TestInfo) {
   await page.locator('[data-web-shell-composer-submit]').click();
   const submit = page.locator('[data-web-shell-composer-submit]');
   const icon = submit.locator('span[class*=stopIcon]');
-  const ring = icon.locator('svg');
+  const ring = icon.locator('[data-running-ring]');
   await expect(icon).toBeVisible();
   await expect(ring).toBeVisible();
   return { submit, icon, ring };
@@ -48,11 +48,6 @@ test('desktop stop ring stays centered on the button @smoke', async ({
   page,
 }, testInfo) => {
   const { submit, icon, ring } = await openRunning(page, testInfo);
-  await expect(ring.locator('circle')).toHaveAttribute(
-    'stroke-opacity',
-    '0.22',
-  );
-  await expect(ring.locator('path')).toHaveAttribute('stroke-linecap', 'round');
   const ringStyle = () =>
     ring.evaluate((el) => {
       const style = getComputedStyle(el);
@@ -72,19 +67,53 @@ test('desktop stop ring stays centered on the button @smoke', async ({
   expect(running.strokeWidth).toBe('1.5px');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect.poll(async () => (await ringStyle()).animation).toBe('none');
-  expect(
-    await ring.locator('path').evaluate((el) => getComputedStyle(el).stroke),
-  ).toBe(await icon.evaluate((el) => getComputedStyle(el).backgroundColor));
+  const shapes = ring.locator(
+    'circle, ellipse, line, path, polygon, polyline, rect',
+  );
+  const strokeOpacities = await shapes.evaluateAll((nodes) =>
+    nodes.map((el) => Number(getComputedStyle(el).strokeOpacity)),
+  );
+  expect(strokeOpacities.length).toBeGreaterThan(0);
+  expect(strokeOpacities.every((opacity) => opacity > 0)).toBe(true);
+  const strokeColors = () =>
+    shapes.evaluateAll((nodes) =>
+      nodes.map((el) => getComputedStyle(el).stroke),
+    );
+  const strokeAlphas = () =>
+    shapes.evaluateAll((nodes) =>
+      nodes.map((el) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 1;
+        canvas.height = 1;
+        const context = canvas.getContext('2d')!;
+        context.fillStyle = getComputedStyle(el).stroke;
+        context.fillRect(0, 0, 1, 1);
+        return context.getImageData(0, 0, 1, 1).data[3] ?? 0;
+      }),
+    );
+  const iconColor = await icon.evaluate(
+    (el) => getComputedStyle(el).backgroundColor,
+  );
+  const strokes = await strokeColors();
+  expect(strokes.length).toBeGreaterThan(0);
+  expect(strokes.every((stroke) => stroke === iconColor)).toBe(true);
+  expect((await strokeAlphas()).every((alpha) => alpha > 0)).toBe(true);
   await page.emulateMedia({ forcedColors: 'active' });
   const buttonBackground = await submit.evaluate(
     (el) => getComputedStyle(el).backgroundColor,
   );
   await expect(icon).not.toHaveCSS('background-color', buttonBackground);
-  const forcedStroke = await ring
-    .locator('path')
-    .evaluate((el) => getComputedStyle(el).stroke);
-  expect(forcedStroke).not.toBe(buttonBackground);
-  expect(forcedStroke).not.toBe('rgba(0, 0, 0, 0)');
+  const forcedStrokes = await strokeColors();
+  expect(forcedStrokes.length).toBeGreaterThan(0);
+  expect(
+    forcedStrokes.every(
+      (stroke) =>
+        stroke !== 'none' &&
+        stroke !== buttonBackground &&
+        stroke !== 'rgba(0, 0, 0, 0)',
+    ),
+  ).toBe(true);
+  expect((await strokeAlphas()).every((alpha) => alpha > 0)).toBe(true);
   await page.emulateMedia({
     forcedColors: 'none',
     reducedMotion: 'no-preference',

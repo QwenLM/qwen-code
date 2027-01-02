@@ -21,6 +21,7 @@ import {
   isLoaderEnvKey,
   isPrivateProvenanceEnvKey,
   keepsEmptyHomeEnvValue,
+  reportRejectedLauncher,
   reportRejectedLoaderKeys,
 } from '@qwen-code/settings/config/shared-env-keys.js';
 import {
@@ -390,6 +391,7 @@ export function loadServeFastPathEnvironment(
         }
       }
     }
+    reportRejectedLauncher(`settings.env (${startDir})`, settings.env);
     rejectedLoaderKeys.push(
       ...reportRejectedLoaderKeys(
         `settings.env (${startDir})`,
