@@ -7,7 +7,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import {
+  DaemonHttpError,
+  type DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
 import type { DaemonConnectionState } from '../daemon/session/types.js';
 import { useRetainedWorktree } from './use-retained-worktree.js';
 
@@ -192,6 +195,7 @@ it.each(['resolve', 'reject'])(
 
 it('requires manual recovery after a catalog page fails', async () => {
   const s = fixture();
+  const result = s.result;
   const error = new Error('catalog unavailable');
   s.client.listWorkspaceSessionsPage
     .mockResolvedValueOnce({ sessions: [], nextCursor: 'next' })
@@ -204,6 +208,7 @@ it('requires manual recovery after a catalog page fails', async () => {
     s.send();
   });
   expect(s.client.listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
+  expect(result.current?.failureKind).toBe('retryable');
   expect(s.actions.restoreWorktreeSession).not.toHaveBeenCalled();
   expect(s.submit).not.toHaveBeenCalled();
   expect(s.commit).not.toHaveBeenCalled();
@@ -225,6 +230,10 @@ it.each(['unknown', 'checkout', 'missing'])(
     await act(async () => {
       s.send();
     });
+    if (failure === 'missing')
+      expect(s.result.current?.failureKind).toBe('snapshot-missing');
+    if (failure === 'unknown')
+      expect(s.result.current?.failureKind).toBe('retryable');
     await act(async () => {
       s.send();
     });
@@ -341,6 +350,7 @@ it('only allows an explicit retry after manual restore fails', async () => {
   await act(async () => result.current!.restore());
   expect(failed).toHaveBeenCalledWith(error, 'restore');
   expect(result.current?.busy).toBe(false);
+  expect(result.current?.failureKind).toBe('retryable');
   await act(async () => {
     send();
   });
@@ -348,6 +358,8 @@ it('only allows an explicit retry after manual restore fails', async () => {
   expect(actions.restoreWorktreeSession).toHaveBeenCalledOnce();
   await act(async () => result.current!.restore());
   expect(actions.loadSession).toHaveBeenCalledOnce();
+  expect(result.current?.failureKind).toBeUndefined();
+  expect(result.current?.failureMessageKey).toBeUndefined();
 });
 
 it('reports a load failure after a returned client as an open failure', async () => {
@@ -358,4 +370,113 @@ it('reports a load failure after a returned client as an open failure', async ()
   expect(failed).toHaveBeenCalledExactlyOnceWith(error, 'open');
   expect(actions.restoreWorktreeSession).toHaveBeenCalledOnce();
   expect(result.current?.busy).toBe(false);
+  expect(result.current?.failureKind).toBe('open');
+});
+
+it('keeps an open failure visible after loadSession clears the retained target', async () => {
+  const s = fixture();
+  s.actions.loadSession.mockRejectedValueOnce(new Error('open failed'));
+  await act(async () => s.result.current!.restore());
+  expect(s.result.current?.failureKind).toBe('open');
+  await act(async () => {
+    s.rerender({
+      ...s.connection,
+      status: 'connecting',
+      retainedWorktree: undefined,
+      sessionId: 'a',
+    });
+  });
+  expect(s.result.current?.failureKind).toBe('open');
+  expect(s.result.current?.manualOnly).toBe(true);
+  expect(s.result.current?.busy).toBe(false);
+  expect(s.result.current?.canRestore).toBe(false);
+  await act(async () => {
+    s.rerender({ ...s.bound });
+  });
+  expect(s.result.current).toBeUndefined();
+});
+
+it('clears a lingering open failure when navigation changes', async () => {
+  const s = fixture();
+  s.actions.loadSession.mockRejectedValueOnce(new Error('open failed'));
+  await act(async () => s.result.current!.restore());
+  expect(s.result.current?.failureKind).toBe('open');
+  s.current.mockReturnValue(false);
+  await act(async () => {
+    s.rerender({
+      ...s.connection,
+      status: 'error',
+      retainedWorktree: undefined,
+    });
+  });
+  expect(s.result.current).toBeUndefined();
+});
+
+it('keeps an endpoint 409 worktree_restore_unavailable retryable', async () => {
+  const { result, actions, failed } = fixture();
+  const error = new DaemonHttpError(
+    409,
+    { code: 'worktree_restore_unavailable' },
+    'restore state changed',
+  );
+  actions.restoreWorktreeSession.mockRejectedValueOnce(error);
+  await act(async () => result.current!.restore());
+  expect(failed).toHaveBeenCalledWith(error, 'restore');
+  expect(result.current?.failureKind).toBe('retryable');
+  expect(result.current?.failureMessageKey).toBeUndefined();
+});
+
+it.each([
+  [
+    new DaemonHttpError(403, { code: 'untrusted_workspace' }, 'denied'),
+    'worktreeRestore.untrusted',
+  ],
+  [
+    new DaemonHttpError(
+      501,
+      { code: 'ssh_workspace_operation_unsupported' },
+      'denied',
+    ),
+    'worktreeRestore.unsupported',
+  ],
+  [
+    new DaemonHttpError(409, { code: 'session_archived' }, 'archived'),
+    'worktreeRestore.session',
+  ],
+  [
+    new DaemonHttpError(409, { code: 'worktree_checkout_missing' }, 'missing'),
+    'worktreeRestore.checkout',
+  ],
+])(
+  'classifies permanent restore failures without retry: %s',
+  async (error, messageKey) => {
+    const { result, actions, failed } = fixture();
+    actions.restoreWorktreeSession.mockRejectedValueOnce(error);
+    await act(async () => result.current!.restore());
+    expect(failed).toHaveBeenCalledWith(error, 'restore');
+    expect(result.current?.failureKind).toBe('permanent');
+    expect(result.current?.failureMessageKey).toBe(messageKey);
+  },
+);
+
+it('attempts restore when snapshot eligibility is unknown', async () => {
+  const s = fixture();
+  s.client.listWorkspaceSessionsPage.mockResolvedValue({
+    sessions: [
+      {
+        sessionId: 'a',
+        workspaceCwd: '/secondary',
+        worktree: {
+          ...s.restored.worktree,
+          worktreeRemoved: { archiveKey: 'snapshot' },
+        },
+      },
+    ],
+  });
+  await act(async () => {
+    s.send();
+  });
+  expect(s.actions.restoreWorktreeSession).toHaveBeenCalledOnce();
+  expect(s.failed).not.toHaveBeenCalled();
+  expect(s.result.current?.failureKind).toBeUndefined();
 });

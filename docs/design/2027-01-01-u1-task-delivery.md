@@ -4,7 +4,7 @@
 
 ## Scope
 
-A delegation task identifies a turn, but its destination can advance. Only `getWebShellTask` adds optional `deliverySha` (OpenAPI 1.200.0). Lists, public tasks, actions, storage and stacking stay unchanged.
+A delegation task identifies a turn, but its destination can advance. Only `getWebShellTask` adds optional `deliverySha` (OpenAPI 1.201.0). Lists, public tasks, actions, storage and stacking stay unchanged.
 
 ## Evidence and access
 

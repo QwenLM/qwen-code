@@ -65,7 +65,7 @@ import static org.mockito.Mockito.when;
 
 /** What a dispatch answers, whom it checks and what it leaves behind (#22906). */
 @SpringBootTest(properties = {
-        "spring.datasource.url=jdbc:h2:mem:session-delegation;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE",
+        "spring.datasource.url=jdbc:h2:mem:session-delegation-dispatch;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE",
         "spring.datasource.driver-class-name=org.h2.Driver",
         "spring.datasource.username=sa",
         "spring.datasource.password=",

@@ -774,6 +774,51 @@ public class SessionImportServiceTest {
         assertThat(sshProfile).isEqualTo(WorkspaceToolProfiles.SHELL);
     }
 
+    @Test
+    void initiateRefusesDisallowedToolProfilesAndMcpServersOnSshWorkspaces() {
+        jdbc.update("INSERT INTO ma_storage (tenant_id, storage_id, storage_kind) VALUES (?, 'storage-ssh', 'SSH_LOCAL')",
+                TENANT);
+        var sshBinding = new ContextBinding(TENANT, "ws-ssh", 1L, "storage-ssh", ".", "cfg-1", 1L);
+        when(workspaces.findReadable(TENANT, ACTOR, "ws-ssh")).thenReturn(
+                new WorkspaceSummary("ws-ssh", "SSH WS", "ACTIVE", true));
+        when(workspaces.resolveForCreation(TENANT, ACTOR, new WorkspaceSelection("ws-ssh", ".")))
+                .thenReturn(new ResolvedBinding(sshBinding, "cfg-1", "pol-1"));
+        properties.setDefinitionToolProfiles(List.of(
+                WorkspaceToolProfiles.FILES, WorkspaceToolProfiles.READ,
+                WorkspaceToolProfiles.SHELL, WorkspaceToolProfiles.MCP));
+
+        String mcpPin = "{\"server_id\":\"srv-1\",\"server_revision\":1,\"definition_digest\":\""
+                + "a".repeat(64) + "\"}";
+        Map<String, String> refusedDefs = Map.of(
+                "ssh-read-profile", "{\"tools\":[{\"type\":\"hosted_profile\",\"profile\":\""
+                        + WorkspaceToolProfiles.READ + "\"}]}",
+                "ssh-mcp-profile", "{\"tools\":[{\"type\":\"hosted_profile\",\"profile\":\""
+                        + WorkspaceToolProfiles.MCP + "\"}],\"mcp_servers\":[" + mcpPin + "]}",
+                "ssh-shell-mcp", "{\"tools\":[{\"type\":\"hosted_profile\",\"profile\":\""
+                        + WorkspaceToolProfiles.SHELL + "\"}],\"mcp_servers\":[" + mcpPin + "]}");
+        for (var entry : refusedDefs.entrySet()) {
+            when(definitions.latest(TENANT, entry.getKey())).thenReturn(Optional.of(
+                    new DefinitionRevision(entry.getKey(), 1L, "1".repeat(64), entry.getValue(), 100L)));
+            assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "idem-" + entry.getKey(), new InitiateRequest(
+                    entry.getKey(), null, null, new WorkspaceSelection("ws-ssh", "."),
+                    null, null, SessionImportService.SOURCE_FORMAT_V1, 32L, null, null)))
+                    .isInstanceOf(ManagedAgentException.class)
+                    .satisfies(err -> {
+                        var ex = (ManagedAgentException) err;
+                        assertThat(ex.getStatus()).isEqualTo(409);
+                        assertThat(ex.getCode()).isEqualTo("workspace_execution_unavailable");
+                    });
+        }
+        String shellOnlyDef = "{\"tools\":[{\"type\":\"hosted_profile\",\"profile\":\""
+                + WorkspaceToolProfiles.SHELL + "\"}]}";
+        when(definitions.latest(TENANT, "ssh-shell-only")).thenReturn(Optional.of(
+                new DefinitionRevision("ssh-shell-only", 1L, "2".repeat(64), shellOnlyDef, 100L)));
+        InitiateView ok = service.initiate(TENANT, ACTOR, "idem-ssh-shell-only", new InitiateRequest(
+                "ssh-shell-only", null, null, new WorkspaceSelection("ws-ssh", "."),
+                null, null, SessionImportService.SOURCE_FORMAT_V1, 32L, null, null));
+        assertThat(ok.view().importId()).isNotBlank();
+    }
+
     private InitiateRequest singlePutRequest(long bytes, String sha256) {
         return new InitiateRequest(
                 "qwen-code", "1", "My Session", new WorkspaceSelection(WORKSPACE_ID, "."),

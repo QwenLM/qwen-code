@@ -29,6 +29,7 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.security.ProtectedSecret;
 import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
+import org.apache.commons.lang3.Validate;
 
 import javax.sql.DataSource;
 
@@ -69,38 +70,37 @@ public final class JdbcRuntimeBindingRepository
     private final Supplier<String> idSupplier;
     private final RuntimeBindingSessionRelease sessionRelease;
     private final JdbcJournalPacks journalPacks;
+    private final String localActorId;
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     public void configureTracer(ManagedTracer value) {
         this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
-    public JdbcRuntimeBindingRepository(DataSource dataSource,
-            SecretProtector secretProtector) {
+    public JdbcRuntimeBindingRepository(DataSource dataSource, SecretProtector secretProtector) {
         this(dataSource, secretProtector, null, () -> UUID.randomUUID().toString());
     }
 
-    public JdbcRuntimeBindingRepository(DataSource dataSource,
-            SecretProtector secretProtector, JdbcJournalPacks journalPacks) {
+    public JdbcRuntimeBindingRepository(DataSource dataSource, SecretProtector secretProtector, JdbcJournalPacks journalPacks) {
         this(dataSource, secretProtector, journalPacks, () -> UUID.randomUUID().toString());
     }
 
-    public JdbcRuntimeBindingRepository(DataSource dataSource,
-            SecretProtector secretProtector, Supplier<String> idSupplier) {
+    public JdbcRuntimeBindingRepository(DataSource dataSource, SecretProtector secretProtector, Supplier<String> idSupplier) {
         this(dataSource, secretProtector, null, idSupplier);
     }
 
-    public JdbcRuntimeBindingRepository(DataSource dataSource,
-            SecretProtector secretProtector, JdbcJournalPacks journalPacks,
+    public JdbcRuntimeBindingRepository(DataSource dataSource, SecretProtector secretProtector, JdbcJournalPacks journalPacks,
             Supplier<String> idSupplier) {
+        this(dataSource, secretProtector, journalPacks, idSupplier, com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.LOCAL_OPERATOR_ACTOR_ID);
+    }
+
+    public JdbcRuntimeBindingRepository(DataSource dataSource, SecretProtector secretProtector,
+            JdbcJournalPacks journalPacks, Supplier<String> idSupplier, String localActorId) {
         this.dataSource = JdbcRepositorySupport.requireDataSource(dataSource);
-        if (secretProtector == null) {
-            throw new IllegalArgumentException("secretProtector is required");
-        }
+        Validate.isTrue(secretProtector != null, "secretProtector is required");
+        Validate.isTrue(idSupplier != null, "idSupplier is required");
         this.secretProtector = secretProtector;
-        if (idSupplier == null) {
-            throw new IllegalArgumentException("idSupplier is required");
-        }
+        this.localActorId = localActorId;
         this.idSupplier = idSupplier;
         this.sessionRelease = new RuntimeBindingSessionRelease(this.dataSource, this);
         this.journalPacks = journalPacks;
@@ -1098,17 +1098,17 @@ public final class JdbcRuntimeBindingRepository
 
     @Override
     public boolean isIdleBinding(RuntimeBindingRecord expected) {
-        return IdleBindingCheck.preview(dataSource, expected);
+        return IdleBindingCheck.preview(dataSource, expected, localActorId);
     }
 
     @Override
     public RuntimeBindingRecord beginIdleDrain(RuntimeBindingRecord expected, RuntimeBindingRecord draining) {
-        return compareAndSet(expected, draining, true, true);
+        return HarnessOwnership.sharesRuntimeSessions(expected.getRequest())
+                ? SharedIdleDrain.begin(dataSource, this, expected, draining) : compareAndSet(expected, draining, true, true);
     }
 
     @Override
-    public RuntimeBindingRecord completeFirstLeaseRetry(RuntimeBindingRecord expected,
-            RuntimeBindingRecord ready) {
+    public RuntimeBindingRecord completeFirstLeaseRetry(RuntimeBindingRecord expected, RuntimeBindingRecord ready) {
         return compareAndSet(expected, ready, true, false);
     }
 
@@ -1135,7 +1135,7 @@ public final class JdbcRuntimeBindingRepository
                     if (current == null || !current.sameIdentity(expected)
                             || current.getVersion() != expected.getVersion()
                             || !current.sameOperation(expected) || !current.hasLiveOperationAt(now)
-                            || idleDrain && !IdleBindingCheck.beginDrain(connection, current)) {
+                            || idleDrain && !IdleBindingCheck.beginDrain(connection, current, localActorId)) {
                         return null;
                     }
                     if (!current.isActive() && replacement.isActive()) {

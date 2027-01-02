@@ -15,6 +15,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -79,8 +80,27 @@ final class RuntimeTermination {
     }
 
     static boolean isTerminated(RuntimeObservation observation) {
-        return observation != null && observation.getStopEvidence() != null
-                && RuntimeRecoveryEvidence.PROVIDER_TERMINATION.equals(observation.getStopEvidence().source());
+        return observation != null && observation.getStopEvidence() != null && observation.getStopEvidence().endsWorker();
+    }
+
+    /** Whether an idle release started the drain of this binding and nobody finished it yet. */
+    static boolean isReleasing(RuntimeBindingRecord binding) {
+        return binding.getState() == RuntimeBindingRecord.State.DRAINING && binding.isDrainRequested()
+                && isReplaceable(binding);
+    }
+
+    /** What the drained Worker of an idle release proves: the same as the termination of a container of its own. */
+    static RuntimeObservation drained(RuntimeBindingRecord binding, Instant now) {
+        return RuntimeObservation.notFound(drained(binding, now, RuntimeRecoveryEvidence.Fact.JOURNAL_LOST),
+                drained(binding, now, RuntimeRecoveryEvidence.Fact.WRITERS_STOPPED));
+    }
+
+    private static RuntimeRecoveryEvidence drained(RuntimeBindingRecord binding, Instant now,
+            RuntimeRecoveryEvidence.Fact fact) {
+        var seed = binding.getProvisionSeed();
+        return new RuntimeRecoveryEvidence(seed.getProvisionRequestId(), fact, RuntimeRecoveryEvidence.WORKER_DRAINED,
+                now, binding.getRequest().getStorageId(), seed.getProvisionRequestId(), seed.getProvisionalRuntimeId(),
+                seed.getGatewayIncarnation(), seed.getLeaseId(), seed.getEpoch(), binding.getResourceHandle());
     }
 
     static void requireNotTerminated(RuntimeObservation observation) {
@@ -129,7 +149,7 @@ final class RuntimeTermination {
         return !terminated;
     }
 
-    private static boolean isReplaceable(RuntimeBindingRecord binding) {
+    static boolean isReplaceable(RuntimeBindingRecord binding) {
         return WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
                 && HarnessOwnership.sharesRuntimeSessions(binding.getRequest());
     }
@@ -188,7 +208,7 @@ final class RuntimeTermination {
                     if (isTerminated(binding)) {
                         return terminated.apply(binding);
                     }
-                    if (!isLost(error)) {
+                    if (!isLost(error) && !isReleasing(binding)) {
                         if (!isEvidenceRefusal(error)) {
                             workerFailed(binding.getBindingId());
                         }

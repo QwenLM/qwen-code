@@ -12,7 +12,7 @@ import type { ResultOptions } from './io/BaseJsonOutputAdapter.js';
 import { JsonOutputAdapter } from './io/JsonOutputAdapter.js';
 import { StreamJsonOutputAdapter } from './io/StreamJsonOutputAdapter.js';
 import { subscribeToHeadlessChatRecordingFailures } from './chat-recording-failure.js';
-import { OneShotShells } from './one-shot-shells.js';
+import { OneShotTasks } from './one-shot-tasks.js';
 import type { CLIMessage, CLISystemMessage } from './types.js';
 
 /** The id of the turn after `promptId`, in the `<session>########<turn>` form. */
@@ -55,18 +55,21 @@ export async function runWithSessionStartMessage(
       ? new StreamJsonOutputAdapter(config, config.getIncludePartialMessages())
       : new EarlierTurnOutputAdapter(config);
   const reported = new Map<string, Set<string>>();
-  const oneShotShells = new OneShotShells(config.getBackgroundShellRegistry());
+  const oneShotTasks = new OneShotTasks(
+    config.getBackgroundShellRegistry(),
+    config.getMonitorRegistry(),
+  );
   const unsubscribe = subscribeToHeadlessChatRecordingFailures(config, adapter);
   try {
     const exitCode = await run(config, settings, message, promptId, {
       adapter,
       promptFollows: true,
-      oneShotShells,
+      oneShotTasks,
       modDiagnostics: { reported },
     }).finally(unsubscribe);
     if (exitCode !== 0) return exitCode;
     return await run(config, settings, input, nextPromptId(promptId), {
-      oneShotShells,
+      oneShotTasks,
       modDiagnostics: {
         reported,
         earlierLogs:
@@ -76,6 +79,6 @@ export async function runWithSessionStartMessage(
       },
     });
   } finally {
-    oneShotShells.close();
+    oneShotTasks.close();
   }
 }

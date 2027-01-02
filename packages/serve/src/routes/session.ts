@@ -473,6 +473,7 @@ import {
 } from './session/catalog-reads.js';
 
 interface RegisterSessionRoutesDeps {
+  managedSubSessionBinding?: string;
   resolveHistory?: ResolveHistory;
   boundWorkspace: string;
   bridge: AcpSessionBridge;
@@ -5149,7 +5150,11 @@ export function registerSessionRoutes(
           });
           return;
         }
-        const destination = parseSubSessionWorkspace(body, res);
+        const destination = parseSubSessionWorkspace(
+          body,
+          res,
+          deps.managedSubSessionBinding,
+        );
         if (destination === null) return;
         const targetSessionId = body['targetSessionId'];
         if (

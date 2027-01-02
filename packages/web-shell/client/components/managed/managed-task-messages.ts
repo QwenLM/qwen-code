@@ -10,6 +10,14 @@ type ManagedTaskMessage =
   | ((vars?: Record<string, string | number>) => string);
 
 export const MANAGED_TASK_MESSAGES_EN: Record<string, ManagedTaskMessage> = {
+  'managed.startedBy.loop': 'Loop',
+  'managed.startedBy.automation': 'Scheduled task',
+  'managed.startedBy.monitor': 'Monitor',
+  'managed.startedBy.child_agent': 'Agent result',
+  'managed.startedBy.workflow': 'Workflow result',
+  'managed.startedBy.session_delegation': 'Delegation result',
+  'managed.startedBy.session_message': 'Message from another session',
+  'managed.startedBy.pr_event': 'Pull request event',
   'managed.tasks.title': 'Session tasks',
   'managed.tasks.activeChildren': (v) => `Active child Agents: ${v?.count}`,
   'managed.tasks.awaitingApproval': 'Awaiting approval',
@@ -102,6 +110,14 @@ export const MANAGED_TASK_MESSAGES_EN: Record<string, ManagedTaskMessage> = {
   'managed.tasks.runtime.lost': 'Connection lost',
 };
 export const MANAGED_TASK_MESSAGES_JA: Record<string, ManagedTaskMessage> = {
+  'managed.startedBy.loop': 'ループ',
+  'managed.startedBy.automation': 'スケジュールタスク',
+  'managed.startedBy.monitor': 'モニター',
+  'managed.startedBy.child_agent': 'エージェントの結果',
+  'managed.startedBy.workflow': 'ワークフローの結果',
+  'managed.startedBy.session_delegation': '委任の結果',
+  'managed.startedBy.session_message': '別のセッションからのメッセージ',
+  'managed.startedBy.pr_event': 'プルリクエストのイベント',
   'managed.tasks.title': 'セッションタスク',
   'managed.tasks.activeChildren': (v) =>
     `アクティブな子エージェント: ${v?.count}`,
@@ -195,6 +211,14 @@ export const MANAGED_TASK_MESSAGES_JA: Record<string, ManagedTaskMessage> = {
 };
 
 export const MANAGED_TASK_MESSAGES_ZH: Record<string, ManagedTaskMessage> = {
+  'managed.startedBy.loop': '循环',
+  'managed.startedBy.automation': '定时任务',
+  'managed.startedBy.monitor': '监控',
+  'managed.startedBy.child_agent': '智能体结果',
+  'managed.startedBy.workflow': '工作流结果',
+  'managed.startedBy.session_delegation': '委派结果',
+  'managed.startedBy.session_message': '来自其他会话的消息',
+  'managed.startedBy.pr_event': 'Pull Request 事件',
   'managed.tasks.title': '会话任务',
   'managed.tasks.activeChildren': (v) => `活动子 Agent：${v?.count}`,
   'managed.tasks.awaitingApproval': '等待审批',
@@ -278,6 +302,14 @@ export const MANAGED_TASK_MESSAGES_ZH: Record<string, ManagedTaskMessage> = {
 };
 
 export const MANAGED_TASK_MESSAGES_RU: Record<string, ManagedTaskMessage> = {
+  'managed.startedBy.loop': 'Цикл',
+  'managed.startedBy.automation': 'Задача по расписанию',
+  'managed.startedBy.monitor': 'Монитор',
+  'managed.startedBy.child_agent': 'Результат агента',
+  'managed.startedBy.workflow': 'Результат рабочего процесса',
+  'managed.startedBy.session_delegation': 'Результат делегирования',
+  'managed.startedBy.session_message': 'Сообщение из другой сессии',
+  'managed.startedBy.pr_event': 'Событие pull request',
   'managed.tasks.title': 'Задачи сессии',
   'managed.tasks.activeChildren': (v) => `Активные дочерние Agent: ${v?.count}`,
   'managed.tasks.awaitingApproval': 'Ожидает подтверждения',
@@ -371,6 +403,14 @@ export const MANAGED_TASK_MESSAGES_RU: Record<string, ManagedTaskMessage> = {
 };
 
 export const MANAGED_TASK_MESSAGES_AR: Record<string, ManagedTaskMessage> = {
+  'managed.startedBy.loop': 'حلقة',
+  'managed.startedBy.automation': 'مهمة مجدولة',
+  'managed.startedBy.monitor': 'مراقب',
+  'managed.startedBy.child_agent': 'نتيجة الوكيل',
+  'managed.startedBy.workflow': 'نتيجة سير العمل',
+  'managed.startedBy.session_delegation': 'نتيجة التفويض',
+  'managed.startedBy.session_message': 'رسالة من جلسة أخرى',
+  'managed.startedBy.pr_event': 'حدث طلب سحب',
   'managed.tasks.title': 'مهام الجلسة',
   'managed.tasks.activeChildren': (v) =>
     `الوكلاء الفرعيون النشطون: ${v?.count}`,

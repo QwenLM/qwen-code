@@ -13,6 +13,7 @@ import {
   MAX_PTY_INPUT_QUEUE_TASKS,
   PTY_INPUT_QUEUE_FIELDS,
 } from './pty-input-queue.js';
+import * as launcher from '../utils/execution-launcher.js';
 import * as conptyHost from './conpty-host.js';
 
 const { Terminal } = pkg;
@@ -313,6 +314,22 @@ describe('WebTerminalRegistry', () => {
     await expect(create(registry, 'terminal:replacement')).resolves.toEqual({
       terminalId: 'terminal:replacement',
     });
+  });
+
+  it('releases the terminal id when launcher validation fails before spawn', async () => {
+    const registry = new WebTerminalRegistry();
+    const id = 'terminal:bad-launcher';
+    vi.spyOn(launcher, 'executionLaunch').mockImplementationOnce(() => {
+      throw new Error('Invalid launcher');
+    });
+
+    await expect(create(registry, id)).resolves.toEqual({
+      error: 'Failed to spawn shell',
+    });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(registry.isFailedCreation(id)).toBe(true);
+    await expect(create(registry, id)).resolves.toEqual({ terminalId: id });
+    registry.dispose();
   });
 
   it('returns stable errors when PTY loading or spawning fails', async () => {

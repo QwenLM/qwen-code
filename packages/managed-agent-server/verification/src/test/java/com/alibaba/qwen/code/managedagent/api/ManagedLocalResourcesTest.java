@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.mock.env.MockEnvironment;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -143,7 +144,8 @@ class ManagedLocalResourcesTest {
         jdbc.update("UPDATE ma_session SET owner_only=1, owner_actor_key=? WHERE session_id='a'", actor);
         jdbc.update("INSERT INTO ma_session VALUES ('t','w','hidden','foreign','PUBLIC',NULL,NULL,1,'other')");
         jdbc.update("INSERT INTO ma_runtime_session VALUES ('t','b0',1,'w','hidden',1000)");
-        var items = new ManagedLocalResources(jdbc).inventory("t", (request, handle) -> 123L);
+        var settings = new ManagedAgentProperties();
+        var items = new ManagedLocalResources(jdbc, settings).inventory("t", (request, handle) -> 123L);
         assertThat(items).hasSize(55);
         assertThat(items.getFirst()).containsEntry("id", "b0:1").containsEntry("state", "busy")
                 .containsEntry("pid", 123L).containsEntry("workspaceName", "Work")
@@ -153,5 +155,15 @@ class ManagedLocalResourcesTest {
         assertThat(items.get(2)).containsEntry("state", "unknown")
                 .containsEntry("sessions", List.of(Map.of("id", "a", "title", "a")));
         assertThat(items.toString()).doesNotContain("private", "foreign");
+
+        var env = new MockEnvironment().withProperty("QWEN_MANAGED_AGENT_LOCAL_WORKSPACE_MEMBERS_ENABLED", "true")
+                .withProperty("QWEN_MANAGED_AGENT_LOCAL_ADMIN_ACTOR_ID", "team-admin");
+        env.setActiveProfiles("managed-local");
+        settings.setEnvironment(env);
+        jdbc.update("UPDATE ma_session SET owner_only=1, owner_actor_key='team-admin' WHERE session_id='b'");
+        var team = new ManagedLocalResources(jdbc, settings).inventory("t", (request, handle) -> 123L);
+        assertThat(team.getFirst()).containsEntry("sessions", List.of(Map.of("id", "b", "title", "b")))
+                .containsEntry("state", "busy");
+        assertThat(team.get(2)).containsEntry("sessions", List.of());
     }
 }

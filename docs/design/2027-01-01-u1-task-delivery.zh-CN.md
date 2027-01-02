@@ -4,7 +4,7 @@
 
 ## 范围
 
-委派任务绑定特定轮次，但目标会话可以继续推进。仅 `getWebShellTask` 增加可选 `deliverySha`（OpenAPI 1.200.0）。列表、公共任务、操作、存储和堆叠规则不变。
+委派任务绑定特定轮次，但目标会话可以继续推进。仅 `getWebShellTask` 增加可选 `deliverySha`（OpenAPI 1.201.0）。列表、公共任务、操作、存储和堆叠规则不变。
 
 ## 证据与访问
 

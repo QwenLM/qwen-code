@@ -10,6 +10,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/approval-mode.js';
+import {
+  captureRuntimeFileVersion,
+  writeRuntimeFile,
+} from '../sandbox/runtime-file.js';
 import { detectLineEnding } from '../services/fileSystemService.js';
 import type { LineEnding } from '../services/fileSystemService.js';
 import type {
@@ -587,7 +591,15 @@ class NotebookEditInvocation extends BaseToolInvocation<
 
   override async execute(signal: AbortSignal): Promise<ToolResult> {
     let prepared: PreparedNotebookEdit;
+    const fileSystem = this.config.getFileSystemService();
+    let expected: ReturnType<typeof captureRuntimeFileVersion>;
     try {
+      if (!fileSystem.textFileIo) {
+        expected = captureRuntimeFileVersion(
+          this.config,
+          this.params.notebook_path,
+        );
+      }
       prepared = await this.prepareEdit(signal);
     } catch (error) {
       if (signal.aborted) {
@@ -658,12 +670,17 @@ class NotebookEditInvocation extends BaseToolInvocation<
         encoding: prepared.encoding,
         lineEnding: prepared.lineEnding,
       };
-      await this.config.getFileSystemService().writeTextFile({
+      const writeParams = {
         path: this.params.notebook_path,
         content: prepared.updatedContent,
-        toolWriteOrigin: 'notebook_edit',
+        toolWriteOrigin: 'notebook_edit' as const,
         _meta: meta,
-      });
+      };
+      if (fileSystem.textFileIo) {
+        await fileSystem.writeTextFile(writeParams);
+      } else {
+        await writeRuntimeFile(this.config, writeParams, expected, signal);
+      }
       await recordFileEdit?.(
         prepared.originalContent,
         prepared.updatedContent,

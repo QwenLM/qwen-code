@@ -104,20 +104,19 @@ export function world(
       } as unknown as WorkspaceContext,
       debugMode: false,
       drainDelayMs: options.drainDelayMs ?? 0,
-      ...(options.reconnectDelayMs !== undefined && {
-        entryOptions: (transport) => {
-          const defaults = defaultPoolEntryOptions(transport);
-          return {
-            ...defaults,
-            maxReconnectAttempts:
-              options.reconnectAttempts ?? defaults.maxReconnectAttempts,
-            reconnectStrategy: {
-              kind: 'fixed',
-              delayMs: options.reconnectDelayMs!,
-            },
-          };
-        },
-      }),
+      entryOptions: (transport) => {
+        const { reconnectDelayMs, reconnectAttempts } = options;
+        const defaults = defaultPoolEntryOptions(transport);
+        return {
+          ...defaults,
+          maxReconnectAttempts:
+            reconnectAttempts ?? defaults.maxReconnectAttempts,
+          reconnectStrategy:
+            reconnectDelayMs === undefined
+              ? defaults.reconnectStrategy
+              : { kind: 'fixed', delayMs: reconnectDelayMs },
+        };
+      },
       budget,
     },
   );

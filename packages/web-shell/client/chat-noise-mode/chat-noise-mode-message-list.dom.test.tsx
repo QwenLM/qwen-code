@@ -416,6 +416,44 @@ describe('MessageList chat noise modes integration', () => {
     expect(hasMsg(container, 'narration')).toBe(true);
   });
 
+  it.each(['show-all', 'hide-successful', 'hide-all', 'zen'] as const)(
+    'keeps what started each background Turn above its reply in %s mode',
+    (mode) => {
+      writeChatNoiseMode(mode);
+      const round = (n: number): Message[] => [
+        {
+          id: `marker-${n}`,
+          role: 'system',
+          variant: 'info',
+          source: 'background_notification_turn_started',
+          content: 'automation',
+          data: { startedBy: 'automation' },
+        },
+        { id: `reply-${n}`, role: 'assistant', content: `Check ${n}` },
+      ];
+      const { container } = mountList({
+        messages: [
+          { id: 'u1', role: 'user', content: '/loop 1m check' },
+          { id: 'a1', role: 'assistant', content: 'Scheduled.' },
+          ...round(1),
+          ...round(2),
+        ],
+      });
+      expect(
+        [...container.querySelectorAll('[data-testid^="msg-"]')].map((row) =>
+          row.getAttribute('data-testid'),
+        ),
+      ).toEqual([
+        'msg-u1',
+        'msg-a1',
+        'msg-marker-1',
+        'msg-reply-1',
+        'msg-marker-2',
+        'msg-reply-2',
+      ]);
+    },
+  );
+
   it('ignores local noise mode when disableChatNoiseFilter or document render mode is set', () => {
     writeChatNoiseMode('zen');
     const messages: Message[] = [

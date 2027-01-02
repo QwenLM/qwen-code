@@ -245,6 +245,36 @@ describe('translateLegacyArgv', () => {
     ]);
   });
 
+  it('normalizes specifier-qualified entries in --core-tools and --tools to base tool names (#23692)', () => {
+    expect(
+      translated(
+        '--core-tools',
+        'Write,Bash(gh issue view),Bash(gh label list)',
+        '-p',
+        'go',
+      ),
+    ).toEqual(['--tools=Write', '--tools=Bash', '-p', 'go']);
+    expect(
+      translated(
+        '--tools',
+        'Write',
+        'Bash(gh issue view)',
+        'Bash(gh label list)',
+        '-p',
+        'go',
+      ),
+    ).toEqual(['--tools=Write', '--tools=Bash', '-p', 'go']);
+    expect(translated('--tools=Write,Bash(git:*,npm:*)', '-p', 'go')).toEqual([
+      '--tools=Write',
+      '--tools=Bash',
+      '-p',
+      'go',
+    ]);
+    expect(
+      rejected('--tools', 'run_shell_command(gh issue view)', '-p', 'go'),
+    ).toMatch(/`run_shell_command`.*`Bash`/);
+  });
+
   it('passes --tools with a flag-shaped value to the kernel unchanged', () => {
     expect(translated('--tools', '-p', 'go')).toEqual(['--tools', '-p', 'go']);
   });
@@ -347,5 +377,28 @@ describe('translateLegacyArgv', () => {
     expect(acp('--system-prompt', '--acp')).toBe(false);
     expect(acp('--', '--acp')).toBe(false);
     expect(acp('mcp', 'add', '--acp')).toBe(false);
+  });
+
+  it('leaves options after intercepted 0.x local management subcommands untouched', () => {
+    expect(translated('sessions', 'list', '-s')).toEqual([
+      'sessions',
+      'list',
+      '-s',
+    ]);
+    expect(translated('extensions', 'list', '-y')).toEqual([
+      'extensions',
+      'list',
+      '-y',
+    ]);
+    expect(translated('worker', 'status', '-s')).toEqual([
+      'worker',
+      'status',
+      '-s',
+    ]);
+    expect(translated('review', 'parse-args', '-y')).toEqual([
+      'review',
+      'parse-args',
+      '-y',
+    ]);
   });
 });

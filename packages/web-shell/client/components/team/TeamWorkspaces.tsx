@@ -6,9 +6,9 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
+import { randomUUID } from '../../utils/random-uuid';
 import { Button } from '../ui/button';
 import { getTeamCopy } from './team-copy';
-import { randomUUID } from '../../utils/random-uuid';
 import { TeamSessions } from './TeamSessions';
 import styles from './TeamWorkspaces.module.css';
 
@@ -54,6 +54,9 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
   const [selected, setSelected] = useState<Workspace>();
   const [users, setUsers] = useState<User[]>([]);
   const [members, setMembers] = useState<Member[]>();
+  const [draftRoles, setDraftRoles] = useState<Record<string, Role>>({});
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const restoreFocus = useRef<HTMLElement | null>(null);
   const pendingCreates = useRef(new Map<string, string>());
   const [busy, setBusy] = useState<'list' | 'query' | 'save'>();
   const [failed, setFailed] = useState(false);
@@ -121,9 +124,21 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
     [token],
   );
 
+  useEffect(() => {
+    if (busy) return;
+    const control = restoreFocus.current;
+    restoreFocus.current = null;
+    if (control && document.activeElement === document.body) {
+      (control.isConnected ? control : trigger.current)?.focus();
+    }
+  }, [busy]);
+
   const load = useCallback(
     (next?: string) => {
-      if (!next) setSelected(undefined);
+      if (!next) {
+        setSelected(undefined);
+        setDraftRoles({});
+      }
       void run('list', async (send) => {
         const { data, hasMore, nextCursor } = await send<{
           data: Workspace[];
@@ -155,13 +170,13 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
     setFailed(true);
   }
 
-  const trigger = useRef<HTMLButtonElement | null>(null);
   const focusHeading = useCallback((heading: HTMLHeadingElement | null) => {
     if (document.activeElement === trigger.current) heading?.focus();
   }, []);
 
   function manage(workspace: Workspace) {
     setSelected(workspace);
+    setDraftRoles({});
     setMembers(undefined);
     void run('query', async (send) => {
       const { users } = await send<{ users: User[] }>('/team/users');
@@ -204,7 +219,7 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
         </p>
       )}
       {workspaces?.length === 0 && !cursor && <p>{copy.empty}</p>}
-      <ul>
+      <ul role="list">
         {workspaces?.map((workspace) => (
           <li key={workspace.workspaceId} className={styles.row}>
             <div>
@@ -309,15 +324,16 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
             {manageLabel}: {selected.displayName} ({selected.workspaceId})
           </h3>
           {!users.length && <p>{labels.noMembers}</p>}
-          <ul>
+          <ul role="list">
             {users.map((user) => {
-              const role = grants.get(user.actorId) ?? 'NONE';
+              const confirmedRole = grants.get(user.actorId) ?? 'NONE';
+              const role = draftRoles[user.actorId] ?? confirmedRole;
               const isAdmin = user.role === 'ADMIN';
               const action = user.enabled ? save : revoke;
               const canEdit =
                 !isAdmin &&
-                role !== 'OWNER' &&
-                (user.enabled || role !== 'NONE');
+                confirmedRole !== 'OWNER' &&
+                (user.enabled || confirmedRole !== 'NONE');
               return (
                 <li key={user.actorId} className={styles.row}>
                   <div>
@@ -325,25 +341,29 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
                     {!user.enabled && ` (${labels.disabled})`}
                     <div className="text-muted-foreground">
                       {isAdmin && `${labels.admin} · `}
-                      {copy[role]}
+                      {copy[confirmedRole]}
                     </div>
                   </div>
                   {canEdit && (
                     <form
-                      key={role}
                       onSubmit={(event) => {
                         event.preventDefault();
-                        const value = user.enabled
-                          ? new FormData(event.currentTarget).get('role')
-                          : 'NONE';
+                        const value = user.enabled ? role : 'NONE';
                         if (
                           busy ||
-                          value === role ||
+                          value === confirmedRole ||
                           (value !== 'READER' &&
                             value !== 'OPERATOR' &&
                             value !== 'NONE')
                         )
                           return;
+                        const active = document.activeElement;
+                        if (
+                          active instanceof HTMLElement &&
+                          event.currentTarget.contains(active)
+                        ) {
+                          restoreFocus.current = active;
+                        }
                         void run('save', async (send) => {
                           const { members } = await send<{ members: Member[] }>(
                             '/team/workspaces/members/set',
@@ -356,6 +376,11 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
                           if (!Array.isArray(members)) throw new Error();
                           setMembers(members);
                           setSaved(true);
+                          setDraftRoles((current) => {
+                            const next = { ...current };
+                            delete next[user.actorId];
+                            return next;
+                          });
                         });
                       }}
                     >
@@ -363,8 +388,14 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
                         <select
                           name="role"
                           aria-label={`${copy.access}: ${user.username}`}
-                          defaultValue={role}
+                          value={role}
                           disabled={!!busy}
+                          onChange={(event) =>
+                            setDraftRoles((current) => ({
+                              ...current,
+                              [user.actorId]: event.target.value as Role,
+                            }))
+                          }
                         >
                           {(['NONE', 'READER', 'OPERATOR'] as const).map(
                             (value) => (
