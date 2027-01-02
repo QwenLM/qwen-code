@@ -627,10 +627,10 @@ export class AcpAdaptor implements BackendAdaptor {
   private connecting?: Promise<AcpConnectionLike>;
 
   private async ensureChild(): Promise<AcpConnectionLike> {
-    if (this.connection) return this.connection;
     if (this.closing) {
       throw new Error(`acp backend '${this.name}' is closed`);
     }
+    if (this.connection) return this.connection;
     // Memoize: two concurrent callers (session_create + a handoff whose
     // default was cleared) both pass the this.connection guard and each
     // spawns its own child, orphaning one. Return the in-flight promise.
@@ -660,6 +660,10 @@ export class AcpAdaptor implements BackendAdaptor {
       conn = spawned.connection;
       this.child = spawned.child;
       exited = spawned.exitPromise;
+    }
+    if (this.closing) {
+      this.killChild();
+      throw new Error(`acp backend '${this.name}' is closed`);
     }
     // Race the handshake against both a timeout and child exit — a
     // crash-on-boot must fail in milliseconds, not after the deadline.
@@ -709,6 +713,10 @@ export class AcpAdaptor implements BackendAdaptor {
       } catch {
         /* retried on demand */
       }
+    }
+    if (this.closing) {
+      this.killChild();
+      throw new Error(`acp backend '${this.name}' is closed`);
     }
     this.connection = conn;
     // Attach the real exit handler only after the handshake succeeds, so a
