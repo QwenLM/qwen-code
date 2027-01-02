@@ -651,6 +651,51 @@ describe('OPENAI_* environment auth', () => {
     expect(target['model']).toEqual({ name: 'openai/settings-model' });
   });
 
+  it('uses openai-responses protocol when selectedType or OPENAI_WIRE_API selects responses', () => {
+    const bySelectedType = migrate({
+      security: { auth: { selectedType: 'openai-responses' } },
+    });
+    expect(bySelectedType['providers']).toEqual({
+      openai: {
+        protocol: 'openai-responses',
+        baseUrl: 'http://127.0.0.1:1/v1',
+        apiKey: 'sk-env',
+        model: 'env-model',
+        models: [{ model: 'env-model' }],
+      },
+    });
+
+    const byWireApi = migrate(
+      {},
+      { env: { ...env, OPENAI_WIRE_API: 'responses' } },
+    );
+    expect(byWireApi['providers']).toMatchObject({
+      openai: {
+        protocol: 'openai-responses',
+        baseUrl: 'http://127.0.0.1:1/v1',
+      },
+    });
+
+    const byWireApiWithoutBaseUrl = migrate(
+      {},
+      {
+        env: {
+          ...env,
+          OPENAI_BASE_URL: undefined,
+          OPENAI_WIRE_API: 'responses',
+        },
+      },
+    );
+    expect(byWireApiWithoutBaseUrl['providers']).toMatchObject({
+      openai: {
+        protocol: 'openai-responses',
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-env',
+        model: 'env-model',
+      },
+    });
+  });
+
   it('does not inject an openai provider when another auth type is selected', () => {
     const target = migrate({
       security: { auth: { selectedType: 'qwen-oauth' } },

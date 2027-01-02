@@ -12,6 +12,7 @@ import {
   MergeStrategy,
   SettingsService,
   mutateSettingsFile,
+  type CustomProviderSetting,
   type InitializeSettingsOptions,
   type LoadedSettings,
   type LoadedSettingsFile,
@@ -43,6 +44,7 @@ import {
 import {
   adaptLegacySettingsText,
   dropRepeatedSettings,
+  resolveEnvOpenAIProviderSetting,
   stripJsonc,
 } from './legacy-settings-migration.js';
 import {
@@ -539,6 +541,33 @@ export class QwenSettingsService extends SettingsService {
     };
   }
 
+  /**
+   * Resolves the in-memory `openai` provider derived from `OPENAI_*` variables
+   * when `envAuth` is enabled and user settings declare no providers. Kept out
+   * of the adapted settings projection so provider management never lists an
+   * unsaved env-only provider as editable or deletable.
+   */
+  resolveEnvOpenAIProvider(): CustomProviderSetting | undefined {
+    if (!this.options.envAuth) return undefined;
+    const raw = super.peekUserSettingsSource()?.read();
+    let target: SettingsRoot = {};
+    if (raw !== undefined) {
+      try {
+        const parsed: unknown = JSON.parse(stripJsonc(raw));
+        if (!isRecord(parsed)) return undefined;
+        target = parsed;
+      } catch {
+        return undefined;
+      }
+    }
+    const context = this.contextFor('user');
+    return resolveEnvOpenAIProviderSetting(
+      target,
+      { env: context.env, providerIds: context.providerIds },
+      this.options.cliModel,
+    );
+  }
+
   /** What the kernel reads for the text of a settings file. */
   private adaptText(
     text: string | undefined,
@@ -547,6 +576,7 @@ export class QwenSettingsService extends SettingsService {
     const { cliModel } = this.options;
     const adapted = adaptLegacySettingsText(text, {
       ...this.contextFor(scope),
+      omitEnvProvider: scope === 'user',
     });
     return scope === 'user' && cliModel
       ? addCliModelToSettingsText(adapted, cliModel)

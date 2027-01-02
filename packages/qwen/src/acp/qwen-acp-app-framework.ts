@@ -7,6 +7,8 @@
 import type { AppPlugin } from '@qwen-code/cli';
 import type { AcpServer, AcpServerParams } from '@qwen-code/cli/acp';
 import { AcpAppFramework } from '@qwen-code/cli/framework';
+import type { ModelProvider } from '@qwen-code/core';
+import { withEnvOpenAIProviders } from '../framework-factory.js';
 import { withHistoryOwners } from '../legacy-transcript/history-owner.js';
 import {
   PRIVATE_PARENT_CAPABILITY_ENV,
@@ -54,6 +56,14 @@ export class QwenAcpAppFramework extends AcpAppFramework {
               createHookRunner: (config) => new DaemonHookRunner(config),
             },
       ),
+    );
+  }
+
+  protected override createModelProviders(): readonly ModelProvider[] {
+    return withEnvOpenAIProviders(
+      super.createModelProviders(),
+      this.settingsService,
+      this.modelTransportManager!.get(),
     );
   }
 

@@ -355,7 +355,7 @@ describe('QwenSettingsService envAuth', () => {
     vi.unstubAllEnvs();
   });
 
-  it('declares the OPENAI_* provider without a user settings file, in memory only', () => {
+  it('resolves the OPENAI_* provider without a user settings file and omits it from user settings providers', () => {
     const root = mkdtempSync(join(tmpdir(), 'qwen-settings-env-auth-'));
     try {
       vi.stubEnv('OPENAI_API_KEY', 'sk-env');
@@ -370,7 +370,8 @@ describe('QwenSettingsService envAuth', () => {
 
       const user = JSON.parse(service.peekUserSettingsSource()!.read()!);
       expect(user.model).toEqual({ name: 'openai/env-model' });
-      expect(user.providers.openai).toMatchObject({
+      expect(user.providers).toBeUndefined();
+      expect(service.resolveEnvOpenAIProvider()).toMatchObject({
         apiKey: 'sk-env',
         models: [{ model: 'env-model' }, { model: 'undeclared' }],
       });
@@ -396,7 +397,8 @@ describe('QwenSettingsService envAuth', () => {
       service.initialize({ userConfigDir: userDir });
 
       const user = JSON.parse(service.peekUserSettingsSource()!.read()!);
-      expect(user.providers.openai).toMatchObject({
+      expect(user.providers).toBeUndefined();
+      expect(service.resolveEnvOpenAIProvider()).toMatchObject({
         baseUrl: 'http://127.0.0.1:1/v1',
         apiKey: 'sk-file',
         model: 'process-model',
