@@ -796,6 +796,35 @@ describe('executeSearchMemory', () => {
     );
   });
 
+  it('reports a search hit unavailable or changed after the snapshot', async () => {
+    const docs = [
+      doc('project/first.md', { body: 'alpha topic', keywords: ['alpha'] }),
+      doc('project/gone.md', { body: 'alpha gone', keywords: ['alpha'] }),
+    ];
+    const reread = vi.mocked(rereadAutoMemoryDocument);
+    reread.mockImplementation(async (memory) =>
+      memory.relativePath === 'project/gone.md' ? null : memory,
+    );
+    try {
+      const result = expectContentResult(
+        await executeSearchMemory(
+          { mode: 'search', keywords: ['alpha'] },
+          options(docs),
+        ),
+        'search',
+      );
+
+      expect(result.results.map((item) => item.ref)).toEqual([
+        'project:project/first.md',
+      ]);
+      expect(result.warnings).toEqual([
+        'Memory ref "project:project/gone.md" was unavailable or changed while being read. Search again in a later turn to refresh the memory snapshot.',
+      ]);
+    } finally {
+      reread.mockImplementation(async (memory) => memory);
+    }
+  });
+
   it('stops when cancelled while rereading a selected document', async () => {
     const controller = new AbortController();
     vi.mocked(rereadAutoMemoryDocument).mockImplementationOnce(async (item) => {
