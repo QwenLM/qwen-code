@@ -10,6 +10,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildManagedExternalPoolSlot } from './managed-external-pool-slot.js';
 import type { ManagedExternalContextBoot } from './managed-external-storage.js';
+import { resolveManagedExtensionConfigurationDirectory } from './managed-extension-cache.js';
 import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { readManagedRuntimeContainerBoot } from './managed-runtime-attestation-worker.js';
 import {
@@ -322,6 +323,41 @@ describe.skipIf(process.platform === 'win32')('external pool worker', () => {
       body: { stopped: true, remainingContexts: 2 },
     });
     expect((await drain(a)).status).toBe(401);
+  });
+
+  it('starts the next generation of a Workspace without what the last one installed', async () => {
+    const a = await prepare('a');
+    expect((await register('a')).status).toBe(200);
+    const directory = resolveManagedExtensionConfigurationDirectory(
+      path.join(root, 'cache'),
+      a,
+    );
+    const installed = path.join(directory, 'sessions', 'session.json');
+    const archive = path.join(directory, 'packages', 'package.tar.gz');
+    for (const file of [installed, archive]) {
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, '{}');
+    }
+    await restart();
+    await expect(fs.access(installed)).resolves.toBeUndefined();
+
+    expect((await drain(a)).body).toMatchObject({ state: 'drained' });
+    const next = await prepare('a-2', {
+      workspaceId: a.workspaceId,
+      storageId: a.storageId,
+      mountRoot: a.mountRoot,
+      epoch: 2,
+    });
+    expect((await register('a-2')).status).toBe(200);
+    await expect(fs.access(installed)).rejects.toThrow('ENOENT');
+    await expect(fs.access(archive)).resolves.toBeUndefined();
+
+    await fs.mkdir(path.dirname(installed));
+    await fs.writeFile(installed, '{}');
+    await restart();
+    expect((await attest(next)).status).toBe(200);
+    expect((await attest(a)).status).toBe(401);
+    await expect(fs.access(installed)).resolves.toBeUndefined();
   });
 
   it.each(['a', 'z'])(

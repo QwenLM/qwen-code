@@ -199,4 +199,47 @@ describe('legacy agent tool names and bare deny notices', () => {
       expect(warnings).toHaveLength(0);
     },
   );
+
+  it('warns on unmigrated .toml custom commands in user and trusted project directories (#23243)', async () => {
+    const userCommands = path.join(home, '.qwen', 'commands');
+    const projectCommands = path.join(workspace, '.qwen', 'commands', 'git');
+    mkdirSync(userCommands, { recursive: true });
+    mkdirSync(projectCommands, { recursive: true });
+    writeFileSync(
+      path.join(home, '.qwen', 'settings.json'),
+      JSON.stringify({ security: { folderTrust: { enabled: true } } }),
+    );
+    writeFileSync(path.join(userCommands, 'review.toml'), 'prompt = "hi"\n');
+    // Coexisting sibling .md means the command is already migrated for 1.x.
+    writeFileSync(path.join(userCommands, 'migrated.toml'), 'prompt = "old"\n');
+    writeFileSync(path.join(userCommands, 'migrated.md'), 'new prompt\n');
+    writeFileSync(path.join(projectCommands, 'commit.toml'), 'prompt = "go"\n');
+
+    const untrustedWarnings: string[] = [];
+    await expect(
+      assertNoLegacyToolNamesForServe(workspace, {
+        writeWarning: (line) => untrustedWarnings.push(line),
+      }),
+    ).resolves.toBeUndefined();
+    expect(untrustedWarnings).toHaveLength(1);
+    expect(untrustedWarnings[0]).toContain('review.toml');
+    expect(untrustedWarnings[0]).toContain('Markdown `.md`');
+    expect(untrustedWarnings[0]).not.toContain('migrated.toml');
+    expect(untrustedWarnings[0]).not.toContain('commit.toml');
+
+    writeFileSync(
+      path.join(home, '.qwen', 'trustedFolders.json'),
+      JSON.stringify({ [workspace]: 'TRUST_FOLDER' }),
+    );
+    const trustedWarnings: string[] = [];
+    await expect(
+      assertNoLegacyToolNamesForServe(workspace, {
+        writeWarning: (line) => trustedWarnings.push(line),
+      }),
+    ).resolves.toBeUndefined();
+    expect(trustedWarnings).toHaveLength(1);
+    expect(trustedWarnings[0]).toContain('review.toml');
+    expect(trustedWarnings[0]).toContain(path.join('git', 'commit.toml'));
+    expect(trustedWarnings[0]).not.toContain('migrated.toml');
+  });
 });

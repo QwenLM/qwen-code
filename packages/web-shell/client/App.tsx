@@ -11810,11 +11810,11 @@ export function App({
       if (!parent) break;
       for (const sibling of Array.from(parent.children)) {
         if (sibling === node) continue;
-        // The elevated toast host and overload status live region share this
-        // portal root and must stay announced while the surface is up.
+        // The elevated toast host and live regions share this portal root and
+        // must stay announced while the surface is up.
         if (
           sibling.matches(
-            '[data-web-shell-toast-host], [data-web-shell-overload-status]',
+            '[data-web-shell-toast-host], [data-web-shell-overload-status], [data-web-shell-retained-worktree-status]',
           )
         ) {
           continue;
@@ -28986,6 +28986,9 @@ export function App({
     onNestedArtifactsChange: handlePaneArtifactsChange,
     onOpenNestedSubagent: openSubagentPanelForSession,
     agentTasks: tracedEnvironmentAgentTasks,
+    subSessionTasks: subSessions.tasks,
+    onCancelSubSession: subSessions.props.onCancelSubSession,
+    cancellingSubSessionIds: subSessions.props.cancellingSubSessionIds,
     explainTask: activeExplainTask,
     onExplainTask: explainComposerTask,
     taskExplanation,

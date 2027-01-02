@@ -2,7 +2,7 @@
 
 [English](2026-12-31-managed-external-shared-worker.md) | [简体中文](2026-12-31-managed-external-shared-worker.zh-CN.md)
 
-状态：第 1 到 6 步已实现，见[结果](#结果)。第 8 步另行交付。日期：2026-12-31。代码事实基于 main（`d5aa63819a`）核对。Issue：#23473。
+状态：第 1 到 6 步和第 8 步已实现，见[结果](#结果)。日期：2026-12-31。代码事实基于 main（`d5aa63819a`）核对。Issue：#23473。
 
 ## 问题
 
@@ -97,6 +97,7 @@ Authorization: Bearer <pool token>
 
 请求里是名字而不是路径，所以拿到池 token 也不能让 Worker 读取其他文件。Worker 对目录的检查与现在独立启动时完全相同，然后建立槽位。
 
+- **下一个 generation。** 扩展缓存比绑定活得更久。一个绑定第一次注册时，Worker 会清除该 Workspace 的 Session 在之前绑定下的安装记录。Session 会用缓存里的归档重新安装。
 - **重复请求。** 同一个名字得到同样的应答。应答丢失后，provider 重新调用即可。
 - **同一身份一次只处理一个。** 目前同一身份的两个重叠注册会各建一个槽位，再丢弃一个。有扩展包时这很危险：后一个可能把前一个的进程 ledger 当成旧进程留下的，从而停掉它的命令。现在后一个请求会等前一个完成。
 - **目录重叠。** 如果 `mountRoot` 与某个存活槽位的相同，或互相包含，返回 `409 managed_runtime_pool_mount_conflict`。正在进行的注册也算在内。目前的存储注册不检查这一点。
@@ -161,20 +162,35 @@ Broker 释放绑定后，provider 用现有的 unregister 路由移除槽位，�
 
 ### 8. 释放空闲槽位
 
-这是排在其他步骤之后的独立一步。目前共享绑定只能随存储一起释放，或在确认终止后释放。所以单独 drain 的 Workspace 拿不到新的 Runtime。
+没有这一步时，共享绑定只能随存储一起释放，或在确认终止后释放。所以单独 drain 的 Workspace 拿不到新的 Runtime。
 
-1. **检查。** 只有当该 Workspace 的所有 Session 都没有进行中的 Turn、待处理的调用、后台任务和暂存输出时，Broker 才释放共享绑定。现有的空闲检查只覆盖 session 隔离的本地 Runtime，所以这是一条新规则。它在开始 drain 的同一事务里执行。
-2. **Drain。** Worker 返回证明（第 5 步）。绑定变为 `RELEASED`，存储可以给下一个 generation 使用。
-3. **Session 迁移。** 带扩展包的 Session 绑定在它的 generation 上，只有 Broker 报告该 generation 已终止时才会迁移。已保存的 drain 证明与 termination 记录说明的是同一件事：这个 generation 不会再有任何写入。Broker 对两者给出相同的应答，Harness 不需要改动。
+释放由部署方发起，没有定时器，因为与确认终止后一样，释放后之前 Turn 的改动将无法撤销。这一步也不急：多 15 个空闲槽位只多用约 6 MiB。需要它的场景是一个进程用满 16 个槽位，或要停掉空闲 Session 的 MCP 进程。
+
+```
+POST /internal/managed-workspaces/v1/workspace:release-external
+Authorization: Bearer <operator token>
+X-Qwen-Tenant-Id: <tenant>
+{ "workspaceId": "<id>", "provisionRequestId": "<id>" }
+```
+
+`provisionRequestId` 就是该槽位 provision 请求里的那个值。它指定一个 generation，所以重复请求不会影响下一个 generation。
+
+1. **检查。** 只有当该 Workspace 的所有 Session 都没有进行中的 Turn、待处理的调用、后台任务、终端、排队的消息、未完成的操作和暂存输出时，Broker 才开始 drain。否则返回 `409 workspace_busy`，什么都不改变。现有的空闲检查只覆盖 session 隔离的本地 Runtime，所以这是一条新规则。它在开始 drain 的同一事务里执行，并持有这些 Session 的锁。接受 Turn 时用的是同一把锁，所以一个 Turn 要么被检查看到，要么发现绑定正在 drain，并等待下一个 generation。
+2. **Drain。** Worker 返回证明（第 5 步）。Broker 把它记为证据，位置与 termination 记录相同。绑定变为 `RELEASED`，存储可以给下一个 generation 使用。应答是 `200 {"released":true}`。
+3. **Session 迁移。** 带扩展包的 Session 绑定在它的 generation 上，只有 Broker 报告该 generation 已终止时才会迁移。drain 证明与 termination 记录说明的是同一件事：这个 generation 不会再有任何写入。Broker 对两者给出相同的应答，Harness 不需要改动。
 4. **下一个 Turn。** Broker provision 一个新的 generation，provider 添加一个新槽位。
 
-与确认终止后一样，之前 Turn 的改动将无法撤销。所以不应该在短暂空闲后就释放。这一步也不急：多 15 个空闲槽位只多用约 6 MiB。需要它的场景是一个进程用满 16 个槽位，或要停掉空闲 Session 的 MCP 进程。
+**释放中断时**，绑定停在 `DRAINING`，例如 server 重启或 Worker 没有应答。调用方会收到 `503`，重复请求即可。Session 的下一个请求也会完成这次释放，所以没有人重试时，Workspace 也不会一直卡住。释放不会退回 `READY`，因为 Worker 可能已经停止。
+
+如果 Worker 还留有 Broker 从未取走的 Shell 输出，它就给不出 drain 证明，例如这个调用已经被放弃。数据库里的检查不能发现所有这类情况。原地重启进程就能解除，因为 Worker 只在内存里记录这些输出。否则要由 provider 的 termination 记录结束这次释放。
+
+**限制**，都与确认终止后相同：子 Session 仍绑定在原来的 generation 上，会以 `409 runtime_binding_changed` 被拒绝。Broker 只释放 external Worker 的共享绑定，其他绑定一律返回 `404 runtime_binding_not_found`。
 
 ## 对 provider 的约定
 
 1. 一个共享进程只对应一个用户、一个租户和一个扩展缓存目录。
 2. 先完整写好目录，再注册，最后才返回 `RUNNING`。
-3. 绑定释放或确认终止之前保留目录，之后删除它，否则重启后的 Worker 会再次服务它。里面有密钥，所以目录保持 `0700`，文件保持 `0600`，并放在所有 `mountRoot` 之外。
+3. 绑定释放或确认终止之前保留目录，之后删除它，否则重启后的 Worker 会再次服务它。释放请求（第 8 步）成功应答后就可以删除。里面有密钥，所以目录保持 `0700`，文件保持 `0600`，并放在所有 `mountRoot` 之外。
 4. 在容器的整个生命周期内保持端口和 endpoint 不变。
 5. 调用池路由时使用 HTTP/1.1。Java 的默认客户端会尝试升级到 HTTP/2，而 Worker 把所有升级请求都当作终端连接，返回 `401`。
 
@@ -198,6 +214,8 @@ Broker 释放绑定后，provider 用现有的 unregister 路由移除槽位，�
 | A 的命令运行时强杀进程                   | 两个 Workspace 都能继续，不需要 provider 调用。A 的命令被停止，调用记为 `ABANDONED`，只运行过一次，A 能接受下一条消息 |
 | provision 应答丢失，随后 server 重启     | provider 会再次收到请求。两个 Workspace 在同一进程里继续，仍是两个槽位                                                |
 | 容器被删除并确认终止                     | 两个 Workspace 都在新容器里继续，各自使用新槽位和下一个 lease epoch                                                   |
+| B 的命令运行时释放空闲的 A               | 释放 B 被拒绝，返回 `409 workspace_busy`。A 在下一个 Turn 得到新槽位。B 正常完成，全部在同一进程里                    |
+| 释放时 Worker 无响应，随后两者都重启     | server 和 Worker 进程都重启。A 的下一个 Turn 完成这次释放，并在新槽位里运行                                           |
 | 某个槽位无法恢复                         | 另一个槽位正常工作。attest 返回 `503`，其他调用返回 `409 managed_context_unavailable`，重新注册后恢复正常             |
 | 16 个槽位                                | 第 17 个被拒绝，drain 一个之后被接受。已 drain 槽位的目录可以给新绑定使用                                             |
 | 目录重叠，包括同时注册                   | 恰好一个被接受                                                                                                        |
@@ -214,18 +232,21 @@ Broker 释放绑定后，provider 用现有的 unregister 路由移除槽位，�
 
 所以每多共享一个 Workspace，大约节省 100 MiB。MCP server 的开销与之前相同。
 
-没有覆盖：第 8 步，以及高负载下的共用输出上限。单元测试只证明所有槽位使用同一份上限。
+空闲检查在 H2 和 MySQL 8.4 上都有测试。一个用例逐条验证它的条件，另一个用例在释放开始时正好接受一个 Turn。
+
+没有覆盖：高负载下的共用输出上限。单元测试只证明所有槽位使用同一份上限。
 
 ## 交付
 
 1. 本设计和 Worker（第 1 到 6 步），包括单元测试和五个真实进程用例。
-2. 释放空闲槽位（第 8 步），需要改 Broker。
+2. 释放空闲槽位（第 8 步），包括 SQL 测试和两个真实进程用例。它改动 Broker 并增加运维路由，不需要改表结构。
 
 ## 验收
 
 - 两个分别注册的 Workspace 在同一进程里同时运行 Turn，读取同名但内容不同的文件，并在各自目录里使用 Shell、Hook 和 MCP。
 - lease 配其他身份、过期的 generation 或不同的 mount 时被拒绝。注册失败后其他槽位仍可使用。
-- B 运行 Turn 时 drain A。A 的旧 lease 失效，重启后依然失效。B 完成并在同一进程里再运行一个 Turn。第 8 步完成后，A 能取得新的 Runtime。
+- B 运行 Turn 时 drain A。A 的旧 lease 失效，重启后依然失效。B 完成并在同一进程里再运行一个 Turn。
+- 空闲的 Workspace 可以按请求释放，它的 Session 在新槽位里继续。正在使用的 Workspace 不会被释放。中断的释放由下一个请求完成。
 - provision 应答丢失和 Broker 重启都不会产生第二个槽位。
 - 崩溃后，每个 Workspace 根据自己的 ledger 处理。没有命令运行两次。
 - 不支持的 profile 以自己的错误码被拒绝。独立 Worker 和本地池通过现有测试。
