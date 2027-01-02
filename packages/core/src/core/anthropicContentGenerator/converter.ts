@@ -371,12 +371,11 @@ export class AnthropicContentConverter {
     // Defense-in-depth against an empty-text thinking block surviving into
     // a non-latest turn (see dropEmptyTextThinkingBlocks's doc) -- e.g. one
     // that DOES carry a signature, so dropUnsignedThinkingFromAssistant...
-    // above leaves it alone. Skipped for DeepSeek's injectThinkingOnToolUseTurns
-    // path: DeepSeek's synthetic thinking placeholder (injected above) is
-    // deliberately `{type:'thinking', thinking:'', signature:''}` on every
-    // tool-use turn, and DeepSeek doesn't validate a signature the way
-    // Anthropic does, so this guard would strip the very placeholder
-    // DeepSeek needs.
+    // above leaves it alone. For DeepSeek's injectThinkingOnToolUseTurns
+    // path, pass protectToolUseTurns so the synthetic thinking placeholder
+    // (`{type:'thinking', thinking:'', signature:''}`) on every tool-use turn
+    // is preserved while empty-text blocks elsewhere (including the latest
+    // plain-text turn) are dropped.
     const emptyThinkingDrop = dropEmptyTextThinkingBlocks(
       messages,
       options.injectThinkingOnToolUseTurns
