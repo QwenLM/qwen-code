@@ -79,10 +79,13 @@ export function readLocalManagedJournal(options: {
   );
   for (const ref of manifest.resources)
     readLocalJournalResource(options.runtimeBaseDir, options.sessionKey, ref);
-  const logical = scanManagedSessionJournal(
-    Buffer.concat([prefix, bytes.subarray(base.baseEnd)]),
-    options.sessionKey,
-  );
+  const logical =
+    bytes.length === base.baseEnd
+      ? original
+      : scanManagedSessionJournal(
+          Buffer.concat([prefix, bytes.subarray(base.baseEnd)]),
+          options.sessionKey,
+        );
   const verified = new Map(
     manifest.resources.map((ref) => [ref.resourceId, ref]),
   );
