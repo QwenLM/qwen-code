@@ -142,8 +142,10 @@ export interface SessionTaskCancelResult {
 export type SessionWorkflowTaskActionParams = {
   sessionId: string;
   /**
-   * The id of the run. For `run-saved` it is the name of the workflow, and for
-   * `run-script` a key by which the child refuses to start it twice at a time.
+   * The id of the run. For `run-saved` and `run-saved-with-budget` it is the
+   * name of the workflow, for `save-copy` the name of the project copy to
+   * create, and for `run-script` a key by which the child refuses to start it
+   * twice at a time.
    */
   taskId: string;
   action:
@@ -153,11 +155,18 @@ export type SessionWorkflowTaskActionParams = {
     | 'rerun'
     | 'delete-history'
     | 'run-saved'
+    | 'save-copy'
+    | 'preview-run'
+    | 'save-run'
     | 'run-saved-with-budget'
     | 'run-script';
 } & ServeWorkflowActionInput;
 
 export interface SessionWorkflowTaskActionResult {
+  /** The run's script and digest, returned by `preview-run`. */
+  preview?: { script: string; digest: string };
+  /** True when the requested copy name already exists (`save-copy`/`save-run`). */
+  exists?: true;
   /** False when the run is unknown or not in a state for the action. */
   changed: boolean;
   status?: ServeSessionWorkflowTaskStatus['status'];
@@ -430,13 +439,21 @@ export interface ServeWorkflowCallTrace {
 }
 
 /**
- * Start input for the `run-saved` and `run-script` workflow actions: what to
- * run beyond the definition itself. The control actions (`pause`, `resume`,
- * `retry`, `rerun`, `delete-history`) ignore it — a retry or rerun replays the
- * original run's own `args` and `sourceRef`, which is what makes it the same
- * run rather than a new one.
+ * Input for the workflow actions. `run-saved` and `run-saved-with-budget` read
+ * `args` and `sourceRef` (`run-saved-with-budget` also reads `budget`);
+ * `run-script` reads `args`, `sourceRef` and `script`; `preview-run` takes
+ * none; `save-run` reads `capture`; `save-copy` reads `script`. The control
+ * actions (`pause`, `resume`, `retry`, `rerun`, `delete-history`) ignore it —
+ * a retry or rerun replays the original run's own `args` and `sourceRef`,
+ * which is what makes it the same run rather than a new one.
  */
 export interface ServeWorkflowActionInput {
+  /**
+   * For `save-run`: the new workflow name and the digest `preview-run`
+   * returned for the run's script. A mismatched or missing digest answers
+   * `{ changed: false }` without creating a file.
+   */
+  capture?: { name: string; digest: string };
   budget?: {
     maxAgents?: number;
     concurrency?: number;
@@ -450,11 +467,13 @@ export interface ServeWorkflowActionInput {
    * journal and its snapshot so a host can tie a run back to what it built.
    */
   sourceRef?: { id: string; revision: string };
-  /** `run-script` only: the script source to run. */
+  /** Script to run (`run-script`) or create under taskId (`save-copy`). */
   script?: string;
 }
 
 export interface ServeSessionWorkflowTaskStatus {
+  /** Present when `preview-run`/`save-run` can save this run's script. */
+  captureAvailable?: true;
   sourceRef?: { id: string; revision: string };
   workflowCalls?: ServeWorkflowCallTrace[];
   workflowCallsTruncated?: boolean;

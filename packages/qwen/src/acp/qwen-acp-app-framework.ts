@@ -67,7 +67,10 @@ export class QwenAcpAppFramework extends AcpAppFramework {
   }
 
   protected override createModelTransports(): readonly ModelTransport[] {
-    return withQwenModelTransports(super.createModelTransports());
+    return withQwenModelTransports(
+      super.createModelTransports(),
+      this.settingsService,
+    );
   }
 
   protected override createModelProviders(): readonly ModelProvider[] {

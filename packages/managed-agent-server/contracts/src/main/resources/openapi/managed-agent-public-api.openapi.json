@@ -20774,6 +20774,20 @@
             "type": "array",
             "items": { "$ref": "#/components/schemas/WebShellSessionPr" },
             "description": "GitHub pull requests bound to the Session, projected from durable Session records."
+          },
+          "queuedMessageCount": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Prompts admitted but not yet started for this Session. Absent when zero or when the Session is not ACTIVE."
+          },
+          "hasRunningBackgroundTasks": {
+            "type": "boolean",
+            "description": "True while a background shell, monitor, child agent or workflow record is in any non-terminal task state (not completed, failed, cancelled or recovery_blocked). Absent when false or when the Session is not ACTIVE."
+          },
+          "childSessionCount": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Visible public child Sessions this actor may open. Absent when zero."
           }
         }
       },
@@ -22236,8 +22250,23 @@
             "description": "recovery_blocked with hosted_harness_recovery_blocked means the Harness stopped without a safely settled Turn. The input remains active internally. Every recheck asks the Harness that holds the Session, or a new one if there is none, for new evidence. The Harness may then continue or settle the Turn. Policy changes and lifecycle close wait for settlement; explicit cancellation remains available."
           },
           "submittedAt": { "type": "integer", "format": "int64" },
-          "completedAt": { "type": ["integer", "null"], "format": "int64" },
-          "errorCode": { "type": ["string", "null"] },
+          "completedAt": {
+            "type": ["integer", "null"],
+            "format": "int64"
+          },
+          "errorCode": {
+            "type": ["string", "null"]
+          },
+          "retryCount": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "description": "Consecutive failed attempts of an active, not recovery-blocked, not action-parked Turn. This is consecutive_failures, not the cumulative retry_count pacing counter reported by the status resource."
+          },
+          "retryAfter": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "Epoch milliseconds of the next retry while the Turn backs off. Absent once that moment has passed; the retry may already be in flight."
+          },
           "operationId": {
             "type": "string",
             "minLength": 1,

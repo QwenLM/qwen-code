@@ -666,6 +666,26 @@ export function isWebPreviewSnapshotArtifact(
   return artifact.metadata?.['artifactType'] === 'web_preview_snapshot';
 }
 
+export function publishedPreviewUrl(
+  artifact: Pick<
+    DaemonSessionArtifact,
+    'storage' | 'source' | 'toolName' | 'status' | 'kind' | 'url' | 'metadata'
+  >,
+): string | undefined {
+  if (
+    artifact.storage === 'published' &&
+    artifact.source === 'tool' &&
+    artifact.toolName?.toLowerCase() === 'artifact' &&
+    artifact.status === 'available' &&
+    (artifact.kind === 'html' || artifact.kind === 'link') &&
+    !isWebPreviewSnapshotArtifact(artifact) &&
+    artifact.url
+  ) {
+    return artifact.url;
+  }
+  return undefined;
+}
+
 export function isCodeReviewArtifact(
   artifact: Pick<DaemonSessionArtifact, 'metadata'>,
 ): boolean {
@@ -1000,4 +1020,20 @@ export function getArtifactPanelTabStops(
       ? element.checkVisibility({ checkVisibilityCSS: true })
       : true,
   );
+}
+
+export function mergePersistedArtifactPanelTabs<T extends { id: string }>(
+  tabs: readonly T[],
+  retainedTabs: readonly T[],
+  previousOrder: readonly T[] = retainedTabs,
+): T[] {
+  const byId = new Map(retainedTabs.map((tab) => [tab.id, tab]));
+  for (const tab of tabs) byId.set(tab.id, tab);
+  const merged = previousOrder.flatMap((tab) => {
+    const current = byId.get(tab.id);
+    if (!current) return [];
+    byId.delete(tab.id);
+    return [current];
+  });
+  return [...merged, ...byId.values()];
 }
