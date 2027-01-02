@@ -190,7 +190,7 @@ export function formatContractLayoutError(result) {
   }
   if (result.deltaBytes === 0) {
     lines.push(
-      '  byte counts match, so the difference is ordering (JSON integer-like keys enumerate first) or inner whitespace.',
+      '  byte counts match, so the difference is ordering (JSON integer-like keys enumerate first), a number literal (1e2 renders as 100), or inner whitespace.',
     );
   }
   lines.push(

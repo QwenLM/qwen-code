@@ -96,42 +96,53 @@ test('formatCompactOpenApiJson folds <=80-column objects/arrays and keeps >80-co
 
 test('array containers obey the same inlining budget as objects', () => {
   const items = (n) => Array.from({ length: n }, () => 'x');
-  const inlineLength = (n) =>
-    2 +
-    '"items": '.length +
+  const inline = (n) =>
     `[${items(n)
       .map((v) => `"${v}"`)
-      .join(', ')}]`.length +
-    1;
+      .join(', ')}]`;
+  const lineWidth = (n) => 2 + '"items": '.length + inline(n).length + 1;
 
-  let fits = 0;
-  for (let n = 1; n < 80; n += 1) {
-    if (inlineLength(n) <= 80) fits = n;
-  }
-  assert.ok(fits > 0, 'expected an array that fits 80 columns inline');
-  assert.ok(inlineLength(fits + 1) > 80, 'the next size must overflow');
+  // 5n + 12: thirteen one-character items are exactly 77 columns wide with the
+  // comma, so a `<` instead of `<=` in the budget check expands this line.
+  const exact = 13;
+  assert.equal(lineWidth(exact), 77);
 
   const rendered = formatCompactOpenApiJson(
-    { items: items(fits), overflows: items(fits + 1) },
-    { printWidth: 80, tabWidth: 2 },
+    { items: items(exact), overflows: items(exact + 1) },
+    { printWidth: 77, tabWidth: 2 },
   );
   const lines = rendered.trimEnd().split('\n');
 
   const fitsLine = lines.find((line) => line.includes('"items":'));
-  assert.equal(fitsLine.length, inlineLength(fits));
+  assert.equal(
+    fitsLine.length,
+    77,
+    'a container exactly at the budget inlines',
+  );
+  assert.ok(lines.includes('  "overflows": ['), 'one item more expands');
 
-  assert.ok(lines.includes('  "overflows": ['));
   for (const line of lines) {
+    assert.ok(line.length <= 77, `line exceeds 77 columns: ${line}`);
+  }
+
+  const at80 = formatCompactOpenApiJson(
+    { items: items(30), overflows: items(40) },
+    { printWidth: 80, tabWidth: 2 },
+  );
+  assert.ok(at80.includes('  "overflows": ['));
+  for (const line of at80.trimEnd().split('\n')) {
     assert.ok(line.length <= 80, `line exceeds 80 columns: ${line}`);
   }
 });
 
 test('canonical form renumbers integer-like keys, not only layout', () => {
+  // "90" precedes "10000" numerically but follows it lexicographically, so a
+  // lexicographic sort does not produce this output.
   const rendered = formatCompactOpenApiJson(
-    JSON.parse('{"r":{"500":1,"200":2}}'),
+    JSON.parse('{"r":{"10000":1,"90":2}}'),
     { printWidth: 80, tabWidth: 2 },
   );
-  assert.match(rendered, /"200": 2, "500": 1/);
+  assert.match(rendered, /"90": 2, "10000": 1/);
 });
 
 test('repository OpenAPI contract passes 80-column layout guard with 0-byte diff', () => {
