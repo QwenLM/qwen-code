@@ -8,7 +8,7 @@
 
 ## 设计
 
-- 新增 `sidebar-core/SidebarActionMenu`，提供 `SidebarActionMenuContent`（统一 `w-auto min-w-48 max-w-80` 宽度与 portal `z-index` 样式）和 `SidebarActionMenuItems`，与 `sidebar-core/SidebarActionSheet` 复用同一套后端无关的 `SidebarSheetAction` 数据模型。
+- 新增 `sidebar-core/SidebarActionMenu`，提供 `SidebarActionMenuContent`（统一 `w-auto min-w-32 max-w-80` 宽度，与改造前本地菜单的 8rem 最小宽度一致，以及 portal `z-index` 样式）和 `SidebarActionMenuItems`，与 `sidebar-core/SidebarActionSheet` 复用同一套后端无关的 `SidebarSheetAction` 数据模型。
 - 为 `SidebarSheetAction` 补充可选字段 `description`、`hasSubmenu`、`subActionGroups`、`dataAttributes` 与 `onSelectAnchor`，使桌面子菜单与触屏子页（如本地 PR 操作、托管导出格式）从同一份动作定义渲染，同时严格保持 `sidebar-core` 零 daemon / 零 Managed 后端依赖。
 - `components/sidebar/SessionMenu` 与 `components/sidebar/SessionActionMenuItems` 收敛为 `SidebarActionMenuContent` / `SidebarActionMenuItems` 的薄适配器，保留行锚定、分组颜色圆点、禁用原因无障碍属性（`aria-hidden="true"`）及既有项顺序。
 - `components/managed/ManagedSessionActions` 合并桌面与触屏为同一份分组动作模型：补齐 16px Lucide 图标、桌面与触屏统一的 `delete` 危险标红、将 HTML / Markdown 导出收拢为紧凑的「导出对话记录」子菜单/子页，并将进行中或失败的生命周期状态改为独立样式化状态头，替代原先混在菜单中的纯文本禁用项。保持既有键盘相邻顺序（`Hooks` 后紧接 `Git`）与 Shadow DOM 焦点交接不变。

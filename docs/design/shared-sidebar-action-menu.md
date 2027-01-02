@@ -8,7 +8,7 @@ Local and Managed (including remote Personal Worker) session menus previously di
 
 ## Design
 
-- `sidebar-core/SidebarActionMenu` provides `SidebarActionMenuContent` (shared `w-auto min-w-48 max-w-80` width and portal `z-index` style) and `SidebarActionMenuItems`, consuming the backend-agnostic `SidebarSheetAction` model shared with `sidebar-core/SidebarActionSheet`.
+- `sidebar-core/SidebarActionMenu` provides `SidebarActionMenuContent` (shared `w-auto min-w-32 max-w-80` width, matching the 8rem minimum the local menu used before this change, and portal `z-index` style) and `SidebarActionMenuItems`, consuming the backend-agnostic `SidebarSheetAction` model shared with `sidebar-core/SidebarActionSheet`.
 - `SidebarSheetAction` gains optional `description`, `hasSubmenu`, `subActionGroups`, `dataAttributes`, and `onSelectAnchor` fields so desktop dropdowns and touch sheets render nested groups (such as PR actions and Managed Export formats) from one action definition without daemon or Managed imports in `sidebar-core`.
 - `components/sidebar/SessionMenu` and `components/sidebar/SessionActionMenuItems` become thin adapters over `SidebarActionMenuContent` and `SidebarActionMenuItems`, preserving row anchoring, daemon group color dots, disabled-reason accessibility (`aria-hidden="true"`), and existing action ordering.
 - `components/managed/ManagedSessionActions` builds one grouped action model with 16px Lucide icons, destructive styling for `delete` on both desktop and touch, a compact `Export` submenu/subpage for HTML and Markdown options, and a styled status header for in-progress or failed lifecycle operations instead of a plain disabled menu item. Existing keyboard adjacency (`Hooks` followed by `Git`) and Shadow DOM focus handoff stay intact.

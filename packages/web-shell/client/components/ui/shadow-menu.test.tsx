@@ -13,11 +13,7 @@ import {
 } from '../../sidebar-core/SidebarActionMenu';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { DropdownMenu, DropdownMenuTrigger } from '../ui/dropdown-menu';
-import {
-  focusFirstShadowMenuItem,
-  focusFirstSubmenuItem,
-  handleShadowMenuKeyDown,
-} from './shadow-menu';
+import { focusFirstSubmenuItem } from './shadow-menu';
 
 afterEach(cleanup);
 
@@ -34,10 +30,7 @@ function renderShadowMenu() {
     <WebShellPortalRootContext.Provider value={mount}>
       <DropdownMenu defaultOpen>
         <DropdownMenuTrigger>open</DropdownMenuTrigger>
-        <SidebarActionMenuContent
-          onFocus={focusFirstShadowMenuItem}
-          onKeyDownCapture={handleShadowMenuKeyDown}
-        >
+        <SidebarActionMenuContent>
           <SidebarActionMenuItems
             actionGroups={[
               [
@@ -66,10 +59,6 @@ function renderShadowMenu() {
                 },
               ],
             ]}
-            subContentProps={{
-              onFocus: focusFirstShadowMenuItem,
-              onKeyDownCapture: handleShadowMenuKeyDown,
-            }}
           />
         </SidebarActionMenuContent>
       </DropdownMenu>

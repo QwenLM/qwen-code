@@ -24,7 +24,11 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from '../components/ui/dropdown-menu';
-import { focusFirstSubmenuItem } from '../components/ui/shadow-menu';
+import {
+  focusFirstShadowMenuItem,
+  focusFirstSubmenuItem,
+  handleShadowMenuKeyDown,
+} from '../components/ui/shadow-menu';
 import { cn } from '../lib/utils';
 import type { SidebarSheetAction } from './SidebarActionSheet';
 
@@ -119,6 +123,8 @@ export function SidebarActionMenuContent({
   align = 'end',
   className,
   style,
+  onFocus,
+  onKeyDownCapture,
   ...props
 }: ComponentProps<typeof DropdownMenuContent>) {
   return (
@@ -127,6 +133,9 @@ export function SidebarActionMenuContent({
       align={align}
       className={cn(SIDEBAR_ACTION_MENU_CONTENT_CLASS, className)}
       style={{ ...SIDEBAR_ACTION_MENU_PORTAL_STYLE, ...style }}
+      // Shadow hosts need these; they are no-ops in the light DOM.
+      onFocus={onFocus ?? focusFirstShadowMenuItem}
+      onKeyDownCapture={onKeyDownCapture ?? handleShadowMenuKeyDown}
     />
   );
 }
@@ -154,7 +163,14 @@ function SidebarActionSubContent({
   subContentProps?: ComponentProps<typeof DropdownMenuSubContent>;
 }) {
   return (
-    <DropdownMenuSubContent {...subContentProps} {...props}>
+    <DropdownMenuSubContent
+      {...subContentProps}
+      {...props}
+      onFocus={subContentProps?.onFocus ?? focusFirstShadowMenuItem}
+      onKeyDownCapture={
+        subContentProps?.onKeyDownCapture ?? handleShadowMenuKeyDown
+      }
+    >
       <SubmenuFocusProbe />
       {children}
     </DropdownMenuSubContent>

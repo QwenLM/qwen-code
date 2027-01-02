@@ -481,6 +481,41 @@ describe('Managed session actions sidebar trigger', () => {
     expect(onExport).toHaveBeenCalledWith(session.sessionId, 'html');
   });
 
+  it('does not duplicate the session details entry inside the touch sheet', async () => {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedSheetContext.Provider value={true}>
+              <ManagedSessionActions
+                session={session}
+                sidebar
+                lifecycle={false}
+                onDetails={vi.fn()}
+                onHooks={vi.fn()}
+                onAction={onAction}
+                onConfirm={onConfirm}
+              />
+            </ManagedSheetContext.Provider>
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    await act(async () => container.querySelector('button')!.click());
+    const sheet = portal.querySelector(
+      '[data-web-shell-session-action-sheet]',
+    )!;
+    // Top-level sheet actions are plain buttons, not menu items.
+    const labels = [
+      ...sheet.querySelectorAll<HTMLElement>('[data-web-shell-action-id]'),
+    ].map((el) => el.textContent);
+    expect(labels.length).toBeGreaterThan(0);
+    expect(labels.some((label) => label?.includes('Hooks'))).toBe(true);
+    expect(labels.some((label) => label?.includes('Session details'))).toBe(
+      false,
+    );
+  });
+
   it('shows the failed lifecycle status header inside the touch action sheet', async () => {
     await act(async () =>
       root.render(

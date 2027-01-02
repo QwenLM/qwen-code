@@ -541,7 +541,10 @@ export function ManagedSessionActions({
     ) : undefined;
 
   if (sheet) {
+    // The sheet already embeds the session details panel, so the desktop
+    // details row would be a duplicate entry there.
     const sheetGroups = menuGroups
+      .filter((group) => group.key !== 'details')
       .map((group) => group.items)
       .filter((group) => group.length > 0);
     const statusLabel = formatManagedSessionStatusLabel(session, t);
@@ -590,6 +593,7 @@ export function ManagedSessionActions({
       >
         <SidebarActionMenuItems
           actionGroups={menuGroups}
+          disabledReasonFallback={t('sidebar.actionBusy')}
           subContentStyle={{
             zIndex: 'calc(var(--web-shell-dialog-backdrop-z-index, 50) - 1)',
           }}
