@@ -34,6 +34,8 @@ vi.mock('./index.js', () => ({
       'es-es': 'Spanish',
       ar: 'Arabic',
       'ar-sa': 'Arabic',
+      sv: 'Swedish',
+      'sv-se': 'Swedish',
     };
     return map[locale.toLowerCase()] || 'English';
   }),
@@ -143,6 +145,11 @@ describe('languageUtils', () => {
     it('should convert "ar" and "ar-SA" to "Arabic"', () => {
       expect(normalizeOutputLanguage('ar')).toBe('Arabic');
       expect(normalizeOutputLanguage('ar-SA')).toBe('Arabic');
+    });
+
+    it('should convert "sv" and "sv-SE" to "Swedish"', () => {
+      expect(normalizeOutputLanguage('sv')).toBe('Swedish');
+      expect(normalizeOutputLanguage('sv-SE')).toBe('Swedish');
     });
 
     it('should be case insensitive for locale codes', () => {
