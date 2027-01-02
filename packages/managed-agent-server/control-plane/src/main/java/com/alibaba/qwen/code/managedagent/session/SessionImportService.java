@@ -615,6 +615,7 @@ public class SessionImportService {
         String digest;
         String compiledApprovalMode;
         String toolProfile;
+        boolean compiledMcp = false;
         String normalizedRevision = StringUtils.isBlank(requestedRevision) ? null : requestedRevision.trim();
         if ("qwen-code".equals(agentId)) {
             if (normalizedRevision != null && !normalizedRevision.equals(settings.getAgentRevision())) {
@@ -643,6 +644,7 @@ public class SessionImportService {
             digest = def.digest();
             compiledApprovalMode = compiled.approvalMode();
             toolProfile = compiled.toolProfile();
+            compiledMcp = !compiled.mcpServers().isEmpty();
         }
 
         boolean externalWorkspace = resolvedBinding != null && workspaces.isExternal(resolvedBinding.binding());
@@ -656,6 +658,17 @@ public class SessionImportService {
             } else if (WorkspaceToolProfiles.isExternal(toolProfile)) {
                 throw new ManagedAgentException(409, "workspace_execution_unavailable",
                         "External workspace tool profile requires an external workspace.");
+            }
+        }
+        if (sshWorkspace) {
+            if (!WorkspaceToolProfiles.FILES.equals(toolProfile)
+                    && !WorkspaceToolProfiles.isPublicShell(toolProfile)) {
+                throw new ManagedAgentException(409, "workspace_execution_unavailable",
+                        "Workspace execution is unavailable for this SSH workspace.");
+            }
+            if (compiledMcp) {
+                throw new ManagedAgentException(409, "workspace_execution_unavailable",
+                        "MCP servers are unavailable for this SSH workspace.");
             }
         }
 

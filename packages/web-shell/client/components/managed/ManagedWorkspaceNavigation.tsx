@@ -863,6 +863,7 @@ export function ManagedWorkspaceNavigation({
                   )}
                   meta={workerMeta}
                   label={label}
+                  onSelectWorkspace={onSelectWorkspace}
                 />
               ) : undefined
             }

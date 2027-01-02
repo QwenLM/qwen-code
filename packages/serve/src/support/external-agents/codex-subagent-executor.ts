@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { executionLaunch } from '@qwen-code/qwen-code-core/utils/execution-launcher.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -71,17 +72,17 @@ async function runCodex(
   delete env['CODEX_THREAD_ID'];
   delete env['CLAUDECODE'];
   delete env['NODE_OPTIONS'];
-  const child = spawn(
+  const launch = executionLaunch(
     params.spec.command,
     params.spec.args ?? ['app-server', '--stdio'],
-    {
-      cwd: params.runtimeContext.getTargetDir(),
-      env,
-      stdio: 'pipe',
-      detached: process.platform !== 'win32',
-      windowsHide: true,
-    },
   );
+  const child = spawn(launch.command, launch.args, {
+    cwd: params.runtimeContext.getTargetDir(),
+    env,
+    stdio: 'pipe',
+    detached: process.platform !== 'win32',
+    windowsHide: true,
+  });
   const tracked = new ProcessRegistry().reserve().attach(child, {
     ownsProcessTree: true,
   });

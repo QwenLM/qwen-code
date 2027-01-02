@@ -224,6 +224,30 @@ it('sets recurring team and member budgets and removes a member budget', async (
   );
 });
 
+it('preserves partial month text while editing before committing a complete month', async () => {
+  vi.stubGlobal(
+    'fetch',
+    request.mockImplementation(async (url) =>
+      Response.json(
+        url === '/team/usage?month=2020-05'
+          ? { month: '2020-05', rows: [], budgets: [] }
+          : usage,
+      ),
+    ),
+  );
+  render(panel());
+  await screen.findByText('Model: local · Workspace: ws');
+  const input = screen.getByLabelText('Month (UTC)');
+  for (const value of ['2', '20', '202', '2020', '2020-', '2020-0']) {
+    fireEvent.change(input, { target: { value } });
+    expect(input).toHaveProperty('value', value);
+  }
+  fireEvent.change(input, { target: { value: '2020-05' } });
+  expect(input).toHaveProperty('value', '2020-05');
+  await screen.findByText('No requests this month.');
+  expect(request.mock.calls.at(-1)?.[0]).toBe('/team/usage?month=2020-05');
+});
+
 it('refreshes the selected month manually and on events, ignoring stale responses', async () => {
   let resolvePending!: (response: Response) => void;
   const pending = new Promise<Response>((resolve) => {

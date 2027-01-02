@@ -77,6 +77,7 @@ describe('ACP Session exec shellReadKey provenance', () => {
         toolLocations: vi.fn().mockReturnValue([]),
         execute: vi.fn().mockImplementation(async (signal: AbortSignal) => {
           let nestedKey: string | undefined;
+          let nestedDurationMs: number | undefined;
           let nestedCallId = '';
           await getToolCallRuntime()!.dispatch(
             ToolNames.SHELL,
@@ -88,6 +89,8 @@ describe('ACP Session exec shellReadKey provenance', () => {
               );
               nestedCallId = response.callId;
               nestedKey = part && getToolOutputProvenance(part)?.shellReadKey;
+              nestedDurationMs =
+                part && getToolOutputProvenance(part)?.shellReadDurationMs;
             },
           );
           return {
@@ -99,6 +102,9 @@ describe('ACP Session exec shellReadKey provenance', () => {
                     [{ callId: nestedCallId, key: nestedKey }],
                     'ready',
                   ),
+                  ...(nestedDurationMs !== undefined
+                    ? { shellReadDurationMs: nestedDurationMs }
+                    : {}),
                 }
               : {}),
           };
@@ -124,6 +130,7 @@ describe('ACP Session exec shellReadKey provenance', () => {
       toolName: ToolNames.EXEC,
       truncated: false,
       shellReadKey: expect.any(String),
+      shellReadDurationMs: expect.any(Number),
     });
 
     setupExecAndShell('cat fixture.txt >> log');
@@ -134,6 +141,9 @@ describe('ACP Session exec shellReadKey provenance', () => {
     );
     expect(
       getToolOutputProvenance(writeResult.parts[0]!)?.shellReadKey,
+    ).toBeUndefined();
+    expect(
+      getToolOutputProvenance(writeResult.parts[0]!)?.shellReadDurationMs,
     ).toBeUndefined();
 
     setupExecAndShell('cat fixture.txt');
@@ -173,6 +183,9 @@ describe('ACP Session exec shellReadKey provenance', () => {
     );
     expect(
       getToolOutputProvenance(replacedResult.parts[0]!)?.shellReadKey,
+    ).toBeUndefined();
+    expect(
+      getToolOutputProvenance(replacedResult.parts[0]!)?.shellReadDurationMs,
     ).toBeUndefined();
   });
 });

@@ -60,6 +60,10 @@ function UsagePanel({ token, admin, onUnauthorized }: Props) {
   const currentMonth = new Date().toISOString().slice(0, 7);
   const [selectedMonth, setMonth] = useState<string>();
   const month = selectedMonth ?? currentMonth;
+  const [monthDraft, setMonthDraft] = useState(month);
+  useEffect(() => {
+    setMonthDraft(month);
+  }, [month, currentMonth]);
   const [revision, setRevision] = useState(0);
   const [data, setData] = useState<Usage & { users: User[] }>();
   const [loading, setLoading] = useState(true);
@@ -203,6 +207,12 @@ function UsagePanel({ token, admin, onUnauthorized }: Props) {
   }
 
   const title = admin ? copy.teamHeading : copy.myHeading;
+  const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(monthDraft);
+  function commitMonth() {
+    if (validMonth)
+      setMonth(monthDraft === currentMonth ? undefined : monthDraft);
+    else setMonthDraft(month);
+  }
   const missingTarget = !!target && !names.has(target);
   const valid =
     /^\d+$/.test(draft) &&
@@ -218,13 +228,22 @@ function UsagePanel({ token, admin, onUnauthorized }: Props) {
         <label className="flex min-w-0 items-center gap-2">
           <span className="shrink-0 whitespace-nowrap">UTC</span>
           <Input
-            type="month"
+            type="text"
+            autoComplete="off"
             aria-label={copy.monthLabel}
-            value={month}
+            value={monthDraft}
             onChange={(e) => {
               const value = e.target.value;
+              setMonthDraft(value);
               if (/^\d{4}-(0[1-9]|1[0-2])$/.test(value))
                 setMonth(value === currentMonth ? undefined : value);
+            }}
+            onBlur={commitMonth}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commitMonth();
+              }
             }}
           />
         </label>

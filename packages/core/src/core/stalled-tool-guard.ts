@@ -214,11 +214,22 @@ export class StalledToolGuard {
   resumeAfterCompaction(): void {
     // Discount the summary latency, but still allow a paced poll after it.
     if (!this.lastShellRead) return;
-    const now = Date.now();
-    if (this.previousShellRead) {
-      this.previousShellRead.at += now - this.lastShellRead.at;
+    this.discountShellReadActiveTime(Date.now() - this.lastShellRead.at);
+  }
+
+  discountShellReadActiveTime(elapsedMs: number): void {
+    if (!this.lastShellRead || !Number.isFinite(elapsedMs) || elapsedMs <= 0) {
+      return;
     }
-    this.lastShellRead.at = now;
+    const shift = Math.min(
+      elapsedMs,
+      Math.max(0, Date.now() - this.lastShellRead.at),
+    );
+    if (shift <= 0) return;
+    if (this.previousShellRead) {
+      this.previousShellRead.at += shift;
+    }
+    this.lastShellRead.at += shift;
   }
 
   private resetProgress(): void {
@@ -337,7 +348,12 @@ export class StalledToolGuard {
         return;
       }
       if (shellRead?.shellReadKey && shellRead.truncated === false) {
-        return this.observeShellRead(shellRead.shellReadKey, now, pending);
+        return this.observeShellRead(
+          shellRead.shellReadKey,
+          now,
+          pending,
+          shellRead.shellReadDurationMs,
+        );
       }
       if (!output) {
         this.reset();
@@ -484,10 +500,22 @@ export class StalledToolGuard {
     return;
   }
 
-  private observeShellRead(key: string, now: number, pending: Content) {
+  private observeShellRead(
+    key: string,
+    now: number,
+    pending: Content,
+    durationMs = 0,
+  ) {
     const commandKey = shellReadCommandKey(key);
     const last = this.lastShellRead;
     const previous = this.previousShellRead;
+    if (last !== undefined && Number.isFinite(durationMs) && durationMs > 0) {
+      const shift = Math.min(durationMs, Math.max(0, now - last.at));
+      if (shift > 0) {
+        if (previous) previous.at += shift;
+        last.at += shift;
+      }
+    }
     const paced = last !== undefined && now - last.at >= POLL_INTERVAL_MS;
     const sameCommand = !paced && last?.commandKey === commandKey;
     // A single repeated command has no second slot. Switching from an

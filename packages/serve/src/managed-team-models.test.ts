@@ -264,6 +264,7 @@ it('requires a grant, routes to the selected model and persists advisory usage w
   await update(admin, ['two'], ['one', 'two']).expect(409, {
     error: 'conflict',
   });
+  await update(admin, ['two'], ['two']).expect(409, { error: 'conflict' });
   await chat(alice, 'two').expect(403, {
     error: 'model_not_allowed',
     models: [{ id: 'one', model: 'one' }],
@@ -287,11 +288,12 @@ it('requires a grant, routes to the selected model and persists advisory usage w
   const assigns = records.filter(
     ({ operation }) => operation === 'models.assign',
   );
-  expect(assigns).toHaveLength(4);
+  expect(assigns).toHaveLength(5);
   expect(assigns.find(({ status }) => status === 403)).toMatchObject({
     outcome: 'rejected',
     actorId,
   });
+  expect(assigns.filter(({ status }) => status === 409)).toHaveLength(2);
   expect(
     assigns.filter(
       ({ outcome, targetActorId }) =>
