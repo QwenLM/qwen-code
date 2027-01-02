@@ -142,6 +142,7 @@ import {
   resolveManagedSearchTarget,
   useManagedBackgroundPoll,
   syncManagedSessionSummary,
+  useSyncManagedDetailSummary,
   useManagedSidebarBridge,
   type ManagedNavigationSearchScope,
   type ManagedSessionListScope,
@@ -159,6 +160,9 @@ import {
 } from './use-managed-git-dialog';
 import { useManagedSessionHeaderWorkspaceDisplay } from './ManagedSessionWorkspaceBadges';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
+import { ManagedCompactSessionRow } from './ManagedSessionUnreadSlot';
+import { managedSessionListsComplete } from './managed-session-lists-complete';
+import { useManagedSessionDetails } from './ManagedSessionDetailsDialog';
 import { ManagedGitHubPrsDialogs } from './ManagedGitHubPrsDialogs';
 import { useManagedGitHubPrs } from './use-managed-github-prs';
 import {
@@ -788,6 +792,7 @@ function ManagedSessionsContent({
     };
   }, [provider]);
   const [nextCursor, setNextCursor] = useState<string>();
+  const [archivedListsComplete, setArchivedListsComplete] = useState(true);
   const [listLoading, setListLoading] = useState(false);
   const [listLoaded, setListLoaded] = useState(false);
   const [listError, setListError] = useState<ManagedSessionListError>();
@@ -1323,6 +1328,7 @@ function ManagedSessionsContent({
         onGit={workersNav.leave(git.sessionAction(session))}
         onBindPr={workersNav.leave(prs.onBindPr)}
         onRefreshPrs={prs.onRefreshPrs}
+        {...sessionDetails.actionProps(session, sidebar)}
         onExport={
           provider.exportSnapshot
             ? (id, format) => void exportSession(id, format)
@@ -2151,28 +2157,29 @@ function ManagedSessionsContent({
     home,
   ]);
 
-  useEffect(() => {
-    const current = detail.summary;
-    if (
-      !current ||
-      current.sessionId !== sessionId ||
-      (provider.lifecycle &&
-        (current.lifecycleStatus === 'archived') !==
-          (archiveState === 'archived'))
-    )
-      return;
-    setSessions((rows) => syncManagedSessionSummary(rows, current, !searching));
-    setUnfilteredSessions((rows) =>
-      syncManagedSessionSummary(rows, current, true),
-    );
-  }, [
-    detail.summary,
+  const listsComplete =
+    !searchSuppressed &&
+    !listTitleQuery &&
+    managedSessionListsComplete({
+      listLoaded,
+      listLoading,
+      listError,
+      nextCursor,
+      unfilteredTruncated,
+    });
+  useSyncManagedDetailSummary({
+    summary: detail.summary,
+    sessionUnavailable: detail.signals?.session?.final,
+    listsComplete,
     sessionId,
     sessions,
-    provider.lifecycle,
+    lifecycle: Boolean(provider.lifecycle),
     archiveState,
     searching,
-  ]);
+    pages: sidebarPages.current,
+    setSessions,
+    setUnfilteredSessions,
+  });
 
   const attentionPage = useRef(0);
   useManagedBackgroundPoll({
@@ -3148,6 +3155,28 @@ function ManagedSessionsContent({
     artifactLibraryAvailable: grouped ? canOpenLibrary : false,
     sessionTitles: sidebarSessionTitles,
   });
+  const sessionDetails = useManagedSessionDetails({
+    provider,
+    clientId,
+    sessions: unfilteredSessions,
+    searchSessions: sessions,
+    archivedSessions: archivedSummaries,
+    listsComplete: listsComplete && archivedListsComplete,
+    isSessionListed: (id) => sidebarPages.current.has(id),
+    openSummary: summary,
+    // A child session opened from the task panel is on screen with its root
+    // still selected, so the completion marker must treat the child as read.
+    activeSessionId:
+      navigationActive && !workersNav.open
+        ? childView && childView.root === sessionId
+          ? childView.child
+          : sessionId
+        : undefined,
+    workspaceLabels: workspaceLabelMap,
+    sessionsNavRef,
+    getPrActions: githubPrs.sessionActions,
+    wrapOpenDetails: workersNav.leave,
+  });
   const recordWorkspaces = useCallback(
     (items: ManagedAgentWorkspace[], canCreateWorkspace: boolean) => {
       setGitWorkspaces(items);
@@ -3403,6 +3432,8 @@ function ManagedSessionsContent({
           gitWorkspace={git.gitWorkspace}
           onOpenGitHubPrs={workersNav.leave(githubPrs.openWorkspace)}
           onInvalidatePrPreview={githubPrs.invalidatePreview}
+          completedUnreadIds={sessionDetails.unread}
+          getRefreshPrsAction={sessionDetails.getRefreshPrsAction}
         />
       ) : (
         (gateway ? unfilteredSessions : sessions)
@@ -3416,12 +3447,17 @@ function ManagedSessionsContent({
               summary?.sessionId === session.sessionId
                 ? withManagedListAttention(summary, session)
                 : session;
+            const rowActive =
+              navigationActive && sessionId === session.sessionId;
+            const unread = sessionDetails.unread.has(session.sessionId);
             if (home || gateway) {
               return (
                 <ManagedSessionNavigationRow
                   key={session.sessionId}
                   session={current}
-                  active={navigationActive && sessionId === session.sessionId}
+                  active={rowActive}
+                  completedUnread={unread}
+                  onRefreshPrs={sessionDetails.getRefreshPrsAction(current)}
                   onSelect={() =>
                     openSession(
                       session.sessionId,
@@ -3433,44 +3469,22 @@ function ManagedSessionsContent({
               );
             }
             return (
-              <div
+              <ManagedCompactSessionRow
                 key={session.sessionId}
-                className="flex min-w-0 items-center"
-              >
-                <Button
-                  variant={
-                    navigationActive && sessionId === session.sessionId
-                      ? 'secondary'
-                      : 'ghost'
-                  }
-                  className="h-auto min-w-0 flex-1 shrink justify-start py-2 text-start"
-                  aria-current={
-                    navigationActive && sessionId === session.sessionId
-                      ? 'page'
-                      : undefined
-                  }
-                  onClick={() =>
-                    openSession(
-                      session.sessionId,
-                      session.workspace?.workspaceId,
-                    )
-                  }
-                >
-                  <span className="min-w-0">
-                    <span className="block truncate">
-                      {current.title || session.sessionId}
-                    </span>
-                    <span className="block text-xs text-muted-foreground">
-                      {managedSessionStateLabel(
-                        current,
-                        lifecycle.states[current.sessionId],
-                        t,
-                      )}
-                    </span>
-                  </span>
-                </Button>
-                {sessionActions(current)}
-              </div>
+                sessionId={session.sessionId}
+                title={current.title || session.sessionId}
+                stateLabel={managedSessionStateLabel(
+                  current,
+                  lifecycle.states[current.sessionId],
+                  t,
+                )}
+                active={rowActive}
+                unread={unread}
+                onSelect={() =>
+                  openSession(session.sessionId, session.workspace?.workspaceId)
+                }
+                actions={sessionActions(current, true)}
+              />
             );
           })
       )}
@@ -3704,6 +3718,7 @@ function ManagedSessionsContent({
             >
               <ManagedArchivedSessions
                 key={listRevision}
+                navigationRef={sessionDetails.archivedNavRef}
                 provider={provider}
                 clientId={clientId}
                 sessionId={sessionId}
@@ -3712,10 +3727,12 @@ function ManagedSessionsContent({
                 workspaceFilter={sidebarHostFilters?.archivedWorkspaceFilter}
                 workspaceNames={workspaceLabelMap}
                 onSelectSession={openSession}
+                getRefreshPrsAction={sessionDetails.getRefreshPrsAction}
                 renderSessionActions={(session) =>
                   sessionActions(session, true)
                 }
                 onSessionsChange={setArchivedSummaries}
+                onListsCompleteChange={setArchivedListsComplete}
                 onFetchedSessions={recordGitPage}
                 onStatusChange={onArchivedSessionsStatusChange}
               />
@@ -3725,6 +3742,7 @@ function ManagedSessionsContent({
             ? renderArchivedNavigation(archived)
             : createPortal(archived, archivedNavigationTarget);
         })()}
+      {sessionDetails.dialog}
       {confirmation && (
         <ManagedLifecycleConfirmation
           {...confirmation}

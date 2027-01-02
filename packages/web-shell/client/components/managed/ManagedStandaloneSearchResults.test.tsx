@@ -200,6 +200,30 @@ describe('replaceManagedSessionCatalog & syncManagedSessionSummary', () => {
     expect(syncManagedSessionSummary(rows, moved, false)).toEqual([moved]);
   });
 
+  it('keeps a fresher row when the detail read is older', () => {
+    const row = makeSession('a', {
+      updatedAt: 200,
+      queuedMessageCount: 2,
+      childSessionCount: 3,
+    });
+    const olderDetail = makeSession('a', {
+      updatedAt: 100,
+      pendingApproval: true,
+    });
+    const kept = syncManagedSessionSummary([row], olderDetail, false);
+    expect(kept[0]?.queuedMessageCount).toBe(2);
+    expect(kept[0]?.childSessionCount).toBe(3);
+    // Attention still comes from the row that the list owns.
+    expect(kept[0]?.pendingApproval).toBe(row.pendingApproval);
+    const newerDetail = makeSession('a', {
+      updatedAt: 300,
+      queuedMessageCount: 5,
+    });
+    const updated = syncManagedSessionSummary([row], newerDetail, false);
+    expect(updated[0]?.queuedMessageCount).toBe(5);
+    expect(updated[0]?.childSessionCount).toBeUndefined();
+  });
+
   it('updates existing summaries and gates appending on allowAppend', () => {
     const a = makeSession('a', { title: 'Old' });
     const updatedA = makeSession('a', { title: 'Updated' });

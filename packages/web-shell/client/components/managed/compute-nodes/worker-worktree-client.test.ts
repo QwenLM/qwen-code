@@ -13,6 +13,8 @@ import {
   formatWorktreeTargetPathPreview,
   isValidWorktreeBaseRef,
   isValidWorktreeBranchName,
+  withWorktreeTimeout,
+  WORKTREE_REQUEST_TIMEOUT_MS,
 } from './worker-worktree-client';
 import {
   getWorkerWorkspaceMessages,
@@ -21,6 +23,90 @@ import {
 
 describe('worker-worktree-client & gateway worktree API', () => {
   const workspaceId = 'pw_0123456789abcdef';
+  const cleanPreflight = {
+    isLinkedWorktree: true,
+    canonicalRoot: '/srv/git/.qwen-worker-worktrees/repo/feat-new',
+    branch: 'feat/new',
+    canRemove: true,
+    forceOverridable: true,
+    blockers: [],
+    dirtyCount: 0,
+    untrackedCount: 0,
+    unpushedCount: 0,
+    ignoredCount: 0,
+    scanComplete: true,
+    supportsExpectedBranch: true,
+    workspaceUnbound: true,
+  };
+
+  it.each(['', 'HEAD', 'feat/../other'])(
+    'rejects invalid branch confirmation %j before sending a removal',
+    async (expectedBranch) => {
+      const request = vi.fn(async () =>
+        Response.json({ ok: true, worktreeRemoved: true, branchDeleted: true }),
+      );
+      const client = createWorkerGatewayClient({ request });
+      await expect(
+        client.removeWorktree(workspaceId, {
+          deleteBranch: true,
+          expectedBranch,
+          forceDeleteBranch: true,
+        }),
+      ).rejects.toThrow('Invalid worktree branch confirmation');
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { branchDeleted: false },
+    { branchDeleted: false, worktreeRemoved: false },
+    { branchDeleted: true, alreadyRemoved: true },
+  ])('rejects inconsistent removal evidence %j', async (evidence) => {
+    const client = createWorkerGatewayClient({
+      request: async () =>
+        Response.json({ ok: true, workspaceUnbound: true, ...evidence }),
+    });
+    await expect(client.removeWorktree(workspaceId)).rejects.toMatchObject({
+      code: 'invalid_response',
+    });
+  });
+
+  it.each([
+    { dirtyCount: -1 },
+    { untrackedCount: 0.5 },
+    { unpushedCount: Number.MAX_SAFE_INTEGER + 1 },
+    { ignoredCount: '0' },
+  ])(
+    'rejects an otherwise clean preflight with invalid counts %j',
+    async (counts) => {
+      const client = createWorkerGatewayClient({
+        request: async () => Response.json({ ...cleanPreflight, ...counts }),
+      });
+      await expect(
+        client.preflightRemoveWorktree(workspaceId),
+      ).rejects.toMatchObject({
+        code: 'invalid_response',
+      });
+    },
+  );
+
+  it('aborts the request at the deadline even if the transport never settles', async () => {
+    vi.useFakeTimers();
+    try {
+      const onAbort = vi.fn();
+      const pending = withWorktreeTimeout(undefined, (signal) => {
+        signal.addEventListener('abort', onAbort);
+        return new Promise<never>(() => {});
+      });
+      vi.advanceTimersByTime(WORKTREE_REQUEST_TIMEOUT_MS - 1);
+      expect(onAbort).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(onAbort).toHaveBeenCalledTimes(1);
+      await expect(pending).rejects.toMatchObject({ name: 'TimeoutError' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it.each([undefined, true])(
     'prioritizes absence over old disk flags (%s)',
@@ -82,21 +168,7 @@ describe('worker-worktree-client & gateway worktree API', () => {
         baseCommit: 'a'.repeat(40),
         sourceWorkspaceId: workspaceId,
       },
-      {
-        isLinkedWorktree: true,
-        canonicalRoot: '/srv/git/.qwen-worker-worktrees/repo/feat-new',
-        branch: 'feat/new',
-        canRemove: true,
-        forceOverridable: true,
-        blockers: [],
-        dirtyCount: 0,
-        untrackedCount: 0,
-        unpushedCount: 0,
-        ignoredCount: 0,
-        scanComplete: true,
-        supportsExpectedBranch: true,
-        workspaceUnbound: true,
-      },
+      cleanPreflight,
       {
         ok: true,
         worktreeRemoved: true,
