@@ -3,7 +3,6 @@ package com.alibaba.qwen.code.runtimebroker.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcJournalPacks;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
-import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.RuntimeAdmission;
@@ -92,8 +91,7 @@ public final class JdbcRuntimeBindingRepository
 
     public JdbcRuntimeBindingRepository(DataSource dataSource, SecretProtector secretProtector, JdbcJournalPacks journalPacks,
             Supplier<String> idSupplier) {
-        this(dataSource, secretProtector, journalPacks, idSupplier,
-                ManagedAgentSettings.LOCAL_OPERATOR_ACTOR_ID);
+        this(dataSource, secretProtector, journalPacks, idSupplier, com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.LOCAL_OPERATOR_ACTOR_ID);
     }
 
     public JdbcRuntimeBindingRepository(DataSource dataSource, SecretProtector secretProtector,
