@@ -938,6 +938,16 @@ describe.skipIf(process.platform === 'win32')(
           "SQLSyntaxErrorException: Unknown database 'qwen_managed_agent'\n",
         ],
         [
+          // MySQL 8.4 omits the performance_schema prefix from the denial.
+          'mysql-catalog-invalid',
+          "FlywaySqlException: Unable to determine value for 'foreign_key_checks' variable\nSQLSyntaxErrorException: SELECT command denied to user 'qwen_managed'@'localhost' for table 'user_variables_by_thread'\n",
+        ],
+        [
+          // A denial on a table the guidance does not grant is not a catalog problem.
+          'flyway-migration-failed',
+          "FlywaySqlException: Migration V2__add_note.sql failed\nSQLSyntaxErrorException: SELECT command denied to user 'app'@'localhost' for table 'ma_session'\n",
+        ],
+        [
           'mysql-connection-failed',
           'com.mysql.cj.jdbc.exceptions.CommunicationsException: Communications link failure\n',
         ],
@@ -966,6 +976,16 @@ describe.skipIf(process.platform === 'win32')(
         expect(diagnosis?.formattedMessage).not.toContain('database/managed');
         if (expectedKind === 'mysql-auth-failed') {
           expect(diagnosis?.excerpt).toContain('[REDACTED]');
+        }
+        if (expectedKind === 'mysql-catalog-invalid') {
+          expect(diagnosis?.recoverySteps.join('\n')).toContain(
+            'SELECT on performance_schema.user_variables_by_thread',
+          );
+          expect(
+            diagnosis?.recoverySteps
+              .join('\n')
+              .includes('Create the target application database'),
+          ).toBe(!logLine.includes('SELECT command denied'));
         }
       }
 

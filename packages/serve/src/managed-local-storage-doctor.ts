@@ -214,6 +214,7 @@ const FAILURE_PATTERNS: FailurePattern[] = [
       /Unknown database\s+'[^']+'/i,
       /Managed schema requires a dedicated application catalog/i,
       /SELECT command denied.*performance_schema/i,
+      /SELECT command denied.*user_variables_by_thread/i,
       /CREATE command denied to user/i,
     ],
   },
@@ -1684,6 +1685,7 @@ function redactExactSecrets(text: string, secrets?: readonly string[]): string {
 function buildMySqlRecoverySteps(
   kind: ManagedLocalFailureKind,
   databaseTarget?: string,
+  matchedText = '',
 ): string[] {
   const target = databaseTarget ? ` (${databaseTarget})` : '';
   if (kind === 'mysql-connection-failed') {
@@ -1699,8 +1701,13 @@ function buildMySqlRecoverySteps(
     ];
   }
   if (kind === 'mysql-catalog-invalid') {
+    // A SELECT denial is a missing grant, not a missing database.
     return [
-      `Create the target application database${target} in MySQL before retrying startup.`,
+      ...(/^SELECT command denied/i.test(matchedText)
+        ? []
+        : [
+            `Create the target application database${target} in MySQL before retrying startup.`,
+          ]),
       'Grant privileges on that database plus SELECT on performance_schema.user_variables_by_thread to your MySQL user, then retry.',
     ];
   }
@@ -1733,9 +1740,10 @@ function buildRecoverySteps(
   backupPath?: string,
   backupManifest?: ManagedLocalBackupManifest,
   meta?: ManagedLocalStorageMeta,
+  matchedText?: string,
 ): string[] {
   if (databaseEngine === 'mysql') {
-    return buildMySqlRecoverySteps(kind, databaseTarget);
+    return buildMySqlRecoverySteps(kind, databaseTarget, matchedText);
   }
   const databasePath = path.join(dataDirectory, 'database');
   const command = team ? 'qwen serve --managed --team' : 'qwen serve --managed';
@@ -1896,6 +1904,7 @@ export async function diagnoseManagedLocalStartupFailure(
     backupPath,
     backupManifest,
     meta,
+    matched.regex.exec(logSlice)?.[0],
   );
   const backupDetail =
     backupPath && backupManifest
