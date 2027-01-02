@@ -382,19 +382,10 @@ class WakeRecoveryScalingTest {
             var recovery = new WakeRecovery(store, harness, mock(JdbcChildResultRelayStore.class), properties, pool, 0);
             recovery.scan();
             assertThat(twoWorkersBlocked.await(5, TimeUnit.SECONDS)).isTrue();
-            // Backpressure: a second scan while saturated (2 running + 2 queued = 4) claims nothing further.
+            assertThat(pool.getQueue()).hasSize(2);
+            // Backpressure: a second scan while saturated (2 running + 2 queued = 4) submits nothing further.
             recovery.scan();
-            Integer stillDueTenantA = jdbc.queryForObject(
-                    "SELECT COUNT(*) FROM ma_session_head WHERE tenant_id = 'tenant-a' AND wake_retry_at <= "
-                            + ManagedSchemaTime.SQL_NOW,
-                    Integer.class);
-            Integer stillDueTenantZ = jdbc.queryForObject(
-                    "SELECT COUNT(*) FROM ma_session_head WHERE tenant_id = 'tenant-z' AND wake_retry_at <= "
-                            + ManagedSchemaTime.SQL_NOW,
-                    Integer.class);
-            // tenant-z claimed BOTH sessions on tick 1 ahead of tenant-a's remaining 6 sessions!
-            assertThat(stillDueTenantZ).isZero();
-            assertThat(stillDueTenantA).isEqualTo(6);
+            assertThat(pool.getQueue()).hasSize(2);
 
             releaseWorkers.countDown();
             assertThat(tenantZDone.await(5, TimeUnit.SECONDS)).isTrue();
@@ -404,7 +395,15 @@ class WakeRecoveryScalingTest {
             releaseWorkers.countDown();
             pool.shutdownNow();
         }
-        assertThat(recovered).contains("tenant-a/s-a-00", "tenant-a/s-a-01", "tenant-z/s-z-00", "tenant-z/s-z-01");
+        assertThat(recovered).hasSize(4).contains(
+                "tenant-a/s-a-00", "tenant-a/s-a-01", "tenant-z/s-z-00", "tenant-z/s-z-01");
+        // tenant-z's queued sessions took both slots on tick 1 ahead of tenant-a's remaining 6.
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_session_head WHERE tenant_id = 'tenant-a' AND wake_retry_at <= "
+                        + ManagedSchemaTime.SQL_NOW, Integer.class)).isEqualTo(6);
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_session_head WHERE tenant_id = 'tenant-z' AND wake_retry_at <= "
+                        + ManagedSchemaTime.SQL_NOW, Integer.class)).isZero();
 
         // Part 2: Head-of-line isolation + single-tenant top-up past threads(2) up to maxInFlight(4):
         // block only s-a-02 on worker 1; worker 2 still completes s-a-03, s-a-04, s-a-05 while s-a-02 waits.
@@ -500,6 +499,100 @@ class WakeRecoveryScalingTest {
     }
 
     @Test
+    void queuedTaskCannotReloadSessionCompletedByPeerPastRetryWindow() throws Exception {
+        DataSource source = initializedSource();
+        JdbcTemplate jdbc = new ManagedSchemaJdbcTemplate(source);
+        long now = dbNow(jdbc);
+        insertSession(jdbc, "tenant", "straggler", "ACTIVE", null);
+        insertHead(jdbc, "tenant", "straggler", "SEALED", null, null, null, true, 1, now - 5_000L, 1L);
+
+        var store = new JdbcWakeRecoveryStore(jdbc);
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.isAvailable()).thenReturn(true);
+        AtomicInteger reloads = new AtomicInteger();
+        doAnswer(inv -> {
+            reloads.incrementAndGet();
+            return null;
+        }).when(harness).recoverForWake(anyString(), anyString());
+        var properties = new ManagedAgentProperties();
+        properties.getSessionStore().setWorkspaceId(WS);
+        properties.getWakeRecovery().setThreads(1);
+        properties.getWakeRecovery().setQueueCapacity(1);
+        properties.getWakeRecovery().setClaimRetryDelay(Duration.ofMillis(100));
+
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                1, 1, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>());
+        CountDownLatch blockerStarted = new CountDownLatch(1);
+        CountDownLatch releaseBlocker = new CountDownLatch(1);
+        try {
+            pool.execute(() -> {
+                blockerStarted.countDown();
+                try {
+                    releaseBlocker.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertThat(blockerStarted.await(5, TimeUnit.SECONDS)).isTrue();
+            var recovery = new WakeRecovery(store, harness, mock(JdbcChildResultRelayStore.class),
+                    properties, pool, 0);
+            recovery.scan();
+            // The queued task outlives the retry delay before a peer claims the same Session.
+            Thread.sleep(200);
+            Candidate stale = store.findPending(WS, 8).getFirst();
+            assertThat(store.claim(stale, 100L)).isTrue();
+            // The peer's Harness completes the wake: advance the journal and clear the hint.
+            jdbc.update("UPDATE ma_session_head SET journal_revision = 2, is_wake_pending = 0,"
+                    + " wake_head_revision = 2 WHERE tenant_id = 'tenant' AND session_id = 'straggler'");
+            assertThat(store.findPending(WS, 8)).isEmpty();
+            releaseBlocker.countDown();
+            pool.shutdown();
+            assertThat(pool.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            releaseBlocker.countDown();
+            pool.shutdownNow();
+        }
+        assertThat(reloads.get()).isZero();
+    }
+
+    @Test
+    void closeBetweenJournalProofAndRecordPendingCannotReaddWakeIndex() throws Exception {
+        DataSource source = initializedSource();
+        JdbcTemplate jdbc = new ManagedSchemaJdbcTemplate(source);
+        long now = dbNow(jdbc);
+        var props = new ManagedAgentProperties();
+        var agentStore = new ManagedAgentStore(
+                jdbc, JSON, Clock.systemUTC(), events -> {}, new JdbcManagedWorkspaceRegistry(jdbc),
+                props, new SdkHarnessRules());
+
+        insertSession(jdbc, "t1", "closing-loop", "ACTIVE", null);
+        jdbc.update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id, gmt_modified)"
+                + " VALUES ('t1', 'closing-loop', 'SESSION', '', 1)");
+        insertHead(jdbc, "t1", "closing-loop", "ACTIVE", null, null, null, true, 0, now - 1_000L, null);
+        appendLoopTx(jdbc, "t1", "closing-loop", now - 2_000L);
+
+        var store = new JdbcWakeRecoveryStore(jdbc);
+        Candidate candidate = store.findPending(WS, 8).getFirst();
+        assertThat(store.hasPendingInput(candidate)).contains(true);
+
+        var admission = agentStore.beginOperation(
+                "t1", "closing-loop", OperationKind.CLOSE, "actor", "k-close-loop", "d-close-loop");
+        var claim = agentStore.claimOperation(
+                "t1", "closing-loop", admission.operation().operationId(), "owner-1", Duration.ofSeconds(30))
+                .orElseThrow();
+        assertThat(agentStore.completeOperation(
+                "t1", "closing-loop", claim.operationId(), "owner-1", claim.claimGeneration(), true)).isTrue();
+
+        assertThat(store.recordPending(candidate, true)).isFalse();
+        assertThat(jdbc.queryForObject(
+                "SELECT is_wake_scan_pending FROM ma_session_head WHERE tenant_id = 't1' AND session_id = 'closing-loop'",
+                Integer.class)).isZero();
+        assertThat(jdbc.queryForObject(
+                "SELECT is_wake_pending FROM ma_session_head WHERE tenant_id = 't1' AND session_id = 'closing-loop'",
+                Integer.class)).isZero();
+    }
+
+    @Test
     void wakeRecoveryPropertiesValidateDefaultsAndBounds() {
         var defaults = new ManagedAgentProperties();
         assertThat(defaults.getWakeRecovery().getThreads()).isEqualTo(4);
@@ -563,9 +656,56 @@ class WakeRecoveryScalingTest {
         properties.getWakeRecovery().setPageSize(4);
         properties.getWakeRecovery().setPagesPerScan(1);
 
+        List<Runnable> queued = new ArrayList<>();
         var recovery = new WakeRecovery(store, harness, mock(JdbcChildResultRelayStore.class),
-                properties, task -> {}, 0);
+                properties, task -> queued.add(task), 0);
         recovery.scan();
+        assertThat(queued).hasSize(4);
+        queued.forEach(Runnable::run);
+
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_session_head WHERE tenant_id = 'tenant-a' AND wake_retry_at <= "
+                        + ManagedSchemaTime.SQL_NOW, Integer.class)).isEqualTo(6);
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_session_head WHERE tenant_id = 'tenant-z' AND wake_retry_at <= "
+                        + ManagedSchemaTime.SQL_NOW, Integer.class)).isZero();
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_session_head WHERE tenant_id = 'tenant-a' AND wake_retry_at > "
+                        + ManagedSchemaTime.SQL_NOW, Integer.class)).isEqualTo(2);
+    }
+
+    @Test
+    void pageEndTenantSaturationStillYieldsToWaitingTenant() {
+        DataSource source = initializedSource();
+        JdbcTemplate jdbc = new ManagedSchemaJdbcTemplate(source);
+        long now = dbNow(jdbc);
+        for (int i = 0; i < 8; i++) {
+            String sid = String.format("p2-a-%02d", i);
+            insertSession(jdbc, "tenant-a", sid, "ACTIVE", null);
+            insertHead(jdbc, "tenant-a", sid, "SEALED", null, null, null, true, 1, now - 5_000L, 1L);
+        }
+        for (int i = 0; i < 2; i++) {
+            String sid = String.format("p2-z-%02d", i);
+            insertSession(jdbc, "tenant-z", sid, "ACTIVE", null);
+            insertHead(jdbc, "tenant-z", sid, "SEALED", null, null, null, true, 1, now - 5_000L, 1L);
+        }
+
+        var store = new JdbcWakeRecoveryStore(jdbc);
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.isAvailable()).thenReturn(true);
+        var properties = new ManagedAgentProperties();
+        properties.getSessionStore().setWorkspaceId(WS);
+        properties.getWakeRecovery().setThreads(2);
+        properties.getWakeRecovery().setQueueCapacity(2);
+        properties.getWakeRecovery().setPageSize(2);
+        properties.getWakeRecovery().setPagesPerScan(1);
+
+        List<Runnable> queued = new ArrayList<>();
+        var recovery = new WakeRecovery(store, harness, mock(JdbcChildResultRelayStore.class),
+                properties, task -> queued.add(task), 0);
+        recovery.scan();
+        assertThat(queued).hasSize(4);
+        queued.forEach(Runnable::run);
 
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM ma_session_head WHERE tenant_id = 'tenant-a' AND wake_retry_at <= "
@@ -656,10 +796,12 @@ class WakeRecoveryScalingTest {
         properties.getWakeRecovery().setQueueCapacity(64);
         properties.getWakeRecovery().setPageSize(2);
         properties.getWakeRecovery().setPagesPerScan(4);
+        List<Runnable> queued = new ArrayList<>();
         var recovery = new WakeRecovery(store, harness, mock(JdbcChildResultRelayStore.class),
-                properties, task -> {}, 0);
+                properties, task -> queued.add(task), 0);
         recovery.scan();
         assertThat(counting.bootQueries.get()).isEqualTo(1);
+        queued.forEach(Runnable::run);
         assertThat(counting.queryForObject(
                 "SELECT COUNT(*) FROM ma_session_head WHERE wake_retry_at <= " + ManagedSchemaTime.SQL_NOW,
                 Integer.class)).isZero();

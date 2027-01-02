@@ -472,27 +472,41 @@ public class JdbcWakeRecoveryStore
 
     /** Only a full prefix at this exact revision may clear the hint. */
     public boolean recordPending(Candidate candidate, boolean pending) {
-        if (!pending) {
-            String scopeKey = ManagedSessionStore.sessionScopeKey(candidate.tenantId(), candidate.sessionId());
-            boolean cleared = jdbc.update("UPDATE ma_session_head SET is_wake_pending = FALSE, wake_head_revision = ?"
+        String scopeKey = ManagedSessionStore.sessionScopeKey(candidate.tenantId(), candidate.sessionId());
+        return Boolean.TRUE.equals(transactions.execute(status -> {
+            // Match deferUntil's Session-before-head lock order so a concurrent
+            // close cannot clear the wake hint between this check and the write.
+            var session = jdbc.queryForList("SELECT session_id FROM ma_session WHERE tenant_id = ?"
+                            + " AND session_id = ? AND session_kind = 'PUBLIC' AND status = 'ACTIVE'"
+                            + " AND retired_at IS NULL"
+                            + " AND (workspace_id IS NULL OR workspace_id = ?) FOR UPDATE",
+                    String.class, candidate.tenantId(), candidate.sessionId(), candidate.workspaceId());
+            if (session.isEmpty()) {
+                return false;
+            }
+            if (!pending) {
+                boolean cleared = jdbc.update("UPDATE ma_session_head SET is_wake_pending = FALSE, wake_head_revision = ?"
+                                + " WHERE tenant_id = ? AND"
+                                + " harness_session_id = ? AND workspace_id = ? AND journal_revision = ?"
+                                + " AND compacted_through_revision = 0"
+                                + " AND is_wake_scan_pending = TRUE"
+                                + " AND NOT EXISTS (SELECT 1 FROM ma_runtime_stage"
+                                + " WHERE runtime_session_key = ? AND is_wake_worthy = 1)",
+                        candidate.journalRevision(), candidate.tenantId(), candidate.sessionId(),
+                        candidate.workspaceId(), candidate.journalRevision(), scopeKey) == 1;
+                if (cleared) {
+                    deleteCheckpoint(candidate.tenantId(), candidate.sessionId());
+                }
+                return cleared;
+            }
+            return jdbc.update("UPDATE ma_session_head SET is_wake_pending = TRUE, wake_head_revision = ?"
                             + " WHERE tenant_id = ? AND"
                             + " harness_session_id = ? AND workspace_id = ? AND journal_revision = ?"
                             + " AND compacted_through_revision = 0"
-                            + " AND NOT EXISTS (SELECT 1 FROM ma_runtime_stage"
-                            + " WHERE runtime_session_key = ? AND is_wake_worthy = 1)",
+                            + " AND is_wake_scan_pending = TRUE",
                     candidate.journalRevision(), candidate.tenantId(), candidate.sessionId(),
-                    candidate.workspaceId(), candidate.journalRevision(), scopeKey) == 1;
-            if (cleared) {
-                deleteCheckpoint(candidate.tenantId(), candidate.sessionId());
-            }
-            return cleared;
-        }
-        return jdbc.update("UPDATE ma_session_head SET is_wake_pending = TRUE, wake_head_revision = ?"
-                        + " WHERE tenant_id = ? AND"
-                        + " harness_session_id = ? AND workspace_id = ? AND journal_revision = ?"
-                        + " AND compacted_through_revision = 0",
-                candidate.journalRevision(), candidate.tenantId(), candidate.sessionId(),
-                candidate.workspaceId(), candidate.journalRevision()) == 1;
+                    candidate.workspaceId(), candidate.journalRevision()) == 1;
+        }));
     }
 
     private Proof loadCheckpoint(Candidate candidate) {

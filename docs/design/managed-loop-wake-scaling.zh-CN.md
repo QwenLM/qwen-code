@@ -107,7 +107,7 @@ T1–T4 已把固定周期 `/schedule` 与 `/loop` 自动化迁移到索引化�
 每轮扫描流程：
 
 1. 若 `!harness.isAvailable()` 立即返回；否则每个 tick 只读取一次可疑 boot 快照并传给每次 `findPendingPage` 调用。抓取循环在 `reserved >= maxInFlight` 时也会停止。
-2. **抢锁前背压**：在调用 `store.claim(candidate, claimRetryDelayMs)` 之前先预占执行槽位、`(tenantId, sessionId)` 在途键与租户在途计数；若 `claim` 返回 `false` 或提交被拒则立即释放，工作线程结束时在 `finally` 释放。槽位耗尽时绝不抢锁，避免无谓把候选推迟 30 秒。
+2. **抢锁前背压**：在把任务提交给执行器之前先预占执行槽位、`(tenantId, sessionId)` 在途键与租户在途计数；工作线程开始执行时才调用 `store.claim(candidate, claimRetryDelayMs)` 做 SQL 抢占，若抢占已被其他副本或终态转换夺走则立即返回并释放。提交被拒时立即释放，工作线程结束时在 `finally` 释放。槽位耗尽时绝不派发任务，既避免饱和副本无谓推迟未认领行，也避免长时间排队的旧任务重新加载其他副本已完成的 Session。
 3. **租户公平与单租户满载**：所有合法的 `pages-per-scan`（包括 `1`）都启用公平切片。公平阶段每个租户最多持有 `Math.max(1, threads)` 个在途唤醒；达到上限后加入 `saturatedTenants`，下一页从 `cursor = null` 起排除饱和租户，保证同一轮扫描即可发现并唤醒其他租户的到期 `/loop`。若排除后返回 0 行（无其他租户等待），立即切入非受限补满阶段，让单一高负载租户仍可用满全部 `threads + queueCapacity` 槽位。公平重查与补满抓取合计最多额外执行 2 次抓取（`maxFetches = pagesPerScan + 2`）。
 4. **多副本突发打散**：生产 `@Autowired` 构造器分配非零副本偏移种子，多副本面对同一页到期 `/loop` 候选时从不同起点环形遍历抢锁，无需新增成员表即可显著降低同步到期突发时的 `FOR UPDATE` 冲突。旧 4 参构造器保留同步内联 `Runnable::run` 与 `0` 偏移，保证既有单测确定性。
 
@@ -118,13 +118,13 @@ T1–T4 已把固定周期 `/schedule` 与 `/loop` 自动化迁移到索引化�
   - 三条新增索引会增加 `ma_session_head` 写入开销，但相对日志提交本身处于可控范围。
   - 页内偏移打散可降低同步突发时的 `claim()` 锁竞争，但多副本仍共享发现查询而未对 `ma_session_head` 做静态分片；后续如需更大规模发现分流，可在 T5 之上继续叠加而不推翻本方案。
   - 租户公平切片作用于单副本在途预算，不是集群级租户硬配额。
-  - 失活/换代 boot 分支会分批扫描全部可疑 boot（`lease_until <= NOW` 或 `lease_epoch > 1`，绝不截断），因此每个优先级层的成本随可疑 boot 数量线性增长。在 MySQL 8.4.6 上构造 1,070 个可疑 boot（70 个失活 + 1,000 个换代存活）、50,000 条 epoch-2 活跃 head 与 7 条可检出的滞留 head 时，完整 `findPending(16)` 一遍实测 239 ms；按 tick 读取的可疑 boot 快照让最多六次取页不再重复放大该成本。失活 boot 行会在 `MAX_LEASE_MILLIS` 清理窗口后退出可疑集合，而换代后的存活 boot 行会持续留在其中。
+  - 失活/换代 boot 分支会分批扫描全部可疑 boot（`lease_until <= NOW` 或 `lease_epoch > 1`，绝不截断），因此每个优先级层的成本随可疑 boot 数量线性增长。在 MySQL 8.4.6 上构造 1,070 个可疑 boot（70 个失活 + 1,000 个换代存活）、50,000 条 epoch-2 活跃 head 与 7 条可检出的滞留 head 时，完整 `findPending(16)` 一遍实测 239 ms；按 tick 读取的快照使每轮只读一次 `ma_harness_boot`，但分批 `ma_session_head` 查询仍会在每次取页时重复执行（且每次取页最多评估两个优先级层），因此一轮的 boot 分支成本最高为 `maxFetches` × 单次遍历成本——按默认配置 `maxFetches = pagesPerScan + 2 = 6`、1,070 个可疑 boot 时约 1.4 秒。失活 boot 行会在 `MAX_LEASE_MILLIS` 清理窗口后退出可疑集合，而换代后的存活 boot 行会持续留在其中。
 
 ## 验收标准
 
 1. **V31 → V33 兼容与回填**：在 H2 和 MySQL 上升级含数据的 V31 库，`CLOSED`/`ARCHIVED`/`DELETED`/已退役会话的 `is_wake_scan_pending` 清零，活跃的到期与远期 `/loop` 保持完好，并通过 `ManagedSchemaCompatibleMigrationTest` 与 `ManagedLocalH2CrossVersionUpgradeSmokeTest`。
 2. **终态清理**：关闭、归档或删除活跃会话后，`ma_session_head.is_wake_scan_pending` 立即变为 `0`。
 3. **三分支发现一致性**：`SEALED`、`ACTIVE` 租约过期/`NULL`、`ACTIVE` 失活 boot、`ACTIVE` 换代 boot 均按 `(hinted DESC, wake_retry_at ASC, tenant_id ASC, harness_session_id ASC)` 正确返回（即使可疑 boot 超过 64 个），同时跳过所有活跃会话（含换代 boot 新代次会话）；跨页游标不漏行、不重复；单轮多页扫描只读取一次可疑 boot 快照。
-4. **崩溃远期 `/loop` 延后写回**：未盖章远期 `/loop` 完成证明后把 `wake_retry_at` 推进到 `notBefore`，到期前不再每 30 秒反复抢锁；若并发出现可唤醒 `ma_runtime_stage` 或新写入者则拒绝延后；到期后正常唤醒。
+4. **崩溃远期 `/loop` 延后写回**：未盖章远期 `/loop` 完成证明后把 `wake_retry_at` 推进到 `notBefore`，到期前不再按认领重试间隔反复抢锁；若并发出现可唤醒 `ma_runtime_stage` 或新写入者则拒绝延后；到期后正常唤醒。
 5. **异步并发、背压与公平性**：单个阻塞的 `recoverForWake` 不阻塞同轮其他到期 `/loop`；抢锁量永不超过 `threads + queueCapacity`；高并发租户不饿死其他租户；单租户突发仍能打满线程池；MySQL 8.4 多并发扫描器下每条到期会话仅被成功抢占一次。
 6. **配置与门禁**：新配置项启动校验、配置参考文档 `--check`、双套 Checkstyle、`ModuleArchitectureTest`、`ClassSizeRatchetTest`、Flyway 唯一性与迁移不可变性检查全部通过。

@@ -1087,8 +1087,8 @@
       "zh": "单轮唤醒恢复扫描在工作槽位有余量时最多连续排空的主候选页数；租户公平重查或非受限补满最多可额外执行 2 次抓取。增大该值可在不等待下一轮 `scan-delay` 的情况下消化集中到期的 `/loop` 突发。必须至少为 `1`。"
     },
     "qwen.managed-agent.wake-recovery.queue-capacity": {
-      "en": "Bounded queue depth of the dedicated wake-recovery worker pool. The scanner reserves slots up to `threads + queue-capacity` before claiming Sessions in SQL so saturated replicas stop claiming instead of delaying unclaimed work. Must be at least `1`.",
-      "zh": "唤醒恢复专用工作线程池的有界队列容量。扫描器在 SQL 抢占前按 `threads + queue-capacity` 预占槽位，副本饱和时停止抢占，避免无谓推迟未执行任务。必须至少为 `1`。"
+      "en": "Bounded queue depth of the dedicated wake-recovery worker pool. The scanner reserves slots up to `threads + queue-capacity` before workers claim Sessions in SQL so saturated replicas stop claiming instead of delaying unclaimed work. Must be at least `1`.",
+      "zh": "唤醒恢复专用工作线程池的有界队列容量。扫描器在工作线程执行 SQL 抢占前按 `threads + queue-capacity` 预占槽位，副本饱和时停止抢占，避免无谓推迟未执行任务。必须至少为 `1`。"
     },
     "qwen.managed-agent.wake-recovery.scan-delay": {
       "en": "How long the wake recovery scan waits between passes; each pass drains up to `pages-per-scan` pages of `page-size` Sessions holding committed inputs that no writer owns and reattaches them asynchronously on `wakeRecoveryExecutor`. Runs only with `qwen.managed-agent.session-store.enabled` and an available Hosted Harness. Accepts a duration such as `2s`; a plain number is milliseconds.",
