@@ -41,7 +41,7 @@ export type ManagedLocalSubSessionClientOptions = Pick<
 > & {
   workerManagement?: Pick<
     NonNullable<ManagedLocalWebOptions['workerManagement']>,
-    'publicUrl' | 'managementToken' | 'tenantId' | 'actorId'
+    'publicUrl' | 'managementToken' | 'tenantId' | 'actorId' | 'isAlive'
   >;
   redactedSecrets?: readonly string[];
   fetch?: typeof globalThis.fetch;
@@ -209,6 +209,13 @@ export function createManagedLocalSubSessionClient(
   }
   async function checkWorker(wsId: string, s?: AbortSignal) {
     if (!wsId.startsWith('pw_') || !wm || !gw) return undefined;
+    if (wm.isAlive && !wm.isAlive()) {
+      ce(
+        'worker_gateway_unavailable',
+        'Bundled Worker Gateway is not running.',
+        503,
+      );
+    }
     const h: Record<string, string> = {
       Accept: 'application/json',
       'X-Qwen-Tenant-Id': wm.tenantId,
