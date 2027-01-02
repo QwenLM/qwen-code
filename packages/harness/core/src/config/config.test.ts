@@ -652,6 +652,19 @@ describe('Server Config (config.ts)', () => {
     });
   });
 
+  describe('claimSystemInstructionRecord', () => {
+    it('returns true only on the first call, so the record is emitted once per session', async () => {
+      const config = new Config({ ...baseParams });
+      try {
+        expect(config.claimSystemInstructionRecord()).toBe(true);
+        expect(config.claimSystemInstructionRecord()).toBe(false);
+        expect(config.claimSystemInstructionRecord()).toBe(false);
+      } finally {
+        await config.dispose();
+      }
+    });
+  });
+
   describe('transport manager 缺省装配', () => {
     it('省略入参时提供三种通用协议，实例供本 Config 复用', async () => {
       const config = new Config({
