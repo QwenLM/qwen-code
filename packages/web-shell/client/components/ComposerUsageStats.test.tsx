@@ -113,6 +113,41 @@ function deferredStats() {
   return { promise, resolve };
 }
 
+/** Two models: qwen4-max is newest at 50 tok/s, deepseek-flash at 200 tok/s. */
+function modelSpeedStats(
+  overrides: Partial<DaemonSessionStatsStatus> = {},
+): DaemonSessionStatsStatus {
+  const base = stats();
+  return stats({
+    models: {
+      'qwen4-max': {
+        ...base.models['qwen-plus'],
+        timingSamples: [
+          {
+            at: 5_000,
+            ttftMs: 1_000,
+            generationMs: 1_000,
+            outputTokens: 100,
+          },
+        ],
+      },
+      'deepseek-flash': {
+        ...base.models['qwen-max'],
+        timingSamples: [
+          { at: 2_000, ttftMs: 500, generationMs: 500, outputTokens: 200 },
+        ],
+      },
+    },
+    ...overrides,
+  });
+}
+
+function unmountLast() {
+  const entry = mounted.pop()!;
+  act(() => entry.root.unmount());
+  entry.container.remove();
+}
+
 function render(
   props: Partial<Parameters<typeof ComposerUsageStats>[0]> = {},
   language: 'en' | 'zh-CN' = 'en',
@@ -286,6 +321,478 @@ describe('ComposerUsageStats', () => {
     await flush();
     expect(loadStats).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain('2 turns');
+  });
+
+  it('keeps the bar visible while a refresh is in flight and applies the new reading when it arrives', async () => {
+    vi.useFakeTimers();
+    const fresh = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(stats({ sessionId: 's-1' }))
+      .mockReturnValueOnce(fresh.promise);
+    const { container, update } = render({ loadStats });
+    await flush();
+    expect(container.textContent).toContain('2 turns');
+
+    update({ refreshSignal: 1 });
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    await flush();
+    expect(loadStats).toHaveBeenCalledTimes(2);
+    expect(
+      container.querySelector('[data-web-shell-composer-usage]'),
+    ).not.toBeNull();
+    expect(container.textContent).toContain('2 turns');
+
+    fresh.resolve(stats({ sessionId: 's-1', promptCount: 4 }));
+    await flush();
+    expect(container.textContent).toContain('4 turns');
+  });
+
+  it('shows the cached session reading while inactive and refreshes once active', async () => {
+    const second = deferredStats();
+    const refreshed = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(stats({ sessionId: 's-1' }))
+      .mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(refreshed.promise);
+    const { container, update } = render({ loadStats });
+    await flush();
+    expect(container.textContent).toContain('2 turns');
+
+    update({ sessionId: 's-2' });
+    await flush();
+    second.resolve(stats({ sessionId: 's-2', promptCount: 5 }));
+    await flush();
+    expect(container.textContent).toContain('5 turns');
+
+    update({ sessionId: 's-1', active: false });
+    expect(container.textContent).toContain('2 turns');
+    await flush();
+    expect(loadStats).toHaveBeenCalledTimes(2);
+
+    update({ active: true, refreshSignal: 1 });
+    await flush();
+    expect(loadStats).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toContain('2 turns');
+
+    refreshed.resolve(stats({ sessionId: 's-1', promptCount: 4 }));
+    await flush();
+    expect(container.textContent).toContain('4 turns');
+  });
+
+  it('uses the cached reading model speed while connecting instead of the outgoing model', async () => {
+    const multiModel = modelSpeedStats();
+    const pending = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(multiModel)
+      .mockReturnValueOnce(pending.promise);
+    const { container, update } = render({
+      loadStats,
+      currentModel: 'deepseek-flash',
+      currentModelSessionId: 's-1',
+    });
+    await flush();
+    expect(container.textContent).toContain('200 tok/s');
+
+    update({
+      sessionId: 's-2',
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-2',
+    });
+    await flush();
+    expect(container.innerHTML).toBe('');
+
+    // The attribution still names s-2 while s-1's cached reading paints.
+    update({
+      sessionId: 's-1',
+      active: false,
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-2',
+    });
+    expect(container.textContent).toContain('200 tok/s');
+    expect(container.textContent).not.toContain('50 tok/s');
+  });
+
+  it('keeps the active model speed when the same session reconnects', async () => {
+    const stalled = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(modelSpeedStats())
+      .mockReturnValue(stalled.promise);
+    const { container, update } = render({
+      loadStats,
+      currentModel: 'deepseek-flash',
+      currentModelSessionId: 's-1',
+    });
+    await flush();
+    expect(container.textContent).toContain('200 tok/s');
+
+    update({ currentModel: 'qwen4-max', currentModelSessionId: 's-1' });
+    expect(container.textContent).toContain('50 tok/s');
+
+    // A same-session connecting resync hides nothing and keeps the model.
+    update({
+      active: false,
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-1',
+    });
+    expect(container.textContent).toContain('50 tok/s');
+    expect(container.textContent).not.toContain('200 tok/s');
+
+    unmountLast();
+
+    const remounted = render({
+      loadStats,
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-1',
+    });
+    expect(remounted.container.textContent).toContain('50 tok/s');
+    expect(remounted.container.textContent).not.toContain('200 tok/s');
+  });
+
+  it('does not put the outgoing model on a cached reading without a recorded model', async () => {
+    const stalled = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(modelSpeedStats())
+      .mockReturnValue(stalled.promise);
+    const { container, update } = render({ loadStats });
+    await flush();
+    // No composer model was recorded; falls back to the newest main model.
+    expect(container.textContent).toContain('50 tok/s');
+
+    update({
+      sessionId: 's-2',
+      currentModel: 'deepseek-flash',
+      currentModelSessionId: 's-2',
+    });
+    await flush();
+    expect(container.innerHTML).toBe('');
+
+    update({
+      sessionId: 's-1',
+      currentModel: 'deepseek-flash',
+      currentModelSessionId: 's-2',
+    });
+    expect(container.textContent).toContain('50 tok/s');
+    expect(container.textContent).not.toContain('200 tok/s');
+  });
+
+  it('ignores the outgoing model when a same-workspace switch lands on the target session', async () => {
+    const target = modelSpeedStats();
+    // Deepseek is the newest main model, so an unattributed snapshot falls
+    // back to its 200 tok/s instead of the stale qwen4-max 50 tok/s.
+    target.models['qwen4-max']!.timingSamples = [
+      { at: 1_000, ttftMs: 500, generationMs: 500, outputTokens: 50 },
+    ];
+    target.models['deepseek-flash']!.timingSamples = [
+      { at: 5_000, ttftMs: 500, generationMs: 500, outputTokens: 200 },
+    ];
+    const pending = deferredStats();
+    const remountPending = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(modelSpeedStats())
+      .mockReturnValueOnce(pending.promise)
+      .mockReturnValueOnce(remountPending.promise);
+    const { container, update } = render({
+      loadStats,
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-1',
+    });
+    await flush();
+    expect(container.textContent).toContain('50 tok/s');
+
+    // The composer keeps reporting the outgoing model while s-2's stats land.
+    update({
+      sessionId: 's-2',
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-1',
+    });
+    await flush();
+    expect(container.innerHTML).toBe('');
+
+    pending.resolve({ ...target, sessionId: 's-2' });
+    await flush();
+    expect(container.textContent).toContain('200 tok/s');
+    expect(container.textContent).not.toContain('50 tok/s');
+
+    update({
+      sessionId: 's-2',
+      currentModel: undefined,
+      currentModelSessionId: 's-1',
+    });
+    expect(container.textContent).toContain('200 tok/s');
+    expect(container.textContent).not.toContain('50 tok/s');
+    unmountLast();
+
+    const remounted = render({ loadStats, sessionId: 's-2' });
+    expect(remounted.container.textContent).toContain('200 tok/s');
+    expect(remounted.container.textContent).not.toContain('50 tok/s');
+  });
+
+  it('reads the target composer speed when a same-model switch lands on the target session', async () => {
+    const target = modelSpeedStats();
+    // Deepseek is newest in the target snapshot, so resolving without the
+    // owned composer model would show its 200 tok/s instead of qwen4-max 50.
+    target.models['qwen4-max']!.timingSamples = [
+      { at: 1_000, ttftMs: 500, generationMs: 500, outputTokens: 50 },
+    ];
+    target.models['deepseek-flash']!.timingSamples = [
+      { at: 5_000, ttftMs: 500, generationMs: 500, outputTokens: 200 },
+    ];
+    const pending = deferredStats();
+    const remountPending = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(modelSpeedStats())
+      .mockReturnValueOnce(pending.promise)
+      .mockReturnValueOnce(remountPending.promise);
+    const { container, update } = render({
+      loadStats,
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-1',
+    });
+    await flush();
+    expect(container.textContent).toContain('50 tok/s');
+
+    // The model string is unchanged; attribution stays on the outgoing
+    // session until s-2's configuration reports the same model.
+    update({
+      sessionId: 's-2',
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-1',
+    });
+    await flush();
+    expect(container.innerHTML).toBe('');
+    pending.resolve({ ...target, sessionId: 's-2' });
+    await flush();
+    expect(container.textContent).toContain('200 tok/s');
+    expect(container.textContent).not.toContain('50 tok/s');
+
+    update({
+      sessionId: 's-2',
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-2',
+    });
+    expect(container.textContent).toContain('50 tok/s');
+    expect(container.textContent).not.toContain('200 tok/s');
+    unmountLast();
+
+    const remounted = render({
+      loadStats,
+      sessionId: 's-2',
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-2',
+    });
+    expect(remounted.container.textContent).toContain('50 tok/s');
+    expect(remounted.container.textContent).not.toContain('200 tok/s');
+  });
+
+  it('does not cache a mismatched snapshot under either session', async () => {
+    const pending = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(stats({ sessionId: 'other-session' }))
+      .mockReturnValueOnce(pending.promise);
+    const { container, update } = render({ loadStats });
+    await flush();
+    expect(container.innerHTML).toBe('');
+
+    update({ sessionId: 'other-session' });
+    expect(container.innerHTML).toBe('');
+    await flush();
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('keeps the last reading across a remount while the fresh stats are in flight', async () => {
+    const fresh = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(stats({ sessionId: 's-1' }))
+      .mockReturnValueOnce(fresh.promise);
+    const first = render({ loadStats });
+    await flush();
+    expect(first.container.textContent).toContain('2 turns');
+    const entry = mounted.pop()!;
+    act(() => entry.root.unmount());
+    entry.container.remove();
+
+    const second = render({ loadStats });
+    expect(second.container.textContent).toContain('2 turns');
+    await flush();
+    expect(loadStats).toHaveBeenCalledTimes(2);
+    expect(second.container.textContent).toContain('2 turns');
+
+    fresh.resolve(stats({ sessionId: 's-1', promptCount: 5 }));
+    await flush();
+    expect(second.container.textContent).toContain('5 turns');
+  });
+
+  it('paints the cached reading at once when switching back to a session', async () => {
+    const second = deferredStats();
+    const third = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(stats({ sessionId: 's-1' }))
+      .mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(third.promise);
+    const { container, update } = render({ loadStats });
+    await flush();
+    expect(container.textContent).toContain('2 turns');
+
+    update({ sessionId: 's-2' });
+    await flush();
+    expect(container.innerHTML).toBe('');
+
+    update({ sessionId: 's-1' });
+    expect(container.textContent).toContain('2 turns');
+    await flush();
+    expect(loadStats).toHaveBeenCalledTimes(3);
+
+    third.resolve(stats({ sessionId: 's-1', promptCount: 9 }));
+    await flush();
+    expect(container.textContent).toContain('9 turns');
+  });
+
+  it('does not reuse another session reading from the cache', async () => {
+    const other = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(stats({ sessionId: 's-1' }))
+      .mockReturnValueOnce(other.promise);
+    render({ loadStats });
+    await flush();
+    const entry = mounted.pop()!;
+    act(() => entry.root.unmount());
+    entry.container.remove();
+
+    const second = render({ loadStats, sessionId: 's-2' });
+    expect(second.container.innerHTML).toBe('');
+    other.resolve(stats({ sessionId: 's-2', promptCount: 7 }));
+    await flush();
+    expect(second.container.textContent).toContain('7 turns');
+  });
+
+  it('evicts the least recently cached session beyond the bound', async () => {
+    let hold = false;
+    const stalled = deferredStats();
+    const loadStats = vi.fn((id: string) =>
+      hold ? stalled.promise : Promise.resolve(stats({ sessionId: id })),
+    );
+    const { update } = render({ loadStats });
+    await flush();
+    for (let i = 0; i < 17; i += 1) {
+      update({ sessionId: `s-${i}` });
+      await flush();
+    }
+    unmountLast();
+
+    hold = true;
+    // The second-oldest session survives at the 16-entry bound; s-0 is evicted.
+    const retained = render({ loadStats, sessionId: 's-1' });
+    expect(retained.container.textContent).toContain('2 turns');
+    unmountLast();
+
+    const evicted = render({ loadStats, sessionId: 's-0' });
+    expect(evicted.container.innerHTML).toBe('');
+  });
+
+  it('paints the refreshed reading after a remount while the next load is pending', async () => {
+    vi.useFakeTimers();
+    const refresh = deferredStats();
+    const stalled = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(modelSpeedStats())
+      .mockReturnValueOnce(refresh.promise)
+      .mockReturnValueOnce(stalled.promise);
+    const first = render({
+      loadStats,
+      currentModel: 'deepseek-flash',
+      currentModelSessionId: 's-1',
+    });
+    await flush();
+    expect(first.container.textContent).toContain('2 turns');
+    expect(first.container.textContent).toContain('200 tok/s');
+
+    first.update({
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-1',
+      refreshSignal: 1,
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    await flush();
+    expect(loadStats).toHaveBeenCalledTimes(2);
+    refresh.resolve(modelSpeedStats({ promptCount: 6 }));
+    await flush();
+    expect(first.container.textContent).toContain('6 turns');
+    expect(first.container.textContent).toContain('50 tok/s');
+    unmountLast();
+
+    const second = render({
+      loadStats,
+      currentModel: 'deepseek-flash',
+      currentModelSessionId: 's-1',
+    });
+    expect(second.container.textContent).toContain('6 turns');
+    expect(second.container.textContent).toContain('50 tok/s');
+    expect(second.container.textContent).not.toContain('200 tok/s');
+  });
+
+  it('keeps a known cached model when a later reading records none', async () => {
+    vi.useFakeTimers();
+    const refresh = deferredStats();
+    const stalled = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(modelSpeedStats())
+      .mockReturnValueOnce(refresh.promise)
+      .mockReturnValueOnce(stalled.promise);
+    const { container, update } = render({
+      loadStats,
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-1',
+    });
+    await flush();
+    expect(loadStats).toHaveBeenCalledTimes(1);
+
+    update({
+      currentModel: undefined,
+      currentModelSessionId: 's-1',
+      refreshSignal: 1,
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    await flush();
+    const refreshed = modelSpeedStats({ promptCount: 6 });
+    refreshed.models['deepseek-flash']!.timingSamples = [
+      { at: 2_000, ttftMs: 500, generationMs: 500, outputTokens: 200 },
+      { at: 6_000, ttftMs: 500, generationMs: 500, outputTokens: 200 },
+    ];
+    refresh.resolve(refreshed);
+    await flush();
+    // Live and cached renders resolve the same recorded model.
+    expect(container.textContent).toContain('6 turns');
+    expect(container.textContent).toContain('50 tok/s');
+    expect(container.textContent).not.toContain('200 tok/s');
+    unmountLast();
+
+    const second = render({
+      loadStats,
+      currentModel: 'deepseek-flash',
+      currentModelSessionId: 's-1',
+    });
+    expect(second.container.textContent).toContain('6 turns');
+    expect(second.container.textContent).toContain('50 tok/s');
+    expect(second.container.textContent).not.toContain('200 tok/s');
   });
 
   it('refreshes when usage changes, at most once a second', async () => {
@@ -569,6 +1076,7 @@ describe('ComposerUsageStats', () => {
       {
         loadStats: vi.fn(async () => multiModel),
         currentModel: 'deepseek-flash(anthropic)',
+        currentModelSessionId: 's-1',
       },
       'zh-CN',
     );
@@ -583,7 +1091,7 @@ describe('ComposerUsageStats', () => {
     expect(title).toContain('会话均值 26 tok/s');
 
     // Switching currentModel immediately updates the headline reading without waiting for new stats.
-    update({ currentModel: 'qwen4-max' });
+    update({ currentModel: 'qwen4-max', currentModelSessionId: 's-1' });
     expect(button.textContent).toContain('50 tok/s');
     expect(button.getAttribute('title')).toContain(
       'qwen4-max · 最近 1 次主对话有效速度',
@@ -606,6 +1114,7 @@ describe('ComposerUsageStats', () => {
         },
       })),
       currentModel: 'qwen-plus',
+      currentModelSessionId: 's-1',
     });
     await flush();
     const title = container.querySelector('button')?.getAttribute('title');

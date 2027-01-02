@@ -266,6 +266,7 @@ describe('TokenUsagePanel active-model output speed alignment', () => {
             loadStats={vi.fn().mockResolvedValue(stats)}
             running={false}
             currentModel="slow-model"
+            currentModelSessionId="s-align"
           />
         </I18nProvider>,
       );
@@ -297,6 +298,7 @@ describe('TokenUsagePanel active-model output speed alignment', () => {
             loadStats={getStats}
             running={false}
             currentModel="deepseek-flash(anthropic)"
+            currentModelSessionId="s-align"
           />
           <TokenUsagePanel
             sessionActions={{ getStats }}

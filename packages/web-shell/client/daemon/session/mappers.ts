@@ -587,11 +587,15 @@ export function applySessionConfigContext(
       ? mergeModelMetadata(models.models, fallbackModels)
       : undefined;
   const mode = getCurrentMode(context);
+  const sessionCurrentModel = models?.currentModel;
   return applyConfigOptions(
     {
       ...current,
       ...(mergedModels ? { models: mergedModels } : {}),
-      currentModel: models?.currentModel ?? current.currentModel,
+      currentModel: sessionCurrentModel ?? current.currentModel,
+      ...(sessionCurrentModel !== undefined
+        ? { currentModelSessionId: context.sessionId }
+        : {}),
       currentMode: mode ?? current.currentMode,
       planExecutionMode:
         mode !== undefined
@@ -650,7 +654,9 @@ export function resolveSessionContextModelUpdate(
   context: DaemonSessionContextStatus,
   modelsAtReadStart: DaemonConnectionState['models'],
   beforeContextWindow: number | undefined,
-): Pick<DaemonConnectionState, 'currentModel' | 'contextWindow'> {
+): Pick<DaemonConnectionState, 'currentModel' | 'contextWindow'> & {
+  currentModelSessionId?: string;
+} {
   const contextModels =
     current.models === modelsAtReadStart
       ? mapSessionContextModels(context)
@@ -671,7 +677,13 @@ export function resolveSessionContextModelUpdate(
         : undefined) ??
       current.contextWindow)
     : current.contextWindow;
-  return { currentModel, contextWindow };
+  return {
+    currentModel,
+    contextWindow,
+    ...(contextModels?.currentModel !== undefined
+      ? { currentModelSessionId: context.sessionId }
+      : {}),
+  };
 }
 
 export function mapSessionContextReasoning(
@@ -1020,6 +1032,9 @@ export function updateConnectionFromDaemonEvent(
         setConnection((current) => ({
           ...current,
           currentModel: modelId || undefined,
+          currentModelSessionId: modelId
+            ? (current.sessionId ?? current.currentModelSessionId)
+            : undefined,
           contextWindow: modelId
             ? current.currentModel === modelId &&
               current.contextWindow !== undefined

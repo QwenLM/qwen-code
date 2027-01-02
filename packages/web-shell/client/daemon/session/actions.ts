@@ -475,6 +475,7 @@ export function getConnectionAfterSessionClear(
   const next = { ...current };
   if (!clearedSessionId || current.sessionId === clearedSessionId) {
     delete next.sessionId;
+    delete next.currentModelSessionId;
     delete next.runtimeStopped;
     delete next.runtimeStopPersistenceUnconfirmed;
     delete next.capacityRecovery;
@@ -2783,6 +2784,9 @@ export function createDaemonSessionActions({
                   priorModelMutation === modelMutationGeneration
                     ? {
                         currentModel,
+                        currentModelSessionId: currentModel
+                          ? current.sessionId
+                          : undefined,
                         contextWindow:
                           models.models.find(
                             (model) => model.id === currentModel,
@@ -2845,6 +2849,7 @@ export function createDaemonSessionActions({
                       currentModel: providers.current?.authType
                         ? welcomeModel
                         : undefined,
+                      currentModelSessionId: undefined,
                       contextWindow: providers.current?.authType
                         ? (welcomeContextWindow ??
                           (current.currentModel === welcomeModel
@@ -2922,6 +2927,7 @@ export function createDaemonSessionActions({
             return {
               ...current,
               currentModel: modelId,
+              currentModelSessionId: current.sessionId,
               contextWindow: selection.contextWindow,
               reasoning: undefined,
             };

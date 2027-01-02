@@ -2582,6 +2582,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                           ? providerModelStatus.models
                           : undefined,
                         currentModel: providerModelStatus.currentModel,
+                        currentModelSessionId: undefined,
                         currentMode: providerModelStatus.currentMode,
                         contextWindow: providerModelStatus.contextWindow,
                         providers: undefined,
@@ -2681,6 +2682,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       : undefined,
                 models: providerModelStatus.models,
                 currentModel: welcomeCurrentModel,
+                currentModelSessionId: undefined,
                 newSessionPolicy: providerModelStatus.newSessionPolicy,
                 currentMode: providerModelStatus.currentMode,
                 contextWindow: welcomeContextWindow,
@@ -4185,6 +4187,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 currentModel: modelCurrent
                   ? (sessionCurrentModel ?? current.currentModel)
                   : current.currentModel,
+                ...(modelCurrent && sessionCurrentModel !== undefined
+                  ? { currentModelSessionId: activeSession.sessionId }
+                  : {}),
                 currentMode: modeCurrent
                   ? (currentMode ??
                     current.currentMode ??
@@ -5303,6 +5308,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               ...clearNonWorkspaceSessionState(current),
               status: 'disconnected',
               sessionId: undefined,
+              currentModelSessionId: undefined,
               context: undefined,
               workflowMode: undefined,
               workflowModeStatus: 'unknown',
@@ -5658,6 +5664,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 ...clearNonWorkspaceSessionState(current),
                 status: 'error',
                 sessionId: undefined,
+                currentModelSessionId: undefined,
                 context: undefined,
                 workflowMode: undefined,
                 workflowModeStatus: 'unknown',
@@ -5696,6 +5703,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               status: 'disconnected',
               worktreeRestoreCode: worktreeRestore?.code,
               sessionId: undefined,
+              currentModelSessionId: undefined,
               context: undefined,
               workflowMode: undefined,
               workflowModeStatus: 'unknown',
@@ -6118,6 +6126,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   ...(authFailure || missingSession
                     ? {
                         sessionId: undefined,
+                        currentModelSessionId: undefined,
                         context: undefined,
                         workflowMode: undefined,
                         workflowModeStatus: 'unknown',
