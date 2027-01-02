@@ -71,7 +71,7 @@ it('declares the 9px workflow ring and its document-mode freeze', () => {
     let alpha: string | undefined;
     if (args.includes('/')) alpha = args.slice(args.lastIndexOf('/') + 1);
     else if (
-      (name === 'rgba' || name === 'hsla') &&
+      ['rgb', 'rgba', 'hsl', 'hsla'].includes(name) &&
       args.split(',').length === 4
     ) {
       alpha = args.split(',')[3];
