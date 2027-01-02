@@ -812,6 +812,7 @@ export interface DaemonSessionActions {
     options: {
       workspaceCwd: string;
       onProgress?: RestoreWorktreeSessionRequest['onProgress'];
+      released?: Promise<void>;
     },
   ): Promise<DaemonSessionClient>;
   /** `memory` replay is reserved for the provider's live-journal repair. */
@@ -1232,6 +1233,8 @@ export interface PendingSessionLoad {
   mode: 'load' | 'resume' | 'attach';
   sessionContext?: DaemonProductSessionContext;
   timeout?: ReturnType<typeof setTimeout>;
+  restartWatchdog?: () => void;
+  detachingRestore?: Promise<void>;
   /** SDK timeout for load/resume; `0` disables its timer. */
   requestTimeoutMs?: number;
   resolve: () => void;

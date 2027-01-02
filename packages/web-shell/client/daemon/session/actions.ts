@@ -283,8 +283,8 @@ export function detachPendingRestoredSession(
   load: PendingSessionLoad | undefined,
 ): void {
   const restored = takePendingRestoredSession(load);
-  if (!restored) return;
-  void restored.detach().catch((error: unknown) => {
+  if (!restored || !load) return;
+  load.detachingRestore = restored.detach().catch((error: unknown) => {
     console.warn(
       '[DaemonSessionActions] detach of an unconsumed worktree restore failed:',
       error,
@@ -342,10 +342,7 @@ export interface CreateDaemonSessionActionsArgs {
   ) => Promise<DaemonSessionClient>;
   restoreDetachedWorktreeSession: (
     sessionId: string,
-    workspaceCwd: string,
-    onProgress?: Parameters<
-      DaemonSessionActions['restoreWorktreeSession']
-    >[1]['onProgress'],
+    options: Parameters<DaemonSessionActions['restoreWorktreeSession']>[1],
   ) => Promise<DaemonSessionClient>;
   loadDetachedSession: (
     ...args: Parameters<DaemonSessionActions['prepareSessionLoad']>
@@ -1058,7 +1055,7 @@ export function createDaemonSessionActions({
         mode === 'attach'
           ? ATTACH_WATCHDOG_TIMEOUT_MS
           : restoreTimeouts.watchdogTimeoutMs;
-      const timeout =
+      const startWatchdog = () =>
         watchdogTimeoutMs === undefined
           ? undefined
           : setTimeout(() => {
@@ -1098,7 +1095,11 @@ export function createDaemonSessionActions({
         sessionId,
         mode,
         ...(sessionContext ? { sessionContext } : {}),
-        timeout,
+        timeout: startWatchdog(),
+        restartWatchdog() {
+          clearPendingLoadTimeout(this);
+          this.timeout = startWatchdog();
+        },
         ...(mode !== 'attach'
           ? { requestTimeoutMs: restoreTimeouts.requestTimeoutMs }
           : {}),
@@ -1353,7 +1354,7 @@ export function createDaemonSessionActions({
     setRestoreSessionId(sessionId);
     setRestoreSessionContext(targetSessionContext);
     setRestoreSessionNonce((nonce) => nonce + 1);
-    return loadPromise.catch((error: unknown) => {
+    const result = loadPromise.catch((error: unknown) => {
       if (
         pendingLoad?.reconcilePromptActivity &&
         pendingSessionLoadIdRef.current !== pendingLoad.id
@@ -1416,6 +1417,9 @@ export function createDaemonSessionActions({
       }
       throw error;
     });
+    return options?.restoredSession
+      ? result.finally(() => pendingLoad?.detachingRestore)
+      : result;
   }
 
   async function submitPermissionResponse(
@@ -3336,11 +3340,7 @@ export function createDaemonSessionActions({
     },
 
     async restoreWorktreeSession(sessionId, options) {
-      return restoreDetachedWorktreeSession(
-        sessionId,
-        options.workspaceCwd,
-        options.onProgress,
-      );
+      return restoreDetachedWorktreeSession(sessionId, options);
     },
 
     async reloadSession(signal, options) {

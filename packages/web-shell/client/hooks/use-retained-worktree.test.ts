@@ -56,6 +56,10 @@ it('locks immediately, delays only progress and ignores late samples after retry
   });
   act(() => report({ stage: 'loading' }));
   expect(s.result.current!.progress).toBeUndefined();
+  act(() => {
+    vi.advanceTimersByTime(800);
+  });
+  expect(s.result.current!.progress).toEqual({ stage: 'preparing' });
   await act(async () => reject(new Error('again')));
   expect(s.result.current!.failureKind).toBe('retryable');
   expect(vi.getTimerCount()).toBe(0);
@@ -321,6 +325,7 @@ it('hands off exactly one scoped client on repeated activation', async () => {
   expect(actions.restoreWorktreeSession).toHaveBeenCalledExactlyOnceWith('a', {
     workspaceCwd: '/secondary',
     onProgress: expect.any(Function),
+    released: expect.any(Promise),
   });
   expect(actions.loadSession).toHaveBeenCalledExactlyOnceWith('a', {
     workspaceCwd: '/secondary',
@@ -388,6 +393,14 @@ it.each(['workspace', 'session'])(
       report({ stage: 'verifying' });
     });
     expect(s.result.current?.progress).toBeUndefined();
+    s.rerender({
+      ...s.connection,
+      status: 'connecting',
+      retainedWorktree: undefined,
+      loadingTranscript: true,
+    });
+    expect(s.result.current?.busy).toBe(true);
+    expect(s.result.current?.progress).toEqual({ stage: 'preparing' });
     s.rerender(s.connection);
     expect(s.result.current?.busy).toBe(true);
     expect(s.result.current?.progress).toEqual({ stage: 'preparing' });

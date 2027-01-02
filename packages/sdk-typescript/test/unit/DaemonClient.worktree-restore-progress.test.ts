@@ -173,6 +173,29 @@ describe('worktree restore progress', () => {
     }
   });
 
+  it('clears a stale percentage once on missing samples and resumes on a valid stage', async () => {
+    const { client, fetch, onProgress, finish } = setup();
+    const extraction = { stage: 'extracting', percent: 42 };
+    fetch
+      .mockResolvedValueOnce(Response.json(extraction))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(Response.json({ stage: 'unknown' }))
+      .mockResolvedValueOnce(Response.json({ stage: 'verifying' }));
+    const result = client.restoreWorktreeSession('s/1', {
+      workspaceCwd: cwd,
+      onProgress,
+    });
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(onProgress.mock.calls).toEqual([
+      [extraction],
+      [{ stage: 'preparing' }],
+      [{ stage: 'verifying' }],
+    ]);
+    finish(Response.json({}));
+    await result;
+  });
+
   it('keeps the legacy request without a workspace cwd', async () => {
     const { client, fetch, onProgress, finish } = setup();
     const result = client.restoreWorktreeSession('s/1', { onProgress });
@@ -200,7 +223,10 @@ describe('worktree restore progress', () => {
       onProgress,
     });
     await vi.advanceTimersByTimeAsync(4000);
-    expect(onProgress).toHaveBeenCalledOnce();
+    expect(onProgress.mock.calls).toEqual([
+      [{ stage: 'loading' }],
+      [{ stage: 'preparing' }],
+    ]);
     expect(fetch).toHaveBeenCalledTimes(4);
     expect(cancel).toHaveBeenCalledOnce();
     finish(Response.json({ sessionId: 's/1' }));

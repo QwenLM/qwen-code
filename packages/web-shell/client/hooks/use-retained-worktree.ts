@@ -142,9 +142,17 @@ export function useRetainedWorktree(
   }
   const openFailure =
     !target && failure.current?.kind === 'open' ? failure.current : undefined;
-  if (!target && !openFailure) return undefined;
+  const returning =
+    connection.status === 'connecting' &&
+    sessionContext?.kind === 'workspace' &&
+    sessionContext.cwd === workspaceCwd &&
+    sessionId
+      ? busy.get(JSON.stringify([workspaceCwd, sessionId]))
+      : undefined;
   const restoreTarget = target;
-  const activeTarget = restoreTarget ?? openFailure!.target;
+  const activeTarget =
+    restoreTarget ?? openFailure?.target ?? returning?.target;
+  if (!activeTarget) return undefined;
   const { sessionId: targetSessionId, workspaceCwd: targetWorkspaceCwd } =
     activeTarget;
   const key = JSON.stringify([targetWorkspaceCwd, targetSessionId]);
@@ -185,6 +193,10 @@ export function useRetainedWorktree(
       if (attempt.sample) publish(sample);
     };
     const delay = setTimeout(() => publish(latest), 800);
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     let failureStage: RetainedWorktreeFailureStage = 'restore';
     let snapshot: DaemonSessionSummary | undefined;
     try {
@@ -221,6 +233,7 @@ export function useRetainedWorktree(
         {
           workspaceCwd: targetWorkspaceCwd,
           onProgress,
+          released,
         },
       );
       if (!active() || !sameVisit()) {
@@ -275,6 +288,7 @@ export function useRetainedWorktree(
       };
       onFailure(error, failureStage);
     } finally {
+      release();
       clearTimeout(delay);
       pending.current.delete(key);
       setBusy(new Map(pending.current));

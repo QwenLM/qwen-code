@@ -68,14 +68,25 @@ export function pollWorktreeRestoreProgress(
     signal?.removeEventListener('abort', stop);
     controller.abort();
   };
+  let showingStage = false;
   const poll = async () => {
+    let progress: Awaited<ReturnType<typeof get>>;
     try {
-      const progress = await get(query, controller.signal);
-      if (progress === 'unsupported') return stop();
-      if (progress && !controller.signal.aborted) await onProgress(progress);
+      progress = await get(query, controller.signal);
     } catch {
-      // Neither a failed read nor a failed observer should affect the POST.
+      progress = undefined;
     }
+    if (controller.signal.aborted) return;
+    const sample = progress === 'unsupported' ? undefined : progress;
+    if (sample || showingStage) {
+      showingStage = Boolean(sample);
+      try {
+        await onProgress(sample ?? { stage: 'preparing' });
+      } catch {
+        // An observer failure must not affect the POST.
+      }
+    }
+    if (progress === 'unsupported') return stop();
     if (!controller.signal.aborted) timer = setTimeout(poll, 500);
   };
   let timer = setTimeout(poll, 500);

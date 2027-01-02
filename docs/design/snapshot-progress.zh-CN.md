@@ -10,7 +10,7 @@ S1 隐藏了空闲提示，但 `RetainedWorktreeBanner` 会立即显示笼统的
 
 - `worktree-snapshot-service.ts` 复用归档扫描，通过可选观察器统计实际解包工作量。在读取下一个普通文件头时累计已读文件体字节数，以预扫描所得正总量为分母。仅解包成功后报 100%。单文件没有中间采样，零字节归档不显示百分比。不额外消费流或串行化解包。绝不按时间加权。Git 检出、扫描、校验和加载没有可靠的整体分母。
 - 保持 `POST /session/:id/worktree-restore` 对现有调用方的状态码、授权和 JSON 不变。`worktree-ownership-routes.ts` 仅为主动订阅的操作提供经过鉴权的只读轮询，只返回最新阶段及可选百分比。要求显式工作区、匹配的运行时代际、会话和操作；不回退主工作区，不传路径，不持久化。成功失败均清理。仅涉及 Daemon，与 ACP 子进程无关。
-- TypeScript SDK 按需观察，操作结束即停轮询。进度缺失或无效不能导致写操作失败或重发。`use-retained-worktree.ts` 将更新绑定到当前访问和尝试。状态延迟 800 ms 显示，写锁立即生效。失败立即展示，成功或导航后隐藏进度。返回仍被锁定的会话时只显示延迟后的通用提示，不复用上一次访问的样本。保留 #23711 契约：仅 `retryable` 提供粗指针下 44px 的重试按钮；`snapshot-missing` 阻断提交；`permanent` 使用 `failureMessageKey`；`open` 跨 `loadSession` → `connecting` 保留至连接成功或导航。portal 播报阶段和失败，不逐次播报百分比。
+- TypeScript SDK 按需观察，操作结束即停轮询。进度缺失或无效不能导致写操作失败或重发。`use-retained-worktree.ts` 将更新绑定到当前访问和尝试。状态延迟 800 ms 显示，写锁立即生效。失败立即展示，成功或导航后隐藏进度。返回仍被锁定的会话时只显示延迟后的通用提示，不复用上一次访问的样本。同一客户端、工作区和会话的重新加载要等旧尝试释放注册后才执行。原始恢复交接不等待自身，导航后不复用旧发送动作。保留 #23711 契约：仅 `retryable` 提供粗指针下 44px 的重试按钮；`snapshot-missing` 阻断提交；`permanent` 使用 `failureMessageKey`；`open` 跨 `loadSession` → `connecting` 保留至连接成功或导航。portal 播报阶段和失败，不逐次播报百分比。
 
 ## 风险和验收
 
