@@ -2163,6 +2163,34 @@ export function createJavaManagedAgentProvider(
   return provider;
 }
 
+function toManagedRetryStatus(
+  turn: JavaAgentSession['activeTurn'],
+): ManagedAgentSessionSummary['retryStatus'] {
+  const status = turn?.status.toLowerCase();
+  if (
+    !turn ||
+    (status !== 'accepted' && status !== 'running') ||
+    typeof turn.retryCount !== 'number' ||
+    !Number.isFinite(turn.retryCount)
+  ) {
+    return undefined;
+  }
+  const attempt = Math.trunc(turn.retryCount);
+  if (attempt <= 0) {
+    return undefined;
+  }
+  const retryAt =
+    typeof turn.retryAfter === 'number' && Number.isFinite(turn.retryAfter)
+      ? turn.retryAfter
+      : 0;
+  return {
+    attempt,
+    maxRetries: 0,
+    delayMs: 0,
+    retryAt,
+  };
+}
+
 function toSessionSummary(
   session: JavaAgentSession,
 ): ManagedAgentSessionSummary {
@@ -2170,6 +2198,26 @@ function toSessionSummary(
   const recoveryBlocked = turnStatus === 'recovery_blocked';
   const runtimeState = toRuntimeState(session.environment?.state);
   const phase = toPhase(turnStatus, runtimeState);
+  const lastTurnStartedAt =
+    typeof session.activeTurn?.submittedAt === 'number' &&
+    Number.isFinite(session.activeTurn.submittedAt)
+      ? session.activeTurn.submittedAt
+      : undefined;
+  const retryStatus = toManagedRetryStatus(session.activeTurn);
+  const queuedMessageCount =
+    typeof session.queuedMessageCount === 'number' &&
+    Number.isFinite(session.queuedMessageCount) &&
+    session.queuedMessageCount > 0
+      ? Math.trunc(session.queuedMessageCount)
+      : undefined;
+  const hasRunningBackgroundTasks =
+    session.hasRunningBackgroundTasks === true ? true : undefined;
+  const childSessionCount =
+    typeof session.childSessionCount === 'number' &&
+    Number.isFinite(session.childSessionCount) &&
+    session.childSessionCount > 0
+      ? Math.trunc(session.childSessionCount)
+      : undefined;
   const active =
     turnStatus !== undefined &&
     !['completed', 'failed', 'cancelled', 'recovery_blocked'].includes(
@@ -2222,6 +2270,11 @@ function toSessionSummary(
     ...(Array.isArray(session.prs) && session.prs.length > 0
       ? { prs: session.prs }
       : {}),
+    ...(lastTurnStartedAt !== undefined ? { lastTurnStartedAt } : {}),
+    ...(retryStatus ? { retryStatus } : {}),
+    ...(queuedMessageCount !== undefined ? { queuedMessageCount } : {}),
+    ...(hasRunningBackgroundTasks ? { hasRunningBackgroundTasks } : {}),
+    ...(childSessionCount !== undefined ? { childSessionCount } : {}),
     createdAt: session.createdAt,
     admittedAt: session.activeTurn?.submittedAt ?? session.createdAt,
     updatedAt: session.updatedAt,

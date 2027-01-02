@@ -354,6 +354,75 @@ it.each([true, false])(
   },
 );
 
+it('closes selected details only after an unfiltered reload omits the cached row', async () => {
+  const { mount, list, detail, selected, row } = fixture(local, true);
+  list.mockResolvedValueOnce({ sessions: [selected] });
+  await mount();
+  const trigger = nav.querySelector<HTMLButtonElement>(
+    '[aria-label="Session actions: Task here"]',
+  )!;
+  await act(async () => {
+    trigger.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+  });
+  const item = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ).find((el) => el.textContent === 'Session details')!;
+  await act(async () => item.click());
+  const dialog = () =>
+    document.querySelector('[data-web-shell-session-details-dialog]');
+  expect(dialog()).not.toBeNull();
+
+  list.mockResolvedValue({ sessions: [] });
+  await mount('unmatched');
+  await tick(300);
+  expect(list.mock.lastCall?.[0].titleQuery).toBe('unmatched');
+  await tick(9000);
+  expect(dialog()).not.toBeNull();
+
+  const pending = Promise.withResolvers<never>();
+  detail.mockReturnValue(pending.promise);
+  await mount();
+  expect(list.mock.lastCall?.[0].titleQuery).toBeUndefined();
+  await tick(7900);
+  expect(dialog()).not.toBeNull();
+  await tick(200);
+  expect(dialog()).toBeNull();
+  const sidebar = nav.querySelector('[data-managed-sessions-nav]');
+  expect(row('here')).not.toBeNull();
+  expect(document.activeElement).toBe(sidebar);
+
+  await act(async () => {
+    pending.reject(Object.assign(new Error('gone'), { status: 404 }));
+  });
+  expect(row('here')).toBeNull();
+  expect(document.activeElement).toBe(sidebar);
+});
+
+it.each([
+  { status: 503, listed: false },
+  { status: 404, listed: true },
+])(
+  'keeps the selection when only one source fails: %o',
+  async ({ status, listed }) => {
+    const { mount, list, detail, selected, row } = fixture(local, true);
+    list.mockResolvedValueOnce({ sessions: [selected] });
+    await mount();
+    detail.mockRejectedValue(
+      Object.assign(new Error('unavailable'), { status }),
+    );
+    list.mockResolvedValue({ sessions: listed ? [selected] : [] });
+    await mount('unmatched');
+    await tick(300);
+    await mount();
+    const reads = detail.mock.calls.length;
+    await tick(9000);
+    expect(detail.mock.calls.length).toBeGreaterThan(reads);
+    expect(row('here')).not.toBeNull();
+  },
+);
+
 it('ignores a poll superseded by clearing search at the same list version', async () => {
   const { mount, list, running, row } = fixture(local, true);
   await mount();
