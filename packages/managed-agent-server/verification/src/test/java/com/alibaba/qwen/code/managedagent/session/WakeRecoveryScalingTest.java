@@ -24,6 +24,7 @@ import org.flywaydb.core.Flyway;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 
 import javax.sql.DataSource;
 
@@ -148,7 +149,7 @@ class WakeRecoveryScalingTest {
 
         schema.freshManagedSchema(source).migrate(Flyway.configure().dataSource(source)
                 .locations(ManagedSchema.FLYWAY_LOCATION).load());
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(32);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(33);
         assertThatCode(() -> ManagedSchema.validate(source, before, tables)).doesNotThrowAnyException();
 
         for (String terminal : List.of("closed-s", "archived-s", "deleted-s", "retired-s")) {
@@ -613,7 +614,8 @@ class WakeRecoveryScalingTest {
             WakeRecoveryStore store = mock(WakeRecoveryStore.class);
             HarnessConnector harness = mock(HarnessConnector.class);
             when(harness.isAvailable()).thenReturn(true);
-            when(store.findPendingPage(WS, 16, Set.of(), Set.of(), null))
+            when(store.suspectBoots()).thenReturn(List.of());
+            when(store.findPendingPage(WS, 16, Set.of(), Set.of(), null, List.of()))
                     .thenReturn(new PendingPage(candidates, null));
             when(store.claim(any(Candidate.class), anyLong())).thenReturn(true);
             List<String> order = new ArrayList<>();
@@ -629,6 +631,53 @@ class WakeRecoveryScalingTest {
             assertThat(order).containsExactlyElementsOf(seed == 1
                     ? List.of("s2", "s3", "s0", "s1")
                     : List.of("s3", "s0", "s1", "s2"));
+        }
+    }
+
+    @Test
+    void scanReadsSuspectBootsOnceAcrossMultiPageFetch() {
+        DataSource source = emptySource();
+        ManagedSchema.initialize(source);
+        var counting = new BootCountingJdbcTemplate(source);
+        long now = dbNow(counting);
+        counting.update("INSERT INTO ma_harness_boot (boot_id, instance_id, lease_until, lease_epoch,"
+                + " gmt_create, gmt_modified) VALUES ('boot-stale', 'pod-stale', ?, 1, 1, 1)", now - 60_000L);
+        for (int i = 0; i < 8; i++) {
+            String sid = String.format("bootpage-%02d", i);
+            insertSession(counting, "tenant-" + i, sid, "ACTIVE", null);
+            insertHead(counting, "tenant-" + i, sid, "SEALED", null, null, null, true, 1, now - 5_000L, 1L);
+        }
+        var store = new JdbcWakeRecoveryStore(counting);
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.isAvailable()).thenReturn(true);
+        var properties = new ManagedAgentProperties();
+        properties.getSessionStore().setWorkspaceId(WS);
+        properties.getWakeRecovery().setThreads(4);
+        properties.getWakeRecovery().setQueueCapacity(64);
+        properties.getWakeRecovery().setPageSize(2);
+        properties.getWakeRecovery().setPagesPerScan(4);
+        var recovery = new WakeRecovery(store, harness, mock(JdbcChildResultRelayStore.class),
+                properties, task -> {}, 0);
+        recovery.scan();
+        assertThat(counting.bootQueries.get()).isEqualTo(1);
+        assertThat(counting.queryForObject(
+                "SELECT COUNT(*) FROM ma_session_head WHERE wake_retry_at <= " + ManagedSchemaTime.SQL_NOW,
+                Integer.class)).isZero();
+    }
+
+    private static final class BootCountingJdbcTemplate extends ManagedSchemaJdbcTemplate {
+        private final AtomicInteger bootQueries = new AtomicInteger();
+
+        BootCountingJdbcTemplate(DataSource source) {
+            super(source);
+        }
+
+        @Override
+        public void query(String sql, RowCallbackHandler handler) {
+            if (sql.contains("SELECT boot_id, lease_epoch, lease_until FROM ma_harness_boot")) {
+                bootQueries.incrementAndGet();
+            }
+            super.query(sql, handler);
         }
     }
 }

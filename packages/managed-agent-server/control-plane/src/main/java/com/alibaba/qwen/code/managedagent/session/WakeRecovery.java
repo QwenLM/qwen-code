@@ -88,6 +88,7 @@ public class WakeRecovery {
         if (!harness.isAvailable()) {
             return;
         }
+        var suspectBoots = store.suspectBoots();
         int threads = Math.max(1, settings.getThreads());
         int maxInFlight = threads + Math.max(1, settings.getQueueCapacity());
         int pageSize = Math.max(1, settings.getPageSize());
@@ -105,7 +106,7 @@ public class WakeRecovery {
             allowExtraFetch = false;
             Set<String> excludedTenants = unrestricted ? Set.of() : Set.copyOf(saturatedTenants);
             PendingPage page = store.findPendingPage(
-                    defaultWorkspace, pageSize, Set.copyOf(inFlight), excludedTenants, cursor);
+                    defaultWorkspace, pageSize, Set.copyOf(inFlight), excludedTenants, cursor, suspectBoots);
             fetches++;
             List<Candidate> candidates = page == null || page.candidates() == null
                     ? List.of() : page.candidates();

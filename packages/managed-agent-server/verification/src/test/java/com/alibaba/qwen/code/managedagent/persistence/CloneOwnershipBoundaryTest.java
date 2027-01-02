@@ -151,7 +151,7 @@ class CloneOwnershipBoundaryTest {
         insertImportRows(jdbc, "before");
         var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(32);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(33);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_operation WHERE operation_kind='SESSION_IMPORT'",
                 Integer.class)).isEqualTo(1);
         insertImportRows(jdbc, "after");

@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore.Candidate;
 import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore.PendingPage;
+import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore.SuspectBoot;
 import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore.WakeCursor;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -48,18 +49,17 @@ final class WakeRecoveryQueries {
 
     private record TimedCandidate(Candidate candidate, boolean hinted, long wakeRetryAt) {}
 
-    private record SuspectBoot(String bootId, long leaseEpoch, long leaseUntil) {}
-
     private WakeRecoveryQueries() {}
 
     static PendingPage findPendingPage(JdbcTemplate jdbc, String defaultWorkspace, int limit,
-            Set<String> excludedKeys, Set<String> saturatedTenants, WakeCursor after) {
+            Set<String> excludedKeys, Set<String> saturatedTenants, WakeCursor after,
+            List<SuspectBoot> suspectBoots) {
         if (limit <= 0) {
             return new PendingPage(List.of(), null);
         }
         Set<String> excluded = excludedKeys == null ? Set.of() : excludedKeys;
         Set<String> saturated = saturatedTenants == null ? Set.of() : saturatedTenants;
-        List<SuspectBoot> boots = findSuspectBoots(jdbc);
+        List<SuspectBoot> boots = suspectBoots == null ? List.of() : suspectBoots;
         List<TimedCandidate> selected = new ArrayList<>(limit);
         if (after == null || after.hinted()) {
             selected.addAll(findTier(jdbc, defaultWorkspace, limit, true, excluded, saturated, after, boots));
@@ -169,7 +169,7 @@ final class WakeRecoveryQueries {
         return jdbc.query(sql.toString(), (row, index) -> mapCandidate(row, hinted), args.toArray());
     }
 
-    private static List<SuspectBoot> findSuspectBoots(JdbcTemplate jdbc) {
+    static List<SuspectBoot> findSuspectBoots(JdbcTemplate jdbc) {
         List<SuspectBoot> suspects = new ArrayList<>();
         jdbc.query("SELECT boot_id, lease_epoch, lease_until FROM ma_harness_boot"
                         + " WHERE lease_until <= " + ManagedSchemaTime.SQL_NOW + " OR lease_epoch > 1",

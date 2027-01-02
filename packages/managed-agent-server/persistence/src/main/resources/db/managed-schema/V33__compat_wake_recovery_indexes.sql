@@ -1,4 +1,4 @@
--- Managed Agent schema V32 (compatible): clear wake flags on terminal Sessions and index wake discovery by state, lease and writer.
+-- Managed Agent schema V33 (compatible): clear wake flags on terminal Sessions and index wake discovery by state, lease and writer.
 
 UPDATE ma_session_head
 SET is_wake_pending = 0,
