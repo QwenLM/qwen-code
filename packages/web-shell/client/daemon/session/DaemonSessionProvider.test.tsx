@@ -4902,10 +4902,17 @@ describe('DaemonSessionProvider', () => {
     let actions: DaemonSessionActions | undefined;
     let refreshCapabilities: (() => Promise<unknown>) | undefined;
     let capabilityOverride: DaemonCapabilities | 'clear' | undefined;
+    const messagesCaps = {
+      workspaceCwd: '/mock-workspace',
+      features: ['session_context_usage_messages'],
+    };
+    let observed: Array<[unknown, unknown]> = [];
     function Harness() {
       connection = useDaemonConnection();
       actions = useDaemonActions();
       refreshCapabilities = useOptionalDaemonWorkspace()?.refreshCapabilities;
+      const capabilities = connection?.capabilities;
+      observed.push([actions.getContextUsageMessages, capabilities]);
       return null;
     }
     function CapabilityOverride() {
@@ -4937,27 +4944,20 @@ describe('DaemonSessionProvider', () => {
       });
     renderTree();
     await act(flushPromises);
-    sdkMocks.capabilities.mockResolvedValueOnce({
-      workspaceCwd: '/mock-workspace',
-      features: ['workspace_runtime_removal'],
-    });
+    sdkMocks.capabilities.mockResolvedValueOnce(messagesCaps);
     await act(() => refreshCapabilities?.());
-    expect(connection?.capabilities?.features).toContain(
-      'workspace_runtime_removal',
-    );
+    expect(connection?.capabilities).toEqual(messagesCaps);
+    observed = [];
     capabilityOverride = 'clear';
     renderTree();
+    expect(observed[0]?.[0]).toBeUndefined();
+    expect(observed[0]?.[1]).toEqual(messagesCaps);
     await act(flushPromises);
     expect(connection?.capabilities).toBeUndefined();
-    capabilityOverride = {
-      workspaceCwd: '/mock-workspace',
-      features: ['session_context_usage_messages'],
-    };
+    capabilityOverride = messagesCaps;
     renderTree();
     await act(flushPromises);
-    expect(connection?.capabilities?.features).toContain(
-      'session_context_usage_messages',
-    );
+    expect(connection?.capabilities).toEqual(messagesCaps);
     expect(actions?.getContextUsageMessages).toBeTypeOf('function');
   });
 

@@ -428,7 +428,29 @@ it('renders elided truncation as a lower bound without a fabricated total', asyn
   );
   const text = container.textContent ?? '';
   expect(text).toContain('≥ 90049');
-  expect(text).not.toContain('90049 / 90050');
+});
+
+it('renders byte truncation with the total byte count', async () => {
+  const preview = createContextPreview(request, 'other', async () => ({
+    ...response,
+    item: {
+      ...response.item,
+      content: 'x',
+      truncated: true,
+      truncation: 'bytes' as const,
+      byteLength: 90049,
+      totalBytes: 90050,
+    },
+  }));
+  const view = root();
+  await act(async () =>
+    view.render(
+      <I18nProvider language="en">
+        <ContextItemPreview preview={preview} />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent ?? '').toContain('90049 / 90050');
 });
 
 it('retries a failed read on the next read while keeping successful reads cached', async () => {

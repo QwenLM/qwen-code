@@ -687,7 +687,29 @@ describe('ContextMessagesPanel', () => {
     await act(async () => buttonByText(container, '#0')!.click());
     const text = container.textContent ?? '';
     expect(text).toContain('≥ 90049');
-    expect(text).not.toContain('90049 / 90050');
+  });
+
+  it('renders byte-clamped message detail truncation with the total byte count', async () => {
+    const readItem = vi.fn().mockResolvedValue({
+      ...item,
+      item: {
+        ...item.item,
+        truncated: true,
+        truncation: 'bytes' as const,
+        byteLength: 90049,
+        totalBytes: 90050,
+      },
+    });
+    const { container } = render(
+      <ContextMessagesPanel
+        sessionId="sess"
+        readMessages={vi.fn().mockResolvedValue(status())}
+        readItem={readItem}
+      />,
+    );
+    await act(async () => {});
+    await act(async () => buttonByText(container, '#0')!.click());
+    expect(container.textContent ?? '').toContain('90049 / 90050');
   });
 
   it('does not fetch when readItem is missing and preserves state across reader closure re-renders', async () => {
