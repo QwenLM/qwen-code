@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionTitleHistory;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemPartRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -28,13 +29,15 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Two-stage bounded full-text session search (titles, then message content)
- * under the exact authorization and visibility predicates of session listing.
+ * Three-stage bounded full-text session search (titles, former-title history,
+ * then message content) under the exact authorization and visibility predicates
+ * of session listing.
  */
 final class AgentSessionContentSearch {
     private static final Logger LOG = LoggerFactory.getLogger(AgentSessionContentSearch.class);
@@ -169,11 +172,32 @@ final class AgentSessionContentSearch {
             matchedIds.add(session.sessionId());
         }
 
+        boolean truncated = false;
+        int remainingAfterTitle = limit - hits.size();
+        try {
+            List<SessionSearchHit> historyHits = findTitleHistoryMatches(
+                    tenantId, query, archiveClause, workspaceClause, privateClause,
+                    baseArguments, matchedIds, remainingAfterTitle, worktrees, deadlineMillis);
+            if (historyHits.size() > remainingAfterTitle) {
+                truncated = true;
+                historyHits = historyHits.subList(0, remainingAfterTitle);
+            }
+            for (SessionSearchHit hit : historyHits) {
+                hits.add(hit);
+                matchedIds.add(hit.session().sessionId());
+            }
+        } catch (QueryTimeoutException timeout) {
+            LOG.debug("Session title-history search ran out of budget for tenant {}", tenantId, timeout);
+            truncated = true;
+        }
+
         int remaining = limit - hits.size();
-        ContentScan scan = scanContentMatches(
-                tenantId, query, archiveClause, workspaceClause, privateClause, baseArguments,
-                matchedIds, remaining, deadlineMillis);
-        boolean truncated = scan.truncated();
+        ContentScan scan = truncated
+                ? new ContentScan(Map.of(), true)
+                : scanContentMatches(
+                        tenantId, query, archiveClause, workspaceClause, privateClause, baseArguments,
+                        matchedIds, remaining, deadlineMillis);
+        truncated = truncated || scan.truncated();
         if (!scan.matches().isEmpty()) {
             Map<String, SessionRecord> loaded = Map.of();
             try {
@@ -196,6 +220,81 @@ final class AgentSessionContentSearch {
                 .toList();
         return new SessionSearchResult(List.copyOf(hits), truncated,
                 descriptors(allSessions, worktrees));
+    }
+
+    Optional<SessionTitleHistory> getSessionTitleHistory(String tenantId, String sessionId) {
+        return AgentSessionTitleHistory.read(jdbc, tenantId, sessionId);
+    }
+
+    private List<SessionSearchHit> findTitleHistoryMatches(String tenantId, String query,
+            String archiveClause, String workspaceClause, String privateClause,
+            List<Object> baseArguments, Set<String> alreadyMatched, int remaining,
+            Map<String, JdbcSessionWorktreeStore.Row> worktrees, long deadlineMillis) {
+        long candidateNow = clock.millis();
+        if (candidateNow >= deadlineMillis) {
+            throw new QueryTimeoutException("Session title history search exceeded its deadline");
+        }
+        int probeCap = Math.max(0, remaining) + 1;
+        List<Object> arguments = new ArrayList<>(baseArguments);
+        arguments.add(query);
+        arguments.add(query);
+        arguments.add(probeCap + alreadyMatched.size());
+        List<TitleHistoryCandidate> candidates = jdbc.query(
+                SESSION_SELECT_FROM + AUTHORIZED_SESSION_WHERE
+                        + archiveClause + workspaceClause + privateClause
+                        + " AND (EXISTS (SELECT 1 FROM ma_session_title_history h"
+                        + " WHERE h.tenant_id = ma_session.tenant_id"
+                        + " AND h.session_id = ma_session.session_id"
+                        + " AND LOCATE(LOWER(?), LOWER(h.title)) > 0)"
+                        + " OR (ma_session.title IS NOT NULL AND ma_session.title <> ''"
+                        + " AND ma_session.opening_prompt IS NOT NULL AND ma_session.opening_prompt <> ''"
+                        + " AND ma_session.title <> ma_session.opening_prompt"
+                        + " AND LOCATE(LOWER(?), LOWER(ma_session.opening_prompt)) > 0))"
+                        + " ORDER BY ma_session.gmt_modified DESC, ma_session.session_id DESC"
+                        + " LIMIT ?",
+                ToolPublicationRetentionStore.boundedParameters(
+                        jdbc, remainingTimeoutSeconds(deadlineMillis, candidateNow),
+                        arguments.toArray()),
+                (result, index) -> {
+                    SessionRecord session = storeRows.sessionListMapper.mapRow(result, index);
+                    if (result.getString("worktree_worktree_id") != null) {
+                        worktrees.put(session.sessionId(),
+                                JdbcSessionWorktreeStore.readRow(result, "worktree_"));
+                    }
+                    return new TitleHistoryCandidate(session, result.getString("opening_prompt"));
+                });
+        Pattern pattern = Pattern.compile(Pattern.quote(query),
+                Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+        List<SessionSearchHit> matched = new ArrayList<>();
+        for (TitleHistoryCandidate candidate : candidates) {
+            if (matched.size() >= probeCap) {
+                break;
+            }
+            long loopNow = clock.millis();
+            if (loopNow >= deadlineMillis) {
+                throw new QueryTimeoutException("Session title history search exceeded its deadline");
+            }
+            SessionRecord session = candidate.session();
+            if (alreadyMatched.contains(session.sessionId())) {
+                continue;
+            }
+            var former = AgentSessionTitleHistory.findNewestMatchingFormerTitle(
+                    jdbc, tenantId, session.sessionId(), session.title(),
+                    candidate.openingPrompt(), query,
+                    remainingTimeoutSeconds(deadlineMillis, loopNow));
+            if (former.isEmpty()) {
+                continue;
+            }
+            String text = former.get();
+            Matcher matcher = pattern.matcher(text);
+            if (!matcher.find()) {
+                continue;
+            }
+            SessionSearchMatch match = buildSnippetMatch(
+                    "title_history", text, matcher.start(), matcher.end(), null);
+            matched.add(new SessionSearchHit(session, match));
+        }
+        return matched;
     }
 
     private List<SessionRecord> findTitleMatches(String query, String archiveClause,
@@ -487,7 +586,11 @@ final class AgentSessionContentSearch {
      * each statement is bounded by the budget left when it starts.
      */
     private int statementTimeoutSeconds(long deadlineMillis) {
-        return (int) Math.max(1L, (deadlineMillis - clock.millis() + 999L) / 1_000L);
+        return remainingTimeoutSeconds(deadlineMillis, clock.millis());
+    }
+
+    private static int remainingTimeoutSeconds(long deadlineMillis, long nowMillis) {
+        return (int) Math.max(1L, (deadlineMillis - nowMillis + 999L) / 1_000L);
     }
 
     private Map<String, SessionRecord> loadSessionsByIds(String archiveClause,
@@ -545,6 +648,11 @@ final class AgentSessionContentSearch {
 
     static SessionSearchMatch buildContentMatch(String plainText,
             int matchStartRaw, int matchEndRaw, String role) {
+        return buildSnippetMatch("content", plainText, matchStartRaw, matchEndRaw, role);
+    }
+
+    static SessionSearchMatch buildSnippetMatch(String field, String plainText,
+            int matchStartRaw, int matchEndRaw, String role) {
         int windowStart = Math.max(0, matchStartRaw - SNIPPET_BEFORE_CHARS);
         if (windowStart > 0 && windowStart < matchStartRaw
                 && Character.isLowSurrogate(plainText.charAt(windowStart))) {
@@ -581,7 +689,7 @@ final class AgentSessionContentSearch {
         if (trimmedEnd) {
             snippet.append('\u2026');
         }
-        return new SessionSearchMatch("content", snippet.toString(), matchStart, matchEnd, role);
+        return new SessionSearchMatch(field, snippet.toString(), matchStart, matchEnd, role);
     }
 
     private static String collapseWhitespace(String value) {
@@ -589,6 +697,9 @@ final class AgentSessionContentSearch {
             return value;
         }
         return WHITESPACE_RUN.matcher(value).replaceAll(" ");
+    }
+
+    private record TitleHistoryCandidate(SessionRecord session, String openingPrompt) {
     }
 
     private record MessageCandidate(String sessionId, String role,

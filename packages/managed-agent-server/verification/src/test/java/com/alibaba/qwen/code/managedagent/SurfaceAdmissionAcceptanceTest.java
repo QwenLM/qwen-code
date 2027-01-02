@@ -2239,7 +2239,7 @@ public class SurfaceAdmissionAcceptanceTest {
                     "{\"workspaceId\":\"ws\",\"clear\":true}";
             case SESSION_LIST -> "{}";
             case SESSION_SEARCH -> "{\"query\":\"surface-search-probe\"}";
-            case SESSION_GET -> "{\"sessionId\":\"" + session + "\"}";
+            case SESSION_GET, SESSION_TITLE_HISTORY -> "{\"sessionId\":\"" + session + "\"}";
             case USER_MESSAGE_QUERY -> "{\"sessionId\":\"" + session + "\"}";
             case USER_MESSAGE_COMMAND -> publicSurface
                     ? "{\"action\":\"resume\"}"

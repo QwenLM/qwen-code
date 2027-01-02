@@ -144,7 +144,7 @@ public enum ManagedSchemaProjection {
                     + "workspace_config_ref, workspace_policy_ref, agent_revision, approval_mode, "
                     + "tool_profile, creator_actor_key, owner_actor_key, memory_store_id, owner_only, parent_session_id, "
                     + "root_session_id, parent_child_run_id, child_depth, agent_definition_digest, "
-                    + "session_kind, title_revision, "
+                    + "session_kind, title_revision, title_source, title_updated_at, opening_prompt, "
                     + "preview, preview_revision, "
                     + "retirement_operation_id, retirement_generation, retired_at, is_recovery_protected, "
                     + "is_resource_gc_completed, is_publication_retention_registered, model_id, model_revision, "

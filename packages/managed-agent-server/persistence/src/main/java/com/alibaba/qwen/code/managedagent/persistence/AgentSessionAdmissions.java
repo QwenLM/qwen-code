@@ -522,16 +522,22 @@ final class AgentSessionAdmissions {
         String promptId = input.isEmpty() ? null : UUID.randomUUID().toString();
         byte[] actorKey = actorId == null ? null : ManagedWorkspaceRegistry.actorKey(tenantId, actorId);
         StoreModels.TurnModelSelection model = selectedModel == null ? null : selectedModel.model();
+        boolean hasTitle = title != null && !title.isBlank();
+        String titleSource = hasTitle ? "manual" : null;
+        Long titleUpdatedAt = hasTitle ? now : null;
+        String openingPrompt = AgentSessionTitleHistory.promptFromInput(input);
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, agent_revision,"
-                        + " agent_definition_digest, title, status, gmt_create, gmt_modified, workspace_id,"
+                        + " agent_definition_digest, title, title_source, title_updated_at, opening_prompt,"
+                        + " status, gmt_create, gmt_modified, workspace_id,"
                         + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref,"
                         + " context_revision, workspace_config_ref, workspace_policy_ref, tool_profile,"
                         + " creator_actor_key, owner_actor_key, owner_only, approval_mode, is_plan_enabled,"
                         + " selected_approval_mode, approval_revision, model_id, model_revision, reasoning_effort,"
                         + " is_ask_user_question_enabled, model_context_window, model_reasoning_efforts,"
                         + " is_host_catalog_model, model_reasoning, model_grant_actor_key) VALUES"
-                        + " (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                tenantId, sessionId, agentId, pin.revision(), pin.digest(), title, now, now,
+                        + " (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                tenantId, sessionId, agentId, pin.revision(), pin.digest(), title,
+                titleSource, titleUpdatedAt, openingPrompt, now, now,
                 workspace == null ? null : workspace.getWorkspaceId(),
                 workspace == null ? null : workspace.getWorkspaceGeneration(),
                 workspace == null ? null : workspace.getStorageId(),

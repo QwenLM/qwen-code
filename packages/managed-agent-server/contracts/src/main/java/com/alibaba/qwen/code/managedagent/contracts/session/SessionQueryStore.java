@@ -53,6 +53,11 @@ public interface SessionQueryStore {
         return findSessionById(sessionId).filter(session -> tenantId.equals(session.tenantId()));
     }
 
+    default Optional<SessionTitleHistory> getSessionTitleHistory(
+            String tenantId, String sessionId) {
+        return Optional.empty();
+    }
+
     public default SessionWorktreeStore.Descriptor findSessionWorktree(
             String tenantId, String sessionId) {
         return null;

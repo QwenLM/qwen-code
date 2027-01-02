@@ -108,6 +108,7 @@ export interface ManagedSidebarSearchCandidate {
   readonly workspaceSearchText?: string;
   readonly updatedAt?: number;
   readonly snippet?: string;
+  readonly matchField?: 'title' | 'title_history' | 'content';
   readonly matchStart?: number;
   readonly matchEnd?: number;
   readonly matchRole?: 'user' | 'assistant';
@@ -1296,9 +1297,11 @@ export function useManagedSidebarBridge({
           ? searchMatches?.get(s.sessionId)
           : undefined;
         const contentSnippet =
-          match?.field === 'content' && match.snippet
+          (match?.field === 'content' || match?.field === 'title_history') &&
+          match.snippet
             ? {
                 snippet: match.snippet,
+                matchField: match.field,
                 ...(match.matchStart !== undefined
                   ? { matchStart: match.matchStart }
                   : {}),

@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ManagedSchemaTimeContractTest {
     private static final List<String> TIMESTAMPS = List.of(
             "ma_session=gmt_create,gmt_modified,deleted_at,retired_at,"
-                    + "harness_claim_requested_at,harness_claim_reserved_until",
+                    + "harness_claim_requested_at,harness_claim_reserved_until,title_updated_at",
             "ma_turn=dispatch_lease_until,gmt_create,gmt_modified,completed_at,retry_after",
             "ma_session_head=writer_lease_until,gmt_create,gmt_modified,"
                     + "activation_expires_at,claim_lease_until,wake_retry_at",
@@ -32,6 +32,7 @@ class ManagedSchemaTimeContractTest {
             "ma_public_event=gmt_create",
             "ma_message=gmt_create,gmt_modified",
             "ma_session_record=gmt_create,started_at,settled_at",
+            "ma_session_title_history=recorded_at",
             "ma_agent_definition=gmt_create",
             "ma_resource=gmt_create,last_verified_at,retention_until",
             "ma_resource_ref=gmt_create",
@@ -103,7 +104,7 @@ class ManagedSchemaTimeContractTest {
                 });
             }
         }
-        assertEquals(150, count);
+        assertEquals(152, count);
         assertAll(checks);
     }
 

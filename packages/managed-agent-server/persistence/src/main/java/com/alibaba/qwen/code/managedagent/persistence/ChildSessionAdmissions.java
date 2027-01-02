@@ -18,6 +18,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -241,9 +242,13 @@ final class ChildSessionAdmissions {
         String sessionId = UUID.randomUUID().toString();
         String turnId = input.isEmpty() ? null : AgentStoreRows.publicId("turn");
         String promptId = input.isEmpty() ? null : UUID.randomUUID().toString();
+        boolean hasTitle = title != null && !title.isBlank();
+        String titleSource = hasTitle ? "manual" : null;
+        Long titleUpdatedAt = hasTitle ? now : null;
+        String openingPrompt = AgentSessionTitleHistory.promptFromInput(input);
         jdbc.update("INSERT INTO ma_session (tenant_id,"
                         + " session_id, agent_id, agent_revision,"
-                        + " agent_definition_digest, title,"
+                        + " agent_definition_digest, title, title_source, title_updated_at, opening_prompt,"
                         + " status, gmt_create, gmt_modified, workspace_id,"
                         + " workspace_generation, workspace_storage_id,"
                         + " cwd_relative, context_config_ref,"
@@ -255,7 +260,7 @@ final class ChildSessionAdmissions {
                         + " parent_child_run_id, child_depth)"
                         + " SELECT tenant_id, ?, agent_id,"
                         + " agent_revision, agent_definition_digest,"
-                        + " ?, 'ACTIVE', ?, ?,"
+                        + " ?, ?, ?, ?, 'ACTIVE', ?, ?,"
                         + " workspace_id, workspace_generation,"
                         + " workspace_storage_id, "
                         + (childCwdRelative == null ? "cwd_relative" : "?")
@@ -267,8 +272,8 @@ final class ChildSessionAdmissions {
                         + " ?, ?, ?, ?"
                         + " FROM ma_session"
                         + " WHERE tenant_id = ? AND session_id = ?",
-                childInsertArgs(sessionId, title, now, childCwdRelative,
-                        toolProfile, lineage, tenantId, parentSessionId));
+                childInsertArgs(sessionId, title, titleSource, titleUpdatedAt, openingPrompt,
+                        now, childCwdRelative, toolProfile, lineage, tenantId, parentSessionId));
         jdbc.update("INSERT INTO ma_event_stream"
                         + " (tenant_id, session_id, stream_kind, stream_id,"
                         + " covered_sequence, gmt_modified) VALUES"
@@ -346,10 +351,12 @@ final class ChildSessionAdmissions {
     }
 
     static Object[] childInsertArgs(String sessionId, String title,
+            String titleSource, Long titleUpdatedAt, String openingPrompt,
             long now, String childCwdRelative, String toolProfile,
             StoreModels.SessionLineage lineage, String tenantId,
             String parentSessionId) {
-        List<Object> args = new ArrayList<>(List.of(sessionId, title, now, now));
+        List<Object> args = new ArrayList<>(Arrays.asList(
+                sessionId, title, titleSource, titleUpdatedAt, openingPrompt, now, now));
         if (childCwdRelative != null) {
             args.add(childCwdRelative);
         }

@@ -417,11 +417,8 @@ final class AgentSessionCommands {
         Map<String, Object> data = Map.of("sessionId", sessionId);
         switch (kind) {
             case RENAME -> {
-                jdbc.update("UPDATE ma_session SET title = ?," + " harness_boot_id ="
-                                + " COALESCE(harness_boot_id, ?),"
-                                + " gmt_modified = ?, version = version + 1"
-                                + " WHERE tenant_id = ? AND session_id = ?",
-                        title, harnessBootId, now, tenantId, sessionId);
+                AgentSessionTitleHistory.recordAndApplyRename(
+                        jdbc, tenantId, sessionId, title, "manual", harnessBootId, now);
                 data = Map.of("sessionId", sessionId,
                         "metadata", Map.of("title", title));
             }

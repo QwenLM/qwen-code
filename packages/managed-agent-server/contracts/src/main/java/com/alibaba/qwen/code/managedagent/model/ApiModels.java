@@ -21,6 +21,7 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -436,6 +437,21 @@ public final class ApiModels {
 
     public record WebShellSessionSearchResponse(List<WebShellSessionSearchHit> data,
             boolean truncated) {
+    }
+
+    public record WebShellSessionTitleHistoryEntry(
+            String displayName,
+            String source,
+            Instant updatedAt) {
+    }
+
+    public record WebShellSessionTitleHistoryResponse(
+            String sessionId,
+            WebShellSessionTitleHistoryEntry current,
+            List<WebShellSessionTitleHistoryEntry> history) {
+        public WebShellSessionTitleHistoryResponse {
+            history = history == null ? List.of() : List.copyOf(history);
+        }
     }
 
     public record WebShellSessionRequest(@NotBlank String sessionId) {

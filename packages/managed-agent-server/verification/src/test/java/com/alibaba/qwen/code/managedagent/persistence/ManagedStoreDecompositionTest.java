@@ -140,7 +140,7 @@ class ManagedStoreDecompositionTest {
                 blockLifecycleOperation/7::REQUIRED:DEFAULT:false blockLifecycleOperation/8::REQUIRED:DEFAULT:false retryOperation/6::REQUIRED:DEFAULT:false
                 retryOperation/7::REQUIRED:DEFAULT:false markOperationAnswered/5::REQUIRED:DEFAULT:false replayCommand/4:-
                 findCommand/3:- hasExternalPackageChildAdmission/2:- externalPackageChildAdmissions/2:- findSession/2:- findSessionById/1:-
-                listSessions/5:- listSessions/6:- listSessions/7:- searchSessions/7:-
+                listSessions/5:- listSessions/6:- listSessions/7:- searchSessions/7:- getSessionTitleHistory/2:-
                 findLatestLifecycleOperations/2:- findTurn/3:- findActiveTurns/2:-
                 findLatestTurns/2:- findSessionSummaryMetrics/3:- findModelContexts/2:- modelOptions/0:- modelOptions/2:- modelOptions/4:-
                 findModelSelections/2:- findTurnModelSelection/3:- findTurnModelSnapshot/3:- findSessionModelSnapshot/2:-
@@ -232,6 +232,7 @@ class ManagedStoreDecompositionTest {
                 "findSessionWorktree/2:-", "findSessionWorktrees/2:-", "findChildWorkspaceCwd/3:-", "projectRelative/2:-",
                 "findChildLineage/2:-", "findChildLineages/2:-", "hasCompletedWorkspaceClose/2:-", "completedWorkspaceCloses/2:-",
                 "listSessions/5:-", "listSessions/6:-", "listSessions/7:-", "searchSessions/7:-",
+                "getSessionTitleHistory/2:-",
                 "findLatestLifecycleOperations/2:-", "findTurn/3:-", "findActiveTurns/2:-",
                 "findLatestTurns/2:-", "findSessionSummaryMetrics/3:-", "findModelContexts/2:-", "modelOptions/0:-", "modelOptions/2:-", "modelOptions/4:-",
                 "findModelSelections/2:-", "findTurnModelSelection/3:-",

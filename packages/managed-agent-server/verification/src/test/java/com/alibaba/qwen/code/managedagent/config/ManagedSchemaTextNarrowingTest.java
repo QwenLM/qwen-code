@@ -43,7 +43,7 @@ class ManagedSchemaTextNarrowingTest {
         var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(31);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(33);
         assertThat(jdbc.queryForMap(
                 "SELECT permission_rules_json, shell_environment_json FROM ma_session WHERE session_id = 's-utf8'"))
                 .containsEntry("permission_rules_json", rulesJson)
@@ -67,7 +67,7 @@ class ManagedSchemaTextNarrowingTest {
         var okFlyway = Flyway.configure().dataSource(boundaryOk).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(boundaryOk).migrate(okFlyway);
 
-        assertThat(ManagedSchema.schemaVersion(boundaryOk)).isEqualTo(31);
+        assertThat(ManagedSchema.schemaVersion(boundaryOk)).isEqualTo(33);
         assertThat(okJdbc.queryForObject(
                 "SELECT shell_environment_json FROM ma_turn WHERE turn_id = 't-ok'", String.class))
                 .isEqualTo(exact65535);
@@ -145,7 +145,7 @@ class ManagedSchemaTextNarrowingTest {
         var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(31);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(33);
         assertThat(jdbc.queryForObject(
                 "SELECT operation FROM ma_session_journal_tx WHERE transaction_id = 'tx-b2'", String.class))
                 .isEqualTo("installActivation");
@@ -221,7 +221,7 @@ class ManagedSchemaTextNarrowingTest {
         var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(31);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(33);
         assertThat(jdbc.queryForObject(
                 "SELECT external_package_child_proof_json FROM ma_session WHERE session_id = 's-child-b3'",
                 String.class)).isEqualTo(exact65536Ascii);
@@ -254,7 +254,7 @@ class ManagedSchemaTextNarrowingTest {
         var okFlyway = Flyway.configure().dataSource(boundaryOk).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(boundaryOk).migrate(okFlyway);
 
-        assertThat(ManagedSchema.schemaVersion(boundaryOk)).isEqualTo(31);
+        assertThat(ManagedSchema.schemaVersion(boundaryOk)).isEqualTo(33);
         assertThat(okJdbc.queryForObject(
                 "SELECT OCTET_LENGTH(payload_json) FROM ma_operation_work WHERE work_kind = 'SESSION'",
                 Long.class)).isEqualTo(16_777_215L);
@@ -304,7 +304,7 @@ class ManagedSchemaTextNarrowingTest {
         var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(31);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(33);
         assertThat(jdbc.queryForObject(
                 "SELECT output_ranges_json FROM ma_event_stream WHERE session_id = 's-b4'", String.class))
                 .isEqualTo("{\"c1:stdout\":[1,2]}");
@@ -424,12 +424,12 @@ class ManagedSchemaTextNarrowingTest {
     @Test
     void olderDistributionsRefuseNewerCatalogsOnTheValidationPath(@TempDir Path tempDir) throws Exception {
         DataSource source = h2Source();
-        migrateTo(source, "31");
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(31);
-        // V31 is marked compatible, so a V30 distribution validates this catalog instead of refusing it.
+        migrateTo(source, "33");
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(33);
+        // V31 and V33 are marked compatible, so a V30 distribution validates this catalog instead of refusing it.
         var v30Chain = scriptsUpTo("30");
         assertThat(ManagedSchema.schemaVersion(source, v30Chain,
-                ManagedSchema.canonicalTargetTables(v30Chain))).isEqualTo(31);
+                ManagedSchema.canonicalTargetTables(v30Chain))).isEqualTo(33);
 
         for (String[] pair : new String[][] {
                 {"17", "18"}, {"18", "19"}, {"19", "20"}, {"21", "22"},

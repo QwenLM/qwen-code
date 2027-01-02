@@ -169,6 +169,16 @@ public class WebShellAgentController {
                 request.sessionId());
     }
 
+    @PostMapping("/sessions/title-history")
+    public ResponseEntity<ApiModels.WebShellSessionTitleHistoryResponse> titleHistory(
+            TenantContext tenant,
+            @Valid @RequestBody WebShellSessionRequest request) {
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(service.getWebShellSessionTitleHistory(
+                        tenant.tenantId(), tenant.actorId(), request.sessionId()));
+    }
+
     @PostMapping("/session-recovery/query")
     public ResponseEntity<SessionRecovery> recovery(TenantContext tenant,
             @Valid @RequestBody WebShellSessionRequest request) {

@@ -163,6 +163,13 @@ final class ManagedSessionRetirementStore {
         if (!records.isEmpty()) {
             return true;
         }
+        if (jdbc.update(
+                        "DELETE FROM ma_session_title_history WHERE tenant_id = ? AND session_id = ?",
+                        tenant,
+                        session)
+                > 0) {
+            return true;
+        }
         List<Long> revisions =
                 jdbc.queryForList(
                         "SELECT journal_revision FROM ma_session_journal_tx WHERE tenant_id = ? AND"

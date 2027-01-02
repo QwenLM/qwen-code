@@ -664,4 +664,46 @@ describe('Managed full-text content search (B2-S2)', () => {
     const mark = host.querySelector('[data-managed-search-snippet] mark');
     expect(mark?.textContent).toBe('eviction');
   });
+
+  it('renders a title_history match snippet through standalone managed search', () => {
+    const matches = new Map<string, ManagedSessionSearchMatch>([
+      [
+        'ms-former',
+        {
+          field: 'title_history',
+          snippet: 'Old title with CanaryDeployment',
+          matchStart: 15,
+          matchEnd: 31,
+        },
+      ],
+    ]);
+    const items = computeManagedStandaloneSearchItems({
+      query: 'canarydeployment',
+      sessions: [summary('ms-former', 'Renamed session', 'ws-prod')],
+      unfilteredSessions: [],
+      settledQuery: 'canarydeployment',
+      workspaceLabelMap: new Map([['ws-prod', 'Prod']]),
+      searchMatches: matches,
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0]!.snippet).toContain('CanaryDeployment');
+
+    const host = mount(
+      <ManagedStandaloneSearchResults
+        listId="list-former"
+        query="canarydeployment"
+        items={items}
+        activeIndex={0}
+        keyboardMode={false}
+        loading={false}
+        onActiveIndexChange={() => {}}
+        onSelectItem={() => {}}
+      />,
+    );
+    const snippet = host.querySelector('[data-managed-search-snippet]');
+    expect(snippet?.textContent).toContain('CanaryDeployment');
+    expect(snippet?.querySelector('mark')?.textContent).toBe(
+      'CanaryDeployment',
+    );
+  });
 });

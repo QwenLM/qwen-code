@@ -86,7 +86,7 @@ class ManagedSessionSearchMySqlIT {
 
         assertThat(hitIds(search(observing, "alpha-needle-11"))).containsExactly(first);
         assertThat(hitIds(search(jdbc, "beta-needle-22"))).containsExactly(second);
-        assertThat(timeouts).containsExactly(5, 5);
+        assertThat(timeouts).containsExactly(5, 5, 5);
     }
 
     @Test

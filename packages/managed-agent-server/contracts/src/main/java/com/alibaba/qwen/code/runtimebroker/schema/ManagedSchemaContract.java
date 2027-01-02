@@ -92,7 +92,8 @@ public final class ManagedSchemaContract {
                                     "ma_clone_gate",
                                     "ma_clone_claim",
                                     "ma_actor_workspace_order",
-                                    "ma_automation_scheduler"))
+                                    "ma_automation_scheduler",
+                                    "ma_session_title_history"))
                     .collect(Collectors.toUnmodifiableSet());
 
     private ManagedSchemaContract() {}

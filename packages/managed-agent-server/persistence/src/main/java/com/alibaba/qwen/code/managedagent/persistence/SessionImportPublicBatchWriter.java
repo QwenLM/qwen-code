@@ -217,6 +217,7 @@ final class SessionImportPublicBatchWriter {
 
         long seq = lastSequence;
         String latestPreview = resultNode.path("lastPreview").asText(null);
+        String openingPreview = resultNode.path("openingPreview").asText(null);
         for (PreparedMessage prepared : preparedMessages) {
             seq++;
             ImportedMessage msg = prepared.message();
@@ -258,6 +259,9 @@ final class SessionImportPublicBatchWriter {
 
             String candidatePreview = extractPreview(msg);
             if (candidatePreview != null) {
+                if (openingPreview == null) {
+                    openingPreview = candidatePreview;
+                }
                 latestPreview = candidatePreview;
             }
         }
@@ -281,6 +285,9 @@ final class SessionImportPublicBatchWriter {
         accumulatePriorCounts(resultNode, command);
         if (latestPreview != null) {
             resultNode.put("lastPreview", latestPreview);
+        }
+        if (openingPreview != null) {
+            resultNode.put("openingPreview", openingPreview);
         }
 
         jdbc.update(

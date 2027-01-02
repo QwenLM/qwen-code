@@ -1164,6 +1164,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/sessions/title-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["webShellGetSessionTitleHistory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/sessions/search": {
         parameters: {
             query?: never;
@@ -5563,23 +5579,35 @@ export interface components {
             session: components["schemas"]["WebShellSession"];
             match: components["schemas"]["WebShellSessionSearchMatch"];
         };
+        WebShellSessionTitleHistoryEntry: {
+            displayName: string;
+            /** @enum {string} */
+            source: "prompt" | "auto" | "manual";
+            /** Format: date-time */
+            updatedAt: string | null;
+        };
+        WebShellSessionTitleHistoryResponse: {
+            sessionId: string;
+            current?: components["schemas"]["WebShellSessionTitleHistoryEntry"] | null;
+            history: components["schemas"]["WebShellSessionTitleHistoryEntry"][];
+        };
         WebShellSessionSearchMatch: {
             /** @enum {string} */
-            field: "title" | "content";
-            /** @description Plain-text excerpt around the content match, or null for title matches. */
+            field: "title" | "title_history" | "content";
+            /** @description Plain-text excerpt around the content or former-title match, or null for current-title matches. */
             snippet?: string | null;
-            /** @description Inclusive UTF-16 char offset of the match start within snippet, or null for title matches. */
+            /** @description Inclusive UTF-16 char offset of the match start within snippet, or null for current-title matches. */
             matchStart?: number | null;
-            /** @description Exclusive UTF-16 char offset of the match end within snippet, or null for title matches. */
+            /** @description Exclusive UTF-16 char offset of the match end within snippet, or null for current-title matches. */
             matchEnd?: number | null;
             /**
-             * @description Message role for content matches, or null for title matches.
+             * @description Message role for content matches, or null for current-title and former-title matches.
              * @enum {string|null}
              */
             role?: "user" | "assistant" | null;
         };
         WebShellSessionSearchRequest: {
-            /** @description Case-insensitive literal search query matched against session titles and user/assistant message text. */
+            /** @description Case-insensitive literal search query matched against session titles, former/displaced title history, and user/assistant message text. */
             query: string;
             /**
              * @description Filter by session archive state. Omission defaults to all readable, undeleted sessions.
@@ -9087,6 +9115,37 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
+    webShellGetSessionTitleHistory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Current title and bounded newest-first displaced title history for the Session. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellSessionTitleHistoryResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     webShellSearchSessions: {
         parameters: {
             query?: never;
@@ -9100,7 +9159,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Authorized WebShell sessions matching the query by title or message content. */
+            /** @description Authorized WebShell sessions matching the query by title, former/displaced title history, or message content. */
             200: {
                 headers: {
                     [name: string]: unknown;

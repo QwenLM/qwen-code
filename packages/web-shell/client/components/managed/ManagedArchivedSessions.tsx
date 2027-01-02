@@ -531,7 +531,12 @@ export function ManagedArchivedSessions({
     const ranges = new Map<string, ManagedHighlightRange>();
     for (const session of filteredSessions) {
       const match = activeSearchMatches.get(session.sessionId);
-      if (match?.field !== 'content' || !match.snippet) continue;
+      if (
+        (match?.field !== 'content' && match?.field !== 'title_history') ||
+        !match.snippet
+      ) {
+        continue;
+      }
       const range = resolveManagedHighlightRange({
         text: match.snippet,
         matchStart: match.matchStart,
@@ -627,7 +632,8 @@ export function ManagedArchivedSessions({
           ? activeSearchMatches.get(session.sessionId)
           : undefined;
         const contentSnippet =
-          match?.field === 'content' && match.snippet
+          (match?.field === 'content' || match?.field === 'title_history') &&
+          match.snippet
             ? match.snippet
             : undefined;
         const label = session.title || session.sessionId;
