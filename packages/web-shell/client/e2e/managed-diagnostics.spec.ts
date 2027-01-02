@@ -100,7 +100,11 @@ for (const width of [1280, 390]) {
       diagnosticRequests.filter((name) => name !== 'session-stats'),
     ).toEqual([]);
     await actionsTrigger.click();
-    await page.getByRole('menuitem', { name: 'Session diagnostics' }).click();
+    await page
+      .getByRole(width === 390 ? 'button' : 'menuitem', {
+        name: 'Session diagnostics',
+      })
+      .click();
     const dialog = page.getByRole('dialog');
     if (width === 390) {
       await dialog.evaluate((element) => {
@@ -419,7 +423,11 @@ for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await page.goto('/e2e/fixtures/managed-usability.html?session=s1');
     await page.locator('button[data-managed-header-actions-trigger]').click();
-    await page.getByRole('menuitem', { name: 'Session diagnostics' }).click();
+    await page
+      .getByRole(width === 390 ? 'button' : 'menuitem', {
+        name: 'Session diagnostics',
+      })
+      .click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('tab', { name: 'Statistics', exact: true }).click();
     await dialog.getByRole('button', { name: 'Tools', exact: true }).click();

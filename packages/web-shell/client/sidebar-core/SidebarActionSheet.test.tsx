@@ -96,9 +96,11 @@ it('ignores a late subpage load after switching targets', async () => {
   );
   const { rerender } = render(sheet('first'));
   const choose = () => screen.getByRole('button', { name: 'Choose' });
+  expect(choose().querySelector('svg')).not.toBeNull();
   fireEvent.click(choose());
   expect(onLoad).toHaveBeenCalledTimes(1);
   expect(choose()).toHaveProperty('disabled', true);
+  expect(choose().querySelector('svg')).toBeNull();
   rerender(sheet('second'));
   await act(async () => {
     finish(true);

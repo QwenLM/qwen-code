@@ -117,15 +117,13 @@ function ManagedLifecycleMenuStatus({
     <div
       role={isFailed ? 'alert' : 'status'}
       data-managed-lifecycle-menu-status={state.status}
-      className={`mx-0.5 flex items-start gap-2 rounded-md px-2 py-1.5 text-xs leading-snug ${
-        isFailed
-          ? 'bg-destructive/10 text-destructive'
-          : 'bg-muted/60 text-muted-foreground'
+      className={`mx-0.5 flex items-start gap-2 rounded-md px-2 py-1.5 text-xs leading-snug text-foreground ${
+        isFailed ? 'bg-destructive/10' : 'bg-muted/60'
       }`}
     >
       {isFailed ? (
         <AlertCircleIcon
-          className="mt-0.5 size-3.5 shrink-0"
+          className="mt-0.5 size-3.5 shrink-0 text-destructive"
           aria-hidden="true"
         />
       ) : (
@@ -134,9 +132,7 @@ function ManagedLifecycleMenuStatus({
       <span className="min-w-0 flex-1 whitespace-normal break-words">
         <span className="block font-medium">{title}</span>
         {details.length > 0 && (
-          <span className="mt-0.5 block text-muted-foreground">
-            {details.join(' ')}
-          </span>
+          <span className="mt-0.5 block">{details.join(' ')}</span>
         )}
       </span>
     </div>
@@ -202,6 +198,7 @@ export function managedSessionActions(
 export function ManagedSessionActions({
   session,
   sidebar = false,
+  preferActionSheet = false,
   triggerClassName,
   triggerRef: externalTriggerRef,
   lifecycle,
@@ -225,6 +222,7 @@ export function ManagedSessionActions({
 }: {
   session: ManagedAgentSessionSummary;
   sidebar?: boolean;
+  preferActionSheet?: boolean;
   triggerClassName?: string;
   triggerRef?: MutableRefObject<HTMLButtonElement | null>;
   lifecycle: boolean;
@@ -260,7 +258,7 @@ export function ManagedSessionActions({
   const menuHandoff = useManagedGitMenu();
   const { t } = useI18n();
   const actions = lifecycle ? managedSessionActions(session) : [];
-  const sheet = useContext(ManagedSheetContext);
+  const sheet = useContext(ManagedSheetContext) || preferActionSheet;
   const gateway = useContext(ManagedGatewayContext);
   const standalone = useContext(StandaloneContext);
   const basePath = useWebShellNavigation()?.basePath;

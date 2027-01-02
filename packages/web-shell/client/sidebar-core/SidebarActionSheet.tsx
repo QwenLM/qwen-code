@@ -313,7 +313,7 @@ export function SidebarActionSheet({
             </span>
           )
         )}
-        {hasSubpage && (
+        {hasSubpage && !isDisabled && (
           <ChevronRightIcon
             className={`${alignTop ? 'mt-0.5 ' : ''}size-4 shrink-0 text-muted-foreground`}
             aria-hidden="true"
@@ -382,14 +382,14 @@ export function SidebarActionSheet({
                         (el) => el.dataset.webShellActionId === ownerId,
                       )
                     : candidates.find((el) => el.dataset.webShellActionId);
-                  target?.focus({ preventScroll: true });
+                  target?.focus();
                 });
               }}
             >
               <ArrowLeftIcon />
             </Button>
           )}
-          <DrawerTitle className="min-w-0 flex-1 self-center break-words text-base font-medium leading-snug">
+          <DrawerTitle className="line-clamp-2 min-w-0 flex-1 self-center break-words text-base font-medium leading-snug">
             {activeSubpageTitle ?? label}
           </DrawerTitle>
           <Button

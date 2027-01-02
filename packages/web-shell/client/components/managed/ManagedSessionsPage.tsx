@@ -172,7 +172,10 @@ import {
 } from './use-managed-right-panel-layout';
 import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
 import { RIGHT_PANEL_DRAWER_WIDTH_CLASSES } from '../right-panel/RightPanelShell';
-import { useIsTouchComposer } from '../../hooks/useIsTouchComposer';
+import {
+  MODEL_SHEET_QUERY,
+  useIsTouchComposer,
+} from '../../hooks/useIsTouchComposer';
 import {
   hasOpenBlockingModal,
   useManagedEscapeCancel,
@@ -1054,6 +1057,7 @@ function ManagedSessionsContent({
     );
   }, [provider, sessionId, hasAnyRightPanelSurface, summary]);
   const canDockRightPanel = useIsLargeScreen('(min-width: 1001px)');
+  const preferActionSheet = useIsLargeScreen(MODEL_SHEET_QUERY);
   // Revision bumps briefly drop the summary while the panel stays mounted;
   // keep the last known capabilities so the open tab and its gates survive
   // the reload window instead of falling back to provider-wide readers.
@@ -1367,6 +1371,7 @@ function ManagedSessionsContent({
       <ManagedSessionActions
         session={session}
         sidebar={sidebar}
+        preferActionSheet={preferActionSheet}
         lifecycle={Boolean(provider.lifecycle)}
         state={lifecycle.states[session.sessionId]}
         exporting={exporting[session.sessionId]}
@@ -2934,6 +2939,7 @@ function ManagedSessionsContent({
     return (
       <ManagedSessionActions
         session={session}
+        preferActionSheet={preferActionSheet}
         triggerClassName={triggerClassName}
         triggerRef={headerActionsTriggerRef}
         lifecycle={Boolean(provider.lifecycle)}
