@@ -31,7 +31,7 @@ Web Shell 现已具备堆叠 PR 依赖建模（A1–A7）、会话详情浮层�
 
 ### 1. Core GitHub 原语（`packages/core/src/utils/github-pr-retarget.ts`）
 
-- `isValidGitHubBaseBranchName(raw)`：严格校验分支名格式（长度 `1..255`，拒绝控制字符、空白、`~ ^ : ? * [ \`、`..`、`@{`、以 `-`/`.`/`/` 开头、以 `.`/`/`/`.lock` 结尾、`//`、`@` 与 `HEAD`）。
+- `isValidGitHubBaseBranchName(raw)`：严格校验分支名格式（长度 `1..255`，拒绝控制字符、空白、Unicode 格式字符 `Cf`、`~ ^ : ? * [ \`、`..`、`@{`、以 `-`/`.`/`/` 开头、以 `.`/`/`/`.lock` 结尾、`//`、`@` 与 `HEAD`）。新目标分支与预期原分支均在裁剪首尾空白前拒绝 `Cf`，防止 `U+FEFF` 被移除后指向另一个分支。普通中文分支名仍然有效。
 - `fetchGitHubPullRequestRetargetInfo(url, cwd, options)`：单次有界 GraphQL 查询，返回 `state`、`title`、`headRefName`、`baseRefName`、`defaultBranch`、最多 50 个仓库分支名（按字母序并将 `defaultBranch` 置顶）、`branchesTruncated`、`viewerLogin`、`viewerCanUpdate`。
 - `retargetGitHubPullRequestBase(url, cwd, options)`：
   - 校验 URL、`cwd`、`baseBranch`、`expectedBaseRefName`，拒绝空操作（`baseBranch === expectedBaseRefName`）。
@@ -65,8 +65,8 @@ Web Shell 现已具备堆叠 PR 依赖建模（A1–A7）、会话详情浮层�
 - **`session-pr-stack-context.ts`**：
   - 通过 `StackSyncFollowUpContext` 将 `App.tsx` 中的 `sendStackSyncFollowUp` 透传给深层会话 PR 浮层，避免逐层传参。
   - `deriveSessionPrStackRetargetContext(sessions, session, pr, trunkOptions?)` 复用 `session-stack-lifecycle.ts` 与 `session-stack.ts`，推导：`isStackedTarget`、`needsRetargetAfterUpstreamMerge`、`targetsOpenUpstreamPr`、`targetsNonDefaultBranch`、`upstreamSession`、`upstreamPr`、`recommendedBaseBranch`、`syncFollowUpPrompt` 与 `downstreamOpenPrs`；存在已知上游 PR 关系时判定为堆叠目标，已解析默认分支时目标为非默认分支的 PR 即使缺少本地上游会话也会得到通用非默认基线关系，不使用硬编码的默认分支名启发式。推导可接收解析后的仓库默认分支（字符串或选项对象）并视为主干；缺少默认分支数据时仅在共享主干保护下对 `feat/`、`fix/` 等常规特性分支做名称推断，避免把 `stable`、`production`、`release/1.0` 等自定义默认分支误判为堆叠层；按分支名兜底匹配同样遵守共享的主干排除、确定性 tie-break 与显式清除依赖标记（`dependsOnPrsUpdatedAt`）规则，普通 PR 与已显式清除的堆叠关系不会被重新复活为堆叠目标。
-  - 调用方在 Daemon 能提供默认分支时仅在解析完成后渲染堆叠提示：会话浮层仅当 Daemon 广播 `session_pr_retarget` 时才通过 retarget handlers 或工作区路由预取 `retarget-info`（只读与归档视图也会执行只读 GET），请求进行中或失败时隐藏堆叠提示；未广播 `session_pr_retarget` 的旧 Daemon 回退共享主干保护与常规特性分支名称推断，以保留降级会话同步路径并避免自定义默认分支误报。决策台与右侧面板优先使用 `decision.defaultBranch` 并以 `retarget-info` 兜底走同一门控，默认分支未知时不再依据分支名兜底显示“上游已合入”合并防呆提示。决策台与右侧面板的推导会记住最近观测到的工作区会话（有界 LRU 且忽略无 PR 会话，避免被空条目挤出），使已归档或被目录淘汰的上游会话仍能贡献 PR 边，不会静默丢失合并防呆提示。
-  - `sendStackSyncFollowUp` 使用工作区与会话 ID 一起定位目标：当前会话走正常提示词提交流程，其他会话调用 `/send` 并显式传入目标工作区（包括跨工作区浮层操作），避免当前会话自发送被拒或跨工作区发错。程序化发送的同步指令不会进入用户的输入历史。同步保留编辑器草稿，只有 Daemon 接收指令或当前会话成功入队后才提示成功。拒绝、送达未知（已开始准入但结果丢失）与已接受是三种独立结果；送达未知会明确提示并不鼓励盲目重试。
+  - 会话浮层各 PR 行按目录、会话、当前展示的 PR 和默认分支解析状态缓存堆叠上下文。会话浮层仅当 Daemon 广播 `session_pr_retarget` 时才通过 retarget handlers 或工作区路由预取 `retarget-info`（只读与归档视图也会执行只读 GET），请求进行中或失败时隐藏堆叠提示；未广播 `session_pr_retarget` 的旧 Daemon 回退共享主干保护与常规特性分支名称推断，以保留降级会话同步路径并避免自定义默认分支误报。决策台与右侧面板优先使用 `decision.defaultBranch`，首次兜底请求 `retarget-info` 未完成时隐藏提示。若请求失败或未返回默认分支，则与旧 Daemon 一样保留已知 open 上游警示，不推断“上游已合入”，并在合并弹窗打开时补查一次。补查成功后以实时结果为准，包括撤除警示。决策台与右侧面板的推导会记住最近观测到的工作区会话（有界 LRU 且忽略无 PR 会话，避免被空条目挤出），使已归档或被目录淘汰的上游会话仍能贡献 PR 边，不会静默丢失合并防呆提示。
+  - `sendStackSyncFollowUp` 使用工作区与会话 ID 一起定位目标：当前会话走正常提示词提交流程，其他会话调用 `/send` 并显式传入目标工作区（包括跨工作区浮层操作），避免当前会话自发送被拒或跨工作区发错。程序化发送的同步指令不会进入用户的输入历史。同步保留编辑器草稿，只有 Daemon 接收指令或当前会话成功入队后才提示成功。拒绝、送达未知（已开始准入但结果丢失）与已接受是三种独立结果。明确拒绝后可重试。送达未知时，同步卡提示用户核对会话，并隐藏确认按钮，直到用户关闭警示并重新打开卡片。若结果在卡片关闭后才返回，下次打开时仍会显示警示。
   - 交互入口通过 `StackCatalogSessionsContext` 使用 `peekSessionCatalogWorkspaceSessions` 与 `subscribeCatalog` 被动读取已缓存的会话页，打开浮层不会新建查询 key 或触发额外会话列表请求，同时保持 `session-pr-stack-context.ts` 无任何 daemon 值导入，避免污染 managed-host 产物边界。
 - **`SessionPrStackHint.tsx` 与 `SessionPrActionControls.tsx`**：
   - 存在已知上游 PR 关系时渲染紧凑的上游已合入 / 指向 open 上游提示；默认分支已解析但缺失本地上游会话时渲染通用非默认基线提示（目标分支为默认分支的普通 PR 仍返回 `null`）。

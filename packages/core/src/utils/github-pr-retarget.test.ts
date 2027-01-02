@@ -93,6 +93,7 @@ describe('github-pr-retarget', () => {
     it('accepts ordinary and hierarchical branch names', () => {
       expect(isValidGitHubBaseBranchName('main')).toBe(true);
       expect(isValidGitHubBaseBranchName('release/2.0')).toBe(true);
+      expect(isValidGitHubBaseBranchName('功能/中文')).toBe(true);
       expect(isValidGitHubBaseBranchName('feat/stack-a_1+fix')).toBe(true);
     });
 
@@ -116,6 +117,13 @@ describe('github-pr-retarget', () => {
         'HEAD',
         '@',
         'a'.repeat(256),
+        'feat/\u00adsoft',
+        'feat/\u061cmark',
+        'feat/\u200eltr',
+        'feat/\u200frtl',
+        'feat/\u206ajoin',
+        'feat/\u206fcontrol',
+        'feat/\u{e0001}tag',
         'feat/\u202espoof',
         'feat/\u2066isolate',
         'feat/\u200bzero',
@@ -148,6 +156,8 @@ describe('github-pr-retarget', () => {
               'feat/downstream',
               'feat/upstream',
               'main',
+              'feat/\u200emasked',
+              '\ufeffhidden',
               'release/1.0',
             ],
           },
@@ -335,6 +345,14 @@ describe('github-pr-retarget', () => {
         expectedBaseRefName: 'feat/upstream',
       });
       expect(bad).toMatchObject({ kind: 'error', reason: 'invalid_input' });
+      for (const options of [
+        { baseBranch: '\ufeffmain', expectedBaseRefName: 'feat/upstream' },
+        { baseBranch: 'main', expectedBaseRefName: 'feat/upstream\ufeff' },
+      ]) {
+        expect(
+          await retargetGitHubPullRequestBase(INFO_URL, tmpDir, options),
+        ).toMatchObject({ kind: 'error', reason: 'invalid_input' });
+      }
       expect(vi.mocked(execFile)).not.toHaveBeenCalled();
     });
   });

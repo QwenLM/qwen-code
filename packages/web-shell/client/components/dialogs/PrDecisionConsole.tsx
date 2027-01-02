@@ -72,6 +72,7 @@ import {
   formatPrMergeSuccess,
   hasStackRelationship,
 } from '../sidebar/session-pr-stack-context';
+import { trimmedBranch } from '../sidebar/session-stack';
 import { SubmitPrReviewDialog } from './SubmitPrReviewDialog';
 import styles from './PrDecisionConsole.module.css';
 
@@ -316,9 +317,11 @@ export function PrDecisionConsole({
   const [verificationBodyOpen, setVerificationBodyOpen] = useState(false);
   const [checksOpen, setChecksOpen] = useState<boolean | null>(null);
   const [discussionOpen, setDiscussionOpen] = useState(false);
-  const [retargetDefaultBranch, setRetargetDefaultBranch] = useState<
-    string | undefined
-  >(undefined);
+  const [branchLookup, setBranchLookup] = useState<{
+    key: string;
+    branch?: string;
+    retried: boolean;
+  }>();
 
   const loadGenRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
@@ -328,7 +331,6 @@ export function PrDecisionConsole({
   onDecisionMutatedRef.current = onDecisionMutated;
   const onDecisionLoadedRef = useRef(onDecisionLoaded);
   onDecisionLoadedRef.current = onDecisionLoaded;
-  const retargetDefaultBranchKeyRef = useRef<string | undefined>(undefined);
 
   const selector = useMemo(() => (repo ? { repo } : {}), [repo]);
 
@@ -400,7 +402,14 @@ export function PrDecisionConsole({
     () => (decision ? toDialogPrInfo(pr, decision) : null),
     [pr, decision],
   );
-  const defaultBranch = decision?.defaultBranch ?? retargetDefaultBranch;
+  const dialogDefaultBranchKey = dialogPr
+    ? `${workspaceCwd}:${dialogPr.number}:${dialogPr.url}`
+    : undefined;
+  const lookup =
+    branchLookup?.key === dialogDefaultBranchKey ? branchLookup : undefined;
+  const defaultBranch =
+    trimmedBranch(decision?.defaultBranch) || lookup?.branch;
+  const awaitingDefault = retargetSupported && !defaultBranch && !lookup;
   const rawStackContext = useMemo(
     () =>
       dialogPr
@@ -433,7 +442,7 @@ export function PrDecisionConsole({
   );
   const stackContext = useMemo(() => {
     if (!dialogPr) return undefined;
-    if (!defaultBranch && retargetSupported) return undefined;
+    if (awaitingDefault) return undefined;
     const context = defaultBranch
       ? deriveSessionPrStackRetargetContextForPr(
           stackSessions,
@@ -461,7 +470,7 @@ export function PrDecisionConsole({
     defaultBranch,
     dialogPr,
     rawStackContext,
-    retargetSupported,
+    awaitingDefault,
     stackSessions,
   ]);
 
@@ -538,53 +547,47 @@ export function PrDecisionConsole({
     [client, workspaceCwd, pr.number, selector],
   );
 
-  const needsStackDefault = hasStackRelationship(probeStackContext);
-  const dialogDefaultBranchKey = dialogPr
-    ? `${workspaceCwd}:${dialogPr.number}:${dialogPr.url}`
-    : undefined;
+  const needsStackDefault =
+    retargetSupported &&
+    !defaultBranch &&
+    hasStackRelationship(probeStackContext);
+  const pendingBranch = useRef<Promise<string | undefined> | null>(null);
   useEffect(() => {
-    setRetargetDefaultBranch(undefined);
-    retargetDefaultBranchKeyRef.current = undefined;
+    setBranchLookup(undefined);
+    return () => {
+      pendingBranch.current = null;
+    };
   }, [dialogDefaultBranchKey]);
   useEffect(() => {
     if (
-      !retargetSupported ||
       !dialogPr ||
       !dialogDefaultBranchKey ||
-      decision?.defaultBranch ||
-      retargetDefaultBranch ||
       !needsStackDefault ||
-      retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey
-    ) {
+      pendingBranch.current
+    )
       return;
-    }
-    retargetDefaultBranchKeyRef.current = dialogDefaultBranchKey;
-    let cancelled = false;
-    void Promise.resolve(retargetHandlers.getRetargetInfo(dialogPr))
-      .then((info) => {
-        if (cancelled) return;
-        const branch = info?.defaultBranch?.trim();
-        if (branch) setRetargetDefaultBranch(branch);
-      })
-      .catch(() => {
-        if (retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey) {
-          retargetDefaultBranchKeyRef.current = undefined;
-        }
+    if (lookup && (!mergeDialogOpen || lookup.retried)) return;
+    const request = retargetHandlers
+      .getRetargetInfo(dialogPr)
+      .then((info) => trimmedBranch(info.defaultBranch))
+      .catch(() => undefined);
+    pendingBranch.current = request;
+    void request.then((branch) => {
+      if (pendingBranch.current !== request) return;
+      pendingBranch.current = null;
+      setBranchLookup({
+        key: dialogDefaultBranchKey,
+        branch,
+        retried: !!lookup,
       });
-    return () => {
-      cancelled = true;
-      if (retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey) {
-        retargetDefaultBranchKeyRef.current = undefined;
-      }
-    };
+    });
   }, [
-    decision?.defaultBranch,
     dialogDefaultBranchKey,
     dialogPr,
-    retargetDefaultBranch,
-    retargetHandlers,
-    retargetSupported,
+    lookup,
+    mergeDialogOpen,
     needsStackDefault,
+    retargetHandlers,
   ]);
 
   const dismissHandlers = useMemo<

@@ -72,6 +72,28 @@ describe('sameStackPrSnapshot', () => {
   });
 });
 
+describe('unsafe stack branch refs', () => {
+  it('does not derive a stack edge by trimming a format character from an upstream head', () => {
+    const parent = session('parent', {
+      prs: [pr(1, { head: '\ufefffeat/parent', base: 'main' })],
+    });
+    const child = session('child', {
+      prs: [pr(2, { head: 'feat/child', base: 'feat/parent' })],
+    });
+    expect(deriveSessionStacks([parent, child]).size).toBe(0);
+    expect(deriveStackLifecycle([parent, child], child)).toBeUndefined();
+    expect(sameStackPrSnapshot(parent.prs![0]!, pr(1, { base: 'main' }))).toBe(
+      false,
+    );
+    expect(
+      sameStackPrSnapshot(
+        parent.prs![0]!,
+        pr(1, { head: 'feat/parent', base: 'main' }),
+      ),
+    ).toBe(false);
+  });
+});
+
 describe('stackDeliveryUrl', () => {
   it.each([
     ['PULL/42', 'pull/42'],

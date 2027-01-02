@@ -262,7 +262,7 @@ const TRUNK_BRANCH_NAMES = new Set([
 
 /** True when `value` names the repository trunk rather than a stack branch. */
 export function isStackTrunkBranch(value: string | undefined): boolean {
-  const trimmed = value?.trim();
+  const trimmed = trimmedBranch(value);
   if (!trimmed) return false;
   return (
     TRUNK_BRANCH_NAMES.has(trimmed) ||
@@ -332,8 +332,8 @@ function isBranchName(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
-function trimmedBranch(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
+export function trimmedBranch(value: unknown): string | undefined {
+  if (typeof value !== 'string' || /\p{Cf}/u.test(value)) return undefined;
   const trimmed = value.trim();
   return isBranchName(trimmed) ? trimmed : undefined;
 }
@@ -366,6 +366,7 @@ function sameDeclarationSnapshot(
 
 function normalizedSnapshotBranch(value: unknown): string {
   if (typeof value !== 'string') return '';
+  if (/\p{Cf}/u.test(value)) return value;
   const trimmed = value.trim();
   return trimmed ? trimmed.replace(/^origin\//, '') : '';
 }

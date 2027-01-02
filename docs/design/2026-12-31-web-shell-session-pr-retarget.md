@@ -68,8 +68,10 @@ retargeting:
 ### 1. Core GitHub Primitive (`packages/core/src/utils/github-pr-retarget.ts`)
 
 - `isValidGitHubBaseBranchName(raw)`: validates ref syntax (`1..255` chars, no
-  control chars, whitespace, bidi/zero-width/C1 controls, `~ ^ : ? * [ \`, `..`,
-  `@{`, leading `-`/`.`/`/`, trailing `.`/`/`/`.lock`, `//`, `@`, or `HEAD`).
+  control chars, whitespace, Unicode format characters (`Cf`), `~ ^ : ? * [ \`,
+  `..`, `@{`, leading `-`/`.`/`/`, trailing `.`/`/`/`.lock`, `//`, `@`, or `HEAD`).
+  Reject `Cf` before trimming either the requested or expected base so that
+  `U+FEFF` cannot turn one ref into another. Ordinary Chinese names remain valid.
 - `fetchGitHubPullRequestRetargetInfo(url, cwd, options)`: single bounded
   GraphQL query returning `state`, `title`, `headRefName`, `baseRefName`,
   `defaultBranch`, up to 50 repository branch names (alphabetical with
@@ -142,8 +144,8 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
     trunk exclusion, deterministic tie-breaks, and explicit cleared dependency
     marker rules (`dependsOnPrsUpdatedAt`), so ordinary PRs and explicitly
     cleared stacks are never revived as stacked targets.
-  - Callers render stack cues only after the repository default branch is
-    resolved when the daemon can provide it: session popovers prefetch
+  - Each popover PR row memoizes its stack context by catalog, session,
+    displayed PR and default-branch resolution. Session popovers prefetch
     `retarget-info` through retarget handlers or the workspace route only when
     `session_pr_retarget` is advertised (read-only GETs also run for read-only
     and archived views), and suppress cues while the request is pending or
@@ -156,9 +158,11 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
     session (cold catalog), derivation still emits a generic
     `targetsNonDefaultBranch` relationship so the merge guardrail and popover
     hint remain available. The decision console and right panel use
-    `decision.defaultBranch` with a `retarget-info` fallback under the same
-    gate, and suppress merged-upstream guardrails derived from branch-name
-    fallback when the default branch is unknown. Console/panel derivation
+    `decision.defaultBranch` first and hide cues while the initial fallback
+    `retarget-info` request is pending. If it fails or returns no default,
+    retain the old-daemon open-upstream warning, never infer a merged upstream,
+    and retry once when the merge dialog is open. A successful read replaces
+    this fallback, even if it removes the warning. Console/panel derivation
     remembers recently observed workspace sessions (bounded LRU that ignores
     PR-less entries) so an archived or evicted upstream session still
     contributes its PR edge instead of silently dropping the merge guardrail.
@@ -169,8 +173,10 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
     Sync leaves the editor draft untouched. It reports success only after the
     daemon accepts the prompt or the active session queues it. Refusal,
     delivery-unknown (admission started but outcome lost), and accepted are
-    distinct outcomes; delivery-unknown is reported without inviting a blind
-    retry.
+    distinct outcomes. After a refusal, the stack sync card allows another
+    attempt. For unknown delivery it asks the user to check the session and
+    hides confirmation until the user dismisses the warning and reopens the
+    card. A result that arrives while closed is shown on the next open.
   - The interactive entry supplies cached session pages through
     `StackCatalogSessionsContext` using `peekSessionCatalogWorkspaceSessions`
     and `subscribeCatalog`, so opening a popover never mints a new query key or

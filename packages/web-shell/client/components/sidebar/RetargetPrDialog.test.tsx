@@ -176,6 +176,37 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       stackSessions: [parent, child],
       ...props,
     });
+  it('skips catalog scans for time-only renders but updates on a changed upstream', async () => {
+    const { parent, child } = stackPair({ state: 'open' });
+    const stackSessions = [parent, child];
+    const readPrs = vi.fn(() => parent.prs);
+    stackSessions[0] = {
+      ...parent,
+      get prs() {
+        return readPrs();
+      },
+    };
+    const props = {
+      session: child,
+      label: 'Child',
+      stackSessions,
+      time: '',
+      completedUnread: false,
+    };
+    await renderDetails(props);
+    expect(hint()?.getAttribute('data-web-shell-session-pr-stack-hint')).toBe(
+      'open-upstream',
+    );
+    expect(readPrs).toHaveBeenCalled();
+    readPrs.mockClear();
+    await renderDetails({ ...props, time: 'just now' });
+    expect(host.textContent).toContain('just now');
+    expect(readPrs).not.toHaveBeenCalled();
+    await renderStacked(stackPair().parent, child);
+    expect(hint()?.getAttribute('data-web-shell-session-pr-stack-hint')).toBe(
+      'upstream-merged',
+    );
+  });
   it('hides stack cues when live retarget-info reports the base is the repository default branch', async () => {
     const { parent, child, childPr } = stackPair(
       { headRefName: 'stable', baseRefName: 'production' },
@@ -789,14 +820,21 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       '[data-web-shell-retarget-branch-input]',
     );
     expect(input).not.toBeNull();
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        'value',
-      )?.set;
-      setter?.call(input, 'release/9.9');
-      input!.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    const typeBranch = (value: string) =>
+      act(() => {
+        const setter = Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )?.set;
+        setter?.call(input, value);
+        input!.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    typeBranch('\ufeffrelease/9.9');
+    expect(qBtn('[data-web-shell-retarget-submit-direct]')?.disabled).toBe(
+      true,
+    );
+    expect(q('[data-web-shell-retarget-invalid-branch]')).not.toBeNull();
+    typeBranch('release/9.9');
     const submitDirect = qBtn('[data-web-shell-retarget-submit-direct]');
     expect(submitDirect?.disabled).toBe(false);
     await click(submitDirect);

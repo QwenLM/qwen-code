@@ -25,6 +25,7 @@ import {
 } from './session-stack-lifecycle';
 import {
   StackSyncDeliveryUncertainError,
+  isStackSyncDeliveryUncertainError,
   type StackSyncFollowUpHandler,
   type StackSyncSubmitOutcome,
 } from './session-pr-stack-context';
@@ -422,6 +423,7 @@ function StackSyncPanel({
     setLocalSent(value);
     if (retarget) onRetargetSentChange?.(value);
   };
+  const [deliveryUnknown, setDeliveryUnknown] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const sendingRef = useRef(false);
   const { lifecycle, target } = downstream;
@@ -470,7 +472,8 @@ function StackSyncPanel({
       : `${t('sidebar.stackSync.action')} · ${stateLabel}${countSuffix}`);
 
   const confirm = async () => {
-    if (sendingRef.current || !instruction || receipt) return;
+    if (sendingRef.current || !instruction || receipt || deliveryUnknown)
+      return;
     sendingRef.current = true;
     setSending(true);
     setError(undefined);
@@ -490,15 +493,24 @@ function StackSyncPanel({
       setSent(true);
       onSent?.();
     } catch (sendError) {
-      setError(extractErrorDetail(sendError));
+      if (isStackSyncDeliveryUncertainError(sendError)) {
+        setDeliveryUnknown(true);
+      } else {
+        setError(extractErrorDetail(sendError));
+      }
     } finally {
       sendingRef.current = false;
       setSending(false);
     }
   };
 
+  const handleOpenChange = (next: boolean) => {
+    if (!next) setDeliveryUnknown(false);
+    setOpen(next);
+  };
+
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -582,13 +594,17 @@ function StackSyncPanel({
             {receipt}
           </p>
         ) : null}
-        {error ? (
+        {deliveryUnknown ? (
+          <p className={styles.error} role="alert">
+            {t('sidebar.stackSync.deliveryUncertain')}
+          </p>
+        ) : error ? (
           <p className={styles.error} role="alert">
             {t('sidebar.stackSync.failed', { error })}
           </p>
         ) : null}
         <div className={styles.actions}>
-          {prompt && !receipt ? (
+          {prompt && !receipt && !deliveryUnknown ? (
             <Button
               size="sm"
               disabled={sending}
@@ -604,9 +620,9 @@ function StackSyncPanel({
             size="sm"
             variant="outline"
             data-testid="session-stack-sync-cancel"
-            onClick={() => setOpen(false)}
+            onClick={() => handleOpenChange(false)}
           >
-            {receipt || !prompt
+            {receipt || deliveryUnknown || !prompt
               ? t('sidebar.stackSync.close')
               : t('sidebar.stackSync.cancel')}
           </Button>

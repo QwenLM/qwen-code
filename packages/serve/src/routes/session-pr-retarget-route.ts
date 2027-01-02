@@ -7,7 +7,7 @@
 import type { Application, Request, RequestHandler, Response } from 'express';
 import {
   fetchGitHubPullRequestRetargetInfo,
-  isValidGitHubBaseBranchName,
+  normalizeGitHubBaseBranchName,
   retargetGitHubPullRequestBase,
 } from '@qwen-code/qwen-code-core/utils/github-pr-retarget.js';
 import { isValidSessionId } from '../support/config/session-id.js';
@@ -74,27 +74,21 @@ function parseRetargetBody(
   const body = parseObjectBody(req, res);
   if (!body) return null;
   if (!rejectUnknownKeys(body, RETARGET_ALLOWED_KEYS, res)) return null;
-  const rawBase = body['baseBranch'];
-  if (
-    typeof rawBase !== 'string' ||
-    !isValidGitHubBaseBranchName(rawBase.trim())
-  ) {
+  const baseBranch = normalizeGitHubBaseBranchName(body['baseBranch']);
+  if (!baseBranch) {
     sendInvalidAction(res, '`baseBranch` must be a valid git branch name');
     return null;
   }
-  const rawExpected = body['expectedBaseRefName'];
-  if (
-    typeof rawExpected !== 'string' ||
-    !isValidGitHubBaseBranchName(rawExpected.trim())
-  ) {
+  const expectedBaseRefName = normalizeGitHubBaseBranchName(
+    body['expectedBaseRefName'],
+  );
+  if (!expectedBaseRefName) {
     sendInvalidAction(
       res,
       '`expectedBaseRefName` must be a valid git branch name',
     );
     return null;
   }
-  const baseBranch = rawBase.trim();
-  const expectedBaseRefName = rawExpected.trim();
   if (baseBranch === expectedBaseRefName) {
     sendInvalidAction(
       res,

@@ -151,6 +151,22 @@ describe('MergePrDialog', () => {
     return { portalRoot, handlers, onOpenChange, onActionCompleted, render };
   }
 
+  it('does not render a misleading ref summary with directional marks', async () => {
+    const { portalRoot } = renderDialog({
+      mergeInfo: makeMergeInfo({ baseRefName: 'feat/\u200fparent' }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const summary = portalRoot.querySelector(
+      '[data-web-shell-merge-pr-summary]',
+    );
+    expect(summary?.textContent).toContain(
+      'feat(web-shell): add PR merge dialog',
+    );
+    expect(summary?.textContent).not.toContain('feat/\u200fparent');
+  });
+
   it('loads merge info, defaults to squash, hides commit fields for rebase, and submits immediate merge', async () => {
     const { portalRoot, handlers, onOpenChange, onActionCompleted } =
       renderDialog();

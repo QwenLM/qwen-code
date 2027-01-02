@@ -78,9 +78,7 @@ export type RetargetGitHubPullRequestBaseResult =
       binary?: string;
     };
 
-// prettier-ignore
-// eslint-disable-next-line no-control-regex
-const INVALID_REF_CHARS = /[\x00-\x20\x7f-\x9f\u200b-\u200d\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff~^:?*[\\]/;
+const INVALID_REF_CHARS = /[\p{Cc}\p{Cf} \u2028\u2029~^:?*[\\]/u;
 
 function hasAnyControlChar(value: string): boolean {
   for (const ch of value) {
@@ -108,8 +106,7 @@ export function isValidGitHubBaseBranchName(value: string): boolean {
     value.endsWith('.') ||
     value.includes('..') ||
     value.includes('//') ||
-    value.includes('@{') ||
-    /[~^:?*[\\]/.test(value)
+    value.includes('@{')
   ) {
     return false;
   }
@@ -137,11 +134,12 @@ function parsePrState(raw: unknown): SessionPrState | undefined {
   }
 }
 
-function normalizeRefName(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined;
+export function normalizeGitHubBaseBranchName(
+  raw: unknown,
+): string | undefined {
+  if (typeof raw !== 'string' || /\p{Cf}/u.test(raw)) return undefined;
   const trimmed = raw.trim();
-  if (!isValidGitHubBaseBranchName(trimmed)) return undefined;
-  return trimmed;
+  return isValidGitHubBaseBranchName(trimmed) ? trimmed : undefined;
 }
 
 function normalizeLogin(raw: unknown): string | undefined {
@@ -316,13 +314,15 @@ function parseRetargetInfoResponse(stdout: string):
     | Record<string, unknown>
     | null
     | undefined;
-  const defaultBranch = normalizeRefName(defaultBranchRef?.['name']);
+  const defaultBranch = normalizeGitHubBaseBranchName(
+    defaultBranchRef?.['name'],
+  );
   const isCrossRepository =
     typeof pr['isCrossRepository'] === 'boolean'
       ? pr['isCrossRepository']
       : undefined;
-  const headRefName = normalizeRefName(pr['headRefName']);
-  const baseRefName = normalizeRefName(pr['baseRefName']);
+  const headRefName = normalizeGitHubBaseBranchName(pr['headRefName']);
+  const baseRefName = normalizeGitHubBaseBranchName(pr['baseRefName']);
   const title =
     typeof pr['title'] === 'string'
       ? sanitizeBoundedText(pr['title'], TITLE_MAX) || undefined
@@ -351,7 +351,9 @@ function parseRetargetInfoResponse(stdout: string):
   addBranch(defaultBranch);
   for (const node of rawNodes) {
     if (!node || typeof node !== 'object') continue;
-    addBranch(normalizeRefName((node as Record<string, unknown>)['name']));
+    addBranch(
+      normalizeGitHubBaseBranchName((node as Record<string, unknown>)['name']),
+    );
   }
 
   return {
@@ -514,8 +516,8 @@ function parsePrecheckResponse(stdout: string):
     ...(typeof pr['isCrossRepository'] === 'boolean'
       ? { isCrossRepository: pr['isCrossRepository'] }
       : {}),
-    headRefName: normalizeRefName(pr['headRefName']),
-    baseRefName: normalizeRefName(pr['baseRefName']),
+    headRefName: normalizeGitHubBaseBranchName(pr['headRefName']),
+    baseRefName: normalizeGitHubBaseBranchName(pr['baseRefName']),
   };
 }
 
@@ -532,16 +534,18 @@ export async function retargetGitHubPullRequestBase(
       message: 'Invalid GitHub pull request URL',
     };
   }
-  const baseBranch = options.baseBranch.trim();
-  const expectedBaseRefName = options.expectedBaseRefName.trim();
-  if (!isValidGitHubBaseBranchName(baseBranch)) {
+  const baseBranch = normalizeGitHubBaseBranchName(options.baseBranch);
+  const expectedBaseRefName = normalizeGitHubBaseBranchName(
+    options.expectedBaseRefName,
+  );
+  if (!baseBranch) {
     return {
       kind: 'error',
       reason: 'invalid_input',
       message: 'Invalid target base branch name.',
     };
   }
-  if (!isValidGitHubBaseBranchName(expectedBaseRefName)) {
+  if (!expectedBaseRefName) {
     return {
       kind: 'error',
       reason: 'invalid_input',
@@ -665,7 +669,7 @@ export async function retargetGitHubPullRequestBase(
       try {
         const parsed = JSON.parse(stdout) as Record<string, unknown>;
         const baseObj = parsed['base'] as Record<string, unknown> | undefined;
-        const reportedBase = normalizeRefName(baseObj?.['ref']);
+        const reportedBase = normalizeGitHubBaseBranchName(baseObj?.['ref']);
         if (reportedBase) confirmedBase = reportedBase;
       } catch {
         // Non-JSON response on HTTP 200 still indicates accepted PATCH.

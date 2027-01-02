@@ -454,7 +454,10 @@ export function MergePrDialog({
   };
 
   const refSummary =
-    data?.headRefName && data?.baseRefName
+    data?.headRefName &&
+    data?.baseRefName &&
+    !/\p{Cf}/u.test(data.headRefName) &&
+    !/\p{Cf}/u.test(data.baseRefName)
       ? `${data.headRefName} → ${data.baseRefName}`
       : undefined;
 

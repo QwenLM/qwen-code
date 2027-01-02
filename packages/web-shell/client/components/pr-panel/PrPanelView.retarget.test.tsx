@@ -339,6 +339,17 @@ describe('PrPanelView retarget support', () => {
     await flush();
     expect(qd('[data-web-shell-merge-pr-stack-warning]')).toBeNull();
   });
+  it('strips only one remote prefix from the prefetched default branch', async () => {
+    stubRetargetRoutes({ defaultBranch: 'origin/origin/feat/parent' });
+    mount(makeStackedPrSessions());
+    await flush();
+    await act(async () => byId('pr-panel-merge-btn')!.click());
+    await flush();
+    expect(
+      qd('[data-web-shell-merge-pr-stack-warning="open-upstream"]')
+        ?.textContent,
+    ).toContain('#101');
+  });
   it('hides the open-upstream warning until fallback retarget-info resolves', async () => {
     let resolveInfo!: (value: unknown) => void;
     stubRetargetRoutes({
@@ -358,6 +369,41 @@ describe('PrPanelView retarget support', () => {
       qd('[data-web-shell-merge-pr-stack-warning="open-upstream"]')
         ?.textContent,
     ).toContain('#101');
+  });
+  it('keeps the open upstream until the retry confirms the base is the default', async () => {
+    const retry =
+      Promise.withResolvers<ReturnType<typeof retargetInfoResponse>>();
+    const retargetInfo = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(retry.promise);
+    stubRetargetRoutes({ retargetInfo });
+    mount(makeStackedPrSessions());
+    await flush();
+    expect(retargetInfo).toHaveBeenCalledTimes(1);
+    await act(async () => byId('pr-panel-merge-btn')!.click());
+    await flush();
+    expect(
+      qd('[data-web-shell-merge-pr-stack-warning="open-upstream"]')
+        ?.textContent,
+    ).toContain('#101');
+    expect(retargetInfo).toHaveBeenCalledTimes(2);
+    await act(async () => retry.resolve(retargetInfoResponse('feat/parent')));
+    await flush();
+    expect(qd('[data-web-shell-merge-pr-stack-warning]')).toBeNull();
+  });
+  it('does not infer a merged upstream when both lookups fail', async () => {
+    const retargetInfo = vi.fn().mockRejectedValue(new Error('offline'));
+    stubRetargetRoutes({ retargetInfo });
+    const sessions = makeStackedPrSessions();
+    sessions[0]!.prs![0]!.state = 'merged';
+    mount(sessions);
+    await flush();
+    await act(async () => byId('pr-panel-merge-btn')!.click());
+    await flush();
+    expect(retargetInfo).toHaveBeenCalledTimes(2);
+    expect(qd('[data-web-shell-merge-pr-summary]')).not.toBeNull();
+    expect(qd('[data-web-shell-merge-pr-stack-warning]')).toBeNull();
   });
   it('masks unknown-default merged stack warnings on old daemons', async () => {
     workspaceMockState.features = [

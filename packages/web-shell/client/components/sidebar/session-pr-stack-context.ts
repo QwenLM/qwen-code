@@ -21,6 +21,7 @@ import {
   prBindingIdentity,
   prRepoKey,
   stackBranchInferenceSuppressed,
+  trimmedBranch,
 } from './session-stack';
 import {
   branchRefToken,
@@ -111,11 +112,7 @@ const SAFE_BRANCH_RE = /^[A-Za-z0-9._/+@#-]{1,255}$/;
 
 export function isValidTargetBranchName(raw: string): boolean {
   const value = raw.trim();
-  if (!value || value.length > 255) return false;
-  for (const ch of value) {
-    const code = ch.charCodeAt(0);
-    if (code <= 31 || code === 127) return false;
-  }
+  if (!value || value.length > 255 || /[\p{Cc}\p{Cf}]/u.test(raw)) return false;
   if (
     /\s/.test(value) ||
     value === '@' ||
@@ -183,8 +180,10 @@ function sessionLabelOf(session: DaemonSessionSummary): string {
   return session.displayName?.trim() || session.sessionId.slice(0, 8);
 }
 
-function normalizedStackBranch(value: string | undefined): string | undefined {
-  const trimmed = value?.trim();
+export function normalizedStackBranch(
+  value: string | undefined,
+): string | undefined {
+  const trimmed = trimmedBranch(value);
   if (!trimmed) return undefined;
   return trimmed.startsWith('origin/')
     ? trimmed.slice('origin/'.length)
@@ -252,8 +251,8 @@ export function deriveSessionPrStackRetargetContext(
   trunkOptions?: StackTrunkOptions,
 ): SessionPrStackRetargetContext {
   const prRepo = prRepoKey(displayedPr);
-  const baseRefName = displayedPr.baseRefName?.trim() || undefined;
-  const headRefName = displayedPr.headRefName?.trim() || undefined;
+  const baseRefName = trimmedBranch(displayedPr.baseRefName);
+  const headRefName = trimmedBranch(displayedPr.headRefName);
   const normalizedDefaultBranch = resolveDefaultBranch(trunkOptions);
   const isPrefetchProbe =
     normalizedDefaultBranch === STACK_DEFAULT_BRANCH_PREFETCH_SENTINEL;
@@ -301,6 +300,8 @@ export function deriveSessionPrStackRetargetContext(
 
   if (
     isTerminal ||
+    (displayedPr.baseRefName && !baseRefName) ||
+    (displayedPr.headRefName && !headRefName) ||
     !isDelivery(displayedPr) ||
     baseIsResolvedTrunk ||
     unresolvedFallbackBaseMightBeTrunk

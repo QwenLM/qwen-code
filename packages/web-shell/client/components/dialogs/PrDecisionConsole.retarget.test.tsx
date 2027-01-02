@@ -361,6 +361,47 @@ describe('PrDecisionConsole retarget support', () => {
       ).toContain('#101'),
     );
   });
+  it('keeps the open upstream after a failed lookup and retries once on merge', async () => {
+    const retargetInfo = vi.fn().mockRejectedValue(new Error('offline'));
+    workspaceJsonRequest.mockImplementation(async (_ws, path) => {
+      if (path.includes('/decision')) return sampleDecisionResponse();
+      if (path.includes('/retarget-info')) return retargetInfo();
+      if (path.includes('/merge-info')) return mergeInfoResponse('feat/parent');
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    await renderConsole(vi.fn(), makeStackedPrSessions());
+    expect(retargetInfo).toHaveBeenCalledTimes(1);
+    await act(async () =>
+      qhBtn('[data-testid="pr-decision-merge-btn"]')!.click(),
+    );
+    expect(
+      q('[data-web-shell-merge-pr-stack-warning="open-upstream"]')?.textContent,
+    ).toContain('#101');
+    expect(qBtn('[data-web-shell-merge-pr-open-retarget]')).not.toBeNull();
+    expect(retargetInfo).toHaveBeenCalledTimes(2);
+  });
+  it('does not collapse an invisible default ref into the upstream name', async () => {
+    const hidden = '\ufefffeat/parent';
+    const lookup = vi.fn(async () => ({
+      ...retargetInfoResponse(),
+      defaultBranch: hidden,
+    }));
+    workspaceJsonRequest.mockImplementation(async (_ws, path) => {
+      if (path.includes('/decision'))
+        return sampleDecisionResponse('feat/parent', hidden);
+      if (path.includes('/retarget-info')) return lookup();
+      if (path.includes('/merge-info')) return mergeInfoResponse('feat/parent');
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    await renderConsole(vi.fn(), makeStackedPrSessions());
+    await act(async () =>
+      qhBtn('[data-testid="pr-decision-merge-btn"]')!.click(),
+    );
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(
+      q('[data-web-shell-merge-pr-stack-warning="open-upstream"]')?.textContent,
+    ).toContain('#101');
+  });
   it('masks unknown-default merged stack warnings on old daemons', async () => {
     workspaceMockState.features = [
       'workspace_github_pr_decision',

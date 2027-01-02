@@ -35,6 +35,7 @@ import {
   buildManualRetargetSyncPrompt,
   isStackSyncDeliveryUncertainError,
   isValidTargetBranchName,
+  normalizedStackBranch,
   type SessionPrStackRetargetContext,
   type StackSyncFollowUpHandler,
 } from './session-pr-stack-context';
@@ -56,14 +57,6 @@ export interface RetargetPrDialogProps {
 }
 
 type RetargetMode = 'sync' | 'direct';
-
-function normalizeBranchName(value: string | undefined): string | undefined {
-  const trimmed = value?.trim();
-  if (!trimmed) return undefined;
-  return trimmed.startsWith('origin/')
-    ? trimmed.slice('origin/'.length)
-    : trimmed;
-}
 
 function isBaseMismatchError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
@@ -142,17 +135,15 @@ export function RetargetPrDialog({
     const ordered: string[] = [];
     const seen = new Set<string>();
     const add = (branch: string | undefined) => {
-      const trimmed = branch?.trim();
-      if (!trimmed || seen.has(trimmed)) return;
+      if (!branch || !isValidTargetBranchName(branch)) return;
+      const trimmed = branch.trim();
+      if (seen.has(trimmed)) return;
       if (trimmed === currentBase) return;
       if (sameRepoHead && trimmed === sameRepoHead) return;
       seen.add(trimmed);
       ordered.push(trimmed);
     };
-    const recommended = stackContextProp?.recommendedBaseBranch?.trim();
-    if (recommended && isValidTargetBranchName(recommended)) {
-      add(recommended);
-    }
+    add(stackContextProp?.recommendedBaseBranch);
     add(data?.defaultBranch);
     for (const branch of data?.branches ?? []) {
       add(branch);
@@ -179,7 +170,10 @@ export function RetargetPrDialog({
     try {
       const result = await actions.getRetargetInfo(prRef.current);
       if (requestGenRef.current !== generation) return;
-      if (result.state === 'open' && !result.baseRefName?.trim()) {
+      if (
+        result.state === 'open' &&
+        (!result.baseRefName || !isValidTargetBranchName(result.baseRefName))
+      ) {
         setData(undefined);
         setLoadError({});
         return;
@@ -193,7 +187,7 @@ export function RetargetPrDialog({
           ? (result.headRefName ?? prRef.current.headRefName)
           : undefined;
       const liveBranches = new Set(result.branches);
-      const recommended = recommendedRef.current?.trim();
+      const recommended = recommendedRef.current;
       const preferredCandidates = [
         recommended,
         result.defaultBranch,
@@ -258,15 +252,17 @@ export function RetargetPrDialog({
     };
   }, [open, pr.number, pr.url, loadRetargetInfo]);
 
-  const currentBase = canDirectApi ? data?.baseRefName : pr.baseRefName;
-  const currentHead = data?.headRefName ?? pr.headRefName;
+  const base = canDirectApi ? data?.baseRefName : pr.baseRefName;
+  const currentBase = base && isValidTargetBranchName(base) ? base : undefined;
+  const head = data?.headRefName ?? pr.headRefName;
+  const currentHead = head && isValidTargetBranchName(head) ? head : undefined;
   const stackContext = useMemo(() => {
     if (!stackContextProp) return undefined;
-    const defaultBranch = normalizeBranchName(data?.defaultBranch);
+    const defaultBranch = normalizedStackBranch(data?.defaultBranch);
     if (
       defaultBranch &&
-      (normalizeBranchName(currentBase) === defaultBranch ||
-        normalizeBranchName(stackContextProp.upstreamPr?.headRefName) ===
+      (normalizedStackBranch(currentBase) === defaultBranch ||
+        normalizedStackBranch(stackContextProp.upstreamPr?.headRefName) ===
           defaultBranch)
     ) {
       return undefined;
@@ -281,7 +277,7 @@ export function RetargetPrDialog({
       : '';
 
   const targetBranchValid =
-    isValidTargetBranchName(targetBranch) &&
+    isValidTargetBranchName(showCustomBranch ? customBranch : targetBranch) &&
     targetBranch !== currentBase &&
     !(data?.isCrossRepository === false && targetBranch === currentHead);
 
@@ -291,12 +287,14 @@ export function RetargetPrDialog({
   // from the known upstream PR relationship (even when the branch list is
   // truncated) so a live base change cannot redirect the prompt elsewhere.
   const syncTargetBranch = useMemo(() => {
-    const trimmed = stackContext?.recommendedBaseBranch?.trim();
-    return trimmed && isValidTargetBranchName(trimmed) ? trimmed : undefined;
+    const branch = stackContext?.recommendedBaseBranch;
+    return branch && isValidTargetBranchName(branch)
+      ? branch.trim()
+      : undefined;
   }, [stackContext?.recommendedBaseBranch]);
 
-  const liveBaseKey = normalizeBranchName(currentBase);
-  const upstreamHeadKey = normalizeBranchName(
+  const liveBaseKey = normalizedStackBranch(currentBase);
+  const upstreamHeadKey = normalizedStackBranch(
     stackContextProp?.upstreamPr?.headRefName,
   );
   const syncNoLongerNeeded =

@@ -74,6 +74,50 @@ describe('session-pr-stack-context', () => {
     expect(ctx.recommendedBaseBranch).toBe('main');
     expect(ctx.syncFollowUpPrompt).toContain('git status');
   });
+  it('does not recommend or echo refs containing format characters', () => {
+    const { upstreamPr, downstreamPr, parent, child } = stackPair('merged');
+    upstreamPr.baseRefName = '\ufeffmain';
+    const ctx = deriveSessionPrStackRetargetContext(
+      [parent, child],
+      child,
+      downstreamPr,
+    );
+    expect(ctx.needsRetargetAfterUpstreamMerge).toBe(false);
+    expect(ctx.recommendedBaseBranch).toBeUndefined();
+    expect(ctx.syncFollowUpPrompt).toBeUndefined();
+    const unsafe = { ...downstreamPr, baseRefName: 'feat/\u200fparent' };
+    const hint = deriveSessionPrStackRetargetContext(
+      [parent, child],
+      child,
+      unsafe,
+      'main',
+    );
+    expect(hint.baseRefName).toBeUndefined();
+    expect(hint.isStackedTarget).toBe(false);
+    expect(buildManualRetargetSyncPrompt(unsafe, '\ufeffmain')).not.toContain(
+      'origin/main',
+    );
+  });
+  it('does not match an upstream head containing a format character to the ordinary downstream base', () => {
+    const { upstreamPr, downstreamPr, parent, child } = stackPair('merged');
+    upstreamPr.headRefName = '\ufefffeat/parent';
+    const childCtx = deriveSessionPrStackRetargetContext(
+      [parent, child],
+      child,
+      downstreamPr,
+      'main',
+    );
+    expect(childCtx.needsRetargetAfterUpstreamMerge).toBe(false);
+    expect(childCtx.recommendedBaseBranch).toBeUndefined();
+    expect(childCtx.upstreamPr).toBeUndefined();
+    const parentCtx = deriveSessionPrStackRetargetContext(
+      [parent, child],
+      parent,
+      upstreamPr,
+      'main',
+    );
+    expect(parentCtx.downstreamOpenPrs).toEqual([]);
+  });
   it('detects open upstream target and lists open downstream PRs', () => {
     const { upstreamPr, downstreamPr, parent, child } = stackPair('open');
     const childCtx = deriveSessionPrStackRetargetContext(
@@ -124,13 +168,23 @@ describe('session-pr-stack-context', () => {
     expect(ctx.isStackedTarget).toBe(false);
   });
   it('validates branches and builds an ordered manual sync prompt', () => {
-    for (const valid of ['main', 'release/2.0']) {
+    for (const valid of ['main', 'release/2.0', '功能/中文']) {
       expect({ valid, ok: isValidTargetBranchName(valid) }).toEqual({
         valid,
         ok: true,
       });
     }
-    for (const invalid of ['--evil', 'feat..bar', 'HEAD']) {
+    for (const invalid of [
+      '--evil',
+      'feat..bar',
+      'HEAD',
+      '\ufeffmain',
+      'feat/\u00adsoft',
+      'feat/\u200eltr',
+      'feat/\u200frtl',
+      'feat/\u206fcontrol',
+      'feat/\u{e0001}tag',
+    ]) {
       expect({ invalid, ok: isValidTargetBranchName(invalid) }).toEqual({
         invalid,
         ok: false,

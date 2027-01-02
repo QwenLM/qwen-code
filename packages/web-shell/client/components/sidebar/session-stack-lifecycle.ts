@@ -86,7 +86,7 @@ function shortBranchName(value: string): string {
 }
 
 function nonEmpty(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
+  if (typeof value !== 'string' || /\p{Cf}/u.test(value)) return undefined;
   const trimmed = value.trim();
   return trimmed ? trimmed : undefined;
 }
@@ -955,7 +955,7 @@ export function buildStackSyncFollowUpPrompt(
       : 'Run git fetch origin. If it fails, stop and report.';
   if (state === 'upstream-merged-retarget') {
     const mergedBase = branchRefToken(
-      nonEmpty(upstreamPr?.baseRefName) ?? baseBranch(upstream),
+      upstreamPr?.baseRefName || baseBranch(upstream),
     );
     lines.push(
       `Upstream state: merged${headSha ? ` at commit ${headSha}` : ''}.`,
