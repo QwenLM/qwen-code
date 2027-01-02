@@ -13,6 +13,9 @@ import type {
   MCPOAuthConfig,
 } from '@qwen-code/qwen-code-core';
 
+// Node.js timers clamp delays above 2^31 - 1 ms to 1 ms.
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
 // yargs reports a list flag in three shapes without usable values, and an
 // unset list (no filter) differs from an empty one (allow none): an omitted
 // flag is `undefined` (unset), a negated flag such as `--no-include-tools` is
@@ -40,7 +43,7 @@ async function addMcpServer(
     transport: string;
     env: string[] | undefined;
     header: string[] | undefined;
-    timeout?: number;
+    timeout?: number | number[];
     trust?: boolean;
     description?: string;
     includeTools?: string[];
@@ -76,6 +79,35 @@ async function addMcpServer(
     oauthAudience,
     oauthRegistrationUrl,
   } = options;
+
+  if (!name || !name.trim()) {
+    writeStderrLine(
+      'Error: Server name is required and cannot be empty. Make sure no unknown options appear before <name>.',
+    );
+    process.exit(1);
+  }
+
+  if (!commandOrUrl || !commandOrUrl.trim()) {
+    writeStderrLine(
+      'Error: Server command or URL is required and cannot be empty. Make sure no unknown options appear before <commandOrUrl>.',
+    );
+    process.exit(1);
+  }
+
+  if (Array.isArray(timeout)) {
+    writeStderrLine('Error: pass --timeout once.');
+    process.exit(1);
+  }
+
+  if (
+    timeout !== undefined &&
+    (!Number.isInteger(timeout) || timeout <= 0 || timeout > MAX_TIMEOUT_MS)
+  ) {
+    writeStderrLine(
+      `Error: --timeout must be a positive integer up to ${MAX_TIMEOUT_MS} (in milliseconds).`,
+    );
+    process.exit(1);
+  }
 
   const settings = loadSettings(process.cwd());
   const inHome = settings.workspace.path === settings.user.path;
@@ -275,6 +307,7 @@ export const addCommand: CommandModule = {
       .option('timeout', {
         describe: 'Set connection timeout in milliseconds',
         type: 'number',
+        requiresArg: true,
       })
       .option('trust', {
         describe:
@@ -362,7 +395,7 @@ export const addCommand: CommandModule = {
         transport: argv['transport'] as string,
         env: argv['env'] as string[],
         header: argv['header'] as string[],
-        timeout: argv['timeout'] as number | undefined,
+        timeout: argv['timeout'] as number | number[] | undefined,
         trust: argv['trust'] as boolean | undefined,
         description: argv['description'] as string | undefined,
         includeTools: splitCommaList(
