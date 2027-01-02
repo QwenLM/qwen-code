@@ -1103,12 +1103,12 @@ public final class JdbcRuntimeBindingRepository
 
     @Override
     public RuntimeBindingRecord beginIdleDrain(RuntimeBindingRecord expected, RuntimeBindingRecord draining) {
-        return compareAndSet(expected, draining, true, true);
+        return HarnessOwnership.sharesRuntimeSessions(expected.getRequest())
+                ? SharedIdleDrain.begin(dataSource, this, expected, draining) : compareAndSet(expected, draining, true, true);
     }
 
     @Override
-    public RuntimeBindingRecord completeFirstLeaseRetry(RuntimeBindingRecord expected,
-            RuntimeBindingRecord ready) {
+    public RuntimeBindingRecord completeFirstLeaseRetry(RuntimeBindingRecord expected, RuntimeBindingRecord ready) {
         return compareAndSet(expected, ready, true, false);
     }
 
