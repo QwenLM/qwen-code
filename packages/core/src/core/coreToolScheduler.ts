@@ -33,7 +33,6 @@ import {
 } from '../tools/tool-output-recovery.js';
 
 import { logToolResultSize } from '../telemetry/loggers.js';
-import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 import { ToolResultSizeEvent } from '../telemetry/types.js';
 import {
   attachToolOutputProvenance,
@@ -244,11 +243,12 @@ import {
   shouldRunAutoModeForCall,
 } from '../permissions/autoMode.js';
 import { runPermissionDeniedHooks } from '../permissions/permission-denied-hooks.js';
+import type { AutoApprovalReview } from '../permissions/auto-approval.js';
 import {
-  AutoApprovalReviews,
-  type AutoApprovalReview,
-} from '../permissions/auto-approval.js';
-import type { CompletedToolCall, ToolCall } from './auto-approval-tool-call.js';
+  createSchedulerAutoApprovalReviews,
+  type CompletedToolCall,
+  type ToolCall,
+} from './auto-approval-tool-call.js';
 export type { CompletedToolCall, ToolCall } from './auto-approval-tool-call.js';
 import {
   formatDenialStateLog,
@@ -6579,17 +6579,8 @@ export class CoreToolScheduler {
     );
   }
 
-  private readonly autoReviews = new AutoApprovalReviews(
+  private readonly autoReviews = createSchedulerAutoApprovalReviews(
     () => this.notifyToolCallsUpdate(),
-    (request, snapshot, sessionId) => {
-      if (sessionId) {
-        uiTelemetryService.recordAutoApproval(
-          sessionId,
-          request.callId,
-          snapshot,
-        );
-      }
-    },
     () => this.activeSessionId ?? this.config.getSessionId?.(),
   );
 

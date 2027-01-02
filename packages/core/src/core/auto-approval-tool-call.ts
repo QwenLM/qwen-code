@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { AutoApprovalSnapshot } from '../permissions/auto-approval.js';
+import {
+  AutoApprovalReviews,
+  type AutoApprovalSnapshot,
+} from '../permissions/auto-approval.js';
+import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 import type {
   CancelledToolCall,
   ErroredToolCall,
@@ -14,6 +18,25 @@ import type {
   ValidatingToolCall,
   WaitingToolCall,
 } from './coreToolScheduler.js';
+
+export function createSchedulerAutoApprovalReviews(
+  notify: () => void,
+  getSessionId: () => string | undefined,
+): AutoApprovalReviews {
+  return new AutoApprovalReviews(
+    notify,
+    (request, snapshot, sessionId) => {
+      if (sessionId) {
+        uiTelemetryService.recordAutoApproval(
+          sessionId,
+          request.callId,
+          snapshot,
+        );
+      }
+    },
+    getSessionId,
+  );
+}
 
 export type WithAutoApproval<T> = T & {
   autoApproval?: AutoApprovalSnapshot;
