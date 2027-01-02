@@ -354,6 +354,80 @@ describe('buildSessionTree', () => {
     });
   });
 
+  it('ranks unread children into the preview and summarizes unread overflow', () => {
+    const isUnread = (child: DaemonSessionSummary) =>
+      child.sessionId.startsWith('unread-');
+    const promoted = buildSessionTree(
+      [
+        session('p'),
+        ...Array.from({ length: 5 }, (_, i) => session(`idle-${i}`, 'p')),
+        ...Array.from({ length: 3 }, (_, i) => session(`unread-${i}`, 'p')),
+      ],
+      {
+        expandedParentIds: new Set(['p']),
+        childLimit: 5,
+        isSessionUnread: isUnread,
+      },
+    );
+    expect(ids(promoted)).toEqual([
+      'p:0',
+      'idle-0:1',
+      'idle-1:1',
+      'unread-0:1',
+      'unread-1:1',
+      'unread-2:1',
+    ]);
+    const overflow = buildSessionTree(
+      [
+        session('p'),
+        ...Array.from({ length: 8 }, (_, i) => session(`unread-${i}`, 'p')),
+      ],
+      {
+        expandedParentIds: new Set(['p']),
+        childLimit: 5,
+        isSessionUnread: isUnread,
+      },
+    );
+    expect(ids(overflow)).toEqual([
+      'p:0',
+      'unread-0:1',
+      'unread-1:1',
+      'unread-2:1',
+      'unread-3:1',
+      'unread-4:1',
+    ]);
+    expect(overflow.at(-1)?.disclosure).toMatchObject({
+      hidden: 3,
+      visibleCount: 5,
+      nextBatch: 3,
+      status: 'unread',
+      count: 3,
+    });
+  });
+
+  it('keeps fully revealed families visible when new children arrive', () => {
+    const rows = buildSessionTree(
+      [
+        session('p'),
+        ...Array.from({ length: 54 }, (_, i) => session(`c-${i}`, 'p')),
+        session('c-new', 'p', { hasActivePrompt: true }),
+      ],
+      {
+        expandedParentIds: new Set(['p']),
+        childLimit: 5,
+        childVisibleCounts: new Map([['p', Number.POSITIVE_INFINITY]]),
+      },
+    );
+    expect(rows).toHaveLength(56);
+    expect(rows.filter((row) => row.depth === 1)).toHaveLength(55);
+    expect(rows.at(-1)?.disclosure).toMatchObject({
+      hidden: 0,
+      visibleCount: 55,
+      nextBatch: 0,
+      canCollapse: true,
+    });
+  });
+
   it('keeps all reserved children when touch pins exceed the child limit', () => {
     const rows = buildSessionTree(
       [

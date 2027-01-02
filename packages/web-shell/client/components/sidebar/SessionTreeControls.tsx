@@ -363,6 +363,13 @@ function SessionChildDisclosure({
     toggleRequestedRef.current = true;
     setChildPreview(parentId, next);
   };
+  // Revealing the last hidden children records an unbounded count so a fully
+  // revealed family absorbs newly loaded children until the user collapses it.
+  const nextPreviewCount = hidden
+    ? hidden <= nextBatch
+      ? Number.POSITIVE_INFINITY
+      : visibleCount + nextBatch
+    : undefined;
   return (
     <div className={styles.childPreviewActions}>
       <button
@@ -373,9 +380,7 @@ function SessionChildDisclosure({
         aria-expanded={!hidden}
         onFocus={(event) => onFocus(parentId, event.currentTarget)}
         onBlur={onBlur}
-        onClick={() =>
-          changePreview(hidden ? visibleCount + nextBatch : undefined)
-        }
+        onClick={() => changePreview(nextPreviewCount)}
       >
         {hidden
           ? t('sidebar.showMoreSessions', { count: nextBatch })

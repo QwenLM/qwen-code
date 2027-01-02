@@ -25,7 +25,7 @@ This change keeps the behavior local to the Web Shell sidebar. It does not chang
 
 ### Incremental child preview
 
-Replace the per-parent boolean full-disclosure state with an in-memory `Map` of requested visible child counts. The initial limit remains five or three. Each disclosure click advances the requested count by `Math.min(SIDEBAR_SESSION_EXPAND_STEP, attention.length || hidden.length)` — at most ten; when hidden attention items exist the batch ends at the end of that attention queue (capped at ten), and otherwise it reveals up to ten ordinary children — so pending work is revealed before ordinary history is mixed in. The current pinned/attention selection still applies inside the requested bound, so a focused or active child remains reachable without making a large family unbounded.
+Replace the per-parent boolean full-disclosure state with an in-memory `Map` of requested visible child counts. The initial limit remains five or three. Each disclosure click advances the requested count by `Math.min(SIDEBAR_SESSION_EXPAND_STEP, attention.length || hidden.length)` — at most ten; when hidden attention items exist the batch ends at the end of that attention queue (capped at ten), and otherwise it reveals up to ten ordinary children — so pending work is revealed before ordinary history is mixed in. The current pinned/attention selection still applies inside the requested bound, so a focused or active child remains reachable without making a large family unbounded. When a click reveals the last hidden children, the parent records an unbounded requested count so a fully revealed family stays expanded as later children arrive, until the user resets or collapses it.
 
 The disclosure remains rendered while any child is hidden or while the user has increased the requested count beyond the base/pinned bound. Its controls are:
 
@@ -89,6 +89,7 @@ This keeps the reset reachable without adding persistent sidebar chrome, a globa
 
 - A family with 103 loaded children shows 5 children on desktop and 3 on touch after opening.
 - Each disclosure click reveals at most ten additional children; when hidden attention items exist the batch stops at the end of that attention queue (still capped at ten), otherwise it reveals up to ten ordinary children or all remaining children when fewer remain.
+- A fully revealed family keeps showing newly loaded children (and remains collapsible) instead of dropping back to a partial batch.
 - The disclosure can reset from an intermediate count to the bounded preview, while the parent remains expanded.
 - Active, editing, focused, menu-anchor, approval, input, continuation, error, running, and unread children follow the existing bounded priority rules.
 - Search still reveals all matching child rows and does not persist parent expansion.

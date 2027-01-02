@@ -10,6 +10,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import { writeSessionTreeExpanded } from './sessionTree';
 import { useSessionTree } from './useSessionTree';
 import { renderSessionTreeRows } from './SessionTreeControls';
 
@@ -44,32 +45,38 @@ function box(top: number, height: number): DOMRect {
 const parent = makeSession('parent');
 const other = makeSession('other');
 
+function FocusClaimer() {
+  const inputRef = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+  return <input ref={inputRef} data-claim-focus="" />;
+}
+
 function Harness({
   items,
   activeSessionId,
   isTouchActions,
   autoFocusInput,
   onRender,
+  storageId = 'ws-1',
 }: {
   items: readonly DaemonSessionSummary[];
   activeSessionId?: string;
   isTouchActions?: boolean;
   autoFocusInput?: boolean;
   onRender?: (focusedParentId: string | null) => void;
+  storageId?: string;
 }) {
-  const tree = useSessionTree('ws-1', items, false, {
+  const tree = useSessionTree(storageId, items, false, {
     activeSessionId,
     isTouchActions,
   });
   onRender?.(tree.focusedDisclosureParentId);
-  const inputRef = useRef<HTMLInputElement>(null);
-  useLayoutEffect(() => {
-    if (autoFocusInput) inputRef.current?.focus();
-  }, [autoFocusInput]);
   const rows = tree.buildRows(items);
   return (
     <div data-web-shell-sidebar-body="" data-web-shell-workspace-section="">
-      {autoFocusInput && <input ref={inputRef} data-claim-focus="" />}
+      {autoFocusInput && <FocusClaimer />}
       {renderSessionTreeRows(tree, rows, (row) => (
         <div
           tabIndex={0}
@@ -105,6 +112,7 @@ describe('sidebar child session incremental disclosure', () => {
       isTouchActions?: boolean;
       autoFocusInput?: boolean;
       onRender?: (focusedParentId: string | null) => void;
+      storageId?: string;
     } = {},
   ) => {
     act(() => {
@@ -188,6 +196,53 @@ describe('sidebar child session incremental disclosure', () => {
     expect(disclosure().textContent).toBe(
       'Show 3 more · Continue execution needed: 3',
     );
+  });
+
+  it('keeps a fully revealed family expanded as new children arrive', () => {
+    const initial = [
+      parent,
+      ...Array.from({ length: 6 }, (_, i) =>
+        makeSession(`child-${i}`, { parentSessionId: 'parent' }),
+      ),
+    ];
+    render(initial, { activeSessionId: 'child-0' });
+    expect(childrenShown()).toHaveLength(5);
+    act(() => disclosure().click());
+    expect(childrenShown()).toHaveLength(6);
+    expect(disclosure().textContent).toBe('Collapse');
+    expect(disclosure().nextElementSibling).toBeNull();
+
+    const grown = [
+      ...initial,
+      makeSession('child-6', {
+        parentSessionId: 'parent',
+        hasActivePrompt: true,
+      }),
+    ];
+    render(grown, { activeSessionId: 'child-0' });
+    expect(childrenShown()).toHaveLength(7);
+    expect(disclosure().textContent).toBe('Collapse');
+    expect(disclosure().nextElementSibling).toBeNull();
+    act(() => disclosure().click());
+    expect(childrenShown()).toHaveLength(5);
+  });
+
+  it('resets the temporary child count when the storage scope changes', () => {
+    const items = [
+      parent,
+      ...Array.from({ length: 20 }, (_, i) =>
+        makeSession(`child-${i}`, { parentSessionId: 'parent' }),
+      ),
+    ];
+    writeSessionTreeExpanded('ws-1', new Set(['parent']));
+    writeSessionTreeExpanded('ws-2', new Set(['parent']));
+    render(items, { storageId: 'ws-1' });
+    expect(childrenShown()).toHaveLength(5);
+    act(() => disclosure().click());
+    expect(childrenShown()).toHaveLength(15);
+    render(items, { storageId: 'ws-2' });
+    expect(childrenShown()).toHaveLength(5);
+    expect(disclosure().textContent).toBe('Show 10 more');
   });
 
   it('restores a focused secondary collapse button on layout push and on shrink handoff', () => {
