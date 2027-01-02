@@ -11,8 +11,10 @@ import {
   useMemo,
   useRef,
   useState,
+  type Dispatch,
   type DragEvent,
   type HTMLAttributes,
+  type SetStateAction,
 } from 'react';
 import { valuesEqual } from './use-managed-user-messages';
 import {
@@ -773,6 +775,71 @@ export function syncManagedSessionSummary(
   const next = withManagedListAttention(base, previous);
   if (valuesEqual(previous, next)) return rows;
   return rows.map((row) => (row === previous ? next : row));
+}
+
+export function useSyncManagedDetailSummary({
+  summary,
+  sessionUnavailable,
+  listsComplete,
+  sessionId,
+  sessions,
+  lifecycle,
+  archiveState,
+  searching,
+  pages,
+  setSessions,
+  setUnfilteredSessions,
+}: {
+  summary: ManagedAgentSessionSummary | undefined;
+  sessionUnavailable: boolean | undefined;
+  listsComplete: boolean;
+  sessionId: string | undefined;
+  sessions: readonly ManagedAgentSessionSummary[];
+  lifecycle: boolean;
+  archiveState: 'unarchived' | 'archived';
+  searching: boolean;
+  pages: ReadonlyMap<string, ManagedSidebarPage>;
+  setSessions: Dispatch<SetStateAction<ManagedAgentSessionSummary[]>>;
+  setUnfilteredSessions: Dispatch<SetStateAction<ManagedAgentSessionSummary[]>>;
+}) {
+  const pagesRef = useRef(pages);
+  pagesRef.current = pages;
+  useEffect(() => {
+    if (
+      !summary ||
+      summary.sessionId !== sessionId ||
+      (lifecycle &&
+        (summary.lifecycleStatus === 'archived') !==
+          (archiveState === 'archived'))
+    )
+      return;
+    if (sessionUnavailable) {
+      if (listsComplete && !pagesRef.current.has(summary.sessionId)) {
+        const withoutStaleRow = (rows: ManagedAgentSessionSummary[]) =>
+          rows.some((row) => row.sessionId === summary.sessionId)
+            ? rows.filter((row) => row.sessionId !== summary.sessionId)
+            : rows;
+        setSessions(withoutStaleRow);
+        setUnfilteredSessions(withoutStaleRow);
+      }
+      return;
+    }
+    setSessions((rows) => syncManagedSessionSummary(rows, summary, !searching));
+    setUnfilteredSessions((rows) =>
+      syncManagedSessionSummary(rows, summary, true),
+    );
+  }, [
+    summary,
+    sessionUnavailable,
+    listsComplete,
+    sessionId,
+    sessions,
+    lifecycle,
+    archiveState,
+    searching,
+    setSessions,
+    setUnfilteredSessions,
+  ]);
 }
 
 export interface ManagedSidebarHostReorder {

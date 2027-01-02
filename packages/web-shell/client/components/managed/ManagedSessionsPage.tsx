@@ -132,6 +132,7 @@ import {
   resolveManagedSearchTarget,
   useManagedBackgroundPoll,
   syncManagedSessionSummary,
+  useSyncManagedDetailSummary,
   useManagedSidebarBridge,
   type ManagedNavigationSearchScope,
   type ManagedSessionListScope,
@@ -149,7 +150,7 @@ import {
 } from './use-managed-git-dialog';
 import { useManagedSessionHeaderWorkspaceDisplay } from './ManagedSessionWorkspaceBadges';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
-import { ManagedSessionUnreadSlot } from './ManagedSessionUnreadSlot';
+import { ManagedCompactSessionRow } from './ManagedSessionUnreadSlot';
 import { managedSessionListsComplete } from './managed-session-lists-complete';
 import { useManagedSessionDetails } from './ManagedSessionDetailsDialog';
 import { ManagedGitHubPrsDialogs } from './ManagedGitHubPrsDialogs';
@@ -2220,42 +2221,19 @@ function ManagedSessionsContent({
       nextCursor,
       unfilteredTruncated,
     });
-  const sessionUnavailable = detail.signals?.session?.final;
-  useEffect(() => {
-    const current = detail.summary;
-    if (
-      !current ||
-      current.sessionId !== sessionId ||
-      (provider.lifecycle &&
-        (current.lifecycleStatus === 'archived') !==
-          (archiveState === 'archived'))
-    )
-      return;
-    if (sessionUnavailable) {
-      if (listsComplete && !sidebarPages.current.has(current.sessionId)) {
-        const withoutStaleRow = (rows: ManagedAgentSessionSummary[]) =>
-          rows.some((row) => row.sessionId === current.sessionId)
-            ? rows.filter((row) => row.sessionId !== current.sessionId)
-            : rows;
-        setSessions(withoutStaleRow);
-        setUnfilteredSessions(withoutStaleRow);
-      }
-      return;
-    }
-    setSessions((rows) => syncManagedSessionSummary(rows, current, !searching));
-    setUnfilteredSessions((rows) =>
-      syncManagedSessionSummary(rows, current, true),
-    );
-  }, [
-    detail.summary,
-    sessionUnavailable,
+  useSyncManagedDetailSummary({
+    summary: detail.summary,
+    sessionUnavailable: detail.signals?.session?.final,
     listsComplete,
     sessionId,
     sessions,
-    provider.lifecycle,
+    lifecycle: Boolean(provider.lifecycle),
     archiveState,
     searching,
-  ]);
+    pages: sidebarPages.current,
+    setSessions,
+    setUnfilteredSessions,
+  });
 
   const attentionPage = useRef(0);
   useManagedBackgroundPoll({
@@ -3521,38 +3499,22 @@ function ManagedSessionsContent({
               );
             }
             return (
-              <div
+              <ManagedCompactSessionRow
                 key={session.sessionId}
-                className="flex min-w-0 items-center"
-              >
-                <Button
-                  data-managed-session-id={session.sessionId}
-                  variant={rowActive ? 'secondary' : 'ghost'}
-                  className="h-auto min-w-0 flex-1 shrink justify-start py-2 text-start"
-                  aria-current={rowActive ? 'page' : undefined}
-                  onClick={() =>
-                    openSession(
-                      session.sessionId,
-                      session.workspace?.workspaceId,
-                    )
-                  }
-                >
-                  <ManagedSessionUnreadSlot unread={unread} />
-                  <span className="min-w-0">
-                    <span className="block truncate">
-                      {current.title || session.sessionId}
-                    </span>
-                    <span className="block text-xs text-muted-foreground">
-                      {managedSessionStateLabel(
-                        current,
-                        lifecycle.states[current.sessionId],
-                        t,
-                      )}
-                    </span>
-                  </span>
-                </Button>
-                {sessionActions(current, true)}
-              </div>
+                sessionId={session.sessionId}
+                title={current.title || session.sessionId}
+                stateLabel={managedSessionStateLabel(
+                  current,
+                  lifecycle.states[current.sessionId],
+                  t,
+                )}
+                active={rowActive}
+                unread={unread}
+                onSelect={() =>
+                  openSession(session.sessionId, session.workspace?.workspaceId)
+                }
+                actions={sessionActions(current, true)}
+              />
             );
           })
       )}

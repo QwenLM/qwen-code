@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ReactNode } from 'react';
+import { Button } from '../ui/button';
 import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
 
 /**
@@ -18,5 +20,44 @@ export function ManagedSessionUnreadSlot({ unread }: { unread: boolean }) {
     >
       {unread && <SessionStatusIcon kind="unread" decorative rowHooks />}
     </span>
+  );
+}
+
+export function ManagedCompactSessionRow({
+  sessionId,
+  title,
+  stateLabel,
+  active,
+  unread,
+  onSelect,
+  actions,
+}: {
+  sessionId: string;
+  title: string;
+  stateLabel: string;
+  active: boolean;
+  unread: boolean;
+  onSelect: () => void;
+  actions: ReactNode;
+}) {
+  return (
+    <div className="flex min-w-0 items-center">
+      <Button
+        data-managed-session-id={sessionId}
+        variant={active ? 'secondary' : 'ghost'}
+        className="h-auto min-w-0 flex-1 shrink justify-start py-2 text-start"
+        aria-current={active ? 'page' : undefined}
+        onClick={onSelect}
+      >
+        <ManagedSessionUnreadSlot unread={unread} />
+        <span className="min-w-0">
+          <span className="block truncate">{title}</span>
+          <span className="block text-xs text-muted-foreground">
+            {stateLabel}
+          </span>
+        </span>
+      </Button>
+      {actions}
+    </div>
   );
 }
