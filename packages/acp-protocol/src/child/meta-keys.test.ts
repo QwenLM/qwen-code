@@ -94,6 +94,7 @@ const KEYS_ON_THE_WIRE = {
     asyncQuestions: 'qwen.asyncUserQuestions',
     videoArtifacts: 'qwen.videoArtifacts',
     mcpAppHost: 'qwen.mcpAppHost',
+    subSessionDepthLimited: 'qwen.session.subSessionDepthLimited',
     retry: 'qwen.daemon.retry',
     continueLastTurn: 'qwen.daemon.continueLastTurn',
     confirmCancellation: 'qwen.daemon.confirmCancellation',

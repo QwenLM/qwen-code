@@ -6613,6 +6613,7 @@ async function runQwenServeImpl(
         clientMcpSender: clientMcpSenderRegistry.lookup,
         onControlRpcOutcome: hostResources.recordAcpControlRpcOutcome,
         onCreateSubSession: subSessionLauncher.launch,
+        canDelegateFromChild: subSessionLauncher.canDelegateFromChild,
         onQuerySubSessions: subSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace: subSessionLauncher.resolveDestination,
         resolveSessionAccess,
@@ -7282,6 +7283,7 @@ async function runQwenServeImpl(
         clientMcpSender: secondaryClientMcpSenderRegistry.lookup,
         onControlRpcOutcome: hostResources.recordAcpControlRpcOutcome,
         onCreateSubSession: secondarySubSessionLauncher.launch,
+        canDelegateFromChild: secondarySubSessionLauncher.canDelegateFromChild,
         onQuerySubSessions: secondarySubSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace:
           secondarySubSessionLauncher.resolveDestination,
@@ -8105,6 +8107,7 @@ async function runQwenServeImpl(
           clientMcpSender: wsClientMcpRegistry.lookup,
           onControlRpcOutcome: hostResources.recordAcpControlRpcOutcome,
           onCreateSubSession: wsSubSessionLauncher.launch,
+          canDelegateFromChild: wsSubSessionLauncher.canDelegateFromChild,
           onQuerySubSessions: wsSubSessionLauncher.queryOutgoing,
           onResolveSubSessionWorkspace: wsSubSessionLauncher.resolveDestination,
           resolveSessionAccess,

@@ -275,6 +275,9 @@ describe('runQwenServe onQuerySubSessions wiring', () => {
         .spyOn(sessionReferences, 'readWorkspaceSessionReference')
         .mockResolvedValue(undefined);
       for (const [options] of createBridge.mock.calls) {
+        expect(options.canDelegateFromChild).toBe(
+          launchers.get(options.boundWorkspace)!.canDelegateFromChild,
+        );
         const target = canonicalizeWorkspace(
           options === dynamicOpts ? primary : tertiary,
         );

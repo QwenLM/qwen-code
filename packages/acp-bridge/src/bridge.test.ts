@@ -70,6 +70,7 @@ import {
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from './status.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type {
   MemoryImportPlanParams,
   MemoryImportPlanResult,
@@ -26228,6 +26229,32 @@ describe('createAcpSessionBridge', () => {
   });
 
   describe('parentSessionId', () => {
+    it.each(['new', 'load', 'resume'] as const)(
+      'sends the workspace nesting limit to a child on %s',
+      async (action) => {
+        const handle = makeChannel();
+        const canDelegateFromChild = vi.fn().mockResolvedValue(false);
+        const bridge = makeBridge({
+          channelFactory: async () => handle.channel,
+          canDelegateFromChild,
+        });
+        const request = { workspaceCwd: WS_A, parentSessionId: 'parent-1' };
+        if (action === 'new') {
+          await bridge.spawnOrAttach(request);
+        } else {
+          await bridge[action === 'load' ? 'loadSession' : 'resumeSession']({
+            ...request,
+            sessionId: 'restored-child',
+          });
+        }
+        expect(canDelegateFromChild).toHaveBeenCalledWith('parent-1');
+        expect(handle.agent[`${action}SessionCalls`][0]?._meta).toMatchObject({
+          [META_KEYS.subSessionDepthLimited]: true,
+        });
+        await bridge.shutdown();
+      },
+    );
+
     it('carries parentSessionId from a spawn into the session summary', async () => {
       const bridge = makeBridge({
         channelFactory: async () => makeChannel().channel,

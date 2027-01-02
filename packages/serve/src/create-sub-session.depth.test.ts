@@ -49,7 +49,11 @@ describe('serve.maxSubSessionDepth', () => {
 
   it('allows two edges, not three, and does not consume depth across siblings', async () => {
     const { launch, fake, launcher } = setup();
+    await expect(launcher.canDelegateFromChild('root')).resolves.toBe(true);
     const child = await launch('root');
+    await expect(launcher.canDelegateFromChild(child.sessionId)).resolves.toBe(
+      false,
+    );
     const grandchild = await launch(child.sessionId);
     await expect(launch(grandchild.sessionId)).rejects.toThrow('2 levels');
     await launch(child.sessionId);
@@ -97,8 +101,12 @@ describe('serve.maxSubSessionDepth', () => {
     const read = vi
       .spyOn(SessionService.prototype, 'readCreationMetadataIfReadable')
       .mockResolvedValueOnce({})
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({})
       .mockResolvedValueOnce({ parentSessionId: 'root' })
       .mockResolvedValueOnce(undefined);
+    await expect(launcher.canDelegateFromChild(parent)).resolves.toBe(true);
+    await expect(launcher.canDelegateFromChild(parent)).resolves.toBe(false);
     await launch('child');
     expect(read).toHaveBeenCalledWith(parent, 'active');
     await expect(launch('child')).rejects.toThrow('2 levels');
@@ -112,6 +120,10 @@ describe('serve.maxSubSessionDepth', () => {
       restoredCallerParents: { cycle: 'cycle', linked: 'daemon-link:grant:id' },
       callerSourceTypes: { orphan: 'sub_session' },
     });
+    await expect(
+      launcher.canDelegateFromChild('daemon-link:grant:id'),
+    ).resolves.toBe(false);
+    await expect(launcher.canDelegateFromChild('orphan')).resolves.toBe(false);
     await expect(launch('cycle')).rejects.toThrow('2 levels');
     await expect(launch('linked')).rejects.toThrow('Cannot verify');
     await expect(launch('orphan')).rejects.toThrow('Cannot verify');
@@ -130,6 +142,7 @@ describe('serve.maxSubSessionDepth', () => {
         discardEmptyDirectory: vi.fn(),
       },
     });
+    await expect(launcher.canDelegateFromChild('root')).resolves.toBe(false);
     await expect(
       launcher.launch({
         callerSessionId: 'child',

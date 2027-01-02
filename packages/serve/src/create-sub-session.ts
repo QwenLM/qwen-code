@@ -292,6 +292,7 @@ export interface SubSessionLauncher {
   /** The `onCreateSubSession` callback wired into the bridge. Returns a Promise
    * the child's tool awaits. */
   launch(info: CreateSubSessionInfo): Promise<CreateSubSessionResult>;
+  canDelegateFromChild(parentSessionId: string): Promise<boolean>;
   resolveDestination: ResolveSubSessionWorkspaceHandler;
   /**
    * Run a launch on behalf of a caller in another workspace. The caller's
@@ -3541,7 +3542,7 @@ export function createSubSessionLauncher(
   const assertMayDelegate = async (
     bridge: AcpSessionBridge,
     caller: {
-      sessionId: string;
+      sessionId?: string;
       parentSessionId?: string;
       sourceType?: string;
     },
@@ -3553,9 +3554,10 @@ export function createSubSessionLauncher(
       );
     let current = caller;
     for (let depth = 0; ; depth++) {
-      const parent = spawnedParents.has(current.sessionId)
-        ? spawnedParents.get(current.sessionId)
-        : current.parentSessionId;
+      const parent =
+        current.sessionId && spawnedParents.has(current.sessionId)
+          ? spawnedParents.get(current.sessionId)
+          : current.parentSessionId;
       if (parent === undefined) {
         if (current.sourceType === SUB_SESSION_SOURCE_TYPE) throw unavailable();
         return;
@@ -4963,6 +4965,17 @@ export function createSubSessionLauncher(
   }
 
   const launcher: SubSessionLauncher = {
+    async canDelegateFromChild(parentSessionId) {
+      const bridge = getBridge();
+      if (!bridge || maxDepth === 1) return false;
+      try {
+        // The child has no live entry yet. Use the same lineage check as launch.
+        await assertMayDelegate(bridge, { parentSessionId }, maxDepth);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     launch,
     launchForPerson,
     listOutgoing,

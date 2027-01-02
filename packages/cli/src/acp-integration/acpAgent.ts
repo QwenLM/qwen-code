@@ -6657,6 +6657,8 @@ class QwenAgent implements Agent {
               session = await profiler.time('session_register', () =>
                 this.createAndStoreSession(config, settings, undefined, {
                   deferWorkspaceActivation: provisionalStandalone,
+                  subSessionDepthLimited:
+                    params._meta?.[META_KEYS.subSessionDepthLimited] === true,
                   ...(initializationDeadline
                     ? { signal: initializationDeadline.signal }
                     : {}),
@@ -7145,6 +7147,8 @@ class QwenAgent implements Agent {
         await profiler.time('session_register', () =>
           this.createAndStoreSession(config, settings, undefined, {
             deferWorkspaceActivation: provisionalStandalone,
+            subSessionDepthLimited:
+              params._meta?.[META_KEYS.subSessionDepthLimited] === true,
             deferAutomaticWorkUntilCwdRestore:
               deferAutomaticWorkUntilCwdRestore && !initialWorkingDir,
             configProviderRevision,
@@ -7635,6 +7639,8 @@ class QwenAgent implements Agent {
         await profiler.time('session_register', () =>
           this.createAndStoreSession(config, settings, undefined, {
             deferWorkspaceActivation: provisionalStandalone,
+            subSessionDepthLimited:
+              params._meta?.[META_KEYS.subSessionDepthLimited] === true,
             deferAutomaticWorkUntilCwdRestore:
               deferAutomaticWorkUntilCwdRestore && !initialWorkingDir,
             configProviderRevision,
@@ -19257,6 +19263,7 @@ class QwenAgent implements Agent {
       replayHistory?: boolean;
       enableLiveScreenContext?: boolean;
       deferWorkspaceActivation?: boolean;
+      subSessionDepthLimited?: boolean;
       deferAutomaticWorkUntilCwdRestore?: boolean;
       configProviderRevision?: number;
       settingsSnapshot?: SessionSettingsSnapshotState;
@@ -19287,6 +19294,7 @@ class QwenAgent implements Agent {
     options.signal?.throwIfAborted();
     this.assertManagedSessionAdmission(this.hostExecutionEngine);
     this.assertHostedSessionIdAvailable(sessionId);
+    if (options.subSessionDepthLimited) config.setSubSessionDepthLimited();
     const session: Session = new Session(
       sessionId,
       config,

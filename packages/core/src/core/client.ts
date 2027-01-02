@@ -726,6 +726,7 @@ type MainSessionPromptConfig = Pick<
       | 'getPromptToolSnapshot'
       | 'getPromptAgentReachable'
       | 'getPromptLocalSubSessionReachable'
+      | 'getSubSessionRestrictions'
       | 'getShellExecutionSandbox'
     >
   >;
@@ -756,6 +757,7 @@ export function getMainSessionBaseSystemPrompt(
           agentReachable: config.getPromptAgentReachable?.(),
           localSubSessionReachable:
             config.getPromptLocalSubSessionReachable?.(),
+          subSessionRestrictions: config.getSubSessionRestrictions?.(),
           executionSandboxFilesystem:
             config.getShellExecutionSandbox?.()?.filesystem,
           executionSandboxBackend:

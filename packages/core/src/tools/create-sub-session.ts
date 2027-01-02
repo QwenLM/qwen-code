@@ -691,34 +691,30 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
   override readonly alwaysListsWhenToUse = true;
 
   constructor(private config: Config) {
-    super(
-      CreateSubSessionTool.Name,
-      ToolDisplayNames.CREATE_SUB_SESSION,
-      'Prefer create_sub_session for independent features, fixes, and PRs instead of implementing them sequentially yourself. Use isolated or stacked worktrees.\n' +
-        'Reuse one owner per PR and check for an existing owner before creating another. For independent ' +
-        'local edits prefer `isolation: "worktree"`, `completion: "sent"` and ' +
-        '`notifyOnCompletion: true`. Keep delegated work within its assigned scope. ' +
-        'Omit `sessionId` to create ' +
-        'a fresh session with its own context and transcript. Give a new ' +
-        'sub-session a self-contained prompt.\n\n' +
-        'ONLY available when running under `qwen serve` (daemon mode); it is ' +
-        'not declared at all in plain interactive or headless sessions.\n\n' +
-        '## Completion modes\n' +
-        '- `first-turn` (default): waits for the turn started by this prompt ' +
-        'and returns its result.\n' +
-        '- `sent`: returns without waiting for the result. A follow-up ' +
-        'returns once queued. When the sub-session runs in another workspace, or ' +
-        'when you follow one up, you are told when it finishes, with its ' +
-        'result. For a new sub-session in the current workspace, set ' +
-        '`notifyOnCompletion: true` to be told as well. That result comes ' +
-        'back on its own: when nothing else is left to do, end your turn ' +
-        'instead of waiting or polling, and do not ask the sub-session to ' +
-        'report back (for example with send_message).\n\n' +
-        '## Recovery\n' +
-        'After a wait timeout or unknown dispatch, check before resending. ' +
-        'With a taskId, first use wait_sub_sessions (taskIds: [taskId], timeoutMs: 0); ' +
-        'otherwise first check list_sub_sessions. No match does not prove non-dispatch. ' +
-        'A sessionId addresses a new follow-up, not a status check.\n\n' +
+    const restrictions = config.getSubSessionRestrictions?.();
+    const hint = restrictions?.standalone
+      ? 'Prefer create_sub_session for substantial independent tasks in a separate conversation.\n'
+      : 'Prefer create_sub_session for independent features, fixes, and PRs instead of implementing them sequentially yourself. Use isolated or stacked worktrees.\n';
+    const dispatch = restrictions?.recordingDisabled
+      ? 'Use `completion: "first-turn"` to receive the result when chat recording is disabled. '
+      : restrictions?.standalone
+        ? 'For independent asynchronous work use `completion: "sent"` with `notifyOnCompletion: true`. '
+        : 'For independent local edits prefer `isolation: "worktree"`, `completion: "sent"` and `notifyOnCompletion: true`. ';
+    const completion = restrictions?.recordingDisabled
+      ? '\n'
+      : restrictions?.standalone
+        ? '- `sent`: returns without waiting. When notified automatically, do not poll for the result.\n\n'
+        : '- `sent`: returns without waiting for the result. A follow-up ' +
+          'returns once queued. When the sub-session runs in another workspace, or ' +
+          'when you follow one up, you are told when it finishes, with its ' +
+          'result. For a new sub-session in the current workspace, set ' +
+          '`notifyOnCompletion: true` to be told as well. That result comes ' +
+          'back on its own: when nothing else is left to do, end your turn ' +
+          'instead of waiting or polling, and do not ask the sub-session to ' +
+          'report back (for example with send_message).\n\n';
+    const workspace = restrictions?.standalone
+      ? 'Create a new local session. Omit `workspace`, `daemon`, and `sessionId`.'
+      : 'A sessionId addresses a new follow-up, not a status check.\n\n' +
         '## Workspace and isolation\n' +
         'Omit `workspace` to inherit the current workspace. Use ' +
         '`isolation: "worktree"` for parallel edits in the current workspace.\n' +
@@ -762,7 +758,32 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
         'daemon you can name any other active session. The destination must ' +
         'support follow-ups and have a compatible approval mode. ' +
         'Also set `workspace` if it is ' +
-        'in another workspace.',
+        'in another workspace.';
+    const description =
+      hint +
+      'Reuse one owner per PR and check for an existing owner before creating another. ' +
+      dispatch +
+      'Keep delegated work within its assigned scope. ' +
+      'Omit `sessionId` to create ' +
+      'a fresh session with its own context and transcript. Give a new ' +
+      'sub-session a self-contained prompt.\n\n' +
+      'ONLY available when running under `qwen serve` (daemon mode); it is ' +
+      'not declared at all in plain interactive or headless sessions.\n\n' +
+      '## Completion modes\n' +
+      '- `first-turn` (default): waits for the turn started by this prompt ' +
+      'and returns its result.\n' +
+      completion +
+      '## Recovery\n' +
+      'After a wait timeout or unknown dispatch, check before resending. ' +
+      'With a taskId, first use wait_sub_sessions (taskIds: [taskId], timeoutMs: 0); ' +
+      'otherwise first check list_sub_sessions. No match does not prove non-dispatch. ' +
+      workspace;
+    super(
+      CreateSubSessionTool.Name,
+      ToolDisplayNames.CREATE_SUB_SESSION,
+      restrictions?.depthLimited
+        ? 'Further sub-session delegation is unavailable in this session. Complete the assigned work here.'
+        : description,
       Kind.Other,
       {
         type: 'object',
