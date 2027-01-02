@@ -263,6 +263,15 @@ export class AgentInteractive {
         },
       );
 
+      // Cancellation is not a round error. The master signal still decides
+      // whether pending inputs are discarded or requeued in finally.
+      if (
+        this.roundAbortController.signal.aborted &&
+        result.terminateMode === AgentTerminateMode.CANCELLED
+      ) {
+        return;
+      }
+
       // Surface non-normal termination as a visible info message and as
       // lastRoundError so Arena can distinguish limit stops from successes.
       if (

@@ -5,81 +5,32 @@
  */
 
 import { FinishReason } from '@google/genai';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Config } from '../../config/config.js';
-import { StreamEventType, type LlmChat } from '../../core/llm-chat.js';
-import { AgentHeadless, ContextState } from './agent-headless.js';
+import { describe, expect, it } from 'vitest';
+import { StreamEventType } from '../../core/llm-chat.js';
+import { modelChunk, streamOf } from '../../test-utils/model-fixtures.js';
+import { ContextState } from './agent-headless.js';
+import { createHeadlessWithChat } from './agent-headless.test-helper.js';
 import { AgentTerminateMode } from './agent-types.js';
 
 describe('AgentHeadless finishReason tracking', () => {
-  let config: Config;
-
-  beforeEach(async () => {
-    vi.clearAllMocks();
-    config = new Config({
-      cwd: '/tmp',
-      targetDir: '/tmp',
-      debugMode: false,
-      model: 'qwen3.8-flash',
-      usageStatisticsEnabled: false,
-      bareMode: true,
-    });
-    const registry = await config.createToolRegistry(undefined, {
-      skipDiscovery: true,
-    });
-    vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
-  });
-
   it('captures the last provider FinishReason and resets it across runs', async () => {
-    const sendMessageStream = vi
-      .fn()
-      .mockImplementationOnce(async function* () {
-        yield {
+    const { headless, send } = await createHeadlessWithChat();
+    send
+      .mockResolvedValueOnce(
+        streamOf({
           type: StreamEventType.CHUNK,
-          value: {
-            candidates: [
-              {
-                content: {
-                  role: 'model',
-                  parts: [{ text: 'Blocked by safety filter.' }],
-                },
-                finishReason: FinishReason.SAFETY,
-              },
-            ],
-          },
-        };
-      })
-      .mockImplementationOnce(async function* () {
-        yield {
+          value: modelChunk(
+            [{ text: 'Blocked by safety filter.' }],
+            FinishReason.SAFETY,
+          ),
+        }),
+      )
+      .mockResolvedValueOnce(
+        streamOf({
           type: StreamEventType.CHUNK,
-          value: {
-            candidates: [
-              {
-                content: {
-                  role: 'model',
-                  parts: [{ text: 'Plain reply.' }],
-                },
-              },
-            ],
-          },
-        };
-      });
-
-    const headless = await AgentHeadless.create(
-      'finish-reason-test',
-      config,
-      { systemPrompt: 'You are a test agent.' },
-      { model: 'qwen3.8-flash' },
-      { max_turns: 4 },
-      { tools: [] },
-    );
-    const mockChat = {
-      addHistory: vi.fn(),
-      getHistory: vi.fn().mockReturnValue([]),
-      getHistoryToolCallFingerprints: vi.fn().mockReturnValue(new Map()),
-      sendMessageStream,
-    } as unknown as LlmChat;
-    vi.spyOn(headless.getCore(), 'createChat').mockResolvedValue(mockChat);
+          value: modelChunk([{ text: 'Plain reply.' }]),
+        }),
+      );
 
     const ctx1 = new ContextState();
     ctx1.set('task_prompt', 'First turn');

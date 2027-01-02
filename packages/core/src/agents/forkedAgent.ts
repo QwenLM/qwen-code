@@ -727,7 +727,7 @@ export async function runForkedAgent(
   let completedAfterWrite = false;
   // Identity marker for the run's own early-completion abort, so the
   // execute catch below can tell it apart from an external cancel
-  // that races it — an external cancel must still reject the run.
+  // that races it. An external cancel must not be reported as success.
   const selfAbortReason = new DOMException(
     'Early completion after successful write',
     'AbortError',
@@ -823,12 +823,9 @@ export async function runForkedAgent(
         await execute();
       }
     } catch (err) {
-      // The deferred self-abort lands after the reasoning loop's
-      // post-batch abort check, inside the next model round, so the
-      // run can reject with an AbortError even though the goal write
-      // is already on disk. Fall through to the completedAfterWrite
-      // return for that self-triggered abort; every other failure
-      // (external cancels included) propagates.
+      // A cancelled reasoning round normally resolves with CANCELLED.
+      // If execute itself rejects, only a deferred self-abort after a
+      // successful write may turn that rejection into a completion.
       if (
         !completedAfterWrite ||
         executionController.signal.reason !== selfAbortReason
@@ -857,12 +854,9 @@ export async function runForkedAgent(
       ...(failedToolCalls.length > 0 ? { failedToolCalls } : {}),
     };
 
-    // The reject path above consults the abort identity; this one must too.
-    // When the external cancel lands on a batch boundary agent-core RESOLVES
-    // cancelled rather than throwing, so the catch never runs — and without
-    // this gate the latched early completion converted that cancellation into
-    // a successful GOAL result. The same user action then yielded opposite
-    // outcomes depending only on which event-loop boundary the cancel hit.
+    // A resolved cancellation can come from a pending model request or
+    // a batch boundary. In either case an external abort wins over a
+    // queued self-abort, even if a write already landed.
     if (
       completedAfterWrite &&
       (!executionController.signal.aborted ||

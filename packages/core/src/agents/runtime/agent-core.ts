@@ -102,7 +102,7 @@ import type {
   FunctionDeclaration,
   GenerateContentResponseUsageMetadata,
 } from '@google/genai';
-import { LlmChat } from '../../core/llm-chat.js';
+import { LlmChat, LlmRequestPreparationError } from '../../core/llm-chat.js';
 import { StalledToolError } from '../../core/stalled-tool-guard.js';
 import { toolCallArgumentsWereIncomplete } from '../../core/incomplete-tool-call-args.js';
 import { isFunctionCallStreamingReady } from '../../core/streaming-tool-call-boundary.js';
@@ -405,11 +405,21 @@ async function* withAgentRequests(
   stream: AsyncIterator<ServerLlmStreamEvent, Turn | undefined>,
   step: SharedToolStep,
   round: () => { responseId?: string; wasOutputTruncated: boolean },
+  isCancelledRead: (error: unknown) => boolean,
 ): AsyncGenerator<ServerLlmStreamEvent, Turn | undefined> {
   let done = false;
   try {
     for (;;) {
-      const next = await stream.next();
+      let next: IteratorResult<ServerLlmStreamEvent, Turn | undefined>;
+      try {
+        next = await stream.next();
+      } catch (error) {
+        // Turn propagates stream failures. Translate only this agent's
+        // cancelled reads before the bus can report a handler failure.
+        if (!isCancelledRead(error)) throw error;
+        yield { type: LlmEventType.UserCancelled };
+        return undefined;
+      }
       if (next.done) {
         done = true;
         step.settle(round());
@@ -1388,6 +1398,7 @@ export class AgentCore {
           runId,
           retryWaitScope,
           abortController: roundAbortController,
+          parentSignal: abortController.signal,
           toolsList,
           duplicates: {
             handled: handledToolCallFingerprints,
@@ -1738,6 +1749,7 @@ export class AgentCore {
     round: number;
     runId: string;
     retryWaitScope: RetryWaitScope | undefined;
+    parentSignal: AbortSignal;
     abortController: AbortController;
     toolsList: FunctionDeclaration[];
     duplicates: AgentLoopDuplicateState;
@@ -1823,11 +1835,33 @@ export class AgentCore {
           retryWaitScope ? retryWaitScope.bind(stream) : stream,
           step,
           () => model,
+          (error) => {
+            if (
+              !params.parentSignal.aborted ||
+              error instanceof LlmRequestPreparationError
+            ) {
+              return false;
+            }
+            if (error !== params.parentSignal.reason) {
+              // Run IDs are generated locally. Never log a provider-controlled
+              // name, message, stack or cause.
+              const kind =
+                error instanceof TypeError
+                  ? 'TypeError'
+                  : error instanceof Error
+                    ? 'Error'
+                    : typeof error;
+              debugLogger.debug(
+                `[AgentCore] run ${runId} round ${round} rejected during cancellation (${kind})`,
+              );
+            }
+            return true;
+          },
         );
       },
     };
     debugLogger.debug(
-      `[AgentCore] subagent ${this.subagentId} round ${round} on the shared agent loop (prompt ${promptId})`,
+      `[AgentCore] subagent ${this.subagentId} round ${round} on the shared agent loop (prompt ${promptId}) (run ${runId})`,
     );
 
     const resetAttempt = () => {

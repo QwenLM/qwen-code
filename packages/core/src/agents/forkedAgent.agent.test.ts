@@ -7,6 +7,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import { Config as ConfigImpl, ApprovalMode } from '../config/config.js';
+import { LlmChat } from '../core/llm-chat.js';
+import { AgentCore } from './runtime/agent-core.js';
 import { AgentHeadless } from './runtime/agent-headless.js';
 import {
   AgentEventType,
@@ -460,12 +462,9 @@ describe('runForkedAgent (AgentHeadless path) bound-tool isolation', () => {
     ]);
   });
 
-  it('resolves completed when the deferred self-abort lands inside the next model round', async () => {
-    // The deferred early-completion abort lands after the reasoning loop's
-    // post-batch abort check, inside the next model round, so the in-flight
-    // stream rejects with an AbortError. The goal write is already on disk
-    // at that point — the run must report the completion instead of
-    // surfacing the self-triggered abort as a failure.
+  it('accepts an execute rejection caused by the deferred self-abort', async () => {
+    // If execute itself rejects after a successful write, the wrapper
+    // must recognize its own abort reason.
     const { parent } = await makeParent();
     let executeSignal: AbortSignal | undefined;
     const restore = stubExecute(async (emitter, signal) => {
@@ -488,10 +487,49 @@ describe('runForkedAgent (AgentHeadless path) bound-tool isolation', () => {
     expect(result.filesWritten).toEqual([PROJECT_MD]);
   });
 
-  it('still rejects when an external abort beats the deferred self-abort', async () => {
-    // An external cancel that fires while the self-abort is queued must
-    // keep rejecting the run: only the run's own early-completion abort
-    // is converted into a completion.
+  it.each([
+    ['external', 'cancelled', AgentTerminateMode.CANCELLED],
+    ['self', 'completed', AgentTerminateMode.GOAL],
+  ] as const)(
+    'preserves the write on %s cancellation during a model request',
+    async (source, status, terminateReason) => {
+      const { parent } = await makeParent();
+      const external = new AbortController();
+      const create = vi
+        .spyOn(AgentCore.prototype, 'createChat')
+        .mockImplementationOnce(async function (this: AgentCore) {
+          const chat = new LlmChat(this.runtimeContext);
+          vi.spyOn(chat, 'sendMessageStream').mockImplementationOnce(
+            async (_model, params) => {
+              const signal = params.config?.abortSignal;
+              if (!signal) throw new Error('Missing round signal');
+              return new Promise<never>((_, reject) => {
+                signal.addEventListener('abort', () => reject(signal.reason), {
+                  once: true,
+                });
+                tool(this.eventEmitter, 'write-1', 'write', PROJECT_MD);
+                if (source === 'external') external.abort();
+              });
+            },
+          );
+          return chat;
+        });
+      const result = await fork(() => create.mockRestore(), parent, {
+        taskPrompt: 'write one file',
+        completeAfterFirstSuccessfulWrite: true,
+        abortSignal: external.signal,
+      });
+      expect(result).toMatchObject({
+        status,
+        terminateReason,
+        filesWritten: [PROJECT_MD],
+      });
+    },
+  );
+
+  it('propagates an execute rejection when the external abort won', async () => {
+    // Exercise the wrapper's rejection path independently of the normal
+    // mid-request cancellation result above.
     const { parent } = await makeParent();
     const external = new AbortController();
     const restore = stubExecute(async (emitter) => {
@@ -513,11 +551,8 @@ describe('runForkedAgent (AgentHeadless path) bound-tool isolation', () => {
   });
 
   it('reports an external abort that resolves after the write as cancelled', async () => {
-    // Twin of the reject case above. When the external cancel lands on a
-    // batch boundary, agent-core RESOLVES cancelled instead of throwing, so
-    // the catch never runs — the latched early completion then reported the
-    // cancelled run as a successful GOAL. Same user action, opposite outcome
-    // depending only on which event-loop boundary the cancel hit.
+    // A resolved cancellation at a batch boundary also wins over the
+    // pending early completion.
     const { parent } = await makeParent();
     const external = new AbortController();
     const restore = stubExecute(async (emitter) => {

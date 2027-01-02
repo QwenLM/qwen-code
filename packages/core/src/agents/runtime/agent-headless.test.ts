@@ -2825,10 +2825,8 @@ describe('subagent.ts', () => {
             });
             await vi.advanceTimersByTimeAsync(10_000);
             parent.abort();
-            await run.catch(() => {});
-            expect(scope.getTerminateMode()).not.toBe(
-              AgentTerminateMode.TIMEOUT,
-            );
+            await run;
+            expect(scope.getTerminateMode()).toBe(AgentTerminateMode.CANCELLED);
             await vi.advanceTimersByTimeAsync(120_000);
             expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
           } finally {
