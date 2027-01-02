@@ -7,10 +7,11 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import express, { type Response } from 'express';
+import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   SessionTranscriptReader,
   clearSessionTranscriptIndexCacheEntriesForTest,
@@ -33,6 +34,7 @@ import {
 } from '../workspace-registry.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import type { WorkspaceFileSystemFactory } from '../fs/index.js';
+import { sendBridgeError } from '../server/error-response.js';
 import { registerSessionRoutes } from './session.js';
 
 function makeBridge(): AcpSessionBridge {
@@ -80,11 +82,7 @@ function makeApp(runtimes: WorkspaceRuntime[]) {
       runSharedMany: async (_sessionIds, fn) => await fn(),
     } as Parameters<typeof registerSessionRoutes>[1]['archiveCoordinator'],
     mutate: () => (_req, _res, next) => next(),
-    sendBridgeError: (res: Response, err: unknown) => {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : String(err),
-      });
-    },
+    sendBridgeError,
     sessionShellCommandEnabled: true,
     languageCodes: ['en'],
   });
@@ -144,6 +142,138 @@ describe('daemon-local transcript routes persisted index cache trust boundary (R
     Storage.setRuntimeBaseDir(prevRuntimeDir);
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
+
+  describe.each(['', '/workspaces/owner'])(
+    'GET %s/session/:id/turn-index on a cold session',
+    (prefix) => {
+      async function setupColdSession() {
+        const sessionId = '22222222-2222-4222-8222-222222222224';
+        const primary = makeRuntime({
+          workspaceId: 'primary',
+          workspaceCwd: path.join(tmpDir, 'primary'),
+          primary: true,
+          trusted: true,
+          runtimeBaseDir: runtimeDir,
+        });
+        const owner = makeRuntime({
+          workspaceId: 'owner',
+          workspaceCwd: path.join(tmpDir, 'owner'),
+          primary: false,
+          trusted: true,
+          runtimeBaseDir: runtimeDir,
+        });
+        await fs.mkdir(primary.workspaceCwd);
+        await fs.mkdir(owner.workspaceCwd);
+        const file = await writeSessionTranscript(
+          owner.workspaceCwd,
+          sessionId,
+        );
+        const app = makeApp([primary, owner]);
+        const url = `${prefix}/session/${sessionId}/turn-index`;
+        return { sessionId, primary, owner, file, app, url };
+      }
+
+      it('reports permission errors during resolution before reading the index', async () => {
+        const { app, url } = await setupColdSession();
+        const location = vi
+          .spyOn(SessionService.prototype, 'getSessionLocation')
+          .mockRejectedValue(
+            Object.assign(new Error('permission denied'), { code: 'EACCES' }),
+          );
+        const read = vi.spyOn(
+          SessionTranscriptReader.prototype,
+          'readTurnIndexPage',
+        );
+        try {
+          const res = await request(app).get(url).expect(500);
+          expect(location).toHaveBeenCalled();
+          expect(read).not.toHaveBeenCalled();
+          if (prefix === '') {
+            expect(res.body.error).toBe(
+              'Transcript session resolution failed across 2 workspace(s)',
+            );
+            expect(res.body).not.toHaveProperty('code');
+          } else {
+            expect(res.body.code).toBe('EACCES');
+          }
+        } finally {
+          read.mockRestore();
+          location.mockRestore();
+        }
+      });
+
+      it.each([
+        ['archived', 409, 'session_archived'],
+        ['conflict', 409, 'session_conflict'],
+        ['missing', 404, 'session_not_found'],
+        ['snapshot', 409, 'transcript_snapshot_unavailable'],
+        ['denied', 500, 'EACCES'],
+      ] as const)(
+        'maps reader errors after admission for %s',
+        async (state, status, code) => {
+          const { sessionId, primary, owner, file, app, url } =
+            await setupColdSession();
+          const service = createWorkspaceRuntimeSessionService(owner);
+          const query: { snapshot?: string } = {};
+          if (state === 'snapshot') {
+            const first = await request(app).get(url).expect(200);
+            expect(first.body.snapshot).toEqual(expect.any(String));
+            query.snapshot = first.body.snapshot;
+          }
+
+          const original = SessionTranscriptReader.prototype.readTurnIndexPage;
+          const read = vi
+            .spyOn(SessionTranscriptReader.prototype, 'readTurnIndexPage')
+            .mockImplementationOnce(async function (
+              this: SessionTranscriptReader,
+              ...args
+            ) {
+              if (state === 'denied') {
+                throw Object.assign(new Error('permission denied'), {
+                  code: 'EACCES',
+                });
+              }
+              // Move the file after route admission so the real reader hits ENOENT.
+              const archivedDir =
+                service.getChatsDirForArchiveState('archived');
+              const archived = path.join(archivedDir, path.basename(file));
+              if (state === 'missing') {
+                await fs.unlink(file);
+              } else {
+                await fs.mkdir(archivedDir, { recursive: true });
+                await fs.rename(file, archived);
+              }
+              try {
+                return await original.apply(this, args);
+              } finally {
+                // Both copies must exist when the route rechecks the exact ID.
+                if (state === 'conflict') await fs.copyFile(archived, file);
+              }
+            });
+
+          try {
+            const res = await request(app).get(url).query(query).expect(status);
+            expect(res.body).toMatchObject(
+              state === 'denied' ? { code } : { code, sessionId },
+            );
+            expect(read).toHaveBeenCalledTimes(1);
+            await expect(read.mock.results[0].value).rejects.toMatchObject(
+              state === 'denied'
+                ? { code: 'EACCES' }
+                : { code: 'ENOENT', path: file },
+            );
+            for (const { bridge } of [primary, owner]) {
+              expect(bridge.flushSessionTranscript).not.toHaveBeenCalled();
+              expect(bridge.getSessionTurnIndexPage).not.toHaveBeenCalled();
+              expect(bridge.getSessionTranscriptPage).not.toHaveBeenCalled();
+            }
+          } finally {
+            read.mockRestore();
+          }
+        },
+      );
+    },
+  );
 
   it('titles an exact closed chapter only in its live owner and tolerates an unknown zone on reads', async () => {
     const sessionId = '22222222-2222-4222-8222-222222222223';
