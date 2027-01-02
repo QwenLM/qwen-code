@@ -60,13 +60,20 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
     // tests can pin the startup notice's only real source (and its catch
     // fallback) instead of hitting a nonexistent hashed path.
     readCronTasks: readCronTasksMock,
-    // Control the resume-time worktree restore so tests can pin how the
-    // container surfaces its outcomes without a real sidecar on disk.
-    restoreWorktreeContext: restoreWorktreeContextMock,
     generatePromptSuggestion: generatePromptSuggestionMock,
     startSpeculation: startSpeculationMock,
   };
 });
+
+vi.mock(
+  '@qwen-code/qwen-code-core/services/worktreeSessionService.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/services/worktreeSessionService.js')
+    >()),
+    restoreWorktreeContext: restoreWorktreeContextMock,
+  }),
+);
 
 vi.mock('./utils/windowTitle.js', async (importOriginal) => {
   const actual =
@@ -498,6 +505,26 @@ describe('AppContainer State Management', () => {
   let restoreCiEnv = () => {};
   let mockClearPendingState: Mock;
   const mockedRestorePromptStash = vi.mocked(restorePromptStash);
+
+  const renderWorktreeNotice = async (mockQueueMessage: Mock) => {
+    const startupNoticeSpy = vi
+      .spyOn(mockConfig, 'consumePendingStartupWorktreeNotice')
+      .mockReturnValue('The resumed session ran in worktree /tmp/wt-1.');
+    mockedUseMessageQueue.mockReturnValue({
+      ...mockedUseMessageQueue(),
+      addMessage: mockQueueMessage,
+    });
+    render(
+      <AppContainer
+        config={mockConfig}
+        settings={mockSettings}
+        version="1.0.0"
+        initializationResult={mockInitResult}
+      />,
+    );
+    await flushConfigInitialization();
+    expect(startupNoticeSpy).toHaveBeenCalled();
+  };
 
   // Shared helper to extract AppContainer's global keypress handler
   // (handleGlobalKeypress) from the useKeypress mock. The handler stringifies
@@ -4326,45 +4353,9 @@ describe('AppContainer State Management', () => {
 
     // #11626: the one-shot worktree restore reminder (armed during --resume)
     // needs the same shell-mode guard as the recovered-agents notice.
-    it('does not prepend or consume the worktree restore reminder in shell mode', async () => {
+    it('keeps the worktree reminder across shell mode and consumes it once in the same session', async () => {
       const mockQueueMessage = vi.fn();
-      const startupNoticeSpy = vi
-        .spyOn(mockConfig, 'consumePendingStartupWorktreeNotice')
-        .mockReturnValue('The resumed session ran in worktree /tmp/wt-1.');
-      mockedUseLlmStream.mockReturnValue({
-        streamingState: 'idle',
-        submitQuery: vi.fn(),
-        initError: null,
-        pendingHistoryItems: [],
-        thought: null,
-        cancelOngoingRequest: vi.fn(),
-        retryLastPrompt: vi.fn(),
-        streamingResponseLengthRef: { current: 0 },
-        isReceivingContent: false,
-      });
-      mockedUseMessageQueue.mockReturnValue({
-        removeGoalTurns: vi.fn().mockReturnValue([]),
-        messageQueue: [],
-        addMessage: mockQueueMessage,
-        clearQueue: vi.fn(),
-        getQueuedMessagesText: vi.fn().mockReturnValue(''),
-        popAllMessages: vi.fn().mockReturnValue(null),
-        drainQueue: vi.fn().mockReturnValue([]),
-        popNextTurn: vi.fn().mockReturnValue(null),
-      });
-
-      render(
-        <AppContainer
-          config={mockConfig}
-          settings={mockSettings}
-          version="1.0.0"
-          initializationResult={mockInitResult}
-        />,
-      );
-      // The startup effect arms pendingWorktreeNoticeRef from the consumed
-      // one-shot Config notice; wait for it before submitting.
-      await flushConfigInitialization();
-      expect(startupNoticeSpy).toHaveBeenCalled();
+      await renderWorktreeNotice(mockQueueMessage);
 
       act(() => {
         capturedUIActions.setShellModeActive(true);
@@ -4395,6 +4386,40 @@ describe('AppContainer State Management', () => {
           '</system-reminder>\n\ncontinue',
         false,
         'continue',
+        false,
+      );
+
+      capturedUIActions.handleFinalSubmit('follow up', {
+        submittedPrompt: 'follow up',
+      });
+      expect(mockQueueMessage).toHaveBeenNthCalledWith(
+        3,
+        'follow up',
+        false,
+        'follow up',
+        false,
+      );
+    });
+
+    it('drops the worktree reminder after a session switch while it is armed', async () => {
+      const mockQueueMessage = vi.fn();
+      const sessionSpy = vi
+        .spyOn(mockConfig, 'getSessionId')
+        .mockReturnValue('session-a');
+      await renderWorktreeNotice(mockQueueMessage);
+
+      // /clear and /branch switch to a new session id without remounting;
+      // the still-armed notice must not prefix the first prompt of the new session.
+      sessionSpy.mockReturnValue('session-b');
+      capturedUIActions.handleFinalSubmit('fresh prompt', {
+        submittedPrompt: 'fresh prompt',
+      });
+
+      expect(mockQueueMessage).toHaveBeenNthCalledWith(
+        1,
+        'fresh prompt',
+        false,
+        'fresh prompt',
         false,
       );
     });

@@ -14,62 +14,35 @@ import {
 import { useHistory } from './useHistoryManager.js';
 import { ModSession } from '../../services/mod-session.js';
 import * as interactiveMods from '../../services/interactive-mod-session.js';
+import { makeSwapSlotClient } from '../../test-utils/mock-swap-slot-client.js';
 import {
-  makeSwapSlotClient,
-  type SwapSlotClient,
-} from '../../test-utils/mock-swap-slot-client.js';
+  makeSwapSlotConfig,
+  mockSettings,
+} from './useResumeCommand.test-helpers.js';
 
 import type { Content } from '@google/genai';
 import type { LoadedSettings } from '../../config/settings.js';
 
-const mockSettings = {
-  merged: {
-    ui: {
-      history: {
-        collapseOnResume: false,
-      },
-    },
-  },
-} as unknown as LoadedSettings;
+const worktreeMocks = vi.hoisted(() => ({
+  restoreWorktreeContext: vi.fn().mockResolvedValue({
+    contextMessage: null,
+    session: null,
+  }),
+}));
 
-/** Minimal Config mock shaped like the other failure tests in this file. */
-function makeSwapSlotConfig(llmClient: SwapSlotClient) {
-  return {
-    getSessionId: () => 'old-session-id',
-    getTargetDir: () => '/tmp',
-    getLlmClient: () => llmClient,
-    startNewSession: vi.fn(),
-    dropSessionWatchTasks: vi.fn(),
-    getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
-    getBackgroundTaskRegistry: () => ({
-      hasRunningTasks: vi.fn().mockReturnValue(false),
-      reset: vi.fn(),
-    }),
-    getBackgroundShellRegistry: () => ({
-      getAll: vi.fn().mockReturnValue([]),
-      hasRunningEntries: vi.fn().mockReturnValue(false),
-      reset: vi.fn(),
-    }),
-    getMonitorRegistry: () => ({
-      getRunning: vi.fn().mockReturnValue([]),
-      reset: vi.fn(),
-    }),
-    getWorkflowRunRegistry: () => ({
-      hasRunningEntries: vi.fn().mockReturnValue(false),
-      list: vi.fn().mockReturnValue([]),
-      listStartingRunIds: vi.fn().mockReturnValue([]),
-      reset: vi.fn(),
-      abortAll: vi.fn(),
-    }),
-    loadPausedBackgroundAgents: vi.fn().mockResolvedValue([]),
-    getChatRecordingService: () => ({ rebuildTurnBoundaries: vi.fn() }),
-    getDebugLogger: () => ({
-      warn: vi.fn(),
-      debug: vi.fn(),
-      error: vi.fn(),
-    }),
-  } as unknown as import('@qwen-code/qwen-code-core').Config;
-}
+vi.mock(
+  '@qwen-code/qwen-code-core/services/worktreeSessionService.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/worktreeSessionService.js')
+      >();
+    return {
+      ...actual,
+      restoreWorktreeContext: worktreeMocks.restoreWorktreeContext,
+    };
+  },
+);
 
 const resumeMocks = vi.hoisted(() => {
   let resolveLoadSession:
@@ -158,6 +131,9 @@ vi.mock(
       }
       getSessionTitle(_sessionId: string) {
         return resumeMocks.sessionTitle;
+      }
+      getWorktreeSessionPath(sessionId: string) {
+        return `/tmp/worktrees/${sessionId}.worktree.json`;
       }
     }
 

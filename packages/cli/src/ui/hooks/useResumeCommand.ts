@@ -30,6 +30,7 @@ import {
 import type { LoadedSettings } from '../../config/settings.js';
 import { waitForGoalRuntime } from '../utils/goal-runtime.js';
 import { flushRunUsageOnSessionSwap } from '../../utils/usage-persistence.js';
+import { restoreResumedWorktreeContext } from '../utils/resume-worktree-context.js';
 
 export interface UseResumeCommandOptions {
   config: Config | null;
@@ -49,6 +50,17 @@ export interface UseResumeCommandOptions {
   seedPromptCount: (count: number, userPromptCountSeed?: number) => void;
   clearPendingState?: () => void;
   setSessionName?: (name: string | null) => void;
+  /**
+   * Called once with `null` at the start of a committed in-app `/resume` to
+   * clear the previous reminder, then again with the restored worktree
+   * context message and resumed session id when a live worktree exists.
+   * AppContainer arms its one-shot `[Resumed] Active worktree` reminder from
+   * this; without it the resumed model never sees the reminder.
+   */
+  onResumeWorktreeContext?: (
+    contextMessage: string | null,
+    sessionId: string,
+  ) => void;
   remount?: () => void;
 }
 
@@ -100,6 +112,7 @@ export function useResumeCommand(
     seedPromptCount,
     clearPendingState,
     setSessionName,
+    onResumeWorktreeContext,
     remount,
   } = options;
 
@@ -280,6 +293,22 @@ export function useResumeCommand(
           );
         }
 
+        // Restore the resumed session's worktree context, mirroring the
+        // startup --resume path in AppContainer (#22026). A previous session's
+        // reminder no longer applies once the swap has committed.
+        if (config.getSessionId() === sessionId) {
+          onResumeWorktreeContext?.(null, sessionId);
+          const restoredMessage = await restoreResumedWorktreeContext(
+            config,
+            sessionService,
+            sessionId,
+            { addItem },
+          );
+          if (restoredMessage) {
+            onResumeWorktreeContext?.(restoredMessage, sessionId);
+          }
+        }
+
         // SessionStart hook is handled during chat initialization so its
         // additionalContext can be injected into the resumed model context.
 
@@ -393,6 +422,7 @@ export function useResumeCommand(
       seedPromptCount,
       clearPendingState,
       setSessionName,
+      onResumeWorktreeContext,
       remount,
       settings.merged.ui?.history?.collapseOnResume,
       settings.merged.ui?.history?.collapsePreviewCount,

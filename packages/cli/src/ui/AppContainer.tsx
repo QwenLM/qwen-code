@@ -80,8 +80,6 @@ import {
   ToolNames,
   SendMessageType,
   clearWorktreeSession,
-  restoreWorktreeContext,
-  WorktreeRestoreRefusedError,
   GitWorktreeService,
   readWorktreeSessionMarker,
   isSessionRuntimeActive,
@@ -94,6 +92,7 @@ import {
   computeResumedPromptCountSeed,
   computeResumedUserTurnCount,
 } from './utils/resumeHistoryUtils.js';
+import { restoreResumedWorktreeContext } from './utils/resume-worktree-context.js';
 import { buildWakeRepaint } from './utils/terminal-resize-reflow.js';
 import { loadLowlight } from './utils/lowlightLoader.js';
 import {
@@ -1076,8 +1075,21 @@ export const AppContainer = (props: AppContainerProps) => {
    * model would see an INFO history item in the TUI but never receive
    * the reminder in the next API request, leaving it free to edit the
    * parent checkout. (PR #4174 review #3259975249.)
+   * Keep the active session id with the notice so /clear or /branch cannot reuse it.
    */
-  const pendingWorktreeNoticeRef = useRef<string | null>(null);
+  const pendingWorktreeNoticeRef = useRef<{
+    message: string;
+    sessionId: string;
+  } | null>(null);
+  // In-app /resume restores the resumed session's worktree context too
+  // (#22026), so arm the same one-shot reminder from the restored notice.
+  const handleResumeWorktreeContext = useCallback(
+    (contextMessage: string | null, sessionId: string) => {
+      pendingWorktreeNoticeRef.current =
+        contextMessage === null ? null : { message: contextMessage, sessionId };
+    },
+    [],
+  );
   // The size guideline the model was last told about; null until the first
   // prompt, when the startup value (the one in the tool description) applies.
   const announcedWorkflowSizeGuidelineRef =
@@ -1237,6 +1249,7 @@ export const AppContainer = (props: AppContainerProps) => {
       // transcript AND gets injected into the next user prompt. This
       // wins over the Phase C resume-restore path below — startup beats
       // resume on the same prompt.
+      const startupSessionId = config.getSessionId();
       const startupWorktreeNotice =
         config.consumePendingStartupWorktreeNotice();
       if (startupWorktreeNotice) {
@@ -1244,7 +1257,10 @@ export const AppContainer = (props: AppContainerProps) => {
           { type: MessageType.INFO, text: startupWorktreeNotice },
           Date.now(),
         );
-        pendingWorktreeNoticeRef.current = startupWorktreeNotice;
+        pendingWorktreeNoticeRef.current = {
+          message: startupWorktreeNotice,
+          sessionId: startupSessionId,
+        };
       }
 
       const resumedSessionData = config.getResumedSessionData();
@@ -1260,13 +1276,13 @@ export const AppContainer = (props: AppContainerProps) => {
           collapseOnResume,
           collapsePreviewCount,
         );
-        loadHistoryWithLatchReconciliation(historyItems, config.getSessionId());
+        loadHistoryWithLatchReconciliation(historyItems, startupSessionId);
 
         // Seed past identities already claimed by the resumed transcript.
         seedPromptCount(
           computeResumedPromptCountSeed(
             resumedSessionData.conversation.messages,
-            config.getSessionId(),
+            startupSessionId,
           ),
           computeResumedUserTurnCount(resumedSessionData.conversation.messages),
         );
@@ -1286,10 +1302,12 @@ export const AppContainer = (props: AppContainerProps) => {
         .catch(() => {});
 
       if (resumedSessionData) {
-        const recovered = await config.loadPausedBackgroundAgents(
-          config.getSessionId(),
-        );
-        if (recovered.length > 0) {
+        const recovered =
+          await config.loadPausedBackgroundAgents(startupSessionId);
+        if (
+          config.getSessionId() === startupSessionId &&
+          recovered.length > 0
+        ) {
           historyManager.addItem(
             {
               type: MessageType.INFO,
@@ -1302,61 +1320,30 @@ export const AppContainer = (props: AppContainerProps) => {
         }
 
         // Restore session name tag from custom title
-        const title = config
-          .getSessionService()
-          .getSessionTitle(config.getSessionId());
+        const title =
+          config.getSessionId() === startupSessionId
+            ? config.getSessionService().getSessionTitle(startupSessionId)
+            : undefined;
         if (title) {
           setSessionName(title);
         }
 
-        // Restore worktree context (shared logic — headless and ACP use
-        // the same helper). Stale sidecars get cleaned up; live ones
-        // produce an INFO message the model sees on the next turn.
-        // Skipped when Phase D-1 already injected a --worktree startup
-        // notice above (startup wins over resume on the same prompt).
-        if (!startupWorktreeNotice && !config.getShellExecutionSandbox?.()) {
-          try {
-            const sessionPath = config
-              .getSessionService()
-              .getWorktreeSessionPath(config.getSessionId());
-            const restored = await restoreWorktreeContext(
-              sessionPath,
-              (err) => {
-                // An ownership refusal means the session loads WITHOUT its
-                // worktree binding — the model is never told the worktree
-                // exists, so later edits land in the original checkout.
-                // That must be visible, not a debug line.
-                if (err instanceof WorktreeRestoreRefusedError) {
-                  historyManager.addItem(
-                    { type: MessageType.WARNING, text: err.message },
-                    Date.now(),
-                  );
-                  return;
-                }
-                // eslint-disable-next-line no-console
-                console.debug('worktree session restore warning:', err);
-              },
-              config.getSessionId(),
-              config.getWorktreeRoot?.(),
-            );
-            if (restored.contextMessage) {
-              // UI: show the notice in the transcript so the user knows.
-              historyManager.addItem(
-                { type: MessageType.INFO, text: restored.contextMessage },
-                Date.now(),
-              );
-              // Model: queue the notice for one-shot injection into the
-              // next user prompt (consumed by handleFinalSubmit). The INFO
-              // history item alone is UI-only — the model never sees it,
-              // so without this it could resume editing the parent
-              // checkout despite the user seeing the worktree path.
-              pendingWorktreeNoticeRef.current = restored.contextMessage;
-            }
-          } catch (error) {
-            // Best-effort: failures here only affect UI hint visibility,
-            // not the resumed conversation itself.
-            // eslint-disable-next-line no-console
-            console.debug('worktree session restore failed:', error);
+        // Restore worktree context; skipped when Phase D-1 already injected a
+        // --worktree startup notice (startup wins over resume on the same prompt).
+        if (!startupWorktreeNotice) {
+          const restoredMessage = await restoreResumedWorktreeContext(
+            config,
+            config.getSessionService(),
+            startupSessionId,
+            historyManager,
+          );
+          if (restoredMessage) {
+            // Model: queue the notice for one-shot injection into the
+            // next user prompt (consumed by handleFinalSubmit).
+            pendingWorktreeNoticeRef.current = {
+              message: restoredMessage,
+              sessionId: startupSessionId,
+            };
           }
         }
       }
@@ -2102,6 +2089,7 @@ export const AppContainer = (props: AppContainerProps) => {
     seedPromptCount,
     clearPendingState: clearPendingStateFromRef,
     setSessionName,
+    onResumeWorktreeContext: handleResumeWorktreeContext,
     remount: refreshStatic,
   });
 
@@ -3539,7 +3527,14 @@ export const AppContainer = (props: AppContainerProps) => {
       // paths). Once consumed, clear the ref so subsequent prompts aren't
       // repeatedly prefixed; a skipped shell-mode submission leaves the
       // ref armed for the next model-bound prompt (#11626).
-      const worktreeNotice = pendingWorktreeNoticeRef.current;
+      const pendingWorktreeNotice = pendingWorktreeNoticeRef.current;
+      const worktreeNotice =
+        pendingWorktreeNotice?.sessionId === config.getSessionId()
+          ? pendingWorktreeNotice.message
+          : null;
+      if (pendingWorktreeNotice && !worktreeNotice) {
+        pendingWorktreeNoticeRef.current = null;
+      }
       if (
         worktreeNotice &&
         !shellModeActive &&
