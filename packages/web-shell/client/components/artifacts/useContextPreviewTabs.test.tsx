@@ -29,7 +29,10 @@ function Harness({ sessionId }: { sessionId?: string | null }) {
   const [, setOpen] = useState(false);
   latestApi = useContextPreviewTabs({
     sessionId: sessionId ?? 's-1',
-    readContextItem: vi.fn() as DaemonSessionActions['getContextUsageItem'],
+    sessionActions: {
+      getContextUsageItem: vi.fn(),
+      getContextUsageMessages: vi.fn(),
+    } as unknown as DaemonSessionActions,
     artifactPanelTabsRef: tabsRef,
     setArtifactPanelTabs: setTabs,
     setActiveArtifactPanelTabId: setActive,
@@ -37,6 +40,7 @@ function Harness({ sessionId }: { sessionId?: string | null }) {
     closeArtifactPanelTabs: (ids) => {
       setTabs((current) => current.filter((tab) => !ids.has(tab.id)));
     },
+    t: (key: string) => `t(${key})`,
   });
   return null;
 }
@@ -106,6 +110,30 @@ describe('useContextPreviewTabs', () => {
     ]);
     act(() => latestApi!.closeUsageTabs(['sess-2']));
     expect(latestTabs).toHaveLength(0);
+    act(() => root.unmount());
+  });
+
+  it('opens the messages inspector tab with the translated title', () => {
+    const root = createRoot(
+      document.body.appendChild(document.createElement('div')),
+    );
+    act(() => root.render(<Harness />));
+    const readMessages = vi.fn() as unknown as NonNullable<
+      DaemonSessionActions['getContextUsageMessages']
+    >;
+    const readItem = vi.fn() as unknown as NonNullable<
+      DaemonSessionActions['getContextUsageItem']
+    >;
+    act(() =>
+      latestApi!.openContextMessages!('sess-1', readMessages, readItem),
+    );
+    expect(
+      latestTabs.find((tab) => tab.kind === 'context_messages'),
+    ).toMatchObject({
+      id: 'context-messages:sess-1',
+      title: 't(contextUsage.messages)',
+      sessionId: 'sess-1',
+    });
     act(() => root.unmount());
   });
 
