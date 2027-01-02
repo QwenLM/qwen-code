@@ -1024,6 +1024,20 @@ describe('createServeApp', () => {
           );
           continue;
         }
+        if (feature === 'report_publication') {
+          expect(predicate({ reportPublicationEnabled: true })).toBe(true);
+          expect(predicate({ reportPublicationEnabled: false })).toBe(false);
+          expect(predicate({})).toBe(false);
+          expect(
+            getAdvertisedServeFeatures(undefined, {
+              reportPublicationEnabled: true,
+            }),
+          ).toContain(feature);
+          expect(getAdvertisedServeFeatures(undefined, {})).not.toContain(
+            feature,
+          );
+          continue;
+        }
         // Future conditional tag. Authors must add a branch above with
         // the toggle field that drives this predicate. Failing here is
         // intentional: it forces the new conditional tag to ship with a

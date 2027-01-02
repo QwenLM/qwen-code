@@ -875,6 +875,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // HMAC-SHA256 secret, lightweight event/payload filtering, per-task rate and
   // concurrency limits, and bounded redacted delivery history).
   scheduled_task_webhooks: { since: 'v1' },
+  // Host-injected report publication routes (`POST /session/:id/report/prepare`
+  // and `/publish`). Default daemons stay disabled until a host supplies
+  // `authorizeReportPublication`; clients pre-flight this tag before showing
+  // the publication control.
+  report_publication: { since: 'v1' },
 } as const satisfies Record<string, ServeCapabilityDescriptor>;
 
 export type ServeFeature = keyof typeof SERVE_CAPABILITY_REGISTRY;

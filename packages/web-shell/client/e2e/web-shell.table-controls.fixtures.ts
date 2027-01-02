@@ -73,6 +73,7 @@ export async function openDaemonTable(
     width?: number;
     height?: number;
     trusted?: boolean;
+    reportPublication?: boolean;
   } = {},
 ) {
   const { theme = 'dark', width, height } = options;
@@ -87,6 +88,11 @@ export async function openDaemonTable(
   if (options.trusted)
     scenario.capabilities.workspaces = [
       { id: 'test', cwd: scenario.workspaceCwd, primary: true, trusted: true },
+    ];
+  if (options.reportPublication)
+    scenario.capabilities.features = [
+      ...scenario.capabilities.features,
+      'report_publication',
     ];
   const daemon = await installMockDaemon(page, scenario, { baseURL });
   await page.goto(

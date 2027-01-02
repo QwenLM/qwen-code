@@ -465,6 +465,7 @@ import {
 } from './session/catalog-reads.js';
 
 interface RegisterSessionRoutesDeps {
+  authorizeReportPublication?: import('../server/report-publish.js').AuthorizeReportPublication;
   resolveHistory?: ResolveHistory;
   boundWorkspace: string;
   bridge: AcpSessionBridge;
@@ -10311,6 +10312,7 @@ export function registerSessionRoutes(
   );
 
   registerReportDraftRoutes(app, {
+    authorizeReportPublication: deps.authorizeReportPublication,
     mutate,
     archiveCoordinator,
     workspaceRegistry,

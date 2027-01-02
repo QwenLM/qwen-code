@@ -37,11 +37,13 @@ const doc: ReportDocumentV1 = {
 const get = vi.fn(),
   put = vi.fn(),
   remove = vi.fn(),
+  prepare = vi.fn(),
+  publish = vi.fn(),
   preview = vi.fn(),
   close = vi.fn();
 const target: ReportTarget = {
   sessionId: 'one',
-  api: { get, put, delete: remove, preview },
+  api: { get, put, delete: remove, preview, prepare, publish },
   isCurrent: () => true,
 };
 beforeEach(() => {
@@ -147,6 +149,220 @@ const click = async (label: string) =>
       )!
       .click();
   });
+
+const destination = {
+  target: 'oss',
+  id: 'https://example.oss-cn-test.aliyuncs.com/reports',
+  visibility: 'private',
+  trustedHost: true,
+};
+const prepared = () => ({
+  revision: 3,
+  publicationId: 'pub',
+  expiresAt: Date.now() + 60000,
+  html: '<p>Final</p>',
+  destination,
+  checks: {
+    sensitiveHeader: true,
+    blocks: [
+      {
+        blockId: 'a',
+        sampled: true,
+        truncated: true,
+        sensitiveText: true,
+        sensitiveColumns: [],
+      },
+    ],
+  },
+});
+const published = {
+  publicationId: 'pub',
+  status: 'published',
+  registration: 'ephemeral',
+  artifactId: 'artifact',
+  url: `${destination.id}/pub/index.html`,
+};
+const review = 'Review publication';
+const confirm = 'Confirm publication';
+
+it('uses the exact checked document, warns and consumes a private confirmation once', async () => {
+  await mount();
+  expect(prepare).not.toHaveBeenCalled();
+  prepare.mockResolvedValueOnce(prepared());
+  await click(review);
+  expect(prepare).toHaveBeenCalledWith('one', 3, expect.anything());
+  expect(h.portal.querySelector('iframe')?.getAttribute('srcdoc')).toBe(
+    '<p>Final</p>',
+  );
+  expect(h.portal.textContent).toContain(
+    'Private. Access requires permission.',
+  );
+  expect(h.portal.textContent).toContain('Possibly sensitive title');
+  expect(h.portal.textContent).toContain(
+    'A: Analysis sample · Result truncated · Possibly sensitive text',
+  );
+  expect(publish).not.toHaveBeenCalled();
+  publish.mockResolvedValueOnce(published);
+  const button = [...h.portal.querySelectorAll('button')].find(
+    (b) => b.textContent === confirm,
+  )!;
+  await act(async () => {
+    button.click();
+    button.click();
+  });
+  expect(publish).toHaveBeenCalledOnce();
+  expect(publish).toHaveBeenCalledWith(
+    'one',
+    { publicationId: 'pub', revision: 3, confirmed: true },
+    expect.anything(),
+  );
+  expect(h.portal.textContent).toContain(
+    'Registered only for the active session',
+  );
+  expect(h.portal.textContent).toContain(published.url);
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  await click('Copy link');
+  expect(writeText).toHaveBeenCalledWith(published.url);
+  expect(h.portal.textContent).not.toContain(confirm);
+});
+
+it('invalidates review on cancellation, timeout and edit even after autosave', async () => {
+  await mount();
+  vi.useFakeTimers();
+  prepare.mockImplementation(async () => prepared());
+  await click(review);
+  await click('cancel');
+  expect(h.portal.textContent).not.toContain(confirm);
+  await click(review);
+  await tick(60000);
+  expect(h.portal.textContent).toContain('expired');
+  await click(review);
+  input('new version');
+  expect(h.portal.textContent).not.toContain(confirm);
+  expect(
+    h.portal.querySelector('[role="region"][aria-label="Review publication"]'),
+  ).toBeNull();
+  await tick(500);
+  expect(h.portal.textContent).toContain(review);
+  expect(h.portal.textContent).not.toContain(confirm);
+  expect(h.portal.querySelector('iframe')).toBeNull();
+  expect(publish).not.toHaveBeenCalled();
+});
+
+it('discards a late preparation across disconnection and never submits it', async () => {
+  const additions: ReportDocumentV1['blocks'] = [];
+  const render = (paused: boolean) =>
+    h.render(
+      <SessionReport
+        target={target}
+        additions={additions}
+        paused={paused}
+        close={close}
+      />,
+    );
+  const pending = Promise.withResolvers<ReturnType<typeof prepared>>();
+  prepare.mockReturnValueOnce(pending.promise);
+  await render(false);
+  await click(review);
+  await render(true);
+  await render(false);
+  await act(async () => pending.resolve(prepared()));
+  expect(h.portal.textContent).not.toContain(confirm);
+  expect(h.portal.textContent).toContain(review);
+  expect(h.portal.querySelector('iframe')).toBeNull();
+  expect(publish).not.toHaveBeenCalled();
+  const rejected = Promise.withResolvers<ReturnType<typeof prepared>>();
+  prepare.mockReturnValueOnce(rejected.promise);
+  await click(review);
+  await render(true);
+  await render(false);
+  await act(async () => rejected.reject(new Error('offline')));
+  expect(h.portal.querySelector('[role=alert]')).toBeNull();
+  const button = [...h.portal.querySelectorAll('button')].find(
+    (b) => b.textContent === review,
+  )!;
+  expect(button.disabled).toBe(false);
+});
+
+it('rejects mismatched revisions before showing any confirmation', async () => {
+  await mount();
+  prepare.mockResolvedValueOnce({ ...prepared(), revision: 2 });
+  await click(review);
+  expect(h.portal.textContent).toContain('Reload server version');
+  expect(h.portal.textContent).not.toContain(confirm);
+  expect(h.portal.querySelector('iframe')).toBeNull();
+});
+
+it('preserves the only link after registration fails and the same revision is previewed', async () => {
+  await mount();
+  prepare.mockResolvedValueOnce(prepared());
+  publish.mockResolvedValueOnce({ ...published, registration: 'failed' });
+  await click(review);
+  await click(confirm);
+  preview.mockResolvedValueOnce({ revision: 3, html: prepared().html });
+  await click('Preview saved version');
+  expect(h.portal.textContent).toContain('artifact registration failed');
+  expect(h.portal.textContent).toContain(published.url);
+  expect(h.portal.textContent).toContain('Copy link');
+  expect(publish).toHaveBeenCalledOnce();
+});
+
+it('keeps a saved download available when publication is disabled', async () => {
+  await mount();
+  preview.mockResolvedValueOnce({ revision: 3, html: '<p>saved</p>' });
+  await click('Preview saved version');
+  prepare.mockRejectedValueOnce({ status: 403 });
+  await click(review);
+  expect(h.portal.textContent).toContain(
+    'Publication is unavailable right now',
+  );
+  expect(h.portal.textContent).toContain('Download HTML');
+  expect(h.portal.textContent).not.toContain(confirm);
+});
+
+it.each(['unknown', 'offline', 'local', 'unsafe'])(
+  'handles %s without retry or sharing an unsafe URL',
+  async (kind) => {
+    await mount();
+    const local = kind === 'local';
+    prepare.mockResolvedValueOnce({
+      ...prepared(),
+      destination: local
+        ? { target: 'local', visibility: 'local', id: 'report-artifacts' }
+        : destination,
+    });
+    await click(review);
+    if (kind === 'offline') publish.mockRejectedValueOnce(new Error('offline'));
+    else
+      publish.mockResolvedValueOnce(
+        kind === 'unknown'
+          ? { publicationId: 'pub', status: 'unknown' }
+          : {
+              ...published,
+              registration: 'failed',
+              url: local ? 'file:///report.html' : `${published.url}?secret`,
+            },
+      );
+    await click(confirm);
+    expect(h.portal.textContent).toContain(
+      local
+        ? 'Not a share link'
+        : kind === 'unsafe'
+          ? 'unexpected destination'
+          : 'outcome unknown',
+    );
+    expect(h.portal.textContent).toContain(
+      local ? 'report-artifacts' : destination.id,
+    );
+    if (local)
+      expect(h.portal.textContent).toContain('report-artifacts/pub/index.html');
+    expect(h.portal.textContent).not.toMatch(
+      /Copy link|secret|file:|Confirm publication/,
+    );
+    expect(publish).toHaveBeenCalledOnce();
+  },
+);
 
 it('restores, coalesces text and serializes structural changes behind the pending revision', async () => {
   await mount();

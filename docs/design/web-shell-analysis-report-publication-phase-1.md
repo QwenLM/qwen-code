@@ -67,6 +67,12 @@ The host must use the same preflight instance for preparation and confirmation. 
 
 Serve and the TypeScript SDK use POST `report/prepare` with `expectedRevision` and POST `report/publish` with the confirmation above. Both require an authenticated OAuth subject, a live owner with an internal artifact registrar and explicit writable publication authorization injected by the host for that subject, workspace and session. Shared tokens, loopback and client IDs are insufficient. Default CLI deployments remain disabled until a host provides policy. Only a private runtime directory or a host-selected OSS bucket with explicit ACL is eligible. Cancellation before handoff does not publish; after handoff a lost result is unknown. Registration uses the client-initiated source with server-only published storage, no turn and no tool. Local and OSS registrations are live-only to prevent durable artifact events from being copied into forked history. Test all destinations offline.
 
+### Publication outcomes
+
+Use the live owner's environment for OSS. Only a runtime in parent-process mode can inherit process defaults. Recheck the owner and grant immediately before delivery. A missing destination or an explicit rejection is a failed publication. If the upload may have completed but its response was lost, keep the outcome unknown and show the exact object path without offering a share link.
+
+Keep each attempt in memory for the current Web Shell session, keyed by publication ID. A new attempt has a different destination path even for the same draft revision. Editing, replacing or deleting a draft cannot revoke an earlier copy. Verify that after deleting and reopening the draft, users can still find both an uncertain attempt and a successful link whose registration failed.
+
 ## Delivery and acceptance
 
 - Wave 1: R1.1 protocol and rendering, R1.2 drafts and concurrency, R1.3 multi-result editing, R1.4 preview and download. Verify multi-source composition on desktop and mobile, reload recovery, conflicts, workspace isolation, offline reading and absence of unselected data in HTML.

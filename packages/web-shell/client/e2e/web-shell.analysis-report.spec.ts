@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { expect, test } from './utils/test';
 import type { ReportDocumentV1 } from '../components/table-analysis/session-report';
@@ -102,6 +103,9 @@ test('@smoke captures only selected snapshots and downloads the exact saved prev
   await dialog.screenshot({ path: info.outputPath('desktop.png') });
   await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(dialog.getByText(/Saved · v1/)).toBeVisible();
+  await expect(
+    dialog.getByRole('button', { name: 'Review publication' }),
+  ).toHaveCount(0);
   expect(document).toMatchObject({
     title: 'Berlin report',
     blocks: [
@@ -264,4 +268,137 @@ test('@smoke keeps the report draft and frozen chart across dock and drawer layo
   await expect(table).not.toBeChecked();
   await expect(chart).not.toBeChecked();
   await expect(preview).toBeDisabled();
+});
+
+test('reviews a saved report before explicit public publication and retains the link when registration fails', async ({
+  page,
+  baseURL,
+}, info) => {
+  const { scenario } = await openDaemonTable(page, baseURL!, {
+    width: 1440,
+    height: 900,
+    theme: 'light',
+    trusted: true,
+    reportPublication: true,
+  });
+  const revision = 3;
+  const publicationId = randomUUID();
+  const destination = {
+    target: 'oss',
+    id: 'https://example.oss-cn-test.aliyuncs.com/reports',
+    visibility: 'public-read',
+    trustedHost: true,
+  };
+  const now = new Date().toISOString();
+  const blockId = randomUUID();
+  const document: ReportDocumentV1 = {
+    schemaVersion: 1,
+    id: randomUUID(),
+    revision,
+    title: 'Regional report',
+    description: '',
+    createdAt: now,
+    updatedAt: now,
+    blocks: [
+      { id: blockId, type: 'text', title: 'Summary', text: 'Berlin leads' },
+    ],
+  };
+  const html = '<!doctype html><p>Berlin leads</p>';
+  const confirmations: unknown[] = [];
+  const path = `/session/${scenario.sessionId}/report`;
+  await page.route('https://example.oss-cn-test.aliyuncs.com/**', (route) =>
+    route.abort(),
+  );
+  await page.route(`**${path}**`, async (route) => {
+    const req = route.request();
+    const pathname = new URL(req.url()).pathname;
+    if (pathname.endsWith(path)) {
+      expect(req.method()).toBe('GET');
+      await route.fulfill({ json: { revision, document } });
+      return;
+    }
+    expect(req.method()).toBe('POST');
+    if (pathname.endsWith('/prepare')) {
+      expect(req.postDataJSON()).toEqual({ expectedRevision: revision });
+      await route.fulfill({
+        json: {
+          publicationId,
+          revision,
+          expiresAt: Date.now() + 300_000,
+          html,
+          contentDigest: createHash('sha256').update(html).digest('hex'),
+          destination,
+          checks: {
+            sensitiveHeader: false,
+            blocks: [
+              {
+                blockId,
+                sampled: false,
+                truncated: false,
+                sensitiveText: false,
+                sensitiveColumns: [],
+              },
+            ],
+          },
+        },
+      });
+      return;
+    }
+    if (pathname.endsWith('/preview')) {
+      expect(req.postDataJSON()).toEqual({ expectedRevision: revision });
+      await route.fulfill({ json: { revision, html } });
+      return;
+    }
+    expect(pathname).toMatch(/\/report\/publish$/);
+    confirmations.push(req.postDataJSON());
+    await route.fulfill({
+      json: {
+        publicationId,
+        status: 'published',
+        registration: 'failed',
+        url: `${destination.id}/${publicationId}/index.html`,
+      },
+    });
+  });
+
+  await page
+    .getByRole('button', { name: 'Session report', exact: true })
+    .click();
+  const dialog = page.locator('[data-web-shell-session-report]');
+  await expect(dialog.getByLabel('Text 1', { exact: true })).toHaveValue(
+    'Berlin leads',
+  );
+  await dialog.getByRole('button', { name: 'Review publication' }).click();
+  await expect(dialog.locator('iframe')).toHaveAttribute('sandbox', '');
+  await expect(dialog.locator('iframe')).toHaveAttribute('srcdoc', html);
+  const warning = dialog.getByText(/Public: anyone/);
+  const publish = dialog.getByRole('button', { name: 'Publish publicly' });
+  await expect(warning).toBeVisible();
+  await publish.scrollIntoViewIfNeeded();
+  await dialog.screenshot({ path: info.outputPath('publication-desktop.png') });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await publish.scrollIntoViewIfNeeded();
+  await expect(warning).toBeInViewport();
+  expect(
+    await dialog.evaluate((el) => el.scrollWidth - el.clientWidth),
+  ).toBeLessThanOrEqual(1);
+  await dialog.screenshot({ path: info.outputPath('publication-mobile.png') });
+  expect(confirmations).toEqual([]);
+  await publish.click();
+  await expect(dialog.getByText(/artifact registration failed/)).toBeVisible();
+  await dialog.getByText('Preview saved version').click();
+  await expect(dialog.locator('iframe')).toHaveAttribute('srcdoc', html);
+  await expect(
+    dialog.getByText(`${destination.id}/${publicationId}/index.html`, {
+      exact: true,
+    }),
+  ).toBeVisible();
+  const copy = dialog.getByRole('button', { name: 'Copy link · v3' });
+  await copy.scrollIntoViewIfNeeded();
+  await expect(copy).toBeInViewport();
+  expect(
+    await dialog.evaluate((el) => el.scrollWidth - el.clientWidth),
+  ).toBeLessThanOrEqual(1);
+  await dialog.screenshot({ path: info.outputPath('publication-result.png') });
+  expect(confirmations).toEqual([{ publicationId, revision, confirmed: true }]);
 });

@@ -298,6 +298,7 @@ export interface ChatHeaderRenderInfo {
   onEnvironmentPanelOpenChange: (open: boolean) => void;
   /** Opens or closes the right extension panel. */
   onRightPanelOpenChange: (open: boolean) => void;
+  /** Opens the session report editor, when available. */
   onOpenReport?: () => void;
   /** Opens token usage for the current session, when available. */
   onOpenTokenUsage?: () => void;

@@ -111,6 +111,7 @@ export interface AdvertiseFeatureToggles {
   workspaceTrustHotReloadAvailable?: boolean;
   standaloneSessionsAvailable?: boolean;
   sessionPrRefreshAvailable?: boolean;
+  reportPublicationEnabled?: boolean;
   executionSandboxEnabled?: boolean;
 }
 
@@ -200,6 +201,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   ['session_pr_actions', (toggles) => toggles.hostedHarness !== true],
   ['session_pr_merge', (toggles) => toggles.hostedHarness !== true],
   ['scheduled_task_webhooks', (toggles) => toggles.hostedHarness !== true],
+  [
+    'report_publication',
+    (toggles) => toggles.reportPublicationEnabled === true,
+  ],
   ['mcp_workspace_pool', (toggles) => toggles.mcpPoolActive === true],
   ['mcp_pool_restart', (toggles) => toggles.mcpPoolActive === true],
   [
@@ -552,6 +557,7 @@ function applyExecutionSandboxFeatureToggles(
     realtimeVoiceEnabled: false,
     realtimeVoiceWebEnabled: false,
     sessionPrRefreshAvailable: false,
+    reportPublicationEnabled: false,
     standaloneSessionsAvailable: false,
     clientMcpOverWsEnabled: false,
     cdpTunnelOverWsEnabled: false,

@@ -666,8 +666,14 @@ describe('REST integration documentation contract', () => {
     // The grouped "Additional documented APIs" rows begin with an Area name
     // rather than a link, so the OpenAPI row check above never sees them.
     const capabilities = new Set(Object.keys(SERVE_CAPABILITY_REGISTRY));
+    const client = new DaemonClient({ baseUrl: 'http://127.0.0.1' });
     const sdkMethodSets = {
-      DaemonClient: sdkMethods(DaemonClient.prototype),
+      DaemonClient: new Set([
+        ...sdkMethods(DaemonClient.prototype),
+        ...Object.keys(client.sessionReport).map(
+          (method) => `sessionReport.${method}`,
+        ),
+      ]),
       WorkspaceDaemonClient: sdkMethods(WorkspaceDaemonClient.prototype),
     };
     const lines = readFileSync(REFERENCE, 'utf8').split('\n');
@@ -701,7 +707,7 @@ describe('REST integration documentation contract', () => {
     // Deriving the qualifier alternation from sdkMethodSets keeps a third
     // client class from silently going un-asserted.
     const sdkToken = new RegExp(
-      `\`(?:(${Object.keys(sdkMethodSets).join('|')})\\.)?([A-Za-z0-9_]+)\``,
+      `\`(?:(${Object.keys(sdkMethodSets).join('|')})\\.)?([A-Za-z0-9_.]+)\``,
       'g',
     );
     const backtickSpans = /`[^`]*`/g;

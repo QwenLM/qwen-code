@@ -7,6 +7,7 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { mkdir } from 'node:fs/promises';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { SessionMoveError } from '@qwen-code/qwen-code-core/services/session-errors.js';
 import {
   hasReportDraftState,
@@ -351,6 +352,70 @@ function nextRevision(revision?: number): number {
   return 2 ** 51 + Number(randomBytes(8).readBigUInt64BE() >> 13n);
 }
 
+export function reportReplacementRequired(revision: number) {
+  return {
+    status: 422,
+    body: {
+      code: 'report_replacement_required',
+      error: 'Saved report requires replacement',
+      revision,
+    },
+  };
+}
+
+async function lockReportDraft(file: string) {
+  try {
+    return await lockDraft(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ELOCKED') throw error;
+    return {
+      status: 409,
+      body: { code: 'report_busy', error: 'The report is busy. Try again.' },
+    };
+  }
+}
+
+export async function withSavedReport<T extends object>(
+  service: SessionService,
+  id: string,
+  handoff: (document: ReportDocumentV1 | undefined, revision: number) => T,
+  onDiscard?: (result: T) => void,
+) {
+  const file = draftPath(service, id);
+  if (!reportDirectory(file)) return;
+  const lock = await lockReportDraft(file);
+  if ('status' in lock) return lock;
+  let result: T | undefined;
+  let failed = false;
+  let failure: unknown;
+  try {
+    const { document, revision } = await readDraft(file);
+    lock.assertHeld();
+    if (document !== null) result = handoff(document, revision);
+  } catch (error) {
+    failed = true;
+    failure = error;
+  } finally {
+    await lock.release().catch(() => {
+      if (failed) {
+        createDebugLogger('REPORT').warn(
+          'Draft lock release failed after request error',
+        );
+        return;
+      }
+      if (!result || !('delivery' in result)) {
+        if (result) onDiscard?.(result);
+        throw new Error('Draft lock release failed');
+      }
+      createDebugLogger('REPORT').warn(
+        'Draft lock release failed after publication handoff',
+      );
+    });
+  }
+  if (failed) throw failure;
+  return result;
+}
+
 export async function sessionReport(
   service: SessionService,
   id: string,
@@ -361,18 +426,11 @@ export async function sessionReport(
 ) {
   const file = draftPath(service, id);
   assertCurrent();
-  let lock: Awaited<ReturnType<typeof lockDraft>> | undefined;
-  if (method === 'PUT' || method === 'DELETE') {
-    try {
-      lock = await lockDraft(file);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ELOCKED') throw error;
-      return {
-        status: 409,
-        body: { code: 'report_busy', error: 'The report is busy. Try again.' },
-      };
-    }
-  }
+  const lock =
+    method === 'PUT' || method === 'DELETE'
+      ? await lockReportDraft(file)
+      : undefined;
+  if (lock && 'status' in lock) return lock;
   try {
     assertCurrent();
     if (lock && !isLiveOwner()) {
@@ -453,14 +511,7 @@ export async function sessionReport(
         },
       };
     }
-    const replacementRequired = {
-      status: 422,
-      body: {
-        code: 'report_replacement_required',
-        error: 'Saved report requires replacement',
-        revision: current.revision,
-      },
-    };
+    const replacementRequired = reportReplacementRequired(current.revision);
     if (method === 'GET')
       return current.document === undefined
         ? replacementRequired

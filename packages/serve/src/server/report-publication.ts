@@ -1166,6 +1166,10 @@ export class ReportPublicationPreflight {
     { binding: string; expiresAt: number }
   >();
 
+  release(publicationId: string) {
+    this.pending.delete(publicationId);
+  }
+
   prepare(context: ReportPublicationContext, report: ReportDocumentV1) {
     const now = Date.now();
     for (const [id, entry] of this.pending) {

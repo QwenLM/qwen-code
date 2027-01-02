@@ -1584,6 +1584,7 @@ describe('App session callbacks', () => {
           'rightPanel',
           'scheduledTasks',
           'artifacts',
+          'sessionReport',
         ],
         environmentPanelOpen: false,
         rightPanelOpen: false,

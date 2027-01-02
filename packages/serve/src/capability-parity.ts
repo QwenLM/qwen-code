@@ -804,6 +804,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   scheduled_task_webhooks: NO_MANAGED_EQUIVALENT(
     'no Managed scheduled-task webhook trigger contract',
   ),
+  report_publication: NO_MANAGED_EQUIVALENT(
+    'no Managed session report publication route',
+  ),
 };
 
 export interface CapabilityParityMatrix {

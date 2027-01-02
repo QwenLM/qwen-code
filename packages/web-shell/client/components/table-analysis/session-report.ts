@@ -49,6 +49,7 @@ export interface ReportTarget {
   api: DaemonClient['sessionReport'];
   sessionId: string;
   isCurrent: () => boolean;
+  publishEnabled?: boolean;
 }
 export const fitsReportText = (s: string) =>
   s.length <= 4000 || (s.length <= 8000 && Array.from(s).length <= 4000);
@@ -61,6 +62,18 @@ export function truncateReportText(s: string) {
     out += char;
   }
   return out;
+}
+export type ReportPublicationReview = Awaited<
+  ReturnType<ReportTarget['api']['prepare']>
+>;
+export type ReportPublicationOutcome = Awaited<
+  ReturnType<ReportTarget['api']['publish']>
+>;
+export interface PublishedReport {
+  id: string;
+  revision: number;
+  destination: ReportPublicationReview['destination'];
+  outcome: ReportPublicationOutcome;
 }
 export const reportLabels = {
   en: ['Session report', 'Add to session report', 'Text'],

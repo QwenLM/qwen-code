@@ -633,6 +633,18 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/report/prepare',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/report/prepare',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/report/publish',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/report/publish',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/recap',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/recap',

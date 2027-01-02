@@ -64,6 +64,7 @@ import {
   type WorkspaceStatusExpected,
 } from './workspace-artifact-status.js';
 import { CountTrackedMap } from './live-summary-tracking.js';
+import { createOnlyError, normalizeReportTitle } from './reportTitle.js';
 import {
   assertArtifactAllowed,
   canPersistSnapshots,
@@ -282,6 +283,7 @@ export class SessionArtifactAuthorizationError extends Error {
 
 const VIDEO_OUTPUT_PATH =
   /^generated-videos\/vid_[0-9a-f]{32}(?:-[0-9a-f]{8})?(?:\.mp4|\.mov|-last-frame\.jpg)$/;
+export const REPORT_PUBLICATION_OWNER_ID = 'server:report-publication';
 
 interface SessionArtifactStoreOptions {
   videoOutputCwd?: () => string;
@@ -672,7 +674,26 @@ export class SessionArtifactStore {
       throw new Error('Video output was not persisted or is unavailable');
     return { artifactId: id, changes: result.changes };
   }
-
+  registerPublishedReport(url: string, title: string, clientId?: string) {
+    if (!['file:', 'https:'].includes(new URL(url).protocol))
+      throw new SessionArtifactValidationError('Invalid publication URL');
+    const normalized = normalizeReportTitle(title, hasUnsafeDisplayPayload);
+    return this.upsertMany(
+      [
+        {
+          source: 'client',
+          kind: 'html',
+          storage: 'published',
+          title: normalized,
+          url,
+          mimeType: 'text/html',
+          retention: 'ephemeral',
+          clientId: clientId || REPORT_PUBLICATION_OWNER_ID,
+        },
+      ],
+      { strict: true, trustedPublisher: true, createOnly: true },
+    );
+  }
   async upsertMany(
     inputs: SessionArtifactInput[],
     options: {
@@ -680,6 +701,7 @@ export class SessionArtifactStore {
       validationStrict?: boolean;
       persistenceStrict?: boolean;
       trustedPublisher?: boolean;
+      createOnly?: boolean;
       fromReplay?: boolean;
     } = {},
   ): Promise<SessionArtifactMutationResult> {
@@ -788,6 +810,13 @@ export class SessionArtifactStore {
               snapshotLinkedWorkspacePaths,
             ) ??
             this.findPublishedWorkspaceTarget(artifact);
+          const err = createOnlyError(
+            options.createOnly,
+            existing,
+            this.artifacts.size >= this.maxArtifacts,
+          );
+          if (err)
+            throw new SessionArtifactValidationError(err.message, err.field);
           if (!existing) {
             for (const prior of this.findSameTurnSupersededSnapshots(
               artifact,

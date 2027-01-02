@@ -615,6 +615,8 @@ const EXPECTED_SESSION_ROUTES: readonly RouteEntry[] = [
   ['PUT', '/session/:id/report', 2, 'strict', 'middleware|<anon>'],
   ['DELETE', '/session/:id/report', 2, 'strict', 'middleware|<anon>'],
   ['POST', '/session/:id/report/preview', 2, 'strict', 'middleware|<anon>'],
+  ['POST', '/session/:id/report/prepare', 2, 'strict', 'middleware|<anon>'],
+  ['POST', '/session/:id/report/publish', 2, 'strict', 'middleware|<anon>'],
   [
     'POST',
     '/session/:id/recap',

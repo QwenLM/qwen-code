@@ -678,6 +678,7 @@ function getRuntimeEffectiveEnv(
 export interface ServeAppDeps
   extends ServeHealthMonitorDeps,
     ServeAppStandbyDeps {
+  authorizeReportPublication?: import('./server/report-publish.js').AuthorizeReportPublication;
   sessionPortabilityPolicy?: SessionPortabilityPolicy;
   inboxAgentAdapters?: InboxAgentAdapters;
   managedLocalWeb?: ManagedLocalWebOptions;
@@ -1403,6 +1404,7 @@ export function createServeApp(
       boundWorkspace,
       executionSandboxEnabled: sandboxed,
       sessionTransferDisabled: !!deps.sessionPortabilityPolicy,
+      reportPublicationEnabled: !!deps.authorizeReportPublication,
       persistSettingAvailable: deps.persistSetting !== undefined,
       modelPreferencesAvailable:
         deps.persistSettings !== undefined &&
@@ -4504,6 +4506,7 @@ export function createServeApp(
     if (!portability.policy) registerTransferRoutes(app, portability, strict);
   }
   const { resolveSubagentSessionRuntime } = registerSessionRoutes(app, {
+    authorizeReportPublication: deps.authorizeReportPublication,
     resolveHistory:
       historyScope && deps.workspaceRegistrationStore
         ? createHistoryResolver(

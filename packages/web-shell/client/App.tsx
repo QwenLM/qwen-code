@@ -28520,6 +28520,9 @@ export function App({
           isCurrent: () =>
             connectionRef.current.sessionId === reportSessionId &&
             connectionRef.current.workspaceCwd === panelWorkspaceCwd,
+          publishEnabled:
+            workspace.capabilities?.features?.includes('report_publication') ===
+            true,
         }
       : undefined,
     !sessionReadyForWrites,

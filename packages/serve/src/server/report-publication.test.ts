@@ -934,6 +934,22 @@ describe('report publication preflight', () => {
     ).toThrow('stale');
   });
 
+  it('releases a discarded prepare by id without touching other entries', () => {
+    const { service, preview, request } = setup();
+    const other = service.prepare(local, report);
+    service.release(preview.publicationId);
+    expect(() => service.confirm(local, report, request)).toThrow(
+      'unavailable',
+    );
+    expect(
+      service.confirm(local, report, {
+        ...request,
+        publicationId: other.publicationId,
+      }),
+    ).toMatchObject({ publicationId: other.publicationId });
+    expect(() => service.release('missing-id')).not.toThrow();
+  });
+
   it('hands off once across concurrent clicks, even if the result is lost', async () => {
     const { service, request } = setup();
     const click = async () => service.confirm(local, report, request);

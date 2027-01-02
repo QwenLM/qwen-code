@@ -19,11 +19,17 @@ import {
   DialogTitle,
 } from '../ui/dialog';
 import { chartMessages } from './messages';
+import { publicationMessages } from './publication-messages';
 import { reportMessages } from './report-messages';
+import {
+  ReportPublication,
+  ReportPublicationResult,
+} from './ReportPublication';
 import {
   fitsReportText as fits,
   reportLabels,
   type Block,
+  type PublishedReport,
   type ReportDocumentV1,
   type ReportTarget,
 } from './session-report';
@@ -115,12 +121,16 @@ export default function SessionReport({
   additions: initialAdditions,
   paused = false,
   hidden = false,
+  publications,
+  onPublished,
   close,
 }: {
   paused?: boolean;
   hidden?: boolean;
   target: ReportTarget;
   additions: Block[];
+  publications?: PublishedReport[];
+  onPublished?: (publication: PublishedReport) => void;
   close: () => void;
 }) {
   usePreserveImeEscape(!hidden);
@@ -135,7 +145,9 @@ export default function SessionReport({
   const [additions, setAdditions] = useState(initialAdditions);
   const [saved, setSaved] = useState<Draft>();
   const [draft, setDraft] = useState<ReportDocumentV1>();
-  const [busy, setBusy] = useState<'get' | 'put' | 'delete' | 'preview'>();
+  const [busy, setBusy] = useState<
+    'get' | 'put' | 'delete' | 'preview' | 'prepare' | 'publish'
+  >();
   const [error, setError] = useState<
     'failed' | 'conflict' | 'limit' | ReturnType<typeof firstOversizedCell>
   >();
@@ -144,6 +156,16 @@ export default function SessionReport({
   const [html, setHtml] = useState('');
   const [automatic, setAutomatic] = useState(false);
   const [due, setDue] = useState(0);
+  const [localPublications, setLocalPublications] = useState<PublishedReport[]>(
+    [],
+  );
+  const records = publications ?? localPublications;
+  const hasCurrentPublication = records.some(
+    (record) =>
+      record.id === saved?.document?.id &&
+      record.revision === saved?.revision &&
+      record.outcome.status === 'published',
+  );
   const legacy = saved && saved.document === undefined;
   const dirty = draft !== saved?.document && !!draft;
   const current = useCallback(
@@ -279,11 +301,13 @@ export default function SessionReport({
   async function action(kind: 'preview' | 'delete') {
     if (!saved || dirty || busy || paused || error === 'conflict' || !current())
       return;
-    if (
-      kind === 'delete' &&
-      (!window.confirm(legacy ? m.confirmDelete : m.remove) || !current())
-    )
-      return;
+    if (kind === 'delete') {
+      const prompt = legacy ? m.confirmDelete : m.remove;
+      const warning = records.length
+        ? ' ' + publicationMessages[language].deleteWarning
+        : '';
+      if (!window.confirm(prompt + warning) || !current()) return;
+    }
     setBusy(kind);
     setError(undefined);
     setHtml('');
@@ -322,7 +346,7 @@ export default function SessionReport({
     <Dialog
       open={!hidden}
       onOpenChange={(open) => {
-        if (open) return;
+        if (open || busy === 'publish') return;
         if (writing) setClosePending(true);
         else if (confirmDiscard()) close();
       }}
@@ -463,6 +487,30 @@ export default function SessionReport({
                 title={m.preview}
                 srcDoc={html}
                 className="h-[50dvh] w-full rounded-md border"
+              />
+            )}
+            {saved.document && !dirty && target.publishEnabled !== false && (
+              <ReportPublication
+                key={saved.revision}
+                target={target}
+                documentId={saved.document.id}
+                revision={saved.revision}
+                blocks={draft.blocks}
+                signal={signal}
+                paused={paused || error === 'conflict'}
+                disabled={!!busy && busy !== 'prepare' && busy !== 'publish'}
+                busy={
+                  busy === 'prepare' || busy === 'publish' ? busy : undefined
+                }
+                hasCurrentPublication={hasCurrentPublication}
+                setBusy={setBusy}
+                showPreview={setHtml}
+                onFailure={failure}
+                onPublished={
+                  onPublished ??
+                  ((next) =>
+                    setLocalPublications((previous) => [...previous, next]))
+                }
               />
             )}
             <fieldset
@@ -662,6 +710,13 @@ export default function SessionReport({
             </fieldset>
           </>
         )}
+        {records.map((record) => (
+          <ReportPublicationResult
+            key={record.outcome.publicationId}
+            target={target}
+            publication={record}
+          />
+        ))}
       </DialogContent>
     </Dialog>
   );
