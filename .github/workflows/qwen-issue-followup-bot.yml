@@ -229,7 +229,7 @@ jobs:
           # / `latest`), because floating dist-tags can fail with `notarget`
           # during npm async publish processing. Defaults to the 1.x (`next`)
           # engine with instant rollback via QWEN_ISSUE_FOLLOWUP_ENGINE=legacy.
-          QWEN_CLI_VERSION: '1.0.0-beta.1'
+          QWEN_CLI_VERSION: '1.0.0-beta.2'
         run: |-
           set -euo pipefail
           install_dir="${RUNNER_TEMP}/qwen-cli"

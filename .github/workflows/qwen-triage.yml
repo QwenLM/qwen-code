@@ -1051,7 +1051,7 @@ jobs:
           # high-volume triage dogfooding. Defaults to the 1.x (`next`) engine;
           # set repo variable QWEN_TRIAGE_ENGINE=legacy to roll back immediately
           # without a PR.
-          QWEN_CLI_VERSION: '1.0.0-beta.1'
+          QWEN_CLI_VERSION: '1.0.0-beta.2'
           EVENT_NAME: '${{ github.event_name }}'
           DISPATCH_ENGINE: "${{ github.event.inputs.triage_engine || 'default' }}"
           REPO_ENGINE: "${{ vars.QWEN_TRIAGE_ENGINE || 'next' }}"
@@ -3752,7 +3752,7 @@ jobs:
           # high-volume /verify dogfooding. Defaults to the 1.x (`next`)
           # engine; set repo variable QWEN_VERIFY_ENGINE=legacy to roll back
           # immediately without a PR.
-          QWEN_CLI_VERSION: '1.0.0-beta.1'
+          QWEN_CLI_VERSION: '1.0.0-beta.2'
           REPO_ENGINE: "${{ vars.QWEN_VERIFY_ENGINE || 'next' }}"
         run: |-
           set -euo pipefail
