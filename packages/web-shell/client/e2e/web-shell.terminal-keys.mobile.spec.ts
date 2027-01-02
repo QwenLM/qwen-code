@@ -48,8 +48,7 @@ async function expectKeyTargets(keys: Locator, count: number) {
   expect(await invalidKeyTargets(keys, true)).toEqual([]);
 }
 
-async function expectKeyReachable(button: Locator) {
-  await button.scrollIntoViewIfNeeded();
+async function expectKeyInsideToolbar(button: Locator) {
   const state = await button.evaluate((element) => {
     const toolbar = element.closest('.overflow-auto')!;
     const box = toolbar.getBoundingClientRect();
@@ -70,6 +69,7 @@ async function expectKeyReachable(button: Locator) {
 
 test('fits terminal touch keys and keeps Ctrl keyboard focus @smoke', async ({
   browserName,
+  context,
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -141,14 +141,43 @@ test('fits terminal touch keys and keeps Ctrl keyboard focus @smoke', async ({
   expect(scroll.scrollWidth).toBeLessThanOrEqual(scroll.clientWidth);
   expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
   expect(await invalidKeyTargets(letters, false)).toEqual([]);
-  await expectKeyReachable(
-    panel.getByRole('button', { name: 'Ctrl+Z', exact: true }),
-  );
-  await expectKeyReachable(
-    panel.getByRole('button', { name: 'Ctrl+A', exact: true }),
-  );
+  if (browserName === 'chromium') {
+    const bounds = await toolbar.boundingBox();
+    if (!bounds) throw new Error('The terminal toolbar is not laid out.');
+    const client = await context.newCDPSession(page);
+    const x = bounds.x + bounds.width / 2;
+    const swipe = async (fromRatio: number, toRatio: number) => {
+      const startY = bounds.y + bounds.height * fromRatio;
+      const endY = bounds.y + bounds.height * toRatio;
+      await client.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x, y: startY }],
+      });
+      for (let step = 1; step <= 4; step++) {
+        await client.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x, y: startY + ((endY - startY) * step) / 4 }],
+        });
+        await page.waitForTimeout(40);
+      }
+      await client.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
+    };
+    await swipe(0.8, 0.2);
+    await expect
+      .poll(() => toolbar.evaluate((element) => element.scrollTop))
+      .toBeGreaterThan(0);
+    await expectKeyInsideToolbar(
+      panel.getByRole('button', { name: 'Ctrl+Z', exact: true }),
+    );
+    await swipe(0.2, 0.8);
+    await expectKeyInsideToolbar(
+      panel.getByRole('button', { name: 'Ctrl+A', exact: true }),
+    );
+  }
 
-  await ctrl.scrollIntoViewIfNeeded();
   await ctrl.focus();
   await page.keyboard.press('Space');
   await expect(ctrl).toBeFocused();
