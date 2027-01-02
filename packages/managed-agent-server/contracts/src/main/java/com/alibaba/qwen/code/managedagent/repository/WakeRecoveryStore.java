@@ -21,11 +21,26 @@ public interface WakeRecoveryStore {
     public record PendingPage(List<Candidate> candidates, WakeCursor nextCursor) {
     }
 
+    /** A boot row whose lease lapsed or whose epoch advanced beyond existing heads. */
+    public record SuspectBoot(String bootId, long leaseEpoch, long leaseUntil) {
+    }
+
     public List<Candidate> findPending(String defaultWorkspace, int limit);
+
+    /** Snapshot of suspect boots for one scan tick; simple stores have none. */
+    public default List<SuspectBoot> suspectBoots() {
+        return List.of();
+    }
 
     public default PendingPage findPendingPage(String defaultWorkspace, int limit,
             Set<String> excludedKeys, Set<String> saturatedTenants, WakeCursor after) {
         return new PendingPage(findPending(defaultWorkspace, limit), null);
+    }
+
+    public default PendingPage findPendingPage(String defaultWorkspace, int limit,
+            Set<String> excludedKeys, Set<String> saturatedTenants, WakeCursor after,
+            List<SuspectBoot> suspectBoots) {
+        return findPendingPage(defaultWorkspace, limit, excludedKeys, saturatedTenants, after);
     }
 
     public boolean claim(Candidate candidate);

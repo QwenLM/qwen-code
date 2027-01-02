@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore;
+import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore.SuspectBoot;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -108,10 +109,23 @@ public class JdbcWakeRecoveryStore
     }
 
     @Override
+    public List<SuspectBoot> suspectBoots() {
+        return WakeRecoveryQueries.findSuspectBoots(jdbc);
+    }
+
+    @Override
     public PendingPage findPendingPage(String defaultWorkspace, int limit,
             Set<String> excludedKeys, Set<String> saturatedTenants, WakeCursor after) {
+        return findPendingPage(defaultWorkspace, limit, excludedKeys, saturatedTenants, after,
+                suspectBoots());
+    }
+
+    @Override
+    public PendingPage findPendingPage(String defaultWorkspace, int limit,
+            Set<String> excludedKeys, Set<String> saturatedTenants, WakeCursor after,
+            List<SuspectBoot> suspectBoots) {
         return WakeRecoveryQueries.findPendingPage(
-                jdbc, defaultWorkspace, limit, excludedKeys, saturatedTenants, after);
+                jdbc, defaultWorkspace, limit, excludedKeys, saturatedTenants, after, suspectBoots);
     }
 
     public TraceContext latestTurnTraceContext(Candidate candidate) {

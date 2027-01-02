@@ -35,7 +35,8 @@ class WakeRecoveryTest {
     }
 
     private void stubPending(Candidate... rows) {
-        when(store.findPendingPage("workspace", 16, Set.of(), Set.of(), null))
+        when(store.suspectBoots()).thenReturn(List.of());
+        when(store.findPendingPage("workspace", 16, Set.of(), Set.of(), null, List.of()))
                 .thenReturn(new PendingPage(List.of(rows), null));
     }
 

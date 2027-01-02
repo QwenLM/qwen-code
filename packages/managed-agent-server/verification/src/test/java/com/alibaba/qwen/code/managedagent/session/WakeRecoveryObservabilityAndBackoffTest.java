@@ -73,7 +73,7 @@ class WakeRecoveryObservabilityAndBackoffTest {
         Candidate s1 = stampedCandidate("t1", "s1");
         Candidate s2 = stampedCandidate("t1", "s2");
         Candidate s3 = stampedCandidate("t1", "s3");
-        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any()))
+        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any()))
                 .thenReturn(new PendingPage(List.of(s1, s2, s3), new WakeCursor(true, 100L, "t1", "s3")))
                 .thenReturn(new PendingPage(List.of(s2, s3), null));
         when(store.claim(any(), anyLong())).thenReturn(true);
@@ -88,7 +88,7 @@ class WakeRecoveryObservabilityAndBackoffTest {
 
         wake.scan();
 
-        verify(store, times(1)).findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any());
+        verify(store, times(1)).findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any());
         verify(store).claim(s1, 30_000L);
         verify(store, never()).claim(eq(s2), anyLong());
         verify(store, never()).claim(eq(s3), anyLong());
@@ -101,14 +101,14 @@ class WakeRecoveryObservabilityAndBackoffTest {
         clock.advanceMillis(4_999L);
         wake.scan();
 
-        verify(store, times(1)).findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any());
+        verify(store, times(1)).findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any());
         assertThat(count(outcomes, "wake:capacity_backoff")).isEqualTo(3);
 
         // Exact cooldown expiry resumes probing and recovers remaining candidates.
         clock.advanceMillis(1L);
         wake.scan();
 
-        verify(store, times(2)).findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any());
+        verify(store, times(2)).findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any());
         verify(store).claim(s2, 30_000L);
         verify(store).claim(s3, 30_000L);
         verify(harness).recoverForWake("t1", "s2");
@@ -126,7 +126,7 @@ class WakeRecoveryObservabilityAndBackoffTest {
 
         Candidate s1 = stampedCandidate("t1", "s1");
         Candidate s2 = stampedCandidate("t1", "s2");
-        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any()))
+        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any()))
                 .thenReturn(new PendingPage(List.of(s1), null))
                 .thenReturn(new PendingPage(List.of(s2), null));
         when(store.claim(any(), anyLong())).thenReturn(true);
@@ -140,11 +140,11 @@ class WakeRecoveryObservabilityAndBackoffTest {
         wake.scan();
         clock.advanceMillis(1_999L);
         wake.scan();
-        verify(store, times(1)).findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any());
+        verify(store, times(1)).findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any());
 
         clock.advanceMillis(1L);
         wake.scan();
-        verify(store, times(2)).findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any());
+        verify(store, times(2)).findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any());
         verify(harness).recoverForWake("t1", "s2");
     }
 
@@ -158,7 +158,7 @@ class WakeRecoveryObservabilityAndBackoffTest {
         Candidate s1 = stampedCandidate("t1", "s1");
         Candidate s2 = stampedCandidate("t1", "s2");
         Candidate s3 = stampedCandidate("t1", "s3");
-        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any()))
+        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any()))
                 .thenReturn(new PendingPage(List.of(s1, s2), null))
                 .thenReturn(new PendingPage(List.of(s3), null));
         when(store.claim(any(), anyLong())).thenReturn(true);
@@ -212,7 +212,7 @@ class WakeRecoveryObservabilityAndBackoffTest {
 
             // Cooldown is active while s2 is still blocked: next scan skips SQL via capacity_backoff.
             wake.scan();
-            verify(store, times(1)).findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any());
+            verify(store, times(1)).findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any());
             assertThat(count(outcomes, "wake:capacity_backoff")).isEqualTo(2);
             assertThat(outcomes).doesNotContain("wake:backpressure");
 
@@ -222,7 +222,7 @@ class WakeRecoveryObservabilityAndBackoffTest {
 
             wake.scan();
             assertThat(s3Recovered.await(5, TimeUnit.SECONDS)).isTrue();
-            verify(store, times(2)).findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any());
+            verify(store, times(2)).findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any());
         } finally {
             releaseS2.countDown();
             pool.shutdownNow();
@@ -284,7 +284,7 @@ class WakeRecoveryObservabilityAndBackoffTest {
 
         Candidate s1 = stampedCandidate("t1", "s1");
         Candidate s2 = stampedCandidate("t1", "s2");
-        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any()))
+        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any()))
                 .thenReturn(new PendingPage(List.of(s1, s2), null));
         when(store.claim(any(), anyLong())).thenReturn(true);
         doThrow(error).when(harness).recoverForWake("t1", "s1");
@@ -375,7 +375,7 @@ class WakeRecoveryObservabilityAndBackoffTest {
         Candidate s1 = stampedCandidate("t1", "s1");
         Candidate s2 = stampedCandidate("t2", "s2");
         Candidate s3 = stampedCandidate("t1", "s3");
-        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any()))
+        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any()))
                 .thenReturn(new PendingPage(List.of(s1, s2, s3), null));
         when(store.claim(any(), anyLong())).thenReturn(true);
 
@@ -405,7 +405,7 @@ class WakeRecoveryObservabilityAndBackoffTest {
 
             // Second scan while still saturated exits before SQL and records backpressure again.
             wake.scan();
-            verify(store, times(1)).findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any());
+            verify(store, times(1)).findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any());
             assertThat(count(outcomes, "wake:backpressure")).isEqualTo(2);
 
             releaseWorker.countDown();
@@ -427,7 +427,7 @@ class WakeRecoveryObservabilityAndBackoffTest {
         List<String> rejectOutcomes = new CopyOnWriteArrayList<>();
         WakeRecovery rejectingWake = new WakeRecovery(store, harness, records, properties, rejectingOnce, 0);
         rejectingWake.configureMetrics(recordingMetrics(rejectOutcomes));
-        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any()))
+        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any()))
                 .thenReturn(new PendingPage(List.of(s3), null));
 
         rejectingWake.scan();
@@ -448,9 +448,9 @@ class WakeRecoveryObservabilityAndBackoffTest {
         Candidate a1 = stampedCandidate("tenant-a", "a1");
         Candidate a2 = stampedCandidate("tenant-a", "a2");
         Candidate b1 = stampedCandidate("tenant-b", "b1");
-        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), eq(Set.of()), any()))
+        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), eq(Set.of()), any(), any()))
                 .thenReturn(new PendingPage(List.of(a1, a2), new WakeCursor(true, 100L, "tenant-a", "a2")));
-        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), eq(Set.of("tenant-a")), any()))
+        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), eq(Set.of("tenant-a")), any(), any()))
                 .thenReturn(new PendingPage(List.of(b1), null));
         when(store.claim(any(), anyLong())).thenReturn(true);
 
@@ -480,7 +480,7 @@ class WakeRecoveryObservabilityAndBackoffTest {
             assertThat(a1Blocked.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(b1Done.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(count(outcomes, "wake:fair_yield")).isEqualTo(1);
-            verify(store).findPendingPage(eq("ws-1"), anyInt(), anySet(), eq(Set.of("tenant-a")), isNull());
+            verify(store).findPendingPage(eq("ws-1"), anyInt(), anySet(), eq(Set.of("tenant-a")), isNull(), any());
             verify(store).claim(eq(b1), anyLong());
 
             releaseA1.countDown();
@@ -501,7 +501,7 @@ class WakeRecoveryObservabilityAndBackoffTest {
 
         Candidate deferredOk = unstampedCandidate("t1", "loop-ok");
         Candidate deferredFenced = unstampedCandidate("t1", "loop-fenced");
-        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any()))
+        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any()))
                 .thenReturn(new PendingPage(List.of(deferredOk, deferredFenced), null));
         when(store.claim(any(), anyLong())).thenReturn(true);
         when(store.hasPendingInput(deferredOk)).thenReturn(Optional.empty());

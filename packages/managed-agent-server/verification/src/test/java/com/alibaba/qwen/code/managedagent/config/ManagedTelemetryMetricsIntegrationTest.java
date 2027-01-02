@@ -396,7 +396,8 @@ class ManagedTelemetryMetricsIntegrationTest {
         Candidate okCandidate = new Candidate("tenant-1", "ws-1", "session-ok", 1L, 1L, 0L, null, null, true);
         Candidate deferredLoop = new Candidate("tenant-1", "ws-1", "session-loop", 1L, 1L, 0L, null, null, false);
         Candidate busyCandidate = new Candidate("tenant-1", "ws-1", "session-busy", 1L, 1L, 0L, null, null, true);
-        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any()))
+        when(store.suspectBoots()).thenReturn(List.of());
+        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any()))
                 .thenReturn(new PendingPage(List.of(okCandidate, deferredLoop, busyCandidate), null));
         when(store.claim(any(), anyLong())).thenReturn(true);
         when(store.hasPendingInput(deferredLoop)).thenReturn(Optional.empty());
