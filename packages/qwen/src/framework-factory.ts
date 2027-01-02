@@ -9,6 +9,13 @@ import type { PluginManager, PluginManagerHost } from '@qwen-code/core';
 import { createQwenPluginManager } from './legacy-extensions-plugin-manager.js';
 import { withHistoryOwners } from './legacy-transcript/history-owner.js';
 
+function withQwenPluginManager<
+  T extends { createPluginManager(host: PluginManagerHost): PluginManager },
+>(framework: T): T {
+  framework.createPluginManager = createQwenPluginManager;
+  return framework;
+}
+
 export const createQwenFramework: CliFrameworkFactory = async (
   signal,
   settings,
@@ -45,46 +52,26 @@ export const createQwenFramework: CliFrameworkFactory = async (
       );
       return new QwenAcpAppFramework(signal, settings, input);
     }
-    case 'sdk': {
-      class QwenSdkAppFramework extends frameworkModule.SdkAppFramework {
-        override createPluginManager(host: PluginManagerHost): PluginManager {
-          return createQwenPluginManager(host);
-        }
-      }
-      return new QwenSdkAppFramework(signal, settings, input);
-    }
-    case 'headless': {
-      class QwenHeadlessAppFramework extends frameworkModule.HeadlessAppFramework {
-        override createPluginManager(host: PluginManagerHost): PluginManager {
-          return createQwenPluginManager(host);
-        }
-      }
-      return new QwenHeadlessAppFramework(signal, settings, input);
-    }
-    case 'daemon': {
-      class QwenDaemonAppFramework extends frameworkModule.DaemonAppFramework {
-        override createPluginManager(host: PluginManagerHost): PluginManager {
-          return createQwenPluginManager(host);
-        }
-      }
-      return new QwenDaemonAppFramework(signal, settings, input);
-    }
-    case 'remoteWorker': {
-      class QwenRemoteWorkerAppFramework extends frameworkModule.RemoteWorkerAppFramework {
-        override createPluginManager(host: PluginManagerHost): PluginManager {
-          return createQwenPluginManager(host);
-        }
-      }
-      return new QwenRemoteWorkerAppFramework(signal, settings, input);
-    }
-    case 'command': {
-      class QwenCommandAppFramework extends frameworkModule.CommandAppFramework {
-        override createPluginManager(host: PluginManagerHost): PluginManager {
-          return createQwenPluginManager(host);
-        }
-      }
-      return new QwenCommandAppFramework(signal, settings, input);
-    }
+    case 'sdk':
+      return withQwenPluginManager(
+        new frameworkModule.SdkAppFramework(signal, settings, input),
+      );
+    case 'headless':
+      return withQwenPluginManager(
+        new frameworkModule.HeadlessAppFramework(signal, settings, input),
+      );
+    case 'daemon':
+      return withQwenPluginManager(
+        new frameworkModule.DaemonAppFramework(signal, settings, input),
+      );
+    case 'remoteWorker':
+      return withQwenPluginManager(
+        new frameworkModule.RemoteWorkerAppFramework(signal, settings, input),
+      );
+    case 'command':
+      return withQwenPluginManager(
+        new frameworkModule.CommandAppFramework(signal, settings, input),
+      );
     default:
       throw new Error(`Unsupported framework entry: ${String(mode)}`);
   }
