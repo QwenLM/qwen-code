@@ -153,9 +153,14 @@ export class McpTransportPool {
   private readonly budgetHolders = new WeakMap<PoolEntry, object>();
   /**
    * Connection attempts and closes that are still running, including those
-   * of entries the pool has already given up. `drainAll` waits for them.
+   * of entries the pool has already given up, each with the entry it belongs
+   * to. `drainAll` waits for them and counts them by entry, so the same
+   * entry may be registered more than once.
    */
-  private readonly settling = new Set<Promise<unknown>>();
+  private readonly settling = new Map<
+    Promise<unknown>,
+    PoolEntry | undefined
+  >();
   /** What the attempt of a per-session entry ended with: its error, if any. */
   private readonly attempts = new WeakMap<PoolEntry, Promise<unknown>>();
   // Another attempt changes neither missing access nor a full budget.
@@ -697,7 +702,7 @@ export class McpTransportPool {
    *
    * Returns `DrainResult` with counts for shutdown logging. Wall-clock
    * bounded by `timeoutMs` (default 10s); entries that fail to close
-   * within budget are reported in `errors` and the pool nevertheless
+   * within budget are counted in `forced` and the pool nevertheless
    * clears its maps (caller is exiting the process).
    */
   async drainAll(opts?: {
@@ -716,109 +721,87 @@ export class McpTransportPool {
     this.reconnects.stop();
     const deadline = Date.now() + timeoutMs;
 
-    // Wait for in-flight spawn promises to settle BEFORE taking the
-    // entry snapshot, so a spawn that's about to call
-    // `this.entries.set(id, entry)` doesn't sneak past `entries.clear()`
-    // and leak. `Promise.allSettled` tolerates spawn rejection (the
-    // failed entry simply won't appear in `this.entries`).
-    //
-    // the
-    // `Promise.allSettled` wait was previously UNBOUNDED — a spawn
-    // with a large `discoveryTimeoutMs` override (or a stuck spawn
-    // running its own 30s default) would block daemon shutdown for
-    // the full discovery timeout BEFORE `drainAll`'s 8-10s budget
-    // even began, defeating the caller's shutdown deadline. Now the
-    // in-flight wait races against the SAME `timeoutMs` budget; if
-    // it doesn't settle, we proceed with whatever entries are
-    // already in `this.entries` (the rest will be force-closed via
-    // `clear()` below). Per-spawn timeouts bound individual
-    // spawns; the race here is the safety net for misconfigured
-    // overrides.
     // Nobody gets a connection any more: end every wait, which stops the
     // attempts nobody else waits for.
     for (const waits of [...this.sessionWaits.values()]) {
       for (const wait of [...waits]) wait.abort();
     }
-    if (this.settling.size > 0) {
-      const spawnWait = Promise.allSettled([...this.settling]);
-      let inflightTimer: ReturnType<typeof setTimeout> | undefined;
+
+    // Accounting is per entry object, not per id: an evicted entry can still
+    // be closing while another one lives under the same id.
+    const seen = new Set<PoolEntry>();
+    const closing = new Set<PoolEntry>();
+    const errors = new Map<PoolEntry, DrainResult['errors'][number]>();
+    const close = (entry: PoolEntry) => {
+      seen.add(entry);
+      if (closing.has(entry)) return;
+      closing.add(entry);
+      this.track(
+        entry
+          .forceShutdown(force ? 'manual' : 'drain_timer')
+          .catch((err: unknown) => {
+            errors.set(entry, {
+              entryIndex: entry.entryIndex,
+              serverName: entry.serverName,
+              error: redactMcpServerError(
+                entry.serverName,
+                String(err instanceof Error ? err.message : err),
+              ),
+            });
+          }),
+        entry,
+      );
+    };
+
+    // Close every known entry BEFORE waiting, so a hung background close or
+    // connection attempt cannot use up the budget of healthy entries. Each
+    // round looks again, which picks up what was published or started to
+    // close during the wait, so nothing slips past `entries.clear()` below.
+    // Every wait is bounded by the one deadline: neither a hung close nor a
+    // spawn with a large `discoveryTimeoutMs` can hold up daemon shutdown.
+    for (;;) {
+      for (const entry of [...this.entries.values()]) close(entry);
+      for (const entry of [...this.settling.values()]) {
+        if (!entry) continue;
+        // An attempt that is still connecting closes what it opened itself;
+        // a close already under way is joined, not started again.
+        if (entry.isTerminated()) close(entry);
+        else seen.add(entry);
+      }
+      if (this.settling.size === 0) break;
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        debugLogger.warn(
+          `drainAll: ${new Set(this.settling.values()).size} connection attempt(s) ` +
+            `or close(s) still running after ${timeoutMs}ms. Proceeding with drain.`,
+        );
+        break;
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
-        spawnWait.then(() => {
-          if (inflightTimer) clearTimeout(inflightTimer);
-        }),
+        Promise.all(this.settling.keys()),
         new Promise<void>((resolve) => {
-          inflightTimer = setTimeout(
-            () => {
-              debugLogger.warn(
-                `drainAll: ${this.settling.size} connection attempt(s) or ` +
-                  `close(s) still running after ${timeoutMs}ms. ` +
-                  `Proceeding with drain.`,
-              );
-              resolve();
-            },
-            Math.max(0, deadline - Date.now()),
-          );
-          inflightTimer.unref?.();
+          timer = setTimeout(resolve, remainingMs);
+          timer.unref?.();
         }),
       ]);
+      clearTimeout(timer);
     }
-    // Snapshot AFTER spawnInFlight settles (or timed out) so any
-    // entry that just got `entries.set` from a completing spawn is
-    // in the list.
-    const entries = [...this.entries.values()];
-    const drained: number[] = [];
-    const errors: Array<{
-      entryIndex: number;
-      serverName: string;
-      error: string;
-    }> = [];
-    const shutdownPromises = entries.map((entry) =>
-      entry
-        .forceShutdown(force ? 'manual' : 'drain_timer')
-        .then(() => drained.push(entry.entryIndex))
-        .catch((err: unknown) => {
-          errors.push({
-            entryIndex: entry.entryIndex,
-            serverName: entry.serverName,
-            error: redactMcpServerError(
-              entry.serverName,
-              String(err instanceof Error ? err.message : err),
-            ),
-          });
-        }),
-    );
-    // clear the timer
-    // when the shutdown promises win the race (otherwise it stays
-    // armed until natural fire — `unref` prevents process hang but
-    // the timer object leaks). Snapshot `drained` / `errors` lengths
-    // BEFORE returning so the caller doesn't receive a live
-    // reference to mutating arrays (background `shutdownPromises`
-    // can keep pushing if any settle after the timeout). The
-    // `forced` count is computed via subtraction at the snapshot
-    // moment and clamped to non-negative so a late settle pushing
-    // into `drained` after the snapshot can't make `forced` go
-    // negative.
-    let drainTimer: ReturnType<typeof setTimeout> | undefined;
-    const remaining = Math.max(0, deadline - Date.now());
-    await Promise.race([
-      Promise.all(shutdownPromises).then(() => {
-        if (drainTimer) clearTimeout(drainTimer);
-      }),
-      new Promise<void>((resolve) => {
-        drainTimer = setTimeout(() => resolve(), remaining);
-        drainTimer.unref?.();
-      }),
-    ]);
-    const drainedCount = drained.length;
-    const errorsCount = errors.length;
-    const forced = Math.max(0, entries.length - drainedCount - errorsCount);
-    const errorsCopy = [...errors];
+
+    // Each entry lands in exactly one bucket. Copied now: a close that
+    // settles after the deadline must not change what the caller received.
+    const pending = new Set(this.settling.values());
+    const forced = [...seen].filter(
+      (entry) => pending.has(entry) && !errors.has(entry),
+    ).length;
+    const drained = seen.size - forced - errors.size;
+    const errorsCopy = [...errors.values()];
     this.entries.clear();
     this.unpooledIds.clear();
     this.sessionLeases.clear();
     this.spawnInFlight.clear();
     return {
-      drained: drainedCount,
+      drained,
       forced,
       errors: errorsCopy,
     };
@@ -826,9 +809,9 @@ export class McpTransportPool {
 
   // ---------- internals ----------
 
-  private track(work: Promise<unknown>): void {
+  private track(work: Promise<unknown>, entry: PoolEntry | undefined): void {
     const tracked = work.catch(() => {});
-    this.settling.add(tracked);
+    this.settling.set(tracked, entry);
     void tracked.then(() => this.settling.delete(tracked));
   }
 
@@ -866,7 +849,7 @@ export class McpTransportPool {
   private closeIfIdle(entry: PoolEntry): void {
     if (entry.isTerminated() || entry.leaseCount > 0) return;
     if (this.unpooledIds.has(entry.id) || entry.catalogFailure) {
-      this.track(entry.forceShutdown('manual'));
+      this.track(entry.forceShutdown('manual'), entry);
       // Its slot is free from now on, not only once the disconnect is done.
       this.evictEntry(entry.id, entry);
     } else {
@@ -973,7 +956,7 @@ export class McpTransportPool {
     if (reclaimable.length < needed) return false;
     for (const entries of reclaimable) {
       for (const entry of entries) {
-        this.track(entry.forceShutdown('manual'));
+        this.track(entry.forceShutdown('manual'), entry);
         this.evictEntry(entry.id, entry);
       }
     }
@@ -1011,6 +994,8 @@ export class McpTransportPool {
   ): InFlightSpawn {
     const stop = new AbortController();
     const resourceReaders = new Set<() => boolean>();
+    // Set synchronously by `spawnEntry`, before its first await.
+    let created: PoolEntry | undefined;
     const spawn: InFlightSpawn = {
       waiters: 0,
       resourceReaders,
@@ -1027,6 +1012,9 @@ export class McpTransportPool {
         stop.signal,
         () => [...resourceReaders].some((needsConnection) => needsConnection()),
         (entry) => {
+          created = entry;
+        },
+        (entry) => {
           // The published entry owns the slot, even before waiters attach.
           spawn.entry = entry;
           this.entries.set(id, entry);
@@ -1039,7 +1027,7 @@ export class McpTransportPool {
     };
     // Every waiter may have left before the spawn fails; the pool still
     // waits for it to close what it opened.
-    this.track(spawn.promise);
+    this.track(spawn.promise, created);
     this.spawnInFlight.set(id, spawn);
     return spawn;
   }
@@ -1051,6 +1039,7 @@ export class McpTransportPool {
     holder: object | undefined,
     stop: AbortSignal,
     needsResourceConnection: () => boolean,
+    onCreated: (entry: PoolEntry) => void,
     publish: (entry: PoolEntry) => void,
     options?: { bundledGeneratedUi?: boolean },
   ): Promise<PoolEntry> {
@@ -1094,10 +1083,12 @@ export class McpTransportPool {
       onClosedForThisEntry,
       (name) => this.aggregateStatusByName(name),
       options?.bundledGeneratedUi === true,
+      (work) => this.track(work, entryRef.current),
     );
     entryRef.current = entry;
     if (holder) this.budgetHolders.set(entry, holder);
     this.connecting.add(entry);
+    onCreated(entry);
 
     let handshake: Promise<unknown> | undefined;
     try {
@@ -1254,6 +1245,7 @@ export class McpTransportPool {
       // connections of that name the pool has.
       (name) => this.aggregateStatusByName(name),
       options?.bundledGeneratedUi === true,
+      (work) => this.track(work, entryRef.current),
     );
     entryRef.current = entry;
     if (holder) this.budgetHolders.set(entry, holder);
@@ -1263,7 +1255,7 @@ export class McpTransportPool {
     let settled: (error?: unknown) => void = () => {};
     const attempt = new Promise<unknown>((resolve) => (settled = resolve));
     this.attempts.set(entry, attempt);
-    this.track(attempt);
+    this.track(attempt, entry);
 
     const wait = this.trackWait(sessionId, options?.signal);
     // Gone from the pool and the budget within the abort itself.
@@ -1460,7 +1452,8 @@ export interface McpPoolSnapshot {
 }
 
 /**
- * Result of `pool.drainAll`. `forced` counts entries that didn't
+ * Result of `pool.drainAll`. Counts every entry the pool still had work for,
+ * including evicted ones, once. `forced` counts entries that didn't
  * close within the wall-clock budget — operator should investigate
  * the corresponding stderr logs.
  */

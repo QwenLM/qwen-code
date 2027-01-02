@@ -39,11 +39,18 @@ export async function settle() {
  * that the pool still runs, however long a busy machine takes for them.
  */
 export async function settlePool(pool: McpTransportPool) {
-  const { settling } = pool as unknown as { settling: Set<Promise<unknown>> };
+  const { settling, entries, opts } = pool as unknown as {
+    settling: Map<Promise<unknown>, unknown>;
+    entries: Map<string, { currentState: string }>;
+    opts: { drainDelayMs: number };
+  };
+  const hasPendingZeroDrain = () =>
+    opts.drainDelayMs === 0 &&
+    [...entries.values()].some((entry) => entry.currentState === 'draining');
   do {
-    await Promise.all(settling);
+    await Promise.all(settling.keys());
     await settle();
-  } while (settling.size > 0);
+  } while (settling.size > 0 || hasPendingZeroDrain());
 }
 
 /**

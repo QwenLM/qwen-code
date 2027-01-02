@@ -209,6 +209,7 @@ export class PoolEntry {
   private maxIdleTimer?: NodeJS.Timeout;
   private firstIdleAt?: number;
   private restartInFlight?: Promise<void>;
+  private shutdownInFlight?: Promise<void>;
   /**
    * set
    * SYNCHRONOUSLY at the top of `doRestart` (before any side effects).
@@ -299,6 +300,7 @@ export class PoolEntry {
      * this false so workspace status does not mislabel them as bundled.
      */
     readonly bundledGeneratedUi: boolean = false,
+    private readonly onBackgroundWork?: (work: Promise<void>) => void,
   ) {
     // Capture rather than recompute from the caller-owned config object: a
     // later in-place mutation must not make an old transport appear current.
@@ -459,7 +461,7 @@ export class PoolEntry {
         // already dead via the McpClient.onerror that triggered us).
         // Errors inside the chain log at warn/error via
         // `sweepAndDisconnect`'s own catches.
-        void this.sweepAndDisconnect('silent_drop').then(
+        const sweep = this.sweepAndDisconnect('silent_drop').then(
           (result) => {
             // surface orphan-process
             // pressure to operators. Two failure shapes worth a
@@ -511,6 +513,8 @@ export class PoolEntry {
             this.updateGlobalStatus();
           },
         );
+        this.shutdownInFlight = sweep;
+        this.onBackgroundWork?.(sweep);
         // Synchronous best-effort: covers any aggregator-reader
         // racing between now and the sweep's tail. Mirrors
         // forceShutdown line 606. With the chained call above this
@@ -873,12 +877,14 @@ export class PoolEntry {
    * commit 3's `pid-descendants` integration in
    * `McpTransportPool.shutdownEntry`).
    *
-   * Idempotent: repeated calls no-op once state === `closed` or
-   * `failed`.
+   * Idempotent: a call made while shutdown is already in flight returns
+   * that same promise and resolves when teardown completes; a call after
+   * shutdown has completed resolves immediately.
    */
   async forceShutdown(
     reason: 'drain_timer' | 'max_idle' | 'manual',
   ): Promise<void> {
+    if (this.shutdownInFlight) return this.shutdownInFlight;
     if (this.state === 'closed' || this.state === 'failed') return;
     // flip state to
     // `'closed'` SYNCHRONOUSLY before any await. Pre-fix this
@@ -928,12 +934,17 @@ export class PoolEntry {
     // helper unifies the sweep+disconnect pattern across
     // `forceShutdown` AND `doRestart` (both pre- and failure-
     // paths) so future changes to either step happen in one place.
-    await this.sweepAndDisconnect(reason);
-    // state + localStatus already set synchronously above.
-    // Just propagate the now-stable status into
-    // the module-global map for cross-name aggregators.
-    this.updateGlobalStatus();
-    this.onClosed(this.id);
+    const shutdown = (async () => {
+      await this.sweepAndDisconnect(reason);
+      // state + localStatus already set synchronously above.
+      // Just propagate the now-stable status into
+      // the module-global map for cross-name aggregators.
+      this.updateGlobalStatus();
+      this.onClosed(this.id);
+    })();
+    this.shutdownInFlight = shutdown;
+    this.onBackgroundWork?.(shutdown);
+    return shutdown;
   }
 
   /**

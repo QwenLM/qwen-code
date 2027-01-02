@@ -1441,6 +1441,470 @@ describe('McpTransportPool', () => {
       expect(mocked.close).toHaveBeenCalledTimes(1);
       expect(pool.getSnapshot().byName['srv']).toBeUndefined();
     });
+
+    it('tracks drain_timer forceShutdown in pool settling and awaits it in drainAll', async () => {
+      let releaseClose!: () => void;
+      const closeGate = new Promise<void>((resolve) => {
+        releaseClose = resolve;
+      });
+      mockMcpSuccess();
+      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue({
+        close: vi.fn().mockImplementation(() => closeGate),
+      } as unknown as SdkClientStdioLib.StdioClientTransport);
+
+      const pool = mkPool({ drainDelayMs: 10 });
+      const conn = await acquire(
+        pool,
+        'srv',
+        new MCPServerConfig('node'),
+        's1',
+      );
+      conn.release();
+
+      await vi.advanceTimersByTimeAsync(10);
+      const { settling } = pool as unknown as {
+        settling: Map<Promise<unknown>, unknown>;
+      };
+      expect(settling.size).toBeGreaterThan(0);
+
+      let drainResolved = false;
+      const draining = pool.drainAll({ timeoutMs: 5000 }).then((res) => {
+        drainResolved = true;
+        return res;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(drainResolved).toBe(false);
+
+      releaseClose();
+      const result = await draining;
+      expect(drainResolved).toBe(true);
+      expect(result.drained).toBe(1);
+      expect(result.forced).toBe(0);
+      expect(result.errors).toEqual([]);
+      expect(settling.size).toBe(0);
+    });
+
+    it('tracks silent-drop teardown in pool settling and awaits it in drainAll', async () => {
+      let releaseClose!: () => void;
+      const closeGate = new Promise<void>((resolve) => {
+        releaseClose = resolve;
+      });
+      const mocked = mockMcpSuccess();
+      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue({
+        close: vi.fn().mockImplementation(() => closeGate),
+      } as unknown as SdkClientStdioLib.StdioClientTransport);
+
+      const pool = mkPool();
+      await acquire(pool, 'srv', new MCPServerConfig('node'), 's1');
+      sdkOnError(mocked, new Error('EPIPE'));
+
+      const { settling } = pool as unknown as {
+        settling: Map<Promise<unknown>, unknown>;
+      };
+      expect(settling.size).toBeGreaterThan(0);
+
+      let drainResolved = false;
+      const draining = pool.drainAll({ timeoutMs: 5000 }).then((res) => {
+        drainResolved = true;
+        return res;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(drainResolved).toBe(false);
+
+      releaseClose();
+      await draining;
+      expect(drainResolved).toBe(true);
+      expect(settling.size).toBe(0);
+    });
+
+    it('awaits a teardown that starts while drainAll is already waiting on an earlier one', async () => {
+      const gateA = deferred();
+      const gateB = deferred();
+      const mockA = mockMcpSuccess();
+      const mockB = mockMcpSuccess();
+      vi.mocked(ClientLib.Client)
+        .mockReturnValueOnce(mockA as unknown as ClientLib.Client)
+        .mockReturnValueOnce(mockB as unknown as ClientLib.Client);
+      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport')
+        .mockReturnValueOnce({
+          close: vi.fn().mockImplementation(() => gateA.promise),
+        } as unknown as SdkClientStdioLib.StdioClientTransport)
+        .mockReturnValueOnce({
+          close: vi.fn().mockImplementation(() => gateB.promise),
+        } as unknown as SdkClientStdioLib.StdioClientTransport);
+
+      const pool = mkPool();
+      await acquire(pool, 'srvA', argCfg('-a'), 's1');
+      await acquire(pool, 'srvB', argCfg('-b'), 's1');
+      const { settling } = pool as unknown as {
+        settling: Map<Promise<unknown>, unknown>;
+      };
+
+      // Hide B from the first round, which closes every entry it can see and
+      // would leave no teardown to start during the wait.
+      const idB = connectionIdOf('srvB', argCfg('-b'));
+      const entryB = entriesOf(pool).get(idB)!;
+      entriesOf(pool).delete(idB);
+
+      let drainResolved = false;
+      const draining = pool.drainAll({ timeoutMs: 5000 }).then((res) => {
+        drainResolved = true;
+        return res;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(drainResolved).toBe(false);
+
+      // B's teardown starts only now, while drainAll waits on A's.
+      expect(entryB.currentState).toBe('active');
+      expect([...settling.values()]).not.toContain(entryB);
+      sdkOnError(mockB, new Error('EPIPE B'));
+      expect(entryB.currentState).toBe('failed');
+      expect([...settling.values()]).toContain(entryB);
+
+      gateA.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect([...new Set(settling.values())]).toEqual([entryB]);
+      expect(drainResolved).toBe(false);
+
+      gateB.resolve();
+      expect(await draining).toEqual({ drained: 2, forced: 0, errors: [] });
+      expect(settling.size).toBe(0);
+    });
+
+    it('tracks silent-drop teardown on unpooled entries in pool settling and awaits it in drainAll', async () => {
+      const gate = deferred();
+      const mocked = mockMcpSuccess();
+      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue({
+        close: vi.fn().mockImplementation(() => gate.promise),
+      } as unknown as SdkClientStdioLib.StdioClientTransport);
+
+      const pool = mkPool({ pooledTransports: pooled() });
+      await acquire(pool, 'srv', new MCPServerConfig('node'), 's1');
+      sdkOnError(mocked, new Error('EPIPE unpooled'));
+
+      const { settling } = pool as unknown as {
+        settling: Map<Promise<unknown>, unknown>;
+      };
+      expect(settling.size).toBeGreaterThan(0);
+
+      let drainResolved = false;
+      const draining = pool.drainAll({ timeoutMs: 5000 }).then((res) => {
+        drainResolved = true;
+        return res;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(drainResolved).toBe(false);
+
+      gate.resolve();
+      await draining;
+      expect(drainResolved).toBe(true);
+      expect(settling.size).toBe(0);
+    });
+
+    it('coalesces concurrent forceShutdown calls onto the in-flight shutdown promise', async () => {
+      const gate = deferred();
+      const closeSpy = vi.fn().mockImplementation(() => gate.promise);
+      mockMcpSuccess();
+      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue({
+        close: closeSpy,
+      } as unknown as SdkClientStdioLib.StdioClientTransport);
+
+      const pool = mkPool();
+      const cfg = new MCPServerConfig('node');
+      await acquire(pool, 'srv', cfg, 's1');
+      const entry = entryOf(pool, cfg);
+
+      const first = entry.forceShutdown('manual');
+      let secondResolved = false;
+      const second = entry.forceShutdown('manual').then(() => {
+        secondResolved = true;
+      });
+
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      expect(secondResolved).toBe(false);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      gate.resolve();
+      await Promise.all([first, second]);
+      expect(secondResolved).toBe(true);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      // Post-completion calls resolve immediately without closing again.
+      await entry.forceShutdown('manual');
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('joins an in-flight silent-drop sweep when forceShutdown is called on the failed entry', async () => {
+      const gate = deferred();
+      const closeSpy = vi.fn().mockImplementation(() => gate.promise);
+      const mocked = mockMcpSuccess();
+      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue({
+        close: closeSpy,
+      } as unknown as SdkClientStdioLib.StdioClientTransport);
+
+      const pool = mkPool();
+      const cfg = new MCPServerConfig('node');
+      await acquire(pool, 'srv', cfg, 's1');
+      const entry = entryOf(pool, cfg);
+
+      sdkOnError(mocked, new Error('EPIPE silent drop'));
+
+      let shutdownResolved = false;
+      const shutdown = entry.forceShutdown('manual').then(() => {
+        shutdownResolved = true;
+      });
+
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      expect(shutdownResolved).toBe(false);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      gate.resolve();
+      await shutdown;
+      expect(shutdownResolved).toBe(true);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not let a hung settling close starve healthy entries during drainAll', async () => {
+      const hungClose = new Promise<void>(() => {});
+      let e2Closed = false;
+      const mockA = mockMcpSuccess();
+      const mockB = mockMcpSuccess();
+      vi.mocked(ClientLib.Client)
+        .mockReturnValueOnce(mockA as unknown as ClientLib.Client)
+        .mockReturnValueOnce(mockB as unknown as ClientLib.Client);
+      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport')
+        .mockReturnValueOnce({
+          close: vi.fn().mockImplementation(() => hungClose),
+        } as unknown as SdkClientStdioLib.StdioClientTransport)
+        .mockReturnValueOnce({
+          close: vi.fn().mockImplementation(async () => {
+            await Promise.resolve();
+            e2Closed = true;
+          }),
+        } as unknown as SdkClientStdioLib.StdioClientTransport);
+
+      const pool = mkPool({ drainDelayMs: 10 });
+      const connA = await acquire(pool, 'srvA', argCfg('-a'), 's1');
+      await acquire(pool, 'srvB', argCfg('-b'), 's1');
+
+      // E1 enters drain_timer shutdown and hangs in settling while E2 is live.
+      connA.release();
+      await vi.advanceTimersByTimeAsync(10);
+
+      const draining = pool.drainAll({ timeoutMs: 50 });
+      await vi.advanceTimersByTimeAsync(50);
+      const result = await draining;
+
+      expect(e2Closed).toBe(true);
+      expect(result.drained).toBe(1);
+      expect(result.forced).toBe(1);
+      expect(result.errors).toEqual([]);
+    });
+
+    it('breaks out of settling wait on timeout, reports forced count, and logs warning once', async () => {
+      const logger = createDebugLogger('MCP_TRANSPORT_POOL');
+      vi.mocked(logger.warn).mockClear();
+
+      const hungClose = new Promise<void>(() => {});
+      mockMcpSuccess();
+      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue({
+        close: vi.fn().mockImplementation(() => hungClose),
+      } as unknown as SdkClientStdioLib.StdioClientTransport);
+
+      const pool = mkPool();
+      await acquire(pool, 'srv', new MCPServerConfig('node'), 's1');
+
+      const draining = pool.drainAll({ timeoutMs: 50 });
+      await vi.advanceTimersByTimeAsync(50);
+      const result = await draining;
+
+      expect(result.drained).toBe(0);
+      expect(result.forced).toBe(1);
+      expect(result.errors).toEqual([]);
+
+      const stillRunningWarnings = vi
+        .mocked(logger.warn)
+        .mock.calls.filter(([msg]) =>
+          String(msg).includes('still running after'),
+        );
+      expect(stillRunningWarnings).toHaveLength(1);
+      expect(stillRunningWarnings[0][0]).toContain(
+        'connection attempt(s) or close(s)',
+      );
+    });
+
+    it('breaks immediately on zero timeoutMs without hanging or spinning', async () => {
+      const logger = createDebugLogger('MCP_TRANSPORT_POOL');
+      vi.mocked(logger.warn).mockClear();
+
+      const hungClose = new Promise<void>(() => {});
+      mockMcpSuccess();
+      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue({
+        close: vi.fn().mockImplementation(() => hungClose),
+      } as unknown as SdkClientStdioLib.StdioClientTransport);
+
+      const pool = mkPool();
+      await acquire(pool, 'srv', new MCPServerConfig('node'), 's1');
+
+      const result = await pool.drainAll({ timeoutMs: 0 });
+
+      expect(result.drained).toBe(0);
+      expect(result.forced).toBe(1);
+      expect(result.errors).toEqual([]);
+
+      const stillRunningWarnings = vi
+        .mocked(logger.warn)
+        .mock.calls.filter(([msg]) =>
+          String(msg).includes('still running after'),
+        );
+      expect(stillRunningWarnings).toHaveLength(1);
+      expect(stillRunningWarnings[0][0]).toContain(
+        'connection attempt(s) or close(s)',
+      );
+    });
+
+    describe('drainAll counts a teardown whose entry is already evicted', () => {
+      /** One pool whose first transport closes on `gate`, later ones at once. */
+      const gatedPool = (overrides: Partial<McpTransportPoolOptions> = {}) => {
+        const gate = deferred();
+        const mocked = mockMcpSuccess();
+        vi.spyOn(SdkClientStdioLib, 'StdioClientTransport')
+          .mockReturnValue({
+            close: vi.fn().mockResolvedValue(undefined),
+          } as unknown as SdkClientStdioLib.StdioClientTransport)
+          .mockReturnValueOnce({
+            close: vi.fn().mockImplementation(() => gate.promise),
+          } as unknown as SdkClientStdioLib.StdioClientTransport);
+        return { gate, mocked, pool: mkPool(overrides) };
+      };
+      const cfg = new MCPServerConfig('node');
+
+      /** Each way an entry leaves `entries` while its close still runs. */
+      const evictions = {
+        'silent drop': async () => {
+          const world = gatedPool();
+          await acquire(world.pool, 'srv', cfg, 's1');
+          sdkOnError(world.mocked, new Error('EPIPE'));
+          return { ...world, healthy: 0 };
+        },
+        'release of an unpooled entry': async () => {
+          const world = gatedPool({ pooledTransports: pooled() });
+          (await acquire(world.pool, 'srv', cfg, 's1')).release();
+          return { ...world, healthy: 0 };
+        },
+        'budget reclaim of an idle entry': async () => {
+          const world = gatedPool({ budget: enforceBudget(1) });
+          (await acquire(world.pool, 'srv', cfg, 's1')).release();
+          await acquire(world.pool, 'other', cfg, 's1');
+          return { ...world, healthy: 1 };
+        },
+        'respawn under the same id': async () => {
+          const world = gatedPool();
+          await acquire(world.pool, 'srv', cfg, 's1');
+          sdkOnError(world.mocked, new Error('EPIPE'));
+          await acquire(world.pool, 'srv', cfg, 's1');
+          return { ...world, healthy: 1 };
+        },
+      };
+
+      it.each(Object.entries(evictions))(
+        'as forced when it outlives the deadline: %s',
+        async (_name, evict) => {
+          const { pool, healthy } = await evict();
+          expect(entriesOf(pool).size).toBe(healthy);
+
+          const draining = pool.drainAll({ force: true, timeoutMs: 20 });
+          await vi.advanceTimersByTimeAsync(20);
+
+          expect(await draining).toEqual({
+            drained: healthy,
+            forced: 1,
+            errors: [],
+          });
+        },
+      );
+
+      it.each(Object.entries(evictions))(
+        'as drained, once, when it finishes in time: %s',
+        async (_name, evict) => {
+          const { pool, gate, healthy } = await evict();
+
+          const draining = pool.drainAll({ force: true, timeoutMs: 5000 });
+          gate.resolve();
+
+          expect(await draining).toEqual({
+            drained: healthy + 1,
+            forced: 0,
+            errors: [],
+          });
+        },
+      );
+    });
+
+    it('drainAll counts a connection attempt that outlives the deadline as forced', async () => {
+      const mocked = mockMcpSuccess();
+      mocked.connect.mockReturnValue(new Promise(() => {}));
+      const pool = mkPool();
+      const acquiring = acquire(
+        pool,
+        'srv',
+        new MCPServerConfig('node'),
+        's1',
+      ).catch(() => {});
+
+      const draining = pool.drainAll({ timeoutMs: 20 });
+      await vi.advanceTimersByTimeAsync(20);
+      await acquiring;
+
+      expect(await draining).toEqual({ drained: 0, forced: 1, errors: [] });
+    });
+
+    it('drainAll counts an unpooled connection attempt that outlives the deadline as forced', async () => {
+      const mocked = mockMcpSuccess();
+      mocked.connect.mockReturnValue(new Promise(() => {}));
+      const pool = mkPool({ pooledTransports: pooled() });
+      const acquiring = acquire(
+        pool,
+        'srv',
+        new MCPServerConfig('node'),
+        's1',
+      ).catch(() => {});
+      await vi.waitFor(() => expect(mocked.connect).toHaveBeenCalled());
+
+      const draining = pool.drainAll({ timeoutMs: 20 });
+      await vi.advanceTimersByTimeAsync(20);
+      await acquiring;
+
+      expect(await draining).toEqual({ drained: 0, forced: 1, errors: [] });
+    });
+
+    it('drainAll puts an entry whose shutdown rejects in errors only', async () => {
+      mockMcpSuccess();
+      const pool = mkPool();
+      const cfg = new MCPServerConfig('node');
+      await acquire(pool, 'srv', cfg, 's1');
+      await acquire(pool, 'other', cfg, 's1');
+      vi.spyOn(entryOf(pool, cfg), 'forceShutdown').mockRejectedValue(
+        new Error('close failed'),
+      );
+
+      const result = await pool.drainAll({ timeoutMs: 1000 });
+
+      expect(result).toEqual({
+        drained: 1,
+        forced: 0,
+        errors: [
+          expect.objectContaining({
+            serverName: 'srv',
+            error: expect.stringContaining('close failed'),
+          }),
+        ],
+      });
+    });
   });
 
   describe('workspace budget integration (F2 commit 6)', () => {
