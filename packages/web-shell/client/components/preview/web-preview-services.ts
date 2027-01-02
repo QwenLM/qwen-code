@@ -16,23 +16,25 @@ export interface PreviewSources {
   artifacts: readonly DaemonSessionArtifact[];
 }
 
-const startupLine =
-  /^\s*(?:[-➜*┃]\s*)?((?:[a-z][a-z0-9'’.-]*:?[ \t]+){0,3}[a-z][a-z0-9'’.-]*:?)[ \t]+(https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d{1,5}\/?)[ \t]*$/i;
+const loopbackUrl = /https?:\/\/[^\s<>"'`]+/gi;
+const loopbackRoot =
+  /^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d{1,5}\/?$/i;
+const httpMethodLine =
+  /\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE|CONNECT)\s+https?:\/\//i;
 const startupCue =
   /^(?:local|loopback|listen(?:ing)?|running|available|accepting|serving|start(?:ed|ing)?|ready)$/i;
 const failureCue =
-  /^(?:no|not|never|cannot|unable|fail(?:ed|ure)?|error|unavailable|stop(?:ped|ping)?|.*n['’]t)$/i;
+  /^(?:no|not|never|cannot|unable|fail(?:ed|ure)?|error|unavailable|stop(?:ped|ping)?|request(?:s|ed|ing)?|test(?:s|ed|ing)?|.*n['’]t)$/i;
 
-function startupAddress(line: string): string | undefined {
-  const match = startupLine.exec(line);
-  if (!match) return undefined;
-  const words = match[1]
-    .trim()
-    .split(/[ \t]+/)
-    .map((word) => word.replace(/:$/, ''));
-  if (words.some((word) => failureCue.test(word))) return undefined;
-  if (!words.some((word) => startupCue.test(word))) return undefined;
-  return match[2];
+function scanMonitorLine(line: string) {
+  if (httpMethodLine.test(line)) return [];
+  const words = line.toLowerCase().match(/[a-z]+(?:['’]t)?/g) ?? [];
+  if (words.some((word) => failureCue.test(word))) return [];
+  const ordered = words.some((word) => startupCue.test(word));
+  return (line.match(loopbackUrl) ?? [])
+    .map((raw) => raw.replace(/[.,;:!)\]}>'"`]+$/g, ''))
+    .filter((address) => loopbackRoot.test(address))
+    .map((address) => ({ address, ordered }));
 }
 
 export function webPreviewServices(
@@ -51,6 +53,7 @@ export function webPreviewServices(
     if (url.hostname === '0.0.0.0') url.hostname = 'localhost';
     if (!services.has(url.href)) services.set(url.href, { url, source });
   }
+  const monitorCandidates: Array<{ address: string; ordered: boolean }> = [];
   for (const task of tasks) {
     if (
       task.kind !== 'monitor' ||
@@ -60,10 +63,15 @@ export function webPreviewServices(
     )
       continue;
     for (const { line } of task.recentEvents ?? []) {
-      const address = startupAddress(line);
-      if (address) add(address, 'monitor');
-      if (services.size === 5) return [...services.values()];
+      monitorCandidates.push(...scanMonitorLine(line));
     }
+  }
+  monitorCandidates.sort(
+    (left, right) => Number(right.ordered) - Number(left.ordered),
+  );
+  for (const { address } of monitorCandidates) {
+    add(address, 'monitor');
+    if (services.size === 5) return [...services.values()];
   }
   for (const artifact of artifacts) {
     const url = publishedPreviewUrl(artifact);
