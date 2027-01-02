@@ -83,6 +83,7 @@ import {
 import {
   partitionScheduledTaskSessions,
   withScheduledTaskRoots,
+  type ScheduledTaskContinuationByRun,
 } from './scheduled-task-session-groups';
 import { partitionSessionsByColor } from './sessionColorGroups';
 import { groupSessionsByChannelType } from './channelSessionGroups';
@@ -1105,7 +1106,7 @@ export function WorkspaceSection({
     }: {
       runsAsRoots?: boolean;
       taskLabel?: string;
-      continuationByRun?: ReadonlyMap<string, number>;
+      continuationByRun?: ScheduledTaskContinuationByRun;
     } = {},
   ) =>
     buildSessionTreeSection(
@@ -1389,9 +1390,14 @@ export function WorkspaceSection({
   const groupedScheduledEntries =
     rendersSessionBody && groupedSessions
       ? groupedSessions.scheduledSections.map((section) => {
+          const { continuationByRun } = groupedScheduledTaskWaiting(
+            section.sessions,
+            t,
+          );
           const tree = buildSessionTreeRows(section.sessions, {
             runsAsRoots: true,
             taskLabel: section.label,
+            continuationByRun,
           });
           const preview = resolveGroupTreePreview(section.id, tree.rows);
           return {

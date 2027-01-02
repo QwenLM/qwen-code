@@ -1617,8 +1617,17 @@ button.livePendingSession:hover {
 
 /* The count stays in flow. Position its chevron against the row so both
    targets expand the tree without taking space from the title. */
+.sessionRow[data-has-tree-toggle='true'] {
+  container-type: inline-size;
+  container-name: session-row;
+}
+
 .compactTreeRow .sessionTreeToggle {
   position: static;
+}
+
+.compactTreeRow .sessionTreeToggle[data-child-status] {
+  padding-inline: 6px;
 }
 
 .compactTreeRow .sessionTreeToggle:not([data-child-status]) {
@@ -1627,6 +1636,31 @@ button.livePendingSession:hover {
   border-color: transparent;
   background: transparent;
   font-size: var(--web-shell-text-xs, 12px);
+}
+
+/* Keep the parent's own status icon visibly separate from the child count pill
+   in compact rows so a running parent next to idle children never reads as
+   "N children running". */
+.compactTreeRow[data-has-tree-toggle='true'] > .sessionStatusSlot:not(:empty) {
+  margin-inline-end: 6px;
+}
+
+.compactTreeRow[data-has-tree-toggle='true']:has(
+    > .sessionStatusSlot:not(:empty)
+  )
+  .sessionTreeToggle:not([data-child-status]) {
+  padding-inline: 6px;
+  border-color: color-mix(in srgb, var(--sidebar-foreground) 14%, transparent);
+  background: color-mix(in srgb, var(--sidebar-foreground) 6%, transparent);
+  font-size: var(--web-shell-text-2xs, 11px);
+}
+
+.compactTreeRow[data-has-tree-toggle='true']:has(
+    > .sessionStatusSlot:not(:empty)
+  )
+  .sessionTreeToggle:not([data-child-status]):hover {
+  border-color: color-mix(in srgb, var(--sidebar-foreground) 24%, transparent);
+  background: color-mix(in srgb, var(--sidebar-foreground) 11%, transparent);
 }
 
 .compactTreeRow .sessionTreeChevron {
@@ -1849,12 +1883,155 @@ button.livePendingSession:hover {
   animation: sidebarSpin 1.15s linear infinite;
 }
 
+.sessionTreeToggle[data-child-status-multi='true'] {
+  gap: 5px;
+  border-color: color-mix(in srgb, var(--sidebar-foreground) 18%, transparent);
+  background: var(--card, var(--background));
+  color: var(--muted-foreground);
+}
+
+.sessionTreeToggle[data-child-status-multi='true']:hover {
+  border-color: color-mix(in srgb, var(--sidebar-foreground) 30%, transparent);
+  background: var(--popover, var(--card, var(--background)));
+}
+
+.sessionTreeStatusSegment {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.sessionTreeStatusSegment[data-child-status-segment='running'] {
+  color: var(
+    --session-running-color,
+    var(--status-running-fg, var(--agent-blue-500))
+  );
+}
+
+.sessionTreeStatusSegment[data-child-status-segment='approval'] {
+  color: var(--session-approval-color);
+}
+
+.sessionTreeStatusSegment[data-child-status-segment='input'] {
+  color: var(--session-question-color);
+}
+
+.sessionTreeStatusSegment[data-child-status-segment='error'] {
+  color: var(--session-error-color, var(--destructive, #f85149));
+}
+
+.sessionTreeStatusSegment[data-child-status-segment='continuation'] {
+  color: var(--session-continuation-color, var(--muted-foreground));
+}
+
+.sessionTreeStatusSegment[data-child-status-segment='unread'] {
+  color: var(--session-running-color, var(--agent-blue-500));
+}
+
+.sessionTreeStatusSegment[data-child-status-segment='approval']
+  .sessionTreeCountBadgeDot,
+.sessionTreeStatusSegment[data-child-status-segment='input']
+  .sessionTreeCountBadgeDot {
+  width: 7px;
+  height: 7px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--card, var(--sidebar-background));
+  box-shadow: 0 0 0 1.25px currentColor;
+}
+
+.sessionTreeStatusSegment[data-child-status-segment='running']
+  .sessionTreeCountBadgeDot,
+.sessionTreeStatusSegment[data-child-status-segment='error']
+  .sessionTreeCountBadgeDot {
+  width: 11px;
+  height: 11px;
+  border-radius: 0;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sessionTreeStatusSegment[data-child-status-segment='running']
+  .sessionTreeCountBadgeDot
+  svg {
+  width: 11px;
+  height: 11px;
+  display: block;
+  stroke-width: 2.2;
+  animation: sidebarSpin 1.15s linear infinite;
+}
+
+.sessionTreeStatusSegment[data-child-status-segment='error']
+  .sessionTreeCountBadgeDot
+  svg {
+  width: 11px;
+  height: 11px;
+  display: block;
+  stroke-width: 2;
+}
+
+.sessionTreeStatusDivider {
+  width: 1px;
+  height: 10px;
+  margin-inline: 1px;
+  flex: 0 0 auto;
+  background: color-mix(in srgb, var(--sidebar-foreground) 18%, transparent);
+}
+
+.sessionTreeTotalCount {
+  font-variant-numeric: tabular-nums;
+}
+
+.sessionTreeStatusDivider + .sessionTreeTotalCount {
+  color: var(--muted-foreground);
+}
+
+@container session-row (max-width: 255px) {
+  .sessionTreeStatusSegment[data-child-status-rank='3'],
+  .sessionTreeStatusSegment[data-child-status-rank='4'] {
+    display: none;
+  }
+}
+
+@container session-row (max-width: 215px) {
+  .sessionTreeStatusSegment[data-child-status-rank='2'],
+  .sessionTreeStatusSegment[data-child-status-rank='3'],
+  .sessionTreeStatusSegment[data-child-status-rank='4'] {
+    display: none;
+  }
+}
+
+.sidebar.mobileOpen[data-narrow]
+  .sessionTreeStatusSegment[data-child-status-rank='3'],
+.sidebar.mobileOpen[data-narrow]
+  .sessionTreeStatusSegment[data-child-status-rank='4'] {
+  display: none;
+}
+
+.sidebar[data-ultra-narrow]
+  .sessionTreeStatusSegment[data-child-status-rank='2'],
+.sidebar[data-ultra-narrow]
+  .sessionTreeStatusSegment[data-child-status-rank='3'],
+.sidebar[data-ultra-narrow]
+  .sessionTreeStatusSegment[data-child-status-rank='4'] {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .sessionTreeToggle[data-child-status='running'] .sessionTreeCountBadgeDot {
     animation: none;
   }
 
   .sessionTreeToggle[data-child-status='running']
+    .sessionTreeCountBadgeDot
+    svg {
+    animation: none;
+  }
+
+  .sessionTreeStatusSegment[data-child-status-segment='running']
     .sessionTreeCountBadgeDot
     svg {
     animation: none;
@@ -2024,6 +2201,127 @@ button.livePendingSession:hover {
 .sessionDetailsRowIssue,
 .sessionDetailsRowIssue .sessionDetailsRowValue {
   color: var(--warning-color, #d29922);
+}
+
+.sessionDetailsChildrenGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sessionDetailsChildStatuses {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  padding-inline-start: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sessionDetailsChildStatusRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 18px;
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.4;
+}
+
+.sessionDetailsChildStatusIcon {
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sessionDetailsChildStatusIcon svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+  stroke-width: 1.9;
+}
+
+.sessionDetailsChildStatusIcon[data-child-status-tone='running'] {
+  color: var(
+    --session-running-color,
+    var(--status-running-fg, var(--agent-blue-500))
+  );
+}
+
+.sessionDetailsChildStatusIcon[data-child-status-tone='running'] svg {
+  animation: sidebarSpin 1.15s linear infinite;
+}
+
+.sessionDetailsChildStatusIcon[data-child-status-tone='approval'] {
+  color: var(--session-approval-color);
+}
+
+.sessionDetailsChildStatusIcon[data-child-status-tone='input'] {
+  color: var(--session-question-color);
+}
+
+.sessionDetailsChildStatusIcon[data-child-status-tone='continuation'] {
+  color: var(--session-continuation-color, var(--muted-foreground));
+}
+
+.sessionDetailsChildStatusIcon[data-child-status-tone='error'] {
+  color: var(--session-error-color, var(--destructive, #f85149));
+}
+
+.sessionDetailsChildStatusIcon[data-child-status-tone='unread'] {
+  color: var(--session-running-color, var(--agent-blue-500));
+}
+
+.sessionDetailsChildStatusIcon[data-child-status-tone='idle'] {
+  color: var(--muted-foreground);
+}
+
+.sessionDetailsChildDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.sessionDetailsChildDotIdle {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  border: 1.5px solid currentColor;
+}
+
+.sessionDetailsChildStatusLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--popover-foreground, var(--foreground));
+}
+
+.sessionDetailsChildStatusCount {
+  margin-inline-start: auto;
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  color: var(--popover-foreground, var(--foreground));
+}
+
+.sessionDetailsChildStatusRow[data-web-shell-child-status-row='idle']
+  .sessionDetailsChildStatusLabel,
+.sessionDetailsChildStatusRow[data-web-shell-child-status-row='idle']
+  .sessionDetailsChildStatusCount {
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sessionDetailsChildStatusIcon[data-child-status-tone='running'] svg {
+    animation: none;
+  }
 }
 
 /* Session counts inside the workspace details popover — the same dot-count
@@ -4788,6 +5086,10 @@ button.livePendingSession:hover {
   container: compact-pr-row / inline-size;
   flex-wrap: wrap;
   --compact-pr-title-min: 48px;
+}
+
+.sessionRow[data-has-tree-toggle='true']:has(> .compactPrMarkers) {
+  container-name: compact-pr-row session-row;
 }
 
 .sessionRow:has(> .compactPrMarkers) > .sessionText {

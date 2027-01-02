@@ -23,9 +23,8 @@ import {
 import {
   ChevronDownIcon,
   ChevronRightIcon,
-  ShieldQuestionIcon,
-  MessageCircleQuestionIcon,
   TargetIcon,
+  TriangleAlertIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { getShadowAwareActiveElement } from '../../utils/dom';
@@ -43,6 +42,7 @@ import {
   findSessionTreeRootIndex,
   sliceSessionTreeRows,
   type SessionTreeChildStatus,
+  type SessionTreeChildStatusCounts,
   type SessionTreeRenderOptions,
   type SessionTreeRow,
 } from './sessionTree';
@@ -151,6 +151,167 @@ export interface SessionTreeToggleButtonProps {
   dotClassName: string;
 }
 
+type ToggleStatusSegmentKind = Exclude<SessionTreeChildStatus, null>;
+
+interface ToggleStatusSegment {
+  kind: ToggleStatusSegmentKind;
+  count?: number;
+  urgency: number;
+  rank: number;
+}
+
+const TOGGLE_SEGMENT_URGENCY: Record<ToggleStatusSegmentKind, number> = {
+  approval: 0,
+  input: 1,
+  continuation: 2,
+  error: 3,
+  running: 4,
+  unread: 5,
+};
+
+function validToggleChildCounts(
+  tree: SessionTreeRenderOptions,
+): SessionTreeChildStatusCounts | undefined {
+  const counts = tree.childStatusCounts;
+  return counts && counts.total === tree.childCount ? counts : undefined;
+}
+
+function buildToggleSegments(
+  tree: SessionTreeRenderOptions,
+): ToggleStatusSegment[] {
+  const counts = validToggleChildCounts(tree);
+  const raw: Array<Omit<ToggleStatusSegment, 'rank'>> = [];
+
+  if (counts) {
+    if (counts.running > 0) {
+      raw.push({
+        kind: 'running',
+        count: counts.running,
+        urgency: TOGGLE_SEGMENT_URGENCY.running,
+      });
+    }
+    const attention = counts.approval + counts.input;
+    if (attention > 0) {
+      const attentionKind = counts.approval > 0 ? 'approval' : 'input';
+      raw.push({
+        kind: attentionKind,
+        count: attention,
+        urgency: TOGGLE_SEGMENT_URGENCY[attentionKind],
+      });
+    }
+    if (counts.error > 0) {
+      raw.push({
+        kind: 'error',
+        count: counts.error,
+        urgency: TOGGLE_SEGMENT_URGENCY.error,
+      });
+    }
+    if (counts.continuation > 0) {
+      raw.push({
+        kind: 'continuation',
+        count: counts.continuation,
+        urgency: TOGGLE_SEGMENT_URGENCY.continuation,
+      });
+    }
+    if (raw.length === 0 && counts.unread > 0) {
+      raw.push({
+        kind: 'unread',
+        count: counts.unread,
+        urgency: TOGGLE_SEGMENT_URGENCY.unread,
+      });
+    }
+  } else if (tree.childStatus) {
+    raw.push({
+      kind: tree.childStatus,
+      count:
+        tree.childCount > 1 && tree.childStatusCount
+          ? tree.childStatusCount
+          : undefined,
+      urgency: TOGGLE_SEGMENT_URGENCY[tree.childStatus],
+    });
+  }
+
+  const rankByKind = new Map<ToggleStatusSegmentKind, number>();
+  [...raw]
+    .sort((a, b) => a.urgency - b.urgency)
+    .forEach((segment, index) => {
+      rankByKind.set(segment.kind, index + 1);
+    });
+
+  return raw.map((segment) => ({
+    ...segment,
+    rank: rankByKind.get(segment.kind) ?? 1,
+  }));
+}
+
+function buildToggleAccessibleLabel(
+  tree: SessionTreeRenderOptions,
+  counts: SessionTreeChildStatusCounts | undefined,
+  t: Translate,
+): string {
+  const countLabel = t('sidebar.subSessions', { count: tree.childCount });
+  if (counts) {
+    const entries: Array<{ label: string; count: number }> = [];
+    const ordered: ReadonlyArray<
+      readonly [Exclude<SessionTreeChildStatus, null>, number]
+    > = [
+      ['running', counts.running],
+      ['approval', counts.approval],
+      ['input', counts.input],
+      ['continuation', counts.continuation],
+      ['error', counts.error],
+      ['unread', counts.unread],
+    ];
+    for (const [status, count] of ordered) {
+      if (count <= 0) continue;
+      const label = sessionTreeChildStatusLabel(status, t);
+      if (label) entries.push({ label, count });
+    }
+    if (entries.length === 0) {
+      return tree.completedChildGoals !== undefined
+        ? `${countLabel} · ${t('sidebar.goals')} · ${t('goal.status.complete')}: ${tree.completedChildGoals}`
+        : countLabel;
+    }
+    if (
+      tree.childCount === 1 &&
+      entries.length === 1 &&
+      entries[0]!.count === 1
+    ) {
+      return `${countLabel} · ${entries[0]!.label}`;
+    }
+    return `${countLabel} · ${entries
+      .map((entry) => `${entry.label}: ${entry.count}`)
+      .join(' · ')}`;
+  }
+  const statusText = sessionTreeChildStatusLabel(tree.childStatus, t);
+  const statusCount =
+    tree.childStatus && tree.childCount > 1 ? tree.childStatusCount : undefined;
+  return statusText
+    ? `${countLabel} · ${statusText}${statusCount ? `: ${statusCount}` : ''}`
+    : tree.completedChildGoals !== undefined
+      ? `${countLabel} · ${t('sidebar.goals')} · ${t('goal.status.complete')}: ${tree.completedChildGoals}`
+      : countLabel;
+}
+
+function renderToggleSegmentIndicator(
+  kind: ToggleStatusSegmentKind,
+  dotClassName: string,
+  t: Translate,
+) {
+  if (kind === 'continuation') {
+    return <span>{t('sidebar.continuationNeededShort')}</span>;
+  }
+  return (
+    <span className={dotClassName}>
+      {kind === 'running' ? (
+        <RunningRingIcon />
+      ) : kind === 'error' ? (
+        <TriangleAlertIcon aria-hidden="true" />
+      ) : null}
+    </span>
+  );
+}
+
 /**
  * The chevron and count share one keyboard stop even when the chevron
  * occupies the leading gutter in compact rows.
@@ -162,23 +323,30 @@ export function SessionTreeToggleButton({
 }: SessionTreeToggleButtonProps) {
   const { t } = useI18n();
   if (!tree || tree.childCount <= 0) return null;
-  const collapsedStatus = !tree.expanded ? tree.childStatus : null;
-  const statusCount =
-    collapsedStatus && tree.childCount > 1 ? tree.childStatusCount : undefined;
-  const statusText = sessionTreeChildStatusLabel(collapsedStatus, t);
-  const countLabel = t('sidebar.subSessions', { count: tree.childCount });
-  const completed = tree.completedChildGoals;
-  const accessibleLabel = statusText
-    ? `${countLabel} · ${statusText}${statusCount ? `: ${statusCount}` : ''}`
-    : completed !== undefined
-      ? `${countLabel} · ${t('sidebar.goals')} · ${t('goal.status.complete')}: ${completed}`
-      : countLabel;
+  const validCounts = validToggleChildCounts(tree);
+  const segments = buildToggleSegments(tree);
+  const primarySegment = segments.find((segment) => segment.rank === 1);
+  const rollupStatus = validCounts
+    ? (primarySegment?.kind ?? null)
+    : tree.childStatus;
+  const completed = !rollupStatus ? tree.completedChildGoals : undefined;
+  const accessibleLabel = buildToggleAccessibleLabel(tree, validCounts, t);
+  const showMultiChildCounts =
+    tree.childCount > 1 && segments.some((segment) => segment.count != null);
+  const singleIndicatorSegment =
+    !showMultiChildCounts && segments.length > 0
+      ? (primarySegment ?? segments[0])
+      : undefined;
+
   return (
     <button
       type="button"
       className={className}
       data-web-shell-session-tree-count=""
-      data-child-status={collapsedStatus ?? undefined}
+      data-child-status={rollupStatus ?? undefined}
+      data-child-status-multi={
+        showMultiChildCounts && segments.length > 1 ? 'true' : undefined
+      }
       aria-expanded={tree.expanded}
       aria-label={accessibleLabel}
       title={accessibleLabel}
@@ -196,22 +364,58 @@ export function SessionTreeToggleButton({
         }
       }}
     >
-      {collapsedStatus === 'continuation' && (
-        <span aria-hidden="true">{t('sidebar.continuationNeededShort')}</span>
+      {singleIndicatorSegment && (
+        <>
+          <span
+            className={styles.sessionTreeStatusSegment}
+            data-child-status-segment={singleIndicatorSegment.kind}
+            data-child-status-rank={singleIndicatorSegment.rank}
+            aria-hidden="true"
+          >
+            {renderToggleSegmentIndicator(
+              singleIndicatorSegment.kind,
+              dotClassName,
+              t,
+            )}
+          </span>
+          {singleIndicatorSegment.kind === 'continuation' ? ' ' : null}
+        </>
       )}
-      {collapsedStatus === 'approval' ? (
-        <ShieldQuestionIcon size={12} aria-hidden="true" />
-      ) : collapsedStatus === 'input' ? (
-        <MessageCircleQuestionIcon size={12} aria-hidden="true" />
-      ) : collapsedStatus && collapsedStatus !== 'continuation' ? (
-        <span className={dotClassName} aria-hidden="true">
-          {collapsedStatus === 'running' ? <RunningRingIcon /> : null}
-        </span>
-      ) : completed !== undefined ? (
+      {!rollupStatus && completed !== undefined && (
         <TargetIcon size={12} aria-hidden="true" />
-      ) : null}
-      <span aria-hidden="true" dir="ltr">
-        {statusCount ? `${statusCount}·` : ''}
+      )}
+      {showMultiChildCounts && (
+        <>
+          {segments.map((segment, index) => (
+            <Fragment key={segment.kind}>
+              {index > 0 ? ' ' : null}
+              <span
+                className={styles.sessionTreeStatusSegment}
+                data-child-status-segment={segment.kind}
+                data-child-status-rank={segment.rank}
+                data-child-status-count={segment.count}
+                aria-hidden="true"
+                dir={segment.kind === 'continuation' ? undefined : 'ltr'}
+              >
+                {renderToggleSegmentIndicator(segment.kind, dotClassName, t)}
+                {segment.kind === 'continuation' ? ' ' : null}
+                <span dir="ltr">{segment.count}</span>
+              </span>
+            </Fragment>
+          ))}
+          <span
+            className={styles.sessionTreeStatusDivider}
+            data-web-shell-session-tree-divider=""
+            aria-hidden="true"
+          />{' '}
+        </>
+      )}
+      <span
+        className={styles.sessionTreeTotalCount}
+        data-child-total={tree.childCount}
+        aria-hidden="true"
+        dir="ltr"
+      >
         {completed !== undefined ? `${completed}/` : ''}
         {tree.childCount}
       </span>

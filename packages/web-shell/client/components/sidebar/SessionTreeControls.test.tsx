@@ -966,7 +966,7 @@ describe('useHeaderParentSession memo stability, invalidation, and error handlin
   });
 });
 
-describe('SessionTreeToggleButton collapsed status indicator', () => {
+describe('SessionTreeToggleButton status indicators', () => {
   it('updates known progress without treating idle or missing goals as completion', () => {
     const goal = {
       status: 'complete',
@@ -1031,10 +1031,10 @@ describe('SessionTreeToggleButton collapsed status indicator', () => {
     expect(toggle.dataset.childStatus).toBe('running');
     update({ hasActivePrompt: true, pendingInteractionCount: 2 });
     expect(toggle.dataset.childStatus).toBe('input');
-    expect(toggle.textContent).toBe('1·2');
+    expect(toggle.textContent).toBe('1 2');
     update({ hasActivePrompt: true, goal });
     expect(toggle.dataset.childStatus).toBe('running');
-    expect(toggle.textContent).toBe('1·2');
+    expect(toggle.textContent).toBe('1 2');
     update({ goal: { ...goal, status: 'paused' } });
     expect(toggle.textContent).toBe('1/2');
     expect(toggle.getAttribute('aria-label')).toBe(
@@ -1045,7 +1045,7 @@ describe('SessionTreeToggleButton collapsed status indicator', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
   });
 
-  it('renders a running ring for collapsed running children and a plain dot for other statuses', () => {
+  it('renders distinct svg indicators for running and error children and a dot for unread/attention statuses', () => {
     mount(
       <>
         <SessionTreeToggleButton
@@ -1072,6 +1072,18 @@ describe('SessionTreeToggleButton collapsed status indicator', () => {
           className="toggle"
           dotClassName="dot"
         />
+        <SessionTreeToggleButton
+          tree={{
+            depth: 0,
+            isLastChild: false,
+            childCount: 1,
+            expanded: false,
+            childStatus: 'approval',
+            onToggle: () => {},
+          }}
+          className="toggle"
+          dotClassName="dot"
+        />
       </>,
     );
 
@@ -1084,7 +1096,12 @@ describe('SessionTreeToggleButton collapsed status indicator', () => {
     const errorDot = container!.querySelector(
       '[data-child-status="error"] .dot',
     );
-    expect(errorDot).not.toBeNull();
-    expect(errorDot?.querySelector('svg')).toBeNull();
+    expect(errorDot?.querySelector('svg')).not.toBeNull();
+
+    const approvalDot = container!.querySelector(
+      '[data-child-status="approval"] .dot',
+    );
+    expect(approvalDot).not.toBeNull();
+    expect(approvalDot?.querySelector('svg')).toBeNull();
   });
 });

@@ -475,6 +475,7 @@ function FanoutSessionRow({
         .join(' ')}
       data-session-tree-depth={tree?.depth}
       data-session-tree-last-child={tree?.isLastChild ? 'true' : undefined}
+      data-has-tree-toggle={tree?.childCount ? 'true' : undefined}
       role="button"
       tabIndex={0}
       title={title}
