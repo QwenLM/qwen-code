@@ -779,6 +779,10 @@ public class SessionImportService {
             throw new ManagedAgentException(409, "unsupported_feature",
                     "Initial model selection is unavailable.");
         }
+        if (!settings.getHarness().isWorkspaceFilesEnabled()) {
+            throw new ManagedAgentException(400, "unsupported_model",
+                    "Model selection requires Workspace files.");
+        }
         String trimmed = requestedModelId.trim();
         List<WebShellModelOption> options = policyStore.modelOptions(
                 tenantId, actorId, harness.supportsHostModelCatalog(), harness.supportsModelReasoning());
@@ -876,12 +880,13 @@ public class SessionImportService {
             } catch (RuntimeException ignored) {
                 // Fall through and report the original completion failure.
             }
-            if (error.getReason() == ToolPublicationStorageException.Reason.ACCESS_DENIED) {
-                throw new ManagedAgentException(503, "import_storage_unavailable",
-                        "Object storage denied completing the Session import upload.", error);
+            if (error.getReason() == ToolPublicationStorageException.Reason.NOT_FOUND
+                    || error.getReason() == ToolPublicationStorageException.Reason.INVALID_REQUEST) {
+                throw new ManagedAgentException(400, "import_upload_incomplete",
+                        "Uploaded multipart chunks could not be assembled.", error);
             }
-            throw new ManagedAgentException(400, "import_upload_incomplete",
-                    "Uploaded multipart chunks could not be assembled.", error);
+            throw new ManagedAgentException(503, "import_storage_unavailable",
+                    "Object storage could not complete the Session import upload.", error);
         } catch (IllegalArgumentException error) {
             throw new ManagedAgentException(400, "invalid_upload_parts", error.getMessage(), error);
         }
@@ -893,12 +898,12 @@ public class SessionImportService {
         try {
             actualBytes = objects.objectSize(stagingKey);
         } catch (ToolPublicationStorageException error) {
-            if (error.getReason() == ToolPublicationStorageException.Reason.ACCESS_DENIED) {
-                throw new ManagedAgentException(503, "import_storage_unavailable",
-                        "Object storage denied reading staged Session import metadata.", error);
+            if (error.getReason() == ToolPublicationStorageException.Reason.NOT_FOUND) {
+                throw new ManagedAgentException(400, "import_source_not_uploaded",
+                        "Staged Session import object was not found in object storage.", error);
             }
-            throw new ManagedAgentException(400, "import_source_not_uploaded",
-                    "Staged Session import object was not found in object storage.", error);
+            throw new ManagedAgentException(503, "import_storage_unavailable",
+                    "Object storage could not read staged Session import metadata.", error);
         } catch (NoSuchElementException error) {
             throw new ManagedAgentException(400, "import_source_not_uploaded",
                     "Staged Session import object was not found in object storage.", error);
@@ -970,7 +975,9 @@ public class SessionImportService {
 
         JsonNode report = result.path("report").isObject() ? result.path("report") : null;
         String failureMessage = textOrNull(result, "failureMessage");
-        JsonNode diagnostics = result.path("diagnostics").isArray() ? result.path("diagnostics") : null;
+        JsonNode diagnostics = result.path("diagnostics").isArray()
+                ? result.path("diagnostics")
+                : (report != null && report.path("diagnostics").isArray() ? report.path("diagnostics") : null);
         return new ImportView(
                 record.importId(),
                 record.state().toLowerCase(Locale.ROOT),

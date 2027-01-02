@@ -304,12 +304,38 @@ class SessionImportCoordinatorMySqlIT {
         assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
                 String.class, TENANT, sessionId)).isEqualTo("IMPORTING");
 
-        // 4) Live gen-2 completes cleanly and cleans staging.
+        // 4) Live gen-2 completes cleanly with report.diagnostics surfaced and cleans staging.
+        JsonNode reportWithDiag = JSON.readTree(
+                "{\"hotBoundaryKind\":\"full_history\",\"diagnostics\":[{\"code\":\"skipped_malformed_line\",\"count\":1}]}");
         coordinator.complete(TENANT, importId, gen2, WORKSPACE, gen2Token,
-                new CompleteCommand(sha256, payload.length, "Recovered Gen2", "auto", 0, 0, "empty",
-                        0L, null, JSON.createObjectNode()));
-        assertThat(service.get(TENANT, ACTOR, importId).state()).isEqualTo("succeeded");
+                new CompleteCommand(sha256, payload.length, "Recovered Gen2", "auto", 0, 0, "full_history",
+                        0L, null, reportWithDiag));
+        var completedView = service.get(TENANT, ACTOR, importId);
+        assertThat(completedView.state()).isEqualTo("succeeded");
+        assertThat(completedView.diagnostics()).hasSize(1);
+        assertThat(completedView.diagnostics().get(0).path("code").asText()).isEqualTo("skipped_malformed_line");
         assertThat(objects.blobs).doesNotContainKey(stagingKey);
+
+        // 5) Undelivered dispatch restores attempt_count on MySQL while keeping claim_generation monotonic.
+        var undelivInit = service.initiate(TENANT, ACTOR, "mysql-idem-undeliv-1", new InitiateRequest(
+                "qwen-code", "1", "MySQL Undelivered", null, null, null,
+                SessionImportService.SOURCE_FORMAT_V1, payload.length, sha256, null));
+        String undelivId = undelivInit.view().importId();
+        String undelivKey = JSON.readTree(importStore.findById(TENANT, undelivId).orElseThrow().requestJson())
+                .path("stagingKey").asText();
+        objects.putIfAbsent(undelivKey, payload);
+        service.start(TENANT, ACTOR, undelivId, new StartRequest(List.of(), sha256));
+        var firstClaim = coordinator.claimForPoll("pod-1", "boot-1", 1);
+        assertThat(firstClaim).hasSize(1);
+        coordinator.onUndelivered("pod-1", "boot-1", firstClaim);
+        var released = importStore.findById(TENANT, undelivId).orElseThrow();
+        assertThat(released.state()).isEqualTo("PENDING");
+        assertThat(released.attemptCount()).isZero();
+        assertThat(released.claimGeneration()).isEqualTo(1L);
+        var secondClaim = coordinator.claimForPoll("pod-2", "boot-2", 1);
+        assertThat(secondClaim).hasSize(1);
+        assertThat(secondClaim.getFirst().requestId()).isEqualTo("impdisp_" + undelivId + "_2");
+        assertThat(importStore.findById(TENANT, undelivId).orElseThrow().attemptCount()).isEqualTo(1);
     }
 
     private static <T> ObjectProvider<T> providerOf(T instance) {

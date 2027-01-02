@@ -126,7 +126,7 @@ export function formatCompactCompressionTokens(
   return `${prefix}${count}`;
 }
 
-function resolveModelLabelFromCatalog(
+export function resolveModelLabelFromCatalog(
   models: readonly ModelCatalogLabelEntry[],
   modelId: string | undefined,
 ): string | undefined {

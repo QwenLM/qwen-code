@@ -51,6 +51,9 @@ public final class AliyunToolPublicationObjectStore implements ToolPublicationOb
             "ConnectionTimeout", "SocketTimeout", "ConnectionRefused",
             "UnknownHost", "SocketException", "SslException");
     private static final Set<String> TRANSIENT_SERVICE_ERRORS = Set.of("InternalError", "ServiceUnavailable");
+    private static final Set<String> NOT_FOUND_SERVICE_ERRORS = Set.of("NoSuchKey", "NoSuchUpload");
+    private static final Set<String> INVALID_REQUEST_SERVICE_ERRORS = Set.of(
+            "InvalidPart", "InvalidPartOrder", "EntityTooSmall");
     private final OSS client;
     private final String bucket;
 
@@ -374,10 +377,17 @@ public final class AliyunToolPublicationObjectStore implements ToolPublicationOb
     }
 
     private static ToolPublicationStorageException storageFailure(RuntimeException error) {
-        var reason = error instanceof OSSException service
-                && ("AccessDenied".equals(service.getErrorCode())
-                        || "AccessForbidden".equals(service.getErrorCode()))
-                ? ToolPublicationStorageException.Reason.ACCESS_DENIED : ToolPublicationStorageException.Reason.FAILURE;
+        var reason = ToolPublicationStorageException.Reason.FAILURE;
+        if (error instanceof OSSException service) {
+            String code = service.getErrorCode();
+            if ("AccessDenied".equals(code) || "AccessForbidden".equals(code)) {
+                reason = ToolPublicationStorageException.Reason.ACCESS_DENIED;
+            } else if (code != null && NOT_FOUND_SERVICE_ERRORS.contains(code)) {
+                reason = ToolPublicationStorageException.Reason.NOT_FOUND;
+            } else if (code != null && INVALID_REQUEST_SERVICE_ERRORS.contains(code)) {
+                reason = ToolPublicationStorageException.Reason.INVALID_REQUEST;
+            }
+        }
         return new ToolPublicationStorageException(reason, error);
     }
 }
