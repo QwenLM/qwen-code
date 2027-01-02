@@ -27826,80 +27826,85 @@ export function App({
     () => createWorkspaceConflictPreflightFetcher(workspaceClientRef),
     [],
   );
-  const { leadingTail, intents, prBar, prDetails, hasStatusActions } =
-    useStatusTail({
-      language: selectedLanguage,
-      prHost: {
-        workspaces,
-        workspace,
-        lockedWorkspaceCwd,
-        lockedWorkspaceCapability,
-        requireTrustedWorkspace: true,
-        standalone: sessionIsStandalone,
-        openPrLink: prPanelIntegration.openPrLink,
-        fillTracker: prFill.tracker,
-        expandCollapsed: effectiveComposerCollapsed,
-        refreshWorkspace: sessionCatalogController.refreshWorkspace,
-        onRefreshed: refreshCurrentSessionStatus,
-        canSaveTemplate: !managedMode && projectFeaturesAvailable,
-        setWorkspaceSetting,
-        reloadSettings: reloadTargetedWorkspaceSettings,
-      },
-      prOptions:
-        sessionIsStandalone || hasQueuedPrompts
-          ? undefined
-          : {
-              watch: autofixPrContextValue,
-              preparing:
-                isPreparingPrompt && connected && !sessionHasActivePrompt,
-              fill: fillFollowup,
-              submit: createPrSubmit(lastSubmitDeferredRef, editorRef),
-              submitBlocked: composerSubmitBlocked,
-              clear: clearFollowup,
-              preflightConflict: conflictPreflightFetcher,
-              precompress: buildPrSuggestionPrecompressInput({
-                clientRef: workspaceClientRef,
-                sessionId: connection.sessionId,
-                workspaceCwd: activeWorkspaceCwd,
-                sessionIdle: !sessionHasActivePrompt,
-                tokenCount: connection.tokenCount,
-                contextWindow: connection.contextWindow,
-                modelSwitchedSinceLastTurn: hasModelSwitchSinceLastTurn(
-                  store.getSnapshot().blocks,
-                ),
-                settings:
-                  mainVoiceTarget?.route === 'legacy-primary' &&
-                  !workspaceSettingsState.error
-                    ? workspaceSettingsState.status
-                    : qualifiedWorkspaceSettings,
-              }),
-            },
-      leading: sessionAgentTail,
-      blocked: tailDisabled || !connected || sessionHasActivePrompt,
-      idle: streamingState === 'idle' && !transcriptSummary.rawPendingApproval,
-      connection,
-      primary: mainVoiceTarget?.route === 'legacy-primary',
-      workspaceSettingsState,
-      qualifiedWorkspaceSettings,
-      sessionKey: logicalSessionKey,
-      workspaceCwd: activeWorkspaceCwd,
-      summary: currentSessionSummary,
-      worktreeResolvedSessionId,
-      gitDiffWorkspaceCwd,
-      worktreePath: sessionWorktree?.path,
-      git: selectedWorkspaceGitStatus,
-      tasks: subSessions.currentTasks,
-      acknowledgedTasks: subSessions.acknowledgedTasks,
-      showTasks: environmentPanelItems.includes('subSessions'),
-      onTasks: subSessions.fleet.onOpenPanel,
-      onGit: handleOpenGitDiff,
-      empty:
-        !composerShellMode &&
-        !composerTextRef.current &&
-        !hasComposerAttachments,
-      editorRef,
-      expand: expandMobileComposerIfCollapsed,
-    });
+  const {
+    leadingTail,
+    intents,
+    prBar,
+    prDetails,
+    prPrecompressStrip,
+    hasStatusActions,
+  } = useStatusTail({
+    language: selectedLanguage,
+    prHost: {
+      workspaces,
+      workspace,
+      lockedWorkspaceCwd,
+      lockedWorkspaceCapability,
+      requireTrustedWorkspace: true,
+      standalone: sessionIsStandalone,
+      openPrLink: prPanelIntegration.openPrLink,
+      fillTracker: prFill.tracker,
+      expandCollapsed: effectiveComposerCollapsed,
+      refreshWorkspace: sessionCatalogController.refreshWorkspace,
+      onRefreshed: refreshCurrentSessionStatus,
+      canSaveTemplate: !managedMode && projectFeaturesAvailable,
+      setWorkspaceSetting,
+      reloadSettings: reloadTargetedWorkspaceSettings,
+    },
+    prOptions:
+      sessionIsStandalone || hasQueuedPrompts
+        ? undefined
+        : {
+            watch: autofixPrContextValue,
+            preparing:
+              isPreparingPrompt && connected && !sessionHasActivePrompt,
+            fill: fillFollowup,
+            submit: createPrSubmit(lastSubmitDeferredRef, editorRef),
+            submitBlocked: composerSubmitBlocked,
+            clear: clearFollowup,
+            preflightConflict: conflictPreflightFetcher,
+            precompress: buildPrSuggestionPrecompressInput({
+              clientRef: workspaceClientRef,
+              sessionId: connection.sessionId,
+              workspaceCwd: activeWorkspaceCwd,
+              sessionIdle: !sessionHasActivePrompt,
+              tokenCount: connection.tokenCount,
+              contextWindow: connection.contextWindow,
+              modelSwitchedSinceLastTurn: hasModelSwitchSinceLastTurn(
+                store.getSnapshot().blocks,
+              ),
+              settings:
+                mainVoiceTarget?.route === 'legacy-primary' &&
+                !workspaceSettingsState.error
+                  ? workspaceSettingsState.status
+                  : qualifiedWorkspaceSettings,
+            }),
+          },
+    leading: sessionAgentTail,
+    userIntervened: hasQueuedPrompts,
+    blocked: tailDisabled || !connected || sessionHasActivePrompt,
+    idle: streamingState === 'idle' && !transcriptSummary.rawPendingApproval,
+    connection,
+    primary: mainVoiceTarget?.route === 'legacy-primary',
+    workspaceSettingsState,
+    qualifiedWorkspaceSettings,
+    sessionKey: logicalSessionKey,
+    workspaceCwd: activeWorkspaceCwd,
+    summary: currentSessionSummary,
+    worktreeResolvedSessionId,
+    gitDiffWorkspaceCwd,
+    worktreePath: sessionWorktree?.path,
+    git: selectedWorkspaceGitStatus,
+    tasks: subSessions.currentTasks,
+    acknowledgedTasks: subSessions.acknowledgedTasks,
+    showTasks: environmentPanelItems.includes('subSessions'),
+    onTasks: subSessions.fleet.onOpenPanel,
+    onGit: handleOpenGitDiff,
+    empty:
+      !composerShellMode && !composerTextRef.current && !hasComposerAttachments,
+    editorRef,
+    expand: expandMobileComposerIfCollapsed,
+  });
   const longSession = useLongSessionReminder({
     connection,
     workspace,
@@ -32681,8 +32686,10 @@ export function App({
                         {(queuedPrompts.length > 0 ||
                           queuedShellCommands.length > 0 ||
                           liveGoalSnapshot?.goal ||
+                          Boolean(prPrecompressStrip) ||
                           Boolean(compression.controls)) && (
                           <ComposerStatusStack
+                            prPrecompress={prPrecompressStrip}
                             compression={compression}
                             queued={{
                               prompts: queuedPrompts,
