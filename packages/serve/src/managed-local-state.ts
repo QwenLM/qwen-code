@@ -261,6 +261,9 @@ export type ManagedLocalState = LocalIdentity & {
   internalPort?: number;
   workerGatewayPorts?: z.infer<typeof gatewayPorts>;
   bundledGateway?: z.infer<typeof bundledGateway>;
+  // Persisted so a restart from an environment without the variable cannot
+  // silently re-enable components the profile forbids.
+  securityProfile?: 'trusted-local';
 };
 
 const HEX_SECRETS = [
@@ -311,6 +314,8 @@ export function validateManagedLocalState(value: unknown): ManagedLocalState {
     (parsedGatewayPorts !== undefined && !parsedGatewayPorts.success) ||
     (state['bundledGateway'] !== undefined &&
       !bundledGateway.safeParse(state['bundledGateway']).success) ||
+    (state['securityProfile'] !== undefined &&
+      state['securityProfile'] !== 'trusted-local') ||
     ['javaPort', 'harnessPort'].some(
       (key) =>
         !Number.isInteger(state[key]) ||
@@ -408,6 +413,7 @@ export interface OpenManagedLocalStateOptions {
   requireInternalPort?: boolean;
   gatewayPorts?: Required<NonNullable<ManagedLocalState['workerGatewayPorts']>>;
   frontDoorPort?: number;
+  securityProfile?: 'trusted-local';
   database?: ManagedLocalDatabaseConfig;
   redactedSecrets?: readonly string[];
 }
@@ -1420,6 +1426,13 @@ export async function openManagedLocalState(
         state = { ...state, workerGatewayPorts: ports };
         await writeState(canonical, state);
       }
+    }
+    if (
+      options?.securityProfile === 'trusted-local' &&
+      state.securityProfile !== 'trusted-local'
+    ) {
+      state = { ...state, securityProfile: 'trusted-local' };
+      await writeState(canonical, state);
     }
     if (ambientGitAncestors.length > 0) {
       await ensureManagedLocalGitignore(canonical);

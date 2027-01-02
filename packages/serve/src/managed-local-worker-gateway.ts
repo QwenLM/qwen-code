@@ -1353,6 +1353,17 @@ function isOfficialWorkerGatewayCommand(
 }
 
 let verifiedSqliteInterpreter: string | undefined;
+// A failure is memoized too: the implicit default resolves twice per startup,
+// and a transient first failure followed by a success would leave the port
+// allocation skipped while the second resolve asks for spawn ports.
+let failedSqliteProbe:
+  | {
+      command: string;
+      kind: 'absent' | 'probe';
+      message: string;
+      cause?: unknown;
+    }
+  | undefined;
 
 export class WorkerGatewaySqliteProbeError extends Error {
   constructor(
@@ -1368,32 +1379,54 @@ export class WorkerGatewaySqliteProbeError extends Error {
 /** Test-only: the memo is process-global and would hide later probe results. */
 export function resetWorkerGatewaySqliteProbeForTesting(): void {
   verifiedSqliteInterpreter = undefined;
+  failedSqliteProbe = undefined;
 }
 
 function assertWorkerGatewaySqliteSupport(command: string): void {
   // Startup and restart resolve the same config repeatedly. The child may use
   // a different interpreter or run without the parent's experimental flags.
   if (verifiedSqliteInterpreter === command) return;
+  if (failedSqliteProbe?.command === command) {
+    throw new WorkerGatewaySqliteProbeError(
+      failedSqliteProbe.kind,
+      failedSqliteProbe.message,
+      failedSqliteProbe.cause === undefined
+        ? undefined
+        : { cause: failedSqliteProbe.cause },
+    );
+  }
+  const fail = (
+    kind: 'absent' | 'probe',
+    message: string,
+    cause?: unknown,
+  ): never => {
+    failedSqliteProbe = { command, kind, message, cause };
+    throw new WorkerGatewaySqliteProbeError(
+      kind,
+      message,
+      cause === undefined ? undefined : { cause },
+    );
+  };
   const result = spawnSync(
     command,
     ['--input-type=module', '-e', "import { DatabaseSync } from 'node:sqlite'"],
     { env: {}, stdio: 'ignore', timeout: 5_000 },
   );
   if (result.error) {
-    throw new WorkerGatewaySqliteProbeError(
+    fail(
       'probe',
       `Could not run the node:sqlite probe: ${result.error.message}`,
-      { cause: result.error },
+      result.error,
     );
   }
   if (result.status === null) {
-    throw new WorkerGatewaySqliteProbeError(
+    fail(
       'probe',
       `The node:sqlite probe was terminated by ${result.signal ?? 'a signal'}.`,
     );
   }
   if (result.status !== 0) {
-    throw new WorkerGatewaySqliteProbeError(
+    fail(
       'absent',
       'The bundled worker gateway requires node:sqlite. Use Node.js 22.13 or newer with SQLite enabled.',
     );

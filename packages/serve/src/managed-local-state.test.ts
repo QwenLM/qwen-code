@@ -203,6 +203,30 @@ describe.skipIf(process.platform === 'win32')(
       }
     });
 
+    it('persists the trusted-local security profile across restarts without the env var', async () => {
+      const directory = path.join(temporary, 'data');
+      const first = await openManagedLocalState(directory, {
+        securityProfile: 'trusted-local',
+      });
+      await first.release();
+      expect(first.state.securityProfile).toBe('trusted-local');
+
+      const again = await openManagedLocalState(directory);
+      await again.release();
+      expect(again.state.securityProfile).toBe('trusted-local');
+
+      const raw = JSON.parse(
+        await readFile(path.join(directory, 'state.json'), 'utf8'),
+      ) as Record<string, unknown>;
+      await writeFile(
+        path.join(directory, 'state.json'),
+        JSON.stringify({ ...raw, securityProfile: 'enterprise' }),
+      );
+      await expect(openManagedLocalState(directory)).rejects.toThrow(
+        /Invalid local state/,
+      );
+    });
+
     it('retains credentials, identity and ports on restart and excludes concurrent launchers', async () => {
       const directory = path.join(temporary, 'data');
       const first = await openManagedLocalState(directory);

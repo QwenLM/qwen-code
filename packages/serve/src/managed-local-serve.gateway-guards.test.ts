@@ -557,6 +557,36 @@ describe('runManagedLocalServe bundled worker-gateway guards', () => {
     expect(late.bodyUsed).toBe(true);
   });
 
+  it('keeps the persisted trusted-local posture when the environment omits the profile', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'mls-guard-profile-'));
+    tempDirs.push(dir);
+    installServeMocks(dir);
+    mocks.openState.mockResolvedValue({
+      state: { ...sampleState(), securityProfile: 'trusted-local' },
+      directory: dir,
+      syncBundledGateway: vi.fn(async () => {}),
+      release: vi.fn(async () => {}),
+    });
+    const handle = await runManagedLocalServe({ port: 0, dataDirectory: dir });
+    await handle.close();
+    const gatewaySpawns = mocks.spawn.mock.calls.filter((call) => {
+      const env = (call[2] as { env?: NodeJS.ProcessEnv } | undefined)?.env;
+      return env?.['WORKER_GATEWAY_PUBLIC_PORT'] !== undefined;
+    });
+    expect(gatewaySpawns).toHaveLength(0);
+
+    clearGatewayEnv({
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18780',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18781',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18782',
+    });
+    await expect(
+      runManagedLocalServe({ port: 0, dataDirectory: dir }),
+    ).rejects.toThrow(/^trusted-local does not support Worker Gateway\.$/);
+  });
+
   it('re-probes node:sqlite after a test-only reset instead of trusting the memo', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'mls-guard-probe-'));
     tempDirs.push(dir);

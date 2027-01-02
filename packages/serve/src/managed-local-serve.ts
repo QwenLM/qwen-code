@@ -663,13 +663,13 @@ export async function runManagedLocalServe(
   const worktreeDelegationEnabled =
     deploymentEnv[WORKTREE_DELEGATION_ENV] === 'true' &&
     !isDelegationFileSourced(WORKTREE_DELEGATION_ENV);
-  const profile = resolveManagedLocalSecurityProfile(
+  let profile = resolveManagedLocalSecurityProfile(
     deploymentEnv,
     validated.hostname,
     options.team,
     options.channelSelection !== undefined,
   );
-  const expectedLoopbackAddress =
+  let expectedLoopbackAddress =
     profile === undefined
       ? undefined
       : validated.hostname === '[::1]'
@@ -867,6 +867,9 @@ export async function runManagedLocalServe(
   );
   const local = await openManagedLocalState(validated.dataDirectory, {
     ...(options.team ? { team: true } : {}),
+    ...(profile === 'trusted-local'
+      ? { securityProfile: 'trusted-local' as const }
+      : {}),
     serverJarPath: runtime.serverJar,
     ...(options.port > 0 ? { frontDoorPort: options.port } : {}),
     ...(workerGatewayPreflight.mode === 'spawn'
@@ -887,6 +890,14 @@ export async function runManagedLocalServe(
       : {}),
   });
   const { state, directory } = local;
+  // A restart from an environment without the variable must keep the profile
+  // the data directory was created under; otherwise the default-on gateway
+  // would silently reappear in a posture that forbids it.
+  if (profile === undefined && state.securityProfile === 'trusted-local') {
+    profile = 'trusted-local';
+    expectedLoopbackAddress =
+      validated.hostname === '[::1]' ? '::1' : validated.hostname;
+  }
   const channelInternalPort = channelsRequested
     ? state.internalPort
     : undefined;
@@ -1137,6 +1148,9 @@ export async function runManagedLocalServe(
       },
       workerGatewayOperatorEnv,
     );
+    if (profile && workerGatewayConfig.mode !== 'disabled') {
+      throw new Error('trusted-local does not support Worker Gateway.');
+    }
     if (profile === undefined) {
       const notice = describeDisabledDefaultWorkerGatewayNotice(
         workerGatewayConfig,

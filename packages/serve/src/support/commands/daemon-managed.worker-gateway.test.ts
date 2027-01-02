@@ -19,7 +19,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedLocalOpsStatusResponse } from '@qwen-code/sdk/daemon';
 import type { DaemonDiscoveryRecord } from '../../daemon-discovery.js';
 import { openManagedLocalState } from '../../managed-local-state.js';
-import { resolveDefaultManagedWorkerGatewayEntry } from '../../managed-local-worker-gateway.js';
+import {
+  resetWorkerGatewaySqliteProbeForTesting,
+  resolveDefaultManagedWorkerGatewayEntry,
+} from '../../managed-local-worker-gateway.js';
 import { runDaemonRestart, type DaemonRestartDeps } from './daemon.js';
 import {
   buildManagedLocalRestartPlan,
@@ -212,6 +215,8 @@ describe('daemon-managed worker-gateway wiring', () => {
     const env = { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true' };
 
     beforeEach(() => {
+      // Each case starts with a cold probe memo; failures are memoized too.
+      resetWorkerGatewaySqliteProbeForTesting();
       vi.spyOn(runtimeInfo, 'getJsInterpreterCommand').mockReturnValue({
         command,
         runtime: 'node',
