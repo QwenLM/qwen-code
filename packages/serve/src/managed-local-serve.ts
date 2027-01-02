@@ -916,6 +916,9 @@ export async function runManagedLocalServe(
       validated.hostname === '::1' ||
       validated.hostname === '[::1]';
     if (!literalLoopback || channelsRequested) {
+      // This branch can only fire when a concurrent writer replaced state.json
+      // between preflight and open; release the launcher lock before failing.
+      await local.release();
       throw new Error(
         'trusted-local requires a literal loopback front door without Channels.',
       );
