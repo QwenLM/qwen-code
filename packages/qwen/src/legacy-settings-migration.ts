@@ -27,6 +27,7 @@ import {
   type ModelLookup,
   type SettingsRoot,
 } from './legacy-settings-keys.js';
+import { splitToolRules, stripCoreToolSpecifier } from './legacy-tool-names.js';
 
 export interface LegacyMigrationOptions {
   readonly scope?: LegacyMigrationScope;
@@ -277,6 +278,36 @@ export function applyLegacySettingsMigration(
   if (output && output['format'] === 'stream-json') {
     delete output['format'];
     changed = true;
+  }
+  const tools = isRecord(target['tools']) ? target['tools'] : undefined;
+  if (tools && Array.isArray(tools['core'])) {
+    const rawCore = tools['core'];
+    if (
+      rawCore.some((entry) => typeof entry === 'string' && entry.includes('('))
+    ) {
+      const normalized: unknown[] = [];
+      const seen = new Set<string>();
+      for (const entry of rawCore) {
+        if (typeof entry !== 'string') {
+          normalized.push(entry);
+          continue;
+        }
+        const parts = entry.trim() === '' ? [''] : splitToolRules(entry);
+        for (const part of parts) {
+          const base = stripCoreToolSpecifier(part);
+          if (seen.has(base)) continue;
+          seen.add(base);
+          normalized.push(base);
+        }
+      }
+      if (
+        normalized.length !== rawCore.length ||
+        normalized.some((item, idx) => item !== rawCore[idx])
+      ) {
+        tools['core'] = normalized;
+        changed = true;
+      }
+    }
   }
 
   // 4. Environment expansion
