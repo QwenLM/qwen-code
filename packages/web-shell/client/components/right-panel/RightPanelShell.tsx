@@ -132,16 +132,24 @@ export interface RightPanelShellProps {
 export function useRightPanelHandoffFocus(floating: boolean, open: boolean) {
   const focusRef = useRef<HTMLButtonElement>(null);
   const previousFloatingRef = useRef(floating);
+  const openRef = useRef(open);
+  openRef.current = open;
   const handoffGenerationRef = useRef(0);
   useLayoutEffect(() => {
-    if (previousFloatingRef.current === floating) return;
+    if (previousFloatingRef.current === floating) {
+      if (!open) handoffGenerationRef.current += 1;
+      return;
+    }
     previousFloatingRef.current = floating;
     const generation = ++handoffGenerationRef.current;
     if (!open) return;
     const focusIfReady = () => {
-      if (generation !== handoffGenerationRef.current) return;
+      if (generation !== handoffGenerationRef.current || !openRef.current) {
+        return;
+      }
       const target = focusRef.current;
       if (!target?.isConnected) return;
+      if (!isFocusUnclaimed(target.getRootNode())) return;
       target.focus();
     };
     if (focusRef.current) {
@@ -152,9 +160,7 @@ export function useRightPanelHandoffFocus(floating: boolean, open: boolean) {
     }
     // Portaled drawers can attach their header ref after the parent layout
     // effect; wait one microtask so the handoff still lands on the new shell.
-    if (isFocusUnclaimed(document)) {
-      void Promise.resolve().then(focusIfReady);
-    }
+    void Promise.resolve().then(focusIfReady);
   }, [floating, open]);
   return focusRef;
 }
