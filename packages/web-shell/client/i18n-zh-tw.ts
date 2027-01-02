@@ -445,7 +445,6 @@ export const ZH_TW: Record<string, MessageValue> = {
     '請從本機工作階段建立新的託管工作階段，移除 --daemon 和 --session-id。',
   'send.managedUnavailable': '沒有符合條件且可建立工作階段的託管工作區。',
   'send.managedInvalid': '請使用有效的小寫 managed:<workspaceId> 選擇符。',
-  'send.lowercaseCommand': '託管或 linked 傳送請使用小寫 /send。',
   'managed.workspaceEmpty': '沒有可讀取的工作區。',
   'managed.newWorkspaceTitle': '新建工作區',
   'managed.modelFixed': '當前任務的模型已固定；如需更換，請新建任務。',

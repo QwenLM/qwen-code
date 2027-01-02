@@ -523,7 +523,6 @@ const EN: Messages = {
     'No matching Managed workspace can start a session.',
   'send.managedInvalid':
     'Use a valid lowercase managed:<workspaceId> selector.',
-  'send.lowercaseCommand': 'Use lowercase /send for Managed or linked sends.',
   'managed.workspaceEmpty': 'No readable Workspaces are available.',
   'managed.newWorkspaceTitle': 'New workspace',
   'managed.modelFixed':

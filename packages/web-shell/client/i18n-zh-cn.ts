@@ -500,7 +500,6 @@ export const ZH: Messages = {
     '请从本地会话新建托管会话，去掉 --daemon 和 --session-id。',
   'send.managedUnavailable': '没有可新建会话的匹配托管工作区。',
   'send.managedInvalid': '请使用有效的小写 managed:<workspaceId> 选择符。',
-  'send.lowercaseCommand': '托管或 linked 发送请使用小写 /send。',
   'managed.workspaceEmpty': '没有可读取的工作区。',
   'managed.newWorkspaceTitle': '新建工作区',
   'managed.modelFixed': '当前任务的模型已固定；如需更换，请新建任务。',

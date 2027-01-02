@@ -511,8 +511,6 @@ ${v.url}`
     'セッションを開始できる管理対象ワークスペースが見つかりません。',
   'send.managedInvalid':
     '有効な小文字の managed:<workspaceId> セレクターを使用してください。',
-  'send.lowercaseCommand':
-    '管理対象またはリンク先への送信には小文字の /send を使用してください。',
   'managed.workspaceEmpty': '読み取り可能なワークスペースがありません。',
   'managed.newWorkspaceTitle': '新しいワークスペース',
   'managed.modelFixed':

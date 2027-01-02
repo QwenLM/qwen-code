@@ -19,6 +19,7 @@ import {
   XCircleIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { isManagedSubSessionTask } from '../../utils/managed-sub-session';
 import { PrQuickSignalBadge } from '../monitor/PrQuickSignalBadge';
 import {
   buildSubSessionFleetEntries,
@@ -349,7 +350,9 @@ export function SubSessionFleetPanel({
                   </span>
                   <span
                     className={styles.taskLabel}
-                    data-managed={task.managedWorkspaceId ? '' : undefined}
+                    data-managed={
+                      isManagedSubSessionTask(task) ? '' : undefined
+                    }
                   >
                     <span
                       className={styles.taskName}

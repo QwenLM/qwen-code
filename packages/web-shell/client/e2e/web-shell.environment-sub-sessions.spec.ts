@@ -976,8 +976,7 @@ test('Managed workspace selection sends once and opens the child from parent tas
   await editor.press('Enter');
   await editor.press('Enter');
   await expect(editor).not.toContainText('Review release notes');
-  await page.waitForTimeout(500);
-  expect(traffic.westPages).toBeGreaterThan(before);
+  await expect.poll(() => traffic.westPages).toBeGreaterThan(before);
   expect(traffic.sends).toEqual([
     {
       workspace: 'managed:docs-west',

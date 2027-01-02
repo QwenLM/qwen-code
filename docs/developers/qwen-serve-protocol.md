@@ -5320,8 +5320,6 @@ curl -X POST http://127.0.0.1:4170/session/$SID/sub-sessions \
 
 For `workspace: "managed:<workspaceId>"`, never resolve a local name or combine with `daemon`. Check `session_sub_session_send_managed` live before each send. Provider-backed callers must match the public `managedSubSessionBinding` from `/managed/boot` to `/capabilities` and echo it in the request; a stale binding returns 409. Direct callers can omit it. This per-start identifier is not authorization.
 
-For `workspace: "managed:<workspaceId>"`, never resolve a local name or combine with `daemon`. Check `session_sub_session_send_managed` live before each send. Provider-backed callers must match the public `managedSubSessionBinding` from `/managed/boot` to `/capabilities` and echo it in the request; a stale binding returns 409. Direct callers can omit it. This per-start identifier is not authorization.
-
 Before sending `daemon`, check that the sending daemon advertises `session_sub_session_send_daemon` in `GET /capabilities`. Older daemons can ignore the field and send locally. Use a TypeScript SDK that supports the option. Its `sendToSubSession` method checks the capability on each remote send. The target daemon applies the caller's approval mode and its own limits as for a linked tool call. Only the caller records that a person initiated the send.
 
 ```ts
