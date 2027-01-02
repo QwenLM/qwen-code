@@ -22,7 +22,11 @@ import type OpenAI from 'openai';
 import { safeJsonParse } from '../../utils/safeJsonParse.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { markToolCallArgumentsIncomplete } from '../incomplete-tool-call-args.js';
-import { createOpenAIReasoningThoughtPart } from '../../utils/thoughtUtils.js';
+import {
+  createOpenAIReasoningThoughtPart,
+  isThoughtSignatureCompatibleWithWire,
+  withThoughtSignatureOrigin,
+} from '../../utils/thoughtUtils.js';
 import {
   normalizeMediaMimeType,
   resolveAudioMimeAndFormat,
@@ -866,7 +870,11 @@ function processContent(
         emittedFunctionCallIds.add(callId);
       }
 
-      const thoughtSignature = part.thoughtSignature;
+      const thoughtSignature =
+        typeof part.thoughtSignature === 'string' &&
+        isThoughtSignatureCompatibleWithWire(part, 'openai')
+          ? part.thoughtSignature
+          : undefined;
       toolCalls.push({
         id: callId || `call_${toolCallIndex}`,
         type: 'function' as const,
@@ -874,7 +882,7 @@ function processContent(
           name: normalizeMcpToolName(part.functionCall.name || ''),
           arguments: JSON.stringify(part.functionCall.args || {}),
         },
-        ...(typeof thoughtSignature === 'string'
+        ...(thoughtSignature !== undefined
           ? {
               thoughtSignature,
               extra_content: {
@@ -1726,14 +1734,19 @@ export function convertOpenAIResponseToLlm(
           }
           const thoughtSignature = readThoughtSignature(toolCall);
 
-          parts.push({
-            functionCall: {
-              id: toolCall.id,
-              name: toolCall.function.name,
-              args,
-            },
-            ...(thoughtSignature !== undefined ? { thoughtSignature } : {}),
-          });
+          parts.push(
+            withThoughtSignatureOrigin(
+              {
+                functionCall: {
+                  id: toolCall.id,
+                  name: toolCall.function.name,
+                  args,
+                },
+                ...(thoughtSignature !== undefined ? { thoughtSignature } : {}),
+              },
+              'openai',
+            ),
+          );
         }
       }
     }
@@ -2315,18 +2328,23 @@ export function convertOpenAIChunkToLlm(
     if (choice.finish_reason) {
       for (const toolCall of completedToolCalls) {
         if (toolCall.name) {
-          parts.push({
-            functionCall: {
-              id:
-                toolCall.id ||
-                `call_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
-              name: toolCall.name,
-              args: toolCall.args,
-            },
-            ...(toolCall.thoughtSignature !== undefined
-              ? { thoughtSignature: toolCall.thoughtSignature }
-              : {}),
-          });
+          parts.push(
+            withThoughtSignatureOrigin(
+              {
+                functionCall: {
+                  id:
+                    toolCall.id ||
+                    `call_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
+                  name: toolCall.name,
+                  args: toolCall.args,
+                },
+                ...(toolCall.thoughtSignature !== undefined
+                  ? { thoughtSignature: toolCall.thoughtSignature }
+                  : {}),
+              },
+              'openai',
+            ),
+          );
         }
       }
     }

@@ -1721,7 +1721,10 @@ describe('AnthropicContentConverter', () => {
 
       const parts = response.candidates?.[0]?.content?.parts || [];
       expect(parts).toEqual([
-        thought('thought', 'sig'),
+        {
+          ...thought('thought', 'sig'),
+          partMetadata: { 'qwen-code:thought-signature-origin': 'anthropic' },
+        },
         { text: 'hello' },
         fnCall('tool', { x: 1 }, 't1'),
         thought(''),
@@ -2252,14 +2255,11 @@ describe('AnthropicContentConverter', () => {
       // genuine second (later) model turn reaches this; with a single model
       // turn the block would survive.
       expect(assistantOf(false, noCache)).toEqual([txt('Visible answer')]);
-      // Bare, LATEST turn: the empty-text block is kept (latest-turn
-      // signatures must replay byte-exact, so dropEmptyTextThinkingBlocks
-      // leaves it) but unsigned (no `signature` key), so the foreign payload
-      // still never reaches the wire.
-      expect(assistantOf(true, noCache)).toEqual([
-        think(''),
-        txt('Visible answer'),
-      ]);
+      // Bare, LATEST turn: an empty-text thought block whose foreign signature
+      // was stripped carries neither text nor a valid Anthropic signature, so
+      // it is dropped outright instead of emitting an empty unsigned `thinking`
+      // block.
+      expect(assistantOf(true, noCache)).toEqual([txt('Visible answer')]);
     });
 
     it('demotes a non-empty replay summary to plain text instead of dropping it', () => {

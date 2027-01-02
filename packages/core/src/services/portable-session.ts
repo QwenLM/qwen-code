@@ -10,6 +10,10 @@ import { PERMISSION_CONTEXT_METADATA } from '../core/permission-context.js';
 import { AUTO_MEMORY_SNAPSHOT_METADATA } from '../memory/request-context.js';
 import { SKILL_RESTORE_EFFECTS_METADATA } from '../tools/skill-utils.js';
 import {
+  getExplicitThoughtSignatureOrigin,
+  THOUGHT_SIGNATURE_ORIGIN_METADATA,
+} from '../utils/thoughtUtils.js';
+import {
   restoreToolResultDisplayEnvelope,
   isToolResultDisplayEnvelope,
 } from '../utils/tool-result-display-envelope.js';
@@ -179,6 +183,10 @@ function portableMessage(
       'toolCall',
       'toolResponse',
     );
+    const signatureOrigin = getExplicitThoughtSignatureOrigin(part);
+    const signatureOriginMetadata = signatureOrigin
+      ? { [THOUGHT_SIGNATURE_ORIGIN_METADATA]: signatureOrigin }
+      : undefined;
     if (part.functionCall) {
       const { name, args, id } = part.functionCall;
       if (
@@ -199,6 +207,15 @@ function portableMessage(
           id,
           part.partMetadata?.[PORTABLE_TOOL_ARTIFACT_METADATA],
         );
+      const partMetadata =
+        portableArgs?.artifactId || signatureOriginMetadata
+          ? {
+              ...signatureOriginMetadata,
+              ...(portableArgs?.artifactId && {
+                [PORTABLE_TOOL_ARTIFACT_METADATA]: portableArgs.artifactId,
+              }),
+            }
+          : undefined;
       return {
         ...next,
         functionCall: {
@@ -206,11 +223,7 @@ function portableMessage(
           id: id && remap(id),
           args: portableArgs?.args,
         },
-        ...(portableArgs?.artifactId && {
-          partMetadata: {
-            [PORTABLE_TOOL_ARTIFACT_METADATA]: portableArgs.artifactId,
-          },
-        }),
+        ...(partMetadata && { partMetadata }),
       };
     }
     if (part.functionResponse) {
@@ -233,7 +246,9 @@ function portableMessage(
     }
     if (!Object.keys(next).length)
       throw new Error('Unsupported session message part.');
-    return next;
+    return signatureOriginMetadata
+      ? { ...next, partMetadata: signatureOriginMetadata }
+      : next;
   });
   return { role: message.role, parts };
 }

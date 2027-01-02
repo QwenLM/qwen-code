@@ -28,7 +28,11 @@ import {
 } from '../../utils/schemaConverter.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { normalizeMcpToolName } from '../../utils/tool-name-utils.js';
-import { isResponsesReasoningSignature } from '../../utils/thoughtUtils.js';
+import {
+  getThoughtSignatureOrigin,
+  isThoughtSignatureCompatibleWithWire,
+  withThoughtSignatureOrigin,
+} from '../../utils/thoughtUtils.js';
 import { trailingReattachPartCount } from '../../services/image-payload-references.js';
 
 type AnthropicMessageParam = Anthropic.MessageParam;
@@ -562,11 +566,14 @@ export class AnthropicContentConverter {
             ? (block as { signature?: string }).signature
             : '';
         if (thinking || signature) {
-          const thoughtPart: Part = {
-            text: thinking,
-            thought: true,
-            thoughtSignature: signature,
-          };
+          const thoughtPart: Part = withThoughtSignatureOrigin(
+            {
+              text: thinking,
+              thought: true,
+              thoughtSignature: signature,
+            },
+            'anthropic',
+          );
           parts.push(thoughtPart);
         }
       } else if (blockType === 'redacted_thinking') {
@@ -672,30 +679,22 @@ export class AnthropicContentConverter {
             'thoughtSignature' in part &&
             typeof part.thoughtSignature === 'string'
           ) {
-            // `thoughtSignature` carries no origin marker, so a Responses-API
-            // reasoning replay payload (`{"id":…,"encrypted_content":…}`)
-            // reaches here unchanged after a provider switch. It is not an
-            // Anthropic signature — forwarding it puts a foreign opaque blob
-            // on the wire as `thinking.signature`. Drop the payload instead,
-            // mirroring the fallback `responses-converter.ts` already applies
-            // in the other direction for an unreplayable signature.
-            // https://github.com/QwenLM/qwen-code/issues/9453
-            if (isResponsesReasoningSignature(part.thoughtSignature)) {
+            if (!isThoughtSignatureCompatibleWithWire(part, 'anthropic')) {
+              const origin = getThoughtSignatureOrigin(part);
               debugLogger.debug(
-                'Dropping a Responses reasoning replay payload from thoughtSignature',
+                `Dropping a foreign (${origin ?? 'unknown'}) thoughtSignature on the Anthropic wire`,
               );
-              // Adaptive proxies preserve the foreign summary as plain text
-              // when `demoteForeignThoughtToText` is enabled. Otherwise leave
-              // the block unsigned, without the foreign payload as its
-              // signature, so `stripThinkingFromAssistantMessages` removes it under
-              // `stripAssistantThinking` and `fillMissingThinkingSignatures`
-              // fills `signature: ''` under DeepSeek normalization or on
-              // non-4.6 proxy-hosted Claude, while native cleanup drops it.
-              if (demoteForeignThoughtToText) {
+              // Foreign signatures (Gemini, OpenAI Chat, OpenAI Responses)
+              // must never be sent as Anthropic `thinking.signature`. Drop
+              // signature-only empty thought blocks outright so we never emit
+              // an empty unsigned `thinking` block; for non-empty visible
+              // summaries, adaptive proxies demote to plain text while other
+              // routes leave the block unsigned for downstream passes.
+              if (!part.text) {
                 dropThinkingBlock = true;
-                if (part.text) {
-                  contentBlocks.push({ type: 'text', text: part.text });
-                }
+              } else if (demoteForeignThoughtToText) {
+                dropThinkingBlock = true;
+                contentBlocks.push({ type: 'text', text: part.text });
               }
             } else {
               (thinkingBlock as { signature?: string }).signature =

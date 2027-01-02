@@ -1750,7 +1750,11 @@ function mergeUsageMetadata(
 }
 
 interface ExtractedStepCalls {
-  calls: Array<{ call: FunctionCall; thoughtSignature?: string }>;
+  calls: Array<{
+    call: FunctionCall;
+    thoughtSignature?: string;
+    partMetadata?: Part['partMetadata'];
+  }>;
   textParts: Part[];
   candidateParts: Part[];
 }
@@ -1792,6 +1796,7 @@ function extractStepCalls(
       calls.push({
         call: part.functionCall,
         thoughtSignature: part.thoughtSignature,
+        partMetadata: part.partMetadata,
       });
     } else if (!part.thought && typeof part.text === 'string') {
       textParts.push({ text: part.text });
@@ -1936,6 +1941,7 @@ export async function runReadOnlyWorkspacePrompt(
         name: toolName,
         args: (rawArgs ?? {}) as Record<string, unknown>,
         thoughtSignature: entry.thoughtSignature,
+        partMetadata: entry.partMetadata,
       };
     });
 
@@ -1944,6 +1950,9 @@ export async function runReadOnlyWorkspacePrompt(
       functionCall: { id: call.id, name: call.name, args: call.args },
       ...(call.thoughtSignature !== undefined
         ? { thoughtSignature: call.thoughtSignature }
+        : {}),
+      ...(call.partMetadata !== undefined
+        ? { partMetadata: call.partMetadata }
         : {}),
     });
     let orderedCallIndex = 0;

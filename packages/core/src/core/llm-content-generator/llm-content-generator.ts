@@ -43,7 +43,10 @@ import {
   hasDynamicPlaceholder,
   warnIfDynamicHeadersDisabled,
 } from '../outbound-dynamic-headers.js';
-import { isResponsesReasoningSignature } from '../../utils/thoughtUtils.js';
+import {
+  isThoughtSignatureCompatibleWithWire,
+  withThoughtSignatureOrigin,
+} from '../../utils/thoughtUtils.js';
 import { retryContext } from '../../utils/retryContext.js';
 import {
   buildRuntimeFetchOptions,
@@ -119,6 +122,51 @@ function isUnsignedEmptyTextPart(part: Part | string): boolean {
   return (
     definedKeys.length === 1 && definedKeys[0] === 'text' && part.text === ''
   );
+}
+
+function isUnsignedEmptyThoughtPart(part: Part | string): boolean {
+  if (typeof part !== 'object' || part === null || part.thought !== true) {
+    return false;
+  }
+  if (typeof part.text === 'string' && part.text.length > 0) {
+    return false;
+  }
+  const definedKeys = Object.keys(part).filter(
+    (key) => (part as Record<string, unknown>)[key] !== undefined,
+  );
+  return definedKeys.every((key) => key === 'thought' || key === 'text');
+}
+
+function tagGeminiResponseThoughtSignatures(
+  response: GenerateContentResponse,
+): GenerateContentResponse {
+  const candidates = response?.candidates;
+  if (!candidates) {
+    return response;
+  }
+  for (const candidate of candidates) {
+    const parts = candidate.content?.parts;
+    if (!parts) continue;
+    let changed = false;
+    const nextParts = parts.map((part) => {
+      if (
+        part &&
+        typeof part.thoughtSignature === 'string' &&
+        part.thoughtSignature.length > 0
+      ) {
+        const tagged = withThoughtSignatureOrigin(part, 'gemini');
+        if (tagged !== part) {
+          changed = true;
+          return tagged;
+        }
+      }
+      return part;
+    });
+    if (changed && candidate.content) {
+      candidate.content = { ...candidate.content, parts: nextParts };
+    }
+  }
+  return response;
 }
 
 function isReattachBoundaryPart(part: Part | string): boolean {
@@ -505,6 +553,7 @@ function observeLlmStream(
       }
       if (!result.done) {
         reportLlmChunk(telemetryAttempt, result.value);
+        tagGeminiResponseThoughtSignatures(result.value);
       } else {
         options.abortRequest();
       }
@@ -807,10 +856,9 @@ export class LlmContentGenerator implements ContentGenerator {
     requestThinking?: GenerateContentConfig['thinkingConfig'],
   ): GenerateContentConfig['thinkingConfig'] {
     const generation = this.contentGeneratorConfig;
-    const resolved =
-      generation && this.cliConfig
-        ? resolveReasoningForModel(this.cliConfig, generation, model)
-        : undefined;
+    const resolved = generation
+      ? resolveReasoningForModel(this.cliConfig, generation, model)
+      : undefined;
     if (
       requestThinking?.includeThoughts === false &&
       (resolved || retryContext.getStore()?.singleAttempt)
@@ -996,7 +1044,7 @@ export class LlmContentGenerator implements ContentGenerator {
         const telemetryAttempt = reportLlmRequest(finalRequest);
         const response = await this.models.generateContent(finalRequest);
         reportLlmResponse(telemetryAttempt, response);
-        return response;
+        return tagGeminiResponseThoughtSignatures(response);
       },
     );
   }
@@ -1155,7 +1203,8 @@ export class LlmContentGenerator implements ContentGenerator {
       }
       // A function-free bare Part is legal on the wire; the SDK folds such a
       // run into one turn of the surrounding role.
-      return [this.stripPartFields(part, allowNestedAudioVideo)];
+      const stripped = this.stripPartForWire(part, allowNestedAudioVideo);
+      return stripped.droppedForeignEmptyThought ? [] : [stripped.part];
     }
 
     // Handle Content object
@@ -1197,19 +1246,24 @@ export class LlmContentGenerator implements ContentGenerator {
         rawParts.slice(reattachIndex),
         allowNestedAudioVideo,
       );
-      return [
-        {
+      const result: Content[] = [];
+      if (headParts.length > 0) {
+        result.push({
           ...contentObj,
           parts: headParts,
-        },
-        {
+        });
+      }
+      const combinedTail =
+        promotedMediaParts.length > 0
+          ? [...promotedMediaParts, ...tailParts]
+          : tailParts;
+      if (combinedTail.length > 0) {
+        result.push({
           role: 'user',
-          parts:
-            promotedMediaParts.length > 0
-              ? [...promotedMediaParts, ...tailParts]
-              : tailParts,
-        },
-      ];
+          parts: combinedTail,
+        });
+      }
+      return result;
     }
 
     const sanitizedParts = this.sanitizeTurnParts(
@@ -1219,10 +1273,14 @@ export class LlmContentGenerator implements ContentGenerator {
     );
     if (promotedMediaParts.length > 0) {
       return [
-        {
-          ...contentObj,
-          parts: sanitizedParts,
-        },
+        ...(sanitizedParts.length > 0
+          ? [
+              {
+                ...contentObj,
+                parts: sanitizedParts,
+              },
+            ]
+          : []),
         {
           role: 'user',
           parts: [
@@ -1233,6 +1291,10 @@ export class LlmContentGenerator implements ContentGenerator {
       ];
     }
 
+    if (sanitizedParts.length === 0) {
+      return [];
+    }
+
     return [
       {
         ...contentObj,
@@ -1241,16 +1303,44 @@ export class LlmContentGenerator implements ContentGenerator {
     ];
   }
 
+  private stripPartForWire(
+    part: Part,
+    allowNestedAudioVideo: boolean,
+    promotedMediaParts?: Part[],
+  ): { part: Part; droppedForeignEmptyThought: boolean } {
+    const droppedForeignSignature =
+      typeof part === 'object' &&
+      part !== null &&
+      part.thoughtSignature !== undefined &&
+      !isThoughtSignatureCompatibleWithWire(part, 'gemini');
+    const cleaned = this.stripPartFields(
+      part,
+      allowNestedAudioVideo,
+      promotedMediaParts,
+    );
+    return {
+      part: cleaned,
+      droppedForeignEmptyThought:
+        droppedForeignSignature && isUnsignedEmptyThoughtPart(cleaned),
+    };
+  }
+
   private sanitizeTurnParts(
     parts: Part[],
     allowNestedAudioVideo: boolean,
     promotedMediaParts?: Part[],
   ): Part[] {
-    const stripped = parts.map((part) =>
-      this.stripPartFields(part, allowNestedAudioVideo, promotedMediaParts),
+    const results = parts.map((part) =>
+      this.stripPartForWire(part, allowNestedAudioVideo, promotedMediaParts),
     );
-    const filtered = stripped.filter((part) => !isUnsignedEmptyTextPart(part));
-    return filtered.length > 0 ? filtered : stripped;
+    const remaining = results
+      .filter((entry) => !entry.droppedForeignEmptyThought)
+      .map((entry) => entry.part);
+    if (remaining.length === 0) {
+      return [];
+    }
+    const filtered = remaining.filter((part) => !isUnsignedEmptyTextPart(part));
+    return filtered.length > 0 ? filtered : remaining;
   }
 
   private isMediaModalityDisabled(mimeType: string | undefined): boolean {
@@ -1393,14 +1483,15 @@ export class LlmContentGenerator implements ContentGenerator {
         : joinedNotes;
     }
 
-    // `thoughtSignature` carries no origin marker, so a Responses-API
-    // reasoning replay payload (`{"id":…,"encrypted_content":…}`) reaches the
-    // Gemini wire unchanged after a provider switch. It is not a Gemini-native
-    // signature, so drop it — wire-only, since `result` is a copy and the
-    // caller's history keeps the payload for a later switch back. `thought`
-    // and `text` are untouched, so the visible reasoning summary survives.
-    // https://github.com/QwenLM/qwen-code/issues/9453
-    if (isResponsesReasoningSignature(result.thoughtSignature)) {
+    // Drop `thoughtSignature` values produced by other wire families
+    // (Anthropic thinking signatures, OpenAI Chat tool-call signatures, and
+    // OpenAI Responses reasoning replay payloads). Wire-only: `result` is a
+    // copy, so shared history keeps the original signature and origin marker
+    // for a later switch back. Visible `thought` text survives intact.
+    if (
+      result.thoughtSignature !== undefined &&
+      !isThoughtSignatureCompatibleWithWire(part, 'gemini')
+    ) {
       delete result.thoughtSignature;
     }
 

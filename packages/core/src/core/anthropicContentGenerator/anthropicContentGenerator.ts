@@ -58,6 +58,7 @@ import {
   withStreamGuards,
 } from '../stream-guards.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
+import { withThoughtSignatureOrigin } from '../../utils/thoughtUtils.js';
 import { runtimeDiagnostics } from '../../utils/runtimeDiagnostics.js';
 import { createChildAbortController } from '../../utils/abortController.js';
 import {
@@ -1593,7 +1594,10 @@ export class AnthropicContentGenerator implements ContentGenerator {
             if (signature) {
               blockState.signature += signature;
               const chunk = this.buildLlmChunk(
-                { thought: true, thoughtSignature: signature },
+                withThoughtSignatureOrigin(
+                  { thought: true, thoughtSignature: signature },
+                  'anthropic',
+                ),
                 messageId,
                 model,
                 undefined,
