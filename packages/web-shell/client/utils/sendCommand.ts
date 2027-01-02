@@ -110,7 +110,10 @@ function hasManagedWorkspaceToken(args: string): boolean {
     } else {
       while (pos < args.length && /[^\S\n]/.test(args[pos]!)) pos += 1;
     }
-    if (option === '--workspace' && /^['"]?\s*managed:/i.test(args.slice(pos))) {
+    if (
+      option === '--workspace' &&
+      /^['"]?\s*managed:/i.test(args.slice(pos))
+    ) {
       return true;
     }
     if (optionAt(args, pos)) continue;
