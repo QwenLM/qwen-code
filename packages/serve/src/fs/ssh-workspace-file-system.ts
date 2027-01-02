@@ -231,12 +231,13 @@ export function createSshWorkspaceFileSystemFactory(options: {
         return encoded;
       };
       const fileSystem: WorkspaceFileSystem = {
-        async resolve(input, intent) {
+        async resolve(input, intent, opts) {
           try {
             assertOpen();
             assertTrustedForIntent(options.trusted, intent);
             return localPath(input);
           } catch (error) {
+            if (opts?.audit === false) throw error;
             audit.recordDenied(ctx, {
               intent,
               input,

@@ -201,7 +201,9 @@ const MAX_ANCESTOR_HOPS = 40;
  * is wrong elsewhere too).
  */
 const CANONICAL_BOUND_CACHE = new Map<string, string>();
-function canonicalizeBoundWorkspaceCached(boundWorkspace: string): string {
+export function canonicalizeBoundWorkspaceCached(
+  boundWorkspace: string,
+): string {
   const cached = CANONICAL_BOUND_CACHE.get(boundWorkspace);
   if (cached !== undefined) return cached;
   const canonical = canonicalizeWorkspace(boundWorkspace);

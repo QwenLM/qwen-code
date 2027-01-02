@@ -6,7 +6,7 @@
 
 import { isUtf8 } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
-import { constants as fsConstants, promises as fsp } from 'node:fs';
+import { constants as fsConstants, promises as fsp, statSync } from 'node:fs';
 import * as path from 'node:path';
 import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import {
@@ -67,6 +67,7 @@ import {
   encodeTextCursor,
 } from './text-cursor.js';
 import {
+  canonicalizeWorkspace,
   canonicalizeWorkspaces,
   hasSuspiciousPathPattern,
   resolveWithinWorkspace,
@@ -85,7 +86,9 @@ import {
   type IgnoreVerdict,
 } from './policy.js';
 import { PathMutexRegistry } from './path-mutex-registry.js';
+import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 
+const CHECKOUT_METADATA_SEGMENT = /^(\.git|\.qwen-session)$/i;
 const GLOB_RESOLVE_CONCURRENCY = 32;
 const BUILTIN_GLOB_IGNORES = ['**/node_modules/**', '**/.git/**'];
 
@@ -514,7 +517,11 @@ export interface WorkspaceFileSystem {
     input: string,
     expected: FileIdentity,
   ): Promise<ResolvedPath>;
-  resolve(input: string, intent: Intent): Promise<ResolvedPath>;
+  resolve(
+    input: string,
+    intent: Intent,
+    opts?: { audit?: boolean },
+  ): Promise<ResolvedPath>;
   stat(p: ResolvedPath): Promise<FsStat>;
   readText(
     p: ResolvedPath,
@@ -611,7 +618,16 @@ export interface WorkspaceFileSystem {
 export interface WorkspaceFileSystemFactory {
   readonly sshWorkspace?: import('@qwen-code/qwen-code-core/services/ssh-workspace.js').SshWorkspace;
   forRequest(ctx: RequestContext): WorkspaceFileSystem;
-  forFileScope?(cwd: string): WorkspaceFileSystemFactory;
+  forFileScope?(
+    cwd: string,
+    additionalRoots?: readonly string[],
+  ): WorkspaceFileSystemFactory;
+  /**
+   * Same boundary plus extra roots (for example the workspace's
+   * configured `context.includeDirectories`). Optional so existing
+   * custom factories remain primary-only by default.
+   */
+  forAdditionalRoots?(roots: readonly string[]): WorkspaceFileSystemFactory;
   assertCanWrite(): void;
   /** Optional so existing custom factories remain workspace-only by default. */
   writeSameHostToolText?(
@@ -701,14 +717,109 @@ export function createWorkspaceFileSystemFactory(
   const pathLocks = deps.pathLocks ?? new PathMutexRegistry();
   const newFileMode: NewFileModePolicy = deps.newFileMode ?? 'owner';
 
+  const loadRoot = (workspace: string): WorkspaceRoot => ({
+    path: workspace,
+    ignore:
+      deps.ignore ??
+      loadIgnoreRules({
+        projectRoot: workspace,
+        useGitignore: true,
+        useQwenignore: true,
+        ...(deps.customIgnoreFiles !== undefined
+          ? { customIgnoreFiles: deps.customIgnoreFiles }
+          : {}),
+        ignoreDirs: [],
+      }),
+  });
+
+  // Extra roots are user-configured directories, so a stale entry must
+  // never break the primary boundary: keep only existing directories
+  // not already inside a base root (those are already readable). An
+  // entry that is, or sits inside, a checkout-metadata directory
+  // (`.git`, `.qwen-session`) is refused outright: admitted as a
+  // root, its own contents would carry no metadata segment below
+  // the root for the read guard to catch. A
+  // root containing the primary is admitted, matching Settings and
+  // agent tools: the primary stays first, so relative paths still
+  // resolve against it, and longest-match root selection keeps
+  // primary paths under primary ignore/metadata rules while sibling
+  // paths under the ancestor are extra-directory paths. Between extra
+  // roots the outermost wins regardless of configured order: a
+  // candidate containing already-kept extras replaces them, and one
+  // nested inside a kept extra is redundant. Skipped entries are
+  // logged once per distinct entry/reason, like the agent side's
+  // `Skipping unreadable directory`, so a configured root that does
+  // not take effect is diagnosable instead of silent. The directories
+  // endpoint still lists the persisted entries unchanged.
+  const loggedSkippedRoots = new Set<string>();
+  const logSkippedRoot = (entry: string, reason: string): void => {
+    const key = `${reason}\0${entry}`;
+    if (loggedSkippedRoots.has(key)) return;
+    if (loggedSkippedRoots.size >= 128) loggedSkippedRoots.clear();
+    loggedSkippedRoots.add(key);
+    writeStderrLine(
+      `qwen serve: skipping extra workspace directory ${entry}: ${reason}`,
+    );
+  };
+  const mergeAdditionalRoots = (
+    base: readonly string[],
+    additional: readonly string[],
+  ): string[] => {
+    const kept = [...base];
+    for (const entry of additional) {
+      let canonical: string;
+      try {
+        canonical = canonicalizeWorkspace(entry);
+        if (!statSync(canonical).isDirectory()) {
+          logSkippedRoot(entry, 'not a directory');
+          continue;
+        }
+      } catch {
+        logSkippedRoot(entry, 'unreadable or missing');
+        continue;
+      }
+      if (
+        canonical
+          .split(path.sep)
+          .some((part) => CHECKOUT_METADATA_SEGMENT.test(part))
+      ) {
+        logSkippedRoot(entry, 'checkout metadata directory');
+        continue;
+      }
+      if (base.some((root) => isWithinRoot(canonical, root))) {
+        logSkippedRoot(entry, 'already inside a workspace root');
+        continue;
+      }
+      const extras = kept.slice(base.length);
+      if (extras.some((root) => isWithinRoot(canonical, root))) {
+        logSkippedRoot(
+          entry,
+          'already inside a kept extra workspace directory',
+        );
+        continue;
+      }
+      const nested = extras.filter((root) => isWithinRoot(root, canonical));
+      for (const root of nested) {
+        logSkippedRoot(
+          root,
+          'replaced by an enclosing extra workspace directory',
+        );
+        kept.splice(kept.indexOf(root), 1);
+      }
+      kept.push(canonical);
+    }
+    return kept;
+  };
+
   const forRequest = (
     ctx: RequestContext,
-    root?: WorkspaceRoot,
+    roots?: readonly WorkspaceRoot[],
+    scoped: boolean = Boolean(roots),
   ): WorkspaceFileSystem =>
     new WorkspaceFileSystemImpl({
-      primaryWorkspace: root?.path ?? primaryWorkspace,
-      workspaces: root ? [root] : getWorkspaces(),
-      scoped: Boolean(root),
+      primaryWorkspace: roots?.[0]?.path ?? primaryWorkspace,
+      workspaces: roots ?? getWorkspaces(),
+      scoped,
       trusted: deps.trusted,
       audit,
       ctx,
@@ -718,31 +829,86 @@ export function createWorkspaceFileSystemFactory(
       newFileMode,
     });
 
-  return {
+  // Derived factories hold per-root ignore rule sets, and scoped ones
+  // are keyed by per-session worktree cwd, so the cache is LRU-bounded:
+  // a long-lived daemon must not retain one entry per historical
+  // worktree. Eviction is safe — a re-created derived factory still
+  // shares this factory's `pathLocks` — and it also bounds how long a
+  // scope's ignore rules can stay frozen after `.gitignore` edits.
+  const DERIVED_FACTORY_CACHE_LIMIT = 32;
+  const derivedFactories = new Map<string, WorkspaceFileSystemFactory>();
+  const getDerivedFactory = (
+    key: string,
+  ): WorkspaceFileSystemFactory | undefined => {
+    const cached = derivedFactories.get(key);
+    if (cached) {
+      derivedFactories.delete(key);
+      derivedFactories.set(key, cached);
+    }
+    return cached;
+  };
+  const setDerivedFactory = (
+    key: string,
+    derived: WorkspaceFileSystemFactory,
+  ): void => {
+    derivedFactories.delete(key);
+    derivedFactories.set(key, derived);
+    while (derivedFactories.size > DERIVED_FACTORY_CACHE_LIMIT) {
+      const oldest = derivedFactories.keys().next().value;
+      if (oldest === undefined) break;
+      derivedFactories.delete(oldest);
+    }
+  };
+
+  const factory: WorkspaceFileSystemFactory = {
     assertCanWrite() {
       deps.generationGuard?.assertOpen();
       assertTrustedForIntent(deps.trusted, 'write');
     },
-    forRequest,
-    forFileScope(cwd) {
-      const root = {
-        path: cwd,
-        ignore:
-          deps.ignore ??
-          loadIgnoreRules({
-            projectRoot: cwd,
-            useGitignore: true,
-            useQwenignore: true,
-            ...(deps.customIgnoreFiles !== undefined
-              ? { customIgnoreFiles: deps.customIgnoreFiles }
-              : {}),
-            ignoreDirs: [],
-          }),
-      };
-      return {
-        assertCanWrite: this.assertCanWrite,
-        forRequest: (ctx) => forRequest(ctx, root),
-      };
+    forRequest: (ctx) => forRequest(ctx),
+    forFileScope(cwd, additionalRoots = []) {
+      const merged = mergeAdditionalRoots([cwd], additionalRoots);
+      const key = `scope\0${merged.join('\0')}`;
+      let scoped = getDerivedFactory(key);
+      if (!scoped) {
+        const roots = merged.map(loadRoot);
+        scoped = {
+          assertCanWrite: factory.assertCanWrite,
+          forRequest: (ctx) => forRequest(ctx, roots),
+        };
+        setDerivedFactory(key, scoped);
+      }
+      return scoped;
+    },
+    forAdditionalRoots(roots) {
+      const merged = mergeAdditionalRoots(boundWorkspaces, roots);
+      if (merged.length === boundWorkspaces.length) return factory;
+      const key = `roots\0${merged.join('\0')}`;
+      let derived = getDerivedFactory(key);
+      if (!derived) {
+        // Built directly rather than through
+        // `createWorkspaceFileSystemFactory`: an admitted ancestor
+        // root nests with the primary, which that constructor rejects
+        // for configured bound workspaces. The primary stays first
+        // and unscoped, so primary-relative semantics are unchanged;
+        // audit, locks, trust, and generation guard are shared.
+        const roots = merged.map(loadRoot);
+        derived = {
+          assertCanWrite: factory.assertCanWrite,
+          forRequest: (ctx) => forRequest(ctx, roots, false),
+          forFileScope: factory.forFileScope,
+          forAdditionalRoots: (more) =>
+            factory.forAdditionalRoots!([
+              ...merged.slice(boundWorkspaces.length),
+              ...more,
+            ]),
+          ...(factory.writeSameHostToolText
+            ? { writeSameHostToolText: factory.writeSameHostToolText }
+            : {}),
+        };
+        setDerivedFactory(key, derived);
+      }
+      return derived;
     },
     async writeSameHostToolText(ctx, request) {
       try {
@@ -803,6 +969,7 @@ export function createWorkspaceFileSystemFactory(
       }
     },
   };
+  return factory;
 }
 
 interface SameHostToolTextWriteDeps {
@@ -1000,6 +1167,25 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
     return match;
   }
 
+  /**
+   * Checkout metadata (`.git`, `.qwen-session`) is off-limits in scoped
+   * reads and under every non-primary root, so widening reads to a
+   * configured extra directory does not expose that directory's
+   * checkout metadata. Unscoped primary-root reads keep their
+   * pre-existing behavior.
+   */
+  private isCheckoutMetadata(p: string): boolean {
+    const containing = this.workspaceForPath(p);
+    if (!containing) return false;
+    if (!this.deps.scoped && containing.path === this.deps.primaryWorkspace) {
+      return false;
+    }
+    return path
+      .relative(containing.path, p)
+      .split(path.sep)
+      .some((part) => CHECKOUT_METADATA_SEGMENT.test(part));
+  }
+
   private ignoreVerdict(
     p: ResolvedPath,
     kind: 'file' | 'directory' = 'file',
@@ -1009,7 +1195,11 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
     return shouldIgnore(p, workspace.path, workspace.ignore, kind);
   }
 
-  async resolve(input: string, intent: Intent): Promise<ResolvedPath> {
+  async resolve(
+    input: string,
+    intent: Intent,
+    opts?: { audit?: boolean },
+  ): Promise<ResolvedPath> {
     try {
       this.deps.generationGuard?.assertOpen();
       const workspaces = this.deps.workspaces.map(
@@ -1040,20 +1230,33 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         }
         resolved = await resolveWithinWorkspace(input, workspaces, intent);
       }
-      if (
-        this.deps.scoped &&
-        (path.isAbsolute(input) ||
-          input.split(/[\\/]/).includes('..') ||
-          resolved !== path.resolve(this.deps.primaryWorkspace, input) ||
-          path
-            .relative(this.deps.primaryWorkspace, resolved)
-            .split(path.sep)
-            .some((part) => /^(\.git|\.qwen-session)$/i.test(part)))
-      ) {
+      if (this.isCheckoutMetadata(resolved as string)) {
         throw new FsError(
           'path_outside_workspace',
-          'Expected a relative path without symlinks or checkout metadata',
+          'Checkout metadata is not readable through this route',
         );
+      }
+      if (this.deps.scoped) {
+        // Primary paths keep the strict scoped shape: relative, no
+        // traversal, no symlink hop. An absolute path is admitted only
+        // inside an additional root (a configured extra directory),
+        // where `resolveWithinWorkspace` has already canonicalized it
+        // and rejected any symlink escaping that root.
+        const containing = this.workspaceForPath(resolved as string);
+        const primaryRelative =
+          !path.isAbsolute(input) &&
+          !input.split(/[\\/]/).includes('..') &&
+          resolved === path.resolve(this.deps.primaryWorkspace, input);
+        const extraAbsolute =
+          path.isAbsolute(input) &&
+          containing !== undefined &&
+          containing.path !== this.deps.primaryWorkspace;
+        if (!primaryRelative && !extraAbsolute) {
+          throw new FsError(
+            'path_outside_workspace',
+            'Expected a relative path without symlinks or checkout metadata',
+          );
+        }
       }
       if (scopedInputValid && this.workspaceForPath(resolved)) {
         await this.materializeLazyCanonical(resolved);
@@ -1061,7 +1264,7 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
       this.deps.generationGuard?.assertOpen();
       return resolved;
     } catch (err) {
-      throw this.recordAndWrap(err, intent, input);
+      throw this.recordAndWrap(err, intent, input, opts);
     }
   }
 
@@ -1284,14 +1487,7 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         // `resolve()` separately. Treating each child as
         // implicitly-resolved here would be a brand-cast bypass.
         const childAbs = path.join(p as string, d.name);
-        if (
-          this.deps.scoped &&
-          path
-            .relative(this.deps.primaryWorkspace, childAbs)
-            .split(path.sep)
-            .some((part) => /^(\.git|\.qwen-session)$/i.test(part))
-        )
-          continue;
+        if (this.isCheckoutMetadata(childAbs)) continue;
         const kind = kindFromStatLike(d);
         const verdict = this.ignoreVerdict(
           childAbs as ResolvedPath,
@@ -1578,6 +1774,7 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
             }
             if (entry.status === 'lazy') continue;
             if (seenCanonicals.has(entry.canonical)) continue;
+            if (this.isCheckoutMetadata(entry.canonical)) continue;
             const verdict = this.ignoreVerdict(
               entry.canonical as ResolvedPath,
               entry.kind,

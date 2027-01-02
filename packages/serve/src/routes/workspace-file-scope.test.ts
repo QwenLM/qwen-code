@@ -385,3 +385,58 @@ describe('scoped Files REST', () => {
     }
   });
 });
+
+describe('scoped Files REST with extra workspace directories', () => {
+  let root: string;
+  let h: ReturnType<typeof setup>;
+  let extra: string;
+  let extraFile: string;
+
+  beforeEach(() => {
+    root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'files-scope-extra-')),
+    );
+    h = setup(root);
+    extra = path.join(root, 'notes');
+    fs.mkdirSync(extra);
+    extraFile = path.join(extra, 'plan.md');
+    fs.writeFileSync(extraFile, 'extra plan\n');
+    fs.writeFileSync(
+      path.join(h.workspaceCwd, '.qwen', 'settings.json'),
+      JSON.stringify({ context: { includeDirectories: [extra] } }),
+    );
+  });
+  afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  it('serves extra directories in the primary scope but not a worktree scope', async () => {
+    const draftScope = {
+      cwd: h.workspaceCwd,
+      sessionId: 'draft',
+      workspaceGeneration: h.generationGuard.id,
+    };
+    const stat = await h.read('stat', extraFile, draftScope).expect(200);
+    expect(stat.body.path).toBe(extraFile.split(path.sep).join('/'));
+    const file = await h.read('file', extraFile, draftScope).expect(200);
+    expect(file.body.content).toBe('extra plan\n');
+
+    // Worktree isolation: the same absolute extra path is rejected.
+    const worktree = await h.read('file', extraFile).expect(400);
+    expect(worktree.body.errorKind).toBe('path_outside_workspace');
+    expect(worktree.body.content).toBeUndefined();
+  });
+
+  it('keeps symlink_escape for a relative symlinked spelling in the primary scope', async () => {
+    fs.symlinkSync(extra, path.join(h.workspaceCwd, 'notes-link'), 'junction');
+    const draftScope = {
+      cwd: h.workspaceCwd,
+      sessionId: 'draft',
+      workspaceGeneration: h.generationGuard.id,
+    };
+
+    const res = await h
+      .read('file', path.join('notes-link', 'plan.md'), draftScope)
+      .expect(400);
+    expect(res.body.errorKind).toBe('symlink_escape');
+    expect(res.body.content).toBeUndefined();
+  });
+});

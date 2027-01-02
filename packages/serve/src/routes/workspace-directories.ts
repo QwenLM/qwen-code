@@ -5,11 +5,17 @@
  */
 
 import type { Application, Request, RequestHandler, Response } from 'express';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
+import {
+  getGlobalQwenDirLite,
+  getSystemDefaultsPath,
+  getSystemSettingsPath,
+} from '@qwen-code/settings/config/storage-paths-lite.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import { sendAcpMethodNotFoundResponse } from '../server/acp-method-not-found.js';
 import type { SendBridgeError } from '../server/error-response.js';
@@ -52,11 +58,13 @@ function resolveWorkspaceDirectory(
   }
 }
 
-/** Extra directories persisted at workspace scope. */
-function readWorkspaceDirectories(
+function readConfiguredDirectories(
   workspaceCwd: string,
   environment: Readonly<NodeJS.ProcessEnv>,
   workspaceTrusted: boolean,
+  pick: (
+    settings: ReturnType<typeof readSettingsSnapshot>,
+  ) => string[] | undefined,
 ): string[] {
   // Read through the selected runtime's environment, not the daemon's: a
   // variable defined only in the workspace's `.env` reaches the ACP child and
@@ -67,12 +75,119 @@ function readWorkspaceDirectories(
     environment,
     workspaceTrusted,
   });
-  const configured = settings.workspace.settings.context?.includeDirectories;
+  const configured = pick(settings);
   return Array.isArray(configured)
     ? configured
         .filter((entry): entry is string => typeof entry === 'string')
         .map((entry) => resolveWorkspaceDirectory(workspaceCwd, entry))
     : [];
+}
+
+/** Extra directories persisted at workspace scope. */
+export function readWorkspaceDirectories(
+  workspaceCwd: string,
+  environment: Readonly<NodeJS.ProcessEnv>,
+  workspaceTrusted: boolean,
+): string[] {
+  return readConfiguredDirectories(
+    workspaceCwd,
+    environment,
+    workspaceTrusted,
+    (settings) => settings.workspace.settings.context?.includeDirectories,
+  );
+}
+
+/**
+ * Stamp covering every input the merged snapshot reads: the four
+ * settings files (resolved with the same helpers `readSettingsSnapshot`
+ * uses, so system layers and home-relative `QWEN_HOME` spellings stamp
+ * the file actually read) plus a digest of the environment, whose
+ * values expand `${VAR}` placeholders and select those paths. The
+ * runtime mutates its effective environment in place on reload, so
+ * object identity cannot key this; the digest is hashed, never logged.
+ */
+function settingsStamp(
+  workspaceCwd: string,
+  environment: Readonly<NodeJS.ProcessEnv>,
+): string {
+  const files = [
+    getSystemDefaultsPath(environment),
+    path.join(getGlobalQwenDirLite(environment), 'settings.json'),
+    path.join(workspaceCwd, '.qwen', 'settings.json'),
+    getSystemSettingsPath(environment),
+  ];
+  const fileStamps = files.map((file) => {
+    try {
+      const stat = fs.statSync(file);
+      return `${file}:${stat.mtimeMs}:${stat.size}`;
+    } catch {
+      return `${file}:missing`;
+    }
+  });
+  const envHash = createHash('sha256');
+  const names: string[] = [];
+  for (const name in environment) names.push(name);
+  for (const name of names.sort()) {
+    const value = environment[name];
+    if (value === undefined) continue;
+    envHash.update(name);
+    envHash.update('\0');
+    envHash.update(String(value));
+    envHash.update('\0');
+  }
+  return [...fileStamps, envHash.digest('hex')].join('|');
+}
+
+const EFFECTIVE_DIRECTORIES_CACHE_LIMIT = 64;
+const effectiveDirectoriesCache = new WeakMap<
+  Readonly<NodeJS.ProcessEnv>,
+  Map<string, { stamp: string; directories: string[] }>
+>();
+
+/**
+ * Extra directories from the merged settings layers — the same
+ * `context.includeDirectories` value agent tools use, where the key
+ * merges with CONCAT across system defaults, user, workspace, and
+ * system scope. The directories
+ * endpoint above deliberately stays workspace-scope only, because it
+ * manages the persisted workspace entries.
+ *
+ * Read routes call this on requests that may leave the primary root,
+ * and a file browser issues those in bursts, so the resolved list is
+ * memoized per runtime environment and invalidated by the settings
+ * stamp above. A retargeted symlink entry can therefore
+ * serve its previous canonical path until a settings file changes;
+ * entries that appear, disappear, or stop being directories are still
+ * re-checked when the roots are merged into a factory.
+ */
+export function readEffectiveWorkspaceDirectories(
+  workspaceCwd: string,
+  environment: Readonly<NodeJS.ProcessEnv>,
+  workspaceTrusted: boolean,
+): string[] {
+  const stamp = settingsStamp(workspaceCwd, environment);
+  const key = `${workspaceTrusted ? 'trusted' : 'untrusted'}\0${workspaceCwd}`;
+  let byWorkspace = effectiveDirectoriesCache.get(environment);
+  const cached = byWorkspace?.get(key);
+  if (cached && cached.stamp === stamp) return cached.directories;
+  const directories = readConfiguredDirectories(
+    workspaceCwd,
+    environment,
+    workspaceTrusted,
+    (settings) => settings.merged.context?.includeDirectories,
+  );
+  if (!byWorkspace) {
+    byWorkspace = new Map();
+    effectiveDirectoriesCache.set(environment, byWorkspace);
+  }
+  byWorkspace.delete(key);
+  byWorkspace.set(key, { stamp, directories });
+  while (byWorkspace.size > EFFECTIVE_DIRECTORIES_CACHE_LIMIT) {
+    const oldest = byWorkspace.keys().next().value;
+    if (oldest === undefined) break;
+    byWorkspace.delete(oldest);
+  }
+  return directories;
 }
 
 function readBridgeErrorKind(error: unknown): string | undefined {

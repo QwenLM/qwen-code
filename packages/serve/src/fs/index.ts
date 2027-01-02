@@ -5,6 +5,7 @@
  */
 
 export {
+  canonicalizeBoundWorkspaceCached,
   canonicalizeWorkspace,
   canonicalizeWorkspaces,
   hasSuspiciousPathPattern,
