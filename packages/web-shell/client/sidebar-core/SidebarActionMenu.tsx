@@ -198,7 +198,9 @@ export function SidebarActionMenuItems({
         disabled={item.disabled}
         title={reason}
         textValue={item.label}
-        aria-describedby={item.description ? descriptionId(item) : undefined}
+        aria-describedby={
+          !item.disabled && item.description ? descriptionId(item) : undefined
+        }
         {...item.dataAttributes}
         onSelect={(event) => {
           if (item.onSelectAnchor) {
@@ -245,7 +247,9 @@ export function SidebarActionMenuItems({
                       }
                       textValue={item.label}
                       aria-describedby={
-                        item.description ? descriptionId(item) : undefined
+                        !item.disabled && item.description
+                          ? descriptionId(item)
+                          : undefined
                       }
                       {...item.dataAttributes}
                     >
