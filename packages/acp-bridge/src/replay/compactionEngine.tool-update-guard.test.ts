@@ -14,6 +14,7 @@ describe('TurnBoundaryCompactionEngine status-less tool updates', () => {
     ['kind', 'fetch'],
     ['rawInput', { path: 'a' }],
     ['rawOutput', 'ok'],
+    ['locations', [{ path: 'a.ts', line: 1 }]],
   ])('merges a single-field %s update', (field, value) => {
     const engine = new TurnBoundaryCompactionEngine();
     engine.ingest({

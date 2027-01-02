@@ -34,6 +34,7 @@ describe('AcpBridge status-less tool updates', () => {
       { kind: 'fetch' },
       { rawInput: { path: 'a' } },
       { rawOutput: 'ok' },
+      { locations: [{ path: 'a.ts', line: 1 }] },
     ]) {
       toolCall.mockClear();
       bridge.handleSessionUpdate({

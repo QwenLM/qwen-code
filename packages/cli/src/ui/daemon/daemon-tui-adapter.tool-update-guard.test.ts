@@ -16,6 +16,7 @@ describe('daemon-tui-adapter status-less tool updates', () => {
     ['kind', 'fetch'],
     ['rawInput', { path: 'a' }],
     ['rawOutput', 'ok'],
+    ['locations', [{ path: 'a.ts', line: 1 }]],
   ])('keeps a single-field %s tool_call_update', (field, value) => {
     const state = createDaemonTuiReducerState();
     const updates = reduceDaemonEventToTuiUpdates(

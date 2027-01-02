@@ -659,6 +659,29 @@ describe('wrapConnectionWithUpdateMeta', () => {
     expect(raw.updates[1]).toBe(autoApprovalFrame);
   });
 
+  it('still tracks hybrid toolLifecycle frames that carry payload fields', async () => {
+    const { raw, connection } = setup();
+    const hybridFrame: SessionNotification = {
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'sub-2',
+        rawInput: { file_path: 'a.ts' },
+        _meta: {
+          toolName: 'Read',
+          toolLifecycle: { toolName: 'Read', callId: 'sub-2' },
+        },
+      },
+    };
+    await connection.sessionUpdate(hybridFrame);
+    expect(raw.updates[0]).not.toBe(hybridFrame);
+    expect(raw.updates[0].update).toMatchObject({
+      toolCallId: 'sub-2',
+      rawInput: { file_path: 'a.ts' },
+      kind: 'read',
+    });
+  });
+
   it('does not synthesize requestPermission on connections that omit it and maps shell/NotebookRead kinds', async () => {
     const minimal = {
       updates: [] as SessionNotification[],

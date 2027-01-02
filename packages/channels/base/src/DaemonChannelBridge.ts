@@ -1343,7 +1343,8 @@ export class DaemonChannelBridge
           update['title'] === undefined &&
           update['kind'] === undefined &&
           update['rawInput'] === undefined &&
-          update['rawOutput'] === undefined
+          update['rawOutput'] === undefined &&
+          update['locations'] === undefined
         )
           break;
         const toolCallId = getString(update['toolCallId']);

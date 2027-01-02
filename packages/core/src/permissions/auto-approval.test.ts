@@ -160,4 +160,57 @@ describe('AutoApprovalReviews', () => {
       'session-b',
     ]);
   });
+
+  it('notifies by default when a request is cancelled', () => {
+    const notify = vi.fn();
+    const reviews = new AutoApprovalReviews(notify);
+    const request = {
+      callId: 'call-cancel-default',
+      name: 'run_shell_command',
+      args: {},
+      isClientInitiated: false,
+      prompt_id: 'prompt-1',
+    };
+    const review = reviews.start(request);
+    review.begin('fast', 'fast-model', new AbortController().signal);
+    notify.mockClear();
+
+    reviews.cancel(request);
+
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(reviews.project({ request })).toMatchObject({
+      autoApproval: { result: 'cancelled' },
+    });
+  });
+
+  it('keeps nested review transitions notified during a suppressed cancel', () => {
+    const notify = vi.fn();
+    const request = {
+      callId: 'call-suppressed',
+      name: 'run_shell_command',
+      args: {},
+      isClientInitiated: false,
+      prompt_id: 'prompt-1',
+    };
+    const nested = { ...request, callId: 'call-nested' };
+    const snapshots: Array<{ result: string; id: string }> = [];
+    const reviews = new AutoApprovalReviews(notify, (_request, snapshot) => {
+      snapshots.push({ id: snapshot.id, result: snapshot.result });
+      if (snapshot.result === 'cancelled') {
+        reviews.allow(nested, true);
+      }
+    });
+    const review = reviews.start(request);
+    review.begin('fast', 'fast-model', new AbortController().signal);
+    notify.mockClear();
+    snapshots.length = 0;
+
+    reviews.cancel(request, false);
+
+    expect(snapshots.map((s) => s.result)).toEqual(['cancelled', 'approved']);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(reviews.project({ request: nested })).toMatchObject({
+      autoApproval: { source: 'allow-rule', result: 'approved' },
+    });
+  });
 });

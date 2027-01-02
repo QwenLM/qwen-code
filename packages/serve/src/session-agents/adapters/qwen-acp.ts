@@ -476,7 +476,10 @@ export function createQwenAcpAdapter(
               update.status === undefined &&
               update.content === undefined &&
               update.title === undefined &&
-              update.kind === undefined
+              update.kind === undefined &&
+              update.rawInput === undefined &&
+              update.rawOutput === undefined &&
+              update.locations === undefined
             )
               continue;
             if (update.sessionUpdate === 'tool_call') segmentText = '';
@@ -665,4 +668,7 @@ interface SessionUpdateLike {
   kind?: string | null;
   toolCallId?: string;
   status?: string | null;
+  rawInput?: unknown;
+  rawOutput?: unknown;
+  locations?: unknown;
 }

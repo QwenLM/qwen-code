@@ -769,7 +769,8 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
           update?.['title'] === undefined &&
           update?.['kind'] === undefined &&
           update?.['rawInput'] === undefined &&
-          update?.['rawOutput'] === undefined
+          update?.['rawOutput'] === undefined &&
+          update?.['locations'] === undefined
         ) {
           this.slots.push({ kind: 'misc', event });
           break;

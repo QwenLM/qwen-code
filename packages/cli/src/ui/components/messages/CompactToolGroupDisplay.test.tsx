@@ -22,6 +22,10 @@ import {
 import { ToolCallStatus } from '../../types.js';
 import type { IndividualToolCallDisplay } from '../../types.js';
 
+const shimmerCalls = vi.hoisted(
+  () => [] as Array<{ text: string; active: boolean }>,
+);
+
 // ToolStatusIndicator pulls in RespondingSpinner which requires
 // StreamingContext; stub the component but keep the real constant so
 // height-estimation tests stay in sync with production.
@@ -29,6 +33,19 @@ vi.mock('../shared/ToolStatusIndicator.js', async (importOriginal) => ({
   ...(await importOriginal()),
   ToolStatusIndicator: () => <Text>•</Text>,
 }));
+
+vi.mock('../shared/ShimmerText.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../shared/ShimmerText.js')>();
+  const React = await import('react');
+  return {
+    ...actual,
+    ShimmerText: (props: Parameters<typeof actual.ShimmerText>[0]) => {
+      shimmerCalls.push({ text: props.text, active: props.active });
+      return React.createElement(actual.ShimmerText, props);
+    },
+  };
+});
 
 const NOW = 1_700_000_000_000;
 
@@ -359,6 +376,45 @@ describe('<CompactToolGroupDisplay /> — shell timeout plumbing', () => {
 });
 
 describe('<CompactToolGroupDisplay /> — summary label', () => {
+  it('shimmers the active summary and renders completed summaries static', () => {
+    shimmerCalls.length = 0;
+    const active = render(
+      <CompactToolGroupDisplay
+        toolCalls={[
+          toolCall({
+            callId: 'c1',
+            name: 'ReadFile',
+            description: 'a.ts',
+            status: ToolCallStatus.Executing,
+          }),
+        ]}
+        contentWidth={80}
+      />,
+    );
+    expect(shimmerCalls).toContainEqual({
+      text: 'Reading a.ts…',
+      active: true,
+    });
+    active.unmount();
+
+    shimmerCalls.length = 0;
+    const done = render(
+      <CompactToolGroupDisplay
+        toolCalls={[
+          toolCall({
+            callId: 'c2',
+            name: 'ReadFile',
+            description: 'a.ts',
+            status: ToolCallStatus.Success,
+          }),
+        ]}
+        contentWidth={80}
+      />,
+    );
+    expect(shimmerCalls).toContainEqual({ text: 'Read a.ts', active: false });
+    done.unmount();
+  });
+
   it('renders semantic summary for collapsible tools', () => {
     const tools = [
       toolCall({ callId: 'c1', name: 'ReadFile', description: 'a.ts' }),

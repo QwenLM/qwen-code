@@ -45,4 +45,30 @@ describe('web-shell Auto approval catalogs', () => {
       }
     },
   );
+
+  it.skipIf(import.meta.env.MODE === 'transcript')(
+    'keeps the localized Auto mode list labels',
+    async () => {
+      const { lazyCatalogs } =
+        await vi.importActual<typeof import('./i18n-catalogs.js')>(
+          './i18n-catalogs.js',
+        );
+      const expected = {
+        'zh-CN': 'Auto（auto）',
+        'zh-TW': 'Auto（auto）',
+        ru: 'Auto (auto)',
+        ar: 'Auto (auto)',
+        ja: 'Auto (auto)',
+      } as const;
+      for (const [language, label] of Object.entries(expected)) {
+        const catalog = await lazyCatalogs.get(
+          language as keyof typeof expected,
+        )?.();
+        expect({
+          language,
+          label: catalog?.['mode.listLabel.auto'],
+        }).toEqual({ language, label });
+      }
+    },
+  );
 });

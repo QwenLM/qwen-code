@@ -43,7 +43,7 @@ export class AutoApprovalReviews {
     ToolCallRequestInfo,
     AutoApprovalReview
   >();
-  private suppressNotify = false;
+  private readonly suppressed = new WeakSet<AutoApprovalReview>();
 
   constructor(
     private readonly notify: () => void,
@@ -55,14 +55,16 @@ export class AutoApprovalReviews {
     private readonly getSessionId?: () => string | undefined,
   ) {}
 
-  private withNotify(notify: boolean, run: () => void) {
-    if (notify) return run();
-    const prev = this.suppressNotify;
-    this.suppressNotify = true;
+  private cancelReview(review: AutoApprovalReview, notify: boolean) {
+    if (notify) {
+      review.cancel();
+      return;
+    }
+    this.suppressed.add(review);
     try {
-      run();
+      review.cancel();
     } finally {
-      this.suppressNotify = prev;
+      this.suppressed.delete(review);
     }
   }
 
@@ -74,7 +76,8 @@ export class AutoApprovalReviews {
   }
 
   cancel(request: ToolCallRequestInfo, notify = true) {
-    this.withNotify(notify, () => this.reviews.get(request)?.cancel());
+    const review = this.reviews.get(request);
+    if (review) this.cancelReview(review, notify);
   }
 
   retarget(previous: ToolCallRequestInfo, next: ToolCallRequestInfo) {
@@ -102,7 +105,7 @@ export class AutoApprovalReviews {
     const sessionId = this.getSessionId?.();
     const review = new AutoApprovalReview((snapshot) => {
       this.onSnapshot?.(request, snapshot, sessionId);
-      if (!this.suppressNotify) this.notify();
+      if (!this.suppressed.has(review)) this.notify();
     });
     this.reviews.set(request, review);
     return review;

@@ -434,7 +434,8 @@ function toolUpdateToHistoryItem(
     update['title'] === undefined &&
     update['kind'] === undefined &&
     update['rawInput'] === undefined &&
-    update['rawOutput'] === undefined
+    update['rawOutput'] === undefined &&
+    update['locations'] === undefined
   )
     return undefined;
   const toolCallId = getString(update['toolCallId']);

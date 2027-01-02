@@ -916,7 +916,8 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
           update['title'] === undefined &&
           update['kind'] === undefined &&
           update['rawInput'] === undefined &&
-          update['rawOutput'] === undefined
+          update['rawOutput'] === undefined &&
+          update['locations'] === undefined
         )
           break;
         if (

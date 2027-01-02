@@ -119,6 +119,11 @@ describe('DaemonChannelBridge status-less tool updates', () => {
           rawOutput: 'ok',
         },
         {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call',
+          locations: [{ path: 'a.ts', line: 1 }],
+        },
+        {
           sessionUpdate: 'agent_message_chunk',
           content: { type: 'text', text: 'Done.' },
         },
@@ -146,7 +151,7 @@ describe('DaemonChannelBridge status-less tool updates', () => {
     await bridge.newSession('/repo');
     await expect(bridge.prompt('session-1', 'run it')).resolves.toBe('Done.');
     expect(errors).toEqual([]);
-    expect(tools).toHaveLength(5);
+    expect(tools).toHaveLength(6);
     events.close();
     bridge.stop();
   });
