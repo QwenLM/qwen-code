@@ -94,12 +94,21 @@ async function actionsOf(server: Record<string, unknown>) {
   );
 }
 
-it('offers another attempt and a new login, but not to clear a login that may belong to another server of that name', async () => {
-  const actions = await actionsOf({ hasOAuthTokens: true });
+it('offers Reconnect and Re-authenticate for a disconnected server with a matching login', async () => {
+  const actions = await actionsOf({
+    hasOAuthTokens: true,
+    hasOAuthTokensForEndpoint: true,
+  });
   expect(actions).toEqual(
     expect.arrayContaining(['Reconnect', 'Re-authenticate']),
   );
   expect(actions).not.toContain('Clear Authentication');
+});
+
+it('does not offer a new login for credentials from another endpoint', async () => {
+  const actions = await actionsOf({ hasOAuthTokens: true });
+  expect(actions).toContain('Reconnect');
+  expect(actions.join()).not.toMatch(/authenticat/i);
 });
 
 it('offers to clear the login once a new one is needed', async () => {

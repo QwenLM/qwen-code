@@ -248,7 +248,7 @@ function serverActions(
   if (
     !server.disabled &&
     !awaitingApproval &&
-    (canClearAuth || server.hasOAuthTokens)
+    (canClearAuth || server.hasOAuthTokensForEndpoint)
   ) {
     // A sign-in service that is gone for good looks like one that is down for
     // a moment, so a new login stays on offer while a stored one is not used.
