@@ -485,12 +485,20 @@ function scopeIndex(scope: AutoMemoryScope): number {
   return index === -1 ? SCOPE_ORDER.length : index;
 }
 
+/** Scripts written without word separators, as `recall.ts` defines them. */
+const CJK_CLASS =
+  '[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script_Extensions=Katakana}\\p{Script=Hangul}]';
+const CJK_RUN_START = new RegExp(`^${CJK_CLASS}`, 'u');
+const CJK_RUN_END = new RegExp(`${CJK_CLASS}$`, 'u');
+
 function exactOrContains(a: string, b: string): boolean {
   const escaped = a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(
-    `(?:^|[^\\p{L}\\p{N}])${escaped}(?:$|[^\\p{L}\\p{N}])`,
-    'u',
-  ).test(b);
+  // CJK edges and neighbors split non-CJK tokens without a separator; other
+  // edges still need boundaries so `api` cannot match inside `rapid`.
+  const boundary = `(?:${CJK_CLASS}|[^\\p{L}\\p{N}])`;
+  const leftBoundary = CJK_RUN_START.test(a) ? '' : `(?:^|${boundary})`;
+  const rightBoundary = CJK_RUN_END.test(a) ? '' : `(?:$|${boundary})`;
+  return new RegExp(`${leftBoundary}${escaped}${rightBoundary}`, 'u').test(b);
 }
 
 interface SearchScore {
