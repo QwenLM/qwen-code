@@ -224,6 +224,15 @@ relay, a build watcher. The program shows up in `qwen sessions ps`, and in the
 by name with `send_message`. It can message them back. It runs on Node only and
 needs nothing beyond Node itself.
 
+`@qwen-code/sdk/peer` limits each discovery call to 16 concurrent socket probes,
+with each distinct inbox probed once per call. Overlapping SDK calls have
+separate probe budgets; this is not a process-wide connection limit. The CLI's
+`list_agents` and `send_message` use a separate discovery implementation.
+Concurrent probes do not change the existing result ordering or newest-twin
+selection. Only reachable entries participate. When discovery collapses twins,
+the newest reachable twin occupies the first reachable twin's position.
+Controller sends keep twins separate so they can detect ambiguous addresses.
+
 ```typescript
 import { PeerEndpoint } from '@qwen-code/sdk/peer';
 
