@@ -623,10 +623,14 @@ class SessionImportCoordinatorAndGcTest {
         seedQueuedImport(importId, sessionId, "ws-1", stagingKey, content.length, null);
 
         // Exceed maxAttempts (3) with undelivered dispatches: none may exhaust the operation.
+        List<HarnessWorkPoll.RequestItem> round4 = List.of();
         for (int round = 1; round <= 4; round++) {
             List<HarnessWorkPoll.RequestItem> claimed = coordinator.claimForPoll("pod-1", "boot-1", 1);
             assertThat(claimed).hasSize(1);
             assertThat(claimed.getFirst().requestId()).isEqualTo("impdisp_" + importId + "_" + round);
+            if (round == 4) {
+                round4 = claimed;
+            }
             coordinator.onUndelivered("pod-1", "boot-1", claimed);
             ImportRecord released = store.findById(TENANT, importId).orElseThrow();
             assertThat(released.state()).isEqualTo("PENDING");
@@ -640,8 +644,10 @@ class SessionImportCoordinatorAndGcTest {
         List<HarnessWorkPoll.RequestItem> fifth = coordinator.claimForPoll("pod-2", "boot-2", 1);
         assertThat(fifth).hasSize(1);
         assertThat(fifth.getFirst().requestId()).isEqualTo("impdisp_" + importId + "_5");
+        coordinator.onUndelivered("pod-1", "boot-1", round4);
         ImportRecord active = store.findById(TENANT, importId).orElseThrow();
         assertThat(active.state()).isEqualTo("RUNNING");
+        assertThat(active.claimOwner()).isEqualTo("pod-2:boot-2");
         assertThat(active.attemptCount()).isEqualTo(1);
         assertThat(active.claimGeneration()).isEqualTo(5L);
     }
