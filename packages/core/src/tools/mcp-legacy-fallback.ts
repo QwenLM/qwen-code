@@ -14,6 +14,7 @@ import {
   type ConnectOptions,
   type Transport,
 } from '@modelcontextprotocol/client';
+import { McpOAuthRefreshUnavailableError } from '../mcp/silent-oauth-client-provider.js';
 
 /**
  * Retries a failed Streamable HTTP probe on a fresh transport with a single
@@ -38,6 +39,13 @@ export async function connectWithLegacyFallback(
     }
     // The SDK has already detached the failed transport from the client.
     await transport.close().catch(() => {});
+    // The SDK wraps errors thrown by fetch during the probe.
+    if (
+      error instanceof SdkError &&
+      error.cause instanceof McpOAuthRefreshUnavailableError
+    ) {
+      throw error.cause;
+    }
     await client.connect(await freshTransport(error), {
       ...options,
       prior: { kind: 'legacy' },
