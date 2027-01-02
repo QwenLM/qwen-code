@@ -217,23 +217,26 @@ describe('TerminalSurface font-scale synchronization', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     const linkText = 'https://hidden.example/path';
     const checkTooltip = (handler: FakeLinkHandler) => {
-      handler.activate(new MouseEvent('click'), linkText);
-      handler.hover?.(
-        new MouseEvent('mousemove', { clientX: 12, clientY: 34 }),
-        linkText,
-      );
       const tooltips = document.querySelectorAll<HTMLElement>(
         '[data-terminal-link-preview]',
       );
       expect(tooltips).toHaveLength(1);
       const tooltip = tooltips[0]!;
       expect(tooltip.parentElement).toBe(document.body);
+      expect(tooltip.getAttribute('role')).toBe('tooltip');
+      expect(tooltip.getAttribute('aria-live')).toBe('polite');
+      expect(tooltip.hidden).toBe(true);
+      handler.activate(new MouseEvent('click'), linkText);
       expect(tooltip.hidden).toBe(false);
       expect(tooltip.textContent).toBe(linkText);
+      handler.leave?.(new MouseEvent('mouseleave'), linkText);
+      expect(tooltip.hidden).toBe(true);
       handler.hover?.(
         new MouseEvent('mousemove', { clientX: 99999, clientY: 99999 }),
         linkText,
       );
+      expect(tooltip.hidden).toBe(false);
+      expect(tooltip.textContent).toBe(linkText);
       expect(parseFloat(tooltip.style.left)).toBeLessThanOrEqual(
         window.innerWidth - 4,
       );
@@ -274,6 +277,42 @@ describe('TerminalSurface font-scale synchronization', () => {
     expect(confirm).not.toHaveBeenCalled();
     open.mockRestore();
     confirm.mockRestore();
+  });
+
+  it('removes link tooltips when a restore is aborted or the surface is disposed', () => {
+    applyFontScaleToElement(rootEl, 'standard', 1);
+    surface = createSurface({ deferWrites: true });
+    expect(
+      document.querySelectorAll('[data-terminal-link-preview]'),
+    ).toHaveLength(1);
+    const socket = currentSocket;
+    surface.handleMessage(
+      {
+        data: `${'\x00'}${JSON.stringify({
+          type: 'snapshot',
+          replay: true,
+          handlesPrimaryDa: false,
+        })}`,
+      } as MessageEvent,
+      socket,
+    );
+    surface.handleMessage(
+      { data: new TextEncoder().encode('screen').buffer } as MessageEvent,
+      socket,
+    );
+    expect(createdTerminals).toHaveLength(2);
+    expect(
+      document.querySelectorAll('[data-terminal-link-preview]'),
+    ).toHaveLength(2);
+    surface.abortRestore();
+    expect(
+      document.querySelectorAll('[data-terminal-link-preview]'),
+    ).toHaveLength(1);
+    surface.dispose();
+    surface = undefined;
+    expect(
+      document.querySelectorAll('[data-terminal-link-preview]'),
+    ).toHaveLength(0);
   });
 
   it('resizes a snapshot-restored successor terminal while it is still restoring', () => {

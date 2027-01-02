@@ -53,6 +53,7 @@ const { terminal, terminalInstances, createMockTerminal } = vi.hoisted(() => {
     getSelectionPosition: vi.fn(() => ({ end: { y: 1 } })),
     hasSelection: vi.fn(() => false),
     clearSelection: vi.fn(),
+    textarea: document.createElement('textarea'),
     buffer: { active: { viewportY: 0 } },
     paste: vi.fn(),
     clear: vi.fn(),

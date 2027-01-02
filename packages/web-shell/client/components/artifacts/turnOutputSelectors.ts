@@ -905,11 +905,24 @@ function isSameWorkspacePathOrChild(
     const sameRoot = windows
       ? normalizedParentFull.toLowerCase() === normalizedRoot.toLowerCase()
       : normalizedParentFull === normalizedRoot;
-    if (sameRoot) return true;
-    const sameChildRoot = windows
-      ? normalizedChildFull.toLowerCase() === normalizedRoot.toLowerCase()
-      : normalizedChildFull === normalizedRoot;
-    if (sameChildRoot) return true;
+    if (sameRoot) {
+      if (!normalizedChildFull) return false;
+      const childAbsolute = windows
+        ? normalizedChildFull.startsWith('/') ||
+          /^[a-zA-Z]:\//.test(normalizedChildFull)
+        : normalizedChildFull.startsWith('/');
+      if (!childAbsolute) {
+        return (
+          normalizedChildFull !== '..' && !normalizedChildFull.startsWith('../')
+        );
+      }
+      const prefix = normalizedRoot.endsWith('/')
+        ? normalizedRoot
+        : `${normalizedRoot}/`;
+      return windows
+        ? normalizedChildFull.toLowerCase().startsWith(prefix.toLowerCase())
+        : normalizedChildFull.startsWith(prefix);
+    }
   }
   const normalizedParent = stripWorkspacePath(parent, workspaceCwd);
   const normalizedChild = stripWorkspacePath(child, workspaceCwd);
