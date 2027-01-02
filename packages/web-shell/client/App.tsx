@@ -92,8 +92,8 @@ import {
 import {
   blankPreviewTab,
   livePreviewTab,
-  preserveMountedPreviewOrder,
   removePendingPreviews,
+  restoreArtifactPanelTabs,
   tabsWithPendingPreviews,
   updatePreviewTab,
 } from './components/preview/web-preview-tabs';
@@ -9043,34 +9043,15 @@ export function App({
         ...mergedRestoredTabs.map((tab) => currentById.get(tab.id) ?? tab),
         ...tabsOpenedDuringRestore.filter((tab) => !restoredIds.has(tab.id)),
       ];
-      const mergedTabs = preserveMountedPreviewOrder(
-        candidateTabs.filter((tab) => {
-          // Another tab's async restore may have captured this preview before close.
-          if (tab.kind === 'web_preview' && !currentById.has(tab.id))
-            return false;
-          if (
-            tab.kind === 'side_task' &&
-            tab.sessionId &&
-            removedSideTaskSessionIdsRef.current.has(tab.sessionId)
-          ) {
-            return false;
-          }
-          return (
-            // Once the split decision is final, drop stale pane-bound tabs before
-            // they can be selected active and mount a foreign collection; while
-            // the decision is pending, commit and let the settled sweep reclaim.
-            !splitViewSettledRef.current ||
-            !(
-              (tab.kind === 'token_usage' || tab.kind === 'context_usage') &&
-              tab.closeWithPane &&
-              (mainViewRef.current !== 'split' ||
-                tab.sessionId === undefined ||
-                !splitSessionIdsRef.current.includes(tab.sessionId))
-            )
-          );
-        }),
+      const mergedTabs = restoreArtifactPanelTabs({
+        candidateTabs,
+        currentById,
         tabsOpenedDuringRestore,
-      );
+        removedSideTaskSessionIds: removedSideTaskSessionIdsRef.current,
+        splitViewSettled: splitViewSettledRef.current,
+        mainView: mainViewRef.current,
+        splitSessionIds: splitSessionIdsRef.current,
+      });
       const reclaimEmptiedPanel =
         mergedTabs.length === 0 && candidateTabs.length > 0;
       const activeTabId = mergedTabs.some(

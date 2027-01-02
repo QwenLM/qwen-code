@@ -121,6 +121,50 @@ export function preserveMountedPreviewOrder(
   );
 }
 
+export function restoreArtifactPanelTabs({
+  candidateTabs,
+  currentById,
+  tabsOpenedDuringRestore,
+  removedSideTaskSessionIds,
+  splitViewSettled,
+  mainView,
+  splitSessionIds,
+}: {
+  candidateTabs: readonly ArtifactPanelTab[];
+  currentById: ReadonlyMap<string, ArtifactPanelTab>;
+  tabsOpenedDuringRestore: readonly ArtifactPanelTab[];
+  removedSideTaskSessionIds: ReadonlySet<string>;
+  splitViewSettled: boolean;
+  mainView: unknown;
+  splitSessionIds: readonly string[];
+}): ArtifactPanelTab[] {
+  const merged = candidateTabs.filter((tab) => {
+    // Another tab's async restore may have captured this preview before close.
+    if (tab.kind === 'web_preview' && !currentById.has(tab.id)) return false;
+    if (
+      tab.kind === 'side_task' &&
+      tab.sessionId &&
+      removedSideTaskSessionIds.has(tab.sessionId)
+    ) {
+      return false;
+    }
+    return (
+      // Once the split decision is final, drop stale pane-bound tabs before
+      // they can be selected active and mount a foreign collection; while
+      // the decision is pending, commit and let the settled sweep reclaim.
+      !splitViewSettled ||
+      !(
+        (tab.kind === 'token_usage' || tab.kind === 'context_usage') &&
+        tab.closeWithPane &&
+        (mainView !== 'split' ||
+          tab.sessionId === undefined ||
+          !splitSessionIds.includes(tab.sessionId))
+      )
+    );
+  });
+  return preserveMountedPreviewOrder(merged, tabsOpenedDuringRestore);
+}
+
 export function updatePreviewTab(
   tabs: readonly ArtifactPanelTab[],
   tabId: string,
