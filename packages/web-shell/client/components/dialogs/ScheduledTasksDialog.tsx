@@ -77,7 +77,10 @@ import {
 import {
   buildCron,
   describeCron,
+  describeCronWithZone,
   describeLastRun,
+  localTimeLabel,
+  scheduleZoneLabel,
   formatCountdown,
   parseCronToBuilder,
   DEFAULT_BUILDER,
@@ -100,15 +103,23 @@ import {
 } from '../../utils/autofixPrWatches';
 
 /** Localized absolute timestamp, resilient to a bad epoch value. */
-function safeLocaleString(ms: number): string {
+function safeLocaleString(
+  ms: number,
+  t: TranslateFn,
+  language: string,
+): string {
   try {
-    return new Date(ms).toLocaleString();
+    return localTimeLabel(new Date(ms), t, language);
   } catch {
     return String(ms);
   }
 }
 
-function describeRun(run: DaemonScheduledTaskRun, t: TranslateFn) {
+function describeRun(
+  run: DaemonScheduledTaskRun,
+  t: TranslateFn,
+  language: string,
+) {
   const kind = t(
     run.kind === 'catch-up'
       ? 'scheduledTasks.runKind.catchUp'
@@ -119,7 +130,7 @@ function describeRun(run: DaemonScheduledTaskRun, t: TranslateFn) {
   return (
     <>
       <span>
-        {safeLocaleString(run.at)} · {kind}
+        {safeLocaleString(run.at, t, language)} · {kind}
       </span>
       {run.withheld && <span>{t('scheduledTasks.runDiag.withheld')}</span>}
       {run.gate === 'failed' && (
@@ -147,13 +158,14 @@ function describeRun(run: DaemonScheduledTaskRun, t: TranslateFn) {
 function describeGateStatus(
   status: DaemonScheduledTask['gateStatus'],
   t: TranslateFn,
+  language: string,
 ): string {
   if (!status) return t('scheduledTasks.gate.notRunYet');
   const counts = t('scheduledTasks.gate.status', {
     quiet: status.quietSinceDelivery,
     delivered:
       status.lastDeliveredAt !== undefined
-        ? safeLocaleString(status.lastDeliveredAt)
+        ? safeLocaleString(status.lastDeliveredAt, t, language)
         : t('scheduledTasks.gate.neverDelivered'),
     failures: status.consecutiveFailures,
   });
@@ -731,7 +743,7 @@ export function ScheduledTasksDialog({
   onTaskMutated,
   onError,
 }: ScheduledTasksDialogProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const workspace = useWorkspace();
   const workspaceClientRef = useRef(workspace.client);
   workspaceClientRef.current = workspace.client;
@@ -807,6 +819,9 @@ export function ScheduledTasksDialog({
     [lockedWorkspace, primaryWorkspaceCwd, selectableWorkspaces],
   );
 
+  const [workspaceZones, setWorkspaceZones] = useState(
+    new Map<string | undefined, string>(),
+  );
   const [tasks, setTasks] = useState<DaemonScheduledTask[] | null>(null);
   const { controls, visible, searchRef } = useScheduledTaskList(
     tasks,
@@ -1065,15 +1080,22 @@ export function ScheduledTasksDialog({
     const seq = ++reloadSeqRef.current;
     try {
       let list: DaemonScheduledTask[];
+      const zones = new Map<string | undefined, string>();
+      const listTasks = async (
+        ...args: Parameters<typeof actions.listScheduledTasks>
+      ) => {
+        const result = await actions.listScheduledTasks(...args);
+        if (result.schedulerTimeZone)
+          zones.set(args[0], result.schedulerTimeZone);
+        return result;
+      };
       let firstError: string | null = null;
       if (lockedWorkspace) {
-        list = (await actions.listScheduledTasks(lockedWorkspaceId)).map(
-          (task) => ({
-            ...task,
-            workspaceId: lockedWorkspaceId,
-            workspaceCwd: lockedWorkspace.cwd,
-          }),
-        );
+        list = (await listTasks(lockedWorkspaceId)).map((task) => ({
+          ...task,
+          workspaceId: lockedWorkspaceId,
+          workspaceCwd: lockedWorkspace.cwd,
+        }));
       } else if (isMultiWorkspace) {
         // Fan out over every OPERABLE workspace (trusted secondaries + the
         // primary, which is always reachable via its trust-free route) and tag
@@ -1084,9 +1106,7 @@ export function ScheduledTasksDialog({
         const results = await Promise.all(
           operableWorkspaces.map(async (ws) => {
             try {
-              const tasks = await actions.listScheduledTasks(
-                workspaceActionId(ws),
-              );
+              const tasks = await listTasks(workspaceActionId(ws));
               return tasks.map((task) => ({
                 ...task,
                 workspaceId: workspaceActionId(ws),
@@ -1106,7 +1126,7 @@ export function ScheduledTasksDialog({
         // are restored there, not in a standalone or Live conversation's
         // context.
         const sole = workspaceList.find((ws) => ws.primary);
-        list = (await actions.listScheduledTasks()).map((task) =>
+        list = (await listTasks()).map((task) =>
           sole && workspaceList.length === 1
             ? { ...task, workspaceCwd: sole.cwd }
             : task,
@@ -1115,6 +1135,7 @@ export function ScheduledTasksDialog({
       if (!mountedRef.current || seq !== reloadSeqRef.current) return;
       // Newest first — matches the reference "sort by created, descending".
       const sorted = [...list].sort((a, b) => b.createdAt - a.createdAt);
+      setWorkspaceZones(zones);
       setTasks(sorted);
       setLoadError(firstError);
     } catch (err) {
@@ -2313,6 +2334,9 @@ export function ScheduledTasksDialog({
                 <>
                   <span className={styles.previewLabel}>{previewLabel}</span>
                   <code className={styles.previewCron}>{previewCron}</code>
+                  <span>
+                    {scheduleZoneLabel(t, workspaceZones.get(formWorkspaceId))}
+                  </span>
                   {editedRecurring &&
                     (builder.frequency === 'minutes' ||
                       builder.frequency === 'hourly') && (
@@ -2905,7 +2929,11 @@ export function ScheduledTasksDialog({
                   <span className={styles.clockIcon} aria-hidden="true">
                     <Clock3Icon />
                   </span>
-                  {describeCron(task.cron, t)}
+                  {describeCronWithZone(
+                    task.cron,
+                    t,
+                    workspaceZones.get(task.workspaceId),
+                  )}
                 </span>
                 <span className={styles.recurringTag}>
                   {t(
@@ -2944,7 +2972,7 @@ export function ScheduledTasksDialog({
                   >
                     <span className={styles.fieldHint}>
                       {t('scheduledTasks.nextRunLocal', {
-                        when: safeLocaleString(task.nextRunAt),
+                        when: safeLocaleString(task.nextRunAt, t, language),
                       })}
                     </span>
                     <span className={styles.hourglassIcon}>
@@ -2954,11 +2982,11 @@ export function ScheduledTasksDialog({
                   </span>
                 )}
                 <span className={styles.lastFired}>
-                  {describeLastRun(task, t)}
+                  {describeLastRun(task, t, language)}
                 </span>
                 {task.gate && (
                   <span className={styles.lastFired}>
-                    {describeGateStatus(task.gateStatus, t)}
+                    {describeGateStatus(task.gateStatus, t, language)}
                   </span>
                 )}
                 {task.sessionMode !== 'per_run' &&
@@ -3004,7 +3032,7 @@ export function ScheduledTasksDialog({
                     .sort((a, b) => b.run.at - a.run.at || b.index - a.index)
                     .map(({ run, index }, position) => {
                       const descriptionId = `scheduled-run-${taskKey(task)}-${index}`;
-                      const when = safeLocaleString(run.at);
+                      const when = safeLocaleString(run.at, t, language);
                       return (
                         <li
                           key={run.runId ?? `${run.at}-${index}`}
@@ -3014,7 +3042,7 @@ export function ScheduledTasksDialog({
                             id={descriptionId}
                             className={styles.runDescription}
                           >
-                            {describeRun(run, t)}
+                            {describeRun(run, t, language)}
                           </span>
                           {run.sessionId && onOpenSession && (
                             <button

@@ -120,6 +120,8 @@ import {
 import {
   buildCron,
   describeCron,
+  describeCronWithZone,
+  scheduleZoneLabel,
   parseCronToBuilder,
   type BuilderState,
   type Frequency,
@@ -2157,14 +2159,14 @@ export function ArtifactPanel({
                   (activeTab.task.workspaceId ?? null) ===
                     liveDurableScheduledTasksWorkspaceId)
               }
-              liveDurableTask={
+              liveDurableEntry={
                 activeTab.task.durable && liveSnapshotBelongsToActiveTask
                   ? liveDurableScheduledTasks?.find(
                       (entry) =>
                         entry.id === activeTab.task.id &&
                         entry.workspaceId === activeTab.task.workspaceId &&
                         entry.task.sessionId === activeTab.sourceSessionId,
-                    )?.task
+                    )
                   : undefined
               }
               confirmedDurableDeletion={
@@ -2396,7 +2398,7 @@ function ScheduledTaskDetail({
   liveSessionTask,
   hasLiveSessionSnapshot = false,
   hasLiveDurableScheduledSnapshot = false,
-  liveDurableTask,
+  liveDurableEntry,
   confirmedDurableDeletion = false,
   confirmedSessionCancellation = false,
   onCancelSessionTask,
@@ -2410,7 +2412,7 @@ function ScheduledTaskDetail({
   liveSessionTask?: DaemonSessionScheduledTaskStatus;
   hasLiveSessionSnapshot?: boolean;
   hasLiveDurableScheduledSnapshot?: boolean;
-  liveDurableTask?: DaemonScheduledTask;
+  liveDurableEntry?: SessionDurableScheduledTask;
   confirmedDurableDeletion?: boolean;
   confirmedSessionCancellation?: boolean;
   onCancelSessionTask?: (
@@ -2430,6 +2432,9 @@ function ScheduledTaskDetail({
   onMutated?: () => void;
 }) {
   const { t } = useI18n();
+  const liveDurableTask = liveDurableEntry?.task;
+  const liveTimeZone = liveDurableEntry?.schedulerTimeZone;
+  const [schedulerTimeZone, setSchedulerTimeZone] = useState<string>();
   const [loadedTask, setLoadedTask] = useState<DaemonScheduledTask | null>(
     null,
   );
@@ -2578,6 +2583,7 @@ function ScheduledTaskDetail({
         !snapshot.liveDurableTask
           ? null
           : candidate;
+      setSchedulerTimeZone(tasks.schedulerTimeZone);
       setLoadedTask(match);
       if (showFormRef.current) return;
       if (match) {
@@ -2634,6 +2640,7 @@ function ScheduledTaskDetail({
     }
     if (liveDurableTask) {
       loadRequestRef.current += 1;
+      setSchedulerTimeZone(liveTimeZone);
       setLoadedTask(liveDurableTask);
       setLoading(false);
       setLoadError(null);
@@ -2660,6 +2667,7 @@ function ScheduledTaskDetail({
     hasLiveDurableScheduledSnapshot,
     isUnboundCreation,
     liveDurableTask,
+    liveTimeZone,
     sourceSessionId,
   ]);
 
@@ -3099,7 +3107,11 @@ function ScheduledTaskDetail({
           <span className={styles.fieldValue}>
             {detailCron === '@wakeup'
               ? t('environment.scheduledTasks.scopeWakeup')
-              : describeCron(detailCron, t)}
+              : describeCronWithZone(
+                  detailCron,
+                  t,
+                  loadedTask ? schedulerTimeZone : undefined,
+                )}
           </span>
           <span className={styles.fieldLabel}>Cron</span>
           <span className={styles.fieldValue}>{detailCron}</span>
@@ -3373,6 +3385,7 @@ function ScheduledTaskDetail({
                     {previewLabel}
                   </span>
                   <code className={taskStyles.previewCron}>{previewCron}</code>
+                  <span>{scheduleZoneLabel(t, schedulerTimeZone)}</span>
                 </>
               ) : (
                 <span className={taskStyles.previewInvalid}>

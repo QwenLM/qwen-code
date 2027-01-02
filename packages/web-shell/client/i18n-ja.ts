@@ -2526,8 +2526,7 @@ ${v.url}`
   'scheduledTasks.previousCheck': (v) => `前回のチェック · ${v?.result}`,
   'scheduledTasks.confirmOneShot': (v) =>
     `「${v?.name}」を今すぐ実行しますか？一度限りの実行なので、予定時刻には実行されません。`,
-  'scheduledTasks.nextRunLocal': (v) =>
-    `次回の実行: ${v?.when}（ブラウザーの現地時間）`,
+  'scheduledTasks.nextRunLocal': (v) => `次回の実行: ${v?.when}`,
   'scheduledTasks.dailyTriggers': (v) =>
     `1 日（24 時間）あたりの理論上のトリガー回数は ${v?.count} 回です。`,
   'scheduledTasks.gateTip':
@@ -2578,6 +2577,9 @@ ${v.url}`
   'scheduledTasks.runContext.title': 'スケジュールタスクの実行',
   'scheduledTasks.runContext.taskId': 'タスク ID',
   'scheduledTasks.runContext.schedule': 'スケジュール',
+  'scheduledTasks.timeZone': 'スケジュールのタイムゾーン',
+  'scheduledTasks.unknownTimeZone': 'スケジュールのタイムゾーンは不明です',
+  'scheduledTasks.localTime': 'ブラウザーの現地時間',
   'scheduledTasks.runContext.triggeredAt': 'トリガー済み',
   'scheduledTasks.runContext.trigger.scheduled': 'スケジュール済み',
   'scheduledTasks.runContext.trigger.manual': '手動で実行',

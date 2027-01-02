@@ -114,6 +114,7 @@ import {
 import type { ConversationRuntimeActivityGate } from '../conversations/conversation-runtime-activity.js';
 import {
   buildScheduledTaskRunPrompt,
+  schedulerTimeZone,
   scheduledTaskRunSessionName,
   scheduledTaskRunSourceId,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
@@ -228,6 +229,7 @@ export function scheduledTaskSessionName(label: string): string {
  * durable-owner firing) — the same fallback a bridge-less embedding gets.
  */
 export interface ScheduledTaskTarget {
+  workspaceTZ?: string;
   workspaceCwd: string;
   runtimeBaseDir?: string;
   bridge?: ScheduledTasksSessionBridge;
@@ -716,6 +718,7 @@ export async function dispatchTaskToFreshSession(
       revalidated?.promptText ??
       options?.promptText ??
       buildScheduledTaskRunPrompt({
+        workspaceTZ: target.workspaceTZ,
         id: task.id,
         name: task.name,
         cron: task.cron,
@@ -1217,7 +1220,11 @@ function registerScheduledTaskCrudRoutes(
           }
           return view;
         });
-        res.status(200).json({ v: 1, tasks: views });
+        res.status(200).json({
+          v: 1,
+          schedulerTimeZone: schedulerTimeZone(target.workspaceTZ),
+          tasks: views,
+        });
       } catch (err) {
         if (sendActivityGateError(res, err)) return;
         // A malformed/corrupt file throws (fix-or-delete contract) rather than
@@ -2802,6 +2809,7 @@ export function registerScheduledTasksRoutes(
         workspaceCwd: boundWorkspace,
         ...(runtime
           ? {
+              workspaceTZ: runtime.env?.effectiveEnv?.['TZ'],
               runtimeBaseDir: runtime.sessionRuntimeBaseDir,
               ...(deps.cleanupSession
                 ? {
@@ -2889,6 +2897,7 @@ export function registerWorkspaceQualifiedScheduledTasksRoutes(
       }
       return {
         workspaceCwd: runtime.workspaceCwd,
+        workspaceTZ: runtime.env?.effectiveEnv?.['TZ'],
         runtimeBaseDir: runtime.sessionRuntimeBaseDir,
         ...(runtime.provenance === 'live-conversation' &&
         deps.conversationRuntimeActivity

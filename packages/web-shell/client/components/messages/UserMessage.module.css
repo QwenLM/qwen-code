@@ -231,15 +231,19 @@
   font-size: var(--web-shell-text-2xs, 11px);
 }
 
+.scheduledTaskMetaItem > span {
+  white-space: nowrap;
+}
+
 .scheduledTaskMetaItem code,
 .scheduledTaskMetaItem time {
-  overflow: hidden;
+  overflow-wrap: anywhere;
   color: var(--foreground);
   font-family: var(--font-mono, monospace);
   font-size: var(--web-shell-text-2xs, 11px);
   font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  text-wrap: balance;
 }
 
 .scheduledTaskBadge {

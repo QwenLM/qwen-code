@@ -2551,8 +2551,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'scheduledTasks.previousCheck': (v) => `Previous check · ${v?.result}`,
         'scheduledTasks.confirmOneShot': (v) =>
           `Run “${v?.name}” now? This uses its only run. It will not run at its scheduled time.`,
-        'scheduledTasks.nextRunLocal': (v) =>
-          `Next run: ${v?.when} (browser local time)`,
+        'scheduledTasks.nextRunLocal': (v) => `Next run: ${v?.when}`,
         'scheduledTasks.dailyTriggers': (v) =>
           `${v?.count} scheduled triggers per day (24 hours).`,
         'scheduledTasks.gateTip': 'Gate can skip runs when nothing changes.',
@@ -2598,6 +2597,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.runContext.title': 'Scheduled task run',
   'scheduledTasks.runContext.taskId': 'Task ID',
   'scheduledTasks.runContext.schedule': 'Schedule',
+  'scheduledTasks.timeZone': 'Schedule timezone',
+  'scheduledTasks.unknownTimeZone': 'Schedule timezone unknown',
+  'scheduledTasks.localTime': 'Browser local time',
   'scheduledTasks.runContext.triggeredAt': 'Triggered',
   'scheduledTasks.runContext.trigger.scheduled': 'Scheduled',
   'scheduledTasks.runContext.trigger.manual': 'Run manually',

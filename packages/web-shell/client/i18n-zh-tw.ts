@@ -2334,8 +2334,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'scheduledTasks.previousCheck': (v) => `上次檢查 · ${v?.result}`,
   'scheduledTasks.confirmOneShot': (v) =>
     `立即執行「${v?.name}」？這會用掉唯一一次執行機會，任務不會再按原定時間執行。`,
-  'scheduledTasks.nextRunLocal': (v) =>
-    `下次執行：${v?.when}（瀏覽器本機時間）`,
+  'scheduledTasks.nextRunLocal': (v) => `下次執行：${v?.when}`,
   'scheduledTasks.dailyTriggers': (v) =>
     `每天（24 小時）理論上會觸發 ${v?.count} 次。`,
   'scheduledTasks.gateTip': '使用閘門命令（Gate）可在沒有變化時略過執行。',
@@ -2382,6 +2381,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'scheduledTasks.runContext.title': '定時任務執行',
   'scheduledTasks.runContext.taskId': '任務 ID',
   'scheduledTasks.runContext.schedule': '計劃',
+  'scheduledTasks.timeZone': '排程時區',
+  'scheduledTasks.unknownTimeZone': '排程時區未知',
+  'scheduledTasks.localTime': '瀏覽器本機時間',
   'scheduledTasks.runContext.triggeredAt': '觸發於',
   'scheduledTasks.runContext.trigger.scheduled': '定時觸發',
   'scheduledTasks.runContext.trigger.manual': '手動執行',

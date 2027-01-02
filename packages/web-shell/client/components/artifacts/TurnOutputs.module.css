@@ -224,9 +224,17 @@
   display: grid;
 }
 
-.artifactMeta {
+.artifactMeta,
+.scheduleMeta {
   color: var(--muted-foreground);
   font-size: 13px;
+}
+
+.scheduleMeta {
+  overflow-wrap: anywhere;
+}
+
+.artifactMeta {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

@@ -1954,8 +1954,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'scheduledTasks.previousCheck': (v) => `الفحص السابق · ${v?.['result']}`,
   'scheduledTasks.confirmOneShot': (v) =>
     `هل تريد تشغيل «${v?.['name']}» الآن؟ هذه هي المرة الوحيدة للتشغيل، ولن تعمل المهمة في موعدها المحدد.`,
-  'scheduledTasks.nextRunLocal': (v) =>
-    `التشغيل التالي: ${v?.['when']} (بالتوقيت المحلي للمتصفح)`,
+  'scheduledTasks.nextRunLocal': (v) => `التشغيل التالي: ${v?.['when']}`,
   'scheduledTasks.dailyTriggers': (v) =>
     `عدد مرات التفعيل المجدولة في اليوم (24 ساعة): ${v?.['count']}.`,
   'scheduledTasks.gateTip':

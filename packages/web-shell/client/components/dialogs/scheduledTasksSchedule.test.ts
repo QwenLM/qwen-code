@@ -253,17 +253,22 @@ describe('describeLastRun', () => {
   const createdMinute = created - (created % 60_000);
 
   it('reads as "never" for a fresh (creation-minute) or null stamp', () => {
-    expect(describeLastRun({ createdAt: created, lastFiredAt: null }, t)).toBe(
-      'scheduledTasks.never',
-    );
     expect(
-      describeLastRun({ createdAt: created, lastFiredAt: createdMinute }, t),
+      describeLastRun({ createdAt: created, lastFiredAt: null }, t, 'en'),
+    ).toBe('scheduledTasks.never');
+    expect(
+      describeLastRun(
+        { createdAt: created, lastFiredAt: createdMinute },
+        t,
+        'en',
+      ),
     ).toBe('scheduledTasks.never');
   });
   it('reads as a real run once lastFiredAt advances past the creation minute', () => {
     const label = describeLastRun(
       { createdAt: created, lastFiredAt: createdMinute + 60_000 },
       t,
+      'en',
     );
     expect(label.startsWith('scheduledTasks.lastFired(')).toBe(true);
   });
@@ -275,9 +280,12 @@ describe('describeLastRun', () => {
         gate: './probe.sh',
       },
       t,
+      'en',
     );
     expect(label.startsWith('scheduledTasks.lastChecked(')).toBe(true);
   });
+  const local = (ms: number) =>
+    `${new Date(ms).toLocaleString('en')} (scheduledTasks.localTime ${Intl.DateTimeFormat().resolvedOptions().timeZone})`;
   it('ignores a PATCH-seeded lastFiredAt anchor when runs are empty', () => {
     expect(
       describeLastRun(
@@ -287,9 +295,10 @@ describe('describeLastRun', () => {
           runs: [],
         },
         t,
+        'en',
       ),
     ).toBe('scheduledTasks.never');
-    const checked = new Date(createdMinute + 180_000).toLocaleString();
+    const checked = local(createdMinute + 180_000);
     expect(
       describeLastRun(
         {
@@ -305,11 +314,12 @@ describe('describeLastRun', () => {
           runs: [],
         },
         t,
+        'en',
       ),
     ).toBe(`scheduledTasks.lastChecked(when=${checked})`);
   });
   it('uses the newest recorded run when runs are present', () => {
-    const newest = new Date(createdMinute + 120_000).toLocaleString();
+    const newest = local(createdMinute + 120_000);
     const label = describeLastRun(
       {
         createdAt: created,
@@ -317,11 +327,12 @@ describe('describeLastRun', () => {
         runs: [{ at: createdMinute + 120_000 }, { at: createdMinute + 60_000 }],
       },
       t,
+      'en',
     );
     expect(label).toBe(`scheduledTasks.lastFired(when=${newest})`);
   });
   it('labels a newer recorded run as a run and a newer gate check as checked', () => {
-    const runNewest = new Date(createdMinute + 240_000).toLocaleString();
+    const runNewest = local(createdMinute + 240_000);
     expect(
       describeLastRun(
         {
@@ -337,9 +348,10 @@ describe('describeLastRun', () => {
           runs: [{ at: createdMinute + 240_000, kind: 'manual' }],
         },
         t,
+        'en',
       ),
     ).toBe(`scheduledTasks.lastFired(when=${runNewest})`);
-    const checkNewest = new Date(createdMinute + 300_000).toLocaleString();
+    const checkNewest = local(createdMinute + 300_000);
     expect(
       describeLastRun(
         {
@@ -355,11 +367,12 @@ describe('describeLastRun', () => {
           runs: [{ at: createdMinute + 240_000, gate: 'delivered' }],
         },
         t,
+        'en',
       ),
     ).toBe(`scheduledTasks.lastChecked(when=${checkNewest})`);
   });
   it('labels gate-failed and legacy withheld runs as checks even without a current gate', () => {
-    const when = new Date(createdMinute + 240_000).toLocaleString();
+    const when = local(createdMinute + 240_000);
     expect(
       describeLastRun(
         {
@@ -369,6 +382,7 @@ describe('describeLastRun', () => {
           runs: [{ at: createdMinute + 240_000, gate: 'failed' }],
         },
         t,
+        'en',
       ),
     ).toBe(`scheduledTasks.lastChecked(when=${when})`);
     expect(
@@ -380,6 +394,7 @@ describe('describeLastRun', () => {
           runs: [{ at: createdMinute + 240_000, withheld: true }],
         },
         t,
+        'en',
       ),
     ).toBe(`scheduledTasks.lastChecked(when=${when})`);
   });

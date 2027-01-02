@@ -99,6 +99,7 @@ let root: Root | null = null;
 async function mount(
   tasks: MockTask[],
   opts: {
+    language?: 'en' | 'zh-CN';
     onOpenSession?: (sessionId: string) => void;
     onRunPrompt?: (
       prompt: string,
@@ -183,7 +184,7 @@ async function mount(
     await act(async () => {
       root!.render(
         <WebShellPortalRootContext.Provider value={portalRoot}>
-          <I18nProvider language="en">
+          <I18nProvider language={nextOpts.language ?? 'en'}>
             <ScheduledTasksDialog
               onRunPrompt={nextOpts.onRunPrompt ?? vi.fn()}
               onCreateViaChat={vi.fn()}
@@ -353,11 +354,23 @@ describe('ScheduledTasksDialog editing', () => {
     await flush();
   }
 
+  it('formats local timestamps in the UI language', async () => {
+    const lastFiredAt = 1_700_001_000_000;
+    const nextRunAt = lastFiredAt + 60_000;
+    const task = baseTask({ nextRunAt, runs: [{ at: lastFiredAt }] });
+    await mount([task], { language: 'zh-CN' });
+    for (const ms of [lastFiredAt, nextRunAt]) {
+      const when = new Date(ms).toLocaleString('zh-CN');
+      expect(document.body.textContent).toContain(`${when} (浏览器本地时间`);
+    }
+  });
+
   it('hides session binding without the daemon capability', async () => {
     await mount([], { currentSession });
 
     click(findButton('New scheduled task'));
 
+    expect(document.body.textContent).toContain('Schedule timezone unknown');
     expect(document.body.textContent).not.toContain('Current conversation');
   });
 
@@ -570,7 +583,7 @@ describe('ScheduledTasksDialog editing', () => {
     expect(text).toContain('Gate: ./probe.sh --gate');
     // A failing gate leads with its outcome and reason.
     expect(text).toContain(
-      `last run failed: exited with code 1 · quiet ×41 · last delivered ${new Date(delivered).toLocaleString()} · 2 failures`,
+      `last run failed: exited with code 1 · quiet ×41 · last delivered ${new Date(delivered).toLocaleString('en')} (Browser local time ${Intl.DateTimeFormat().resolvedOptions().timeZone}) · 2 failures`,
     );
     click(document.querySelector(historyToggle));
     const items = Array.from(document.querySelectorAll('li')).map(
@@ -2584,12 +2597,16 @@ describe('ScheduledTasksDialog multi-workspace', () => {
     expect(findWorkspaceSelect()).toBeUndefined();
   });
 
+  function zoned(tasks: MockTask[], schedulerTimeZone: string) {
+    return Object.assign(tasks, { schedulerTimeZone });
+  }
+
   it('aggregates trusted workspaces and badges each card by workspace', async () => {
+    const main = baseTask({ id: 'p1', name: 'Primary task', createdAt: 1000 });
+    const other = baseTask({ id: 's1', name: 'Second task', createdAt: 2000 });
     await mountMulti({
-      primary: [baseTask({ id: 'p1', name: 'Primary task', createdAt: 1000 })],
-      'id-other': [
-        baseTask({ id: 's1', name: 'Second task', createdAt: 2000 }),
-      ],
+      primary: zoned([main], 'UTC'),
+      'id-other': zoned([other], 'Europe/Paris'),
     });
 
     // Both workspaces' tasks show up together.
@@ -2609,10 +2626,20 @@ describe('ScheduledTasksDialog multi-workspace', () => {
     // The primary is no longer singled out with a "(primary)" tag.
     expect(primaryBadge?.textContent).not.toContain('(primary)');
     expect(secondaryBadge?.textContent).toContain('Payments API');
+    const label = 'Schedule timezone Europe/Paris';
+    const primary = primaryBadge?.parentElement;
+    expect(primary?.textContent).toContain('Schedule timezone UTC');
+    expect(secondaryBadge?.parentElement?.textContent).toContain(label);
+    click(taskAction('Edit', 0));
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain(label);
   });
 
   it('creates a task in the workspace chosen in the picker', async () => {
-    await mountMulti({ primary: [], 'id-other': [] });
+    await mountMulti({
+      primary: zoned([], 'UTC'),
+      'id-other': zoned([], 'Europe/Paris'),
+    });
     actions.listSessionGroups.mockResolvedValue({
       groups: [],
       colorOptions: ['blue'],
@@ -2620,6 +2647,7 @@ describe('ScheduledTasksDialog multi-workspace', () => {
     actions.loadProviders.mockResolvedValue({ providers: [] });
     click(findButton('New scheduled task'));
 
+    expect(document.body.textContent).toContain('Schedule timezone UTC');
     // The picker offers the two trusted workspaces (untrusted excluded).
     const wsSelect = findWorkspaceSelect();
     expect(wsSelect).toBeDefined();
@@ -2644,6 +2672,8 @@ describe('ScheduledTasksDialog multi-workspace', () => {
     });
     await flush();
 
+    const selected = 'Schedule timezone Europe/Paris';
+    expect(document.body.textContent).toContain(selected);
     expect(actions.listSessionGroups).toHaveBeenCalledWith('/repo/other');
     expect(actions.loadProviders).toHaveBeenCalledWith('/repo/other');
 

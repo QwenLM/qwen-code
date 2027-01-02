@@ -367,8 +367,7 @@ export const RU_PART3: Record<
   'scheduledTasks.previousCheck': (v) => `Предыдущая проверка · ${v?.result}`,
   'scheduledTasks.confirmOneShot': (v) =>
     `Запустить «${v?.name}» сейчас? Это единственный запуск. В назначенное время задача уже не запустится.`,
-  'scheduledTasks.nextRunLocal': (v) =>
-    `Следующий запуск: ${v?.when} (местное время браузера)`,
+  'scheduledTasks.nextRunLocal': (v) => `Следующий запуск: ${v?.when}`,
   'scheduledTasks.dailyTriggers': (v) =>
     `Срабатываний по расписанию за сутки (24 часа): ${v?.count}.`,
   'scheduledTasks.gateTip':
@@ -420,6 +419,9 @@ export const RU_PART3: Record<
   'scheduledTasks.runContext.title': 'Запуск задачи по расписанию',
   'scheduledTasks.runContext.taskId': 'ID задачи',
   'scheduledTasks.runContext.schedule': 'Расписание',
+  'scheduledTasks.timeZone': 'Часовой пояс расписания',
+  'scheduledTasks.unknownTimeZone': 'Часовой пояс расписания неизвестен',
+  'scheduledTasks.localTime': 'Время браузера',
   'scheduledTasks.runContext.triggeredAt': 'Сработало',
   'scheduledTasks.runContext.trigger.scheduled': 'По расписанию',
   'scheduledTasks.runContext.trigger.manual': 'Запуск вручную',

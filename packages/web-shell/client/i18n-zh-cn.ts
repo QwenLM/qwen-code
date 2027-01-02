@@ -2509,8 +2509,7 @@ export const ZH: Messages = {
         'scheduledTasks.previousCheck': (v) => `上次检查 · ${v?.result}`,
         'scheduledTasks.confirmOneShot': (v) =>
           `立即运行“${v?.name}”？这将用掉唯一一次运行机会，任务不会再按原定时间运行。`,
-        'scheduledTasks.nextRunLocal': (v) =>
-          `下次运行：${v?.when}（浏览器本地时间）`,
+        'scheduledTasks.nextRunLocal': (v) => `下次运行：${v?.when}`,
         'scheduledTasks.dailyTriggers': (v) =>
           `每天（24 小时）理论触发 ${v?.count} 次。`,
         'scheduledTasks.gateTip':
@@ -2555,6 +2554,9 @@ export const ZH: Messages = {
   'scheduledTasks.runContext.title': '定时任务运行',
   'scheduledTasks.runContext.taskId': '任务 ID',
   'scheduledTasks.runContext.schedule': '计划',
+  'scheduledTasks.timeZone': '调度时区',
+  'scheduledTasks.unknownTimeZone': '调度时区未知',
+  'scheduledTasks.localTime': '浏览器本地时间',
   'scheduledTasks.runContext.triggeredAt': '触发于',
   'scheduledTasks.runContext.trigger.scheduled': '定时触发',
   'scheduledTasks.runContext.trigger.manual': '手动运行',

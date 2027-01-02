@@ -38,7 +38,7 @@ import {
   type SessionScopedScheduledTask,
 } from '../../hooks/useSessionScheduledTasks';
 import {
-  describeCron,
+  describeCronWithZone,
   formatCountdown,
 } from '../dialogs/scheduledTasksSchedule';
 import type { AttachmentPreviewRequest } from '../../adapters/messageTypes';
@@ -1005,7 +1005,13 @@ export function EnvironmentPanel({
                     entry.scope === 'session' && entry.source === 'wakeup';
                   const scheduleText = isWakeup
                     ? t('scheduledTasks.runsOnce')
-                    : describeCron(entry.cronExpr, t);
+                    : describeCronWithZone(
+                        entry.cronExpr,
+                        t,
+                        entry.scope === 'durable'
+                          ? entry.schedulerTimeZone
+                          : undefined,
+                      );
                   const countdown =
                     entry.enabled && entry.nextRunAt !== null
                       ? formatCountdown(entry.nextRunAt - now, t)
