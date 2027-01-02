@@ -516,6 +516,11 @@ const EN: Messages = {
     'Workspace is bound. You cannot send messages in this Session.',
   'managed.workspaceSharedFiles':
     'Sessions in the same Workspace share files. Directory availability is checked before execution.',
+  'send.commandCase': 'Use lowercase /send.',
+  'send.managedNewOnly':
+    'Start a new Managed session without --daemon or --session-id.',
+  'send.managedUnavailable': 'No Managed workspace can start a session.',
+  'send.managedInvalid': 'Use lowercase managed:<workspaceId>.',
   'managed.workspaceEmpty': 'No readable Workspaces are available.',
   'managed.newWorkspaceTitle': 'New workspace',
   'managed.modelFixed':
@@ -2944,6 +2949,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'webPreview.reuse': 'Reuse blank preview',
+        'webPreview.new': 'New web preview',
+        'webPreview.services.heading': 'Open a preview from this session',
+        'webPreview.services.monitor': 'Task output',
+        'webPreview.services.published': 'Published',
+        'webPreview.services.local':
+          'Localhost and 127.0.0.1 refer to this browser’s device, not a remote workspace.',
         'webPreview.inspect': 'Inspect',
         'webPreview.inspectHint':
           'Click any element in the preview to send its selector and HTML to chat',
@@ -3631,7 +3643,22 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.running': 'Running',
   'retryStatus.compact': (v) => {
     const reason = v?.['reason'];
-    return `Retrying (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+    const rawAttempt = Number(v?.attempt ?? 0);
+    const rawMax = Number(v?.maxRetries ?? 0);
+    const attempt = Number.isFinite(rawAttempt)
+      ? Math.max(0, Math.trunc(rawAttempt))
+      : 0;
+    const maxRetries = Number.isFinite(rawMax)
+      ? Math.max(0, Math.trunc(rawMax))
+      : 0;
+    const counter =
+      maxRetries > 0
+        ? `${attempt}/${maxRetries}`
+        : attempt > 0
+          ? `#${attempt}`
+          : '';
+    const detail = [counter, reason].filter(Boolean).join(' · ');
+    return detail ? `Retrying (${detail})` : 'Retrying';
   },
   'sidebar.activeWork': 'Active work',
   'sidebar.activityUnknown': 'Background activity unknown',
@@ -6742,6 +6769,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
           'The workspace is not ready. Check its status before trying again.',
         'worktreeRestore.unavailable':
           'The snapshot cannot be restored. Refresh the session list and check snapshot availability in the original workspace.',
+        'worktreeRestore.retryAvailable': (v) =>
+          `To retry, use the “${v?.action}” button above the message box.`,
         'worktreeRestore.busy':
           'The session is busy. Wait for the current operation to finish, then refresh the session list.',
         'worktreeRestore.overloaded':

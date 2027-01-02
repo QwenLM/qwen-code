@@ -248,6 +248,7 @@ describe('runNonInteractive @-command lazy loading', () => {
       getMonitorRegistry: vi.fn().mockReturnValue({
         setNotificationCallback: vi.fn(),
         setRegisterCallback: vi.fn(),
+        setStatusChangeCallback: vi.fn(),
         getRunning: vi.fn().mockReturnValue([]),
         get: vi.fn().mockReturnValue({ status: 'running' }),
         abortAll: vi.fn(),

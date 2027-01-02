@@ -983,4 +983,22 @@ describe('POST /session/:id/events/push', () => {
       'hosted_event_ingest_unavailable',
     );
   });
+
+  it('accepts a cursor up to observedSequenceHighWater after writesStopped rewinds committedSequence', async () => {
+    const { session } = fixture(1, []);
+    Object.assign(session, { clientId: 'client-1' });
+    Object.defineProperty(
+      session.managed.authority,
+      'observedSequenceHighWater',
+      {
+        value: 3,
+        configurable: true,
+      },
+    );
+
+    expect((await push(session, { afterSequence: 3 })).status).toBe(202);
+    expect((await push(session, { afterSequence: 4 })).body.code).toBe(
+      'invalid_event_cursor',
+    );
+  });
 });

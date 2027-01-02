@@ -628,6 +628,8 @@ export interface GetTasksActionOptions {
   includeSubSessions?: boolean;
   /** Include the ones on linked daemons. */
   includeRemoteSubSessions?: boolean;
+  /** Include launches delegated to same-instance Managed workspaces. */
+  includeManagedSubSessions?: boolean;
   /** Include bounded recent event buffers for monitor tasks. */
   includeMonitorEvents?: boolean;
 }
@@ -1065,6 +1067,20 @@ export interface DaemonSessionActions {
     changed: boolean;
     status?: DaemonSessionWorkflowTaskStatus['status'];
     taskId?: string;
+  }>;
+  saveWorkflowCopy(
+    name: string,
+    script: string,
+    expectedSessionId: string,
+  ): Promise<{ changed: boolean; exists?: true; notSent?: true }>;
+  captureWorkflow(
+    sessionId: string,
+    runId: string,
+    capture?: DaemonWorkflowActionInput['capture'],
+  ): Promise<{
+    changed: boolean;
+    preview?: { script: string; digest: string };
+    exists?: true;
   }>;
   runSavedWorkflow(
     name: string,

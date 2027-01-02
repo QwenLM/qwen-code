@@ -743,9 +743,10 @@ function findAnswerStartIndex(
 }
 
 function isTurnFromSession(data: unknown): boolean {
-  if (!data || typeof data !== 'object' || !('backgroundTask' in data)) {
-    return false;
-  }
+  if (!data || typeof data !== 'object') return false;
+  // A Managed Turn names its source only here, so it stays in view as well.
+  if ('startedBy' in data) return true;
+  if (!('backgroundTask' in data)) return false;
   const task = (data as { backgroundTask?: { fromSession?: unknown } })
     .backgroundTask;
   return !!task?.fromSession;

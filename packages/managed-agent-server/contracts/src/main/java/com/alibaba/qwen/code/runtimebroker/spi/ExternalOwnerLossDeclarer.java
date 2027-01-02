@@ -16,6 +16,13 @@ public interface ExternalOwnerLossDeclarer {
     boolean hasRecoverableExternalBinding(String tenantId, String sessionId,
             String workspaceId, String storageId);
 
+    /**
+     * Whether the close of this Session waits for a Worker that its owner can declare lost. It stays {@code false}
+     * while a stop makes progress.
+     */
+    boolean hasStalledExternalBinding(String tenantId, String sessionId,
+            String workspaceId, String storageId);
+
     List<BindingTarget> findTargets(String tenantId, String sessionId,
             String workspaceId, String storageId);
 

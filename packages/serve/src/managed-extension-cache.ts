@@ -50,6 +50,13 @@ export function resolveManagedExtensionConfigurationDirectory(
   );
 }
 
+/** Holds which packages each Session has prepared and activated. */
+export function resolveManagedExtensionInstallationsDirectory(
+  configurationDirectory: string,
+): string {
+  return path.join(configurationDirectory, 'sessions');
+}
+
 export function resolveManagedExtensionPackagesDirectory(
   configurationDirectory: string,
 ): string {

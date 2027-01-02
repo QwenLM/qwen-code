@@ -130,11 +130,18 @@ ref 参数，客户端无法写入 ref —— 它们与 `issues` 一样只由 da
 只有不会成环的边才被接受：若上游已能到达下游，则拒绝新增
 `downstream → upstream`。因此遍历必然终止，环形输入退化成一条链而不是挂死。
 
+建立 owner 索引前，若同一工作区内的子孙会话也把同一个 PR 绑定为 delivery，
+父会话对该 PR 的绑定视为已交接：父会话不再作为该 PR 的栈 owner（仅因交接而
+产生的本地 head/base 分支也同样忽略），其他活跃 PR 保持不变。无关会话对同一
+PR 的重复绑定收敛为唯一规范 owner（优先同工作区，其次最小 session id），与
+生命周期解析保持一致；不同 PR 复用同名分支时仍保留为不同 owner，避免掩盖歧义。
+
 被接受的边连通的会话构成一个分量。成员数 ≥ 2 的分量用 Kahn 算法按底 → 顶排序，
 同优先级时按页面自身顺序打破平局。结果把 session id 映射到
-`upstreamSessionIds`、`downstreamSessionIds`、`stackPosition`（1-based）、
-`stackSize` 与 `stackChain`。同一条链共享顺序一致的 `stackMembers` 列表，
-详情链接直接使用推导栈时的会话行。不属于任何栈的会话不出现在 map 中。
+`upstreamSessionIds`、`downstreamSessionIds`、`stackPosition`（1-based，距栈底的
+拓扑层深；并行分支共享同一层）、`stackSize`（总层数）与 `stackChain`（先按层深、
+再按页面顺序排列）。同一条链共享顺序一致的 `stackMembers` 列表，详情链接直接
+使用推导栈时的会话行。不属于任何栈的会话不出现在 map 中。
 
 `useSessionTree` 每个会话页面只推导一次，并把 map 传给每个分组区块，因此链不会
 因为某个面只渲染子集而断裂。为此 `WorkspaceSection` 以 `stackPageSessions`
@@ -178,6 +185,13 @@ ref 参数，客户端无法写入 ref —— 它们与 `issues` 一样只由 da
   因为已合并 PR 的 base 仍是其子会话当初的上游。
 - **收集全部证据，用最强者标注。** 只做兜底匹配会隐藏真实的第二上游。菱形依赖
   仍是一个分量、一条拓扑链。
+- **按拓扑层编号，而非一维平铺序号。** 一维序号无法表达分叉分支，只能编造一条
+  会随活跃度跳动的串行顺序。位置改为 DAG 层深，因此并行兄弟显示同一层，分母为
+  总层数；线性链的编号保持不变。
+- **父 → 子 PR 交接。** 协调者常先开 PR 再派发子会话长期维护，导致父子都绑定
+  同一 PR。子孙会话认领该 PR 后覆盖父会话对它的栈所有权，但不影响父会话其他
+  PR；无关会话对同一 PR 的重复绑定收敛到确定 owner。不同 PR 复用同一分支名时
+  仍分别保留，让歧义继续暴露给 retarget 提示。
 - **非栈子行钉在原下标。** 字典序最小的拓扑排序会移动无关行；钉住下标让证据
   未关联的一切保持侧栏原有活跃度顺序。
 - **不新增缩进层级，不新增手机行。** 标记复用父 toggle 已占的高度，触屏下加入
@@ -263,7 +277,10 @@ document-runtime 体积。
 
 - 单测：`session-stack.test.ts`（仓库作用域、主干排除、自环、空 ref、
   最新 PR 选取、四种分支配对、显式依赖、畸形依赖、两会话与三会话环、菱形、
-  兄弟排序与数组同一性）、`sessionTree.test.ts` 栈排序、
+  兄弟排序与数组同一性）、
+  `session-stack.layers-and-handoff.test.ts`（扇出/扇入/菱形/非对称分叉的层深
+  编号、父→子 PR 交接、重复 owner 去重、工作区隔离与 retarget 上下文归属）、
+  `sessionTree.test.ts` 栈排序、
   `session-pr-service.test.ts` 分支 ref（投影、往返、按条目丢弃、拒绝写入、
   省略保留、retarget、跨仓库、重绑）、
   `github-prs.test.ts` / `github-prs.batch.test.ts` 字段集与解析、
@@ -283,8 +300,10 @@ document-runtime 体积。
 
 1. sweep 之后，已绑定 PR 的 `headRefName` 与 `baseRefName` 到达客户端；本次改动
    之前写入的 sidecar 仍能读取。
-2. 堆叠行显示 `position/size`（树内根行与子行，以及置顶区里的主工作区行）。
+2. 堆叠行显示 `position/size`，其中 position 为 1-based 拓扑层深、size 为总
+   层数（树内根行与子行，以及置顶区里的主工作区行）。并行分支共享同一层；
    根行保持活跃度顺序，堆叠子行在深度 1 按底 → 顶排列，无关子行保持原下标。
+   父会话已交接给子孙会话的 PR 不再重复计数，下游解析指向子会话 owner。
    其他工作区的同 ID 置顶行不能改变会话的栈位置或详情跳转目标。
 3. 没有其他次级 meta 的手机行保持单行。
 4. 顶栏直接打开单个上游，多个上游提供选择菜单，没有上游或工作区不受信任时只读。

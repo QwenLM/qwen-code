@@ -155,7 +155,7 @@ export function OverviewStackBadge({
                     className="flex min-w-0 items-center gap-1.5 text-xs"
                   >
                     <span className="w-4 shrink-0 text-end tabular-nums text-muted-foreground">
-                      {index + 1}
+                      {member?.stack?.stackPosition ?? index + 1}
                     </span>
                     {member && !current ? (
                       <button

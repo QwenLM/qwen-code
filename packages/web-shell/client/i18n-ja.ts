@@ -504,6 +504,13 @@ ${v.url}`
     'ワークスペースがバインドされています。このセッションではメッセージを送信できません。',
   'managed.workspaceSharedFiles':
     '同じワークスペース内のセッションはファイルを共有します。実行前にディレクトリの利用可否を確認します。',
+  'send.commandCase': '小文字の /send を使用してください。',
+  'send.managedNewOnly':
+    'ローカルセッションから --daemon と --session-id を指定せずに新しい管理対象セッションを開始してください。',
+  'send.managedUnavailable':
+    'セッションを開始できる管理対象ワークスペースが見つかりません。',
+  'send.managedInvalid':
+    '有効な小文字の managed:<workspaceId> セレクターを使用してください。',
   'managed.workspaceEmpty': '読み取り可能なワークスペースがありません。',
   'managed.newWorkspaceTitle': '新しいワークスペース',
   'managed.modelFixed':
@@ -2924,6 +2931,13 @@ ${v.url}`
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
+        'webPreview.reuse': '空のプレビューを再利用',
+        'webPreview.new': '新しい Web プレビュー',
+        'webPreview.services.heading': 'このセッションのプレビューを開く',
+        'webPreview.services.monitor': 'タスク出力',
+        'webPreview.services.published': '公開済み',
+        'webPreview.services.local':
+          'localhost と 127.0.0.1 はこのブラウザの端末を指し、リモートワークスペースではありません。',
         'webPreview.inspect': '要素を選択',
         'webPreview.inspectHint':
           'プレビュー内の任意の要素をクリックすると、そのセレクターと HTML をチャットに送信します',
@@ -3549,7 +3563,22 @@ ${v.url}`
   'sidebar.running': '実行中',
   'retryStatus.compact': (v) => {
     const reason = v?.['reason'];
-    return `再試行中 (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+    const rawAttempt = Number(v?.attempt ?? 0);
+    const rawMax = Number(v?.maxRetries ?? 0);
+    const attempt = Number.isFinite(rawAttempt)
+      ? Math.max(0, Math.trunc(rawAttempt))
+      : 0;
+    const maxRetries = Number.isFinite(rawMax)
+      ? Math.max(0, Math.trunc(rawMax))
+      : 0;
+    const counter =
+      maxRetries > 0
+        ? `${attempt}/${maxRetries}`
+        : attempt > 0
+          ? `${attempt}回目`
+          : '';
+    const detail = [counter, reason].filter(Boolean).join(' · ');
+    return detail ? `再試行中 (${detail})` : '再試行中';
   },
   'sidebar.activeWork': 'アクティブな作業',
   'sidebar.activityUnknown': 'バックグラウンドのアクティビティは不明',
@@ -6659,6 +6688,8 @@ ${v?.facts ?? ''}`,
           'ワークスペースの準備ができていません。再試行の前に状態を確認してください。',
         'worktreeRestore.unavailable':
           'スナップショットを復元できません。一覧を更新し、元のワークスペースで利用可能か確認してください。',
+        'worktreeRestore.retryAvailable': (v) =>
+          `入力欄の上にある「${v?.action}」ボタンで再試行できます。`,
         'worktreeRestore.busy':
           'セッションは使用中です。処理が終わってから一覧を更新してください。',
         'worktreeRestore.overloaded':

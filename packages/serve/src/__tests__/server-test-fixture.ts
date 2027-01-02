@@ -1284,6 +1284,9 @@ interface FakeBridgeOpts {
       | 'rerun'
       | 'delete-history'
       | 'run-saved'
+      | 'save-copy'
+      | 'preview-run'
+      | 'save-run'
       | 'run-saved-with-budget'
       | 'run-script',
     context?: BridgeClientRequestContext,
@@ -1634,6 +1637,9 @@ interface FakeBridge extends AcpSessionBridge {
       | 'rerun'
       | 'delete-history'
       | 'run-saved'
+      | 'save-copy'
+      | 'preview-run'
+      | 'save-run'
       | 'run-saved-with-budget'
       | 'run-script';
     context?: BridgeClientRequestContext;

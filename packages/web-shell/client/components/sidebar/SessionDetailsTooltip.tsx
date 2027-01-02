@@ -149,6 +149,7 @@ export interface SessionDetailsContentProps {
   onSendSyncFollowUp?: StackSyncFollowUpHandler;
   details?: ReactNode;
   readOnly?: boolean;
+  disablePrActions?: boolean;
   onRefreshPr?: (
     pr: DaemonSessionPrInfo,
   ) => Promise<DaemonSessionPrInfo | void>;
@@ -240,6 +241,7 @@ function SessionPrDetailGroup({
   pr,
   variant,
   readOnly,
+  disablePrActions,
   openPrLinks,
   onOpenPrConsole,
   onRefreshPr,
@@ -261,6 +263,7 @@ function SessionPrDetailGroup({
   pr: DaemonSessionPrInfo;
   variant: SessionDetailsContentProps['variant'];
   readOnly: boolean;
+  disablePrActions: boolean;
   openPrLinks?: (url: string) => void;
   onOpenPrConsole?: (pr: DaemonSessionPrInfo) => boolean | void;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
@@ -305,7 +308,10 @@ function SessionPrDetailGroup({
   const stateLabel = sessionPrStateLabel(t, pr.state, attention.isDraft);
   const autofix = useAutofixPrOptional();
   const isSheet = variant === 'sheet';
-  const watch = variant === 'sidebar' && describeSessionWatch(autofix, [pr], t);
+  const watch =
+    !disablePrActions &&
+    variant === 'sidebar' &&
+    describeSessionWatch(autofix, [pr], t);
   const described = describePrAttention(attention, t);
   const primaryItem = isSheet
     ? selectPrimaryPrAttentionItem(described)
@@ -694,6 +700,7 @@ export function SessionDetailsContent({
   onSendSyncFollowUp,
   details,
   readOnly = false,
+  disablePrActions = false,
   onRefreshPr,
   prActions,
   onOpenPrConsole,
@@ -709,16 +716,23 @@ export function SessionDetailsContent({
   const openExternalLink = useExternalLinkOpener();
   const prConsoleContextOpener = usePrConsoleOpener();
   const contextSendSyncFollowUp = useStackSyncFollowUpHandler();
-  const resolvedSendSyncFollowUp = session.isArchived
-    ? undefined
-    : (onSendSyncFollowUp ?? contextSendSyncFollowUp);
+  // Managed surfaces disable local PR actions without being read-only, so both
+  // flags must gate every local daemon context.
+  const localDaemonPrContextDisabled = readOnly || disablePrActions;
+  const resolvedSendSyncFollowUp =
+    session.isArchived || localDaemonPrContextDisabled
+      ? undefined
+      : (onSendSyncFollowUp ?? contextSendSyncFollowUp);
   const cachedCatalogSessions = useStackCatalogSessions(
     session.workspaceCwd,
-    !readOnly && stackSessions === undefined && (session.prs?.length ?? 0) > 0,
+    !localDaemonPrContextDisabled &&
+      stackSessions === undefined &&
+      (session.prs?.length ?? 0) > 0,
   );
   const effectiveStackSessions = stackSessions ?? cachedCatalogSessions;
   const workspaceRuntime = useOptionalWorkspaceRuntime();
   const workspaceRetargetAvailable =
+    !disablePrActions &&
     workspaceRuntime?.capabilities?.features?.includes(
       SESSION_PR_RETARGET_FEATURE,
     ) === true;
@@ -1106,7 +1120,8 @@ export function SessionDetailsContent({
       catalogPr={catalogPr}
       pr={pr}
       variant={variant}
-      readOnly={readOnly}
+      readOnly={localDaemonPrContextDisabled}
+      disablePrActions={disablePrActions}
       openPrLinks={openPrLinks}
       onOpenPrConsole={openPrConsole}
       onRefreshPr={onRefreshPr}
@@ -1583,6 +1598,7 @@ interface SessionDetailsTooltipProps {
   onSendSyncFollowUp?: StackSyncFollowUpHandler;
   details?: ReactNode;
   readOnly?: boolean;
+  disablePrActions?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   prActions?: SessionPrActionHandlers;
   onOpenPrConsole?: SessionDetailsContentProps['onOpenPrConsole'];
@@ -1610,6 +1626,7 @@ export function SessionDetailsTooltip({
   onSendSyncFollowUp,
   details,
   readOnly = false,
+  disablePrActions = false,
   onRefreshPr,
   prActions,
   onOpenPrConsole,
@@ -2122,6 +2139,7 @@ export function SessionDetailsTooltip({
           onSendSyncFollowUp={onSendSyncFollowUp}
           details={details}
           readOnly={readOnly}
+          disablePrActions={disablePrActions}
           onRefreshPr={onRefreshPr}
           prActions={prActions}
           onOpenPrConsole={onOpenPrConsole}

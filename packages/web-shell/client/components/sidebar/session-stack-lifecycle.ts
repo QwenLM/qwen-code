@@ -9,6 +9,7 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import {
+  collectHandedOffPrs,
   collectStackCandidates,
   exactDeclaredDependency,
   hasConflictingStackSnapshots,
@@ -17,6 +18,7 @@ import {
   prBindingIdentity,
   prRepoKey,
   trimmedBranch,
+  type HandedOffPrIndex,
 } from './session-stack';
 
 /**
@@ -151,12 +153,19 @@ function sameCommit(a: string, b: string): boolean {
 function branchBaseMatches(
   target: StackSession,
   upstream: StackSession,
+  handoffs?: HandedOffPrIndex,
 ): boolean {
   const base = baseBranch(target);
   const head = ownBranch(upstream);
   if (base === undefined || head === undefined) return false;
   const shortBase = shortBranchName(base);
   const shortHead = shortBranchName(head);
+  if (
+    handoffs?.isHandedOffBaseBranch(target, shortBase) ||
+    handoffs?.isHandedOffBranch(upstream, shortHead)
+  ) {
+    return false;
+  }
   return (
     !isTrunkBranch(shortBase) &&
     !isTrunkBranch(shortHead) &&
@@ -214,12 +223,13 @@ function matchingUpstreamPrs(
   candidate: StackSession,
   targetBase: string,
   targetRepo?: string,
+  handoffs?: HandedOffPrIndex,
 ): StackPrInfo[] {
   const prs = sessionPrs(candidate);
   const matched: StackPrInfo[] = [];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (!isDelivery(pr)) continue;
+    if (!isDelivery(pr) || handoffs?.isHandedOffPr(candidate, pr)) continue;
     const head = trimmedBranch(pr.headRefName);
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) !== targetBase) continue;
@@ -257,12 +267,20 @@ function isActivePr(pr: StackPrInfo): boolean {
   return state === undefined || state === 'open' || state === 'draft';
 }
 
-function deliveryPrs(session: StackSession): StackPrInfo[] {
-  return sessionPrs(session).filter(isDelivery);
+function deliveryPrs(
+  session: StackSession,
+  handoffs?: HandedOffPrIndex,
+): StackPrInfo[] {
+  return sessionPrs(session).filter(
+    (pr) => isDelivery(pr) && !handoffs?.isHandedOffPr(session, pr),
+  );
 }
 
-function pickDeliveryPr(session: StackSession): StackPrInfo | undefined {
-  const prs = deliveryPrs(session);
+function pickDeliveryPr(
+  session: StackSession,
+  handoffs?: HandedOffPrIndex,
+): StackPrInfo | undefined {
+  const prs = deliveryPrs(session, handoffs);
   let fallback: StackPrInfo | undefined;
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
@@ -275,13 +293,16 @@ function pickDeliveryPr(session: StackSession): StackPrInfo | undefined {
 function dependencyPr(
   upstream: StackSession,
   target: StackSession,
+  handoffs?: HandedOffPrIndex,
 ): StackPrInfo | undefined {
-  const deliveries = deliveryPrs(upstream);
+  const deliveries = deliveryPrs(upstream, handoffs);
   if (deliveries.length !== 1) return undefined;
   const pr = deliveries[0]!;
   const repo = prRepoKey(pr);
   if (!repo) return undefined;
-  if (deliveryPrs(target).some((other) => prRepoKey(other) !== repo)) {
+  if (
+    deliveryPrs(target, handoffs).some((other) => prRepoKey(other) !== repo)
+  ) {
     return undefined;
   }
   return pr;
@@ -291,11 +312,12 @@ function inferredEdge(
   candidates: readonly StackSession[],
   branch: string,
   repo?: string,
+  handoffs?: HandedOffPrIndex,
 ): UpstreamEdge | undefined {
   const edges = candidates
     .map((upstream) => ({
       upstream,
-      matches: matchingUpstreamPrs(upstream, branch, repo),
+      matches: matchingUpstreamPrs(upstream, branch, repo, handoffs),
     }))
     .filter(({ matches }) => matches.length > 0);
   if (!edges.length) {
@@ -311,6 +333,7 @@ function inferredEdge(
     candidates,
     branch,
     repo,
+    handoffs,
   );
   if (
     snapshotConflict ||
@@ -330,11 +353,12 @@ export function conflictingBranchUpstreamSnapshots(
   sessions: readonly StackSession[],
   branch: string,
   repo?: string,
+  handoffs?: HandedOffPrIndex,
 ): boolean {
   const byIdentity = new Map<string, StackPrInfo[]>();
   const matchingIdentities = new Set<string>();
   for (const session of sessions) {
-    for (const pr of deliveryPrs(session)) {
+    for (const pr of deliveryPrs(session, handoffs)) {
       const identity =
         prBindingIdentity(pr)?.url ?? `${pr.number}\u0000${pr.url}`;
       const list = byIdentity.get(identity) ?? [];
@@ -362,11 +386,14 @@ export function conflictingBranchUpstreamSnapshots(
  * the PR tier while `deriveSessionStacks` still derives the edge from the older
  * binding — the pill would show a stack the sync card cannot see.
  */
-function baseNamingPr(session: StackSession): StackPrInfo | undefined {
+function baseNamingPr(
+  session: StackSession,
+  handoffs?: HandedOffPrIndex,
+): StackPrInfo | undefined {
   const prs = sessionPrs(session);
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (!isDelivery(pr)) continue;
+    if (!isDelivery(pr) || handoffs?.isHandedOffPr(session, pr)) continue;
     const rawBase = pr.baseRefName;
     if (!trimmedBranch(rawBase)) {
       if (typeof rawBase === 'string' && rawBase.trim() !== '')
@@ -408,11 +435,15 @@ function activeTargetPr(
 
 // A checkout or a sibling delivery can identify a session, but only the
 // selected delivery's own declaration can disambiguate a reused PR head.
-function ambiguousHead(candidates: readonly StackSession[], pr: StackPrInfo) {
+function ambiguousHead(
+  candidates: readonly StackSession[],
+  pr: StackPrInfo,
+  handoffs?: HandedOffPrIndex,
+) {
   const head = trimmedBranch(pr.headRefName);
   const repo = prRepoKey(pr);
   if (!head || !repo) return false;
-  return inferredEdge(candidates, shortBranchName(head), repo)
+  return inferredEdge(candidates, shortBranchName(head), repo, handoffs)
     ?.dependencyAmbiguous;
 }
 
@@ -425,9 +456,10 @@ function hasDeclaration(pr: StackPrInfo) {
 function explicitPrDependency(
   candidates: readonly StackSession[],
   target: StackSession,
+  handoffs?: HandedOffPrIndex,
 ): UpstreamEdge | null | undefined {
   if (hasConflictingDeliverySnapshots(target)) return null;
-  const deliveries = deliveryPrs(target);
+  const deliveries = deliveryPrs(target, handoffs);
   const allDeclaring = deliveries.filter(hasDeclaration);
   if (allDeclaring.length === 0) return undefined;
   if (!target.workspaceCwd) return null;
@@ -445,7 +477,7 @@ function explicitPrDependency(
     return null;
   }
   const targetOwnedRefs = new Set(
-    deliveryPrs(target)
+    deliveries
       .map((pr) => prBindingIdentity(pr)?.url)
       .filter((url): url is string => Boolean(url)),
   );
@@ -461,7 +493,7 @@ function explicitPrDependency(
   if (uniqueRefs.size !== 1) {
     const owners = new Map<string, StackSession>();
     for (const upstream of candidates) {
-      for (const pr of deliveryPrs(upstream)) {
+      for (const pr of deliveryPrs(upstream, handoffs)) {
         const identity = prBindingIdentity(pr);
         if (identity && uniqueRefs.has(identity.url)) {
           owners.set(upstream.sessionId, upstream);
@@ -471,7 +503,7 @@ function explicitPrDependency(
     if (owners.size === 0) return null;
     return {
       upstream: lowestId([...owners.values()]),
-      targetPr: pickDeliveryPr(target),
+      targetPr: pickDeliveryPr(target, handoffs),
       dependencyOnly: true,
       dependencyAmbiguous: true,
     };
@@ -485,7 +517,7 @@ function explicitPrDependency(
     { upstream: StackSession; prs: StackPrInfo[] }
   >();
   for (const upstream of candidates) {
-    for (const pr of deliveryPrs(upstream)) {
+    for (const pr of deliveryPrs(upstream, handoffs)) {
       const identity = prBindingIdentity(pr);
       if (identity?.url !== refUrl) continue;
       const key = `${upstream.sessionId}\u0000${identity.url}`;
@@ -499,7 +531,7 @@ function explicitPrDependency(
   if (groups.some((group) => conflictingUpstreamPrs(group.prs))) {
     return {
       upstream: lowestId(groups.map((group) => group.upstream)),
-      targetPr: pickDeliveryPr(target),
+      targetPr: pickDeliveryPr(target, handoffs),
       dependencyOnly: true,
       dependencyAmbiguous: true,
     };
@@ -511,7 +543,7 @@ function explicitPrDependency(
   if (matches.length === 1) {
     const matchedPr = matches[0]!.matchedPr;
     let targetPr = activeTargetPr(validDeclaring, matchedPr);
-    if (!targetPr && !ambiguousHead(candidates, matchedPr)) {
+    if (!targetPr && !ambiguousHead(candidates, matchedPr, handoffs)) {
       targetPr = activeTargetPr(
         deliveries.filter((pr) => !hasDeclaration(pr)),
         matchedPr,
@@ -528,7 +560,7 @@ function explicitPrDependency(
   }
   return {
     upstream: lowestId(matches.map((match) => match.upstream)),
-    targetPr: pickDeliveryPr(target),
+    targetPr: pickDeliveryPr(target, handoffs),
     dependencyOnly: true,
     dependencyAmbiguous: true,
   };
@@ -557,18 +589,22 @@ function resolveUpstreamEdge(
   sessions: readonly StackSession[],
   target: StackSession,
 ): UpstreamEdge | undefined {
-  const targetPr = baseNamingPr(target);
+  const workspaceSessions = sessions
+    .filter(isStackSession)
+    .filter((session) => session.workspaceCwd === target.workspaceCwd);
+  const handoffs = collectHandedOffPrs(
+    workspaceSessions.includes(target)
+      ? workspaceSessions
+      : [...workspaceSessions, target],
+  );
+  const targetPr = baseNamingPr(target, handoffs);
   const targetBase = trimmedBranch(targetPr?.baseRefName);
   const targetRepo = targetPr ? prRepoKey(targetPr) : undefined;
-  const candidates = sessions
-    .filter(isStackSession)
-    .filter(
-      (session) =>
-        session.sessionId !== target.sessionId &&
-        session.workspaceCwd === target.workspaceCwd,
-    );
+  const candidates = workspaceSessions.filter(
+    (session) => session.sessionId !== target.sessionId,
+  );
 
-  const explicitPr = explicitPrDependency(candidates, target);
+  const explicitPr = explicitPrDependency(candidates, target, handoffs);
   const suppressInferred = explicitPr === null;
   if (explicitPr) return explicitPr;
 
@@ -582,24 +618,37 @@ function resolveUpstreamEdge(
       candidates,
       shortBranchName(targetBase),
       targetRepo,
+      handoffs,
     );
     if (byRef?.matchedPr?.state === 'merged') {
       return {
         ...byRef,
         targetPr:
-          activeTargetPr(deliveryPrs(target), byRef.matchedPr) ?? targetPr,
+          activeTargetPr(deliveryPrs(target, handoffs), byRef.matchedPr) ??
+          targetPr,
       };
     }
     if (byRef) return byRef;
   }
 
   const base = baseBranch(target);
-  if (!suppressInferred && base) {
+  if (
+    !suppressInferred &&
+    base &&
+    !handoffs.isHandedOffBaseBranch(target, shortBranchName(base))
+  ) {
     const byBranch = inferredEdge(
-      candidates.filter((session) => branchBaseMatches(target, session)),
+      candidates.filter((session) =>
+        branchBaseMatches(target, session, handoffs),
+      ),
       shortBranchName(base),
+      undefined,
+      handoffs,
     );
-    if (byBranch?.matchedPr && ambiguousHead(candidates, byBranch.matchedPr)) {
+    if (
+      byBranch?.matchedPr &&
+      ambiguousHead(candidates, byBranch.matchedPr, handoffs)
+    ) {
       return { upstream: byBranch.upstream, dependencyAmbiguous: true };
     }
     if (byBranch) return byBranch;
@@ -617,7 +666,9 @@ function resolveUpstreamEdge(
         upstream,
         dependencyOnly: true,
         dependencyAmbiguous: !unique,
-        matchedPr: unique ? dependencyPr(upstream, target) : undefined,
+        matchedPr: unique
+          ? dependencyPr(upstream, target, handoffs)
+          : undefined,
       };
     }
   }
@@ -765,8 +816,11 @@ function stackUpstreams(
   workspace: readonly StackSession[],
   current: StackSession,
 ) {
+  // Cycle checks must traverse every non-handed-off peer claiming the same PR
+  // so a cycle on a higher-ID duplicate owner cannot be bypassed.
   const { edges } = collectStackCandidates(
     workspace.includes(current) ? workspace : [...workspace, current],
+    { deduplicateSamePrOwners: false },
   );
   const upstreamOf = new Map<string, string[]>();
   for (const { downstream, upstream } of edges) {
@@ -897,7 +951,9 @@ function hasUniqueDeliveryOwner(
   sessions: readonly StackSession[],
   target: StackSession,
   targetPr: StackPrInfo,
+  handoffs: HandedOffPrIndex,
 ): boolean {
+  if (handoffs.isHandedOffPr(target, targetPr)) return false;
   const targetIdentity = deliveryPrIdentity(targetPr);
   const owners = new Set<string>([target.sessionId]);
   for (const session of sessions.filter(isStackSession)) {
@@ -909,7 +965,10 @@ function hasUniqueDeliveryOwner(
     }
     if (
       sessionPrs(session).some(
-        (pr) => isDelivery(pr) && deliveryPrIdentity(pr) === targetIdentity,
+        (pr) =>
+          isDelivery(pr) &&
+          !handoffs.isHandedOffPr(session, pr) &&
+          deliveryPrIdentity(pr) === targetIdentity,
       )
     ) {
       owners.add(session.sessionId);
@@ -922,9 +981,21 @@ export function pendingRetarget(
   sessions: readonly StackSession[],
   target: StackSession,
 ): PendingStackRetarget | undefined {
+  const workspaceSessions = sessions
+    .filter(isStackSession)
+    .filter((session) => session.workspaceCwd === target.workspaceCwd);
+  const handoffs = collectHandedOffPrs(
+    workspaceSessions.includes(target)
+      ? workspaceSessions
+      : [...workspaceSessions, target],
+  );
   if (
     !sessionPrs(target).some(
-      (pr) => isDelivery(pr) && isActivePr(pr) && pr.baseRefName,
+      (pr) =>
+        isDelivery(pr) &&
+        !handoffs.isHandedOffPr(target, pr) &&
+        isActivePr(pr) &&
+        pr.baseRefName,
     )
   )
     return;
@@ -949,7 +1020,7 @@ export function pendingRetarget(
   )
     return;
   const pending = { lifecycle, from, to, repo, upstreamPr, targetPr };
-  if (!hasUniqueDeliveryOwner(sessions, target, targetPr)) return;
+  if (!hasUniqueDeliveryOwner(sessions, target, targetPr, handoffs)) return;
   return pending;
 }
 

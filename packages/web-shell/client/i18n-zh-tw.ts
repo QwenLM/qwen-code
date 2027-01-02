@@ -440,6 +440,11 @@ export const ZH_TW: Record<string, MessageValue> = {
     '工作區已繫結；你不能在此會話中傳送訊息。',
   'managed.workspaceSharedFiles':
     '同一工作區的會話共享檔案；目錄可用性將在執行前驗證。',
+  'send.commandCase': '請使用小寫的 /send。',
+  'send.managedNewOnly':
+    '請從本機工作階段建立新的託管工作階段，移除 --daemon 和 --session-id。',
+  'send.managedUnavailable': '沒有符合條件且可建立工作階段的託管工作區。',
+  'send.managedInvalid': '請使用有效的小寫 managed:<workspaceId> 選擇符。',
   'managed.workspaceEmpty': '沒有可讀取的工作區。',
   'managed.newWorkspaceTitle': '新建工作區',
   'managed.modelFixed': '當前任務的模型已固定；如需更換，請新建任務。',
@@ -2689,6 +2694,13 @@ export const ZH_TW: Record<string, MessageValue> = {
     '實時頁面：從歷史訊息開啟連結，也會顯示當前內容，不是當時儲存的版本。',
   'webPreview.invalidUrl':
     '請使用獨立開發伺服器的 HTTP/HTTPS 地址，主機名或 IPv4 均可，且不含登入憑證。不能預覽 Web Shell 或 daemon 地址。',
+  'webPreview.reuse': '使用現有空白預覽',
+  'webPreview.new': '新增網頁預覽',
+  'webPreview.services.heading': '開啟目前工作階段中的預覽',
+  'webPreview.services.monitor': '工作輸出',
+  'webPreview.services.published': '已發佈',
+  'webPreview.services.local':
+    'localhost 和 127.0.0.1 指向瀏覽器所在的裝置，而非遠端工作區。',
   'webPreview.inspect': '點選元素',
   'webPreview.inspectHint': '點擊預覽中的任意元素，將其選擇器和 HTML 帶入對話',
   'webPreview.inspectLoopbackOnly':
@@ -3341,7 +3353,22 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.running': '執行中',
   'retryStatus.compact': (v) => {
     const reason = v?.['reason'];
-    return `重試中 (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+    const rawAttempt = Number(v?.attempt ?? 0);
+    const rawMax = Number(v?.maxRetries ?? 0);
+    const attempt = Number.isFinite(rawAttempt)
+      ? Math.max(0, Math.trunc(rawAttempt))
+      : 0;
+    const maxRetries = Number.isFinite(rawMax)
+      ? Math.max(0, Math.trunc(rawMax))
+      : 0;
+    const counter =
+      maxRetries > 0
+        ? `${attempt}/${maxRetries}`
+        : attempt > 0
+          ? `第 ${attempt} 次`
+          : '';
+    const detail = [counter, reason].filter(Boolean).join(' · ');
+    return detail ? `重試中 (${detail})` : '重試中';
   },
   'sidebar.activeWork': '有活動任務',
   'sidebar.activityUnknown': '後臺活動狀態未知',
@@ -7835,6 +7862,14 @@ export const ZH_TW: Record<string, MessageValue> = {
   'workspaceArtifactLibrary.loadMore': '顯示更多',
   'workspaceArtifactLibrary.refresh': '重新整理',
   'workspaceArtifactLibrary.retry': '重試',
+  'managed.startedBy.loop': '迴圈',
+  'managed.startedBy.automation': '定時任務',
+  'managed.startedBy.monitor': '監控',
+  'managed.startedBy.child_agent': '智慧體結果',
+  'managed.startedBy.workflow': '工作流結果',
+  'managed.startedBy.session_delegation': '委派結果',
+  'managed.startedBy.session_message': '來自其他會話的訊息',
+  'managed.startedBy.pr_event': 'Pull Request 事件',
   'managed.tasks.title': '會話任務',
   'managed.tasks.activeChildren': (v) => `活動子 Agent：${v?.count}`,
   'managed.tasks.awaitingApproval': '等待審批',
@@ -7996,6 +8031,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.sessionState.closing': '關閉中',
   'managed.sessionState.close_failed': '關閉失敗',
   'managed.sessionState.closed': '已關閉 · 只讀',
+  'managed.sessionState.archiving': '歸檔中',
   'managed.sessionState.archived': '已歸檔 · 只讀',
   'managed.sessionState.deleting': '刪除中',
   'managed.sessionState.delete_failed': '刪除失敗',
@@ -8449,6 +8485,8 @@ export const ZH_TW: Record<string, MessageValue> = {
         'worktreeRestore.runtime': '工作區尚未就緒。請先檢查工作區狀態再重試。',
         'worktreeRestore.unavailable':
           '目前無法復原快照。請重新整理工作階段清單，在原工作區確認快照是否可用。',
+        'worktreeRestore.retryAvailable': (v) =>
+          `可透過輸入框上方的「${v?.action}」按鈕重試。`,
         'worktreeRestore.busy':
           '工作階段忙碌中。請等候目前的操作結束，再重新整理清單。',
         'worktreeRestore.overloaded':
