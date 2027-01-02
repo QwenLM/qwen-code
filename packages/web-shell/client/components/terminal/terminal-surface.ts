@@ -44,7 +44,9 @@ export interface TerminalSurfaceOptions {
   allowRestoreAfterClose?: boolean;
   /** Called when a snapshot control frame is delivered. */
   onSnapshot?(replay: boolean, exited: boolean): void;
-  onExit?(): void;
+  onReady?(term: Terminal): void;
+  onExit?(code: string): void;
+  onFailure?(): void;
   /** Called when binary output arrives without a snapshot boundary. */
   onProtocolMismatch?(): void;
 }
@@ -95,7 +97,7 @@ export class TerminalSurface {
     this.term = created.term;
     this.fitAddon = created.fit;
     this.container.replaceChildren(created.host);
-    this.input = this.term.onData(this.handleInput);
+    this.input = this.listen(this.term);
     this.resizeObserver = new ResizeObserver(() => {
       if (!this.fitAddon || !this.term) return;
       clearTimeout(this.resizeTimeout);
@@ -187,10 +189,21 @@ export class TerminalSurface {
     return { term, fit, host };
   }
 
-  private handleInput = (data: string): void => {
-    if (!(this.opts.isActive?.() ?? true)) return;
-    this.opts.sendInput(data);
-  };
+  private listen(term: Terminal) {
+    return term.onData((data) => {
+      if (this.disposed) return;
+      if (this.opts.onReady) {
+        if (this.ended || this.awaitingSnapshot) return;
+        // Only the detached, fresh successor can answer startup queries.
+        if (this.restoring?.term === term) {
+          this.opts.sendInput(data);
+          return;
+        }
+        if (this.restoring || term !== this.term) return;
+      }
+      if (this.opts.isActive?.() ?? true) this.opts.sendInput(data);
+    });
+  }
 
   setTheme(theme: TerminalTheme): void {
     this.theme = theme;
@@ -230,7 +243,7 @@ export class TerminalSurface {
   armSnapshot(): void {
     this.awaitingSnapshot = true;
     this.snapshot = undefined;
-    this.noticeWritten = false;
+    if (!this.opts.onReady) this.noticeWritten = false;
   }
 
   writeNotice(message: string, color: '31' | '33'): void {
@@ -319,14 +332,15 @@ export class TerminalSurface {
         return true;
       } else if (ctrl.type === 'exit') {
         this.markEnded();
-        this.opts.onExit?.();
         const exitCode =
           typeof ctrl.exitCode === 'number' ? String(ctrl.exitCode) : '?';
+        this.opts.onExit?.(exitCode);
         (this.restoring?.term ?? this.term)?.writeln(
           `\r\n\x1b[33m[${t('terminal.notice.exited', { exitCode })}]\x1b[0m`,
         );
         return true;
       } else if (ctrl.type === 'error') {
+        this.opts.onFailure?.();
         const message =
           typeof ctrl.message === 'string'
             ? ctrl.message
@@ -352,7 +366,7 @@ export class TerminalSurface {
     this.restoring = next;
     next.term.resize(current.cols, current.rows);
     // A new PTY's buffered output has never been answered. Reconnect history has.
-    const liveInput = replay ? undefined : next.term.onData(this.handleInput);
+    const liveInput = replay ? undefined : this.listen(next.term);
     next.term.write(text, () => {
       // A null socket means no successor replaced this one: the close that
       // produced it may be the worker's normal post-replay close (snapshot
@@ -369,12 +383,14 @@ export class TerminalSurface {
       this.input.dispose();
       this.term = next.term;
       this.fitAddon = next.fit;
-      this.input = liveInput ?? next.term.onData(this.handleInput);
+      this.input = liveInput ?? this.listen(next.term);
       this.restoring = undefined;
       this.container.replaceChildren(next.host);
       current.dispose();
       next.fit.fit();
       this.sendResize();
+      if (this.opts.onReady) this.noticeWritten = false;
+      this.opts.onReady?.(next.term);
       if (this.opts.isActive?.() ?? true) next.term.focus();
     });
   }

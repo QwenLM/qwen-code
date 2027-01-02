@@ -166,6 +166,8 @@ export interface ServeWorkspaceMcpServerStatus extends ServeStatusCell {
   transport: ServeMcpTransport;
   disabled: boolean;
   hasOAuthTokens?: boolean;
+  /** Whether a saved OAuth login belongs to this server's endpoint. */
+  hasOAuthTokensForEndpoint?: boolean;
   requiresAuth?: boolean;
   approvalState?: 'pending' | 'rejected';
   authenticationState?: 'pending' | 'succeeded' | 'failed';

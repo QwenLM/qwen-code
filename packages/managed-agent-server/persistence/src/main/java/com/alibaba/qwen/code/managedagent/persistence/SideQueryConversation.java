@@ -246,7 +246,9 @@ final class SideQueryConversation {
     private static long admittedInputs(JdbcTemplate jdbc, String tenant, String session) {
         Long turns = jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id=? AND session_id=?",
                 Long.class, tenant, session);
-        Long queued = jdbc.queryForObject("SELECT COUNT(*) FROM ma_user_message WHERE tenant_id=? AND session_id=? AND turn_id IS NULL",
+        // Retired snapshots share the withdrawn state with previously admitted ordinary inputs.
+        Long queued = jdbc.queryForObject("SELECT COUNT(*) FROM ma_user_message WHERE tenant_id=? AND session_id=?"
+                + " AND turn_id IS NULL AND message_id NOT LIKE 'ext:%'",
                 Long.class, tenant, session);
         return Objects.requireNonNull(turns) + Objects.requireNonNull(queued);
     }

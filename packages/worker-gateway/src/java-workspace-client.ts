@@ -53,6 +53,13 @@ export interface JavaWorkspaceRegistrationClient {
   updateExternalStorageCapabilities?(
     input: UpdateExternalStorageCapabilitiesInput,
   ): Promise<Record<string, unknown>>;
+  manageExternalWorkspace?(input: {
+    tenantId: string;
+    workspaceId: string;
+    ownerActorId: string;
+    operation: 'remove';
+    requestId: string;
+  }): Promise<Record<string, unknown>>;
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -159,6 +166,16 @@ export class HttpJavaWorkspaceClient
       'java_storage_capability_update_failed',
     );
   }
+
+  manageExternalWorkspace: NonNullable<
+    JavaWorkspaceRegistrationClient['manageExternalWorkspace']
+  > = ({ tenantId, ...rest }) =>
+    this.#postJson(
+      '/internal/managed-workspaces/v1/workspace:manage-external',
+      tenantId,
+      rest,
+      'java_workspace_management_failed',
+    );
 
   async #postJson(
     routePath: string,

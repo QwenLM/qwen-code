@@ -290,6 +290,9 @@ export function startHostedEventIngest(options: {
           if (reason === 'journal_behind') {
             notReadySince = undefined;
             endRefusedThrough = request.throughSequence;
+            // A commit that had no answer may have landed. A blocked Turn has
+            // no later write that would find out.
+            await authority.settlePendingAppend().catch(() => undefined);
             return repeatedAtSameSequence;
           }
           if (
@@ -538,7 +541,10 @@ export function registerHostedEventPushRoute(
       return error(res, 400, 'invalid_hosted_event_delivery');
     if (body['eventEpoch'] !== epoch)
       return error(res, 409, 'hosted_event_epoch_mismatch');
-    if ((afterSequence as number) > session.managed.authority.committedSequence)
+    const maxCursor =
+      session.managed.authority.observedSequenceHighWater ??
+      session.managed.authority.committedSequence;
+    if ((afterSequence as number) > maxCursor)
       return error(res, 400, 'invalid_event_cursor');
     if (!session.stores)
       return error(res, 409, 'hosted_event_ingest_unavailable');

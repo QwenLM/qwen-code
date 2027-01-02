@@ -4,15 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
+import { randomUUID } from '../../utils/random-uuid';
 import { Button } from '../ui/button';
+import { Textarea } from '../ui/textarea';
 import { getTeamCopy } from './team-copy';
 import styles from './TeamSessions.module.css';
+
+const maxLength = 4000;
 
 interface Props {
   workspaceId: string;
   displayName: string;
+  allowChat?: boolean;
   token: string;
   onUnauthorized: () => void;
   onRevoked: () => void;
@@ -24,6 +29,7 @@ interface Session {
   mine: boolean;
   shared: boolean;
   canShare: boolean;
+  canChat?: boolean;
 }
 
 interface Page {
@@ -47,9 +53,21 @@ function message(item: TeamMessage) {
   return { id: item.itemId, user: item.role === 'user', text };
 }
 
+function projectItems(items: TeamMessage[]) {
+  return items
+    .filter(
+      (item) =>
+        (item.type === undefined || item.type === 'message') &&
+        (item.role === 'user' || item.role === 'assistant'),
+    )
+    .map(message)
+    .filter((m) => m.text);
+}
+
 export function TeamSessions({
   workspaceId,
   displayName,
+  allowChat,
   token,
   onUnauthorized,
   onRevoked,
@@ -62,25 +80,59 @@ export function TeamSessions({
   const [older, setOlder] = useState<string>();
   const [busy, setBusy] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [text, setText] = useState('');
+  const [sending, setSending] = useState<string>();
+  const [notice, setNotice] = useState<
+    'cancelled' | 'conflict' | 'unconfirmed'
+  >();
+  const needsRefresh = notice === 'conflict' || notice === 'unconfirmed';
+  const canChat =
+    allowChat === true &&
+    selected?.mine === true &&
+    selected.shared === false &&
+    selected.canShare === true &&
+    selected.canChat === true;
   const heading = useRef<HTMLHeadingElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const restoreFocus = useRef(false);
   const request = useRef<AbortController | null>(null);
+  const drafts = useRef(new Map<string, string>());
+  const pendingSends = useRef(
+    new Map<string, { text: string; baselineId?: string }>(),
+  );
+  const hintId = useId();
+  const counterId = useId();
   const callbacks = useRef({ onUnauthorized, onRevoked });
   useEffect(() => {
     callbacks.current = { onUnauthorized, onRevoked };
   }, [onUnauthorized, onRevoked]);
+  useEffect(() => {
+    if (!restoreFocus.current || busy) return;
+    restoreFocus.current = false;
+    if (canChat && selected) composer.current?.focus();
+  }, [busy, canChat, selected]);
 
   const run = useCallback(
     async <T,>(
-      action: 'query' | 'read' | 'share',
+      action: 'query' | 'read' | 'share' | 'chat' | 'cancel',
       body: object,
       apply: (result: T) => void,
+      options?: { onError?: (failure?: 'session_not_chattable') => void },
     ) => {
-      request.current?.abort();
+      const previous = request.current;
       const controller = new AbortController();
+      if (action === 'cancel') {
+        controller.signal.addEventListener('abort', () => previous?.abort(), {
+          once: true,
+        });
+      } else previous?.abort();
       request.current = controller;
       const { signal } = controller;
+      let failure: 'session_not_chattable' | undefined;
       setBusy(true);
       setFailed(false);
+      if (action !== 'read') setNotice(undefined);
+      if (action !== 'chat') setSending(undefined);
       try {
         const response = await fetch(`/team/workspaces/sessions/${action}`, {
           method: 'POST',
@@ -93,18 +145,43 @@ export function TeamSessions({
           },
           body: JSON.stringify({ workspaceId, ...body }),
         });
+        if (request.current !== controller) return;
         signal.throwIfAborted();
+        if (
+          action === 'cancel' &&
+          (response.status === 409 || response.status === 404)
+        )
+          return setNotice('conflict');
         if (response.status === 401) return callbacks.current.onUnauthorized();
         if (response.status === 403 || response.status === 404)
           return callbacks.current.onRevoked();
-        if (!response.ok) throw new Error();
+        if (!response.ok) {
+          if (action === 'chat' && response.status === 409) {
+            const error: unknown = await response.json().catch(() => undefined);
+            if (
+              typeof error === 'object' &&
+              error !== null &&
+              'error' in error &&
+              error.error === 'session_not_chattable'
+            )
+              failure = 'session_not_chattable';
+          }
+          throw new Error();
+        }
         const result = await response.json();
-        signal.throwIfAborted();
-        apply(result);
+        if (request.current === controller && !signal.aborted) apply(result);
       } catch {
-        if (!signal.aborted) setFailed(true);
+        if (request.current === controller && !signal.aborted) {
+          setFailed(true);
+          if (action === 'cancel') setNotice('unconfirmed');
+          options?.onError?.(failure);
+        }
       } finally {
-        if (!signal.aborted) setBusy(false);
+        if (action === 'cancel') previous?.abort();
+        if (request.current === controller && !signal.aborted) {
+          setBusy(false);
+          setSending(undefined);
+        }
       }
     },
     [token, workspaceId],
@@ -113,8 +190,10 @@ export function TeamSessions({
   const load = useCallback(
     (next?: string) => {
       if (!next) {
+        setText('');
         setSelected(undefined);
         setMessages([]);
+        setOlder(undefined);
         setSessions([]);
         setCursor(undefined);
         heading.current?.focus();
@@ -142,8 +221,18 @@ export function TeamSessions({
     return () => request.current?.abort();
   }, [load]);
 
+  function clearDraftIf(sessionId: string, sent: string) {
+    if (drafts.current.get(sessionId) !== sent) return;
+    drafts.current.delete(sessionId);
+    setText((current) => (current === sent ? '' : current));
+  }
+
   function read(session: Session, next?: string) {
     if (!next) {
+      setNotice(
+        pendingSends.current.has(session.sessionId) ? 'unconfirmed' : undefined,
+      );
+      setText(drafts.current.get(session.sessionId) ?? '');
       setSelected(session);
       setMessages([]);
       setOlder(undefined);
@@ -154,16 +243,119 @@ export function TeamSessions({
       { sessionId: session.sessionId, cursor: next, limit: 50 },
       ({ items, hasMore, nextCursor }) => {
         if (hasMore && !nextCursor) throw new Error();
-        const page = items
-          .filter(
-            (item) =>
-              (item.type === undefined || item.type === 'message') &&
-              (item.role === 'user' || item.role === 'assistant'),
-          )
-          .map(message)
-          .filter((m) => m.text);
+        const page = projectItems(items);
         setMessages((previous) => (next ? [...page, ...previous] : page));
         setOlder(hasMore ? nextCursor : undefined);
+        if (!next) reconcile(session.sessionId, page);
+      },
+    );
+  }
+
+  function reconcile(sessionId: string, page: ReturnType<typeof message>[]) {
+    setNotice(undefined);
+    const sent = pendingSends.current.get(sessionId);
+    if (!sent) return false;
+    pendingSends.current.delete(sessionId);
+    const last = page.at(-1);
+    const previous = page.at(-2);
+    if (!last || last.user || last.id === sent.baselineId) return false;
+    if (!previous?.user || previous.text !== sent.text) return false;
+    clearDraftIf(sessionId, sent.text);
+    return true;
+  }
+
+  function refresh(
+    session: Session,
+    options?: { chatFailure?: boolean; retryOnError?: boolean },
+  ) {
+    const previousMessages = messages;
+    const previousOlder = older;
+    void run<Page & { items: TeamMessage[] }>(
+      'read',
+      { sessionId: session.sessionId, limit: 50 },
+      ({ items, hasMore, nextCursor }) => {
+        if (hasMore && !nextCursor) throw new Error();
+        const page = projectItems(items);
+        const pageIds = new Set(page.map((m) => m.id));
+        const retained = previousMessages.filter((m) => !pageIds.has(m.id));
+        setMessages([...retained, ...page]);
+        setOlder(
+          previousMessages.length > 0
+            ? previousOlder
+            : hasMore
+              ? nextCursor
+              : undefined,
+        );
+        const committed = reconcile(session.sessionId, page);
+        if (options?.chatFailure && !committed) setFailed(true);
+      },
+      {
+        onError: () => {
+          if (options?.retryOnError) setNotice('unconfirmed');
+        },
+      },
+    );
+  }
+
+  const canSend =
+    canChat &&
+    !busy &&
+    !needsRefresh &&
+    !!text.trim() &&
+    text.length <= maxLength;
+
+  function send(session: Session) {
+    if (!canSend) return;
+    restoreFocus.current = true;
+    const sentText = text;
+    const requestId = randomUUID();
+    pendingSends.current.set(session.sessionId, {
+      text: sentText,
+      baselineId: messages.at(-1)?.id,
+    });
+    setSending(requestId);
+    void run<{ saved: boolean }>(
+      'chat',
+      { sessionId: session.sessionId, requestId, text: sentText },
+      ({ saved }) => {
+        if (saved !== true) throw new Error();
+        refresh(session, { retryOnError: true });
+      },
+      {
+        onError: (failure) => {
+          if (failure === 'session_not_chattable') {
+            pendingSends.current.delete(session.sessionId);
+            setSelected((current) =>
+              current?.sessionId === session.sessionId
+                ? { ...current, canChat: false }
+                : current,
+            );
+            setSessions((previous) =>
+              previous.map((item) =>
+                item.sessionId === session.sessionId
+                  ? { ...item, canChat: false }
+                  : item,
+              ),
+            );
+          } else setNotice('unconfirmed');
+          refresh(session, {
+            chatFailure: failure !== 'session_not_chattable',
+          });
+        },
+      },
+    );
+  }
+
+  function cancel(session: Session) {
+    if (!sending) return;
+    restoreFocus.current = true;
+    void run<{ cancelled: boolean }>(
+      'cancel',
+      { sessionId: session.sessionId, requestId: sending },
+      ({ cancelled }) => {
+        if (cancelled !== true) throw new Error();
+        pendingSends.current.delete(session.sessionId);
+        setNotice('cancelled');
       },
     );
   }
@@ -176,7 +368,7 @@ export function TeamSessions({
       ? copy.confirmStop(title(session), workspace)
       : copy.confirmShare(title(session), workspace);
     if (!window.confirm(question)) return;
-    void run<{ shared: boolean }>(
+    void run<{ shared: boolean; canChat?: boolean }>(
       'share',
       { sessionId, shared: !shared },
       (result) => {
@@ -185,7 +377,7 @@ export function TeamSessions({
           previous.flatMap((s) => {
             if (s.sessionId !== sessionId) return [s];
             return s.mine || result.shared
-              ? [{ ...s, shared: result.shared }]
+              ? [{ ...s, shared: result.shared, canChat: result.canChat }]
               : [];
           }),
         );
@@ -217,9 +409,10 @@ export function TeamSessions({
       {selected ? (
         <>
           <h4 className="font-semibold">
-            {title(selected)} · {copy.readOnly}
+            {title(selected)}
+            {!canChat && ` · ${copy.readOnly}`}
           </h4>
-          {older && (
+          {older && !needsRefresh && (
             <Button
               type="button"
               variant="outline"
@@ -238,6 +431,73 @@ export function TeamSessions({
               <p className={styles.text}>{m.text}</p>
             </article>
           ))}
+          {canChat && (
+            <div className={styles.composer}>
+              <p id={hintId}>{copy.chatHint}</p>
+              <Textarea
+                ref={composer}
+                aria-label={copy.messageLabel}
+                aria-describedby={`${hintId} ${counterId}`}
+                value={text}
+                maxLength={maxLength}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setText(value);
+                  drafts.current.set(selected.sessionId, value);
+                }}
+              />
+              {notice === 'cancelled' && <p role="status">{copy.cancelled}</p>}
+              {notice === 'conflict' && (
+                <p role="alert" className="text-destructive">
+                  {copy.cancelConflict}
+                </p>
+              )}
+              <div className={styles.row}>
+                <span
+                  id={counterId}
+                  className="tabular-nums text-muted-foreground"
+                >
+                  {text.length} / {maxLength}
+                </span>
+                <div className="flex items-center gap-2">
+                  {needsRefresh ? (
+                    <Button
+                      key="refresh"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        restoreFocus.current = true;
+                        refresh(selected);
+                      }}
+                    >
+                      {copy.refreshSession}
+                    </Button>
+                  ) : (
+                    <>
+                      {sending && (
+                        <Button
+                          key="cancel"
+                          type="button"
+                          variant="outline"
+                          onClick={() => cancel(selected)}
+                        >
+                          {members.cancel}
+                        </Button>
+                      )}
+                      <Button
+                        key="send"
+                        type="button"
+                        disabled={sending !== undefined || !canSend}
+                        onClick={() => send(selected)}
+                      >
+                        {copy.send}
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
         </>
       ) : (
         <>

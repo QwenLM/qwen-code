@@ -35,6 +35,7 @@ export interface ConfirmExternalReattachDialogProps {
   readonly open: boolean;
   readonly sessionId: string;
   readonly interactive: boolean;
+  readonly closing?: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onConfirm: (
     request: ConfirmExternalReattachRequest,
@@ -64,6 +65,7 @@ export function ConfirmExternalReattachDialog({
   open,
   sessionId,
   interactive,
+  closing = false,
   onOpenChange,
   onConfirm,
   onConfirmed,
@@ -128,11 +130,14 @@ export function ConfirmExternalReattachDialog({
       abortRef.current = null;
       clearConfirmTimeout();
       submittingRef.current = false;
-      pendingKeyRef.current = undefined;
       setSubmitting(false);
-      setReason('');
-      setSubmitError(undefined);
+      return;
     }
+    // Keep an unconfirmed warning and its idempotency key, but let a fresh
+    // recovery verdict clear a definitive stop when the dialog is reopened.
+    setSubmitError((current) =>
+      current && !current.retryable ? undefined : current,
+    );
   }, [clearConfirmTimeout, open]);
 
   useEffect(() => {
@@ -183,8 +188,8 @@ export function ConfirmExternalReattachDialog({
       if (!current) return current;
       if (
         current.code === 'idempotency_conflict' ||
-        current.code === 'invalid_request' ||
-        current.status === 400
+        current.messageKey ===
+          'managed.recovery.externalReattach.error.invalidRequest'
       ) {
         return undefined;
       }
@@ -246,6 +251,8 @@ export function ConfirmExternalReattachDialog({
       pendingKeyRef.current = undefined;
       submittingRef.current = false;
       setSubmitting(false);
+      setReason('');
+      setSubmitError(undefined);
       onConfirmed(result);
     } catch (error) {
       if (timeoutRef.current === timeoutId) {
@@ -286,18 +293,6 @@ export function ConfirmExternalReattachDialog({
     submitError,
   ]);
 
-  const errorMetaParts = submitError
-    ? [
-        submitError.status !== undefined
-          ? `HTTP ${submitError.status}`
-          : undefined,
-        submitError.code,
-        submitError.requestId
-          ? `Request ID: ${submitError.requestId}`
-          : undefined,
-      ].filter(Boolean)
-    : [];
-
   const normalizedReason = normalizeExternalReattachReason(reason);
   const reusesPendingKey = Boolean(
     pendingKeyRef.current &&
@@ -322,7 +317,11 @@ export function ConfirmExternalReattachDialog({
     ? recoveryText('managed.recovery.externalReattach.submitting')
     : submitError?.retryable && !timeoutRequestChanged
       ? recoveryText('managed.recovery.externalReattach.retry')
-      : recoveryText('managed.recovery.externalReattach.confirm');
+      : recoveryText(
+          closing
+            ? 'managed.recovery.externalReattach.confirmClosing'
+            : 'managed.recovery.externalReattach.confirm',
+        );
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -343,7 +342,11 @@ export function ConfirmExternalReattachDialog({
       >
         <DialogHeader>
           <DialogTitle>
-            {recoveryText('managed.recovery.externalReattach.dialogTitle')}
+            {recoveryText(
+              closing
+                ? 'managed.recovery.externalReattach.actionClosing'
+                : 'managed.recovery.externalReattach.dialogTitle',
+            )}
           </DialogTitle>
           <DialogDescription>
             {recoveryText(
@@ -416,29 +419,10 @@ export function ConfirmExternalReattachDialog({
         </div>
 
         {submitError && (
-          <Alert
-            variant="destructive"
-            data-web-shell-external-reattach-error
-            data-error-code={submitError.code ?? ''}
-          >
+          <Alert variant="destructive" data-web-shell-external-reattach-error>
             <AlertCircleIcon aria-hidden="true" />
-            <AlertDescription className="flex flex-col gap-1">
-              <span>
-                {displayedErrorKey ? recoveryText(displayedErrorKey) : null}
-              </span>
-              {errorMetaParts.length > 0 && (
-                <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-xs text-destructive/80">
-                  {errorMetaParts.map((part, index) => (
-                    <span
-                      key={part}
-                      className="inline-flex items-center gap-1.5 [overflow-wrap:anywhere]"
-                    >
-                      {index > 0 && <span aria-hidden="true">·</span>}
-                      <span>{part}</span>
-                    </span>
-                  ))}
-                </span>
-              )}
+            <AlertDescription>
+              {displayedErrorKey ? recoveryText(displayedErrorKey) : null}
             </AlertDescription>
           </Alert>
         )}
