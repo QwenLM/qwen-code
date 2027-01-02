@@ -925,3 +925,51 @@ qwen mcp add olostep \
 ```
 
 Replace `${OLOSTEP_API_KEY}` with your actual API key, or set it as an environment variable.
+
+---
+
+### Searlo
+
+Searlo's hosted MCP server, with web, news, maps, image and shopping search for a chosen country, scholar search, and answers from ChatGPT, Gemini and Copilot with the sites they cite. Search queries and the questions you put to an assistant are sent to Searlo, which passes them on to the search engine or the assistant that answers. See Searlo's [Privacy Policy](https://searlo.tech/privacy) and [Terms](https://searlo.tech/terms) for data handling details.
+
+- **Documentation:** https://searlo.tech/docs/mcp-server
+- **Cost:** Paid (prepaid credits; new accounts get free credits, no credit card required)
+- **Get API Key:** https://dashboard.searlo.tech
+- **Best for:** Search results as another country sees them, local businesses and shop prices as rows, and checking what AI assistants answer and cite
+
+#### Available Tools
+
+- `web_search` — Web results with title, link, domain and snippet, by country
+- `news_search` — Articles with publisher and date, with an optional time window
+- `maps_search` — Local businesses with address, rating, phone and opening state
+- `ai_answer` — The answer of ChatGPT, Gemini or Copilot to one question, with the domains it cites
+
+The server also exposes `image_search`, `shopping_search`, `scholar_search`, free tools for the balance and usage of a Searlo account, and some others.
+
+#### Setup
+
+**Method 1: CLI command (Remote MCP)**
+
+```bash
+qwen mcp add searlo \
+  -t http \
+  "https://api.searlo.tech/api/v1/mcp" \
+  -H "X-API-Key: ${SEARLO_API_KEY}"
+```
+
+**Method 2: `settings.json` (Remote MCP)**
+
+```json
+{
+  "mcpServers": {
+    "searlo": {
+      "httpUrl": "https://api.searlo.tech/api/v1/mcp",
+      "headers": {
+        "X-API-Key": "${SEARLO_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+Replace `${SEARLO_API_KEY}` with your Searlo API key, or set it as an environment variable. The key goes in the `X-API-Key` header.
