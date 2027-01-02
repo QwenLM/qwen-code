@@ -337,6 +337,12 @@ describe('Managed session actions sidebar trigger', () => {
     });
     const subMenus = portal.querySelectorAll<HTMLElement>('[role="menu"]');
     const exportSubMenu = subMenus[subMenus.length - 1]!;
+    const subWrapper = exportSubMenu.closest<HTMLElement>(
+      '[data-radix-popper-content-wrapper]',
+    );
+    expect((subWrapper ?? exportSubMenu).style.zIndex).toContain(
+      'var(--web-shell-dialog-backdrop-z-index',
+    );
     const subItems = [
       ...exportSubMenu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
     ];
