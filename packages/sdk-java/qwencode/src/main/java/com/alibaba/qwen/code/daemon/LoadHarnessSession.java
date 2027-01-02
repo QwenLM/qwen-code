@@ -70,6 +70,12 @@ public final class LoadHarnessSession {
     /** #13753 I3: with child Workspaces, the control plane serves snapshots too. */
     private boolean childSnapshots;
     private boolean crossWorkspaceDelegation;
+    private boolean sameWorkspaceWorktreeDelegation;
+
+    public LoadHarnessSession withSameWorkspaceWorktreeDelegation(boolean value) {
+        this.sameWorkspaceWorktreeDelegation = value;
+        return this;
+    }
 
     /**
      * #22906: whether the Session may hand work to another Workspace now
@@ -183,6 +189,7 @@ public final class LoadHarnessSession {
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
         copy.externalPackageChildren = externalPackageChildren;
         copy.crossWorkspaceDelegation = crossWorkspaceDelegation;
+        copy.sameWorkspaceWorktreeDelegation = sameWorkspaceWorktreeDelegation;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -213,6 +220,7 @@ public final class LoadHarnessSession {
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
         copy.externalPackageChildren = externalPackageChildren;
         copy.crossWorkspaceDelegation = crossWorkspaceDelegation;
+        copy.sameWorkspaceWorktreeDelegation = sameWorkspaceWorktreeDelegation;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -243,6 +251,7 @@ public final class LoadHarnessSession {
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
         copy.externalPackageChildren = externalPackageChildren;
         copy.crossWorkspaceDelegation = crossWorkspaceDelegation;
+        copy.sameWorkspaceWorktreeDelegation = sameWorkspaceWorktreeDelegation;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -285,6 +294,7 @@ public final class LoadHarnessSession {
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
         copy.externalPackageChildren = externalPackageChildren;
         copy.crossWorkspaceDelegation = crossWorkspaceDelegation;
+        copy.sameWorkspaceWorktreeDelegation = sameWorkspaceWorktreeDelegation;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -316,6 +326,7 @@ public final class LoadHarnessSession {
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
         copy.externalPackageChildren = externalPackageChildren;
         copy.crossWorkspaceDelegation = crossWorkspaceDelegation;
+        copy.sameWorkspaceWorktreeDelegation = sameWorkspaceWorktreeDelegation;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -467,6 +478,9 @@ public final class LoadHarnessSession {
         }
         if (childSnapshots) {
             result.put("childSnapshots", true);
+        }
+        if (sameWorkspaceWorktreeDelegation) {
+            result.put("sameWorkspaceWorktreeDelegation", true);
         }
         if (crossWorkspaceDelegation) {
             result.put("crossWorkspaceDelegation", true);

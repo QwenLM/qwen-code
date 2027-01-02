@@ -846,7 +846,7 @@ it('returns focus to search after keyboard activating Load more', () => {
   expect(document.activeElement).toBe(search);
 });
 
-it('resets filters when the parent changes while the menu is open', () => {
+it('closes the menu and resets filters when the parent changes', () => {
   const root = mountReact(panel(false));
   openSideTaskMenu(root);
   const input = document.querySelector<HTMLInputElement>(
@@ -865,6 +865,8 @@ it('resets filters when the parent changes while the menu is open', () => {
   expect(input.value).toBe('bu');
   expect(select.value).toBe('error');
   rerenderReact(root, panel(false, 'other-parent'));
+  expect(document.querySelector('[role="menu"]')).toBeNull();
+  openSideTaskMenu(root);
   const resetInput = document.querySelector<HTMLInputElement>(
     'input[type="search"]',
   )!;

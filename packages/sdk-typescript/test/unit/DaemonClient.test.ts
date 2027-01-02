@@ -7259,6 +7259,22 @@ describe('DaemonClient', () => {
       });
     });
 
+    it('sends the Managed idempotency key and scopes the listing flag to sub-sessions', async () => {
+      const { fetch, calls } = recordingFetch(() => jsonResponse(202, {}));
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      const req = {
+        prompt: 'run',
+        workspace: 'managed:ws',
+        idempotencyKey: 'send-1',
+      };
+      await client.sendToSubSession('main-1', req);
+      expect(JSON.parse(calls[0]!.body!)).toEqual(req);
+      await client.sessionTasks('main-1', undefined, {
+        includeManagedSubSessions: true,
+      });
+      expect(calls[1]?.url).toBe('http://daemon/session/main-1/tasks');
+    });
+
     it('asks the tasks route for the sends it reports back', async () => {
       const { fetch, calls } = recordingFetch(() =>
         jsonResponse(200, {
@@ -7281,9 +7297,10 @@ describe('DaemonClient', () => {
       await client.sessionTasks('main-1', undefined, {
         includeSubSessions: true,
         includeRemoteSubSessions: true,
+        includeManagedSubSessions: true,
       });
       expect(calls[1]?.url).toBe(
-        'http://daemon/session/main-1/tasks?includeSubSessions=true&includeRemoteSubSessions=true',
+        'http://daemon/session/main-1/tasks?includeSubSessions=true&includeManagedSubSessions=true&includeRemoteSubSessions=true',
       );
     });
   });
@@ -14632,6 +14649,25 @@ describe('DaemonClient', () => {
 
       expect(JSON.parse(calls[0]!.body!)).toEqual({ action: 'rerun' });
       expect(JSON.parse(calls[1]!.body!)).toEqual({ action: 'run-saved' });
+      const budget = { maxAgents: 1 };
+      await client.sessionWorkflowTaskAction(
+        's-1',
+        'deep-review',
+        'run-saved',
+        undefined,
+        { args: null, budget },
+      );
+      expect(JSON.parse(calls[2]!.body!)).toEqual({
+        action: 'run-saved-with-budget',
+        args: null,
+        budget,
+      });
+      await expect(
+        client.sessionWorkflowTaskAction('s-1', 'wf-1', 'retry', undefined, {
+          budget,
+        }),
+      ).rejects.toThrow(/run-saved/);
+      expect(calls).toHaveLength(3);
     });
   });
 });

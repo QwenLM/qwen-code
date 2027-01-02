@@ -1,9 +1,66 @@
 import { ArchiveRestoreIcon } from 'lucide-react';
+import { useLayoutEffect, useRef } from 'react';
 import { useI18n } from '../../i18n';
 import { DropdownMenuItem, DropdownMenuSeparator } from '../ui/dropdown-menu';
 import type { SideTaskListItem } from './ArtifactPanel';
 import { SideTaskSubMenu } from './SideTaskSubMenu';
 import styles from './ArtifactPanel.module.css';
+
+export function SideTaskRetryMenuItem({
+  error,
+  retrying,
+  disabled,
+  retry,
+}: {
+  error?: string;
+  retrying: boolean;
+  disabled?: boolean;
+  retry?: () => void;
+}) {
+  const { t } = useI18n();
+  const action = retrying ? t('common.loading') : t('common.retry');
+  const label = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const item = label.current?.closest('[role="menuitem"]');
+    return () => {
+      if (!item?.matches(':focus')) return;
+      const menu = item.closest<HTMLElement>('[role="menu"]');
+      // Focusing before removal makes Radix select the disappearing item again.
+      queueMicrotask(() => {
+        if (
+          menu?.isConnected &&
+          menu.getAttribute('data-state') !== 'closed' &&
+          document.activeElement === document.body
+        ) {
+          menu.focus();
+        }
+      });
+    };
+  }, []);
+  return (
+    <DropdownMenuItem
+      aria-busy={retrying}
+      disabled={retrying || disabled}
+      onSelect={(event) => {
+        event.preventDefault();
+        retry?.();
+      }}
+    >
+      {error && (
+        <span className={styles.sideTaskListTitle} title={error}>
+          {error} ·{' '}
+        </span>
+      )}
+      <span
+        ref={label}
+        aria-live="polite"
+        className={error ? 'shrink-0' : styles.sideTaskListTitle}
+      >
+        {error || retrying ? action : t('sidebar.loadFailed')}
+      </span>
+    </DropdownMenuItem>
+  );
+}
 
 interface SideTaskArchiveMenuItemsProps {
   archivedSideTasks: readonly SideTaskListItem[];
@@ -31,24 +88,12 @@ export function SideTaskArchiveMenuItems({
   const { t } = useI18n();
   return (
     <>
-      {retrying && (
-        <DropdownMenuItem disabled aria-busy="true">
-          <span className={styles.sideTaskListTitle}>
-            {t('common.loading')}
-          </span>
-        </DropdownMenuItem>
-      )}
-      {loadFailed && (
-        <DropdownMenuItem
-          onSelect={(event) => {
-            event.preventDefault();
-            onRetry?.();
-          }}
-        >
-          <span className={styles.sideTaskListTitle}>
-            {t('sidebar.loadFailed')}
-          </span>
-        </DropdownMenuItem>
+      {(loadFailed || retrying) && (
+        <SideTaskRetryMenuItem
+          key="retry"
+          retrying={retrying}
+          retry={onRetry}
+        />
       )}
       {onUnarchiveSideTasks && archivedSideTasks.length > 0 && (
         <>

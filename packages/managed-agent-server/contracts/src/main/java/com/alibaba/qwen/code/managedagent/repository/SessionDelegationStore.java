@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.repository;
 import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 
 import java.util.List;
 import java.util.function.Supplier;
@@ -59,6 +60,12 @@ public interface SessionDelegationStore {
     }
 
     Row find(String tenantId, String sessionId, String childRunId);
+
+    default boolean ownsLocalTarget(String tenant, String session, String target, ContextBinding project) {
+        return false;
+    }
+
+    default ContextBinding localProject(String tenantId, String sessionId) { return null; }
 
     /**
      * Runs {@code admission}, which admits a Turn to an existing Session, and

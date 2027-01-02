@@ -30,6 +30,7 @@ interface SideTaskCatalogState {
   nextCursor?: string;
   pageFailed?: boolean;
   generation?: number;
+  failedGeneration?: number;
 }
 
 export function canArchiveSideTaskSummary(
@@ -260,6 +261,7 @@ export function useActiveSideTaskCatalog({
                   generation: request,
                   nextCursor: undefined,
                   pageFailed: false,
+                  failedGeneration: request,
                 },
           );
         });
@@ -305,6 +307,28 @@ export function useActiveSideTaskCatalog({
     setRevision((value) => value + 1);
     return true;
   }, [client, scopeKey]);
+  const retryFirstPage = useCallback(
+    (failedGeneration: number) => {
+      if (
+        !enabled ||
+        !parentSessionId ||
+        !workspaceCwd ||
+        !panelOpen ||
+        generation.current !== failedGeneration
+      ) {
+        return false;
+      }
+      generation.current += 1;
+      setCatalog((previous) =>
+        previous.parentSessionId === parentSessionId
+          ? { ...previous, loaded: false }
+          : previous,
+      );
+      setRevision((value) => value + 1);
+      return true;
+    },
+    [enabled, parentSessionId, panelOpen, workspaceCwd],
+  );
   useEffect(() => {
     load();
   }, [load, revision, scopeKey]);
@@ -313,11 +337,15 @@ export function useActiveSideTaskCatalog({
   return {
     items: current.items,
     loading: !current.items.length && !current.loaded,
+    loaded: current.loaded,
+    failedGeneration: current.failedGeneration,
+    requestGeneration: generation.current,
     setCatalog,
     optimisticIds,
     rememberRestored,
     forgetOptimistic,
     refresh,
+    retryFirstPage,
     more: current.nextCursor
       ? {
           loading: !current.loaded,

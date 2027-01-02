@@ -41,6 +41,7 @@ import {
   type WorkerGatewayClient,
   type WorkerGatewayNode,
 } from './worker-gateway-client';
+import { withWorkerTimeout } from './personal-worker-binding';
 import { WorkerRegistrationSteps } from './WorkerRegistrationSteps';
 
 const PAIRING_STATUS_POLL_INTERVAL_MS = 2_500;
@@ -90,12 +91,14 @@ export const WorkerPairingDialog = React.forwardRef<
 ) {
   const copy = useComputeNodesMessages();
   const [activeTab, setActiveTab] = useState('enrollment');
-  const [server, setServer] = useState(gatewayOrigin || client.baseUrl || '');
-  const [serverEdited, setServerEdited] = useState(false);
-  const serverEditedRef = useRef(false);
+  const [manualServer, setManualServer] = useState<string>();
   const [discoveredGatewayOrigin, setDiscoveredGatewayOrigin] = useState<
     string | null
   >(null);
+  const server =
+    manualServer ??
+    discoveredGatewayOrigin ??
+    (gatewayOrigin || client.baseUrl);
   const [root, setRoot] = useState('');
   const [lookupError, setLookupError] = useState<
     'invalid' | 'unsupported' | 'transient' | null
@@ -129,28 +132,47 @@ export const WorkerPairingDialog = React.forwardRef<
     lookupError === 'transient' ||
     (lookupError === 'unsupported' && (!enrollmentExpired || registered));
 
-  useEffect(() => {
+  const [source, setSource] = useState({ open, client, gatewayOrigin });
+  if (
+    source.open !== open ||
+    source.client !== client ||
+    source.gatewayOrigin !== gatewayOrigin
+  ) {
+    setSource({ open, client, gatewayOrigin });
+    setManualServer(undefined);
     setDiscoveredGatewayOrigin(null);
-    if (!open || !client.getGatewayPublicUrl) {
-      return;
-    }
+    setEnrollment(null);
+    setEnrollError(null);
+    setEnrollBusy(false);
+    setLookupError(null);
+    setRegistered(false);
+  }
+
+  const enrollmentRequest = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setEnrollBusy(false);
+    setEnrollError(null);
+    return () => {
+      enrollmentRequest.current?.abort();
+      enrollmentRequest.current = null;
+    };
+  }, [source, manualServer]);
+
+  const serverEdited = manualServer !== undefined;
+  useEffect(() => {
+    if (!open || serverEdited || !client.getGatewayPublicUrl) return;
     const controller = new AbortController();
     void client
       .getGatewayPublicUrl(controller.signal)
       .then((origin) => {
         if (controller.signal.aborted || !origin) return;
         setDiscoveredGatewayOrigin(origin);
-        if (!serverEditedRef.current) {
-          setServer(origin);
-        }
       })
       .catch(() => {
         // Best-effort discovery; fall back to gatewayOrigin / client.baseUrl.
       });
-    return () => {
-      controller.abort();
-    };
-  }, [open, client]);
+    return () => controller.abort();
+  }, [open, client, gatewayOrigin, serverEdited]);
 
   useEffect(() => {
     if (open && enrollment) resultRef.current?.focus();
@@ -296,13 +318,8 @@ export const WorkerPairingDialog = React.forwardRef<
     event: React.FormEvent<HTMLFormElement>,
   ) => {
     event.preventDefault();
-    const preflightOrigin =
-      (serverEdited ? server.trim() : '') ||
-      discoveredGatewayOrigin ||
-      server.trim() ||
-      gatewayOrigin ||
-      client.baseUrl ||
-      '';
+    if (enrollBusy) return;
+    const preflightOrigin = server.trim();
     if (
       !validGateway(preflightOrigin) ||
       !validRootPath(root.trim()) ||
@@ -315,14 +332,20 @@ export const WorkerPairingDialog = React.forwardRef<
     setRegistered(false);
     setEnrollBusy(true);
     setEnrollError(null);
+    const controller = new AbortController();
+    enrollmentRequest.current = controller;
     try {
-      const issued = await client.createEnrollmentToken(
-        enrollName.trim() || undefined,
+      const issued = await withWorkerTimeout(controller.signal, (signal) =>
+        client.createEnrollmentToken(
+          enrollName.trim() || undefined,
+          signal,
+          serverEdited ? 'manual' : 'default',
+        ),
       );
-      const targetOrigin =
-        (serverEdited ? server.trim() : '') ||
-        issued.gatewayOrigin ||
-        preflightOrigin;
+      if (controller.signal.aborted) return;
+      const targetOrigin = serverEdited
+        ? preflightOrigin
+        : issued.gatewayOrigin || preflightOrigin;
       try {
         buildWorkerEnrollCommand(
           issued.enrollmentToken,
@@ -337,23 +360,25 @@ export const WorkerPairingDialog = React.forwardRef<
         );
         return;
       }
-      setEnrollment(issued);
+      setEnrollment({ ...issued, gatewayOrigin: targetOrigin });
       setNowMs(Date.now());
     } catch (error) {
-      setEnrollError(formatWorkerGatewayError(error, copy));
+      if (!controller.signal.aborted) {
+        setEnrollError(
+          error instanceof DOMException && error.name === 'TimeoutError'
+            ? copy.errTimeout
+            : formatWorkerGatewayError(error, copy),
+        );
+      }
     } finally {
-      setEnrollBusy(false);
+      if (enrollmentRequest.current === controller) {
+        enrollmentRequest.current = null;
+        setEnrollBusy(false);
+      }
     }
   };
 
-  const resolvedOrigin =
-    (serverEdited ? server.trim() : '') ||
-    enrollment?.gatewayOrigin ||
-    discoveredGatewayOrigin ||
-    server.trim() ||
-    gatewayOrigin ||
-    client.baseUrl ||
-    '';
+  const resolvedOrigin = enrollment?.gatewayOrigin ?? server.trim();
   const setupTunnelGuidance = buildLoopbackReverseTunnelCommand(server);
   const activeTunnelGuidance =
     buildLoopbackReverseTunnelCommand(resolvedOrigin);
@@ -572,38 +597,34 @@ export const WorkerPairingDialog = React.forwardRef<
                       }
                     />
                   </div>
-                  <div className="space-y-1">
-                    <Label htmlFor="worker-enrollment-server">
-                      {copy.gatewayAddress}
-                    </Label>
-                    <Input
-                      id="worker-enrollment-server"
-                      required
-                      type="url"
-                      value={server}
-                      onChange={(event) => {
-                        setServer(event.target.value);
-                        serverEditedRef.current = true;
-                        setServerEdited(true);
-                      }}
-                      placeholder="https://gateway.example.com"
-                      aria-invalid={invalidSettings || undefined}
-                      aria-describedby={
-                        invalidSettings
-                          ? 'worker-server-hint worker-enrollment-error'
-                          : 'worker-server-hint'
-                      }
-                    />
-                    <p
-                      id="worker-server-hint"
-                      className="text-xs text-muted-foreground"
-                    >
-                      {copy.gatewayHint}
-                    </p>
-                    {setupTunnelGuidance &&
-                      renderLoopbackTunnelGuidance(setupTunnelGuidance)}
-                  </div>
                 </fieldset>
+                <div className="space-y-1">
+                  <Label htmlFor="worker-enrollment-server">
+                    {copy.gatewayAddress}
+                  </Label>
+                  <Input
+                    id="worker-enrollment-server"
+                    required
+                    type="url"
+                    value={server}
+                    onChange={(event) => setManualServer(event.target.value)}
+                    placeholder="https://gateway.example.com"
+                    aria-invalid={invalidSettings || undefined}
+                    aria-describedby={
+                      invalidSettings
+                        ? 'worker-server-hint worker-enrollment-error'
+                        : 'worker-server-hint'
+                    }
+                  />
+                  <p
+                    id="worker-server-hint"
+                    className="text-xs text-muted-foreground"
+                  >
+                    {copy.gatewayHint}
+                  </p>
+                  {setupTunnelGuidance &&
+                    renderLoopbackTunnelGuidance(setupTunnelGuidance)}
+                </div>
                 <Button
                   type="submit"
                   size="sm"

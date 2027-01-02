@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Prerelease version to publish for @qwen-code/qwen-code (e.g. 1.0.0-beta.1 or 1.0.0-rc.1).'
+        description: "Prerelease version to publish for @qwen-code/qwen-code (use 'auto' to increment the latest 1.0.0-<preid>.N on npm, or an explicit version like 1.0.0-beta.2 / 1.0.0-rc.1)."
         required: true
-        default: '1.0.0-beta.1'
+        default: 'auto'
         type: 'string'
       npm_tag:
         description: 'npm prerelease dist-tag for publishing (never latest/preview/nightly).'
@@ -70,12 +70,45 @@ jobs:
             NPM_TAG='next'
             DRY_RUN='true'
           else
-            VERSION="${INPUT_VERSION}"
             NPM_TAG="${INPUT_NPM_TAG}"
             DRY_RUN="${INPUT_DRY_RUN}"
+            [[ "${NPM_TAG}" =~ ^(next|beta|rc)$ ]] || {
+              echo "::error::Invalid npm_tag: ${NPM_TAG} (expected next, beta, or rc)"
+              exit 1
+            }
+            if [[ "${INPUT_VERSION}" == 'auto' ]]; then
+              PREID='beta'
+              if [[ "${NPM_TAG}" == 'rc' ]]; then
+                PREID='rc'
+              fi
+              VERSION="$(PREID="${PREID}" node --input-type=module -e '
+                const preid = process.env.PREID;
+                const url = "https://registry.npmjs.org/@qwen-code%2fqwen-code";
+                let res;
+                for (let attempt = 1; attempt <= 3; attempt++) {
+                  res = await fetch(url, { headers: { Accept: "application/vnd.npm.install-v1+json" } });
+                  if (res.ok) break;
+                  if (attempt < 3) await new Promise((r) => setTimeout(r, attempt * 2000));
+                }
+                if (!res || !res.ok) {
+                  throw new Error(`Failed to query npm registry for auto version (HTTP ${res?.status ?? "network"})`);
+                }
+                const packument = await res.json();
+                const re = new RegExp(`^1\\.0\\.0-${preid}\\.(0|[1-9][0-9]*)$`);
+                let maxN = 0;
+                for (const ver of Object.keys(packument.versions ?? {})) {
+                  const m = ver.match(re);
+                  if (m) maxN = Math.max(maxN, Number(m[1]));
+                }
+                process.stdout.write(`1.0.0-${preid}.${maxN + 1}`);
+              ')"
+              echo "Resolved auto prerelease version: ${VERSION} (npm_tag=${NPM_TAG})"
+            else
+              VERSION="${INPUT_VERSION}"
+            fi
           fi
           [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-(beta|next|rc)\.(0|[1-9][0-9]*)$ ]] || {
-            echo "::error::Invalid prerelease version: ${VERSION} (expected X.Y.Z-(beta|next|rc).N)"
+            echo "::error::Invalid prerelease version: ${VERSION} (expected X.Y.Z-(beta|next|rc).N or auto)"
             exit 1
           }
           [[ "${NPM_TAG}" =~ ^(next|beta|rc)$ ]] || {
