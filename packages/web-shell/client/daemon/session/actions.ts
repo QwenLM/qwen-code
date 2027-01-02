@@ -35,7 +35,6 @@ import type {
   DaemonTranscriptStore,
   DaemonCapabilities,
   DaemonBranchSessionRequest,
-  DaemonStandaloneSessionOptions,
   GoalControlRequest,
   GoalSnapshotV2,
   DaemonBranchedSession,
@@ -49,7 +48,6 @@ import {
   parseDaemonBackgroundTurn,
   DaemonStandaloneCreationOutcomeUnknownError,
   DaemonTransportClosedError,
-  STANDALONE_SESSION_OPTIONS_CAPABILITY,
   isDaemonTurnError,
   isStaleBranchPointError,
   type PromptResult,
@@ -89,7 +87,6 @@ import {
 import {
   applyConfigOptions,
   applySessionConfigContext,
-  extractStandaloneOptionsError,
   getPlanExecutionMode,
   mapProviderStatus,
   mapReasoningControls,
@@ -154,6 +151,10 @@ import {
   startSavedWorkflow,
 } from './actions-workflow.js';
 import { createSwarmSessionActions } from './actions-swarm.js';
+import {
+  canRefreshStandaloneDraftModels,
+  refreshStandaloneDraftModels,
+} from './actions-standalone-options.js';
 import { isTransientSessionReadError } from '../../utils/sessionErrors.js';
 import {
   getPersistedClientId,
@@ -2639,86 +2640,14 @@ export function createDaemonSessionActions({
       const priorModelMutation = modelMutationGeneration;
       const context = before.sessionContext;
       const client = session?.client ?? getClient?.();
-      const isStandaloneDraft =
-        !session &&
-        !before.sessionId &&
-        context?.kind === 'standalone' &&
-        before.status === 'connected' &&
-        Boolean(
-          before.capabilities?.features.includes(
-            STANDALONE_SESSION_OPTIONS_CAPABILITY,
-          ),
-        );
-      if (client && isStandaloneDraft) {
-        const isCurrentStandalone = (current = getConnection()) =>
-          !sessionRef.current &&
-          !current.sessionId &&
-          current.sessionContext?.kind === 'standalone' &&
-          current.status === 'connected' &&
-          getClient?.() === client;
-        let standaloneOptions: DaemonStandaloneSessionOptions;
-        try {
-          standaloneOptions = await withActionTimeout(
-            client.getStandaloneSessionOptions(),
-            'Reload models timed out',
-          );
-        } catch (error) {
-          const message =
-            error instanceof Error ? error.message : String(error);
-          setConnection((current) =>
-            isCurrentStandalone(current)
-              ? {
-                  ...current,
-                  standaloneSession: {
-                    ...current.standaloneSession,
-                    optionsError: message,
-                  },
-                }
-              : current,
-          );
-          throw error;
-        }
-        if (!isCurrentStandalone()) return;
-        const providerModelStatus = mapProviderStatus(standaloneOptions);
-        const optionsError = extractStandaloneOptionsError(standaloneOptions);
-        setConnection((current) => {
-          if (!isCurrentStandalone(current)) return current;
-          const nextStandalone = current.standaloneSession
-            ? { ...current.standaloneSession }
-            : {};
-          if (optionsError) {
-            nextStandalone.optionsError = optionsError;
-          } else {
-            delete nextStandalone.optionsError;
-          }
-          const hasStandaloneFields = Object.keys(nextStandalone).length > 0;
-          const nextModels =
-            providerModelStatus.models.length > 0 || !optionsError
-              ? providerModelStatus.models
-              : current.models;
-          const nextCurrentModel =
-            current.currentModel &&
-            nextModels?.some((model) => model.id === current.currentModel)
-              ? current.currentModel
-              : (providerModelStatus.currentModel ??
-                (optionsError ? current.currentModel : undefined));
-          const nextContextWindow =
-            nextModels?.find((model) => model.id === nextCurrentModel)
-              ?.contextWindow ??
-            providerModelStatus.contextWindow ??
-            (optionsError ? current.contextWindow : undefined);
-          return {
-            ...current,
-            standaloneSession: hasStandaloneFields ? nextStandalone : undefined,
-            models: nextModels,
-            currentModel: nextCurrentModel,
-            currentMode: current.currentMode ?? providerModelStatus.currentMode,
-            contextWindow: nextContextWindow,
-          };
+      if (client && canRefreshStandaloneDraftModels(session, before)) {
+        await refreshStandaloneDraftModels({
+          client,
+          sessionRef,
+          getClient,
+          getConnection,
+          setConnection,
         });
-        if (optionsError) {
-          throw new Error(optionsError);
-        }
         return;
       }
       const workspaceCwd =

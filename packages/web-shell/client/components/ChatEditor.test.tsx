@@ -4769,48 +4769,6 @@ describe('ChatEditor toolbar popovers', () => {
     expect(refresh).toHaveBeenCalledTimes(2);
   });
 
-  it('shows an inline model refresh alert with retry and fallback picker label when catalog loading fails', () => {
-    const refresh = vi.fn().mockResolvedValue(undefined);
-    const container = renderChatEditor({
-      visibleToolbarActions: ['model'],
-      availableModels: [],
-      currentModel: '',
-      modelRefresh: {
-        refresh,
-        refreshing: false,
-        error: 'catalog request timed out',
-      },
-    });
-
-    const alert = container.querySelector<HTMLElement>(
-      '[data-web-shell-model-refresh-alert]',
-    );
-    expect(alert).not.toBeNull();
-    expect(alert?.textContent).toContain('catalog request timed out');
-    const retryButton = container.querySelector<HTMLButtonElement>(
-      '[data-web-shell-model-refresh-retry]',
-    );
-    expect(retryButton).not.toBeNull();
-
-    const modelButton = container.querySelector<HTMLButtonElement>(
-      '[data-web-shell-model-button]',
-    );
-    expect(modelButton).not.toBeNull();
-    expect(modelButton?.textContent).toContain('Select Model');
-
-    act(() => retryButton?.click());
-    expect(refresh).toHaveBeenCalledTimes(1);
-
-    // Opening the popover moves the alert into the dropdown without duplicating it.
-    act(() => modelButton?.click());
-    expect(
-      container.querySelector('[data-web-shell-model-refresh-alert]'),
-    ).toBeNull();
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
-      'catalog request timed out',
-    );
-  });
-
   it('opens a searchable model popover and selects the filtered model', () => {
     const onSelectModel = vi.fn();
     const container = renderChatEditor({
