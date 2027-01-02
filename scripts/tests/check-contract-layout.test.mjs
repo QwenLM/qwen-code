@@ -94,6 +94,46 @@ test('formatCompactOpenApiJson folds <=80-column objects/arrays and keeps >80-co
   assert.equal(last80Line.length, 80);
 });
 
+test('array containers obey the same inlining budget as objects', () => {
+  const items = (n) => Array.from({ length: n }, () => 'x');
+  const inlineLength = (n) =>
+    2 +
+    '"items": '.length +
+    `[${items(n)
+      .map((v) => `"${v}"`)
+      .join(', ')}]`.length +
+    1;
+
+  let fits = 0;
+  for (let n = 1; n < 80; n += 1) {
+    if (inlineLength(n) <= 80) fits = n;
+  }
+  assert.ok(fits > 0, 'expected an array that fits 80 columns inline');
+  assert.ok(inlineLength(fits + 1) > 80, 'the next size must overflow');
+
+  const rendered = formatCompactOpenApiJson(
+    { items: items(fits), overflows: items(fits + 1) },
+    { printWidth: 80, tabWidth: 2 },
+  );
+  const lines = rendered.trimEnd().split('\n');
+
+  const fitsLine = lines.find((line) => line.includes('"items":'));
+  assert.equal(fitsLine.length, inlineLength(fits));
+
+  assert.ok(lines.includes('  "overflows": ['));
+  for (const line of lines) {
+    assert.ok(line.length <= 80, `line exceeds 80 columns: ${line}`);
+  }
+});
+
+test('canonical form renumbers integer-like keys, not only layout', () => {
+  const rendered = formatCompactOpenApiJson(
+    JSON.parse('{"r":{"500":1,"200":2}}'),
+    { printWidth: 80, tabWidth: 2 },
+  );
+  assert.match(rendered, /"200": 2, "500": 1/);
+});
+
 test('repository OpenAPI contract passes 80-column layout guard with 0-byte diff', () => {
   const cli = spawnSync(process.execPath, [LAYOUT_SCRIPT], {
     cwd: REPO_ROOT,

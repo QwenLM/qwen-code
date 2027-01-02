@@ -87,6 +87,8 @@ Accordingly, `scripts/check-contract-layout.js` codifies the live repository fix
 2. `formatContractDocument(rawText, options)` pipes the compacted text through repository `prettier.format(..., { parser: 'json' })`. The column budget is the guard's own constant, not whatever Prettier resolves for the path: a `.prettierrc` dropped next to the contract (or anywhere above it) that changes `printWidth`/`tabWidth` is reported as an error instead of being followed, because following it would hand back the headroom this guard exists to protect.
 3. `checkContractLayout(filePath)` compares the file's exact UTF-8 bytes against the canonical output and reports byte delta and the first differing line on drift. Because `JSON.parse` deduplicates repeated keys, duplicate keys also fail comparison.
 
+The comparison is over the document's _canonical_ form, not only its layout: the text is re-serialised from the parsed value, so integer-like keys enumerate first, `\uXXXX` escapes are re-encoded, and numeric literals are normalised. A file whose only difference is key order is therefore rejected with an unchanged byte count, and the message names that cause.
+
 #### Gate Wiring & Unit Tests
 
 - **Wired into `scripts/lint.js` (`lanes.prettier`)**:
@@ -104,6 +106,7 @@ Accordingly, `scripts/check-contract-layout.js` codifies the live repository fix
 - The width test counts UTF-16 code units while Prettier measures display width. Decomposed Unicode in a description can therefore be rejected although Prettier accepts it, and East Asian wide text can stay un-compacted. The live contract is ASCII plus em dashes.
 - `JSON.parse` enumerates integer-like keys first, so an object mixing `"200"` with `"default"` is rejected with an equal byte count; the failure message names that cause.
 - A BOM, and nesting deep enough to overflow the stack, are reported rather than formatted. Neither is reachable at the live document's depth.
+- AJV 8.20.0 accepts the `12` `Object.prototype` names (`constructor`, `toString`, … `__proto__`) as extra top-level properties where the previous per-branch `additionalProperties: false` rejected them: its `unevaluatedProperties` reads the prototype chain. The server's validator rejects them in both forms and the server compares key sets exactly, so no request becomes acceptable; `main`'s `WebShellWorkspaceGitReadRequest`, which already uses this composition, behaves the same way under AJV today. Closing it would mean a `propertyNames` workaround that makes this schema stricter than its sibling to compensate for one library.
 
 ## Acceptance Criteria & Verification Boundary
 
@@ -112,10 +115,10 @@ Accordingly, `scripts/check-contract-layout.js` codifies the live repository fix
 - Strict recursive JSON duplicate-key scan: `9,728` objects, `0` duplicate keys.
 - `node scripts/check-contract-version.js` (`1.199.0` → `1.199.1`): pass.
 - Path & surface invariance: `239` paths / `265` operations identical to `HEAD`, `managed-surface.txt` unchanged (`0` drift), all other `479` schemas deep-equal to `HEAD`.
-- AJV Draft 2020-12 equivalence matrix: `122` cases (`22` valid across all 8 operations × 2 locators + boundaries, `100` invalid covering dual/partial locators, missing required fields, cross-operation field mixing, unknown properties, and regex/code-point limits) match `1.199.0` 100%.
+- Equivalence matrix, `129` cases (`22` valid across all 8 operations × 2 locators plus boundaries, `95` invalid covering dual/partial locators, missing required fields, cross-operation field mixing, unknown properties, regex and code-point limits, and `12` `Object.prototype` names): measured on the server's own validator — `networknt` 2.0.0, Draft 2020-12, loaded from `classpath:` and parsed with the production `FAIL_ON_READING_DUP_TREE_KEY` — the two forms produce **0** disagreements. AJV 8.20.0 disagrees on exactly the `12` prototype names (it accepts them, the server rejects them), because its `unevaluatedProperties` consults the prototype chain; the `2` such cases buried in other families agree because both forms then reject them.
 - `@redocly/openapi-core`: `248` diagnostics before and after (`0` new diagnostics).
 - TypeScript strict programmatic check: `0` diagnostics; `OldMutate ↔ NewMutate ↔ WebShell ControlRequest` bidirectionally assignable.
-- `node scripts/check-contract-layout.js` (`1,026,946` bytes, `0`-byte diff) and `node --test scripts/tests/check-contract-layout.test.mjs` (`9/9` pass).
+- `node scripts/check-contract-layout.js` (`1,026,946` bytes, `0`-byte diff) and `node --test scripts/tests/check-contract-layout.test.mjs` (`11/11` pass).
 - Prettier default and `--experimental-cli` dual-mode `--check`: `0` warnings across all modified/added files.
 - Dep-free CI meta-tests (`select-scripts-tests.test.mjs`, `classify-profile.test.mjs`, `pr-test-scope.test.mjs`): `59/59` pass, and `--ci-meta-for-files` selects `scripts/tests/check-contract-layout.test.js`.
 
