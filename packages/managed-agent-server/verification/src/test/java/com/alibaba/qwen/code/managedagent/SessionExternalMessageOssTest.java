@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent;
 
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
@@ -7,9 +8,12 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionResourceObjects;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
@@ -19,6 +23,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -29,6 +34,7 @@ import javax.sql.DataSource;
 
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Base64;
@@ -58,6 +64,7 @@ class SessionExternalMessageOssTest {
     private ManagedSchemaJdbcTemplate jdbc;
     private PublicationProbeWiring.InMemoryObjectStore backingObjects;
     private JdbcSessionResourceObjects resourceObjects;
+    private ManagedAgentStore store;
     private JdbcManagedExtensionRecordStore records;
     private JdbcManagedSessionStore sessions;
     private TransactionTemplate transactions;
@@ -104,11 +111,15 @@ class SessionExternalMessageOssTest {
         DataSourceTransactionManager manager = new DataSourceTransactionManager(counted);
         transactions = new TransactionTemplate(manager);
         resourceObjects = new JdbcSessionResourceObjects(jdbc, observedObjects, settings);
-        records = new JdbcManagedExtensionRecordStore(jdbc);
+        store = VerificationFixtures.managedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> { },
+                new JdbcManagedWorkspaceRegistry(jdbc), new ManagedAgentProperties(), new SdkHarnessRules());
+        records = new JdbcManagedExtensionRecordStore(jdbc, store);
         sessions = new JdbcManagedSessionStore(jdbc, records, null, null, null, null,
                 observedObjects, null, null, WriterCredentialPolicy.unbound(), settings, manager);
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
                 + " VALUES (?, ?, 'qwen-code', 1, 1)", TENANT, SESSION);
+        jdbc.update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id, last_sequence,"
+                + " covered_sequence, gmt_modified) VALUES (?, ?, 'SESSION', '', 0, 0, 0)", TENANT, SESSION);
         journal = new ExtensionRecordJournal(sessions, TENANT, WORKSPACE, SESSION).open();
     }
 
@@ -255,6 +266,27 @@ class SessionExternalMessageOssTest {
                     assertThat(exception.getStatus()).isEqualTo(409);
                     assertThat(exception.getCode()).isEqualTo(ManagedSessionStoreModels.ERROR_RESOURCE_MISSING);
                 });
+    }
+
+    @Test
+    void publishesALargeWakeReplyFromTheBodyThatWasReadBeforeTheTransaction() throws Exception {
+        String reply = "x".repeat(90_000);
+        var parts = json.createArrayNode();
+        parts.addObject().put("text", reply);
+        ObjectNode record = (ObjectNode) json.readTree(messageBytes("assistant-1", "assistant", parts));
+        record.put("daemonPromptId", "loop:1").put("hostedWakeSource", "loop");
+        CommitResource content = externalize("msg-assistant-1", ExtensionRecordJournal.bytes(record));
+        CommitTransactionRequest request = diagnosticCommit(
+                "assistant-1", "assistant", content, evidence("message:assistant-1", List.of()));
+
+        ossReadCount.set(0);
+        assertNoTxOnOssRead = true;
+        journal.commit(request);
+
+        assertThat(ossReadCount.get()).isEqualTo(1);
+        assertThat(store.findEvents(TENANT, SESSION, 0, 10))
+                .extracting(event -> event.data().getOrDefault("text", event.type()))
+                .containsExactly("turn.started", reply);
     }
 
     private ManagedAgentSettings.SessionResources sessionResources() {

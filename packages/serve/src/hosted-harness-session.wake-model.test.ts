@@ -19,6 +19,7 @@ import {
 import * as hostedModel from './hosted-harness-model.js';
 import { childAgentsOf } from './hosted-harness-session/interaction-routes.js';
 import type { HostedSession } from './hosted-harness-session/session-state.js';
+import { shownWakeSource } from './hosted-harness-session/wake-recovery.js';
 import { mockBrokerBroker } from './hosted-harness-session-wake.test-helper.js';
 import { MonitorWakeTransientReadError } from './hosted-monitor-wake.js';
 import {
@@ -29,6 +30,7 @@ import { LocalJsonlManagedSessionJournalStore } from '@qwen-code/qwen-code-core/
 import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import { AUTONOMOUS_SENTINEL_DYNAMIC } from '@qwen-code/qwen-code-core/skills/bundled/loop/autonomous-loop.js';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import supertest from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -129,6 +131,7 @@ describe('the model of a Turn the Harness starts itself', () => {
       supertest(server).post(`/session/${SESSION_ID}/load`),
     ).send({ managedSessionStore: store() });
     expect(loaded.status).toBe(200);
+    return loaded.body.clientId as string;
   }
 
   /** The recorded result of a Turn, once it has settled. */
@@ -295,6 +298,53 @@ describe('the model of a Turn the Harness starts itself', () => {
         providerPin: 'b'.repeat(64),
       }),
     ).resolves.toMatchObject({ sourcePromptId: FIRST, modelRevision: 3 });
+  });
+
+  it('marks its reply with what started it, and a reply to a prompt with nothing', async () => {
+    const clientId = await openSession([FIRST]);
+    await resultOf(FIRST);
+    const { session } = wakeDeps.last as { session: HostedSession };
+    const prompt = [{ type: 'text', text: 'hello' }];
+    const promptId = randomUUID();
+    await headers(supertest(server!).post(`/session/${SESSION_ID}/prompt`))
+      .set('X-Qwen-Client-Id', clientId)
+      .send({
+        prompt,
+        promptId,
+        payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+      })
+      .expect(202);
+    expect(await resultOf(promptId)).toMatchObject({ outcome: 'completed' });
+    const replies = (await session.managed.sink.project()).filter(
+      (record) => record.type === 'assistant',
+    );
+    expect(
+      replies.map((record) => [record.daemonPromptId, record.hostedWakeSource]),
+    ).toEqual([
+      [FIRST, 'loop'],
+      [promptId, undefined],
+    ]);
+  });
+
+  it.each([
+    ['automation', 'automation'],
+    ['child_agent', 'child_agent'],
+    ['session_message', 'session_message'],
+    // The channel gets this reply, and the Session view does not repeat it.
+    ['channel', undefined],
+    ['hosted-harness', undefined],
+  ])('shows a Turn started by %s as %s', (source, shown) => {
+    const session = {
+      managed: {
+        authority: {
+          committedSequence: 1,
+          eventOutline: () => [
+            { kind: 'input.accepted', payload: { turnId: 'turn', source } },
+          ],
+        },
+      },
+    } as unknown as HostedSession;
+    expect(shownWakeSource(session, 'turn')).toBe(shown);
   });
 
   it('ends only the Turn whose model is no longer available', async () => {
