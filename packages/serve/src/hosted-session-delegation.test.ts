@@ -41,6 +41,7 @@ import {
 import {
   applyHostedDelegationOperation,
   DELEGATION_STATUS_UNAVAILABLE,
+  HOSTED_DELEGATION_UNAVAILABLE_TEXT,
   hostedDelegationArgumentError,
   type HostedDelegationDispatch,
 } from './hosted-session-delegation.js';
@@ -939,7 +940,8 @@ describe('create_sub_session admission', () => {
       { completion: 'first-turn' },
       { sessionId: 'id' },
       { baseRef: 'main' },
-      { baseSessionId: 'id' },
+      { baseSessionId: '' },
+      { dependsOnSessionIds: [] },
       { name: 'n' },
       { prompt: ' ' },
     ]) {
@@ -965,6 +967,14 @@ describe('create_sub_session admission', () => {
       [{ ...ARGS, name: '' }, 'name must be a nonempty string'],
       [{ ...ARGS, model: 'other' }, 'unsupported argument "model"'],
       [
+        { prompt: 'x', baseSessionId: 'child-a' },
+        'takes baseSessionId only with isolation "worktree"',
+      ],
+      [
+        { prompt: 'x', dependsOnSessionIds: ['child-a'] },
+        'takes dependsOnSessionIds only with isolation "worktree"',
+      ],
+      [
         { ...ARGS, sessionId: 'target-session', name: 'Build' },
         'takes no name with sessionId',
       ],
@@ -983,6 +993,25 @@ describe('create_sub_session admission', () => {
       expect(hostedDelegationArgumentError(args, 'workspace-a')).toContain(
         message,
       );
+  });
+
+  it('routes stack arguments without isolation to the worktree refusal', async () => {
+    for (const [mode, turn] of [
+      createTurn({ local: true }),
+      createTurn({}),
+    ].entries()) {
+      for (const [index, args] of [
+        { prompt: 'x', baseSessionId: 'child-a' },
+        { prompt: 'x', dependsOnSessionIds: ['child-a'] },
+      ].entries()) {
+        const id = `stack-no-isolation-${mode}-${index}`;
+        const output = await execute([call(args, id)], { turn });
+        expect(output).toContain('only with isolation "worktree"');
+        expect(output).not.toContain(HOSTED_DELEGATION_UNAVAILABLE_TEXT);
+        expect(record(`prompt:${id}`)).toBeUndefined();
+      }
+    }
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it('refuses the own Workspace without a record or a request', async () => {

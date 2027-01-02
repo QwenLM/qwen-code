@@ -218,7 +218,7 @@ describe('LiveMonitorGrid', () => {
     expect(cards).toHaveLength(18);
     expect(
       container.querySelectorAll(
-        '[data-monitor-status="running"] svg[aria-hidden="true"] circle[stroke-opacity]',
+        '[data-monitor-status="running"] [data-running-ring][aria-hidden="true"]',
       ),
     ).toHaveLength(14);
     expect(

@@ -77,6 +77,7 @@
     "@tanstack/react-virtual": "^3.13.26",
     "@types/hast": "^3.0.5",
     "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-search": "^0.16.0",
     "@xterm/xterm": "^6.0.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
