@@ -458,6 +458,14 @@ it('wraps main touch keys into a 4-column grid with 44px minimums', () => {
   expect(letters.className).toContain('gap-px');
 });
 
+it('keeps a touch multiline preview when another native paste arrives', () => {
+  touch();
+  stagePaste('a\nb');
+  expect(host.querySelector('pre')?.textContent).toBe('a\nb');
+  stagePaste('c\nd');
+  expect(host.querySelector('pre')?.textContent).toBe('a\nb');
+});
+
 it('keeps a visible multiline paste preview when IME composition starts', async () => {
   touch();
   vi.stubGlobal('navigator', {
@@ -629,6 +637,21 @@ it('keeps keyboard focus on Ctrl while opening and closing the letter picker', (
   tap('Ctrl');
   expect(ctrl.getAttribute('aria-pressed')).toBe('false');
   expect(document.activeElement).toBe(ctrl);
+});
+
+it('returns focus to Ctrl after choosing a letter with a selection', () => {
+  touch();
+  termHasSelection = true;
+  tap('Ctrl');
+  const letter = host.querySelector<HTMLButtonElement>(
+    '[aria-label="Ctrl+A"]',
+  )!;
+  letter.focus();
+  act(() => letter.click());
+  expect(term.input).toHaveBeenLastCalledWith('\x01', false);
+  expect(document.activeElement).toBe(
+    host.querySelector<HTMLButtonElement>('[aria-label="Ctrl"]'),
+  );
 });
 
 it('wraps all 26 Ctrl letters in a grid and sends one-shot Ctrl+Z', () => {

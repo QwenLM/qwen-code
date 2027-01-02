@@ -96,7 +96,7 @@ export function TerminalToolbar({
   const [composing, setComposing] = useState(false);
   const writable = active && status === 'connected';
   const acceptsAuxInput = writable && !composing;
-  const acceptsPaste = acceptsAuxInput && !(touch && searching);
+  const acceptsPaste = acceptsAuxInput && !(touch && (searching || preview));
   const clipboardReadAvailable =
     typeof navigator !== 'undefined' &&
     typeof navigator.clipboard?.readText === 'function';
