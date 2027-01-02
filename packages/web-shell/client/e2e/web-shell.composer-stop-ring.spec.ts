@@ -67,17 +67,27 @@ test('desktop stop ring stays centered on the button @smoke', async ({
   expect(running.strokeWidth).toBe('1.5px');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect.poll(async () => (await ringStyle()).animation).toBe('none');
-  expect(await ring.evaluate((el) => getComputedStyle(el).color)).toBe(
-    await icon.evaluate((el) => getComputedStyle(el).backgroundColor),
+  const strokeColors = () =>
+    ring
+      .locator('[stroke]')
+      .evaluateAll((nodes) => nodes.map((el) => getComputedStyle(el).stroke));
+  const iconColor = await icon.evaluate(
+    (el) => getComputedStyle(el).backgroundColor,
   );
+  const strokes = await strokeColors();
+  expect(strokes.length).toBeGreaterThan(0);
+  expect(strokes.every((stroke) => stroke === iconColor)).toBe(true);
   await page.emulateMedia({ forcedColors: 'active' });
   const buttonBackground = await submit.evaluate(
     (el) => getComputedStyle(el).backgroundColor,
   );
   await expect(icon).not.toHaveCSS('background-color', buttonBackground);
-  const forcedStroke = await ring.evaluate((el) => getComputedStyle(el).color);
-  expect(forcedStroke).not.toBe(buttonBackground);
-  expect(forcedStroke).not.toBe('rgba(0, 0, 0, 0)');
+  const forcedStrokes = await strokeColors();
+  expect(
+    forcedStrokes.every(
+      (stroke) => stroke !== buttonBackground && stroke !== 'rgba(0, 0, 0, 0)',
+    ),
+  ).toBe(true);
   await page.emulateMedia({
     forcedColors: 'none',
     reducedMotion: 'no-preference',

@@ -427,7 +427,10 @@ test('keeps the background task sidebar indicator visible on hover and prioritiz
   await expect(marker).toHaveCount(0);
   const running = page.locator('[data-web-shell-session-running]');
   await expect(running).toBeVisible();
-  await expect(running.locator('svg')).not.toHaveCSS('animation-name', 'none');
+  await expect(running.locator('[data-running-ring]')).not.toHaveCSS(
+    'animation-name',
+    'none',
+  );
   const activeRow = running.locator('xpath=ancestor::*[@role="button"][1]');
   await expect(
     activeRow.locator('[aria-label="Running · Background tasks running"]'),

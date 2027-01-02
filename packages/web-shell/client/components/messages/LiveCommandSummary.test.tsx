@@ -670,10 +670,10 @@ it('shows the command and description without assignment values or argument tail
 
 it('replaces the icon and visible running label only while collapsed', () => {
   const button = render(shell);
-  const spinner = button.querySelector('[data-slot="spinner"]');
+  const spinner = button.querySelector('[data-running-ring]');
   expect(spinner?.getAttribute('role')).toBe('status');
   expect(spinner?.getAttribute('aria-label')).toBe('Loading');
-  expect(spinner?.hasAttribute('data-running-ring')).toBe(true);
+  expect(spinner?.getAttribute('data-slot')).toBe('spinner');
   expect(spinner?.getAttribute('width')).toBe('14');
   expect(spinner?.getAttribute('class')).toContain(
     'motion-reduce:animate-none',
@@ -687,7 +687,7 @@ it('replaces the icon and visible running label only while collapsed', () => {
   });
   expect(button.querySelector('time')?.textContent).toBe('1m 23s');
   act(() => button.click());
-  expect(button.querySelector('[data-slot="spinner"]')).toBeNull();
+  expect(button.querySelector('[data-running-ring]')).toBeNull();
   expect(button.querySelector('[class*="liveCommands"]')).toBeNull();
 });
 
@@ -709,7 +709,7 @@ it('shares a clock, keeps the reason at zero and removes rows only on status upd
   expect(times()).toEqual(['9s', '4s']);
   expect(button.querySelectorAll('[data-waiting]')).toHaveLength(1);
   expect(button.querySelectorAll('[data-has-command]')).toHaveLength(1);
-  expect(button.querySelector('[data-slot="spinner"]')).not.toBeNull();
+  expect(button.querySelector('[data-running-ring]')).not.toBeNull();
   expect(button.querySelector('[data-waiting] bdi')?.textContent).toBe(
     'Allow sync',
   );
@@ -887,7 +887,7 @@ it.each(['sleep 6', 'sleep 2m', 'sleep 2h'])(
     const button = render({ ...wait, args: { command } });
     expect(button.textContent).not.toContain(command);
     expect(button.querySelector('.lucide-clock')).not.toBeNull();
-    expect(button.querySelector('[data-slot="spinner"]')).toBeNull();
+    expect(button.querySelector('[data-running-ring]')).toBeNull();
     act(() => button.click());
     expect(container.textContent).toContain(command);
   },
