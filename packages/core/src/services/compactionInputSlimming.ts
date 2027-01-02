@@ -303,6 +303,7 @@ export function isThoughtSignatureSentOnWire(
  * LOWER BOUND on top of that — `max(charge, floor)` — not a branch back
  * to flat: a 4K image still bills its 4050 resolution tokens even with
  * the 1600 floor.
+ * `onText` visits the counted text, excluding media and wrapper reserves.
  */
 export function estimatePartChars(
   part: Part,
@@ -310,6 +311,7 @@ export function estimatePartChars(
   imageTokenFloor?: number,
   authType?: AuthType,
   baseUrl?: string,
+  onText?: (text: string) => void,
 ): number {
   // A thought's signature is replayed beside its payload when the target wire
   // protocol forwards it, so count it only when sent on the wire (#9455).
@@ -330,6 +332,7 @@ export function estimatePartChars(
     return tokens * TOKEN_TO_CHAR_RATIO + sigChars;
   }
   if (typeof part.text === 'string') {
+    onText?.(part.text);
     return part.text.length + sigChars;
   }
   // Tool results in qwen-code carry media on `functionResponse.parts`
@@ -342,8 +345,10 @@ export function estimatePartChars(
     const output = part.functionResponse.response?.['output'];
     const error = part.functionResponse.response?.['error'];
     if (typeof output === 'string') {
+      onText?.(output);
       total += output.length;
     } else if (typeof error === 'string') {
+      onText?.(error);
       total += error.length;
     }
     const nested = getFunctionResponseParts(part);
@@ -355,6 +360,7 @@ export function estimatePartChars(
           imageTokenFloor,
           authType,
           baseUrl,
+          onText,
         );
       }
     }
@@ -362,6 +368,7 @@ export function estimatePartChars(
     // pure media-only response isn't reported as just the image budget.
     return total + 64 + sigChars;
   }
+  let text: string;
   if (
     typeof part.thoughtSignature === 'string' &&
     part.thoughtSignature.length > 0 &&
@@ -371,9 +378,12 @@ export function estimatePartChars(
       return 0;
     }
     const { thoughtSignature: _omitted, ...withoutSignature } = part;
-    return JSON.stringify(withoutSignature).length;
+    text = JSON.stringify(withoutSignature);
+  } else {
+    text = JSON.stringify(part ?? {});
   }
-  return JSON.stringify(part ?? {}).length;
+  onText?.(text);
+  return text.length;
 }
 
 /**

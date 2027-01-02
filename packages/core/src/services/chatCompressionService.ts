@@ -12,6 +12,7 @@ import {
   isMainRouteSelector,
   type GenerateTextResult,
 } from '../core/baseLlmClient.js';
+import type { ContentGeneratorConfig } from '../core/contentGenerator.js';
 import { isQwenFamilyWireModel } from '../core/modalityDefaults.js';
 import { resolveReasoningForModel } from '../core/reasoning-overrides.js';
 import {
@@ -58,12 +59,14 @@ import {
   type RetryErrorClassificationContext,
 } from '../utils/retryErrorClassification.js';
 import {
+  estimatePartChars,
   resolveCompactionTuning,
   resolveSlimmingConfig,
   slimCompactionInput,
 } from './compactionInputSlimming.js';
 import {
   CHARS_PER_TOKEN,
+  estimateContextTextTokens,
   estimateContentTokens,
   estimatePromptTokens,
 } from './tokenEstimation.js';
@@ -72,6 +75,7 @@ import {
   composePostCompactHistory,
   countToolResponseImages,
   postProcessSummary,
+  POST_COMPACT_TOKEN_BUDGET,
   stripAnalysisBlock,
   type SubagentSnapshot,
 } from './postCompactAttachments.js';
@@ -230,6 +234,26 @@ function estimateSummaryOutputTokens(
     Math.ceil(nonCjkCharCount / CHARS_PER_TOKEN) +
     Math.ceil(cjkCharCount * CJK_CHAR_TOKEN_MULTIPLIER);
   return Math.max(genericEstimate, cjkAwareEstimate);
+}
+
+// The published count already includes text at char/4. Charge only the
+// difference when deciding whether the next request has room for attachments.
+function restorationTextCorrection(
+  contents: Content[],
+  { authType, baseUrl }: ContentGeneratorConfig,
+): number {
+  let correction = 0;
+  const visit = (text: string) => {
+    correction +=
+      estimateContextTextTokens(text) -
+      Math.ceil(text.length / CHARS_PER_TOKEN);
+  };
+  for (const entry of contents) {
+    for (const part of entry.parts ?? []) {
+      estimatePartChars(part, 0, undefined, authType, baseUrl, visit);
+    }
+  }
+  return correction;
 }
 
 /**
@@ -891,11 +915,16 @@ export class ChatCompressionService {
       lastCurated.parts?.some((part) => !!part.functionCall)
         ? curatedHistory.slice(0, -1)
         : curatedHistory;
-    const pendingHistory = pendingToolResult ? [opts.pendingUserMessage!] : [];
+    const pendingHistory = opts.pendingUserMessage
+      ? [opts.pendingUserMessage]
+      : [];
     // Keep raw pending input intact for replay and compression checkpoints.
-    const visiblePendingHistory = config.getAutoMemoryContext?.()
+    const visiblePendingUserHistory = config.getAutoMemoryContext?.()
       ? pendingHistory
       : withoutAutoMemorySnapshots(pendingHistory);
+    const visiblePendingHistory = pendingToolResult
+      ? visiblePendingUserHistory
+      : [];
     const candidateTailStart =
       opts.requestPayloadTooLarge ||
       opts.repetitiveToolCalls ||
@@ -938,19 +967,22 @@ export class ChatCompressionService {
         }
       }
     }
+    const estimateMainTokens = (contents: Content[]) =>
+      estimateContentTokens(
+        contents,
+        slimmingConfig.imageTokenEstimate,
+        undefined,
+        contentGeneratorConfig.authType,
+        contentGeneratorConfig.baseUrl,
+      );
     // Bound the *whole* operation, including results not yet committed to
     // history. Never slice a tool call away from its result to fit a budget.
     const preserveTail =
       candidateTail.length > 0 &&
       tailMatches &&
       retainedPromptId !== undefined &&
-      estimateContentTokens(
-        [...candidateTail, ...visiblePendingHistory],
-        slimmingConfig.imageTokenEstimate,
-        undefined,
-        contentGeneratorConfig.authType,
-        contentGeneratorConfig.baseUrl,
-      ) <= Math.min(COMPACT_MAX_OUTPUT_TOKENS, contextLimit / 5);
+      estimateMainTokens([...candidateTail, ...visiblePendingHistory]) <=
+        Math.min(COMPACT_MAX_OUTPUT_TOKENS, contextLimit / 5);
     const retainedTail = preserveTail ? candidateTail : [];
     if (preserveTail) markApiHistoryPrompt(retainedTail[0], retainedPromptId);
     const originalHistoryTokenCount =
@@ -964,12 +996,8 @@ export class ChatCompressionService {
       { forSummarization: true },
     );
     const summaryHistoryChanged = historyToSummarize !== sideQueryHistory;
-    const pendingToolResultTokenCount = estimateContentTokens(
+    const pendingToolResultTokenCount = estimateMainTokens(
       visiblePendingHistory,
-      slimmingConfig.imageTokenEstimate,
-      undefined,
-      contentGeneratorConfig.authType,
-      contentGeneratorConfig.baseUrl,
     );
 
     // Lazy: the cold fallback input is slimmed on demand. The original
@@ -1133,33 +1161,25 @@ export class ChatCompressionService {
         resolvedCompactionModelConfig.generationConfig?.retryErrorCodes ??
         compactionRetryErrorCodes;
     }
-    // The server-reported ceiling is scoped to the route that reported it
-    // (#13876): it is evidence about the endpoint and model the rejected
-    // request targeted, and nothing more. A per-turn model override, or a
-    // distinct compaction model, sends the side-query somewhere that number
-    // never described, and clamping there floors the output budget at 1 —
-    // which the truncation guard below then drops on every send, with `force`
-    // bypassing the failure breaker, so the session can never compact.
-    // `contextLimit` is inferred from the model id, precisely the number such
-    // an error contradicts, so when the routes do match the lower of the two
-    // governs reactive sizing (#13432). Scoped to the reactive sites only
-    // (`budgetWindow`, `sharedRequestFits`); the proactive threshold gate above
-    // kept running against the full inferred window. Only a bound the server
-    // stated on the window may size one: its input-bound wording holds the
-    // prompt to a limit `prompt + max_tokens` is allowed to exceed, and
-    // applying it here floors the output budget at 1 for every slimmed
-    // estimate that sits just under it, dropping the summary on every send
-    // (#13876).
-    const reactiveContextCeiling =
+    // Restoration sizes the next main-route prompt, so an input limit or a
+    // context-window limit reported by that route can cap it (#13432).
+    // The proactive trigger above still uses the configured or inferred window.
+    const mainPromptCeiling =
       opts.observedServerCeiling &&
-      opts.observedServerCeilingKind !== 'input' &&
-      sideQueryOnMainRoute &&
       (opts.requestRouteKey === undefined ||
         opts.requestRouteKey === config.getModelRouteIdentity())
         ? Math.min(contextLimit, opts.observedServerCeiling)
         : contextLimit;
+    // The cold output budget and shared-request fit include output tokens.
+    // Only a bound on the whole window of the summary route can cap them:
+    // treating an input-only limit as that window can leave a single output
+    // token and truncate the summary (#13876).
+    const reactiveContextCeiling =
+      sideQueryOnMainRoute && opts.observedServerCeilingKind !== 'input'
+        ? mainPromptCeiling
+        : contextLimit;
     // Window the output budget clamps against: on the main route it is the
-    // main model's window, capped at any server-reported ceiling (#13432) — a
+    // main model's window, capped at a server-reported window limit (#13432) — a
     // registry entry resolved for that same model on that same route is the
     // same window. When the side-query is routed elsewhere, the receiving
     // model's own window governs (#7960).
@@ -1957,7 +1977,6 @@ export class ChatCompressionService {
     let newTokenCount = originalHistoryTokenCount;
     let extraHistory: Content[] = [];
     let canCalculateNewTokenCount = false;
-    let restorationTokenCount = 0;
     let retryOverhead = 0;
 
     if (!isSummaryEmpty) {
@@ -1981,8 +2000,22 @@ export class ChatCompressionService {
               lastCurated.parts?.some((p) => !!p.functionCall)
             ? curatedHistory.slice(0, -1)
             : curatedHistory;
+      // A retry of the summary request may have learned a smaller window.
+      const restorationWindow = sideQueryOnMainRoute
+        ? Math.min(mainPromptCeiling, coldWindow)
+        : mainPromptCeiling;
+      const restorationThreshold = computeThresholds(
+        restorationWindow,
+        config.getAutoCompactThreshold(),
+        config.autoCompactTokenLimit,
+      ).auto;
+      const restorationTarget = Math.min(
+        restorationThreshold,
+        Math.max(0, restorationWindow - HARD_BUFFER),
+      );
 
       // Restore older context; the retained operation is appended below.
+      let withoutEmbeds: Content[] | undefined;
       try {
         extraHistory = await composePostCompactHistory(
           historyForCompose,
@@ -1991,6 +2024,11 @@ export class ChatCompressionService {
             workspaceRoot: config.getTargetDir(),
             transcriptHint,
             signal,
+            fileTokenBudget: Math.min(
+              POST_COMPACT_TOKEN_BUDGET,
+              Math.floor(restorationWindow / 4),
+              Math.floor(restorationThreshold / 2),
+            ),
             // A payload-overflow compaction (#10380) exists because the
             // serialized request exceeded the gateway's BYTE limit while
             // staying under the token threshold. Restoration re-embeds
@@ -2010,6 +2048,10 @@ export class ChatCompressionService {
                   tuning.maxRecentImages -
                     countToolResponseImages(retainedTail),
                 ),
+            imageTokenEstimate: slimmingConfig.imageTokenEstimate,
+            onEmbeddedAttachments: (history) => {
+              withoutEmbeds = history;
+            },
             // Restore plan-mode reminder + running-subagent snapshot so the
             // post-compact agent does not lose either piece of mid-session
             // state. Both reduce to no-ops when the corresponding source is
@@ -2066,40 +2108,43 @@ export class ChatCompressionService {
         ];
       }
 
-      restorationTokenCount = estimateContentTokens(
-        extraHistory.slice(2),
-        slimmingConfig.imageTokenEstimate,
-      );
+      const restoredHistory = extraHistory.slice(2); // skip [summary, model ack]
+      const attachRetainedTail = (composedHistory: Content[]): Content[] => {
+        if (retainedTail.length === 0) return composedHistory;
+        // Keep the canonical summary/ack prefix for rewind and restoration.
+        // A user bridge separates the ack from the original model response.
+        return [
+          composedHistory[0],
+          composedHistory[1],
+          {
+            role: 'user',
+            parts: [
+              ...composedHistory
+                .slice(2)
+                .flatMap((entry) =>
+                  entry.role === 'user' ? (entry.parts ?? []) : [],
+                ),
+              { text: RETAINED_COMPACTION_TAIL_REMINDER },
+            ],
+          },
+          ...retainedTail,
+        ];
+      };
+      let restorationTokenCount = estimateMainTokens(restoredHistory);
       if (transcriptHint) {
         restorationTokenCount += Math.ceil(
           (transcriptHint.length + 2) / CHARS_PER_TOKEN,
         );
       }
       if (retainedTail.length > 0) {
-        const temporalReminder = RETAINED_COMPACTION_TAIL_REMINDER;
         restorationTokenCount += Math.ceil(
-          temporalReminder.length / CHARS_PER_TOKEN,
+          RETAINED_COMPACTION_TAIL_REMINDER.length / CHARS_PER_TOKEN,
         );
-        // Keep the canonical summary/ack prefix for rewind and restoration.
-        // A user bridge separates the ack from the original model response.
-        extraHistory = [
-          extraHistory[0],
-          extraHistory[1],
-          {
-            role: 'user',
-            parts: [
-              ...extraHistory
-                .slice(2)
-                .flatMap((entry) =>
-                  entry.role === 'user' ? (entry.parts ?? []) : [],
-                ),
-              { text: temporalReminder },
-            ],
-          },
-          ...retainedTail,
-        ];
-        markCompressedHistory(extraHistory, 3);
       }
+      extraHistory = attachRetainedTail(extraHistory);
+      let summaryTokenCorrection = 0;
+      const retry = opts.prepareRetry?.(extraHistory);
+      retryOverhead = retry?.overhead ?? 0;
 
       // Best-effort token math using model-reported token counts when
       // available. Some OpenAI-compatible providers omit usage for the
@@ -2127,7 +2172,7 @@ export class ChatCompressionService {
         !usedCacheSharing &&
         !opts.requestPayloadTooLarge &&
         !opts.repetitiveToolCalls &&
-        !opts.prepareRetry &&
+        !retry &&
         !coldInputReduced &&
         typeof compressionInputTokenCount === 'number' &&
         compressionInputTokenCount > 0 &&
@@ -2153,14 +2198,8 @@ export class ChatCompressionService {
           newTokenCount = Math.max(
             0,
             newTokenCount -
-              (estimateContentTokens(
-                historyToSummarize.slice(0, 2),
-                slimmingConfig.imageTokenEstimate,
-              ) -
-                estimateContentTokens(
-                  sideQueryHistory.slice(0, 2),
-                  slimmingConfig.imageTokenEstimate,
-                )),
+              (estimateMainTokens(historyToSummarize.slice(0, 2)) -
+                estimateMainTokens(sideQueryHistory.slice(0, 2))),
           );
         }
         // The composer injects file-restoration blocks (up to
@@ -2173,27 +2212,27 @@ export class ChatCompressionService {
         // anchor needs its latest model output added explicitly. Count new
         // restoration/temporal context, not the retained tail, a second time.
         newTokenCount += restorationTokenCount;
+        if (outputCountIsEstimated) {
+          summaryTokenCorrection = Math.max(
+            0,
+            estimateContextTextTokens(stripAnalysisBlock(summary)) -
+              compressionOutputTokenCount,
+          );
+        }
       } else {
+        summaryTokenCorrection = restorationTextCorrection(
+          extraHistory.slice(0, 2),
+          contentGeneratorConfig,
+        );
         // Both visible estimates use the active route's wire rules so the
         // provider-reported system/tool remainder stays anchored on the same
         // basis as originalHistoryTokenCount.
-        const estimatedOriginalVisibleTokenCount = estimateContentTokens(
-          curatedHistory,
-          slimmingConfig.imageTokenEstimate,
-          undefined,
-          contentGeneratorConfig.authType,
-          contentGeneratorConfig.baseUrl,
-        );
+        const estimatedOriginalVisibleTokenCount =
+          estimateMainTokens(curatedHistory);
         // The recovery turn and the provider's system/tool remainder both
         // occupy the retry window, even when one is much larger than the other.
-        const retry = opts.prepareRetry?.(extraHistory);
-        retryOverhead = retry?.overhead ?? 0;
-        const estimatedNewVisibleTokenCount = estimateContentTokens(
+        const estimatedNewVisibleTokenCount = estimateMainTokens(
           retry?.history ?? extraHistory,
-          slimmingConfig.imageTokenEstimate,
-          undefined,
-          contentGeneratorConfig.authType,
-          contentGeneratorConfig.baseUrl,
         );
         if (
           estimatedOriginalVisibleTokenCount > 0 &&
@@ -2228,6 +2267,41 @@ export class ChatCompressionService {
             );
         }
       }
+
+      if (
+        withoutEmbeds &&
+        canCalculateNewTokenCount &&
+        newTokenCount +
+          retryOverhead +
+          summaryTokenCorrection +
+          restorationTextCorrection(
+            visiblePendingUserHistory,
+            contentGeneratorConfig,
+          ) +
+          restorationTextCorrection(restoredHistory, contentGeneratorConfig) >=
+          restorationTarget
+      ) {
+        const fallbackHistory = attachRetainedTail(withoutEmbeds);
+        // LlmChat commits the last prepared retry, so refresh it without embeds.
+        const fallbackRetry = opts.prepareRetry?.(fallbackHistory);
+        retryOverhead = fallbackRetry?.overhead ?? 0;
+        // Remove only the restored-history delta, preserving the existing
+        // accounting for the summary and non-visible system/tool context.
+        const before = newTokenCount;
+        newTokenCount = Math.max(
+          0,
+          newTokenCount +
+            estimateMainTokens(fallbackRetry?.history ?? fallbackHistory) -
+            estimateMainTokens(retry?.history ?? extraHistory),
+        );
+        config
+          .getDebugLogger()
+          .debug(
+            `[chat-compression] dropped restored file bodies and images at target ${restorationTarget} (${before} -> ${newTokenCount})`,
+          );
+        extraHistory = fallbackHistory;
+      }
+      if (retainedTail.length > 0) markCompressedHistory(extraHistory, 3);
     }
 
     logChatCompression(
