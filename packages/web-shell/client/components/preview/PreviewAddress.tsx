@@ -114,7 +114,7 @@ export function PreviewAddress({
         )}
         <Button type="submit">{t('webPreview.open')}</Button>
       </form>
-      <p role="status" className="text-xs">
+      <p role="status" className="text-xs empty:sr-only">
         {feedback}
       </p>
       {showError && (

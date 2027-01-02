@@ -256,6 +256,41 @@ async function mockPreviewBridge(page: Page) {
   });
 }
 
+test('keeps the preview interactive with Console open in landscape', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 812, height: 375 });
+  await page.route('**/api/preview-bridge/sessions', (route) =>
+    route.fulfill({
+      status: 201,
+      json: {
+        bridgeId: 'landscape',
+        proxyUrl: `${fixtureUrl}/?bridge`,
+        proxyOrigin: fixtureUrl,
+        nonce: 'landscape',
+      },
+    }),
+  );
+  await page.addInitScript(() => {
+    if (location.search !== '?bridge') return;
+    window.addEventListener('message', ({ data, origin }) => {
+      if (data?.type !== 'check-ready') return;
+      window.parent.postMessage(
+        { ...data, type: 'bridge-ready', payload: { href: location.href } },
+        origin,
+      );
+    });
+  });
+  await openPreview(page, fixtureUrl);
+  await page.getByRole('button', { name: 'Console', exact: true }).click();
+  await expect(page.getByText('Console (0)', { exact: true })).toBeVisible();
+  const frame = page.locator('iframe[title="Web preview frame"]');
+  await expect(frame).toBeVisible();
+  const input = frame.contentFrame().getByRole('textbox');
+  await input.click();
+  await expect(input).toBeFocused();
+});
+
 test('Escape cancels the address draft before closing the preview drawer', async ({
   page,
 }) => {
