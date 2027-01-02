@@ -172,6 +172,44 @@ export function buildRepetitiveHistoryCommit(
   return { committedHistory, recordedHistory };
 }
 
+export function prepareUserContentAfterDeferredRepetitiveCompaction(
+  userContent: Content,
+): Content {
+  const parts = userContent.parts ?? [];
+  const hasFunctionResponse = parts.some((part) =>
+    Boolean(part.functionResponse),
+  );
+  if (!hasFunctionResponse) {
+    return appendRecoveryReminder(userContent);
+  }
+  const nonToolParts = parts.filter((part) => !part.functionResponse);
+  return appendRecoveryReminder({
+    ...userContent,
+    parts:
+      nonToolParts.length > 0
+        ? nonToolParts
+        : [{ text: REPETITIVE_TOOL_CALLS_CONTINUATION_PROMPT }],
+  });
+}
+
+export function canArmDeferredRepetitiveCompaction(params: {
+  exactRoute: unknown;
+  isRepetitiveToolCalls: boolean;
+  safeRepetitiveRetry: boolean;
+  streamYieldedFunctionCall: boolean;
+  recoveryBlocked: boolean;
+  reactiveCompressionAttempted: boolean;
+}): boolean {
+  return (
+    !params.exactRoute &&
+    params.isRepetitiveToolCalls &&
+    !params.safeRepetitiveRetry &&
+    !params.streamYieldedFunctionCall &&
+    !params.recoveryBlocked &&
+    !params.reactiveCompressionAttempted
+  );
+}
+
 export function canAttemptReactiveCompaction(params: {
   exactRoute: unknown;
   reactiveCompressionAttempted: boolean;
@@ -193,15 +231,18 @@ export function createRepetitiveRecoveryError(
   reactiveInfo: ChatCompressionInfo | undefined,
   attemptedRecovery: boolean,
   safeToRetry: boolean,
+  deferredToNextSend = false,
 ): Error {
   const detail =
     reactiveInfo?.hookBlockReason !== undefined
       ? `Automatic session compaction was blocked by a PreCompact hook: ${reactiveInfo.hookBlockReason}`
-      : !safeToRetry
-        ? 'Automatic session compaction was skipped because partial output or tool calls were already delivered for this attempt.'
-        : attemptedRecovery
-          ? 'Automatic session compaction did not recover the session.'
-          : 'Automatic session compaction already ran or failed for this history; stopping to prevent recursive recovery.';
+      : deferredToNextSend
+        ? 'Automatic session compaction was skipped for this attempt because partial output was already delivered, and will run before the next send.'
+        : !safeToRetry
+          ? 'Automatic session compaction was skipped because partial output or tool calls were already delivered for this attempt.'
+          : attemptedRecovery
+            ? 'Automatic session compaction did not recover the session.'
+            : 'Automatic session compaction already ran or failed for this history; stopping to prevent recursive recovery.';
   const detailSuffix = reactiveInfo?.apiErrorDetail
     ? ` (${reactiveInfo.apiErrorDetail})`
     : '';

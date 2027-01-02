@@ -1052,6 +1052,497 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
       1,
     );
   });
+
+  it('defers repetitive compaction to the next send after a mid-stream narration rejection without consecutive user turns (#23738)', async () => {
+    chat.setHistory(buildPollingHistory());
+    const generateText = vi
+      .fn()
+      .mockImplementation(
+        async (args: { contents: Content[]; systemInstruction?: string }) => {
+          expect(args.systemInstruction).toContain(
+            REPETITIVE_TOOL_CALLS_SUMMARY_INSTRUCTIONS,
+          );
+          if (hasRepeatedToolSequence(args.contents)) {
+            throw repetitiveError();
+          }
+          return {
+            text: '<state_snapshot><current_state>Job demo is done</current_state></state_snapshot>',
+            usage: {
+              promptTokenCount: 150,
+              candidatesTokenCount: 40,
+              totalTokenCount: 190,
+            },
+          };
+        },
+      );
+    vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
+      generateText,
+    } as unknown as ReturnType<Config['getBaseLlmClient']>);
+
+    // Attempt 1: provider streams narration text then rejects mid-stream.
+    streamMock()
+      .mockImplementationOnce(async () =>
+        (async function* () {
+          yield {
+            candidates: [
+              {
+                content: {
+                  role: 'model',
+                  parts: [{ text: 'Let me check that status again.' }],
+                },
+              },
+            ],
+          } as unknown as GenerateContentResponse;
+          throw repetitiveError();
+        })(),
+      )
+      // Attempt 2: after deferred pre-send compaction, model sees folded summary + reminder.
+      .mockImplementationOnce(async (req) => {
+        const reqContents = req.contents as Content[];
+        expect(hasRepeatedToolSequence(reqContents)).toBe(false);
+        // No consecutive user turns.
+        for (let i = 1; i < reqContents.length; i++) {
+          expect(
+            reqContents[i - 1]?.role === 'user' &&
+              reqContents[i]?.role === 'user',
+          ).toBe(false);
+        }
+        const tail = reqContents.at(-1);
+        expect(tail?.role).toBe('user');
+        const tailText = (tail?.parts ?? [])
+          .map((p) => p.text ?? '')
+          .join('\n');
+        expect(tailText).toContain('Please summarize the status.');
+        expect(tailText).toContain(REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER);
+        return streamOf(
+          stopResponse([{ text: 'Recovered after deferred compaction.' }]),
+        );
+      });
+
+    const firstStream = await chat.sendMessageStream(
+      'qwen3.7-plus',
+      { message: 'What is the latest status?' },
+      'midstream-narration-1',
+    );
+    await expect(collect(firstStream)).rejects.toThrow(
+      /will run before the next send/,
+    );
+    expect(generateText).not.toHaveBeenCalled();
+
+    const retryEvents = await collect(
+      await chat.sendMessageStream(
+        'qwen3.7-plus',
+        { message: 'Please summarize the status.' },
+        'midstream-narration-2',
+      ),
+    );
+    const compressed = retryEvents.filter(
+      (e) => e.type === StreamEventType.COMPRESSED,
+    );
+    expect(compressed).toHaveLength(1);
+    expect(compressed[0]?.info.triggerReason).toBe('repetitive_tool_calls');
+    expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not arm deferred compaction when a functionCall chunk was already streamed before rejection', async () => {
+    chat.setHistory(buildPollingHistory());
+    const noopResult = {
+      newHistory: null,
+      info: {
+        originalTokenCount: 100,
+        newTokenCount: 100,
+        compressionStatus: CompressionStatus.NOOP,
+      },
+    };
+    const compressSpy = vi
+      .spyOn(ChatCompressionService.prototype, 'compress')
+      .mockResolvedValue(noopResult);
+
+    streamMock()
+      .mockImplementationOnce(async () =>
+        (async function* () {
+          yield {
+            candidates: [
+              {
+                content: {
+                  role: 'model',
+                  parts: [
+                    {
+                      functionCall: {
+                        id: 'call-streamed',
+                        name: 'get_status',
+                        args: { job: 'demo' },
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          } as unknown as GenerateContentResponse;
+          throw repetitiveError();
+        })(),
+      )
+      .mockImplementationOnce(async () =>
+        streamOf(stopResponse([{ text: 'ok' }])),
+      );
+
+    await expect(
+      collect(
+        await chat.sendMessageStream(
+          'qwen3.7-plus',
+          { message: 'Check status' },
+          'midstream-fc-1',
+        ),
+      ),
+    ).rejects.toThrow(
+      /Automatic session compaction was skipped because partial output or tool calls were already delivered/,
+    );
+
+    // Next send should NOT force deferred compaction (force=false on tryCompress).
+    await collect(
+      await chat.sendMessageStream(
+        'qwen3.7-plus',
+        { message: 'Next turn' },
+        'midstream-fc-2',
+      ),
+    );
+    for (const call of compressSpy.mock.calls) {
+      expect(call[1]?.force).toBe(false);
+    }
+  });
+
+  it('preserves deferred compaction across exactRoute and setHistory, and clears it on manual /compress or clearHistory', async () => {
+    chat.setHistory(buildPollingHistory());
+    const noopResult = {
+      newHistory: null,
+      info: {
+        originalTokenCount: 100,
+        newTokenCount: 100,
+        compressionStatus: CompressionStatus.NOOP,
+      },
+    };
+    const compressedResult = {
+      newHistory: [
+        userText('<state_snapshot>done</state_snapshot>'),
+        {
+          role: 'model',
+          parts: [{ text: 'Got it. Thanks for the additional context!' }],
+        },
+      ],
+      info: {
+        originalTokenCount: 500,
+        newTokenCount: 120,
+        compressionStatus: CompressionStatus.COMPRESSED,
+        triggerReason: 'repetitive_tool_calls' as const,
+      },
+    };
+    const compressSpy = vi
+      .spyOn(ChatCompressionService.prototype, 'compress')
+      .mockResolvedValueOnce(noopResult);
+
+    // Arm via mid-stream narration rejection.
+    streamMock().mockImplementationOnce(async () =>
+      (async function* () {
+        yield {
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [{ text: 'Checking again...' }],
+              },
+            },
+          ],
+        } as unknown as GenerateContentResponse;
+        throw repetitiveError();
+      })(),
+    );
+    await expect(
+      collect(
+        await chat.sendMessageStream(
+          'qwen3.7-plus',
+          { message: 'Status?' },
+          'defer-lifecycle-1',
+        ),
+      ),
+    ).rejects.toThrow(/will run before the next send/);
+
+    // Plain setHistory does not clear the pending flag.
+    chat.setHistory(buildPollingHistory());
+
+    // Exact-route send skips pre-send compaction and must preserve the pending flag.
+    vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
+      resolveForModel: vi.fn().mockResolvedValue({
+        model: 'qwen3.7-plus',
+        contentGenerator: mockContentGenerator,
+        contentGeneratorConfig: mockConfig.getContentGeneratorConfig(),
+      }),
+    } as unknown as ReturnType<Config['getBaseLlmClient']>);
+    streamMock().mockImplementationOnce(async () =>
+      streamOf(stopResponse([{ text: 'exact route ok' }])),
+    );
+    await collect(
+      await chat.sendMessageStream(
+        'qwen3.7-plus\0',
+        { message: 'side query' },
+        'defer-exact-route',
+      ),
+    );
+    expect(compressSpy).toHaveBeenCalledTimes(1);
+
+    // Next normal send consumes the pending flag and forces compaction.
+    compressSpy.mockResolvedValueOnce(compressedResult);
+    streamMock().mockImplementationOnce(async () =>
+      streamOf(stopResponse([{ text: 'recovered' }])),
+    );
+    const events = await collect(
+      await chat.sendMessageStream(
+        'qwen3.7-plus',
+        { message: 'Continue' },
+        'defer-after-exact',
+      ),
+    );
+    expect(
+      events.filter((e) => e.type === StreamEventType.COMPRESSED),
+    ).toHaveLength(1);
+    expect(compressSpy).toHaveBeenCalledTimes(2);
+    expect(compressSpy.mock.calls[1]?.[1]?.force).toBe(true);
+
+    // Re-arm and confirm manual tryCompress (COMPRESSED) clears the pending flag.
+    chat.setHistory(buildPollingHistory());
+    compressSpy.mockResolvedValueOnce(noopResult);
+    streamMock().mockImplementationOnce(async () =>
+      (async function* () {
+        yield {
+          candidates: [
+            { content: { role: 'model', parts: [{ text: 'Checking...' }] } },
+          ],
+        } as unknown as GenerateContentResponse;
+        throw repetitiveError();
+      })(),
+    );
+    await expect(
+      collect(
+        await chat.sendMessageStream(
+          'qwen3.7-plus',
+          { message: 'Status?' },
+          'defer-manual-1',
+        ),
+      ),
+    ).rejects.toThrow(/will run before the next send/);
+
+    compressSpy.mockResolvedValueOnce(compressedResult);
+    await chat.tryCompress('manual-compress', true);
+    compressSpy.mockResolvedValueOnce(noopResult);
+    streamMock().mockImplementationOnce(async () =>
+      streamOf(stopResponse([{ text: 'ok' }])),
+    );
+    await collect(
+      await chat.sendMessageStream(
+        'qwen3.7-plus',
+        { message: 'After manual compress' },
+        'defer-manual-2',
+      ),
+    );
+    expect(compressSpy.mock.calls.at(-1)?.[1]?.force).toBe(false);
+
+    // Re-arm and confirm clearHistory clears the pending flag.
+    chat.setHistory(buildPollingHistory());
+    compressSpy.mockResolvedValueOnce(noopResult);
+    streamMock().mockImplementationOnce(async () =>
+      (async function* () {
+        yield {
+          candidates: [
+            { content: { role: 'model', parts: [{ text: 'Checking...' }] } },
+          ],
+        } as unknown as GenerateContentResponse;
+        throw repetitiveError();
+      })(),
+    );
+    await expect(
+      collect(
+        await chat.sendMessageStream(
+          'qwen3.7-plus',
+          { message: 'Status?' },
+          'defer-clear-1',
+        ),
+      ),
+    ).rejects.toThrow(/will run before the next send/);
+
+    chat.clearHistory();
+    compressSpy.mockResolvedValueOnce(noopResult);
+    streamMock().mockImplementationOnce(async () =>
+      streamOf(stopResponse([{ text: 'fresh' }])),
+    );
+    await collect(
+      await chat.sendMessageStream(
+        'qwen3.7-plus',
+        { message: 'Fresh turn' },
+        'defer-clear-2',
+      ),
+    );
+    expect(compressSpy.mock.calls.at(-1)?.[1]?.force).toBe(false);
+  });
+
+  it('latches recoveryBlocked when deferred compaction fails or post-compaction send is still rejected', async () => {
+    chat.setHistory(buildPollingHistory());
+    const noopResult = {
+      newHistory: null,
+      info: {
+        originalTokenCount: 100,
+        newTokenCount: 100,
+        compressionStatus: CompressionStatus.NOOP,
+      },
+    };
+    const hookBlockedResult = {
+      newHistory: null,
+      info: {
+        originalTokenCount: 500,
+        newTokenCount: 500,
+        compressionStatus: CompressionStatus.NOOP,
+        hookBlockReason: 'Blocked by PreCompact',
+      },
+    };
+    const compressSpy = vi
+      .spyOn(ChatCompressionService.prototype, 'compress')
+      .mockResolvedValueOnce(noopResult);
+
+    // Arm via mid-stream narration rejection.
+    streamMock().mockImplementationOnce(async () =>
+      (async function* () {
+        yield {
+          candidates: [
+            { content: { role: 'model', parts: [{ text: 'Checking...' }] } },
+          ],
+        } as unknown as GenerateContentResponse;
+        throw repetitiveError();
+      })(),
+    );
+    await expect(
+      collect(
+        await chat.sendMessageStream(
+          'qwen3.7-plus',
+          { message: 'Status?' },
+          'defer-fail-1',
+        ),
+      ),
+    ).rejects.toThrow(/will run before the next send/);
+
+    // Next send attempts deferred compaction, which is blocked by PreCompact ->
+    // latches recoveryBlocked and must not re-arm on subsequent mid-stream rejection.
+    compressSpy.mockResolvedValueOnce(hookBlockedResult);
+    streamMock().mockImplementationOnce(async () =>
+      (async function* () {
+        yield {
+          candidates: [
+            { content: { role: 'model', parts: [{ text: 'Checking...' }] } },
+          ],
+        } as unknown as GenerateContentResponse;
+        throw repetitiveError();
+      })(),
+    );
+    await expect(
+      collect(
+        await chat.sendMessageStream(
+          'qwen3.7-plus',
+          { message: 'Retry?' },
+          'defer-fail-2',
+        ),
+      ),
+    ).rejects.toThrow(/skipped because partial output or tool calls/);
+
+    // Third send must NOT force compaction again because the latch is set.
+    compressSpy.mockResolvedValueOnce(noopResult);
+    streamMock().mockRejectedValueOnce(repetitiveError());
+    await expect(
+      collect(
+        await chat.sendMessageStream(
+          'qwen3.7-plus',
+          { message: 'Retry 3?' },
+          'defer-fail-3',
+        ),
+      ),
+    ).rejects.toThrow(/stopping to prevent recursive recovery/);
+    expect(compressSpy.mock.calls.at(-1)?.[1]?.force).toBe(false);
+
+    // Also test: deferred compaction succeeds, then post-compaction send is still
+    // rejected mid-stream -> latches blocked without re-arming.
+    chat.clearHistory();
+    chat.setHistory(buildPollingHistory());
+    compressSpy.mockReset();
+    compressSpy.mockResolvedValueOnce(noopResult);
+    streamMock().mockImplementationOnce(async () =>
+      (async function* () {
+        yield {
+          candidates: [
+            { content: { role: 'model', parts: [{ text: 'Checking...' }] } },
+          ],
+        } as unknown as GenerateContentResponse;
+        throw repetitiveError();
+      })(),
+    );
+    await expect(
+      collect(
+        await chat.sendMessageStream(
+          'qwen3.7-plus',
+          { message: 'Status?' },
+          'defer-still-rejected-1',
+        ),
+      ),
+    ).rejects.toThrow(/will run before the next send/);
+
+    compressSpy.mockResolvedValueOnce({
+      newHistory: [
+        userText('<state_snapshot>done</state_snapshot>'),
+        {
+          role: 'model',
+          parts: [{ text: 'Got it. Thanks for the additional context!' }],
+        },
+      ],
+      info: {
+        originalTokenCount: 500,
+        newTokenCount: 120,
+        compressionStatus: CompressionStatus.COMPRESSED,
+        triggerReason: 'repetitive_tool_calls',
+      },
+    });
+    streamMock().mockImplementationOnce(async () =>
+      (async function* () {
+        yield {
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [{ text: 'Still checking...' }],
+              },
+            },
+          ],
+        } as unknown as GenerateContentResponse;
+        throw repetitiveError();
+      })(),
+    );
+    await expect(
+      collect(
+        await chat.sendMessageStream(
+          'qwen3.7-plus',
+          { message: 'Retry after arm' },
+          'defer-still-rejected-2',
+        ),
+      ),
+    ).rejects.toThrow(/skipped because partial output or tool calls/);
+
+    compressSpy.mockResolvedValueOnce(noopResult);
+    streamMock().mockRejectedValueOnce(repetitiveError());
+    await expect(
+      collect(
+        await chat.sendMessageStream(
+          'qwen3.7-plus',
+          { message: 'Retry 3' },
+          'defer-still-rejected-3',
+        ),
+      ),
+    ).rejects.toThrow(/stopping to prevent recursive recovery/);
+    expect(compressSpy.mock.calls.at(-1)?.[1]?.force).toBe(false);
+  });
 });
 
 describe('buildRepetitiveCompactionOptions (#20673)', () => {

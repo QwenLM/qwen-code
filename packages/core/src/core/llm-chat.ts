@@ -2521,6 +2521,8 @@ export class LlmChat {
   private hardRescueFailureCount = 0;
   /** Recovery latch. `setHistory` does not clear it; see the #20673 design. */
   private repetitiveToolCallsRecoveryBlocked = false;
+  /** One-shot deferred compaction armed when a mid-stream narration rejection skips in-place retry (#23738). */
+  private pendingRepetitiveToolCallsCompaction = false;
   private readonly toolProgress = new StalledToolGuard(
     ({ id, command, path }) => {
       const job = this.config.getBackgroundShellRegistry().get(id);
@@ -3323,6 +3325,7 @@ export class LlmChat {
       }
       this.setHistory(committedHistory, this.completedToolCallIds);
       this.repetitiveToolCallsRecoveryBlocked = false;
+      this.pendingRepetitiveToolCallsCompaction = false;
       if (!options?.deferChatCompressionRecord) this.markCodeModeCompacted();
       debugLogger.debug('[FILE_READ_CACHE] clear after auto tryCompress');
       this.config.getFileReadCache().clear();
@@ -4275,11 +4278,20 @@ export class LlmChat {
             );
         const recover = stall?.action === 'compact';
         if (stall?.action === 'stop') stalledError = stall.error;
+        const deferredRepetitiveCompaction =
+          !exactRoute &&
+          !stalledError &&
+          !recover &&
+          this.pendingRepetitiveToolCallsCompaction;
+        if (deferredRepetitiveCompaction) {
+          this.pendingRepetitiveToolCallsCompaction = false;
+        }
         const effectiveTokens = estimatePendingPrompt(userContent);
         const isHardTier = effectiveTokens >= hard;
         answerOnly = !!stalledError && !isHardTier;
         const forceRescue =
           recover ||
+          deferredRepetitiveCompaction ||
           (!exactRoute &&
             !stalledError &&
             isHardTier &&
@@ -4363,12 +4375,17 @@ export class LlmChat {
                   deferChatCompressionRecord:
                     forceRescue || canDeferAttachments,
                   trigger: forceRescue ? 'auto' : undefined,
-                  stalledTools: recover,
-                  customInstructions: recover ? stall.instructions : undefined,
+                  stalledTools: recover || deferredRepetitiveCompaction,
+                  customInstructions: recover
+                    ? stall.instructions
+                    : deferredRepetitiveCompaction
+                      ? rr.REPETITIVE_TOOL_CALLS_SUMMARY_INSTRUCTIONS
+                      : undefined,
                 },
               ),
           );
         }
+        const userContentBeforeDeferredCompaction = userContent;
         if (recover) {
           if (
             compressionInfo.compressionStatus === CompressionStatus.COMPRESSED
@@ -4385,6 +4402,18 @@ export class LlmChat {
             stalledError = new StalledToolError(
               `Stopped repeated tool calls because automatic compaction could not recover. ${stall.reason}`,
             );
+          }
+        } else if (deferredRepetitiveCompaction) {
+          if (
+            compressionInfo.compressionStatus === CompressionStatus.COMPRESSED
+          ) {
+            compressionInfo.triggerReason = 'repetitive_tool_calls';
+            userContent =
+              rr.prepareUserContentAfterDeferredRepetitiveCompaction(
+                userContent,
+              );
+          } else {
+            this.repetitiveToolCallsRecoveryBlocked = true;
           }
         }
         if (
@@ -4420,8 +4449,53 @@ export class LlmChat {
           ? estimatePendingPrompt(userContent)
           : 0;
         if (
+          deferredRepetitiveCompaction &&
+          !isHardTier &&
+          compressionInfo.compressionStatus === CompressionStatus.COMPRESSED &&
+          localPromptTokensAfterCompression >= hard
+        ) {
+          if (historyBeforeHardRescue) {
+            this.setHistory(
+              historyBeforeHardRescue,
+              completedToolCallIdsBeforeHardRescue,
+            );
+            this.unaccountedContextSnapshots =
+              unaccountedContextSnapshotsBeforeHardRescue;
+            this.lastPromptTokenCount = lastPromptTokenCountBeforeHardRescue;
+            this.countedPrompt = countedPromptBeforeHardRescue;
+            this.lastPromptTokenCountIsEstimated =
+              lastPromptTokenCountWasEstimatedBeforeHardRescue;
+            this.lastOutputTokenCount = lastOutputTokenCountBeforeHardRescue;
+            this.lastCachedContentTokenCount =
+              lastCachedContentTokenCountBeforeHardRescue;
+            this.tokenCountsRouteKey = tokenCountsRouteKeyBeforeHardRescue;
+            this.tokenCountsByRouteKey.clear();
+            for (const [
+              retainedRouteKey,
+              retainedCounts,
+            ] of retainedTokenCountsBeforeHardRescue) {
+              this.tokenCountsByRouteKey.set(retainedRouteKey, retainedCounts);
+            }
+            this.telemetryService?.setLastPromptTokenCount(
+              lastPromptTokenCountBeforeHardRescue,
+            );
+            this.telemetryService?.setLastCachedContentTokenCount(
+              lastCachedContentTokenCountBeforeHardRescue,
+            );
+          }
+          userContent = userContentBeforeDeferredCompaction;
+          compressionInfo = {
+            ...compressionInfo,
+            newTokenCount: localPromptTokensAfterCompression,
+            newTokenCountIsEstimated: true,
+            compressionStatus:
+              CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT,
+          };
+          this.repetitiveToolCallsRecoveryBlocked = true;
+        }
+        if (
           shouldStopAfterHardRescue(
-            forceRescue,
+            forceRescue && !(deferredRepetitiveCompaction && !isHardTier),
             hard,
             localPromptTokensAfterCompression,
           )
@@ -5026,6 +5100,9 @@ export class LlmChat {
 
             lastError = null;
             self.repetitiveToolCallsRecoveryBlocked = false;
+            if (!exactRoute) {
+              self.pendingRepetitiveToolCallsCompaction = false;
+            }
             if (answerOnly) return;
             // The merge itself now happens inside `processStreamResponse`,
             // which folds the prefix into the parts before it writes either
@@ -5534,7 +5611,8 @@ export class LlmChat {
                   repetitiveToolCalls.isRepetitiveToolCalls,
                 recoveryBlocked:
                   self.repetitiveToolCallsRecoveryBlocked ||
-                  compressionInfo.triggerReason === 'stalled_tool_calls',
+                  compressionInfo.triggerReason === 'stalled_tool_calls' ||
+                  compressionInfo.triggerReason === 'repetitive_tool_calls',
                 safeRepetitiveRetry,
               });
               if (canAttemptReactive) {
@@ -5783,14 +5861,32 @@ export class LlmChat {
                 }
               }
               if (repetitiveToolCalls.isRepetitiveToolCalls && !exactRoute) {
-                if (safeRepetitiveRetry)
+                const alreadyCompactedForLoop =
+                  compressionInfo.triggerReason === 'stalled_tool_calls' ||
+                  compressionInfo.triggerReason === 'repetitive_tool_calls';
+                const deferCompaction = rr.canArmDeferredRepetitiveCompaction({
+                  exactRoute,
+                  isRepetitiveToolCalls:
+                    repetitiveToolCalls.isRepetitiveToolCalls,
+                  safeRepetitiveRetry,
+                  streamYieldedFunctionCall,
+                  recoveryBlocked:
+                    self.repetitiveToolCallsRecoveryBlocked ||
+                    alreadyCompactedForLoop,
+                  reactiveCompressionAttempted,
+                });
+                if (deferCompaction) {
+                  self.pendingRepetitiveToolCallsCompaction = true;
+                } else if (safeRepetitiveRetry || alreadyCompactedForLoop) {
                   self.repetitiveToolCallsRecoveryBlocked = true;
+                }
                 lastError = rr.createRepetitiveRecoveryError(
                   repetitiveToolCalls,
                   error,
                   reactiveInfo,
                   canAttemptReactive,
                   safeRepetitiveRetry,
+                  deferCompaction,
                 );
               }
               break;
@@ -6448,6 +6544,9 @@ export class LlmChat {
                   lastError = null;
                   fallbackSucceeded = true;
                   self.repetitiveToolCallsRecoveryBlocked = false;
+                  if (!exactRoute) {
+                    self.pendingRepetitiveToolCallsCompaction = false;
+                  }
                   availability?.markHealthy(fallbackRouteKey);
                   debugLogger.info(
                     `[FALLBACK] Successfully completed request with ` +
@@ -7315,6 +7414,7 @@ export class LlmChat {
     this.history = [];
     this.completedToolCallIds = [];
     this.repetitiveToolCallsRecoveryBlocked = false;
+    this.pendingRepetitiveToolCallsCompaction = false;
     if (!this.isForkedChat) {
       this.config.getToolRegistry()?.clearReviewedDeclarations?.();
     }
