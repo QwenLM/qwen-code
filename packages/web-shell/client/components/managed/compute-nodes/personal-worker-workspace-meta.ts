@@ -18,6 +18,7 @@ import type { WorkerWorkspaceMessages } from './worker-workspace-messages';
 export type PersonalWorkerNodeState =
   | 'ONLINE'
   | 'DRAINING'
+  | 'UNKNOWN'
   | 'OFFLINE'
   | 'REVOKED';
 
@@ -33,6 +34,8 @@ export interface PersonalWorkerWorkspaceMeta {
   readonly nodeId?: string;
   readonly nodeDisplayName?: string;
   readonly nodeState?: PersonalWorkerNodeState;
+  /** Last confirmed node state before a transient status refresh failed. */
+  readonly lastKnownNodeState?: Exclude<PersonalWorkerNodeState, 'UNKNOWN'>;
   readonly canonicalRoot?: string;
   readonly capacity?: PersonalWorkerNodeCapacity;
 }
@@ -50,6 +53,7 @@ export function resolvePersonalWorkerNodeState(
   node: WorkerGatewayNode,
 ): PersonalWorkerNodeState {
   if (node.status === 'REVOKED') return 'REVOKED';
+  if (node.onlineState === 'UNKNOWN') return 'UNKNOWN';
   if (node.draining === true) return 'DRAINING';
   if (node.online || node.onlineState === 'ONLINE') return 'ONLINE';
   return 'OFFLINE';
@@ -62,8 +66,9 @@ export function isPersonalWorkerNodeOnline(node: WorkerGatewayNode): boolean {
 const NODE_STATE_RANK: Record<PersonalWorkerNodeState, number> = {
   ONLINE: 0,
   DRAINING: 1,
-  OFFLINE: 2,
-  REVOKED: 3,
+  UNKNOWN: 2,
+  OFFLINE: 3,
+  REVOKED: 4,
 };
 
 export function sortPersonalWorkerNodes(
@@ -111,6 +116,7 @@ export function resolvePersonalWorkerWorkspaceMeta(
   workspaceId: string | undefined,
   workspaces: readonly PersonalWorkspaceRecord[],
   nodes: readonly WorkerGatewayNode[],
+  stale = false,
 ): PersonalWorkerWorkspaceMeta | undefined {
   if (!workspaceId) return undefined;
   const record = workspaces.find((item) => item.workspaceId === workspaceId);
@@ -118,11 +124,25 @@ export function resolvePersonalWorkerWorkspaceMeta(
     const node = nodes.find((item) => item.nodeId === record.nodeId);
     const nodeDisplayName = node?.displayName?.trim() || record.nodeId;
     const capacity = node ? resolveNodeCapacity(node) : undefined;
+    const resolvedState = node
+      ? resolvePersonalWorkerNodeState(node)
+      : undefined;
+    const unknownState =
+      stale && resolvedState !== undefined && resolvedState !== 'REVOKED';
     return {
       workspaceId,
       nodeId: record.nodeId,
       nodeDisplayName,
-      ...(node ? { nodeState: resolvePersonalWorkerNodeState(node) } : {}),
+      ...(resolvedState
+        ? unknownState
+          ? {
+              nodeState: 'UNKNOWN' as const,
+              ...(resolvedState !== 'UNKNOWN'
+                ? { lastKnownNodeState: resolvedState }
+                : {}),
+            }
+          : { nodeState: resolvedState }
+        : {}),
       canonicalRoot: record.canonicalRoot,
       ...(capacity ? { capacity } : {}),
     };
@@ -155,6 +175,8 @@ export function formatPersonalWorkerNodeStateLabel(
       return copy.statusOnline;
     case 'DRAINING':
       return copy.statusDraining;
+    case 'UNKNOWN':
+      return copy.statusUnknown;
     case 'OFFLINE':
       return copy.statusOffline;
     default:
@@ -264,9 +286,13 @@ export function formatPersonalWorkerTooltip(
   cwdRelative?: string,
 ): string {
   const statusLabel =
-    meta.nodeState && meta.nodeState !== 'ONLINE'
-      ? formatPersonalWorkerNodeStateLabel(meta.nodeState, copy)
-      : undefined;
+    meta.nodeState === 'UNKNOWN' && meta.lastKnownNodeState
+      ? copy.statusUnknownLastKnown(
+          formatPersonalWorkerNodeStateLabel(meta.lastKnownNodeState, copy),
+        )
+      : meta.nodeState && meta.nodeState !== 'ONLINE'
+        ? formatPersonalWorkerNodeStateLabel(meta.nodeState, copy)
+        : undefined;
   const remotePath = formatPersonalWorkerRemotePath(
     meta.canonicalRoot,
     cwdRelative,

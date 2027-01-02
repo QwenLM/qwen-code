@@ -1503,8 +1503,9 @@ class ExternalWorkspaceMaterializationTest {
                 .andExpect(status().isOk());
         var a = new WorkspaceRules.RuleFile(".qwen/rules/a.md", "A");
         var b = new WorkspaceRules.RuleFile(".qwen/rules/b.md", "B");
-        assertThat(new ManagedRulesStore(jdbc).rules("tenant", "workspace"))
-                .isEqualTo(new ManagedRulesStore.Rules(1L, List.of(a, b)));
+        var rules = new ManagedRulesStore(jdbc, null, null);
+        assertThat(rules.rules("tenant", "workspace"))
+                .isEqualTo(new ManagedRulesStore.Rules(1L, List.of(a, b), List.of(), false));
         assertThat(jdbc.queryForObject("SELECT instructions_revision FROM ma_workspace", Long.class)).isNull();
         assertThat(store.materialize("tenant", "workspace", "Name", "owner", "key", null, List.of(a, b)).workspaceId())
                 .isEqualTo("workspace");
@@ -1519,7 +1520,7 @@ class ExternalWorkspaceMaterializationTest {
         assertThat(jdbc.queryForObject("SELECT request_digest FROM ma_request_receipt WHERE idempotency_key = 'plain-key'"
                 + " AND namespace = 'EXTERNAL_WORKSPACE'", String.class))
                 .isEqualTo(ManagedSchemaKeys.key("plain", "Name", "owner"));
-        assertThat(new ManagedRulesStore(jdbc).rules("tenant", "plain").revision()).isNull();
+        assertThat(rules.rules("tenant", "plain").revision()).isNull();
     }
 
     @Test
