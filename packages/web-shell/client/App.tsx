@@ -27899,6 +27899,7 @@ export function App({
     git: selectedWorkspaceGitStatus,
     tasks: subSessions.currentTasks,
     acknowledgedTasks: subSessions.acknowledgedTasks,
+    catalogSummaries: subSessions.fleet.catalogSummaries,
     showTasks: environmentPanelItems.includes('subSessions'),
     onTasks: subSessions.fleet.onOpenPanel,
     onGit: handleOpenGitDiff,
@@ -29017,6 +29018,7 @@ export function App({
       tasks: subSessions.overviewTasks,
       refresh: () => setSubSessionTasksRefresh((n) => n + 1),
       workspaceCwd: lockedWorkspaceCwd,
+      catalogSummaries: subSessions.fleet.catalogSummaries,
       managedMode,
       onOpenSession: handleOpenSessionFromOverview,
       onOpenSessionInPanel: openSubSessionInPanel,
@@ -29607,6 +29609,7 @@ export function App({
             onSessionsDeleted={handleSessionsDeletedCleanup}
             includeOtherWorkspaces={!lockedWorkspaceCwd}
             workspaceCwd={lockedWorkspaceCwd}
+            catalogSummaries={subSessions.fleet.catalogSummaries}
             manageLiveState={false}
             onLiveStateWorkspaceCwdsChange={
               reportOverviewLiveStateWorkspaceCwds

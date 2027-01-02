@@ -6,10 +6,14 @@
 
 import type {
   DaemonSessionSubSessionTaskStatus,
+  DaemonSessionSummary,
   SendToSubSessionRequest,
 } from '@qwen-code/sdk/daemon';
 import { isSubSessionSourceType } from '../../constants/sessions';
-import { classifySubSessionBucket } from '../panels/sub-session-fleet-model';
+import {
+  isSubSessionIssueBucket,
+  resolveSubSessionTaskBucket,
+} from '../panels/sub-session-fleet-model';
 import {
   getSessionIdentity,
   type SessionCard,
@@ -321,6 +325,7 @@ export function collectSubSessionTaskLookupPlan(
 
 interface TaskEntry {
   parentKey: string;
+  workspaceCwd: string;
   task: DaemonSessionSubSessionTaskStatus;
 }
 
@@ -346,11 +351,17 @@ function selectChosenTaskEntry(
   )[0];
 }
 
-function aggregateTaskEntries(entries: readonly TaskEntry[]): AggregatedTask {
+function aggregateTaskEntries(
+  entries: readonly TaskEntry[],
+  catalogSummaries?: ReadonlyMap<string, DaemonSessionSummary>,
+): AggregatedTask {
   const chosen = selectChosenTaskEntry(entries)!;
   const taskCount = entries.length;
-  const bucket = classifySubSessionBucket(chosen.task);
-  if (chosen.task.lostContact) {
+  const bucket = resolveSubSessionTaskBucket(chosen.task, {
+    baseWorkspaceCwd: chosen.workspaceCwd,
+    catalogSummaries,
+  });
+  if (chosen.task.lostContact && isSubSessionIssueBucket(bucket)) {
     return {
       state: {
         kind: 'unknown',
@@ -480,6 +491,7 @@ export interface BuildSubSessionRowsInput {
   snapshots: SubSessionTaskSnapshots;
   unsupported: boolean;
   plan: SubSessionTaskLookupPlan;
+  catalogSummaries?: ReadonlyMap<string, DaemonSessionSummary>;
 }
 
 export function buildSubSessionRows({
@@ -489,6 +501,7 @@ export function buildSubSessionRows({
   snapshots,
   unsupported,
   plan,
+  catalogSummaries,
 }: BuildSubSessionRowsInput): SubSessionRow[] {
   const lockedCards =
     lockedWorkspaceCwd === undefined
@@ -526,8 +539,12 @@ export function buildSubSessionRows({
         workspaceCwd: childWorkspace,
       });
       const entries = taskEntriesByTarget.get(key);
-      if (entries) entries.push({ parentKey, task });
-      else taskEntriesByTarget.set(key, [{ parentKey, task }]);
+      if (entries)
+        entries.push({ parentKey, workspaceCwd: childWorkspace, task });
+      else
+        taskEntriesByTarget.set(key, [
+          { parentKey, workspaceCwd: childWorkspace, task },
+        ]);
     }
   }
 
@@ -559,7 +576,7 @@ export function buildSubSessionRows({
   }
 
   for (const [key, entries] of taskEntriesByTarget) {
-    const aggregated = aggregateTaskEntries(entries);
+    const aggregated = aggregateTaskEntries(entries, catalogSummaries);
     const chosen = aggregated.state.task!;
     const workspaceCwd = chosen.workspaceCwd;
     const existing = skeleton.get(key);

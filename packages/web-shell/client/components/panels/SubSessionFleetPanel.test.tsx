@@ -302,6 +302,11 @@ describe('SubSessionFleetPanel', () => {
     )!;
     expect(row.textContent).toContain('reconnecting to task stream');
     expect(row.textContent).not.toContain('Needs your answer');
+    expect(
+      row
+        .querySelector('[data-tracking-status]')
+        ?.getAttribute('data-tracking-status'),
+    ).toBe('lost-contact');
   });
 
   it('renders aggregate progress bar, status filters, branch/PR signals, and inline stop controls', () => {
@@ -693,5 +698,114 @@ describe('SubSessionFleetPanel', () => {
     expect(
       container.querySelector('[data-testid="sub-session-fleet-overview"]'),
     ).toBeNull();
+  });
+
+  it('updates row status, progress, and acknowledged history when a failed sub-session recovers', () => {
+    const failedAt = Date.parse('2027-01-02T02:26:06.000Z');
+    const recoveredTask = makeTask('recovered-done', {
+      sessionId: 'sess-recovered',
+      label: 'Recovered Worker',
+      status: 'failed',
+      trackingStatus: 'no-progress',
+      startTime: failedAt - 5_000,
+      endTime: failedAt,
+    });
+    const resumedTask = makeTask('recovered-run', {
+      sessionId: 'sess-resumed',
+      label: 'Resumed Worker',
+      status: 'failed',
+      trackingStatus: 'no-progress',
+      startTime: failedAt - 5_000,
+      endTime: failedAt,
+    });
+    const waitingTask = makeTask('recovered-wait', {
+      sessionId: 'sess-wait',
+      label: 'Waiting Worker',
+      status: 'failed',
+      startTime: failedAt - 5_000,
+      endTime: failedAt,
+    });
+    const catalogSummaries = new Map<string, DaemonSessionSummary>([
+      [
+        subSessionSummaryKey('sess-recovered', '/work/qwen-code'),
+        {
+          sessionId: 'sess-recovered',
+          workspaceCwd: '/work/qwen-code',
+          hasActivePrompt: false,
+          hasTurnError: false,
+          recencyAt: new Date(failedAt + 1_000).toISOString(),
+          updatedAt: new Date(failedAt + 3_000).toISOString(),
+        },
+      ],
+      [
+        subSessionSummaryKey('sess-resumed', '/work/qwen-code'),
+        {
+          sessionId: 'sess-resumed',
+          workspaceCwd: '/work/qwen-code',
+          hasActivePrompt: true,
+          hasTurnError: false,
+          recencyAt: new Date(failedAt + 4_000).toISOString(),
+        },
+      ],
+      [
+        subSessionSummaryKey('sess-wait', '/work/qwen-code'),
+        {
+          sessionId: 'sess-wait',
+          workspaceCwd: '/work/qwen-code',
+          hasActivePrompt: false,
+          hasTurnError: false,
+          isWaitingForPermission: true,
+          recencyAt: new Date(failedAt + 5_000).toISOString(),
+          updatedAt: new Date(failedAt + 5_000).toISOString(),
+        },
+      ],
+    ]);
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SubSessionFleetPanel
+            subSessions={[recoveredTask, resumedTask, waitingTask]}
+            acknowledged={new Set([resumedTask])}
+            baseWorkspaceCwd="/work/qwen-code"
+            catalogSummaries={catalogSummaries}
+            onOpenSubSession={vi.fn()}
+            onCancelSubSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    // A previously acknowledged failure that resumed moves back into active rows.
+    expect(container.querySelector('details')).toBeNull();
+    const failedFilter = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sub-session-fleet-filter-failed"]',
+    );
+    expect(failedFilter?.textContent).toBe('Failed0');
+    const statuses = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-status]'),
+    ).map((el) => [
+      el.getAttribute('data-status'),
+      el.getAttribute('data-tracking-status'),
+    ]);
+    expect(statuses).toEqual([
+      ['waiting', null],
+      ['running', null],
+      ['completed', null],
+    ]);
+    expect(container.textContent).toContain('Waiting Worker');
+    expect(container.textContent).toContain('Waiting for approval');
+    expect(container.textContent).toContain('Latest turn started');
+    expect(container.textContent).toContain('Resumed Worker');
+    expect(container.textContent).toContain('Recovered Worker');
+    expect(container.textContent).not.toContain('no progress yet');
+    const times = Array.from(container.querySelectorAll('time')).map((el) =>
+      el.getAttribute('dateTime'),
+    );
+    expect(times).toEqual([
+      new Date(failedAt + 5_000).toISOString(),
+      new Date(failedAt + 4_000).toISOString(),
+      new Date(failedAt + 3_000).toISOString(),
+    ]);
   });
 });

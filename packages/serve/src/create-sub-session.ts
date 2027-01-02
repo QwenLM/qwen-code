@@ -1313,6 +1313,8 @@ async function followSentTurn(
       status: OutgoingSubSessionTrackingStatus | undefined,
     ) => void;
     onNoProgress?: () => void;
+    isWaitingForDispatch?: () => boolean;
+    onRegisterDispatched?: (cb: (() => void) | undefined) => void;
     pendingPermissionIds?: readonly string[];
     reconnectDelaysMs?: readonly number[];
     turnSettleGraceMs?: number;
@@ -1567,14 +1569,22 @@ async function followSentTurn(
       ) {
         appendChunk(d.update.content.text);
       }
-      if (e.promptId === undefined || e.promptId === promptId) noteProgress();
+      if (
+        e.promptId === undefined ||
+        e.promptId === promptId ||
+        options?.isWaitingForDispatch?.()
+      )
+        noteProgress();
       return;
     }
     if (e.type === 'turn_complete') {
       const d = e.data as
         | { promptId?: string; stopReason?: string; promptBlocked?: boolean }
         | undefined;
-      if (d?.promptId !== promptId) return;
+      if (d?.promptId !== promptId) {
+        if (options?.isWaitingForDispatch?.()) noteProgress();
+        return;
+      }
       finishWith({
         result: resultText(),
         stopReason:
@@ -1584,7 +1594,10 @@ async function followSentTurn(
     }
     if (e.type === 'turn_error') {
       const d = e.data as { promptId?: string; message?: string } | undefined;
-      if (d?.promptId !== promptId) return;
+      if (d?.promptId !== promptId) {
+        if (options?.isWaitingForDispatch?.()) noteProgress();
+        return;
+      }
       if (d.message && !truncated) {
         const suffix = `${acc ? '\n' : ''}[turn error] ${d.message}`;
         if (acc.length + suffix.length <= MAX_RESULT_CHARS) {
@@ -1622,6 +1635,7 @@ async function followSentTurn(
   const reconnectDelays =
     options?.reconnectDelaysMs ?? SENT_MODE_RECONNECT_DELAYS_MS;
   let reconnectIndex = 0;
+  options?.onRegisterDispatched?.(noteProgress);
 
   try {
     for (;;) {
@@ -1688,6 +1702,7 @@ async function followSentTurn(
       if (!waited || finished) return terminal!;
     }
   } finally {
+    options?.onRegisterDispatched?.(undefined);
     clearTimers();
     if (stopSignal) stopSignal.removeEventListener('abort', onStop);
     ac.abort();
@@ -2278,6 +2293,7 @@ export function createSubSessionLauncher(
     let promptAdmitted = false;
     let promptDispatched = false;
     let promptWriteStarted = false;
+    let notifyFollowUpDispatched: (() => void) | undefined;
     let queuedTurn: ReturnType<AcpSessionBridge['sendPrompt']> | undefined;
     let onPromptDispatched: (() => void) | undefined;
     const named = remote !== undefined || assertLocalCurrent !== undefined;
@@ -2910,6 +2926,7 @@ export function createSubSessionLauncher(
                   ? {
                       onPromptWriteStarted: () => {
                         promptWriteStarted = true;
+                        notifyFollowUpDispatched?.();
                       },
                     }
                   : {}),
@@ -3161,6 +3178,14 @@ export function createSubSessionLauncher(
                         );
                       }
                     },
+                    isWaitingForDispatch: reusing
+                      ? () => !promptWriteStarted
+                      : undefined,
+                    onRegisterDispatched: reusing
+                      ? (cb) => {
+                          notifyFollowUpDispatched = cb;
+                        }
+                      : undefined,
                     pendingPermissionIds,
                     ...(sentModeReconnectDelaysMs !== undefined
                       ? { reconnectDelaysMs: sentModeReconnectDelaysMs }

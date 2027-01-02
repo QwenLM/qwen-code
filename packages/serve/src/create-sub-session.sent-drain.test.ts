@@ -6,6 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
+import { SessionArchiveCoordinator } from './server/session-archive.js';
 
 const { stderrLines } = vi.hoisted(() => ({
   stderrLines: [] as string[],
@@ -784,5 +785,83 @@ describe('sent drain lifecycle', () => {
         .listOutgoing('caller-1')
         .filter((task) => task.status !== 'running'),
     ).toHaveLength(1);
+  });
+
+  it('keeps a queued follow-up alive while the preceding turn actively progresses', async () => {
+    let releaseQueue!: () => void;
+    const queue = new Promise<void>((resolve) => {
+      releaseQueue = resolve;
+    });
+    const coordinator = new SessionArchiveCoordinator();
+    const { fake, streams } = controlledBridge({
+      restoredCallerParents: { kid: 'caller-1' },
+      resumable: ['kid'],
+      defaultMode: 'default',
+      beforeQueuedDispatch: () => queue,
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      getArchiveCoordinator: () => coordinator,
+      sentModeDrainTimeoutMs: 140,
+      notifySentCompletion: true,
+    });
+
+    const launched = await launcher.launch({
+      sessionId: 'kid',
+      prompt: 'queued follow-up',
+      completion: 'sent',
+      callerSessionId: 'caller-1',
+    });
+    await waitUntil(() => streams.length === 1);
+
+    for (let i = 0; i < 4; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(launcher.listOutgoing('caller-1')[0]).toMatchObject({
+        status: 'running',
+      });
+      expect(
+        launcher.listOutgoing('caller-1')[0]?.trackingStatus,
+      ).toBeUndefined();
+      streams[0]!.push({
+        ...chunk(`prev-${i}`),
+        promptId: 'prev-turn',
+      } as FakeEvent);
+    }
+    expect(fake.notifications).toHaveLength(0);
+
+    streams[0]!.push(turnComplete('prev-turn'));
+    releaseQueue();
+    await waitUntil(() => fake.prompts.length === 1);
+    const followUpPromptId = fake.prompts[0]!.promptId ?? '';
+    expect(followUpPromptId).not.toBe('');
+
+    streams[0]!.push({
+      ...chunk('follow-up answer'),
+      promptId: followUpPromptId,
+    } as FakeEvent);
+    streams[0]!.push(turnComplete(followUpPromptId));
+    await waitUntil(
+      () => launcher.listOutgoing('caller-1')[0]?.status === 'completed',
+    );
+    await expect(
+      launcher.queryOutgoing(
+        {
+          callerSessionId: 'caller-1',
+          taskIds: [launched.taskId!],
+          timeoutMs: 0,
+        },
+        new AbortController().signal,
+      ),
+    ).resolves.toMatchObject({
+      tasks: [
+        {
+          taskId: launched.taskId,
+          status: 'completed',
+          result: 'follow-up answer',
+        },
+      ],
+    });
+    launcher.stop();
   });
 });

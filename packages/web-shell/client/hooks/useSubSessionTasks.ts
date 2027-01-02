@@ -22,7 +22,13 @@ import { useSubSessionAttention } from './use-sub-session-attention';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { requestToast } from '../components/ToastHost';
 import { getSessionCatalogStore } from '../session-catalog/session-catalog-store';
-import { subSessionSummaryKey } from '../components/panels/sub-session-fleet-model';
+import {
+  buildSubSessionFleetEntries,
+  isSubSessionIssueBucket,
+  resolveSubSessionTaskBucket,
+  subSessionSummaryKey,
+  subSessionTaskTargetKey,
+} from '../components/panels/sub-session-fleet-model';
 import {
   getManagedSubSessionWorkspaceId,
   isManagedSubSessionTask,
@@ -33,6 +39,26 @@ const RUNNING_POLL_INTERVAL_MS = 10_000;
 const EMPTY_SUMMARIES: ReadonlyMap<string, DaemonSessionSummary> = new Map();
 const EMPTY_TASKS: DaemonSessionSubSessionTaskStatus[] = [];
 
+function laterIsoTimestamp(
+  a: string | undefined,
+  b: string | undefined,
+): string | undefined {
+  const bMs = b ? Date.parse(b) : Number.NaN;
+  if (!Number.isFinite(bMs)) return a;
+  const aMs = a ? Date.parse(a) : Number.NaN;
+  if (!Number.isFinite(aMs)) return b;
+  return bMs > aMs ? b : a;
+}
+
+function isoOrUndefined(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  return Number.isFinite(Date.parse(value)) ? value : undefined;
+}
+
+function sameOptionalJson(left: unknown, right: unknown): boolean {
+  return left === right || JSON.stringify(left) === JSON.stringify(right);
+}
+
 function sameFleetSummary(
   left: DaemonSessionSummary,
   right: DaemonSessionSummary,
@@ -42,8 +68,16 @@ function sameFleetSummary(
     (left.sessionId === right.sessionId &&
       left.workspaceCwd === right.workspaceCwd &&
       left.recencyAt === right.recencyAt &&
+      left.updatedAt === right.updatedAt &&
+      left.hasActivePrompt === right.hasActivePrompt &&
+      left.activeWorkState === right.activeWorkState &&
+      left.hasRunningBackgroundTasks === right.hasRunningBackgroundTasks &&
       left.isWaitingForPermission === right.isWaitingForPermission &&
       left.isWaitingForUserQuestion === right.isWaitingForUserQuestion &&
+      left.hasTurnError === right.hasTurnError &&
+      sameOptionalJson(left.turnError, right.turnError) &&
+      left.pendingPromptCount === right.pendingPromptCount &&
+      sameOptionalJson(left.backgroundTurn, right.backgroundTurn) &&
       left.worktree?.branch === right.worktree?.branch &&
       left.worktree?.slug === right.worktree?.slug &&
       left.branch?.name === right.branch?.name &&
@@ -58,21 +92,54 @@ function fillMissingSummaryFields(
   if (!live) return summary;
   const needsPermission = summary.isWaitingForPermission === undefined;
   const needsQuestion = summary.isWaitingForUserQuestion === undefined;
-  const summaryRecency = Date.parse(summary.recencyAt ?? '');
-  const liveRecency = Date.parse(live.recencyAt ?? '');
-  const useLiveRecency =
-    Number.isFinite(liveRecency) &&
-    (!Number.isFinite(summaryRecency) || liveRecency > summaryRecency);
-  if (!needsPermission && !needsQuestion && !useLiveRecency) return summary;
+  const needsActivePrompt = summary.hasActivePrompt === undefined;
+  const needsTurnError =
+    summary.hasTurnError === undefined && live.hasTurnError !== undefined;
+  const needsActiveWorkState =
+    summary.activeWorkState === undefined && live.activeWorkState !== undefined;
+  const needsBackgroundTasks =
+    summary.hasRunningBackgroundTasks === undefined &&
+    live.hasRunningBackgroundTasks !== undefined;
+  const needsBackgroundTurn =
+    summary.backgroundTurn === undefined && live.backgroundTurn !== undefined;
+  const nextRecencyAt = laterIsoTimestamp(summary.recencyAt, live.recencyAt);
+  const nextUpdatedAt = laterIsoTimestamp(summary.updatedAt, live.updatedAt);
+  const useLiveRecency = nextRecencyAt !== summary.recencyAt;
+  const useLiveUpdated = nextUpdatedAt !== summary.updatedAt;
+  if (
+    !needsPermission &&
+    !needsQuestion &&
+    !needsActivePrompt &&
+    !needsTurnError &&
+    !needsActiveWorkState &&
+    !needsBackgroundTasks &&
+    !needsBackgroundTurn &&
+    !useLiveRecency &&
+    !useLiveUpdated
+  ) {
+    return summary;
+  }
   return {
     ...summary,
-    ...(useLiveRecency ? { recencyAt: live.recencyAt } : {}),
+    ...(useLiveRecency && nextRecencyAt !== undefined
+      ? { recencyAt: nextRecencyAt }
+      : {}),
+    ...(useLiveUpdated && nextUpdatedAt !== undefined
+      ? { updatedAt: nextUpdatedAt }
+      : {}),
     ...(needsPermission
       ? { isWaitingForPermission: live.isWaitingForPermission }
       : {}),
     ...(needsQuestion
       ? { isWaitingForUserQuestion: live.isWaitingForUserQuestion }
       : {}),
+    ...(needsActivePrompt ? { hasActivePrompt: live.hasActivePrompt } : {}),
+    ...(needsTurnError ? { hasTurnError: live.hasTurnError } : {}),
+    ...(needsActiveWorkState ? { activeWorkState: live.activeWorkState } : {}),
+    ...(needsBackgroundTasks
+      ? { hasRunningBackgroundTasks: live.hasRunningBackgroundTasks }
+      : {}),
+    ...(needsBackgroundTurn ? { backgroundTurn: live.backgroundTurn } : {}),
   };
 }
 
@@ -363,6 +430,8 @@ export function useEnvironmentSubSessions(deps: {
         typeof store.getLiveSession === 'function'
           ? store.getLiveSession(cwd, task.sessionId)
           : undefined;
+      const liveRecencyAt = isoOrUndefined(live?.recencyAt);
+      const liveUpdatedAt = isoOrUndefined(live?.updatedAt);
       let resolved: DaemonSessionSummary;
       if (summary) {
         resolved = fillMissingSummaryFields(summary, live);
@@ -370,11 +439,23 @@ export function useEnvironmentSubSessions(deps: {
         resolved = {
           sessionId: task.sessionId,
           workspaceCwd: cwd,
-          ...(live.recencyAt !== undefined
-            ? { recencyAt: live.recencyAt }
+          hasActivePrompt: live.hasActivePrompt,
+          ...(live.activeWorkState !== undefined
+            ? { activeWorkState: live.activeWorkState }
             : {}),
+          ...(live.backgroundTurn !== undefined
+            ? { backgroundTurn: live.backgroundTurn }
+            : {}),
+          ...(live.hasRunningBackgroundTasks !== undefined
+            ? { hasRunningBackgroundTasks: live.hasRunningBackgroundTasks }
+            : {}),
+          ...(liveRecencyAt !== undefined ? { recencyAt: liveRecencyAt } : {}),
+          ...(liveUpdatedAt !== undefined ? { updatedAt: liveUpdatedAt } : {}),
           isWaitingForPermission: live.isWaitingForPermission,
           isWaitingForUserQuestion: live.isWaitingForUserQuestion,
+          ...(live.hasTurnError !== undefined
+            ? { hasTurnError: live.hasTurnError }
+            : {}),
         };
       } else {
         continue;
@@ -479,6 +560,36 @@ export function useEnvironmentSubSessions(deps: {
     [persistEnvironmentPanelOpen, setEnvironmentPanelOpen],
   );
 
+  const fleetSubSessions = useMemo(() => {
+    const entries = buildSubSessionFleetEntries(tasks, {
+      baseWorkspaceCwd: workspaceCwd,
+      catalogSummaries,
+    });
+    const hiddenGroupKeys = new Set(
+      entries
+        .filter(
+          (entry) =>
+            acknowledged.has(entry.task) &&
+            isSubSessionIssueBucket(entry.bucket),
+        )
+        .map((entry) => subSessionTaskTargetKey(entry.task, workspaceCwd)),
+    );
+    return tasks.filter((task) => {
+      if (hiddenGroupKeys.has(subSessionTaskTargetKey(task, workspaceCwd))) {
+        return false;
+      }
+      return (
+        !acknowledged.has(task) ||
+        !isSubSessionIssueBucket(
+          resolveSubSessionTaskBucket(task, {
+            baseWorkspaceCwd: workspaceCwd,
+            catalogSummaries,
+          }),
+        )
+      );
+    });
+  }, [acknowledged, catalogSummaries, tasks, workspaceCwd]);
+
   return useMemo(
     () => ({
       tasks,
@@ -496,7 +607,7 @@ export function useEnvironmentSubSessions(deps: {
         cancellingSubSessionIds: cancellingIds,
       },
       fleet: {
-        subSessions: tasks.filter((task) => !acknowledged.has(task)),
+        subSessions: fleetSubSessions,
         hasOverviewHistory: overviewTasks.length > 0,
         onAcknowledge: acknowledge,
         baseWorkspaceCwd: workspaceCwd,
@@ -513,6 +624,7 @@ export function useEnvironmentSubSessions(deps: {
       cancellingIds,
       catalogSummaries,
       currentTasks,
+      fleetSubSessions,
       hasTaskSnapshot,
       onCancelSubSession,
       onOpenPanel,

@@ -37,6 +37,7 @@ export interface SubSessionsOverviewTabContext {
   tasks: NonNullable<OverviewPanelProps['parentScope']>['tasks'];
   refresh: NonNullable<OverviewPanelProps['parentScope']>['refresh'];
   workspaceCwd?: OverviewPanelProps['workspaceCwd'];
+  catalogSummaries?: OverviewPanelProps['catalogSummaries'];
   managedMode?: boolean;
   onOpenSession: OverviewPanelProps['onOpenSession'];
   onOpenSessionInPanel?: OverviewPanelProps['onOpenSessionInPanel'];
@@ -68,6 +69,7 @@ function useStableOverviewContext(
   const hasContext = Boolean(context);
   const tasks = context?.tasks;
   const workspaceCwd = context?.workspaceCwd;
+  const catalogSummaries = context?.catalogSummaries;
   const managedMode = context?.managedMode;
   const onOpenSession = context?.onOpenSession;
   const onOpenSessionInPanel = context?.onOpenSessionInPanel;
@@ -79,6 +81,7 @@ function useStableOverviewContext(
             tasks,
             refresh: stableRefresh,
             workspaceCwd,
+            catalogSummaries,
             managedMode,
             onOpenSession,
             onOpenSessionInPanel,
@@ -86,6 +89,7 @@ function useStableOverviewContext(
           }
         : undefined,
     [
+      catalogSummaries,
       focusRequestRef,
       hasContext,
       managedMode,
@@ -225,6 +229,7 @@ function SubSessionsOverviewTabHostImpl({
             refresh: context.refresh,
           }}
           workspaceCwd={context.workspaceCwd}
+          catalogSummaries={context.catalogSummaries}
           includeOtherWorkspaces={!context.workspaceCwd}
           manageLiveState={false}
           pollingPaused={!active}
