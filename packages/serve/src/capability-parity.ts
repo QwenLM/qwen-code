@@ -129,6 +129,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_sub_session_send_daemon: NO_MANAGED_EQUIVALENT(
     'no Managed sends to linked daemons',
   ),
+  session_sub_session_send_managed: NO_MANAGED_EQUIVALENT(
+    'only a daemon parent delegates through its same-instance bridge',
+  ),
   session_prompt: { standing: 'managed', evidence: 'surface:TURN_SUBMIT' },
   session_references: LEGACY_ONLY('references local persisted sessions'),
   session_retire_if_idle: NO_MANAGED_EQUIVALENT(
@@ -879,6 +882,7 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'EXTERNAL_STORAGE_UPDATE_CAPABILITIES',
   'EXTERNAL_WORKSPACE_MANAGE',
   'EXTERNAL_WORKSPACE_MATERIALIZE',
+  'EXTERNAL_WORKSPACE_RELEASE',
   'DEFAULT_USER_INSTRUCTIONS_GET',
   'DEFAULT_USER_INSTRUCTIONS_SET',
   'OPERATOR_WORKSPACE_INSTRUCTIONS_GET',
@@ -997,8 +1001,8 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
  * `SESSION_RECOVERY_QUERY` reads a Session's recovery state and
  * `SESSION_RECOVERY_RECHECK` re-runs its recovery checks.
  * Personal MemoryStore create/list differs from Workspace memory-file CRUD.
- * Workspace and user instructions are stored records pinned per Session, not
- * the daemon's QWEN.md files.
+ * Workspace and user instructions and Workspace rules are stored records pinned
+ * per Session, not the daemon's QWEN.md and rule files.
  * The `STATUS_*` labels expose the tenant-scoped Managed Service Status
  * surface (summary, sessions, incidents, channel-delivery retry, usage, and
  * performance) rather than the single-host daemon status document.
@@ -1070,6 +1074,8 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'WORKSPACE_INSTRUCTIONS_SET',
   'WORKSPACE_REMOVED_QUERY',
   'WORKSPACE_RESTORE',
+  'WORKSPACE_RULES_GET',
+  'WORKSPACE_RULES_IMPORT',
 ];
 
 /**

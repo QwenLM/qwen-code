@@ -10,7 +10,11 @@ import type {
   DaemonSessionClient,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { WorktreeSnapshotUnavailableError } from '../daemon/session/worktree-restore-error.js';
+import {
+  isRetryableWorktreeRestoreFailure,
+  WorktreeSnapshotUnavailableError,
+  worktreeRestoreFailureKey,
+} from '../daemon/session/worktree-restore-error.js';
 import {
   canSendAfterRestore,
   matchesRestoredCheckout,
@@ -27,6 +31,11 @@ import type { WebShellLanguage } from '../i18n-language.js';
 type Target = NonNullable<DaemonConnectionState['retainedWorktree']>;
 
 export type RetainedWorktreeFailureStage = 'restore' | 'open' | 'send';
+export type RetainedWorktreeFailureKind =
+  | 'retryable'
+  | 'snapshot-missing'
+  | 'open'
+  | 'permanent';
 
 export const retainedWorktreeHint: Record<WebShellLanguage, string> = {
   en: 'This worktree was reclaimed. Restore its snapshot to continue.',
@@ -67,6 +76,15 @@ export function useRetainedWorktree(
   const pending = useRef(new Set<string>());
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const attempted = useRef<Target | undefined>(undefined);
+  const failure = useRef<
+    | {
+        target: Target;
+        kind: RetainedWorktreeFailureKind;
+        messageKey?: string;
+        visitCurrent?: () => boolean;
+      }
+    | undefined
+  >(undefined);
   const owner = useRef(0);
   const handoff = useRef<
     | {
@@ -109,9 +127,20 @@ export function useRetainedWorktree(
     }
     handoff.current = undefined;
   });
-  if (!target) return undefined;
+  if (
+    failure.current?.kind === 'open' &&
+    (!failure.current.visitCurrent?.() ||
+      (connection.status === 'connected' && connection.sessionId !== undefined))
+  ) {
+    failure.current = undefined;
+  }
+  const openFailure =
+    !target && failure.current?.kind === 'open' ? failure.current : undefined;
+  if (!target && !openFailure) return undefined;
+  const restoreTarget = target;
+  const activeTarget = restoreTarget ?? openFailure!.target;
   const { sessionId: targetSessionId, workspaceCwd: targetWorkspaceCwd } =
-    target;
+    activeTarget;
   const key = JSON.stringify([targetWorkspaceCwd, targetSessionId]);
   const unavailable =
     summary !== undefined &&
@@ -119,13 +148,18 @@ export function useRetainedWorktree(
     summary.workspaceCwd === targetWorkspaceCwd &&
     summary.worktree?.canRestore === false;
   const canRestore =
+    Boolean(restoreTarget) &&
     !unavailable &&
     connection.capabilities?.features.includes('session_worktree_restore_v1');
-  const active = () => current.current === target && isCurrent();
+  const active = () =>
+    restoreTarget !== undefined &&
+    current.current === restoreTarget &&
+    isCurrent();
   type Args = Parameters<UseComposerCoreOptions['onSubmit']>;
   const restore = async (args?: Args) => {
-    if (!canRestore || !active() || pending.current.has(key)) return;
-    if (args && attempted.current === target) return;
+    if (!restoreTarget || !canRestore || !active() || pending.current.has(key))
+      return;
+    if (args && attempted.current === restoreTarget) return;
     const generation = owner.current;
     const sameVisit = () => owner.current === generation && isCurrent();
     pending.current.add(key);
@@ -153,10 +187,14 @@ export function useRetainedWorktree(
           if (!cursor || seen.has(cursor)) break;
           seen.add(cursor);
         } while (cursor);
-        if (!snapshot || snapshot.isArchived || !canSendAfterRestore(snapshot))
+        if (
+          !snapshot ||
+          snapshot.isArchived ||
+          !canSendAfterRestore(snapshot, { allowUnknownEligibility: true })
+        )
           throw new WorktreeSnapshotUnavailableError();
       }
-      attempted.current = target;
+      attempted.current = restoreTarget;
       const restoredSession = await actions.restoreWorktreeSession(
         targetSessionId,
         {
@@ -182,6 +220,8 @@ export function useRetainedWorktree(
         sessionContext: { kind: 'workspace', cwd: targetWorkspaceCwd },
         restoredSession,
       });
+      if (failure.current?.target === restoreTarget)
+        failure.current = undefined;
       if (args && sameVisit()) {
         handoff.current = {
           session: restoredSession,
@@ -195,7 +235,22 @@ export function useRetainedWorktree(
       // A rejected lookup for an edited draft is still a cancellation.
       if (args && !snapshot && (!active() || !args[4]?.isCurrentDraft?.()))
         return;
-      attempted.current = target;
+      attempted.current = restoreTarget;
+      const kind: RetainedWorktreeFailureKind =
+        failureStage === 'open'
+          ? 'open'
+          : error instanceof WorktreeSnapshotUnavailableError
+            ? 'snapshot-missing'
+            : isRetryableWorktreeRestoreFailure(error)
+              ? 'retryable'
+              : 'permanent';
+      failure.current = {
+        target: restoreTarget,
+        kind,
+        messageKey:
+          kind === 'permanent' ? worktreeRestoreFailureKey(error) : undefined,
+        visitCurrent: kind === 'open' ? isCurrent : undefined,
+      };
       onFailure(error, failureStage);
     } finally {
       pending.current.delete(key);
@@ -203,7 +258,8 @@ export function useRetainedWorktree(
     }
   };
   const send: UseComposerCoreOptions['onSubmit'] = (...args) => {
-    if (args[3] && args[4]?.isCurrentDraft?.()) void restore(args);
+    if (restoreTarget && args[3] && args[4]?.isCurrentDraft?.())
+      void restore(args);
     return false;
   };
   return {
@@ -211,6 +267,14 @@ export function useRetainedWorktree(
     send,
     canRestore,
     busy: busy.has(key),
-    manualOnly: attempted.current === target,
+    manualOnly: attempted.current === activeTarget,
+    failureKind:
+      failure.current?.target === activeTarget
+        ? failure.current.kind
+        : undefined,
+    failureMessageKey:
+      failure.current?.target === activeTarget
+        ? failure.current.messageKey
+        : undefined,
   };
 }

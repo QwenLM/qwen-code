@@ -1,7 +1,69 @@
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type { Locator } from '@playwright/test';
+import type {
+  DaemonSessionPrActivity,
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+import { FIXED_CAPTURE_TIME } from '../visuals/constants';
 import { createWebShellDaemonScenario } from './mockDaemon';
 
 export const LONG_SESSION_TITLE = '优化 iPhone 会话列表标题与拉取请求审阅流程';
+
+const DEFAULT_CAPTURE_TIME = FIXED_CAPTURE_TIME.toISOString();
+
+export function getCompactPrRowContentWidth(row: Locator): Promise<number> {
+  return row.evaluate(
+    (el) =>
+      new Promise<number>((resolve) => {
+        const observer = new ResizeObserver((entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          observer.disconnect();
+          resolve(entry.contentRect.width);
+        });
+        observer.observe(el);
+      }),
+  );
+}
+
+export function createPrAttentionActivity(
+  observedAt = DEFAULT_CAPTURE_TIME,
+  overrides: Partial<DaemonSessionPrActivity> = {},
+): DaemonSessionPrActivity {
+  return {
+    observedAt,
+    checks: 'failing',
+    failingChecks: ['CI'],
+    reviewDecision: 'changes_requested',
+    ...overrides,
+  };
+}
+
+export function createDensePrActivity(
+  observedAt = DEFAULT_CAPTURE_TIME,
+  overrides: Partial<DaemonSessionPrActivity> = {},
+): DaemonSessionPrActivity {
+  return createPrAttentionActivity(observedAt, {
+    commentsObservedAt: observedAt,
+    mergeable: 'conflicting',
+    failingChecksTotal: 1234,
+    unresolvedReviewThreads: 10_000,
+    unresolvedReviewThreadsTruncated: true,
+    ...overrides,
+  });
+}
+
+export function createPrBinding(
+  number: number,
+  activity: DaemonSessionPrActivity = createPrAttentionActivity(),
+): DaemonSessionPrInfo & { activity: DaemonSessionPrActivity } {
+  return {
+    number,
+    url: `https://github.com/QwenLM/qwen-code/pull/${number}`,
+    state: 'open',
+    activity,
+  };
+}
 
 export function createSessionListDensityScenario() {
   const workspaceCwd = '/tmp/qwen-web-shell-mobile-sidebar';

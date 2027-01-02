@@ -764,6 +764,16 @@ export class LocalManagedSessionAuthority {
     return this.writesStopped ? this.durableSequence : this.committed;
   }
 
+  /**
+   * Highest sequence ever exposed by this authority. Stays monotonic when
+   * `writesStopped` rewinds `committedSequence` to `durableSequence`, so
+   * observation clients reconnecting with an earlier cursor get an empty read
+   * instead of a 400.
+   */
+  get observedSequenceHighWater(): number {
+    return Math.max(this.committed, this.committedSequence);
+  }
+
   /** What the journal is known to hold; held commits are past it. */
   get durableSequence(): number {
     return this.journal.durableSequence?.() ?? this.committed;

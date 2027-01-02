@@ -17714,15 +17714,26 @@ export class Session implements SessionContext {
 
           if (
             status === 'success' &&
-            policyToolName === ToolNames.SHELL &&
+            (policyToolName === ToolNames.SHELL ||
+              policyToolName === ToolNames.EXEC) &&
             responseParts[0]
           ) {
             const source = getToolOutputProvenance(responseParts[0]);
             if (source?.truncated === false) {
-              source.shellReadKey = await getShellReadKey(
-                invocation.params,
-                toolResult,
-              );
+              const shellReadKey =
+                policyToolName === ToolNames.SHELL
+                  ? await getShellReadKey(invocation.params, toolResult)
+                  : toolResult.shellReadKey;
+              if (shellReadKey) {
+                source.shellReadKey = shellReadKey;
+                const shellReadDurationMs =
+                  policyToolName === ToolNames.SHELL
+                    ? lifecycleExecutionDurationMs
+                    : toolResult.shellReadDurationMs;
+                if (shellReadDurationMs !== undefined) {
+                  source.shellReadDurationMs = shellReadDurationMs;
+                }
+              }
             }
           }
           const interruptedBeforeCompletion =

@@ -28,6 +28,24 @@ export function statusFileGuidance(config: Config, statusPath: string): string {
   ].join('\n');
 }
 
+/** What the model has to know before it leaves a monitor running. */
+export function runningMonitorGuidance(config: Config, id: string): string {
+  if (!config.getBackgroundShellRegistry().waitsForExit) {
+    return 'To inspect: /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter — detail view + live updates).';
+  }
+  if (!isTopLevelSession()) return '';
+  const stop = `As soon as you need no more events, stop the monitor: \`task_stop({ task_id: '${id}' })\`.`;
+  // A Goal goes on with its next turn at once, so its model cannot wait.
+  if (goalTurnContext.getStore()) {
+    return `Events reach you with the results of your next tools. Do not sleep or poll. This run cannot leave the monitor running: it waits up to ${ONE_SHOT_WAIT_LIMIT_MINUTES} minutes for it at the end.\n${stop}`;
+  }
+  const wait =
+    'To wait for events, end your turn: each event gives you another one. Do not sleep or poll.';
+  return config.getJsonSchema() !== undefined
+    ? `${wait}\nThis run cannot leave the monitor running: your \`structured_output\` call ends the run and stops the monitor. Make that call when you need no more events.`
+    : `${wait}\nThis run cannot leave the monitor running: after your turn it waits up to ${ONE_SHOT_WAIT_LIMIT_MINUTES} minutes for it, and your last reply is the result.\n${stop}`;
+}
+
 export function runningShellGuidance(config: Config, id: string): string {
   const registry = config.getBackgroundShellRegistry();
   const isOneShot = registry.waitsForExit;

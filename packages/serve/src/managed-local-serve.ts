@@ -625,6 +625,12 @@ export async function runManagedLocalServe(
   const fallbackCwd = process.cwd();
   const validated = validateManagedLocalFrontDoorConfig(options, fallbackCwd);
   const { approvalMode } = validated;
+  const teamModel = options.team
+    ? (await import('./managed-team-text-model.js')).createTeamTextModel(
+        process.env['QWEN_TEAM_CHAT_PORT'],
+        process.env['QWEN_TEAM_CHAT_MODEL'],
+      )
+    : undefined;
   // Pin this decision across execve: channel loading can later populate
   // process.env from a workspace file, and execve loses that provenance.
   const deploymentEnv = process.env;
@@ -1386,8 +1392,11 @@ export async function runManagedLocalServe(
       javaEnv['SPRING_CONFIG_IMPORT'] =
         'classpath:managed-s1-admission.properties';
       javaEnv[MANAGED_SECURITY_PROFILE_KEY] = profile;
-      if (options.team)
+      if (options.team && state.schemaVersion === 2) {
         javaEnv['QWEN_MANAGED_AGENT_LOCAL_WORKSPACE_MEMBERS_ENABLED'] = 'true';
+        javaEnv['QWEN_MANAGED_AGENT_LOCAL_ADMIN_ACTOR_ID'] =
+          state.team.adminActorId;
+      }
       javaEnv['QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION'] = 'v1';
     }
     const aotEnabled = shouldEnableManagedLocalAot(
@@ -1953,6 +1962,7 @@ export async function runManagedLocalServe(
         createTeamUsers(directory, state),
         frontDoorToken,
         managedLocalWeb,
+        teamModel,
       );
     }
     frontDoor = !legacy

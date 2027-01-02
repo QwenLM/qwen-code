@@ -379,6 +379,16 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public CompletionStage<Boolean> isRunning(RuntimeBindingRecord binding) {
+        return supplyAsync(() -> {
+            validatedSavedBoot(binding);
+            RuntimeResourceHandle handle = binding.getResourceHandle();
+            return "RUNNING".equals(observe(binding.getProvisionSeed(), handle,
+                    (String) handle.getValue().get("identity")).get("state"));
+        });
+    }
+
+    @Override
     public CompletionStage<Void> confirm(RuntimeProvisionRequest request, RuntimeLease lease) {
         Placement saved = placement(lease);
         if (saved == null || !saved.request().equals(request) || !lease.getEndpoint().equals(saved.endpoint())) {
@@ -467,13 +477,16 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     private RuntimeObservation observe(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
             RuntimeResourceHandle handle, String expectedIdentity, boolean establishing) {
         validateHandleWithIdentity(request, seed, handle, expectedIdentity);
+        return observation(request, seed, handle, observe(seed, handle, expectedIdentity), establishing);
+    }
+
+    private Map<String, Object> observe(RuntimeProvisionSeed seed, RuntimeResourceHandle handle, String expectedIdentity) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("protocolVersion", 1);
         body.put("provisionRequestId", seed.getProvisionRequestId());
         body.put("identity", expectedIdentity);
         body.put("handle", handle.getValue().get("provider"));
-        Map<String, Object> response = call(client.observe(Map.copyOf(body)));
-        return observation(request, seed, handle, response, establishing);
+        return call(client.observe(Map.copyOf(body)));
     }
 
     private RuntimeObservation reattach(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,

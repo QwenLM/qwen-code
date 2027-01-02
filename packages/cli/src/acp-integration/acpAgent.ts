@@ -13,6 +13,7 @@ import {
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { MCPOAuthProvider } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
 import { recordMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
+import { credentialsBindToConfiguredUrl } from '@qwen-code/qwen-code-core/mcp/silent-oauth-client-provider.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
 import * as baseUrlLayers from './base-url-layers.js';
 import { handleChapterTitle } from './chapter-title.js';
@@ -270,6 +271,7 @@ import {
   type AcpSessionRestoreProfiler,
 } from './acp-session-start-profiler.js';
 import {
+  assertSessionHasNoActiveHarnessTranscript,
   createSessionRestoreDiagnosticProfiler,
   loadSessionSettingsForRestore,
   resolvePersistedSessionIdForRestore,
@@ -7008,10 +7010,17 @@ class QwenAgent implements Agent {
             worktreeRoot !== undefined
               ? new SessionService(params.cwd, { worktreeRoot })
               : new SessionService(params.cwd);
-          return resolvePersistedSessionIdForRestoreCached(
+          const resolved = await resolvePersistedSessionIdForRestoreCached(
             sessionService,
             sessionId,
           );
+          if (resolved) {
+            await assertSessionHasNoActiveHarnessTranscript(
+              sessionService,
+              resolved,
+            );
+          }
+          return resolved;
         }),
       );
       if (!persistedSessionId) {
@@ -7541,10 +7550,17 @@ class QwenAgent implements Agent {
             worktreeRoot !== undefined
               ? new SessionService(params.cwd, { worktreeRoot })
               : new SessionService(params.cwd);
-          return resolvePersistedSessionIdForRestoreCached(
+          const resolved = await resolvePersistedSessionIdForRestoreCached(
             sessionService,
             sessionId,
           );
+          if (resolved) {
+            await assertSessionHasNoActiveHarnessTranscript(
+              sessionService,
+              resolved,
+            );
+          }
+          return resolved;
         }),
       );
       if (!persistedSessionId) {
@@ -9104,11 +9120,15 @@ class QwenAgent implements Agent {
         Object.entries(servers).map(async ([name, server]) => {
           const disabled = config.isMcpServerDisabled(name);
           let hasOAuthTokens: boolean | undefined;
+          let hasOAuthTokensForEndpoint = false;
           if (sharedTokenStorage) {
             hasOAuthTokens = false;
             try {
               const credentials = await sharedTokenStorage.getCredentials(name);
               hasOAuthTokens = credentials !== null;
+              hasOAuthTokensForEndpoint =
+                credentials !== null &&
+                credentialsBindToConfiguredUrl(credentials, server);
             } catch {
               // Match CLI: token lookup errors should not break /mcp status.
             }
@@ -9145,7 +9165,9 @@ class QwenAgent implements Agent {
             ...(transportState !== undefined ? { transportState } : {}),
             transport: this.mcpTransport(server),
             disabled,
-            ...(hasOAuthTokens !== undefined ? { hasOAuthTokens } : {}),
+            ...(hasOAuthTokens !== undefined
+              ? { hasOAuthTokens, hasOAuthTokensForEndpoint }
+              : {}),
             ...(requiresAuth ? { requiresAuth: true } : {}),
           };
           if (isGatedMcpScope(server.scope)) {

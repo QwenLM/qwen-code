@@ -9,6 +9,7 @@ import {
   buildStackSyncFollowUpPrompt,
   collectStackDownstream,
   deriveStackLifecycle,
+  pendingRetarget,
   type StackPrInfo,
   type StackSession,
 } from './session-stack-lifecycle';
@@ -364,5 +365,370 @@ describe('sync prompt ref honesty', () => {
       '3. Read the base branch of upstream PR #11 and rebase this branch onto it',
     );
     expect(prompt).not.toContain('--prune');
+  });
+});
+
+describe('retargeting a reused branch', () => {
+  const merged = pr(41, {
+    headRefName: 'feat/up',
+    baseRefName: 'release/1',
+    state: 'merged',
+  });
+  const active = pr(43, {
+    headRefName: 'feat/up',
+    baseRefName: 'main',
+    activity: { observedAt: '2026-01-01T00:00:00Z', headSha: UPSTREAM_SHA },
+  });
+  const child = pr(42, { source: 'create', baseRefName: 'feat/up' });
+  const target = session('child', { prs: [child], baseCommit: OTHER_SHA });
+
+  it('tolerates malformed session rows and PR containers', () => {
+    const old = session('old', { prs: [merged] });
+    const malformed = { ...target, sessionId: 'bad', prs: {} as never };
+    for (const sessions of [
+      [null as never, old, target],
+      [old, malformed, target],
+    ]) {
+      expect(pendingRetarget(sessions, target)?.targetPr).toBe(child);
+    }
+    expect(pendingRetarget([], malformed)).toBeUndefined();
+    expect(pendingRetarget([null as never], malformed)).toBeUndefined();
+  });
+
+  it('does not borrow a sibling declaration to disambiguate a reused branch', () => {
+    const old = session('old', { prs: [merged] });
+    const page = [old, session('new', { prs: [active] })];
+    const declared = {
+      ...child,
+      baseRefName: 'release/1',
+      dependsOnPrs: [{ number: merged.number, url: merged.url }],
+    };
+    const other = pr(44, { source: 'create', baseRefName: 'feat/up' });
+    for (const delivery of [
+      other,
+      { ...other, dependsOnPrsUpdatedAt: '2026-12-29T11:12:00Z' },
+    ]) {
+      const down = { ...target, prs: [declared, delivery] };
+      expect(pendingRetarget(page, down)).toBeUndefined();
+      expect(collectStackDownstream([...page, down], old)).toEqual([]);
+    }
+    const exact = { ...declared, baseRefName: 'feat/up' };
+    expect(
+      pendingRetarget(page, { ...target, prs: [exact, other] })?.targetPr,
+    ).toBe(exact);
+  });
+
+  it('checks PR heads without local branch metadata on the Git fallback path', () => {
+    const old = session('old', {
+      branch: { name: 'feat/up', baseBranch: 'release/1' },
+      prs: [merged],
+    });
+    const page = [old, session('new', { prs: [active] })];
+    const closed = pr(45, { state: 'closed', baseRefName: 'main' });
+    for (const prs of [
+      [child, closed],
+      [closed, child],
+    ]) {
+      const down = {
+        ...target,
+        branch: { name: 'feat/b', baseBranch: 'feat/up' },
+        prs,
+      };
+      expect(pendingRetarget(page, down)).toBeUndefined();
+      expect(collectStackDownstream([...page, down], old)).toEqual([]);
+      expect(pendingRetarget([old], down)?.targetPr).toBe(child);
+    }
+  });
+
+  it('does not retarget across repositories on a Git branch match', () => {
+    const upstream = session('up', {
+      branch: { name: 'feat/up', baseBranch: 'main' },
+      prs: [{ ...merged, url: 'https://github.com/other/fork/pull/41' }],
+    });
+    const checkout = {
+      ...target,
+      branch: { name: 'feat/down', baseBranch: 'feat/up' },
+    };
+    expect(deriveStackLifecycle([upstream], checkout)?.state).toBe(
+      'upstream-merged-retarget',
+    );
+    expect(pendingRetarget([upstream], checkout)).toBeUndefined();
+  });
+
+  it.each(['a', 'z'])(
+    'rejects ambiguous Git edges across and within sessions (%s)',
+    (id) => {
+      const checkout = {
+        ...target,
+        branch: { name: 'child', baseBranch: 'feat/up' },
+        prs: [child, pr(44, { state: 'merged', baseRefName: 'main' })],
+      };
+      const branch = { name: 'feat/up', baseBranch: 'main' };
+      const other = pr(43, {
+        state: 'merged',
+        headRefName: 'feat/up',
+        baseRefName: 'release/2',
+      });
+      for (const page of [
+        [
+          session(id, { branch, prs: [merged] }),
+          session('b', { branch, prs: [other] }),
+        ],
+        [session(id, { branch, prs: [merged, other] })],
+        [session(id, { branch, prs: [other, merged] })],
+      ]) {
+        expect(deriveStackLifecycle(page, checkout)?.state).toBe('unknown');
+        expect(pendingRetarget(page, checkout)).toBeUndefined();
+      }
+    },
+  );
+
+  it('ignores refresh drift but not destination disagreements for a merged PR', () => {
+    const old = session('a', { prs: [merged] });
+    const refreshed = {
+      ...merged,
+      activity: active.activity,
+      dependsOnPrsUpdatedAt: '2026-01-01T00:00:00Z',
+    };
+    expect(
+      pendingRetarget([old, session('b', { prs: [refreshed] })], target)?.to,
+    ).toBe('release/1');
+    expect(
+      pendingRetarget([session('a', { prs: [merged, refreshed] })], target)?.to,
+    ).toBe('release/1');
+    expect(
+      pendingRetarget(
+        [old, session('b', { prs: [{ ...merged, baseRefName: 'main' }] })],
+        target,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('keeps the active delivery that supplied the PR edge', () => {
+    const page = [session('up', { prs: [merged] })];
+    const down = { ...target, prs: [child, pr(44)] };
+    expect(deriveStackLifecycle(page, down)?.targetPr).toBe(child);
+    expect(pendingRetarget(page, down)?.targetPr).toBe(child);
+  });
+
+  it.each([
+    ['origin/feat/up', 'feat/up', 'release/1'],
+    ['feat/up', ' origin/feat/up ', 'release/1'],
+    ['feat/up', 'feat/up', ' origin/release/1 '],
+  ])(
+    'normalizes child base %s, head %s and destination %s',
+    (base, headRefName, baseRefName) => {
+      const page = [
+        session('up', { prs: [{ ...merged, headRefName, baseRefName }] }),
+      ];
+      expect(
+        pendingRetarget(page, {
+          ...target,
+          prs: [{ ...child, baseRefName: base }],
+        }),
+      ).toMatchObject({ from: 'feat/up', to: 'release/1' });
+    },
+  );
+
+  it.each(['origin/-main', 'main`', 'main;exit', 'main\u0000', 'x'.repeat(81)])(
+    'rejects unsafe destination %s',
+    (baseRefName) => {
+      expect(
+        pendingRetarget(
+          [session('up', { prs: [{ ...merged, baseRefName }] })],
+          target,
+        ),
+      ).toBeUndefined();
+    },
+  );
+
+  it.each(['a', 'z'])('does not choose by session ID (%s)', (id) => {
+    const old = session(id, { prs: [merged] });
+    const page = [old, session('b', { prs: [active] }), target];
+    expect(deriveStackLifecycle(page, target)?.state).toBe('unknown');
+    expect(pendingRetarget(page, target)).toBeUndefined();
+    expect(collectStackDownstream(page, old)).toEqual([]);
+  });
+
+  it('rejects different merged PRs in one session and conflicting snapshots across sessions', () => {
+    const other = { ...active, state: 'merged' as const };
+    expect(
+      pendingRetarget([session('a', { prs: [merged, other] })], target),
+    ).toBeUndefined();
+    const old = session('a', { prs: [merged] });
+    const stale = session('b', { prs: [{ ...merged, state: 'open' }] });
+    expect(pendingRetarget([old, stale], target)).toBeUndefined();
+  });
+
+  it('respects an exact PR dependency and ignores unrelated bindings', () => {
+    const old = session('a', { prs: [merged] });
+    const other = session('b', { prs: [active] });
+    const declared = {
+      ...target,
+      prs: [
+        {
+          ...child,
+          dependsOnPrs: [{ number: merged.number, url: merged.url }],
+        },
+      ],
+    };
+    expect(pendingRetarget([old, other], declared)?.to).toBe('release/1');
+    expect(
+      pendingRetarget(
+        [
+          old,
+          { ...other, workspaceCwd: '/other' },
+          session('review', { prs: [{ ...active, source: 'review' }] }),
+        ],
+        target,
+      )?.to,
+    ).toBe('release/1');
+  });
+
+  it('blocks self-targeting even when the destination is a trunk branch excluded from graph inference', () => {
+    const page = [session('up', { prs: [{ ...merged, baseRefName: 'main' }] })];
+    expect(pendingRetarget(page, target)?.to).toBe('main');
+    expect(
+      pendingRetarget(page, {
+        ...target,
+        prs: [{ ...child, headRefName: 'main' }],
+      }),
+    ).toBeUndefined();
+  });
+
+  it('hides a retarget whose destination is the target PR head branch', () => {
+    const upstream = session('up', {
+      prs: [
+        pr(11, {
+          state: 'merged',
+          headRefName: 'feat/up',
+          baseRefName: 'feat/down',
+        }),
+      ],
+    });
+    const childTarget = session('down', {
+      prs: [pr(12, { headRefName: 'feat/down', baseRefName: 'feat/up' })],
+    });
+    expect(
+      deriveStackLifecycle([upstream, childTarget], childTarget)?.state,
+    ).toBe('upstream-merged-retarget');
+    expect(
+      pendingRetarget([upstream, childTarget], childTarget),
+    ).toBeUndefined();
+  });
+
+  it.each(['a', 'z'])(
+    'checks all upstream dependencies regardless of sibling ID (%s)',
+    (id) => {
+      const upstream = session('up', {
+        prs: [merged],
+        dependsOnSessionIds: [id, 'middle'],
+      });
+      const sibling = session(id, { dependsOnSessionIds: ['common'] });
+      const page = [upstream, sibling, session('common')];
+      const middle = session('middle', { dependsOnSessionIds: ['common'] });
+      expect(pendingRetarget([...page, middle], target)?.to).toBe('release/1');
+      const cycle = [
+        ...page,
+        { ...middle, dependsOnSessionIds: [target.sessionId] },
+      ];
+      expect(pendingRetarget(cycle, target)).toBeUndefined();
+      expect(pendingRetarget([...cycle, target], target)).toBeUndefined();
+      expect(collectStackDownstream([...cycle, target], upstream)).toEqual([]);
+    },
+  );
+
+  it('hides a retarget when the upstream chain cycles back to the target', () => {
+    const childTarget = session('t', {
+      prs: [pr(12, { headRefName: 'feat/t', baseRefName: 'feat/a' })],
+    });
+    const upstreamA = session('a', {
+      prs: [
+        pr(11, {
+          state: 'merged',
+          headRefName: 'feat/a',
+          baseRefName: 'feat/b',
+        }),
+      ],
+    });
+    const upstreamB = session('b', {
+      prs: [pr(13, { headRefName: 'feat/b', baseRefName: 'feat/t' })],
+    });
+    const sessions = [upstreamA, upstreamB, childTarget];
+    expect(deriveStackLifecycle(sessions, childTarget)?.state).toBe(
+      'upstream-merged-retarget',
+    );
+    expect(pendingRetarget(sessions, childTarget)).toBeUndefined();
+  });
+
+  it.each(['a', 'z'])(
+    'checks every session holding the upstream PR before retargeting (%s)',
+    (id) => {
+      const cycleOwner = session(id, {
+        prs: [merged],
+        dependsOnSessionIds: [target.sessionId],
+      });
+      const otherOwner = session('m', { prs: [merged] });
+      const page = [cycleOwner, otherOwner, target];
+      expect(deriveStackLifecycle(page, target)?.state).toBe(
+        'upstream-merged-retarget',
+      );
+      expect(pendingRetarget(page, target)).toBeUndefined();
+    },
+  );
+
+  it('rejects a matching head when another snapshot of the same PR disagrees', () => {
+    const conflicting = {
+      ...merged,
+      state: 'open' as const,
+      headRefName: 'feat/other',
+      baseRefName: 'main',
+    };
+    for (const prs of [
+      [merged, conflicting],
+      [conflicting, merged],
+    ]) {
+      const page = [session('up', { prs }), target];
+      expect(deriveStackLifecycle(page, target)?.state).toBe('unknown');
+      expect(pendingRetarget(page, target)).toBeUndefined();
+    }
+  });
+
+  it('rejects snapshots of the same PR that disagree across sessions', () => {
+    const page = [
+      session('up-a', { prs: [merged] }),
+      session('up-b', {
+        prs: [
+          {
+            ...merged,
+            state: 'open',
+            headRefName: 'feat/other',
+            baseRefName: 'main',
+          },
+        ],
+      }),
+      target,
+    ];
+    expect(deriveStackLifecycle(page, target)?.state).toBe('unknown');
+    expect(pendingRetarget(page, target)).toBeUndefined();
+  });
+
+  it('ignores a cycle that cannot return to the target', () => {
+    const parent = session('parent', {
+      prs: [
+        pr(51, {
+          state: 'merged',
+          headRefName: 'feat/base',
+          baseRefName: 'main',
+        }),
+      ],
+    });
+    const child = session('child', {
+      prs: [pr(52, { headRefName: 'feat/down', baseRefName: 'feat/base' })],
+      dependsOnSessionIds: ['a'],
+    });
+    const a = session('a', { dependsOnSessionIds: ['b'] });
+    const b = session('b', { dependsOnSessionIds: ['a'] });
+    expect(pendingRetarget([parent, child, a, b], child)?.to).toBe('main');
   });
 });

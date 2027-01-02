@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { executionLauncherEnabled } from '../utils/execution-launcher.js';
 import type { Config } from '../config/config.js';
 import {
   encodeTextFileContentAsync,
@@ -20,7 +21,11 @@ export function captureRuntimeFileVersion(
   config: Config,
   filePath: string,
 ): SandboxFileVersion | null | undefined {
-  if (!config.getShellExecutionSandbox?.()) return undefined;
+  if (!executionLauncherEnabled && !config.getShellExecutionSandbox?.())
+    return undefined;
+  // A scoped provider owns the file version and may use a different namespace.
+  if (executionLauncherEnabled && config.getFileSystemService().textFileIo)
+    return undefined;
   return getSandboxFileVersion(filePath);
 }
 
@@ -31,20 +36,22 @@ export async function writeRuntimeFile(
   signal: AbortSignal,
 ): Promise<void> {
   const policy = config.getShellExecutionSandbox?.();
-  if (!policy) {
+  if (!policy && !executionLauncherEnabled) {
     await config.getFileSystemService().writeTextFile(params);
     return;
   }
   signal.throwIfAborted();
   if (expected === undefined) throw new Error('Missing sandbox file version.');
-  assertShellSandboxCwd(policy, config.getTargetDir());
+  if (policy && executionLauncherEnabled)
+    throw new Error('Cannot combine an execution launcher and a file sandbox.');
+  if (policy) assertShellSandboxCwd(policy, config.getTargetDir());
   const content = await encodeTextFileContentAsync(
     params.path,
     params.content,
     params._meta,
   );
   await writeSandboxFile(
-    policy,
+    policy ?? undefined,
     {
       operation: 'write',
       destination: params.path,

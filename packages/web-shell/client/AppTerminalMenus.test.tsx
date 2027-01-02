@@ -8,6 +8,7 @@
 import {
   flush,
   mockConnection,
+  mockReleaseWebTerminal,
   mockWorkspace,
   renderApp,
   testState,
@@ -535,6 +536,39 @@ it('retains an exited terminal across a deferred restore and re-enable', async (
   expect(
     panelState().tabs.filter((tab) => tab.kind === 'terminal'),
   ).toHaveLength(2);
+});
+
+it('restarts an exited terminal in place with a new id and follows it', async () => {
+  setupTerminalApp();
+  renderApp({ rightPanel: { items: ['terminal'] } });
+  await flush();
+  await pressBackquote();
+  const ended = panelState().activeTabId!;
+  const endedIndex = panelState().tabs.findIndex((tab) => tab.id === ended);
+  const endedTab = terminalTabs().find((tab) => tab.id === ended)!;
+  act(() =>
+    testState.latestArtifactPanelProps?.onTerminalUnavailable?.(ended, true),
+  );
+  await flush();
+  mockReleaseWebTerminal.mockClear();
+  act(() => testState.latestArtifactPanelProps?.onRestartTerminal?.(ended));
+  await flush();
+  const restarted = terminalTabs();
+  expect(restarted).toHaveLength(1);
+  const restartedId = restarted[0]!.id;
+  expect(restartedId).not.toBe(ended);
+  expect(restartedId).toMatch(/^terminal:/);
+  expect(restarted[0]).toMatchObject({
+    kind: 'terminal',
+    title: endedTab.title,
+    workspaceCwd: endedTab.workspaceCwd,
+  });
+  expect(restarted[0]!.unavailable).toBeFalsy();
+  expect(panelState().activeTabId).toBe(restartedId);
+  expect(panelState().tabs.findIndex((tab) => tab.id === restartedId)).toBe(
+    endedIndex,
+  );
+  expect(mockReleaseWebTerminal).toHaveBeenCalledExactlyOnceWith(ended);
 });
 
 it('restamps selectedAt when re-selecting an initialized terminal', async () => {

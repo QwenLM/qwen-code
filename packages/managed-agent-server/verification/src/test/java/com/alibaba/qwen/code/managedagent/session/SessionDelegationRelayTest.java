@@ -369,11 +369,14 @@ class SessionDelegationRelayTest extends SessionDelegationFixture {
         for (int each = 0; each < 3; each++) {
             delegate(session, "run-" + each, "ws-b", "sent", promptOf(session));
             dispatches.settle(tenant, session, "run-" + each);
+            elapse(1);
         }
         elapse(10_000);
         var first = delegations.findRunning("anyone", 2);
         assertThat(first).extracting(Pending::childRunId).containsExactly("run-0", "run-1");
-        first.forEach(relay::relay);
+        relay.relay(first.get(0));
+        elapse(1);
+        relay.relay(first.get(1));
         elapse(10_000);
         assertThat(delegations.findRunning("anyone", 2)).extracting(Pending::childRunId)
                 .containsExactly("run-2", "run-0");

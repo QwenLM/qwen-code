@@ -306,8 +306,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 executionRepository, provisioner, transport, bindingProvisioning, executionRecovery,
                 executionDispatcher, sessionRelease, this.brokerOwnerId, this.operationLeaseDuration,
                 clock, closed, this::newBindingRenewal);
-        this.harnessLifecycle = new RuntimeHarnessLifecycle(provisioner, bindingRepository,
-                drainCoordinator, closed, harnessId -> resolveScope(harnessId, false, null),
+        this.harnessLifecycle = new RuntimeHarnessLifecycle(provisioner, bindingRepository, drainCoordinator,
+                new SharedWorkspaceRelease(bindingRepository, bindingRegistry, bindingProvisioning, this.brokerOwnerId,
+                        this.operationLeaseDuration, clock), closed, harnessId -> resolveScope(harnessId, false, null),
                 (scope, harnessId) -> provisionRequest(scope, harnessId));
         this.observationCoordinator = new RuntimeObservationCoordinator(sessionResolver, bindingRegistry,
                 bindingProvisioning, bindingRepository, sessionRepository, provisioner, transport,
@@ -375,6 +376,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     public Long registeredLocalPid(String requestId, String handleJson) { return provisioner.registeredLocalPid(requestId, handleJson); }
 
     public boolean isIdleBinding(String tenantId, String bindingId, long generation) { return harnessLifecycle.idleBinding(tenantId, bindingId, generation) != null; }
+
+    public CompletionStage<Void> releaseIdleWorkspace(String tenantId, String workspaceId, String provisionRequestId) { return harnessLifecycle.releaseIdleWorkspace(tenantId, workspaceId, provisionRequestId); }
 
     public CompletionStage<Boolean> releaseIdleBinding(String tenantId, String bindingId, long generation) { return harnessLifecycle.releaseIdleBinding(tenantId, bindingId, generation); }
 
@@ -1498,7 +1501,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         "Runtime Session belongs to another Harness Session");
             }
             requireLifecycleRelease(context.binding().getRequest(), context.session(), authority);
-            return sessionRelease.releaseSession(context, drain);
+            return sessionRelease.releaseSession(context, drain, null, authority);
         });
     }
 
@@ -1514,7 +1517,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     public CompletionStage<Boolean> drain(String harnessSessionId, String runtimeSessionId,
             String mountClaimId, RuntimeLifecycleAuthority authority) {
         return termination.orReleased(claimedMount(harnessSessionId, runtimeSessionId, mountClaimId, authority)
-                .thenCompose(context -> sessionRelease.drainBackgroundProcesses(context, mountClaimId)),
+                .thenCompose(context -> sessionRelease.drainBackgroundProcesses(context, mountClaimId, authority)),
                 harnessSessionId, runtimeSessionId);
     }
 
@@ -1524,7 +1527,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             String runtimeSessionId, String mountClaimId,
             RuntimeLifecycleAuthority authority) {
         return termination.orReleased(claimedMount(harnessSessionId, runtimeSessionId, mountClaimId, authority)
-                .thenCompose(context -> sessionRelease.releaseMount(context, mountClaimId)),
+                .thenCompose(context -> sessionRelease.releaseMount(context, mountClaimId, authority)),
                 harnessSessionId, runtimeSessionId);
     }
 
@@ -1590,7 +1593,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                     || binding.getState() == RuntimeBindingRecord.State.DRAINING)
                             && bindingRepository.isHarnessDraining(record.getSession().getScope().getTenantId(),
                                     harnessSessionId)) {
-                        return drainCoordinator.releaseSavedSession(binding, record, null).thenApply(ignored -> true);
+                        return drainCoordinator.releaseSavedSession(binding, record, null, true, authority).thenApply(ignored -> true);
                     }
                     if (RuntimeObservationCoordinator.isExternalRequestBinding(binding)
                             && binding.getGeneration() == record.getRuntimeGeneration()

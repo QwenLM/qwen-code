@@ -215,18 +215,6 @@ final class WakeRecoveryQueries {
                 now, tenantId, sessionId);
     }
 
-    static int clearWakeOnClosedWorkspaceSessions(
-            JdbcTemplate jdbc, String tenantId, String workspaceId, long now) {
-        return jdbc.update("UPDATE ma_session_head"
-                        + " SET is_wake_pending = 0, wake_head_revision = journal_revision, gmt_modified = ?"
-                        + " WHERE tenant_id = ? AND head_kind = 'MANAGED_SESSION' AND is_wake_scan_pending = 1"
-                        + " AND EXISTS (SELECT 1 FROM ma_session s"
-                        + " WHERE s.tenant_id = ma_session_head.tenant_id"
-                        + " AND s.session_id = ma_session_head.session_id"
-                        + " AND s.workspace_id = ? AND s.status = 'CLOSED')",
-                now, tenantId, workspaceId);
-    }
-
     static boolean deferUntil(JdbcTemplate jdbc, TransactionTemplate transactions,
             Candidate candidate, long wakeAtMillis) {
         if (wakeAtMillis <= 0L) {

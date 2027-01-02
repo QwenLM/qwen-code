@@ -6885,6 +6885,7 @@ export class CoreToolScheduler {
     // validation and approval time. Read from the monotonic clock so a system
     // clock adjustment during a long tool cannot skew the duration.
     let executionStartedAt: number | undefined;
+    let executionDurationMs: number | undefined;
     let preDispatched: ClaimedPreDispatchedToolExecution | undefined;
     let preDispatchedCommitted = false;
     const elapsedExecutionMs = (): number | undefined => {
@@ -7392,6 +7393,7 @@ export class CoreToolScheduler {
             : ToolErrorType.UNKNOWN))
         : undefined;
       executionStatus = aborted ? 'cancelled' : failed ? 'error' : 'success';
+      executionDurationMs = elapsedExecutionMs();
       executionSettled = true;
       try {
         this.schedulerOptions.onToolExecutionSettled?.(
@@ -8111,10 +8113,20 @@ export class CoreToolScheduler {
             );
           }
         }
-        const shellReadKey =
-          canonicalName === ToolNames.SHELL && !hookReplacedOutput
+        const shellReadKey = hookReplacedOutput
+          ? undefined
+          : canonicalName === ToolNames.SHELL
             ? await getShellReadKey(invocation.params, toolResult)
-            : undefined;
+            : canonicalName === ToolNames.EXEC
+              ? toolResult.shellReadKey
+              : undefined;
+        const shellReadDurationMs = !shellReadKey
+          ? undefined
+          : canonicalName === ToolNames.SHELL
+            ? executionDurationMs
+            : canonicalName === ToolNames.EXEC
+              ? toolResult.shellReadDurationMs
+              : undefined;
         if (
           cancelAfterPostProcessing(
             artifacts,
@@ -8132,7 +8144,12 @@ export class CoreToolScheduler {
           const source = getToolOutputProvenance(
             successResponse.responseParts[0],
           );
-          if (source) source.shellReadKey = shellReadKey;
+          if (source) {
+            source.shellReadKey = shellReadKey;
+            if (shellReadDurationMs !== undefined) {
+              source.shellReadDurationMs = shellReadDurationMs;
+            }
+          }
         }
         if (preDispatched && !preDispatchedCommitted) {
           preDispatchedCommitted = true;
