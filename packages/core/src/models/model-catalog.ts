@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Storage } from '../config/storage.js';
 import type { InputModalities } from '../core/contentGenerator.js';
-import { normalize } from '../core/tokenLimits.js';
+import { normalize, quantizedBaseModel } from '../core/tokenLimits.js';
 import { KIMI_K3_GENERATION } from './constants.js';
 import bundledCatalog from './generated/model-registry.json' with { type: 'json' };
 
@@ -34,7 +34,9 @@ export interface ModelCatalog {
 //    (`qwen2-5-72b-instruct` <-> `qwen2.5-72b-instruct`), so a projection-1
 //    cache must not keep winning and silently drop the aliases (#13209).
 // 3: minor versions with a trailing vision `v` receive aliases too (#13414).
-export const MODEL_CATALOG_PROJECTION_VERSION = 3;
+// 4: a quantized build (`glm-4.5-air-fp8`) keys its own entry instead of
+//    folding onto, and possibly vetoing, its base model's (#16559).
+export const MODEL_CATALOG_PROJECTION_VERSION = 4;
 
 /** `QWEN_CODE_MODELS_DEV=off` restores the regex-only model tables. */
 export const MODEL_CATALOG_ENV = 'QWEN_CODE_MODELS_DEV';
@@ -350,10 +352,13 @@ export function lookupModelCatalog(
   if (isModelCatalogDisabled()) {
     return undefined;
   }
-  const entry = loadModelCatalog().models[model];
+  const { models } = loadModelCatalog();
+  const base = models[model] ? undefined : quantizedBaseModel(model);
+  const key = base && models[base] ? base : model;
+  const entry = models[key];
   // DashScope PDF support depends on endpoint and protocol (not Responses).
   // Keep it opt-in through explicit model configuration until scoped lookup.
-  if (PDF_CARVE_OUT_IDS.has(model) && entry?.modalities?.pdf) {
+  if (PDF_CARVE_OUT_IDS.has(key) && entry?.modalities?.pdf) {
     const modalities = { ...entry.modalities };
     delete modalities.pdf;
     return { ...entry, modalities };
