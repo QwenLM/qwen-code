@@ -19,13 +19,16 @@ export function resolveGithubWebOrigin(baseUrl: unknown): string {
   return (
     raw
       .replace(/\/api\/v3\/?$/, '')
-      .replace(/^https:\/\/api\.github\.com/, 'https://github.com')
+      // Anchor the host: without a boundary (end, port, or path) the
+      // prefix rewrite also fired on look-alike hosts such as
+      // api.github.com.evil.com, minting github.com.evil.com.
+      .replace(/^https:\/\/api\.github\.com(?=$|[:/])/, 'https://github.com')
       // GitHub Enterprise Cloud data-residency tenants serve the web UI at
       // <tenant>.ghe.com and the REST API at api.<tenant>.ghe.com. Binding
       // URLs carry the web host, so map the API host to it. Scoped to a
       // single .ghe.com label on purpose: a self-hosted GHE Server may
       // legitimately serve web and API from an `api.`-prefixed host.
-      .replace(/^https:\/\/api\.([^./]+\.ghe\.com)/i, 'https://$1')
+      .replace(/^https:\/\/api\.([^./]+\.ghe\.com)(?=$|[:/])/i, 'https://$1')
       .replace(/\/+$/, '')
   );
 }
