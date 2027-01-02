@@ -362,9 +362,11 @@ describe('TokenUsagePanel neutral backend contract', () => {
       ...neutralFixture(),
       unavailable: true,
     });
-    expect(
-      container.querySelector('[data-testid="token-usage-panel"]')!.textContent,
-    ).toBe('Usage is unavailable for this session.');
+    const panel = container.querySelector('[data-testid="token-usage-panel"]')!;
+    expect(panel.textContent).toContain('3 turns');
+    expect(panel.textContent).toContain(
+      'Usage is unavailable for this session.',
+    );
   });
 
   it('discloses a trimmed observation window and counts plotted samples without daemon cap banners', async () => {

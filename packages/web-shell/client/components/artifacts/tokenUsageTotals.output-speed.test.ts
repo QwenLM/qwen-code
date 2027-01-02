@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  formatOutputSpeedSource,
   formatOutputSpeedTooltip,
   RECENT_SPEED_SAMPLE_COUNT,
   resolvePrimaryOutputSpeed,
@@ -616,6 +617,28 @@ describe('formatOutputSpeedTooltip localization', () => {
       ).toBeUndefined();
     },
   );
+
+  it('describes every speed source without repeating its rate', () => {
+    const t = catalogTranslator(TOKEN_USAGE_MESSAGES_EN);
+    expect(formatOutputSpeedSource(reading, t)).toBe(
+      'deepseek-flash · Recent 5 main requests (incl. TTFT)',
+    );
+    expect(formatOutputSpeedSource(legacyReading, t)).toBe(
+      'managed-a · Recent 1 main request (generation only)',
+    );
+    expect(formatOutputSpeedSource({ ...reading, isRecent: false }, t)).toBe(
+      'deepseek-flash · Model cumulative (incl. TTFT)',
+    );
+    expect(
+      formatOutputSpeedSource({ ...reading, isRecent: false, legacy: true }, t),
+    ).toBe('deepseek-flash · Model cumulative (generation only)');
+    expect(
+      formatOutputSpeedSource({ speed: 10, isRecent: false, legacy: false }, t),
+    ).toBe('Session avg');
+    expect(
+      formatOutputSpeedSource({ speed: 10, isRecent: false, legacy: true }, t),
+    ).toBe('Session avg (generation only)');
+  });
 
   it('inflects Russian and Arabic recent-request phrases for counts 1, 2 and 5', () => {
     const tRu = catalogTranslator(TOKEN_USAGE_MESSAGES_RU);

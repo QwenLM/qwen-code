@@ -115,7 +115,7 @@ function deferredStats() {
 
 function render(
   props: Partial<Parameters<typeof ComposerUsageStats>[0]> = {},
-  language: 'en' | 'zh-CN' = 'en',
+  language: Parameters<typeof I18nProvider>[0]['language'] = 'en',
 ) {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -163,27 +163,42 @@ describe('formatSpeed', () => {
 });
 
 describe('ComposerUsageStats', () => {
-  it('shows turns, output speed, total tokens and cache hit for the session', async () => {
+  it('shows turns, cumulative tokens, cache hit and output speed for the session', async () => {
     const { container } = render();
     await flush();
     const button = container.querySelector('button')!;
     // 140,000 tok over 5,380 s; 3,864,000 of 4,200,000 input tokens cached.
-    expect(button.textContent).toBe(
-      '2 turns·26 tok/s · 4.36M tok·92% cache hit',
+    expect(button.getAttribute('aria-label')).toBe(
+      '2 turns · 4.36M tok total · 92% cached · 26 tok/s. Session avg. Session usage and time',
+    );
+    expect(button.getAttribute('aria-label')?.match(/26 tok\/s/g)).toHaveLength(
+      1,
+    );
+    const describedBy = button.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.className).toBe('sr-only');
+    expect(document.getElementById(describedBy!)?.textContent).toBe(
+      'Input 4.2M (cache 3.86M) · Output 160K',
     );
     expect(button.getAttribute('title')).toBe(
-      'Total 4.36M · Input 4.2M (cache 3.86M) · Output 160K',
+      '2 turns · 92% cached\nTotal 4.36M · Input 4.2M (cache 3.86M) · Output 160K\nSession avg 26 tok/s',
     );
   });
 
   it('localizes the reading', async () => {
     const { container } = render({}, 'zh-CN');
     await flush();
-    expect(container.textContent).toBe(
-      '2 轮·26 tok/s · 4.36M tok·缓存命中 92%',
+    const button = container.querySelector('button')!;
+    expect(button.getAttribute('aria-label')).toBe(
+      '2 轮 · 累计 4.36M tok · 缓存 92% · 26 tok/s. 会话均值. 会话用量与耗时',
     );
-    expect(container.querySelector('button')!.getAttribute('title')).toBe(
-      '总计 4.36M · 输入 4.2M（缓存 3.86M） · 输出 160K',
+    expect(button.getAttribute('title')).toBe(
+      '2 轮 · 缓存 92%\n总计 4.36M · 输入 4.2M（缓存 3.86M） · 输出 160K\n会话均值 26 tok/s',
+    );
+    const describedBy = button.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.textContent).toBe(
+      '输入 4.2M（缓存 3.86M） · 输出 160K',
     );
   });
 
@@ -192,8 +207,52 @@ describe('ComposerUsageStats', () => {
       loadStats: vi.fn(async () => stats({ promptCount: 1 })),
     });
     await flush();
-    expect(container.textContent).toContain('1 turn·');
+    expect(container.textContent).toContain('1 turn · ');
     expect(container.textContent).not.toContain('1 turns');
+  });
+
+  it('localizes the compact token unit', async () => {
+    const { container } = render({}, 'ru');
+    await flush();
+    const primary = container.querySelector('button > span:first-child');
+    const compact = container.querySelector('button span[dir="ltr"]');
+    expect(primary?.textContent).toBe('2 хода · Всего 4.36M ток');
+    expect(compact?.textContent).toBe('#2 · 4.36M ток');
+
+    const ja = render({}, 'ja');
+    await flush();
+    expect(
+      ja.container.querySelector('button')?.getAttribute('aria-label'),
+    ).toBe(
+      '2 ターン · 累計 4.36M tok · キャッシュ 92% · 26tok/s. セッション平均. セッションの使用量と時間',
+    );
+
+    const ar = render({}, 'ar');
+    await flush();
+    expect(
+      ar.container.querySelector('button > span:first-child')?.textContent,
+    ).toBe('جولتان · الإجمالي 4.36M رمز');
+    expect(
+      ar.container.querySelector('button span[dir="ltr"]')?.textContent,
+    ).toBe('#2 · 4.36M رمز');
+
+    const arOne = render(
+      { loadStats: vi.fn(async () => stats({ promptCount: 1 })) },
+      'ar',
+    );
+    await flush();
+    expect(
+      arOne.container.querySelector('button > span:first-child')?.textContent,
+    ).toBe('جولة واحدة · الإجمالي 4.36M رمز');
+
+    const zhTw = render({}, 'zh-TW');
+    await flush();
+    expect(
+      zhTw.container.querySelector('button > span:first-child')?.textContent,
+    ).toBe('2 輪 · 累計 4.36M tok');
+    expect(
+      zhTw.container.querySelector('button span[dir="ltr"]')?.textContent,
+    ).toBe('#2 · 4.36M tok');
   });
 
   it('omits zero turns while still showing recorded usage', async () => {
@@ -201,6 +260,14 @@ describe('ComposerUsageStats', () => {
       loadStats: vi.fn(async () => stats({ promptCount: 0 })),
     });
     await flush();
+    const button = container.querySelector('button')!;
+    expect(
+      container.querySelector('button > span:first-child')?.textContent,
+    ).toBe('4.36M tok total');
+    expect(container.querySelector('button span[dir="ltr"]')?.textContent).toBe(
+      '4.36M tok',
+    );
+    expect(button.getAttribute('aria-label')).toMatch(/^4\.36M tok total · /);
     expect(container.textContent).toContain('4.36M tok');
     expect(container.textContent).not.toContain('turn');
   });
@@ -235,6 +302,13 @@ describe('ComposerUsageStats', () => {
     await flush();
     expect(container.textContent).not.toContain('tok/s');
     expect(container.textContent).toContain('2 turns');
+    const describedBy = container
+      .querySelector('button')
+      ?.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.textContent).toBe(
+      'Input 4M (cache 3.68M) · Output 150K',
+    );
   });
 
   it('uses the generation-window rate from a daemon without full-request speed', async () => {
@@ -491,9 +565,11 @@ describe('ComposerUsageStats', () => {
     });
     await flush();
     expect(container.textContent).toContain('4.36M tok');
-    expect(container.textContent).not.toContain('cache hit');
+    expect(container.textContent).not.toContain('cached');
     expect(container.textContent).not.toContain('turn');
-    expect(container.querySelector('button')?.getAttribute('title')).toBeNull();
+    expect(container.querySelector('button')?.getAttribute('title')).toBe(
+      'Input 4.2M · Output 160K\nSession avg 26 tok/s',
+    );
   });
 
   it('suppresses cache hit when a per-model bucket marks cacheHitUnknown (partial coverage)', async () => {
@@ -528,8 +604,10 @@ describe('ComposerUsageStats', () => {
     });
     await flush();
     expect(container.textContent).toContain('215K tok');
-    expect(container.textContent).not.toContain('cache hit');
-    expect(container.querySelector('button')?.getAttribute('title')).toBeNull();
+    expect(container.textContent).not.toContain('cached');
+    expect(container.querySelector('button')?.getAttribute('title')).toBe(
+      'Input 200K · Output 15K',
+    );
   });
 
   it('tracks the active model recent main requests, excludes background agents, and localizes the speed tooltip', async () => {
@@ -608,8 +686,21 @@ describe('ComposerUsageStats', () => {
       currentModel: 'qwen-plus',
     });
     await flush();
-    const title = container.querySelector('button')?.getAttribute('title');
+    const button = container.querySelector('button')!;
+    const title = button.getAttribute('title');
     expect(title).toContain('qwen-plus · Recent 1 main request');
     expect(title).not.toContain('cache 0');
+    const describedBy = button.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.textContent).toBe(
+      'Input 4M · Output 150K',
+    );
+    const ariaLabel = button.getAttribute('aria-label')!;
+    expect(ariaLabel).toContain('4.15M tok total · 120 tok/s');
+    expect(ariaLabel).toContain(
+      'qwen-plus · Recent 1 main request (incl. TTFT)',
+    );
+    expect(ariaLabel).toContain('Session usage and time');
+    expect(ariaLabel.match(/120 tok\/s/g)).toHaveLength(1);
   });
 });

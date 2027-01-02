@@ -182,6 +182,45 @@ function speedSpread(container: HTMLElement, color: string) {
 }
 
 describe('TokenUsagePanel', () => {
+  it('shows turns in hero metadata only when positive', async () => {
+    const zero = await renderLoaded({ ...statsFixture(), promptCount: 0 });
+    expect(
+      zero.querySelector('[class*="heroMeta"]')?.textContent,
+    ).not.toContain('turn');
+    const one = await renderLoaded({ ...statsFixture(), promptCount: 1 });
+    const oneMeta = one.querySelector('[class*="heroMeta"]')?.textContent ?? '';
+    expect(oneMeta).toContain('1 turn');
+    expect(oneMeta).not.toContain('1 turns');
+  });
+
+  it('keeps known turns in the timeline-only layout without model entries', async () => {
+    const container = await renderLoaded({
+      ...statsFixture(),
+      promptCount: 3,
+      models: {},
+      executionSpans: [{ id: 'w', kind: 'wait', startMs: 5, endMs: 10 }],
+    });
+    expect(
+      container.querySelector('[class*="heroMeta"]')?.textContent,
+    ).toContain('3 turns');
+    expect(container.querySelector('[class*="heroMeta"] button')).toBeNull();
+    expect(container.textContent).toContain('Execution timeline');
+  });
+
+  it('keeps known turns when usage statistics are unavailable', async () => {
+    const container = await renderLoaded({
+      ...statsFixture(),
+      promptCount: 3,
+      unavailable: true,
+    });
+    expect(
+      container.querySelector('[class*="heroMeta"]')?.textContent,
+    ).toContain('3 turns');
+    expect(container.textContent).toContain(
+      'Usage is unavailable for this session.',
+    );
+  });
+
   it('shows standalone waits without model totals and ignores invalid records', async () => {
     const wait = { id: 'w', kind: 'wait', startMs: 5, endMs: 10 };
     const status = {
