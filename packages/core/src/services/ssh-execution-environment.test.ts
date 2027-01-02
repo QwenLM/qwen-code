@@ -144,10 +144,9 @@ describe('SshExecutionEnvironment', () => {
     );
 
   /** Replaces the environment with one built from these settings. */
-  async function reconfigure(settings: {
-    outputThreshold?: number;
-    shellDefaultTimeoutMs?: number;
-  }) {
+  async function reconfigure(
+    settings: ConstructorParameters<typeof SshExecutionEnvironment>[2],
+  ) {
     await environment.dispose();
     environment = new SshExecutionEnvironment(
       { host: 'host', directory: remote },
@@ -155,6 +154,70 @@ describe('SshExecutionEnvironment', () => {
       settings,
     );
   }
+
+  it('reads an attachment only on execution and keeps all other paths remote', async () => {
+    const file = '/daemon/attachments/session-a/notes.txt';
+    const load = vi.fn(async () => 'one\ntwo\nthree\n');
+    await reconfigure({
+      resolveAttachmentRead: (target) => (target === file ? load : undefined),
+    });
+    const { id, prepared } = await prepare(ToolNames.READ_FILE, {
+      file_path: file,
+      offset: 1,
+      limit: 1,
+    });
+    expect(prepared.description).toContain('session attachment');
+    expect(await environment.confirmation(id, signal)).toMatchObject({
+      title: 'Session attachment access',
+    });
+    expect(load).not.toHaveBeenCalled();
+    expect((await environment.execute(id, signal)).llmContent).toBe('two');
+    expect(load).toHaveBeenCalledOnce();
+    await expect(read('/daemon/secret')).rejects.toThrow('outside');
+    await expect(
+      prepare(ToolNames.WRITE_FILE, { file_path: file, content: 'x' }),
+    ).rejects.toThrow('outside');
+    expect(transport.request).not.toHaveBeenCalled();
+    expect((await read()).llmContent).toBe(files.get(remoteFile));
+    expect(transport.request).toHaveBeenCalledOnce();
+
+    await environment.invalidateReadCache([file, remoteFile]);
+    expect(load).toHaveBeenCalledOnce();
+    await expectNeedsRead(ToolNames.WRITE_FILE, {
+      file_path: remoteFile,
+      content: 'overwrite',
+    });
+  });
+
+  it('bounds attachment output and never retries a failed attachment read on SSH', async () => {
+    const load = vi.fn(async () => 'abcdefghijklmnop');
+    await reconfigure({
+      outputThreshold: 8,
+      resolveAttachmentRead: () => load,
+    });
+    expect((await read()).llmContent).toContain('SSH output truncated');
+    load.mockRejectedValueOnce(new Error('missing attachment'));
+    await expect(read()).rejects.toThrow('missing attachment');
+    expect(transport.request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [0, 0, ''],
+    [0, 1, 'first\r'],
+    [1, 2, 'second\r\n'],
+    [1, undefined, 'second\r\n'],
+    [99, 1, ''],
+  ])(
+    'preserves remote line ranges for offset %s and limit %s',
+    async (offset, limit, expected) => {
+      const result = await execute(ToolNames.READ_FILE, {
+        file_path: remoteFile,
+        offset,
+        limit,
+      });
+      expect(result.llmContent).toBe(expected);
+    },
+  );
 
   it.each(['file.txt', remoteFile, `${anchor}/file.txt`])(
     'reads the same remote file for path %s without touching the anchor',

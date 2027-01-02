@@ -61,6 +61,7 @@ interface PendingExecution {
   toolName: string;
   params: Record<string, unknown>;
   change?: Change;
+  readAttachment?: () => Promise<string>;
   executing: boolean;
 }
 
@@ -72,6 +73,24 @@ function stringParam(params: Record<string, unknown>, key: string): string {
 
 function isWrite(toolName: string): boolean {
   return toolName === ToolNames.WRITE_FILE || toolName === ToolNames.EDIT;
+}
+
+// A newline-heavy 50 MiB attachment can exhaust the heap if split into lines.
+function readLines(text: string, offset: number, limit?: number): string {
+  if (limit === 0) return '';
+  let start = 0;
+  for (let i = 0; i < offset; i++) {
+    const next = text.indexOf('\n', start);
+    if (next < 0) return '';
+    start = next + 1;
+  }
+  if (limit === undefined) return text.slice(start);
+  let end = start - 1;
+  for (let i = 0; i < limit; i++) {
+    end = text.indexOf('\n', end + 1);
+    if (end < 0) return text.slice(start);
+  }
+  return text.slice(start, end);
 }
 
 function preserveFileFormat(current: string | null, content: string): string {
@@ -99,6 +118,9 @@ export class SshExecutionEnvironment implements ExecutionEnvironment {
       outputThreshold?: number;
       shellDefaultTimeoutMs?: number;
       customIgnoreFiles?: readonly string[];
+      resolveAttachmentRead?: (
+        filePath: string,
+      ) => (() => Promise<string>) | undefined;
     } = {},
   ) {
     this.client = new SshWorkspaceClient(workspace, settings.customIgnoreFiles);
@@ -195,9 +217,13 @@ export class SshExecutionEnvironment implements ExecutionEnvironment {
         : isWrite(request.toolName) || request.toolName === ToolNames.READ_FILE
           ? 'file_path'
           : 'path';
-    params[field] = this.remotePath(
-      params[field] === undefined ? '' : stringParam(params, field),
-    );
+    const target =
+      params[field] === undefined ? '' : stringParam(params, field);
+    const readAttachment =
+      request.toolName === ToolNames.READ_FILE
+        ? this.settings.resolveAttachmentRead?.(target)
+        : undefined;
+    params[field] = readAttachment ? target : this.remotePath(target);
     if (request.toolName === ToolNames.SHELL) {
       stringParam(params, 'command');
       if (params['is_background'])
@@ -231,6 +257,7 @@ export class SshExecutionEnvironment implements ExecutionEnvironment {
     const pending: PendingExecution = {
       toolName: request.toolName,
       params,
+      readAttachment,
       executing: false,
     };
     this.invocations.set(request.id, pending);
@@ -269,7 +296,9 @@ export class SshExecutionEnvironment implements ExecutionEnvironment {
         throw new Error('SSH invocation was released.');
       return {
         params,
-        description: `${request.toolName} on ${this.workspace.host}: ${String(params[field])}`,
+        description: readAttachment
+          ? `Read session attachment: ${target}`
+          : `${request.toolName} on ${this.workspace.host}: ${String(params[field])}`,
         locations: [{ path: String(params[field]) }],
       };
     } catch (error) {
@@ -367,7 +396,14 @@ export class SshExecutionEnvironment implements ExecutionEnvironment {
     signal: AbortSignal,
   ): Promise<ExecutionConfirmation> {
     this.signal(signal);
-    const { toolName, params, change } = this.pending(id);
+    const { toolName, params, change, readAttachment } = this.pending(id);
+    if (readAttachment) {
+      return {
+        type: 'info',
+        title: 'Session attachment access',
+        prompt: `Read session attachment: ${String(params['file_path'])}`,
+      };
+    }
     if (change) {
       const filePath = stringParam(params, 'file_path');
       const fileName = path.posix.basename(filePath);
@@ -468,20 +504,21 @@ export class SshExecutionEnvironment implements ExecutionEnvironment {
         return this.result(`Wrote ${filePath} on ${this.workspace.host}.`);
       }
       if (toolName === ToolNames.READ_FILE) {
+        const offset = (params['offset'] as number | undefined) ?? 0;
+        const limit = params['limit'] as number | undefined;
+        if (pending.readAttachment) {
+          const text = await pending.readAttachment();
+          signal.throwIfAborted();
+          return this.result(readLines(text, offset, limit));
+        }
         const filePath = stringParam(params, 'file_path');
         const read = await this.client.request<RemoteRead>(
           'read',
           { path: filePath },
           signal,
         );
-        const offset = (params['offset'] as number | undefined) ?? 0;
-        const limit = params['limit'] as number | undefined;
-        const lines = read.content.split('\n');
-        const content = lines
-          .slice(offset, limit === undefined ? undefined : offset + limit)
-          .join('\n');
         this.readHashes.set(filePath, read.hash);
-        return this.result(content);
+        return this.result(readLines(read.content, offset, limit));
       }
       if (toolName === ToolNames.SHELL) {
         this.readHashes.clear();
@@ -573,8 +610,10 @@ export class SshExecutionEnvironment implements ExecutionEnvironment {
 
   async invalidateReadCache(paths?: readonly string[]): Promise<void> {
     if (paths) {
-      for (const filePath of paths)
+      for (const filePath of paths) {
+        if (this.settings.resolveAttachmentRead?.(filePath)) continue;
         this.readHashes.delete(this.remotePath(filePath));
+      }
     } else {
       this.readHashes.clear();
     }

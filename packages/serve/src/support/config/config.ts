@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { resolveSshAttachmentRead } from '../../ssh-session-attachment.js';
 import { readSshWorkspace } from '../serve/ssh-workspace-store.js';
 import type { ContentGeneratorConfig } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import {
@@ -2939,6 +2940,12 @@ export async function loadCliConfig(
       sshWorkspace,
       cwd,
       {
+        resolveAttachmentRead: (filePath) =>
+          resolveSshAttachmentRead(
+            config.storage,
+            [sshTransportSessionId, config.getSessionId()],
+            filePath,
+          ),
         outputThreshold: configParams.truncateToolOutputThreshold,
         shellDefaultTimeoutMs: configParams.shellDefaultTimeoutMs,
         customIgnoreFiles: configParams.fileFiltering?.customIgnoreFiles,
@@ -2961,13 +2968,16 @@ export async function loadCliConfig(
     configParams.artifactEnabled = false;
     configParams.appendSystemPrompt = [
       argv.appendSystemPrompt,
-      `This is an SSH workspace on ${sshWorkspace.host}. The project directory is ${sshWorkspace.directory}. All file, search and shell tools operate on that remote project. The local directory ${cwd} is only for session storage; it is not the project. Use remote absolute paths or paths relative to the remote project. Read QWEN.md and AGENTS.md at the remote project root before working if they exist. Remote hooks, skills, MCP, LSP, subagents, workflows and worktree management are unavailable in this session.`,
+      `This is an SSH workspace on ${sshWorkspace.host}. The project directory is ${sshWorkspace.directory}. File, search and shell tools operate on that remote project. For a daemon session attachment, use read_file with the exact absolutePath to read UTF-8 text on demand. The remote shell cannot access that attachment. The local directory ${cwd} is only for session storage; it is not the project. Use remote absolute paths or paths relative to the remote project. Read QWEN.md and AGENTS.md at the remote project root before working if they exist. Remote hooks, skills, MCP, LSP, subagents, workflows and worktree management are unavailable in this session.`,
     ]
       .filter(Boolean)
       .join('\n\n');
   }
 
   const config = new Config(configParams);
+  const sshTransportSessionId = sshWorkspace
+    ? normalizeSessionIdForLookup(config.getSessionId())
+    : '';
   configureLazyMaterializationPathTrust(config, config.getFolderTrust(), () =>
     trustedFoldersSettings.loadTrustedFolders(),
   );
