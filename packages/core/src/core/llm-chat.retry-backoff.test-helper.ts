@@ -8,6 +8,7 @@ import { vi } from 'vitest';
 import type { GenerateContentResponse } from '@google/genai';
 import { LlmChat, StreamEventType, type StreamEvent } from './llm-chat.js';
 import { AuthType } from './contentGenerator.js';
+import type { ChatRecordingService } from '../services/chatRecordingService.js';
 import type { Config } from '../config/config.js';
 import { modelChunk, streamOf } from '../test-utils/model-fixtures.js';
 import { startModelInvocationObservation } from '../telemetry/model-observation.js';
@@ -19,6 +20,7 @@ export function createHarness(
     | ((
         generateContentStream: ReturnType<typeof vi.fn>,
       ) => Record<string, unknown>) = {},
+  recording?: ChatRecordingService,
 ): {
   chat: LlmChat;
   generateContentStream: ReturnType<typeof vi.fn>;
@@ -80,7 +82,10 @@ export function createHarness(
     getActiveRuntimeModelSnapshot: () => undefined,
     ...overrides,
   } as unknown as Config;
-  return { chat: new LlmChat(config, {}, []), generateContentStream };
+  return {
+    chat: new LlmChat(config, {}, [], recording),
+    generateContentStream,
+  };
 }
 
 export function endObservation(

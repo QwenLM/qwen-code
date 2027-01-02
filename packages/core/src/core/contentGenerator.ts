@@ -73,6 +73,8 @@ export type PromptCacheSharingParameters = GenerateContentParameters & {
    * rather than withheld for a replay that can no longer happen.
    */
   continuationInFlight?: boolean;
+  /** Request-only marker for an opted-in Chat Completions length recovery. */
+  continueFinalMessage?: boolean;
 };
 
 /**

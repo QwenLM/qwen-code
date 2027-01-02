@@ -2195,6 +2195,10 @@ export class ContentGenerationPipeline {
     ) {
       delete typed['reasoning'];
     }
+    if (request.continueFinalMessage) {
+      typed['continue_final_message'] = true;
+      typed['add_generation_prompt'] = false;
+    }
     return providerRequest;
   }
 
@@ -2537,7 +2541,14 @@ export class ContentGenerationPipeline {
       if (
         request.config?.abortSignal?.aborted !== true &&
         getErrorStatus(error) === 400 &&
-        wireRequestHasMediaContent(wireRequest)
+        wireRequestHasMediaContent(wireRequest) &&
+        // An explicit template flag rejection cannot be fixed by dropping media.
+        !(
+          request.continueFinalMessage &&
+          /continue_final_message|add_generation_prompt/i.test(
+            getErrorMessage(error),
+          )
+        )
       ) {
         const configuredSecrets = [
           this.contentGeneratorConfig.apiKey,
@@ -2618,7 +2629,7 @@ export class ContentGenerationPipeline {
           return await this.handleError(retryError, context, request);
         }
       }
-      // Use shared error handling logic
+      // Unrecovered prefill rejections reach the chat for a flag-free retry.
       return await this.handleError(error, context, request);
     }
   }

@@ -22,6 +22,24 @@ Use `modelProviders` to declare models per provider id that the `/model` picker 
 >
 > **Hot reload vs. restart:** `modelProviders` edits in `settings.json` are picked up by a running interactive session without a restart (the file watcher debounces ~300ms; reopen `/model` to see new entries, the current selection is kept). Changing the active model's `wireApi` creates a different route; select that route explicitly or restart to use it. Invalid API edits leave the prior registry usable. `providerProtocol` is read once at startup and **requires a restart**.
 
+### Continue a reply after a length cutoff
+
+On a private OpenAI Chat Completions endpoint, set
+`"capabilities": { "openTurnContinuation": true }` on the model entry only
+after verifying that the server and chat template honor both
+`continue_final_message: true` and `add_generation_prompt: false`. A server
+that silently ignores them can repeat or corrupt text. Leave these flags out
+of `extra_body`, which applies to every request. The option defaults to off.
+
+Qwen Code recognizes `localhost` and its subdomains, `host.docker.internal`,
+single-label hostnames, names ending in `.local`, `.internal`, `.lan`, or
+`.home.arpa`, and literal private IP addresses. Other DNS names are ignored
+even if they resolve to a private address.
+
+If the server rejects continuation with HTTP 400 or 422, Qwen Code uses the
+usual recovery prompt for that endpoint for the session, except on context
+overflow.
+
 ### Image generation routes
 
 Set `supportsImageGeneration: true` when a route can be used by the built-in

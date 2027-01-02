@@ -6,6 +6,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type OpenAI from 'openai';
+import { drain } from '../../test-utils/model-fixtures.js';
 import { FinishReason } from '@google/genai';
 import type { ErrorHandler, PipelineConfig } from './types.js';
 import { ContentGenerationPipeline } from './pipeline.js';
@@ -41,6 +42,9 @@ vi.mock('../../telemetry/gen-ai-request.js', () => ({
 describe('ContentGenerationPipeline + real converter: truncation override settlement', () => {
   let pipeline: ContentGenerationPipeline;
   let mockClient: OpenAI;
+  let errorHandler: ErrorHandler;
+  let provider: OpenAICompatibleProvider;
+  let contentGeneratorConfig: ContentGeneratorConfig;
   let createMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
@@ -51,21 +55,21 @@ describe('ContentGenerationPipeline + real converter: truncation override settle
       chat: { completions: { create: createMock } },
     } as unknown as OpenAI;
 
-    const provider = {
+    provider = {
       buildClient: vi.fn().mockReturnValue(mockClient),
       buildRequest: vi.fn().mockImplementation((req) => req),
       buildHeaders: vi.fn().mockReturnValue({}),
       getDefaultGenerationConfig: vi.fn().mockReturnValue({}),
     } as unknown as OpenAICompatibleProvider;
 
-    const errorHandler = {
+    errorHandler = {
       handle: vi.fn().mockImplementation((error: unknown) => {
         throw error;
       }),
       shouldSuppressErrorLogging: vi.fn().mockReturnValue(false),
     } as unknown as ErrorHandler;
 
-    const contentGeneratorConfig = {
+    contentGeneratorConfig = {
       model: 'test-model',
       authType: 'openai' as AuthType,
       baseUrl: 'https://api.openai.com/v1',
@@ -144,6 +148,114 @@ describe('ContentGenerationPipeline + real converter: truncation override settle
     if (!finish) throw new Error('no finish response was yielded');
     return finish;
   }
+
+  it('sets both template flags only for a length continuation and preserves indentation', async () => {
+    contentGeneratorConfig.baseUrl = 'http://localhost:8000/v1';
+    const text = 'function f() {  \n    ';
+    for (const continueFinalMessage of [true, false]) {
+      arrangeRealStream(185);
+      const stream = await pipeline.executeStream(
+        {
+          model: 'test-model',
+          contents: [
+            { role: 'user', parts: [{ text: 'Write code' }] },
+            { role: 'model', parts: [{ text }] },
+          ],
+          continueFinalMessage,
+        },
+        'prompt-id',
+      );
+      await drain(stream);
+      const body = createMock.mock.lastCall![0];
+      expect(body.messages).toHaveLength(2);
+      expect(body.messages.at(-1)).toMatchObject({
+        role: 'assistant',
+        content: text,
+      });
+      if (continueFinalMessage) {
+        expect(body).toMatchObject({
+          continue_final_message: true,
+          add_generation_prompt: false,
+        });
+      } else {
+        expect(body).not.toHaveProperty('continue_final_message');
+        expect(body).not.toHaveProperty('add_generation_prompt');
+      }
+    }
+  });
+
+  function continueReply(withImage = false) {
+    contentGeneratorConfig.baseUrl = 'http://localhost:8000/v1';
+    contentGeneratorConfig.modalities = { image: true };
+    const image = { inlineData: { mimeType: 'image/png', data: 'YWJj' } };
+    return pipeline.executeStream(
+      {
+        model: 'test-model',
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: 'Describe' }, ...(withImage ? [image] : [])],
+          },
+          { role: 'model', parts: [{ text: 'Here is' }] },
+        ],
+        continueFinalMessage: true,
+      },
+      'prompt-id',
+    );
+  }
+
+  it.each(['thinking', 'image'])(
+    'keeps prefill during %s recovery',
+    async (reason) => {
+      const thinking = reason === 'thinking';
+      if (thinking) {
+        contentGeneratorConfig.reasoning = false;
+        vi.mocked(provider.buildRequest).mockImplementation((req) => ({
+          ...req,
+          enable_thinking: true,
+        }));
+      }
+      const message = thinking
+        ? 'enable_thinking must be true for this model'
+        : 'image too large';
+      createMock.mockRejectedValueOnce(
+        Object.assign(new Error(message), { status: 400 }),
+      );
+      arrangeRealStream(185);
+      await drain(await continueReply(!thinking));
+      expect(createMock).toHaveBeenCalledTimes(2);
+      expect(errorHandler.handle).not.toHaveBeenCalled();
+      const [first, second] = createMock.mock.calls.map(([body]) => body);
+      for (const body of [first, second]) {
+        expect(body).toMatchObject({
+          continue_final_message: true,
+          add_generation_prompt: false,
+        });
+      }
+      if (thinking) {
+        expect(first.enable_thinking).toBe(false);
+        expect(second.enable_thinking).toBe(true);
+      } else {
+        expect(JSON.stringify(first.messages)).toContain('image_url');
+        expect(JSON.stringify(second.messages)).not.toContain('image_url');
+      }
+    },
+  );
+
+  it.each([
+    { status: 400, withImage: false, flag: 'continue_final_message' },
+    { status: 422, withImage: false, flag: 'add_generation_prompt' },
+    { status: 400, withImage: true, flag: 'add_generation_prompt' },
+  ])(
+    'propagates a $flag rejection ($status, image=$withImage) without unrelated retries',
+    async ({ status, withImage, flag }) => {
+      const error = Object.assign(new Error(`unsupported ${flag}`), { status });
+      createMock.mockRejectedValue(error);
+      await expect(continueReply(withImage)).rejects.toBe(error);
+      expect(createMock).toHaveBeenCalledTimes(1);
+      expect(errorHandler.handle).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('withdraws the max_tokens diagnosis but keeps the incomplete-write guard armed', async () => {
     // 185 of 8192 is not a token-limit cut, so #12970's misdiagnosis must go.
