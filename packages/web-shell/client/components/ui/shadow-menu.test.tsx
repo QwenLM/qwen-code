@@ -106,6 +106,16 @@ it('focusFirstSubmenuItem focuses the first submenu item in a shadow root', () =
   expect(document.activeElement).not.toBe(first);
 });
 
+it('moves focus between top-level items when the shared content owns the handler', () => {
+  const { host, shadow, item } = renderShadowMenu();
+  act(() => {
+    item('Rename').focus();
+    fireEvent.keyDown(item('Rename'), { key: 'ArrowDown' });
+  });
+  expect(shadow.activeElement).toBe(item('Export'));
+  host.remove();
+});
+
 it('keeps arrow keys inside an open submenu instead of yanking focus to the parent menu', async () => {
   const { host, shadow, item } = renderShadowMenu();
   act(() => {
