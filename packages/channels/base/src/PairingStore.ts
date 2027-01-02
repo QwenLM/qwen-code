@@ -276,7 +276,7 @@ export class PairingStore {
         this.writeGroupAllowlist(groups);
       }
     } else {
-      const users = this.readAllowlist();
+      const users = this.readAllowlist(true);
       if (!users.includes(request.subject.id)) {
         users.push(request.subject.id);
         this.writeAllowlist(users);
@@ -351,18 +351,36 @@ export class PairingStore {
     fs.writeFileSync(this.pendingPath, JSON.stringify(requests, null, 2));
   }
 
-  private readAllowlist(): string[] {
+  private readAllowlist(strict = false): string[] {
     try {
       const data = fs.readFileSync(this.allowlistPath, 'utf-8');
       return JSON.parse(data) as string[];
-    } catch {
+    } catch (err) {
+      const exists = fs.existsSync(this.allowlistPath);
+      if (strict && exists) {
+        throw new Error(
+          `refusing to rewrite unreadable user allowlist ` +
+            `"${path.basename(this.allowlistPath)}": ` +
+            `${(err as Error)?.message}`,
+        );
+      }
+      if (exists) {
+        process.stderr.write(
+          `[PairingStore] user allowlist ` +
+            `"${path.basename(this.allowlistPath)}" is unreadable ` +
+            `(${(err as Error)?.message}); treating as empty — stored user ` +
+            `approvals are not in effect and will be lost on the next approve\n`,
+        );
+      }
       return [];
     }
   }
 
   private writeAllowlist(list: string[]): void {
     this.ensureDir();
-    fs.writeFileSync(this.allowlistPath, JSON.stringify(list, null, 2));
+    const tmpPath = `${this.allowlistPath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(list, null, 2));
+    fs.renameSync(tmpPath, this.allowlistPath);
   }
 
   private readGroupAllowlist(strict = false): string[] {
