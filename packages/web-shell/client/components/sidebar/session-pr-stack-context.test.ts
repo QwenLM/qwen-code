@@ -130,6 +130,18 @@ describe('session-pr-stack-context', () => {
     expect(ctx.isStackedTarget).toBe(false);
     expect(ctx.upstreamPr).toBeUndefined();
   });
+  it('does not infer a stack from an empty head sentinel', () => {
+    const { parent, child, downstreamPr } = stackPair('open');
+    const ctx = deriveSessionPrStackRetargetContext(
+      [parent, child],
+      child,
+      { ...downstreamPr, headRefName: '' },
+      'main',
+    );
+    expect(ctx.targetsOpenUpstreamPr).toBe(false);
+    expect(ctx.isStackedTarget).toBe(false);
+    expect(ctx.upstreamPr).toBeUndefined();
+  });
   it('detects open upstream target and lists open downstream PRs', () => {
     const { upstreamPr, downstreamPr, parent, child } = stackPair('open');
     const childCtx = deriveSessionPrStackRetargetContext(
@@ -180,7 +192,14 @@ describe('session-pr-stack-context', () => {
     expect(ctx.isStackedTarget).toBe(false);
   });
   it('validates branches and builds an ordered manual sync prompt', () => {
-    for (const valid of ['main', 'release/2.0', '功能/中文']) {
+    for (const valid of [
+      'main',
+      'release/2.0',
+      '功能/中文',
+      'fix/\u2764\ufe0f',
+      'fix/1\ufe0f\u20e3',
+      'fix/\u{1F44D}\u{1F3FD}\ufe0f',
+    ]) {
       expect({ valid, ok: isValidTargetBranchName(valid) }).toEqual({
         valid,
         ok: true,
@@ -196,6 +215,10 @@ describe('session-pr-stack-context', () => {
       'feat/\u200frtl',
       'feat/\u206fcontrol',
       'feat/\u{e0001}tag',
+      'feat/\u3164hangul',
+      'feat/\u034fcgj',
+      'feat/\ufe0fvs',
+      'feat/\ud800child',
     ]) {
       expect({ invalid, ok: isValidTargetBranchName(invalid) }).toEqual({
         invalid,

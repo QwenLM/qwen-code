@@ -13399,11 +13399,7 @@ export function App({
           pushToast('warning', message);
           return false;
         }
-        if (
-          dispatchStarted &&
-          command.sessionId &&
-          !isFollowUpRefused(error, linked)
-        ) {
+        if (dispatchStarted && command.sessionId && !isFollowUpRefused(error)) {
           if (appMountedRef.current)
             pushToast('warning', t('sidebar.stackSync.deliveryUncertain'));
           return 'uncertain';

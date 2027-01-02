@@ -19,8 +19,12 @@ import { WebShellPortalRootContext } from '../../portalRoot';
 import type { DaemonWorkspaceContextValue } from '../../daemon/workspace/types';
 import { WorkspaceRuntimeContext } from '../../utils/workspace-context';
 import { SessionDetailsContent } from './SessionDetailsTooltip';
+import { RetargetPrDialog } from './RetargetPrDialog';
 import type { SessionPrActionHandlers } from './session-pr-actions';
-import { StackSyncDeliveryUncertainError } from './session-pr-stack-context';
+import {
+  StackSyncDeliveryUncertainError,
+  type SessionPrStackRetargetContext,
+} from './session-pr-stack-context';
 const HEAD_SHA = 'a'.repeat(40);
 function makePr(
   overrides: Partial<DaemonSessionPrInfo> = {},
@@ -269,7 +273,13 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
     expect(hint()).toBeNull();
     expect(retargetFor(childPr.url)).toBeNull();
   });
-  it.each(['feat/\u200fparent', '\u00a0feat/parent', 'feat/修复\u3000问题'])(
+  it.each([
+    'feat/\u200fparent',
+    '\u00a0feat/parent',
+    'feat/\u3164parent',
+    'feat/修复\u3000问题',
+    'fix/\u2764\ufe0f',
+  ])(
     'checks the raw live ref and filters candidates: %j',
     async (baseRefName) => {
       const { parent, child, childPr } = stackPair({ state: 'open' });
@@ -279,6 +289,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
           branches: [
             'main',
             'feat/\u200fevil',
+            'feat/\u3164evil',
             '\u3000spoof',
             '功能/修复\u3000问题',
           ],
@@ -292,7 +303,10 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
         '[data-web-shell-retarget-branch-select]',
       ) as HTMLSelectElement | null;
       const submit = qBtn('[data-web-shell-retarget-submit-direct]');
-      if (baseRefName === 'feat/修复\u3000问题') {
+      if (
+        baseRefName === 'feat/修复\u3000问题' ||
+        baseRefName === 'fix/\u2764\ufe0f'
+      ) {
         expect(q('[data-web-shell-retarget-load-error]')).toBeNull();
         expect(Array.from(select!.options, (item) => item.value)).toEqual([
           'main',
@@ -1006,5 +1020,195 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       qh('[data-web-shell-session-pr-action-feedback="success"]')?.textContent,
     ).toContain('Branch updated.');
     expect(qh('[data-web-shell-session-pr-quick-actions]')).toBeNull();
+  });
+  it('switches to sync mode when live recovery surfaces a merged upstream', async () => {
+    const pr = makePr();
+    const retargetActions = {
+      getRetargetInfo: vi.fn(async () => makeRetargetInfo()),
+      retarget: vi.fn(),
+    };
+    const renderDialog = (
+      stackContext?: SessionPrStackRetargetContext,
+      open = true,
+    ) =>
+      act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellPortalRootContext.Provider value={portal}>
+              <RetargetPrDialog
+                open={open}
+                onOpenChange={() => {}}
+                pr={pr}
+                retargetActions={retargetActions}
+                stackContext={stackContext}
+                sessionId="s-child"
+                sessionWorkspaceCwd="/repo"
+                onSendSyncFollowUp={vi.fn(async () => {})}
+                onRetargeted={() => {}}
+              />
+            </WebShellPortalRootContext.Provider>
+          </I18nProvider>,
+        );
+      });
+    const syncRadio = () =>
+      portal.querySelector<HTMLInputElement>(
+        '[data-web-shell-retarget-mode="sync"]',
+      );
+    const directRadio = () =>
+      portal.querySelector<HTMLInputElement>(
+        '[data-web-shell-retarget-mode="direct"]',
+      );
+    const recovered: SessionPrStackRetargetContext = {
+      isStackedTarget: true,
+      needsRetargetAfterUpstreamMerge: true,
+      targetsOpenUpstreamPr: false,
+      downstreamOpenPrs: [],
+    };
+    await renderDialog();
+    await flushMicrotasks();
+    expect(directRadio()?.checked).toBe(true);
+    await renderDialog(recovered);
+    await flushMicrotasks();
+    expect(syncRadio()?.checked).toBe(true);
+    await click(directRadio());
+    await renderDialog(recovered);
+    await flushMicrotasks();
+    expect(directRadio()?.checked).toBe(true);
+
+    await renderDialog(undefined, false);
+    await renderDialog(undefined, true);
+    await flushMicrotasks();
+    expect(directRadio()?.checked).toBe(true);
+    await click(directRadio());
+    await renderDialog(recovered, true);
+    await flushMicrotasks();
+    expect(directRadio()?.checked).toBe(true);
+
+    await renderDialog(undefined, false);
+    await renderDialog(undefined, true);
+    await flushMicrotasks();
+    await click(q('[data-web-shell-retarget-custom-toggle]'));
+    const input = portal.querySelector<HTMLInputElement>(
+      '[data-web-shell-retarget-branch-input]',
+    );
+    expect(input).not.toBeNull();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set;
+      setter?.call(input, 'release/9.9');
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await renderDialog(recovered, true);
+    await flushMicrotasks();
+    expect(directRadio()?.checked).toBe(true);
+    expect(
+      portal.querySelector<HTMLInputElement>(
+        '[data-web-shell-retarget-branch-input]',
+      )?.value,
+    ).toBe('release/9.9');
+  });
+  it('adopts a late recommended branch until the user picks one', async () => {
+    const pr = makePr();
+    const retargetActions = {
+      getRetargetInfo: vi.fn(async () =>
+        makeRetargetInfo({
+          defaultBranch: 'main',
+          branches: ['main', 'feat/parent', 'release/2.0'],
+        }),
+      ),
+      retarget: vi.fn(),
+    };
+    const renderDialog = (stackContext?: SessionPrStackRetargetContext) =>
+      act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellPortalRootContext.Provider value={portal}>
+              <RetargetPrDialog
+                open
+                onOpenChange={() => {}}
+                pr={pr}
+                retargetActions={retargetActions}
+                stackContext={stackContext}
+                onRetargeted={() => {}}
+              />
+            </WebShellPortalRootContext.Provider>
+          </I18nProvider>,
+        );
+      });
+    await renderDialog();
+    await flushMicrotasks();
+    const select = () =>
+      portal.querySelector<HTMLSelectElement>(
+        '[data-web-shell-retarget-branch-select]',
+      );
+    expect(select()?.value).toBe('main');
+    await renderDialog({
+      isStackedTarget: true,
+      needsRetargetAfterUpstreamMerge: false,
+      targetsOpenUpstreamPr: false,
+      downstreamOpenPrs: [],
+      recommendedBaseBranch: 'release/2.0',
+    });
+    await flushMicrotasks();
+    expect(select()?.value).toBe('release/2.0');
+    const selectEl = select()!;
+    await act(async () => {
+      selectEl.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    });
+    await renderDialog({
+      isStackedTarget: true,
+      needsRetargetAfterUpstreamMerge: false,
+      targetsOpenUpstreamPr: false,
+      downstreamOpenPrs: [],
+      recommendedBaseBranch: 'main',
+    });
+    await flushMicrotasks();
+    expect(select()?.value).toBe('release/2.0');
+  });
+  it('adopts a late recommendation after an empty candidate read', async () => {
+    const pr = makePr();
+    const retargetActions = {
+      getRetargetInfo: vi.fn(async () =>
+        makeRetargetInfo({ defaultBranch: undefined, branches: [] }),
+      ),
+      retarget: vi.fn(),
+    };
+    const renderDialog = (stackContext?: SessionPrStackRetargetContext) =>
+      act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellPortalRootContext.Provider value={portal}>
+              <RetargetPrDialog
+                open
+                onOpenChange={() => {}}
+                pr={pr}
+                retargetActions={retargetActions}
+                stackContext={stackContext}
+                onRetargeted={() => {}}
+              />
+            </WebShellPortalRootContext.Provider>
+          </I18nProvider>,
+        );
+      });
+    await renderDialog();
+    await flushMicrotasks();
+    expect(
+      portal.querySelector('[data-web-shell-retarget-branch-input]'),
+    ).not.toBeNull();
+    await renderDialog({
+      isStackedTarget: true,
+      needsRetargetAfterUpstreamMerge: false,
+      targetsOpenUpstreamPr: false,
+      downstreamOpenPrs: [],
+      recommendedBaseBranch: 'release/2.0',
+    });
+    await flushMicrotasks();
+    expect(
+      portal.querySelector<HTMLSelectElement>(
+        '[data-web-shell-retarget-branch-select]',
+      )?.value,
+    ).toBe('release/2.0');
   });
 });

@@ -119,16 +119,21 @@ function baseBranch(session: StackSession): string | undefined {
   );
 }
 
+function trimBaseCommit(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
 function baseCommit(session: StackSession): string | undefined {
   // The top-level field is the plain-session shape (no branch/worktree meta).
   // It comes last so it can never override a meta value. The SDK contract
   // marks it live-only for plain sessions (not restored across a daemon
   // restart), so a cold plain row has none and stays unknown.
   return (
-    session.worktree?.baseCommit?.trim() ||
-    session.branch?.baseCommit?.trim() ||
-    session.baseCommit?.trim() ||
-    undefined
+    trimBaseCommit(session.worktree?.baseCommit) ??
+    trimBaseCommit(session.branch?.baseCommit) ??
+    trimBaseCommit(session.baseCommit)
   );
 }
 
@@ -159,21 +164,28 @@ function branchBaseMatches(
   );
 }
 
+function snapshotRefName(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const branch = trimmedBranch(value);
+  if (branch) return shortBranchName(branch);
+  return value.trim() === '' ? '' : `raw:${value}`;
+}
+
 export function conflictingUpstreamPrs(matches: StackPrInfo[]): boolean {
   const first = matches[0];
   if (first?.state !== 'merged') return hasConflictingStackSnapshots(matches);
   // A merged PR's checks and declarations can drift between refreshes without
   // changing the retarget destination. Active PRs still need the full snapshot.
   const identity = prBindingIdentity(first)?.url ?? first.url;
-  const head = shortBranchName(trimmedBranch(first.headRefName) ?? '');
-  const base = shortBranchName(trimmedBranch(first.baseRefName) ?? '');
+  const head = snapshotRefName(first.headRefName);
+  const base = snapshotRefName(first.baseRefName);
   return matches.some(
     (pr) =>
       pr.state !== 'merged' ||
       pr.number !== first.number ||
       (prBindingIdentity(pr)?.url ?? pr.url) !== identity ||
-      shortBranchName(trimmedBranch(pr.headRefName) ?? '') !== head ||
-      shortBranchName(trimmedBranch(pr.baseRefName) ?? '') !== base,
+      snapshotRefName(pr.headRefName) !== head ||
+      snapshotRefName(pr.baseRefName) !== base,
   );
 }
 
@@ -355,7 +367,12 @@ function baseNamingPr(session: StackSession): StackPrInfo | undefined {
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr)) continue;
-    if (!trimmedBranch(pr.baseRefName)) continue;
+    const rawBase = pr.baseRefName;
+    if (!trimmedBranch(rawBase)) {
+      if (typeof rawBase === 'string' && rawBase.trim() !== '')
+        return undefined;
+      continue;
+    }
     if (!prRepoKey(pr)) return undefined;
     return pr;
   }
@@ -1006,8 +1023,11 @@ export function buildStackSyncFollowUpPrompt(
       ? `Run git fetch origin refs/heads/${upstreamRef}. If it fails, stop and report.`
       : 'Run git fetch origin. If it fails, stop and report.';
   if (state === 'upstream-merged-retarget') {
+    const upstreamPrBase = upstreamPr?.baseRefName;
     const mergedBase = branchRefToken(
-      upstreamPr?.baseRefName || baseBranch(upstream),
+      typeof upstreamPrBase === 'string' && upstreamPrBase.trim() !== ''
+        ? upstreamPrBase
+        : baseBranch(upstream),
     );
     lines.push(
       `Upstream state: merged${headSha ? ` at commit ${headSha}` : ''}.`,

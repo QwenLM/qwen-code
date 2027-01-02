@@ -106,6 +106,10 @@ export function RetargetPrDialog({
 
   const requestGenRef = useRef(0);
   const actionGenRef = useRef(0);
+  const userPickedModeRef = useRef(false);
+  const userPickedSelectionRef = useRef(false);
+  const autoSelectionRef = useRef<string | undefined>(undefined);
+  const previousRecommendedRef = useRef<string | undefined>(undefined);
   const retargetActionsRef = useRef(retargetActions);
   retargetActionsRef.current = retargetActions;
   const prRef = useRef(pr);
@@ -179,6 +183,8 @@ export function RetargetPrDialog({
       setBaseMismatch(false);
       setData(result);
       if (keepSelection) return;
+      userPickedSelectionRef.current = false;
+      autoSelectionRef.current = undefined;
       setSelectedBranch(undefined);
       setUseCustomBranch(false);
     } catch (error) {
@@ -196,6 +202,10 @@ export function RetargetPrDialog({
     if (!open) {
       requestGenRef.current += 1;
       hadStackedTargetRef.current = false;
+      userPickedModeRef.current = false;
+      userPickedSelectionRef.current = false;
+      autoSelectionRef.current = undefined;
+      previousRecommendedRef.current = undefined;
       actionGenRef.current += 1;
       setData(undefined);
       setLoading(false);
@@ -210,6 +220,10 @@ export function RetargetPrDialog({
       return undefined;
     }
     actionGenRef.current += 1;
+    userPickedModeRef.current = false;
+    userPickedSelectionRef.current = false;
+    autoSelectionRef.current = undefined;
+    previousRecommendedRef.current = undefined;
     setMode(initialModeRef.current());
     setData(undefined);
     setSelectedBranch('');
@@ -226,6 +240,17 @@ export function RetargetPrDialog({
       actionGenRef.current += 1;
     };
   }, [open, pr.number, pr.url, loadRetargetInfo]);
+
+  useEffect(() => {
+    if (
+      open &&
+      !userPickedModeRef.current &&
+      canSessionSync &&
+      stackContextProp?.needsRetargetAfterUpstreamMerge
+    ) {
+      setMode('sync');
+    }
+  }, [open, canSessionSync, stackContextProp?.needsRetargetAfterUpstreamMerge]);
 
   const base = canDirectApi ? data?.baseRefName : pr.baseRefName;
   const currentBase = base && isValidTargetBranchName(base) ? base : undefined;
@@ -244,13 +269,38 @@ export function RetargetPrDialog({
     }
     return stackContextProp;
   }, [currentBase, data?.defaultBranch, stackContextProp]);
-  // The live read also resolves the parent's recommendation. Snapshot it once
-  // after render so a later catalog change cannot redirect an existing choice.
+  // The live read also resolves the parent's recommendation. Follow a newly
+  // arrived recommendation until the user picks a branch themselves.
   useEffect(() => {
     if (!data || selectedBranch !== undefined) return;
-    setSelectedBranch(candidateBranches[0] ?? '');
+    const initial = candidateBranches[0] ?? '';
+    autoSelectionRef.current = initial;
+    setSelectedBranch(initial);
     setUseCustomBranch(candidateBranches.length === 0);
   }, [data, selectedBranch, candidateBranches]);
+  const recommendedBaseBranch = stackContextProp?.recommendedBaseBranch;
+  useEffect(() => {
+    const previous = previousRecommendedRef.current;
+    previousRecommendedRef.current = recommendedBaseBranch;
+    if (!data || userPickedSelectionRef.current) return;
+    if (!recommendedBaseBranch || recommendedBaseBranch === previous) return;
+    if (!candidateBranches.includes(recommendedBaseBranch)) return;
+    if (
+      selectedBranch === autoSelectionRef.current ||
+      selectedBranch === data.defaultBranch ||
+      (useCustomBranch && candidateBranches.length > 0)
+    ) {
+      autoSelectionRef.current = recommendedBaseBranch;
+      setSelectedBranch(recommendedBaseBranch);
+      setUseCustomBranch(false);
+    }
+  }, [
+    candidateBranches,
+    data,
+    recommendedBaseBranch,
+    selectedBranch,
+    useCustomBranch,
+  ]);
   const showCustomBranch = useCustomBranch || candidateBranches.length === 0;
   const targetBranch = showCustomBranch
     ? customBranch.trim()
@@ -516,7 +566,11 @@ export function RetargetPrDialog({
                   value="sync"
                   checked={mode === 'sync'}
                   disabled={busyAction !== null}
+                  onClick={() => {
+                    userPickedModeRef.current = true;
+                  }}
                   onChange={() => {
+                    userPickedModeRef.current = true;
                     setMode('sync');
                     setSubmitError(undefined);
                   }}
@@ -539,7 +593,11 @@ export function RetargetPrDialog({
                   value="direct"
                   checked={mode === 'direct'}
                   disabled={busyAction !== null}
+                  onClick={() => {
+                    userPickedModeRef.current = true;
+                  }}
                   onChange={() => {
+                    userPickedModeRef.current = true;
                     setMode('direct');
                     setSubmitError(undefined);
                   }}
@@ -724,6 +782,8 @@ export function RetargetPrDialog({
                           aria-expanded={useCustomBranch}
                           disabled={busyAction !== null}
                           onClick={() => {
+                            userPickedModeRef.current = true;
+                            userPickedSelectionRef.current = true;
                             setUseCustomBranch((prev) => !prev);
                             setSubmitError(undefined);
                           }}
@@ -740,7 +800,31 @@ export function RetargetPrDialog({
                         disabled={
                           busyAction !== null || data.viewerCanUpdate === false
                         }
+                        onPointerDown={() => {
+                          userPickedModeRef.current = true;
+                          userPickedSelectionRef.current = true;
+                        }}
+                        onKeyDown={(event) => {
+                          if (
+                            ![
+                              'ArrowUp',
+                              'ArrowDown',
+                              'Home',
+                              'End',
+                              'PageUp',
+                              'PageDown',
+                              'Enter',
+                              ' ',
+                            ].includes(event.key)
+                          ) {
+                            return;
+                          }
+                          userPickedModeRef.current = true;
+                          userPickedSelectionRef.current = true;
+                        }}
                         onChange={(event) => {
+                          userPickedModeRef.current = true;
+                          userPickedSelectionRef.current = true;
                           setSelectedBranch(event.target.value);
                           setSubmitError(undefined);
                         }}
@@ -784,6 +868,8 @@ export function RetargetPrDialog({
                           'sidebar.sessionPrRetargetCustomPlaceholder',
                         )}
                         onChange={(event) => {
+                          userPickedModeRef.current = true;
+                          userPickedSelectionRef.current = true;
                           setUseCustomBranch(true);
                           setCustomBranch(event.target.value);
                           setSubmitError(undefined);
@@ -886,7 +972,11 @@ export function RetargetPrDialog({
               className="max-md:min-h-11"
               disabled={!canSubmitDirect}
               data-web-shell-retarget-submit-direct=""
-              onClick={() => void handleDirectSubmit()}
+              onClick={() => {
+                userPickedModeRef.current = true;
+                userPickedSelectionRef.current = true;
+                void handleDirectSubmit();
+              }}
             >
               {busyAction === 'direct' ? (
                 <Spinner className="size-3.5" />

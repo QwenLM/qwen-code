@@ -151,26 +151,30 @@ describe('github-pr-merge', () => {
     ).toBeUndefined();
   });
 
-  it.each(['\ufefffeat/parent', 'feat/parent\u00a0'])(
-    'omits unsafe ref fields without trimming them',
-    async (ref) => {
-      mockExecOnce({
-        stdout: makeMergeInfoGraphqlPayload({
-          headRefName: ref,
-          baseRefName: ref,
-        }),
-      });
-      const result = await fetchGitHubPullRequestMergeInfo(
-        'https://github.com/QwenLM/qwen-code/pull/42',
-        tmpDir,
-      );
-      expect(result.kind).toBe('ok');
-      if (result.kind === 'ok') {
-        expect(result.headRefName).toBeUndefined();
-        expect(result.baseRefName).toBeUndefined();
-      }
-    },
-  );
+  it.each([
+    '\ufefffeat/parent',
+    'feat/parent\u00a0',
+    'feat/\u3164parent',
+    'feat/\ufe0fparent',
+    'feat/a b',
+    'feat/\ud800parent',
+  ])('omits unsafe ref fields without trimming them', async (ref) => {
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({
+        headRefName: ref,
+        baseRefName: ref,
+      }),
+    });
+    const result = await fetchGitHubPullRequestMergeInfo(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+    );
+    expect(result.kind).toBe('ok');
+    if (result.kind === 'ok') {
+      expect(result.headRefName).toBeUndefined();
+      expect(result.baseRefName).toBeUndefined();
+    }
+  });
 
   it('fetches normalized merge info including allowed methods and auto-merge state', async () => {
     mockExecOnce({

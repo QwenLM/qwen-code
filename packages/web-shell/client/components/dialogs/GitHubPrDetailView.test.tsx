@@ -204,6 +204,31 @@ describe('GitHubPrDetailView', () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
+  it('omits an unsafe head branch from the branch flow', async () => {
+    workspaceGitHubPullRequestFiles.mockResolvedValue(filesPayload());
+    mount({
+      pr: samplePr({ headRefName: 'feat/\u3164spoof', baseRefName: 'main' }),
+    });
+    await flush();
+    expect(
+      container.querySelector('[data-testid="pr-detail-branches"]'),
+    ).toBeNull();
+    expect(container.textContent).not.toContain('\u3164');
+  });
+
+  it('keeps a safe head while omitting an unsafe base branch', async () => {
+    workspaceGitHubPullRequestFiles.mockResolvedValue(filesPayload());
+    mount({
+      pr: samplePr({ headRefName: 'feat/child', baseRefName: 'main\u3164' }),
+    });
+    await flush();
+    const branches = container.querySelector(
+      '[data-testid="pr-detail-branches"]',
+    )?.textContent;
+    expect(branches).toContain('feat/child');
+    expect(branches).not.toContain('\u3164');
+  });
+
   it('filters changed files by path and supports clearing the filter', async () => {
     workspaceGitHubPullRequestFiles.mockResolvedValue(filesPayload());
     mount();

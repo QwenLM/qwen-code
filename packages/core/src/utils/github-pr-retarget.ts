@@ -79,7 +79,6 @@ export type RetargetGitHubPullRequestBaseResult =
       binary?: string;
     };
 
-const INVALID_REF_CHARS = /[\p{Cc}\p{Cf} \u2028\u2029~^:?*[\\]/u;
 const UNSUPPORTED_BASE = {
   kind: 'error',
   reason: 'unprocessable',
@@ -96,36 +95,9 @@ function hasAnyControlChar(value: string): boolean {
 }
 
 export function isValidGitHubBaseBranchName(value: string): boolean {
-  if (
-    value.length === 0 ||
-    value.length > GITHUB_PR_BASE_REF_MAX ||
-    value !== value.trim() ||
-    INVALID_REF_CHARS.test(value)
-  ) {
-    return false;
-  }
-  if (
-    value === '@' ||
-    value === 'HEAD' ||
-    value.startsWith('-') ||
-    value.startsWith('/') ||
-    value.startsWith('.') ||
-    value.endsWith('/') ||
-    value.endsWith('.') ||
-    value.includes('..') ||
-    value.includes('//') ||
-    value.includes('@{')
-  ) {
-    return false;
-  }
-  return value
-    .split('/')
-    .every(
-      (segment) =>
-        segment.length > 0 &&
-        !segment.startsWith('.') &&
-        !segment.endsWith('.lock'),
-    );
+  return (
+    value.length <= GITHUB_PR_BASE_REF_MAX && trimGitHubRef(value) === value
+  );
 }
 
 function parsePrState(raw: unknown): SessionPrState | undefined {

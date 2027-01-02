@@ -67,12 +67,18 @@ retargeting:
 
 ### 1. Core GitHub Primitive (`packages/core/src/utils/github-pr-retarget.ts`)
 
-- `isValidGitHubBaseBranchName(raw)`: validates ref syntax (`1..255` chars, no
-  control chars, ASCII spaces, line/paragraph separators, Unicode format characters (`Cf`), `~ ^ : ? * [ \`,
-  `..`, `@{`, leading `-`/`.`/`/`, trailing `.`/`/`/`.lock`, `//`, `@`, or `HEAD`).
-  Only surrounding ASCII spaces are padding. Reject `Cf` and non-ASCII edge
-  whitespace before trimming so two refs cannot collapse into one. Ordinary
-  Chinese names and internal full-width spaces remain valid. Merge info and
+- `trimGitHubRef(raw)` / `isValidGitHubBaseBranchName(raw)`: validate complete
+  git branch syntax (`1..255` chars, no ASCII spaces, `~ ^ : ? * [ \`, `..`,
+  `@{`, leading `-`/`.`/`/`, trailing `.`/`/`/`.lock`, `//`, `@`, or `HEAD`)
+  and reject control characters (`Cc`, `Cf`), lone surrogates (`Cs`), line/paragraph
+  separators, and other `Default_Ignorable_Code_Point` characters (zero-width
+  fillers, Hangul fillers). Emoji variation selectors (`U+FE0E`/`U+FE0F`)
+  immediately following an emoji base, skin-tone modifier, or keycap base
+  followed by `U+20E3` remain valid. Only surrounding ASCII
+  spaces are padding; non-ASCII edge whitespace and unsafe characters are
+  rejected before trimming so two refs cannot collapse into one. Ordinary
+  Chinese names, emoji branches, and internal full-width spaces remain valid.
+  Merge info, decisions, and retarget share this validator; merge info and
   decisions omit unsafe refs independently, preserving a safe destination.
   An unrepresentable live base or PATCH ref returns `unprocessable`, not a
   base-change conflict or a fabricated confirmation.

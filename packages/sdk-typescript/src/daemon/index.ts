@@ -215,6 +215,7 @@ export {
 export {
   isSessionLevelNotFound,
   isSubagentSessionNotFound,
+  isSubSessionSendPreflightRefusal,
 } from './DaemonHttpError.js';
 // Transport abstraction layer
 export { DaemonTransportClosedError } from './DaemonTransport.js';

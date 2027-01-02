@@ -31,7 +31,7 @@ Web Shell 现已具备堆叠 PR 依赖建模（A1–A7）、会话详情浮层�
 
 ### 1. Core GitHub 原语（`packages/core/src/utils/github-pr-retarget.ts`）
 
-- `isValidGitHubBaseBranchName(raw)`：严格校验分支名格式（长度 `1..255`，拒绝控制字符、ASCII 空格、行与段落分隔符、Unicode 格式字符 `Cf`、`~ ^ : ? * [ \`、`..`、`@{`、以 `-`/`.`/`/` 开头、以 `.`/`/`/`.lock` 结尾、`//`、`@` 与 `HEAD`）。只允许裁剪首尾 ASCII 空格；裁剪前拒绝 `Cf` 和首尾非 ASCII 空白，避免混淆不同分支。普通中文分支名与内部全角空格仍然有效。合并信息与决策分别省略不安全的分支名，保留可安全展示的目标分支。实时基线或 PATCH 回执中的分支名无法安全表示时返回 `unprocessable`，不误报基线变更或虚构成功回执。
+- `trimGitHubRef(raw)` / `isValidGitHubBaseBranchName(raw)`：统一校验完整 Git 分支名格式（长度 `1..255`，拒绝 ASCII 空格、`~ ^ : ? * [ \`、`..`、`@{`、以 `-`/`.`/`/` 开头、以 `.`/`/`/`.lock` 结尾、`//`、`@` 与 `HEAD`），并拒绝控制/格式字符（`Cc`、`Cf`）、孤立代理项（`Cs`）、行与段落分隔符及其他 `Default_Ignorable_Code_Point` 不可见字符（零宽填充符、韩文填充符等）。紧跟在 emoji 基字符、肤色修饰符或带 `U+20E3` 的 keycap 基字符之后的变体选择符（`U+FE0E`/`U+FE0F`）仍然有效。只允许裁剪首尾 ASCII 空格；首尾非 ASCII 空白与不安全字符在裁剪前拒绝，避免不同 ref 折叠为同一分支。普通中文分支名、emoji 分支和内部全角空格仍然有效。合并信息、决策与改基共用该校验器；合并信息与决策分别省略不安全的分支名，保留可安全展示的目标分支。实时基线或 PATCH 回执中的分支名无法安全表示时返回 `unprocessable`，不误报基线变更或虚构成功回执。
 - `fetchGitHubPullRequestRetargetInfo(url, cwd, options)`：单次有界 GraphQL 查询，返回 `state`、`title`、`headRefName`、`baseRefName`、`defaultBranch`、最多 50 个仓库分支名（按字母序并将 `defaultBranch` 置顶）、`branchesTruncated`、`viewerLogin`、`viewerCanUpdate`。
 - `retargetGitHubPullRequestBase(url, cwd, options)`：
   - 校验 URL、`cwd`、`baseBranch`、`expectedBaseRefName`，拒绝空操作（`baseBranch === expectedBaseRefName`）。

@@ -299,8 +299,8 @@ export function deriveSessionPrStackRetargetContext(
 
   if (
     isTerminal ||
-    (displayedPr.baseRefName && !baseRefName) ||
-    (displayedPr.headRefName && !headRefName) ||
+    (displayedPr.baseRefName !== undefined && !baseRefName) ||
+    (displayedPr.headRefName !== undefined && !headRefName) ||
     !isDelivery(displayedPr) ||
     baseIsResolvedTrunk ||
     unresolvedFallbackBaseMightBeTrunk

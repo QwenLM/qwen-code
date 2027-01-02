@@ -329,10 +329,41 @@ export function prRepoKey(pr: DaemonSessionPrInfo): string | undefined {
 }
 
 // Only ASCII space is padding. Git permits other space characters in refs.
+const BRANCH_EDGE_SPACE = /^ *[^\S ]|[^\S ] *$/u;
+const BRANCH_UNSAFE_CHAR = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u;
+const BRANCH_DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
+const BRANCH_EMOJI_BASE = /\p{Extended_Pictographic}/u;
+const BRANCH_EMOJI_MODIFIER = /\p{Emoji_Modifier}/u;
+const KEYCAP_BASE = /^[0-9#*]$/;
+
+function hasUnsafeBranchCharacter(value: string): boolean {
+  if (BRANCH_UNSAFE_CHAR.test(value)) return true;
+  const chars = Array.from(value);
+  for (let index = 0; index < chars.length; index += 1) {
+    const char = chars[index]!;
+    if (!BRANCH_DEFAULT_IGNORABLE.test(char)) continue;
+    if (char !== '\uFE0E' && char !== '\uFE0F') return true;
+    const previous = chars[index - 1];
+    const beforePrevious = chars[index - 2];
+    const next = chars[index + 1];
+    const afterEmoji =
+      previous !== undefined &&
+      (BRANCH_EMOJI_BASE.test(previous) ||
+        (BRANCH_EMOJI_MODIFIER.test(previous) &&
+          beforePrevious !== undefined &&
+          BRANCH_EMOJI_BASE.test(beforePrevious)));
+    const afterKeycapBase =
+      previous !== undefined && KEYCAP_BASE.test(previous) && next === '\u20E3';
+    if (!afterEmoji && !afterKeycapBase) return true;
+  }
+  return false;
+}
+
 export function trimmedBranch(value: unknown): string | undefined {
   if (
     typeof value !== 'string' ||
-    /[\p{Cc}\p{Cf}\u2028\u2029]|^ *[^\S ]|[^\S ] *$/u.test(value)
+    BRANCH_EDGE_SPACE.test(value) ||
+    hasUnsafeBranchCharacter(value)
   )
     return undefined;
   return value.trim() || undefined;
@@ -367,7 +398,8 @@ function sameDeclarationSnapshot(
 function normalizedSnapshotBranch(value: unknown): string {
   if (typeof value !== 'string') return '';
   const branch = trimmedBranch(value);
-  return branch ? branch.replace(/^origin\//, '') : value;
+  if (branch) return branch.replace(/^origin\//, '');
+  return value.trim() === '' ? '' : value;
 }
 
 function normalizedSnapshotSha(value: unknown): string | undefined {
@@ -537,8 +569,13 @@ function latestPrBaseRef(
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr)) continue;
-    const base = trimmedBranch(pr.baseRefName);
-    if (!base) continue;
+    const rawBase = pr.baseRefName;
+    const base = trimmedBranch(rawBase);
+    if (!base) {
+      if (typeof rawBase === 'string' && rawBase.trim() !== '')
+        return undefined;
+      continue;
+    }
     const repo = prRepoKey(pr);
     if (repo === undefined) return undefined;
     return { repo, base };

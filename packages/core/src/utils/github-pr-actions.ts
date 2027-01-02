@@ -111,14 +111,74 @@ export type DismissGitHubPullRequestReviewResult =
       binary?: string;
     };
 
+const GITHUB_REF_MAX = 255;
 // Only ASCII space is padding. Git permits other space characters in refs.
+const REF_EDGE_SPACE = /^ *[^\S ]|[^\S ] *$/u;
+const REF_UNSAFE_CHAR = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u;
+const REF_DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
+const REF_EMOJI_BASE = /\p{Extended_Pictographic}/u;
+const REF_EMOJI_MODIFIER = /\p{Emoji_Modifier}/u;
+const KEYCAP_BASE = /^[0-9#*]$/;
+
+function hasUnsafeRefCharacters(value: string): boolean {
+  if (REF_UNSAFE_CHAR.test(value)) return true;
+  const chars = Array.from(value);
+  for (let index = 0; index < chars.length; index += 1) {
+    const char = chars[index]!;
+    if (!REF_DEFAULT_IGNORABLE.test(char)) continue;
+    if (char !== '\uFE0E' && char !== '\uFE0F') return true;
+    const previous = chars[index - 1];
+    const beforePrevious = chars[index - 2];
+    const next = chars[index + 1];
+    const afterEmoji =
+      previous !== undefined &&
+      (REF_EMOJI_BASE.test(previous) ||
+        (REF_EMOJI_MODIFIER.test(previous) &&
+          beforePrevious !== undefined &&
+          REF_EMOJI_BASE.test(beforePrevious)));
+    const afterKeycapBase =
+      previous !== undefined && KEYCAP_BASE.test(previous) && next === '\u20E3';
+    if (!afterEmoji && !afterKeycapBase) return true;
+  }
+  return false;
+}
+
 export function trimGitHubRef(raw: unknown): string | undefined {
   if (
     typeof raw !== 'string' ||
-    /[\p{Cc}\p{Cf}\u2028\u2029]|^ *[^\S ]|[^\S ] *$/u.test(raw)
+    REF_EDGE_SPACE.test(raw) ||
+    hasUnsafeRefCharacters(raw)
   )
     return undefined;
-  return raw.trim() || undefined;
+  const value = raw.trim();
+  if (
+    value.length === 0 ||
+    value.length > GITHUB_REF_MAX ||
+    value.includes(' ') ||
+    /[~^:?*[\\]/.test(value) ||
+    value === '@' ||
+    value === 'HEAD' ||
+    value.startsWith('-') ||
+    value.startsWith('/') ||
+    value.startsWith('.') ||
+    value.endsWith('/') ||
+    value.endsWith('.') ||
+    value.includes('..') ||
+    value.includes('//') ||
+    value.includes('@{')
+  ) {
+    return undefined;
+  }
+  return value
+    .split('/')
+    .every(
+      (segment) =>
+        segment.length > 0 &&
+        !segment.startsWith('.') &&
+        !segment.endsWith('.lock'),
+    )
+    ? value
+    : undefined;
 }
 
 export function isValidGitHubHeadSha(value: string): boolean {

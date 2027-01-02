@@ -96,6 +96,11 @@ describe('github-pr-retarget', () => {
       expect(isValidGitHubBaseBranchName('功能/中文')).toBe(true);
       expect(isValidGitHubBaseBranchName('feat/修复\u3000问题')).toBe(true);
       expect(isValidGitHubBaseBranchName('feat/stack-a_1+fix')).toBe(true);
+      expect(isValidGitHubBaseBranchName('fix/\u2764\ufe0f')).toBe(true);
+      expect(isValidGitHubBaseBranchName('fix/1\ufe0f\u20e3')).toBe(true);
+      expect(isValidGitHubBaseBranchName('fix/\u{1F44D}\u{1F3FD}\ufe0f')).toBe(
+        true,
+      );
     });
 
     it('rejects empty, control chars, whitespace, refspec/flag injection, and HEAD', () => {
@@ -130,6 +135,11 @@ describe('github-pr-retarget', () => {
         'feat/\u200bzero',
         'feat/\u0085c1',
         'feat/\u2028line',
+        'feat/\u3164hangul',
+        'feat/\u034fcgj',
+        'feat/\ufe0fvs',
+        '\ud800main',
+        'feat/\udc00child',
       ]) {
         expect({ bad, valid: isValidGitHubBaseBranchName(bad) }).toEqual({
           bad,
@@ -190,7 +200,12 @@ describe('github-pr-retarget', () => {
           },
           {
             defaultBranch: '\ufeffmain',
-            branches: ['\u00a0release', 'release\u3000', '功能/中文'],
+            branches: [
+              '\u00a0release',
+              'release\u3000',
+              'feat/\u3164spoof',
+              '功能/中文',
+            ],
           },
         ),
       });
@@ -210,6 +225,8 @@ describe('github-pr-retarget', () => {
       '\u00a0main',
       'main\u3000',
       'main\u2028',
+      'main\u3164',
+      'main\ufe0f',
     ])(
       'reports an unsupported live base %j instead of claiming a race',
       async (baseRefName) => {
@@ -419,6 +436,8 @@ describe('github-pr-retarget', () => {
         { baseBranch: ' \u3000main', expectedBaseRefName: 'feat/upstream' },
         { baseBranch: 'main', expectedBaseRefName: 'feat/upstream\u3000' },
         { baseBranch: 'main', expectedBaseRefName: 'feat/upstream\u2028' },
+        { baseBranch: 'main\u3164', expectedBaseRefName: 'feat/upstream' },
+        { baseBranch: 'main', expectedBaseRefName: 'feat/upstream\ufe0f' },
       ]) {
         expect(
           await retargetGitHubPullRequestBase(INFO_URL, tmpDir, options),

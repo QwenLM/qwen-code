@@ -59,6 +59,34 @@ describe('App stack sync to a downstream session', () => {
     expect(editorClear).not.toHaveBeenCalled();
   });
 
+  it('treats an SDK-marked preflight refusal as retryable', async () => {
+    const { DaemonClient } = await import('@qwen-code/sdk/daemon');
+    const preflight = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: vi.fn(async () => {
+        throw new TypeError('preflight offline');
+      }),
+    });
+    const marked = await preflight
+      .sendToSubSession('session-1', {
+        prompt,
+        daemon: 'peer',
+        workspace: '/tmp/project',
+      })
+      .catch((error: unknown) => error);
+    const post = mockWorkspace.client.sendToSubSession
+      .mockReset()
+      .mockRejectedValueOnce(marked)
+      .mockResolvedValueOnce({ sessionId: 'session-2' });
+    renderApp({ language: 'en' });
+    await flush();
+    await act(async () => {
+      await expect(send()).rejects.toThrow('not accepted');
+      await expect(send()).resolves.toBeUndefined();
+    });
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps preflight and explicit rejections retryable', async () => {
     const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
     const post = mockWorkspace.client.sendToSubSession

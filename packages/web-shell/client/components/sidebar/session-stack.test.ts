@@ -70,10 +70,27 @@ describe('sameStackPrSnapshot', () => {
       }),
     ).toBe(true);
   });
+
+  it('treats blank snapshot branch refs like absent ones', () => {
+    expect(
+      sameStackPrSnapshot(
+        { ...base, headRefName: '   ' },
+        { ...base, headRefName: undefined },
+      ),
+    ).toBe(true);
+  });
 });
 
 describe('unsafe stack branch refs', () => {
-  it.each(['\ufeff', '\u00a0', '\u3000', '\u2028'])(
+  it.each([
+    '\ufeff',
+    '\u00a0',
+    '\u3000',
+    '\u2028',
+    '\u3164',
+    '\ufe0f',
+    '\ud800',
+  ])(
     'does not derive a stack edge by trimming %s from an upstream head',
     (prefix) => {
       const parent = session('parent', {
@@ -96,6 +113,20 @@ describe('unsafe stack branch refs', () => {
       ).toBe(false);
     },
   );
+});
+
+it('does not fall back to an older PR base when the newest base is unsafe', () => {
+  const parent = session('parent', {
+    prs: [pr(1, { head: 'feat/parent', base: 'main' })],
+  });
+  const child = session('child', {
+    prs: [
+      pr(2, { head: 'feat/child-old', base: 'feat/parent' }),
+      pr(3, { head: 'feat/child-new', base: 'feat/par\u200bent' }),
+    ],
+  });
+  expect(deriveSessionStacks([parent, child]).get('child')).toBeUndefined();
+  expect(deriveStackLifecycle([parent, child], child)).toBeUndefined();
 });
 
 describe('stackDeliveryUrl', () => {

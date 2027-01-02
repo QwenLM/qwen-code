@@ -398,6 +398,9 @@ describe('session-pr-retarget-route', () => {
         'release\ufeff',
         '\u00a0release',
         'release\u3000',
+        'release\u3164',
+        'release\ufe0f',
+        '\ud800release',
       ]) {
         const hiddenRef = await request(app)
           .post(`${base}/102/retarget`)

@@ -174,7 +174,7 @@ it('keeps preflight and explicit HTTP rejections retryable', async () => {
   }
 });
 
-it('treats linked capability preflight HTTP failures as unknown', async () => {
+it('treats linked explicit HTTP rejections as retryable and generic 409 as unknown', async () => {
   const target = {
     row: { key: 'linked', label: 'Linked' },
     request: {
@@ -185,16 +185,30 @@ it('treats linked capability preflight HTTP failures as unknown', async () => {
     },
   };
   const signal = new AbortController().signal;
-  for (const status of [400, 401, 403, 404, 429, 501]) {
+  for (const status of [400, 401, 403, 404, 413, 422, 429, 501]) {
     const [item] = await sendFollowUpBatch(
       [target],
       async () => {
-        throw new DaemonHttpError(status, {}, 'preflight failed');
+        throw new DaemonHttpError(status, {}, 'rejected before dispatch');
       },
       signal,
       () => {},
     );
-    expect(item?.status, `linked HTTP ${status}`).toBe('unknown');
+    expect(item?.status, `linked HTTP ${status}`).toBe('failure');
+  }
+  for (const [body, expected] of [
+    [{ code: 'sub_session_send_refused' }, 'unknown'],
+    [{ code: 'managed_sub_session_binding_mismatch' }, 'failure'],
+  ] as const) {
+    const [item] = await sendFollowUpBatch(
+      [target],
+      async () => {
+        throw new DaemonHttpError(409, body, 'rejected');
+      },
+      signal,
+      () => {},
+    );
+    expect(item?.status).toBe(expected);
   }
   const [missing] = await sendFollowUpBatch(
     [target],
@@ -208,6 +222,92 @@ it('treats linked capability preflight HTTP failures as unknown', async () => {
     () => {},
   );
   expect(missing?.status).toBe('failure');
+});
+
+it('treats managed pre-dispatch worker codes as retryable', async () => {
+  const target = {
+    row: { key: 'managed', label: 'Managed' },
+    request: {
+      prompt: 'check',
+      workspace: 'managed:ws',
+      targetSessionId: 'kid',
+    },
+  };
+  const signal = new AbortController().signal;
+  for (const [status, code] of [
+    [409, 'worker_node_offline'],
+    [409, 'worker_workspace_unavailable'],
+    [503, 'worker_gateway_unavailable'],
+  ] as const) {
+    const [item] = await sendFollowUpBatch(
+      [target],
+      async () => {
+        throw new DaemonHttpError(status, { code }, 'pre-dispatch failure');
+      },
+      signal,
+      () => {},
+    );
+    expect(item?.status).toBe('failure');
+  }
+  for (const [status, code] of [
+    [503, 'control_plane_unreachable'],
+    [504, 'request_timeout'],
+    [502, 'invalid_response'],
+  ] as const) {
+    const [item] = await sendFollowUpBatch(
+      [target],
+      async () => {
+        throw new DaemonHttpError(status, { code }, 'possibly after dispatch');
+      },
+      signal,
+      () => {},
+    );
+    expect(item?.status).toBe('unknown');
+  }
+});
+
+it('keeps SDK send preflight failures retryable while POST failures stay unknown', async () => {
+  const { DaemonClient } = await import('@qwen-code/sdk/daemon');
+  const signal = new AbortController().signal;
+  const target = {
+    row: { key: 'linked', label: 'Linked' },
+    request: {
+      prompt: 'check',
+      daemon: 'devbox',
+      workspace: '/ws/remote',
+      targetSessionId: 'remote-child',
+    },
+  };
+  const preflightOffline = new DaemonClient({
+    baseUrl: 'http://daemon',
+    fetch: vi.fn(async () => {
+      throw new TypeError('fetch failed');
+    }),
+  });
+  const [preflight] = await sendFollowUpBatch(
+    [target],
+    (request) => preflightOffline.sendToSubSession('caller', request),
+    signal,
+    () => {},
+  );
+  expect(preflight?.status).toBe('failure');
+
+  const lostPost = new DaemonClient({
+    baseUrl: 'http://daemon',
+    fetch: vi.fn(async (url: RequestInfo | URL) => {
+      if (String(url).endsWith('/capabilities')) {
+        return Response.json({ features: ['session_sub_session_send_daemon'] });
+      }
+      throw new TypeError('lost response');
+    }),
+  });
+  const [lost] = await sendFollowUpBatch(
+    [target],
+    (request) => lostPost.sendToSubSession('caller', request),
+    signal,
+    () => {},
+  );
+  expect(lost?.status).toBe('unknown');
 });
 
 it('marks queued targets unsent when the signal is already aborted', async () => {

@@ -48,12 +48,13 @@ export function useWorkspacePrStack({
   const pending = useRef<ReturnType<
     SessionPrRetargetHandlers['getRetargetInfo']
   > | null>(null);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    pending.current = null;
+    setLookup((previous) => (previous?.key === key ? previous : undefined));
+    return () => {
       pending.current = null;
-    },
-    [key],
-  );
+    };
+  }, [key]);
 
   // The dialog's mandatory live read supersedes any older prefetch and doubles
   // as the retry. Never start a parallel background read just for Change base.
@@ -61,18 +62,25 @@ export function useWorkspacePrStack({
     (target: DaemonSessionPrInfo) => {
       const request = actions.getRetargetInfo(target);
       pending.current = request;
-      const finish = (branch?: string) => {
+      const finish = (branch: string | undefined, keepPrevious: boolean) => {
         if (pending.current !== request) return;
         pending.current = null;
-        setLookup({ key, branch, retried: !!result });
+        setLookup((previous) => {
+          const previousResult = previous?.key === key ? previous : undefined;
+          return {
+            key,
+            branch: keepPrevious ? (branch ?? previousResult?.branch) : branch,
+            retried: Boolean(previousResult),
+          };
+        });
       };
       void request.then(
-        (info) => finish(trimmedBranch(info.defaultBranch)),
-        () => finish(),
+        (info) => finish(trimmedBranch(info.defaultBranch), false),
+        () => finish(undefined, true),
       );
       return request;
     },
-    [actions, key, result],
+    [actions, key],
   );
 
   const needsLookup = useMemo(
