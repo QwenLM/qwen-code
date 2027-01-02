@@ -1,11 +1,37 @@
 import { describe, expect, it } from 'vitest';
 import {
   getSendWorkspace,
+  isManagedSend,
   parseSendCommand,
   resolveSendWorkspace,
 } from './sendCommand';
 
 describe('parseSendCommand', () => {
+  it.each([
+    '--session-id --workspace managed:docs run',
+    '--session-id a --session-id b --workspace managed:docs run',
+    '--workspace="managed:docs" run',
+  ])(
+    'finds a later Managed --workspace even after an earlier option error: %s',
+    (args) => {
+      expect(isManagedSend(args)).toBe(true);
+      expect(getSendWorkspace(args)).toBeNull();
+    },
+  );
+
+  it('agrees with parseSendCommand on space-separated equals syntax', () => {
+    expect(isManagedSend('--workspace = "managed:docs" run')).toBe(false);
+    expect(parseSendCommand('--workspace = "managed:docs" run')).toMatchObject({
+      workspace: '=',
+    });
+  });
+
+  it('does not match managed: text inside another option value', () => {
+    const args = '--session-id "x --workspace managed:docs" hello';
+    expect(isManagedSend(args)).toBe(false);
+    expect(getSendWorkspace(args)).not.toBeNull();
+  });
+
   it('never completes a Managed target as a local workspace', () => {
     const args = '--workspace " managed:ws " look';
     expect(getSendWorkspace(args)).toBeNull();

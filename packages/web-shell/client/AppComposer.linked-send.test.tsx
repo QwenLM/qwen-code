@@ -17,11 +17,18 @@ import { bindManagedBootProvider } from './daemon/managed-send-binding';
 import { createJavaManagedAgentProvider } from './components/managed/java-managed-agent-provider';
 
 describe('App /send managed:', () => {
+  beforeEach(() => {
+    mockConnection.capabilities.features = ['session_sub_session_send'];
+    mockSessionActions.sendPrompt.mockClear();
+    editorCommit.mockClear();
+  });
   it.each([
     '/SEND --workspace managed:docs review',
     '/send --workspace "managed:docs review',
     '/send --workspace local --workspace managed:docs review',
     '/send --workspace managed:../docs review',
+    '/send --session-id --workspace managed:docs review',
+    '/send --session-id a --session-id b --workspace managed:docs review',
   ])('keeps reserved drafts on legacy servers: %s', async (draft) => {
     mockConnection.capabilities.features = [];
     mockWorkspace.client.sendToSubSession.mockReset();

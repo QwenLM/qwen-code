@@ -145,6 +145,7 @@ import {
   invokeSlashCommandHandler,
   SLASH_COMMAND_PATTERN,
 } from '../utils/slash-command-action';
+import { isManagedSend } from '../utils/sendCommand';
 import * as slashQuotePolicy from '../utils/slash-quote-policy';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import {
@@ -1457,6 +1458,7 @@ export function ChatPane({
       const planCommand = trimmed.match(/^\/plan(?:\s+(.*))?$/is);
       const slashMatch = trimmed.match(SLASH_COMMAND_PATTERN);
       const slashCommand = slashMatch?.[1]?.toLowerCase();
+      const sendArgs = slashMatch ? trimmed.slice(slashMatch[0].length) : '';
       if (
         slashCommand &&
         isBackendSlashCommandBlocked(slashCommand, backendCaps)
@@ -1483,6 +1485,13 @@ export function ChatPane({
           );
           return true;
         }
+      }
+      // Embedded panes share neither the main composer's caller session nor
+      // its binding context; never forward a Managed target to the model.
+      if (slashCommand === 'send' && isManagedSend(sendArgs)) {
+        const message = t('managed.unavailable');
+        reportError(new Error(message), message);
+        return false;
       }
       const planOperation = planCommand
         ? parsePlanCommand(planCommand[1] ?? '', planMode)

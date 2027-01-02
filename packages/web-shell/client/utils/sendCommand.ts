@@ -96,26 +96,42 @@ function readSendOptions(args: string): {
   return { values, pos };
 }
 
-export function isManagedSend(
-  args: string,
-  parsed = readSendOptions(args),
-): boolean {
-  return (
-    parsed.values['--workspace']?.startsWith('managed:') === true ||
-    (parsed.error !== undefined &&
-      /(?:^|\s)--workspace[=\s]\s*(?:['"]\s*)?managed:/.test(args))
-  );
+function hasManagedWorkspaceToken(args: string): boolean {
+  let pos = 0;
+  for (;;) {
+    while (pos < args.length && /\s/.test(args[pos]!)) pos += 1;
+    if (pos >= args.length) return false;
+    const option = optionAt(args, pos);
+    if (!option) return false;
+    pos += option.length;
+    if (args[pos] === '=') {
+      pos += 1;
+    } else {
+      while (pos < args.length && /[^\S\n]/.test(args[pos]!)) pos += 1;
+    }
+    if (option === '--workspace' && /^['"]?\s*managed:/.test(args.slice(pos))) {
+      return true;
+    }
+    if (optionAt(args, pos)) continue;
+    const read = readValue(args, pos);
+    if (!read) {
+      return args[pos] === '"' || args[pos] === "'"
+        ? /managed:/.test(args.slice(pos))
+        : false;
+    }
+    pos = read.end;
+  }
+}
+
+export function isManagedSend(args: string): boolean {
+  return hasManagedWorkspaceToken(args);
 }
 
 /** Linked and Managed sends have no local workspace to complete. */
 export function getSendWorkspace(args: string): string | undefined | null {
   const parsed = readSendOptions(args);
   const { values, error } = parsed;
-  if (
-    values['--daemon'] ||
-    error?.option === '--daemon' ||
-    isManagedSend(args, parsed)
-  )
+  if (values['--daemon'] || error?.option === '--daemon' || isManagedSend(args))
     return null;
   return values['--workspace'];
 }

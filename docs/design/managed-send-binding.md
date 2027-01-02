@@ -10,7 +10,7 @@ DW1 accepts `managed:<workspaceId>` on `POST /session/:id/sub-sessions`. Neither
 
 - Serve: `run-qwen-serve.ts` generates a public, per-start `managedSubSessionBinding` only for the available coordinator shared by launchers. `server.ts` feeds conditional feature discovery and publishes the same identifier through `/managed/boot` and `/capabilities`. Bootstrap without a bridge, plain, team and managed-only deployments omit it. This identifier correlates instances; it is not authority.
 - SDK: `DaemonClient.ts` checks `session_sub_session_send_managed` live before each Managed send, including follow-ups. Reject a linked combination, missing capability or mismatched expected binding before POST. Direct callers can omit the binding. The live owner route rejects stale supplied bindings; existing trust, target and approval checks still apply.
-- Web Shell: only the validated dual-mode boot binds its provider by object identity. The existing `/send` path requires matching capability, SDK and binding, reserves the selector before local lookup and skips local catalog updates. Neither URLs nor provider labels establish identity.
+- Web Shell: only the validated dual-mode boot binds its provider by object identity. The existing `/send` path requires matching capability, SDK and binding, reserves the selector before local lookup and skips local catalog updates. Neither URLs nor provider labels establish identity. Embedded `ChatPane` composers do not share the main composer's caller session or binding context, so they refuse Managed `/send` selectors and retain the draft rather than delegating under the wrong session or falling back to the model. Workspace-locked daemons refuse Managed sends just like linked sends.
 
 ## Acceptance and risks
 
