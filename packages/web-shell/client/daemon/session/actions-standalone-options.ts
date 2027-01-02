@@ -32,6 +32,25 @@ export function canRefreshStandaloneDraftModels(
   );
 }
 
+/**
+ * A transient `/standalone/session-options` failure must not drop the catalog
+ * a draft already loaded (#23829): keeping the models and their selection is
+ * what leaves the picker usable while the error alert offers a retry.
+ */
+export function retainStandaloneDraftCatalog(
+  state: Pick<
+    DaemonConnectionState,
+    'models' | 'currentModel' | 'currentMode' | 'contextWindow'
+  >,
+) {
+  return {
+    models: state.models,
+    currentModel: state.currentModel,
+    currentMode: state.currentMode,
+    contextWindow: state.contextWindow,
+  };
+}
+
 export async function refreshStandaloneDraftModels(input: {
   client: DaemonClient;
   sessionRef: { current: DaemonSessionClient | undefined };

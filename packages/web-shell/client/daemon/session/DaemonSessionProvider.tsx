@@ -107,6 +107,7 @@ import {
   takePendingRestoredSession,
   withPersistedReasoningPreview,
 } from './actions.js';
+import { retainStandaloneDraftCatalog } from './actions-standalone-options.js';
 import {
   beginSessionConfigRead,
   getSessionConfigSync,
@@ -2571,6 +2572,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 if (disposed || abort.signal.aborted) return;
                 const providerModelStatus =
                   mapProviderStatus(standaloneOptions);
+                const keepLoadedStandaloneCatalog =
+                  Boolean(standaloneOptionsError) &&
+                  providerModelStatus.models.length === 0;
                 // The options request can outlive a first-prompt create: the
                 // composer does not block while this branch is still
                 // connecting, so the session may already be attached by the
@@ -2590,12 +2594,16 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                         gitStatus: undefined,
                         commands: undefined,
                         skills: undefined,
-                        models: standaloneOptions
-                          ? providerModelStatus.models
-                          : undefined,
-                        currentModel: providerModelStatus.currentModel,
-                        currentMode: providerModelStatus.currentMode,
-                        contextWindow: providerModelStatus.contextWindow,
+                        ...(keepLoadedStandaloneCatalog
+                          ? retainStandaloneDraftCatalog(current)
+                          : {
+                              models: standaloneOptions
+                                ? providerModelStatus.models
+                                : undefined,
+                              currentModel: providerModelStatus.currentModel,
+                              currentMode: providerModelStatus.currentMode,
+                              contextWindow: providerModelStatus.contextWindow,
+                            }),
                         providers: undefined,
                         newSessionPolicy: undefined,
                         capabilities: caps,

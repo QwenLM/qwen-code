@@ -154,6 +154,7 @@ import { createSwarmSessionActions } from './actions-swarm.js';
 import {
   canRefreshStandaloneDraftModels,
   refreshStandaloneDraftModels,
+  retainStandaloneDraftCatalog,
 } from './actions-standalone-options.js';
 import { isTransientSessionReadError } from '../../utils/sessionErrors.js';
 import {
@@ -3688,14 +3689,19 @@ export function createDaemonSessionActions({
         clearActiveSessionState(deferredDetach ? activePrompt : undefined);
         sessionRef.current = undefined;
         abortEventStream();
-        setConnection((current) =>
-          getConnectionAfterSessionClear(
+        setConnection((current) => {
+          const cleared = getConnectionAfterSessionClear(
             current,
             session?.sessionId,
             undefined,
             options?.dropSessionContext === true,
-          ),
-        );
+          );
+          // The deferred refetch replaces the catalog on success; a transient
+          // failure must not leave the new draft without one.
+          return refreshStandaloneOptions
+            ? { ...cleared, ...retainStandaloneDraftCatalog(current) }
+            : cleared;
+        });
         if (refreshStandaloneOptions) {
           setRestoreSessionNonce((nonce) => nonce + 1);
         }

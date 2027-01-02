@@ -189,4 +189,80 @@ describe('DaemonSessionProvider standalone options error recovery', () => {
     expect(connection?.currentMode).toBe('auto-edit');
     expect(sdkMocks.getStandaloneSessionOptions).toHaveBeenCalledTimes(2);
   });
+
+  it('keeps the loaded catalog when clearing to a new draft fails to refetch', async () => {
+    sdkMocks.getStandaloneSessionOptions
+      .mockResolvedValueOnce({
+        v: 1,
+        initialized: true,
+        approvalMode: 'auto-edit',
+        current: { modelId: 'qwen3-max' },
+        providers: [
+          {
+            kind: 'model_provider',
+            status: 'ok',
+            authType: 'openai',
+            current: true,
+            models: [
+              {
+                modelId: 'default-model',
+                name: 'Default model',
+                baseModelId: 'default-model',
+                isCurrent: false,
+              },
+              {
+                modelId: 'qwen3-max',
+                name: 'Qwen 3 Max',
+                baseModelId: 'qwen3-max',
+                isCurrent: true,
+                contextLimit: 131_072,
+              },
+            ],
+          },
+        ],
+      })
+      .mockRejectedValueOnce(new Error('refetch timed out'));
+    let actions: DaemonSessionActions | undefined;
+    let connection: DaemonConnectionState | undefined;
+
+    function Harness() {
+      actions = useDaemonActions();
+      connection = useDaemonConnection();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      sessionId: undefined,
+      sessionContext: { kind: 'standalone' },
+    });
+    await act(async () => {
+      await vi.waitFor(() => expect(connection?.status).toBe('connected'));
+    });
+    expect(connection?.models?.map((model) => model.id)).toEqual([
+      'default-model',
+      'qwen3-max',
+    ]);
+    expect(connection?.contextWindow).toBe(131_072);
+
+    await act(async () => {
+      await actions?.clearSession();
+    });
+    await act(async () => {
+      await vi.waitFor(() =>
+        expect(connection?.standaloneSession?.optionsError).toBe(
+          'refetch timed out',
+        ),
+      );
+    });
+
+    expect(sdkMocks.getStandaloneSessionOptions).toHaveBeenCalledTimes(2);
+    expect(connection?.models?.map((model) => model.id)).toEqual([
+      'default-model',
+      'qwen3-max',
+    ]);
+    expect(connection?.currentModel).toBe('qwen3-max');
+    expect(connection?.currentMode).toBe('auto-edit');
+    expect(connection?.contextWindow).toBe(131_072);
+  });
 });
