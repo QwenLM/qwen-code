@@ -232,14 +232,44 @@ it('discards the first match if a shared continuation loses access', async () =>
   ).toBeNull();
 });
 
+it.each([false, true])(
+  'restores the same destination after revalidation unless focus moved (%s)',
+  async (moveFocus) => {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const sessions = [summary(), { ...summary(), sessionId: 'second' }];
+    const pending = Promise.withResolvers<{ sessions: typeof sessions }>();
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({ sessions })
+      .mockReturnValueOnce(pending.promise);
+    const data = [rows[0], { ...rows[1], targetSessionId: 'second' }];
+    render(show(list, { data }));
+    const name = 'View delegated Session';
+    const buttons = await screen.findAllByRole('button', { name });
+    buttons[1].focus();
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event('visibilitychange'));
+    expect(screen.queryByRole('button', { name })).toBeNull();
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event('visibilitychange'));
+    const close = screen.getByRole('button', { name: 'Close tasks' });
+    if (moveFocus) close.focus();
+    await act(async () => pending.resolve({ sessions }));
+    const restored = screen.getAllByRole('button', { name });
+    expect(document.activeElement).toBe(moveFocus ? close : restored[1]);
+  },
+);
+
 it('invalidates on hide and checks access again on foreground', async () => {
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
   const list = vi
     .fn()
     .mockResolvedValueOnce({ sessions: [summary()] })
-    .mockRejectedValue(new Error('revoked'));
+    .mockRejectedValueOnce(new Error('revoked'))
+    .mockResolvedValue({ sessions: [summary()] });
   render(show(list));
-  await screen.findByText(/feat\/a/);
+  const name = 'View delegated Session';
+  (await screen.findByRole('button', { name })).focus();
   hidden.mockReturnValue(true);
   fireEvent(document, new Event('visibilitychange'));
   expect(screen.queryByText(/feat\/a|View delegated Session/)).toBeNull();
@@ -251,6 +281,12 @@ it('invalidates on hide and checks access again on foreground', async () => {
   expect(
     screen.queryByText(/wt\/a|pkg\/a|feat\/a|View delegated Session/),
   ).toBeNull();
+  hidden.mockReturnValue(true);
+  fireEvent(document, new Event('visibilitychange'));
+  hidden.mockReturnValue(false);
+  fireEvent(document, new Event('visibilitychange'));
+  const button = await screen.findByRole('button', { name });
+  expect(document.activeElement).not.toBe(button);
 });
 
 it('abandons a late continuation across a source switch', async () => {

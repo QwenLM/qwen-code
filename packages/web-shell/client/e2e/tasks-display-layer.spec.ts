@@ -479,6 +479,32 @@ async function expectReviewDetail(page: Page) {
   await expect(panel).toContainText('task_review-1');
 }
 
+for (const width of [1280, 1920]) {
+  test(`Managed delegation tree ${width}px restores keyboard focus after foreground refresh`, async ({
+    page,
+  }) => {
+    const { offsets } = await openManagedTasks(page, width, 51);
+    const button = page.getByRole('button', { name: 'View delegated Session' });
+    await button.focus();
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', {
+        configurable: true,
+        value: true,
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect(button).toHaveCount(0);
+    await page.evaluate(() => {
+      Reflect.deleteProperty(document, 'hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect(button).toBeFocused();
+    expect(offsets).toEqual([0, 50, 0, 50]);
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/managedSession=review-session(?:&|$)/);
+  });
+}
+
 for (const width of [1280, 390]) {
   test.describe(`Managed delegation tree ${width}px`, () => {
     test.use({ hasTouch: width === 390, isMobile: width === 390 });

@@ -70,12 +70,6 @@ export function useDelegationTargets(
   destinations: ReadonlySet<string>,
 ) {
   const [revision, setRevision] = useState(0);
-  const [visible, setVisible] = useState(() => !document.hidden);
-  useEffect(() => {
-    const changed = () => setVisible(!document.hidden);
-    document.addEventListener('visibilitychange', changed);
-    return () => document.removeEventListener('visibilitychange', changed);
-  }, []);
   const keys = destinations.size
     ? JSON.stringify([...destinations].sort())
     : '';
@@ -87,16 +81,15 @@ export function useDelegationTargets(
       catalogRevision,
       keys,
       revision,
-      visible,
     }),
-    [provider, clientId, sessionId, catalogRevision, keys, revision, visible],
+    [provider, clientId, sessionId, catalogRevision, keys, revision],
   );
   const [snapshot, setSnapshot] = useState<{
     owner: typeof owner;
     matches?: Map<string, ManagedAgentSessionSummary>;
   }>();
   useEffect(() => {
-    if (!provider || !keys || !visible) return;
+    if (!provider || !keys) return;
     const abort = new AbortController();
     void locateTargets(
       provider,
@@ -111,10 +104,10 @@ export function useDelegationTargets(
         if (!abort.signal.aborted) setSnapshot({ owner });
       });
     return () => abort.abort();
-  }, [owner, provider, clientId, keys, visible]);
+  }, [owner, provider, clientId, keys]);
   return {
     refresh: () => setRevision((value) => value + 1),
-    loading: visible && !!provider && !!keys && snapshot?.owner !== owner,
+    loading: !!provider && !!keys && snapshot?.owner !== owner,
     find(task: ManagedTask) {
       const key = destinationKey(task);
       if (key && snapshot?.owner === owner) return snapshot.matches?.get(key);
