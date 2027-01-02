@@ -579,6 +579,32 @@ function announceHistoryFallback(scope) {
   appendFileSync(summary, line);
 }
 
+// The OpenAPI layout guard and its contract path are loaded on demand: the
+// GitHub-only lanes run from a checkout without node_modules, pinned by
+// scripts/tests/lint-scope.test.js, which copies lint.js next to lint-scope.js
+// alone. A static import of either helper starts that copy with
+// ERR_MODULE_NOT_FOUND before any lane runs (PR #23775 CI finding).
+async function runContractLayoutGuard(scope) {
+  const { CONTRACT_DOCUMENT } = await import('./contract-version-utils.js');
+  const targetsContract =
+    scope.full ||
+    scope.prettier.some(
+      (file) => file.replaceAll('\\', '/') === CONTRACT_DOCUMENT,
+    );
+  if (!targetsContract) return;
+  const contractPath = join(process.cwd(), CONTRACT_DOCUMENT);
+  if (!existsSync(contractPath)) return;
+  const { checkContractLayout, formatContractLayoutError } = await import(
+    './check-contract-layout.js'
+  );
+  console.log('\nChecking OpenAPI 80-column layout...');
+  const result = await checkContractLayout(contractPath);
+  if (!result.ok) {
+    console.error(formatContractLayoutError(result));
+    process.exit(1);
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
 
@@ -646,23 +672,27 @@ async function main() {
       scope.full
         ? runYamllint()
         : runChangedFiles('yamllint', ['--format', 'github'], scope.yamllint),
-    prettier: () =>
-      scope.full
-        ? runPrettier()
-        : runChangedFiles(
-            'prettier',
-            [
-              '--experimental-cli',
-              '--check',
-              '--ignore-unknown',
-              '--parallel-workers',
-              String(PRETTIER_WORKERS),
-            ],
-            scope.prettier,
-          ),
+    prettier: async () => {
+      if (scope.full) {
+        runPrettier();
+      } else {
+        runChangedFiles(
+          'prettier',
+          [
+            '--experimental-cli',
+            '--check',
+            '--ignore-unknown',
+            '--parallel-workers',
+            String(PRETTIER_WORKERS),
+          ],
+          scope.prettier,
+        );
+      }
+      await runContractLayoutGuard(scope);
+    },
   };
   for (const [name, run] of Object.entries(lanes)) {
-    if (args.length === 0 || args.includes(`--${name}`)) run();
+    if (args.length === 0 || args.includes(`--${name}`)) await run();
   }
   if (args.length === 0) console.log('\nAll linting checks passed!');
 }

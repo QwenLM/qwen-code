@@ -61,6 +61,7 @@ it('pins the docs-only sparse checkout to the PR head and a docs-scoped allowlis
     '/docs/',
     '/scripts/lint*.js',
     '/scripts/check-*.js',
+    '/scripts/contract-version-utils.js',
     '/.prettierrc*',
     '/.prettierignore',
     '/package.json',

@@ -2171,6 +2171,7 @@ jobs:
             /docs/
             /scripts/lint*.js
             /scripts/check-*.js
+            /scripts/contract-version-utils.js
             /patches/
             /.editorconfig
             /.gitattributes
