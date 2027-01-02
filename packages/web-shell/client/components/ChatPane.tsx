@@ -604,6 +604,14 @@ export function ChatPane({
   >(undefined);
   const [goalEditOpen, setGoalEditOpen] = useState(false);
   const [goalEditError, setGoalEditError] = useState<string | null>(null);
+  // The main view floats its scroll-to-bottom button from App state; a pane
+  // keeps the same affordance locally (the viewport handle already returns a
+  // historical view to live on the same call).
+  const [canScrollToBottom, setCanScrollToBottom] = useState(false);
+  const handleCanScrollToBottomChange = useCallback(
+    (value: boolean) => setCanScrollToBottom(value),
+    [],
+  );
   const connectionRef = useRef(connection);
   connectionRef.current = connection;
   const connectionGoalComplete =
@@ -3108,6 +3116,37 @@ export function ChatPane({
                       className={styles.surface}
                       transcriptClassName={styles.body}
                       footerClassName={styles.footer}
+                      footerTrailing={
+                        canScrollToBottom ? (
+                          <div className={styles.scrollToBottomLayer}>
+                            <button
+                              type="button"
+                              className={styles.scrollToBottomButton}
+                              aria-label={t('chat.scrollToBottom')}
+                              data-testid="pane-scroll-to-bottom"
+                              onClick={() =>
+                                transcriptViewportRef.current?.scrollToBottom(
+                                  'smooth',
+                                )
+                              }
+                            >
+                              <svg
+                                className={styles.scrollToBottomIcon}
+                                viewBox="0 0 24 24"
+                                aria-hidden="true"
+                              >
+                                <path
+                                  d="M12 5v13M6.5 12.5 12 18l5.5-5.5"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                />
+                              </svg>
+                            </button>
+                          </div>
+                        ) : undefined
+                      }
                       decisionClassName={styles.approval}
                       decisionTestId="pane-approval"
                       transcriptRef={transcriptViewportRef}
@@ -3139,6 +3178,9 @@ export function ChatPane({
                         // Panes have no shell dispatch of their own; omit shell
                         // card actions rather than routing `!cmd` into a prompt.
                         sessionViewportComponent: DaemonTranscriptViewport,
+                        onCanScrollToBottomChange: readOnly
+                          ? undefined
+                          : handleCanScrollToBottomChange,
                         sourceSessionId: connection.sessionId,
                         historyBoundary: transcriptHistory.boundary,
                         catchingUp: connection.catchingUp,
