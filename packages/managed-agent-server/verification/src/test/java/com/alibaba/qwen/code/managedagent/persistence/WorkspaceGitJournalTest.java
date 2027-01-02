@@ -254,6 +254,17 @@ class WorkspaceGitJournalTest {
                 Map.of("proof", extraProof, "rejectedBefore", snapshot(HEAD), "rejectedIntended", snapshot(HEAD),
                         "actual", snapshot(HEAD)), calls::incrementAndGet));
 
+        var accepted = journal.move(journal.admit("tenant", "actor", "seventh", "commit", HASH, HASH, INTENT, NONE),
+                "running", START, NONE);
+        var acceptedThenRejected = journal.move(accepted, "running",
+                Map.of("before", snapshot(HEAD), "intended", snapshot(HEAD)), NONE);
+        var acceptedProof = new HashMap<>(proof(acceptedThenRejected));
+        acceptedProof.remove("isolationId");
+        acceptedProof.put("kind", "notDispatched");
+        reject(409, () -> journal.move(acceptedThenRejected, "failed",
+                Map.of("proof", acceptedProof, "rejectedBefore", snapshot(HEAD), "rejectedIntended", snapshot(HEAD)),
+                calls::incrementAndGet));
+
         var rejectedClone = journal.move(queuedJob("nd-rejected-clone"), "running", START, NONE);
         var rejectedCloneProof = new HashMap<>(proof(rejectedClone));
         rejectedCloneProof.remove("isolationId");

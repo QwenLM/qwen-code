@@ -273,7 +273,8 @@ public final class WorkspaceGitJournal {
         if ("notDispatched".equals(proof.get("kind"))) {
             boolean bare = changes.keySet().equals(Set.of("proof"));
             require(!success && !facts.containsKey("isolationId")
-                    && (bare || !job && changes.keySet().equals(Set.of("proof", "rejectedBefore", "rejectedIntended"))));
+                    && (bare || !job && !facts.containsKey("before")
+                            && changes.keySet().equals(Set.of("proof", "rejectedBefore", "rejectedIntended"))));
             if (!bare) {
                 snapshot(changes.get("rejectedBefore"));
                 snapshot(changes.get("rejectedIntended"));

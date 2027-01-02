@@ -147,7 +147,7 @@ final class WorkspaceGitMutationsWire {
     }
 
     static void checkActual(Map<String, Object> actual) {
-        require(actual.size() == 6 && text(actual.get("head")).matches(OID));
+        require(actual != null && actual.size() == 6 && text(actual.get("head")).matches(OID));
         for (String field : List.of("symbolicRef", "index", "files", "refs", "config")) {
             require(text(actual.get(field)).matches(HASH));
         }
@@ -155,7 +155,8 @@ final class WorkspaceGitMutationsWire {
 
     @SuppressWarnings("unchecked")
     static Map<String, Object> response(String operation, Map<String, Object> reply) {
-        require(reply.size() == 2 && operation.equals(reply.get("operation")) && reply.get("data") instanceof Map<?, ?>);
+        require(reply != null && reply.size() == 2 && operation.equals(reply.get("operation"))
+                && reply.get("data") instanceof Map<?, ?>);
         var data = (Map<String, Object>) reply.get("data");
         require(Integer.valueOf(1).equals(data.get("v")) && text(data.get("head")).matches(OID));
         switch (operation) {

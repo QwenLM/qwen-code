@@ -43,9 +43,10 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
     private static final String NEXT = "b".repeat(40);
     private static final String VERSION = "c".repeat(64);
     private static final String OTHER = "d".repeat(64);
-    // Golden digests of what the worker hashes: `git symbolic-ref --quiet HEAD` (refs/heads/<name>)
-    // and the literal "HEAD" when detached. They pin the host expression only: nothing under
-    // packages/serve asserts a symbolicRef digest yet, so the producer side is pinned by D73.
+    // Independent literal digests of what the worker hashes: `git symbolic-ref --quiet HEAD`
+    // (refs/heads/<name>) and the literal "HEAD" when detached. Do not recompute them from the
+    // guard's DigestUtils expression - that would stop a one-sided host change from turning these
+    // tests red. Nothing under packages/serve asserts the producer side yet; D73 pins it.
     private static final String TOPIC_REF = "7cbb6a07f819d611feb8dc04249b6d7f4a3b85bcd6ae598590d08f5f0f04d6d1";
     private static final String MAIN_REF = "f921bd05e68b03740c450e565e0e6173e546193170b2dd404ddb6f153e9b5bf3";
     private static final String OTHER_REF = "9ac131b6ce602f7b3a204467d09caae8cde8c2f98c3f3f88d86aad689f8fbaa3";
@@ -548,6 +549,16 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         var incompleteBefore = new HashMap<>(before);
         incompleteBefore.remove("refs");
         assertThatThrownBy(() -> wire.checkPlan(new Plan(incompleteBefore, sameCommit, "domain")))
+                .isInstanceOf(ManagedAgentException.class);
+        var staleHead = new HashMap<>(before);
+        staleHead.put("head", NEXT);
+        var staleHeadIntended = new HashMap<>(sameCommit);
+        staleHeadIntended.put("head", NEXT);
+        assertThatThrownBy(() -> wire.checkPlan(new Plan(staleHead, staleHeadIntended, "domain")))
+                .isInstanceOf(ManagedAgentException.class);
+        assertThatThrownBy(() -> wire.checkPlan(new Plan(before, null, "domain")))
+                .isInstanceOf(ManagedAgentException.class);
+        assertThatThrownBy(() -> wire.checkPlan(new Plan(before, sameCommit, "bad isolation")))
                 .isInstanceOf(ManagedAgentException.class);
         var differentCommitSameTree = new HashMap<>(sameCommit);
         differentCommitSameTree.put("head", NEXT);

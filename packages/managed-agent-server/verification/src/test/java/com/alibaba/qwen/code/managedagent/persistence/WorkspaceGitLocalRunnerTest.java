@@ -446,6 +446,21 @@ class WorkspaceGitLocalRunnerTest {
         byte[] literalNull = "null".getBytes(StandardCharsets.UTF_8);
         assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(literalNull, true, true))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        byte[] wrongVersion = JSON.writeValueAsBytes(Map.of("protocolVersion", 2, "capabilities", full));
+        assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(wrongVersion, true, true))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        byte[] topLevelArray = "[]".getBytes(StandardCharsets.UTF_8);
+        assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(topLevelArray, true, true))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        var zeroIndex = new HashMap<>(full);
+        zeroIndex.put("workspaceGitIndex", 0);
+        byte[] zeroIndexBytes = JSON.writeValueAsBytes(Map.of("protocolVersion", 1, "capabilities", zeroIndex));
+        assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(zeroIndexBytes, true, true))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        byte[] trailing = (new String(JSON.writeValueAsBytes(Map.of("protocolVersion", 1, "capabilities", full)),
+                StandardCharsets.UTF_8) + "{}").getBytes(StandardCharsets.UTF_8);
+        assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(trailing, true, true))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
     }
 
     @Test
