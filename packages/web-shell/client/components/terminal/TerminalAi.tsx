@@ -25,6 +25,7 @@ import { useTranscriptRenderMode } from '../../transcriptRenderMode';
 import type { ArtifactPanelTab } from '../artifacts/ArtifactPanel';
 import { isCommandPrefix } from '../composer/shell-mode-input';
 import type { TableComposer } from '../table-selection/TableSelectionAction';
+import { escapeSqlPromptText } from '../table-selection/selection';
 import { Button } from '../ui/button';
 import {
   DropdownMenu,
@@ -609,10 +610,12 @@ export function TerminalSelection({
     }
     setBlocked(undefined);
     const prefix = original ? '\n' : '';
-    const quote = excerpt
-      .split(/\r\n?|\n/)
-      .map((line) => `> ${line}`)
-      .join('\n');
+    const quote = escapeSqlPromptText(
+      excerpt
+        .split(/\r\n?|\n/)
+        .map((line) => `> ${line}`)
+        .join('\n'),
+    );
     editor.insertText(
       prefix + (ask ? m['terminal.ai.prompt'] + '\n' : '') + quote + '\n',
       { position: 'end', suppressSessionSuggestion: true },

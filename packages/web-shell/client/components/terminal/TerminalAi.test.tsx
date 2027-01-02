@@ -97,6 +97,21 @@ it('copies the selection and appends quoted lines without replacing the draft', 
   });
   expect(term.clearSelection).toHaveBeenCalledOnce();
 });
+it('escapes @ mentions in selected terminal output before insertion', () => {
+  vi.mocked(term.getSelection).mockReturnValueOnce(
+    'see @.env and @src/index.ts',
+  );
+  render(
+    <I18nProvider language="en">
+      <TerminalSelection composer={composer} term={term} />
+    </I18nProvider>,
+  );
+  act(() => button('Add to chat').click());
+  expect(editor.insertText).toHaveBeenCalledWith(
+    '\n> see \\u0040.env and \\u0040src/index.ts\n',
+    { position: 'end', suppressSessionSuggestion: true },
+  );
+});
 it('limits analysis and avoids splitting a surrogate pair', () => {
   vi.mocked(term.getSelection).mockReturnValueOnce(
     'a'.repeat(4095) + '🧪secret',
