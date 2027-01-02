@@ -34,7 +34,6 @@ describe('workspace-file-link transcript stub parity & wiring', () => {
       [],
     );
     expect(workspaceFileLinkStub.useWorkspaceFileLinkHandler()).toBeNull();
-    expect(workspaceFileLinkStub.renderWorkspaceFileLink()).toBeNull();
-    expect(workspaceFileLinkStub.useWorkspaceFileLinkOpener()).toBeNull();
+    expect(workspaceFileLinkStub.useWorkspaceFileLinkNode()).toBeNull();
   });
 });

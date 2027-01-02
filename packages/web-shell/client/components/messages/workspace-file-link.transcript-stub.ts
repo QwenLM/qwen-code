@@ -18,10 +18,6 @@ export function useWorkspaceFileLinkHandler(): null {
   return null;
 }
 
-export function renderWorkspaceFileLink(): null {
-  return null;
-}
-
-export function useWorkspaceFileLinkOpener(): null {
+export function useWorkspaceFileLinkNode(): null {
   return null;
 }

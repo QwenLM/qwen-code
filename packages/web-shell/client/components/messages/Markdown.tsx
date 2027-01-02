@@ -51,10 +51,7 @@ import { FootnoteSection, FootnoteSup } from './FootnoteCard';
 import { rehypeFootnoteCards } from './rehype-footnote-cards';
 import { remarkCjkAutolinkBoundary } from './remark-cjk-autolink-boundary';
 import { isSessionHref, useSessionLinkOpener } from './session-link';
-import {
-  renderWorkspaceFileLink,
-  useWorkspaceFileLinkOpener,
-} from './workspace-file-link';
+import { useWorkspaceFileLinkNode } from './workspace-file-link';
 import {
   resolveImageProxyTarget,
   useImageProxyConfig,
@@ -1023,7 +1020,12 @@ function MarkdownLink({
   const openExternalLink = useExternalLinkOpener();
   const openSessionHref = useSessionLinkOpener();
   const openPrLink = usePrLinkOpener();
-  const workspaceFileLink = useWorkspaceFileLinkOpener();
+  const workspaceFileNode = useWorkspaceFileLinkNode(
+    href,
+    styles.link,
+    children,
+    renderMode === 'interactive',
+  );
   const footnote =
     node?.properties.dataFootnoteRef !== undefined ||
     node?.properties.dataFootnoteBackref !== undefined;
@@ -1078,10 +1080,6 @@ function MarkdownLink({
       </a>
     );
   }
-  const workspaceFileNode =
-    renderMode === 'interactive' && workspaceFileLink
-      ? renderWorkspaceFileLink(href, workspaceFileLink, styles.link, children)
-      : null;
   if (workspaceFileNode) return workspaceFileNode;
   const safeHref = isSafeHref(href) ? href : undefined;
   const parsedPr =

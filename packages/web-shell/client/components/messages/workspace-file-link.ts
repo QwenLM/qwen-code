@@ -51,11 +51,11 @@ export interface UseWorkspaceFileLinkHandlerOptions {
 export const WorkspaceFileLinkOpenerContext =
   createContext<WorkspaceFileLinkHandler | null>(null);
 
-export function useWorkspaceFileLinkOpener(): WorkspaceFileLinkHandler | null {
+function useWorkspaceFileLinkOpener(): WorkspaceFileLinkHandler | null {
   return useContext(WorkspaceFileLinkOpenerContext);
 }
 
-export function renderWorkspaceFileLink(
+function renderWorkspaceFileLink(
   href: string | undefined,
   handler: WorkspaceFileLinkHandler | null,
   className: string,
@@ -83,6 +83,17 @@ export function renderWorkspaceFileLink(
     },
     children,
   );
+}
+
+export function useWorkspaceFileLinkNode(
+  href: string | undefined,
+  className: string,
+  children: ReactNode,
+  enabled: boolean,
+): ReactNode {
+  const handler = useWorkspaceFileLinkOpener();
+  if (!enabled || !handler) return null;
+  return renderWorkspaceFileLink(href, handler, className, children);
 }
 
 function safeDecodePath(value: string): string {
