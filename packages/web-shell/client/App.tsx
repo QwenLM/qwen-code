@@ -464,6 +464,7 @@ import {
   buildArtifactsHeaderEntry,
 } from './components/ChatContextHeader';
 import { canOfferOverviewStackRetarget } from './components/overview/retarget-eligibility';
+import { ChatModelLabel } from './components/ChatModelLabel';
 import {
   renderSessionPrHeaderStatus,
   useHeaderPrSession,
@@ -10693,8 +10694,9 @@ export function App({
     localStreamingStartedAtRef.current = Date.now();
   }
   previousStreamingStateRef.current = streamingState;
+  // The status row can remount during a quiet interval in an active prompt.
   const needsFallbackTurnStartedAt =
-    streamingState !== 'idle' &&
+    (streamingState !== 'idle' || sessionHasActivePrompt) &&
     !(
       connection.localPrompt &&
       connection.localPrompt.sessionId === connection.sessionId
@@ -10726,7 +10728,7 @@ export function App({
       return connection.localPrompt.startedAt;
     }
     if (connection.backgroundTurn) return connection.backgroundTurn.startedAt;
-    if (streamingState === 'idle') return undefined;
+    if (streamingState === 'idle') return fallbackTurnStartedAt;
     return fallbackTurnStartedAt ?? localStreamingStartedAtRef.current;
   }, [
     fallbackTurnStartedAt,
@@ -24385,6 +24387,8 @@ export function App({
                   sessionId: connectionRef.current.sessionId,
                   sessionContextKind: effectiveSessionContext?.kind,
                   models: connectionRef.current.models,
+                  optionsError:
+                    connectionRef.current.standaloneSession?.optionsError,
                 })
               ) {
                 pushToast('info', t('model.unavailable'));
@@ -27902,6 +27906,7 @@ export function App({
       sessionId: connection.sessionId,
       sessionContextKind: effectiveSessionContext?.kind,
       models: connection.models,
+      optionsError: effectiveStandaloneSession?.optionsError,
     });
     return filterBackendToolbarActions(
       configured,
@@ -27916,6 +27921,7 @@ export function App({
     connection.contextWindow,
     connection.models,
     connection.sessionId,
+    effectiveStandaloneSession?.optionsError,
     environmentGitReplacementEnabled,
     effectiveSessionContext?.kind,
     isChatEmptyState,
@@ -30772,6 +30778,11 @@ export function App({
                     </div>
                   ) : (
                     <ChatContextHeader
+                      model={
+                        !managedMode && mainView === 'chat' && !activePanel && connection.sessionId ? (
+                          <ChatModelLabel modelId={connection.currentModel} models={connection.models} />
+                        ) : undefined
+                      }
                       location={
                         workspaceHostsEnabled && mainView === 'chat' ? (
                           <WorkspaceLocation
