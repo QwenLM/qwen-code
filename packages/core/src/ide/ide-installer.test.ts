@@ -107,6 +107,23 @@ describe('ide-installer', () => {
         },
       );
 
+      it('silences stderr of the where.exe probe on Windows', async () => {
+        const { installer } = setup({
+          platform: 'win32',
+          execSync: () => {
+            throw new Error('Command not found');
+          },
+        });
+        await installer.install();
+
+        // Without an explicit stdio, Node re-emits the child's stderr even
+        // though the throw is caught, leaking where.exe's INFO line (#21826).
+        expect(child_process.execSync).toHaveBeenCalledWith(
+          'where.exe code.cmd',
+          { stdio: ['ignore', 'pipe', 'ignore'] },
+        );
+      });
+
       it('installs the extension using code cli', async () => {
         const { installer } = setup({
           platform: 'linux',
