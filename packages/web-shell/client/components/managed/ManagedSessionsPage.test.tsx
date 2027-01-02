@@ -7856,6 +7856,18 @@ describe('ManagedSessionsPage', () => {
           new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
         );
       });
+      const exportTrigger = [
+        ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ].find((item) =>
+        item.textContent?.includes('Export conversation record'),
+      );
+      expect(exportTrigger).toBeDefined();
+      await act(async () => {
+        exportTrigger!.focus();
+        exportTrigger!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+        );
+      });
       const exportItem = [
         ...document.querySelectorAll('[role="menuitem"]'),
       ].find((item) =>
@@ -7901,6 +7913,18 @@ describe('ManagedSessionsPage', () => {
       await act(async () => {
         triggers[1]!.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+      });
+      const exportTrigger = [
+        ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ].find((item) =>
+        item.textContent?.includes('Export conversation record'),
+      );
+      expect(exportTrigger).toBeDefined();
+      await act(async () => {
+        exportTrigger!.focus();
+        exportTrigger!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
         );
       });
       const exportItem = [

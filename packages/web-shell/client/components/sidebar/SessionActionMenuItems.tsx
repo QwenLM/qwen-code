@@ -1,4 +1,4 @@
-import { Fragment, type CSSProperties } from 'react';
+import type { CSSProperties } from 'react';
 import type { DaemonSessionGroupColor } from '@qwen-code/sdk/daemon';
 import {
   ArchiveIcon,
@@ -23,15 +23,8 @@ import {
   WrenchIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import {
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuPortal,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-} from '../ui/dropdown-menu';
+import { SidebarActionMenuItems } from '../../sidebar-core/SidebarActionMenu';
+import type { SidebarSheetAction } from '../../sidebar-core/SidebarActionSheet';
 import type {
   SessionActionSheetItem,
   SessionActionSheetItemId,
@@ -229,65 +222,47 @@ export function SessionActionMenuItems({
   subContentStyle?: CSSProperties;
 }) {
   const { t } = useI18n();
-  const renderMenuItem = (item: SessionActionSheetItem) => {
-    const reason = item.disabled
-      ? (item.disabledTitle ?? t('sidebar.actionBusy'))
+  const toMenuAction = (item: SessionActionSheetItem): SidebarSheetAction => {
+    const subActionGroups = item.subActions?.length
+      ? (() => {
+          const { primary, bind } = splitBindPrSubActions(item.subActions);
+          return [primary.map(toMenuAction), bind.map(toMenuAction)].filter(
+            (group) => group.length > 0,
+          );
+        })()
       : undefined;
-    return (
-      <DropdownMenuItem
-        key={item.key ?? item.id}
-        variant={item.destructive ? 'destructive' : 'default'}
-        className={reason ? 'items-start' : undefined}
-        disabled={item.disabled}
-        title={reason}
-        textValue={item.label}
-        onSelect={(event) => {
-          if (item.id === 'group') onGroup(event.currentTarget as HTMLElement);
-          else item.onSelect();
-        }}
-      >
-        <SessionActionContent item={item} reason={reason} />
-      </DropdownMenuItem>
-    );
+    return {
+      key: item.key,
+      id: item.id,
+      icon: (
+        <ActionIcon
+          id={item.id}
+          className={item.disabled ? 'mt-0.5' : undefined}
+        />
+      ),
+      label: item.label,
+      disabled: item.disabled,
+      disabledTitle: item.disabledTitle,
+      destructive: item.destructive,
+      opensDialog: item.opensDialog,
+      hasSubmenu: item.id === 'group',
+      subActionGroups,
+      trailingLabel: item.trailingLabel,
+      trailingIcon: item.trailingColor ? (
+        <GroupColorDot color={item.trailingColor} />
+      ) : undefined,
+      onSelect: item.onSelect,
+      onSelectAnchor: item.id === 'group' ? onGroup : undefined,
+    };
   };
-  return sessionActionGroups(actions).map((group, index) => (
-    <Fragment key={group[0].key ?? group[0].id}>
-      {index > 0 && <DropdownMenuSeparator />}
-      <DropdownMenuGroup>
-        {group.map((item) => {
-          if (item.subActions && item.subActions.length > 0 && !item.disabled) {
-            const { primary: primarySubActions, bind: bindSubActions } =
-              splitBindPrSubActions(item.subActions);
-            return (
-              <DropdownMenuSub key={item.key ?? item.id}>
-                <DropdownMenuSubTrigger textValue={item.label}>
-                  <SessionActionContent item={item} hideSubChevron />
-                </DropdownMenuSubTrigger>
-                <DropdownMenuPortal>
-                  <DropdownMenuSubContent
-                    className="min-w-56 max-w-80"
-                    style={subContentStyle}
-                  >
-                    {primarySubActions.length > 0 && (
-                      <DropdownMenuGroup>
-                        {primarySubActions.map(renderMenuItem)}
-                      </DropdownMenuGroup>
-                    )}
-                    {primarySubActions.length > 0 &&
-                      bindSubActions.length > 0 && <DropdownMenuSeparator />}
-                    {bindSubActions.length > 0 && (
-                      <DropdownMenuGroup>
-                        {bindSubActions.map(renderMenuItem)}
-                      </DropdownMenuGroup>
-                    )}
-                  </DropdownMenuSubContent>
-                </DropdownMenuPortal>
-              </DropdownMenuSub>
-            );
-          }
-          return renderMenuItem(item);
-        })}
-      </DropdownMenuGroup>
-    </Fragment>
-  ));
+  const actionGroups = sessionActionGroups(actions).map((group) =>
+    group.map(toMenuAction),
+  );
+  return (
+    <SidebarActionMenuItems
+      actionGroups={actionGroups}
+      disabledReasonFallback={t('sidebar.actionBusy')}
+      subContentStyle={subContentStyle}
+    />
+  );
 }

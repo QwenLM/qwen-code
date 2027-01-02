@@ -116,6 +116,8 @@ describe('Managed session actions sidebar trigger', () => {
     const deleteItem = Array.from(
       menu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
     ).find((item) => item.textContent === 'Delete session')!;
+    expect(deleteItem.getAttribute('data-variant')).toBe('destructive');
+    expect(deleteItem.querySelector('svg')).not.toBeNull();
     await act(async () => click(deleteItem));
     expect(onAction).toHaveBeenCalledWith(session, 'delete');
     expect(onConfirm).not.toHaveBeenCalled();
@@ -253,5 +255,206 @@ describe('Managed session actions sidebar trigger', () => {
     await act(async () => capabilitiesBtn.click());
     await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
     expect(onSurfaceDecisions).toHaveBeenCalledWith(trigger);
+  });
+
+  it('groups desktop items with icons, compact Export submenu, and failed lifecycle status notice', async () => {
+    const onExport = vi.fn();
+    const triggerRef = { current: null as HTMLButtonElement | null };
+    const closingSession: ManagedAgentSessionSummary = {
+      ...session,
+      lifecycleStatus: 'closing',
+    };
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedSessionActions
+              session={closingSession}
+              sidebar
+              triggerRef={triggerRef}
+              lifecycle
+              state={{
+                action: 'close',
+                kind: 'close',
+                status: 'failed',
+                busy: false,
+                canConfirm: true,
+                code: 'workspace_busy',
+              }}
+              onHooks={vi.fn()}
+              onBindPr={vi.fn()}
+              onExport={onExport}
+              onAction={onAction}
+              onConfirm={onConfirm}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    expect(triggerRef.current).toBe(container.querySelector('button'));
+
+    await act(async () => click(triggerRef.current!));
+    const menu = portal.querySelector<HTMLElement>('[role="menu"]')!;
+    expect(menu.className).toContain('min-w-48');
+    expect(menu.className).toContain('max-w-80');
+    expect(menu.className).not.toContain('w-72');
+    expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(2);
+
+    const topItems = [
+      ...menu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ];
+    expect(topItems.map((item) => item.textContent)).toEqual([
+      'Hooks',
+      'Bind PR',
+      'Export conversation record',
+      'Retry operation',
+    ]);
+    for (const item of topItems) {
+      expect(item.querySelector('svg')).not.toBeNull();
+    }
+
+    const alert = menu.querySelector<HTMLElement>(
+      '[data-managed-lifecycle-menu-status="failed"]',
+    )!;
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(alert.textContent).toContain('Closing this session failed.');
+    expect(alert.textContent).toContain('workspace_busy');
+
+    const exportTrigger = topItems.find(
+      (item) => item.textContent === 'Export conversation record',
+    )!;
+    await act(async () => {
+      exportTrigger.focus();
+      exportTrigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    const subMenus = portal.querySelectorAll<HTMLElement>('[role="menu"]');
+    const exportSubMenu = subMenus[subMenus.length - 1]!;
+    const subItems = [
+      ...exportSubMenu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ];
+    expect(subItems).toHaveLength(2);
+    expect(subItems[0]!.textContent).toContain('Export HTML');
+    expect(subItems[0]!.textContent).toContain('scripts and remote images');
+    expect(subItems[1]!.textContent).toContain('Export Markdown');
+
+    await act(async () => click(subItems[1]!));
+    expect(onExport).toHaveBeenCalledWith(closingSession.sessionId, 'md');
+  });
+
+  it('disables Export with inline progress reason while exporting and opens Export subpage on touch', async () => {
+    const onExport = vi.fn();
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedSessionActions
+              session={session}
+              sidebar
+              lifecycle={false}
+              exporting
+              onExport={onExport}
+              onAction={onAction}
+              onConfirm={onConfirm}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    await act(async () => click(container.querySelector('button')!));
+    const exportItem = portal.querySelector<HTMLElement>('[role="menuitem"]')!;
+    expect(exportItem.getAttribute('data-disabled')).not.toBeNull();
+    expect(
+      exportItem.querySelector('[data-web-shell-action-disabled-reason]')
+        ?.textContent,
+    ).toBe('Preparing export…');
+
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedSheetContext.Provider value={true}>
+              <ManagedSessionActions
+                session={session}
+                sidebar
+                lifecycle
+                onHooks={vi.fn()}
+                onExport={onExport}
+                onAction={onAction}
+                onConfirm={onConfirm}
+              />
+            </ManagedSheetContext.Provider>
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    await act(async () => container.querySelector('button')!.click());
+    expect(
+      portal.querySelectorAll('[role="separator"]').length,
+    ).toBeGreaterThan(0);
+    const exportBtn = [...portal.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Export conversation record',
+    )!;
+    expect(exportBtn.querySelector('svg')).not.toBeNull();
+    await act(async () => exportBtn.click());
+    const htmlBtn = [...portal.querySelectorAll('[role="menuitem"]')].find(
+      (b) => b.textContent?.includes('Export HTML'),
+    ) as HTMLButtonElement;
+    expect(htmlBtn).toBeDefined();
+
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedSheetContext.Provider value={true}>
+              <ManagedSessionActions
+                session={session}
+                sidebar
+                lifecycle
+                exporting
+                onHooks={vi.fn()}
+                onExport={onExport}
+                onAction={onAction}
+                onConfirm={onConfirm}
+              />
+            </ManagedSheetContext.Provider>
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    const disabledHtmlBtn = [
+      ...portal.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ].find((b) => b.textContent?.includes('Export HTML'))!;
+    expect(disabledHtmlBtn.disabled).toBe(true);
+    expect(
+      disabledHtmlBtn.querySelector('[data-web-shell-action-disabled-reason]')
+        ?.textContent,
+    ).toBe('Preparing export…');
+
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedSheetContext.Provider value={true}>
+              <ManagedSessionActions
+                session={session}
+                sidebar
+                lifecycle
+                onHooks={vi.fn()}
+                onExport={onExport}
+                onAction={onAction}
+                onConfirm={onConfirm}
+              />
+            </ManagedSheetContext.Provider>
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    const enabledHtmlBtn = [
+      ...portal.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ].find((b) => b.textContent?.includes('Export HTML'))!;
+    await act(async () => enabledHtmlBtn.click());
+    expect(onExport).toHaveBeenCalledWith(session.sessionId, 'html');
   });
 });

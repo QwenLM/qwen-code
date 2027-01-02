@@ -480,6 +480,28 @@ describe('sidebar-core dependency boundary', () => {
     },
   );
 
+  it.each([
+    'sidebar/SessionMenu',
+    'sidebar/SessionActionMenuItems',
+    'managed/ManagedSessionActions',
+  ])('%s imports the shared desktop action menu', (consumer) => {
+    const file = path.join(CLIENT_ROOT, 'components', `${consumer}.tsx`);
+    const imports = extractModuleSpecifiers(
+      file,
+      fs.readFileSync(file, 'utf8'),
+    );
+    expect(
+      imports.some(
+        ({ specifier }) =>
+          ts.resolveModuleName(specifier, file, COMPILER_OPTIONS, ts.sys)
+            .resolvedModule?.resolvedFileName ===
+          path
+            .join(SIDEBAR_CORE_DIR, 'SidebarActionMenu.tsx')
+            .replace(/\\/g, '/'),
+      ),
+    ).toBe(true);
+  });
+
   it('enforces zero daemon and Managed-backend imports across sidebar-core production files', () => {
     const scan = scanDirectory(SIDEBAR_CORE_DIR);
     // Independent cross-check of the walker (Node recursive readdir, no
@@ -494,6 +516,7 @@ describe('sidebar-core dependency boundary', () => {
     expect(scan.files).toEqual(independent);
 
     expect(scan.files).toContain('SessionRow.tsx');
+    expect(scan.files).toContain('SidebarActionMenu.tsx');
 
     // Real positive witness inside sidebar-core itself: the scan must have
     // read actual imports, not just found files.

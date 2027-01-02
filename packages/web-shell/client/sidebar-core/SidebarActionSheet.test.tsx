@@ -109,3 +109,58 @@ it('ignores a late subpage load after switching targets', async () => {
   fireEvent.click(choose());
   expect(await screen.findByText('Choices')).toBeTruthy();
 });
+
+it('opens an inline subpage from subActionGroups with descriptions and separators', async () => {
+  const onHtml = vi.fn();
+  const onOpenChange = vi.fn();
+  render(
+    <I18nProvider initialLanguage="en">
+      <SidebarActionSheet
+        open
+        onOpenChange={onOpenChange}
+        label="Task"
+        actions={[]}
+        actionGroups={[
+          [
+            {
+              id: 'export',
+              label: 'Export',
+              icon: null,
+              subActionGroups: [
+                [
+                  {
+                    id: 'export',
+                    label: 'Export HTML',
+                    description: 'Offline reading; scripts blocked.',
+                    icon: null,
+                    dataAttributes: { 'data-export-format': 'html' },
+                    onSelect: onHtml,
+                  },
+                ],
+                [
+                  {
+                    id: 'md',
+                    label: 'Export Markdown',
+                    icon: null,
+                    onSelect: vi.fn(),
+                  },
+                ],
+              ],
+              onSelect: vi.fn(),
+            },
+          ],
+        ]}
+      />
+    </I18nProvider>,
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'Export' }));
+  expect(screen.getByRole('dialog', { name: 'Export' })).toBeTruthy();
+  expect(screen.getByRole('separator')).toBeTruthy();
+  const htmlItem = screen.getByRole('menuitem', { name: /Export HTML/ });
+  expect(htmlItem.getAttribute('data-export-format')).toBe('html');
+  expect(htmlItem.textContent).toContain('Offline reading; scripts blocked.');
+  fireEvent.click(htmlItem);
+  expect(onHtml).toHaveBeenCalledOnce();
+  expect(onOpenChange).toHaveBeenCalledWith(false);
+});

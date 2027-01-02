@@ -1,0 +1,200 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/react';
+import {
+  DownloadIcon,
+  FileCodeIcon,
+  FileTextIcon,
+  LinkIcon,
+  Trash2Icon,
+} from 'lucide-react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+} from '../components/ui/dropdown-menu';
+import {
+  SIDEBAR_ACTION_MENU_PORTAL_STYLE,
+  SidebarActionMenuContent,
+  SidebarActionMenuItems,
+  type SidebarActionMenuGroup,
+} from './SidebarActionMenu';
+
+afterEach(cleanup);
+
+function renderMenu(
+  actionGroups: readonly SidebarActionMenuGroup[],
+  disabledReasonFallback?: string,
+) {
+  render(
+    <DropdownMenu defaultOpen>
+      <DropdownMenuTrigger>Open</DropdownMenuTrigger>
+      <SidebarActionMenuContent>
+        <SidebarActionMenuItems
+          actionGroups={actionGroups}
+          disabledReasonFallback={disabledReasonFallback}
+        />
+      </SidebarActionMenuContent>
+    </DropdownMenu>,
+  );
+}
+
+describe('SidebarActionMenu', () => {
+  it('renders grouped items with separators, icons, destructive styling, data attributes, and shared portal styling', () => {
+    const onCopy = vi.fn();
+    const onDelete = vi.fn();
+    const onAnchor = vi.fn();
+    renderMenu([
+      [
+        {
+          id: 'copy',
+          icon: <LinkIcon className="size-4 shrink-0" aria-hidden="true" />,
+          label: 'Copy link',
+          dataAttributes: { 'data-test-copy': 'true' },
+          onSelect: onCopy,
+        },
+        {
+          id: 'picker',
+          icon: <LinkIcon className="size-4 shrink-0" aria-hidden="true" />,
+          label: 'Group',
+          hasSubmenu: true,
+          trailingLabel: 'Work',
+          onSelect: vi.fn(),
+          onSelectAnchor: onAnchor,
+        },
+      ],
+      [],
+      [
+        {
+          id: 'delete',
+          icon: <Trash2Icon className="size-4 shrink-0" aria-hidden="true" />,
+          label: 'Delete',
+          destructive: true,
+          onSelect: onDelete,
+        },
+      ],
+    ]);
+
+    const menu = screen.getByRole('menu');
+    expect(menu.className).toContain('min-w-48');
+    expect(menu.className).toContain('max-w-80');
+    expect(menu.style.zIndex).toBe(SIDEBAR_ACTION_MENU_PORTAL_STYLE.zIndex);
+
+    expect(screen.getAllByRole('group')).toHaveLength(2);
+    expect(screen.getAllByRole('separator')).toHaveLength(1);
+
+    const copyItem = screen.getByRole('menuitem', { name: 'Copy link' });
+    expect(copyItem.getAttribute('data-test-copy')).toBe('true');
+    expect(copyItem.querySelector('svg')).not.toBeNull();
+
+    const deleteItem = screen.getByRole('menuitem', { name: 'Delete' });
+    expect(deleteItem.getAttribute('data-variant')).toBe('destructive');
+    expect(deleteItem.querySelector('svg')).not.toBeNull();
+
+    const pickerItem = screen.getByRole('menuitem', { name: 'Group Work' });
+    fireEvent.click(pickerItem);
+    expect(onAnchor).toHaveBeenCalledWith(pickerItem);
+  });
+
+  it('keeps disabled reasons out of accessible names and renders submenu groups with descriptions', () => {
+    const onHtml = vi.fn();
+    renderMenu(
+      [
+        [
+          {
+            id: 'export',
+            icon: (
+              <DownloadIcon className="size-4 shrink-0" aria-hidden="true" />
+            ),
+            label: 'Export',
+            subActionGroups: [
+              [
+                {
+                  id: 'html',
+                  icon: (
+                    <FileCodeIcon
+                      className="size-4 shrink-0"
+                      aria-hidden="true"
+                    />
+                  ),
+                  label: 'Export HTML',
+                  description: 'Offline reading; scripts blocked.',
+                  onSelect: onHtml,
+                },
+              ],
+              [
+                {
+                  id: 'md',
+                  icon: (
+                    <FileTextIcon
+                      className="size-4 shrink-0"
+                      aria-hidden="true"
+                    />
+                  ),
+                  label: 'Export Markdown',
+                  disabled: true,
+                  disabledTitle: 'Preparing export…',
+                  onSelect: vi.fn(),
+                },
+              ],
+            ],
+            onSelect: vi.fn(),
+          },
+        ],
+      ],
+      'Action in progress',
+    );
+
+    const trigger = screen.getByRole('menuitem', { name: 'Export' });
+    act(() => {
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: 'ArrowRight' });
+    });
+
+    const menus = screen.getAllByRole('menu');
+    const subMenu = menus[menus.length - 1];
+    expect(within(subMenu).getAllByRole('separator')).toHaveLength(1);
+    expect(subMenu.textContent).toContain('Offline reading; scripts blocked.');
+
+    const disabledSub = within(subMenu).getByRole('menuitem', {
+      name: 'Export Markdown',
+      exact: true,
+    });
+    const reason = disabledSub.querySelector(
+      '[data-web-shell-action-disabled-reason]',
+    );
+    expect(reason?.textContent).toBe('Preparing export…');
+    expect(reason?.getAttribute('aria-hidden')).toBe('true');
+
+    fireEvent.click(
+      within(subMenu).getByRole('menuitem', { name: /Export HTML/ }),
+    );
+    expect(onHtml).toHaveBeenCalledOnce();
+  });
+
+  it('renders a group header status notice even when the group has no actionable items', () => {
+    renderMenu([
+      {
+        key: 'status',
+        header: <div role="alert">Closing this session failed.</div>,
+        items: [],
+      },
+    ]);
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Closing this session failed.',
+    );
+    expect(screen.queryAllByRole('menuitem')).toHaveLength(0);
+  });
+});
