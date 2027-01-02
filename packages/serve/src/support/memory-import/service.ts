@@ -413,20 +413,13 @@ function selectImportContext(
       usage_scenarios: parsed.usageScenarios,
     });
     const words = tokenizeMemoryRecallText(
-      [
-        parsed.title,
-        ...(parsed.keywords.length > 0
-          ? parsed.keywords
-          : parsed.description
-            ? [parsed.description]
-            : []),
-      ].join(' '),
+      [parsed.title, ...parsed.keywords].join(' '),
     );
     const anchors = [parsed.title, parsed.description]
       .map((text) => text.normalize('NFKC').toLowerCase().trim())
       .filter((text) => tokenizeMemoryRecallText(text).length >= 2);
     const body = parsed.body.normalize('NFKC').toLowerCase().trim();
-    const relevant = queries.some(({ text, terms }) => {
+    const strongRelevant = queries.some(({ text, terms }) => {
       if (
         anchors.some((anchor) => text.includes(anchor)) ||
         (body.length > 0 && text.includes(body))
@@ -435,32 +428,61 @@ function selectImportContext(
       const shared = words.filter((word) => terms.has(word));
       return shared.length >= 2 && shared.length >= words.length / 2;
     });
+    const fallbackWords =
+      !strongRelevant && parsed.keywords.length === 0 && parsed.description
+        ? tokenizeMemoryRecallText([parsed.title, parsed.description].join(' '))
+        : [];
+    const softRelevant =
+      fallbackWords.length >= 2 &&
+      queries.some(({ terms }) => {
+        const shared = fallbackWords.filter((word) => terms.has(word));
+        return shared.length >= 2 && shared.length >= fallbackWords.length / 2;
+      });
     return {
       ref: item.ref,
-      content: relevant ? item.content : metadata,
-      indexOnly: !relevant,
+      fullContent: item.content,
+      metadata,
+      tier: strongRelevant ? 'strong' : softRelevant ? 'soft' : 'index',
     };
   });
-  // Relevant full documents are evidence; index-only metadata is an index.
-  // Keep the evidence first, then admit index entries while the serialized
-  // context fits. Relevant evidence that cannot fit still fails closed.
+  // Strong matches are required full evidence (fail closed above 32 KiB).
+  // Soft description-fallback matches get full content when space permits and
+  // otherwise degrade to indexOnly metadata so large native memory stores stay
+  // importable. Remaining entries are admitted as indexOnly while budget holds.
   const context: MemoryImportModelInput['existing'] = [];
   let bytes = 2;
-  for (const entry of [
-    ...index.filter((item) => !item.indexOnly),
-    ...index.filter((item) => item.indexOnly),
-  ]) {
+  const tryAdmit = (entry: {
+    ref: string;
+    content: string;
+    indexOnly: boolean;
+  }): boolean => {
     const size =
       Buffer.byteLength(JSON.stringify(entry)) + (context.length ? 1 : 0);
-    if (bytes + size > MEMORY_IMPORT_BUDGET.contextBytes) {
-      if (!entry.indexOnly)
-        throw new ImportContextError(
-          'Relevant existing evidence exceeds the 32 KiB import context budget. Select a narrower source group or consolidate existing memory before retrying. No model call was made.',
-        );
-      continue;
-    }
+    if (bytes + size > MEMORY_IMPORT_BUDGET.contextBytes) return false;
     bytes += size;
     context.push(entry);
+    return true;
+  };
+  for (const item of index.filter((entry) => entry.tier === 'strong')) {
+    if (
+      !tryAdmit({ ref: item.ref, content: item.fullContent, indexOnly: false })
+    )
+      throw new ImportContextError(
+        'Relevant existing evidence exceeds the 32 KiB import context budget. Select a narrower source group or consolidate existing memory before retrying. No model call was made.',
+      );
+  }
+  const degradedSoft: typeof index = [];
+  for (const item of index.filter((entry) => entry.tier === 'soft')) {
+    if (
+      !tryAdmit({ ref: item.ref, content: item.fullContent, indexOnly: false })
+    )
+      degradedSoft.push(item);
+  }
+  for (const item of [
+    ...degradedSoft,
+    ...index.filter((entry) => entry.tier === 'index'),
+  ]) {
+    tryAdmit({ ref: item.ref, content: item.metadata, indexOnly: true });
   }
   return context;
 }

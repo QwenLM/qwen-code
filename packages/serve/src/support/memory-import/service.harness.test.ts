@@ -181,7 +181,7 @@ describe('MemoryImportService with harness layout target', () => {
       );
       await fs.writeFile(
         path.join(userMemoryDir, 'pnpm.md'),
-        '---\nname: pnpm\ndescription: Always use pnpm\nmetadata:\n  type: user\n---\n\nPrefer pnpm in workspaces.\n',
+        '---\nname: pnpm\ndescription: JavaScript pnpm workspace tooling\nmetadata:\n  type: user\n---\n\nPrefer pnpm in workspaces.\n',
         'utf8',
       );
       await fs.writeFile(
@@ -197,7 +197,7 @@ describe('MemoryImportService with harness layout target', () => {
           {
             path: 'MEMORY.md',
             content:
-              '# Notes\nI always use pnpm.\n\n# Deploy\nStaging is frozen until 2027-02-01.',
+              '# Notes\nI always use pnpm for JavaScript tooling.\n\n# Deploy\nStaging is frozen until 2027-02-01.',
           },
         ],
       };
@@ -318,11 +318,29 @@ describe('MemoryImportService with harness layout target', () => {
         `${seededLines.join('\n')}\n`,
         'utf8',
       );
+      // Seed 26 large native memories whose short descriptions share non-contiguous
+      // words with the source (>32 KiB total): soft description matches must
+      // degrade to indexOnly instead of failing with ImportContextError.
+      const largeBody = 'Details about workspace build pipeline. '.repeat(45);
+      await Promise.all(
+        Array.from({ length: 26 }, (_, i) =>
+          fs.writeFile(
+            path.join(userMemoryDir, `native-${i}.md`),
+            `---\nname: native-${i}\ndescription: Notes pnpm tooling ${i}\nmetadata:\n  type: user\n---\n\n${largeBody}#${i}\n`,
+            'utf8',
+          ),
+        ),
+      );
 
       const source = {
         version: 1,
         source: 'codex',
-        files: [{ path: 'MEMORY.md', content: '# Notes\nI always use pnpm.' }],
+        files: [
+          {
+            path: 'MEMORY.md',
+            content: '# Notes\nI always use pnpm for tooling projects.',
+          },
+        ],
       };
       const preview = previewSource(source);
       const userSection = preview.sections.find((s) => s.selectable)!;
@@ -334,7 +352,29 @@ describe('MemoryImportService with harness layout target', () => {
         ),
       );
 
-      const svc = makeHarnessService(() => batchDocs, 'New facts');
+      let sawFullSoft = false;
+      let sawDegradedSoft = false;
+      const svc = new MemoryImportService({
+        projectRoot: projectDir,
+        target: harnessTarget(),
+        assertActive: () => {},
+        propose: vi.fn(async (input: MemoryImportModelInput) => {
+          sawFullSoft = input.existing.some(
+            (e) => e.ref.startsWith('user:native-') && e.indexOnly === false,
+          );
+          sawDegradedSoft = input.existing.some(
+            (e) => e.ref.startsWith('user:native-') && e.indexOnly === true,
+          );
+          return {
+            items: input.sources.map((s) => ({
+              id: s.id,
+              decision: 'new' as const,
+              reason: 'New facts',
+              documents: batchDocs,
+            })),
+          };
+        }),
+      });
 
       const task = await svc.submit(
         source,
@@ -343,6 +383,8 @@ describe('MemoryImportService with harness layout target', () => {
       );
       const done = await svc.idle(task.id);
       expect(done.status).toBe('completed');
+      expect(sawFullSoft).toBe(true);
+      expect(sawDegradedSoft).toBe(true);
 
       const index = await fs.readFile(
         path.join(userMemoryDir, 'MEMORY.md'),

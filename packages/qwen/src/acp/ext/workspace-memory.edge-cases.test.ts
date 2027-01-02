@@ -735,13 +735,14 @@ describe('workspace memory edge cases', () => {
       });
     });
 
-    // Exact match receives full content (not contentOmitted) and can be updated.
+    // Exact match receives full content (not contentOmitted) even when all 400
+    // user + project candidates compete for the 32 KiB prompt budget.
     const remRes = await api.remember({
       cwd: workspace,
       content: 'Update canary rollout bake window note to 45 minutes',
-      scope: 'project',
     });
     expect(rememberPrompt).toContain(exactBody);
+    expect(rememberPrompt).toContain('"id":"user/note-');
     expect(rememberPrompt).not.toContain(
       '"id":"project/canary-rollout.md","scope":"project","type":"project","name":"canary-rollout","description":"Canary rollout bake window note","contentOmitted":true',
     );
