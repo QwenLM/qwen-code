@@ -106,8 +106,8 @@ export interface SessionContentSearchResult {
   truncated?: boolean;
 }
 
-export const RUST_SESSION_SEARCH_DEFAULT_MIN_FILES = 16;
-export const RUST_SESSION_SEARCH_DEFAULT_MIN_BYTES = 1024 * 1024;
+const RUST_SESSION_SEARCH_DEFAULT_MIN_FILES = 16;
+const RUST_SESSION_SEARCH_DEFAULT_MIN_BYTES = 1024 * 1024;
 const MAX_SEARCH_LINE_BYTES = 64 * 1024 * 1024;
 const SEARCH_TIMEOUT_MS = 30_000;
 // Progress heartbeats keep the inactivity watchdog alive indefinitely on a slow
@@ -209,11 +209,11 @@ export function getRustSessionSearchMinBytes(): number {
  * in sigma. Unify ς → σ on both sides before matching; it is
  * length-preserving, so the UTF-16 index mapping below stays valid.
  */
-export function normalizeSigma(text: string): string {
+function normalizeSigma(text: string): string {
   return text.replace(/ς/g, 'σ');
 }
 
-export function normalizeSessionSearchQuery(query: string): string {
+function normalizeSessionSearchQuery(query: string): string {
   return normalizeSigma(query.trim().replace(/\s+/g, ' ').toLowerCase());
 }
 
@@ -227,10 +227,7 @@ export function normalizeSessionSearchQuery(query: string): string {
  * JS-level fold; the lone-surrogate skip is required because a per-unit /
  * whole-string fold disagree on those inputs.
  */
-export function indexOfCaseInsensitive(
-  text: string,
-  lowerQuery: string,
-): number {
+function indexOfCaseInsensitive(text: string, lowerQuery: string): number {
   if (
     !HAS_LONE_SURROGATE.test(lowerQuery) &&
     !normalizeSigma(text.toLowerCase()).includes(lowerQuery)
@@ -256,7 +253,7 @@ export function indexOfCaseInsensitive(
  * from {@link indexOfCaseInsensitive}. Window boundaries are clamped off
  * surrogate-pair splits so no lone surrogate lands at a snippet edge.
  */
-export function buildSearchSnippet(
+function buildSearchSnippet(
   collapsed: string,
   lowerQuery: string,
   matchIndex: number,
@@ -318,7 +315,7 @@ function joinTextParts(parts: unknown): string {
  * `message.parts` are treated as empty rather than throwing, matching the
  * Rust scanner.
  */
-export function extractRecordSearchText(record: ChatRecord): string {
+function extractRecordSearchText(record: ChatRecord): string {
   if (!record || typeof record !== 'object' || Array.isArray(record)) return '';
   if (record.type !== 'user' && record.type !== 'assistant') return '';
   if (record.subtype !== undefined) return '';
@@ -750,6 +747,14 @@ interface SearchSessionsWithRustOptions {
   belongsToProject: ProjectMembershipCheck;
   signal?: AbortSignal;
   binaryPath?: string;
+  /**
+   * A path already returned by `resolveSessionScanner(binaryPath)`. It is
+   * equivalent to a fresh call only while nothing else can have run in
+   * between: the search passes its gate result only when its pre-stat pass did
+   * not yield. A caller that passes a result taken before an `await` relies on
+   * the retired-set check inside the function.
+   */
+  resolvedBinaryPath?: string;
   threads?: number;
   onProgress?: (progress: SessionContentSearchProgress) => void;
   onHit?: (hit: SessionContentSearchHit) => void;
@@ -1214,9 +1219,21 @@ export async function searchSessionsWithRust(
   options: SearchSessionsWithRustOptions,
 ): Promise<SessionContentSearchResult | undefined> {
   options.signal?.throwIfAborted();
-  const binary = resolveSessionScanner(options.binaryPath);
-  if (!binary || failedSearchBinaryPaths.has(binary)) return undefined;
-  if (options.textCache && failedSearchTextBinaryPaths.has(binary)) {
+  // Reuse the caller's resolution when it passes one: one synchronous
+  // existsSync/realpathSync round trip per search instead of one at the gate and
+  // a second one here. The search passes its gate result only when no await ran
+  // in between; a caller that passes an older result still gets the retired-set
+  // check below, because a catalog or project-ID scan may have retired the
+  // helper since. No in-repo caller passes a result across an `await` today;
+  // the check is pinned by the direct call in the regression suite.
+  const { binaryPath, resolvedBinaryPath } = options;
+  const binary = resolvedBinaryPath ?? resolveSessionScanner(binaryPath);
+  if (
+    !binary ||
+    failedSearchBinaryPaths.has(binary) ||
+    isSessionScannerBinaryRetired(binary) ||
+    (options.textCache !== undefined && failedSearchTextBinaryPaths.has(binary))
+  ) {
     return undefined;
   }
 
@@ -1591,14 +1608,19 @@ export async function searchSessionContentInDir(options: {
     searchOptions.maxFiles === undefined
       ? Math.max(1, Math.max(sessionFileCount, totalCandidateCount))
       : effectiveMaxFiles;
-  const canTryRust =
+  const resolvedBinaryPath =
     nonShadowedLegacyCount > 0 &&
     !isRustSessionSearchDisabled() &&
-    !HAS_LONE_SURROGATE.test(lowerQuery) &&
-    resolveSessionScanner(binaryPath) !== undefined;
+    !HAS_LONE_SURROGATE.test(lowerQuery)
+      ? resolveSessionScanner(binaryPath)
+      : undefined;
+  const canTryRust = resolvedBinaryPath !== undefined;
 
   let preStattedFiles: Array<{ name: string; mtime: number }> | undefined;
   let shouldTryRust = false;
+  // Set when the pre-stat pass handed control back to the event loop between
+  // the gate's resolution and the Rust attempt.
+  let preStatYielded = false;
 
   if (canTryRust) {
     const minFiles = getRustSessionSearchMinFiles();
@@ -1627,6 +1649,7 @@ export async function searchSessionContentInDir(options: {
           signal.throwIfAborted();
           await new Promise<void>((resolve) => setImmediate(resolve));
           signal.throwIfAborted();
+          preStatYielded = true;
         }
       }
       if (totalBytes >= minBytes) {
@@ -1638,6 +1661,8 @@ export async function searchSessionContentInDir(options: {
   }
 
   if (shouldTryRust) {
+    const lookupTextCache =
+      runtimeBaseDir !== undefined && !isSessionSearchTextCacheDisabled();
     const hasHarnessCandidates = harnessCandidates.length > 0;
     const rustHitFileNames = hasHarnessCandidates
       ? new Map<string, string>()
@@ -1801,13 +1826,15 @@ export async function searchSessionContentInDir(options: {
             Number.MAX_SAFE_INTEGER,
             cachedMaxFiles + shadowedLegacyLowerNames.size,
           );
-    const textCacheDir =
-      runtimeBaseDir !== undefined && !isSessionSearchTextCacheDisabled()
-        ? await resolveSessionSearchTextCacheDir(runtimeBaseDir, chatsDir, {
-            allowWrite: allowSidecarWrite !== false,
-            ...(signal ? { signal } : {}),
-          })
-        : undefined;
+    // With #19908 the request awaits a cache-directory lookup before the
+    // cached Rust call, so that branch has no gate result to reuse and
+    // searchSessionsWithRust resolves the helper itself.
+    const textCacheDir = lookupTextCache
+      ? await resolveSessionSearchTextCacheDir(runtimeBaseDir, chatsDir, {
+          allowWrite: allowSidecarWrite !== false,
+          ...(signal ? { signal } : {}),
+        })
+      : undefined;
     if (textCacheDir !== undefined) {
       const cachedHits = await searchSessionsWithRust({
         ...nativeOptions,
@@ -1842,6 +1869,7 @@ export async function searchSessionContentInDir(options: {
         const rustHits = await searchSessionsWithRust({
           ...nativeOptions,
           maxFiles: rustRawMaxFiles,
+          resolvedBinaryPath: resolvedBinary,
         });
         if (rustHits !== undefined) {
           return await withMergedHarnessAndTruncation(rustHits);
@@ -1852,6 +1880,10 @@ export async function searchSessionContentInDir(options: {
       const rustHits = await searchSessionsWithRust({
         ...nativeOptions,
         maxFiles: rustRawMaxFiles,
+        // Reuse only if neither the pre-stat pass nor the cache lookup yielded.
+        // Either await can let the configured helper or scanner state change.
+        resolvedBinaryPath:
+          preStatYielded || lookupTextCache ? undefined : resolvedBinaryPath,
       });
       if (rustHits !== undefined) {
         return await withMergedHarnessAndTruncation(rustHits);
