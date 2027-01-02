@@ -14,7 +14,7 @@ import {
   getRepetitiveToolCallsErrorInfo,
   type RepetitiveToolCallsErrorInfo,
 } from '../utils/errorParsing.js';
-import type { ChatCompressionInfo } from './turn.js';
+import { CompressionStatus, type ChatCompressionInfo } from './turn.js';
 
 export const REPETITIVE_TOOL_CALLS_CONTINUATION_PROMPT =
   'Continue from the summarized context above using the latest completed tool results without repeating completed tool calls.';
@@ -190,6 +190,134 @@ export function prepareUserContentAfterDeferredRepetitiveCompaction(
         ? nonToolParts
         : [{ text: REPETITIVE_TOOL_CALLS_CONTINUATION_PROMPT }],
   });
+}
+
+export function isLoopRecoveryTriggerReason(
+  triggerReason: ChatCompressionInfo['triggerReason'],
+): boolean {
+  return (
+    triggerReason === 'stalled_tool_calls' ||
+    triggerReason === 'repetitive_tool_calls'
+  );
+}
+
+export function buildPreSendLoopCompactionOptions(
+  stallInstructions: string | undefined,
+  deferredRepetitiveCompaction: boolean,
+): { stalledTools: boolean; customInstructions: string | undefined } {
+  return {
+    stalledTools:
+      stallInstructions !== undefined || deferredRepetitiveCompaction,
+    customInstructions:
+      stallInstructions ??
+      (deferredRepetitiveCompaction
+        ? REPETITIVE_TOOL_CALLS_SUMMARY_INSTRUCTIONS
+        : undefined),
+  };
+}
+
+export class RepetitiveRecoveryState {
+  /** Recovery latch. `setHistory` does not clear it; see the #20673 design. */
+  private blocked = false;
+  /** One-shot deferred compaction armed when a mid-stream narration rejection skips in-place retry (#23738). */
+  private pendingCompaction = false;
+
+  reset(): void {
+    this.blocked = false;
+    this.pendingCompaction = false;
+  }
+
+  onSuccess(exactRoute: unknown): void {
+    this.blocked = false;
+    if (!exactRoute) {
+      this.pendingCompaction = false;
+    }
+  }
+
+  isBlocked(triggerReason?: ChatCompressionInfo['triggerReason']): boolean {
+    return this.blocked || isLoopRecoveryTriggerReason(triggerReason);
+  }
+
+  consumeDeferred(eligible: boolean): boolean {
+    if (!eligible || !this.pendingCompaction) {
+      return false;
+    }
+    this.pendingCompaction = false;
+    return true;
+  }
+
+  applyDeferredResult(
+    compressionInfo: ChatCompressionInfo,
+    userContent: Content,
+  ): Content {
+    if (compressionInfo.compressionStatus === CompressionStatus.COMPRESSED) {
+      compressionInfo.triggerReason = 'repetitive_tool_calls';
+      return prepareUserContentAfterDeferredRepetitiveCompaction(userContent);
+    }
+    this.blocked = true;
+    return userContent;
+  }
+
+  rollbackInflatedDeferred(
+    canRollback: boolean,
+    compressionInfo: ChatCompressionInfo,
+    localPromptTokensAfterCompression: number,
+    hard: number,
+    restoreState: () => void,
+  ): ChatCompressionInfo | undefined {
+    if (
+      !canRollback ||
+      compressionInfo.compressionStatus !== CompressionStatus.COMPRESSED ||
+      localPromptTokensAfterCompression < hard
+    ) {
+      return undefined;
+    }
+    restoreState();
+    this.blocked = true;
+    return {
+      ...compressionInfo,
+      newTokenCount: localPromptTokensAfterCompression,
+      newTokenCountIsEstimated: true,
+      compressionStatus:
+        CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT,
+    };
+  }
+
+  handleRejection(params: {
+    repetitiveToolCalls: RepetitiveToolCallsErrorInfo;
+    error: unknown;
+    reactiveInfo: ChatCompressionInfo | undefined;
+    canAttemptReactive: boolean;
+    safeRepetitiveRetry: boolean;
+    streamYieldedFunctionCall: boolean;
+    triggerReason: ChatCompressionInfo['triggerReason'];
+    reactiveCompressionAttempted: boolean;
+  }): Error {
+    const alreadyCompactedForLoop = isLoopRecoveryTriggerReason(
+      params.triggerReason,
+    );
+    const deferCompaction = canArmDeferredRepetitiveCompaction({
+      exactRoute: undefined,
+      isRepetitiveToolCalls: params.repetitiveToolCalls.isRepetitiveToolCalls,
+      safeRepetitiveRetry: params.safeRepetitiveRetry,
+      streamYieldedFunctionCall: params.streamYieldedFunctionCall,
+      recoveryBlocked: this.blocked || alreadyCompactedForLoop,
+      reactiveCompressionAttempted: params.reactiveCompressionAttempted,
+    });
+    if (deferCompaction) {
+      this.pendingCompaction = true;
+    } else if (params.safeRepetitiveRetry || alreadyCompactedForLoop) {
+      this.blocked = true;
+    }
+    return createRepetitiveRecoveryError(
+      params.repetitiveToolCalls,
+      params.error,
+      params.reactiveInfo,
+      params.canAttemptReactive,
+      params.safeRepetitiveRetry,
+      deferCompaction,
+    );
+  }
 }
 
 export function canArmDeferredRepetitiveCompaction(params: {
