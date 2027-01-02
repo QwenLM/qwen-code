@@ -658,6 +658,30 @@ describe('TerminalPanel', () => {
     }
   });
 
+  it('uses 44px touch targets for the reconnecting retry action', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(hover: none) and (pointer: coarse)',
+    }));
+    const ws = await render();
+    act(() => ws.open());
+    act(() => {
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      );
+      ws.message(new ArrayBuffer(0));
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+      ws.closeWith(1006);
+    });
+    expect(
+      container
+        .querySelector('[data-terminal-status]')
+        ?.getAttribute('data-terminal-status'),
+    ).toBe('reconnecting');
+    const retry = container.querySelector<HTMLButtonElement>('button')!;
+    expect(retry.classList.contains('h-[44px]')).toBe(true);
+    expect(retry.classList.contains('min-w-[44px]')).toBe(true);
+  });
+
   it('uses 44px touch targets for the restart action', async () => {
     vi.stubGlobal('matchMedia', (query: string) => ({
       matches: query === '(hover: none) and (pointer: coarse)',
@@ -1272,7 +1296,10 @@ describe('TerminalPanel', () => {
     expect(status()).toBe('connected');
     act(() => ws.closeWith(1006));
     expect(status()).toBe('reconnecting');
-    act(() => container.querySelector('button')!.click());
+    const retry = container.querySelector<HTMLButtonElement>('button')!;
+    expect(retry.classList.contains('h-[44px]')).toBe(false);
+    expect(retry.classList.contains('min-w-[44px]')).toBe(false);
+    act(() => retry.click());
     const next = FakeWebSocket.instances[1]!;
     expect(next.url).toBe(ws.url);
     act(() => {

@@ -327,25 +327,63 @@ it('closes search from its X without discarding a visible preview', () => {
   expect(host.querySelector('input')).toBeNull();
 });
 
-it('keeps preview Cancel focused when the desktop search shortcut reopens search', () => {
+it('keeps desktop search focused when the shortcut reopens search with a staged preview', () => {
   const paste = new Event('paste', { bubbles: true, cancelable: true });
   Object.defineProperty(paste, 'clipboardData', {
     value: { getData: () => 'a\nb' },
   });
   act(() => term.element.dispatchEvent(paste));
-  const cancel = host.querySelector<HTMLButtonElement>(
-    '[role="group"] button',
-  )!;
   click('search');
-  expect(host.querySelector('input')).not.toBeNull();
-  expect(document.activeElement).toBe(cancel);
+  const input = host.querySelector('input')!;
+  expect(document.activeElement).toBe(input);
   const selectSpy = vi.spyOn(HTMLInputElement.prototype, 'select');
   try {
     expect(key('f', false, false, { metaKey: true, code: 'KeyF' })).toBe(true);
-    expect(selectSpy).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(cancel);
+    expect(selectSpy).toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+    expect(host.querySelector('pre')?.textContent).toBe('a\nb');
   } finally {
     selectSpy.mockRestore();
+  }
+});
+
+it('keeps desktop paste available during a composition event', async () => {
+  const read = Promise.withResolvers<string>();
+  const readText = vi.fn(() => read.promise);
+  vi.stubGlobal('navigator', {
+    clipboard: { readText, writeText: vi.fn() },
+  });
+  act(() => {
+    term.element.dispatchEvent(new CompositionEvent('compositionstart'));
+  });
+  expect(
+    host.querySelector<HTMLButtonElement>(
+      '[aria-label="terminal.surface.paste"]',
+    )!.disabled,
+  ).toBe(false);
+  click('paste');
+  await act(async () => read.resolve('hello'));
+  expect(term.paste).toHaveBeenCalledWith('hello');
+  const paste = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, 'clipboardData', {
+    value: { getData: () => 'line1\nline2' },
+  });
+  act(() => term.element.dispatchEvent(paste));
+  expect(host.querySelector('pre')?.textContent).toBe('line1\nline2');
+});
+
+it('prevents mousedown from moving focus off touch keys and the Ctrl toggle', () => {
+  touch();
+  for (const label of ['Esc', 'Ctrl']) {
+    const button = host.querySelector<HTMLButtonElement>(
+      `button[aria-label="${label}"]`,
+    )!;
+    const event = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => button.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
   }
 });
 

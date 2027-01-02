@@ -14,12 +14,10 @@ import {
 
 test.use({ viewport: { width: 375, height: 812 } });
 
-async function expectKeyTargets(keys: Locator, count: number) {
-  await expect(keys).toHaveCount(count);
-  const invalid = await keys.evaluateAll((buttons) => {
-    const panel = buttons[0]!
-      .closest('[data-web-terminal]')!
-      .getBoundingClientRect();
+async function invalidKeyTargets(keys: Locator, checkVertical: boolean) {
+  return keys.evaluateAll((buttons, vertical) => {
+    const toolbar = buttons[0]!.closest('.overflow-auto')!;
+    const box = toolbar.getBoundingClientRect();
     const bounds = buttons.map((button) => button.getBoundingClientRect());
     return buttons
       .filter((_, index) => {
@@ -27,8 +25,9 @@ async function expectKeyTargets(keys: Locator, count: number) {
         return (
           key.width < 44 ||
           key.height < 44 ||
-          key.left < panel.left ||
-          key.right > panel.right ||
+          key.left < box.left ||
+          key.right > box.right ||
+          (vertical && (key.top < box.top || key.bottom > box.bottom)) ||
           bounds
             .slice(index + 1)
             .some(
@@ -41,8 +40,32 @@ async function expectKeyTargets(keys: Locator, count: number) {
         );
       })
       .map((button) => button.getAttribute('aria-label'));
+  }, checkVertical);
+}
+
+async function expectKeyTargets(keys: Locator, count: number) {
+  await expect(keys).toHaveCount(count);
+  expect(await invalidKeyTargets(keys, true)).toEqual([]);
+}
+
+async function expectKeyReachable(button: Locator) {
+  await button.scrollIntoViewIfNeeded();
+  const state = await button.evaluate((element) => {
+    const toolbar = element.closest('.overflow-auto')!;
+    const box = toolbar.getBoundingClientRect();
+    const rect = element.getBoundingClientRect();
+    return {
+      label: element.getAttribute('aria-label'),
+      inside:
+        rect.width >= 44 &&
+        rect.height >= 44 &&
+        rect.left >= box.left &&
+        rect.right <= box.right &&
+        rect.top >= box.top &&
+        rect.bottom <= box.bottom,
+    };
   });
-  expect(invalid).toEqual([]);
+  expect(state.inside, state.label ?? undefined).toBe(true);
 }
 
 test('fits terminal touch keys and keeps Ctrl keyboard focus @smoke', async ({
@@ -103,6 +126,29 @@ test('fits terminal touch keys and keeps Ctrl keyboard focus @smoke', async ({
   await page.setViewportSize({ width: 390, height: 844 });
   await expectKeyTargets(letters, 26);
 
+  await page.setViewportSize({ width: 375, height: 500 });
+  const toolbar = panel.locator('.overflow-auto').first();
+  const scroll = await toolbar.evaluate((element) => ({
+    clientHeight: element.clientHeight,
+    scrollHeight: element.scrollHeight,
+    clientWidth: element.clientWidth,
+    scrollWidth: element.scrollWidth,
+    touchAction: getComputedStyle(element).touchAction,
+    noDrag: element.closest('[data-vaul-no-drag]') !== null,
+  }));
+  expect(scroll.touchAction).toBe('pan-y');
+  expect(scroll.noDrag).toBe(true);
+  expect(scroll.scrollWidth).toBeLessThanOrEqual(scroll.clientWidth);
+  expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
+  expect(await invalidKeyTargets(letters, false)).toEqual([]);
+  await expectKeyReachable(
+    panel.getByRole('button', { name: 'Ctrl+Z', exact: true }),
+  );
+  await expectKeyReachable(
+    panel.getByRole('button', { name: 'Ctrl+A', exact: true }),
+  );
+
+  await ctrl.scrollIntoViewIfNeeded();
   await ctrl.focus();
   await page.keyboard.press('Space');
   await expect(ctrl).toBeFocused();
