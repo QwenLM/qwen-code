@@ -96,9 +96,11 @@ it('ignores a late subpage load after switching targets', async () => {
   );
   const { rerender } = render(sheet('first'));
   const choose = () => screen.getByRole('button', { name: 'Choose' });
+  expect(choose().querySelector('svg')).not.toBeNull();
   fireEvent.click(choose());
   expect(onLoad).toHaveBeenCalledTimes(1);
   expect(choose()).toHaveProperty('disabled', true);
+  expect(choose().querySelector('svg')).toBeNull();
   rerender(sheet('second'));
   await act(async () => {
     finish(true);
@@ -108,4 +110,151 @@ it('ignores a late subpage load after switching targets', async () => {
   expect(choose()).toHaveProperty('disabled', false);
   fireEvent.click(choose());
   expect(await screen.findByText('Choices')).toBeTruthy();
+});
+
+it('opens an inline subpage from subActionGroups with descriptions and separators', async () => {
+  const onHtml = vi.fn();
+  const onOpenChange = vi.fn();
+  render(
+    <I18nProvider initialLanguage="en">
+      <SidebarActionSheet
+        open
+        onOpenChange={onOpenChange}
+        label="Task"
+        details={<div data-test-detail>Export in progress</div>}
+        actions={[]}
+        actionGroups={[
+          [
+            {
+              id: 'export',
+              label: 'Export',
+              icon: null,
+              subActionGroups: [
+                [
+                  {
+                    id: 'export',
+                    label: 'Export HTML',
+                    description: 'Offline reading; scripts blocked.',
+                    icon: null,
+                    dataAttributes: { 'data-export-format': 'html' },
+                    onSelect: onHtml,
+                  },
+                ],
+                [
+                  {
+                    id: 'md',
+                    label: 'Export Markdown',
+                    icon: null,
+                    onSelect: vi.fn(),
+                  },
+                ],
+              ],
+              onSelect: vi.fn(),
+            },
+          ],
+        ]}
+      />
+    </I18nProvider>,
+  );
+
+  expect(screen.getByText('Export in progress')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Export' }));
+  expect(screen.getByRole('dialog', { name: 'Export' })).toBeTruthy();
+  // The sheet-level status notice stays visible while a subpage is open.
+  expect(screen.getAllByText('Export in progress').length).toBeGreaterThan(0);
+  expect(screen.getByRole('separator')).toBeTruthy();
+  const htmlItem = screen.getByRole('menuitem', { name: 'Export HTML' });
+  expect(htmlItem.getAttribute('data-export-format')).toBe('html');
+  const describedBy = htmlItem.getAttribute('aria-describedby');
+  expect(describedBy).toBeTruthy();
+  const descriptionEl = document.getElementById(describedBy!);
+  expect(descriptionEl?.textContent).toBe('Offline reading; scripts blocked.');
+  expect(descriptionEl?.getAttribute('aria-hidden')).toBeNull();
+  fireEvent.click(htmlItem);
+  expect(onHtml).toHaveBeenCalledOnce();
+  expect(onOpenChange).toHaveBeenCalledWith(false);
+});
+
+it('returns focus to the owning action after leaving a custom subpage', async () => {
+  render(
+    <I18nProvider initialLanguage="en">
+      <SidebarActionSheet
+        open
+        onOpenChange={vi.fn()}
+        label="Task"
+        actions={[]}
+        subpages={{
+          group: {
+            title: 'Group',
+            render: () => <div>group body</div>,
+          },
+        }}
+        actionGroups={[
+          [
+            { id: 'copy', label: 'Copy link', icon: null, onSelect: vi.fn() },
+            {
+              id: 'group',
+              label: 'Group',
+              icon: null,
+              opensSubpage: true,
+              subpageId: 'group',
+              onSelect: vi.fn(),
+            },
+          ],
+        ]}
+      />
+    </I18nProvider>,
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'Group' }));
+  fireEvent.click(screen.getByRole('button', { name: /back/i }));
+  await new Promise<void>((resolve) =>
+    window.requestAnimationFrame(() => resolve()),
+  );
+  expect(document.activeElement).toBe(
+    document.querySelector('[data-web-shell-action-id="group"]'),
+  );
+});
+
+it('returns focus to the owning action when leaving an inline subpage', async () => {
+  render(
+    <I18nProvider initialLanguage="en">
+      <SidebarActionSheet
+        open
+        onOpenChange={vi.fn()}
+        label="Task"
+        actions={[]}
+        actionGroups={[
+          [
+            {
+              id: 'export',
+              label: 'Export',
+              icon: null,
+              subActionGroups: [
+                [
+                  {
+                    id: 'html',
+                    label: 'Export HTML',
+                    icon: null,
+                    onSelect: vi.fn(),
+                  },
+                ],
+              ],
+              onSelect: vi.fn(),
+            },
+          ],
+        ]}
+      />
+    </I18nProvider>,
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'Export' }));
+  const back = screen.getByRole('button', { name: /back/i });
+  fireEvent.click(back);
+  await new Promise<void>((resolve) =>
+    window.requestAnimationFrame(() => resolve()),
+  );
+  expect(document.activeElement).toBe(
+    document.querySelector('[data-web-shell-action-id="export"]'),
+  );
 });

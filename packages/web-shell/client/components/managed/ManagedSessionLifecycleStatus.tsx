@@ -78,7 +78,10 @@ export function managedSessionStateLabel(
   );
 }
 
-function lifecycleBannerTitle(state: ManagedLifecycleState, t: Translate) {
+export function lifecycleBannerTitle(
+  state: ManagedLifecycleState,
+  t: Translate,
+) {
   const kind =
     state.kind ?? (state.action === 'close_archive' ? 'close' : state.action);
   if (state.status === 'failed') {

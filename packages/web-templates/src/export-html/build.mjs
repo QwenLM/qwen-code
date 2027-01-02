@@ -1055,7 +1055,9 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // (EN/ZH-CN/ZH-TW plus the mapping) to the transcript-inlined catalogs:
 // 2,205,817 injected JS bytes on this tree against 2,203,617 above (+2,200),
 // with the forbidden-input guard passing and third-party inputs unchanged.
-// Keep the 713 / 1,713 byte margins.
+// The Build unit-test tree lane measures the same 2,205,817 (a local macOS
+// Node 22.23.2 build measures 2,205,108), so the lane sits 1,713 below this
+// ceiling. Keep the 713 / 1,713 byte margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_205_817;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes

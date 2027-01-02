@@ -1,8 +1,11 @@
 import {
   ActivityIcon,
+  AlertCircleIcon,
   ArchiveIcon,
   ArchiveRestoreIcon,
+  ClockIcon,
   DownloadIcon,
+  FileCodeIcon,
   FileTextIcon,
   GitBranchIcon,
   GitPullRequestIcon,
@@ -18,12 +21,19 @@ import {
   XCircleIcon,
 } from 'lucide-react';
 import {
+  forwardRef,
   useCallback,
   useContext,
   useRef,
   useState,
+  type ButtonHTMLAttributes,
   type MutableRefObject,
 } from 'react';
+import {
+  SidebarActionMenuContent,
+  SidebarActionMenuItems,
+  type SidebarActionMenuGroupObject,
+} from '../../sidebar-core/SidebarActionMenu';
 import {
   SidebarActionSheet,
   type SidebarSheetAction,
@@ -46,14 +56,11 @@ import { SessionMenuTrigger } from '../../sidebar-core/SessionActions';
 import { PrConsoleOpenerContext } from '../SessionPrBadge';
 import { SessionDetailsContent } from '../sidebar/SessionDetailsTooltip';
 import { Button } from '../ui/button';
+import { DropdownMenu, DropdownMenuTrigger } from '../ui/dropdown-menu';
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '../ui/dropdown-menu';
+  focusFirstShadowMenuItem,
+  handleShadowMenuKeyDown,
+} from '../ui/shadow-menu';
 import { DialogShell } from '../dialogs/DialogShell';
 import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
 import {
@@ -61,6 +68,10 @@ import {
   type ManagedAgentSessionSummary,
   type ManagedLifecycleAction,
 } from './managed-agent-provider';
+import {
+  lifecycleBannerTitle,
+  lifecycleCodeText,
+} from './ManagedSessionLifecycleStatus';
 import {
   buildManagedSessionDetailsModel,
   formatManagedSessionFolder,
@@ -83,6 +94,87 @@ function ManagedLifecycleIcon({ action }: { action: ManagedLifecycleAction }) {
       return <Trash2Icon className="size-4 shrink-0" aria-hidden="true" />;
   }
 }
+
+function ManagedLifecycleMenuStatus({
+  state,
+}: {
+  state: ManagedLifecycleState;
+}) {
+  const { t } = useI18n();
+  const isFailed = state.status === 'failed';
+  const title = lifecycleBannerTitle(state, t);
+  const details: string[] = [];
+  if (
+    state.status === 'recovery_blocked' &&
+    (state.kind === 'close' || state.kind === 'delete')
+  ) {
+    details.push(t('managed.lifecycle.recovery_blocked'));
+  }
+  if (
+    state.action === 'close_archive' &&
+    state.kind === 'archive' &&
+    ['failed', 'unconfirmed'].includes(state.status)
+  ) {
+    details.push(t('managed.lifecycle.archiveIncomplete'));
+  }
+  if (state.code) {
+    details.push(lifecycleCodeText(state.code, t));
+  }
+  return (
+    <div
+      role={isFailed ? 'alert' : 'status'}
+      data-managed-lifecycle-menu-status={state.status}
+      className={`mx-0.5 flex items-start gap-2 rounded-md px-2 py-1.5 text-xs leading-snug text-foreground ${
+        isFailed ? 'bg-destructive/10' : 'bg-muted/60'
+      }`}
+    >
+      {isFailed ? (
+        <AlertCircleIcon
+          className="mt-0.5 size-3.5 shrink-0 text-destructive"
+          aria-hidden="true"
+        />
+      ) : (
+        <ClockIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+      )}
+      <span className="min-w-0 flex-1 whitespace-normal break-words">
+        <span className="block font-medium">{title}</span>
+        {details.length > 0 && (
+          <span className="mt-0.5 block">{details.join(' ')}</span>
+        )}
+      </span>
+    </div>
+  );
+}
+
+const ManagedActionsTrigger = forwardRef<
+  HTMLButtonElement,
+  Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & {
+    sidebar: boolean;
+    triggerClassName?: string;
+  }
+>(function ManagedActionsTrigger({ sidebar, triggerClassName, ...props }, ref) {
+  if (sidebar) {
+    return <SessionMenuTrigger ref={ref} {...props} />;
+  }
+  if (triggerClassName) {
+    return (
+      <button
+        ref={ref}
+        type="button"
+        {...props}
+        className={triggerClassName}
+        data-managed-header-actions-trigger=""
+      >
+        <MoreHorizontalIcon aria-hidden="true" />
+      </button>
+    );
+  }
+  return (
+    <Button ref={ref} type="button" size="icon-sm" variant="ghost" {...props}>
+      <MoreHorizontalIcon aria-hidden="true" />
+    </Button>
+  );
+});
 
 export function managedSessionActions(
   session: ManagedAgentSessionSummary,
@@ -113,6 +205,7 @@ export function managedSessionActions(
 export function ManagedSessionActions({
   session,
   sidebar = false,
+  preferActionSheet = false,
   triggerClassName,
   triggerRef: externalTriggerRef,
   lifecycle,
@@ -140,6 +233,7 @@ export function ManagedSessionActions({
 }: {
   session: ManagedAgentSessionSummary;
   sidebar?: boolean;
+  preferActionSheet?: boolean;
   triggerClassName?: string;
   triggerRef?: MutableRefObject<HTMLButtonElement | null>;
   lifecycle: boolean;
@@ -179,7 +273,7 @@ export function ManagedSessionActions({
   const menuHandoff = useManagedGitMenu();
   const { t } = useI18n();
   const actions = lifecycle ? managedSessionActions(session) : [];
-  const sheet = useContext(ManagedSheetContext);
+  const sheet = useContext(ManagedSheetContext) || preferActionSheet;
   const gateway = useContext(ManagedGatewayContext);
   const standalone = useContext(StandaloneContext);
   const basePath = useWebShellNavigation()?.basePath;
@@ -215,18 +309,6 @@ export function ManagedSessionActions({
       copySessionLink,
   );
   if (!hasSessionItems && !onSurfaceDecisions) return null;
-  const hasDialogHandoff = Boolean(
-    onRename ||
-      onDiagnostics ||
-      onHooks ||
-      onGit ||
-      onBindPr ||
-      onDetails ||
-      onSurfaceDecisions ||
-      actions.some((action) =>
-        ['close', 'close_archive', 'delete'].includes(action),
-      ),
-  );
   const disabled = Boolean(state?.canConfirm || state?.busy);
   const confirm =
     state?.canConfirm &&
@@ -239,121 +321,232 @@ export function ManagedSessionActions({
             : 'managed.lifecycle.confirm',
         )
       : undefined;
+  const runWithHandoff = (run: () => void, opensDialog: boolean) => () => {
+    if (!sheet && opensDialog) menuHandoff.beginHandoff();
+    run();
+  };
+
+  const shareItems: SidebarSheetAction[] = [];
+  if (copySessionLink) {
+    shareItems.push({
+      id: 'copyLink',
+      icon: <LinkIcon className="size-4 shrink-0" aria-hidden="true" />,
+      label: t('sidebar.copySessionLink'),
+      onSelect: () => copySessionLink(),
+    });
+  }
+
+  const sessionItems: SidebarSheetAction[] = [];
+  if (onRename) {
+    sessionItems.push({
+      id: 'rename',
+      icon: <PencilIcon className="size-4 shrink-0" aria-hidden="true" />,
+      label: t('sidebar.rename'),
+      disabled,
+      opensDialog: true,
+      onSelect: runWithHandoff(onRename, true),
+    });
+  }
+  if (onDiagnostics && diagnosticsLabel) {
+    sessionItems.push({
+      id: 'diagnostics',
+      icon: <ActivityIcon className="size-4 shrink-0" aria-hidden="true" />,
+      label: diagnosticsLabel,
+      opensDialog: true,
+      onSelect: runWithHandoff(
+        () => onDiagnostics(internalTriggerRef.current),
+        true,
+      ),
+    });
+  }
+  if (onBtw) {
+    sessionItems.push({
+      id: 'btw',
+      icon: (
+        <MessageSquareIcon className="size-4 shrink-0" aria-hidden="true" />
+      ),
+      label: 'BTW',
+      onSelect: onBtw,
+    });
+  }
+  if (onRecap && recapLabel) {
+    sessionItems.push({
+      id: 'recap',
+      icon: <FileTextIcon className="size-4 shrink-0" aria-hidden="true" />,
+      label: recapLabel,
+      onSelect: onRecap,
+    });
+  }
+
+  const workspaceItems: SidebarSheetAction[] = [];
+  if (onHooks) {
+    workspaceItems.push({
+      id: 'hooks',
+      icon: <WebhookIcon className="size-4 shrink-0" aria-hidden="true" />,
+      label: t('workspaceHooks.title'),
+      opensDialog: true,
+      onSelect: runWithHandoff(onHooks, true),
+    });
+  }
+  if (onGit) {
+    workspaceItems.push({
+      id: 'git',
+      icon: <GitBranchIcon className="size-4 shrink-0" aria-hidden="true" />,
+      label: t('branchPicker.label'),
+      opensDialog: true,
+      onSelect: runWithHandoff(() => onGit(internalTriggerRef.current), true),
+    });
+  }
+  if (onBindPr) {
+    workspaceItems.push({
+      id: 'bind-pr',
+      icon: (
+        <GitPullRequestIcon className="size-4 shrink-0" aria-hidden="true" />
+      ),
+      label: t('sessionsOverview.bindPr'),
+      opensDialog: true,
+      onSelect: runWithHandoff(
+        () => onBindPr(internalTriggerRef.current),
+        true,
+      ),
+    });
+  }
+  if (onRefreshPrs) {
+    workspaceItems.push({
+      id: 'refresh-prs',
+      icon: <RotateCwIcon className="size-4 shrink-0" aria-hidden="true" />,
+      label: t('githubPrs.refresh'),
+      onSelect: () => {
+        void onRefreshPrs();
+      },
+    });
+  }
+
+  const detailsItems: SidebarSheetAction[] = [];
+  if (onDetails) {
+    detailsItems.push({
+      id: 'details',
+      icon: <InfoIcon className="size-4 shrink-0" aria-hidden="true" />,
+      label: t('sidebar.sessionDetails'),
+      opensDialog: true,
+      onSelect: runWithHandoff(
+        () => onDetails(internalTriggerRef.current),
+        true,
+      ),
+    });
+  }
+
+  const exportItems: SidebarSheetAction[] = [];
+  if (onExport) {
+    exportItems.push({
+      id: 'export',
+      icon: <DownloadIcon className="size-4 shrink-0" aria-hidden="true" />,
+      label: t('sidebar.export'),
+      disabled: exporting,
+      disabledTitle: exporting ? t('managed.exporting') : undefined,
+      subActionGroups: [
+        [
+          {
+            id: 'html',
+            icon: (
+              <FileCodeIcon className="size-4 shrink-0" aria-hidden="true" />
+            ),
+            label: t('managed.exportHtml'),
+            description: t('managed.exportHtmlDescription'),
+            disabled: exporting,
+            disabledTitle: exporting ? t('managed.exporting') : undefined,
+            onSelect: () => onExport(session.sessionId, 'html'),
+          },
+          {
+            id: 'md',
+            icon: (
+              <FileTextIcon className="size-4 shrink-0" aria-hidden="true" />
+            ),
+            label: t('managed.exportMarkdown'),
+            description: t('managed.exportMarkdownDescription'),
+            disabled: exporting,
+            disabledTitle: exporting ? t('managed.exporting') : undefined,
+            onSelect: () => onExport(session.sessionId, 'md'),
+          },
+        ],
+      ],
+      onSelect: () => undefined,
+    });
+  }
+
+  const lifecycleItems: SidebarSheetAction[] = [];
+  if (confirm) {
+    lifecycleItems.push({
+      id: 'confirm',
+      icon: <RotateCwIcon className="size-4 shrink-0" aria-hidden="true" />,
+      label: confirm,
+      onSelect: () => onConfirm(session.sessionId),
+    });
+  }
+  for (const action of actions) {
+    const opensDialog = ['close', 'close_archive', 'delete'].includes(action);
+    lifecycleItems.push({
+      id: action,
+      icon: <ManagedLifecycleIcon action={action} />,
+      label: t(`managed.lifecycle.${action}`),
+      disabled,
+      destructive: action === 'delete',
+      opensDialog,
+      onSelect: runWithHandoff(() => onAction(session, action), opensDialog),
+    });
+  }
+
+  const capabilityItems: SidebarSheetAction[] = [];
+  if (onSurfaceDecisions && surfaceDecisionsLabel) {
+    capabilityItems.push({
+      id: 'surface-decisions',
+      icon: <ShieldCheckIcon className="size-4 shrink-0" aria-hidden="true" />,
+      label: surfaceDecisionsLabel,
+      opensDialog: true,
+      dataAttributes: { 'data-managed-surface-decisions-trigger': '' },
+      onSelect: runWithHandoff(
+        () => onSurfaceDecisions(internalTriggerRef.current),
+        true,
+      ),
+    });
+  }
+
+  const lifecycleStatusHeader = state ? (
+    <ManagedLifecycleMenuStatus state={state} />
+  ) : undefined;
+
+  const menuGroups: SidebarActionMenuGroupObject[] = [
+    { key: 'share', items: shareItems },
+    { key: 'session', items: sessionItems },
+    { key: 'workspace', items: workspaceItems },
+    { key: 'details', items: detailsItems },
+    { key: 'export', items: exportItems },
+    { key: 'lifecycle', header: lifecycleStatusHeader, items: lifecycleItems },
+    { key: 'capabilities', items: capabilityItems },
+  ];
+
+  const sheetStatus =
+    exporting || lifecycleStatusHeader ? (
+      <>
+        {exporting && (
+          <p
+            className="px-1 text-xs text-muted-foreground"
+            data-managed-exporting-status=""
+          >
+            {t('managed.exporting')}
+          </p>
+        )}
+        {lifecycleStatusHeader}
+      </>
+    ) : undefined;
+
   if (sheet) {
-    const items: SidebarSheetAction[] = [];
-    if (copySessionLink)
-      items.push({
-        id: 'copyLink',
-        icon: <LinkIcon className="size-4 shrink-0" aria-hidden="true" />,
-        label: t('sidebar.copySessionLink'),
-        onSelect: () => copySessionLink(),
-      });
-    if (onRename)
-      items.push({
-        id: 'rename',
-        icon: <PencilIcon className="size-4 shrink-0" aria-hidden="true" />,
-        label: t('sidebar.rename'),
-        disabled,
-        opensDialog: true,
-        onSelect: onRename,
-      });
-    if (onDiagnostics && diagnosticsLabel)
-      items.push({
-        id: 'diagnostics',
-        icon: <ActivityIcon className="size-4 shrink-0" aria-hidden="true" />,
-        label: diagnosticsLabel,
-        opensDialog: true,
-        onSelect: () => onDiagnostics(internalTriggerRef.current),
-      });
-    if (onBtw)
-      items.push({
-        id: 'btw',
-        icon: (
-          <MessageSquareIcon className="size-4 shrink-0" aria-hidden="true" />
-        ),
-        label: 'BTW',
-        onSelect: onBtw,
-      });
-    if (onRecap && recapLabel)
-      items.push({
-        id: 'recap',
-        icon: <FileTextIcon className="size-4 shrink-0" aria-hidden="true" />,
-        label: recapLabel,
-        onSelect: onRecap,
-      });
-    if (onHooks)
-      items.push({
-        id: 'hooks',
-        icon: <WebhookIcon className="size-4 shrink-0" aria-hidden="true" />,
-        label: t('workspaceHooks.title'),
-        opensDialog: true,
-        onSelect: onHooks,
-      });
-    if (onGit)
-      items.push({
-        id: 'git',
-        icon: <GitBranchIcon className="size-4 shrink-0" aria-hidden="true" />,
-        label: t('branchPicker.label'),
-        opensDialog: true,
-        onSelect: () => onGit(internalTriggerRef.current),
-      });
-    if (onBindPr)
-      items.push({
-        id: 'bind-pr',
-        icon: (
-          <GitPullRequestIcon className="size-4 shrink-0" aria-hidden="true" />
-        ),
-        label: t('sessionsOverview.bindPr'),
-        opensDialog: true,
-        onSelect: () => onBindPr(internalTriggerRef.current),
-      });
-    if (onRefreshPrs)
-      items.push({
-        id: 'refresh-prs',
-        icon: <RotateCwIcon className="size-4 shrink-0" aria-hidden="true" />,
-        label: t('githubPrs.refresh'),
-        onSelect: () => {
-          void onRefreshPrs();
-        },
-      });
-    if (confirm)
-      items.push({
-        id: 'confirm',
-        icon: <RotateCwIcon className="size-4 shrink-0" aria-hidden="true" />,
-        label: confirm,
-        onSelect: () => onConfirm(session.sessionId),
-      });
-    for (const action of actions)
-      items.push({
-        id: action,
-        icon: <ManagedLifecycleIcon action={action} />,
-        label: t(`managed.lifecycle.${action}`),
-        disabled,
-        destructive: action === 'delete',
-        opensDialog: ['close', 'close_archive', 'delete'].includes(action),
-        onSelect: () => onAction(session, action),
-      });
-    if (onExport)
-      for (const format of ['html', 'md'] as const)
-        items.push({
-          id: format,
-          icon: <DownloadIcon className="size-4 shrink-0" aria-hidden="true" />,
-          label: t(
-            format === 'html' ? 'managed.exportHtml' : 'managed.exportMarkdown',
-          ),
-          disabled: exporting,
-          onSelect: () => onExport(session.sessionId, format),
-        });
-    if (onSurfaceDecisions && surfaceDecisionsLabel)
-      items.push({
-        id: 'surface-decisions',
-        icon: (
-          <ShieldCheckIcon className="size-4 shrink-0" aria-hidden="true" />
-        ),
-        label: surfaceDecisionsLabel,
-        opensDialog: true,
-        onSelect: () => onSurfaceDecisions(internalTriggerRef.current),
-      });
+    // The sheet already embeds the session details panel, so the desktop
+    // details row would be a duplicate entry there.
+    const sheetGroups = menuGroups
+      .filter((group) => group.key !== 'details')
+      .map((group) => group.items)
+      .filter((group) => group.length > 0);
     const statusLabel = formatManagedSessionStatusLabel(session, t);
     const resolvedFolder = formatManagedSessionFolder(
       session,
@@ -373,301 +566,43 @@ export function ManagedSessionActions({
         statusLabel={statusLabel}
         completedUnread={completedUnread}
         onRefreshPrs={onRefreshPrsAsync ?? onRefreshPrs}
-        items={items}
+        items={sheetGroups.flat()}
+        actionGroups={sheetGroups}
       >
-        {exporting && <p>{t('managed.exporting')}</p>}
-        {state && <p>{t(`managed.lifecycle.${state.status}`)}</p>}
+        {sheetStatus}
       </ManagedTouchActions>
     );
   }
-  const hasGroup0 = Boolean(copySessionLink);
-  const hasGroup1 = Boolean(onRename);
-  const hasGroup2 = Boolean(
-    (onDiagnostics && diagnosticsLabel) ||
-      onBtw ||
-      (onRecap && recapLabel) ||
-      onHooks ||
-      onGit ||
-      onBindPr ||
-      onRefreshPrs,
-  );
-  const hasGroup3 = Boolean(onDetails || onExport);
-  const hasGroup4 = Boolean(exporting || state || confirm || actions.length);
-  const hasGroup5 = Boolean(onSurfaceDecisions && surfaceDecisionsLabel);
-  let groupIndex = 0;
-  const nextSeparator = () =>
-    groupIndex++ > 0 ? <DropdownMenuSeparator /> : null;
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild ref={assignTriggerRef}>
-        {sidebar ? (
-          <SessionMenuTrigger
-            aria-label={`${t('managed.sessionActions')}: ${session.title}`}
-            title={t('sidebar.moreActions')}
-          />
-        ) : triggerClassName ? (
-          <button
-            type="button"
-            className={triggerClassName}
-            data-managed-header-actions-trigger
-            aria-label={`${t('managed.sessionActions')}: ${session.title}`}
-            title={t('sidebar.moreActions')}
-          >
-            <MoreHorizontalIcon aria-hidden="true" />
-          </button>
-        ) : (
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="ghost"
-            aria-label={`${t('managed.sessionActions')}: ${session.title}`}
-            title={t('sidebar.moreActions')}
-          >
-            <MoreHorizontalIcon aria-hidden="true" />
-          </Button>
-        )}
+        <ManagedActionsTrigger
+          sidebar={sidebar}
+          triggerClassName={triggerClassName}
+          aria-label={`${t('managed.sessionActions')}: ${session.title}`}
+          title={t('sidebar.moreActions')}
+        />
       </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align="end"
-        className={onExport ? 'w-72 max-w-[calc(100vw-1rem)]' : undefined}
-        {...(hasDialogHandoff && menuHandoff.menuProps)}
+      <SidebarActionMenuContent
+        {...menuHandoff.menuProps}
+        // Keep the menu under the dialog layer it can open from a row.
+        style={{
+          zIndex: 'calc(var(--web-shell-dialog-backdrop-z-index, 50) - 1)',
+        }}
       >
-        {hasGroup0 && (
-          <>
-            {nextSeparator()}
-            <DropdownMenuGroup>
-              <DropdownMenuItem onSelect={() => copySessionLink?.()}>
-                <LinkIcon className="size-4 shrink-0" aria-hidden="true" />
-                {t('sidebar.copySessionLink')}
-              </DropdownMenuItem>
-            </DropdownMenuGroup>
-          </>
-        )}
-        {hasGroup1 && (
-          <>
-            {nextSeparator()}
-            <DropdownMenuGroup>
-              <DropdownMenuItem
-                disabled={disabled}
-                onSelect={() => {
-                  menuHandoff.beginHandoff();
-                  onRename?.();
-                }}
-              >
-                <PencilIcon className="size-4 shrink-0" aria-hidden="true" />
-                {t('sidebar.rename')}
-              </DropdownMenuItem>
-            </DropdownMenuGroup>
-          </>
-        )}
-        {hasGroup2 && (
-          <>
-            {nextSeparator()}
-            <DropdownMenuGroup>
-              {onDiagnostics && diagnosticsLabel && (
-                <DropdownMenuItem
-                  onSelect={() => {
-                    menuHandoff.beginHandoff();
-                    onDiagnostics(internalTriggerRef.current);
-                  }}
-                >
-                  <ActivityIcon
-                    className="size-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                  {diagnosticsLabel}
-                </DropdownMenuItem>
-              )}
-              {onBtw && (
-                <DropdownMenuItem onSelect={onBtw}>
-                  <MessageSquareIcon
-                    className="size-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                  BTW
-                </DropdownMenuItem>
-              )}
-              {onRecap && recapLabel && (
-                <DropdownMenuItem onSelect={onRecap}>
-                  <FileTextIcon
-                    className="size-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                  {recapLabel}
-                </DropdownMenuItem>
-              )}
-              {onHooks && (
-                <DropdownMenuItem
-                  onSelect={() => {
-                    menuHandoff.beginHandoff();
-                    onHooks();
-                  }}
-                >
-                  <WebhookIcon className="size-4 shrink-0" aria-hidden="true" />
-                  {t('workspaceHooks.title')}
-                </DropdownMenuItem>
-              )}
-              {onGit && (
-                <DropdownMenuItem
-                  onSelect={() => {
-                    menuHandoff.beginHandoff();
-                    onGit(internalTriggerRef.current);
-                  }}
-                >
-                  <GitBranchIcon
-                    className="size-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                  {t('branchPicker.label')}
-                </DropdownMenuItem>
-              )}
-              {onBindPr && (
-                <DropdownMenuItem
-                  onSelect={() => {
-                    menuHandoff.beginHandoff();
-                    onBindPr(internalTriggerRef.current);
-                  }}
-                >
-                  <GitPullRequestIcon
-                    className="size-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                  {t('sessionsOverview.bindPr')}
-                </DropdownMenuItem>
-              )}
-              {onRefreshPrs && (
-                <DropdownMenuItem
-                  onSelect={() => {
-                    void onRefreshPrs();
-                  }}
-                >
-                  <RotateCwIcon
-                    className="size-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                  {t('githubPrs.refresh')}
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuGroup>
-          </>
-        )}
-        {hasGroup3 && (
-          <>
-            {nextSeparator()}
-            <DropdownMenuGroup>
-              {onDetails && (
-                <DropdownMenuItem
-                  onSelect={() => {
-                    menuHandoff.beginHandoff();
-                    onDetails(internalTriggerRef.current);
-                  }}
-                >
-                  <InfoIcon className="size-4 shrink-0" aria-hidden="true" />
-                  {t('sidebar.sessionDetails')}
-                </DropdownMenuItem>
-              )}
-              {onExport && (
-                <>
-                  <DropdownMenuItem
-                    className="items-start whitespace-normal"
-                    disabled={exporting}
-                    onSelect={() => onExport(session.sessionId, 'html')}
-                  >
-                    <DownloadIcon
-                      className="mt-0.5 size-4 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span className="flex flex-col gap-0.5">
-                      <span>{t('managed.exportHtml')}</span>
-                      <span className="text-xs leading-snug text-muted-foreground">
-                        {t('managed.exportHtmlDescription')}
-                      </span>
-                    </span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    className="items-start whitespace-normal"
-                    disabled={exporting}
-                    onSelect={() => onExport(session.sessionId, 'md')}
-                  >
-                    <DownloadIcon
-                      className="mt-0.5 size-4 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span className="flex flex-col gap-0.5">
-                      <span>{t('managed.exportMarkdown')}</span>
-                      <span className="text-xs leading-snug text-muted-foreground">
-                        {t('managed.exportMarkdownDescription')}
-                      </span>
-                    </span>
-                  </DropdownMenuItem>
-                </>
-              )}
-            </DropdownMenuGroup>
-          </>
-        )}
-        {hasGroup4 && (
-          <>
-            {nextSeparator()}
-            <DropdownMenuGroup>
-              {exporting && (
-                <DropdownMenuItem disabled>
-                  {t('managed.exporting')}
-                </DropdownMenuItem>
-              )}
-              {state && (
-                <DropdownMenuItem disabled>
-                  {t(`managed.lifecycle.${state.status}`)}
-                </DropdownMenuItem>
-              )}
-              {confirm && (
-                <DropdownMenuItem onSelect={() => onConfirm(session.sessionId)}>
-                  <RotateCwIcon
-                    className="size-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                  {confirm}
-                </DropdownMenuItem>
-              )}
-              {actions.map((action) => (
-                <DropdownMenuItem
-                  key={action}
-                  variant={action === 'delete' ? 'destructive' : 'default'}
-                  disabled={disabled}
-                  onSelect={() => {
-                    if (['close', 'close_archive', 'delete'].includes(action)) {
-                      menuHandoff.beginHandoff();
-                    }
-                    onAction(session, action);
-                  }}
-                >
-                  <ManagedLifecycleIcon action={action} />
-                  {t(`managed.lifecycle.${action}`)}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuGroup>
-          </>
-        )}
-        {hasGroup5 && (
-          <>
-            {nextSeparator()}
-            <DropdownMenuGroup>
-              <DropdownMenuItem
-                data-managed-surface-decisions-trigger
-                onSelect={() => {
-                  menuHandoff.beginHandoff();
-                  onSurfaceDecisions?.(internalTriggerRef.current);
-                }}
-              >
-                <ShieldCheckIcon
-                  className="size-4 shrink-0"
-                  aria-hidden="true"
-                />
-                {surfaceDecisionsLabel}
-              </DropdownMenuItem>
-            </DropdownMenuGroup>
-          </>
-        )}
-      </DropdownMenuContent>
+        <SidebarActionMenuItems
+          actionGroups={menuGroups}
+          disabledReasonFallback={t('sidebar.actionBusy')}
+          subContentStyle={{
+            zIndex: 'calc(var(--web-shell-dialog-backdrop-z-index, 50) - 1)',
+          }}
+          subContentProps={{
+            onFocus: focusFirstShadowMenuItem,
+            onKeyDownCapture: handleShadowMenuKeyDown,
+          }}
+        />
+      </SidebarActionMenuContent>
     </DropdownMenu>
   );
 }
@@ -682,6 +617,7 @@ function ManagedTouchActions({
   completedUnread,
   onRefreshPrs,
   items,
+  actionGroups,
   children,
 }: {
   triggerRef: React.Ref<HTMLButtonElement>;
@@ -693,6 +629,7 @@ function ManagedTouchActions({
   completedUnread: boolean;
   onRefreshPrs?: () => Promise<void> | void;
   items: SidebarSheetAction[];
+  actionGroups: readonly (readonly SidebarSheetAction[])[];
   children: React.ReactNode;
 }) {
   const { t } = useI18n();
@@ -752,6 +689,7 @@ function ManagedTouchActions({
         targetId={session.sessionId}
         label={label}
         actions={items}
+        actionGroups={actionGroups}
         returnFocusEl={trigger}
         details={
           sidebar ? (

@@ -59,6 +59,7 @@ async function installTestSoftwareKeyboard(page: Page) {
 async function installManagedMobileMock(
   page: Page,
   mode: 'completed' | 'running' | 'question',
+  title = 'Mobile Keyboard & Landscape Managed Session',
 ) {
   const sessionId = 's-mob';
   const isRunning = mode === 'running' || mode === 'question';
@@ -71,7 +72,7 @@ async function installManagedMobileMock(
   };
   const session = {
     sessionId,
-    title: 'Mobile Keyboard & Landscape Managed Session',
+    title,
     agentId: 'agent-a',
     status: 'active',
     createdAt: Date.now() - 60_000,
@@ -229,6 +230,31 @@ async function installManagedMobileMock(
 }
 
 test.describe('Managed standalone V5/V6 P0 regressions (mobile)', () => {
+  test('session header keeps export formats and the returning focus in view @smoke', async ({
+    page,
+  }) => {
+    const title = '部署记录'.repeat(64);
+    await installManagedMobileMock(page, 'completed', title);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/e2e/fixtures/managed-usability.html?session=s-mob');
+    await page.locator('[data-managed-header-actions-trigger]').tap();
+    const owner = page.getByRole('button', {
+      name: 'Export conversation record',
+    });
+    await owner.tap();
+    for (const name of ['Export HTML', 'Export Markdown']) {
+      const item = page.getByRole('menuitem', { name, exact: true });
+      await expect(item).toBeInViewport({ ratio: 1 });
+      await expect(item).toHaveAccessibleDescription(/.+/);
+    }
+
+    await page.setViewportSize({ width: 667, height: 320 });
+    await page.getByRole('button', { name: /^back$/i }).tap();
+    await expect(page.getByRole('dialog')).toHaveAccessibleName(title);
+    await expect(owner).toBeFocused();
+    await expect(owner).toBeInViewport({ ratio: 1 });
+  });
+
   test('P0-A: touch device renders exactly one stop button while typing queued text @smoke', async ({
     page,
   }) => {

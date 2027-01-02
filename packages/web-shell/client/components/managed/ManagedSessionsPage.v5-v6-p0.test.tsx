@@ -46,7 +46,8 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   isAgentTool: () => false,
 }));
 
-vi.mock('../../hooks/useIsTouchComposer', () => ({
+vi.mock('../../hooks/useIsTouchComposer', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../hooks/useIsTouchComposer')>()),
   useIsTouchComposer: () => hoisted.touchComposer,
   isCoarsePointerDevice: () => hoisted.coarsePointer,
 }));

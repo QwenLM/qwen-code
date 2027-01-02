@@ -2,6 +2,7 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
   type ReactNode,
@@ -16,15 +17,22 @@ export interface SidebarSheetAction {
   id: string;
   icon: ReactNode;
   label: string;
+  description?: string;
   disabled?: boolean;
   disabledTitle?: string;
   destructive?: boolean;
   opensDialog?: boolean;
   opensSubpage?: boolean;
   subpageId?: string;
+  hasSubmenu?: boolean;
+  subActionGroups?: readonly (readonly SidebarSheetAction[])[];
   trailingLabel?: string;
   trailingIcon?: ReactNode;
+  dataAttributes?: Readonly<
+    Record<`data-${string}`, string | boolean | undefined>
+  >;
   onSelect: () => void;
+  onSelectAnchor?: (anchor: HTMLElement) => void;
 }
 
 export interface SidebarActionSheetSubpage {
@@ -75,12 +83,42 @@ export function SidebarActionSheet({
   const returnFocusOnCloseRef = useRef(true);
   const lastReturnFocusElRef = useRef<HTMLElement | null>(null);
   const loadRequestRef = useRef(0);
+  const descriptionBaseId = useId();
+  const subpageOwnerIdRef = useRef<string | undefined>(undefined);
 
-  const getSubpage = (id: string): SidebarActionSheetSubpage | undefined =>
+  const allActions = actionGroups ? actionGroups.flat() : actions;
+
+  const resolveItemSubpageId = (item: SidebarSheetAction): string | undefined =>
+    item.subpageId ??
+    (item.opensSubpage
+      ? 'default'
+      : item.subActionGroups?.some((group) => group.length > 0)
+        ? item.id
+        : undefined);
+
+  const getCustomSubpage = (
+    id: string,
+  ): SidebarActionSheetSubpage | undefined =>
     subpages?.[id] ?? (id === 'default' ? subpage : undefined);
 
-  const activeSubpage =
-    activeSubpageId !== null ? getSubpage(activeSubpageId) : undefined;
+  const findInlineSubpageOwner = (id: string): SidebarSheetAction | undefined =>
+    allActions.find(
+      (item) =>
+        resolveItemSubpageId(item) === id &&
+        item.subActionGroups?.some((group) => group.length > 0),
+    );
+
+  const hasSubpageForId = (id: string): boolean =>
+    Boolean(getCustomSubpage(id) ?? findInlineSubpageOwner(id));
+
+  const activeCustomSubpage =
+    activeSubpageId !== null ? getCustomSubpage(activeSubpageId) : undefined;
+  const activeInlineSubpageOwner =
+    activeSubpageId !== null && !activeCustomSubpage
+      ? findInlineSubpageOwner(activeSubpageId)
+      : undefined;
+  const activeSubpageTitle =
+    activeCustomSubpage?.title ?? activeInlineSubpageOwner?.label;
 
   const finishClose = useCallback(() => {
     const action = pendingCloseActionRef.current;
@@ -116,10 +154,14 @@ export function SidebarActionSheet({
   }, [open, targetId]);
 
   useEffect(() => {
-    if (activeSubpageId !== null && !activeSubpage) {
+    if (
+      activeSubpageId !== null &&
+      !activeCustomSubpage &&
+      !activeInlineSubpageOwner
+    ) {
       setActiveSubpageId(null);
     }
-  }, [activeSubpage, activeSubpageId]);
+  }, [activeCustomSubpage, activeInlineSubpageOwner, activeSubpageId]);
 
   // Key on the subpage id, not the per-render `activeSubpage` object: the
   // parent rebuilds the `subpages` record on every render, so an object dep
@@ -146,17 +188,14 @@ export function SidebarActionSheet({
     onOpenChange(false);
   };
 
-  const resolveItemSubpageId = (item: SidebarSheetAction): string | undefined =>
-    item.subpageId ?? (item.opensSubpage ? 'default' : undefined);
-
-  const handleActionClick = (item: SidebarSheetAction) => {
+  const handleActionClick = (item: SidebarSheetAction, inSubpage = false) => {
     if (item.disabled) return;
-    const targetSubpageId = resolveItemSubpageId(item);
-    const targetSubpage =
-      targetSubpageId !== undefined ? getSubpage(targetSubpageId) : undefined;
-    if (targetSubpageId !== undefined && targetSubpage) {
+    const targetSubpageId = inSubpage ? undefined : resolveItemSubpageId(item);
+    if (targetSubpageId !== undefined && hasSubpageForId(targetSubpageId)) {
+      subpageOwnerIdRef.current = item.id;
+      const targetSubpage = getCustomSubpage(targetSubpageId);
       const requestId = ++loadRequestRef.current;
-      if (!targetSubpage.onLoad) {
+      if (!targetSubpage?.onLoad) {
         setLoadingSubpageId(null);
         setActiveSubpageId(targetSubpageId);
         return;
@@ -175,7 +214,7 @@ export function SidebarActionSheet({
       return;
     }
     if (item.opensDialog) {
-      closeAndRun(item.onSelect);
+      closeAndRun(() => item.onSelect());
       return;
     }
     onOpenChange(false);
@@ -184,10 +223,12 @@ export function SidebarActionSheet({
 
   const standardActions = actions.filter((item) => !item.destructive);
   const destructiveActions = actions.filter((item) => item.destructive);
-  const renderAction = (item: SidebarSheetAction) => {
-    const targetSubpageId = resolveItemSubpageId(item);
+  const renderAction = (item: SidebarSheetAction, inSubpage = false) => {
+    const targetSubpageId = inSubpage ? undefined : resolveItemSubpageId(item);
     const targetSubpage =
-      targetSubpageId !== undefined ? getSubpage(targetSubpageId) : undefined;
+      targetSubpageId !== undefined
+        ? getCustomSubpage(targetSubpageId)
+        : undefined;
     const hasSubpage = targetSubpageId !== undefined;
     const isDisabled =
       item.disabled ||
@@ -197,24 +238,45 @@ export function SidebarActionSheet({
     const reason = isDisabled
       ? (item.disabledTitle ?? disabledReasonFallback)
       : undefined;
+    const description = !reason ? item.description : undefined;
+    const alignTop = Boolean(reason || description);
+    const descriptionId =
+      description !== undefined
+        ? `${descriptionBaseId}-${item.key ?? item.id}`
+        : undefined;
     return (
       <button
         key={item.key ?? item.id}
         type="button"
+        role={inSubpage ? 'menuitem' : undefined}
         disabled={isDisabled}
         title={disabledReasonFallback ? reason : item.disabledTitle}
-        className={`flex min-h-12 w-full ${reason ? 'items-start' : 'items-center'} gap-3 rounded-lg px-3 py-2 text-left text-sm font-normal transition-colors disabled:pointer-events-none disabled:opacity-50 ${item.destructive ? 'text-destructive active:bg-destructive/10' : 'text-popover-foreground active:bg-accent'}`}
-        onClick={() => handleActionClick(item)}
+        aria-label={description ? item.label : undefined}
+        aria-describedby={descriptionId}
+        {...item.dataAttributes}
+        data-web-shell-action-id={item.id}
+        className={`flex min-h-12 w-full ${alignTop ? 'items-start' : 'items-center'} gap-3 rounded-lg px-3 py-2 text-left text-sm font-normal transition-colors disabled:pointer-events-none disabled:opacity-50 ${item.destructive ? 'text-destructive active:bg-destructive/10' : 'text-popover-foreground active:bg-accent'}`}
+        onClick={() => handleActionClick(item, inSubpage)}
       >
-        <span
-          className={
-            reason ? 'mt-0.5 inline-flex shrink-0' : 'inline-flex shrink-0'
-          }
-        >
-          {item.icon}
-        </span>
+        {item.icon !== null && item.icon !== undefined && (
+          <span
+            className={
+              alignTop ? 'mt-0.5 inline-flex shrink-0' : 'inline-flex shrink-0'
+            }
+          >
+            {item.icon}
+          </span>
+        )}
         <span className="min-w-0 flex-1">
-          <span className="block truncate">{item.label}</span>
+          <span
+            className={
+              inSubpage
+                ? 'block whitespace-normal leading-snug'
+                : 'block truncate'
+            }
+          >
+            {item.label}
+          </span>
           {reason && (
             <span
               className="mt-0.5 block whitespace-normal text-[11px] leading-snug text-popover-foreground/75"
@@ -224,10 +286,18 @@ export function SidebarActionSheet({
               {reason}
             </span>
           )}
+          {description && (
+            <span
+              id={descriptionId}
+              className="mt-0.5 block whitespace-normal text-xs leading-snug text-muted-foreground"
+            >
+              {description}
+            </span>
+          )}
         </span>
         {item.trailingIcon ? (
           <span
-            className={`${reason ? 'mt-0.5 ' : ''}flex max-w-40 shrink-0 items-center gap-1.5 text-xs text-muted-foreground`}
+            className={`${alignTop ? 'mt-0.5 ' : ''}flex max-w-40 shrink-0 items-center gap-1.5 text-xs text-muted-foreground`}
           >
             {item.trailingIcon}
             {item.trailingLabel && (
@@ -237,21 +307,25 @@ export function SidebarActionSheet({
         ) : (
           item.trailingLabel && (
             <span
-              className={`${reason ? 'mt-0.5 ' : ''}max-w-40 truncate text-xs text-muted-foreground`}
+              className={`${alignTop ? 'mt-0.5 ' : ''}max-w-40 truncate text-xs text-muted-foreground`}
             >
               {item.trailingLabel}
             </span>
           )
         )}
-        {hasSubpage && (
+        {hasSubpage && !isDisabled && (
           <ChevronRightIcon
-            className={`${reason ? 'mt-0.5 ' : ''}size-4 shrink-0 text-muted-foreground`}
+            className={`${alignTop ? 'mt-0.5 ' : ''}size-4 shrink-0 text-muted-foreground`}
             aria-hidden="true"
           />
         )}
       </button>
     );
   };
+
+  const inlineSubpageGroups = activeInlineSubpageOwner?.subActionGroups?.filter(
+    (group) => group.length > 0,
+  );
 
   return (
     <Drawer
@@ -287,19 +361,36 @@ export function SidebarActionSheet({
         }}
       >
         <div className="flex items-start gap-2 px-3 pt-1 pb-1.5">
-          {activeSubpage && (
+          {activeSubpageTitle !== undefined && (
             <Button
               type="button"
               variant="ghost"
               className="size-11 shrink-0"
               aria-label={t('common.back')}
-              onClick={() => setActiveSubpageId(null)}
+              onClick={() => {
+                const ownerId =
+                  activeInlineSubpageOwner?.id ?? subpageOwnerIdRef.current;
+                setActiveSubpageId(null);
+                window.requestAnimationFrame(() => {
+                  const candidates = Array.from(
+                    contentRef.current?.querySelectorAll<HTMLElement>(
+                      '[data-web-shell-action-id], [role="menuitem"], button',
+                    ) ?? [],
+                  );
+                  const target = ownerId
+                    ? candidates.find(
+                        (el) => el.dataset.webShellActionId === ownerId,
+                      )
+                    : candidates.find((el) => el.dataset.webShellActionId);
+                  target?.focus();
+                });
+              }}
             >
               <ArrowLeftIcon />
             </Button>
           )}
-          <DrawerTitle className="min-w-0 flex-1 self-center break-words text-base font-medium leading-snug">
-            {activeSubpage ? activeSubpage.title : label}
+          <DrawerTitle className="line-clamp-2 min-w-0 flex-1 self-center break-words text-base font-medium leading-snug">
+            {activeSubpageTitle ?? label}
           </DrawerTitle>
           <Button
             type="button"
@@ -316,8 +407,28 @@ export function SidebarActionSheet({
           data-vaul-no-drag
           data-web-shell-session-action-sheet-scroll=""
         >
-          {activeSubpage ? (
-            activeSubpage.render(closeAndRun)
+          {activeCustomSubpage ? (
+            activeCustomSubpage.render(closeAndRun)
+          ) : activeInlineSubpageOwner && inlineSubpageGroups ? (
+            <>
+              {typeof details === 'function'
+                ? details(dismissForHandoff)
+                : details}
+              <div
+                className="flex flex-col gap-0.5"
+                role="menu"
+                aria-label={activeInlineSubpageOwner.label}
+              >
+                {inlineSubpageGroups.map((group, index) => (
+                  <Fragment key={group[0]?.key ?? group[0]?.id ?? index}>
+                    {index > 0 && (
+                      <div className="my-1 h-px bg-border" role="separator" />
+                    )}
+                    {group.map((subItem) => renderAction(subItem, true))}
+                  </Fragment>
+                ))}
+              </div>
+            </>
           ) : (
             <div className="flex flex-col gap-2">
               {typeof details === 'function'
@@ -330,7 +441,7 @@ export function SidebarActionSheet({
                       <div className="h-px bg-border" role="separator" />
                     )}
                     <div className="flex flex-col gap-0.5" role="group">
-                      {group.map(renderAction)}
+                      {group.map((item) => renderAction(item))}
                     </div>
                   </Fragment>
                 ))
@@ -338,7 +449,7 @@ export function SidebarActionSheet({
                 <>
                   {standardActions.length > 0 && (
                     <div className="flex flex-col gap-0.5" role="group">
-                      {standardActions.map(renderAction)}
+                      {standardActions.map((item) => renderAction(item))}
                     </div>
                   )}
                   {destructiveActions.length > 0 && (
@@ -347,7 +458,7 @@ export function SidebarActionSheet({
                         <div className="my-1 h-px bg-border" role="separator" />
                       )}
                       <div className="flex flex-col gap-0.5" role="group">
-                        {destructiveActions.map(renderAction)}
+                        {destructiveActions.map((item) => renderAction(item))}
                       </div>
                     </>
                   )}

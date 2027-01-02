@@ -6,14 +6,15 @@ import {
   useRef,
   useState,
   type ComponentProps,
-  type CSSProperties,
   type ReactNode,
 } from 'react';
-import { DropdownMenu, DropdownMenuContent } from '../ui/dropdown-menu';
+import { DropdownMenu } from '../ui/dropdown-menu';
+import {
+  SIDEBAR_ACTION_MENU_PORTAL_STYLE,
+  SidebarActionMenuContent,
+} from '../../sidebar-core/SidebarActionMenu';
 
-export const SESSION_MENU_PORTAL_STYLE: CSSProperties = {
-  zIndex: 'calc(var(--web-shell-popover-z-index, 1000) + 1)',
-};
+export const SESSION_MENU_PORTAL_STYLE = SIDEBAR_ACTION_MENU_PORTAL_STYLE;
 
 export interface SessionMenuRowAnchor {
   open: () => number | null;
@@ -88,10 +89,10 @@ export function SessionMenu({
 export function SessionMenuContent({
   onCloseAutoFocus,
   ...props
-}: ComponentProps<typeof DropdownMenuContent>) {
+}: ComponentProps<typeof SidebarActionMenuContent>) {
   const releaseAnchor = useContext(SessionMenuAnchorContext);
   return (
-    <DropdownMenuContent
+    <SidebarActionMenuContent
       {...props}
       onCloseAutoFocus={(event) => {
         onCloseAutoFocus?.(event);
