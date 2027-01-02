@@ -1088,3 +1088,44 @@ describe('SessionRetargetBar retarget state', () => {
     expect(onSentChange).toHaveBeenCalledWith(key, false);
   });
 });
+
+describe('SessionRetargetBar ownership guards', () => {
+  it('withholds retarget when two same-workspace sessions own the delivery PR', () => {
+    const { upstream, downstream } = makeStack();
+    upstream.prs = [
+      pr(11, {
+        state: 'merged',
+        headRefName: 'feat/up',
+        baseRefName: 'release/1',
+      }),
+    ];
+    catalog.sessions = [
+      upstream,
+      downstream,
+      { ...downstream, sessionId: 'downstream-copy' },
+    ];
+    const { container } = renderCard(downstream, { retarget: true });
+    expect(container.textContent).toBe('');
+  });
+
+  it('withholds retarget when multiple sessions match the upstream branch', () => {
+    const { upstream, downstream } = makeStack();
+    upstream.prs = [
+      pr(11, {
+        state: 'merged',
+        headRefName: 'feat/up',
+        baseRefName: 'release/1',
+      }),
+    ];
+    const competing: StackSession = {
+      ...upstream,
+      sessionId: 'zzz-new-parent',
+      prs: [
+        pr(77, { state: 'open', headRefName: 'feat/up', baseRefName: 'main' }),
+      ],
+    };
+    catalog.sessions = [upstream, downstream, competing];
+    const { container } = renderCard(downstream, { retarget: true });
+    expect(container.textContent).toBe('');
+  });
+});
