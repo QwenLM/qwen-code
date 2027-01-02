@@ -6412,7 +6412,10 @@ describe('Gemini Client (client.ts)', () => {
 
       await turn(SendMessageType.UserQuery, 'hi', 'prompt-mc-clear-1');
 
-      expect(setHistory).toHaveBeenCalledWith(expect.any(Array), ['mc-call-0']);
+      expect(setHistory.mock.calls[0][1]).toEqual(['mc-call-0']);
+      expect(setHistory.mock.calls[0][2].microcompactionBefore).toEqual(
+        history,
+      );
       expect(clear).not.toHaveBeenCalled();
       expect(markReadEvictedFromHistory).toHaveBeenCalledTimes(1);
     });
@@ -6772,6 +6775,33 @@ describe('Gemini Client (client.ts)', () => {
         id,
         { type: SendMessageType.ToolResult },
       );
+
+    it.each(['idle', 'size'])(
+      'adjusts the prompt baseline after %s microcompaction (#23218)',
+      async (trigger) => {
+        mockFileReadCacheStub();
+        sizeBudget(1);
+        const { history } = await makeReadFileResponses(4, 120_001);
+        const chat = new LlmChat(mockConfig, {}, history);
+        client['chat'] = chat;
+        chat.seedResumeTokenCounts(150_000, 321);
+
+        if (trigger === 'idle') {
+          client['lastApiCompletionTimestamp'] = Date.now() - IDLE_MS;
+          await turn(SendMessageType.UserQuery, 'hi', 'idle-count');
+        } else {
+          // Only the pending result puts the history over the size limit.
+          await pendingShellTurn(140_000, 'pending-shell', 'size-count');
+        }
+
+        // Three results shrink to 33 characters each. Keep the API overhead
+        // and previous output; the pending content is sized separately.
+        const saved = (3 * (120_001 - 33)) / 4;
+        expect(chat.getLastPromptTokenCount()).toBe(150_000 - saved);
+        expect(chat.isLastPromptTokenCountEstimated()).toBe(true);
+        expect(chat.getLastOutputTokenCount()).toBe(321);
+      },
+    );
 
     it('runs size-only microcompaction on SendMessageType.ToolResult with pending content counted', async () => {
       const consumeRecall = vi

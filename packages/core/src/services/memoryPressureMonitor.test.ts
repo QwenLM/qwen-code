@@ -149,6 +149,7 @@ function createMockConfig(
       clearContextMinutes: number;
       toolResultsNumToKeep: number;
       toolResultsThresholdMinutes?: number;
+      toolResultsTotalCharsThreshold?: number;
     };
   } = {},
 ): Config {
@@ -296,17 +297,20 @@ function chatClient(
 }
 
 /** Seven read_file call/response pairs (call_0..call_6). */
-function readFileHistory(): Content[] {
-  return Array.from({ length: 7 }, (_, i) => [
-    content('model', fnCall('read_file', { path: `/f${i}.ts` })),
-    content('user', {
-      functionResponse: {
-        name: 'read_file',
-        id: `call_${i}`,
-        response: { output: `content of f${i}` },
-      },
-    }),
-  ]).flat();
+function readFileHistory(memory = false): Content[] {
+  return Array.from({ length: 7 }, (_, i) => {
+    const id = `call_${i}`;
+    const filePath = memory
+      ? '/mock/project/.qwen/team-memory/feedback/testing.md'
+      : `/f${i}.ts`;
+    return [
+      content('model', fnCall('read_file', { file_path: filePath }, id)),
+      content(
+        'user',
+        fnResponse('read_file', { output: `content of f${i}` }, id),
+      ),
+    ];
+  }).flat();
 }
 
 describe('MemoryPressureMonitor', () => {
@@ -1147,6 +1151,26 @@ describe('MemoryPressureMonitor', () => {
       expect(setHistory).not.toHaveBeenCalled();
     });
 
+    it.each([false, true])(
+      'respects managed memory when over budget (managed=%s)',
+      async (managed) => {
+        const setHistory = vi.fn();
+        const monitor = createMonitor({
+          llmClient: chatClient(setHistory, readFileHistory(managed)),
+          clearContextOnIdle: {
+            clearContextMinutes: 60,
+            toolResultsThresholdMinutes: -1,
+            toolResultsTotalCharsThreshold: 1,
+            toolResultsNumToKeep: 1,
+          },
+        });
+
+        await checkAt(monitor, 11 * GB);
+
+        expect(setHistory).toHaveBeenCalledTimes(managed ? 0 : 1);
+      },
+    );
+
     it('compacts history and clears fileReadCache when meta is non-null', async () => {
       const setHistory = vi.fn();
       const clearCache = vi.fn();
@@ -1189,6 +1213,9 @@ describe('MemoryPressureMonitor', () => {
       expect(clearCache).toHaveBeenCalled();
       const compacted = setHistory.mock.calls[0][0] as Content[];
       expect(setHistory.mock.calls[0][1]).toEqual(['call_1', 'goal-end']);
+      expect(setHistory.mock.calls[0][2]).toEqual({
+        microcompactionBefore: toolHistory,
+      });
       expect(compacted.at(-1)?.parts?.[0]?.functionResponse?.id).toBe(
         'goal-end',
       );

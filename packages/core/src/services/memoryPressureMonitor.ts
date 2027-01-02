@@ -747,13 +747,16 @@ export class MemoryPressureMonitor extends EventEmitter {
                 isManagedMemoryPath(filePath, projectRoot, targetDir, owner),
             },
           );
-          if (result.meta) {
+          // Size cleanup can report pressure even when every result is protected.
+          if (result.meta && result.history !== history) {
             if (result.meta.tokensSaved > 0) {
               this.coreConfig
                 .getChatRecordingService()
                 ?.recordMicrocompaction(history, result.history);
             }
-            chat.setHistory(result.history, chat.getCompletedToolCallIds());
+            chat.setHistory(result.history, chat.getCompletedToolCallIds(), {
+              microcompactionBefore: history,
+            });
             const memoryManager = this.coreConfig.getMemoryManager();
             if (result.meta.unresolvedEvictedMemoryBodies > 0) {
               memoryManager.markAllMemoryBodiesEvictedFromHistory();
