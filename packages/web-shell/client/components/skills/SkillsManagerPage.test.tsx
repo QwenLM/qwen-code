@@ -403,11 +403,9 @@ describe('SkillsManagerPage', () => {
     skillsState.current.setEnabled.mockRejectedValueOnce(
       new Error('Settings write denied'),
     );
-
     await renderPage();
     await openDisabledSkill('review');
     await selectSkillAction();
-
     expect(container.textContent).toContain('Settings write denied');
     expect(container.textContent).not.toContain('Skill enabled.');
     expect(skillsState.current.reloadConfig).not.toHaveBeenCalled();
@@ -418,7 +416,6 @@ describe('SkillsManagerPage', () => {
     ).toBe(false);
     expect(runButton()?.disabled).toBe(true);
   });
-
   it.each(['system', 'user', 'systemDefaults'] as const)(
     'can disable a workspace declaration while %s settings keep the Skill locked',
     async (lockedScope) => {
@@ -429,11 +426,9 @@ describe('SkillsManagerPage', () => {
       };
       skillsState.current.skills = [locked];
       skillsState.current.reloadConfig.mockResolvedValue({ skills: [locked] });
-
       await renderPage('/workspace/secondary');
       await openDisabledSkill('review');
       await selectSkillAction('Disable in this workspace');
-
       expect(skillsState.current.setEnabled).toHaveBeenCalledExactlyOnceWith(
         'review',
         false,
@@ -445,7 +440,6 @@ describe('SkillsManagerPage', () => {
       expect(runButton()?.disabled).toBe(true);
     },
   );
-
   describe.each(['workspace', 'client', 'unmount'] as const)(
     'when the toggle scope changes via %s',
     (change) => {
@@ -470,7 +464,6 @@ describe('SkillsManagerPage', () => {
               },
             );
           }
-
           await renderPage();
           await openDisabledSkill('review');
           await selectSkillAction();
@@ -486,7 +479,6 @@ describe('SkillsManagerPage', () => {
             finish();
             await pending;
           });
-
           expect(container.textContent).not.toContain(
             'Workspace setting updated.',
           );
@@ -505,7 +497,6 @@ describe('SkillsManagerPage', () => {
       );
     },
   );
-
   it('does not treat the retired Skill toggle capability as settings support', async () => {
     workspaceState.current.capabilities.features = ['workspace_skill_toggle'];
     skillsState.current.skills = [
@@ -519,10 +510,8 @@ describe('SkillsManagerPage', () => {
         disabledReason: 'default',
       },
     ];
-
     await renderPage();
     await openDisabledSkill('review');
-
     const actions = container.querySelector<HTMLElement>(
       '[data-testid="skill-actions"]',
     );
@@ -532,13 +521,11 @@ describe('SkillsManagerPage', () => {
         new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
       );
     });
-
     const enable = Array.from(
       document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
     ).find((item) => item.textContent?.trim() === 'Enable');
     expect(enable?.hasAttribute('data-disabled')).toBe(true);
   });
-
   it('allows settings writes for non-user-invocable Skills', async () => {
     const disabledSkill: DaemonWorkspaceSkillStatus = {
       kind: 'skill',
@@ -563,18 +550,15 @@ describe('SkillsManagerPage', () => {
       skills: [enabledSkill],
       errors: [],
     });
-
     await renderPage();
     await openDisabledSkill(disabledSkill.name);
     await selectSkillAction();
-
     expect(skillsState.current.setEnabled).toHaveBeenCalledWith(
       disabledSkill.name,
       true,
       { clientId: 'client-1' },
     );
   });
-
   it('omits the active workspace client id for a selected workspace', async () => {
     skillsState.current.skills = [
       {
@@ -587,11 +571,9 @@ describe('SkillsManagerPage', () => {
         disabledReason: 'default',
       },
     ];
-
     await renderPage('/workspace/secondary');
     await openDisabledSkill('review');
     await selectSkillAction();
-
     expect(skillsState.current.setEnabled).toHaveBeenCalledWith(
       'review',
       true,
@@ -606,7 +588,6 @@ describe('SkillsManagerPage', () => {
       { clientId: undefined },
     );
   });
-
   it('keeps the client id for an explicitly selected active workspace', async () => {
     connectionState.current.workspaceCwd = '/workspace/secondary';
     skillsState.current.skills = [
@@ -620,7 +601,6 @@ describe('SkillsManagerPage', () => {
         disabledReason: 'default',
       },
     ];
-
     await renderPage('/workspace/secondary');
     await openDisabledSkill('review');
     await selectSkillAction();
@@ -1069,4 +1049,63 @@ describe('SkillsManagerPage', () => {
       expect(runButton()?.disabled).toBe(true);
     },
   );
+  it.each(['workspace', 'skill'] as const)(
+    'ignores a delete response that resolves after a %s switch',
+    async (switchKind) => {
+      const features = workspaceState.current.capabilities.features;
+      features.push('workspace_skill_manage');
+      const skill = { ...disabledSkill, status: 'ok' as const };
+      skillsState.current.skills = [skill, { ...skill, name: 'other' }];
+      let resolveRemove!: () => void;
+      skillsState.current.remove.mockReturnValue(
+        new Promise<void>((resolve) => {
+          resolveRemove = resolve;
+        }),
+      );
+      await renderPage();
+      await openSkill('review');
+      await selectSkillAction('Delete skill');
+      const confirm = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>(
+          '[role="alertdialog"] button',
+        ),
+      ).find((button) => button.textContent?.trim() === 'Delete skill')!;
+      await act(async () => confirm.click());
+      if (switchKind === 'workspace') {
+        workspaceState.current.client = { switched: true };
+        await renderPage();
+      } else {
+        await act(async () => {
+          Array.from(container.querySelectorAll('button'))
+            .find((button) => button.textContent?.trim() === 'Skills')!
+            .click();
+        });
+        await openSkill('other');
+      }
+      await act(async () => resolveRemove());
+      await act(async () => Promise.resolve());
+      expect(container.textContent).not.toContain('deleted successfully');
+      expect(
+        container.querySelector('[data-testid="skill-actions"]'),
+      ).not.toBeNull();
+    },
+  );
+  it('closes the delete confirmation when the selected skill disappears', async () => {
+    workspaceState.current.capabilities.features.push('workspace_skill_manage');
+    const skills = [
+      { ...disabledSkill, status: 'ok' as const, disabledReason: undefined },
+    ];
+    skillsState.current.skills = skills;
+    await renderPage();
+    await openSkill('review');
+    await selectSkillAction('Delete skill');
+    expect(document.body.textContent).toContain('Delete skill?');
+    skillsState.current.skills = [];
+    await renderPage();
+    skillsState.current.skills = skills;
+    await renderPage();
+    await openSkill('review');
+    expect(runButton()).not.toBeNull();
+    expect(document.body.textContent).not.toContain('Delete skill?');
+  });
 });

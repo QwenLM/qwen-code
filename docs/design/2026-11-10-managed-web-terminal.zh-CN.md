@@ -79,7 +79,7 @@ Java 控制平面不监管任何进程，worker 仍是唯一的进程 owner。
 
 ### Worker 终端端点
 
-worker（`packages/cli/src/serve/managed-runtime-attestation-worker.ts`）
+worker（`packages/serve/src/managed-runtime-attestation-worker.ts`）
 在其私有 HTTP surface 上新增一条终端路由，使用现有 bearer/lease 协议鉴权，
 并登记进 owned-route gate 清单。由于 server 设置了很短的请求超时
 （`requestTimeout`、`headersTimeout`），该路由由同一 `http.Server` 上的
@@ -94,6 +94,20 @@ cwd 与有效环境，与本地 daemon 提供其 workspace runtime 上下文的�
 `IDLE_RECLAIM_MS`（15 分钟）detach 回收、64 KiB 待处理输入、8 MiB socket
 背压上限、15 秒心跳、行列上限 1000。在 worker 全局 8 之内，每 Session
 上限 4 个终端（2026-11-10 确认）。
+
+新建 boot v2 PTY 时，中继的 `cwd` 是 Harness Session 选择器，不是路径。
+`TerminalHolds` 获取的 Runtime Session ID 为 `terminal-` 加上
+`sessionId:terminalId` 的 SHA-256 小写十六进制值。升级前，worker 在已鉴权的
+slot 内查找该 Runtime Session，复用模型工具的挂载校验来解析已安装并激活的
+绑定。目录缺失、未激活或无法验证时拒绝升级，绝不在父仓启动终端。
+直连中继能放弃新建的 hold；如果中间代理已接受外层 WebSocket，worker
+也会保留启动失败回执供清理使用。若在目录解析完成前所有等待升级都已断开，
+worker 记录启动失败并丢弃迟到的解析结果。仍有等待连接时继续完成升级。
+达到 Session 或 worker 终端上限而被拒绝时也保留启动失败回执，直到同一终端
+再次获准启动时替换该回执。
+重连和终止使用原 PTY 目录。boot v1 保留固定的
+workspace cwd。在独立和池化 worker 上，分别对照根目录、子目录以及 Git
+worktree 中终端和模型工具的 `pwd`。
 
 worker 在其 boot capability digest 中声明终端能力。digest 是冻结的 binding
 输入（见约束），因此本能力只能随控制平面/Harness/Runtime 协同部署发布。

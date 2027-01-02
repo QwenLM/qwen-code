@@ -22,6 +22,7 @@ import { LocalWorkersContext } from './components/managed/LocalWorkersPage';
 import { ManagedLocalOpsCard } from './components/managed/ManagedLocalOpsCard';
 import {
   ManagedGatewayContext,
+  ManagedGatewayDraftContext,
   ManagedLocalOpsContext,
   ManagedLocalUpdateContext,
 } from './components/managed/ManagedStandaloneSidebar';
@@ -535,11 +536,15 @@ export function ManagedStandaloneApp({
   );
 }
 
-function selectedGatewaySession(): string | undefined {
-  return (
-    new URL(window.location.href).searchParams.get('managedSession') ??
-    undefined
-  );
+function gatewaySelection() {
+  const params = new URLSearchParams(window.location.search);
+  const sessionId = params.get('managedSession') || undefined;
+  return {
+    sessionId,
+    workspaceId: sessionId
+      ? undefined
+      : params.get('managedDraftWorkspace') || undefined,
+  };
 }
 
 function ManagedGatewaySurface({
@@ -553,30 +558,71 @@ function ManagedGatewaySurface({
   language: WebShellLanguage;
   personalWorkerRequester?: WorkerGatewayRequester;
 }) {
-  const [sessionId, setSessionId] = useState(selectedGatewaySession);
+  const [selection, setSelection] = useState(gatewaySelection);
+  const guardedWorkspaceRef = useRef<string | null>(null);
+  const requestDraft = useCallback((workspaceId?: string) => {
+    const retained = guardedWorkspaceRef.current;
+    if (!retained) return false;
+    // A history traversal changes location before popstate. Keep reload on
+    // the current workspace until the directory switch is accepted.
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('managedDraftWorkspace') !== retained) {
+      url.searchParams.set('managedDraftWorkspace', retained);
+      window.history.replaceState(window.history.state, '', url);
+    }
+    setSelection({
+      sessionId: undefined,
+      workspaceId: workspaceId ?? retained,
+    });
+    return true;
+  }, []);
   useEffect(() => {
-    const restore = () => setSessionId(selectedGatewaySession());
+    const restore = () => {
+      const next = gatewaySelection();
+      if (!next.sessionId && requestDraft(next.workspaceId)) return;
+      setSelection(next);
+    };
     window.addEventListener('popstate', restore);
     return () => window.removeEventListener('popstate', restore);
+  }, [requestDraft]);
+  const navigate = useCallback((sessionId?: string, workspaceId?: string) => {
+    // Keep cancels an in-memory request even when the URL is unchanged.
+    setSelection({ sessionId, workspaceId });
+    const url = new URL(window.location.href);
+    const params = url.searchParams;
+    const untargeted =
+      !params.has('managedSession') && !params.has('managedDraftWorkspace');
+    params.set('managed', '1');
+    if (sessionId) params.set('managedSession', sessionId);
+    else params.delete('managedSession');
+    if (workspaceId) params.set('managedDraftWorkspace', workspaceId);
+    else params.delete('managedDraftWorkspace');
+    if (url.href === window.location.href) return;
+    if (workspaceId && untargeted) window.history.replaceState(null, '', url);
+    else window.history.pushState(null, '', url);
   }, []);
+  const draft = useMemo(
+    () => ({
+      workspaceId: selection.workspaceId,
+      guardedWorkspaceRef,
+      selectWorkspace: (id: string) => {
+        if (!requestDraft(id)) navigate(undefined, id);
+      },
+      confirmWorkspace: (id: string) => navigate(undefined, id),
+    }),
+    [selection.workspaceId, requestDraft, navigate],
+  );
   return (
-    <ManagedAgentWebShell
-      {...options}
-      enableDeploymentUpgrade={enableDeploymentUpgrade}
-      language={language}
-      personalWorkerRequester={personalWorkerRequester}
-      sessionId={sessionId}
-      onSessionChange={(next) => {
-        setSessionId(next);
-        const url = new URL(window.location.href);
-        url.searchParams.set('managed', '1');
-        if (next) url.searchParams.set('managedSession', next);
-        else url.searchParams.delete('managedSession');
-        if (url.href !== window.location.href) {
-          window.history.pushState(null, '', url);
-        }
-      }}
-      style={{ height: '100dvh' }}
-    />
+    <ManagedGatewayDraftContext.Provider value={draft}>
+      <ManagedAgentWebShell
+        {...options}
+        enableDeploymentUpgrade={enableDeploymentUpgrade}
+        language={language}
+        personalWorkerRequester={personalWorkerRequester}
+        sessionId={selection.sessionId}
+        onSessionChange={navigate}
+        style={{ height: '100dvh' }}
+      />
+    </ManagedGatewayDraftContext.Provider>
   );
 }

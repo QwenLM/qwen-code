@@ -111,9 +111,13 @@ describe('Managed Web Shell @ mentions and + menu capability agreement', () => {
     return view;
   }
 
-  it('omits @ Files without opening a fake No results panel when file browsing is disabled and no MCP source exists', async () => {
+  it.each([false, true])('omits @ Files (preview=%s)', async (preview) => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const summary = makeExternalSummary('s-ext-no-mcp');
+    const external = makeExternalSummary('s-ext-no-mcp');
+    const summary = {
+      ...external,
+      workspace: { ...external.workspace!, filePreviewSupported: preview },
+    };
     const queryFiles = vi.fn();
     const provider: ManagedAgentProvider = {
       storageKey: 'managed-at-ext-no-mcp',
@@ -153,7 +157,9 @@ describe('Managed Web Shell @ mentions and + menu capability agreement', () => {
       expect(badge?.textContent).toBe('External · Agent files + Shell');
       expect(badge?.getAttribute('title')).toContain('Agent tools:');
       expect(badge?.getAttribute('title')).toContain(
-        'file browser, interactive terminal, and direct shell commands are unavailable',
+        preview
+          ? 'read-only file preview'
+          : 'file browser, interactive terminal, and direct shell commands are unavailable',
       );
     });
 

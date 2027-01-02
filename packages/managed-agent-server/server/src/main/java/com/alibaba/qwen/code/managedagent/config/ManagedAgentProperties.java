@@ -853,6 +853,7 @@ public class ManagedAgentProperties
         private boolean externalWorkspacePackageChildAgentsEnabled;
         private boolean workspaceChildAgentsEnabled = true;
         private boolean crossWorkspaceDelegationEnabled;
+        private boolean sameWorkspaceWorktreeDelegationEnabled;
         private String token = "";
         private String capabilityDigest = "";
         private String credentialsFile = "";

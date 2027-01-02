@@ -11,8 +11,11 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent,
+  type HTMLAttributes,
 } from 'react';
 import { valuesEqual } from './use-managed-user-messages';
+import { isManagedSessionRunning } from './managed-agent-provider';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -109,9 +112,18 @@ export interface ManagedSidebarSearchCandidate {
   readonly onSelect: () => void;
 }
 
+export interface ManagedSidebarWorkspaceOrder {
+  readonly scope: string;
+  readonly order: readonly string[];
+  readonly ready: boolean;
+  readonly canReorder: boolean;
+  readonly saveOrder: (next: readonly string[]) => Promise<boolean>;
+}
+
 export interface ManagedSidebarSnapshot {
   readonly workspaces: readonly ManagedSidebarWorkspaceOption[];
   readonly canCreateWorkspace?: boolean;
+  readonly workspaceOrder?: ManagedSidebarWorkspaceOrder;
   readonly searchCandidates: readonly ManagedSidebarSearchCandidate[];
   readonly searchLoading?: boolean;
   readonly searchFailed?: boolean;
@@ -219,6 +231,374 @@ export function withManagedListAttention(
     : { ...detail, pendingApproval, pendingQuestion };
 }
 
+function isCurrentBackgroundRead(
+  row: ManagedAgentSessionSummary,
+  read: ManagedAgentSessionSummary,
+): boolean {
+  if (
+    row.sessionId !== read.sessionId ||
+    row.workspace?.workspaceId !== read.workspace?.workspaceId
+  )
+    return false;
+  if (row.updatedAt !== read.updatedAt) return read.updatedAt > row.updatedAt;
+  return (
+    read.lastSequence === undefined ||
+    row.lastSequence === undefined ||
+    read.lastSequence >= row.lastSequence
+  );
+}
+
+function mergeManagedBackgroundSession(
+  row: ManagedAgentSessionSummary,
+  detail: ManagedAgentSessionSummary | undefined,
+  list: ManagedAgentSessionSummary | undefined,
+): ManagedAgentSessionSummary {
+  const current =
+    detail && isCurrentBackgroundRead(row, detail)
+      ? withManagedListAttention(detail, row)
+      : row;
+  if (!list || !isCurrentBackgroundRead(current, list)) return current;
+  // A background page is a patch, not a replacement: omission cannot resolve a request.
+  const pendingApproval =
+    typeof list.pendingApproval === 'boolean'
+      ? list.pendingApproval
+      : current.pendingApproval;
+  const pendingQuestion =
+    typeof list.pendingQuestion === 'boolean'
+      ? list.pendingQuestion
+      : current.pendingQuestion;
+  return current.pendingApproval === pendingApproval &&
+    current.pendingQuestion === pendingQuestion
+    ? current
+    : { ...current, pendingApproval, pendingQuestion };
+}
+
+export interface ManagedSidebarPage {
+  cursor?: string;
+  probeCursor?: string;
+  snapshot: ManagedAgentSessionSummary;
+}
+
+export function useManagedBackgroundPoll({
+  provider,
+  clientId,
+  archiveState,
+  sidebarQuery,
+  listRevision,
+  hostSessionOnly,
+  navigationTarget,
+  listLoading,
+  sessionId,
+  navigationActive,
+  sidebarUsesCatalog,
+  sessions,
+  unfilteredSessions,
+  pages,
+  nextPage,
+  onUpdate,
+}: {
+  provider: ManagedAgentProvider;
+  clientId: string;
+  archiveState: 'unarchived' | 'archived';
+  sidebarQuery: string;
+  listRevision: number;
+  hostSessionOnly: boolean;
+  navigationTarget?: HTMLElement | null;
+  listLoading: boolean;
+  sessionId?: string;
+  navigationActive: boolean;
+  sidebarUsesCatalog: boolean;
+  sessions: readonly ManagedAgentSessionSummary[];
+  unfilteredSessions: readonly ManagedAgentSessionSummary[];
+  pages: Map<string, ManagedSidebarPage>;
+  nextPage: () => number;
+  onUpdate: (
+    apply: (rows: ManagedAgentSessionSummary[]) => ManagedAgentSessionSummary[],
+  ) => void;
+}) {
+  const backgroundPoll = useMemo(() => {
+    const detailIds = new Set<string>();
+    for (const row of sessions) {
+      if (row.sessionId !== sessionId && isManagedSessionRunning(row.phase))
+        detailIds.add(row.sessionId);
+    }
+    const targets = new Map<string, ManagedAgentSessionSummary>();
+    for (const row of sidebarUsesCatalog ? unfilteredSessions : sessions) {
+      if (navigationActive && row.sessionId === sessionId) continue;
+      if (
+        row.pendingApproval ||
+        row.pendingQuestion ||
+        isManagedSessionRunning(row.phase)
+      )
+        targets.set(row.sessionId, row);
+    }
+    return { detailIds, targets, sessionId };
+  }, [
+    sessions,
+    sessionId,
+    sidebarUsesCatalog,
+    unfilteredSessions,
+    navigationActive,
+  ]);
+  const backgroundPollRef = useRef(backgroundPoll);
+  backgroundPollRef.current = backgroundPoll;
+  const pollingBackground =
+    backgroundPoll.detailIds.size > 0 || backgroundPoll.targets.size > 0;
+  const callbacks = useRef({ pages, nextPage, onUpdate, listLoading });
+  callbacks.current = { pages, nextPage, onUpdate, listLoading };
+  useEffect(() => {
+    if (hostSessionOnly || navigationTarget === null || !pollingBackground)
+      return;
+    return startManagedBackgroundPoll({
+      provider,
+      clientId,
+      archiveState,
+      sidebarQuery,
+      read: () => backgroundPollRef.current,
+      pages: callbacks.current.pages,
+      nextPage: () => callbacks.current.nextPage(),
+      onUpdate: (apply) => callbacks.current.onUpdate(apply),
+      isListLoading: () => callbacks.current.listLoading,
+    });
+  }, [
+    provider,
+    clientId,
+    pollingBackground,
+    listRevision,
+    hostSessionOnly,
+    navigationTarget,
+    archiveState,
+    sidebarQuery,
+  ]);
+}
+
+export function startManagedBackgroundPoll({
+  provider,
+  clientId,
+  archiveState,
+  sidebarQuery,
+  read,
+  pages,
+  nextPage,
+  onUpdate,
+  isListLoading,
+}: {
+  provider: ManagedAgentProvider;
+  clientId: string;
+  archiveState: 'unarchived' | 'archived';
+  sidebarQuery: string;
+  read: () => {
+    detailIds: ReadonlySet<string>;
+    targets: ReadonlyMap<string, ManagedAgentSessionSummary>;
+    sessionId?: string;
+  };
+  pages: Map<string, ManagedSidebarPage>;
+  nextPage: () => number;
+  onUpdate: (
+    apply: (rows: ManagedAgentSessionSummary[]) => ManagedAgentSessionSummary[],
+  ) => void;
+  isListLoading: () => boolean;
+}) {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let listRequest: AbortController | undefined;
+  const detailRequests = new Map<string, AbortController>();
+  const isHidden = () =>
+    document.hidden || document.visibilityState === 'hidden';
+  const clearTimer = () => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
+  const abortRequests = () => {
+    listRequest?.abort();
+    listRequest = undefined;
+    for (const request of detailRequests.values()) request.abort();
+    detailRequests.clear();
+  };
+  const stop = () => {
+    stopped = true;
+    clearTimer();
+    abortRequests();
+  };
+  const applyUpdates = (
+    updates?: Map<string, ManagedAgentSessionSummary>,
+    attention?: Map<string, ManagedAgentSessionSummary>,
+  ) => {
+    if (!updates?.size && !attention?.size) return;
+    onUpdate((rows) => {
+      let changed = false;
+      const next = rows.map((row) => {
+        const update = mergeManagedBackgroundSession(
+          row,
+          updates?.get(row.sessionId),
+          attention?.get(row.sessionId),
+        );
+        if (update === row || valuesEqual(row, update)) return row;
+        changed = true;
+        return update;
+      });
+      return changed ? next : rows;
+    });
+  };
+  const requestDetail = (id: string) => {
+    if (stopped || isHidden() || detailRequests.has(id)) return;
+    const request = new AbortController();
+    detailRequests.set(id, request);
+    void provider
+      .getSession(id, { clientId, signal: request.signal })
+      .then((detail) => {
+        if (
+          stopped ||
+          request.signal.aborted ||
+          detail.sessionId !== id ||
+          read().sessionId === id
+        )
+          return;
+        const previous = pages.get(id)?.snapshot;
+        if (previous && !isCurrentBackgroundRead(previous, detail)) return;
+        applyUpdates(new Map([[id, detail]]));
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (detailRequests.get(id) === request) detailRequests.delete(id);
+      });
+  };
+  const pollList = () => {
+    if (stopped || isHidden() || listRequest || isListLoading()) return;
+    const { targets } = read();
+    if (!targets.size) return;
+    const requestedPages = new Map<string, ManagedSidebarPage>();
+    const groups = new Map<string | undefined, ManagedSidebarPage[]>();
+    for (const [id, row] of targets) {
+      const previous = pages.get(id);
+      if (
+        !previous ||
+        previous.snapshot.workspace?.workspaceId !== row.workspace?.workspaceId
+      )
+        continue;
+      requestedPages.set(id, previous);
+      const group = groups.get(previous.cursor) ?? [];
+      group.push(previous);
+      groups.set(previous.cursor, group);
+    }
+    if (!groups.size) groups.set(undefined, []);
+    // A probe borrows its original page's turn so other pages keep their slots.
+    const [anchor, group] = [...groups][nextPage() % groups.size]!;
+    const probe = group.find((entry) => entry.probeCursor)?.probeCursor;
+    const cursor = probe ?? anchor;
+    const request = new AbortController();
+    listRequest = request;
+    const finish = (
+      page?: Awaited<ReturnType<ManagedAgentProvider['listSessions']>>,
+    ) => {
+      if (stopped || request.signal.aborted || listRequest !== request) return;
+      const rows = page?.sessions ?? [];
+      const tail = rows.at(-1);
+      const next = page?.nextCursor;
+      const activeGroup = group.filter(
+        (entry) => pages.get(entry.snapshot.sessionId) === entry,
+      );
+      // A probe never follows its own continuation. A miss returns to the anchor.
+      if (probe) {
+        for (const entry of activeGroup) delete entry.probeCursor;
+      } else if (
+        tail &&
+        typeof next === 'string' &&
+        next.trim() &&
+        !groups.has(next)
+      ) {
+        for (const entry of activeGroup) {
+          const { createdAt, sessionId } = entry.snapshot;
+          if (
+            (tail.createdAt > createdAt ||
+              (tail.createdAt === createdAt && tail.sessionId > sessionId)) &&
+            !rows.some((row) => row.sessionId === sessionId)
+          ) {
+            entry.probeCursor = next;
+          }
+        }
+      }
+      const current = read();
+      const attention = new Map<string, ManagedAgentSessionSummary>();
+      const confirm = new Set<string>();
+      for (const snapshot of rows) {
+        const id = snapshot.sessionId;
+        const target = current.targets.get(id);
+        // A foreground reload can replace the flags without changing the version.
+        const entry = pages.get(id);
+        if (
+          !target ||
+          entry !== requestedPages.get(id) ||
+          target.workspace?.workspaceId !== snapshot.workspace?.workspaceId ||
+          (snapshot.lifecycleStatus === 'archived') !==
+            (archiveState === 'archived')
+        )
+          continue;
+        // The list can lead the detail. Never advance the detail's own clock.
+        const previous = entry?.snapshot;
+        if (
+          previous &&
+          (previous.createdAt !== snapshot.createdAt ||
+            previous.agentId !== snapshot.agentId ||
+            !isCurrentBackgroundRead(previous, snapshot))
+        )
+          continue;
+        pages.set(id, { snapshot, cursor });
+        attention.set(id, snapshot);
+        // Only rows hidden by search lack a regular detail refresh.
+        if (
+          id !== current.sessionId &&
+          !current.detailIds.has(id) &&
+          isManagedSessionRunning(target.phase) &&
+          !isManagedSessionRunning(snapshot.phase)
+        )
+          confirm.add(id);
+      }
+      applyUpdates(undefined, attention);
+      for (const id of confirm) requestDetail(id);
+    };
+    void provider
+      .listSessions({
+        clientId,
+        ...(provider.lifecycle ? { archiveState } : {}),
+        ...(sidebarQuery ? { titleQuery: sidebarQuery } : {}),
+        ...(cursor ? { cursor } : {}),
+        limit: 50,
+        signal: request.signal,
+      })
+      .then(
+        (page) => finish(page),
+        () => finish(),
+      )
+      .finally(() => {
+        if (listRequest === request) listRequest = undefined;
+      });
+  };
+  const tick = () => {
+    clearTimer();
+    if (stopped || isHidden()) return;
+    const { detailIds, targets } = read();
+    if (!detailIds.size && !targets.size) return;
+    schedule();
+    for (const id of detailIds) requestDetail(id);
+    if (!isListLoading()) pollList();
+  };
+  const schedule = () => {
+    if (!stopped && !isHidden()) timer = setTimeout(tick, 3000);
+  };
+  const onVisibilityChange = () => {
+    clearTimer();
+    if (isHidden()) abortRequests();
+    else tick();
+  };
+  schedule();
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  return () => {
+    stop();
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+  };
+}
+
 export function replaceManagedSessionCatalog(
   current: readonly ManagedAgentSessionSummary[],
   page: readonly ManagedAgentSessionSummary[],
@@ -310,6 +690,31 @@ export function syncManagedSessionSummary(
   return rows.map((row) => (row === previous ? next : row));
 }
 
+export interface ManagedSidebarHostReorder {
+  readonly canReorder: boolean;
+  readonly dragging: boolean;
+  /**
+   * Rows in render order. Move items are rendered from `getMoveActions`, so a
+   * new array is what tells the host to re-render them.
+   */
+  readonly orderKeys: readonly string[];
+  readonly onDragStart: (
+    workspaceId: string,
+    event: DragEvent<HTMLElement>,
+  ) => void;
+  readonly onDragEnd: () => void;
+  readonly getDropTargetProps: (
+    workspaceId: string,
+  ) => Pick<
+    HTMLAttributes<HTMLElement>,
+    'onDragOver' | 'onDragLeave' | 'onDrop'
+  >;
+  readonly getMoveActions: (workspaceId: string) => {
+    moveUp?: () => void;
+    moveDown?: () => void;
+  };
+}
+
 export interface ManagedSidebarHostFilters {
   readonly onWorkspaceRemoved?: (workspaceId: string) => void;
   readonly workspaceTargets?: ReadonlyMap<string, HTMLElement>;
@@ -319,6 +724,7 @@ export interface ManagedSidebarHostFilters {
   readonly archivedSearchQuery: string;
   readonly archivedWorkspaceFilter: string;
   readonly useActionSheet: boolean;
+  readonly workspaceReorder?: ManagedSidebarHostReorder;
 }
 
 /** Both sources carry rows, which is what the source labels describe. */
@@ -570,6 +976,7 @@ export function useManagedSidebarBridge({
   onRetrySearch,
   onSearchScopeChange,
   activeWorkspaceId,
+  workspaceOrder,
   activeWorkspaceCwdRelative,
   activeSessionTitle,
   artifactLibraryAvailable,
@@ -591,6 +998,7 @@ export function useManagedSidebarBridge({
   onRetrySearch?: () => void;
   onSearchScopeChange?: (scope: ManagedNavigationSearchScope) => void;
   activeWorkspaceId?: string;
+  workspaceOrder?: ManagedSidebarWorkspaceOrder;
   activeWorkspaceCwdRelative?: string;
   activeSessionTitle?: string;
   artifactLibraryAvailable?: boolean;
@@ -775,6 +1183,7 @@ export function useManagedSidebarBridge({
     callbackRef.current?.({
       workspaces,
       canCreateWorkspace,
+      ...(workspaceOrder !== undefined ? { workspaceOrder } : {}),
       searchCandidates,
       ...(searchLoading !== undefined ? { searchLoading } : {}),
       ...(searchFailed !== undefined ? { searchFailed } : {}),
@@ -797,6 +1206,7 @@ export function useManagedSidebarBridge({
     hasCallback,
     workspaces,
     canCreateWorkspace,
+    workspaceOrder,
     searchCandidates,
     searchLoading,
     searchFailed,
@@ -899,6 +1309,7 @@ export function useManagedSidebarHostSync({
     archivedSearchQuery,
     archivedWorkspaceFilter,
     useActionSheet,
+    workspaceReorder,
     onWorkspaceRemoved,
   } = filters;
   const onWorkspaceRemovedRef = useRef(onWorkspaceRemoved);
@@ -908,6 +1319,30 @@ export function useManagedSidebarHostSync({
     (id: string) => onWorkspaceRemovedRef.current?.(id),
     [],
   );
+  const reorderRef = useRef(workspaceReorder);
+  reorderRef.current = workspaceReorder;
+  const stableDragStart = useCallback(
+    (workspaceId: string, event: DragEvent<HTMLElement>) => {
+      reorderRef.current?.onDragStart(workspaceId, event);
+    },
+    [],
+  );
+  const stableDragEnd = useCallback(() => {
+    reorderRef.current?.onDragEnd();
+  }, []);
+  const stableGetDropTargetProps = useCallback(
+    (workspaceId: string) =>
+      reorderRef.current?.getDropTargetProps(workspaceId) ?? {},
+    [],
+  );
+  const stableGetMoveActions = useCallback(
+    (workspaceId: string) =>
+      reorderRef.current?.getMoveActions(workspaceId) ?? {},
+    [],
+  );
+  const reorderCanReorder = workspaceReorder?.canReorder;
+  const reorderDragging = workspaceReorder?.dragging;
+  const reorderOrderKeys = workspaceReorder?.orderKeys;
   useEffect(() => {
     onFiltersRef.current?.({
       ...(hasWorkspaceRemoved
@@ -919,6 +1354,21 @@ export function useManagedSidebarHostSync({
       archivedSearchQuery,
       archivedWorkspaceFilter,
       useActionSheet,
+      ...(reorderCanReorder !== undefined &&
+      reorderDragging !== undefined &&
+      reorderOrderKeys !== undefined
+        ? {
+            workspaceReorder: {
+              canReorder: reorderCanReorder,
+              dragging: reorderDragging,
+              orderKeys: reorderOrderKeys,
+              onDragStart: stableDragStart,
+              onDragEnd: stableDragEnd,
+              getDropTargetProps: stableGetDropTargetProps,
+              getMoveActions: stableGetMoveActions,
+            },
+          }
+        : {}),
     });
   }, [
     hasFiltersCallback,
@@ -930,6 +1380,13 @@ export function useManagedSidebarHostSync({
     archivedSearchQuery,
     archivedWorkspaceFilter,
     useActionSheet,
+    reorderCanReorder,
+    reorderDragging,
+    reorderOrderKeys,
+    stableDragStart,
+    stableDragEnd,
+    stableGetDropTargetProps,
+    stableGetMoveActions,
   ]);
 
   useLayoutEffect(() => {

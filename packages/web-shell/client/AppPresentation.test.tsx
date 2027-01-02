@@ -2797,6 +2797,36 @@ describe('Managed home integration', () => {
     },
   );
 
+  it('keeps Managed workspace extensions open without a daemon project', async () => {
+    mockWorkspace.capabilities = {
+      workspaces: [],
+    } as unknown as typeof mockWorkspace.capabilities;
+    window.history.replaceState(null, '', '/?managed=1&managedSession=one');
+    const { container } = renderApp({
+      managedAgentProvider: {
+        ...managedProvider(),
+        extensions: {
+          list: vi.fn(),
+        } as unknown as ManagedAgentProvider['extensions'],
+      },
+    });
+    await flush();
+    for (const label of ['Resolve Managed workspace', 'Managed extensions']) {
+      const button = [...container.querySelectorAll('button')].find(
+        (node) => node.textContent === label,
+      );
+      await act(async () => button!.click());
+      await flush();
+    }
+    const page = container.querySelector(
+      '[data-testid="extensions-manager-page"]',
+    );
+    expect(page?.getAttribute('data-managed-session')).toBe('one');
+    expect(page?.getAttribute('data-managed-workspace')).toBe(
+      'resolved-workspace',
+    );
+  });
+
   it('opens the Managed MCP manager from Plugins without falling back to daemon management', async () => {
     window.history.replaceState(null, '', '/?managed=1');
     const { container } = renderApp({

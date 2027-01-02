@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedSkillCatalogSource;
 import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage;
@@ -16,8 +18,12 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -31,8 +37,10 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -44,6 +52,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -61,7 +72,10 @@ class HostedSessionDelegationIT {
     private static final String TASK_PROMPT = "TARGET_TASK: write the proof";
     private static final String TASK_RESULT = "Proof written in the destination.";
     private static final Pattern PROMPT = Pattern.compile(
-            "SOURCE_(FIRST_TURN|SENT|FOLLOW_UP)|TARGET_(TASK|LATER|OWN|AGAIN)|" + NOTIFICATION);
+            "SOURCE_(FIRST_TURN|SENT|FOLLOW_UP|STOPPED)|TARGET_(TASK|LATER|OWN|AGAIN|MORE)|" + NOTIFICATION);
+    /** Prompts of Sessions that a person created. */
+    private static final Pattern PERSONAL = Pattern.compile("TARGET_(OWN|MORE)");
+    private static final Pattern LAUNCH = Pattern.compile("SOURCE_STOPPED (\\d+)");
     private static final Pattern NAMED_SESSION = Pattern.compile("Session ([0-9a-f-]{36}) in Workspace workspace-1");
 
     private final ObjectMapper json = new ObjectMapper();
@@ -84,17 +98,29 @@ class HostedSessionDelegationIT {
     private ServletWebServerApplicationContext spring;
     private JdbcTemplate jdbc;
     private HttpServer model;
+    private HttpServer packageLinks;
     private ExecutorService modelExecutor;
     private Process harness;
     private int turnSlots = 1;
+    /** Short, because a new Harness waits for the lease of the one that was killed. */
+    private String writerLease = "14s";
+    /** Gives the Sessions of each Workspace a default Skill of the same name. */
+    private boolean workspaceSkills;
+    /** The cgroup that Linux needs for the extensions that hold the Skills. */
+    private Path extensionRoot;
+    /** The model requests with each prompt. */
+    private final Map<String, List<String>> asked = new ConcurrentHashMap<>();
     /** What the next follow-up call names besides the destination and the prompt. */
     private volatile Map<String, Object> followUp = Map.of();
+    /** The arguments of each {@code SOURCE_STOPPED} call, by the number in its prompt. */
+    private final List<Map<String, Object>> launches = new CopyOnWriteArrayList<>();
     /** Holds back the reply of the {@code TARGET_OWN} Turn. */
     private final CountDownLatch ownReply = new CountDownLatch(1);
 
     @Test
     @Timeout(300)
     void delegatesInBothModesAndStopsOnlyItsOwnTurn() throws Exception {
+        workspaceSkills = true;
         boot();
         String source = createSession("workspace-0");
 
@@ -163,6 +189,13 @@ class HostedSessionDelegationIT {
         }
         assertThat(targetTasks.get()).isEqualTo(3);
         assertThat(notifications).hasSize(1);
+        // The Skills of a Session join its menu with its second Turn.
+        assertThat(asked.get("SOURCE_SENT")).allSatisfy(request ->
+                assertThat(request).contains("RULE_OF_workspace-0", "SKILL_OF_workspace-0"));
+        assertThat(asked.get("TARGET_TASK")).allSatisfy(request ->
+                assertThat(request).contains("RULE_OF_workspace-1"));
+        assertThat(asked.get("TARGET_LATER")).allSatisfy(request ->
+                assertThat(request).contains("RULE_OF_workspace-1", "SKILL_OF_workspace-1"));
         assertThat(modelFailure.get()).isNull();
     }
 
@@ -251,6 +284,231 @@ class HostedSessionDelegationIT {
         assertThat(relay.failure()).isNull();
     }
 
+    @Test
+    @Timeout(300)
+    void aHarnessKilledBetweenAnyTwoCommitsLeavesOneTargetAndOneResult() throws Exception {
+        stopBetweenAnyTwoCommits(stops -> {
+            harness.destroyForcibly();
+            assertThat(harness.waitFor(10, TimeUnit.SECONDS)).isTrue();
+            stops.release();
+            startHarness();
+        });
+    }
+
+    @Test
+    @Timeout(300)
+    void aControlPlaneRestartedBetweenAnyTwoCommitsLeavesOneTargetAndOneResult() throws Exception {
+        // The Harness lives on, and no lease of its Sessions may lapse during the restart.
+        writerLease = "60s";
+        stopBetweenAnyTwoCommits(stops -> {
+            // A server that only closes would first finish the work it has begun, and record what it gave up.
+            var crashed = spring;
+            stops.unreachable();
+            crashed.getWebServer().stop();
+            ((AutoCloseable) jdbc.getDataSource()).close();
+            crashed.getBean("managedAgentExecutor", ExecutorService.class).shutdownNow();
+            stops.release();
+            startSpring();
+            stops.reachable();
+            crashed.close();
+        });
+    }
+
+    /** Stops one delegation at each step, all at the same time, so that one crash covers every step. */
+    private void stopBetweenAnyTwoCommits(Crash crash) throws Exception {
+        turnSlots = 32;
+        boot();
+        // The relay's own four threads could hold only four delegations at once.
+        var threads = spring.getBean("childRelayExecutor", ThreadPoolTaskExecutor.class);
+        threads.setMaxPoolSize(32);
+        threads.setCorePoolSize(32);
+        var stops = new Stops();
+        relay.fault(stops);
+        Map<String, String> turns = new LinkedHashMap<>();
+        Map<String, String> targets = new HashMap<>();
+        for (Stop stop : Stop.values()) {
+            // A new Session is waited for; an existing one answers with a notification.
+            for (boolean existing : List.of(false, true)) {
+                String source = createSession("workspace-0");
+                stops.at.put(source, stop);
+                if (existing) {
+                    targets.put(source, createSession("workspace-1"));
+                    launches.add(Map.of("workspace", "workspace-1", "prompt", "TARGET_MORE",
+                            "sessionId", targets.get(source), "completion", "sent"));
+                } else {
+                    launches.add(Map.of("workspace", "workspace-1", "prompt", "TARGET_LATER"));
+                }
+                turns.put(source, submit(source, "SOURCE_STOPPED " + (launches.size() - 1)));
+            }
+        }
+        Map<String, JsonNode> approvals = new HashMap<>();
+        for (String source : turns.keySet()) {
+            approvals.put(source, awaitAction(source, TOOL));
+        }
+        // The relay starts a delegation itself that has no target after 15 seconds,
+        // so those that stop before they have one go last.
+        for (boolean started : List.of(true, false)) {
+            Set<String> sources = turns.keySet().stream()
+                    .filter(source -> stops.at.get(source).ordinal() > Stop.STARTED.ordinal() == started)
+                    .collect(Collectors.toSet());
+            for (String source : sources) {
+                answer(approvals.get(source));
+            }
+            await("every stop").atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
+                assertThat(modelFailure.get()).isNull();
+                assertThat(stops.reached).containsAll(sources);
+            });
+        }
+
+        crash.run(stops);
+
+        for (var turn : turns.entrySet()) {
+            String source = turn.getKey();
+            Stop stop = stops.at.get(source);
+            awaitTurn(source, turn.getValue(), "COMPLETED");
+            await(stop.name()).atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
+                assertThat(tasks(source)).singleElement().satisfies(task ->
+                        assertThat(task.path("state").asText()).as(task.toString()).isEqualTo("completed"));
+                assertThat(received(source)).isEqualTo(1);
+                if (targets.containsKey(source)) {
+                    assertThat(notifications).anyMatch(text -> text.contains(targets.get(source)));
+                }
+            });
+        }
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                assertThat(jdbc.queryForList("SELECT state FROM ma_operation WHERE tenant_id = ?"
+                        + " AND operation_kind = 'CHILD_SESSION_START'", String.class, tenant))
+                        .hasSize(turns.size()).containsOnly("done"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE tenant_id = ?", Integer.class, tenant))
+                .isEqualTo(2 * turns.size());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn t JOIN ma_session_head h"
+                + " ON h.tenant_id = t.tenant_id AND h.session_id = t.session_id"
+                + " WHERE t.tenant_id = ? AND h.workspace_id = 'workspace-1'", Integer.class, tenant))
+                .isEqualTo(turns.size());
+        assertThat(notifications).as("one notification for each sent result").hasSize(targets.size());
+        // A higher revision means a new step, which needs its own stops.
+        assertThat(jdbc.queryForObject("SELECT MAX(revision) FROM ma_session_record WHERE tenant_id = ?"
+                + " AND domain = 'child_run'", Integer.class, tenant)).isEqualTo(6);
+        assertThat(modelFailure.get()).isNull();
+        assertThat(relay.failure()).isNull();
+    }
+
+    private static final class WorkspaceSkills implements ManagedSkillCatalogSource {
+        @Override
+        public String id() {
+            return "workspace-skills";
+        }
+
+        @Override
+        public List<Entry> catalog(Context context) {
+            String platform = "Linux".equals(System.getProperty("os.name")) ? "linux" : "darwin";
+            return List.of(new Entry(new Reference(id(), "skill", context.workspaceId(), "1"),
+                    new ManagedExtensionPackages.Target(platform, "any"), "proof", "Prove it", true));
+        }
+
+        @Override
+        public Resolved resolve(Context context, Reference reference) {
+            return new Resolved(reference, reference.resourceId(), null);
+        }
+
+        @Override
+        public InputStream open(Context context, Resolved source) throws IOException {
+            var archive = new ByteArrayOutputStream();
+            try (var zip = new ZipOutputStream(archive)) {
+                zip.putNextEntry(new ZipEntry("SKILL.md"));
+                zip.write(("---\nname: proof\ndescription: SKILL_OF_" + source.archiveId() + "\n---\nProve it.")
+                        .getBytes(StandardCharsets.UTF_8));
+            }
+            return new ByteArrayInputStream(archive.toByteArray());
+        }
+    }
+
+    private interface Crash {
+        void run(Stops stops) throws Exception;
+    }
+
+    /** A step of a delegation, by the request that ends or begins it. */
+    private enum Stop {
+        RECORDED("startChildRun", "", true),
+        STARTING("commitChildRunRecord", ":2", true),
+        STARTED(null, null, true),
+        NAMED("commitChildRunRecord", ":3", true),
+        ENDED("commitChildRunRecord", ":4", false),
+        COPIED("commitChildRunRecord", ":4", true),
+        DELIVERING("acceptChildResult", ":accept", false),
+        ACCEPTED("acceptChildResult", ":accept", true),
+        CONFIRMED("commitChildRunRecord", ":5", true),
+        WOKEN("acceptChildResult", ":consume", false),
+        CONSUMED("acceptChildResult", ":consume", true);
+
+        private final String operation;
+        private final String command;
+        /** Whether the request takes effect, and only its answer is lost. */
+        private final boolean answerLost;
+
+        Stop(String operation, String command, boolean answerLost) {
+            this.operation = operation;
+            this.command = command;
+            this.answerLost = answerLost;
+        }
+
+        boolean matches(HostedLifecycleRelay.Request request) {
+            if (operation == null) {
+                return request.path().endsWith("/delegations:dispatch");
+            }
+            String body = new String(request.body(), StandardCharsets.UTF_8);
+            return body.contains("\"operation\":\"" + operation + "\"")
+                    && body.matches("(?s).*\"commandId\":\"[^\"]*" + command + "\".*");
+        }
+    }
+
+    /** Holds the request that each Session stops at until the crash, and then loses it. */
+    private static final class Stops implements HostedLifecycleRelay.Fault {
+        private final Map<String, Stop> at = new ConcurrentHashMap<>();
+        private final Set<String> reached = ConcurrentHashMap.newKeySet();
+        private final CountDownLatch crashed = new CountDownLatch(1);
+        private volatile CountDownLatch server = new CountDownLatch(0);
+
+        /** New requests wait for the next server, because a longer outage fails a Turn that needs its Store. */
+        void unreachable() {
+            server = new CountDownLatch(1);
+        }
+
+        void reachable() {
+            server.countDown();
+        }
+
+        void release() {
+            crashed.countDown();
+        }
+
+        @Override
+        public boolean before(HostedLifecycleRelay.Request request) throws Exception {
+            if (!passes(request, false)) {
+                return false;
+            }
+            server.await();
+            return true;
+        }
+
+        @Override
+        public boolean after(HostedLifecycleRelay.Request request, int status) throws Exception {
+            return passes(request, true);
+        }
+
+        private boolean passes(HostedLifecycleRelay.Request request, boolean done) throws InterruptedException {
+            for (var stop : at.entrySet()) {
+                if (crashed.getCount() > 0 && stop.getValue().answerLost == done
+                        && request.path().contains(stop.getKey()) && stop.getValue().matches(request)) {
+                    reached.add(stop.getKey());
+                    crashed.await();
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
     private void boot() throws Exception {
         cli = Path.of(System.getProperty("qwen.cli.entry", "../../dist/cli.js")).toAbsolutePath().normalize();
         assertThat(cli).as("Build and bundle dist/cli.js first").isRegularFile();
@@ -261,14 +519,17 @@ class HostedSessionDelegationIT {
             database = new IsolatedManagedSchemaMySqlTestDatabase();
         }
         Files.createDirectory(temporary.resolve("harness-decoy"));
-        Files.createDirectory(temporary.resolve("broker"),
-                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        for (String directory : List.of("broker", "cache")) {
+            Files.createDirectory(temporary.resolve(directory),
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        }
         roots = List.of(Files.createDirectory(temporary.resolve("root-0")),
                 Files.createDirectory(temporary.resolve("root-1")));
         for (int index = 0; index < roots.size(); index++) {
             Path root = roots.get(index);
             Files.createDirectory(root.resolve("child"));
             Files.writeString(root.resolve("where.txt"), "workspace-" + index);
+            Files.writeString(root.resolve("QWEN.md"), "RULE_OF_workspace-" + index);
             Files.setLastModifiedTime(root, FileTime.fromMillis(1));
         }
         port = HostedGateTestSupport.reservePort();
@@ -295,7 +556,7 @@ class HostedSessionDelegationIT {
         startHarness();
     }
 
-    private void startSpring() {
+    private void startSpring() throws IOException {
         String url = database != null ? database.url()
                 : "jdbc:h2:mem:" + tenant + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE";
         List<String> arguments = new ArrayList<>(List.of("--server.address=127.0.0.1", "--server.port=" + port,
@@ -309,6 +570,9 @@ class HostedSessionDelegationIT {
                 "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                 "--qwen.managed-agent.event-transport.enabled=false",
+                "--qwen.managed-agent.session-store.writer-lease-duration=" + writerLease,
+                "--qwen.managed-agent.dispatch.lease-duration=15s",
+                "--qwen.managed-agent.dispatch.lease-renew-interval=5s",
                 "--qwen.managed-agent.definition-tool-profiles=hosted-workspace-shell/1",
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
@@ -334,14 +598,34 @@ class HostedSessionDelegationIT {
             arguments.addAll(List.of(mount + "tenant-id=" + tenant, mount + "storage-id=storage-" + index,
                     mount + "root=" + roots.get(index)));
         }
+        if (workspaceSkills) {
+            arguments.addAll(List.of("--qwen.managed-agent.extensions.enabled=true",
+                    "--qwen.managed-agent.extensions.self-service-enabled=true",
+                    "--qwen.managed-agent.extensions.allowed-actors[0]=actor",
+                    "--qwen.managed-agent.extensions.artifact-directory=" + temporary.resolve("artifacts"),
+                    "--qwen.managed-agent.managed-extensions.enabled=true",
+                    "--qwen.managed-agent.managed-extensions.cache-directory=" + temporary.resolve("cache")));
+            if ("Linux".equals(System.getProperty("os.name"))) {
+                extensionRoot = HostedGateTestSupport.createCgroup("delegation");
+                arguments.add("--qwen.managed-agent.managed-extensions.cgroup-root=" + extensionRoot);
+            } else {
+                arguments.add("--qwen.managed-agent.managed-extensions.mode=developer-process-group");
+            }
+        }
         spring = (ServletWebServerApplicationContext) new SpringApplicationBuilder(ManagedAgentServerApplication.class)
                 .initializers(context -> {
+                    if (workspaceSkills) {
+                        context.getBeanFactory().registerSingleton("workspaceSkills", new WorkspaceSkills());
+                    }
                     context.getBeanFactory().registerSingleton("delegationAuthentication",
                             HostedGateTestSupport.authentication(tenant, "delegation-fixture"));
                     HostedGateTestSupport.stubPublicationOss(context, publications, "delegation-oss-fixture");
                 })
                 .run(arguments.toArray(String[]::new));
         jdbc = spring.getBean("managedJdbcTemplate", JdbcTemplate.class);
+        if (workspaceSkills) {
+            packageLinks = HostedGateTestSupport.servePackageLinks(spring);
+        }
     }
 
     private void startHarness() throws Exception {
@@ -413,10 +697,12 @@ class HostedSessionDelegationIT {
                     said = message.path("content").asText();
                 }
             }
+            asked.computeIfAbsent(prompt, key -> new CopyOnWriteArrayList<>()).add(body.toString());
             boolean source = prompt.startsWith("SOURCE_") || prompt.equals(NOTIFICATION);
+            assertThat(body.toString()).doesNotContain(source ? "_OF_workspace-1" : "_OF_workspace-0");
             List<String> tools = new ArrayList<>();
             body.path("tools").forEach(tool -> tools.add(tool.at("/function/name").asText()));
-            boolean personal = body.path("messages").toString().contains("TARGET_OWN");
+            boolean personal = PERSONAL.matcher(body.path("messages").toString()).find();
             assertThat(tools.contains(TOOL)).as("%s offered to %s", TOOL, prompt).isEqualTo(source || personal);
             if (!source) {
                 assertThat(body.path("messages").toString()).doesNotContain("SOURCE_");
@@ -440,6 +726,15 @@ class HostedSessionDelegationIT {
                         say(exchange, "Delegation answered.");
                     }
                 }
+                case "SOURCE_STOPPED" -> {
+                    if (results.isEmpty()) {
+                        Matcher launch = LAUNCH.matcher(content);
+                        assertThat(launch.find()).isTrue();
+                        call(exchange, TOOL, launches.get(Integer.parseInt(launch.group(1))));
+                    } else {
+                        say(exchange, "Delegation answered.");
+                    }
+                }
                 case "TARGET_TASK" -> {
                     if (results.isEmpty()) {
                         targetTasks.incrementAndGet();
@@ -453,10 +748,15 @@ class HostedSessionDelegationIT {
                     }
                 }
                 case NOTIFICATION -> {
+                    Matcher launch = LAUNCH.matcher(body.path("messages").toString());
+                    if (launch.find()) {
+                        assertThat(content).as("result of another delegation")
+                                .contains((String) launches.get(Integer.parseInt(launch.group(1))).get("sessionId"));
+                    }
                     notifications.add(content);
                     say(exchange, "Result received.");
                 }
-                case "TARGET_LATER" -> say(exchange, "Still open.");
+                case "TARGET_LATER", "TARGET_MORE" -> say(exchange, "Still open.");
                 case "TARGET_OWN" -> {
                     assertThat(ownReply.await(90, TimeUnit.SECONDS)).isTrue();
                     say(exchange, "My own work.");
@@ -595,6 +895,12 @@ class HostedSessionDelegationIT {
                 + " AND domain = 'child_run' AND delivery_state = 'consumed'", Integer.class, tenant, session);
     }
 
+    /** Like {@link #delivered}, but a crash may also have cost the last mark of a result that the model has read. */
+    private int received(String session) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM ma_session_record WHERE tenant_id = ? AND session_id = ?"
+                + " AND domain = 'child_run' AND delivery_state IN ('accepted', 'consumed')", Integer.class, tenant, session);
+    }
+
     private JsonNode request(String method, String path, Object body, int expected) throws Exception {
         HttpResponse<String> response = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
                 .timeout(Duration.ofSeconds(30)).header("Content-Type", "application/json")
@@ -624,12 +930,18 @@ class HostedSessionDelegationIT {
                 if (relay != null) {
                     relay.close();
                 }
+                if (packageLinks != null) {
+                    packageLinks.stop(0);
+                }
                 if (model != null) {
                     model.stop(0);
                     modelExecutor.shutdownNow();
                 }
                 if (database != null) {
                     database.close();
+                }
+                if (extensionRoot != null) {
+                    HostedGateTestSupport.removeCgroup(extensionRoot);
                 }
             }
         }

@@ -93,6 +93,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     private final SshWorkspaceStore ssh;
     /** #13753 I2: this control plane serves child Workspaces (startup checks the shape). */
     private final boolean childWorkspaces;
+    private final boolean localSessionWorktrees;
     private final boolean childSnapshots;
     private volatile HostedHarnessClient client;
     private String holderInstanceId;
@@ -373,6 +374,10 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         this.workspaceExecution = workspaceExecution;
         this.credentials = new WriterCredentialPolicy(properties);
         this.ssh = ssh;
+        var runtime = properties.getRuntimeBroker();
+        this.localSessionWorktrees = runtime.isSessionWorktreesEnabled() && runtime.isEnabled()
+                && runtime.isDurableLocalProcess() && "local-process".equals(runtime.getProvisioner())
+                && "session".equals(runtime.getBoundSessionIsolationClass());
         this.childWorkspaces = properties.getRuntimeBroker().isChildWorkspacesEnabled();
         this.childSnapshots = childWorkspaces && properties.getRuntimeBroker().isChildSnapshotsEnabled();
         if (this.properties.getToken() == null
@@ -552,6 +557,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                     suppressChildAgents(session, externalChildren, childContext))
                     .withExternalPackageChildren(externalChildren)
                     .withCrossWorkspaceDelegation(mayDelegate(session))
+                    .withSameWorkspaceWorktreeDelegation(mayDelegateWorktree(session))
                     .withHarnessPlacement(placementDescriptor(session))
                     .withAgentDefinition(agentDefinition(session, false, compiled))
                     .withModelConfigDigest(modelConfigDigest(session))
@@ -916,6 +922,11 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     @Override
     public boolean supportsCrossWorkspaceDelegation() {
         return feature(HarnessFeature.CROSS_WORKSPACE_DELEGATION);
+    }
+
+    @Override
+    public boolean supportsSameWorkspaceWorktreeDelegation() {
+        return feature(HarnessFeature.SAME_WORKSPACE_WORKTREE_DELEGATION);
     }
 
     @Override
@@ -1830,6 +1841,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                         suppressChildAgents(session, externalChildren, childContext))
                         .withExternalPackageChildren(externalChildren)
                         .withCrossWorkspaceDelegation(mayDelegate(session))
+                        .withSameWorkspaceWorktreeDelegation(mayDelegateWorktree(session))
                         .withHarnessPlacement(placementDescriptor(session))
                         .withAgentDefinition(agentDefinition(session, false, compiled))
                         .withModelConfigDigest(modelConfigDigest(session))
@@ -2124,6 +2136,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                             .toolProfile(profile)
                             .externalPackageChildren(externalChildren)
                             .crossWorkspaceDelegation(mayDelegate(session))
+                            .sameWorkspaceWorktreeDelegation(mayDelegateWorktree(session))
                             .foregroundOnly(foregroundOnly(session))
                             .askUserQuestionEnabled(session.askUserQuestionEnabled())
                             .childWorkspaces(childWorkspaces && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session))
@@ -2244,6 +2257,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 suppressChildAgents(session, externalChildren, childContext))
                 .withExternalPackageChildren(externalChildren)
                 .withCrossWorkspaceDelegation(mayDelegate(session))
+                .withSameWorkspaceWorktreeDelegation(mayDelegateWorktree(session))
                 .withHarnessPlacement(placementDescriptor(session))
                 .withAgentDefinition(agentDefinition(session, false, compiled))
                 .withModelConfigDigest(modelConfigDigest(session))
@@ -2412,6 +2426,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                     toolProfile(session), false, false, suppressChildAgents(session, externalChildren, childContext))
                     .withExternalPackageChildren(externalChildren)
                     .withCrossWorkspaceDelegation(mayDelegate(session))
+                    .withSameWorkspaceWorktreeDelegation(mayDelegateWorktree(session))
                     .withHarnessPlacement(placementDescriptor(session))
                     .withAgentDefinition(agentDefinition(session, false, compiled))
                     .withModelConfigDigest(modelConfigDigest(session))
@@ -2920,6 +2935,17 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         }
         var source = delegations.source(session.tenantId(), session.sessionId());
         return source != null && source.mayDelegate();
+    }
+
+    private boolean mayDelegateWorktree(SessionRecord session) {
+        if (!localSessionWorktrees || delegations == null || !properties.isSameWorkspaceWorktreeDelegationEnabled()
+                || !supportsSameWorkspaceWorktreeDelegation() || foregroundOnly(session)) {
+            return false;
+        }
+        var source = delegations.source(session.tenantId(), session.sessionId());
+        return source != null && source.mayDelegate() && session.workspace() != null
+                && !".".equals(session.workspace().getCwdRelative())
+                && session.workspace().equals(delegations.localProject(session.tenantId(), session.sessionId()));
     }
 
     private boolean foregroundOnly(SessionRecord session) {

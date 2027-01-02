@@ -527,6 +527,20 @@ const EXPECTED_SESSION_ROUTES: readonly RouteEntry[] = [
     'middleware|<anon>',
   ],
   [
+    'GET',
+    '/workspaces/:workspace/session/:id/prs/:number/retarget-info',
+    1,
+    'none',
+    '<anon>',
+  ],
+  [
+    'POST',
+    '/workspaces/:workspace/session/:id/prs/:number/retarget',
+    2,
+    'strict',
+    'middleware|<anon>',
+  ],
+  [
     'PATCH',
     '/workspaces/:workspace/session/:id/metadata',
     2,

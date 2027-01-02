@@ -636,6 +636,26 @@ class WorkspaceGitJournalTest {
     }
 
     @Test
+    void otherOperationFamiliesCannotConsumeCheckoutEvidenceOrRunEffects() {
+        var effects = new AtomicInteger();
+        var claimed = journal.move(admit(journal, NONE), "running", START, NONE);
+        String id = claimed.operationId();
+        var proof = notDispatchedProof(id);
+        journal.verifyStop(claimed, proof);
+        for (String operation : List.of("fetch", "pull", "switchLocalBranch", "setUpstream", "push", "createPr", "unknown")) {
+            jdbc.update("UPDATE ma_workspace_git_journal SET operation_kind = ? WHERE operation_id = ?", operation, id);
+            var store = replica();
+            var entry = store.get("tenant", "actor", id);
+            assertThat(entry.operation()).isEqualTo(operation);
+            reject(409, () -> store.verifyStop(entry, proof));
+            reject(409, () -> store.move(entry, "failed", Map.of("proof", proof), effects::incrementAndGet));
+            reject(409, () -> store.move(entry, "blocked", Map.of(), effects::incrementAndGet));
+            assertThat(journal.get("tenant", "actor", id)).isEqualTo(entry);
+        }
+        assertThat(effects).hasValue(0);
+    }
+
+    @Test
     void noRawDiagnosticsOrSecretsCrossTheAuditBoundary() {
         var intent = new HashMap<>(INTENT);
         intent.put("message", "secret");

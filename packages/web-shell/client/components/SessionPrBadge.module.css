@@ -130,6 +130,36 @@
   flex: 0 0 11px;
 }
 
+@container compact-pr-row (max-width: 244px) {
+  .openWithSignals > svg {
+    display: none;
+  }
+
+  .openWithSignals {
+    gap: 2px;
+  }
+}
+
+/* Scope sentinel: (min-width: 0px) is intentionally always true. It scopes
+   compact shrink/wrap overrides to badges inside the sidebar row's
+   compact-pr-row container, declared on .sessionRow in
+   WebShellSidebar.module.css; other compact badge surfaces keep their fixed
+   layout. */
+@container compact-pr-row (min-width: 0px) {
+  .sessionPrBadgeCompact {
+    min-height: 20px;
+    height: auto;
+    flex-shrink: 1;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .sessionPrBadgeCompact .attentionGroup {
+    flex-shrink: 1;
+    flex-wrap: wrap;
+  }
+}
+
 .attentionDanger {
   color: var(--destructive, #ef4444);
 }
