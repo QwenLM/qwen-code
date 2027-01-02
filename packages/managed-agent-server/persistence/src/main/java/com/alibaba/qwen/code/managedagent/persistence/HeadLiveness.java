@@ -43,7 +43,7 @@ final class HeadLiveness {
                 + " OR NOT " + bootLive(head) + ")";
     }
 
-    private static String bootLive(String head) {
+    static String bootLive(String head) {
         return "(" + head + ".writer_boot_epoch IS NULL OR EXISTS (SELECT 1 FROM ma_harness_boot hb"
                 + " WHERE hb.boot_id = " + head + ".writer_id AND hb.lease_epoch = " + head + ".writer_boot_epoch"
                 + " AND hb.lease_until > " + ManagedSchemaTime.SQL_NOW + "))";

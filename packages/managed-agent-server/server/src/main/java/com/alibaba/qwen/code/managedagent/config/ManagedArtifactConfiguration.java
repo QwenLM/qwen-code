@@ -156,6 +156,20 @@ public class ManagedArtifactConfiguration {
         return singleThreadScheduler(builder, "wake-recovery-");
     }
 
+    @Bean(defaultCandidate = false)
+    public ThreadPoolTaskExecutor wakeRecoveryExecutor(ManagedAgentProperties properties) {
+        int threads = Math.max(1, properties.getWakeRecovery().getThreads());
+        int queueCapacity = Math.max(1, properties.getWakeRecovery().getQueueCapacity());
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(threads);
+        executor.setMaxPoolSize(threads);
+        executor.setQueueCapacity(queueCapacity);
+        executor.setThreadNamePrefix("wake-recovery-worker-");
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(0);
+        return executor;
+    }
+
     /**
      * The child Workspace scan's own tick (#13753 I1): its steps run Git
      * for up to the Git timeout each, which must stall neither the relay

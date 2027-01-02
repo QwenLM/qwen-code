@@ -201,6 +201,7 @@ final class WorkspaceSessionReclaim {
                 now, tenant, sessionId) != 1) {
             throw new IllegalStateException("Workspace Session changed during removal");
         }
+        WakeRecoveryQueries.clearWakeOnTerminalSession(jdbc, tenant, sessionId, now);
         JdbcManagedUserMessageStore.retireQueued(jdbc, tenant, sessionId);
         ManagedSideQueryStore.cancelSession(jdbc, tenant, sessionId);
         sessions.appendLiveSessionEventIfAbsent(tenant, sessionId,

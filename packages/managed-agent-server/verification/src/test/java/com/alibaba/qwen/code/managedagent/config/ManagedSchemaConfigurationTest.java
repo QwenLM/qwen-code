@@ -41,7 +41,7 @@ class ManagedSchemaConfigurationTest {
         strategy.migrate(flyway);
         ManagedSchema.initialize(source);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(31);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(33);
         assertScanIndexes(source);
         assertThat(jdbc.queryForMap("SELECT " + ManagedSchemaProjection.SESSION.columns() + " FROM ma_session"))
                 .isEqualTo(session)
@@ -59,7 +59,7 @@ class ManagedSchemaConfigurationTest {
         assertThat(jdbc.queryForList("SELECT * FROM \"flyway_schema_history\" ORDER BY \"installed_rank\""))
                 .isEqualTo(history);
         assertThat(jdbc.queryForList("SELECT \"version\" FROM \"flyway_schema_history\""
-                + " WHERE \"version\" IS NOT NULL ORDER BY \"installed_rank\"", String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "25", "26", "27", "28", "29", "30", "31");
+                + " WHERE \"version\" IS NOT NULL ORDER BY \"installed_rank\"", String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "25", "26", "27", "28", "29", "30", "31", "33");
     }
 
     @Test
@@ -75,8 +75,8 @@ class ManagedSchemaConfigurationTest {
         strategy.migrate(flyway);
         strategy.migrate(flyway);
         assertThat(jdbc.queryForList("SELECT \"version\" FROM \"flyway_schema_history\""
-                + " WHERE \"type\" = 'BASELINE'", String.class)).containsExactly("31");
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(31);
+                + " WHERE \"type\" = 'BASELINE'", String.class)).containsExactly("33");
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(33);
         assertScanIndexes(source);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session", Integer.class)).isEqualTo(1);
     }
@@ -127,6 +127,17 @@ class ManagedSchemaConfigurationTest {
                 .containsExactly("outcome", "shard_id", "tenant_id", "gmt_create", "next_retry_at");
         assertThat(indexColumns(source, "ma_automation_scheduler", "idx_ma_automation_scheduler_expiry"))
                 .containsExactly("lease_until");
+        assertThat(indexColumns(source, "ma_session_head", "idx_ma_head_wake_state"))
+                .containsExactly("head_kind", "is_wake_scan_pending", "compacted_through_revision",
+                        "is_wake_pending", "state", "wake_retry_at", "tenant_id", "harness_session_id");
+        assertThat(indexColumns(source, "ma_session_head", "idx_ma_head_wake_active_lease"))
+                .containsExactly("head_kind", "is_wake_scan_pending", "compacted_through_revision",
+                        "is_wake_pending", "state", "writer_lease_until", "wake_retry_at", "tenant_id",
+                        "harness_session_id");
+        assertThat(indexColumns(source, "ma_session_head", "idx_ma_head_wake_writer"))
+                .containsExactly("head_kind", "is_wake_scan_pending", "compacted_through_revision",
+                        "is_wake_pending", "state", "writer_id", "writer_boot_epoch", "wake_retry_at",
+                        "tenant_id", "harness_session_id");
     }
 
     private static List<String> indexColumns(DataSource source, String table, String index) throws SQLException {
@@ -216,7 +227,7 @@ class ManagedSchemaConfigurationTest {
                 .locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flywayLatest);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(31);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(33);
         String expected = com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(
                 "external-storage-alias-path/1", "/aliases/legacy-v2");
         assertThat(jdbc.queryForObject(

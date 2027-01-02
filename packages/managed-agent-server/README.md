@@ -905,9 +905,11 @@ and [Chinese design](../../docs/design/2026-10-23-managed-web-fetch.zh-CN.md).
 With the Session Store enabled, an independent control-plane scan discovers
 committed Monitor/background Shell, channel, child-result, workflow, Automation and Session
 message inputs after their writer lease expires. It runs every two seconds on a
-dedicated scheduler, handles up to eight candidate Sessions per pass, and leaves
-a durable 30-second retry delay after a claim. EventTransport is optional; an
-acknowledged or already-claimed MQ wake cannot suppress this scan.
+dedicated scheduler, drains configurable pages of candidates asynchronously on a
+bounded worker pool (defaults: 4 worker threads, queue capacity 64, page size 16,
+pages per scan 4), and leaves a configurable retry delay after a claim (default
+30 seconds, maximum 30 seconds). EventTransport is optional; an acknowledged or
+already-claimed MQ wake cannot suppress this scan.
 
 Only a matching committed `turn.settled` consumes an input. Recovery reattaches
 the Session and lets its existing wake pump run unattempted inputs or settle

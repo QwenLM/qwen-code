@@ -92,6 +92,7 @@ public class ManagedAgentProperties
     private final InternalServer internalServer = new InternalServer();
     private final Automation automation = new Automation();
     private final Channels channels = new Channels();
+    private final WakeRecovery wakeRecovery = new WakeRecovery();
     private final EventTransport eventTransport = new EventTransport();
     private final Schema schema = new Schema();
     private final Telemetry telemetry = new Telemetry();
@@ -615,6 +616,28 @@ public class ManagedAgentProperties
             if (automation.isShardingEnabled()
                     && automation.getLease().toMillis() <= automation.getScanDelay().toMillis()) {
                 throw new IllegalStateException("Automation sharding requires lease to exceed scan-delay.");
+            }
+        }
+        if (sessionStore.isEnabled()) {
+            if (wakeRecovery.getThreads() < 1) {
+                throw new IllegalStateException("Wake-recovery threads must be a positive count.");
+            }
+            if (wakeRecovery.getQueueCapacity() < 1) {
+                throw new IllegalStateException("Wake-recovery queue-capacity must be a positive count.");
+            }
+            if (wakeRecovery.getPageSize() < 1) {
+                throw new IllegalStateException("Wake-recovery page-size must be a positive count.");
+            }
+            if (wakeRecovery.getPagesPerScan() < 1) {
+                throw new IllegalStateException("Wake-recovery pages-per-scan must be a positive count.");
+            }
+            long claimRetryMillis = wakeRecovery.getClaimRetryDelay() == null
+                    ? 0L : wakeRecovery.getClaimRetryDelay().toMillis();
+            if (claimRetryMillis <= 0L) {
+                throw new IllegalStateException("Wake-recovery claim-retry-delay must be a positive duration.");
+            }
+            if (claimRetryMillis > ManagedAgentSettings.WakeRecovery.MAX_CLAIM_RETRY_DELAY_MILLIS) {
+                throw new IllegalStateException("Wake-recovery claim-retry-delay must not exceed 30s.");
             }
         }
         // Snapshot children (#13753 I3) are read-only child Workspaces: they
@@ -1516,6 +1539,22 @@ public class ManagedAgentProperties
         private boolean enabled;
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration claimLease = Duration.ofMinutes(10);
+    }
+
+    /** Wake-recovery worker pool, page drain, and durable claim-retry settings. */
+    @Getter
+    @Setter
+    public static class WakeRecovery
+            implements ManagedAgentSettings.WakeRecovery {
+        // No typed scan-delay field: @Scheduled on WakeRecovery.scan reads
+        // "${qwen.managed-agent.wake-recovery.scan-delay:2s}" with a bare
+        // number interpreted as milliseconds.
+        private int threads = 4;
+        private int queueCapacity = 64;
+        private int pageSize = 16;
+        private int pagesPerScan = 4;
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration claimRetryDelay = Duration.ofSeconds(30);
     }
 
     /**
