@@ -9,7 +9,11 @@ import type {
   SimpleGitFactory,
   SimpleGitOptions,
 } from 'simple-git';
-import { NO_EXEC_CONFIG_SETTINGS } from './gitUtils.js';
+import {
+  NO_EXEC_CONFIG_SETTING,
+  NO_EXEC_CONFIG_SETTINGS,
+  configKeyOf,
+} from './gitUtils.js';
 import {
   GIT_METADATA_RESTORE_KEYS,
   REMOTE_GIT_TRANSPORT_KEYS,
@@ -31,6 +35,19 @@ export const GIT_ENV_RESTORED_KEYS = [
   ...GIT_METADATA_RESTORE_KEYS,
   'GIT_ALLOW_PROTOCOL',
 ] as const;
+
+/**
+ * Config keys injected by {@link NO_EXEC_CONFIG_SETTINGS} that are not on
+ * simple-git's built-in known-safe list (`core.fsmonitor` is already covered
+ * by `unsafe.allowUnsafeFsMonitor`). Listing them in `allowConfig` prevents
+ * simple-git v4's `SIMPLE_GIT_UNLISTED_CONFIG` warning on every process
+ * startup and keeps the `log.showSignature=false` guard working once
+ * simple-git v5 blocks unlisted keys by default.
+ */
+export const LOADER_ALLOWED_CONFIG_KEYS: readonly string[] =
+  NO_EXEC_CONFIG_SETTINGS.map(configKeyOf).filter(
+    (key) => key !== configKeyOf(NO_EXEC_CONFIG_SETTING),
+  );
 
 /**
  * Every guarded name this loader opts its clients into: the set `gitEnv()`
@@ -115,6 +132,10 @@ function guardFsmonitor(factory: SimpleGitFactory): SimpleGitFactory {
       ...options,
       config: [...(options?.config ?? []), ...NO_EXEC_CONFIG_SETTINGS],
       unsafe: { ...options?.unsafe, allowUnsafeFsMonitor: true },
+      allowConfig: [
+        ...LOADER_ALLOWED_CONFIG_KEYS,
+        ...(options?.allowConfig ?? []),
+      ],
       // v4 deletes every guarded key the client did not name, so a client
       // that never applies `.env()` loses the operator's SSH/askpass
       // identity. Naming a key only lets one already in the child env

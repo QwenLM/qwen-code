@@ -6,6 +6,7 @@
 
 import type { SimpleGit, SimpleGitFactory, SimpleGitOptions } from 'simple-git';
 import type { ExtensionInstallMetadata } from '../config/config.js';
+import { configKeyOf } from '../utils/gitUtils.js';
 import type { GitCredential } from './extension-git-credentials.js';
 
 interface ExtensionGitAuthentication {
@@ -18,6 +19,8 @@ interface ExtensionGitClientOptions {
   signal?: AbortSignal;
   networkPolicy?: ExtensionInstallMetadata['networkPolicy'];
   networkConfig?: string[];
+  /** Static product-generated config keys passed via argv `-c`; never user- or extension-derived. */
+  allowConfig?: readonly string[];
   authentication?: ExtensionGitAuthentication;
 }
 
@@ -111,6 +114,7 @@ export function createExtensionGitClient(
     signal,
     networkPolicy,
     networkConfig = [],
+    allowConfig = [],
     authentication,
   }: ExtensionGitClientOptions,
 ): SimpleGit {
@@ -137,9 +141,12 @@ export function createExtensionGitClient(
   const environment = restrictEnvironment
     ? restrictedChildEnvironment(authentication)
     : undefined;
+  const networkAllowConfig = networkConfig.map(configKeyOf).filter(Boolean);
+  const allowedConfig = [...new Set([...networkAllowConfig, ...allowConfig])];
   const git = simpleGit(baseDir, {
     ...(signal ? { abort: signal } : {}),
     ...(hasNetworkConfig ? { config: networkConfig } : {}),
+    ...(allowedConfig.length > 0 ? { allowConfig: allowedConfig } : {}),
     ...(restrictEnvironment || hasNetworkConfig ? { unsafe } : {}),
     // simple-git v4 throws when a task env names a guarded variable without
     // an explicit opt-in. The restricted environment below sets exactly these

@@ -67,6 +67,15 @@ export const NO_EXEC_CONFIG = NO_EXEC_CONFIG_SETTINGS.flatMap((setting) => [
   setting,
 ]) as readonly string[];
 
+/**
+ * Extracts the config key from a git `-c` config entry (`key=value` or a
+ * bare value-less `key`).
+ */
+export function configKeyOf(entry: string): string {
+  const equalsIndex = entry.indexOf('=');
+  return equalsIndex === -1 ? entry : entry.slice(0, equalsIndex);
+}
+
 const SAFE_FILTER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 export const FILTER_NEUTRALIZATION_FIELDS = [

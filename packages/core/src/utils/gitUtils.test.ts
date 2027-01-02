@@ -21,7 +21,25 @@ vi.mock('./debugLogger.js', () => ({
   })),
 }));
 
-import { getCachedGitBranch, getRecentGitStatus } from './gitUtils.js';
+import {
+  configKeyOf,
+  getCachedGitBranch,
+  getRecentGitStatus,
+} from './gitUtils.js';
+
+describe('configKeyOf', () => {
+  it('returns the full entry when there is no equals sign', () => {
+    expect(configKeyOf('core.symlinks')).toBe('core.symlinks');
+  });
+
+  it('returns the key before the first equals sign', () => {
+    expect(configKeyOf('log.showSignature=false')).toBe('log.showSignature');
+    expect(configKeyOf('core.fsmonitor=')).toBe('core.fsmonitor');
+    expect(configKeyOf('http.extraHeader=Authorization: Basic a=b')).toBe(
+      'http.extraHeader',
+    );
+  });
+});
 
 describe('getCachedGitBranch', () => {
   it('caches each working directory independently', () => {

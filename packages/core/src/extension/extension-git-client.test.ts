@@ -32,6 +32,51 @@ describe('createExtensionGitClient', () => {
     await fs.rm(tempDir, { recursive: true, force: true });
   });
 
+  // Keep this as the first real-client test in the file: simple-git
+  // deduplicates SIMPLE_GIT_UNLISTED_CONFIG warnings per key in a
+  // module-scoped Set (not reset by vi.resetModules() for externalized
+  // dependencies), so running another pinned-networkConfig test first would
+  // mask regressions in the networkConfig allowConfig derivation.
+  it('does not emit SIMPLE_GIT_UNLISTED_CONFIG for pinned networkConfig or allowlisted argv config', async () => {
+    const emitWarningSpy = vi
+      .spyOn(process, 'emitWarning')
+      .mockImplementation(() => {});
+    try {
+      const git = createExtensionGitClient(realSimpleGit, {
+        baseDir: tempDir,
+        networkPolicy: 'public',
+        networkConfig: [
+          'http.curloptResolve=git.example.com:443:8.8.8.8',
+          'http.followRedirects=false',
+          'http.proxy=',
+          'protocol.allow=never',
+          'protocol.https.allow=always',
+        ],
+        allowConfig: ['core.symlinks'],
+      });
+
+      await expect(
+        git.raw(['-c', 'core.symlinks=true', '--version']),
+      ).resolves.toBeDefined();
+
+      const unlistedWarnings = emitWarningSpy.mock.calls.filter((call) => {
+        const args = call as readonly unknown[];
+        const optionsOrCode = args[1];
+        const codeArg = args[2];
+        const code =
+          typeof optionsOrCode === 'object' && optionsOrCode !== null
+            ? (optionsOrCode as { code?: string }).code
+            : typeof codeArg === 'string'
+              ? codeArg
+              : undefined;
+        return code === 'SIMPLE_GIT_UNLISTED_CONFIG';
+      });
+      expect(unlistedWarnings).toEqual([]);
+    } finally {
+      emitWarningSpy.mockRestore();
+    }
+  });
+
   it('runs authenticated Git commands with pinned network config', async () => {
     let spawned = false;
     const git = createExtensionGitClient(realSimpleGit, {
@@ -314,5 +359,59 @@ describe('createExtensionGitClient', () => {
       expect(guarded.length).toBeGreaterThan(0);
       expect(allowlists[index]).toEqual(expect.arrayContaining(guarded));
     }
+  });
+
+  it('derives allowConfig from pinned networkConfig and explicit static allowConfig', () => {
+    const receivedOptions: Array<Partial<SimpleGitOptions> | undefined> = [];
+    const fakeGit = {
+      env: () => fakeGit,
+    } as unknown as SimpleGit;
+    const factory = ((
+      _baseDir: string,
+      options?: Partial<SimpleGitOptions>,
+    ) => {
+      receivedOptions.push(options);
+      return fakeGit;
+    }) as unknown as SimpleGitFactory;
+
+    const pinnedConfig = [
+      'http.curloptResolve=git.example.com:443:8.8.8.8',
+      'http.followRedirects=false',
+      'http.proxy=',
+      'protocol.allow=never',
+      'protocol.https.allow=always',
+    ];
+
+    createExtensionGitClient(factory, {
+      baseDir: tempDir,
+    });
+    createExtensionGitClient(factory, {
+      baseDir: tempDir,
+      networkPolicy: 'public',
+      networkConfig: pinnedConfig,
+    });
+    createExtensionGitClient(factory, {
+      baseDir: tempDir,
+      networkPolicy: 'public',
+      networkConfig: pinnedConfig,
+      allowConfig: ['core.symlinks'],
+    });
+
+    expect(receivedOptions[0]?.allowConfig).toBeUndefined();
+    expect(receivedOptions[1]?.allowConfig).toEqual([
+      'http.curloptResolve',
+      'http.followRedirects',
+      'http.proxy',
+      'protocol.allow',
+      'protocol.https.allow',
+    ]);
+    expect(receivedOptions[2]?.allowConfig).toEqual([
+      'http.curloptResolve',
+      'http.followRedirects',
+      'http.proxy',
+      'protocol.allow',
+      'protocol.https.allow',
+      'core.symlinks',
+    ]);
   });
 });

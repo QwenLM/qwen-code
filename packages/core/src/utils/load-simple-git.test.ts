@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   GIT_ENV_RESTORED_KEYS,
+  LOADER_ALLOWED_CONFIG_KEYS,
   LOADER_ALLOWED_ENVIRONMENT_KEYS,
 } from './load-simple-git.js';
 import { GIT_METADATA_RESTORE_KEYS } from './git-branches.js';
@@ -50,6 +51,7 @@ describe('loadSimpleGit', () => {
     expect(simpleGit).toHaveBeenCalledWith('/repo', {
       config: ['core.fsmonitor=', 'log.showSignature=false'],
       unsafe: { allowUnsafeFsMonitor: true },
+      allowConfig: LOADER_ALLOWED_CONFIG_KEYS,
       allowEnvironment: LOADER_ALLOWED_ENVIRONMENT_KEYS,
     });
   });
@@ -65,6 +67,7 @@ describe('loadSimpleGit', () => {
 
     guarded('/repo', {
       config: ['core.quotepath=false'],
+      allowConfig: ['core.splitIndex'],
       unsafe: { allowUnsafeHooksPath: true },
     });
 
@@ -77,6 +80,7 @@ describe('loadSimpleGit', () => {
         'log.showSignature=false',
       ],
       unsafe: { allowUnsafeHooksPath: true, allowUnsafeFsMonitor: true },
+      allowConfig: [...LOADER_ALLOWED_CONFIG_KEYS, 'core.splitIndex'],
       allowEnvironment: LOADER_ALLOWED_ENVIRONMENT_KEYS,
     });
   });
@@ -95,6 +99,7 @@ describe('loadSimpleGit', () => {
       baseDir: '/repo',
       config: ['core.fsmonitor=', 'log.showSignature=false'],
       unsafe: { allowUnsafeFsMonitor: true },
+      allowConfig: LOADER_ALLOWED_CONFIG_KEYS,
       allowEnvironment: LOADER_ALLOWED_ENVIRONMENT_KEYS,
     });
 
@@ -102,6 +107,7 @@ describe('loadSimpleGit', () => {
     expect(simpleGit).toHaveBeenLastCalledWith({
       config: ['core.fsmonitor=', 'log.showSignature=false'],
       unsafe: { allowUnsafeFsMonitor: true },
+      allowConfig: LOADER_ALLOWED_CONFIG_KEYS,
       allowEnvironment: LOADER_ALLOWED_ENVIRONMENT_KEYS,
     });
   });
@@ -124,6 +130,7 @@ describe('loadSimpleGit', () => {
     expect(simpleGit).toHaveBeenCalledWith('/repo', {
       config: ['core.fsmonitor=', 'log.showSignature=false'],
       unsafe: { allowUnsafeFsMonitor: true },
+      allowConfig: LOADER_ALLOWED_CONFIG_KEYS,
       allowEnvironment: LOADER_ALLOWED_ENVIRONMENT_KEYS,
     });
   });
@@ -139,6 +146,35 @@ describe('loadSimpleGit', () => {
     await expect(loadSimpleGit()).rejects.toThrow(
       'simple-git module does not match the expected API',
     );
+  });
+
+  it('does not emit SIMPLE_GIT_UNLISTED_CONFIG for loader-injected config keys', async () => {
+    const emitWarningSpy = vi
+      .spyOn(process, 'emitWarning')
+      .mockImplementation(() => {});
+    try {
+      const { loadSimpleGit } = await import('./load-simple-git.js');
+      const { simpleGit: guarded } = await loadSimpleGit();
+      await expect(guarded().version()).resolves.toBeDefined();
+      const unlistedWarnings = emitWarningSpy.mock.calls.filter((call) => {
+        const args = call as readonly unknown[];
+        const optionsOrCode = args[1];
+        const codeArg = args[2];
+        const code =
+          typeof optionsOrCode === 'object' && optionsOrCode !== null
+            ? (optionsOrCode as { code?: string }).code
+            : typeof codeArg === 'string'
+              ? codeArg
+              : undefined;
+        return (
+          code === 'SIMPLE_GIT_UNLISTED_CONFIG' ||
+          String(args[0]).includes('log.showsignature')
+        );
+      });
+      expect(unlistedWarnings).toEqual([]);
+    } finally {
+      emitWarningSpy.mockRestore();
+    }
   });
 
   it('lets gitEnv-restored guarded variables through the v4 env guard', async () => {
