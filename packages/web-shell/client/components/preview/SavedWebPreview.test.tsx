@@ -14,7 +14,7 @@ const { readContent, client } = vi.hoisted(() => {
   return { readContent, client: { readSessionArtifactContent: readContent } };
 });
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
-  useWorkspace: () => ({ client }),
+  useWorkspace: () => ({ client, baseUrl: 'http://127.0.0.1:4170' }),
   useConnection: () => ({ sessionId: 'active-session', clientId: 'viewer' }),
 }));
 (
@@ -53,6 +53,106 @@ afterEach(() => {
 });
 
 describe('SavedWebPreview', () => {
+  it('only offers the recorded publication and never guesses from the artifact URL', async () => {
+    container = document.createElement('div');
+    root = createRoot(container);
+    readContent.mockResolvedValue('<p>Offline</p>');
+    const open = vi.fn();
+    const render = (
+      publishedUrl?: string,
+      overrides: Partial<DaemonSessionArtifact> = {},
+    ) =>
+      act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <SavedWebPreview
+              artifact={{
+                ...artifact('same'),
+                toolName: 'Artifact',
+                ...overrides,
+                url: 'https://example.test/unrelated',
+                createdAt: 'invalid',
+                metadata: {
+                  artifactType: 'web_preview_snapshot',
+                  publishedUrl: publishedUrl ?? null,
+                },
+              }}
+              onOpenLivePage={open}
+            />
+          </I18nProvider>,
+        );
+      });
+    const target = 'https://example.test/report?day=2#details';
+    await render(target);
+    expect(container.querySelector('time')).toBeNull();
+    expect(container.textContent).not.toContain('Turn ID');
+    expect(open).not.toHaveBeenCalled();
+    const button = () =>
+      Array.from(container.querySelectorAll('button')).find(
+        (el) => el.textContent === 'Open live page',
+      );
+    button()!.click();
+    expect(open).toHaveBeenCalledWith(target);
+    for (const url of [
+      undefined,
+      'file:///tmp/page',
+      'javascript:void(0)',
+      'http://localhost:4170/private',
+      window.location.href,
+      'https://user@example.test',
+    ]) {
+      await render(url);
+      expect(button()).toBeUndefined();
+    }
+    for (const override of [
+      { toolName: 'Other' },
+      { storage: 'workspace' },
+      { kind: 'markdown' },
+      { source: 'hook' },
+    ] as const) {
+      await render(target, override);
+      expect(button()).toBeUndefined();
+    }
+  });
+
+  it('shows only an unambiguous creation turn when attribution is recorded', async () => {
+    container = document.createElement('div');
+    root = createRoot(container);
+    readContent.mockResolvedValue('');
+    const item = artifact('history');
+    const render = (turns: Array<[string, 'created' | 'updated']>) =>
+      act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <SavedWebPreview
+              artifact={{
+                ...item,
+                turnId: 'later',
+                turnAttributions: turns.map(([turnId, action], index) => ({
+                  turnId,
+                  action,
+                  revision: index + 1,
+                  updatedAt: item.createdAt,
+                })),
+              }}
+            />
+          </I18nProvider>,
+        );
+      });
+    await render([['first', 'created']]);
+    expect(container.textContent).toContain('Turn ID: first');
+    await render([
+      ['first', 'created'],
+      ['later', 'updated'],
+    ]);
+    expect(container.textContent).toContain('Turn ID: first');
+    await render([
+      ['first', 'created'],
+      ['second', 'created'],
+    ]);
+    expect(container.textContent).not.toContain('Turn ID');
+  });
+
   it('reads the original session and cannot display a stale response in another version', async () => {
     container = document.createElement('div');
     document.body.append(container);

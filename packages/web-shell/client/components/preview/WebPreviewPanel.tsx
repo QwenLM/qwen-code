@@ -44,6 +44,7 @@ import {
   useWebPreviewViewport,
   WebPreviewViewport,
 } from './WebPreviewViewport';
+import { PreviewVersion } from './PreviewVersion';
 
 function invokeDesktopPreviewOrigin(
   id: string,
@@ -398,7 +399,7 @@ export function WebPreviewPanel({
 
   return (
     <section
-      className="flex h-full min-h-0 flex-col gap-3 bg-background text-foreground"
+      className="@container flex h-full min-h-0 flex-col gap-1.5 overflow-y-auto bg-background text-foreground"
       data-web-shell-web-preview
       aria-label={t('webPreview.title')}
     >
@@ -463,7 +464,9 @@ export function WebPreviewPanel({
               }}
             >
               <CrosshairIcon />
-              {t('webPreview.inspect')}
+              <span className="sr-only @[640px]:not-sr-only">
+                {t('webPreview.inspect')}
+              </span>
             </Button>
             {loopbackSupported && (
               <Button
@@ -478,7 +481,9 @@ export function WebPreviewPanel({
                 }}
               >
                 <AlertTriangleIcon />
-                {t('webPreview.diagnostics')}
+                <span className="sr-only @[640px]:not-sr-only">
+                  {t('webPreview.diagnostics')}
+                </span>
                 {errorCount > 0 ? (
                   <span className="ms-1 rounded-full bg-destructive px-1.5 text-[10px] font-medium text-destructive-foreground">
                     {errorCount}
@@ -495,7 +500,9 @@ export function WebPreviewPanel({
                 onClick={() => stopCapture(false)}
               >
                 <CircleStopIcon />
-                {t('webPreview.stopCapture')}
+                <span className="sr-only @[640px]:not-sr-only">
+                  {t('webPreview.stopCapture')}
+                </span>
               </Button>
             )}
             {iframeReady && (!bridgeEnabled || bridgeSession) && (
@@ -507,13 +514,16 @@ export function WebPreviewPanel({
             )}
             <Button asChild variant="ghost" size="sm" className="ms-auto">
               <a
+                title={t('webPreview.external')}
                 href={activeDisplayUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={(event) => openExternal(event, activeDisplayUrl)}
               >
                 <ArrowUpRightIcon />
-                {t('webPreview.external')}
+                <span className="sr-only @[640px]:not-sr-only">
+                  {t('webPreview.external')}
+                </span>
               </a>
             </Button>
           </>
@@ -545,6 +555,7 @@ export function WebPreviewPanel({
           onInsertContext={onInsertContext}
         />
       ) : null}
+      {url && <PreviewVersion />}
       {url ? (
         <div
           ref={layout.ref}
@@ -619,22 +630,11 @@ export function WebPreviewPanel({
           }
         />
       )}
-      {url && (
+      {(!url || (inspecting && bridgeReady)) && (
         <p className="shrink-0 text-xs text-muted-foreground">
-          {inspecting && bridgeReady
-            ? selectionLabels[language].hint
-            : t('webPreview.live')}
+          {url ? selectionLabels[language].hint : t('webPreview.reachable')}
         </p>
       )}
-      <p className="shrink-0 text-xs text-muted-foreground">
-        {t(
-          !url
-            ? 'webPreview.reachable'
-            : bridgeReady
-              ? 'webPreview.currentAddress'
-              : 'webPreview.entryAddress',
-        )}
-      </p>
     </section>
   );
 }

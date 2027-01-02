@@ -2952,6 +2952,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'webPreview.services.published': 'Published',
         'webPreview.services.local':
           'Localhost and 127.0.0.1 refer to this browser’s device, not a remote workspace.',
+        'webPreview.versionLive': 'Live page',
+        'webPreview.versionTurn': 'Turn ID:',
+        'webPreview.openLivePage': 'Open live page',
         'webPreview.inspect': 'Inspect',
         'webPreview.inspectHint':
           'Click any element in the preview to send its selector and HTML to chat',

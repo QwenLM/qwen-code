@@ -1244,6 +1244,9 @@ describe('build artifact — transcript entry (#11031)', () => {
     for (const key of [
       'subscription.entryDescription',
       'goals.subtitle',
+      'webPreview.versionLive',
+      'webPreview.versionTurn',
+      'webPreview.openLivePage',
     ] as const) {
       const value = AR_INTERACTIVE_MESSAGES[key];
       expect(typeof value).toBe('string');

@@ -114,6 +114,7 @@ test('@smoke compares reviewed crops without changing the draft until saved', as
   );
   await button('Add panel').click();
   await page.getByRole('menuitem', { name: 'Files' }).click();
+  await expect(button('Add panel')).toBeFocused();
   await editor.focus();
   await page.evaluate(() => window.dispatchEvent(new Event('finish-decode')));
   await expect(page.locator('body')).toHaveAttribute('data-decoding', 'closed');

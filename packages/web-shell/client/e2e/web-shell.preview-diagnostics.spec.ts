@@ -15,7 +15,13 @@ test('reviews preview errors across refresh without submitting a prompt', async 
 }, info) => {
   await page.setViewportSize({ width: 1440, height: 960 });
   const scenario = createWebShellDaemonScenario({
-    capabilities: { features: ['session_events', 'session_artifacts'] },
+    capabilities: {
+      features: [
+        'session_events',
+        'session_artifacts',
+        'session_shell_command',
+      ],
+    },
   });
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(info.project.use.baseURL),
@@ -61,6 +67,25 @@ test('reviews preview errors across refresh without submitting a prompt', async 
   await expect(drawer).toBeVisible();
   await emit.click();
   await expect(drawer).toContainText('Slow widget');
+  const draft = page.locator('[data-web-shell-composer-editor] .cm-content');
+  const capture = panel.getByRole('button', { name: 'Capture preview' });
+  const bulk = drawer.getByText('Draft fixes');
+  await expect(capture).toBeVisible();
+  await expect(bulk).toBeVisible();
+  await page.getByTestId('composer-add-menu-trigger').click();
+  await page.getByTestId('composer-add-menu-shell').click();
+  await draft.fill('Placeholder');
+  const exitShell = page.locator('[data-web-shell-shell-mode-exit]');
+  await expect(exitShell).toBeVisible();
+  await expect(drawer).toContainText('Slow widget');
+  await expect(drawer.locator('li button')).toHaveCount(0);
+  await expect(bulk).toHaveCount(0);
+  await expect(capture).toHaveCount(0);
+  await expect(draft).toHaveText('Placeholder');
+  await exitShell.click();
+  await expect(capture).toBeVisible();
+  await expect(bulk).toBeVisible();
+  await draft.fill('');
   await panel.screenshot({ path: info.outputPath('console.png') });
   await expect(drawer.locator('li')).toHaveCount(2);
   await expect(drawer).toContainText('×2');
@@ -69,8 +94,17 @@ test('reviews preview errors across refresh without submitting a prompt', async 
   await expect(drawer).not.toContainText('Slow widget');
   await drawer.locator('summary').click();
   await expect(drawer.getByText(/at render/)).toBeVisible();
+  const inspect = panel.getByRole('button', { name: 'Inspect', exact: true });
+  await inspect.click();
+  await emit.evaluate((node) => node.setAttribute('data-picked', 'true'));
+  await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+  await expect(inspect).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Exit fullscreen' }).click();
+  await expect(inspect).toHaveAttribute('aria-pressed', 'true');
+  await expect(drawer.getByText(/at render/)).toBeVisible();
+  await expect(emit).toHaveAttribute('data-picked', 'true');
+  await inspect.click();
   await drawer.locator('li button').click();
-  const draft = page.locator('[data-web-shell-composer-editor] .cm-content');
   await expect(draft).toContainText('Missing widget');
   await expect(draft).not.toContainText('Slow widget');
   const lines = draft.locator('.cm-line');

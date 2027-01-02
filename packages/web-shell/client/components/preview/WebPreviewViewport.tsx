@@ -18,9 +18,9 @@ import {
   type WebPreviewState,
 } from './web-preview';
 
+const mobile = { width: 390, height: 844, zoom: 'fit' } as const;
 const presets = [
   [375, 667],
-  [390, 844],
   [430, 932],
   [768, 1024],
   [1280, 720],
@@ -48,7 +48,7 @@ export function useWebPreviewViewport(
     viewport === 'desktop'
       ? undefined
       : viewport === 'mobile'
-        ? { width: 390, height: 844, zoom: 'fit' }
+        ? mobile
         : viewport;
   const { width, height } = fixed ?? bounds;
   const scale = !fixed
@@ -84,115 +84,124 @@ export function WebPreviewViewport({
   const { language, t } = useI18n();
   const text = viewportLabels[language];
   const zoom = fixed?.zoom ?? 'fit';
+  const [open, setOpen] = useState(false);
   return (
-    <>
-      {(['desktop', 'mobile'] as const).map((mode) => {
-        const selected =
-          mode === 'desktop'
-            ? !fixed
-            : fixed?.width === 390 && fixed.height === 844 && zoom === 'fit';
-        return (
-          <Button
-            key={mode}
-            type="button"
-            variant={selected ? 'secondary' : 'ghost'}
-            size="icon"
-            aria-pressed={selected}
-            title={t(`webPreview.${mode}`)}
-            aria-label={t(`webPreview.${mode}`)}
-            onClick={() => onChange(mode)}
-          >
-            {mode === 'desktop' ? <MonitorIcon /> : <SmartphoneIcon />}
-          </Button>
-        );
-      })}
-      <Popover>
-        <PopoverTrigger asChild>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            aria-label={text.viewport}
-            aria-description={label}
-            title={text.viewport}
-          >
-            <bdi dir="ltr" className="tabular-nums">
-              {label || text.viewport}
-            </bdi>
-            <ChevronDownIcon />
-          </Button>
-        </PopoverTrigger>
-        <PopoverContent
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
           aria-label={text.viewport}
-          collisionPadding={8}
-          className="max-w-[calc(100vw-1rem)] max-h-[var(--radix-popover-content-available-height)] overflow-auto"
+          aria-description={label}
+          title={text.viewport}
         >
-          <div className="grid grid-cols-3 gap-1">
-            {presets.map(([width, height]) => (
+          <bdi dir="ltr" className="tabular-nums">
+            {label || text.viewport}
+          </bdi>
+          <ChevronDownIcon />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        aria-label={text.viewport}
+        collisionPadding={8}
+        className="max-w-[calc(100vw-1rem)] max-h-[var(--radix-popover-content-available-height)] overflow-auto"
+      >
+        <div className="flex flex-wrap gap-1">
+          {(['desktop', 'mobile'] as const).map((mode) => {
+            const selected =
+              mode === 'desktop'
+                ? !fixed
+                : fixed?.width === mobile.width &&
+                  fixed.height === mobile.height;
+            return (
               <Button
-                key={width}
+                key={mode}
+                type="button"
+                variant={selected ? 'secondary' : 'ghost'}
                 size="sm"
-                variant="outline"
-                aria-pressed={fixed?.width === width && fixed.height === height}
-                onClick={() => onChange({ width, height, zoom })}
+                aria-pressed={selected}
+                className="max-w-full h-auto whitespace-normal py-1.5"
+                onClick={() => {
+                  if (!selected) {
+                    onChange(
+                      mode === 'mobile' && fixed ? { ...mobile, zoom } : mode,
+                    );
+                  }
+                  setOpen(false);
+                }}
               >
-                {width} px
+                {mode === 'desktop' ? <MonitorIcon /> : <SmartphoneIcon />}
+                {t(`webPreview.${mode}`)}
               </Button>
-            ))}
-          </div>
-          <form
-            className="flex items-end gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const width = Number(
-                new FormData(event.currentTarget).get('width'),
-              );
-              onChange({ width, height: fixed?.height ?? 900, zoom });
-            }}
-          >
-            <label className="min-w-0 flex-1">
-              {text.width}
-              <Input
-                key={fixed?.width}
-                name="width"
-                type="number"
-                required
-                min={MIN_DIMENSION}
-                max={MAX_DIMENSION}
-                placeholder={`${MIN_DIMENSION}–${MAX_DIMENSION}`}
-                defaultValue={fixed?.width}
-              />
-            </label>
-            <Button type="submit" size="sm">
-              {text.apply}
-            </Button>
-          </form>
-          <fieldset disabled={!fixed} className="flex flex-wrap gap-1">
-            <legend>{text.zoom}</legend>
-            {(['fit', 50, 75, 100] as const).map((value) => (
-              <Button
-                key={value}
-                size="sm"
-                variant={zoom === value ? 'secondary' : 'outline'}
-                aria-pressed={zoom === value}
-                onClick={() => fixed && onChange({ ...fixed, zoom: value })}
-              >
-                {value === 'fit' ? text.fit : `${value}%`}
-              </Button>
-            ))}
+            );
+          })}
+        </div>
+        <div className="grid grid-cols-3 gap-1">
+          {presets.map(([width, height]) => (
             <Button
-              variant="ghost"
+              key={width}
               size="sm"
-              onClick={() =>
-                fixed &&
-                onChange({ width: fixed.height, height: fixed.width, zoom })
-              }
+              variant="outline"
+              aria-pressed={fixed?.width === width && fixed.height === height}
+              onClick={() => onChange({ width, height, zoom })}
             >
-              {text.rotate}
+              {width} px
             </Button>
-          </fieldset>
-        </PopoverContent>
-      </Popover>
-    </>
+          ))}
+        </div>
+        <form
+          className="flex items-end gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const width = Number(
+              new FormData(event.currentTarget).get('width'),
+            );
+            onChange({ width, height: fixed?.height ?? 900, zoom });
+          }}
+        >
+          <label className="min-w-0 flex-1">
+            {text.width}
+            <Input
+              key={fixed?.width}
+              name="width"
+              type="number"
+              required
+              min={MIN_DIMENSION}
+              max={MAX_DIMENSION}
+              placeholder={`${MIN_DIMENSION}–${MAX_DIMENSION}`}
+              defaultValue={fixed?.width}
+            />
+          </label>
+          <Button type="submit" size="sm">
+            {text.apply}
+          </Button>
+        </form>
+        <fieldset disabled={!fixed} className="flex flex-wrap gap-1">
+          <legend>{text.zoom}</legend>
+          {(['fit', 50, 75, 100] as const).map((value) => (
+            <Button
+              key={value}
+              size="sm"
+              variant={zoom === value ? 'secondary' : 'outline'}
+              aria-pressed={zoom === value}
+              onClick={() => fixed && onChange({ ...fixed, zoom: value })}
+            >
+              {value === 'fit' ? text.fit : `${value}%`}
+            </Button>
+          ))}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() =>
+              fixed &&
+              onChange({ width: fixed.height, height: fixed.width, zoom })
+            }
+          >
+            {text.rotate}
+          </Button>
+        </fieldset>
+      </PopoverContent>
+    </Popover>
   );
 }

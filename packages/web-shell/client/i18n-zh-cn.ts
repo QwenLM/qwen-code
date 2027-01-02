@@ -2886,6 +2886,9 @@ export const ZH: Messages = {
         'webPreview.services.published': '已发布',
         'webPreview.services.local':
           'localhost 和 127.0.0.1 指向浏览器所在设备，而非远程工作区。',
+        'webPreview.versionLive': '实时页',
+        'webPreview.versionTurn': '轮次 ID：',
+        'webPreview.openLivePage': '打开实时页',
         'webPreview.inspect': '点选元素',
         'webPreview.inspectHint':
           '点击预览中的任意元素，将其选择器和 HTML 带入对话',

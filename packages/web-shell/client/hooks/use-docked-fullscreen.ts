@@ -1,5 +1,10 @@
 import { useLayoutEffect, type RefObject } from 'react';
 import { getShadowAwareActiveElement } from '../utils/dom';
+import styles from '../App.module.css';
+
+type MoveHost = HTMLElement & {
+  moveBefore?: (node: Node, before: Node | null) => void;
+};
 
 export function useDockedFullscreen(
   dockedFullscreenActive: boolean,
@@ -16,12 +21,28 @@ export function useDockedFullscreen(
   useLayoutEffect(() => {
     const slot = artifactPanelSlotEl;
     if (!slot || !dockedFullscreenActive) return;
-    const host = slot.parentElement;
+    const host: MoveHost | null = slot.parentElement;
     if (!host) return;
+    const restore = host.moveBefore;
     const next = slot.nextSibling;
-    (portalRoot ?? document.body).appendChild(slot);
+    const target: MoveHost = portalRoot ?? document.body;
+    // A preview can open during fullscreen. Keep the fixed surface in place
+    // unless both moves can preserve iframe state, even for an empty panel.
+    if (
+      typeof target.moveBefore !== 'function' ||
+      typeof restore !== 'function' ||
+      !target.isConnected ||
+      !slot.isConnected
+    ) {
+      return;
+    }
+    target.moveBefore(slot, null);
     return () => {
-      host.insertBefore(slot, next);
+      if (host.isConnected && slot.isConnected) {
+        restore.call(host, slot, next);
+      } else {
+        host.insertBefore(slot, next);
+      }
     };
   }, [dockedFullscreenActive, portalRoot, artifactPanelSlotEl]);
   // Document-level modal semantics for the fullscreen surface,
@@ -33,6 +54,9 @@ export function useDockedFullscreen(
     const surface = artifactPanelFullscreenSurfaceRef.current;
     if (!dockedFullscreenActive || !surface) return;
     const hidden: Array<{ element: Element; previous: string | null }> = [];
+    const portalTree = portalRoot?.getRootNode();
+    const portalHost =
+      portalTree instanceof ShadowRoot ? portalTree.host : portalRoot;
     let node: Element | null = surface;
     while (node && node !== document.body) {
       const root = node.getRootNode();
@@ -41,9 +65,11 @@ export function useDockedFullscreen(
       if (!parent) break;
       for (const sibling of Array.from(parent.children)) {
         if (sibling === node) continue;
-        // The elevated toast host and overload status live region share this
-        // portal root and must stay announced while the surface is up.
+        // In-place fullscreen leaves the portal beside the app. Keep its
+        // layers accessible and let React restore the covered chat shells.
         if (
+          sibling === portalHost ||
+          sibling.classList.contains(styles.chatViewHidden) ||
           sibling.matches(
             '[data-web-shell-toast-host], [data-web-shell-overload-status]',
           )

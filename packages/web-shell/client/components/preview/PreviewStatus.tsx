@@ -8,6 +8,15 @@ import { useEffect, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 
+const details = {
+  en: 'Live preview details',
+  'zh-CN': '实时预览说明',
+  'zh-TW': '即時預覽說明',
+  ja: 'ライブプレビューの詳細',
+  ru: 'О live-просмотре',
+  ar: 'تفاصيل المعاينة المباشرة',
+};
+
 export function PreviewStatus({
   loading,
   capturing,
@@ -21,7 +30,7 @@ export function PreviewStatus({
   local: boolean;
   onRetry?: () => void;
 }) {
-  const { t } = useI18n();
+  const { language, t } = useI18n();
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     if (!loading) return;
@@ -42,21 +51,29 @@ export function PreviewStatus({
         </div>
       )}
       <p role="status">
-        {capturing && !ready
-          ? t('webPreview.waitingBridge')
-          : loading && !slow
-            ? t('webPreview.loadingFrame')
-            : !capturing && t('webPreview.checkFrame')}
-      </p>
-      <p>
         {t(
-          !local
-            ? 'webPreview.remoteCapture'
-            : capturing
-              ? 'webPreview.stopReload'
-              : 'webPreview.startReload',
+          capturing && !ready
+            ? 'webPreview.waitingBridge'
+            : loading && !slow
+              ? 'webPreview.loadingFrame'
+              : 'webPreview.checkFrame',
         )}
       </p>
+      {local && (
+        <p>
+          {t(capturing ? 'webPreview.stopReload' : 'webPreview.startReload')}
+        </p>
+      )}
+      <details>
+        <summary className="cursor-pointer text-foreground">
+          {details[language]}
+        </summary>
+        <p>{t('webPreview.live')}</p>
+        <p>
+          {t(ready ? 'webPreview.currentAddress' : 'webPreview.entryAddress')}
+        </p>
+        {!local && <p>{t('webPreview.remoteCapture')}</p>}
+      </details>
     </div>
   );
 }

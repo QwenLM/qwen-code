@@ -2888,6 +2888,9 @@ ${v.url}`
   'webPreview.mobile': 'モバイル幅 (390 px)',
   'webPreview.external': '外部で開く',
   'webPreview.frame': 'Web プレビューフレーム',
+  'webPreview.versionLive': 'ライブページ',
+  'webPreview.versionTurn': 'ターン ID：',
+  'webPreview.openLivePage': 'ライブページを開く',
   'webPreview.saved': '保存されたバージョン',
   'webPreview.savedFrame': '保存されたウェブページのバージョン',
   'webPreview.savedUnavailable':
