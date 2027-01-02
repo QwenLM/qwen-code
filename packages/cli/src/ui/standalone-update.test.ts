@@ -174,15 +174,28 @@ describe('standalone-update', () => {
   });
 
   describe('ensureBinWrapper', () => {
-    it('uses an independent launcher wait budget in the deferred Windows swap script', () => {
+    it('waits up to 30 seconds per process and cancels a deferred Windows swap on timeout', () => {
       const source = fs.readFileSync(
         path.resolve('src/ui/standalone-update.ts'),
         'utf8',
       );
 
-      expect(source).toContain('set /a TRIES=0');
-      expect(source).toContain('set /a LAUNCHER_TRIES=0');
-      expect(source).toContain('goto wait_launcher');
+      expect(source).toContain('const pids = [process.pid]');
+      expect(source.replace(/\s+/g, ' ')).toContain(
+        'if ( launcherPid > 0 && launcherPid <= 2147483647 && launcherPid !== process.pid ) { pids.push(launcherPid);',
+      );
+      expect(source).toMatch(
+        /foreach \(\$processId in @\(\$\{pids\.join[\s\S]+?WaitForExit\(30000\)\) \{ exit 1 \}/,
+      );
+      expect(source).toMatch(
+        /if errorlevel 1 goto wait_failed[\s\S]+?starting swap/,
+      );
+      expect(source).toMatch(
+        /':wait_failed',[\s\S]+?swap cancelled[\s\S]+?'goto cleanup_lock',\s+':cleanup',/,
+      );
+      expect(source).toMatch(
+        /':cleanup',\s+`del \/F \/Q "\$\{deferredMarker\}" 2>nul`,\s+':cleanup_lock'/,
+      );
     });
 
     // Unix wrapper test relies on POSIX file permissions (mode bits) and

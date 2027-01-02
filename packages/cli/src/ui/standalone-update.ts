@@ -1040,11 +1040,9 @@ function deferredMarkerError(standaloneDir: string): Error {
   );
 }
 
-// A bat swap waits at most ~60s for the CLI and launcher to exit before
-// moving directories, so a .new directory older than this without a
-// .deferred marker cannot belong to a live swap: the bat deletes the marker
-// when it exits, and the parent writes the marker right after spawning it —
-// only a *fresh* marker-less .new can still be in flight.
+// The parent writes .deferred just after spawning the bat. Allow for that
+// gap before treating a marker-less .new as stale. A cancelled wait keeps
+// the marker so checkDeferredSwap can verify the helper has exited instead.
 const PENDING_SWAP_STALE_MS = 15 * 60 * 1000;
 
 function checkDeferredSwap(standaloneDir: string): void {
@@ -1071,11 +1069,9 @@ function checkDeferredSwap(standaloneDir: string): void {
       // A PID that cannot be proven gone normally means the bat is still
       // swapping — but a hung bat or a reused PID would block every future
       // update forever, so an aged marker escapes to a deferred-marker remedy
-      // instead. The parent writes the marker right after spawning the bat and
-      // the bat deletes it on exit, so the marker's mtime ages the same way as
-      // the marker-less .new check below. The escape must not authorize
-      // deleting .new: a stale marker does not prove the swap directory is
-      // safe to remove, so swapProvenDead stays false.
+      // instead. The parent writes the marker right after spawning the bat,
+      // so its mtime approximates when the wait began. A stale marker alone
+      // cannot prove that .new is safe to remove, so swapProvenDead stays false.
       let markerStale = false;
       try {
         markerStale =
@@ -1112,10 +1108,8 @@ function checkDeferredSwap(standaloneDir: string): void {
   const pendingDir = `${standaloneDir}.new`;
   if (fs.existsSync(pendingDir)) {
     if (!swapProvenDead) {
-      // No marker: normally failed-swap residue (the bat deletes the marker
-      // on exit), but the parent spawns the bat BEFORE writing the marker,
-      // so a marker-less .new could still be mid-swap right now. Only a
-      // provably stale directory is safe to remove.
+      // A failed move can leave .new without a marker. A fresh .new could
+      // still be in the gap between spawning the bat and writing the marker.
       let stale = false;
       try {
         stale =
@@ -1362,32 +1356,46 @@ function atomicReplace(
     const lockFile = lockPath;
     const deferredMarker = `${standaloneDir}.deferred`;
     const logFile = path.join(path.dirname(standaloneDir), 'qwen-update.log');
+    const launcherPidText = process.env['QWEN_CODE_LAUNCHER_PID'];
+    const launcherPid = launcherPidText?.match(/^\d+$/)
+      ? Number(launcherPidText)
+      : 0;
+    const pids = [process.pid];
+    if (
+      launcherPid > 0 &&
+      launcherPid <= 2147483647 &&
+      launcherPid !== process.pid
+    ) {
+      pids.push(launcherPid);
+    }
+
+    // Wait on process handles instead of piping tasklist output between cmd
+    // children. A missing PID is already gone, but a timeout or lookup error
+    // must leave the current installation in place.
+    const waitForExit = [
+      "$ErrorActionPreference = 'Stop';",
+      `foreach ($processId in @(${pids.join(', ')})) {`,
+      '  try { $target = [Diagnostics.Process]::GetProcessById($processId) }',
+      '  catch [ArgumentException] { continue };',
+      '  try {',
+      '    if (!$target.WaitForExit(30000)) { exit 1 }',
+      '  } finally { $target.Dispose() }',
+      '};',
+      'exit 0',
+    ].join(' ');
     // Bat script runs detached after Node exits. It must:
-    // 1. Wait for the CLI and its launcher to release file locks (<= 30s).
+    // 1. Wait up to 30 seconds per process for the CLI and launcher to exit.
     // 2. Run both moves with errorlevel checks; if move #2 fails, roll back
     //    move #1 so the user is never left without a working install.
     // 3. Log success/failure to qwen-update.log for post-mortem (the bat
     //    runs with stdio:ignore — the log is the only diagnostic surface).
-    // 4. Delete the .deferred marker so future `qwen update` calls know the
-    //    swap is complete (the lock file alone is insufficient because
-    //    acquireLock falls through when the Node PID is dead).
+    // 4. Delete .deferred after a successful swap or failed move. If the
+    //    wait fails, keep the helper PID in .deferred so checkDeferredSwap
+    //    can discard .new once the helper is provably gone.
     const script = [
       '@echo off',
-      'set /a TRIES=0',
-      ':wait',
-      'set /a TRIES+=1',
-      'if %TRIES% GTR 30 goto proceed',
-      `tasklist /FI "PID eq ${process.pid}" 2>nul | find "${process.pid}" >nul && (timeout /t 1 >nul & goto wait)`,
-      ...(process.env['QWEN_CODE_LAUNCHER_PID']?.match(/^\d+$/)
-        ? [
-            'set /a LAUNCHER_TRIES=0',
-            ':wait_launcher',
-            'set /a LAUNCHER_TRIES+=1',
-            'if %LAUNCHER_TRIES% GTR 30 goto proceed',
-            `tasklist /FI "PID eq ${process.env['QWEN_CODE_LAUNCHER_PID']}" 2>nul | find "${process.env['QWEN_CODE_LAUNCHER_PID']}" >nul && (timeout /t 1 >nul & goto wait_launcher)`,
-          ]
-        : []),
-      ':proceed',
+      `"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -Command "${waitForExit}" >> "${logFile}" 2>&1`,
+      'if errorlevel 1 goto wait_failed',
       `echo [%DATE% %TIME%] starting swap >> "${logFile}"`,
       `move /Y "${standaloneDir}" "${oldDir}"`,
       'if errorlevel 1 goto move1_failed',
@@ -1406,8 +1414,15 @@ function atomicReplace(
       ') else (',
       `  echo [%DATE% %TIME%] rollback succeeded >> "${logFile}"`,
       ')',
+      'goto cleanup',
+      ':wait_failed',
+      `echo [%DATE% %TIME%] ERROR: could not confirm the CLI and launcher exited; swap cancelled >> "${logFile}"`,
+      // Keep the helper PID so checkDeferredSwap can discard the staged
+      // update on retry once this batch process has exited.
+      'goto cleanup_lock',
       ':cleanup',
       `del /F /Q "${deferredMarker}" 2>nul`,
+      ':cleanup_lock',
       `del /F /Q "${lockFile}" 2>nul`,
       `del "%~f0"`,
     ].join('\r\n');
