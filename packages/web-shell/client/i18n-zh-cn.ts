@@ -2997,6 +2997,17 @@ export const ZH: Messages = {
   'sideTask.renameFailed': '侧边任务命名失败',
   'sideTask.quoteToMain': '引用到主会话',
   'sideTask.quoteSource': (v) => `侧边任务：${v?.['title']}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sideTask.selectQuote': '选择以批量引用',
+        'sideTask.removeQuoteSelection': '从批量引用中移除',
+        'sideTask.selectedQuotes': (v) => `已选择 ${v?.count ?? 0} 条回答`,
+        'sideTask.appendSelectedQuotes': '添加所选引用',
+        'sideTask.clearQuoteSelection': '清除选择',
+        'sideTask.quoteBatchTooLong':
+          '所选引用过长，无法添加到当前草稿。请移除部分引用或缩短草稿。',
+      }),
   'sideTask.quoteBlocked':
     '暂时无法引用到主会话，请清空命令或 Shell 草稿后重试。',
   'turnOutputs.preview': '预览',

@@ -2353,6 +2353,26 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sideTask.renameFailed': 'فشلت تسمية المهمة الجانبية',
   'sideTask.quoteToMain': 'اقتباس في المحادثة الرئيسية',
   'sideTask.quoteSource': (v) => `المهمة الجانبية: ${v?.['title']}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sideTask.selectQuote': 'اختيار للاقتباس الجماعي',
+        'sideTask.removeQuoteSelection': 'إزالة من الاقتباس الجماعي',
+        'sideTask.selectedQuotes': (v) =>
+          arPlural(
+            v?.count,
+            '0 إجابات محددة',
+            'إجابة واحدة محددة',
+            'إجابتان محددتان',
+            `${v?.['count']} إجابات محددة`,
+            `${v?.['count']} إجابة محددة`,
+            `${v?.['count']} إجابة محددة`,
+          ),
+        'sideTask.appendSelectedQuotes': 'إضافة الاقتباسات المحددة',
+        'sideTask.clearQuoteSelection': 'مسح الاختيار',
+        'sideTask.quoteBatchTooLong':
+          'الاقتباسات المحددة طويلة جدًا لإضافتها إلى المسودة الحالية. أزل بعض الاقتباسات أو اختصر المسودة.',
+      }),
   'sideTask.quoteBlocked':
     'لا يمكن الاقتباس في المحادثة الرئيسية الآن. امسح مسودة الأمر أو الصدفة وحاول مرة أخرى.',
   'turnOutputs.previousTurn': 'الدور السابق',

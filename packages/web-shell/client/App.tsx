@@ -573,6 +573,7 @@ import {
   type ImageTabSource,
   type SideTaskListItem,
 } from './components/artifacts/ArtifactPanel';
+import { useSideTaskQuoteSelectionCache } from './components/artifacts/use-side-task-quote-selection-cache';
 import * as teamTabs from './components/team/team-tab-persistence';
 import * as swarmTabs from './components/swarm/swarm-tab-persistence';
 import { SwarmProgressProvider } from './components/swarm/SwarmChatProgress';
@@ -6071,6 +6072,15 @@ export function App({
   >(null);
   const activeArtifactPanelTabIdRef = useRef(activeArtifactPanelTabId);
   activeArtifactPanelTabIdRef.current = activeArtifactPanelTabId;
+  const {
+    initialSelectedQuotes: initialSideTaskSelectedQuotes,
+    onSelectedQuotesChange: onSideTaskSelectedQuotesChange,
+  } = useSideTaskQuoteSelectionCache(
+    artifactPanelTabs,
+    activeArtifactPanelTabId,
+    connection.sessionId ?? undefined,
+    panelWorkspaceCwd,
+  );
   const artifactPanelRestoredSessionKeyRef = useRef<string | undefined>(
     undefined,
   );
@@ -28404,6 +28414,8 @@ export function App({
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
+    initialSideTaskSelectedQuotes,
+    onSideTaskSelectedQuotesChange,
     tableComposer:
       tableComposer &&
       workspaceContextActive &&

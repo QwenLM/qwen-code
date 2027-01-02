@@ -846,6 +846,17 @@ export const RU_PART3: Record<
   'sideTask.renameFailed': 'Не удалось задать имя побочной задачи',
   'sideTask.quoteToMain': 'Цитировать в основном чате',
   'sideTask.quoteSource': (v) => `Побочная задача: ${v?.['title']}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sideTask.selectQuote': 'Выбрать для пакетной цитаты',
+        'sideTask.removeQuoteSelection': 'Удалить из пакетной цитаты',
+        'sideTask.selectedQuotes': (v) => `Выбрано ответов: ${v?.count ?? 0}`,
+        'sideTask.appendSelectedQuotes': 'Добавить выбранные цитаты',
+        'sideTask.clearQuoteSelection': 'Очистить выбор',
+        'sideTask.quoteBatchTooLong':
+          'Выбранные цитаты слишком длинные для добавления в текущий черновик. Удалите часть цитат или сократите черновик.',
+      }),
   'sideTask.quoteBlocked':
     'Сейчас нельзя цитировать в основном чате. Очистите черновик команды или оболочки и повторите попытку.',
   'turnOutputs.preview': 'Превью',

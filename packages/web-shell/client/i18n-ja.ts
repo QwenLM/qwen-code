@@ -3038,6 +3038,17 @@ ${v.url}`
   'sideTask.renameFailed': 'サイドタスクの名前を設定できませんでした',
   'sideTask.quoteToMain': 'メインチャットに引用',
   'sideTask.quoteSource': (v) => `サイドタスク：${v?.['title']}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sideTask.selectQuote': '一括引用に選択',
+        'sideTask.removeQuoteSelection': '一括引用から削除',
+        'sideTask.selectedQuotes': (v) => `${v?.count ?? 0} 件の回答を選択中`,
+        'sideTask.appendSelectedQuotes': '選択した引用を追加',
+        'sideTask.clearQuoteSelection': '選択をクリア',
+        'sideTask.quoteBatchTooLong':
+          '選択した引用が長すぎるため、現在の下書きに追加できません。引用を減らすか、下書きを短くしてください。',
+      }),
   'sideTask.quoteBlocked':
     '現在メインチャットに引用できません。コマンドまたはシェルの下書きを消去してから再試行してください。',
   'turnOutputs.preview': 'プレビュー',
