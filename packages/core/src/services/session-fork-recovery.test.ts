@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -80,6 +81,43 @@ it('retains an unanswered parent prompt as context and retries only the side tas
     const own = await recover(child);
     expect(own.kind).toBe('interrupted_prompt');
     expect(own.continuation?.parts).toEqual(message.parts);
+    const call = {
+      ...prompt,
+      type: 'assistant',
+      uuid: 'call',
+      parentUuid: 'u1',
+      message: {
+        role: 'model',
+        parts: [{ functionCall: { id: 'tool', name: 'todo_write' } }],
+      },
+    };
+    const result = {
+      ...prompt,
+      type: 'tool_result',
+      uuid: 'result',
+      parentUuid: 'call',
+      message: {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: { id: 'tool', name: 'todo_write', response: {} },
+          },
+        ],
+      },
+    };
+    for (const record of [call, result]) {
+      await fs.appendFile(source, JSON.stringify(record) + '\n');
+      const side = randomUUID();
+      const ordinary = randomUUID();
+      await service.forkSession(parent, side, {
+        source: { sourceType: 'side_task', sourceId: parent },
+      });
+      await service.forkSession(parent, ordinary);
+      expect((await recover(side)).kind).toBe('clean');
+      expect((await recover(ordinary)).kind).toBe(
+        record === call ? 'interrupted_turn' : 'interrupted_prompt',
+      );
+    }
   } finally {
     Storage.setRuntimeBaseDir(null);
     await fs.rm(dir, { recursive: true, force: true });

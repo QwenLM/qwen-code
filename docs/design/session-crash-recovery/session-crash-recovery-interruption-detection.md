@@ -1,5 +1,7 @@
 # Session Crash Recovery and Unified Recovery Service Design
 
+[English](session-crash-recovery-interruption-detection.md) | [简体中文](session-crash-recovery-interruption-detection.zh-CN.md)
+
 ## 1. Design Goals
 
 The Recovery Service is the unified decision layer for session recovery. It
@@ -187,6 +189,40 @@ Covered immediately:
 - Trailing user prompt: `interrupted_prompt`.
 - Trailing tool result submission: also classified as `interrupted_prompt` and
   replayed with Retry.
+
+  Client-facing status refinement: the synchronous classification above is
+  deliberately conservative and cannot tell the two shapes apart — a turn
+  that settled `end_turn` on a final tool call (a closed tool pair with no
+  trailing model text) and a turn that crashed after the tool run both end
+  on a `user` `functionResponse` tail. The client-facing path
+  (`Session.getRecoveryStatusForClient`) consults the session's own prompt
+  terminal ledger before reporting a classified interrupted tail. The
+  witness is wired at the single production `new Session(...)` site for
+  EVERY session; what varies is whether a ledger SINK is installed — only
+  the serve runtimes do, and the daemon's Conversations (live-conversation)
+  runtime deliberately does not — so on runtimes without a sink the witness
+  reads no evidence and the guard cannot clear anything. A cleared tail is
+  reported `kind: 'clean'`, `canContinue: false`, which hides the whole
+  recovery banner. Core identifies inherited context from persisted
+  side-task attribution and matching copied records. An empty ledger
+  alone never clears a tail, including an ordinary branch.
+  - **settled**: nothing is still `in_flight`, the NEWEST record is a
+    `completed`/`end_turn` terminal, and the tail is a pure closed tool
+    pair — every part a `functionResponse` whose id exists in the history.
+    A dangling `in_flight` admission vetoes (the tail may belong to that
+    still-unanswered prompt; an earlier prompt's terminal cannot certify
+    it), and a tail carrying a real prompt text keeps the banner.
+    A file that exists but yields no usable record reads as "no evidence"
+    (swallowed append, torn-only tail, garbage — including the zero-byte
+    file a first append leaves when it creates the file and then fails) —
+    the classification stays conservative and the banner is kept.
+    The ledger `promptId` must match the `daemonPromptId` on the current
+    user prompt or retry (`turn_attempt`). The history `promptId` is a
+    separate rewind key. Check both the calls and their results on the
+    active transcript chain within that admission. Missing ownership, a
+    later automatic turn or a conflicting result keeps the banner visible
+    even when the previous request has an `end_turn` record.
+
 - Dangling tool call: `interrupted_turn`, with synthesized error tool results.
 - Non-adjacent tool result: existing repair hoists it into a legal position.
   The first version of this plan does not record hoist details separately

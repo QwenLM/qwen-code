@@ -95,8 +95,9 @@ export function recoveryHistoryBoundary(
   // Use the same boundary when detecting interruptions and stripping for retry.
   for (let i = history.length - 1; i >= boundary; i--) {
     const entry = history[i]!;
-    if (entry.role !== 'user') break;
+    // A copied model call or tool response also belongs to the parent.
     if (isInheritedSideTaskPrompt(entry)) return i + 1;
+    if (entry.role !== 'user') break;
   }
   return boundary;
 }
