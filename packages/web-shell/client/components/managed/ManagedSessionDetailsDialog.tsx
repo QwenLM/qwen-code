@@ -86,6 +86,8 @@ function sameSnapshot(
 export function useManagedSessionDetails(props: {
   sessions: readonly ManagedAgentSessionSummary[];
   searchSessions?: readonly ManagedAgentSessionSummary[];
+  /** Every page has loaded; only then can absence mean the session is gone. */
+  listsComplete?: boolean;
   archivedSessions: readonly ManagedAgentSessionSummary[];
   openSummary?: ManagedAgentSessionSummary;
   activeSessionId?: string;
@@ -168,6 +170,7 @@ export function useManagedSessionDetails(props: {
   // Presence must come from the lists: a selected session keeps its last
   // `/sessions/get` summary after a delete elsewhere, so `liveSession` alone
   // would keep a removed session on screen forever.
+  const complete = props.listsComplete !== false;
   const presentInLists = activeTarget
     ? mergedSessions.some(
         (item) => item.sessionId === activeTarget.sessionId,
@@ -177,13 +180,15 @@ export function useManagedSessionDetails(props: {
   const presentRef = useRef(presentInLists);
   presentRef.current = presentInLists;
   useEffect(() => {
-    if (!activeTarget || presentInLists) return;
+    // An incomplete or reloading list cannot prove deletion: a page-2 row
+    // disappears from the sidebar until the next "More".
+    if (!activeTarget || presentInLists || !complete) return;
     const missingId = activeTarget.sessionId;
     const timer = setTimeout(() => {
       if (!presentRef.current) closeTargetRef.current(missingId);
     }, OPEN_TARGET_MISSING_GRACE_MS);
     return () => clearTimeout(timer);
-  }, [activeTarget, presentInLists, scopeToken]);
+  }, [activeTarget, complete, presentInLists, scopeToken]);
 
   const openDetails = useCallback(
     (session: ManagedAgentSessionSummary, trigger?: HTMLElement | null) => {

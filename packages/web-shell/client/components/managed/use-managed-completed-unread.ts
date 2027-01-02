@@ -79,7 +79,9 @@ export function useManagedCompletedUnread(
       let changed = false;
       const next = new Set<string>();
       for (const id of current) {
-        if (cleared.has(id)) {
+        // The session the user is reading is read even when a sidebar filter
+        // hides it from the snapshot.
+        if (cleared.has(id) || id === activeSessionId) {
           changed = true;
         } else {
           next.add(id);

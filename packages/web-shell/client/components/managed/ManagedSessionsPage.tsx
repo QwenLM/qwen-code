@@ -79,7 +79,6 @@ import {
   lifecycleCodeText,
   managedSessionStateLabel,
 } from './ManagedSessionLifecycleStatus';
-import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
 import { useManagedSessionLifecycle } from './use-managed-session-lifecycle';
 import { notifyManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
 import { downloadManagedSession } from './managed-session-export';
@@ -149,7 +148,10 @@ import {
   useManagedGitDialog,
 } from './use-managed-git-dialog';
 import { useManagedSessionHeaderWorkspaceDisplay } from './ManagedSessionWorkspaceBadges';
-import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
+import {
+  ManagedSessionNavigationRow,
+  ManagedSessionUnreadSlot,
+} from './ManagedSessionNavigationRow';
 import { useManagedSessionDetails } from './ManagedSessionDetailsDialog';
 import { ManagedGitHubPrsDialogs } from './ManagedGitHubPrsDialogs';
 import { useManagedGitHubPrs } from './use-managed-github-prs';
@@ -3193,6 +3195,13 @@ function ManagedSessionsContent({
     sessions: unfilteredSessions,
     searchSessions: sessions,
     archivedSessions: archivedSummaries,
+    // Absence only proves deletion once every page has loaded.
+    listsComplete:
+      listLoaded &&
+      !listLoading &&
+      !listError &&
+      !nextCursor &&
+      !unfilteredTruncated,
     openSummary: summary,
     activeSessionId:
       navigationActive && !workersNav.open ? sessionId : undefined,
@@ -3507,14 +3516,9 @@ function ManagedSessionsContent({
                     )
                   }
                 >
-                  {sessionDetails.unread.has(session.sessionId) && (
-                    <span
-                      className="inline-flex w-4 shrink-0 justify-center"
-                      aria-hidden="true"
-                    >
-                      <SessionStatusIcon kind="unread" decorative rowHooks />
-                    </span>
-                  )}
+                  <ManagedSessionUnreadSlot
+                    unread={sessionDetails.unread.has(session.sessionId)}
+                  />
                   <span className="min-w-0">
                     <span className="block truncate">
                       {current.title || session.sessionId}

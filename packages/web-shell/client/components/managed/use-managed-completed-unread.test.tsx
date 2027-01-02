@@ -133,3 +133,15 @@ it('clears every marker when the provider scope changes', async () => {
   );
   expect(unread.size).toBe(0);
 });
+
+it('clears the marker for the session being read even when a filter hides it', async () => {
+  await act(async () => renderUnread([session()], 's-other'));
+  await act(async () =>
+    renderUnread([session({ phase: 'completed' })], 's-other'),
+  );
+  expect(unread.has('s-bg')).toBe(true);
+
+  // The filter empties the list; the user is now reading s-bg.
+  await act(async () => renderUnread([], 's-bg'));
+  expect(unread.has('s-bg')).toBe(false);
+});
