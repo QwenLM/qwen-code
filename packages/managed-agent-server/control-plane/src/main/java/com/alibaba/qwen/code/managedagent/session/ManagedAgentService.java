@@ -2656,7 +2656,6 @@ public class ManagedAgentService implements UserMessagePolicy {
                 }
             }
         }
-
         return new WebShellSession(
                 session.sessionId(),
                 session.title(),
