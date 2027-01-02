@@ -1125,10 +1125,21 @@ export class LlmContentGenerator implements ContentGenerator {
         const last = turns.at(-1);
         // Only join across a removed turn. Media promotion and reattachment
         // deliberately create separate user turns.
-        if (omittedModel && last?.role === 'user' && turn.role === 'user') {
+        if (
+          omittedModel &&
+          last &&
+          (last.role ?? 'user') === 'user' &&
+          (turn.role ?? 'user') === 'user'
+        ) {
+          const mergedParts = [...(last.parts ?? []), ...(turn.parts ?? [])];
+          const filteredParts = mergedParts.filter(
+            (part) => !isUnsignedEmptyTextPart(part),
+          );
+          const role = last.role ?? turn.role;
           turns[turns.length - 1] = {
             ...last,
-            parts: [...(last.parts ?? []), ...(turn.parts ?? [])],
+            ...(role !== undefined ? { role } : {}),
+            parts: filteredParts.length > 0 ? filteredParts : mergedParts,
           };
         } else {
           turns.push(turn);
@@ -1168,14 +1179,19 @@ export class LlmContentGenerator implements ContentGenerator {
         for (let i = turns.length - 1; i >= 0; i--) {
           const turn = turns[i]!;
           if (
-            turn.role === 'user' &&
+            (turn.role ?? 'user') === 'user' &&
             !turn.parts?.some((part) => part.functionResponse)
           ) {
             break;
           }
-          if (turn.role !== 'model' || turns[i + 1]?.role !== 'user') continue;
+          if (turn.role !== 'model') continue;
           const first = turn.parts?.find((part) => part.functionCall);
-          if (first && !first.thoughtSignature) {
+          if (!first) break;
+          if (
+            turns[i + 1]?.role === 'user' &&
+            turns[i + 1]?.parts?.some((part) => part.functionResponse) &&
+            !first.thoughtSignature
+          ) {
             first.thoughtSignature = GEMINI_HISTORY_TRANSFER_SIGNATURE;
           }
         }

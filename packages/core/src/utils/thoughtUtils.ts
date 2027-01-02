@@ -170,13 +170,19 @@ export function withThoughtSignatureOrigin<T extends Part>(
   if (part.partMetadata?.[THOUGHT_SIGNATURE_ORIGIN_METADATA] === origin) {
     return part;
   }
-  return {
+  const next: T = {
     ...part,
     partMetadata: {
       ...part.partMetadata,
       [THOUGHT_SIGNATURE_ORIGIN_METADATA]: origin,
     },
   };
+  if (isOpenAIReasoningThoughtPart(part)) {
+    Object.defineProperty(next, OPENAI_REASONING_THOUGHT_MARKER, {
+      value: true,
+    });
+  }
+  return next;
 }
 
 /**

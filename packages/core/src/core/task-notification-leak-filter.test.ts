@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { THOUGHT_SIGNATURE_ORIGIN_METADATA } from '../utils/thoughtUtils.js';
 import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
 import {
   TaskNotificationLeakFilter,
@@ -403,13 +404,29 @@ describe('TaskNotificationPartFilter', () => {
 
     const partFilter2 = new TaskNotificationPartFilter();
     const res2 = partFilter2.filterParts(
-      [{ text: 'Hello\n', thoughtSignature: 'sig-once' }],
+      [
+        {
+          text: 'Hello\n',
+          thoughtSignature: 'sig-once',
+          partMetadata: { [THOUGHT_SIGNATURE_ORIGIN_METADATA]: 'gemini' },
+        },
+      ],
       true,
     );
-    const sigCount = res2.parts.filter(
+    const sigParts = res2.parts.filter(
       (p) => p.thoughtSignature === 'sig-once',
-    ).length;
-    expect(sigCount).toBe(1);
+    );
+    expect(sigParts).toHaveLength(1);
+    expect(sigParts[0]?.partMetadata).toEqual({
+      [THOUGHT_SIGNATURE_ORIGIN_METADATA]: 'gemini',
+    });
+    const tailParts = res2.parts.filter(
+      (p) => p.thoughtSignature === undefined,
+    );
+    expect(tailParts.length).toBeGreaterThan(0);
+    for (const tail of tailParts) {
+      expect(tail.partMetadata).toBeUndefined();
+    }
     expect(res2.parts.map((p) => p.text ?? '').join('')).toBe('Hello\n');
   });
 });

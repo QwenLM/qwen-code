@@ -1928,6 +1928,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
       text?: string;
       thought?: boolean;
       thoughtSignature?: string;
+      partMetadata?: Part['partMetadata'];
       functionCall?: unknown;
     },
     responseId?: string,

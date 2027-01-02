@@ -34,7 +34,6 @@ import { safeJsonParse } from '../../utils/safeJsonParse.js';
 import { setGenAiUsageProvenance } from '../../telemetry/gen-ai-usage.js';
 import {
   createOpenAIReasoningThoughtPart,
-  THOUGHT_SIGNATURE_ORIGIN_METADATA,
   withThoughtSignatureOrigin,
   type ResponsesReasoningSignaturePayload,
 } from '../../utils/thoughtUtils.js';
@@ -793,20 +792,15 @@ export function convertResponsesEventToGemini(
             id: reasoningItem.id,
             plaintext: true,
           });
-          const part: Part = alreadyStreamed
-            ? withThoughtSignatureOrigin(
-                { thought: true, thoughtSignature },
-                'openai-responses',
-              )
-            : Object.assign(
-                createOpenAIReasoningThoughtPart(plaintextChunks.join('')),
-                {
-                  thoughtSignature,
-                  partMetadata: {
-                    [THOUGHT_SIGNATURE_ORIGIN_METADATA]: 'openai-responses',
-                  },
-                },
-              );
+          const part: Part = withThoughtSignatureOrigin(
+            alreadyStreamed
+              ? { thought: true, thoughtSignature }
+              : Object.assign(
+                  createOpenAIReasoningThoughtPart(plaintextChunks.join('')),
+                  { thoughtSignature },
+                ),
+            'openai-responses',
+          );
           return makeChunkResponse(model, state, [part]);
         }
         return null;

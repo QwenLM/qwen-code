@@ -881,4 +881,58 @@ describe('cold compression signature routing (wire-aware)', () => {
     expect(sent).toHaveLength(1);
     expect(signatureChars(sent[0]!.contents)).toBe(0);
   });
+
+  it('aligns isThoughtSignatureSentOnWire with tagged wire origins across all provider routes', () => {
+    const anthropicThought = withThoughtSignatureOrigin(
+      { text: '', thought: true, thoughtSignature: 'ant-sig' },
+      'anthropic',
+    );
+    const geminiThought = withThoughtSignatureOrigin(
+      { text: '', thought: true, thoughtSignature: 'gem-sig' },
+      'gemini',
+    );
+    const geminiToolCall = withThoughtSignatureOrigin(
+      { ...fnCall('read_file', {}, 'c1'), thoughtSignature: 'gem-fn-sig' },
+      'gemini',
+    );
+    const openaiToolCall = withThoughtSignatureOrigin(
+      { ...fnCall('read_file', {}, 'c2'), thoughtSignature: 'openai-fn-sig' },
+      'openai',
+    );
+    const legacyToolCall = {
+      ...fnCall('read_file', {}, 'c3'),
+      thoughtSignature: 'legacy-fn-sig',
+    };
+
+    expect(
+      isThoughtSignatureSentOnWire(anthropicThought, AuthType.USE_GEMINI),
+    ).toBe(false);
+    expect(
+      isThoughtSignatureSentOnWire(anthropicThought, AuthType.USE_VERTEX_AI),
+    ).toBe(false);
+    expect(
+      isThoughtSignatureSentOnWire(anthropicThought, AuthType.USE_ANTHROPIC),
+    ).toBe(true);
+    expect(
+      isThoughtSignatureSentOnWire(geminiThought, AuthType.USE_ANTHROPIC),
+    ).toBe(false);
+    expect(
+      isThoughtSignatureSentOnWire(geminiThought, AuthType.USE_GEMINI),
+    ).toBe(true);
+    expect(
+      isThoughtSignatureSentOnWire(geminiThought, AuthType.USE_VERTEX_AI),
+    ).toBe(true);
+    expect(
+      isThoughtSignatureSentOnWire(geminiToolCall, AuthType.USE_OPENAI),
+    ).toBe(false);
+    expect(
+      isThoughtSignatureSentOnWire(openaiToolCall, AuthType.USE_OPENAI),
+    ).toBe(true);
+    expect(
+      isThoughtSignatureSentOnWire(openaiToolCall, AuthType.USE_GEMINI),
+    ).toBe(false);
+    expect(
+      isThoughtSignatureSentOnWire(legacyToolCall, AuthType.USE_OPENAI),
+    ).toBe(true);
+  });
 });

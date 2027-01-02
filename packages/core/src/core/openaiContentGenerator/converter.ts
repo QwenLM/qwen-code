@@ -624,13 +624,17 @@ export function convertLlmRequestToOpenAI(
     for (let i = messages.length - 1; i >= 0; i--) {
       const message = messages[i]!;
       if (message.role === 'user') break;
-      if (message.role !== 'assistant' || messages[i + 1]?.role !== 'tool') {
-        continue;
-      }
-      const first = message.tool_calls?.[0] as
+      if (message.role !== 'assistant') continue;
+      if (!message.tool_calls?.length) break;
+      if (messages[i + 1]?.role !== 'tool') continue;
+      const first = message.tool_calls[0] as
         | OpenAIToolCallWithThoughtSignature
         | undefined;
-      if (first && !first.thoughtSignature) {
+      if (
+        first &&
+        !first.thoughtSignature &&
+        !first.extra_content?.google?.thought_signature
+      ) {
         delete first.thoughtSignature;
         first.extra_content = {
           google: { thought_signature: GEMINI_HISTORY_TRANSFER_SIGNATURE },

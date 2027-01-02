@@ -176,6 +176,8 @@ function visibleText(record: ChatRecord, evidence: { analysisOnly: boolean }) {
             (!part.partMetadata ||
               (!user &&
                 !!part.thoughtSignature &&
+                typeof part.partMetadata === 'object' &&
+                !Array.isArray(part.partMetadata) &&
                 Object.keys(part.partMetadata).length === 1 &&
                 getExplicitThoughtSignatureOrigin(part) !== undefined)) &&
             !part.functionCall &&

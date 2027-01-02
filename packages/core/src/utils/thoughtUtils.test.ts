@@ -11,6 +11,7 @@ import {
   getExplicitThoughtSignatureOrigin,
   getThoughtSignatureOrigin,
   getThoughtSummary,
+  isOpenAIReasoningThoughtPart,
   isResponsesReasoningSignature,
   isThoughtSignatureCompatibleWithWire,
   isThoughtSignatureOrigin,
@@ -341,5 +342,18 @@ describe('thoughtSignature origin tagging and wire compatibility', () => {
     expect(isThoughtSignatureCompatibleWithWire(plainPart, 'gemini')).toBe(
       false,
     );
+  });
+
+  it('preserves the OpenAI reasoning thought marker when tagging origin', () => {
+    const reasoning = Object.assign(
+      createOpenAIReasoningThoughtPart('step 1'),
+      { thoughtSignature: responsesPayload },
+    );
+    const tagged = withThoughtSignatureOrigin(reasoning, 'openai-responses');
+    expect(tagged).not.toBe(reasoning);
+    expect(tagged.partMetadata).toEqual({
+      [THOUGHT_SIGNATURE_ORIGIN_METADATA]: 'openai-responses',
+    });
+    expect(isOpenAIReasoningThoughtPart(tagged)).toBe(true);
   });
 });

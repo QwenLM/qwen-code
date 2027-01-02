@@ -183,6 +183,27 @@ describe('OpenAIContentConverter thoughtSignature origin isolation', () => {
     expect(JSON.stringify(messages)).not.toContain('native-gemini');
   });
 
+  it('does not add the transfer marker to a completed tool batch followed by a final assistant reply', () => {
+    const model = 'google/gemini-3.1-pro-preview';
+    const messages = converter.convertLlmRequestToOpenAI(
+      {
+        model,
+        contents: [
+          userText('read'),
+          content('model', fnCall('read_file', {}, 'a')),
+          content('user', fnResponse('read_file', { output: 'ok' }, 'a')),
+          content('model', { text: 'done' }),
+        ],
+      },
+      { ...requestContext, model },
+    );
+    const toolAssistant = messages.find(
+      (message): message is OpenAI.Chat.ChatCompletionAssistantMessageParam =>
+        message.role === 'assistant' && Boolean(message.tool_calls?.length),
+    );
+    expect(toolAssistant?.tool_calls?.[0]).not.toHaveProperty('extra_content');
+  });
+
   it('replays tagged openai and legacy untagged functionCall signatures without leaking partMetadata', () => {
     const contents: Content[] = [
       { role: 'user', parts: [{ text: 'run tools' }] },

@@ -286,6 +286,43 @@ describe('LlmContentGenerator thoughtSignature origin isolation', () => {
     expect(sent[1]?.parts?.[0]?.thoughtSignature).toBeUndefined();
   });
 
+  it('drops redundant unsigned empty text parts when joining user turns across a dropped foreign turn', async () => {
+    const { generator, generateContent } = makeGenerator();
+    const contents: Content[] = [
+      userText('first'),
+      content(
+        'model',
+        withThoughtSignatureOrigin(
+          { text: '', thought: true, thoughtSignature: 'ant-sig' },
+          'anthropic',
+        ),
+      ),
+      { role: 'user', parts: [{ text: '' }] },
+    ];
+    await generator.generateContent(
+      { model: 'gemini-4-neon-xhigh', contents },
+      'coalesce-empty',
+    );
+    const sent = generateContent.mock.calls[0]![0].contents as Content[];
+    expect(sent).toEqual([{ role: 'user', parts: [{ text: 'first' }] }]);
+  });
+
+  it('does not add the transfer marker to a tool step already followed by a completed model reply', async () => {
+    const { generator, generateContent } = makeGenerator();
+    const contents: Content[] = [
+      userText('read'),
+      content('model', fnCall('read_file', {}, 'a')),
+      content('user', fnResponse('read_file', { output: 'ok' }, 'a')),
+      content('model', { text: 'done' }),
+    ];
+    await generator.generateContent(
+      { model: 'gemini-4-neon-xhigh', contents },
+      'completed-turn',
+    );
+    const sent = generateContent.mock.calls[0]![0].contents as Content[];
+    expect(sent[1]?.parts?.[0]?.thoughtSignature).toBeUndefined();
+  });
+
   it('strips Anthropic, OpenAI Chat, and Responses signatures while keeping visible thought text and function calls', async () => {
     const { generator, generateContent } = makeGenerator({
       model: 'gemini-4-neon-xhigh',
