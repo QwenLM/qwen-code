@@ -26,6 +26,7 @@ import type {
   ChangeOverviewUnit,
 } from '../artifacts/change-overview';
 import { GitDiffHunks } from './GitDiffHunks';
+import { ChangesLensSlot } from '../../plugins/ChangesSlots';
 import {
   buildChangesScopes,
   getInitialChangesScope,
@@ -227,7 +228,11 @@ function UncommittedFileRow({
             </div>
           ) : hunks && hunks.length > 0 ? (
             <>
-              <GitDiffHunks hunks={hunks} path={file.path} />
+              <GitDiffHunks
+                hunks={hunks}
+                path={file.path}
+                workspaceCwd={workspaceCwd}
+              />
               {truncated && (
                 <div className={styles.diffPlaceholder} role="note">
                   {t('gitDiff.truncated')}
@@ -341,6 +346,11 @@ export function UnifiedChangesPanel({
     () => scopes.find((scope) => scope.id === activeScopeId),
     [scopes, activeScopeId],
   );
+  const [lensFilterPaths, setLensFilterPaths] =
+    useState<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    setLensFilterPaths(null);
+  }, [activeScopeId, gitCwd, sessionId, workspaceCwd]);
 
   // Show the header bar whenever git delivery units are active, except on a
   // confirmed non-git workspace that has turn edits (seamless turn-only view).
@@ -585,6 +595,17 @@ export function UnifiedChangesPanel({
                 )}
               </div>
 
+              {selectedGitUnit.files.length > 0 && !selectedPrUnavailable && (
+                <ChangesLensSlot
+                  unit={selectedGitUnit}
+                  files={selectedGitUnit.files}
+                  workspaceCwd={workspaceCwd}
+                  sessionId={sessionId}
+                  activeFilterPaths={lensFilterPaths}
+                  setFilterPaths={setLensFilterPaths}
+                />
+              )}
+
               {selectedPrUnavailable ? (
                 <div className={styles.message}>
                   {t(
@@ -606,57 +627,75 @@ export function UnifiedChangesPanel({
                   )}
                 </div>
               ) : selectedGitUnit.files.length > 0 ? (
-                <div className={styles.fileList}>
-                  {selectedGitUnit.kind === 'uncommitted' && workspaceCwd
-                    ? selectedGitUnit.files.map((file) => (
-                        <UncommittedFileRow
-                          key={`${gitCwd ?? ''}\0${sessionId ?? ''}\0${file.oldPath ?? ''}\0${file.path}`}
-                          workspaceCwd={workspaceCwd}
-                          gitCwd={gitCwd}
-                          sessionId={sessionId}
-                          file={file}
-                          refreshGeneration={refreshGeneration}
-                          onPreviewPath={previewHandler}
-                        />
-                      ))
-                    : selectedGitUnit.files.map((file) => {
-                        const displayName = sanitizeControlChars(file.path);
-                        return (
-                          <div key={file.path} className={styles.fileItem}>
-                            <div className={styles.fileRow}>
-                              <span
-                                className={styles.filePath}
-                                title={displayName}
-                              >
-                                {displayName}
-                              </span>
-                              {file.isBinary ? (
-                                <span className={styles.fileBinary}>~</span>
-                              ) : (
-                                <LineStats
-                                  additions={file.additions}
-                                  deletions={file.deletions}
-                                  className={`${styles.lineStats} ${styles.fileStats}`}
-                                  additionsClassName={styles.additions}
-                                  deletionsClassName={styles.deletions}
-                                />
-                              )}
-                              {selectedGitUnit.kind === 'commit' &&
-                                previewHandler && (
-                                  <button
-                                    type="button"
-                                    className={styles.previewButton}
-                                    onClick={() => previewHandler(file.path)}
-                                    title={`${t('turnOutputs.preview')} ${displayName}`}
+                (() => {
+                  const displayedFiles = lensFilterPaths
+                    ? selectedGitUnit.files.filter((file) =>
+                        lensFilterPaths.has(file.path),
+                      )
+                    : selectedGitUnit.files;
+                  if (displayedFiles.length === 0) {
+                    return (
+                      <div className={styles.message}>
+                        {t('changeOverview.empty')}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className={styles.fileList}>
+                      {selectedGitUnit.kind === 'uncommitted' && workspaceCwd
+                        ? displayedFiles.map((file) => (
+                            <UncommittedFileRow
+                              key={`${gitCwd ?? ''}\0${sessionId ?? ''}\0${file.oldPath ?? ''}\0${file.path}`}
+                              workspaceCwd={workspaceCwd}
+                              gitCwd={gitCwd}
+                              sessionId={sessionId}
+                              file={file}
+                              refreshGeneration={refreshGeneration}
+                              onPreviewPath={previewHandler}
+                            />
+                          ))
+                        : displayedFiles.map((file) => {
+                            const displayName = sanitizeControlChars(file.path);
+                            return (
+                              <div key={file.path} className={styles.fileItem}>
+                                <div className={styles.fileRow}>
+                                  <span
+                                    className={styles.filePath}
+                                    title={displayName}
                                   >
-                                    {t('turnOutputs.preview')}
-                                  </button>
-                                )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                </div>
+                                    {displayName}
+                                  </span>
+                                  {file.isBinary ? (
+                                    <span className={styles.fileBinary}>~</span>
+                                  ) : (
+                                    <LineStats
+                                      additions={file.additions}
+                                      deletions={file.deletions}
+                                      className={`${styles.lineStats} ${styles.fileStats}`}
+                                      additionsClassName={styles.additions}
+                                      deletionsClassName={styles.deletions}
+                                    />
+                                  )}
+                                  {selectedGitUnit.kind === 'commit' &&
+                                    previewHandler && (
+                                      <button
+                                        type="button"
+                                        className={styles.previewButton}
+                                        onClick={() =>
+                                          previewHandler(file.path)
+                                        }
+                                        title={`${t('turnOutputs.preview')} ${displayName}`}
+                                      >
+                                        {t('turnOutputs.preview')}
+                                      </button>
+                                    )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                    </div>
+                  );
+                })()
               ) : null}
 
               {selectedGitUnit.hiddenCount > 0 && (

@@ -41,7 +41,11 @@ import type {
   WorkspaceSelectorOption,
 } from '../WorkspaceSelector';
 import { HostLabel } from '../workspaces/HostLabel';
-import { WelcomeHeader, type WelcomeHeaderProps } from '../WelcomeHeader';
+import type { WelcomeHeaderProps } from '../WelcomeHeader';
+import {
+  WelcomeFooterSlot,
+  WelcomeHeaderSlot,
+} from '../../plugins/WelcomeSlots';
 import {
   getComposerPlaceholderKey,
   getComposerPlaceholderState,
@@ -3209,12 +3213,15 @@ export function WorkspaceBindingCreator({
               };
               return (
                 <>
-                  {renderWelcomeHeader ? (
-                    renderWelcomeHeader(welcomeProps)
-                  ) : (
-                    <WelcomeHeader {...welcomeProps} />
-                  )}
-                  {renderWelcomeFooter?.(welcomeProps)}
+                  <WelcomeHeaderSlot
+                    props={welcomeProps}
+                    legacyRenderer={renderWelcomeHeader}
+                    brandOnly={false}
+                  />
+                  <WelcomeFooterSlot
+                    props={welcomeProps}
+                    legacyRenderer={renderWelcomeFooter}
+                  />
                   {sessionImportAvailable && interactive && (
                     <div className="mt-3 mb-5 flex justify-center">
                       <Button
