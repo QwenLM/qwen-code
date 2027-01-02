@@ -111,6 +111,35 @@ T1–T4 已把固定周期 `/schedule` 与 `/loop` 自动化迁移到索引化�
 3. **租户公平与单租户满载**：所有合法的 `pages-per-scan`（包括 `1`）都启用公平切片。公平阶段每个租户最多持有 `Math.max(1, threads)` 个在途唤醒；达到上限后加入 `saturatedTenants`，下一页从 `cursor = null` 起排除饱和租户，保证同一轮扫描即可发现并唤醒其他租户的到期 `/loop`。若排除后返回 0 行（无其他租户等待），立即切入非受限补满阶段，让单一高负载租户仍可用满全部 `threads + queueCapacity` 槽位。公平重查与补满抓取合计最多额外执行 2 次抓取（`maxFetches = pagesPerScan + 2`）。
 4. **多副本突发打散**：生产 `@Autowired` 构造器分配非零副本偏移种子，多副本面对同一页到期 `/loop` 候选时从不同起点环形遍历抢锁，无需新增成员表即可显著降低同步到期突发时的 `FOR UPDATE` 冲突。旧 4 参构造器保留同步内联 `Runnable::run` 与 `0` 偏移，保证既有单测确定性。
 
+### 5. 低基数运行指标与 Harness 容量拒绝短退避（T5.1）
+
+为在不引入新配置项与高基数标签的前提下暴露扩容关键路径状态，`WakeRecovery` 复用既有的 `ManagedMetrics.recordRecovery("wake", outcome)`（由 `MicrometerManagedMetrics` 导出为 `managed.turn.recovery{kind="wake", outcome=...}`，严格只包含低基数标签，绝不传入 tenant、session 或 turn ID）：
+
+| `outcome`          | 触发条件                                                                         |
+| ------------------ | -------------------------------------------------------------------------------- |
+| `ok`               | 既有：`harness.recoverForWake` 恢复成功                                          |
+| `deferred`         | 既有：`harness.recoverForWake` 失败，等待后续重试                                |
+| `backpressure`     | 扫描因达到 `threads + queueCapacity` 在途上限或执行器拒绝提交而提前停止/跳过抢占 |
+| `fair_yield`       | 某租户触达单租户公平切片，扫描触发让渡并切到排除饱和租户的下一页                 |
+| `deferred_loop`    | 崩溃未盖章的远期 `/loop` 通过 `deferUntil` 带围栏成功推迟至 `notBefore`          |
+| `capacity_backoff` | 工作线程命中 Harness 瞬时容量/不可用拒绝，或扫描命中退避窗口而跳过抢占           |
+
+#### 副本级短退避窗口
+
+当 `harness.recoverForWake` 因 Harness 饱和、冷启限流或瞬时不可用被拒时，若同轮继续把剩余 64 条到期会话全部抢占，只会把它们无谓推迟 30 秒。`WakeRecovery` 维护轻量无锁的副本级冷却截止时间（`AtomicLong capacityBackoffUntilMillis`），窗口时长由既有重试配置推导为 `Math.min(claimRetryMs, 5_000L)`，不新增配置开关：
+
+- **瞬时容量/不可用拒绝判定**：
+  - 触发全局短退避：
+    - 直接瞬时 Harness 失败类型：`HarnessCapacityFailure`、`HarnessTransportFailure`（含 HTTP 执行器饱和与启动期 pre-contract 404）以及 `HarnessGenerationFailure`（boot 换代/重启）；
+    - HTTP `503`/`429` 的 `ManagedAgentException`（显式排除 `HarnessClaimWait`，因平台线程在 pull 模式下登记拉取需求必然抛出该信号而非过载），以及可重试且 HTTP `503`/`429` 的 `RuntimeBrokerException`；
+    - `HarnessHttpFailure` 与 `HarnessSessionRefusedFailure`（含嵌套于 `HarnessMutationUnknownFailure` 等 cause 链）满足 HTTP `503`/`429`、显式过载码 `hosted_session_open_busy` / `hosted_harness_quiescing`，或 `managed_session_open_failed` 且 `reason=tenant_guard_contended`（瞬时存储租户守卫争用，与既有加载就绪重试语义一致）；
+    - 由 `HarnessMutationUnknownFailure` 包装的非 JSON 传输 `IOException` cause（如加载超时或连接重置）。
+  - 绝不触发全局退避：单会话业务、数据或冲突错误，包括 HTTP `400`、`404`、普通 `409`（含 `hosted_session_closing` 与 `managed_session_writer_conflict`）、HTTP `500`、不可重试的 `RuntimeBrokerException`、`HarnessClaimWait`、普通 `managed_session_open_failed`（写入围栏或历史损坏）、`HarnessProtocolFailure` 与 JSON 解析失败（含 Jackson `JsonProcessingException`）以及普通 `IllegalStateException`。
+- **冷却行为**：
+  - 工作线程命中瞬时容量/不可用拒绝时，通过 `accumulateAndGet(now + backoffMs, Math::max)` 推进冷却截止时刻并上报 `capacity_backoff`。
+  - 处于 `now < capacityBackoffUntilMillis` 期间时，`scan()` 入口立即返回且不发起 SQL 发现查询，已在页内循环中的扫描在下一个守卫检查处停止，并上报 `capacity_backoff`；冷却期间出队的排队工作线程同样跳过 SQL 抢占并释放槽位，不写入 `wake_retry_at`。在拒绝被观察到之前已经完成抢占并进入 `recoverForWake` 的候选仍会完成该次尝试并记为 `deferred`；守卫观察到冷却标志后不再派发或抢占。
+  - 只要任意工作线程完成一次 `harness.recoverForWake`（`ok`），立即将 `capacityBackoffUntilMillis` 清零以恢复全速；否则冷却到期后自动恢复探测。
+
 ## 发布与风险
 
 - **迁移说明**：`V33__compat_wake_recovery_indexes.sql` 会在 `ma_session_head` 上建三条索引并清理终态行标记，大库建议在低峰窗口执行；迁移完成后 V30 与 V31 旧副本仍可兼容运行或回滚。
@@ -118,6 +147,7 @@ T1–T4 已把固定周期 `/schedule` 与 `/loop` 自动化迁移到索引化�
   - 三条新增索引会增加 `ma_session_head` 写入开销，但相对日志提交本身处于可控范围。
   - 页内偏移打散可降低同步突发时的 `claim()` 锁竞争，但多副本仍共享发现查询而未对 `ma_session_head` 做静态分片；后续如需更大规模发现分流，可在 T5 之上继续叠加而不推翻本方案。
   - 租户公平切片作用于单副本在途预算，不是集群级租户硬配额。
+  - 容量退避窗口作用于单副本且上限固定为 `min(claimRetryDelay, 5s)`，不增加新配置项；多 Harness 池下若个别节点瞬时拒绝，其他在途成功回复会立刻清零冷却窗口。
   - 失活/换代 boot 分支会分批扫描全部可疑 boot（`lease_until <= NOW` 或 `lease_epoch > 1`，绝不截断），因此每个优先级层的成本随可疑 boot 数量线性增长。在 MySQL 8.4.6 上构造 1,070 个可疑 boot（70 个失活 + 1,000 个换代存活）、50,000 条 epoch-2 活跃 head 与 7 条可检出的滞留 head 时，完整 `findPending(16)` 一遍实测 239 ms；按 tick 读取的快照使每轮只读一次 `ma_harness_boot`，但分批 `ma_session_head` 查询仍会在每次取页时重复执行（且每次取页最多评估两个优先级层），因此一轮的 boot 分支成本最高为 `maxFetches` × 单次遍历成本——按默认配置 `maxFetches = pagesPerScan + 2 = 6`、1,070 个可疑 boot 时约 1.4 秒。失活 boot 行会在 `MAX_LEASE_MILLIS` 清理窗口后退出可疑集合，而换代后的存活 boot 行会持续留在其中。
 
 ## 验收标准
@@ -127,4 +157,5 @@ T1–T4 已把固定周期 `/schedule` 与 `/loop` 自动化迁移到索引化�
 3. **三分支发现一致性**：`SEALED`、`ACTIVE` 租约过期/`NULL`、`ACTIVE` 失活 boot、`ACTIVE` 换代 boot 均按 `(hinted DESC, wake_retry_at ASC, tenant_id ASC, harness_session_id ASC)` 正确返回（即使可疑 boot 超过 64 个），同时跳过所有活跃会话（含换代 boot 新代次会话）；跨页游标不漏行、不重复；单轮多页扫描只读取一次可疑 boot 快照。
 4. **崩溃远期 `/loop` 延后写回**：未盖章远期 `/loop` 完成证明后把 `wake_retry_at` 推进到 `notBefore`，到期前不再按认领重试间隔反复抢锁；若并发出现可唤醒 `ma_runtime_stage` 或新写入者则拒绝延后；到期后正常唤醒。
 5. **异步并发、背压与公平性**：单个阻塞的 `recoverForWake` 不阻塞同轮其他到期 `/loop`；抢锁量永不超过 `threads + queueCapacity`；高并发租户不饿死其他租户；单租户突发仍能打满线程池；MySQL 8.4 多并发扫描器下每条到期会话仅被成功抢占一次。
-6. **配置与门禁**：新配置项启动校验、配置参考文档 `--check`、双套 Checkstyle、`ModuleArchitectureTest`、`ClassSizeRatchetTest`、Flyway 唯一性与迁移不可变性检查全部通过。
+6. **低基数唤醒指标与容量退避（T5.1）**：`WakeRecovery` 通过 `managed.turn.recovery{kind="wake", outcome=...}` 上报 `backpressure`、`fair_yield`、`deferred_loop`、`capacity_backoff` 且不含高基数标签，既有 `ok`/`deferred` 语义保持不变；瞬时容量/不可用拒绝（含 `HarnessCapacityFailure`、`HarnessTransportFailure`、`HarnessGenerationFailure`、HTTP `503`/`429`、冷启 `hosted_session_open_busy`、节点排空及 `tenant_guard_contended`）触发 `min(claimRetryMs, 5_000)` 毫秒副本冷却并阻止后续派发与抢占（观察冷却标志前已抢占或在途的候选仍可完成该次尝试，冷却期间出队的任务跳过抢占）；非容量错误（含 `HarnessClaimWait`、`400`/`404`/普通 `409`、普通 `managed_session_open_failed`、协议/JSON 解析失败及普通 `IllegalStateException`）不触发全局冷却；单次工作线程成功立刻清除冷却；冷却到期后自动恢复探测。
+7. **配置与门禁**：新配置项启动校验、配置参考文档 `--check`、双套 Checkstyle、`ModuleArchitectureTest`、`ClassSizeRatchetTest`、Flyway 唯一性与迁移不可变性检查全部通过。

@@ -250,6 +250,73 @@ Per scan tick:
    membership table. The legacy 4-arg constructor keeps inline `Runnable::run`
    and offset `0` for deterministic unit tests.
 
+### 5. Low-Cardinality Observability and Harness Capacity Backoff (T5.1)
+
+To expose scaling behavior in production without introducing new configuration
+knobs or high-cardinality tags, `WakeRecovery` reuses
+`ManagedMetrics.recordRecovery("wake", outcome)` (exported by
+`MicrometerManagedMetrics` as `managed.turn.recovery{kind="wake", outcome=...}`
+with strictly bounded tags and never tenant, session, or turn identifiers):
+
+| `outcome`          | Trigger condition                                                                      |
+| ------------------ | -------------------------------------------------------------------------------------- |
+| `ok`               | Existing: `harness.recoverForWake` succeeded                                           |
+| `deferred`         | Existing: `harness.recoverForWake` threw and the claim will retry later                |
+| `backpressure`     | Scan stopped or skipped claiming because `threads + queueCapacity` or executor is full |
+| `fair_yield`       | A tenant hit its fair slice and the scan switched to an excluded page on the same tick |
+| `deferred_loop`    | An unstamped future `/loop` head was fenced-deferred via `deferUntil` to `notBefore`   |
+| `capacity_backoff` | A worker hit a transient Harness capacity/unavailability refusal or scan hit cooldown  |
+
+#### Replica-Wide Short Capacity Backoff
+
+When `harness.recoverForWake` fails with a replica-wide transient capacity or
+unavailability refusal, continuing to claim up to 64 due Sessions in the same
+scan would push all of them forward by `claimRetryDelay` (30 s) for no benefit.
+`WakeRecovery` maintains a lightweight, lock-free replica-wide cooldown deadline
+(`AtomicLong capacityBackoffUntilMillis`) whose duration is derived from the
+existing retry setting as `Math.min(claimRetryMs, 5_000L)`:
+
+- **Transient capacity refusal classification**:
+  - Treated as capacity/unavailability refusals:
+    - direct transient Harness failure types: `HarnessCapacityFailure`,
+      `HarnessTransportFailure` (including saturated HTTP executor and
+      pre-contract 404 while starting), and `HarnessGenerationFailure`
+      (boot generation moved);
+    - `ManagedAgentException` with HTTP `503` or `429` (explicitly excluding
+      `HarnessClaimWait`, which is normal pull-mode demand registration on
+      platform threads), and retryable `RuntimeBrokerException` with HTTP
+      `503` or `429`;
+    - `HarnessHttpFailure` / `HarnessSessionRefusedFailure` (including when
+      nested in cause chains such as `HarnessMutationUnknownFailure`) with
+      HTTP `503` or `429`, explicit overload codes
+      `hosted_session_open_busy` / `hosted_harness_quiescing`, or
+      `managed_session_open_failed` with reason `tenant_guard_contended`
+      (transient store-guard contention, matching load-readiness retries);
+    - non-JSON transport `IOException` causes (such as load timeout or
+      connection reset) wrapped by `HarnessMutationUnknownFailure`.
+  - Excluded (never trigger global cooldown): per-session business, data, or
+    conflict errors such as HTTP `400`, `404`, generic `409` (including
+    `hosted_session_closing` and `managed_session_writer_conflict`), HTTP `500`,
+    non-retryable `RuntimeBrokerException`, `HarnessClaimWait`, plain
+    `managed_session_open_failed` (writer fencing or corrupt history),
+    `HarnessProtocolFailure` and JSON parse failures (including Jackson
+    `JsonProcessingException`), and plain `IllegalStateException`.
+- **Cooldown behavior**:
+  - On a capacity refusal, the worker advances `capacityBackoffUntilMillis` via
+    `accumulateAndGet(now + backoffMs, Math::max)` and records
+    `capacity_backoff`.
+  - While `now < capacityBackoffUntilMillis`, `scan()` entry returns immediately
+    without SQL discovery and any scan already in its page loop stops at its
+    next guard check, recording `capacity_backoff`. Queued workers that dequeue
+    while the cooldown is armed also skip their SQL claim and release their
+    slot without writing `wake_retry_at`. Candidates already claimed and inside
+    `recoverForWake` before the refusal was observed still complete that attempt
+    and record `deferred`; once the flag is observed no further dispatch or
+    claim is issued.
+  - Any worker completing `harness.recoverForWake` with `ok` immediately clears
+    `capacityBackoffUntilMillis` to `0` so full-speed scanning resumes at once;
+    otherwise probing resumes automatically once the short window expires.
+
 ## Rollout and Risk
 
 - **Migration**: `V33__compat_wake_recovery_indexes.sql` creates three indexes
@@ -265,6 +332,10 @@ Per scan tick:
     without reversing T5.
   - `wake-recovery` fairness bounds concurrency per replica, not as a cluster-wide
     tenant quota.
+  - Capacity backoff is replica-local and capped at 5 s (or `claimRetryDelay`
+    when shorter) without adding new configuration properties; if a single
+    Harness in a multi-Harness pool returns a transient overload error, an
+    in-flight success on a healthy Harness clears the cooldown immediately.
   - The boot-lapsed branch scans every suspect boot (`lease_until <= NOW` or
     `lease_epoch > 1`) in bounded batches with no truncation, so its cost grows
     linearly with the number of suspect boots per tier. On MySQL 8.4.6 with
@@ -303,7 +374,22 @@ Per scan tick:
    exceed `threads + queueCapacity`; a noisy tenant burst does not starve another
    tenant; a single-tenant burst still saturates the pool; and concurrent
    scanners on MySQL 8.4 claim each due Session once without duplicate delivery.
-6. **Configuration & checks**: new properties validate on startup, configuration
+6. **Low-cardinality wake metrics and capacity backoff (T5.1)**: `WakeRecovery`
+   emits `backpressure`, `fair_yield`, `deferred_loop`, and `capacity_backoff`
+   under `managed.turn.recovery{kind="wake", outcome=...}` with no
+   high-cardinality tags while preserving existing `ok`/`deferred` behavior;
+   transient Harness capacity/unavailability refusals (including
+   `HarnessCapacityFailure`, `HarnessTransportFailure`, `HarnessGenerationFailure`,
+   HTTP `503`/`429`, cold-open `hosted_session_open_busy`, quiescing, and
+   `tenant_guard_contended`) arm the `min(claimRetryMs, 5_000)` ms replica
+   cooldown and stop further dispatch and claims once observed (candidates
+   already claimed or in flight when the refusal occurs may still complete that
+   attempt, while queued workers skip claiming during the cooldown); non-capacity errors
+   (including `HarnessClaimWait`, `400`/`404`/generic `409`, plain
+   `managed_session_open_failed`, protocol/JSON parse failures, and plain
+   `IllegalStateException`) do not trigger global backoff; a single worker `ok`
+   clears the cooldown immediately; and natural expiry resumes probing.
+7. **Configuration & checks**: new properties validate on startup, configuration
    reference docs match `--check`, and both Checkstyle configs,
    `ModuleArchitectureTest`, `ClassSizeRatchetTest`, Flyway uniqueness, and
    immutability checks pass.

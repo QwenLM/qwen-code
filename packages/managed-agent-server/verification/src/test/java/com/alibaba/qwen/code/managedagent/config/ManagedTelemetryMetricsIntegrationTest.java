@@ -1,8 +1,15 @@
 package com.alibaba.qwen.code.managedagent.config;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.DemandBacklog;
+import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore;
+import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore.Candidate;
+import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore.PendingPage;
+import com.alibaba.qwen.code.managedagent.session.WakeRecovery;
 import com.sun.net.httpserver.HttpServer;
 import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -31,6 +38,7 @@ import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -39,6 +47,12 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anySet;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -369,6 +383,49 @@ class ManagedTelemetryMetricsIntegrationTest {
                 .tag("outcome", "unknown")
                 .counter()
                 .count()).isEqualTo(1.0);
+    }
+
+    @Test
+    void micrometerManagedMetricsRecordsWakeRecoveryLowCardinalityOutcomes() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        MicrometerManagedMetrics metrics = new MicrometerManagedMetrics(registry);
+
+        WakeRecoveryStore store = mock(WakeRecoveryStore.class);
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.isAvailable()).thenReturn(true);
+        Candidate okCandidate = new Candidate("tenant-1", "ws-1", "session-ok", 1L, 1L, 0L, null, null, true);
+        Candidate deferredLoop = new Candidate("tenant-1", "ws-1", "session-loop", 1L, 1L, 0L, null, null, false);
+        Candidate busyCandidate = new Candidate("tenant-1", "ws-1", "session-busy", 1L, 1L, 0L, null, null, true);
+        when(store.suspectBoots()).thenReturn(List.of());
+        when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any(), any()))
+                .thenReturn(new PendingPage(List.of(okCandidate, deferredLoop, busyCandidate), null));
+        when(store.claim(any(), anyLong())).thenReturn(true);
+        when(store.hasPendingInput(deferredLoop)).thenReturn(Optional.empty());
+        when(store.deferredUntil(deferredLoop)).thenReturn(500_000L);
+        when(store.deferUntil(deferredLoop, 500_000L)).thenReturn(true);
+        doThrow(new ManagedAgentException(503, "harness_pool_unavailable", "Busy"))
+                .when(harness).recoverForWake("tenant-1", "session-busy");
+
+        ManagedAgentProperties properties = new ManagedAgentProperties();
+        properties.getSessionStore().setWorkspaceId("ws-1");
+        WakeRecovery wake = new WakeRecovery(store, harness, mock(ChildResultRelayStore.class), properties);
+        wake.configureMetrics(metrics);
+        wake.scan();
+
+        for (String outcome : List.of("ok", "deferred", "deferred_loop", "capacity_backoff")) {
+            assertThat(registry.get(MicrometerManagedMetrics.TURN_RECOVERY)
+                    .tag("kind", "wake")
+                    .tag("outcome", outcome)
+                    .counter()
+                    .count()).isEqualTo(1.0);
+        }
+        for (Meter meter : registry.getMeters()) {
+            assertThat(meter.getId().getName()).isEqualTo(MicrometerManagedMetrics.TURN_RECOVERY);
+            assertThat(meter.getId().getTags())
+                    .extracting(Tag::getKey)
+                    .containsExactlyInAnyOrder("kind", "outcome")
+                    .doesNotContainAnyElementsOf(FORBIDDEN_HIGH_CARDINALITY_TAGS);
+        }
     }
 
     private static String decodeOtlpMetricsProtobuf(byte[] body) throws Exception {
