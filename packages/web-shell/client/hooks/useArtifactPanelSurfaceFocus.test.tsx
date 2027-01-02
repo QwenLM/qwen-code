@@ -4,8 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 // @vitest-environment jsdom
-import { act, useEffect, useRef } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { act, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanupReact, mountReact } from '../test/reactHarness';
 import { useArtifactPanelSurfaceFocus } from './useArtifactPanelSurfaceFocus';
 
@@ -91,6 +93,29 @@ function EmptySurface() {
     <div tabIndex={-1} onKeyDown={onKeyDown}>
       <span>No controls</span>
     </div>
+  );
+}
+
+function PortalSurface() {
+  const onKeyDown = useArtifactPanelSurfaceFocus({
+    artifactPanelFullscreen: true,
+    useFloatingArtifactPanel: false,
+  });
+  const [portalHost, setPortalHost] = useState<HTMLDivElement | null>(null);
+  return (
+    <>
+      <div tabIndex={-1} onKeyDown={onKeyDown}>
+        <button type="button">inside</button>
+        {portalHost &&
+          createPortal(
+            <button type="button" data-testid="portal-control">
+              portal
+            </button>,
+            portalHost,
+          )}
+      </div>
+      <div ref={setPortalHost} />
+    </>
   );
 }
 
@@ -198,6 +223,9 @@ describe('useArtifactPanelSurfaceFocus', () => {
       first.focus();
       expect(pressTab(first)).toBe(true);
       expect(document.activeElement).toBe(second);
+      second.focus();
+      expect(pressTab(second, { shiftKey: true })).toBe(true);
+      expect(document.activeElement).toBe(first);
       last.focus();
       expect(pressTab(last)).toBe(true);
       expect(document.activeElement).toBe(first);
@@ -209,6 +237,30 @@ describe('useArtifactPanelSurfaceFocus', () => {
       expect(document.activeElement).toBe(first);
     },
   );
+
+  it('ignores keydowns bubbling through a portal outside the surface', () => {
+    const container = mountReact(<PortalSurface />);
+    const portalControl = container.querySelector<HTMLButtonElement>(
+      '[data-testid="portal-control"]',
+    );
+    if (!portalControl) throw new Error('missing portal control');
+    portalControl.focus();
+    expect(pressTab(portalControl)).toBe(false);
+    expect(document.activeElement).toBe(portalControl);
+  });
+
+  it('stops floating drawer Tab before listeners above the React root', () => {
+    const { first } = mount({ floating: true, fullscreen: false });
+    const reached = vi.fn();
+    document.body.addEventListener('keydown', reached);
+    try {
+      first.focus();
+      expect(pressTab(first)).toBe(true);
+      expect(reached).not.toHaveBeenCalled();
+    } finally {
+      document.body.removeEventListener('keydown', reached);
+    }
+  });
 
   it('ignores modified and already-handled key presses', () => {
     const { first } = mount({ floating: true, fullscreen: false });
@@ -263,5 +315,31 @@ describe('useArtifactPanelSurfaceFocus', () => {
     rows[0]!.focus();
     expect(pressTab(rows[0]!)).toBe(true);
     expect(shadow?.activeElement).toBe(rows[1]);
+  });
+
+  it('contains Tab when the surface is mounted inside a shadow root', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    const container = document.createElement('div');
+    shadow.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(<Surface floating fullscreen={false} />);
+      });
+      const buttons = shadow.querySelectorAll<HTMLButtonElement>('button');
+      const first = buttons[0]!;
+      const second = buttons[1]!;
+      first.focus();
+      expect(shadow.activeElement).toBe(first);
+      expect(pressTab(first)).toBe(true);
+      expect(shadow.activeElement).toBe(second);
+    } finally {
+      act(() => {
+        root.unmount();
+      });
+      host.remove();
+    }
   });
 });

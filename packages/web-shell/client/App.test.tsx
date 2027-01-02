@@ -8420,6 +8420,19 @@ describe('task activity key', () => {
     expect(testState.latestToastHostToasts).toContainEqual(
       expect.objectContaining({ message: 'fullscreen panel toast' }),
     );
+    const appToastHost = testState.toastHosts.find((host) =>
+      host.toasts.some((toast) => toast.message === 'fullscreen panel toast'),
+    );
+    expect(appToastHost?.className).toContain('sideTaskToastBelowPanelHeader');
+    expect(
+      testState.toastHosts
+        .filter((host) => host.className?.includes('sideTaskToastInFlow'))
+        .some((host) =>
+          host.toasts.some(
+            (toast) => toast.message === 'fullscreen panel toast',
+          ),
+        ),
+    ).toBe(false);
     // The covered shells must drop out of layout, tab order, and AT while the
     // opaque surface is up — keyboard/AT reaching them behind the overlay is
     // exactly what the hiding prevents.

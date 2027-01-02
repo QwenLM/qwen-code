@@ -299,6 +299,7 @@ describe('App side task alerts', () => {
     );
     try {
       await publishApproval(store);
+      expect(testState.latestToastHostToasts).toEqual([]);
       const alertHost = testState.toastHosts.find((host) =>
         host.toasts.some(
           ({ message }) =>
@@ -307,7 +308,6 @@ describe('App side task alerts', () => {
         ),
       );
       expect(alertHost?.className).toContain('sideTaskToastInFlow');
-      expect(testState.latestToastHostToasts).toEqual([]);
       const hostElement = document.querySelector(
         '[role="dialog"][aria-label="Right panel"] [data-testid="toast-host"][data-toast-class*="sideTaskToastInFlow"]',
       );

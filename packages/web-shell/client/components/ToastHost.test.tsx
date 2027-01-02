@@ -338,6 +338,124 @@ describe('ToastHost focus recovery', () => {
     expect(document.activeElement).toBe(surface);
     surface.remove();
   });
+
+  it('restores focus to a panel surface outside the app host', () => {
+    const shell = document.createElement('div');
+    shell.setAttribute('data-web-shell-root', '');
+    const surface = document.createElement('div');
+    surface.setAttribute('role', 'dialog');
+    surface.tabIndex = -1;
+    const host = document.createElement('div');
+    shell.append(surface, host);
+    document.body.appendChild(shell);
+    const root = createRoot(host);
+    mounted.push({ root, containers: [shell] });
+    const toast: WebShellToast = {
+      id: 'toast-1',
+      tone: 'info',
+      message: 'Saved',
+      dismissAt: Date.now() + 5000,
+    };
+    const render = (toasts: readonly WebShellToast[]) =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <ToastHost toasts={toasts} onDismiss={() => {}} />
+          </I18nProvider>,
+        );
+      });
+    render([toast]);
+    const close = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-toast] button',
+    );
+    if (!close) throw new Error('missing toast close button');
+    close.focus();
+    render([]);
+    expect(document.activeElement).toBe(surface);
+  });
+
+  it('restores focus to the right panel inside the shell root', () => {
+    const shell = document.createElement('div');
+    shell.setAttribute('data-web-shell-root', '');
+    const sidebar = document.createElement('aside');
+    const sidebarButton = document.createElement('button');
+    sidebar.appendChild(sidebarButton);
+    const panel = document.createElement('aside');
+    panel.setAttribute('data-web-shell-right-panel', '');
+    const tab = document.createElement('button');
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-selected', 'true');
+    panel.appendChild(tab);
+    const host = document.createElement('div');
+    shell.append(sidebar, panel, host);
+    document.body.appendChild(shell);
+    const root = createRoot(host);
+    mounted.push({ root, containers: [shell] });
+    const toast: WebShellToast = {
+      id: 'toast-1',
+      tone: 'info',
+      message: 'Saved',
+      dismissAt: Date.now() + 5000,
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <ToastHost toasts={[toast]} onDismiss={() => {}} />
+        </I18nProvider>,
+      );
+    });
+    const close = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-toast] button',
+    );
+    if (!close) throw new Error('missing toast close button');
+    close.focus();
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <ToastHost toasts={[]} onDismiss={() => {}} />
+        </I18nProvider>,
+      );
+    });
+    expect(document.activeElement).toBe(tab);
+    expect(document.activeElement).not.toBe(sidebarButton);
+  });
+
+  it('does not restore focus into an embedding page aside', () => {
+    const hostAside = document.createElement('aside');
+    const hostButton = document.createElement('button');
+    hostAside.appendChild(hostButton);
+    const shell = document.createElement('div');
+    shell.setAttribute('data-web-shell-root', '');
+    const host = document.createElement('div');
+    shell.appendChild(host);
+    hostAside.appendChild(shell);
+    document.body.appendChild(hostAside);
+    const root = createRoot(host);
+    mounted.push({ root, containers: [hostAside] });
+    const toast: WebShellToast = {
+      id: 'toast-1',
+      tone: 'info',
+      message: 'Saved',
+      dismissAt: Date.now() + 5000,
+    };
+    const render = (toasts: readonly WebShellToast[]) =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <ToastHost toasts={toasts} onDismiss={() => {}} />
+          </I18nProvider>,
+        );
+      });
+    render([toast]);
+    const close = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-toast] button',
+    );
+    if (!close) throw new Error('missing toast close button');
+    close.focus();
+    render([]);
+    expect(document.activeElement).toBe(document.body);
+    expect(document.activeElement).not.toBe(hostButton);
+  });
 });
 
 describe('WindowToastHost', () => {

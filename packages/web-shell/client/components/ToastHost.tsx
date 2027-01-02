@@ -126,24 +126,40 @@ function deepestActiveElement(): Element | null {
   return active;
 }
 
-function focusPanelFallback(panel: HTMLElement): void {
-  const dialogSurface = panel.closest<HTMLElement>(
-    '[role="dialog"][tabindex="-1"]',
+const SHELL_ROOT_SELECTOR =
+  '[data-web-shell-root], [data-web-shell-portal-root]';
+
+function focusIfConnected(target: HTMLElement | null): boolean {
+  if (!target?.isConnected) return false;
+  target.focus();
+  return (
+    document.activeElement === target || target.contains(deepestActiveElement())
   );
-  if (dialogSurface) {
-    dialogSurface.focus();
-    return;
-  }
+}
+
+function focusPanelFallback(scope: ParentNode | null): void {
+  if (!scope) return;
+  if (scope instanceof Element && !scope.isConnected) return;
+  const surface =
+    scope.querySelector<HTMLElement>('[role="dialog"][tabindex="-1"]') ??
+    scope.querySelector<HTMLElement>('[data-slot="drawer-content"]');
+  if (focusIfConnected(surface)) return;
+  const panel =
+    scope.querySelector<HTMLElement>('aside[data-web-shell-right-panel]') ??
+    (scope instanceof Document
+      ? scope.querySelector<HTMLElement>('aside')
+      : null);
+  if (!panel || !panel.isConnected) return;
   const target =
     panel.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ??
     panel.querySelector<HTMLElement>(
       '[role="tab"], button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled])',
     );
-  target?.focus();
+  focusIfConnected(target);
 }
 
 function restoreToastFocus(
-  panel: HTMLElement | null,
+  scope: ParentNode | null,
   focused: { element: Element; toastId: string },
   toasts: readonly WebShellToast[],
 ): void {
@@ -157,7 +173,7 @@ function restoreToastFocus(
   ) {
     return;
   }
-  if (panel?.isConnected) focusPanelFallback(panel);
+  focusPanelFallback(scope);
 }
 
 export function ToastHost({
@@ -168,27 +184,35 @@ export function ToastHost({
   style,
 }: ToastHostProps) {
   const portalRoot = useWebShellPortalRoot();
-  const panelRef = useRef<HTMLElement | null>(null);
+  const scopeRef = useRef<ParentNode | null>(null);
   const focusedRef = useRef<{ element: Element; toastId: string } | null>(null);
   const setHostRef = useCallback((node: HTMLDivElement | null) => {
-    if (!node) return;
-    const panel = node.closest<HTMLElement>('aside');
-    if (panel) panelRef.current = panel;
+    if (!node) {
+      if (
+        scopeRef.current instanceof Element &&
+        !scopeRef.current.isConnected
+      ) {
+        scopeRef.current = null;
+      }
+      return;
+    }
+    scopeRef.current =
+      node.closest<HTMLElement>(SHELL_ROOT_SELECTOR) ?? node.ownerDocument;
   }, []);
   useLayoutEffect(() => {
     const focused = focusedRef.current;
     if (!focused) return;
     if (focused.element.isConnected) return;
     focusedRef.current = null;
-    restoreToastFocus(panelRef.current, focused, toasts);
+    restoreToastFocus(scopeRef.current, focused, toasts);
   }, [toasts]);
   useLayoutEffect(
     () => () => {
       const focused = focusedRef.current;
       if (!focused) return;
-      const panel = panelRef.current;
+      const scope = scopeRef.current;
       queueMicrotask(() => {
-        if (!panel?.isConnected) return;
+        if (scope instanceof Element && !scope.isConnected) return;
         const active = deepestActiveElement();
         if (
           active &&
@@ -197,7 +221,7 @@ export function ToastHost({
         ) {
           return;
         }
-        focusPanelFallback(panel);
+        focusPanelFallback(scope);
       });
     },
     [],
