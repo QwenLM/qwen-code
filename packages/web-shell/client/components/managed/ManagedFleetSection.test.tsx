@@ -409,6 +409,43 @@ describe('ManagedFleetSection components', () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
+  it('shows a decorative running ring until the session needs approval', () => {
+    const renderSession = (session: ManagedFleetSessionItem) =>
+      renderWithProviders(
+        <ManagedFleetSection
+          fleet={{
+            snapshot: { ...EMPTY_MANAGED_FLEET_SNAPSHOT, sessions: [session] },
+            loading: false,
+            error: null,
+            reload: vi.fn(async () => undefined),
+          }}
+          statusFilter="all"
+          searchQuery=""
+          showSectionHeader={false}
+          onOpenSession={vi.fn()}
+        />,
+      );
+    renderSession({
+      ...sampleSession,
+      status: 'running',
+      pendingApprovals: [],
+    });
+    const running = container.querySelector(
+      '[data-web-shell-managed-status="running"]',
+    );
+    expect(running?.textContent).toBe('Running');
+    const ring = running?.querySelector('svg[aria-hidden="true"]');
+    expect(ring?.querySelector('circle[stroke-opacity]')).toBeTruthy();
+    expect(ring?.classList.contains('motion-reduce:animate-none')).toBe(true);
+
+    renderSession(sampleSession);
+    const approval = container.querySelector(
+      '[data-web-shell-managed-status="needsApproval"]',
+    );
+    expect(approval?.querySelector('svg.lucide-shield-alert')).toBeTruthy();
+    expect(approval?.querySelector('circle[stroke-opacity]')).toBeNull();
+  });
+
   it('applies search and status filters to Managed rows and renders empty/loading/truncated states', () => {
     const errorSession: ManagedFleetSessionItem = {
       ...sampleSession,

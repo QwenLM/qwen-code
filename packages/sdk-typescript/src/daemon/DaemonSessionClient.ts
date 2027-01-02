@@ -1683,6 +1683,7 @@ export class DaemonSessionClient {
     opts: {
       includeSubSessions?: boolean;
       includeRemoteSubSessions?: boolean;
+      includeManagedSubSessions?: boolean;
       includeMonitorEvents?: boolean;
     } = {},
   ): Promise<DaemonSessionTasksStatus> {

@@ -1,3 +1,4 @@
+import { localCommandIdOf } from './local-command.js';
 import { randomUUID } from './random-uuid.js';
 import type {
   DaemonTranscriptBlock,
@@ -62,13 +63,7 @@ export function localMessageDeletionGroups(messages: readonly Message[]) {
 }
 
 export function localDeletionBlocks(blocks: readonly DaemonTranscriptBlock[]) {
-  return blocks.filter((block) => {
-    const meta = 'meta' in block ? block.meta : undefined;
-    return (
-      typeof meta?.['localCommandId'] === 'string' ||
-      block.promptId?.startsWith('local-command:')
-    );
-  });
+  return blocks.filter((block) => localCommandIdOf(block) !== undefined);
 }
 
 export function removeDeletedMessageBlocks(

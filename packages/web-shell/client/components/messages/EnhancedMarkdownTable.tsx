@@ -107,6 +107,7 @@ import {
   resolveFullscreenTriggerPointer,
 } from './table-pointer-suppression';
 import {
+  type AdaptiveColumnMetric,
   buildAdaptiveFlexibleWidths,
   computeAdaptiveColumnMetricsFromMeasurements,
   MAX_RESIZED_COLUMN_WIDTH,
@@ -213,6 +214,7 @@ interface ColumnContextMenu {
 
 interface ColumnResizeState {
   columnIndex: number;
+  needsFiller: boolean;
   startX: number;
   startWidth: number;
   maxWidth: number;
@@ -431,10 +433,14 @@ function emptyCell(rowKey: string, columnIndex: number): EnhancedTableCell {
   };
 }
 
-function parseRow(rowNode: TableElement, rowKey: string): EnhancedTableRow {
+function parseRow(
+  rowNode: TableElement,
+  rowKey: string,
+): EnhancedTableRow | null {
   const cellNodes = Children.toArray(rowNode.props.children).filter(
     (child) => isTagElement(child, 'td') || isTagElement(child, 'th'),
   );
+  if (cellNodes.length > MAX_ENHANCED_TABLE_COLUMNS) return null;
   return {
     key: rowKey,
     cells: cellNodes.map((cellNode, cellIndex) => {
@@ -451,13 +457,10 @@ function parseRow(rowNode: TableElement, rowKey: string): EnhancedTableRow {
   };
 }
 
-function parseRows(
-  sectionNode: TableElement,
-  prefix: string,
-): EnhancedTableRow[] {
-  return Children.toArray(sectionNode.props.children)
-    .filter((child) => isTagElement(child, 'tr'))
-    .map((rowNode, rowIndex) => parseRow(rowNode, `${prefix}-${rowIndex}`));
+function tableRows(sectionNode: TableElement) {
+  return Children.toArray(sectionNode.props.children).filter((child) =>
+    isTagElement(child, 'tr'),
+  );
 }
 
 function normalizeRow(
@@ -477,23 +480,33 @@ function normalizeRow(
 function parseTable(
   children: ReactNode,
   defaultColumnLabel: (columnIndex: number) => string,
-): EnhancedTableData {
+): EnhancedTableData | null {
   const topLevel = Children.toArray(children);
   const headerRows: EnhancedTableRow[] = [];
   const bodyRows: EnhancedTableRow[] = [];
   const directRows: EnhancedTableRow[] = [];
 
-  topLevel.forEach((child, index) => {
-    if (isTagElement(child, 'thead')) {
-      headerRows.push(...parseRows(child, `head-${index}`));
-    } else if (isTagElement(child, 'tbody')) {
-      bodyRows.push(...parseRows(child, `body-${index}`));
-    } else if (isTagElement(child, 'tfoot')) {
-      bodyRows.push(...parseRows(child, `foot-${index}`));
-    } else if (isTagElement(child, 'tr')) {
-      directRows.push(parseRow(child, `row-${index}`));
+  for (const [index, child] of topLevel.entries()) {
+    if (isTagElement(child, 'tr')) {
+      if (directRows.length > MAX_ENHANCED_TABLE_ROWS) return null;
+      const parsed = parseRow(child, `row-${index}`);
+      if (!parsed) return null;
+      directRows.push(parsed);
+      continue;
     }
-  });
+    const head = isTagElement(child, 'thead');
+    const foot = isTagElement(child, 'tfoot');
+    if (!head && !foot && !isTagElement(child, 'tbody')) continue;
+    const rows = tableRows(child);
+    if (!head && bodyRows.length + rows.length > MAX_ENHANCED_TABLE_ROWS)
+      return null;
+    const prefix = head ? 'head' : foot ? 'foot' : 'body';
+    for (const [i, row] of rows.entries()) {
+      const parsed = parseRow(row, `${prefix}-${index}-${i}`);
+      if (!parsed) return null;
+      (head ? headerRows : bodyRows).push(parsed);
+    }
+  }
 
   if (directRows.length > 0) {
     const [firstRow, ...restRows] = directRows;
@@ -528,7 +541,7 @@ function parseTable(
   };
 }
 
-function sanitizeForClipboard(value: string): string {
+export function sanitizeForClipboard(value: string): string {
   const inspectedValue = value
     .replace(/[\u200B-\u200D\u2060\u00AD\uFEFF]/g, '')
     .trimStart();
@@ -742,12 +755,12 @@ function sortRows(
 ): EnhancedTableRow[] {
   if (!sort) return rows;
   return rows
-    .map((row, index) => ({ row, index }))
+    .map((row, index) => {
+      const text = row.cells[sort.columnIndex]?.text ?? '';
+      return { row, index, text, parsed: parseNumericValue(text) };
+    })
     .sort((a, b) => {
-      const result = compareCellText(
-        a.row.cells[sort.columnIndex]?.text ?? '',
-        b.row.cells[sort.columnIndex]?.text ?? '',
-      );
+      const result = compareCellText(a.text, b.text, a.parsed, b.parsed);
       const sorted = sort.direction === 'asc' ? result : -result;
       return sorted === 0 ? a.index - b.index : sorted;
     })
@@ -1323,11 +1336,10 @@ export function EnhancedMarkdownTable({
     [children, t],
   );
 
-  if (table.columnCount === 0)
-    return <>{fallback ?? <table>{children}</table>}</>;
   if (
-    table.rows.length > MAX_ENHANCED_TABLE_ROWS ||
-    table.columnCount > MAX_ENHANCED_TABLE_COLUMNS
+    !table ||
+    table.columnCount === 0 ||
+    table.rows.length > MAX_ENHANCED_TABLE_ROWS
   ) {
     return <>{fallback ?? <table>{children}</table>}</>;
   }
@@ -2030,6 +2042,78 @@ function CustomColumnsPopover({
   );
 }
 
+function TableColumnGroup({
+  metrics,
+  indexes,
+  widths,
+  rotated,
+  cappedColumn,
+  resizing,
+  previewRef,
+  hasFillerColumn,
+}: {
+  metrics: readonly AdaptiveColumnMetric[];
+  indexes: number[];
+  widths: Record<number, number>;
+  rotated: boolean;
+  cappedColumn: number | undefined;
+  resizing: ColumnResizeState | null;
+  previewRef: RefObject<((width: number) => void) | null>;
+  hasFillerColumn: boolean;
+}) {
+  const [preview, setPreview] = useState<{
+    drag: ColumnResizeState;
+    width: number;
+  } | null>(null);
+  useImperativeHandle(
+    previewRef,
+    () => (width: number) => {
+      if (resizing) setPreview({ drag: resizing, width });
+    },
+    [resizing],
+  );
+  const manualWidths = useMemo(
+    () =>
+      preview && preview.drag === resizing
+        ? applyColumnWidth(widths, resizing.columnIndex, preview.width)
+        : widths,
+    [preview, resizing, widths],
+  );
+  const flexibleWidths = useMemo(
+    () =>
+      buildAdaptiveFlexibleWidths({
+        metrics,
+        visibleColumnIndexes: indexes,
+        manualWidths,
+        actionColumnWidth: ACTION_COLUMN_WIDTH,
+        compressToFit: rotated,
+      }),
+    [indexes, manualWidths, metrics, rotated],
+  );
+  const columnGroupStyle = (columnIndex: number): CSSProperties => {
+    const width = manualWidths[columnIndex] ?? flexibleWidths[columnIndex];
+    if (columnIndex !== cappedColumn) return { width };
+    // Leave room to interact with the scrolling columns without overwriting
+    // the preferred width when the pane shrinks.
+    const preferred = typeof width === 'number' ? `${width}px` : width;
+    return {
+      width: `min(${preferred}, max(${MIN_COLUMN_WIDTH}px, 100cqw - ${FROZEN_RESERVED_WIDTH}px))`,
+    };
+  };
+  return (
+    <colgroup>
+      <col className={styles.actionColumn} style={ACTION_COLUMN_STYLE} />
+      {indexes.map((columnIndex) => (
+        <col
+          key={`column-${columnIndex}`}
+          style={columnGroupStyle(columnIndex)}
+        />
+      ))}
+      {hasFillerColumn && <col className={styles.fillerColumn} />}
+    </colgroup>
+  );
+}
+
 export function EnhancedTable({
   table,
   toolbarExtra,
@@ -2078,9 +2162,7 @@ export function EnhancedTable({
   const [hasMeasuredOverflow, setHasMeasuredOverflow] = useState(false);
   const [hasLayoutAvailable, setHasLayoutAvailable] = useState(false);
   const [density, setDensity] = useState<TableDensity>('standard');
-  const [frozenColumnShadowLeft, setFrozenColumnShadowLeft] = useState<
-    number | null
-  >(null);
+  const frozenShadowRef = useRef<HTMLDivElement>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [copiedVisible, setCopiedVisible] = useState(false);
   const [copiedSelection, setCopiedSelection] = useState(false);
@@ -2088,11 +2170,24 @@ export function EnhancedTable({
   const draggingRef = useRef(false);
   const lastTapRef = useRef<(CellDialogState & { time: number }) | null>(null);
   const suppressSyntheticDoubleClickUntilRef = useRef(0);
+  const previewWidthRef = useRef<{ columnIndex: number; width: number } | null>(
+    null,
+  );
+  const finishResize = useCallback(() => {
+    const preview = previewWidthRef.current;
+    if (preview) {
+      setColumnWidths((current) =>
+        applyColumnWidth(current, preview.columnIndex, preview.width),
+      );
+    }
+    previewWidthRef.current = null;
+    setResizingColumn(null);
+  }, []);
   useEffect(() => {
     lastTapRef.current = null;
     suppressSyntheticDoubleClickUntilRef.current = 0;
-    setResizingColumn(null);
-  }, [isLandscapeRotated]);
+    finishResize();
+  }, [finishResize, isLandscapeRotated]);
   const pendingTouchSelectionRef = useRef<{
     cell: HTMLTableCellElement;
     doubleTap: boolean;
@@ -2168,8 +2263,6 @@ export function EnhancedTable({
   const selectionFrameRef = useRef(0);
   const autoScrollFrameRef = useRef(0);
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
-  const resizeFrameRef = useRef(0);
-  const pendingResizeWidthRef = useRef<number | null>(null);
   const draggingColumnRef = useRef<number | null>(null);
   const tableStructureKey = useMemo(
     () =>
@@ -2400,7 +2493,7 @@ export function EnhancedTable({
     stopDragging();
     setSelection(null);
     setActiveColumn(null);
-    setResizingColumn(null);
+    finishResize();
     setOpenFilterMenu(null);
     setColumnContextMenu(null);
     cellDialogFocusReturnRef.current = null;
@@ -2485,6 +2578,7 @@ export function EnhancedTable({
     setColumnOrder(initialColumnOrder(table.columnCount));
     setActiveColumn(null);
     setFreezeFirstColumn(false);
+    previewWidthRef.current = null;
     setResizingColumn(null);
     setDetailRowKey(null);
     setCellDialog(null);
@@ -2663,14 +2757,18 @@ export function EnhancedTable({
         .filter((index) => !hiddenColumns.has(index)),
     [columnOrder, hiddenColumns, table.columnCount],
   );
+  const columnFilteredRows = useMemo(
+    () => applyFilters(table.rows, filters),
+    [filters, table.rows],
+  );
   const filteredRows = useMemo(
     () =>
       filterRowsByGlobalSearch(
-        applyFilters(table.rows, filters),
+        columnFilteredRows,
         orderedVisibleColumnIndexes,
         searchQuery,
       ),
-    [filters, orderedVisibleColumnIndexes, searchQuery, table.rows],
+    [columnFilteredRows, orderedVisibleColumnIndexes, searchQuery],
   );
   const visibleRows = useMemo(
     () => sortRows(filteredRows, sort),
@@ -2743,22 +2841,7 @@ export function EnhancedTable({
       ),
     [adaptiveColumnTextMeasurements, density],
   );
-  const adaptiveFlexibleWidths = useMemo(
-    () =>
-      buildAdaptiveFlexibleWidths({
-        metrics: adaptiveColumnMetrics,
-        visibleColumnIndexes: orderedVisibleColumnIndexes,
-        manualWidths: columnWidths,
-        actionColumnWidth: ACTION_COLUMN_WIDTH,
-        compressToFit: isLandscapeRotated,
-      }),
-    [
-      adaptiveColumnMetrics,
-      columnWidths,
-      isLandscapeRotated,
-      orderedVisibleColumnIndexes,
-    ],
-  );
+  const previewRef = useRef<((width: number) => void) | null>(null);
   const hasFillerColumn = orderedVisibleColumnIndexes.every(
     (index) => columnWidths[index] !== undefined,
   );
@@ -2782,19 +2865,24 @@ export function EnhancedTable({
 
   useEffect(() => {
     if (!resizingColumn) return;
-    const applyPendingResize = () => {
-      const nextWidth = pendingResizeWidthRef.current;
-      pendingResizeWidthRef.current = null;
-      if (resizeFrameRef.current) {
-        cancelAnimationFrame(resizeFrameRef.current);
-        resizeFrameRef.current = 0;
+    let frame = 0;
+    let width: number | null = null;
+    const { columnIndex } = resizingColumn;
+    let needsFiller = resizingColumn.needsFiller;
+    const previewWidth = () => {
+      frame = 0;
+      const next = width;
+      if (next === null) return;
+      previewWidthRef.current = { columnIndex, width: next };
+      if (needsFiller) {
+        needsFiller = false;
+        setColumnWidths((current) =>
+          applyColumnWidth(current, columnIndex, next),
+        );
+      } else {
+        previewRef.current?.(next);
       }
-      if (nextWidth === null) return;
-      setColumnWidths((current) =>
-        applyColumnWidth(current, resizingColumn.columnIndex, nextWidth),
-      );
     };
-    let dragStarted = false;
     const resizeColumn = (event: MouseEvent) => {
       const axisPos = getLogicalInlinePos(event, isLandscapeRotatedRef.current);
       const deltaX = isRtl
@@ -2809,19 +2897,19 @@ export function EnhancedTable({
         resizingColumn.maxWidth,
       );
       if (
-        !dragStarted &&
+        width === null &&
         (Math.abs(deltaX) <= COLUMN_RESIZE_DRAG_SLOP_PX ||
           nextWidth === resizingColumn.startWidth)
       )
         return;
-      dragStarted = true;
-      pendingResizeWidthRef.current = nextWidth;
-      if (resizeFrameRef.current) return;
-      resizeFrameRef.current = requestAnimationFrame(applyPendingResize);
+      if (width === nextWidth) return;
+      width = nextWidth;
+      if (!frame) frame = requestAnimationFrame(previewWidth);
     };
     const stopResize = () => {
-      applyPendingResize();
-      setResizingColumn(null);
+      if (frame) cancelAnimationFrame(frame);
+      if (width !== null) previewWidthRef.current = { columnIndex, width };
+      finishResize();
     };
     const stopResizeWhenHidden = () => {
       if (document.hidden) stopResize();
@@ -2835,13 +2923,9 @@ export function EnhancedTable({
       window.removeEventListener('mouseup', stopResize);
       window.removeEventListener('blur', stopResize);
       document.removeEventListener('visibilitychange', stopResizeWhenHidden);
-      if (resizeFrameRef.current) {
-        cancelAnimationFrame(resizeFrameRef.current);
-        resizeFrameRef.current = 0;
-      }
-      pendingResizeWidthRef.current = null;
+      if (frame) cancelAnimationFrame(frame);
     };
-  }, [isRtl, resizingColumn]);
+  }, [finishResize, isRtl, resizingColumn]);
 
   useEffect(() => {
     if (detailRowKey && !visibleRows.some((row) => row.key === detailRowKey)) {
@@ -3174,49 +3258,32 @@ export function EnhancedTable({
     );
   };
 
-  // Called only for orderedVisibleColumnIndexes, which is the same list handed
-  // to buildAdaptiveFlexibleWidths: every column is either manually sized or
-  // present in the adaptive map, so no third fallback is reachable.
   const cappedColumn =
     orderedVisibleColumnIndexes.length > 1 ? frozenColumnIndex : undefined;
-  const columnGroupStyle = (columnIndex: number): CSSProperties => {
-    const width =
-      columnWidths[columnIndex] ?? adaptiveFlexibleWidths[columnIndex];
-    if (columnIndex !== cappedColumn) {
-      return { width };
-    }
-    // Leave room to interact with the scrolling columns without overwriting
-    // the preferred width when the pane shrinks.
-    const preferred = typeof width === 'number' ? `${width}px` : width;
-    return {
-      width: `min(${preferred}, max(${MIN_COLUMN_WIDTH}px, 100cqw - ${FROZEN_RESERVED_WIDTH}px))`,
-    };
-  };
 
   useLayoutEffect(() => {
     const scroller = containerRef.current;
     if (!freezeFirstColumn || frozenColumnIndex === undefined) {
       scroller?.style.removeProperty('--frozen-column-width');
-      setFrozenColumnShadowLeft(null);
       return;
     }
     const frozenHeader = frozenHeaderCellRef.current;
-    if (!shell || !frozenHeader) return;
+    const shadow = frozenShadowRef.current;
+    if (!shell || !frozenHeader || !shadow) return;
     const updateShadowPosition = () => {
       const frozenRect = frozenHeader.getBoundingClientRect();
+      const left = getFrozenShadowInlineOffset(
+        shell.getBoundingClientRect(),
+        frozenRect,
+        shell.clientLeft,
+        isRtl,
+        isLandscapeRotated,
+      );
       scroller?.style.setProperty(
         '--frozen-column-width',
         `${frozenRect.width}px`,
       );
-      setFrozenColumnShadowLeft(
-        getFrozenShadowInlineOffset(
-          shell.getBoundingClientRect(),
-          frozenRect,
-          shell.clientLeft,
-          isRtl,
-          isLandscapeRotated,
-        ),
-      );
+      shadow.style.left = `${left}px`;
     };
     updateShadowPosition();
     if (typeof ResizeObserver === 'undefined') {
@@ -3276,8 +3343,8 @@ export function EnhancedTable({
       setHasMeasuredOverflow(false);
       return;
     }
-    // Column widths commit once per animation frame during a resize drag;
-    // measuring every frame would rescan every cell for a non-final width.
+    // Column-group previews still resize observed headers every frame.
+    // Wait until the drag ends to scan the body at its final width.
     if (resizingColumnRef.current !== null) return;
     const scroller = containerRef.current;
     if (!scroller) {
@@ -3308,8 +3375,7 @@ export function EnhancedTable({
     if (!scroller || typeof ResizeObserver === 'undefined') return;
     // CSS distributes spare width without a React render. Mirror the actual
     // untransformed border box for assistive technology, not the base estimate.
-    // Key the subscription on structural changes only so per-frame drag commits
-    // do not tear down and re-observe every header.
+    // Width changes alone don't require re-observing every header.
     const observer = new ResizeObserver((entries) => {
       for (const { target } of entries) {
         const header =
@@ -3375,6 +3441,12 @@ export function EnhancedTable({
     event.stopPropagation();
     setResizingColumn({
       columnIndex,
+      // The last flexible column needs a filler in every row on the first move.
+      needsFiller:
+        !hasFillerColumn &&
+        orderedVisibleColumnIndexes.every(
+          (index) => index === columnIndex || columnWidths[index] !== undefined,
+        ),
       startX: getLogicalInlinePos(event, isLandscapeRotatedRef.current),
       ...resizeBounds(event.currentTarget, columnIndex),
     });
@@ -3927,7 +3999,7 @@ export function EnhancedTable({
   ) => {
     stopDragging();
     lastTapRef.current = null;
-    setResizingColumn(null);
+    finishResize();
     fullscreenClickPointerRef.current = triggerPointer;
     if (open) {
       inlineHeightRef.current = shell?.getBoundingClientRect().height ?? 0;
@@ -4345,19 +4417,16 @@ export function EnhancedTable({
           }
         >
           <table className={styles.table}>
-            <colgroup>
-              <col
-                className={styles.actionColumn}
-                style={ACTION_COLUMN_STYLE}
-              />
-              {orderedVisibleColumnIndexes.map((columnIndex) => (
-                <col
-                  key={`column-${columnIndex}`}
-                  style={columnGroupStyle(columnIndex)}
-                />
-              ))}
-              {hasFillerColumn && <col className={styles.fillerColumn} />}
-            </colgroup>
+            <TableColumnGroup
+              metrics={adaptiveColumnMetrics}
+              indexes={orderedVisibleColumnIndexes}
+              widths={columnWidths}
+              rotated={isLandscapeRotated}
+              cappedColumn={cappedColumn}
+              resizing={resizingColumn}
+              previewRef={previewRef}
+              hasFillerColumn={hasFillerColumn}
+            />
             <thead>
               <tr>
                 <th
@@ -4681,10 +4750,10 @@ export function EnhancedTable({
         suppressedPointerRef={fullscreenClickPointerRef}
         resetKey={`${scope ?? ''}:${longTextExpanded ? 1 : 0}:${density}:${fullscreen ? 1 : 0}:${detailRowKey ?? ''}:${visibleRows.length}:${sort?.columnIndex ?? ''}:${sort?.direction ?? ''}:${searchQuery}`}
       />
-      {freezeFirstColumn && frozenColumnShadowLeft !== null && (
+      {freezeFirstColumn && frozenColumnIndex !== undefined && (
         <div
+          ref={frozenShadowRef}
           className={styles.frozenColumnShadow}
-          style={{ left: frozenColumnShadowLeft }}
           aria-hidden="true"
         />
       )}

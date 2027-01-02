@@ -2,7 +2,7 @@ package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
 import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
-import com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -32,7 +32,6 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -100,15 +99,7 @@ class HostedShellEnvironmentProcessIT {
                 () -> HostedDurableWorkers.stop(temporary.resolve("broker"), json),
                 () -> {
                     if (hookRoot != null) {
-                        Files.writeString(hookRoot.resolve("cgroup.kill"), "1");
-                        await().atMost(Duration.ofSeconds(10)).until(() -> Files.readAllLines(
-                                hookRoot.resolve("cgroup.events")).contains("populated 0"));
-                        try (var entries = Files.walk(hookRoot)) {
-                            for (Path entry : entries.filter(Files::isDirectory)
-                                    .sorted(Comparator.reverseOrder()).toList()) {
-                                Files.delete(entry);
-                            }
-                        }
+                        HostedGateTestSupport.removeCgroup(hookRoot);
                     }
                 },
                 () -> {
@@ -263,13 +254,26 @@ class HostedShellEnvironmentProcessIT {
         Files.writeString(queries.resolve("report.sql"), "select 1");
         Files.writeString(queries.resolve("other.sql"), "select 2");
 
-        syncRules(null, "ONE");
+        // The first Session imports the files of the Workspace.
+        Path rules = child.resolveSibling(".qwen/rules");
+        Files.createDirectories(rules.resolve("data"));
+        for (var file : ruleFiles("ONE")) {
+            Files.writeString(child.resolveSibling(file.get("name")), file.get("text"));
+        }
+        Files.writeString(rules.resolve("huge.md"), "MARK_HUGE_ONE".repeat(6000));
         String first = create("first", Map.of(), "HOST_TEXT");
         assertRules(first, "FILES_FIRST", null, List.of("BASE_ONE", "BASE_ONE", "BASE_ONE SQL_ONE", "BASE_ONE SQL_ONE"));
         String second = create("second", Map.of(), "");
         assertRules(second, "FILES_README", null, List.of("BASE_ONE", "BASE_ONE"));
 
         // A sync reaches only the Sessions that start after it.
+        String route = "/v1/agents/workspaces/" + WORKSPACE + "/rules";
+        JsonNode imported = request("GET", route, null, null, 200);
+        assertThat(imported.path("files").findValuesAsText("name"))
+                .containsExactly(".qwen/rules/base.md", ".qwen/rules/data/sql.md");
+        assertThat(imported.path("skipped").toString())
+                .isEqualTo("[{\"name\":\".qwen/rules/huge.md\",\"reason\":\"file_too_large\"}]");
+        assertThat(imported.path("truncated").asBoolean(true)).isFalse();
         syncRules(1L, "TWO");
         compact(first);
         assertRules(first, "FILES_LATER", "TURN_TEXT", List.of("BASE_ONE SQL_ONE", "BASE_ONE SQL_ONE"));
@@ -285,18 +289,22 @@ class HostedShellEnvironmentProcessIT {
         assertRules(first, "FILES_MOVED", "", List.of("BASE_ONE SQL_ONE", "BASE_ONE SQL_ONE"));
         assertRules(second, "FILES_FIRST", null, List.of("BASE_ONE", "BASE_ONE", "BASE_ONE SQL_ONE", "BASE_ONE SQL_ONE"));
 
-        // Without rules there is no text about them.
-        syncRules(2L, null);
+        // An import replaces them by the files that the Workspace has now. Without rules there is no text about them.
+        Files.move(rules, rules.resolveSibling("moved"));
+        assertThat(request("POST", route, Map.of("expectedRevision", 2, "importFromWorkspace", true), null, 200)
+                .toString()).isEqualTo("{\"revision\":3,\"files\":[],\"skipped\":[],\"truncated\":false}");
         assertRules(create("fourth", Map.of(), ""), "FILES_NONE", null, List.of("", "", "", ""));
         assertThat(modelRequests.getLast().toString()).doesNotContain("Rule from", "Rules not");
     }
 
-    private void syncRules(Long expectedRevision, String version) throws Exception {
-        Map<String, Object> body = new HashMap<>(Map.of("ruleFiles", version == null ? List.of() : List.of(
-                Map.of("name", ".qwen/rules/data/sql.md",
+    private static List<Map<String, String>> ruleFiles(String version) {
+        return List.of(Map.of("name", ".qwen/rules/data/sql.md",
                         "text", "---\npaths: ['child/queries/**/*.sql']\n---\nMARK_SQL_" + version),
-                Map.of("name", ".qwen/rules/base.md", "text", "MARK_BASE_" + version))));
-        body.put("expectedRevision", expectedRevision);
+                Map.of("name", ".qwen/rules/base.md", "text", "MARK_BASE_" + version));
+    }
+
+    private void syncRules(long expectedRevision, String version) throws Exception {
+        Map<String, Object> body = Map.of("expectedRevision", expectedRevision, "ruleFiles", ruleFiles(version));
         HttpResponse<String> response = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
                         + "/internal/managed-workspaces/v1/workspaces/" + WORKSPACE + "/rules"))
                 .header("X-Qwen-Tenant-Id", tenant).header("Authorization", "Bearer " + TOKEN)
@@ -616,7 +624,7 @@ class HostedShellEnvironmentProcessIT {
                 "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
                 // Child agents need a durable local process.
                 "--qwen.managed-agent.runtime-broker.durable-local-process=" + skills,
-                "--qwen.managed-agent.runtime-broker.verified-workspace-recovery-enabled=false",
+                "--qwen.managed-agent.runtime-broker.verified-workspace-recovery-enabled=true",
                 "--qwen.managed-agent.runtime-broker.workspace-cwd=" + temporary.resolve("decoy"),
                 "--qwen.managed-agent.runtime-broker.state-directory="
                         + Files.createDirectory(temporary.resolve("broker"), OWNER_ONLY),
@@ -639,10 +647,7 @@ class HostedShellEnvironmentProcessIT {
                     "--qwen.managed-agent.managed-extensions.cache-directory="
                             + Files.createDirectory(temporary.resolve("cache"), OWNER_ONLY)));
             if ("Linux".equals(System.getProperty("os.name"))) {
-                String delegated = System.getenv("QWEN_MANAGED_HOOK_CGROUP_ROOT");
-                assertThat(delegated).as("Run Maven inside a delegated Linux cgroup v2 subtree").isNotBlank();
-                hookRoot = Files.createDirectory(
-                        Path.of(delegated).resolve("shell-environment-" + UUID.randomUUID()));
+                hookRoot = HostedGateTestSupport.createCgroup("shell-environment");
                 arguments.add("--qwen.managed-agent.managed-extensions.cgroup-root=" + hookRoot);
             } else {
                 arguments.add("--qwen.managed-agent.managed-extensions.mode=developer-process-group");
@@ -657,7 +662,7 @@ class HostedShellEnvironmentProcessIT {
                 })
                 .run(arguments.toArray(String[]::new));
         JdbcTemplate jdbc = spring.getBean("managedJdbcTemplate", JdbcTemplate.class);
-        WorkspaceTestStorage.register(jdbc, tenant, "storage-0");
+        spring.getBean(WorkspaceStorageGuard.class).register(tenant, "storage-0", UUID.randomUUID().toString());
         jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation,"
                         + " storage_id, display_name, config_ref, policy_ref, state) VALUES (?, ?, 1, 'storage-0',"
                         + " 'Environment Workspace', ?, ?, 'ACTIVE')",

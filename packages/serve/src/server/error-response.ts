@@ -1349,6 +1349,21 @@ export function sendBridgeError(
         });
         return;
       }
+      if (kind === 'harness_transcript_active') {
+        const d = data as { sessionId?: string };
+        recordExpectedBridgeError(
+          err instanceof Error ? err : new Error(errorMessage(err)),
+          ctx,
+          daemonLog,
+        );
+        res.status(409).json({
+          error: errorMessage(err),
+          code: kind,
+          errorKind: kind,
+          ...(d.sessionId ? { sessionId: d.sessionId } : {}),
+        });
+        return;
+      }
       if (kind === 'untrusted_workspace') {
         res.status(403).json({
           error: errorMessage(err),

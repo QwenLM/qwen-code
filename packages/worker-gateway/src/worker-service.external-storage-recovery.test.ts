@@ -12,6 +12,22 @@ import type { RelayCoordinator } from './relay-coordinator.js';
 import { SqliteGatewayStore } from './store.js';
 import { WorkerService } from './worker-service.js';
 
+function enrollOnline(
+  service: WorkerService,
+  enrollmentToken: string,
+  platform: string,
+) {
+  const worker = service.enrollWithToken({ enrollmentToken, platform });
+  service.recordHeartbeat(
+    service.authenticateBearerToken(worker.deviceToken)!,
+    {
+      connectionId: 'conn-1',
+      platform,
+    },
+  );
+  return worker;
+}
+
 const cleanups: Array<() => Promise<void> | void> = [];
 
 afterEach(async () => {
@@ -101,10 +117,7 @@ describe('WorkerService external storage receipt recovery', () => {
       javaClient,
     });
     const token = service.createEnrollmentToken('tenant-1', 'alice', 'Node');
-    const { nodeId } = service.enrollWithToken({
-      enrollmentToken: token.enrollmentToken,
-      platform: 'darwin',
-    });
+    const { nodeId } = enrollOnline(service, token.enrollmentToken, 'darwin');
     const base = {
       tenantId: 'tenant-1',
       actorId: 'alice',
@@ -176,10 +189,7 @@ describe('WorkerService external storage receipt recovery', () => {
       },
     });
     const token = service.createEnrollmentToken('tenant', 'owner', 'Node');
-    const { nodeId } = service.enrollWithToken({
-      enrollmentToken: token.enrollmentToken,
-      platform: 'linux',
-    });
+    const { nodeId } = enrollOnline(service, token.enrollmentToken, 'linux');
     const request = {
       tenantId: 'tenant',
       actorId: 'owner',
@@ -240,10 +250,7 @@ describe('WorkerService external storage receipt recovery', () => {
       },
     });
     const token = service.createEnrollmentToken('tenant-1', 'alice', 'Node');
-    const { nodeId } = service.enrollWithToken({
-      enrollmentToken: token.enrollmentToken,
-      platform: 'darwin',
-    });
+    const { nodeId } = enrollOnline(service, token.enrollmentToken, 'darwin');
 
     const a = await service.registerWorkspace({
       tenantId: 'tenant-1',
@@ -311,10 +318,7 @@ describe('WorkerService external storage receipt recovery', () => {
       javaClient,
     });
     const token = service.createEnrollmentToken('tenant-1', 'alice', 'Node');
-    const { nodeId } = service.enrollWithToken({
-      enrollmentToken: token.enrollmentToken,
-      platform: 'darwin',
-    });
+    const { nodeId } = enrollOnline(service, token.enrollmentToken, 'darwin');
     const base = {
       tenantId: 'tenant-1',
       actorId: 'alice',
@@ -386,10 +390,7 @@ describe('WorkerService external storage receipt recovery', () => {
       },
     });
     const token = service.createEnrollmentToken('tenant-1', 'alice', 'Node');
-    const { nodeId } = service.enrollWithToken({
-      enrollmentToken: token.enrollmentToken,
-      platform: 'darwin',
-    });
+    const { nodeId } = enrollOnline(service, token.enrollmentToken, 'darwin');
     const created = await service.registerWorkspace({
       tenantId: 'tenant-1',
       actorId: 'alice',

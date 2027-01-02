@@ -10,6 +10,7 @@ import {
   publishReasoningEffortUpdateFromResponse,
   rememberAdvertisedSessionState,
   resolveAdvertisedReasoningEffort,
+  withEffortInitialSelection,
   type AdvertisedSessionState,
 } from './session-timeline-events.js';
 import { privateThreads } from './private-restricted-thread.js';
@@ -8555,20 +8556,36 @@ export function createSessionControlPlane(
     req: BridgeSessionTranscriptPageRequest,
   ): Promise<BridgeSessionTranscriptPage> {
     try {
-      return await withSessionReadControl(req.sessionId, (info) =>
-        withTimeout(
-          raceLongLived(
-            requestChild(
-              info.connection,
-              SERVE_STATUS_EXT_METHODS.sessionTranscript,
-              { ...req, cwd: boundWorkspace },
+      const page: BridgeSessionTranscriptPage = await withSessionReadControl(
+        req.sessionId,
+        (info) =>
+          withTimeout(
+            raceLongLived(
+              requestChild(
+                info.connection,
+                SERVE_STATUS_EXT_METHODS.sessionTranscript,
+                { ...req, cwd: boundWorkspace },
+              ),
+              getChannelClosedReject(info),
             ),
-            getChannelClosedReject(info),
+            Math.max(initTimeoutMs, SESSION_TRANSCRIPT_TIMEOUT_MS),
+            SERVE_STATUS_EXT_METHODS.sessionTranscript,
           ),
-          Math.max(initTimeoutMs, SESSION_TRANSCRIPT_TIMEOUT_MS),
-          SERVE_STATUS_EXT_METHODS.sessionTranscript,
-        ),
       );
+      for (const event of page.events ?? []) {
+        if (event.type === 'session_update') {
+          event.data = withEffortInitialSelection(event.data, false);
+        } else if (event.type === 'model_switched' && isRecord(event.data)) {
+          // Unlike subscriptionSignedOut, only the daemon can set these flags.
+          const {
+            initialSelection: _initialSelection,
+            reconciled: _reconciled,
+            ...data
+          } = event.data;
+          event.data = data;
+        }
+      }
+      return page;
     } catch (err) {
       if (isAcpSessionResourceNotFound(err, req.sessionId)) {
         throw new SessionNotFoundError(req.sessionId);

@@ -52,6 +52,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_RU } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_RU } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_RU } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_RU } from './components/dialogs/workspace-prs-s4-messages.js';
+import { SKILL_EDITOR_MESSAGES_RU } from './components/skills/skill-editor-messages.js';
 import { PR_PANEL_MESSAGES_RU } from './components/pr-panel/pr-panel-messages.js';
 import { WATCH_FLEET_MESSAGES_RU } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_RU } from './components/watch-fix-check-messages.js';
@@ -66,6 +67,7 @@ import { PORTABLE_SESSION_MESSAGES_RU } from './components/dialogs/portable-sess
 import { GOAL_STAGES_MESSAGES_RU } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_RU } from './components/team/team-messages.js';
 import { SWARM_PANEL_MESSAGES_RU } from './components/swarm/swarm-messages.js';
+import { ARTIFACT_LIST_MESSAGES_RU } from './components/artifacts/artifact-list-messages.js';
 import { EVENT_INBOX_MESSAGES_RU } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_RU } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_RU } from './components/workspaces/workspace-removal-messages.js';
@@ -141,6 +143,7 @@ export const RU: Messages = {
   ...WORKSPACE_PRS_S2_MESSAGES_RU,
   ...WORKSPACE_PRS_S3_MESSAGES_RU,
   ...WORKSPACE_PRS_S4_MESSAGES_RU,
+  ...SKILL_EDITOR_MESSAGES_RU,
   ...PR_PANEL_MESSAGES_RU,
   ...WATCH_FLEET_MESSAGES_RU,
   ...WATCH_FIX_CHECK_MESSAGES_RU,
@@ -187,6 +190,7 @@ export const RU: Messages = {
   ...GOAL_STAGES_MESSAGES_RU,
   ...TEAM_PANEL_MESSAGES_RU,
   ...SWARM_PANEL_MESSAGES_RU,
+  ...ARTIFACT_LIST_MESSAGES_RU,
   ...EVENT_INBOX_MESSAGES_RU,
   ...CHANNELS_HUB_MESSAGES_RU,
   ...WORKSPACE_REMOVAL_MESSAGES_RU,

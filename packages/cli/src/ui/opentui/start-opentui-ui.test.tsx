@@ -441,6 +441,7 @@ describe('startOpenTuiUI fallback contract', () => {
     check: (rerender: () => void) => void | Promise<void>,
     config = buildConfig(),
     entrySettings: LoadedSettings = settings,
+    startupWarnings: string[] = [],
   ) {
     const write = vi
       .spyOn(process.stdout, 'write')
@@ -450,7 +451,7 @@ describe('startOpenTuiUI fallback contract', () => {
       await startOpenTuiUI(
         config,
         entrySettings,
-        [],
+        startupWarnings,
         '/tmp/project',
         {} as InitializationResult,
       );
@@ -484,6 +485,31 @@ describe('startOpenTuiUI fallback contract', () => {
         foregroundShellControl: mocks.state.foregroundShellControl,
       });
     });
+  });
+
+  it('tags startup warnings from both producers as compact notices', async () => {
+    const config = Object.assign(buildConfig(), {
+      getWarnings: () => ['from config'],
+    });
+    await withEntryApp(
+      async () => {
+        await vi.waitFor(() => {
+          expect(mocks.state.transcript).toContainEqual({
+            type: 'warning',
+            text: 'from startup',
+            presentation: 'startup-warning',
+          });
+          expect(mocks.state.transcript).toContainEqual({
+            type: 'warning',
+            text: 'from config',
+            presentation: 'startup-warning',
+          });
+        });
+      },
+      config,
+      settings,
+      ['from startup'],
+    );
   });
 
   it('starts a fresh command history without a replay reset', async () => {

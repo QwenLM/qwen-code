@@ -53,7 +53,12 @@ export interface SessionActionQueueRow {
   state: (typeof states)[number];
   primaryPriority: number;
   reasons: readonly Reason[];
-  manualReasons?: readonly ('permission' | 'question' | 'needsHuman')[];
+  manualReasons?: readonly (
+    | 'permission'
+    | 'question'
+    | 'continuation'
+    | 'needsHuman'
+  )[];
   pullRequests?: readonly string[];
   current?: boolean;
 }
@@ -158,6 +163,7 @@ export function SessionActionQueue({
   const manualLabels = {
     permission: t('sidebar.waitingForApprovalShort'),
     question: t('sidebar.userInputNeededShort'),
+    continuation: t('sidebar.continuationNeededShort'),
     needsHuman: labels.manual,
   };
   function reasonText(row: SessionActionQueueRow) {
@@ -206,10 +212,9 @@ export function SessionActionQueue({
   );
   const counts = useMemo(() => {
     const result = new Map<Filter | Reason, number>();
-    if (!open) return result;
     for (const row of rows) {
       result.set(row.state, (result.get(row.state) ?? 0) + 1);
-      if (row.state === 'todo') {
+      if (open && row.state === 'todo') {
         for (const reason of new Set(row.reasons)) {
           result.set(reason, (result.get(reason) ?? 0) + 1);
         }
@@ -220,6 +225,8 @@ export function SessionActionQueue({
   function count(value: number) {
     return complete ? String(value) : value ? `${value}+` : '…';
   }
+  const todo = counts.get('todo');
+  const badge = todo ? count(todo) : undefined;
   function option(value: Filter) {
     return (
       <DropdownMenuRadioItem
@@ -249,9 +256,15 @@ export function SessionActionQueue({
             type="button"
             className={control}
             aria-pressed={filter === value}
+            aria-description={value === 'todo' ? badge : undefined}
             onClick={() => view.select(value)}
           >
             {labels[value]}
+            {value === 'todo' && badge && (
+              <bdi dir="ltr" aria-hidden="true" className="ms-1 tabular-nums">
+                {badge}
+              </bdi>
+            )}
           </button>
         ))}
         <DropdownMenu

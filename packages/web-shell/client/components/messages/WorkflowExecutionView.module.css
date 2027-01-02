@@ -744,19 +744,13 @@
   stroke-width: 2.4;
 }
 
-.nodeState > svg,
-.nodeState::after {
-  grid-area: 1 / 1;
-}
-
-.node[data-status='running'] .nodeState::after {
+.nodeState .runningRing {
   width: 9px;
   height: 9px;
-  border: 1.5px solid color-mix(in srgb, var(--agent-blue-500) 30%, transparent);
-  border-top-color: var(--agent-blue-500);
-  border-radius: 50%;
-  animation: workflow-spin 0.8s linear infinite;
-  content: '';
+}
+
+:global([data-transcript-render-mode='document']) .runningRing {
+  animation: none;
 }
 
 .nodeCopy {
@@ -1026,16 +1020,9 @@
   }
 }
 
-@keyframes workflow-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .edge,
-  .node,
-  .nodeState::after {
+  .node {
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
