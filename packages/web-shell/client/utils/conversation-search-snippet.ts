@@ -29,9 +29,12 @@ export function findConversationSearchMatch(
 ): ConversationSearchMatch | undefined {
   const match = pattern.exec(text);
   if (!match) return undefined;
-  const start = Math.max(0, match.index - 60);
+  let start = Math.max(0, match.index - 60);
+  let end = Math.min(text.length, match.index + match[0].length + 140);
+  // Extend a cut through a surrogate pair to include the whole code point.
+  if ((text.codePointAt(start - 1) ?? 0) > 0xffff) start--;
+  if ((text.codePointAt(end - 1) ?? 0) > 0xffff) end++;
   const prefix = start > 0 ? '…' : '';
-  const end = Math.min(text.length, match.index + match[0].length + 140);
   return {
     snippet: prefix + text.slice(start, end) + (end < text.length ? '…' : ''),
     matchStart: prefix.length + match.index - start,
