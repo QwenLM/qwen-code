@@ -6,6 +6,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  consumeFrames,
   parseNamedSseStream,
   parseSseStream,
   SseFramingError,
@@ -44,6 +45,16 @@ async function collect(
   }
   return out;
 }
+
+it('dispatches on CR without leaking the next LF into a raw frame', () => {
+  const first = consumeFrames('data: one\r\n\r');
+  expect(first).toEqual({ frames: ['data: one'], tail: '' });
+  const next = consumeFrames(
+    first.tail + '\nid: 2\r\ndata:  two\r\n\r\n\r\n: next\r',
+  );
+  expect(next.frames).toEqual(['id: 2\ndata:  two']);
+  expect(next.tail).toBe(': next\r');
+});
 
 describe('parseSseStream', () => {
   it.each(['\n\n', '\r\n\r\n'])(
@@ -288,6 +299,48 @@ describe('parseSseStream', () => {
     const stream = bodyFromString('');
     const events = await collect(parseSseStream(stream));
     expect(events).toEqual([]);
+  });
+
+  it('delivers a CR-separated event while the stream stays open', async () => {
+    const body = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          controller.enqueue(
+            new TextEncoder().encode('data: {"v":1,"type":"x"}\r\r'),
+          );
+        },
+        pull() {
+          throw new Error('Unexpected read before dispatch');
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    expect(await collect(parseSseStream(body), 1)).toEqual([
+      { v: 1, type: 'x' },
+    ]);
+  });
+
+  it('separates bare CR frames from a following LF frame', async () => {
+    const stream = bodyFromChunks([
+      'data: {"id":1,"v":1,"type":"x"}\r',
+      '\rdata: {"id":2,"v":1,"type":"x"}\n\n',
+    ]);
+    const events = await collect(parseSseStream(stream));
+    expect(events.map((event) => event.id)).toEqual([1, 2]);
+  });
+
+  it('keeps split CRLF together and preserves a final unterminated data line', async () => {
+    const stream = bodyFromChunks([
+      'event: start\r',
+      '\ndata: {"v":1,"n":1}\r\n\r',
+      '\nevent: end\rdata: {"v":1,"n":2}',
+    ]);
+    const frames: NamedSseFrame[] = [];
+    for await (const frame of parseNamedSseStream(stream)) frames.push(frame);
+    expect(frames).toEqual([
+      { event: 'start', data: { v: 1, n: 1 } },
+      { event: 'end', data: { v: 1, n: 2 } },
+    ]);
   });
 
   it('parses CRLF-delimited frames', async () => {

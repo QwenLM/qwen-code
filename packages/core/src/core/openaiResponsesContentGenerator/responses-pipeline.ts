@@ -1168,6 +1168,7 @@ export class ResponsesPipeline {
 
     const decoder = new TextDecoder();
     let buffer = '';
+    let endedWithCR = false;
     let currentEventType: ResponsesSSEEventType | null = null;
     let dataAccumulator = '';
 
@@ -1177,12 +1178,16 @@ export class ResponsesPipeline {
         if (done) break;
         chunksReceived += 1;
 
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
+        const chunk = decoder.decode(value, { stream: true });
+        if (!chunk) continue;
+        // Dispatch CR immediately. A following LF can arrive in the next read.
+        buffer +=
+          endedWithCR && chunk.startsWith('\n') ? chunk.slice(1) : chunk;
+        endedWithCR = chunk.endsWith('\r');
+        const lines = buffer.split(/\r\n?|\n/);
         buffer = lines.pop() ?? '';
 
-        for (const rawLine of lines) {
-          const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+        for (const line of lines) {
           // SSE comments (e.g. `:HTTP_STATUS/200` on DashScope-compatible
           // gateways) are non-semantic keep-alives/markers per the W3C SSE
           // spec; skip without perturbing buffered event/data fields.
@@ -1243,7 +1248,7 @@ export class ResponsesPipeline {
 
       // A stream can also close with a final `data: ` line that has no
       // trailing newline at all -- distinct from the missing-blank-line
-      // case below, since `buffer.split('\n')` never routes an
+      // case below, since the line split never routes an
       // unterminated line through the main per-line loop above. Process
       // it here the same way that loop would, so a connection dropped
       // mid-frame doesn't silently lose the last frame.

@@ -132,6 +132,7 @@ function gatedByteStream() {
     controller.enqueue(encoder.encode(dataLine(type, fields) + '\n'));
   return {
     stream,
+    enqueue: (text: string) => controller.enqueue(encoder.encode(text)),
     delta: (delta: string) => push('response.output_text.delta', { delta }),
     complete() {
       push('response.completed', { response: { status: 'completed' } });
@@ -1060,6 +1061,33 @@ describe('ResponsesPipeline', () => {
       response: { id: 'r1', status: 'completed' },
     }),
   ];
+
+  it('emits a complete CR-delimited event before EOF', async () => {
+    const gated = gatedByteStream();
+    fetchMock.mockResolvedValue(okResponse(gated.stream));
+    gated.enqueue(deltaEvent('hi').join('\r') + '\r');
+    const pipeline = pipe({ streamIdleTimeoutMs: 1000 });
+    const gen = pipeline.executeStream(textRequest('hi'), 'p1');
+    const first = await gen.next();
+    await gen.return(undefined);
+    expect(first.value?.candidates?.[0]?.content?.parts).toEqual([
+      { text: 'hi' },
+    ]);
+  });
+
+  it('reads CR-delimited data-only events one byte at a time', async () => {
+    const body = DATA_ONLY.join('\r\r') + '\r\r';
+    fetchMock.mockResolvedValue(okResponse(byteStream(body, 1)));
+    const chunks = await streamed();
+    expect(partsOf(chunks)).toEqual([[{ text: 'hi' }], []]);
+    expect(chunks.at(-1)?.responseId).toBe('r1');
+  });
+
+  it('keeps event and data together across split CRLF and bare CR', async () => {
+    const body = [deltaEvent('你').join('\r\n'), ...DONE_R1, ''].join('\r');
+    fetchMock.mockResolvedValue(okResponse(byteStream(body, 1)));
+    expect(partsOf(await streamed())).toEqual([[{ text: '你' }], []]);
+  });
 
   it('parses data-only SSE frames (no event: line) -- the shape the Responses API actually emits', async () => {
     // sseEvent() always prepends an `event: ` line, so tests built on it never

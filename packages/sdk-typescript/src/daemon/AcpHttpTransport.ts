@@ -508,18 +508,13 @@ export class AcpHttpTransport implements DaemonTransport {
           );
         }
 
-        // Reuse the shared CRLF-aware frame splitter (handles both `\n\n` and
-        // `\r\n\r\n`) instead of reimplementing it.
+        // The shared splitter normalizes LF, CRLF and CR to LF in complete frames.
         const { frames, tail } = consumeFrames(buf);
         buf = tail;
         for (const rawFrame of frames) {
           let busId: number | undefined;
           const dataParts: string[] = [];
-          for (const rawLine of rawFrame.split('\n')) {
-            // Strip a trailing CR so CRLF line endings don't corrupt JSON.parse.
-            const line = rawLine.endsWith('\r')
-              ? rawLine.slice(0, -1)
-              : rawLine;
+          for (const line of rawFrame.split('\n')) {
             if (line.startsWith('id:')) {
               // Match the server's `parseLastEventId` strictness (pure decimal,
               // within MAX_SAFE_INTEGER) so a proxy-mangled `id:` can't seed a
@@ -853,22 +848,12 @@ export class AcpHttpTransport implements DaemonTransport {
           );
         }
 
-        // Reuse the shared CRLF-aware frame splitter (handles both `\n\n` and
-        // `\r\n\r\n`) instead of an LF-only `indexOf('\n\n')`. A server/proxy
-        // emitting `\r\n\r\n` separators never produces a `\n\n` substring, so
-        // the old scan found no boundary, grew `buf` to the cap, and killed
-        // this pump — leaving every conn-scoped JSON-RPC reply unresolved. This
-        // matches the session readers' framing exactly.
         const { frames, tail } = consumeFrames(buf);
         buf = tail;
         for (const rawFrame of frames) {
-          // Per the SSE spec multiple `data:` lines join with a newline; strip a
-          // trailing CR so CRLF line endings don't corrupt JSON.parse.
+          // Multiple `data:` lines join with a newline per the SSE spec.
           const dataParts: string[] = [];
-          for (const rawLine of rawFrame.split('\n')) {
-            const line = rawLine.endsWith('\r')
-              ? rawLine.slice(0, -1)
-              : rawLine;
+          for (const line of rawFrame.split('\n')) {
             if (line.startsWith('data:')) {
               dataParts.push(line.slice('data:'.length).replace(/^ /, ''));
             }
@@ -1239,10 +1224,7 @@ export class AcpHttpTransport implements DaemonTransport {
         buf = tail;
         for (const rawFrame of frames) {
           const dataParts: string[] = [];
-          for (const rawLine of rawFrame.split('\n')) {
-            const line = rawLine.endsWith('\r')
-              ? rawLine.slice(0, -1)
-              : rawLine;
+          for (const line of rawFrame.split('\n')) {
             if (line.startsWith('data:')) {
               dataParts.push(line.slice('data:'.length).replace(/^ /, ''));
             }
