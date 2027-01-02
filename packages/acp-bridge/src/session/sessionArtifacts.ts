@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { DiscoveryGuard } from './output-discovery.js';
 import { createHash } from 'node:crypto';
 import { promises as fs, type Stats } from 'node:fs';
 import path from 'node:path';
@@ -673,6 +674,8 @@ export class SessionArtifactStore {
     return { artifactId: id, changes: result.changes };
   }
 
+  readonly discovery = new DiscoveryGuard();
+
   async upsertMany(
     inputs: SessionArtifactInput[],
     options: {
@@ -681,6 +684,7 @@ export class SessionArtifactStore {
       persistenceStrict?: boolean;
       trustedPublisher?: boolean;
       fromReplay?: boolean;
+      discovery?: () => boolean;
     } = {},
   ): Promise<SessionArtifactMutationResult> {
     return this.enqueue(async () => {
@@ -697,7 +701,11 @@ export class SessionArtifactStore {
             this.logUnmatchedWorkspaceDrop(input.workspacePath);
             continue;
           }
-          const expanded = await this.expandWorkspaceDirectoryInput(input);
+          // A discovered file may have become a directory since the scan.
+          // Never expand it into unobserved children.
+          const expanded = options.discovery
+            ? { inputs: [input], warning: undefined }
+            : await this.expandWorkspaceDirectoryInput(input);
           for (const item of expanded.inputs) {
             try {
               const normalized = await this.normalizeInput(
@@ -723,6 +731,16 @@ export class SessionArtifactStore {
                 )
                   continue;
               }
+              if (
+                options.discovery &&
+                (this.discovery.skip(
+                  normalized,
+                  this.artifacts.get(normalized.id),
+                ) ||
+                  this.tombstonedIds.has(normalized.id) ||
+                  this.findPublishedWorkspaceTarget(normalized))
+              )
+                continue;
               normalizedResults.push(normalized);
             } catch (error) {
               if (validationStrict) {
@@ -765,6 +783,8 @@ export class SessionArtifactStore {
         await this.reclaimSnapshotFiles(rollbackArtifacts);
       };
       try {
+        if (options.discovery && !options.discovery())
+          return { v: 1, sessionId: this.sessionId, changes: [] };
         const coalescedResults = coalesceByIdentity(normalizedResults);
         const snapshotLinkedWorkspacePaths = new Set<string>();
         for (const item of coalescedResults) {
@@ -1213,6 +1233,7 @@ export class SessionArtifactStore {
       this.sessionId,
       buildIdentityKey({ workspacePath }),
     );
+    if (updateOnly) this.discovery.exclude(id);
     if (!updateOnly && !this.tombstonedIds.has(id)) {
       return false;
     }
@@ -2480,7 +2501,9 @@ export class SessionArtifactStore {
             options.workspaceExpected,
             {
               hashContent: options.hashWorkspaceContent !== false,
-              rejectSymlinks: input.toolName === 'video_gen',
+              rejectSymlinks:
+                input.toolName === 'video_gen' ||
+                input.toolName === 'output_discovery',
             },
           )
       : undefined;
@@ -2731,7 +2754,9 @@ export class SessionArtifactStore {
         },
         {
           hashContent: true,
-          rejectSymlinks: artifact.toolName === 'video_gen',
+          rejectSymlinks:
+            artifact.toolName === 'video_gen' ||
+            artifact.toolName === 'output_discovery',
         },
       );
       const contentChanged = isWorkspaceContentChanged(artifact, status);

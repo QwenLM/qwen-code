@@ -502,6 +502,7 @@ import {
   type SessionArtifactMutationResult,
   type SessionArtifactPersistence,
 } from './sessionArtifacts.js';
+import { prepareOutputTurn } from './output-discovery-turn.js';
 
 const NOOP_BRIDGE_TELEMETRY: BridgeTelemetry = {
   captureContext: () => undefined,
@@ -12805,6 +12806,22 @@ export function createSessionControlPlane(
                   }
                   return copy;
                 })();
+                const discovery = opts.artifactDiscovery;
+                const outputs =
+                  discovery?.enabled === true
+                    ? await prepareOutputTurn(
+                        discovery,
+                        entry,
+                        byId,
+                        pendingAbort.signal,
+                        deadlinePromise,
+                      )
+                    : undefined;
+                if (discovery?.enabled === true) {
+                  pendingAbort.signal.throwIfAborted();
+                  if (byId.get(sessionId) !== entry)
+                    throw new SessionNotFoundError(sessionId);
+                }
                 // Resolving attachments can yield; a quarantine that began
                 // meanwhile still refuses the prompt before it is sent.
                 assertChannelAdmitsPrompts(entry);
@@ -13105,7 +13122,19 @@ export function createSessionControlPlane(
                     )
                     .catch(() => {});
                 }
-                return racedPromise;
+                if (!outputs) return racedPromise;
+                return outputs(
+                  racedPromise,
+                  promptId,
+                  () => !!pendingEntry.terminalPublished,
+                  (changes) =>
+                    publishArtifactChanges(
+                      entry,
+                      changes,
+                      originatorClientId,
+                      promptId,
+                    ),
+                );
               },
             );
           } finally {

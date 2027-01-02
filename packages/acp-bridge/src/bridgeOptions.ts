@@ -282,6 +282,14 @@ export interface BridgeTelemetry {
  * strictly-required field. See per-field JSDoc for caller contract.
  */
 export interface BridgeOptions {
+  /** Optional foreground script outputs. Disabled unless explicitly enabled. */
+  artifactDiscovery?: {
+    enabled: boolean;
+    /** Single visible workspace-relative folder name. Defaults to artifacts. */
+    directory?: string;
+    /** Defaults to a session subfolder. Only use workspace for an exclusive workspace. */
+    scope?: 'session' | 'workspace';
+  };
   /** Captured owner runtime for saved webpage bytes and references. */
   artifactSnapshotRuntimeBaseDir?: string;
   /**
