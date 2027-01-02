@@ -18,6 +18,11 @@ export function useModelRefresh(
   const pending = useRef(false);
   const generation = useRef(0);
   const contextKey = sessionContextKey(connection.sessionContext);
+  const standaloneOptionsError =
+    connection.sessionContext?.kind === 'standalone' && !connection.sessionId
+      ? connection.standaloneSession?.optionsError
+      : undefined;
+  const previousStandaloneOptionsError = useRef(standaloneOptionsError);
   useLayoutEffect(() => {
     generation.current += 1;
     pending.current = false;
@@ -27,6 +32,15 @@ export function useModelRefresh(
       generation.current += 1;
     };
   }, [connection.sessionId, connection.workspaceCwd, contextKey]);
+  useLayoutEffect(() => {
+    if (
+      previousStandaloneOptionsError.current !== undefined &&
+      standaloneOptionsError === undefined
+    ) {
+      setError(undefined);
+    }
+    previousStandaloneOptionsError.current = standaloneOptionsError;
+  }, [standaloneOptionsError]);
   const refresh = useCallback(async () => {
     if (pending.current) return;
     pending.current = true;
@@ -47,17 +61,26 @@ export function useModelRefresh(
       }
     }
   }, [actions, beforeRefresh, ownerGuard]);
-  const available =
+  const workspaceAvailable =
     connection.status === 'connected' &&
     (!connection.sessionContext ||
       connection.sessionContext.kind === 'workspace') &&
     connection.capabilities?.features.includes('workspace_model_reload');
+  const standaloneAvailable =
+    connection.status === 'connected' &&
+    !connection.sessionId &&
+    connection.sessionContext?.kind === 'standalone' &&
+    connection.capabilities?.features.includes('standalone_session_options_v1');
+  const available = Boolean(workspaceAvailable || standaloneAvailable);
+  const effectiveError =
+    error ??
+    (standaloneAvailable && !refreshing ? standaloneOptionsError : undefined);
   return useMemo(
     () => ({
       refresh: available ? refresh : undefined,
       refreshing,
-      error,
+      error: effectiveError,
     }),
-    [available, refresh, refreshing, error],
+    [available, refresh, refreshing, effectiveError],
   );
 }
