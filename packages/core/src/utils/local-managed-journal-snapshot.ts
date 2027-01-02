@@ -7,11 +7,12 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { openSyncNoFollow } from './no-follow-open.js';
+import { isSameFileIdentity } from './file-identity.js';
 import {
   MANAGED_SESSION_LIMITS,
   ManagedSessionRecordError,
 } from './managed-session-format.js';
+import { openSyncNoFollow } from './no-follow-open.js';
 import type {
   ManagedSessionDurableRef,
   ManagedSessionHeader,
@@ -114,8 +115,7 @@ export function readLocalJournalBytes(
     requireSnapshot(
       !current.isSymbolicLink() &&
         current.isFile() &&
-        current.dev === before.dev &&
-        current.ino === before.ino &&
+        isSameFileIdentity(current, before) &&
         after.size >= size &&
         ((after.size === before.size &&
           after.ctimeMs === before.ctimeMs &&

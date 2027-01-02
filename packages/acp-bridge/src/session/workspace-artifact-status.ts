@@ -5,10 +5,12 @@
  */
 
 import { createHash } from 'node:crypto';
-import { promises as fs, type BigIntStats } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import {
+  hasVerifiableInode,
+  isSameFileIdentity,
   isUnverifiableIdentityError,
   openNoFollow,
 } from '@qwen-code/qwen-code-core/noFollowOpen';
@@ -59,7 +61,17 @@ export async function getWorkspaceStatus(
     // plain open that follows symlinks (#8227).
     const handle = await openNoFollow(realPath);
     try {
-      if (!isSameFile(preOpenStat, await handle.stat({ bigint: true }))) {
+      const handleStat = await handle.stat({ bigint: true });
+      if (!isSameFileIdentity(preOpenStat, handleStat)) {
+        // An inode-0 volume cannot prove identity either way; fail closed
+        // like a missing artifact without flagging an unobserved escape,
+        // matching the isUnverifiableIdentityError branch below.
+        if (
+          !hasVerifiableInode(preOpenStat.ino) ||
+          !hasVerifiableInode(handleStat.ino)
+        ) {
+          return { status: 'missing' };
+        }
         return { status: 'missing', escaped: true };
       }
       // The identity fstat cannot be reused here: bigint stats return BigInt
@@ -179,10 +191,6 @@ export function withWorkspaceContentHashMetadata(
       : {}),
   };
   return next;
-}
-
-function isSameFile(before: BigIntStats, after: BigIntStats): boolean {
-  return before.dev === after.dev && before.ino === after.ino;
 }
 
 async function hashFile(handle: FileHandle): Promise<string> {

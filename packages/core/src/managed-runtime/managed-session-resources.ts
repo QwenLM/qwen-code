@@ -14,6 +14,10 @@ import {
   isUnverifiableIdentityError,
   openNoFollow,
 } from '../utils/no-follow-open.js';
+import {
+  hasVerifiableInode,
+  isSameFileIdentity,
+} from '../utils/file-identity.js';
 import { managedSessionResourceRoot } from '../utils/sessionStorageUtils.js';
 import type { ChatRecord } from '../services/chatRecordingService.js';
 import {
@@ -199,12 +203,18 @@ export class LocalManagedSessionResourceStore
         destination === undefined ||
         destination.isSymbolicLink() ||
         !destination.isDirectory() ||
-        destination.dev !== checkedDirectory.dev ||
-        destination.ino !== checkedDirectory.ino ||
+        // The directory pair is path-vs-path, so `dev` is comparable on
+        // every platform. The published pair is path-vs-handle: `dev`
+        // values are incomparable on Windows (0 on NTFS, 1794 on ReFS,
+        // volume serial from the handle), comparable on POSIX.
+        !isSamePublishedIdentity(destination, checkedDirectory, true) ||
         published === undefined ||
         !published.isFile() ||
-        published.dev !== written.dev ||
-        published.ino !== written.ino
+        !isSamePublishedIdentity(
+          published,
+          written,
+          process.platform !== 'win32',
+        )
       ) {
         throw new ManagedSessionRecordError(
           `resource ${resourceId} was not published inside its session directory.`,
@@ -400,6 +410,43 @@ function assertPathSegment(value: string, label: string): string {
     );
   }
   return value;
+}
+
+/**
+ * True iff a post-publish stat still names the entry captured before the
+ * publish, for the containment check in `publishBytes`.
+ *
+ * A mismatch in inode verifiability itself refuses: an entry swapped onto
+ * an inode-0 filesystem (FAT/exFAT/SMB/FUSE) after the checked stat was
+ * captured must not slip past by being unverifiable on one side only. When
+ * both sides report inode 0 the identity stays unverifiable rather than a
+ * refusal — the dev-0 Windows publish path depends on that tolerance — but
+ * a conflicting non-zero device still refuses wherever `dev` is comparable
+ * the two stats (`devComparable`: path-vs-path on every platform,
+ * path-vs-handle on POSIX only, since Windows path and handle device
+ * values never agree even for the same file).
+ */
+function isSamePublishedIdentity(
+  after: { dev: number; ino: number },
+  before: { dev: number; ino: number },
+  devComparable: boolean,
+): boolean {
+  const afterVerifiable = hasVerifiableInode(after.ino);
+  if (afterVerifiable !== hasVerifiableInode(before.ino)) {
+    return false;
+  }
+  if (
+    devComparable &&
+    after.dev !== 0 &&
+    before.dev !== 0 &&
+    after.dev !== before.dev
+  ) {
+    return false;
+  }
+  if (!afterVerifiable) {
+    return true;
+  }
+  return isSameFileIdentity(after, before);
 }
 
 /**

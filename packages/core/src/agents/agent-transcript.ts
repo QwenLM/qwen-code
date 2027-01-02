@@ -46,7 +46,10 @@ import { ToolNames } from '../tools/tool-names.js';
 import { MAX_SUBAGENT_DEPTH_LIMIT } from '../config/subagent-limits.js';
 import type { Config, SandboxConfig } from '../config/config.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import { hasVerifiableInode } from '../utils/file-identity.js';
+import {
+  hasVerifiableInode,
+  isSameFileIdentity,
+} from '../utils/file-identity.js';
 import { sanitizeFilenameComponent } from '../utils/paths.js';
 import { getCachedGitBranch } from '../utils/gitUtils.js';
 import { _recoverObjectsFromLine } from '../utils/jsonl-utils.js';
@@ -458,11 +461,7 @@ function getCurrentProcessUid(): bigint | undefined {
 }
 
 function isSameFile(left: BigIntStats, right: BigIntStats): boolean {
-  return (
-    hasVerifiableInode(left.ino) &&
-    left.dev === right.dev &&
-    left.ino === right.ino
-  );
+  return isSameFileIdentity(left, right);
 }
 
 function assertSafeTranscriptStats(filePath: string, stats: BigIntStats): void {
@@ -551,8 +550,8 @@ function writeAllSync(fd: number, content: string): void {
  * Best-effort removal of an entry this call just created but could not verify
  * (e.g. the post-create identity check refused it). Only unlinks while the
  * path still PROVABLY names the created entry: a regular, owner-owned,
- * single-link entry whose dev/ino identity is verifiable (non-zero) on both
- * sides and matches. When either inode is unverifiable (an inode-0
+ * single-link entry whose inode identity is verifiable on both sides and
+ * matches, with no conflicting non-zero device value. When either inode is unverifiable (an inode-0
  * filesystem) the identity cannot be proven and the entry — possibly swapped
  * in during the open→verify window — is left in place: a zero-byte leftover
  * is recoverable, deleting an entry we cannot prove we created is not.
@@ -565,10 +564,7 @@ function unlinkOwnCreatedEntry(
     if (!hasVerifiableInode(createdStats.ino)) return;
     const atPath = fs.lstatSync(filePath, { bigint: true });
     if (!atPath.isFile() || atPath.nlink !== 1n) return;
-    if (atPath.dev !== createdStats.dev) return;
-    if (!hasVerifiableInode(atPath.ino) || atPath.ino !== createdStats.ino) {
-      return;
-    }
+    if (!isSameFileIdentity(atPath, createdStats)) return;
     const expectedUid = getCurrentProcessUid();
     if (expectedUid !== undefined && atPath.uid !== expectedUid) return;
     fs.unlinkSync(filePath);

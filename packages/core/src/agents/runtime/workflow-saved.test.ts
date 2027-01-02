@@ -144,6 +144,34 @@ describe('workflow-saved', () => {
       expect(resolved.scriptPath).toContain('foo.js');
     });
 
+    it('resolves when path lstat reports dev 0 (Windows shape)', async () => {
+      // Windows path-based lstat reports dev 0 while the opened handle
+      // reports the volume serial (#21828); the identity re-check must use
+      // the shared dev-0-tolerant predicate.
+      await writeWorkflow(projectWorkflows(), 'foo', `return 'project-foo';`);
+      const file = path.join(projectWorkflows(), 'foo.js');
+      const original = fs.lstat.bind(fs);
+      const lstat = vi.spyOn(fs, 'lstat').mockImplementation((async (
+        target: Parameters<typeof fs.lstat>[0],
+        ...args: unknown[]
+      ) => {
+        const stats = await original(target, ...(args as [{ bigint: true }]));
+        if (String(target) === file) {
+          return Object.assign(
+            Object.create(Object.getPrototypeOf(stats)),
+            stats,
+            { dev: 0 },
+          );
+        }
+        return stats;
+      }) as typeof fs.lstat);
+      try {
+        expect((await resolveRef('foo')).script).toBe(`return 'project-foo';`);
+      } finally {
+        lstat.mockRestore();
+      }
+    });
+
     it('resolves a user-scope workflow when project lacks it', async () => {
       const userDir = Storage.getUserWorkflowsDir();
       await writeWorkflow(userDir, 'bar', `return 'user-bar';`);

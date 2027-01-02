@@ -399,6 +399,28 @@ describe('local native journal snapshots', () => {
     }
   });
 
+  it('reads when path lstat reports dev 0 (Windows shape)', async () => {
+    // Windows path-based lstat reports dev 0 while fstat on the descriptor
+    // reports the volume serial (#21828); the changed-while-reading identity
+    // check must use the shared dev-0-tolerant predicate.
+    const f = await fixture();
+    await f.first.authority.close();
+    const original = await fs.readFile(f.transcriptPath);
+    const realLstatSync = fsSync.lstatSync.bind(fsSync);
+    vi.spyOn(fsSync, 'lstatSync').mockImplementation(((target, opts) => {
+      const stats = realLstatSync(target, opts);
+      if (String(target) === f.transcriptPath) {
+        return Object.assign(
+          Object.create(Object.getPrototypeOf(stats)),
+          stats,
+          { dev: 0 },
+        );
+      }
+      return stats;
+    }) as typeof fsSync.lstatSync);
+    expect(readLocalJournalBytes(f.transcriptPath)).toEqual(original);
+  });
+
   it('refuses a bounded read whose file shrinks but stays above the bound within one timestamp tick', async () => {
     const f = await fixture();
     await f.first.authority.close();

@@ -37,6 +37,7 @@ import * as path from 'node:path';
 import type { Config } from '../../config/config.js';
 import { Storage } from '../../config/storage.js';
 import { isSubpath } from '../../utils/paths.js';
+import { isSameFileIdentity } from '../../utils/file-identity.js';
 import { openNoFollow } from '../../utils/no-follow-open.js';
 import { getTrustedWorkflowAncestors } from './workflow-ancestors.js';
 import { atomicWriteFile } from '../../utils/atomicFileWrite.js';
@@ -605,8 +606,7 @@ async function readWorkflowFile(
     const currentReal = await fs.realpath(file);
     if (
       !opened.isFile() ||
-      (!stat.isSymbolicLink() &&
-        (opened.ino !== stat.ino || opened.dev !== stat.dev)) ||
+      (!stat.isSymbolicLink() && !isSameFileIdentity(stat, opened)) ||
       currentReal !== real ||
       (root && (await checkRoot(root)).real !== rootReal)
     ) {
