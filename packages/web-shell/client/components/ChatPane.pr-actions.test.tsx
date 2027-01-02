@@ -151,7 +151,10 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 
 vi.mock('../session-catalog/session-catalog-hooks', () => ({
   useSessionCatalogController: () => catalogController,
-  useDaemonActivePromptBridge: () => false,
+  useDaemonSessionActivityBridge: () => ({
+    hasActivePrompt: false,
+    activeWorkState: 'idle',
+  }),
 }));
 
 vi.mock('../hooks/useQueuedPrompts', () => ({
