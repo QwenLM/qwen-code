@@ -25,10 +25,13 @@ export class ProcessTransport implements Transport {
   private options: TransportOptions;
   private ready = false;
   private _exitError: Error | null = null;
+  private recoverableStdinError: Error | null = null;
+  private closedDuringStdinGrace = false;
   private closed = false;
   private inputClosed = false;
   private abortController: AbortController;
   private abortHandler: (() => void) | null = null;
+  private stdinExitTimer: ReturnType<typeof setTimeout> | null = null;
   private killEscalationTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly sentSignals = new Set<NodeJS.Signals>();
 
@@ -216,7 +219,15 @@ export class ProcessTransport implements Transport {
     this.requestChildProcessExit();
   }
 
+  private clearStdinExitTimer(): void {
+    if (this.stdinExitTimer !== null) {
+      clearTimeout(this.stdinExitTimer);
+      this.stdinExitTimer = null;
+    }
+  }
+
   private requestChildProcessExit(): void {
+    this.clearStdinExitTimer();
     if (!this.childProcess || this.childProcess.exitCode !== null) {
       return;
     }
@@ -278,18 +289,53 @@ export class ProcessTransport implements Transport {
   private setupEventHandlers(): void {
     if (!this.childProcess) return;
 
+    this.childStdin?.on('error', (error: Error) => {
+      this.inputClosed = true;
+      // Writable errors are emitted asynchronously, outside write()'s catch.
+      if (this.closed) return;
+      this.ready = false;
+      if (this.childProcess?.exitCode === 0) {
+        logger.debug(
+          `Discarding stdin error after successful child exit: CLI stdin error: ${error.message}`,
+        );
+        return;
+      }
+      if (!this._exitError) {
+        this.recoverableStdinError = new Error(
+          `CLI stdin error: ${error.message}`,
+          { cause: error },
+        );
+        this._exitError = this.recoverableStdinError;
+      }
+      // A child may close stdin while flushing its final output. Give it a
+      // second to exit normally, without extending the deadline on more errors.
+      if (this.stdinExitTimer === null) {
+        this.stdinExitTimer = setTimeout(() => {
+          this.stdinExitTimer = null;
+          if (this.childProcess?.signalCode === null) {
+            this.requestChildProcessExit();
+          }
+        }, 1000);
+        this.stdinExitTimer.unref?.();
+      }
+    });
+
     this.childProcess.on('error', (error) => {
       this.unregisterForProcessExit();
       this.ready = false;
       if (this.abortController.signal.aborted) {
         this._exitError = new AbortError('CLI process aborted by user');
       } else {
-        this._exitError = new Error(`CLI process error: ${error.message}`);
-        logger.error(this._exitError.message);
+        const processError = new Error(`CLI process error: ${error.message}`);
+        this._exitError ??= processError;
+        logger.error(processError.message);
       }
+      // A separate process failure must survive even a later clean close.
+      this.finalizeStdinError(null, null);
     });
 
     this.childProcess.on('close', (code, signal) => {
+      this.clearStdinExitTimer();
       this.clearKillEscalationTimer();
       this.unregisterForProcessExit();
       this.ready = false;
@@ -298,20 +344,62 @@ export class ProcessTransport implements Transport {
       } else {
         const error = this.getProcessExitError(code, signal);
         if (error) {
-          this._exitError = error;
+          this._exitError ??= error;
           logger.error(error.message);
         }
       }
+      this.finalizeStdinError(code, signal);
     });
   }
 
-  private getProcessExitError(
+  private finalizeStdinError(
     code: number | null,
     signal: NodeJS.Signals | null,
-  ): Error | undefined {
+  ): void {
+    const stdinError = this.recoverableStdinError;
+    this.recoverableStdinError = null;
+    if (stdinError === null || this._exitError !== stdinError) return;
+
+    if (this.abortController.signal.aborted) {
+      this._exitError = new AbortError('CLI process aborted by user');
+      return;
+    }
+
+    if (
+      this.closedDuringStdinGrace &&
+      (code !== null || signal !== null) &&
+      this.isRequestedShutdown(code, signal)
+    ) {
+      this._exitError = null;
+      return;
+    }
+
+    if (code === 0 && signal === null) {
+      // A successful child may close its pipe before buffered input drains.
+      this._exitError = null;
+      logger.debug(
+        `Discarding stdin error after successful child exit: ${stdinError.message}`,
+      );
+    } else {
+      // Keep the original write failure as the cause and report the exit
+      // status even when the pipe error arrived before the close event.
+      const exit = this.getProcessExitError(code, signal);
+      if (exit) {
+        this._exitError = new Error(`${exit.message}: ${stdinError.message}`, {
+          cause: stdinError.cause,
+        });
+      }
+      logger.error(stdinError.message);
+    }
+  }
+
+  private isRequestedShutdown(
+    code: number | null,
+    signal: NodeJS.Signals | null,
+  ): boolean {
     // The CLI can handle SIGTERM by exiting with a cancellation code, and
     // Windows TerminateProcess reports code 1 instead of a signal.
-    const requestedShutdown =
+    return (
       this.closed &&
       (signal
         ? this.sentSignals.has(signal)
@@ -319,8 +407,15 @@ export class ProcessTransport implements Transport {
           (process.platform === 'win32' &&
             code === 1 &&
             (this.sentSignals.has('SIGTERM') ||
-              this.sentSignals.has('SIGKILL'))));
-    if (requestedShutdown) return undefined;
+              this.sentSignals.has('SIGKILL'))))
+    );
+  }
+
+  private getProcessExitError(
+    code: number | null,
+    signal: NodeJS.Signals | null,
+  ): Error | undefined {
+    if (this.isRequestedShutdown(code, signal)) return undefined;
 
     if (code !== 0 && code !== null) {
       return new Error(`CLI process exited with code ${code}`);
@@ -470,10 +565,15 @@ export class ProcessTransport implements Transport {
     if (!this.closed && this.childProcess) {
       const { exitCode, signalCode } = this.childProcess;
       if (exitCode !== null || signalCode !== null) {
+        this.finalizeStdinError(exitCode, signalCode);
         this._exitError ??= this.abortController.signal.aborted
           ? new AbortError('Operation aborted')
           : (this.getProcessExitError(exitCode, signalCode) ?? null);
       }
+    }
+    // A later close must not claim a termination initiated by the pipe timeout.
+    if (!this.closed) {
+      this.closedDuringStdinGrace = this.stdinExitTimer !== null;
     }
     this.closed = true;
 
@@ -510,6 +610,10 @@ export class ProcessTransport implements Transport {
       this.childProcess.exitCode !== null ||
       this.childProcess.signalCode !== null
     ) {
+      this.finalizeStdinError(
+        this.childProcess.exitCode,
+        this.childProcess.signalCode,
+      );
       const error =
         this._exitError ??
         (this.abortController.signal.aborted
