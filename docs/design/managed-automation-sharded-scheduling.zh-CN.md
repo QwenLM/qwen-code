@@ -23,9 +23,15 @@ V30 给 `ma_schedule` 和 `ma_schedule_occurrence` 增加 `shard_id`。`asch_` �
 
 副本的成员视图可能短暂不一致。新加入或刚恢复的扫描器在首次扫描成功并写入心跳前，可能与其他副本重复扫描。若每轮查询都失败，即使扫描器持续运行，最后一次心跳也会过期，健康副本随后接管。正常的队列背压不影响成员资格。属主过期时也可能仍有回调排队。正确性仍依靠规则租约、Fence、定义版本、Occurrence 唯一键和 Harness 操作幂等性。成员租约及尚未释放的规则租约过期后，存活节点在后续扫描中重试遗留任务。停用或退休规则不隐藏未解决的 Occurrence。读取成员失败时终止本轮扫描。
 
-迁移前先停止旧版写入进程。V30 不标记为兼容迁移。根据账本规模为回填和建索引预留维护窗口。违反排空（drain）契约的后果不只是准入不均：V30 前的旧写入进程插入记录时省略 `shard_id`，MySQL 会填入 `DEFAULT 0`。该旧进程新建的规则会连同其 Occurrence 一起落在分片 0（造成分片 0 准入倾斜）；更严重的是，它为存量非 0 分片规则写入的 `firing` Occurrence 会落为 `o.shard_id = 0`，而所属规则是 `s.shard_id <> 0`。由于 `findFiringSchedules` 在半连接两侧同时过滤 `o.shard_id` 和 `s.shard_id`，且后续没有任何代码路径会回写 `ma_schedule_occurrence.shard_id`，快照中只持有这两个分片之一的副本在恢复查询中无法同时匹配两侧。当多副本快照把分片 0 与 `s.shard_id` 分到不同副本时，快照内所有扫描器的 `findFiringSchedules` 恢复都会漏掉该条 `firing` Occurrence；如果没有任何其他路径选中该规则（例如已停用或已退休的规则，且该错配行是其唯一待重试记录），它就可能持续滞留。但它并非被永久隔离：若该规则通过到期/冷启动发现，或通过另一条分片对齐的待重试 Occurrence 被选中，扫描器按规则读取待投递记录的查询（`findFiring`）不按分片过滤，仍会重试该错配行；否则由于没有自动回写路径，它会一直滞留，直到关闭分片、扫描器退回单活跃无过滤发现、成员变化使同一副本同时持有分片 0 与 `s.shard_id`，或由运维显式修复。迁移后统一开启所有扫描器的分片。停用分片时在所有新版副本关闭配置，不降级数据库。同时开启自动化和分片时，启动校验要求 `lease` 大于 `scan-delay`。租约应覆盖多个扫描周期，给查询留出时间，避免不必要的成员波动。
+迁移前先停止旧版写入进程。V30 不标记为兼容迁移。根据账本规模为回填和建索引预留维护窗口。迁移后统一开启所有扫描器的分片。停用分片时，在所有新版副本上关闭配置并保留升级后的数据库。同时开启自动化和分片时，启动校验要求 `lease` 大于 `scan-delay`。租约应覆盖多个扫描周期，给查询留出时间，避免不必要的成员波动。
 
-若运维在开启分片前遗漏了排空步骤，应先确认所有 V30 前的旧写入进程已完全停止，再执行一次性 MySQL 修复 `UPDATE`，将 Occurrence 的 `shard_id` 对齐到所属规则。若需最小化扫描范围、立即解除滞留 `firing` 记录：
+V30 前的旧写入进程会省略 `shard_id`，MySQL 会填入 `DEFAULT 0`。这样，新建的规则及其 Occurrence 都集中在分片 0。对于已有的非 0 分片规则，旧进程写入的 `o.shard_id = 0` 与规则的 `s.shard_id <> 0` 不一致，后续写入也不会自动纠正错配。
+
+当这两个分片分属不同副本时，单靠这条错配记录无法让 `findFiringSchedules` 选中该规则。半连接两侧的分片必须都在同一副本持有的集合内。对于已停用或已退休的规则，如果这是唯一可重试的记录，它可能一直滞留，直到运维修复错配、同一副本持有两个分片，或恢复查询不再过滤分片（关闭分片或仅有一个活跃副本）。
+
+同一规则下另一条分片正确且可重试的记录仍能触发恢复。对于处于活跃状态、已启用且未被阻塞的规则，到期或冷启动扫描也可能选中它。扫描器取得规则租约后，`findFiring` 会按租户和规则读取所有可重试记录，不按分片过滤。此时扫描器也可以重试错配的记录。
+
+若遗漏了排空步骤，先确认所有 V30 前的旧写入进程已完全停止。以下一次性 MySQL `UPDATE` 将受影响的 `firing` 记录对齐到规则所属分片。恢复查询仍会检查规则租约和 `next_retry_at`。
 
 ```sql
 UPDATE ma_schedule_occurrence o
@@ -57,7 +63,8 @@ WHERE o.shard_id <> s.shard_id;
 - 相同快照下验证分配结果确定、无遗漏和重叠，包括超过 256 个节点的情况。不同快照下允许重叠，但要求存活扫描器间完整覆盖。测试关闭分片和单节点行为、分区的到期与冷启动候选、局部压力、恢复、游标回绕及成员变动时越过被拒页继续处理。
 - 让一个扫描器在成员租约过期前后持续查询积压失败。验证另一节点只触发一次，故障节点恢复后重新加入。
 - 在同一个数据库上运行两个扫描器，阻塞一次投递，让属主过期，再执行迟到回调。要求仅一次逻辑投递，且无遗留 firing 决策。使用模拟 Harness 的数据库测试与真实 Hosted 进程测试分开记录。
-- 在 MySQL 8.4 上验证：以分片 0 与规则所属非 0 分片分属不同副本时的错配 `firing` Occurrence（`o.shard_id = 0`）作为唯一待重试记录，且规则不符合到期或冷启动发现条件时，`findFiringSchedules` 在全部四个分片属主下均返回 0 行，而无过滤恢复返回 1 行且同时持有分片 0 与该规则分片的副本可见 1 行；同时验证通过到期/冷启动发现或另一条分片对齐的待重试 Occurrence 选中该规则时，扫描器按规则读取待投递记录的查询会重试该错配行，以及执行定向 `firing` 修复 `UPDATE` 后该规则属主立即在 `findFiringSchedules` 中看到它。
+- 在 MySQL 8.4 上，选用一条没有租约且已停用的规则，唯一可重试的 `firing` 记录满足 `o.shard_id = 0`。让分片 0 和规则所属非 0 分片分属不同副本，验证四个属主的 `findFiringSchedules` 合计返回 0 条规则，无过滤时返回 1 条。同时持有两个分片的属主应看到 1 条。在原来的分片分配下执行定向 `UPDATE`，规则属主应在下次查询时看到该规则。
+- 修复前保持分片分属不同副本，分别验证三种选中规则的方式。启用规则并设置已到期的提示时间，启用规则并将提示时间置空，或保持停用并新增一条分片对齐的可重试记录。每种情况下都应验证扫描器取得租约后 `findFiring` 包含错配行，且扫描器尝试投递该行。
 - 真实租户倾斜和节点变动下，分片能减少多少读取仍需测量。不能从功能测试推断多机吞吐。
 
 ## 5. 本地查询实测
@@ -83,23 +90,23 @@ WHERE o.shard_id <> s.shard_id;
 | 2A：50k 全冷，`gmt_modified` 均匀分布                                               |             9.01 ms / `12.45 ms` |                     1.59 ms / `2.52 ms`（`125.86 ms`） |                      3.68 ms / `7.64 ms`（`123.28 ms`） | `idx_ma_schedule_scan_init` 有序早停（42 / 396 行）                                                       |
 | 2B：100k 全冷，`gmt_modified` 均匀分布                                              |              4.66 ms / `9.06 ms` |                     1.46 ms / `2.66 ms`（`245.23 ms`） |                      2.71 ms / `6.16 ms`（`266.36 ms`） | `idx_ma_schedule_scan_init` 有序早停（42 / 396 行）                                                       |
 | 2C：100k 混合（50k 冷 + 50k 未来），`gmt_modified` 均匀分布                         |              3.74 ms / `8.05 ms` |                     1.23 ms / `2.92 ms`（`171.52 ms`） |                      3.23 ms / `5.12 ms`（`154.21 ms`） | `idx_ma_schedule_scan_init` 有序早停（36 / 374 行）                                                       |
-| 2D：100k 全冷，最坏倾斜（`node-a` 25,001 条本属主行最新，排在 74,999 条他片行之后） |            4.67 ms / `574.58 ms` |                   1.09 ms / `673.36 ms`（`260.36 ms`） |                    2.37 ms / `544.73 ms`（`288.47 ms`） | `idx_ma_schedule_scan_init` 跳过扫描（先过 74,999 条他片行，再读 10 / 100 条匹配，共 75,009 / 75,099 行） |
+| 2D：100k 全冷，最坏倾斜（`node-a` 25,001 条本属主行最新，排在 74,999 条他片行之后） |            4.67 ms / `574.58 ms` |                   1.09 ms / `673.36 ms`（`260.36 ms`） |                    2.37 ms / `544.73 ms`（`288.47 ms`） | `idx_ma_schedule_scan_init` 顺序扫描（先过 74,999 条他片行，再读 10 / 100 条匹配，共 75,009 / 75,099 行） |
 | 2E：100k 混合（100 到期 + 1k 冷 + 98.9k 未来），均匀分布                            |             5.86 ms / `11.02 ms` |                       1.21 ms / `6.24 ms`（`6.18 ms`） |                        2.83 ms / `6.97 ms`（`6.25 ms`） | `idx_ma_schedule_scan_shard` + Top-N 排序（均为 248 行）                                                  |
 
 核心发现与结论：
 
 - **均匀大冷集（2A–2C）：** MySQL 8.4 自动选择 V28 `idx_ma_schedule_scan_init`，按 `gmt_modified, schedule_id, tenant_id` 顺序扫描、回表过滤 `shard_id`，凑足 10 条或 100 条即早停（`LIMIT 10` 仅读 36–42 行、`node-a` 服务端耗时 `0.33–0.45 ms`；`LIMIT 100` 仅读 374–396 行、服务端耗时 `3.6–4.1 ms`）。相反，强走 V30 `idx_ma_schedule_scan_shard` 必须扫完所属全部 12,500–25,001 条冷规则并做 Top-N filesort，延迟暴涨 16–92 倍（`123–266 ms`）。
 - **小冷集（2E，日常新建/改 cron 场景）：** 当冷规则仅 1,000 条时，优化器自动切到 `idx_ma_schedule_scan_shard`（`EXPLAIN` 证实 248 条本属主行在服务端约 `2.3 ms` 完成排序，JDBC 中位 `6.24–6.97 ms`）。
-- **最坏倾斜尾场景（2D）：** 当存在数万条冷规则且所有最旧的 `gmt_modified` 都落在其他副本分片时，`idx_ma_schedule_scan_init` 仍被优化器选中；它先经过 74,999 条他片行才到达本属主的行，两个上限共分别检查 75,009 / 75,099 行（JDBC 中位 `545–673 ms`；即便强走 `idx_ma_schedule_scan_shard` 扫 25,001 行并 Top-N 排序也需 `260–288 ms`）。在线运行中，其他副本会并发初始化这些最旧的冷规则并将其移出 `next_fire_at IS NULL`，因此持续 2D 退化需要同时出现大规模 hint 重置和长期的对端落后。
+- 在**最坏倾斜场景**（2D）下，MySQL 使用 `idx_ma_schedule_scan_init`，先读过其他分片上修改时间更早的 74,999 行，才找到首条匹配记录。`LIMIT 10` 和 `LIMIT 100` 分别检查了 75,009 行和 75,099 行（JDBC 耗时中位数 `545–673 ms`）。强制使用 `idx_ma_schedule_scan_shard` 需要读取本属主的 25,001 行并做 Top-N 排序（`260–288 ms`）。其他副本完成初始化后，相应记录会移出 `next_fire_at IS NULL` 范围。本次单机测试未测量多个扫描器并发运行时这种倾斜会持续多久。
 - **决策：** 保持现有冷启动分支 SQL 不变，不新增迁移索引，也不添加索引提示（提示走 `idx_ma_schedule_scan_shard` 会严重劣化均匀大冷集）。在一次性诊断中，为 2D 场景新增 `(state, is_enabled, shard_id, next_fire_at, gmt_modified, schedule_id, tenant_id)` 索引后，MySQL 8.4 优化器仍未选择该索引（继续走 `idx_ma_schedule_scan_init`，`node-a` 约 `569–596 ms`），说明仅加该索引而不解决计划选择无法消除倾斜退化。仅当线上未来确实出现大规模 hint 重置且伴随严重分片级 `gmt_modified` 倾斜的持续性能需求时，再由独立变更评估显式按分片冷扫描策略或优化器感知的迁移方案，并权衡其对规则更新的写入、存储及均匀负载成本。
 
 ### 5.3 T4.1 `deliveryBacklog` 无迁移优化 A/B 实测评估
 
-同机 MySQL 8.4.6、`READ-COMMITTED`、JDK 21、`DruidDataSource` 连接池，每组数据集前执行 `ANALYZE TABLE ma_schedule_occurrence`，四个逻辑属主（`node-a` 持有 64 个分片）。所有语义等价候选方案均在全部六组工作负载及空表情形下、于 `capacity=104` 与 `capacity=2` 时逐字段校验与现状 `DeliveryBacklog`（`pending`、`oldestCreatedAt`、`readyPressure`、`byTenant`）完全一致，每方案 1 次预热 + 7 次 JDBC 端到端调用取中位数，并在 V0/V1c/V0-big/V3 上追加反序复测以排除缓存顺序偏差：
+同机 MySQL 8.4.6、`READ-COMMITTED`、JDK 21、`DruidDataSource` 连接池，每组数据集前执行 `ANALYZE TABLE ma_schedule_occurrence`，四个逻辑属主（`node-a` 持有 64 个分片）。所有语义等价候选方案均在全部六组工作负载及空表情形下、于 `capacity=104` 与 `capacity=2` 时逐字段校验与现状 `DeliveryBacklog`（`pending`、`oldestCreatedAt`、`readyPressure`、`byTenant`）完全一致，每方案 1 次预热 + 7 次 JDBC 端到端调用取中位数，并在 V0/V1c/V0-big/V3 上追加反序复测以检查执行顺序的影响。
 
-- **V0（现状）：** 基于 `idx_ma_occurrence_shard_backlog` 的 `GROUP BY tenant_id`（`Covering index range scan` + MySQL `Aggregate using temporary table`）。
-- **V1 / V1c：** `GROUP BY shard_id, tenant_id`（沿 `idx_ma_occurrence_shard_backlog` 做流式 `Group aggregate` 消除 MySQL 临时表）+ Java 端按租户归并计数与封顶 ready 压力（`V1` 用两个 `HashMap<String, Long>`，`V1c` 用单个 `HashMap<String, long[]>`）。
-- **V0-big（MySQL 专有诊断对照）：** `SELECT SQL_BIG_RESULT ... GROUP BY tenant_id`（强制 filesort + 流式聚合替代 TempTable；不兼容 H2）。
+- **V0** 是当前使用的 `GROUP BY tenant_id` 查询。在 3A 的 `node-a` 上，MySQL 对 `idx_ma_occurrence_shard_backlog` 做覆盖索引范围扫描，并用临时表聚合（`Aggregate using temporary table`）。
+- **V1 / V1c** 使用 `GROUP BY shard_id, tenant_id`。在 3A 中，MySQL 沿 `idx_ma_occurrence_shard_backlog` 流式分组，无需临时表。Java 端先跨分片合并计数，再对每个租户贡献的 `readyPressure` 设置上限。V1 使用两个 `HashMap<String, Long>`，V1c 使用一个 `HashMap<String, long[]>`。
+- **V0-big** 使用 MySQL 的 `SELECT SQL_BIG_RESULT ... GROUP BY tenant_id` 测试 filesort 和流式聚合。此诊断仅针对 MySQL。
 - **V2：** 派生表两阶段分组（内层 `GROUP BY shard_id, tenant_id` 物化，外层再 `GROUP BY tenant_id`）。
 - **V3：** 无 SQL 分组，覆盖索引直扫 `SELECT tenant_id, gmt_create, next_retry_at` 并在 Java 端全量聚合。
 - **V5：** 将连续 `shard_id` 合并为 `BETWEEN`/`=` 谓词并配合 `GROUP BY shard_id, tenant_id`。
@@ -116,15 +123,15 @@ WHERE o.shard_id <> s.shard_id;
 
 根因与 A/B 分析：
 
-- **为何不改结构或契约很难击败临时表：** 因为 `shard_id` 按 `schedule_id` 派生而非按 `tenant_id` 派生（有意将单个大租户打散到全部副本），同一租户的规则分散在多个分片中。在 3A（每租户 10 条）下，`node-a` 虽只扫 25% 的行（25,015 / 100,000），却覆盖了 95.7% 的租户（9,571 / 10,000，理论期望 `1 - 0.75^10 = 94.37%`）。3A 的 `EXPLAIN ANALYZE`（覆盖范围扫描 `15.4 ms`、过滤后 `19.3 ms`、经 TempTable 聚合及扫描共 `42.1–43.4 ms`）、`V4-diag`（仅返 1 行仍需 `53.39 ms`）以及 3C（仅返 100 行仍需 `44.03–51.82 ms`）共同证实，瓶颈主要在于 MySQL 服务端的索引扫描与临时表聚合，而非传输分组结果行。
-- **为何 `V1`/`V1c`（`GROUP BY shard_id, tenant_id`）在 10k 租户主热点上未胜出：** 虽然 `EXPLAIN ANALYZE` 证实 V1 彻底消除了临时表并转为流式 `Group aggregate`（3A 服务端聚合 `28.2 ms`），但在 3A 与 3B 中 `(shard_id, tenant_id)` 几乎零压缩（3A 输出 25,015 行而非 9,571 行；3B 输出 25,012 行而非 1,000 行，JDBC 行数膨胀 2.6–25 倍）。在单机回环上，3A 的 V1/V1c 与 V0 大致持平（`56.1–60.6 ms` 对比 `54.7–58.5 ms`）却传输 2.6 倍行数，跨真实网络会成为性能回退风险；它仅在低租户数（3C/3D）或强倾斜（3E，其可见租户数 4,787 高于 3B 的 1,000，但单个热点租户占了一半行数）场景有收益；这三种场景下分组输出均从约 25k 原始行压缩到 6,400 / 64 / 12,571 组。
-- **为何否决 `V3`（覆盖索引无分组直扫）：** 在单机回环上，V3 在某些运行中反而更快（如 3A `38.1–40.1 ms` 对比 V0 `54.7–58.5 ms`，3D `35.5–36.6 ms` 对比 `54.9–61.2 ms`，3E `41.8–44.7 ms` 对比 `65.1–78.6 ms`），因为它跳过了服务端聚合；但仍被否决，因为 SQL 侧完全不压缩，把每一条原始 `firing` 行都拉回 JVM（3A 传输 25,015 行而非 9,571 行；3D 传输 25,004 行而非 1 行；3C 传输 24,994 行而非 100 行）。在真实跨网络场景下，这些原始行传输与 JVM 侧聚合随积压规模线性增长，形成无界的网络与内存风险。
-- **为何否决 `V2`、`V0-big` 与 `V5`：** V2 在内层无法压缩时触发两次物化，使 3A 退化到 `84.77 ms`、3B 退化到 `72.33 ms`（仅在低基数 3C/3D 占优）；`V0-big` 是 MySQL 专有语法且在 3A 正反序为 `55.89–85.63 ms`（对比 V0 `54.65–58.51 ms`），没有稳定收益；合并区间（`V5`）在多数场景退化（3A/3B/3E `75.50–81.39 ms`，3C `74.10 ms`，轻载 3F `3.59 ms`），因为 MySQL range optimizer 原生即可从 `IN (...)` 生成有序范围数组。
+- **3A 中的租户覆盖率仍然很高**，因为每条规则独立确定分片。每个租户有 10 条规则，`node-a` 扫描了 100,000 行中的 25,015 行，覆盖 10,000 个租户中的 9,571 个（95.7%）。假设分片分配独立且均匀，预期覆盖率为 `1 - 0.75^10 = 94.37%`。在 3A 中，`EXPLAIN ANALYZE` 显示覆盖索引范围扫描耗时 `15.4 ms`，过滤后累计 `19.3 ms`，聚合并扫描临时表后累计 `42.1–43.4 ms`。`V4-diag` 仅返回 1 行仍耗时 `53.39 ms`。在本机回环测试中，时间主要花在服务端。
+- **V1 和 V1c** 减少了服务端工作量，但增加了 JDBC 返回行数。3A 中 V1 的流式聚合耗时 `28.2 ms`，按 `(shard_id, tenant_id)` 分组返回 25,015 行，是 V0 返回的 9,571 行的 2.6 倍。两种方案在本机回环上的耗时接近（`56.1–60.6 ms` 对比 `54.7–58.5 ms`）。3B 中行数比达到 25 倍（25,012 行对比 1,000 行）。本次未测量跨网络延迟。V1 和 V1c 在租户较少的 3C/3D 和强倾斜的 3E 中均快于 V0，分别将约 25k 条原始记录聚合为 6,400 / 64 / 12,571 组。3E 中 `node-a` 可见的租户有 4,787 个，多于 3B 的 1,000 个，但一个热点租户就占了总负载的一半。
+- **V3** 跳过了服务端聚合，在本机回环上可能更快（3A 为 `38.1–40.1 ms`，V0 为 `54.7–58.5 ms`。3D 为 `35.5–36.6 ms`，V0 为 `54.9–61.2 ms`。3E 为 `41.8–44.7 ms`，V0 为 `65.1–78.6 ms`）。JVM 收到了所有匹配的 `firing` 行，3A、3C 和 3D 分别返回 25,015、24,994 和 25,004 行，V0 分别返回 9,571、100 和 1 行。即使只有一个租户，V3 的传输量也随原始积压行数增长。
+- **V2** 在 3C、3D 和强倾斜的 3E 中均快于 V0 的两次测试（3E 中 V2 为 `58.30 ms`，V0 为 `65.07–78.61 ms`）。在 3A 和 3B 中，内层分组数与输入行数相同，V2 分别耗时 `84.77 ms` 和 `72.33 ms`。MySQL 专用的 **V0-big** 在 3A 中表现不稳定（`55.89–85.63 ms`，V0 为 `54.65–58.51 ms`）。合并区间的 **V5** 在 3A/3B/3E（`75.50–81.39 ms`）、3C（`74.10 ms`）和 3F（`3.59 ms`）中均慢于 V0。
 
 决策与后续架构建议：
 
-- **当前决策（T4.1）：** **保持 `AutomationScheduleQueries.deliveryBacklog` 生产代码不变。** 没有任何零迁移 SQL 改写能在保证 H2/MySQL 语义 100% 一致与有界结果集传输的前提下，在真实 MySQL 8.4 上稳定提速。日常轻载（3F：1,000 条 firing）下现有查询仅需 `2.1–2.5 ms`；即便在 100k 极端积压下，`node-a` 每轮 `55–59 ms`（全量 256 分片 `76 ms`）仍远小于默认 10 秒的 `scan-delay`，也低于 T4 基线 `190.56 ms` 的恢复查询。
+- **T4.1 保持 `AutomationScheduleQueries.deliveryBacklog` 不变**。在这些 MySQL 8.4 负载下，实测候选方案中没有一种能在每个租户最多返回一行并保留全部四个结果字段的同时稳定降低延迟。`node-a` 上 V0 在轻载（3F）下耗时 `2.1–2.5 ms`，在 100k 行、10k 租户的基准（3A）下耗时 `55–59 ms`。两者均低于 T4 恢复扫描的 `190.56 ms`，也远小于默认 10 秒的 `scan-delay`。
 - **后续架构演进方向（仅当线上长期存在数万级 `firing` 积压并证实 `deliveryBacklog` 成为真实瓶颈时考虑）：**
-  1. **物化分片/租户积压计数表（需新 Flyway 迁移）：** 在 Occurrence 准入与结算事务内原子维护按 `(shard_id, tenant_id)` 的挂起计数，使积压读取复杂度随活跃租户数而非原始 `firing` 行数增长。权衡：会给高频热点租户引入额外写放大与同行锁竞争，且依赖动态时钟 `next_retry_at <= now` 的 `readyPressure` 无法仅靠静态计数器精确表达，仍需配合重试分桶或回退读取。
-  2. **准入压力判定与可观测指标解耦（契约演进）：** 当所持分片的 `readyPressure` 已达到 `2 * capacity` 时，`AutomationScanner` 本身不会调用 `findArmed()`。后续如允许更改 `DeliveryBacklog` 契约，可将有界饱和判定（例如基于 `idx_ma_occurrence_shard_ready` 的有界探测）与低频全量 `pending`/`oldestCreatedAt` 指标采集解耦，但这会改变扫描器可观测语义，需独立设计评审。
-  3. **明确不推荐的方向：** 将索引列序重排为 `(outcome, tenant_id, shard_id, ...)` 虽能消除临时表，但会丧失分片前缀裁剪，64 分片查询仍须扫描所有租户的 `outcome = 'firing'` 索引项再按分片过滤（3A 中的约 76 ms 是无分片过滤的 V0 `ALL` 参考值，并非重排索引加 64 分片过滤后的实测延迟）；将分片键从 `schedule_id` 改为 `tenant_id` 会把单热点大租户（如 3D）全部压到单一副本，违背 T4 分散单租户热点的目标。
+  1. **物化分片/租户积压计数表（需新 Flyway 迁移）：** 在 Occurrence 准入与结算事务内原子维护按 `(shard_id, tenant_id)` 的挂起计数，使积压读取复杂度随活跃的分片与租户组合数增长。权衡：会给高频热点租户引入额外写放大与同行锁竞争，且依赖动态时钟 `next_retry_at <= now` 的 `readyPressure` 无法仅靠静态计数器精确表达，仍需配合重试分桶或回退读取。
+  2. **将准入判定与可观测指标解耦**会改变扫描器契约。当 `readyPressure` 达到 `2 * capacity` 时，`AutomationScanner` 跳过 `findArmed()`。每个租户最多贡献 `capacity`，仅统计前 `2 * capacity` 条可重试记录可能因单个热点租户而误判饱和。在 `idx_ma_occurrence_shard_ready` 上做有界探测时，需要保留这个上限，在无法判定时回退到精确统计。降低 `pending` 和 `oldestCreatedAt` 的采样频率会影响 `DeliveryBacklog` 指标的时效性。
+  3. **租户优先的索引** `(outcome, tenant_id, shard_id, ...)` 有利于有序分组，但会失去分片前缀裁剪能力。3A 中的 `76 ms` 是现有表结构下无分片过滤的 V0 `ALL` 实测值。本次未测试重排索引后的 64 分片查询。按 `tenant_id` 分片会把单个热点租户（3D）集中到一个副本，违背 T4 分散负载的目标。
