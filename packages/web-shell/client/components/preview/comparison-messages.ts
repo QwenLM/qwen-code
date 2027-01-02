@@ -1,0 +1,103 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+export const comparisonMessages = {
+  en: {
+    before: 'Before',
+    after: 'After',
+    setBefore: 'Set as before',
+    setAfter: 'Set as after',
+    replaceBefore: 'Replace before',
+    replaceAfter: 'Replace after',
+    clear: 'Clear',
+    slider: 'Comparison slider',
+    position: 'Comparison divider position',
+    current: 'Compare current result',
+    reselect:
+      'The viewport, zoom level, or frame size changed. Select the region again.',
+    mismatch:
+      'Different dimensions. Only side-by-side comparison is available.',
+    scope: 'Comparison images stay in this preview only.',
+  },
+  'zh-CN': {
+    before: '修改前',
+    after: '修改后',
+    setBefore: '设为修改前',
+    setAfter: '设为修改后',
+    replaceBefore: '替换修改前',
+    replaceAfter: '替换修改后',
+    clear: '清除',
+    slider: '对比滑块',
+    position: '对比分隔线位置',
+    current: '对比当前效果',
+    reselect: '视口、缩放比例或帧尺寸已改变，请重新选择区域。',
+    mismatch: '尺寸不同，仅支持左右对比。',
+    scope: '对比图片仅保留在当前预览中。',
+  },
+  'zh-TW': {
+    before: '修改前',
+    after: '修改後',
+    setBefore: '設為修改前',
+    setAfter: '設為修改後',
+    replaceBefore: '替換修改前',
+    replaceAfter: '替換修改後',
+    clear: '清除',
+    slider: '對比滑桿',
+    position: '對比分隔線位置',
+    current: '對比目前效果',
+    reselect: '視窗、縮放比例或影格尺寸已變更，請重新選取區域。',
+    mismatch: '尺寸不同，僅支援左右對比。',
+    scope: '對比圖片僅保留在目前的預覽中。',
+  },
+  ja: {
+    before: '変更前',
+    after: '変更後',
+    setBefore: '変更前に設定',
+    setAfter: '変更後に設定',
+    replaceBefore: '変更前を置換',
+    replaceAfter: '変更後を置換',
+    clear: 'クリア',
+    slider: '比較スライダー',
+    position: '比較の境界線の位置',
+    current: '現在の結果と比較',
+    reselect:
+      '表示領域、ズーム倍率、またはフレームサイズが変わりました。範囲を選択し直してください。',
+    mismatch: 'サイズが異なるため、並べて比較することのみ可能です。',
+    scope: '比較画像はこのプレビュー内でのみ保持されます。',
+  },
+  ru: {
+    before: 'До',
+    after: 'После',
+    setBefore: 'Задать «До»',
+    setAfter: 'Задать «После»',
+    replaceBefore: 'Заменить «До»',
+    replaceAfter: 'Заменить «После»',
+    clear: 'Удалить',
+    slider: 'Ползунок сравнения',
+    position: 'Положение разделителя изображений',
+    current: 'Сравнить с текущим результатом',
+    reselect:
+      'Область просмотра, масштаб или размер кадра изменились. Выберите область заново.',
+    mismatch: 'Разные размеры. Доступно только сравнение рядом.',
+    scope: 'Снимки для сравнения остаются только в этом предпросмотре.',
+  },
+  ar: {
+    before: 'قبل',
+    after: 'بعد',
+    setBefore: 'تعيين كصورة قبل',
+    setAfter: 'تعيين كصورة بعد',
+    replaceBefore: 'استبدال صورة قبل',
+    replaceAfter: 'استبدال صورة بعد',
+    clear: 'مسح',
+    slider: 'شريط تمرير المقارنة',
+    position: 'موضع فاصل المقارنة',
+    current: 'المقارنة بالنتيجة الحالية',
+    reselect:
+      'تغيّرت منطقة العرض أو مستوى التكبير أو أبعاد الإطار. حدّد المنطقة من جديد.',
+    mismatch: 'الأبعاد مختلفة. المقارنة متاحة جنبًا إلى جنب فقط.',
+    scope: 'تبقى صور المقارنة في هذه المعاينة فقط.',
+  },
+};

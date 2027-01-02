@@ -2882,6 +2882,23 @@ ${v.url}`
   'webPreview.currentAddress': '現在の URL · 戻る・進むと再読み込みします。',
   'webPreview.open': '開く',
   'webPreview.refresh': 'プレビューを更新',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'previewCapture.title': 'プレビューを撮影',
+        'previewCapture.tab': 'このタブを共有して1フレーム撮影',
+        'previewCapture.file': 'スクリーンショットを選択',
+        'previewCapture.crop':
+          'ドラッグまたは X、Y、W、H（ピクセル）を入力して切り抜き、個人情報を除いてください。',
+        'previewCapture.apply': '切り抜く',
+        'previewCapture.mark':
+          'ドラッグまたは X、Y、W、H を入力して赤枠を追加。確認してローカルに保存します。送信はされません。',
+        'previewCapture.box': '赤枠を追加',
+        'previewCapture.reset': 'リセット',
+        'previewCapture.save': 'ローカルの下書きに保存',
+        'previewCapture.failed':
+          '撮影できません。画像を選択するか範囲を狭めてください。',
+      }),
   'webPreview.desktop': 'デスクトップ幅',
   'webPreview.mobile': 'モバイル幅 (390 px)',
   'webPreview.external': '外部で開く',

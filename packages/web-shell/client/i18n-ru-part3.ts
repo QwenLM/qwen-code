@@ -722,6 +722,23 @@ export const RU_PART3: Record<
   'webPreview.currentAddress': 'Текущий адрес · Переход перезагрузит страницу.',
   'webPreview.open': 'Открыть',
   'webPreview.refresh': 'Обновить превью',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'previewCapture.title': 'Снимок превью',
+        'previewCapture.tab': 'Поделиться этой вкладкой для одного кадра',
+        'previewCapture.file': 'Выбрать снимок',
+        'previewCapture.crop':
+          'Выделите область или введите X, Y, W, H в пикселях. Исключите личные данные.',
+        'previewCapture.apply': 'Обрезать',
+        'previewCapture.mark':
+          'Выделите область или введите X, Y, W, H для красной рамки. Проверьте перед локальным сохранением. Отправки не будет.',
+        'previewCapture.box': 'Добавить рамку',
+        'previewCapture.reset': 'Сбросить',
+        'previewCapture.save': 'В локальный черновик',
+        'previewCapture.failed':
+          'Не удалось сделать снимок. Выберите файл или уменьшите область.',
+      }),
   'webPreview.desktop': 'Ширина для компьютера',
   'webPreview.mobile': 'Ширина для телефона (390 px)',
   'webPreview.external': 'Открыть снаружи',

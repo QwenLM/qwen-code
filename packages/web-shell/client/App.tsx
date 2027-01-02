@@ -94,6 +94,7 @@ import {
   tabsWithPendingPreviews,
   updatePreviewTab,
 } from './components/preview/web-preview-tabs';
+import { PreviewDraftContext } from './components/preview/WebPreviewCapture';
 import { useDockedFullscreen } from './hooks/use-docked-fullscreen';
 import { isPreviewBlockingCommand } from './hooks/composer-submission';
 import { useVisualViewportInset } from './hooks/useVisualViewportInset';
@@ -29391,6 +29392,22 @@ export function App({
           lang={selectedLanguage}
           dir={languageDirection(selectedLanguage)}
         >
+          <PreviewDraftContext.Provider value={
+            workspaceContextActive && mainView === 'chat' &&
+            !showMissingSessionState
+              ? {
+                  sessionKey: composerMenuScopeKey,
+                  blocked: dialogOpen,
+                  attach(image) {
+                    const editor = editorRef.current;
+                    if (!editor) return false;
+                    editor.restoreImages([image]);
+                    revealPanelComposer();
+                    return true;
+                  },
+                }
+              : undefined
+          }>
           <GeneratedUiRuntimeProvider>
           <PromptLinkFeature
             enabled={standalone && !managedMode}
@@ -33054,6 +33071,7 @@ export function App({
           </div>
           </PromptLinkFeature>
           </GeneratedUiRuntimeProvider>
+          </PreviewDraftContext.Provider>
         </div>
           </PrConsoleOpenerContext.Provider>
         <FontScaleRootSync rootRef={appRootRef} portalRoot={portalRoot} />

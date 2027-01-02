@@ -2907,6 +2907,23 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'webPreview.address': 'Development URL',
   'webPreview.open': 'Open',
   'webPreview.refresh': 'Refresh preview',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'previewCapture.title': 'Capture preview',
+        'previewCapture.tab': 'Share this tab for one frame',
+        'previewCapture.file': 'Choose screenshot',
+        'previewCapture.crop':
+          'Drag to crop or enter X, Y, W, H in pixels. Exclude private content.',
+        'previewCapture.apply': 'Crop',
+        'previewCapture.mark':
+          'Drag to add red boxes or enter X, Y, W, H. Review before saving locally. Nothing is sent.',
+        'previewCapture.box': 'Add box',
+        'previewCapture.reset': 'Reset',
+        'previewCapture.save': 'Save to local draft',
+        'previewCapture.failed':
+          'Cannot capture this region. Choose a screenshot or try a smaller area.',
+      }),
   'webPreview.desktop': 'Desktop width',
   'webPreview.mobile': 'Mobile width (390 px)',
   'webPreview.external': 'Open externally',

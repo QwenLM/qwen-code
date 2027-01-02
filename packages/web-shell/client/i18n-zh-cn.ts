@@ -2848,6 +2848,22 @@ export const ZH: Messages = {
   'webPreview.address': '开发地址',
   'webPreview.open': '打开',
   'webPreview.refresh': '刷新预览',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'previewCapture.title': '预览截图',
+        'previewCapture.tab': '共享当前标签页截取一帧',
+        'previewCapture.file': '选择截图',
+        'previewCapture.crop':
+          '拖动框选或输入 X、Y、W、H（像素）裁剪，排除隐私内容。',
+        'previewCapture.apply': '裁剪',
+        'previewCapture.mark':
+          '拖动或输入 X、Y、W、H 添加红框。请复核后保存到本地，不会发送。',
+        'previewCapture.box': '添加红框',
+        'previewCapture.reset': '重置',
+        'previewCapture.save': '保存到本地草稿',
+        'previewCapture.failed': '无法截取此区域。请选择截图或尝试更小的选区。',
+      }),
   'webPreview.desktop': '桌面宽度',
   'webPreview.mobile': '手机宽度（390 px）',
   'webPreview.external': '外部打开',

@@ -2222,6 +2222,18 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'العنوان الحالي · يؤدي التنقل إلى إعادة تحميل المعاينة.',
   'webPreview.open': 'فتح',
   'webPreview.refresh': 'تحديث المعاينة',
+  'previewCapture.title': 'التقاط المعاينة',
+  'previewCapture.tab': 'مشاركة علامة التبويب هذه لالتقاط إطار واحد',
+  'previewCapture.file': 'اختيار لقطة شاشة',
+  'previewCapture.crop':
+    'اسحب أو أدخل X وY وW وH بالبكسل للاقتصاص. استبعد المحتوى الخاص.',
+  'previewCapture.apply': 'اقتصاص',
+  'previewCapture.mark':
+    'اسحب أو أدخل X وY وW وH لإضافة إطار أحمر. راجع قبل الحفظ المحلي. لن يُرسل شيء.',
+  'previewCapture.box': 'إضافة إطار',
+  'previewCapture.reset': 'إعادة ضبط',
+  'previewCapture.save': 'حفظ في المسودة المحلية',
+  'previewCapture.failed': 'تعذر الالتقاط. اختر لقطة شاشة أو جرّب منطقة أصغر.',
   'webPreview.desktop': 'عرض سطح المكتب',
   'webPreview.mobile': 'عرض الجوال (390 px)',
   'webPreview.external': 'فتح خارجيًا',

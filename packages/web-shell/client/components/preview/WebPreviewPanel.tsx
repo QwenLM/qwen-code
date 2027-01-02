@@ -33,6 +33,7 @@ import { useWebShellPortalRoot } from '../../portalRoot';
 import { hasOpenOverlaySurface, isEditableTarget } from '../../utils/dom';
 import { Button } from '../ui/button';
 import { WebPreviewServices } from './WebPreviewServices';
+import { WebPreviewCapture } from './WebPreviewCapture';
 import type { PreviewSources } from './web-preview-services';
 import { PreviewAddress, PreviewHistory } from './PreviewAddress';
 import { PreviewStatus } from './PreviewStatus';
@@ -128,6 +129,7 @@ function recordRoute(history: typeof emptyHistory, href: string) {
 const ADD_BLOCKED_NOTICE_MS = 4000;
 
 export function WebPreviewPanel({
+  active = true,
   state,
   previewSources,
   onChange,
@@ -136,6 +138,7 @@ export function WebPreviewPanel({
   onAddSelection,
   selectionScope,
 }: {
+  active?: boolean;
   onAddSelection?: AddPreviewSelection;
   state: WebPreviewState;
   previewSources?: PreviewSources;
@@ -251,8 +254,9 @@ export function WebPreviewPanel({
   const effectiveHref =
     bridgeEnabled && bridgeSession ? bridgeSession.proxyUrl : urlHref;
   const iframeReady =
-    !desktop ||
-    (effectiveHref !== undefined && allowedDesktopHref === effectiveHref);
+    (!bridgeEnabled || !!bridgeSession) &&
+    (!desktop ||
+      (effectiveHref !== undefined && allowedDesktopHref === effectiveHref));
 
   useEffect(() => {
     setDiagnostics(({ current }) =>
@@ -705,6 +709,19 @@ export function WebPreviewPanel({
                 {t('webPreview.stopCapture')}
               </Button>
             )}
+            <WebPreviewCapture
+              key={JSON.stringify([
+                targetKey,
+                activeDisplayUrl,
+                selectionScope,
+                bridgeEnabled,
+              ])}
+              active={active && iframeReady}
+              frame={iframeRef}
+              viewport={layout.ref}
+              geometry={JSON.stringify([layout.label, layout.style])}
+              revision={revision}
+            />
             <Button asChild variant="ghost" size="sm" className="ms-auto">
               <a
                 href={activeDisplayUrl}
@@ -768,20 +785,20 @@ export function WebPreviewPanel({
             className="mx-auto h-full overflow-clip"
             style={layout.footprint}
           >
-            {iframeReady && (!bridgeEnabled || bridgeSession) && (
+            {iframeReady && (
               <iframe
                 key={
                   bridgeEnabled
                     ? `bridge:${bridgeSession?.bridgeId}:${revision}`
                     : `${url.href}:${revision}`
                 }
+                ref={iframeRef}
                 title={t('webPreview.frame')}
                 className="block h-full origin-top-left border-0 bg-white"
                 style={layout.style}
                 referrerPolicy="no-referrer"
                 {...(bridgeEnabled && bridgeSession
                   ? {
-                      ref: iframeRef,
                       inert: !bridgeReady,
                       onLoad: () => {
                         // A new document can reuse the frame without the injected script.

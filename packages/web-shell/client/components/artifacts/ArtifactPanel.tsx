@@ -1626,6 +1626,7 @@ export function ArtifactPanel({
               hidden={tab.id !== activeTab?.id}
             >
               <WebPreviewPanel
+                active={tab.id === activeTab?.id}
                 selectionScope={selectionScope}
                 onAddSelection={onAddPreviewSelection}
                 state={tab}
