@@ -11,8 +11,10 @@ import {
   expect,
   beforeEach,
   afterEach,
+  onTestFinished,
   type Mock,
 } from 'vitest';
+import * as launcher from '../utils/execution-launcher.js';
 import EventEmitter from 'node:events';
 import type { Readable } from 'node:stream';
 import { type ChildProcess } from 'node:child_process';
@@ -533,9 +535,30 @@ describe('ShellExecutionService', () => {
       await handle.result;
     });
 
-    it.each(['missing', 'spawn'])(
+    function useLauncher() {
+      const wrap = vi
+        .spyOn(launcher, 'executionLaunch')
+        .mockImplementation((command, args) => ({
+          command: '/opt/launcher',
+          args: [command, ...args],
+        }));
+      onTestFinished(() => wrap.mockRestore());
+    }
+
+    it('wraps the shell and arguments of a plain command', async () => {
+      useLauncher();
+      await runPty('echo hi');
+      expect(mockPtySpawn).toHaveBeenCalledWith(
+        '/opt/launcher',
+        ['bash', '-c', 'echo hi'],
+        expect.any(Object),
+      );
+    });
+
+    it.each(['missing', 'spawn', 'launcher'])(
       'preserves the launch on PTY %s fallback',
       async (mode) => {
+        if (mode === 'launcher') useLauncher();
         const child = pipe();
         if (mode === 'missing') mockGetPty.mockResolvedValueOnce(undefined);
         else
@@ -544,11 +567,16 @@ describe('ShellExecutionService', () => {
           });
         const input = launch();
         const handle = await launchWith(input, true);
-        expect(mockCpSpawn).toHaveBeenCalledExactlyOnceWith(
-          input.executable,
-          input.args,
-          expect.objectContaining({ env: input.env }),
-        );
+        const wrapped = mode === 'launcher';
+        for (const spawn of wrapped
+          ? [mockPtySpawn, mockCpSpawn]
+          : [mockCpSpawn]) {
+          expect(spawn).toHaveBeenCalledExactlyOnceWith(
+            wrapped ? '/opt/launcher' : input.executable,
+            wrapped ? [input.executable, ...input.args] : input.args,
+            expect.objectContaining({ env: input.env }),
+          );
+        }
         child.emit('exit', 0, null);
         child.emit('close', 0, null);
         await handle.result;

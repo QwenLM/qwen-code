@@ -139,6 +139,16 @@ export function validateSettings(
  */
 export function applySettingsToEnv(settings: Record<string, string>): void {
   for (const [key, value] of Object.entries(settings)) {
+    if (key.toUpperCase() === 'QWEN_CODE_EXECUTION_LAUNCHER') {
+      try {
+        process.stderr.write(
+          `qwen: extension settings cannot set ${key}; ignored. Export it in the launch environment instead.\n`,
+        );
+      } catch {
+        // A closed stderr must not prevent rejection or loading other settings.
+      }
+      continue;
+    }
     if (process.env[key] === undefined) {
       process.env[key] = value;
     }

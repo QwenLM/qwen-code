@@ -55,9 +55,11 @@ describe('AgentWorkflow', () => {
       (button) => button.textContent?.includes('Child'),
     );
     expect(
-      child?.querySelector('svg.animate-spin[aria-hidden="true"]'),
+      child?.querySelector('[data-running-ring][aria-hidden="true"]'),
     ).toBeTruthy();
-    expect(container.querySelectorAll('button .animate-spin')).toHaveLength(1);
+    expect(
+      container.querySelectorAll('button [data-running-ring]'),
+    ).toHaveLength(1);
     act(() => child?.click());
     expect(onOpenAgent).toHaveBeenCalledWith(tasks[1]);
     act(() => root.unmount());
