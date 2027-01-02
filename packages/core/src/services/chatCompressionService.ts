@@ -53,6 +53,7 @@ import {
   type RetryErrorClassificationContext,
 } from '../utils/retryErrorClassification.js';
 import {
+  isThoughtSignatureSentOnWire,
   resolveCompactionTuning,
   resolveSlimmingConfig,
   slimCompactionInput,
@@ -340,6 +341,12 @@ export interface CompressOptions {
    * the service does not read or write any global telemetry.
    */
   originalTokenCount: number;
+  /**
+   * Provenance for `originalTokenCount`. When true the count came from the
+   * signature-blind local estimator, so fallback remainder accounting must not
+   * subtract signature bytes that the estimator never included.
+   */
+  originalTokenCountIsEstimated?: boolean;
   /** Latest model output omitted by a provider prompt-only anchor. */
   unaccountedOutputTokens?: number;
   /**
@@ -645,6 +652,33 @@ function formatCompressionApiErrorDetail(
     return diagnostics.reason;
   }
   return undefined;
+}
+
+/**
+ * Estimate token bytes for thought signatures that the main route actually
+ * sends on the wire inside the summarized history. Used only to keep fallback
+ * remainder accounting on the provider-reported basis when the original count
+ * may have billed those signatures; the signature-blind estimator elsewhere
+ * prices them at zero.
+ */
+function estimateWireSignatureTokens(
+  contents: Content[],
+  authType: AuthType | undefined,
+  baseUrl: string | undefined,
+): number {
+  let signatureChars = 0;
+  for (const entry of contents) {
+    for (const part of entry.parts ?? []) {
+      if (
+        typeof part.thoughtSignature === 'string' &&
+        part.thoughtSignature.length > 0 &&
+        isThoughtSignatureSentOnWire(part, authType, baseUrl)
+      ) {
+        signatureChars += part.thoughtSignature.length;
+      }
+    }
+  }
+  return signatureChars > 0 ? Math.ceil(signatureChars / CHARS_PER_TOKEN) : 0;
 }
 
 export class ChatCompressionService {
@@ -1175,9 +1209,6 @@ export class ChatCompressionService {
     // Set once the cold request is reduced to fit: its usage then no longer
     // describes the history it replaces.
     let coldInputReduced = false;
-    // Characters stripped from signatures that the route would otherwise send
-    // on the wire; used to keep fallback accounting on the provider's basis.
-    let coldSignatureCharsStripped = 0;
     const fixedColdTokens =
       Math.ceil(systemInstruction.length / CHARS_PER_TOKEN) +
       Math.ceil(COMPRESSION_REQUEST_DIRECTIVE.length / CHARS_PER_TOKEN);
@@ -1561,7 +1592,6 @@ export class ChatCompressionService {
         cachedColdInputEstimate = undefined;
       }
       const slim = getColdInput();
-      coldSignatureCharsStripped = slim.stats.thoughtSignatureCharsStripped;
       if (
         slim.stats.imagesStripped > 0 ||
         slim.stats.documentsStripped > 0 ||
@@ -2173,19 +2203,22 @@ export class ChatCompressionService {
           contentGeneratorConfig.authType,
           contentGeneratorConfig.baseUrl,
         );
-        // When the original provider count could include the signatures we
-        // stripped from the cold request, keep the subtraction on that
-        // signature-billed basis; otherwise preserve the signature-blind
-        // remainder so providers that never billed opaque signatures do not
-        // lose their system/tool overhead.
-        const strippedSignatureTokenEstimate =
-          coldSignatureCharsStripped > 0
-            ? Math.ceil(coldSignatureCharsStripped / CHARS_PER_TOKEN)
-            : 0;
+        // When the original provider count could include wire-sent signature
+        // bytes from the summarized history (which the signature-blind local
+        // estimator excludes), keep the subtraction on that signature-billed
+        // basis; otherwise preserve the signature-blind remainder so providers
+        // that never billed opaque signatures keep their system/tool overhead.
+        const replacedSignatureTokens = opts.originalTokenCountIsEstimated
+          ? 0
+          : estimateWireSignatureTokens(
+              sideQueryHistory,
+              contentGeneratorConfig.authType,
+              contentGeneratorConfig.baseUrl,
+            );
         const signatureBilledOriginalVisible =
-          estimatedOriginalVisibleTokenCount + strippedSignatureTokenEstimate;
+          estimatedOriginalVisibleTokenCount + replacedSignatureTokens;
         const estimatedOriginalVisibleForRemainder =
-          strippedSignatureTokenEstimate > 0 &&
+          replacedSignatureTokens > 0 &&
           originalHistoryTokenCount >= signatureBilledOriginalVisible
             ? signatureBilledOriginalVisible
             : estimatedOriginalVisibleTokenCount;

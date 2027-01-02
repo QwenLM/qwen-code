@@ -630,7 +630,6 @@ interface SlimStats {
   textPartsTruncated: number;
   thoughtsStripped: number;
   thoughtSignaturesStripped: number;
-  thoughtSignatureCharsStripped: number;
   unsentThoughtSignaturesDropped: number;
   foldedToolCalls: number;
 }
@@ -651,7 +650,6 @@ export function slimCompactionInput(
     textPartsTruncated: 0,
     thoughtsStripped: 0,
     thoughtSignaturesStripped: 0,
-    thoughtSignatureCharsStripped: 0,
     unsentThoughtSignaturesDropped: 0,
     foldedToolCalls: 0,
   };
@@ -685,7 +683,6 @@ export function slimCompactionInput(
           strippedUnsentSignature = true;
           touched = true;
         } else if (options?.stripThoughtSignatures) {
-          stats.thoughtSignatureCharsStripped += source.thoughtSignature.length;
           part = { ...source };
           delete part.thoughtSignature;
           stats.thoughtSignaturesStripped += 1;
@@ -777,7 +774,6 @@ export function replaceImagesPricedAboveFlat(
     textPartsTruncated: 0,
     thoughtsStripped: 0,
     thoughtSignaturesStripped: 0,
-    thoughtSignatureCharsStripped: 0,
     unsentThoughtSignaturesDropped: 0,
     foldedToolCalls: 0,
   };
