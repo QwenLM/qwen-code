@@ -19,6 +19,7 @@ import {
 } from '../services/microcompaction/microcompact.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
 import { wrapSystemReminder } from './environmentContext.js';
 import { createUserContent } from './genai-compat.js';
 import type { LlmChat } from './llm-chat.js';
@@ -290,12 +291,18 @@ export function resolveEffectiveContextWindowTokens(
   const baseModel = config.getModel();
   const activeModel = modelOverride ?? baseModel;
   const useConfiguredWindow = !modelOverride || modelOverride === baseModel;
-  const configuredWindow = useConfiguredWindow
+  const rawConfiguredWindow = useConfiguredWindow
     ? cgConfig?.contextWindowSize
     : undefined;
+  const configuredWindow =
+    typeof rawConfiguredWindow === 'number' &&
+    Number.isFinite(rawConfiguredWindow) &&
+    rawConfiguredWindow > 0
+      ? rawConfiguredWindow
+      : undefined;
   const modelWindow =
     configuredWindow ??
-    tokenLimit(activeModel, 'input', {
+    tokenLimit(stripRuntimeSnapshotPrefix(activeModel), 'input', {
       baseUrl: cgConfig?.baseUrl,
     });
   const autoCompactLimit = config.autoCompactTokenLimit;
@@ -364,6 +371,10 @@ export class CompactionRereadGuardRegistry {
     guard: CompactionRereadGuard | undefined,
     meta: MicrocompactMeta,
   ): void {
+    // `evictedReadPaths` also includes edit/write evictions because it is
+    // shared with the file-read cache disarm path. Keeping those paths is
+    // conservative: only read_file sends increment reread counts, so it can
+    // only open the history walk early, never emit a wrong reminder.
     if (guard && meta.triggerReason === 'size' && meta.toolsCleared > 0) {
       guard.recordSizeMicrocompaction(meta.evictedReadPaths);
     }

@@ -6,11 +6,13 @@
 
 import { describe, expect, it } from 'vitest';
 import type { Content, Part } from '@google/genai';
+import type { Config } from '../config/config.js';
 import {
   CompactionRereadGuard,
   DEFAULT_MAX_REMINDERS_PER_TURN,
   DEFAULT_MIN_SIZE_MICROCOMPACTIONS,
   DEFAULT_REREAD_AFTER_EVICTION_THRESHOLD,
+  resolveEffectiveContextWindowTokens,
 } from './compaction-reread-guard.js';
 
 function modelCall(
@@ -238,5 +240,74 @@ describe('CompactionRereadGuard', () => {
         guard.observeToolResultParts(history, [okResponse('dup')]),
       ).toBeNull();
     }
+  });
+});
+
+describe('resolveEffectiveContextWindowTokens', () => {
+  function configStub(overrides: {
+    model?: string;
+    contextWindowSize?: number;
+    autoCompactTokenLimit?: number;
+  }): Config {
+    return {
+      getModel: () => overrides.model ?? 'qwen3-coder-plus',
+      getContentGeneratorConfig: () => ({
+        contextWindowSize: overrides.contextWindowSize,
+      }),
+      autoCompactTokenLimit: overrides.autoCompactTokenLimit,
+    } as unknown as Config;
+  }
+
+  it('returns the configured positive window for the base model', () => {
+    expect(
+      resolveEffectiveContextWindowTokens(
+        configStub({ contextWindowSize: 1_000_000 }),
+      ),
+    ).toBe(1_000_000);
+  });
+
+  it('falls back to tokenLimit when configured window is missing or non-positive', () => {
+    expect(resolveEffectiveContextWindowTokens(configStub({}))).toBe(1_000_000);
+    expect(
+      resolveEffectiveContextWindowTokens(configStub({ contextWindowSize: 0 })),
+    ).toBe(1_000_000);
+    expect(
+      resolveEffectiveContextWindowTokens(
+        configStub({ contextWindowSize: -10 }),
+      ),
+    ).toBe(1_000_000);
+    expect(
+      resolveEffectiveContextWindowTokens(
+        configStub({ contextWindowSize: Number.NaN }),
+      ),
+    ).toBe(1_000_000);
+  });
+
+  it('uses the modelOverride window instead of the primary configured window', () => {
+    expect(
+      resolveEffectiveContextWindowTokens(
+        configStub({ contextWindowSize: 1_000_000 }),
+        'gpt-4o',
+      ),
+    ).toBe(131_072);
+  });
+
+  it('strips runtime snapshot prefixes when looking up the model window', () => {
+    expect(
+      resolveEffectiveContextWindowTokens(
+        configStub({ model: '$runtime|openai|qwen3-coder-plus' }),
+      ),
+    ).toBe(1_000_000);
+  });
+
+  it('clamps the effective window by a positive autoCompactTokenLimit', () => {
+    expect(
+      resolveEffectiveContextWindowTokens(
+        configStub({
+          contextWindowSize: 1_000_000,
+          autoCompactTokenLimit: 200_000,
+        }),
+      ),
+    ).toBe(200_000);
   });
 });

@@ -608,4 +608,149 @@ describe('LlmClient window-scaled microcompaction and reread thrashing guard', (
     expect(sentFresh).toHaveLength(1);
     expect(sentFresh[0]?.functionResponse?.id).toBe('fresh-read');
   });
+
+  it('records a size microcompaction triggered on the interaction-start UserQuery send and counts subsequent rereads toward the thrash threshold', async () => {
+    const targetFile = '/repo/src/autofix-pr.ts';
+    const harness = createClientHarness({
+      contextWindowSize: 200_000,
+      hasExplicitThreshold: true,
+      clearContextOnIdle: {
+        toolResultsThresholdMinutes: 60,
+        toolResultsNumToKeep: 1,
+        toolResultsTotalCharsThreshold: 1_000,
+      },
+      // 20 * 60 = 1,200 chars > 1,000; clearing down to 500 leaves multiple
+      // committed results so the first ToolResult can trigger a second pass.
+      initialHistory: makeReadHistory(20, 60, targetFile),
+    });
+
+    turnMocks.nextPendingToolCalls = [{ callId: 'next' }];
+
+    // Interaction-start UserQuery runs size microcompaction #1 and records the eviction.
+    await drain(harness.client, 'start turn', 'turn-start', {
+      type: SendMessageType.UserQuery,
+    });
+    expect(harness.setHistory).toHaveBeenCalledTimes(1);
+
+    // First ToolResult triggers size microcompaction #2 and counts as re-read #1.
+    harness.pushHistory({
+      role: 'model',
+      parts: [
+        {
+          functionCall: {
+            id: 'reread-1',
+            name: 'read_file',
+            args: { file_path: targetFile },
+          },
+        },
+      ],
+    });
+    const sent1 = (await drain(
+      harness.client,
+      [
+        {
+          functionResponse: {
+            id: 'reread-1',
+            name: 'read_file',
+            response: { output: 'A'.repeat(600) },
+          },
+        },
+      ],
+      'turn-start',
+      { type: SendMessageType.ToolResult },
+    )) as Part[];
+    expect(harness.setHistory).toHaveBeenCalledTimes(2);
+    expect(sent1).toHaveLength(1);
+
+    harness.pushHistory({
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            id: 'reread-1',
+            name: 'read_file',
+            response: { output: 'A'.repeat(600) },
+          },
+        },
+      ],
+    });
+
+    // Re-reads #2 and #3 stay below threshold.
+    for (const id of ['reread-2', 'reread-3']) {
+      harness.pushHistory({
+        role: 'model',
+        parts: [
+          {
+            functionCall: {
+              id,
+              name: 'read_file',
+              args: { file_path: targetFile },
+            },
+          },
+        ],
+      });
+      const sent = (await drain(
+        harness.client,
+        [
+          {
+            functionResponse: {
+              id,
+              name: 'read_file',
+              response: { output: 'B'.repeat(100) },
+            },
+          },
+        ],
+        'turn-start',
+        { type: SendMessageType.ToolResult },
+      )) as Part[];
+      expect(sent).toHaveLength(1);
+      harness.pushHistory({
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id,
+              name: 'read_file',
+              response: { output: 'B'.repeat(100) },
+            },
+          },
+        ],
+      });
+    }
+
+    // Re-read #4 triggers the reminder even without a third size microcompaction.
+    harness.pushHistory({
+      role: 'model',
+      parts: [
+        {
+          functionCall: {
+            id: 'reread-4',
+            name: 'read_file',
+            args: { file_path: targetFile },
+          },
+        },
+      ],
+    });
+    const sent4 = (await drain(
+      harness.client,
+      [
+        {
+          functionResponse: {
+            id: 'reread-4',
+            name: 'read_file',
+            response: { output: 'C'.repeat(100) },
+          },
+        },
+      ],
+      'turn-start',
+      { type: SendMessageType.ToolResult },
+    )) as Part[];
+
+    expect(sent4).toHaveLength(2);
+    expect(sent4[0]?.functionResponse?.id).toBe('reread-4');
+    expect(sent4[1]?.text).toContain('<system-reminder>');
+    expect(sent4[1]?.text).toContain('autofix-pr.ts');
+    expect(sent4[1]?.text).toContain('re-read 4 times since eviction');
+    expect(sent4[1]?.text).toContain('</system-reminder>');
+  });
 });

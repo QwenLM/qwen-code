@@ -26,7 +26,7 @@ Respect explicit configuration without exception:
 
 - `Config` records whether `params.clearContextOnIdle?.toolResultsTotalCharsThreshold` was explicitly set via `hasExplicitToolResultsTotalCharsThreshold()`, while `getClearContextOnIdle()` retains its existing return shape.
 - When the user explicitly configured `toolResultsTotalCharsThreshold` (including `500_000`, custom values, or `-1`) or disabled idle cleanup with `toolResultsThresholdMinutes < 0`, that setting is honored verbatim and never scaled.
-- Pre-send microcompaction (`CompactionRereadGuardRegistry.runBeforeSend()`, invoked by `LlmClient`) passes the active model's effective context window via `MicrocompactOptions.contextWindowTokens`, honoring `modelOverride`, `contentGeneratorConfig.contextWindowSize`, `tokenLimit()`, and clamping by `config.autoCompactTokenLimit` when set so microcompaction always stays ahead of full auto-compaction.
+- Pre-send microcompaction (`CompactionRereadGuardRegistry.runBeforeSend()`, invoked by `LlmClient`) passes the active model's effective context window via `MicrocompactOptions.contextWindowTokens`, honoring `modelOverride`, positive `contentGeneratorConfig.contextWindowSize`, `tokenLimit()` (after stripping any runtime snapshot prefix), and clamping by `config.autoCompactTokenLimit` when set so microcompaction always stays ahead of full auto-compaction.
 
 ### 2. Compact locating placeholders for cleared `read_file` results
 

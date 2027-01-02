@@ -5148,6 +5148,7 @@ export class LlmClient {
           history: this.peekHistory(),
           lastCompletionTimestamp: this.lastApiCompletionTimestamp,
           modelOverride: options?.modelOverride,
+          guard: compactionRereadGuard,
         });
         if (messageType === SendMessageType.UserQuery || compacted) {
           this.lastHookMicrocompactionTimestamp = Date.now();

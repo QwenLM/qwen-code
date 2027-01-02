@@ -26,7 +26,7 @@
 
 - `Config` 通过 `hasExplicitToolResultsTotalCharsThreshold()` 记录构造入参中是否显式设置了 `toolResultsTotalCharsThreshold`，同时 `getClearContextOnIdle()` 的既有返回结构保持不变。
 - 若用户显式配置了 `toolResultsTotalCharsThreshold`（含 `500_000`、自定义值或 `-1`）或通过 `toolResultsThresholdMinutes < 0` 关闭旧版清理，则完全按用户值执行，不参与缩放。
-- 发送前微压缩（由 `LlmClient` 调用的 `CompactionRereadGuardRegistry.runBeforeSend()`）通过 `MicrocompactOptions.contextWindowTokens` 传入当前模型的有效上下文窗口：综合考虑 `modelOverride`、`contentGeneratorConfig.contextWindowSize`、`tokenLimit()`，并在配置了 `config.autoCompactTokenLimit` 时向下夹紧，确保 microcompaction 始终先于全量自动压缩触发。
+- 发送前微压缩（由 `LlmClient` 调用的 `CompactionRereadGuardRegistry.runBeforeSend()`）通过 `MicrocompactOptions.contextWindowTokens` 传入当前模型的有效上下文窗口：综合考虑 `modelOverride`、正数 `contentGeneratorConfig.contextWindowSize`、剥离 runtime snapshot 前缀后的 `tokenLimit()`，并在配置了 `config.autoCompactTokenLimit` 时向下夹紧，确保 microcompaction 始终先于全量自动压缩触发。
 
 ### 2. 为被清理的 `read_file` 保留轻量定位占位符
 

@@ -484,4 +484,58 @@ describe('isClearedToolResultPlaceholder & read_file locating placeholders', () 
       MICROCOMPACT_CLEARED_MESSAGE,
     );
   });
+
+  it('round-trips bridged tool_call locating placeholders through transcript edit replay', () => {
+    const before: Content[] = [
+      {
+        role: 'model',
+        parts: [
+          {
+            functionCall: {
+              id: 'bridge-r1',
+              name: 'tool_call',
+              args: {
+                name: 'read_file',
+                arguments: {
+                  file_path: '/repo/src/bridged.ts',
+                  offset: 5,
+                  limit: 10,
+                },
+              },
+            },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: 'bridge-r1',
+              name: 'tool_call',
+              response: { output: 'bridged output body' },
+            },
+          },
+        ],
+      },
+      shellCall('s1'),
+      shellResult('s1', 'recent'),
+    ];
+    const compacted = microcompactHistory(before, TWO_HOURS_AGO, {
+      toolResultsThresholdMinutes: 5,
+      toolResultsNumToKeep: 1,
+    });
+    const expected =
+      '[Old tool result content cleared: read_file bridged.ts (lines 6-15)]';
+    expect(
+      compacted.history[1]!.parts![0]!.functionResponse!.response!['output'],
+    ).toBe(expected);
+
+    const edits = collectMicrocompactionEdits(before, compacted.history);
+    const replayed = structuredClone(before);
+    replayMicrocompactionEdits(replayed, edits);
+    expect(replayed[1]!.parts![0]!.functionResponse!.response!['output']).toBe(
+      expected,
+    );
+  });
 });
