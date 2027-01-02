@@ -216,6 +216,27 @@ describe('getExecShellReadKey', () => {
     ).toBeUndefined();
   });
 
+  it('separates ordered command identities from nested and script outputs', () => {
+    const parts = (keys: string[], output = 'ready') => {
+      const key = getExecShellReadKey(
+        keys.map((key, index) => ({ key, callId: 'id-' + index })),
+        output,
+      );
+      expect(key).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
+      return key!.split(':');
+    };
+    const [commands, results] = parts(['a:x', 'b:y']);
+    const [sameCommands, changedResults] = parts(['a:x', 'b:z']);
+    expect(sameCommands).toBe(commands);
+    expect(changedResults).not.toBe(results);
+    expect(parts(['a:x', 'b:y'], 'changed')[0]).toBe(commands);
+    expect(parts(['b:y', 'a:x'])[0]).not.toBe(commands);
+    expect(parts(['a:x'])[0]).not.toBe(commands);
+    const [changedCommands, sameResults] = parts(['a:x', 'c:y']);
+    expect(changedCommands).not.toBe(commands);
+    expect(sameResults).toBe(results);
+  });
+
   it('normalizes per-call nested callIds including prefix-overlapping IDs and separates changed outputs', () => {
     const first = getExecShellReadKey(
       [

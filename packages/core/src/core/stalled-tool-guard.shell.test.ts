@@ -516,6 +516,62 @@ it.each([true, false])(
   },
 );
 
+function execReadActions(keys: string[], outputs: string[], settle = false) {
+  const guard = new StalledToolGuard();
+  const run = execReadSequence(true, guard);
+  const actions = [];
+  for (let i = 0; i < (settle ? 31 : 20); i++) {
+    const key = i >= 20 ? 'a:ready' : keys[i % keys.length];
+    const output = i >= 20 ? 'ready' : outputs[i % outputs.length];
+    const shellReadKey = getExecShellReadKey(
+      [{ callId: 'nested-' + i, key }],
+      output,
+    );
+    const action = run(output, { shellReadKey });
+    if (action) actions.push([i + 1, action]);
+    if (action === 'compact') guard.resumeAfterCompaction();
+    if (action === 'stop') break;
+  }
+  return actions;
+}
+
+it.each([
+  [
+    ['a:alpha', 'a:beta'],
+    ['alpha', 'beta'],
+  ],
+  [['a:alpha', 'a:beta'], ['fixed']],
+  [['a:fixed'], ['alpha', 'beta']],
+])(
+  'treats changing exec reads %j with output %j as progress',
+  (keys, outputs) => {
+    expect(execReadActions(keys, outputs)).toEqual([]);
+  },
+);
+
+it('starts a fresh streak when changing exec output settles', () => {
+  expect(
+    execReadActions(['a:alpha', 'a:beta'], ['alpha', 'beta'], true),
+  ).toEqual([
+    [27, 'warn'],
+    [29, 'compact'],
+    [31, 'stop'],
+  ]);
+});
+
+it.each(['alpha', 'beta'])(
+  'still bounds alternating exec commands when the second returns %s',
+  (second) => {
+    expect(
+      execReadActions(['a:alpha', 'b:' + second], ['alpha', second]),
+    ).toEqual([
+      [8, 'warn'],
+      [10, 'compact'],
+      [12, 'stop'],
+    ]);
+  },
+);
+
 it('bounds repeated empty-output code-mode exec shell reads and preserves exemptions', () => {
   const guard = new StalledToolGuard();
   const run = execReadSequence(true, guard);
