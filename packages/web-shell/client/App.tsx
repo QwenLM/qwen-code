@@ -28548,7 +28548,7 @@ export function App({
               return 'command';
             const added = addPreviewSelectionTags(editor, tags);
             if (added !== true) return added;
-            if (request) appendPreviewText(editor, request);
+            if (request) insertPreviewText(editor, request, 'web');
             revealPanelComposer();
             requestAnimationFrame(() => editor.focus());
             return true;
