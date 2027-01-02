@@ -11958,7 +11958,7 @@ export function App({
   const artifactFullscreenLayerActive =
     !managedMode && artifactPanelOpen && artifactPanelFullscreen;
   const artifactDrawerLayerId = useOverlayLayer({
-    band: 'drawer',
+    band: floatingArtifactLayerActive ? 'drawer' : 'page',
     active: floatingArtifactLayerActive || artifactFullscreenLayerActive,
     preserveImeEscape: floatingArtifactLayerActive,
     canHandleEscape: artifactFullscreenLayerActive
