@@ -129,7 +129,7 @@ import {
   getArenaSystemReminder,
   getCoreSystemPrompt,
   getCustomSystemPrompt,
-  getPlanModeSystemReminder,
+  getPlanModeReminderFor,
   loadCoreSystemPromptSource,
   resolveInteractionMode,
   resolveMainSessionOutputStyle,
@@ -5568,7 +5568,8 @@ export class LlmClient {
           systemReminders.push(
             // SDK clients do not receive the interactive exit-plan flow, so
             // they need plan-only guidance even outside subagent contexts.
-            getPlanModeSystemReminder(
+            getPlanModeReminderFor(
+              this.config,
               shouldUsePlanOnlyReminderInSubagentContext() ||
                 this.config.getSdkMode(),
             ),

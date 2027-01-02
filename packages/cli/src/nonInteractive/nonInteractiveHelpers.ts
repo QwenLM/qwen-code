@@ -17,7 +17,7 @@ import type {
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
   getArenaSystemReminder,
-  getPlanModeSystemReminder,
+  getPlanModeReminderFor,
 } from '@qwen-code/qwen-code-core/core/prompts.js';
 import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import { getMCPServerStatus } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
@@ -139,7 +139,9 @@ export function buildInitialSystemReminders(config: Config): Part[] {
   const reminders: Part[] = [];
 
   if (config.getApprovalMode() === ApprovalMode.PLAN) {
-    reminders.push({ text: getPlanModeSystemReminder(config.getSdkMode?.()) });
+    reminders.push({
+      text: getPlanModeReminderFor(config, config.getSdkMode?.()),
+    });
   }
 
   const arenaManager = config.getArenaManager?.();

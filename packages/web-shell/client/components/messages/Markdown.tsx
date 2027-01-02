@@ -27,6 +27,7 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly';
+import type { Root, RootContent } from 'hast';
 import {
   getCachedHtml,
   getCodeHighlighter,
@@ -49,6 +50,7 @@ import {
 } from './PagedMarkdownTable';
 import { FootnoteSection, FootnoteSup } from './FootnoteCard';
 import { rehypeFootnoteCards } from './rehype-footnote-cards';
+import { sanitizeControlChars } from './toolFormatting';
 import { remarkCjkAutolinkBoundary } from './remark-cjk-autolink-boundary';
 import { isSessionHref, useSessionLinkOpener } from './session-link';
 import {
@@ -77,6 +79,13 @@ interface MarkdownProps {
    */
   isStreaming?: boolean;
   tableMode?: MarkdownTableMode;
+  /**
+   * Renders the document inert: links become non-interactive labels and
+   * images are dropped in favour of their alt text. Use for model-supplied
+   * Markdown on render-only surfaces (approval dialogs) where a link or
+   * image must not fire navigation or a network request.
+   */
+  inert?: boolean;
 }
 
 // Keep the cost of repeatedly parsing a growing stream bounded. Short streams
@@ -617,6 +626,7 @@ function CodeBlock({
   const { t } = useI18n();
   const appTheme = useTheme();
   const documentMode = useTranscriptRenderMode() === 'document';
+  const inert = useContext(MarkdownInertContext);
   const [html, setHtml] = useState<string | null>(null);
   const [copied, flashCopied] = useCopiedFlash();
   const [highlightTarget, setHighlightTarget] = useState<HTMLDivElement | null>(
@@ -752,8 +762,11 @@ function CodeBlock({
   // In document mode a mermaid fence falls through to the plain <pre> below,
   // holding its own source: the same degradation this component already applies
   // to syntax highlighting there, and what lets the export bundle drop mermaid
-  // and its graph dependencies (#11091).
-  if (lang === 'mermaid' && !isStreaming && !documentMode) {
+  // and its graph dependencies (#11091). Inert (approval) renders degrade the
+  // same way: mermaid's image shape assigns img.src from the diagram source
+  // before any sanitization, so the diagram must not mount from a
+  // model-supplied fence — the source stays visible as the text being approved.
+  if (lang === 'mermaid' && !isStreaming && !documentMode && !inert) {
     return <MermaidBlock code={code} />;
   }
 
@@ -861,6 +874,36 @@ const MarkdownSourceContext = createContext<MarkdownContentSource | undefined>(
   undefined,
 );
 const MarkdownDocumentContext = createContext<string | undefined>(undefined);
+// Inert rendering (approval dialogs): links render as labels, images as alt
+// text, so model-supplied Markdown cannot trigger navigation or requests.
+// Exported for the footnote card: its preview portaled out of the markdown
+// tree must degrade the same way, or a footnote's source link and image stay
+// live inside the approval dialog.
+export const MarkdownInertContext = createContext(false);
+
+// Inert (render-only) surfaces must not show decoded control characters:
+// the markdown parser decodes character references (`&#8238;` → U+202E,
+// including named references like `&RLO;`) after any source-level
+// sanitization, so rewrite the decoded text nodes to the same visible
+// escapes `sanitizeControlChars` produces everywhere else. Code spans and
+// fences are skipped: the parser does not decode references inside them,
+// and the approver must see the plan source verbatim.
+function neutralizeInertControlText(node: RootContent): void {
+  if (node.type !== 'element' && node.type !== 'text') return;
+  if (node.type === 'element') {
+    if (node.tagName === 'code' || node.tagName === 'pre') return;
+    for (const child of node.children) neutralizeInertControlText(child);
+    return;
+  }
+  const safe = sanitizeControlChars(node.value);
+  if (safe !== node.value) node.value = safe;
+}
+
+function rehypeNeutralizeInertControls() {
+  return (tree: Root): void => {
+    for (const child of tree.children) neutralizeInertControlText(child);
+  };
+}
 
 interface PositionedCodeNode {
   readonly position?: {
@@ -1018,7 +1061,11 @@ function MarkdownLink({
   const renderMode = useTranscriptRenderMode();
   const openExternalLink = useExternalLinkOpener();
   const openSessionHref = useSessionLinkOpener();
+  const inert = useContext(MarkdownInertContext);
   const openPrLink = usePrLinkOpener();
+  if (inert) {
+    return <span className={styles.link}>{children}</span>;
+  }
   const footnote =
     node?.properties.dataFootnoteRef !== undefined ||
     node?.properties.dataFootnoteBackref !== undefined;
@@ -1149,6 +1196,7 @@ function MarkdownImage({
   const { t } = useI18n();
   const failures = useContext(TableImageFailures);
   const [failedSrc, setFailedSrc] = useState<string>();
+  const inert = useContext(MarkdownInertContext);
   const [blobState, setBlobState] = useState<ProxiedBlobState>();
   const documentMode = renderMode === 'document';
   const localPath = isLocalFilePath(src);
@@ -1156,7 +1204,10 @@ function MarkdownImage({
   // directly because its CSP is `img-src 'self' data: blob:`. Relay them
   // through the daemon's /image-proxy. Embedded readonly hosts do not serve
   // /image-proxy and do not carry that CSP, so leave readonly URLs untouched.
+  // Inert (approval) renders never fetch: a model-supplied plan image must
+  // not trigger a network request, and its alt text replaces the img below.
   const proxied =
+    !inert &&
     renderMode === 'interactive' &&
     !localPath &&
     !!src &&
@@ -1242,6 +1293,10 @@ function MarkdownImage({
       }
     };
   }, [customFetch, fetchAsBlob, fetchKey, proxyRequestUrl, proxyToken]);
+
+  if (inert) {
+    return alt ? <span>{alt}</span> : null;
+  }
 
   const activeBlobState =
     fetchAsBlob && blobState?.key === fetchKey ? blobState : undefined;
@@ -1503,6 +1558,7 @@ export const Markdown = memo(function Markdown({
   source,
   isStreaming,
   tableMode,
+  inert,
 }: MarkdownProps) {
   const { markdown, markdownTableMode } = useWebShellCustomization();
   const theme = useTheme();
@@ -1625,7 +1681,7 @@ export const Markdown = memo(function Markdown({
   }, [sourceMarkdown?.remarkPlugins]);
 
   const rehypePlugins = useMemo(() => {
-    return [
+    const plugins: NonNullable<Options['rehypePlugins']> = [
       rehypeKatex,
       ...(sourceMarkdown?.rehypePlugins ?? []),
       [
@@ -1638,12 +1694,15 @@ export const Markdown = memo(function Markdown({
           transformUrl: markdownUrlTransform,
         },
       ],
-    ] satisfies NonNullable<Options['rehypePlugins']>;
+    ];
+    if (inert) plugins.push(rehypeNeutralizeInertControls);
+    return plugins;
   }, [
     sourceMarkdown?.rehypePlugins,
     footnotePrefix,
     documentMode,
     sourceComponents?.sup,
+    inert,
   ]);
   const urlTransform = useMemo(
     () => (url: string) => markdownUrlTransform(url, documentMode),
@@ -1734,13 +1793,15 @@ export const Markdown = memo(function Markdown({
       data-markdown-source={source}
       dir="auto"
     >
-      <IsStreamingContext.Provider value={!!isStreaming}>
-        <MarkdownSourceContext.Provider value={source}>
-          <MarkdownDocumentContext.Provider value={renderedContent}>
-            {chartAwareMarkdown}
-          </MarkdownDocumentContext.Provider>
-        </MarkdownSourceContext.Provider>
-      </IsStreamingContext.Provider>
+      <MarkdownInertContext.Provider value={!!inert}>
+        <IsStreamingContext.Provider value={!!isStreaming}>
+          <MarkdownSourceContext.Provider value={source}>
+            <MarkdownDocumentContext.Provider value={renderedContent}>
+              {chartAwareMarkdown}
+            </MarkdownDocumentContext.Provider>
+          </MarkdownSourceContext.Provider>
+        </IsStreamingContext.Provider>
+      </MarkdownInertContext.Provider>
     </div>
   );
 });
