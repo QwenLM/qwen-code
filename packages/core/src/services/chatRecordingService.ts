@@ -691,6 +691,12 @@ export interface ChatRecord extends TelemetryDeletionIds {
   clientInitiatedSkills?: true;
   /** Hosted model round that produced this tool-call batch. */
   hostedModelRound?: number;
+  /**
+   * What started the Hosted Turn of this assistant message when no prompt did
+   * (`loop`, `automation`, `monitor`, ...). The control plane publishes only
+   * the background replies that carry it.
+   */
+  hostedWakeSource?: string;
   /** Effective session settings when user input reaches the recorder. */
   executionContext?: {
     modelId: string;

@@ -95,11 +95,11 @@ every-minute schedule fire on its own and drive a model turn?
    (matched by `tool_call_id`, not substring).
 3. The runner sends no further input and reads
    `GET /v1/agent-automations/{id}/runs` until an occurrence answers
-   `trigger: "scheduled"`, `outcome: "fired"`, `state: "completed"`. A
-   harness-driven wake turn does not ride the public turn event stream — that
-   stream is written by the control plane's dispatched-turn pipeline — so the
-   run mirror is its public lifecycle: `state: "completed"` settles from the
-   wake turn's own committed result and proves the turn ran and completed.
+   `trigger: "scheduled"`, `outcome: "fired"`, `state: "completed"`. The run
+   mirror settles from the wake turn's own committed result and proves the turn
+   ran and completed. The turn's reply is then in the public event stream
+   exactly once, under a `wake_` Turn ID and with `source: "automation"`
+   ([wake Turn replies](2027-01-01-managed-wake-turn-replies.md)).
 4. The fire's prompt must have reached the model in a streamed round whose
    client input **carries** the automation framing (the fake substring-matches
    `Scheduled automation:`; the reader returns the whole kept message).
@@ -119,8 +119,8 @@ every-minute schedule fire on its own and drive a model turn?
    arm asserts the negative: no create-turn round carries the automation
    framing.
 6. Cleanup: a `/loop clear` client turn, queued from the create cursor (the
-   wake turn added no public events), drives `cron_delete` against the minted
-   id; the delete result must state the retirement and the client turn must
+   wait for its end passes over wake turns), drives `cron_delete` against the
+   minted id; the delete result must state the retirement and the client turn must
    settle as exactly one `turn.completed`. A live every-minute schedule must
    not survive the arm.
 
@@ -183,10 +183,9 @@ scheduleId)` so the meta-test can extract and execute it:
   the minted id, and the trigger to be `scheduled` on both sides. The negative
   (no framing in any create-turn round) proves the fire round is new. The
   wake turn's terminal is witnessed by the run mirror's `completed` state,
-  which settles from the turn's own committed result: a harness-driven wake
-  turn does not ride the public turn event stream (that stream is written by
-  the control plane's dispatched-turn pipeline), so the runs route is the
-  public surface for its lifecycle.
+  which settles from the turn's own committed result. The public event stream
+  carries a wake turn only if it has a reply, so the runs route stays the
+  surface for its lifecycle.
 - **D4 — no caller skills in this arm.** files/4 admission injects the variant
   unconditionally, and the replace path already has its bidirectional
   attestation in the skill arm. Omitting caller skills keeps this arm minimal
@@ -231,8 +230,8 @@ scheduleId)` so the meta-test can extract and execute it:
 - With no further input from the test client after create, the runs list answers an occurrence with
   `trigger: "scheduled"`, `outcome: "fired"`, `state: "completed"` — the run
   mirror settles from the wake turn's own committed result, proving the
-  harness-driven turn ran and completed (it does not ride the public turn
-  event stream).
+  harness-driven turn ran and completed. Its reply is in the public event
+  stream once, under a `wake_` Turn ID.
 - A streamed round's client input carries the framing with the minted
   id, `Trigger: scheduled`, the occurrence key and the prompt marker; the
   ledger row's `occurrence_key` appears verbatim in that framing.

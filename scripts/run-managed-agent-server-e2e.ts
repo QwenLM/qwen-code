@@ -2693,11 +2693,15 @@ async function waitForTerminal(
         `${springUrl}/v1/agents/sessions/${sessionId}/events?after=${cursor}&limit=100`,
         { headers: tenantHeaders(tenant) },
       );
+      let ended = false;
       for (const event of page.data) {
-        events.push(event);
         cursor = Math.max(cursor, event.sequence);
+        // A Turn that the Harness starts itself can end at any time.
+        if (event.turn_id?.startsWith('wake_')) continue;
+        events.push(event);
+        ended ||= event.terminal;
       }
-      return page.data.some((event) => event.terminal);
+      return ended;
     },
     timeoutMs,
     child,
@@ -4167,12 +4171,9 @@ try {
       );
     }
     // No client input from here: the scanner's fire must drive a wake turn on
-    // its own. A harness-driven wake turn does not ride the public turn event
-    // stream — that stream is written by the control plane's dispatched-turn
-    // pipeline — so its public lifecycle is the automation run mirror, whose
-    // state settles from the wake turn's own committed result. The wake is
-    // therefore witnessed on the runs route: an occurrence the scanner fired,
-    // settled completed. The budget covers the worst-case minute-boundary
+    // its own. The run mirror settles from that turn's own committed result,
+    // so the wake is witnessed on the runs route: an occurrence the scanner
+    // fired, settled completed. The budget covers the worst-case minute-boundary
     // wait plus the 1s tick, the relay and the turn (design D2).
     let fireRuns: Record<string, unknown>[] = [];
     let firedRun: Record<string, unknown> | undefined;
@@ -4216,9 +4217,35 @@ try {
       wakeFraming,
       fireScheduleId,
     );
-    // The clear leg is a client turn: it rides the public event stream (the
-    // wake turn added none), and its terminal proves the schedule stays
-    // cancellable after a fire.
+    // The wake turn's reply is public under a Turn ID of its own, once.
+    const wakePage = await fetchJson<PublicList<PublicEvent>>(
+      `${springUrl}/v1/agents/sessions/${fireSession.id}/events?after=${fireCreated.lastSequence}&limit=100`,
+      { headers: tenantHeaders(tenant) },
+    );
+    const wakeTurnId = wakePage.data.find((event) =>
+      event.turn_id?.startsWith('wake_'),
+    )?.turn_id;
+    const wakeReply = wakePage.data
+      .filter((event) => event.turn_id === wakeTurnId)
+      .map((event) => {
+        const data = event.data as Record<string, unknown>;
+        return [event.type, data['source'] ?? data['text']];
+      });
+    if (
+      !wakeTurnId ||
+      JSON.stringify(wakeReply) !==
+        JSON.stringify([
+          ['turn.started', 'automation'],
+          ['item.output_text.delta', loopFireWakeResponse],
+          ['turn.completed', undefined],
+        ])
+    ) {
+      throw new Error(
+        `The scheduled turn's reply is not public; events=${JSON.stringify(wakePage.data).slice(0, 1500)}`,
+      );
+    }
+    // The clear leg is a client turn, and its terminal proves the schedule
+    // stays cancellable after a fire.
     const fireCleared = await sendFireInput(
       '/loop clear',
       fireCreated.lastSequence,

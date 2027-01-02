@@ -15,13 +15,15 @@ Two separate gaps prevent `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` from working 
 
 **Goals**:
 
+- For implicit bundled startup, allocate free loopback ports for unspecified public, provider and proxy listeners under the data directory lock, excluding the front door, internal services and explicit ports. Each directory saves the assignments in `state.json`, reusing them on restart unless occupied. Probing and child binding are not atomic; pin ports for stable addresses. Explicit `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` keeps the existing 8780–8782 defaults.
+
 - Ship a self-contained `dist/worker-gateway/cli.js` bundle inside npm packages and standalone archives without adding external runtime npm dependencies.
 - Let `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` resolve and trust the installation's bundled `worker-gateway/cli.js` by default, with no manual `ENTRY` required.
 - Automatically generate an ephemeral random `wg_mgmt_<hex>` management token when spawning the trusted official entry on a loopback `publicHost` and no management token is configured, so same-origin Worker management and Java external workspace registration work out of the box while protecting the loopback management API.
 
 **Non-goals / out of scope**:
 
-- Do not enable `worker-gateway` by default; `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` remains opt-in.
+- Keep explicit opt-out support: `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=false` disables the built-in gateway. In normal `qwen serve --managed` startup, the gateway is enabled by default; `trusted-local` and `--team` remain unsupported, and custom entry paths or explicit gateway bind hosts (`PUBLIC_HOST` / `PROVIDER_HOST` / `PROXY_HOST`) still require explicit `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true`.
 - Do not change Java control-plane contracts, Worker Gateway protocol, or standalone `qwen worker` CLI behavior.
 - Do not relax non-loopback security checks: non-loopback `publicHost` still requires an explicit `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN`.
 - Do not auto-generate management tokens or inject Java operator credentials for custom spawn entries, `command`/`args` overrides, or external gateways.
@@ -41,11 +43,12 @@ Two separate gaps prevent `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` from working 
 2. **Workspace fallback scoped strictly to `packages/serve/(src|dist)`**: Source and compiled workspace launches (`tsx`, vitest, `packages/serve/dist`) still resolve `packages/worker-gateway/dist/cli.js` (available after `npm run build` without requiring a root bundle) or fall back to `dist/worker-gateway/cli.js`. An incomplete installed bundle never walks up ancestor directories.
 3. **Loopback-only auto-generated management token**: Generating `wg_mgmt_<hex>` inside `resolveManagedLocalWorkerGatewayConfig` mirrors the existing `wg_prov_<hex>` provider token generation, stays ephemeral per launch (never serialized back into daemon restart env), is added to `managed-local-serve`'s `redactedSecrets`, and hardens loopback management endpoints against unauthenticated local calls. Non-loopback hosts continue to fail closed without an explicit token; custom entries and external gateways never receive an auto-generated token or Java operator credentials.
 4. **Error preservation when no bundled entry exists**: If a caller enables spawn mode without `entryPath`/`command`/`args` in an unbuilt checkout where no candidate exists, resolution throws an error retaining the `Spawn mode requires entryPath, command/args, or QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY` message.
+5. **Recovering a local pairing across restarts**. The launcher records the active bundled gateway origin separately from its preferred automatic ports. A fixed port can then take effect without replacing the saved automatic port. While holding the instance lock, the launcher saves both origins before atomically replacing a matching Worker configuration. It clears the previous origin only after the update succeeds or the Worker is paired elsewhere. A retry can finish an interrupted update before auto-resume, even if the port changes again. For an address missing from the recorded gateway history, the launcher must confirm that the bundled gateway knows the paired node before migrating it. A different loopback port alone does not establish ownership.
 
 ## Constraints and risks
 
 - Bundling `worker-gateway` and `ws` adds ~311 KiB to `dist/` without native addons.
-- The official gateway requires Node.js 22.13+ with SQLite enabled. Startup and restart preflight use the selected child interpreter to import `DatabaseSync` from `node:sqlite` without inheriting the parent's flags. If the import fails, restart leaves the running daemon in place. Disabled, custom and external gateways skip this check.
+- The official gateway requires Node.js 22.13+ with SQLite enabled. Startup and restart preflight use the selected child interpreter to import `DatabaseSync` from `node:sqlite` without inheriting the parent's flags. When `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` is explicitly set and the import fails, startup fails fast and restart leaves the running daemon in place. Under the implicit bundled default, missing `node:sqlite` (or a missing bundled entry) degrades to `disabled` with a stderr notice so startup and restart continue instead of stranding the daemon. Disabled, custom and external gateways skip this check.
 - **Standalone / npm packaging drift**: Adding a required `dist/` entry requires synchronized updates across `prepare-package.js`, `create-standalone-package.js`, and their test fixtures (`package-assets.test.js`, `prepare-package-web-shell-compression.test.js`, `install-script.test.js`).
 - **Existing tests assuming missing `ENTRY` or unset token**: Tests in `daemon-managed.worker-gateway.test.ts` and `managed-local-serve.frontdoor.test.ts` that previously asserted spawn-without-entry fails unconditionally or official-loopback-without-token disables management must be updated to test both the new default path and the true failure/custom-entry boundaries.
 
@@ -55,10 +58,11 @@ Two separate gaps prevent `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` from working 
 2. Direct smoke run of `node dist/worker-gateway/cli.js` starts, serves `/healthz`, enforces `X-Qwen-Management-Token`, and shuts down cleanly on `SIGTERM`.
 3. Packaging tests (`package-assets.test.js`, `prepare-package-web-shell-compression.test.js`, `install-script.test.js`) and `packages/serve` worker-gateway / frontdoor / daemon-managed unit tests pass.
 4. E2E test against `node dist/cli.js` confirms:
-   - Node 22.12.0 reports the SQLite requirement before stopping a running daemon. Node 22.13.0 starts the bundled gateway.
+   - Node 22.12.0 reports the SQLite requirement before stopping a running daemon when `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` is explicitly set, and degrades the implicit bundled default to `disabled` with a stderr notice so startup and restart still succeed. Node 22.13.0 starts the bundled gateway.
    - `dist/worker-gateway/cli.js` runs self-contained from a relocated directory without `node_modules`.
    - `resolveManagedLocalWorkerGatewayConfig({ enabled: true })` from the bundled layout resolves `dist/worker-gateway/cli.js`, passes `isManagedWorkerGatewayEntry`, and auto-generates `wg_mgmt_*` on loopback while rejecting non-loopback without explicit token and withholding tokens from custom entries.
    - `prepare-package.js` succeeds with `worker-gateway` in `dist/package.json` `files` and fails when `dist/worker-gateway/cli.js` is removed.
+5. Restart after a failed launch and after switching between automatic and fixed ports. A paired local Worker follows the bundled gateway. Turning off the gateway pauses automatic startup for its Worker and preserves the pairing. Workers paired to an independent gateway keep their URLs and can still resume while the bundled gateway is active. Verify a different loopback port, a different loopback host on the same port, and an external HTTPS gateway. Daemon start and restart report invalid data directories before checking the default gateway database path.
 
 ## Open questions
 
