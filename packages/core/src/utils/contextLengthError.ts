@@ -43,7 +43,10 @@ const CONTEXT_LENGTH_PATTERNS = [
   // 40000".
   /\binputs`?\s+tokens\s*\+\s*`?max_new_tokens`?\s+must be\s*<=/i,
   /\binputs`?\s+must have less than\s+\d[\d,]*\s+tokens\b/i,
-  /\btoo many tokens\b/i,
+  // Cohere also says "too many tokens: max tokens must be less than or equal
+  // to N" when max_tokens is above the model's output limit, which
+  // compacting the history cannot fix.
+  /\btoo many tokens\b(?![:\s]*max[_\s]tokens\b)/i,
   /\btokens?\s*>\s*[\d,]+\s*(?:maximum|max|limit)\b/i,
   /\b(?:input|prompt|messages?|context)\b[^\n]{0,120}\btokens?\b[^\n]{0,120}\bexceed(?:s|ed|ing)?\b/i,
   // llama.cpp: "request (279935 tokens) exceeds the available context size
