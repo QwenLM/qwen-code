@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.Locator;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitAccess.Target;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitJournal.Entry;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitLocalRunner;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitWitness;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -150,6 +151,8 @@ class ManagedLocalGitConfigurationTest {
         }
         assertThat(WorkspaceGitService.OPERATIONS).containsExactly("preview", "stage", "unstage", "commit", "refs",
                 "createBranch", "switchBranch", "addRemote", "setRemote", "removeRemote");
+        assertThat(WorkspaceGitService.OPERATIONS).containsAll(WorkspaceGitLocalRunner.REF_WRITES);
+        assertThat(WorkspaceGitService.OPERATIONS).contains("switchBranch");
     }
 
     @Test

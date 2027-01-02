@@ -4,7 +4,7 @@
 
 ## Scope
 
-`WorkspaceGitLocalRunner` connects the D28 mutation journal to the D29 witness and the #22925 worker. It adds no routing, provider registration, clone, branch switching or automatic recovery. The runner and journal verifier must share one witness on the calling thread.
+`WorkspaceGitLocalRunner` connects the D28 mutation journal to the D29 witness and the #22925 worker. It adds no routing, provider registration, clone or automatic recovery; `switchBranch` is dispatched only through the D76 opt-in path (`reserveSwitchBranch`, gated by `workspaceGitSwitchPlan: 1`). The runner and journal verifier must share one witness on the calling thread.
 
 The LOCAL supervisor requires an ordinary checkout with its own `.git` directory. After authorization and target validation, the service rejects linked Session worktrees with `409 workspace_git_unsupported` before any worker call or journal admission. It never redirects a request to the primary checkout. Sessions using an ordinary checkout remain eligible.
 

@@ -982,6 +982,10 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         assertBusyNoPending.run();
         jdbc.update("UPDATE ma_turn SET status = 'RECOVERY_BLOCKED'");
         assertBusyNoPending.run();
+        assertThat(handle(Map.of("operation", "preview", "workspaceId", workspace, "cwdRelative", "src")))
+                .containsEntry("operation", "preview");
+        assertThat(handle(Map.of("operation", "refs", "workspaceId", workspace, "cwdRelative", "src")))
+                .containsEntry("operation", "refs");
         jdbc.update("UPDATE ma_turn SET status = 'COMPLETED'");
 
         jdbc.update("INSERT INTO ma_user_message (tenant_id, session_id, message_id, sequence_number, revision,"
@@ -992,6 +996,11 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
                 .containsEntry("operation", "preview");
         assertThat(handle(Map.of("operation", "refs", "workspaceId", workspace, "cwdRelative", "src")))
                 .containsEntry("operation", "refs");
+        var commit = request("commit");
+        assertThatThrownBy(() -> handle(commit)).isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+            assertThat(error.getCode()).isEqualTo("workspace_busy");
+            assertThat(error.isRetryable()).isTrue();
+        });
         jdbc.update("UPDATE ma_user_message SET state = 'consumed' WHERE message_id = 'msg-1'");
 
         Long dbNow = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);

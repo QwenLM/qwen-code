@@ -105,6 +105,8 @@ D74 将 `checkPlan` 收紧为：
 
 与不改写工作区文件的 `stage` / `unstage` / `commit` / `createBranch` / `*Remote` 不同，**`switchBranch` 会原地改写工作区默认检出的工作树文件与 `HEAD`**。S3 开放装配前必须关闭以下五类缺口或完成显式决策：
 
+**D76 已取代下列装配项**：它落地了准入前空闲检查、扩大的未结算态围栏、仅工作区级 opt-in 与 Worker 能力门控；本清单保留为 D76 之前的审计记录。
+
 1. **缺口 1 — 准入前 `workspace_busy` 快速拒绝与避免残留 `pending` journal 行（`WorkspaceGitAccess` / `WorkspaceGitMutations`）**：
    - 当前 `WorkspaceGitAccess` 不检查在跑回合；`WorkspaceGitMutations.handle`（`WorkspaceGitMutations.java:97-116`）会先将 `beforeAdmission` 置为 `false` 并执行 `journal.admit(...)` 写入 `pending` 行，**之后**才在 `fence.acquire(...)` 中触发 `requireIdle(...)`。
    - 当存在在跑回合导致 `fence.acquire` 抛出可重试 `RuntimeBrokerException(409, "workspace_busy")` 时，`handle` 因 `beforeAdmission == false` 将其折叠为泛化的 `409 workspace_git_conflict`，并在 `ma_workspace_git_journal` 中留下绑定该 `requestId` 的 `pending` 行。
@@ -145,5 +147,5 @@ D74 将 `checkPlan` 收紧为：
 2. `WorkspaceGitLocalRunner.REF_WRITES` 保持 `createBranch`/`addRemote`/`setRemote`/`removeRemote` 不变。
 3. `WorkspaceGitLocalRunner` 将 `switchBranch` 路由至 `gitPlan`（`prepare`/`actual`）与 `gitRefs`（`run`），在 `gitPlan` `prepare` 之前及 `reserve` 之前强制校验 `workspaceGitSwitchPlan: 1`（连同既有四项能力位），旧 Worker 缺位时在 runner 层 fail-closed 抛 `503 workspace_git_unavailable`（经编排器收敛为 `409 workspace_git_conflict`），且绝不触发 `gitPlan` 读取或隔离域预留。
 4. 链接会话工作区在 `WorkspaceGitAccess`（`resolve`/`recheck`/`recheckHeld`）、`WorkspaceGitMutations` 与 `WorkspaceGitLocalRunner`（`inspect`/`begin`）上均拒绝 `switchBranch`，无任何 supervisor 调用与 journal 写入。
-5. `ManagedLocalGitConfigurationTest` 与 `ManagedWorkspaceGitConfigurationTest` 断言不受影响，生产配置默认仍拒绝 `switchBranch`。
+5. D76 已改写 `ManagedLocalGitConfigurationTest` 与 `ManagedWorkspaceGitConfigurationTest` 以覆盖显式 opt-in；`switchBranch` 默认仍关闭，仅在 `preview`、`refs` 与 `switchBranch` 同时配置且 Worker 宣告 `workspaceGitSwitchPlan: 1` 时可达。
 6. 在 `WorkspaceGitMutationsTest`、`WorkspaceGitLocalRunnerTest` 与 `WorkspaceGitAccessTest` 中补齐上述全部场景的聚焦回归测试。

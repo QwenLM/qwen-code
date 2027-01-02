@@ -154,6 +154,7 @@ class LinuxGitSupervisorTest {
             List<String> command = captor.getValue().command();
             assertTrue(hasFlagTriple(command, "--ro-bind", checkout.toString(), "/checkout"));
             assertEquals(0, countFlag(command, "--bind"));
+            assertEquals(2, countFlag(command, "--ro-bind"));
             assertTrue(command.contains("--unshare-net"));
             assertFalse(command.contains("--share-net"));
         }
@@ -173,6 +174,7 @@ class LinuxGitSupervisorTest {
             assertTrue(hasFlagTriple(command, "--bind", checkout.resolve(".git").toString(), "/checkout/.git"));
             assertFalse(hasFlagTriple(command, "--bind", checkout.toString(), "/checkout"));
             assertEquals(1, countFlag(command, "--bind"));
+            assertEquals(2, countFlag(command, "--ro-bind"));
             assertTrue(command.contains("--unshare-net"));
             assertFalse(command.contains("--share-net"));
         }
@@ -197,6 +199,7 @@ class LinuxGitSupervisorTest {
             assertTrue(hasFlagTriple(command, "--bind", checkout.toString(), "/checkout"));
             assertFalse(hasFlagTriple(command, "--ro-bind", checkout.toString(), "/checkout"));
             assertEquals(1, countFlag(command, "--bind"));
+            assertEquals(2, countFlag(command, "--ro-bind"));
             assertTrue(command.contains("--unshare-net"));
             assertFalse(command.contains("--share-net"));
             assertTrue(hasFlagPair(command, "--cap-drop", "ALL"));

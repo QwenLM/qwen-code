@@ -17,7 +17,6 @@ import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.Locator;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitMutations.Runner;
 import com.alibaba.qwen.code.managedagent.repository.ManagedArtifactReader;
-import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Descriptor;
 import com.alibaba.qwen.code.managedagent.workspace.WorkspaceDiscoveryService;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.provisioning.NativeStorageIdentityReader;
@@ -199,9 +198,6 @@ class ManagedWorkspaceGitConfigurationTest extends WorkspaceFileStoreFixture {
             assertThatThrownBy(() -> context.getBean(WorkspaceGitCommands.class).handle("tenant", "actor", switchRequest))
                     .isInstanceOfSatisfying(ManagedAgentException.class,
                             error -> assertThat(error.getCode()).isNotEqualTo("workspace_git_unsupported"));
-            assertThat(capabilities.session("tenant", "actor", null)).isEmpty();
-            var sessionTree = new Descriptor("id", "session-1", workspace, "ready", "main", "a".repeat(40), "src", "op", 1, null);
-            assertThat(capabilities.session("tenant", "actor", sessionTree)).isEmpty();
             assertThatThrownBy(() -> context.getBean(WorkspaceGitCommands.class).handle("tenant", "actor",
                     Map.of("sessionId", "session-1", "operation", "switchBranch")))
                     .isInstanceOfSatisfying(ManagedAgentException.class, error -> {

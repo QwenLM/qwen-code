@@ -4226,6 +4226,36 @@ class ManagedAgentApiContractTest {
     }
 
     @Test
+    void webShellMutateVariantsKeepSwitchBranchWorkspaceOnly() {
+        JsonNode session = null;
+        JsonNode workspace = null;
+        for (JsonNode branch : CONTRACT.node("/components/schemas/WebShellWorkspaceGitMutateRequest/oneOf")) {
+            boolean createBranch = false;
+            for (JsonNode operation : branch.path("properties").path("operation").path("enum")) {
+                createBranch |= "createBranch".equals(operation.asText());
+            }
+            if (!createBranch) {
+                continue;
+            }
+            boolean sessionScope = false;
+            for (JsonNode field : branch.path("required")) {
+                sessionScope |= "sessionId".equals(field.asText());
+            }
+            if (sessionScope) {
+                session = branch;
+            } else {
+                workspace = branch;
+            }
+        }
+        assertThat(session).isNotNull();
+        assertThat(workspace).isNotNull();
+        assertThat(session.path("properties").path("operation").path("enum"))
+                .extracting(JsonNode::asText).containsExactly("createBranch");
+        assertThat(workspace.path("properties").path("operation").path("enum"))
+                .extracting(JsonNode::asText).containsExactly("createBranch", "switchBranch");
+    }
+
+    @Test
     void openApiDocumentFitsGitHubInlineContentLimit() throws Exception {
         try (InputStream input = OpenApiContract.class.getResourceAsStream("/" + OpenApiContract.RESOURCE)) {
             assertThat(input).isNotNull();

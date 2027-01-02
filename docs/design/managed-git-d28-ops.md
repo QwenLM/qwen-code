@@ -20,7 +20,7 @@ A reply cannot prove termination. Require independent journal verification of `n
 
 Match D23 at admission and on worker replies. Count Unicode code points for commit messages (8,192), identity names (128) and index paths (1,024). Preview, stage, unstage and journal admission share `indexPath`; legacy Git reads still count UTF-16 units. Reject malformed strings and whitespace-only messages, branch labels and upstreams, including non-breaking spaces and BOM. Only refs reads allow dotted remote names up to 254 characters without `..`; remote writes keep the strict 64-character grammar.
 
-D20 and D21 bind the same context digest, physical storage, common repository, checkout, operation, generation and fence token. A transient access failure before admission is retryable; after claim it cannot bypass stop verification. D29b does not dispatch `switchBranch` and treats worker conflicts after dispatch as uncertain. Production wiring must supply exclusive-writer checks and an independent stop verifier.
+D20 and D21 bind the same context digest, physical storage, common repository, checkout, operation, generation and fence token. A transient access failure before admission is retryable; after claim it cannot bypass stop verification. D29b dispatches `switchBranch` only for the D76 opt-in path and treats worker conflicts after dispatch as uncertain. Production wiring must supply exclusive-writer checks and an independent stop verifier.
 
 ## Acceptance
 
