@@ -6,6 +6,7 @@
 
 import type { OverviewPrSignalKind } from '../overview/overview-model';
 import type { EventInboxItem } from './event-inbox-types';
+import { classifyEventInboxItem } from './event-inbox-attention-groups';
 
 type Translate = (
   key: string,
@@ -49,8 +50,13 @@ export function formatEventHeadline(
 ): string {
   const prNumber = item.card?.prSummary?.prNumber;
   switch (item.kind) {
-    case 'pr_attention':
+    case 'pr_attention': {
+      const bucket = classifyEventInboxItem(item);
+      if (bucket !== 'needs_action') {
+        return `PR #${prNumber ?? ''} · ${t(`eventInbox.group.${bucket}`)}`;
+      }
       return t('eventInbox.kind.pr_attention', { pr: prNumber ?? '' });
+    }
     case 'pr_merged_cleanup':
       return t('eventInbox.kind.pr_merged_cleanup', { pr: prNumber ?? '' });
     case 'pr_ready_to_merge':

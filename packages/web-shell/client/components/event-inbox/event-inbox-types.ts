@@ -79,6 +79,19 @@ export interface EventInboxItem {
   durationMs?: number;
   /** Previous PR signal kind when a live PR state transition is observed. */
   previousPrSignal?: OverviewPrSignalKind;
+  /** Problem-level PR baseline metadata used for cross-session acknowledgement. */
+  prAttention?: {
+    correlationKey: string;
+    currentKeys: readonly string[];
+    reliable: boolean;
+  };
+  /** Human-readable evidence for an S1 PR attention snapshot. */
+  prAttentionReasons?: ReadonlyArray<{
+    kind: 'review' | 'thread' | 'ci' | 'conflict' | 'behind';
+    key: string;
+    state: 'action' | 'waiting' | 'unknown' | 'cleared';
+    evidence: string;
+  }>;
   /** Backing session card for session-scoped events. */
   card?: SessionCard;
   /** Parent session label for child-session events when known in the catalog. */

@@ -14,6 +14,7 @@ import {
   INBOX_ACKS_CHANGED_EVENT,
   isEventAcked,
   pruneInboxAckMap,
+  prAttentionHandled,
   readInboxAckMap,
   writeInboxAckMap,
   type EventInboxAckMap,
@@ -31,7 +32,13 @@ function sameAckMap(
   for (const key of leftKeys) {
     const a = left[key];
     const b = right[key];
-    if (!b || a.fingerprint !== b.fingerprint || a.ackedAt !== b.ackedAt) {
+    if (
+      !b ||
+      a.fingerprint !== b.fingerprint ||
+      a.ackedAt !== b.ackedAt ||
+      a.correlationKey !== b.correlationKey ||
+      a.handledKeys?.join('\0') !== b.handledKeys?.join('\0')
+    ) {
       return false;
     }
   }
@@ -117,10 +124,22 @@ export function useInboxLocalActions() {
         Date.now(),
       );
       if (nextState === state) return {};
+      const enrichedPatch = { ...ackPatch };
+      for (const item of items) {
+        if (item.kind !== 'pr_attention' || !item.prAttention?.reliable)
+          continue;
+        const ack = enrichedPatch[item.id];
+        if (!ack) continue;
+        enrichedPatch[item.id] = {
+          ...ack,
+          correlationKey: item.prAttention.correlationKey,
+          handledKeys: [...item.prAttention.currentKeys],
+        };
+      }
       current.current.engineState = nextState;
       setEngineState(nextState);
-      save(pruneInboxAckMap({ ...map, ...ackPatch }));
-      return ackPatch;
+      save(pruneInboxAckMap({ ...map, ...enrichedPatch }));
+      return enrichedPatch;
     },
     [save, syncFromStore],
   );
@@ -152,9 +171,40 @@ export function useInboxLocalActions() {
     clear,
     restoreButton: (item: EventInboxItem, onRestored?: (id: string) => void) =>
       engineState.rawActiveById[item.id] === item &&
-      isEventAcked(item, ackMap) && (
+      (isEventAcked(item, ackMap) || prAttentionHandled(item, ackMap)) && (
         <RestoreButton
           onRestore={() => {
+            if (
+              item.prAttention?.reliable &&
+              prAttentionHandled(item, ackMap)
+            ) {
+              const currentMap = syncFromStore();
+              const next = { ...currentMap };
+              for (const [id, entry] of Object.entries(ackMap)) {
+                if (
+                  entry.correlationKey === item.prAttention.correlationKey &&
+                  currentMap[id] === entry &&
+                  entry.handledKeys?.some((key) =>
+                    item.prAttention?.currentKeys.includes(key),
+                  )
+                ) {
+                  const remaining = entry.handledKeys.filter(
+                    (key) => !item.prAttention?.currentKeys.includes(key),
+                  );
+                  if (remaining.length)
+                    next[id] = {
+                      ...entry,
+                      handledKeys: remaining,
+                      fingerprint: '',
+                    };
+                  else delete next[id];
+                }
+              }
+              if (prAttentionHandled(item, next)) return;
+              save(next);
+              onRestored?.(item.id);
+              return;
+            }
             const restored = rollbackAck({ [item.id]: ackMap[item.id] });
             if (restored.length > 0) onRestored?.(item.id);
           }}

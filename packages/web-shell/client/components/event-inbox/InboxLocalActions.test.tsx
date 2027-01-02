@@ -5,7 +5,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, cleanup, renderHook } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  renderHook,
+  render,
+  fireEvent,
+} from '@testing-library/react';
+import { I18nProvider } from '../../i18n';
 import { afterEach, expect, it } from 'vitest';
 import {
   deriveSessionPrSummary,
@@ -49,6 +56,56 @@ function events(prs: SessionCard['prs']) {
 afterEach(() => {
   cleanup();
   localStorage.clear();
+});
+
+it('restores a shared acknowledgement from the remaining session after the original binding disappears', () => {
+  const session = {
+    ...card('remaining'),
+    hasPrNeedsAction: true,
+    prSummary: {
+      prNumber: 1,
+      prUrl: 'https://github.com/test/a/pull/1',
+      kind: 'failingCi' as const,
+      needsAction: true,
+      mergedPendingCleanup: false,
+      attentionComplete: true,
+      attentionKeys: ['ci:1'],
+    },
+  };
+  const other = { fingerprint: 'untouched', ackedAt: 1 };
+  const ackMap = {
+    other,
+    removed: {
+      fingerprint: 'old',
+      correlationKey: '["/tmp/inbox","pr","github.com/test/a#1"]',
+      handledKeys: ['ci:1', 'review:prior'],
+      ackedAt: 2,
+    },
+  };
+  writeInboxAckMap(ackMap);
+  const { result } = renderHook(() => useInboxLocalActions());
+  const state = reconcileEventInbox(createInitialEventInboxEngineState(), {
+    cards: [session],
+    ackMap,
+    now: 3,
+  });
+  act(() => result.current.setEngineState(state));
+  const item = state.resolvedItems[0].item;
+  expect(item.card?.sessionId).toBe('remaining');
+  const view = render(
+    <I18nProvider language="en">
+      {result.current.restoreButton(item)}
+    </I18nProvider>,
+  );
+  fireEvent.click(view.getByTestId('event-inbox-restore'));
+  expect(readInboxAckMap()).toEqual({
+    other,
+    removed: {
+      ...ackMap.removed,
+      handledKeys: ['review:prior'],
+      fingerprint: '',
+    },
+  });
 });
 
 it('filters the winning open PR rather than another binding with the same number, leaving errors alone', () => {

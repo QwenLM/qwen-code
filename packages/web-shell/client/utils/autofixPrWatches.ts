@@ -443,6 +443,8 @@ export interface IndexedAutofixPrWatch {
   listRoot?: string;
   /** Pending `needsHuman` items summed across distinct clones watching this PR. */
   needsHumanCount: number;
+  /** Each clone with pending decisions, not just the winning watch. */
+  needsHumanByWorkspace?: readonly { cwd?: string; count: number }[];
   /** Distinct clones currently in an active phase for this PR. */
   activeCloneCount: number;
   /** Whether any non-terminal `idle` clone has completed at least one check. */
@@ -511,6 +513,13 @@ export function indexAutofixPrWatches(
       const cloneActive = isNewClone && isWatchActivePhase(phase) ? 1 : 0;
       const cloneIdleCheckedOnce = phase === 'idle' && Boolean(watch.lastCheck);
       const existing = index.get(key);
+      const needsHumanByWorkspace = existing?.needsHumanByWorkspace ?? [];
+      const humanSources = cloneNeedsHuman
+        ? [
+            ...needsHumanByWorkspace,
+            { cwd: workspaceCwd, count: cloneNeedsHuman },
+          ]
+        : needsHumanByWorkspace;
       if (!existing) {
         const terminal = isTerminalWatchPhase(phase);
         index.set(key, {
@@ -520,6 +529,9 @@ export function indexAutofixPrWatches(
           ...(workspaceCwd ? { workspaceCwd } : {}),
           ...(listRoot ? { listRoot } : {}),
           needsHumanCount: terminal ? 0 : cloneNeedsHuman,
+          ...(humanSources.length
+            ? { needsHumanByWorkspace: humanSources }
+            : {}),
           activeCloneCount: terminal ? 0 : cloneActive,
           idleCheckedOnce: terminal ? false : cloneIdleCheckedOnce,
         });
@@ -558,6 +570,9 @@ export function indexAutofixPrWatches(
             ...(strictInOtherClone ? { strictInOtherClone } : {}),
             ...(cloneHeadMismatch ? { cloneHeadMismatch } : {}),
             needsHumanCount: totalNeedsHuman,
+            ...(humanSources.length
+              ? { needsHumanByWorkspace: terminal ? [] : humanSources }
+              : {}),
             activeCloneCount: totalActiveClones,
             idleCheckedOnce: totalIdleCheckedOnce,
           });
@@ -567,6 +582,9 @@ export function indexAutofixPrWatches(
             ...(strictInOtherClone ? { strictInOtherClone } : {}),
             ...(cloneHeadMismatch ? { cloneHeadMismatch } : {}),
             needsHumanCount: totalNeedsHuman,
+            ...(humanSources.length
+              ? { needsHumanByWorkspace: terminal ? [] : humanSources }
+              : {}),
             activeCloneCount: totalActiveClones,
             idleCheckedOnce: totalIdleCheckedOnce,
           });

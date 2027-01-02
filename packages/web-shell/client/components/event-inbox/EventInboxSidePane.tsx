@@ -66,6 +66,7 @@ import {
   type InboxRelations,
 } from './InboxRelations';
 import { InboxRetry } from './InboxRetry';
+import { prAttentionReasonsForDisplay } from './event-inbox-pr-attention';
 import styles from './EventInboxSidePane.module.css';
 
 export interface SidePaneLiveSessionReport {
@@ -147,6 +148,8 @@ export function EventInboxSidePane({
   const embedCheck = card ? canEmbedCardInSidePane(card) : undefined;
   const headline = formatEventHeadline(item, t);
   const detailChip = formatEventDetailChip(item, t);
+  const prAttentionReasons =
+    item.kind === 'pr_attention' ? prAttentionReasonsForDisplay(item, t) : [];
   const cardSessionId = card?.sessionId;
   const reportWorkspaceCwd =
     card && !isStandalone ? card.workspaceCwd : undefined;
@@ -646,7 +649,11 @@ export function EventInboxSidePane({
             ) : null}
           </div>
 
-          <div className={styles.contextOps} data-testid="event-inbox-side-ops">
+          <div
+            className={styles.contextOps}
+            data-pr-attention={item.kind === 'pr_attention' || undefined}
+            data-testid="event-inbox-side-ops"
+          >
             {item.ackable && !isResolved ? (
               <Button
                 type="button"
@@ -699,15 +706,38 @@ export function EventInboxSidePane({
                 size="xs"
                 variant="ghost"
                 onClick={() => onAck(item)}
-                title={t('eventInbox.side.ackHint')}
+                title={
+                  item.kind === 'pr_attention'
+                    ? t('eventInbox.prAttention.handledHint')
+                    : t('eventInbox.side.ackHint')
+                }
                 data-testid="event-inbox-side-ack"
               >
-                <span>{t('eventInbox.side.ack')}</span>
+                <span>
+                  {item.kind === 'pr_attention'
+                    ? t('eventInbox.prAttention.handled')
+                    : t('eventInbox.side.ack')}
+                </span>
               </Button>
             ) : null}
           </div>
         </div>
 
+        {prAttentionReasons.length > 0 ? (
+          <div
+            className={styles.prAttentionEvidence}
+            data-testid="event-inbox-pr-attention-evidence"
+          >
+            <div className={styles.prAttentionEvidenceTitle}>
+              {t('eventInbox.prAttention.evidence')}
+            </div>
+            <ul>
+              {prAttentionReasons.map((reason) => (
+                <li key={reason}>{reason}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         {actionError ? (
           <div
             className={styles.actionError}

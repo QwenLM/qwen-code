@@ -3988,6 +3988,7 @@ export function WebShellSidebar({
     standaloneSessions: standaloneAttention.sessions,
     daemonIssues: daemonIssues ?? [],
     prWatchNeedsHumanCount: prWatchSummary?.needsHumanCount ?? 0,
+    prWatchIndex: autofixPrCtx?.watchIndex,
   });
   const collapsedSessionStatusLabel = collapsedSessionStatus
     ? t(

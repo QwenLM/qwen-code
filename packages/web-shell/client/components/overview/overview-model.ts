@@ -6,6 +6,7 @@
 
 import type {
   DaemonSessionGroupPresetColor,
+  DaemonSessionPrActivity,
   DaemonSessionPrInfo,
   DaemonSessionRetryStatus,
   DaemonSessionSummary,
@@ -81,6 +82,11 @@ export interface OverviewPrSummary {
   prNumber: number;
   prUrl?: string;
   headSha?: string;
+  attentionKeys?: readonly string[];
+  attentionReasons?: NonNullable<
+    DaemonSessionPrActivity['inboxAttention']
+  >['reasons'];
+  attentionComplete?: boolean;
   count?: number;
   needsAction: boolean;
   mergedPendingCleanup: boolean;
@@ -255,12 +261,20 @@ export function deriveSessionPrSummary(
   let bestOpenSummary: OverviewPrSummary | undefined;
   let hasPrNeedsAction = false;
 
+  const attentionRank = (summary: OverviewPrSummary) => {
+    if (!summary.needsAction) return 3;
+    const reasons = summary.attentionReasons;
+    if (!reasons || reasons.some((r) => r.state === 'action')) return 0;
+    return reasons.some((r) => r.state === 'unknown') ? 1 : 2;
+  };
   const consider = (candidate: OverviewPrSummary) => {
     if (candidate.needsAction) hasPrNeedsAction = true;
     if (
       !bestOpenSummary ||
-      PR_SIGNAL_PRIORITY[candidate.kind] <
-        PR_SIGNAL_PRIORITY[bestOpenSummary.kind]
+      attentionRank(candidate) < attentionRank(bestOpenSummary) ||
+      (attentionRank(candidate) === attentionRank(bestOpenSummary) &&
+        PR_SIGNAL_PRIORITY[candidate.kind] <
+          PR_SIGNAL_PRIORITY[bestOpenSummary.kind])
     ) {
       bestOpenSummary = candidate;
     }
@@ -275,10 +289,18 @@ export function deriveSessionPrSummary(
 
     hasOpenPr = true;
     const attention = derivePrAttention(sessionId, pr);
+    const inboxAttention = pr.activity?.inboxAttention;
+    const attentionKeys = inboxAttention?.reasons
+      .filter((reason) => reason.state === 'action')
+      .map((reason) => `${reason.kind}:${reason.key}`)
+      .sort();
     const prBase = {
       prNumber: pr.number,
       prUrl: pr.url,
       ...(pr.activity?.headSha ? { headSha: pr.activity.headSha } : {}),
+      ...(attentionKeys && attentionKeys.length > 0 ? { attentionKeys } : {}),
+      ...(inboxAttention ? { attentionComplete: inboxAttention.complete } : {}),
+      ...(inboxAttention ? { attentionReasons: inboxAttention.reasons } : {}),
     };
     if (attention.hasConflict) {
       consider({
