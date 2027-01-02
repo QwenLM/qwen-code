@@ -1300,6 +1300,37 @@ describe('MonitorTool', () => {
         expect(callback).toHaveBeenCalledTimes(7);
       }));
 
+    it('tells the model about dropped lines while the monitor still runs', () =>
+      withNoisyMonitor((callback) => {
+        const notices = () =>
+          callback.mock.calls
+            .map(([displayText]) => displayText as string)
+            .filter((text) => text.includes('dropped'));
+        stdout('l1\nl2\nl3\nl4\nl5\nl6\nl7\n');
+        vi.advanceTimersByTime(4999);
+        expect(notices()).toEqual([]);
+        vi.advanceTimersByTime(1);
+        expect(notices()).toEqual([expect.stringContaining('dropped 2 ')]);
+        vi.advanceTimersByTime(60_000);
+        expect(notices()).toHaveLength(1);
+
+        stdout('b1\nb2\nb3\nb4\nb5\nb6\n');
+        vi.advanceTimersByTime(5000);
+        expect(notices()).toEqual([
+          expect.stringContaining('dropped 2 '),
+          expect.stringContaining('dropped 1 '),
+        ]);
+      }));
+
+    it('leaves dropped lines to the final notice once the monitor has ended', () =>
+      withNoisyMonitor((callback) => {
+        stdout('l1\nl2\nl3\nl4\nl5\nl6\n');
+        monitorRegistry.complete(monitorRegistry.getRunning()[0]!.monitorId, 0);
+        vi.advanceTimersByTime(5000);
+        expect(callback).toHaveBeenCalledTimes(6);
+        expect(callback.mock.lastCall![0]).toContain('1 lines dropped');
+      }));
+
     it('caps refilled tokens at the burst size after a long idle period', () =>
       withNoisyMonitor((callback) => {
         stdout('l1\nl2\nl3\nl4\nl5\n'); // burn the initial burst

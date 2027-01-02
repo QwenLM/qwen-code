@@ -52,6 +52,7 @@ import {
   unwrapPlainShell,
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { truncateNotificationLabel } from '../utils/terminalSafe.js';
 import { isSubpaths } from '../utils/paths.js';
 import {
   getMonitorOutputPath,
@@ -88,6 +89,8 @@ const PARTIAL_LINE_BUFFER_CAP = 4096;
 // Throttling constants (token bucket)
 const THROTTLE_BURST_SIZE = 5;
 const THROTTLE_REFILL_INTERVAL_MS = 1000; // 1 token per second
+/** Collects the dropped lines of a burst, and limits the notices of a flood. */
+const DROP_NOTICE_DELAY_MS = 5000;
 
 function truncateDisplayDescription(description: string): string {
   return description.length > MAX_DISPLAY_DESCRIPTION_LENGTH
@@ -454,6 +457,15 @@ class MonitorToolInvocation extends BaseToolInvocation<
     const stderrBuf = { value: '' };
     let tokenBucket = THROTTLE_BURST_SIZE;
     let lastRefill = Date.now();
+    let unreportedDrops = 0;
+
+    const reportDrops = (): void => {
+      registry.emitNotice(
+        monitorId,
+        `Monitor "${truncateNotificationLabel(description)}" dropped ${unreportedDrops} output line(s), which you have not seen: it passes on ${THROTTLE_BURST_SIZE} lines at once, then 1 per second. What you wait for may be among them and may not be printed again. Check the source directly, for example the log file, or monitor a command that prints only the lines you need.`,
+      );
+      unreportedDrops = 0;
+    };
 
     const throttledEmit = (line: string): void => {
       // Apply prompt-injection defenses uniformly across every emission
@@ -489,6 +501,9 @@ class MonitorToolInvocation extends BaseToolInvocation<
         registry.emitEvent(monitorId, sanitized);
       } else {
         registration.droppedLines++;
+        if (unreportedDrops++ === 0) {
+          setTimeout(reportDrops, DROP_NOTICE_DELAY_MS).unref();
+        }
       }
     };
 
