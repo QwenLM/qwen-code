@@ -1006,9 +1006,75 @@ export function extractXmlToolCalls(text: string): ExtractedToolCall[] {
   }));
 }
 
+const EMPTY_WRAPPER_PATTERN =
+  /<tool_call>\s*<\/tool_call>|<function_calls>\s*<\/function_calls>/g;
+
+function stripEmptiedWrappers(
+  withoutRecoveredCalls: string,
+  removedRanges: ReadonlyArray<readonly [number, number]>,
+): { text: string; wrapperSpans: Span[] } {
+  let current = withoutRecoveredCalls;
+  let allRemoved: Span[] = mergeSpans(
+    removedRanges.map(([start, end]) => [start, end] as Span),
+  );
+  const strippedWrappers: Span[] = [];
+  const toOriginalOffset = (pos: number): number => {
+    let orig = pos;
+    for (const [start, end] of allRemoved) {
+      if (start > orig) break;
+      orig += end - start;
+    }
+    return orig;
+  };
+  for (let pass = 0; pass < 4; pass++) {
+    const passRemovals: Span[] = [];
+    const origRemovals: Span[] = [];
+    EMPTY_WRAPPER_PATTERN.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = EMPTY_WRAPPER_PATTERN.exec(current)) !== null) {
+      const mStart = match.index;
+      const mEnd = mStart + match[0].length;
+      const origStart = toOriginalOffset(mStart);
+      const origEnd = toOriginalOffset(mEnd);
+      // Map back before stripping calls so originally empty examples survive.
+      if (origEnd - origStart > mEnd - mStart) {
+        passRemovals.push([mStart, mEnd]);
+        origRemovals.push([origStart, origEnd]);
+      }
+    }
+    if (passRemovals.length === 0) break;
+    current = textOutside(current, passRemovals);
+    strippedWrappers.push(...origRemovals);
+    allRemoved = mergeSpans([...allRemoved, ...origRemovals]);
+  }
+  return { text: current, wrapperSpans: mergeSpans(strippedWrappers) };
+}
+
+function isTrailingWrappedSequence(
+  text: string,
+  removedRanges: ReadonlyArray<readonly [number, number]>,
+  wrapperSpans: readonly Span[],
+): boolean {
+  if (wrapperSpans.length === 0) return false;
+  for (const [start, end] of removedRanges) {
+    if (!wrapperSpans.some(([wStart, wEnd]) => wStart < start && wEnd > end)) {
+      return false;
+    }
+  }
+  for (let i = 0; i < wrapperSpans.length; i++) {
+    const nextStart =
+      i + 1 < wrapperSpans.length ? wrapperSpans[i + 1][0] : text.length;
+    if (/\S/.test(text.slice(wrapperSpans[i][1], nextStart))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Attempts to recover tool calls from XML-formatted text content.
- * If XML tool calls are found and dominate the content, returns
+ * If XML tool calls are found and dominate the content (or sit as a
+ * contiguous trailing `<tool_call>` / `<function_calls>` sequence), returns
  * functionCall parts and the remaining text (with recovered XML
  * blocks removed). Parameterless tool-call blocks are preserved as
  * plain text since extractXmlToolCalls intentionally skips them.
@@ -1028,6 +1094,7 @@ export function tryRecoverXmlToolCalls(text: string): {
     ({ start, end }) => [start, end],
   );
   const withoutRecoveredCalls = textOutside(text, removedRanges);
+  const stripped = stripEmptiedWrappers(withoutRecoveredCalls, removedRanges);
   // The measure counts something as prose only when no block claimed it, on the
   // complete boundaries argument extraction uses: a rejected block leaves an
   // opener behind that the lazy pattern can only delete as a pair, so charging
@@ -1044,27 +1111,14 @@ export function tryRecoverXmlToolCalls(text: string): {
   const proseOnly = textOutside(text, proseRanges)
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  if (text.length > 0 && proseOnly.length / text.length > 0.8) {
+  if (
+    text.length > 0 &&
+    proseOnly.length / text.length > 0.8 &&
+    !isTrailingWrappedSequence(text, removedRanges, stripped.wrapperSpans)
+  ) {
     return { recovered: false, functionCallParts: [], remainingText: text };
   }
-  const remainingText = withoutRecoveredCalls
-    .replace(
-      /<tool_call>\s*<\/tool_call>|<function_calls>\s*<\/function_calls>/g,
-      (wrapper, offset: number) => {
-        // Map back before stripping calls so originally empty examples survive.
-        let originalOffset = offset;
-        for (const [start, end] of removedRanges) {
-          if (start > originalOffset) break;
-          originalOffset += end - start;
-        }
-        return text.slice(originalOffset, originalOffset + wrapper.length) ===
-          wrapper
-          ? wrapper
-          : '';
-      },
-    )
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  const remainingText = stripped.text.replace(/\n{3,}/g, '\n\n').trim();
 
   const functionCallParts: Part[] = extracted.map((toolCall, index) => ({
     functionCall: {

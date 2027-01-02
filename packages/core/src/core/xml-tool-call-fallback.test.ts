@@ -2198,4 +2198,33 @@ describe('single-derivation documentation guards (#13492)', () => {
     const sparse = countPrefixSplits(prefix(false));
     expect(dense).toBeLessThanOrEqual(sparse + 2);
   });
+
+  it('recovers trailing wrapped <tool_call> blocks after >80% prose while rejecting mid-prose wrapped examples (#23842)', () => {
+    const longProse = (
+      'This turn already checked the existing status and concluded no further edits are required. ' +
+      'All verification steps passed and the summary is ready to share with the user. ' +
+      'Before finishing, cleaning up the temporary worktree created earlier in this session. ' +
+      'Adding enough closing context so prose exceeds eighty percent of the entire assistant reply. '
+    ).repeat(3);
+    const trailingWrapped =
+      longProse +
+      '<tool_call>\n<function=exit_worktree>\n<parameter=action>\nremove\n</parameter>\n</function>\n</tool_call>';
+    expect(longProse.trim().length / trailingWrapped.length).toBeGreaterThan(
+      0.8,
+    );
+    const recovered = tryRecoverXmlToolCalls(trailingWrapped);
+    expect(recovered.recovered).toBe(true);
+    expect(recovered.functionCallParts).toHaveLength(1);
+    expect(recovered.functionCallParts[0]?.functionCall).toMatchObject({
+      name: 'exit_worktree',
+      args: { action: 'remove' },
+    });
+    expect(recovered.remainingText).toBe(longProse.trim());
+
+    const midProseWrapped =
+      longProse +
+      '\n<tool_call><function=exit_worktree><parameter=action>remove</parameter></function></tool_call>\n' +
+      'That snippet illustrates the wrapper syntax.';
+    expect(tryRecoverXmlToolCalls(midProseWrapped).recovered).toBe(false);
+  });
 });

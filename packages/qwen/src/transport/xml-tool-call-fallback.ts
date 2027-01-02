@@ -1303,11 +1303,12 @@ const EMPTY_WRAPPER_PATTERN =
 function stripEmptiedWrappers(
   withoutRecoveredCalls: string,
   removedRanges: ReadonlyArray<readonly [number, number]>,
-): string {
+): { text: string; wrapperSpans: Span[] } {
   let current = withoutRecoveredCalls;
   let allRemoved: Span[] = mergeSpans(
     removedRanges.map(([start, end]) => [start, end] as Span),
   );
+  const strippedWrappers: Span[] = [];
   const toOriginalOffset = (pos: number): number => {
     let orig = pos;
     for (const [start, end] of allRemoved) {
@@ -1334,14 +1335,44 @@ function stripEmptiedWrappers(
     }
     if (passRemovals.length === 0) break;
     current = textOutside(current, passRemovals);
+    strippedWrappers.push(...origRemovals);
     allRemoved = mergeSpans([...allRemoved, ...origRemovals]);
   }
-  return current;
+  return { text: current, wrapperSpans: mergeSpans(strippedWrappers) };
+}
+
+/**
+ * Returns true when every recovered call sits inside a stripped `<tool_call>`
+ * or `<function_calls>` envelope and those envelopes sit contiguously at the
+ * trailing end of the turn (with only whitespace between/after them). Such
+ * trailing wrapped tool calls are genuine model actions even after a long
+ * summary that exceeds the 80% prose-ratio heuristic (#23842).
+ */
+function isTrailingWrappedSequence(
+  text: string,
+  removedRanges: ReadonlyArray<readonly [number, number]>,
+  wrapperSpans: readonly Span[],
+): boolean {
+  if (wrapperSpans.length === 0) return false;
+  for (const [start, end] of removedRanges) {
+    if (!wrapperSpans.some(([wStart, wEnd]) => wStart < start && wEnd > end)) {
+      return false;
+    }
+  }
+  for (let i = 0; i < wrapperSpans.length; i++) {
+    const nextStart =
+      i + 1 < wrapperSpans.length ? wrapperSpans[i + 1][0] : text.length;
+    if (/\S/.test(text.slice(wrapperSpans[i][1], nextStart))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
  * Attempts to recover tool calls from XML-formatted text content.
- * If XML tool calls are found and dominate the content, returns
+ * If XML tool calls are found and dominate the content (or sit as a
+ * contiguous trailing `<tool_call>` / `<function_calls>` sequence), returns
  * extracted tool calls and the remaining text (with recovered XML
  * blocks removed). Parameterless tool-call blocks are preserved as
  * plain text since extractXmlToolCalls intentionally skips them.
@@ -1360,6 +1391,7 @@ export function recoverXmlToolCalls(
     ({ start, end }) => [start, end],
   );
   const withoutRecoveredCalls = textOutside(text, removedRanges);
+  const stripped = stripEmptiedWrappers(withoutRecoveredCalls, removedRanges);
   const proseRanges: Array<[number, number]> = [...removedRanges];
   TOOL_CALL_PATTERN.lastIndex = 0;
   let claimed: RegExpExecArray | null;
@@ -1370,13 +1402,14 @@ export function recoverXmlToolCalls(
   const proseOnly = textOutside(text, proseRanges)
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  if (text.length > 0 && proseOnly.length / text.length > 0.8) {
+  if (
+    text.length > 0 &&
+    proseOnly.length / text.length > 0.8 &&
+    !isTrailingWrappedSequence(text, removedRanges, stripped.wrapperSpans)
+  ) {
     return { recovered: false, toolCalls: [], remainingText: text };
   }
-  const remainingText = stripEmptiedWrappers(
-    withoutRecoveredCalls,
-    removedRanges,
-  );
+  const remainingText = stripped.text;
 
   const toolCalls: ExtractedToolCall[] = extracted.map(({ name, args }) => ({
     name,
