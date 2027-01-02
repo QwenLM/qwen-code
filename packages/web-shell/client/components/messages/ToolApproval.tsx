@@ -950,10 +950,11 @@ export function ToolApproval({
       onKeyDown={handleKeyDown}
     >
       <div className={styles.header}>
-        <span className={styles.icon} aria-hidden="true">
-          ?
-        </span>
         <span className={styles.name} id={headingId}>
+          <span className={styles.approvalState}>
+            {t('sessionsOverview.status.needsApproval')}
+          </span>
+          {' · '}
           {toolName}
           {duplicateWriteTitle && (
             <strong>
