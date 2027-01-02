@@ -345,6 +345,14 @@ describe('StreamingStatus elapsed time localization', () => {
     expect(container.textContent).toContain('1分5秒');
     expect(container.textContent).not.toContain('1m');
   });
+
+  it('omits the elapsed duration in compact composer mode', () => {
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const container = render({}, { compact: true, startedAt: now - 65_000 });
+    expect(container.textContent).toContain('Processing');
+    expect(container.textContent).not.toContain('1m 5s');
+  });
 });
 
 describe('StreamingStatus token estimate', () => {

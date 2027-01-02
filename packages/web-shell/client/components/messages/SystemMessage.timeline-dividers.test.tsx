@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
+import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
 import { SystemMessage } from './SystemMessage';
 
 (
@@ -36,7 +37,67 @@ function render(node: ReactNode, language: 'en' | 'zh-CN' = 'en'): HTMLElement {
 }
 
 describe('SystemMessage — timeline dividers', () => {
-  it('renders a centered compaction divider with compact tokens and exact tooltip', () => {
+  it('keeps channel provenance and disambiguates changes between identical model names', () => {
+    const change = (name: string) =>
+      render(
+        <SystemMessage
+          variant="info"
+          source="model_change"
+          content=""
+          data={{
+            modelId: 'b',
+            modelLabel: `[B] ${name}`,
+            previousModelId: 'a',
+            previousModelLabel: '[A] Alpha',
+          }}
+        />,
+      );
+    const different = change('Beta');
+    expect(different.textContent).toBe('Model · Alpha → Beta');
+    expect(different.querySelector('[title]')?.getAttribute('title')).toBe(
+      'Model · [A] Alpha → [B] Beta',
+    );
+    expect(change('Alpha').textContent).toBe('Model · [A] Alpha → [B] Alpha');
+
+    const sameRoute = render(
+      <SystemMessage
+        variant="info"
+        source="model_change"
+        content=""
+        data={{
+          modelId: 'a',
+          modelLabel: '[A] Alpha',
+          previousModelId: 'a',
+          previousModelLabel: '[A] Alpha',
+        }}
+      />,
+    );
+    expect(sameRoute.textContent).toBe('Model · Alpha');
+    expect(sameRoute.querySelector('[title]')?.getAttribute('title')).toBe(
+      'Model · [A] Alpha',
+    );
+
+    const readonlyDoc = render(
+      <TranscriptRenderModeProvider value="document">
+        <SystemMessage
+          variant="info"
+          source="model_change"
+          content=""
+          data={{
+            modelId: 'b',
+            modelLabel: '[B] Beta',
+            previousModelId: 'a',
+            previousModelLabel: '[A] Alpha',
+          }}
+        />
+      </TranscriptRenderModeProvider>,
+    );
+    expect(readonlyDoc.textContent).toBe('Model · [A] Alpha → [B] Beta');
+    expect(readonlyDoc.querySelector('svg')).toBeNull();
+    expect(readonlyDoc.querySelector('[data-has-icon]')).toBeNull();
+  });
+
+  it('renders a compaction event with compact tokens and exact tooltip', () => {
     const container = render(
       <SystemMessage
         variant="info"

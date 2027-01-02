@@ -139,22 +139,9 @@
   white-space: normal;
 }
 
-.icon {
-  display: inline-flex;
-  width: calc(16px * var(--web-shell-font-scale, 1));
-  height: calc(16px * var(--web-shell-font-scale, 1));
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  border: 1px solid currentColor;
-  border-radius: 50%;
-  color: #fbbf24;
-  font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
-  );
-  font-weight: 700;
-  line-height: 1;
+.approvalState {
+  color: var(--warning-color, #d97706);
+  font-weight: 600;
 }
 
 .name {

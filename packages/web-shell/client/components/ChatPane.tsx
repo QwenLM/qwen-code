@@ -237,6 +237,7 @@ import {
 } from './artifacts/turnOutputSelectors';
 import { nonEmptyCwd } from '../utils/autofixPrWatches';
 import { PaneHeaderActions } from './PaneHeaderActions';
+import { ChatModelLabel, resolveChatModelLabel } from './ChatModelLabel';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
 import { useTouchSidebarActions } from './sidebar/use-touch-sidebar-actions';
 import { openableSessionPrs } from './SessionPrBadge';
@@ -2717,9 +2718,14 @@ export function ChatPane({
     if (!prs || prs.length === 0) return undefined;
     return openableSessionPrs(prs).at(-1);
   }, [sessionSummary?.prs]);
+  const paneModel = connection.sessionId ? connection.currentModel : undefined;
+  const hasPaneModel = Boolean(
+    resolveChatModelLabel(paneModel, availableModels),
+  );
   const headerMeta =
-    paneBranch || paneLatestPr ? (
+    hasPaneModel || paneBranch || paneLatestPr ? (
       <>
+        <ChatModelLabel modelId={paneModel} models={availableModels} />
         {paneBranch && (
           <span
             className={styles.headerMetaChip}
@@ -3191,6 +3197,7 @@ export function ChatPane({
                             </div>
                           )}
                           <StreamingStatus
+                            compact
                             compression={compression}
                             showResponseTokensPerSecond={
                               showResponseTokensPerSecond && !approvalActive

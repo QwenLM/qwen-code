@@ -370,6 +370,28 @@ function rerender(props: Record<string, unknown> = {}): void {
 }
 
 describe('ChatPane split header and reconnect', () => {
+  it('tracks the pane model without exposing opaque routes while the catalog loads', () => {
+    const model = () => container!.querySelector('[data-web-shell-chat-model]');
+    connectionState.currentModel = 'qwen-route:one';
+    render();
+    expect(model()).toBeNull();
+    expect(container!.querySelector('[data-web-shell-pane-meta]')).toBeNull();
+    expect(container!.textContent).not.toContain('qwen-route:one');
+    connectionState.models = [{ id: 'qwen-route:one', label: '[A] Alpha' }];
+    rerender();
+    expect(
+      container!.querySelector('[data-web-shell-pane-meta]'),
+    ).not.toBeNull();
+    expect(model()?.getAttribute('title')).toContain('[A] Alpha');
+    expect(model()?.querySelector('bdi')?.textContent).toBe('Alpha');
+    connectionState.currentModel = 'Beta';
+    rerender();
+    expect(model()?.getAttribute('title')).toContain('Beta');
+    connectionState.sessionId = undefined;
+    rerender();
+    expect(model()).toBeNull();
+  });
+
   it('deliberately omits user shell card actions in panes without shell dispatch', () => {
     messagesState = [
       {

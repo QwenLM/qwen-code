@@ -460,6 +460,7 @@ import {
   buildArtifactsHeaderEntry,
 } from './components/ChatContextHeader';
 import { canOfferOverviewStackRetarget } from './components/overview/retarget-eligibility';
+import { ChatModelLabel } from './components/ChatModelLabel';
 import {
   renderSessionPrHeaderStatus,
   useHeaderPrSession,
@@ -30834,6 +30835,11 @@ export function App({
                     </div>
                   ) : (
                     <ChatContextHeader
+                      model={
+                        !managedMode && mainView === 'chat' && !activePanel && connection.sessionId && !isChatEmptyState ? (
+                          <ChatModelLabel modelId={connection.currentModel} models={availableModels} />
+                        ) : undefined
+                      }
                       location={
                         workspaceHostsEnabled && mainView === 'chat' ? (
                           <WorkspaceLocation
@@ -32541,6 +32547,7 @@ export function App({
                           Boolean(compression.controls?.compressing) ? (
                             suppressFailedPromptRetryStreaming ? null : (
                               <StreamingStatus
+                                compact
                                 compression={compression}
                                 showResponseTokensPerSecond={showResponseTokensPerSecond && !approvalOverlayActive}
                                 startedAt={failedPromptRetry?.startedAt ?? activeTurnStartedAt}

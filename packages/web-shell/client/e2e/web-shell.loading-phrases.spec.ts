@@ -48,8 +48,10 @@ for (const theme of ['light', 'dark'] as const) {
       );
     await stream();
     const meta = page
-      .locator('span')
-      .filter({ hasText: /^\d+s.*esc to cancel$/ });
+      .locator(
+        '[data-web-shell-streaming-status][data-streaming-status-mode="compact"] > span',
+      )
+      .filter({ hasText: /Processing.*esc to cancel$/ });
     await expect(meta).toBeVisible();
     // The cancel hint is a real, enabled stop button, not just a keyboard
     // caption (a disabled hint would still be visible).
@@ -59,7 +61,7 @@ for (const theme of ['light', 'dark'] as const) {
     const status = meta.locator('..');
     const expectCleanPresentation = async () => {
       await expect(meta).toHaveText(
-        /^\d+s · [↑↓] [\d.]+k? tok · esc to cancel$/,
+        /^Processing · [↑↓] [\d.]+k? tok · esc to cancel$/,
       );
       await expect
         .poll(() =>
@@ -136,7 +138,11 @@ test('activating the status-line hint cancels the in-flight turn', async ({
   await meta.getByRole('button', { name: 'esc to cancel' }).click();
   await cancelled;
   await expect(meta).toHaveCount(0);
-  await expect(
-    page.locator('[data-web-shell-composer-submit]'),
-  ).toHaveAccessibleName('Send message');
+  const editor = page.locator(
+    '[data-web-shell-composer-surface] [contenteditable=true]',
+  );
+  await editor.fill('Next message');
+  const submit = page.locator('[data-web-shell-composer-submit]');
+  await expect(submit).toHaveAccessibleName('Send message');
+  await expect(submit).toBeEnabled();
 });

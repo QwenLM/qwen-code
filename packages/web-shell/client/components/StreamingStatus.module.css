@@ -54,6 +54,11 @@
   color: var(--foreground);
 }
 
+.compactLabel {
+  color: var(--foreground);
+  font-weight: 500;
+}
+
 .retryStatus {
   color: inherit;
 }
