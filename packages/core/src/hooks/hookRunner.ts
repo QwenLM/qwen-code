@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { executionLaunch } from '../utils/execution-launcher.js';
 import { holdTurnResourcesFor } from '../extension/turn-resource-work.js';
 import {
   isPortableHook,
@@ -1639,12 +1640,28 @@ export class HookRunner {
               options?.asyncMode ? 'async' : 'sync',
             )
           : undefined;
-      const {
-        executable,
-        args,
-        env,
-        cwd = input.cwd,
-      } = this.commandInvocation(hookConfig, input, options?.environment);
+      const invocation = this.commandInvocation(
+        hookConfig,
+        input,
+        options?.environment,
+      );
+      const { env, cwd = input.cwd } = invocation;
+      let commandLaunch: ReturnType<typeof executionLaunch>;
+      try {
+        commandLaunch = executionLaunch(invocation.executable, invocation.args);
+      } catch (error) {
+        resolve({
+          hookConfig,
+          eventName,
+          success: false,
+          outcome: 'non_blocking_error',
+          error: error instanceof Error ? error : new Error(String(error)),
+          duration: Date.now() - startTime,
+          ...(options?.waitForProcessTree && { processTreeDrained: true }),
+        });
+        return;
+      }
+      const { command: executable, args } = commandLaunch;
       const portable = isPortableHook(hookConfig);
       let chunks: Buffer[] | undefined = portable ? [] : undefined;
       let bytes = 0;

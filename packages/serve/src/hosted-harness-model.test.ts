@@ -20,6 +20,8 @@ import * as sessionTracing from '@qwen-code/qwen-code-core/telemetry/session-tra
 import * as telemetrySdk from '@qwen-code/qwen-code-core/telemetry/sdk.js';
 import type { Span } from '@opentelemetry/api';
 import { createHash } from 'node:crypto';
+import { externalDelivery } from './__fixtures__/hosted-external-text-fixture.js';
+import { runHostedExternalText } from './hosted-external-text.js';
 import * as classifier from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import { getRuntimeContentGenerator } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
@@ -61,6 +63,7 @@ import type { PublicChildModelRoute } from '@qwen-code/qwen-code-core/managed-ru
 
 const state = vi.hoisted(() => ({
   getSettingsStopHookBlockingCap: vi.fn<() => number | undefined>(),
+  getSettingsModelProviders: vi.fn(),
   config: undefined as unknown as {
     [key: string]: unknown;
     setUserMemory: ReturnType<typeof vi.fn>;
@@ -72,7 +75,10 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({
-    merged: { stopHookBlockingCap: state.getSettingsStopHookBlockingCap() },
+    merged: {
+      stopHookBlockingCap: state.getSettingsStopHookBlockingCap(),
+      modelProviders: state.getSettingsModelProviders(),
+    },
     getSystemHooks: () => undefined,
     getUserHooks: () => undefined,
     getProjectHooks: () => undefined,
@@ -1165,6 +1171,29 @@ describe('Hosted Harness model boundary', () => {
       { text: 'updated guidance' },
       ...attachments,
     ]);
+  });
+
+  it('sends exact external text to a configured model and omits it on ordinary input', async () => {
+    const model = config([{ type: LlmEventType.Finished }]);
+    const local = { id: 'test-model', authType: 'openai' };
+    state.getSettingsModelProviders.mockReturnValueOnce({ openai: [local] });
+    state.config['getAllConfiguredModels'] = () => [local];
+    state.config['switchModel'] = vi.fn();
+    const { target, snapshot } = externalDelivery();
+    const { text } = snapshot;
+    const take = vi.fn().mockResolvedValueOnce({ target, snapshot });
+    await runHostedExternalText(target, input.cwd, input.signal, 'fresh', take);
+    expect(state.config['switchModel']).toHaveBeenCalledWith(
+      'openai',
+      target.modelId,
+      { requireCachedCredentials: true },
+    );
+    expect(take).toHaveBeenCalledOnce();
+    expect(model.requests).toEqual([
+      [{ text: 'Attached file "dir/a.txt" (text/plain):' }, { text }],
+    ]);
+    await runHostedHarnessTextTurn({ ...input, sessionId: target.sessionId });
+    expect(model.requests[1]).toEqual([{ text: input.prompt }]);
   });
 
   it('passes attachments as real model parts while a prompt Hook only replaces the text', async () => {

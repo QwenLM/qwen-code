@@ -41,7 +41,7 @@ Asking again for the same server while it is down (Reconnect, a discovery pass) 
 
 - When the timer fires, one session connects. While the server is down, the others would only repeat the failure. Once it has succeeded, all others follow at the same time.
 - The next attempt is led by another session, because sessions can differ in how long they wait for a server.
-- When any session gets a connection to the same server in another way (Reconnect, a new session), the waiting sessions follow at once, also while an attempt is still running for one of them. An event subscription ends 30 seconds after its server was connected for another session only, so they must not wait for their timer.
+- When any session gets a connection to the same server in another way (Reconnect, a new session), the waiting sessions follow at once, also while an attempt is still running for one of them. An event subscription ends 30 seconds after its server was connected for another session only, so they must not wait for their timer. This includes a session that starts to wait while others are following. A session that had followed already and lost the connection again waits for the timer: a server that drops one session after the other would otherwise be asked without a pause.
 - `drainAll()` and `releaseSession()` end the waits. Timers do not keep the process alive.
 
 An attempt asks the session's manager to restore the server, which first checks that it is still configured, enabled, approved and in a trusted folder. It checks again once the server is connected: when a folder stops being trusted, no request ends the binding.
@@ -57,8 +57,8 @@ An attempt asks the session's manager to restore the server, which first checks 
 - A configuration without a URL starts its command, whatever else it sets, and counts as stdio.
 - Three answers end the attempts for all sessions that wait for the connection: a 401 or 403; a login that is needed first (no token, a token that was revoked, credentials stored for another URL); and a refusal by the client budget. Another attempt changes none of them.
 - Only the answer to a connection counts, that of a Reconnect included. While one Reconnect goes through the sessions, a refusal in one of them holds for all, even if another one then gets a temporary error.
-- Two refusals do not count. The probe that finds out how to log in sends no token, so it is refused even with a valid login. And a single refused request on an established connection, such as reading one resource, says nothing about the connection.
-- An authorization server that cannot be reached is not one of them. The server then answers 401 only because the token could not be refreshed just now.
+- Two refusals do not count. The probe that finds out how to log in sends no token, so it is refused even with a valid login. For the same reason it is not sent when the connection used a stored login, or could not renew it just now: the server would be reported as needing a login that it has. And a single refused request on an established connection, such as reading one resource, says nothing about the connection.
+- An authorization server that cannot be reached is not one of them. The server then answers 401 only because the token could not be refreshed just now. Whether it will ever answer again is not known, so Web Shell offers a new login next to Reconnect when one is stored.
 - After the last attempt the server stays disconnected, as before. Reconnect and new sessions still work.
 
 A refusal is recognized by the error's type and HTTP status. One place has to read text: the SSE transport reports a refused request only in its message, and that exact message is matched. Any other "401" in an error text, for example in a server name, means nothing.
@@ -67,7 +67,7 @@ A refusal is recognized by the error's type and HTTP status. One place has to re
 
 In the pool, an established connection whose transport closes is lost on every protocol. Outside the pool a 2025-protocol client keeps its status as before, because there the next call reconnects it.
 
-A transport that closes while the server's tools are being listed makes the connect fail: what was listed until then is of no use. It is tried again, also if the server had refused one listing but answered another. If it had only refused, the refusal counts (section 5). An error that the client recovers from, such as one 503 during the listing, does not.
+A transport that closes while the server's tools are being listed makes the connect fail: what was listed until then is of no use. It is tried again, also if the server had refused one listing but offered something in another. If it had offered nothing, the refusal counts (section 5). An error that the client recovers from, such as one 503 during the listing, does not.
 
 ### 5. Listings that are refused
 

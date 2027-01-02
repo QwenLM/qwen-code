@@ -307,6 +307,7 @@ export const SystemMessage = memo(function SystemMessage({
     const recordData = data as
       | {
           durationMs?: unknown;
+          startedBy?: unknown;
           backgroundTask?: {
             status?: string;
             description?: string;
@@ -324,11 +325,13 @@ export const SystemMessage = memo(function SystemMessage({
       typeof backgroundTask?.commandLabel === 'string'
         ? backgroundTask.commandLabel.trim()
         : '';
+    const startedByKey = `managed.startedBy.${recordData?.startedBy}`;
+    const startedByLabel = t(startedByKey);
     const displayLabel =
       turn?.label ??
       (rawDescription || rawCommandLabel || undefined) ??
       turn?.kind ??
-      content;
+      (startedByLabel === startedByKey ? content : startedByLabel);
     const detailsTurn =
       turn && !turn.label && displayLabel !== turn.kind
         ? { ...turn, label: displayLabel }

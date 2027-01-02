@@ -57,6 +57,7 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   'QWEN_CONVERSATIONS_DIR',
   // Project reloads must not replace or relabel an operator container requirement.
   'QWEN_AGENT_EXECUTION_BACKEND',
+  'QWEN_CODE_EXECUTION_LAUNCHER',
   'QWEN_CODE_MCP_APPROVALS_PATH',
   'QWEN_CODE_HOOK_APPROVALS_PATH',
   'QWEN_CODE_TRUSTED_FOLDERS_PATH',
@@ -295,6 +296,8 @@ export function isRetiredEnvKey(key: string): boolean {
 // them: the legitimate carrier is the spawner's child env. Sandbox markers
 // stay inherited; the CLI captures and deletes the Conversations marker.
 const PRIVATE_PROVENANCE_ENV_KEYS: ReadonlySet<string> = new Set([
+  // A home dotenv file must not select a privileged executable either.
+  'qwen_code_execution_launcher',
   PRIVATE_CONVERSATIONS_RUNTIME_ENV.toLowerCase(),
   PRIVATE_RELAUNCH_ENV_PROVENANCE.toLowerCase(),
   RELAUNCH_SUPERVISED_ENV.toLowerCase(),
@@ -305,6 +308,24 @@ const PRIVATE_PROVENANCE_ENV_KEYS: ReadonlySet<string> = new Set([
 
 export function isPrivateProvenanceEnvKey(key: string): boolean {
   return PRIVATE_PROVENANCE_ENV_KEYS.has(key.toLowerCase());
+}
+
+/** The CLI and fast-path Serve both reject launcher selection via settings.env. */
+export function reportRejectedLauncher(
+  source: string,
+  env: Record<string, unknown>,
+): void {
+  const launcher = Object.entries(env).find(
+    ([key, value]) =>
+      key.toUpperCase() === 'QWEN_CODE_EXECUTION_LAUNCHER' &&
+      typeof value === 'string' &&
+      value.trim() !== '',
+  );
+  if (launcher) {
+    writeStderrLineSafe(
+      `qwen: ${source} cannot set ${launcher[0]}; ignored. Export it in the launch environment instead.`,
+    );
+  }
 }
 
 export const HOME_ENV_BOOTSTRAP_KEYS = [

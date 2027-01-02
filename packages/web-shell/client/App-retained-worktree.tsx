@@ -14,6 +14,7 @@ import {
   type CSSProperties,
   type MutableRefObject,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   useActions,
   useConnection,
@@ -31,6 +32,7 @@ import {
 import type { UseComposerCoreOptions } from './hooks/useComposerCore.js';
 import { useI18n } from './i18n';
 import type { WebShellLanguage } from './i18n-language.js';
+import { useWebShellPortalRoot } from './portalRoot';
 import { isAbortError } from './utils/errorDetail';
 import styles from './App.module.css';
 
@@ -196,32 +198,64 @@ export function RetainedWorktreeBanner({
   language: WebShellLanguage;
 }) {
   const { t } = useI18n();
-  if (!retainedWorktree) return null;
-  return (
-    <div
-      className={styles.composerActionTip}
-      role="status"
-      data-testid="retained-worktree"
+  const portalRoot = useWebShellPortalRoot();
+  const { busy, canRestore, manualOnly, failureKind, failureMessageKey } =
+    retainedWorktree ?? {};
+  const retryable =
+    failureKind !== 'snapshot-missing' &&
+    failureKind !== 'open' &&
+    failureKind !== 'permanent';
+  const showRetry = Boolean(canRestore && manualOnly && !busy && retryable);
+  const restoreLabel = t('sessionsOverview.restoreWorktree');
+  const status = busy
+    ? t('sessionsOverview.restoringWorktree')
+    : retainedWorktree
+      ? failureKind === 'open'
+        ? t('worktreeRestore.openFailed')
+        : !canRestore || failureKind === 'snapshot-missing'
+          ? t('sessionsOverview.restoreWorktreeUnavailable')
+          : failureKind === 'permanent'
+            ? t(failureMessageKey ?? 'worktreeRestore.unknown')
+            : ''
+      : '';
+  const statusRegion = (
+    <span
+      className={styles.srOnly}
+      aria-live="polite"
+      aria-atomic="true"
+      data-testid="retained-worktree-status"
+      data-web-shell-retained-worktree-status=""
     >
-      <span className={styles.composerActionTipText}>
-        {retainedWorktree.canRestore
-          ? retainedWorktreeHint[language]
-          : t('sessionsOverview.restoreWorktreeUnavailable')}
-      </span>
-      {retainedWorktree.canRestore && (
-        <button
-          type="button"
-          className={`${styles.composerActionTipButton} ${styles.composerActionTipButtonPrimary}`}
-          disabled={retainedWorktree.busy}
-          onClick={() => void retainedWorktree.restore()}
+      {showRetry
+        ? t('worktreeRestore.retryAvailable', { action: restoreLabel })
+        : status}
+    </span>
+  );
+  return (
+    <>
+      {portalRoot ? createPortal(statusRegion, portalRoot) : null}
+      {retainedWorktree && (status || showRetry) && (
+        <div
+          className={styles.composerActionTip}
+          data-testid="retained-worktree"
         >
-          {t(
-            retainedWorktree.busy
-              ? 'sessionsOverview.restoringWorktree'
-              : 'sessionsOverview.restoreWorktree',
+          <span
+            className={styles.composerActionTipText}
+            aria-hidden={status && portalRoot ? true : undefined}
+          >
+            {status || retainedWorktreeHint[language]}
+          </span>
+          {showRetry && (
+            <button
+              type="button"
+              className={`${styles.composerActionTipButton} ${styles.composerActionTipButtonPrimary}`}
+              onClick={() => void retainedWorktree.restore()}
+            >
+              {restoreLabel}
+            </button>
           )}
-        </button>
+        </div>
       )}
-    </div>
+    </>
   );
 }
