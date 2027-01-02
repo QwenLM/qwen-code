@@ -176,10 +176,11 @@ public final class ApiModels {
     }
 
     public record WebShellWorkspace(String workspaceId, String cwdRelative,
-            long contextRevision, String state, boolean filesSupported) {
+            long contextRevision, String state, boolean filesSupported,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean filePreviewSupported) {
         public WebShellWorkspace(String workspaceId, String cwdRelative,
                 long contextRevision, String state) {
-            this(workspaceId, cwdRelative, contextRevision, state, true);
+            this(workspaceId, cwdRelative, contextRevision, state, true, null);
         }
     }
 
@@ -571,21 +572,29 @@ public final class ApiModels {
         }
     }
 
-    public record WebShellSessionOptionsRequest(@NotBlank @Size(max = 128) String agentId) {
+    public record WebShellSessionOptionsRequest(@NotBlank @Size(max = 128) String agentId,
+            @Size(min = 1, max = 128) String workspaceId) {
     }
 
     public record WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
             boolean planModeSupported, boolean inputAttachments, boolean skillsSupported,
             boolean modelSelectionSupported, boolean reasoningEffortSupported,
-            List<WebShellModelOption> models) {
+            List<WebShellModelOption> models, boolean sessionImportSupported) {
         public WebShellSessionOptions {
             models = models == null ? List.of() : List.copyOf(models);
         }
         public WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
                 boolean planModeSupported, boolean inputAttachments, boolean skillsSupported,
+                boolean modelSelectionSupported, boolean reasoningEffortSupported,
+                List<WebShellModelOption> models) {
+            this(approvalMode, availableApprovalModes, planModeSupported, inputAttachments, skillsSupported,
+                    modelSelectionSupported, reasoningEffortSupported, models, false);
+        }
+        public WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
+                boolean planModeSupported, boolean inputAttachments, boolean skillsSupported,
                 boolean modelSelectionSupported, boolean reasoningEffortSupported) {
             this(approvalMode, availableApprovalModes, planModeSupported, inputAttachments, skillsSupported,
-                    modelSelectionSupported, reasoningEffortSupported, List.of());
+                    modelSelectionSupported, reasoningEffortSupported, List.of(), false);
         }
         public WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
                 boolean planModeSupported, boolean inputAttachments, boolean skillsSupported,

@@ -8,6 +8,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createSubSessionsOverviewTab } from './components/overview/sub-sessions-overview-tab';
 import { I18nProvider } from './i18n';
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
@@ -30,15 +31,15 @@ vi.mock('./components/LazyPages', async () => {
   };
 });
 
-const { ParentSubSessionOverview } = await import(
-  './App-parent-sub-session-overview'
+const { SubSessionsOverviewTabHost } = await import(
+  './components/overview/SubSessionsOverviewTabHost'
 );
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-describe('ParentSubSessionOverview boundary', () => {
+describe('SubSessionsOverviewTabHost boundary', () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -47,10 +48,11 @@ describe('ParentSubSessionOverview boundary', () => {
     container.remove();
   });
 
-  it('contains a rejected lazy load inside the dialog', async () => {
+  it('contains a rejected lazy load inside the right-panel tab and closes on Back', async () => {
     const consoleError = vi
       .spyOn(console, 'error')
       .mockImplementation(() => {});
+    const onCloseTab = vi.fn();
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -58,20 +60,21 @@ describe('ParentSubSessionOverview boundary', () => {
       root.render(
         <I18nProvider language="en">
           <div data-testid="conversation">Conversation</div>
-          <ParentSubSessionOverview
-            parent={{
-              owner: { isCurrent: () => true },
-              sessionId: 'parent-1',
-              workspaceCwd: '/ws/a',
-              trigger: document.createElement('button'),
+          <SubSessionsOverviewTabHost
+            tab={createSubSessionsOverviewTab(
+              'parent-1',
+              '/ws/a',
+              'Sub-sessions',
+            )}
+            active
+            onCloseTab={onCloseTab}
+            context={{
+              tasks: [],
+              refresh: vi.fn(),
+              workspaceCwd: undefined,
+              onOpenSession: vi.fn(),
+              onOpenSessionInPanel: vi.fn(),
             }}
-            close={vi.fn()}
-            tasks={[]}
-            refresh={vi.fn()}
-            workspaceCwd={undefined}
-            onOpenSession={vi.fn()}
-            onOpenSessionInPanel={vi.fn()}
-            onReturnFocus={vi.fn()}
           />
         </I18nProvider>,
       );
@@ -85,6 +88,12 @@ describe('ParentSubSessionOverview boundary', () => {
     expect(
       document.querySelector('[data-testid="conversation"]'),
     ).not.toBeNull();
+    const back = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.textContent?.toLowerCase() === 'back',
+    );
+    expect(back).toBeDefined();
+    act(() => back!.click());
+    expect(onCloseTab).toHaveBeenCalledWith('sub-sessions:parent-1');
     consoleError.mockRestore();
   });
 });

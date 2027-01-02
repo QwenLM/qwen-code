@@ -43,7 +43,7 @@ REST integration surface also lack dedicated protocol sections.
 
 ## Public surface
 
-The stable REST integration contract is the 28-operation set already named by
+The stable REST integration contract is the 32-operation set named by
 `docs/developers/rest-api-integration.md` and guarded by
 `rest-integration-docs-contract.test.ts`. It covers discovery, session
 lifecycle, prompting and SSE, permissions, and read-only workspace context.
@@ -83,7 +83,7 @@ OpenAPI artifact and provides one capability-grouped operation index. Detailed
 behavior stays in `qwen-serve-protocol.md`; the reference links there instead
 of copying thousands of lines of lifecycle prose.
 
-The index has two explicit tiers: the 28-operation stable OpenAPI contract and
+The index has two explicit tiers: the 32-operation stable OpenAPI contract and
 the additional documented v1 routes. The second tier exists for discovery and
 does not promote first-party or conditional routes into the stable contract.
 

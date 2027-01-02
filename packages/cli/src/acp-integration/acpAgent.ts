@@ -13,6 +13,7 @@ import {
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { MCPOAuthProvider } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
 import { recordMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
+import { credentialsBindToConfiguredUrl } from '@qwen-code/qwen-code-core/mcp/silent-oauth-client-provider.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
 import * as baseUrlLayers from './base-url-layers.js';
 import { handleChapterTitle } from './chapter-title.js';
@@ -270,6 +271,7 @@ import {
   type AcpSessionRestoreProfiler,
 } from './acp-session-start-profiler.js';
 import {
+  assertSessionHasNoActiveHarnessTranscript,
   createSessionRestoreDiagnosticProfiler,
   loadSessionSettingsForRestore,
   resolvePersistedSessionIdForRestore,
@@ -812,10 +814,13 @@ import {
   BTW_STREAM_TIMEOUT_MS,
 } from './btw-generation.js';
 
+import { readRunBudget, type RunBudget } from './workflow-run-budget.js';
+
 type SessionOwnedWorkflowTool = {
   buildSessionOwnedBackground(
     params: Omit<WorkflowParams, 'run_in_background'>,
     workflowName?: string,
+    budget?: RunBudget,
   ): {
     execute(signal: AbortSignal): Promise<WorkflowToolResult>;
   };
@@ -859,10 +864,15 @@ async function startSessionOwnedWorkflow(
   tool: SessionOwnedWorkflowTool,
   params: Omit<WorkflowParams, 'run_in_background'>,
   workflowName: string | undefined,
+  budget?: RunBudget,
 ): Promise<WorkflowToolResult> {
   let invocation;
   try {
-    invocation = tool.buildSessionOwnedBackground(params, workflowName);
+    invocation = tool.buildSessionOwnedBackground(
+      params,
+      workflowName,
+      ...(budget ? [budget] : []),
+    );
   } catch (error) {
     throw RequestError.invalidParams(
       { errorKind: 'workflow_invalid_params' },
@@ -7000,10 +7010,17 @@ class QwenAgent implements Agent {
             worktreeRoot !== undefined
               ? new SessionService(params.cwd, { worktreeRoot })
               : new SessionService(params.cwd);
-          return resolvePersistedSessionIdForRestoreCached(
+          const resolved = await resolvePersistedSessionIdForRestoreCached(
             sessionService,
             sessionId,
           );
+          if (resolved) {
+            await assertSessionHasNoActiveHarnessTranscript(
+              sessionService,
+              resolved,
+            );
+          }
+          return resolved;
         }),
       );
       if (!persistedSessionId) {
@@ -7533,10 +7550,17 @@ class QwenAgent implements Agent {
             worktreeRoot !== undefined
               ? new SessionService(params.cwd, { worktreeRoot })
               : new SessionService(params.cwd);
-          return resolvePersistedSessionIdForRestoreCached(
+          const resolved = await resolvePersistedSessionIdForRestoreCached(
             sessionService,
             sessionId,
           );
+          if (resolved) {
+            await assertSessionHasNoActiveHarnessTranscript(
+              sessionService,
+              resolved,
+            );
+          }
+          return resolved;
         }),
       );
       if (!persistedSessionId) {
@@ -9096,11 +9120,15 @@ class QwenAgent implements Agent {
         Object.entries(servers).map(async ([name, server]) => {
           const disabled = config.isMcpServerDisabled(name);
           let hasOAuthTokens: boolean | undefined;
+          let hasOAuthTokensForEndpoint = false;
           if (sharedTokenStorage) {
             hasOAuthTokens = false;
             try {
               const credentials = await sharedTokenStorage.getCredentials(name);
               hasOAuthTokens = credentials !== null;
+              hasOAuthTokensForEndpoint =
+                credentials !== null &&
+                credentialsBindToConfiguredUrl(credentials, server);
             } catch {
               // Match CLI: token lookup errors should not break /mcp status.
             }
@@ -9137,7 +9165,9 @@ class QwenAgent implements Agent {
             ...(transportState !== undefined ? { transportState } : {}),
             transport: this.mcpTransport(server),
             disabled,
-            ...(hasOAuthTokens !== undefined ? { hasOAuthTokens } : {}),
+            ...(hasOAuthTokens !== undefined
+              ? { hasOAuthTokens, hasOAuthTokensForEndpoint }
+              : {}),
             ...(requiresAuth ? { requiresAuth: true } : {}),
           };
           if (isGatedMcpScope(server.scope)) {
@@ -10565,6 +10595,7 @@ class QwenAgent implements Agent {
         agentStepId: true,
         workflowStepId: true,
         runSavedArgs: true,
+        runSavedBudget: true,
         runScript: true,
         nameOnly: config.isWorkflowNameOnly?.() === true,
         retryHistorical: true,
@@ -10693,11 +10724,12 @@ class QwenAgent implements Agent {
     let metaError: string | undefined;
     try {
       definition = extractAndStripMeta(script);
-    } catch (error) {
-      metaError = error instanceof Error ? error.message : String(error);
+    } catch {
+      metaError = 'Invalid workflow metadata.';
     }
     const preview =
-      definition && buildSavedWorkflowPreview(definition.stripped, config);
+      definition &&
+      buildSavedWorkflowPreview(definition.stripped, config, script);
     return envelope({
       v: STATUS_SCHEMA_VERSION,
       sessionId,
@@ -15282,7 +15314,14 @@ class QwenAgent implements Agent {
             'Invalid or missing taskId',
           );
         }
-        const action = params['action'];
+        const budgeted = params['action'] === 'run-saved-with-budget';
+        if (!budgeted && params['budget'] !== undefined) {
+          throw RequestError.invalidParams(
+            { errorKind: 'workflow_invalid_params' },
+            'A budget requires run-saved-with-budget',
+          );
+        }
+        const action = budgeted ? 'run-saved' : params['action'];
         if (
           action !== 'pause' &&
           action !== 'resume' &&
@@ -15294,7 +15333,7 @@ class QwenAgent implements Agent {
         ) {
           throw RequestError.invalidParams(
             undefined,
-            'action must be "pause", "resume", "retry", "rerun", "delete-history", "run-saved", or "run-script"',
+            'action must be "pause", "resume", "retry", "rerun", "delete-history", "run-saved", "run-saved-with-budget", or "run-script"',
           );
         }
         // What the two start actions run with. A retry or rerun replays the
@@ -15386,6 +15425,7 @@ class QwenAgent implements Agent {
                 workflowTool,
                 { ...startInput, scriptPath: savedWorkflow.scriptPath },
                 savedWorkflow.name,
+                budgeted ? readRunBudget(params['budget'], config) : undefined,
               );
               const startedTask = result.workflowRunId
                 ? registry.get(result.workflowRunId)
@@ -19402,7 +19442,12 @@ class QwenAgent implements Agent {
           await registerDesktopProjectTool(config, { deferSetTools: true }),
         );
         if (subChanged || desktopChanged) {
-          await config.getLlmClient().setTools();
+          const llmClient = config.getLlmClient();
+          await llmClient.setTools();
+          if (subChanged) {
+            await llmClient.refreshStartupContextReminder?.();
+            await llmClient.refreshSystemInstruction?.();
+          }
         }
       } else {
         await registerCreateSubSessionTool(config);

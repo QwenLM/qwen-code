@@ -681,6 +681,7 @@ export interface ServeAppDeps
   sessionPortabilityPolicy?: SessionPortabilityPolicy;
   inboxAgentAdapters?: InboxAgentAdapters;
   managedLocalWeb?: ManagedLocalWebOptions;
+  managedSubSessionBinding?: string;
   disableChannels?: boolean;
   /** Preloaded hosted-harness mounter injected by `runQwenServe` when `profile === 'hosted-harness'`. */
   mountHostedHarnessSubsystem?: typeof MountHostedHarnessSubsystemFn;
@@ -1108,6 +1109,13 @@ export function createServeApp(
     tokenConfigured: authConfigured,
     requireAuth: opts.requireAuth === true,
   });
+  // Mutation-route gate factory. Trusted primary loopback requests have
+  // operator authority; strict routes otherwise require verified credentials.
+  const mutate = createMutationGate({
+    tokenConfigured: authConfigured,
+    requireAuth: opts.requireAuth === true,
+    trustedLoopbackMode,
+  });
   // Unified admission caps for every long-lived stream surface
   // (issue #17554): one aggregate budget plus per-listener clamps, resolved
   // once and threaded through each surface's route deps.
@@ -1390,8 +1398,13 @@ export function createServeApp(
     deps.localPathOpenAvailable ?? isLocalPathOpenAvailable();
   const localFileOpenAvailable =
     !sandboxed && localPathOpenAvailable && isLoopbackBind(opts.hostname);
+  const managedSubSessionBinding =
+    deps.managedLocalWeb && !deps.managedLocalWeb.managedOnly
+      ? deps.managedSubSessionBinding
+      : undefined;
   const { languageCodes, currentServeFeatures, ...serveFeatures } =
     createServeFeatures({
+      managedSubSessionBinding,
       opts,
       boundWorkspace,
       executionSandboxEnabled: sandboxed,
@@ -3062,6 +3075,7 @@ export function createServeApp(
     );
     mountManagedLocalWeb(app, {
       ...deps.managedLocalWeb,
+      managedSubSessionBinding,
       resolveTrustedWorkspaceCwd: (cwd) => {
         const entry = workspaceRegistry.getEntryByWorkspaceCwd(
           path.resolve(cwd),
@@ -3075,6 +3089,19 @@ export function createServeApp(
     mountManagedLocalTelemetry(app, deps.managedLocalWeb);
   }
 
+  const reportStrictGate = mutate({ strict: true });
+  app.use((req, res, next) => {
+    if (
+      (req.method === 'PUT' ||
+        req.method === 'DELETE' ||
+        req.method === 'POST') &&
+      /^\/session\/[^/]+\/report(?:\/preview)?\/?$/i.test(req.path)
+    ) {
+      reportStrictGate(req, res, next);
+      return;
+    }
+    next();
+  });
   installJsonBodyParser(app);
 
   // Gzip JSON API responses for clients that negotiate it (#6181). Mounted
@@ -3203,13 +3230,6 @@ export function createServeApp(
     });
   }
 
-  // Mutation-route gate factory. Trusted primary loopback requests have
-  // operator authority; strict routes otherwise require verified credentials.
-  const mutate = createMutationGate({
-    tokenConfigured: authConfigured,
-    requireAuth: opts.requireAuth === true,
-    trustedLoopbackMode,
-  });
   registerRemoteOAuthSessionRoutes(app, deps.remoteOAuth, {
     strictMutationGate: mutate({ strict: true }),
     daemonLog,
@@ -3500,6 +3520,7 @@ export function createServeApp(
     qwenCodeVersion: deps.qwenCodeVersion,
     mode: opts.mode,
     currentServeFeatures,
+    managedSubSessionBinding,
     boundWorkspace: primaryBoundWorkspace,
     workspaceRegistry,
     permissionPolicy: primaryBridge.permissionPolicy,
@@ -4491,6 +4512,7 @@ export function createServeApp(
     if (!portability.policy) registerTransferRoutes(app, portability, strict);
   }
   const { resolveSubagentSessionRuntime } = registerSessionRoutes(app, {
+    managedSubSessionBinding,
     resolveHistory:
       historyScope && deps.workspaceRegistrationStore
         ? createHistoryResolver(

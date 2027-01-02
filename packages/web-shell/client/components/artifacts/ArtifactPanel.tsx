@@ -63,6 +63,8 @@ import {
   NetworkIcon,
 } from 'lucide-react';
 import { Button } from '../ui/button';
+import { useTerminalRename } from './use-terminal-rename';
+import type { TerminalUnavailableHandler } from './terminal-tabs';
 import { SessionSourceNavigation } from '../sources/session-source-navigation';
 import { sourceLocation } from '../sources/sourceEntries';
 import { ErrorBoundary } from '../ErrorBoundary';
@@ -92,6 +94,12 @@ import { DialogShell } from '../dialogs/DialogShell';
 import { FileTypeIcon } from '../FileTypeIcon';
 import { PrPanelTabHost, PrPanelTabIcon } from '../pr-panel/PrPanelTabHost';
 import type { PrPanelTabData } from '../pr-panel/pr-tab-persistence';
+import {
+  SubSessionsOverviewTabIcon,
+  SubSessionsOverviewTabs,
+  type SubSessionsOverviewPanelTabData,
+  type SubSessionsOverviewTabContext,
+} from '../overview/SubSessionsOverviewTabHost';
 import { isSafeHref, Markdown } from '../messages/Markdown';
 import {
   MarkdownSelectionMenu,
@@ -159,6 +167,7 @@ import {
 import { LineStats, sumLineStats } from './LineStats';
 import styles from './ArtifactPanel.module.css';
 import { SideTaskArchiveMenuItems } from './SideTaskArchiveMenuItems';
+import { useSideTaskEmptyMenu } from './use-side-task-empty-menu';
 import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
 import {
   getDeliverableDetailFields,
@@ -182,7 +191,13 @@ import { SubagentDetail } from './SubagentDetail';
 import { AgentWorkflow } from './AgentWorkflow';
 import type { EnvironmentAgentTask } from '../panels/EnvironmentPanel';
 import { SideTaskPanel } from './SideTaskPanel';
+import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
+import { useSideTaskStatus } from './use-side-task-status';
 import { SessionPanel, type RemoteSessionTarget } from './SessionPanel';
+import {
+  useSubSessionStop,
+  type SubSessionStopProps,
+} from './use-sub-session-stop';
 import { imageDownloadName } from './image-download-name';
 import type { WebShellModelManagementOptions } from '../../modelManagement';
 import type {
@@ -206,7 +221,10 @@ import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
 import { WebPreviewPanel } from '../preview/WebPreviewPanel';
 import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
-import { ArtifactsListPanel } from './ArtifactsListPanel';
+import {
+  ArtifactsListPanel,
+  useArtifactsListFilter,
+} from './ArtifactsListPanel';
 import { UnifiedChangesPanel } from '../changes/UnifiedChangesPanel';
 import { fileChangeOwnerSessionId } from './workspace-file-changes';
 import { SessionAnalyticsTabPanel } from './SessionAnalyticsTabPanel';
@@ -446,7 +464,10 @@ export type ArtifactPanelTab =
       kind: 'terminal';
       title: string;
       workspaceCwd?: string;
+      sessionId?: string;
       initialized?: boolean;
+      selectedAt?: number;
+      unavailable?: boolean;
     }
   | {
       id: string;
@@ -492,6 +513,7 @@ export type ArtifactPanelTab =
     }
   | TeamPanelTabData
   | SwarmPanelTabData
+  | SubSessionsOverviewPanelTabData
   | {
       id: 'turn_calls';
       kind: 'turn_calls';
@@ -543,7 +565,7 @@ const DEFAULT_RIGHT_PANEL_ITEMS: readonly WebShellRightPanelItem[] = [
   'changeOverview',
 ];
 
-interface ArtifactPanelProps {
+interface ArtifactPanelProps extends SubSessionStopProps {
   contextUsageControls?: Readonly<Record<string, ContextUsageControls>>;
   artifacts: readonly DaemonSessionArtifact[];
   /**
@@ -552,6 +574,7 @@ interface ArtifactPanelProps {
    * carries pane/open-time extras used for preview-tab icon lookup).
    */
   sessionArtifacts?: readonly DaemonSessionArtifact[];
+  artifactTurnId?: string;
   /** Open an artifact preview tab from the artifacts list tab. */
   onOpenArtifact?: (artifactId: string) => void;
   tabs: readonly ArtifactPanelTab[];
@@ -596,6 +619,11 @@ interface ArtifactPanelProps {
   onOpenChangeOverview?: () => void;
   /** Open an interactive terminal tab in this panel (shown as an empty-state action). */
   onOpenTerminal?: () => void;
+  onCreateTerminal?: () => void;
+  onRenameTerminal?: (id: string, title: string) => boolean | void;
+  onTerminalUnavailable?: TerminalUnavailableHandler;
+  onRestartTerminal?: (id: string) => void;
+  onTerminalLive?: (id: string) => () => void;
   /** Open this session's trajectory tab (shown as an empty-state action). */
   onOpenTrajectory?: () => void;
   /**
@@ -614,9 +642,11 @@ interface ArtifactPanelProps {
   onInsertPreviewContext?: (text: string) => void;
   items?: readonly WebShellRightPanelItem[];
   sideTaskAvailable?: boolean;
+  sideTaskLiveStateEnabled?: boolean;
   sideTasks?: readonly SideTaskListItem[];
   archivedSideTasks?: readonly SideTaskListItem[];
   sideTasksLoading?: boolean;
+  sideTaskListError?: { retrying: boolean; retry: () => void };
   sideTaskArchiveLoadFailed?: boolean;
   sideTaskArchiveRetrying?: boolean;
   onRetrySideTaskArchive?: () => void;
@@ -694,6 +724,7 @@ interface ArtifactPanelProps {
     workspaceCwd: string;
     label: string;
   }) => void;
+  subSessionsOverview?: SubSessionsOverviewTabContext;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
   liveSessionScheduledTasks?: ReadonlyMap<
     string,
@@ -855,6 +886,7 @@ export function ArtifactPanel({
   contextUsageControls,
   artifacts,
   sessionArtifacts,
+  artifactTurnId,
   onOpenArtifact,
   tabs,
   activeTabId,
@@ -878,6 +910,11 @@ export function ArtifactPanel({
   changeOverviewAvailable = false,
   onOpenChangeOverview,
   onOpenTerminal,
+  onCreateTerminal,
+  onRenameTerminal,
+  onTerminalUnavailable,
+  onRestartTerminal,
+  onTerminalLive,
   onOpenTrajectory,
   trajectoryTabId,
   trajectoryNavigation,
@@ -889,9 +926,11 @@ export function ArtifactPanel({
   onInsertPreviewContext,
   items = DEFAULT_RIGHT_PANEL_ITEMS,
   sideTaskAvailable = false,
+  sideTaskLiveStateEnabled = false,
   sideTasks = [],
   archivedSideTasks = [],
   sideTasksLoading = false,
+  sideTaskListError,
   sideTaskArchiveLoadFailed = false,
   sideTaskArchiveRetrying = false,
   onRetrySideTaskArchive,
@@ -909,6 +948,9 @@ export function ArtifactPanel({
   onNestedArtifactsChange,
   onOpenNestedSubagent,
   agentTasks = [],
+  subSessionTasks = [],
+  onCancelSubSession,
+  cancellingSubSessionIds,
   explainTask,
   onExplainTask,
   taskExplanation,
@@ -923,6 +965,7 @@ export function ArtifactPanel({
   workflow,
   teamPanelMessages,
   onOpenTeamMemberSession,
+  subSessionsOverview,
   onImageIngestionNotice,
   liveSessionScheduledTasks,
   liveSessionScheduledTasksOwnerSessionId,
@@ -969,9 +1012,24 @@ export function ArtifactPanel({
       sideTaskMenuCloseTimerRef.current = null;
     }, 120);
   }, []);
-  useEffect(() => {
-    if (sideTaskMenuOpen) onSideTaskMenuOpen?.();
-  }, [onSideTaskMenuOpen, sideTaskMenuOpen]);
+  const sideTaskMenu = useSideTaskEmptyMenu({
+    items,
+    sideTaskAvailable,
+    canCreateSideTask: Boolean(onCreateSideTask),
+    sideTasks,
+    archivedSideTasks,
+    sideTaskListError,
+    sideTaskArchiveLoadFailed,
+    sideTaskArchiveRetrying,
+    restoring,
+    tabs,
+    overloadPaused,
+    sideTaskEntryDisabled: sideTasksLoading || overloadPaused,
+    sessionKey: `${currentSessionId ?? ''}\0${workspaceCwd}`,
+    open: sideTaskMenuOpen,
+    setOpen: setSideTaskMenuOpen,
+    onOpen: onSideTaskMenuOpen,
+  });
   useEffect(
     () => () => {
       if (sideTaskMenuCloseTimerRef.current) {
@@ -981,6 +1039,31 @@ export function ArtifactPanel({
     [],
   );
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const { showStop, stopDisabled, cancelActiveSubSession } = useSubSessionStop({
+    activeTab,
+    tasks: subSessionTasks,
+    onCancelSubSession,
+    cancellingSubSessionIds,
+  });
+  const artifactsTabScopeKey =
+    activeTab?.kind === 'artifacts'
+      ? `${workspaceCwd ?? ''}:${activeTab.id}`
+      : '';
+  const artifactListFilterProps = useArtifactsListFilter(
+    artifactsTabScopeKey,
+    currentSessionId ?? '',
+  );
+  const {
+    status: sideTaskStatus,
+    onStatus,
+    onCancelled,
+  } = useSideTaskStatus(
+    workspace.client,
+    workspaceCwd,
+    sideTaskAvailable ? currentSessionId : undefined,
+    sideTaskLiveStateEnabled,
+    activeTab,
+  );
   const liveSnapshotBelongsToActiveTask =
     activeTab?.kind !== 'scheduled_task' ||
     !activeTab.sourceSessionId ||
@@ -1030,14 +1113,11 @@ export function ArtifactPanel({
       : hasGitChangesItem
         ? t('changeOverview.description')
         : t('turnOutputs.reviewLatest');
-  const showSideTaskMenuItems =
-    items.includes('sideTask') &&
-    sideTaskAvailable &&
-    Boolean(onCreateSideTask);
   const hasArchivableSideTasks = sideTasks.some(
     (sideTask) => sideTask.archivable === true,
   );
-  const showTerminalMenuItem = Boolean(onOpenTerminal);
+  const terminalMenuAction = onCreateTerminal ?? onOpenTerminal;
+  const rename = useTerminalRename(activeTab, onRenameTerminal);
   const showWebPreviewMenuItem =
     items.includes('webPreview') && Boolean(onOpenWebPreview);
   const showTrajectoryMenuItem =
@@ -1160,24 +1240,42 @@ export function ArtifactPanel({
       <ListTreeIcon className={styles.tabIconSvg} strokeWidth={1.6} />
     ) : tab.kind === 'pr' ? (
       <PrPanelTabIcon state={tab.prState} className={styles.tabIconSvg} />
+    ) : tab.kind === 'sub_sessions' ? (
+      <SubSessionsOverviewTabIcon className={styles.tabIconSvg} />
     ) : (
       <TabScheduledTaskIcon />
     );
   };
-  const tabDescriptors: RightPanelTabDescriptor[] = tabs.map((tab) => ({
-    id: tab.id,
-    title:
-      tab.kind === 'turn_calls'
-        ? t('turnCalls.title')
-        : tab.kind === 'review' && !tab.title
-          ? t('turnOutputs.review')
-          : tab.title,
-    icon: tab.kind === 'session' ? undefined : renderTabIcon(tab),
-    iconClassName:
-      getArtifactPanelTabKind(tab) === 'artifact'
-        ? styles.tabArtifactIcon
-        : undefined,
-  }));
+  const tabDescriptors: RightPanelTabDescriptor[] = tabs.map((tab) => {
+    const status = tab.kind === 'side_task' && sideTaskStatus(tab);
+    if (status) {
+      return {
+        id: tab.id,
+        title: `${tab.title} · ${status.label}`,
+        icon: <SessionStatusIcon {...status} decorative />,
+      };
+    }
+    return {
+      id: tab.id,
+      title:
+        tab.kind === 'turn_calls'
+          ? t('turnCalls.title')
+          : tab.kind === 'sub_sessions'
+            ? t('environment.subSessions')
+            : tab.kind === 'review' && !tab.title
+              ? t('turnOutputs.review')
+              : tab.title,
+      closeLabel:
+        tab.kind === 'terminal'
+          ? `${t('terminal.tabs.close')}: ${tab.title}`
+          : undefined,
+      icon: tab.kind === 'session' ? undefined : renderTabIcon(tab),
+      iconClassName:
+        getArtifactPanelTabKind(tab) === 'artifact'
+          ? styles.tabArtifactIcon
+          : undefined,
+    };
+  });
   const menuEntries: RightPanelMenuEntry[] = [
     ...(showFilesMenuItem
       ? [
@@ -1200,10 +1298,10 @@ export function ArtifactPanel({
           },
         ]
       : []),
-    ...(showChangesMenuItem && showSideTaskMenuItems
+    ...(showChangesMenuItem && sideTaskMenu.showSideTaskMenuItems
       ? [{ key: 'sep-review-side-task', separator: true as const }]
       : []),
-    ...(showSideTaskMenuItems
+    ...(sideTaskMenu.showSideTaskMenuItems
       ? [
           {
             key: 'sideTask',
@@ -1220,10 +1318,11 @@ export function ArtifactPanel({
           },
         ]
       : []),
-    ...(showTerminalMenuItem && (showChangesMenuItem || showSideTaskMenuItems)
+    ...(terminalMenuAction &&
+    (showChangesMenuItem || sideTaskMenu.showSideTaskMenuItems)
       ? [{ key: 'sep-terminal', separator: true as const }]
       : []),
-    ...(showTerminalMenuItem
+    ...(terminalMenuAction
       ? [
           {
             key: 'terminal',
@@ -1234,11 +1333,14 @@ export function ArtifactPanel({
                 aria-hidden="true"
               />
             ),
-            label: t('terminal.title'),
-            onSelect: () => onOpenTerminal?.(),
+            label: onCreateTerminal
+              ? t('terminal.tabs.new')
+              : t('terminal.title'),
+            onSelect: () => terminalMenuAction(),
           },
         ]
       : []),
+    ...rename.items,
     ...(showWebPreviewMenuItem
       ? [
           {
@@ -1293,12 +1395,11 @@ export function ArtifactPanel({
       : []),
     ...(items.includes('sideTask') && sideTaskAvailable && onCreateSideTask
       ? [
-          sideTasks.length === 0 &&
-          archivedSideTasks.length === 0 &&
-          !sideTaskArchiveLoadFailed &&
-          !sideTaskArchiveRetrying
+          !sideTaskMenu.hasSideTaskMenu
             ? {
-                key: 'sideTask',
+                key: sideTaskMenu.entryKey,
+                sideTaskEntry: true,
+                autoFocus: sideTaskMenu.shouldFocusEntry,
                 icon: <MessageCirclePlusIcon strokeWidth={1.6} />,
                 title: t('sideTask.title'),
                 hint: t('sideTask.description'),
@@ -1319,6 +1420,8 @@ export function ArtifactPanel({
                         type="button"
                         className={styles.emptyAction}
                         aria-expanded={sideTaskMenuOpen}
+                        autoFocus={sideTaskMenu.shouldFocusEntry}
+                        data-side-task-entry
                         onMouseEnter={openSideTaskMenu}
                         onMouseLeave={scheduleSideTaskMenuClose}
                       >
@@ -1331,8 +1434,14 @@ export function ArtifactPanel({
                         <span className={styles.emptyActionTitle}>
                           {t('sideTask.title')}
                         </span>
-                        <span className={styles.emptyActionHint}>
-                          {t('sideTask.description')}
+                        <span
+                          className={styles.emptyActionHint}
+                          data-error={
+                            sideTaskMenu.listError ? 'true' : undefined
+                          }
+                          title={sideTaskMenu.listError}
+                        >
+                          {sideTaskMenu.listError ?? t('sideTask.description')}
                         </span>
                         <ChevronRightIcon
                           className={styles.emptyActionChevron}
@@ -1344,12 +1453,16 @@ export function ArtifactPanel({
                     <DropdownMenuContent
                       align="end"
                       className="w-80"
+                      data-side-task-entry
                       onMouseEnter={openSideTaskMenu}
                       onMouseLeave={scheduleSideTaskMenuClose}
                     >
+                      {sideTaskMenu.retryItem}
                       {sideTasks.map((sideTask) => {
+                        const status = sideTaskStatus(sideTask);
                         const content = (
                           <>
+                            {status && <SessionStatusIcon {...status} />}
                             <span className={styles.sideTaskListTitle}>
                               {sideTask.title}
                             </span>
@@ -1404,10 +1517,11 @@ export function ArtifactPanel({
                         );
                       })}
                       {onArchiveSideTasks && sideTasks.length > 0 && (
-                        <DropdownMenuSeparator />
+                        <DropdownMenuSeparator key="archive-sep" />
                       )}
                       {onArchiveSideTasks && sideTasks.length > 0 && (
                         <DropdownMenuItem
+                          key="archive-completed"
                           disabled={!hasArchivableSideTasks}
                           onSelect={() => {
                             void onArchiveSideTasks(sideTasks);
@@ -1420,6 +1534,7 @@ export function ArtifactPanel({
                         </DropdownMenuItem>
                       )}
                       <SideTaskArchiveMenuItems
+                        key="archive-items"
                         archivedSideTasks={archivedSideTasks}
                         hasActiveSideTasks={sideTasks.length > 0}
                         loadFailed={sideTaskArchiveLoadFailed}
@@ -1429,8 +1544,11 @@ export function ArtifactPanel({
                         onMouseEnter={openSideTaskMenu}
                         onMouseLeave={scheduleSideTaskMenuClose}
                       />
-                      {sideTasks.length > 0 && <DropdownMenuSeparator />}
+                      {sideTasks.length > 0 && (
+                        <DropdownMenuSeparator key="newSep" />
+                      )}
                       <DropdownMenuItem
+                        key="new"
                         disabled={sideTasksLoading || overloadPaused}
                         onSelect={onCreateSideTask}
                       >
@@ -1501,21 +1619,37 @@ export function ArtifactPanel({
       onSelectTab={onSelectTab}
       onCloseTab={onCloseTab}
       menuEntries={menuEntries}
+      menuTriggerRef={rename.menuTriggerRef}
       emptyActions={emptyActions}
       headerLeading={
-        explainTask && onExplainTask ? (
-          <button
-            type="button"
-            className={styles.iconButton}
-            aria-label={t('tasks.explain.aria', {
-              label: explainDisplayLabel(explainTask.label),
-            })}
-            title={t('tasks.explain.tooltip')}
-            data-testid="artifact-panel-explain"
-            onClick={() => onExplainTask(explainTask)}
-          >
-            <CircleHelpIcon className={styles.toolbarIcon} aria-hidden />
-          </button>
+        showStop || (explainTask && onExplainTask) ? (
+          <>
+            {showStop && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={stopDisabled}
+                onClick={() => void cancelActiveSubSession()}
+              >
+                {t('tasks.action.stop')}
+              </Button>
+            )}
+            {explainTask && onExplainTask && (
+              <button
+                type="button"
+                className={styles.iconButton}
+                aria-label={t('tasks.explain.aria', {
+                  label: explainDisplayLabel(explainTask.label),
+                })}
+                title={t('tasks.explain.tooltip')}
+                data-testid="artifact-panel-explain"
+                onClick={() => onExplainTask(explainTask)}
+              >
+                <CircleHelpIcon className={styles.toolbarIcon} aria-hidden />
+              </button>
+            )}
+          </>
         ) : undefined
       }
       banner={<DaemonConnectionBanner />}
@@ -1534,7 +1668,9 @@ export function ArtifactPanel({
         ) : undefined
       }
       bodyClassName={
-        activeTab?.kind === 'side_task' || activeTab?.kind === 'files'
+        activeTab?.kind === 'side_task' ||
+        activeTab?.kind === 'files' ||
+        activeTab?.kind === 'sub_sessions'
           ? styles.bodySideTask
           : undefined
       }
@@ -1602,6 +1738,12 @@ export function ArtifactPanel({
               </div>
             );
           })}
+        <SubSessionsOverviewTabs
+          tabs={tabs}
+          activeTabId={activeTab?.id}
+          context={subSessionsOverview}
+          onCloseTab={onCloseTab}
+        />
         {tabs
           .filter((tab) => tab.kind === 'terminal')
           .map((tab) => (
@@ -1614,6 +1756,10 @@ export function ArtifactPanel({
             >
               <TerminalPanel
                 terminalId={tab.id}
+                unavailable={tab.unavailable}
+                onUnavailable={onTerminalUnavailable}
+                onRestart={onRestartTerminal}
+                onLive={onTerminalLive}
                 cwd={tab.workspaceCwd ?? workspaceCwd}
                 active={tab.id === activeTab?.id}
                 enabled={tab.initialized !== false}
@@ -1659,7 +1805,8 @@ export function ArtifactPanel({
         {activeTab &&
         activeTab.kind !== 'terminal' &&
         activeTab.kind !== 'web_preview' &&
-        activeTab.kind !== 'files' ? (
+        activeTab.kind !== 'files' &&
+        activeTab.kind !== 'sub_sessions' ? (
           activeTab.kind === 'pending' ? (
             <div
               className={styles.empty}
@@ -1920,6 +2067,8 @@ export function ArtifactPanel({
                 onCreateSideTaskSession ?? rejectMissingSideTaskCreate
               }
               onCreated={onSideTaskCreated ?? ignoreSideTaskCreated}
+              onStatus={onStatus}
+              onCancelled={onCancelled}
               onTitleChange={onSideTaskTitleChange ?? ignoreSideTaskTitleChange}
               onInitialPromptRefused={onSideTaskInitialPromptRefused}
               onRightPanelOpen={onNestedRightPanelOpen}
@@ -1977,10 +2126,20 @@ export function ArtifactPanel({
             />
           ) : activeTab.kind === 'artifacts' ? (
             <ArtifactsListPanel
-              key={activeTab.id}
+              key={artifactsTabScopeKey}
               sessionId={activeTab.sessionId}
-              artifacts={sessionArtifacts ?? artifacts}
+              currentTurnId={
+                activeTab.sessionId === currentSessionId
+                  ? artifactTurnId
+                  : undefined
+              }
+              artifacts={
+                currentSessionId && activeTab.sessionId !== currentSessionId
+                  ? []
+                  : (sessionArtifacts ?? artifacts)
+              }
               loading={loading}
+              {...artifactListFilterProps}
               onOpenArtifact={onOpenArtifact}
             />
           ) : activeTab.kind === 'pr' ? (
@@ -2072,7 +2231,10 @@ export function ArtifactPanel({
     </RightPanelShell>
   );
   return (
-    <TableComposerProvider value={panelComposer}>{panel}</TableComposerProvider>
+    <TableComposerProvider value={panelComposer}>
+      {panel}
+      {rename.dialog}
+    </TableComposerProvider>
   );
 }
 

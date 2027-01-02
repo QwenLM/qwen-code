@@ -411,10 +411,10 @@ public class ManagedAgentPropertiesTest {
         }
         // The walk must not pass vacuously: extracting a group out of
         // the properties class empties it and the millisecond
-        // exceptions would go unchecked. 44 is the current field
+        // exceptions would go unchecked. 50 is the current field
         // inventory — update it in the same change that adds or
         // removes a Duration field.
-        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(44);
+        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(50);
     }
 
     @Test
@@ -1411,6 +1411,8 @@ public class ManagedAgentPropertiesTest {
                     + ".scanner-queue-capacity")).isTrue();
             assertThat(source.containsProperty("qwen.managed-agent.automation"
                     + ".scanner-pages-per-scan")).isTrue();
+            assertThat(source.containsProperty("qwen.managed-agent.automation"
+                    + ".sharding-enabled")).isTrue();
         });
         var runner = new ApplicationContextRunner()
                 .withUserConfiguration(PropertiesConfiguration.class)
@@ -1444,7 +1446,11 @@ public class ManagedAgentPropertiesTest {
             assertThat(automation.getScannerThreads()).isEqualTo(4);
             assertThat(automation.getScannerQueueCapacity()).isEqualTo(100);
             assertThat(automation.getScannerPagesPerScan()).isEqualTo(1);
+            assertThat(automation.isShardingEnabled()).isFalse();
         });
+        runner.withPropertyValues("QWEN_MANAGED_AGENT_AUTOMATION_SHARDING_ENABLED=true")
+                .run(started -> assertThat(started.getBean(ManagedAgentProperties.class)
+                        .getAutomation().isShardingEnabled()).isTrue());
         for (String override : List.of(
                 "QWEN_MANAGED_AGENT_AUTOMATION_ENABLED=false",
                 "qwen.managed-agent.automation.enabled=false")) {
@@ -1454,6 +1460,19 @@ public class ManagedAgentPropertiesTest {
                         .getAutomation().isEnabled()).isFalse();
             });
         }
+    }
+
+    @Test
+    public void onlyActiveShardingRequiresTheHeartbeatToOutlastTheScanDelay() {
+        var properties = new ManagedAgentProperties();
+        var automation = properties.getAutomation();
+        automation.setLease(automation.getScanDelay());
+        assertThatCode(properties::validateWorkspaceFiles).doesNotThrowAnyException();
+        automation.setShardingEnabled(true);
+        assertThatThrownBy(properties::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("lease to exceed scan-delay");
+        automation.setEnabled(false);
+        assertThatCode(properties::validateWorkspaceFiles).doesNotThrowAnyException();
     }
 
     @Test

@@ -29,15 +29,22 @@ import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { LocalJsonlManagedSessionJournalStore } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
 import { ManagedSessionRecordSink } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-record-sink.js';
 import { ManagedSessionStoreTransportError } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
-import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import {
+  ManagedSessionAppendUnsettledError,
+  type ManagedSessionDurableRef,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import type {
   ManagedHookControl,
   ManagedHookOperationView,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
+import { HostedChildAgentSession } from './hosted-child-agent-session.js';
 import * as modelRecovery from './hosted-model-recovery.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
-import { HostedToolRecoveryRequiredError } from './hosted-workspace-tool-turn.js';
+import {
+  HostedToolRecoveryRequiredError,
+  HostedWorkspaceToolTurn,
+} from './hosted-workspace-tool-turn.js';
 import * as stdio from './support/utils/stdioHelpers.js';
 
 const RUNTIME = {
@@ -210,13 +217,29 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
           afterSequence: 0,
         })
         .expect(202);
-    return { blocks, load, prompt, push, recheck, restart, status };
+    /** A whole takeover: the load, and the continuation that it reports. */
+    const takeOver = async () => {
+      const { body } = await load().expect(200);
+      clientId = body.clientId as string;
+      const { checkpointId, activationId } =
+        body['_meta']['qwen.daemon.managedRuntimeRecovery'];
+      return await headers(
+        supertest(server).post(
+          `/session/${SESSION_ID}/managed-runtime/continue`,
+        ),
+      )
+        .set('X-Qwen-Client-Id', clientId)
+        .send({ promptId: PROMPT_ID, checkpointId, activationId });
+    };
+    return { blocks, load, prompt, push, recheck, restart, status, takeOver };
   }
 
   const hooked = { toolProfile: FILE_PROFILE, hookCatalog: hookPin };
 
   /** Makes the first model call run one tool. */
-  function runsOneTool() {
+  function runsOneTool(
+    call = { ...CALL, name: 'read_file', args: { file_path: 'a.txt' } },
+  ) {
     vi.spyOn(HostedWorkspaceBroker.prototype, 'prepare').mockResolvedValue(
       '66666666-6666-4666-8666-666666666666',
     );
@@ -226,7 +249,6 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
         executionStatus: 'success',
         responseParts: [{ text: 'read' }],
       } as never);
-    const call = { ...CALL, name: 'read_file', args: { file_path: 'a.txt' } };
     state.model.mockImplementationOnce(
       async ({ toolTurn, signal }) =>
         toolTurn!.execute(
@@ -293,7 +315,10 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
   it('gives up on a Hook that nobody answers for and asks again later', async () => {
     unknown = HookEventName.PostToolUse;
     runsOneTool();
-    const { recheck } = await blockTurn({ ...hooked, approvalMode: 'yolo' });
+    const { load, recheck } = await blockTurn({
+      ...hooked,
+      approvalMode: 'yolo',
+    });
     const asked = () =>
       controls.filter(({ kind }) => kind === 'hook-status').length;
     const before = asked();
@@ -306,7 +331,10 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
     silent = true;
     const first = recheck();
     await vi.waitFor(() => expect(asked()).toBe(before + 1));
-    expect(await recheck()).toBe(false);
+    // A concurrent recheck arriving while hooks.reconcileUnsettled is running
+    // receives retryable 409 instead of attaching 200 to a resident about to be evicted.
+    const overlapping = await load().expect(409);
+    expect(overlapping.body.code).toBe('hosted_session_already_attached');
     expect(asked()).toBe(before + 1);
     budget.abort();
     expect(await first).toBe(false);
@@ -530,6 +558,125 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
 
     expect(await recheck()).toBe(false);
     await vi.waitFor(() => expect(state.model).toHaveBeenCalledTimes(2));
+  });
+
+  describe('once a commit had no answer for too long', () => {
+    const lost = () =>
+      new ManagedSessionAppendUnsettledError(new Error('fetch failed'));
+    const shell = {
+      toolProfile: 'hosted-workspace-shell/1',
+      approvalMode: 'yolo',
+    };
+    const agent = {
+      ...CALL,
+      name: 'agent',
+      args: {
+        description: 'audit',
+        prompt: 'review',
+        run_in_background: false,
+      },
+    } as unknown as Parameters<typeof runsOneTool>[0];
+
+    /** The Store gives no answer to the first tool result. */
+    function losesAToolResult() {
+      const write = ManagedSessionRecordSink.prototype.write;
+      let broken = true;
+      vi.spyOn(ManagedSessionRecordSink.prototype, 'write').mockImplementation(
+        async function (this: ManagedSessionRecordSink, record) {
+          if (broken && record.type === 'tool_result') {
+            broken = false;
+            throw lost();
+          }
+          return write.call(this, record);
+        },
+      );
+    }
+
+    it('continues after the tool whose result was lost', async () => {
+      const execute = runsOneTool();
+      losesAToolResult();
+      const { takeOver } = await blockTurn({
+        toolProfile: FILE_PROFILE,
+        approvalMode: 'yolo',
+      });
+
+      expect((await takeOver()).status).toBe(200);
+      await vi.waitFor(async () => expect(await outcome()).toBe('completed'), {
+        timeout: settleTimeoutMs(),
+      });
+      // The Broker answers a known id with its saved result.
+      expect(new Set(execute.mock.calls.map(([id]) => id)).size).toBe(1);
+      expect(state.model).toHaveBeenCalledTimes(2);
+    });
+
+    it('continues a Turn that a recovery in place took up before', async () => {
+      const answers = state.model.getMockImplementation()!;
+      losesAnswers();
+      state.model.mockImplementation(answers);
+      runsOneTool();
+      losesAToolResult();
+      const { blocks, recheck, takeOver } = await blockTurn({
+        toolProfile: FILE_PROFILE,
+        approvalMode: 'yolo',
+      });
+      expect(await recheck()).toBe(false);
+      await vi.waitFor(() => expect(state.model).toHaveBeenCalledTimes(2));
+      await blocks();
+
+      expect((await takeOver()).status).toBe(200);
+      await vi.waitFor(async () => expect(await outcome()).toBe('completed'), {
+        timeout: settleTimeoutMs(),
+      });
+      expect(state.model).toHaveBeenCalledTimes(3);
+    });
+
+    it('waits on for a child and reads its result', async () => {
+      runsOneTool(agent);
+      vi.spyOn(
+        HostedWorkspaceToolTurn.prototype as unknown as {
+          pollChildToolResult(): Promise<never>;
+        },
+        'pollChildToolResult',
+      ).mockRejectedValueOnce(lost());
+      const { takeOver } = await blockTurn(shell);
+
+      vi.spyOn(
+        HostedChildAgentSession.prototype,
+        'acceptedRun',
+      ).mockReturnValue({
+        run: { state: 'failed', stopReason: 'child_failed' },
+        stopReason: 'child_failed',
+      } as never);
+      expect((await takeOver()).status).toBe(200);
+      await vi.waitFor(async () => expect(await outcome()).toBe('completed'), {
+        timeout: settleTimeoutMs(),
+      });
+      expect(state.model).toHaveBeenCalledTimes(2);
+    });
+
+    it('takes the next message after a Turn that it cannot continue', async () => {
+      vi.spyOn(HostedWorkspaceBroker.prototype, 'cancel').mockResolvedValue();
+      runsOneTool(agent);
+      // The model has asked for a tool, and no checkpoint knows of it yet.
+      vi.spyOn(
+        HostedChildAgentSession.prototype,
+        'acceptedRun',
+      ).mockImplementationOnce(() => {
+        throw lost();
+      });
+      const { load, prompt, recheck } = await blockTurn(shell);
+
+      await load().expect(409);
+      await vi.waitFor(async () => expect(await outcome()).toBe('cancelled'), {
+        timeout: settleTimeoutMs(),
+      });
+      await recheck();
+      await prompt(LATER_PROMPT_ID);
+      await vi.waitFor(
+        async () => expect(await outcome(LATER_PROMPT_ID)).toBe('completed'),
+        { timeout: settleTimeoutMs() },
+      );
+    });
   });
 
   describe('once the Session has stopped its writes', () => {

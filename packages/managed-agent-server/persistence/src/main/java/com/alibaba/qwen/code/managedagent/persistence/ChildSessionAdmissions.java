@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnModelSelection;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ChildActorId;
@@ -288,50 +289,19 @@ final class ChildSessionAdmissions {
             String childReasoningEffort = null;
             String childReasoning = null;
             if (parent.modelConfigDigest() == null) {
-                String sourcePromptId = snapshot.path("sourcePromptId").asText();
-                var sourceRows = jdbc.query("SELECT model_id, model_context_window, model_reasoning_efforts,"
-                        + " is_host_catalog_model, reasoning_effort, model_reasoning FROM ma_turn"
-                        + " WHERE tenant_id = ? AND session_id = ? AND prompt_id = ?",
-                        (row, index) -> {
-                            long window = row.getLong("model_context_window");
-                            Long contextWindow = row.wasNull() ? null : window;
-                            return new Object[] {
-                                row.getString("model_id"),
-                                contextWindow,
-                                row.getString("model_reasoning_efforts"),
-                                row.getInt("is_host_catalog_model"),
-                                row.getString("reasoning_effort"),
-                                row.getString("model_reasoning")
-                            };
-                        }, tenantId, parentSessionId, sourcePromptId);
-                if (sourceRows.isEmpty()) {
-                    sourceRows = jdbc.query("SELECT model_id, model_context_window, model_reasoning_efforts,"
-                            + " is_host_catalog_model, reasoning_effort, model_reasoning FROM ma_session"
-                            + " WHERE tenant_id = ? AND session_id = ?",
-                            (row, index) -> {
-                                long window = row.getLong("model_context_window");
-                                Long contextWindow = row.wasNull() ? null : window;
-                                return new Object[] {
-                                    row.getString("model_id"),
-                                    contextWindow,
-                                    row.getString("model_reasoning_efforts"),
-                                    row.getInt("is_host_catalog_model"),
-                                    row.getString("reasoning_effort"),
-                                    row.getString("model_reasoning")
-                                };
-                            }, tenantId, parentSessionId);
-                }
+                TurnModelSelection source = sourceModel(tenantId, parentSessionId,
+                        snapshot.path("sourcePromptId").asText());
                 var origin = snapshot.path("modelRoute").path("origin");
                 String sourceModelId = origin.isMissingNode() ? childModelId : origin.path("modelId").asText();
-                if (!sourceRows.isEmpty() && sourceModelId.equals(sourceRows.getFirst()[0])) {
+                if (source != null && sourceModelId.equals(source.modelId())) {
                     if (origin.isMissingNode()) {
-                        childContextWindow = (Long) sourceRows.getFirst()[1];
-                        childReasoningEfforts = (String) sourceRows.getFirst()[2];
-                        childHostCatalog = (Integer) sourceRows.getFirst()[3];
+                        childContextWindow = source.contextWindowSize();
+                        childReasoningEfforts = ManagedModelCatalogStore.encodeReasoningEfforts(source.reasoningEfforts());
+                        childHostCatalog = source.hostCatalog() ? 1 : 0;
                     }
                     // The child's provider pin was captured with the source Turn's effort and declaration applied.
-                    childReasoningEffort = (String) sourceRows.getFirst()[4];
-                    childReasoning = (String) sourceRows.getFirst()[5];
+                    childReasoningEffort = source.reasoningEffort();
+                    childReasoning = ManagedModelCatalogStore.encodeReasoning(source.reasoning());
                 }
             }
             jdbc.update("UPDATE ma_session SET public_child_agents_version=1, external_package_child_proof_json=?,"
@@ -438,6 +408,24 @@ final class ChildSessionAdmissions {
                     "The child run's Workspace is not ready to bind a child Session.");
         }
         return JdbcChildWorkspaceStore.workspaceMode(requests.getFirst());
+    }
+
+    /** The model that the launching Turn runs on, or null for a Turn without a selection. */
+    private TurnModelSelection sourceModel(String tenantId, String sessionId, String promptId) {
+        var turns = jdbc.query("SELECT " + ManagedModelCatalogStore.SELECTION_COLUMNS + " FROM ma_turn"
+                + " WHERE tenant_id = ? AND session_id = ? AND prompt_id = ?",
+                (row, index) -> ManagedModelCatalogStore.readSelection(row), tenantId, sessionId, promptId);
+        if (!turns.isEmpty()) {
+            return turns.getFirst();
+        }
+        // A Turn that the Harness started itself has no row here.
+        var bound = JdbcWakeModelStore.find(jdbc, tenantId, sessionId, promptId);
+        if (bound != null) {
+            return bound.selection();
+        }
+        return jdbc.query("SELECT " + ManagedModelCatalogStore.SELECTION_COLUMNS + " FROM ma_session"
+                + " WHERE tenant_id = ? AND session_id = ?",
+                (row, index) -> ManagedModelCatalogStore.readSelection(row), tenantId, sessionId).getFirst();
     }
 
     private String requireExternalLaunchPolicy(SessionRecord parent, StoreModels.SessionLineage lineage, JsonNode snapshot) {

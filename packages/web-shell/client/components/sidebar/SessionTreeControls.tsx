@@ -16,14 +16,21 @@ import {
 import {
   DaemonHttpError,
   type DaemonClient,
+  type DaemonSessionPrInfo,
   type DaemonSessionSummary,
   type DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
-import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ShieldQuestionIcon,
+  MessageCircleQuestionIcon,
+  TargetIcon,
+} from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { getShadowAwareActiveElement } from '../../utils/dom';
 import { findScrollContainer } from './use-sidebar-order-freeze';
-import { RunningRingIcon } from './SessionStatusIcon';
+import { RunningRingIcon } from '../ui/running-ring';
 import styles from './WebShellSidebar.module.css';
 import {
   getSessionCatalogStore,
@@ -39,7 +46,10 @@ import {
   type SessionTreeRenderOptions,
   type SessionTreeRow,
 } from './sessionTree';
-import { isDelivery, type SessionStackInfo } from './session-stack';
+import {
+  selectStackMemberDeliveryPr,
+  type SessionStackInfo,
+} from './session-stack';
 import { useSessionTree, type SessionTreeControllers } from './useSessionTree';
 import { resolveSessionPrWorkspaceScope } from './session-pr-refresh';
 import {
@@ -157,9 +167,12 @@ export function SessionTreeToggleButton({
     collapsedStatus && tree.childCount > 1 ? tree.childStatusCount : undefined;
   const statusText = sessionTreeChildStatusLabel(collapsedStatus, t);
   const countLabel = t('sidebar.subSessions', { count: tree.childCount });
+  const completed = tree.completedChildGoals;
   const accessibleLabel = statusText
     ? `${countLabel} · ${statusText}${statusCount ? `: ${statusCount}` : ''}`
-    : countLabel;
+    : completed !== undefined
+      ? `${countLabel} · ${t('sidebar.goals')} · ${t('goal.status.complete')}: ${completed}`
+      : countLabel;
   return (
     <button
       type="button"
@@ -186,13 +199,20 @@ export function SessionTreeToggleButton({
       {collapsedStatus === 'continuation' && (
         <span aria-hidden="true">{t('sidebar.continuationNeededShort')}</span>
       )}
-      {collapsedStatus && collapsedStatus !== 'continuation' && (
+      {collapsedStatus === 'approval' ? (
+        <ShieldQuestionIcon size={12} aria-hidden="true" />
+      ) : collapsedStatus === 'input' ? (
+        <MessageCircleQuestionIcon size={12} aria-hidden="true" />
+      ) : collapsedStatus && collapsedStatus !== 'continuation' ? (
         <span className={dotClassName} aria-hidden="true">
           {collapsedStatus === 'running' ? <RunningRingIcon /> : null}
         </span>
-      )}
-      <span aria-hidden="true">
-        {statusCount ? `${statusCount}/` : ''}
+      ) : completed !== undefined ? (
+        <TargetIcon size={12} aria-hidden="true" />
+      ) : null}
+      <span aria-hidden="true" dir="ltr">
+        {statusCount ? `${statusCount}·` : ''}
+        {completed !== undefined ? `${completed}/` : ''}
         {tree.childCount}
       </span>
       <span className={styles.sessionTreeChevron} aria-hidden="true">
@@ -649,6 +669,7 @@ export interface SessionStackDetailsEntry {
   sessionId: string;
   label: string;
   current: boolean;
+  pr?: DaemonSessionPrInfo;
   onOpen?: () => void;
 }
 
@@ -660,20 +681,16 @@ export interface SessionStackDetails {
 }
 
 /**
- * A stack member's short label: its latest delivered PR number, else its name.
+ * A stack member's short label: its selected delivery PR number, else its name.
  * Review and verification bindings belong to somebody else's PR, so naming them
  * here would misattribute that work to this member.
  */
 export function sessionStackEntryLabel(
   session: DaemonSessionSummary,
   untitledLabel: string,
+  pr = selectStackMemberDeliveryPr(session.prs),
 ): string {
-  const prs = session.prs;
-  for (let i = (prs?.length ?? 0) - 1; i >= 0; i -= 1) {
-    const pr = prs![i]!;
-    if (!isDelivery(pr)) continue;
-    return `#${pr.number}`;
-  }
+  if (pr) return `#${pr.number}`;
   return (
     session.displayName?.trim() ||
     untitledLabel ||
@@ -704,7 +721,8 @@ export function buildSessionStackDetails(options: {
   const entries = stack.stackMembers.map((member) => {
     const { sessionId } = member;
     const current = sessionId === session.sessionId;
-    const label = sessionStackEntryLabel(member, options.untitledLabel);
+    const pr = selectStackMemberDeliveryPr(member.prs);
+    const label = sessionStackEntryLabel(member, options.untitledLabel, pr);
     const targetCwd = member.workspaceCwd || options.workspaceCwd;
     const openable =
       !options.readOnly &&
@@ -715,6 +733,7 @@ export function buildSessionStackDetails(options: {
       sessionId,
       label,
       current,
+      ...(pr ? { pr } : {}),
       ...(openable
         ? {
             onOpen: () =>

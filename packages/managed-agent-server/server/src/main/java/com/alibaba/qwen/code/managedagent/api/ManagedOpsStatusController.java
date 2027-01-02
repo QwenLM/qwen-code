@@ -14,6 +14,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.lang.Nullable;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -46,12 +47,15 @@ public class ManagedOpsStatusController {
     private final ObjectProvider<ManagedOpsSnapshotStore> snapshotStoreProvider;
     private final ObjectProvider<HarnessPlacementStore> placementStoreProvider;
     private final ObjectProvider<DataSource> dataSourceProvider;
+    private final boolean personalFilesDrain;
 
     public ManagedOpsStatusController(
             ManagedAgentSettings settings,
             ObjectProvider<ManagedOpsSnapshotStore> snapshotStoreProvider,
             ObjectProvider<HarnessPlacementStore> placementStoreProvider,
-            @Qualifier("managedAgentDataSource") ObjectProvider<DataSource> dataSourceProvider) {
+            @Qualifier("managedAgentDataSource") ObjectProvider<DataSource> dataSourceProvider,
+            @Nullable ManagedLocalResourcesController localResources) {
+        this.personalFilesDrain = localResources != null && localResources.supportsPersonalFilesDrain();
         this.settings = settings;
         this.snapshotStoreProvider = snapshotStoreProvider;
         this.placementStoreProvider = placementStoreProvider;
@@ -108,9 +112,11 @@ public class ManagedOpsStatusController {
                 readJvmSummary(),
                 readDataSourceSummary(dataSourceProvider.getIfAvailable()));
 
-        return ResponseEntity.ok()
-                .cacheControl(CacheControl.noStore())
-                .body(body);
+        var response = ResponseEntity.ok().cacheControl(CacheControl.noStore());
+        if (personalFilesDrain) {
+            response.header("X-Qwen-Personal-Files-Drain", "1");
+        }
+        return response.body(body);
     }
 
     static void authenticate(ManagedAgentSettings settings, String authorization) {

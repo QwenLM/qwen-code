@@ -4,8 +4,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { useLayoutEffect, useRef, useState } from 'react';
+import type {
+  DaemonClient,
+  DaemonSessionClient,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+import {
+  isRetryableWorktreeRestoreFailure,
+  WorktreeSnapshotUnavailableError,
+  worktreeRestoreFailureKey,
+} from '../daemon/session/worktree-restore-error.js';
+import {
+  canSendAfterRestore,
+  matchesRestoredCheckout,
+  resumeEditorSubmit,
+} from './hibernate-send.js';
+import type { UseComposerCoreOptions } from './useComposerCore.js';
 import { requireWorkspaceSession } from '../daemon/session/session-adapter.js';
 import type {
   DaemonConnectionState,
@@ -14,6 +29,13 @@ import type {
 import type { WebShellLanguage } from '../i18n-language.js';
 
 type Target = NonNullable<DaemonConnectionState['retainedWorktree']>;
+
+export type RetainedWorktreeFailureStage = 'restore' | 'open' | 'send';
+export type RetainedWorktreeFailureKind =
+  | 'retryable'
+  | 'snapshot-missing'
+  | 'open'
+  | 'permanent';
 
 export const retainedWorktreeHint: Record<WebShellLanguage, string> = {
   en: 'This worktree was reclaimed. Restore its snapshot to continue.',
@@ -28,7 +50,10 @@ export function useRetainedWorktree(
   connection: DaemonConnectionState,
   actions: Pick<DaemonSessionActions, 'restoreWorktreeSession' | 'loadSession'>,
   isCurrent: () => boolean,
-  onFailure: (error: unknown) => void,
+  onFailure: (error: unknown, stage: RetainedWorktreeFailureStage) => void,
+  client?: Pick<DaemonClient, 'listWorkspaceSessionsPage'>,
+  submit: UseComposerCoreOptions['onSubmit'] = () => false,
+  writeBlocked = true,
   summary?: DaemonSessionSummary,
 ) {
   const retained = connection.retainedWorktree;
@@ -50,41 +75,206 @@ export function useRetainedWorktree(
   }, [target]);
   const pending = useRef(new Set<string>());
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
-  if (!target) return undefined;
-  const { sessionId, workspaceCwd } = target;
-  const key = JSON.stringify([workspaceCwd, sessionId]);
+  const attempted = useRef<Target | undefined>(undefined);
+  const failure = useRef<
+    | {
+        target: Target;
+        kind: RetainedWorktreeFailureKind;
+        messageKey?: string;
+        visitCurrent?: () => boolean;
+      }
+    | undefined
+  >(undefined);
+  const owner = useRef(0);
+  const handoff = useRef<
+    | {
+        session: DaemonSessionClient;
+        current: () => boolean;
+        resume: (submit: UseComposerCoreOptions['onSubmit']) => void;
+      }
+    | undefined
+  >(undefined);
+  const { sessionId, workspaceCwd, sessionContext } = connection;
+  useLayoutEffect(
+    () => () => {
+      owner.current++;
+      handoff.current = undefined;
+    },
+    [sessionId, workspaceCwd, sessionContext?.kind, client],
+  );
+  // loadSession resolves after scheduling the connected render, not after commit.
+  useLayoutEffect(() => {
+    const next = handoff.current;
+    if (!next) return;
+    const { session } = next;
+    if (
+      next.current() &&
+      sessionId === session.sessionId &&
+      workspaceCwd === session.workspaceCwd &&
+      sessionContext?.kind === 'workspace' &&
+      sessionContext.cwd === workspaceCwd
+    ) {
+      if (connection.status === 'connecting') return;
+      if (
+        connection.status === 'connected' &&
+        connection.clientId === session.clientId
+      ) {
+        if (writeBlocked) return;
+        handoff.current = undefined;
+        next.resume(submit);
+        return;
+      }
+    }
+    handoff.current = undefined;
+  });
+  if (
+    failure.current?.kind === 'open' &&
+    (!failure.current.visitCurrent?.() ||
+      (connection.status === 'connected' && connection.sessionId !== undefined))
+  ) {
+    failure.current = undefined;
+  }
+  const openFailure =
+    !target && failure.current?.kind === 'open' ? failure.current : undefined;
+  if (!target && !openFailure) return undefined;
+  const restoreTarget = target;
+  const activeTarget = restoreTarget ?? openFailure!.target;
+  const { sessionId: targetSessionId, workspaceCwd: targetWorkspaceCwd } =
+    activeTarget;
+  const key = JSON.stringify([targetWorkspaceCwd, targetSessionId]);
   const unavailable =
-    summary?.sessionId === sessionId &&
-    summary.workspaceCwd === workspaceCwd &&
+    summary !== undefined &&
+    summary.sessionId === targetSessionId &&
+    summary.workspaceCwd === targetWorkspaceCwd &&
     summary.worktree?.canRestore === false;
   const canRestore =
+    Boolean(restoreTarget) &&
     !unavailable &&
     connection.capabilities?.features.includes('session_worktree_restore_v1');
-  const active = () => current.current === target && isCurrent();
-  async function restore() {
-    if (!canRestore || !active() || pending.current.has(key)) return;
+  const active = () =>
+    restoreTarget !== undefined &&
+    current.current === restoreTarget &&
+    isCurrent();
+  type Args = Parameters<UseComposerCoreOptions['onSubmit']>;
+  const restore = async (args?: Args) => {
+    if (!restoreTarget || !canRestore || !active() || pending.current.has(key))
+      return;
+    if (args && attempted.current === restoreTarget) return;
+    const generation = owner.current;
+    const sameVisit = () => owner.current === generation && isCurrent();
     pending.current.add(key);
     setBusy(new Set(pending.current));
+    let failureStage: RetainedWorktreeFailureStage = 'restore';
+    let snapshot: DaemonSessionSummary | undefined;
     try {
-      const restoredSession = await actions.restoreWorktreeSession(sessionId, {
-        workspaceCwd,
-      });
-      if (!active()) {
+      if (args) {
+        if (!client) return;
+        let cursor: string | undefined;
+        const seen = new Set<string>();
+        do {
+          const page = await client.listWorkspaceSessionsPage(
+            targetWorkspaceCwd,
+            { cursor },
+          );
+          if (!active() || !sameVisit() || !args[4]?.isCurrentDraft?.()) return;
+          snapshot = page.sessions.find(
+            (s) =>
+              s.sessionId === targetSessionId &&
+              s.workspaceCwd === targetWorkspaceCwd,
+          );
+          if (snapshot) break;
+          cursor = page.nextCursor;
+          if (!cursor || seen.has(cursor)) break;
+          seen.add(cursor);
+        } while (cursor);
+        if (
+          !snapshot ||
+          snapshot.isArchived ||
+          !canSendAfterRestore(snapshot, { allowUnknownEligibility: true })
+        )
+          throw new WorktreeSnapshotUnavailableError();
+      }
+      attempted.current = restoreTarget;
+      const restoredSession = await actions.restoreWorktreeSession(
+        targetSessionId,
+        {
+          workspaceCwd: targetWorkspaceCwd,
+        },
+      );
+      if (!active() || !sameVisit()) {
         await restoredSession.detach().catch(() => {});
         return;
       }
-      requireWorkspaceSession(restoredSession, workspaceCwd, sessionId);
-      await actions.loadSession(sessionId, {
-        workspaceCwd,
-        sessionContext: { kind: 'workspace', cwd: workspaceCwd },
+      requireWorkspaceSession(
+        restoredSession,
+        targetWorkspaceCwd,
+        targetSessionId,
+      );
+      if (snapshot && !matchesRestoredCheckout(snapshot, restoredSession)) {
+        await restoredSession.detach().catch(() => {});
+        throw new Error('Unexpected restored worktree');
+      }
+      failureStage = 'open';
+      await actions.loadSession(targetSessionId, {
+        workspaceCwd: targetWorkspaceCwd,
+        sessionContext: { kind: 'workspace', cwd: targetWorkspaceCwd },
         restoredSession,
       });
+      if (failure.current?.target === restoreTarget)
+        failure.current = undefined;
+      if (args && sameVisit()) {
+        handoff.current = {
+          session: restoredSession,
+          current: sameVisit,
+          resume: (send) =>
+            resumeEditorSubmit(args, send, (error) => onFailure(error, 'send')),
+        };
+      }
     } catch (error) {
-      if (active()) onFailure(error);
+      if (!sameVisit()) return;
+      // A rejected lookup for an edited draft is still a cancellation.
+      if (args && !snapshot && (!active() || !args[4]?.isCurrentDraft?.()))
+        return;
+      attempted.current = restoreTarget;
+      const kind: RetainedWorktreeFailureKind =
+        failureStage === 'open'
+          ? 'open'
+          : error instanceof WorktreeSnapshotUnavailableError
+            ? 'snapshot-missing'
+            : isRetryableWorktreeRestoreFailure(error)
+              ? 'retryable'
+              : 'permanent';
+      failure.current = {
+        target: restoreTarget,
+        kind,
+        messageKey:
+          kind === 'permanent' ? worktreeRestoreFailureKey(error) : undefined,
+        visitCurrent: kind === 'open' ? isCurrent : undefined,
+      };
+      onFailure(error, failureStage);
     } finally {
       pending.current.delete(key);
       setBusy(new Set(pending.current));
     }
-  }
-  return { restore, canRestore, busy: busy.has(key) };
+  };
+  const send: UseComposerCoreOptions['onSubmit'] = (...args) => {
+    if (restoreTarget && args[3] && args[4]?.isCurrentDraft?.())
+      void restore(args);
+    return false;
+  };
+  return {
+    restore: () => restore(),
+    send,
+    canRestore,
+    busy: busy.has(key),
+    manualOnly: attempted.current === activeTarget,
+    failureKind:
+      failure.current?.target === activeTarget
+        ? failure.current.kind
+        : undefined,
+    failureMessageKey:
+      failure.current?.target === activeTarget
+        ? failure.current.messageKey
+        : undefined,
+  };
 }

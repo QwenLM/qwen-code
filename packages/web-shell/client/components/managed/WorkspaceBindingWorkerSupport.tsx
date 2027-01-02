@@ -35,7 +35,10 @@ import {
 } from './compute-nodes/personal-worker-workspace-meta';
 import type { WorkerGatewayNode } from './compute-nodes/worker-gateway-client';
 import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
-import { subscribeManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
+import {
+  subscribeManagedWorkspaceRefresh,
+  subscribeManagedWorkspaceRemoval,
+} from './local-workspace-managed-import-state';
 import type { ManagedAgentWorkspace } from './managed-agent-provider';
 
 export interface WorkspaceBindingWorkerSupportOptions {
@@ -47,7 +50,7 @@ export interface WorkspaceBindingWorkerSupportOptions {
   readonly hasPendingWorkspace: boolean;
   readonly busy: boolean;
   readonly managedModeLabel: string;
-  readonly onRefreshRevision: () => void;
+  readonly onRefreshRevision: (removedWorkspaceId?: string) => void;
   readonly onCloseDirectoryPicker: () => void;
   readonly onCloseWorkspaceDialog: () => void;
   readonly onWorkspaceCreationOpenChange?: (open: boolean) => void;
@@ -102,6 +105,13 @@ export function useWorkspaceBindingWorkerSupport({
     () =>
       subscribeManagedWorkspaceRefresh(providerStorageKey, () => {
         onRefreshRevisionRef.current();
+      }),
+    [providerStorageKey],
+  );
+  useEffect(
+    () =>
+      subscribeManagedWorkspaceRemoval(providerStorageKey, (removedId) => {
+        onRefreshRevisionRef.current(removedId);
       }),
     [providerStorageKey],
   );
@@ -299,6 +309,7 @@ export function useWorkspaceBindingWorkerSupport({
           }
         }}
         node={bindWorkerNode}
+        catalogNodes={catalog.nodes}
         client={catalog.client}
         returnFocusRef={returnFocusRef}
         managedBinding={managedBinding}

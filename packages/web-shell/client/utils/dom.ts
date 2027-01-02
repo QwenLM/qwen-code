@@ -9,15 +9,27 @@ const OPEN_MODAL_SURFACE_SELECTOR =
   '[data-slot="dialog-content"][data-state="open"], ' +
   '[data-slot="alert-dialog-content"][data-state="open"], ' +
   '[data-slot="drawer-content"][data-state="open"]';
+const OPEN_OTHER_MODAL_SURFACE_SELECTOR = OPEN_MODAL_SURFACE_SELECTOR.replace(
+  '[data-slot="drawer-content"][data-state="open"]',
+  '[data-slot="drawer-content"][data-state="open"]:not([data-artifact-panel-drawer="true"])',
+);
 
 // Modal confirms owned by a component (the Session Overview archive/delete
 // AlertDialog) are not in the shell's own dialog state. They portal into
 // the shell portal root, which a shadowDom `portals` embedding places inside
 // a shadow root that document.querySelector cannot see, so query it too.
-export function hasOpenModalSurface(portalRoot: ParentNode | null): boolean {
+// The artifact panel's own drawer is modal for other shortcuts, but Backquote
+// must still reach the panel it covers.
+export function hasOpenModalSurface(
+  portalRoot: ParentNode | null,
+  ignoreArtifactPanelDrawer = false,
+): boolean {
+  const selector = ignoreArtifactPanelDrawer
+    ? OPEN_OTHER_MODAL_SURFACE_SELECTOR
+    : OPEN_MODAL_SURFACE_SELECTOR;
   return (
-    document.querySelector(OPEN_MODAL_SURFACE_SELECTOR) !== null ||
-    (portalRoot?.querySelector(OPEN_MODAL_SURFACE_SELECTOR) ?? null) !== null
+    document.querySelector(selector) !== null ||
+    (portalRoot?.querySelector(selector) ?? null) !== null
   );
 }
 

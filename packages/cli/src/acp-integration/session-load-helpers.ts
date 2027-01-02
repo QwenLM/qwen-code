@@ -58,7 +58,26 @@ export type RestoreSessionLookupService = Pick<
 > & {
   getChatsDirForArchiveState?: (state: SessionArchiveState) => string;
   getSessionLocation?: (sessionId: string) => Promise<SessionLocation>;
+  hasActiveHarnessTranscript?: (sessionId: string) => Promise<boolean>;
 };
+
+export const HARNESS_TRANSCRIPT_ACTIVE_ERROR_KIND =
+  'harness_transcript_active' as const;
+
+export async function assertSessionHasNoActiveHarnessTranscript(
+  sessionService: RestoreSessionLookupService,
+  sessionId: string,
+): Promise<void> {
+  if (typeof sessionService.hasActiveHarnessTranscript !== 'function') {
+    return;
+  }
+  if (await sessionService.hasActiveHarnessTranscript(sessionId)) {
+    throw RequestError.internalError(
+      { errorKind: HARNESS_TRANSCRIPT_ACTIVE_ERROR_KIND, sessionId },
+      `Session "${sessionId}" has an active 1.x (Harness) transcript and cannot be resumed on the 0.x engine. Resume it with the 1.x engine to avoid splitting session history.`,
+    );
+  }
+}
 
 export interface ResolvePersistedSessionIdOptions {
   nowMs?: () => number;

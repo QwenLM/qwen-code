@@ -36,6 +36,7 @@ import type {
   DaemonRemovePendingPromptResult,
   DaemonSessionContextStatus,
   DaemonSessionSavedWorkflowDetail,
+  DaemonWorkflowActionInput,
   DaemonSessionContextUsageStatus,
   DaemonSessionRecapResult,
   DaemonRewindResult,
@@ -418,6 +419,8 @@ export interface DaemonPromptSettledEvent {
   promptId: string;
   outcome: DaemonPromptSettlementOutcome;
   replay?: boolean;
+  /** Terminal for a prompt that never became the session's active turn. */
+  queued?: boolean;
   /**
    * The client that submitted the prompt, from the terminal frame's
    * envelope. Lets a submitter recognise its own turn when the admission
@@ -1048,6 +1051,7 @@ export interface DaemonSessionActions {
     taskId: string,
     kind: DaemonSessionCancelableTaskKind,
     source?: 'cron' | 'wakeup',
+    expectedSessionId?: string,
   ): Promise<{ cancelled: boolean }>;
   retryVideoDownload?(
     sessionId: string,
@@ -1056,6 +1060,7 @@ export interface DaemonSessionActions {
   controlWorkflowTask(
     taskId: string,
     action: 'pause' | 'resume' | 'retry' | 'rerun' | 'delete-history',
+    expectedSessionId?: string,
   ): Promise<{
     changed: boolean;
     status?: DaemonSessionWorkflowTaskStatus['status'];
@@ -1064,6 +1069,8 @@ export interface DaemonSessionActions {
   runSavedWorkflow(
     name: string,
     args?: unknown,
+    budget?: DaemonWorkflowActionInput['budget'],
+    expectedSessionId?: string,
   ): Promise<{
     started: boolean;
     status?: DaemonSessionWorkflowTaskStatus['status'];

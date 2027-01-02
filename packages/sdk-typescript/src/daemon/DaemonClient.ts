@@ -32,6 +32,10 @@ import { WorkspacePrViewedNodeIdStore } from './workspace-pr-viewed-node-id.js';
 import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
+import {
+  createDaemonSkillFilesClient,
+  type DaemonSkillFilesClient,
+} from './skill-files.js';
 import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { WorkspaceSessionHistory } from './session-portability/workspace-session-history.js';
 import {
@@ -47,6 +51,7 @@ import type * as Cleanup from './cleanup-types.js';
 import type * as Logs from './logs-types.js';
 import * as Inbox from './inbox-agent.js';
 import { makeInboxLearning } from './inbox-learning-requests.js';
+import { makeSessionReport } from './report-draft.js';
 import { makeSessionSwarmRequests } from './session-swarm-requests.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
 import * as PromptLinks from './prompt-links.js';
@@ -62,10 +67,12 @@ import {
   dismissWorkspaceSessionPrReview as dismissPrReview,
   enableWorkspaceSessionPrAutoMerge as enablePrAutoMerge,
   getWorkspaceSessionPrMergeInfo as getPrMergeInfo,
+  getWorkspaceSessionPrRetargetInfo as getPrRetargetInfo,
   isDaemonSessionPrInfo,
   listWorkspaceSessionPrBlockingReviews as listPrBlockingReviews,
   mergeWorkspaceSessionPr as mergePr,
   refreshWorkspaceSessionPr as refreshPr,
+  retargetWorkspaceSessionPr as retargetPr,
   updateWorkspaceSessionMetadata,
   updateWorkspaceSessionPrBranch as updatePrBranch,
   type DaemonSessionPrArgs,
@@ -277,6 +284,7 @@ import type {
   DaemonGitWorktreeStatus,
   DaemonGitWorktreeArtifactReleasePreviewResult,
   DaemonGitWorktreeArtifactReleaseResult,
+  DaemonGitWorktreeHibernatePreviewResult,
   DaemonGitWorktreeStatusesResult,
   DaemonGitWorktreeRemoveResult,
   DaemonGitPushResult,
@@ -1034,6 +1042,7 @@ export class DaemonClient {
   readonly transport: DaemonTransport;
   /** Older SDKs drop `daemon` when sending. The server is checked separately. */
   readonly supportsLinkedSubSessionSend = true;
+  readonly supportsManagedSubSessionSend = true;
   // Lazy singleton so clients that never touch auth pay no allocation cost.
   // Exposed via the readonly `auth` accessor below.
   private _authFlow?: DaemonAuthFlow;
@@ -4967,7 +4976,33 @@ export class DaemonClient {
     clientId?: string,
   ): Promise<DaemonSubSessionSendResult> {
     const { prompt, daemon, workspace, targetSessionId } = req;
-    if (daemon !== undefined) {
+    const binding = req.managedSubSessionBinding;
+    const selector = workspace?.trim();
+    if (selector?.startsWith('managed:') || binding !== undefined) {
+      if (
+        !selector ||
+        !/^managed:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(selector) ||
+        daemon !== undefined
+      ) {
+        throw new TypeError(
+          'Managed sends require a valid managed:<workspaceId> without daemon',
+        );
+      }
+      const feature = 'session_sub_session_send_managed';
+      const caps = await this.capabilities();
+      if (!normalizeCapabilityFeatures(caps.features)?.includes(feature)) {
+        throw new DaemonCapabilityMissingError(
+          feature,
+          `daemon does not advertise the ${feature} feature`,
+        );
+      }
+      if (
+        binding !== undefined &&
+        (!binding.trim() || caps.managedSubSessionBinding !== binding)
+      ) {
+        throw new Error('Managed sub-session binding changed');
+      }
+    } else if (daemon !== undefined) {
       if (typeof daemon !== 'string' || !daemon.trim()) {
         throw new TypeError('daemon must be a non-empty link name');
       }
@@ -4981,7 +5016,14 @@ export class DaemonClient {
       {
         method: 'POST',
         headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
-        body: JSON.stringify({ prompt, daemon, workspace, targetSessionId }),
+        body: JSON.stringify({
+          prompt,
+          daemon,
+          workspace,
+          targetSessionId,
+          managedSubSessionBinding: binding,
+          idempotencyKey: req.idempotencyKey,
+        }),
       },
       async (res) => {
         if (!res.ok) {
@@ -5231,7 +5273,8 @@ export class DaemonClient {
    * Control a workflow run, or start a new one. `taskId` is the run id for the
    * control actions, the definition name for `run-saved`, and the caller's own
    * start key for `run-script` — two concurrent starts under one key start one
-   * run. `input` is read by the two start actions only.
+   * run. Only start actions read `input`. A saved start with a budget uses
+   * `run-saved-with-budget` on the wire.
    */
   async sessionWorkflowTaskAction(
     sessionId: string,
@@ -5243,6 +5286,7 @@ export class DaemonClient {
       | 'rerun'
       | 'delete-history'
       | 'run-saved'
+      | 'run-saved-with-budget'
       | 'run-script',
     clientId?: string,
     input?: DaemonWorkflowActionInput,
@@ -5251,6 +5295,11 @@ export class DaemonClient {
     status?: DaemonSessionWorkflowTaskStatus['status'];
     taskId?: string;
   }> {
+    if (action === 'run-saved-with-budget') {
+      if (!input?.budget) throw new Error('A workflow budget is required');
+    } else if (input?.budget !== undefined && action !== 'run-saved') {
+      throw new Error('Only run-saved supports a workflow budget');
+    }
     return await this.sessionTaskMutation<{
       changed: boolean;
       status?: DaemonSessionWorkflowTaskStatus['status'];
@@ -5260,7 +5309,12 @@ export class DaemonClient {
       taskId,
       'workflow-action',
       {
-        action,
+        // An old daemon must reject this start, not silently drop its limits.
+        action:
+          input?.budget !== undefined && action === 'run-saved'
+            ? 'run-saved-with-budget'
+            : action,
+        ...(input?.budget !== undefined ? { budget: input.budget } : {}),
         // Sent only when supplied, so a control action's body is what it was
         // before start input existed.
         ...(input?.args !== undefined ? { args: input.args } : {}),
@@ -5726,6 +5780,8 @@ export class DaemonClient {
     if (!res.ok) throw await this.failOnError(res, 'POST /session/:id/recap');
     return (await res.json()) as DaemonSessionRecapResult;
   }
+
+  readonly sessionReport = makeSessionReport(this.jsonRequest.bind(this));
 
   suggestSessionTitle(
     sessionId: string,
@@ -6961,6 +7017,13 @@ export class DaemonClient {
       `/workspace/config/skills/${urlEncode(skillName)}?scope=${scope}`,
       'Skill',
       { method: 'DELETE', mode: 'rest' },
+    );
+  }
+
+  workspaceConfigSkillFiles(): DaemonSkillFilesClient {
+    return createDaemonSkillFilesClient(
+      (path, label, opts) => this.jsonRequest(path, label, opts),
+      '/workspace/config/skills',
     );
   }
 
@@ -10242,6 +10305,17 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       { method: 'POST', body: { path, planId }, mode: 'rest' },
     );
   }
+
+  workspaceGitWorktreeHibernatePreview(
+    path: string,
+  ): Promise<DaemonGitWorktreeHibernatePreviewResult> {
+    return this.client.workspaceJsonRequest<DaemonGitWorktreeHibernatePreviewResult>(
+      this.workspaceSelector,
+      '/git/worktrees/hibernate/preview',
+      'POST /workspaces/:workspace/git/worktrees/hibernate/preview',
+      { method: 'POST', body: { path }, mode: 'rest' },
+    );
+  }
   workspaceGitWorktreeStatuses(
     paths: string[],
   ): Promise<DaemonGitWorktreeStatusesResult> {
@@ -10645,6 +10719,19 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       `/config/skills/${urlEncode(skillName)}?scope=${scope}`,
       'DELETE /workspaces/:workspace/config/skills/:name',
       { method: 'DELETE', mode: 'rest' },
+    );
+  }
+
+  workspaceConfigSkillFiles(): DaemonSkillFilesClient {
+    return createDaemonSkillFilesClient(
+      (path, label, opts) =>
+        this.client.workspaceJsonRequest(
+          this.workspaceSelector,
+          path,
+          label,
+          opts,
+        ),
+      '/config/skills',
     );
   }
 
@@ -11108,6 +11195,14 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
 
   disableSessionPrAutoMerge(...args: DaemonSessionPrArgs['disableAutoMerge']) {
     return disablePrAutoMerge(this.client, this.workspaceSelector, ...args);
+  }
+
+  getSessionPrRetargetInfo(...args: DaemonSessionPrArgs['retargetInfo']) {
+    return getPrRetargetInfo(this.client, this.workspaceSelector, ...args);
+  }
+
+  retargetSessionPr(...args: DaemonSessionPrArgs['retarget']) {
+    return retargetPr(this.client, this.workspaceSelector, ...args);
   }
 
   listSessionGroups(): Promise<DaemonSessionGroupCatalog> {

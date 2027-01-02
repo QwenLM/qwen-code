@@ -11,7 +11,14 @@ import {
   PlusIcon,
   ShrinkIcon,
 } from 'lucide-react';
-import { Fragment, useEffect, useId, useRef, type ReactNode } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useRef,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import { languageDirection, useI18n } from '../../i18n';
 import { measureSessionTitleScroll } from '../sidebar/sessionTitleScroll';
 import {
@@ -48,6 +55,7 @@ export interface RightPanelTabDescriptor {
   /** Omitted for tabs named by their title alone (e.g. another session). */
   icon?: ReactNode;
   iconClassName?: string;
+  closeLabel?: string;
 }
 
 export interface RightPanelMenuItem {
@@ -70,9 +78,11 @@ export interface RightPanelEmptyAction {
   icon?: ReactNode;
   title?: string;
   hint?: string;
+  autoFocus?: boolean;
   disabled?: boolean;
   busy?: boolean;
   testId?: string;
+  sideTaskEntry?: boolean;
   chevronStrokeWidth?: number;
   onSelect?: () => void;
   /** Host-rendered replacement for the standard action button. */
@@ -85,6 +95,7 @@ export interface RightPanelShellProps {
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   menuEntries?: readonly RightPanelMenuEntry[];
+  menuTriggerRef?: RefObject<HTMLButtonElement | null>;
   emptyActions?: readonly RightPanelEmptyAction[];
   headerLeading?: ReactNode;
   /** Rendered only in fullscreen or drawer variant, matching the daemon panel. */
@@ -135,6 +146,7 @@ export function RightPanelShell({
   onSelectTab,
   onCloseTab,
   menuEntries = [],
+  menuTriggerRef,
   emptyActions = [],
   headerLeading,
   banner,
@@ -289,8 +301,11 @@ export function RightPanelShell({
                     type="button"
                     className={styles.tabCloseButton}
                     onClick={() => onCloseTab(tab.id)}
-                    aria-label={t('artifact.closeTab', { title: tab.title })}
-                    title={t('artifact.closeTabTitle')}
+                    aria-label={
+                      tab.closeLabel ??
+                      t('artifact.closeTab', { title: tab.title })
+                    }
+                    title={tab.closeLabel ?? t('artifact.closeTabTitle')}
                   >
                     <CloseIcon />
                   </button>
@@ -305,6 +320,7 @@ export function RightPanelShell({
             <DropdownMenu modal={false}>
               <DropdownMenuTrigger asChild>
                 <button
+                  ref={menuTriggerRef}
                   type="button"
                   className={`${styles.iconButton} ${styles.addButton}`}
                   aria-label={t('rightPanel.add')}
@@ -408,9 +424,11 @@ export function RightPanelShell({
                     key={action.key}
                     type="button"
                     className={styles.emptyAction}
+                    autoFocus={action.autoFocus}
                     disabled={action.disabled}
                     aria-busy={action.busy}
                     data-testid={action.testId}
+                    data-side-task-entry={action.sideTaskEntry || undefined}
                     onClick={action.onSelect}
                   >
                     <span className={styles.emptyActionIcon} aria-hidden="true">

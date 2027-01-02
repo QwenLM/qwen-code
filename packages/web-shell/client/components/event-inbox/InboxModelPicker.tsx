@@ -233,7 +233,7 @@ export const InboxModelPicker = forwardRef<HTMLButtonElement, Props>(
             </div>
             {!matches.length && (
               <p role="status" className="text-muted-foreground">
-                {copy.none}
+                {ids.length ? copy.none : copy.empty}
               </p>
             )}
           </PopoverContent>

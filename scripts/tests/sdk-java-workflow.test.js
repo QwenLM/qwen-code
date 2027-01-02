@@ -7205,6 +7205,7 @@ it('runs both web upgrade suites on reference distribution PRs', () => {
   );
   const paths = reference.on.pull_request.paths;
   expect(paths).toContain('scripts/tests/managed-web-upgrade.test.mjs');
+  expect(paths).toContain('scripts/tests/managed-clone-systemd.test.mjs');
   expect(paths).toContain(
     'packages/web-shell/client/components/managed/ManagedUpgrade.tsx',
   );
@@ -7222,6 +7223,7 @@ it('runs both web upgrade suites on reference distribution PRs', () => {
     'scripts/tests/managed-web-upgrade.test.mjs',
     'packages/managed-agent-server/distribution/bin/managed-upgrade-runner.test.mjs',
     'scripts/tests/generate-managed-agent-configuration-reference.test.mjs',
+    'scripts/tests/managed-clone-systemd.test.mjs',
   ]);
 });
 

@@ -651,13 +651,13 @@ public class JdbcWorkspaceExecutionStore
             return false;
         }
         boolean shared = HarnessOwnership.sharesRuntimeSessions(saved.getRequest());
-        return external(null, saved, repository,
-                saved.getRequest().getScope(), shared ? null : saved.getRequest().getIsolationKey(), false,
-                (connection, owner, current) -> {
-                if (shared && !owner.fenced()) {
+        return external(null, saved, repository, saved.getRequest().getScope(),
+                shared ? null : saved.getRequest().getIsolationKey(), false, (connection, owner, current) -> {
+                // Without the fence, only an idle release drains a shared binding.
+                if (shared && !owner.fenced() && current.getState() != RuntimeBindingRecord.State.DRAINING) {
                     return false;
                 }
-                JdbcExternalWorkspaceOwnership.requireDrainMembers(connection, owner, current);
+                JdbcExternalWorkspaceOwnership.requireStopMembers(connection, owner, current);
                 return noActiveExecutions(current);
             });
     }

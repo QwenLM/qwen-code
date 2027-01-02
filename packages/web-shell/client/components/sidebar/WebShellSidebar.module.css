@@ -1460,11 +1460,17 @@ button.livePendingSession:hover {
   --more-indent: 44px;
 }
 
+.compactTreeRow + .showAllSessions[data-web-shell-child-preview] {
+  --more-indent: 30px;
+}
+
 .selectionRow + .showAllSessions[data-web-shell-child-preview] {
   --more-indent: 60px;
 }
 
 .sessionRow {
+  /* A portaled switcher can be narrower than the expanded sidebar. */
+  --pr-spacing: clamp(0px, var(--expanded-sidebar-width, 320px) - 320px, 2px);
   position: relative;
   flex: 0 0 auto;
   display: flex;
@@ -1860,10 +1866,11 @@ button.livePendingSession:hover {
   --sidebar-row-surface: var(--popover);
   z-index: max(1, calc(var(--web-shell-dialog-backdrop-z-index, 50) - 10));
   overscroll-behavior: contain;
-  width: min(
+  --expanded-sidebar-width: min(
     var(--collapsed-session-popover-width, 260px),
     var(--radix-popover-content-available-width, 420px)
   );
+  width: var(--expanded-sidebar-width);
   max-width: var(--radix-popover-content-available-width, 420px);
   max-height: min(70vh, var(--radix-popover-content-available-height, 70vh));
   display: flex;
@@ -2086,6 +2093,37 @@ button.livePendingSession:hover {
 /* Let sidebarPulse's 18px box-shadow halo fade round past the 14px icon slot. */
 .sessionDetailsRow .sessionDetailsStatusDot {
   overflow: visible;
+}
+
+.sessionDetailsRow .sessionDetailsStackMember {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  overflow: visible;
+  white-space: nowrap;
+}
+
+.sessionDetailsRow .sessionDetailsStackMember svg {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+}
+
+.sessionDetailsRow .sessionDetailsStackSignalDot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 999px;
+  overflow: visible;
+}
+
+.sessionDetailsStackSignalDot[data-pr-tone='danger'] {
+  background: var(--destructive, #ef4444);
+}
+
+.sessionDetailsStackSignalDot[data-pr-tone='warning'] {
+  background: var(--warning-color, #f59e0b);
 }
 
 /* Match the session-row badge text: neutral muted tone, not the global link
@@ -2448,10 +2486,6 @@ button.livePendingSession:hover {
   );
 }
 
-.sessionStatusDotRunning svg {
-  animation: sidebarSpin 1.15s linear infinite;
-}
-
 /* Backoff waits stay static so concurrent retrying rows do not compete with
    the running spinner for motion attention. */
 .sessionStatusDotRetrying {
@@ -2767,7 +2801,8 @@ button.livePendingSession:hover {
     animation: none;
   }
 
-  .sessionRow .sessionStatusShape svg {
+  .sessionRow .sessionStatusShape svg,
+  .sessionStatusDotRunning svg {
     animation: none;
   }
 }
@@ -2978,6 +3013,16 @@ button.livePendingSession:hover {
 .sidebar[data-action-sheet]:not([data-ultra-narrow])
   .sessionSecondaryMeta
   [data-web-shell-pr-badge] {
+  min-width: 36px;
+  min-height: 36px;
+  height: 36px;
+  border-block: 8px solid transparent;
+  background-clip: padding-box;
+}
+
+.sidebar[data-action-sheet]:not([data-ultra-narrow])
+  .sessionSecondaryMeta
+  [data-web-shell-retarget-shortcut] {
   min-width: 36px;
   min-height: 36px;
   height: 36px;
@@ -3238,6 +3283,14 @@ button.livePendingSession:hover {
   .detailedRow:not([data-has-tree-toggle='true'])
   .sessionSecondaryMeta
   > [data-web-shell-pr-badge] {
+  margin-block-end: 0;
+  border-block-width: 3px 13px;
+}
+
+.sidebar[data-action-sheet]:not([data-ultra-narrow])
+  .detailedRow:not([data-has-tree-toggle='true'])
+  .sessionSecondaryMeta
+  > [data-web-shell-retarget-shortcut] {
   margin-block-end: 0;
   border-block-width: 3px 13px;
 }
@@ -4715,8 +4768,103 @@ button.livePendingSession:hover {
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
-  color: var(--warning-color);
-  background: color-mix(in srgb, var(--warning-color) 15%, transparent);
+  color: color-mix(
+    in srgb,
+    var(--session-background-color) 45%,
+    var(--sidebar-foreground)
+  );
+  background: color-mix(
+    in srgb,
+    var(--session-background-color) 10%,
+    transparent
+  );
+}
+
+/* Status markers stay before the actions in DOM and Tab order even when the
+   cluster wraps below the title; keep that keyboard sequence stable.
+   compact-pr-row remains the named container contract consumed by the stacked
+   PR badge compaction layer; the row itself measures with JS. */
+.sessionRow:has(> .compactPrMarkers) {
+  container: compact-pr-row / inline-size;
+  flex-wrap: wrap;
+  --compact-pr-title-min: 48px;
+}
+
+.sessionRow:has(> .compactPrMarkers) > .sessionText {
+  flex-basis: 0;
+  min-width: var(--compact-pr-title-min);
+}
+
+/* Compact PR rows keep meta status pills inside the row; a localized pill
+   wider than the content wraps its label instead of pushing the menu outside. */
+.sessionRow:has(> .compactPrMarkers) > .sessionMetaSlot {
+  max-inline-size: 100%;
+  height: auto;
+  min-height: 30px;
+  flex-wrap: wrap;
+}
+
+.sessionRow:has(> .compactPrMarkers)
+  > .sessionMetaSlot
+  :is(.sessionAttention, .sessionContinuation, .sessionRetryingBadge) {
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* An unmeasured row paints wrapped until the layout effect selects inline. */
+.compactPrMarkers {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  flex: 1 0 100%;
+  order: 1;
+  gap: 2px;
+  min-width: 0;
+  padding-block-end: 4px;
+}
+
+/* Borrow the unused leading gutter, but keep tree controls clear. */
+.sessionRow:not(.compactTreeRow) > .compactPrMarkers {
+  margin-inline-start: -20px;
+}
+
+/* Tree rows keep a 6px title gutter; borrowing 4px keeps the RTL PR margin
+   from forcing an extra marker line at the same density. */
+.sessionRow.compactTreeRow > .compactPrMarkers {
+  margin-inline-start: -4px;
+}
+
+.sessionRow:not(.sessionRowTwoLine):has(> .compactPrMarkers)
+  .sessionStatusSlot {
+  top: 17px;
+}
+
+/* Measure against the actual title, action slot, tree and marker widths. */
+.sessionRow:has(> .compactPrMarkers[data-compact-pr-mode='inline'])
+  > .compactPrMarkers {
+  order: 0;
+  flex: 0 1 auto;
+  max-inline-size: var(--compact-pr-marker-limit, none);
+  margin-inline-start: var(--compact-pr-inline-margin, 0px);
+  padding-block-end: 0;
+}
+
+.sessionRow:not(.sessionRowTwoLine):has(> [data-compact-pr-mode='inline'])
+  .sessionStatusSlot {
+  top: 50%;
+}
+
+.compactPrMarkers > .sessionBackgroundTag:has(+ [data-web-shell-pr-badge]) {
+  margin-inline-end: var(--pr-spacing);
+}
+
+.compactPrMarkers
+  > .sessionBackgroundTag
+  + [data-web-shell-pr-badge]
+  [data-web-shell-pr-attention] {
+  padding-inline-start: calc(3px + var(--pr-spacing));
 }
 
 .sessionBackgroundTagConcurrent {
@@ -4724,10 +4872,11 @@ button.livePendingSession:hover {
   background: var(--sidebar-accent);
 }
 
-/* Hover-gated: touch devices get no hover reveal, and a sticky tap-hover on
-   the background dot must not hide the always-visible row actions. */
+/* Keep the focus guard at zero specificity so the drawer's always-visible
+   actions still win on narrow desktops with a mouse. */
 @media (hover: hover) and (pointer: fine) {
-  .sessionRow:has(.sessionBackgroundRunning:hover) .sessionActions {
+  .sessionRow:has(.sessionBackgroundRunning:hover)
+    .sessionActions:where(:not(:focus-within)) {
     opacity: 0;
     pointer-events: none;
   }
@@ -5487,10 +5636,11 @@ button.livePendingSession:hover {
 
 .homePopover {
   z-index: max(1, calc(var(--web-shell-dialog-backdrop-z-index, 50) - 10));
-  width: min(
+  --expanded-sidebar-width: min(
     var(--collapsed-session-popover-width, 300px),
     var(--radix-popover-content-available-width)
   );
+  width: var(--expanded-sidebar-width);
   min-width: 0;
   height: var(--radix-popover-content-available-height);
   gap: 0;

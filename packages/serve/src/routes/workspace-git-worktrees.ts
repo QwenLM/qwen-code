@@ -68,6 +68,7 @@ import {
   type WorktreeArtifactMarkers,
 } from './workspace-git-worktrees-artifacts.js';
 import { registerWorkspaceGitWorktreeArtifactReleaseRoutes } from './workspace-git-worktrees-artifact-release.js';
+import { registerWorkspaceGitWorktreeHibernatePreviewRoute } from './workspace-git-worktrees-hibernate-preview.js';
 
 /**
  * The reason written on the locks that shield other stale registrations for
@@ -646,6 +647,12 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
       runtime: WorkspaceRuntime,
       work: () => Promise<T>,
     ) => repositoryKey(runtime).then((key) => takePruneTurn(key, work)),
+  });
+
+  registerWorkspaceGitWorktreeHibernatePreviewRoute(app, {
+    workspaceRegistry: deps.workspaceRegistry,
+    sendBridgeError: deps.sendBridgeError,
+    countLiveSessionsIn,
   });
 
   app.post(

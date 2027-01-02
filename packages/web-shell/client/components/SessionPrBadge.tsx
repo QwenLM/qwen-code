@@ -250,6 +250,62 @@ const PRIMARY_ATTENTION_PRIORITY: PrAttentionSignalKind[] = [
   'remote',
 ];
 
+const STACK_BLOCKING_SIGNAL_KINDS: ReadonlySet<PrAttentionSignalKind> = new Set(
+  ['conflict', 'ci', 'changes_requested', 'verification_failed'],
+);
+
+export interface CompactPrStatus {
+  isDraft: boolean;
+  statusLabel?: string;
+  statusTone?: PrAttentionTone;
+  statusToneClass?: string;
+  blockingSignal?: {
+    kind: PrAttentionSignalKind;
+    tone: 'danger' | 'warning';
+  };
+  summary?: string;
+}
+
+export function describeCompactPrStatus(
+  sessionId: string | undefined,
+  pr: DaemonSessionPrInfo,
+  t: Translate,
+): CompactPrStatus {
+  const attention = derivePrAttention(sessionId, pr);
+  const described = describePrAttention(attention, t);
+  const signal = selectPrimaryPrAttentionItem(described);
+  const stateLabel = sessionPrStateLabel(t, pr.state, attention.isDraft);
+  const statusLabel = signal?.label ?? stateLabel;
+  const statusTone: PrAttentionTone | undefined = signal
+    ? signal.tone
+    : stateLabel
+      ? 'muted'
+      : undefined;
+  const blockingSignal =
+    signal && STACK_BLOCKING_SIGNAL_KINDS.has(signal.kind)
+      ? {
+          kind: signal.kind,
+          tone: (signal.tone === 'danger' ? 'danger' : 'warning') as
+            | 'danger'
+            | 'warning',
+        }
+      : undefined;
+  const summaryParts: string[] = [];
+  if (stateLabel) summaryParts.push(stateLabel);
+  if (signal?.label && signal.label !== stateLabel) {
+    summaryParts.push(signal.label);
+  }
+  return {
+    isDraft: attention.isDraft,
+    ...(statusLabel ? { statusLabel } : {}),
+    ...(statusTone
+      ? { statusTone, statusToneClass: TONE_CLASS[statusTone] }
+      : {}),
+    ...(blockingSignal ? { blockingSignal } : {}),
+    ...(summaryParts.length > 0 ? { summary: summaryParts.join(' · ') } : {}),
+  };
+}
+
 export function selectPrimaryPrAttentionItem(
   described: DescribedPrAttention,
 ): PrAttentionDetailItem | undefined {
@@ -1002,15 +1058,7 @@ function PrTooltipOtherPrs({
         {t('sidebar.sessionPrOtherHeading')}
       </div>
       {entries.map((entry, index) => {
-        const entryAttention = derivePrAttention(sessionId, entry);
-        const entryDescribed = describePrAttention(entryAttention, t);
-        const entrySignal = selectPrimaryPrAttentionItem(entryDescribed);
-        const entryStateLabel = sessionPrStateLabel(
-          t,
-          entry.state,
-          entryAttention.isDraft,
-        );
-        const entryStatusLabel = entrySignal?.label ?? entryStateLabel;
+        const compactStatus = describeCompactPrStatus(sessionId, entry, t);
         return (
           <div
             key={`${index}-${entry.number}`}
@@ -1019,18 +1067,16 @@ function PrTooltipOtherPrs({
           >
             <SessionPrStateIcon
               state={entry.state}
-              isDraft={entryAttention.isDraft}
+              isDraft={compactStatus.isDraft}
             />
             <span className={styles.prTooltipOtherNumber}>#{entry.number}</span>
-            {entryStatusLabel ? (
+            {compactStatus.statusLabel ? (
               <span
                 className={`${styles.prTooltipOtherStatus} ${
-                  entrySignal
-                    ? TONE_CLASS[entrySignal.tone]
-                    : styles.attentionMuted
+                  compactStatus.statusToneClass ?? styles.attentionMuted
                 }`}
               >
-                {entryStatusLabel}
+                {compactStatus.statusLabel}
               </span>
             ) : null}
           </div>
@@ -1160,6 +1206,12 @@ export function SessionPrBadge({
   const badgeClassName = [
     styles.sessionPrBadge,
     compact ? styles.sessionPrBadgeCompact : undefined,
+    compact &&
+    primary.state === 'open' &&
+    !attention.isDraft &&
+    hasVisiblePrAttention(attention)
+      ? styles.openWithSignals
+      : undefined,
     watchIconOnly ? styles.sessionPrBadgeWatchIconOnly : undefined,
   ]
     .filter(Boolean)

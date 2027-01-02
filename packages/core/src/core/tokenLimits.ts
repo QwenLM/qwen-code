@@ -420,6 +420,8 @@ const OUTPUT_PATTERNS: Array<[RegExp, TokenCount]> = [
   [/^(?!gemini-[34].*-image(?:-|$))gemini-/, LIMITS['8k']], // Gemini fallback (1.5, 2.0): 8K
 
   // OpenAI
+  [/^gpt-5[.-]\d+-chat(?:-|$)/, LIMITS['16k']], // GPT-5.x Chat: 16K
+  [/^gpt-5[.-]\d+-codex-spark(?:-|$)/, 32_000 as TokenCount], // GPT-5.x Codex-Spark: 32,000
   [GPT_5_PLUS, LIMITS['128k']], // GPT-5.x and later: 128K
   [/^gpt-/, LIMITS['16k']], // GPT fallback: 16K
   [/^o\d/, LIMITS['128k']], // o-series: 128K

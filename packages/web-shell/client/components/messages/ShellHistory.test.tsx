@@ -169,6 +169,9 @@ it.each([
   'sleep 1\necho a',
   'sleep 2 > log',
   'sleep $(touch x)',
+  'sleep 5 # intentional-sleep: wait\necho ok',
+  'sleep 5#not-comment',
+  'sleep 9999999999999991',
   'git status && git add .',
   'tail -n 2 log | tee x',
   'gh run view 3 --log > x',
@@ -185,6 +188,9 @@ it.each([
 
 it.each([
   'sleep 1.5s',
+  'sleep .5s',
+  'sleep 20 # intentional-sleep: wait out GitHub createPullRequest rate limit',
+  'sleep 65 # intentional-sleep: wait out GitHub 60s cooldown\n',
   'ps -p 42 -o etime,stat',
   'git status --short',
   'gh pr checks 42',

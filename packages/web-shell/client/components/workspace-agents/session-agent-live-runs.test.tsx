@@ -231,6 +231,12 @@ describe('SessionAgentLiveRuns', () => {
     expect(node.textContent).toContain('reviewer');
     expect(node.textContent).toContain('Partial answer');
     expect(node.textContent).toContain('Read: a.ts');
+    expect(
+      node.querySelector('ol [data-running-ring][aria-label="Running"]'),
+    ).not.toBeNull();
+    expect(node.querySelector('[data-running]')?.textContent).toBe(
+      'Read: a.ts',
+    );
     expect(node.textContent).toContain(`${(1500).toLocaleString()} tokens`);
     // Tokens sit in the steps' muted block, as on the recorded reply, not
     // loose in the message at body size.
@@ -275,6 +281,7 @@ describe('SessionAgentLiveRuns', () => {
     ]);
     expect(node.querySelector('[aria-label="Stopped"]')).not.toBeNull();
     expect(node.querySelector('[aria-label="Running"]')).toBeNull();
+    expect(node.querySelector('[data-running-ring]')).toBeNull();
     expect(node.querySelector('[data-running]')).toBeNull();
   });
 
@@ -538,7 +545,7 @@ describe('squad engagements', () => {
       (entry) => [
         entry.getAttribute('data-state'),
         entry.textContent,
-        entry.querySelector('svg')?.getAttribute('aria-label') ?? null,
+        entry.querySelector('[role="img"]')?.getAttribute('aria-label') ?? null,
       ],
     );
     expect(entries).toEqual([
@@ -546,6 +553,12 @@ describe('squad engagements', () => {
       ['working', 'Aalice', 'working'],
       ['replied', 'Bbob', 'replied'],
     ]);
+    expect(
+      bar?.querySelector('[data-state="working"] [data-running-ring]'),
+    ).toBeTruthy();
+    expect(
+      bar?.querySelector('[data-state="replied"] [data-running-ring]'),
+    ).toBeNull();
     // A member's avatar takes its agent's color, as on its replies.
     expect(
       bar?.querySelector('[data-state="working"] [data-tinted="true"]'),

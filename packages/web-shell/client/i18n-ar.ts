@@ -48,6 +48,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_AR } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_AR } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_AR } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_AR } from './components/dialogs/workspace-prs-s4-messages.js';
+import { SKILL_EDITOR_MESSAGES_AR } from './components/skills/skill-editor-messages.js';
 import { PR_PANEL_MESSAGES_AR } from './components/pr-panel/pr-panel-messages.js';
 import { WATCH_FLEET_MESSAGES_AR } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_AR } from './components/watch-fix-check-messages.js';
@@ -60,6 +61,8 @@ import { TASK_OBSERVABILITY_MESSAGES_AR } from './components/tasks/task-observab
 import { GOAL_STAGES_MESSAGES_AR } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_AR } from './components/team/team-messages.js';
 import { SWARM_PANEL_MESSAGES_AR } from './components/swarm/swarm-messages.js';
+import { ARTIFACT_LIST_MESSAGES_AR } from './components/artifacts/artifact-list-messages.js';
+import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_AR } from './components/artifacts/workspace-artifact-library-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_AR } from './components/new-session-policy-messages.js';
 
 export const AR: Messages = {
@@ -136,18 +139,59 @@ export const AR: Messages = {
   ...WORKSPACE_PRS_S2_MESSAGES_AR,
   ...WORKSPACE_PRS_S3_MESSAGES_AR,
   ...WORKSPACE_PRS_S4_MESSAGES_AR,
+  ...SKILL_EDITOR_MESSAGES_AR,
   ...PR_PANEL_MESSAGES_AR,
   ...WATCH_FLEET_MESSAGES_AR,
   ...WATCH_FIX_CHECK_MESSAGES_AR,
   ...MANAGED_LOCAL_OPS_MESSAGES_AR,
   ...MONITOR_MESSAGES_AR,
   ...WORKTREE_LOCK_MESSAGES_AR,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sessionsOverview.restoreWorktree': 'استعادة اللقطة',
+        'sessionsOverview.restoringWorktree': 'جارٍ استعادة اللقطة…',
+        'sessionsOverview.restoreWorktreeUnavailable':
+          'لا تتوفر لقطة لمساحة العمل هذه',
+        'worktreeRestore.capacity':
+          'بلغ الخادم الحد الأقصى للجلسات أو العمليات. تحقق مجددًا عند توفر الموارد.',
+        'worktreeRestore.untrusted':
+          'مساحة العمل غير موثوقة. تحقق من المجلد الأصلي وراجع إعدادات الثقة.',
+        'worktreeRestore.runtime':
+          'مساحة العمل غير جاهزة. تحقق من حالتها قبل إعادة المحاولة.',
+        'worktreeRestore.unavailable':
+          'تعذرت استعادة اللقطة. حدّث قائمة الجلسات وتحقق من توفر اللقطة في مساحة العمل الأصلية.',
+        'worktreeRestore.retryAvailable': (v) =>
+          `لإعادة المحاولة، استخدم زر «${v?.action}» أعلى حقل الرسالة.`,
+        'worktreeRestore.busy':
+          'الجلسة مشغولة. انتظر انتهاء العملية الحالية ثم حدّث قائمة الجلسات.',
+        'worktreeRestore.overloaded':
+          'الحمل على الخادم مرتفع. تحقق من حالة الجلسة لاحقًا.',
+        'worktreeRestore.unsupported':
+          'استعادة اللقطات غير مدعومة هنا. تحقق من الجلسة في مساحة العمل الأصلية.',
+        'worktreeRestore.workspace':
+          'مساحة العمل غير مطابقة. تحقق من مساحة العمل الأصلية ومجلد الجلسة.',
+        'worktreeRestore.session':
+          'تعذر تحديد جلسة فريدة في القائمة النشطة. حدّث القائمة وتحقق من الجلسات المؤرشفة.',
+        'worktreeRestore.superseded':
+          'تم استبدال جلسة شجرة العمل هذه بجلسة أحدث. حدّث قائمة الجلسات وافتح الجلسة البديلة.',
+        'worktreeRestore.checkout':
+          'شجرة العمل مفقودة أو يتعذر الوصول إليها. تحقق من المجلد الأصلي وأذونات الوصول.',
+        'worktreeRestore.integrity':
+          'تعذر التحقق من شجرة العمل. تحقق من ملكيتها وبياناتها الوصفية قبل إجراء أي تغييرات.',
+        'worktreeRestore.unknown':
+          'تعذر تأكيد استعادة اللقطة. تحقق من الاتصال وحدّث قائمة الجلسات قبل إعادة المحاولة.',
+        'worktreeRestore.openFailed':
+          'تمت استعادة اللقطة لكن تعذر فتح الجلسة. حدّث قائمة الجلسات وافتحها مجددًا.',
+      }),
   ...SCHEDULED_TASK_WEBHOOK_MESSAGES_AR,
   ...LIVE_COMMAND_MESSAGES.ar,
   ...TASK_OBSERVABILITY_MESSAGES_AR,
   ...GOAL_STAGES_MESSAGES_AR,
   ...TEAM_PANEL_MESSAGES_AR,
   ...SWARM_PANEL_MESSAGES_AR,
+  ...ARTIFACT_LIST_MESSAGES_AR,
+  ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_AR,
   ...NEW_SESSION_POLICY_MESSAGES_AR,
   'user.sentFrom': (v) => `من ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `إلى ${v?.workspace ?? ''} · ${v?.session ?? ''}`,

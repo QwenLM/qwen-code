@@ -215,6 +215,34 @@ class ConsolidatedActionStoreTest {
                 "d61ff840d95b8aaa9b24999e2910fc687098d73b225c0837b6ec6718fb038ae5");
     }
 
+    @Test
+    void attentionListingSkipsInvalidAndOversizedRowsWithoutAbortingOtherSessions() {
+        bindOwner();
+        for (String badSession : List.of("corrupt", "oversized")) {
+            jdbc.update("INSERT INTO ma_session (tenant_id,session_id,agent_id,status,approval_mode,gmt_create,"
+                    + " gmt_modified,creator_actor_key,owner_actor_key,workspace_id,workspace_generation,"
+                    + " workspace_storage_id,cwd_relative,context_config_ref,context_revision,workspace_config_ref,"
+                    + " workspace_policy_ref) VALUES ('tenant',?,'agent','ACTIVE','manual',0,0,'creator','owner',"
+                    + " 'workspace',1,'storage','.','context',1,'config','policy')", badSession);
+        }
+        jdbc.update("INSERT INTO ma_session_record (tenant_id,workspace_id,session_id,record_kind,domain,record_id,"
+                + " action_id,revision,action_version,state,options_json,gmt_create)"
+                + " VALUES ('tenant','workspace','corrupt','ACTION','action','bad-1','bad-1',1,1,'requested',"
+                + " 'not-json',1)");
+        String huge = "{\"v\":3,\"expiresAt\":2000,\"pad\":\""
+                + "x".repeat(ManagedActionJournalValidation.MAX_ACTION_JSON_BYTES) + "\"}";
+        jdbc.update("INSERT INTO ma_session_record (tenant_id,workspace_id,session_id,record_kind,domain,record_id,"
+                + " action_id,revision,action_version,state,options_json,gmt_create)"
+                + " VALUES ('tenant','workspace','oversized','ACTION','action','huge-1','huge-1',1,1,'requested',?,1)",
+                huge);
+
+        var attention = actions.attention("tenant", "owner", List.of("session", "corrupt", "oversized"), 999);
+        assertThat(attention)
+                .containsEntry("session", new ManagedActionStore.Attention(true, false))
+                .containsEntry("corrupt", new ManagedActionStore.Attention(false, false))
+                .containsEntry("oversized", new ManagedActionStore.Attention(false, false));
+    }
+
     private StoreModels.OperationAdmission admit(String key, String digest, JsonNode response) {
         return transactions.execute(status -> actions.admit("tenant", "session", null, "anonymous", key, digest, ACTION, response, 10));
     }

@@ -3739,6 +3739,7 @@ export class LlmChat {
     });
     this.sendPromise = streamDonePromise;
     await previousSend;
+    let shellReadActiveStart: number | undefined;
 
     const freshSessionSend =
       options?.isSessionTurn && !this.isForkedChat && !options.preparedRequest;
@@ -4273,6 +4274,9 @@ export class LlmChat {
               this.isForkedChat ? undefined : this.chatRecordingService,
               options?.toolResultsOnly,
             );
+        if (!exactRoute) {
+          shellReadActiveStart = Date.now();
+        }
         const recover = stall?.action === 'compact';
         if (stall?.action === 'stop') stalledError = stall.error;
         const effectiveTokens = estimatePendingPrompt(userContent);
@@ -4374,6 +4378,8 @@ export class LlmChat {
             compressionInfo.compressionStatus === CompressionStatus.COMPRESSED
           ) {
             compressionInfo.triggerReason = 'stalled_tool_calls';
+            this.toolProgress.resumeAfterCompaction();
+            shellReadActiveStart = Date.now();
             // The summary already contains the completed batch. Its tool calls
             // were folded, so sending their responses again would orphan them.
             userContent = {
@@ -6598,6 +6604,11 @@ export class LlmChat {
           self.toolBudgetUsageAnchor = undefined;
           self.toolBudgetFixedInputVersion++;
           self.generationConfig = previousGenerationConfig;
+        }
+        if (shellReadActiveStart !== undefined) {
+          self.toolProgress.discountShellReadActiveTime(
+            Date.now() - shellReadActiveStart,
+          );
         }
         sleepInhibitorHandle.release();
         streamDoneResolver!();

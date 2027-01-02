@@ -323,12 +323,27 @@ describe('Hosted Harness stored definitions', () => {
       'managed-user-instructions',
       Buffer.from('BE_BRIEF'),
     );
+    const workspaceRulesRef = await resources.publish(
+      'managed-workspace-rules',
+      Buffer.from(
+        JSON.stringify({
+          files: [
+            { name: '.qwen/rules/base.md', text: 'BASE_MARKER' },
+            {
+              name: '.qwen/rules/sql.md',
+              text: "---\npaths: 'queries/**'\n---\nSQL_MARKER",
+            },
+          ],
+        }),
+      ),
+    );
     const created = await headers(supertest(server).post('/session')).send({
       sessionId: SESSION_ID,
       sessionScope: 'thread',
       managedSessionStore: store(),
       workspaceInstructionsRef,
       userInstructionsRef,
+      workspaceRulesRef,
     });
     expect(created.status).toBe(200);
     const load = (extra: Record<string, unknown> = {}) =>
@@ -337,9 +352,10 @@ describe('Hosted Harness stored definitions', () => {
         driveRuntimeRecovery: true,
         ...extra,
       });
-    expect((await load({ userInstructionsRef })).body.error).toBe(
-      'invalid_hosted_agent_definition',
-    );
+    for (const ref of [{ userInstructionsRef }, { workspaceRulesRef }])
+      expect((await load(ref)).body.error).toBe(
+        'invalid_hosted_agent_definition',
+      );
     await headers(supertest(server).delete(`/session/${SESSION_ID}`)).expect(
       204,
     );
@@ -358,6 +374,10 @@ describe('Hosted Harness stored definitions', () => {
     const turn = state.model.mock.calls.at(-1)?.[0];
     expect(turn).toMatchObject({ userInstructions: 'BE_BRIEF' });
     expect(turn?.workspaceContext?.read()).toBe('PROJECT_RULES');
+    expect(turn?.rules?.baseline).toBe(
+      '--- Rule from: .qwen/rules/base.md ---\nBASE_MARKER\n--- End of Rule from: .qwen/rules/base.md ---',
+    );
+    expect(turn?.rules?.active).toBe('');
     await vi.waitFor(
       async () => {
         const response = await headers(

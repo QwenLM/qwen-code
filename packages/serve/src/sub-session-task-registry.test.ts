@@ -112,6 +112,29 @@ describe('FileSubSessionTaskRegistry', () => {
     );
   }
 
+  it('preserves the Managed target on the task and the pending notification after restart', () => {
+    const managed = {
+      managedWorkspaceId: 'ws_alpha',
+      managedWorkspaceDisplayName: 'Alpha',
+      managedTurnId: 'mt_1',
+    };
+    const task = makeTask({
+      ...managed,
+      id: 'ms_1:mt_1',
+      sessionId: 'ms_1',
+      workspaceCwd: 'managed:ws_alpha',
+      workspaceId: 'ws_alpha',
+      status: 'completed',
+      endTime: 2000,
+    });
+    const pending = makePending(task);
+    Object.assign(pending.target, managed);
+    registry().registry.recordSettled('parent-1', [task], pending);
+    const loaded = registry().registry.loadParent('parent-1');
+    expect(loaded.tasks).toEqual([task]);
+    expect(loaded.pendingNotifications).toEqual([pending]);
+  });
+
   it('round-trips tasks and pending notifications in a private, workspace-scoped file', () => {
     const first = registry({ instanceId: 'instance-1' });
     const running = makeTask({ id: 'sub-1', recordId: 'record-1' });

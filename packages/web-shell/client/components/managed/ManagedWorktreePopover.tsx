@@ -8,6 +8,7 @@ import { useManagedWorktreeText } from './managed-worktree-messages';
 export function ManagedWorktreePopover({
   worktree,
   currentBranch,
+  unavailableMessage,
   open,
   onOpenChange,
   disabled,
@@ -16,18 +17,26 @@ export function ManagedWorktreePopover({
 }: {
   worktree: boolean;
   currentBranch?: string | null;
+  unavailableMessage?: string;
   open: boolean;
   onOpenChange: (value: boolean) => void;
   disabled: boolean;
   onWorktreeChange: (value: boolean) => void;
-  onManage: () => void;
+  onManage?: () => void;
 }) {
   const { t } = useI18n();
   const text = useManagedWorktreeText();
   const contentRef = useRef<HTMLDivElement>(null);
+  const unavailable = unavailableMessage !== undefined;
   const label = worktree
     ? t('gitMode.worktree')
-    : currentBranch || text('mode');
+    : currentBranch || text(unavailable ? 'current' : 'mode');
+  const worktreeIcon = unavailable
+    ? 'text-muted-foreground'
+    : styles.iconWorktree;
+  const currentDescription = unavailable
+    ? text('noIsolation')
+    : currentBranch && t('gitMode.currentDesc', { branch: currentBranch });
 
   return (
     <span className={styles.wrap} data-web-shell-git-branch-wrap>
@@ -75,15 +84,15 @@ export function ManagedWorktreePopover({
               type="button"
               role="radio"
               aria-checked={worktree === isolated}
-              disabled={disabled}
-              className={`${styles.option} ${worktree === isolated ? styles.optionSelected : ''}`}
+              disabled={disabled || (isolated && unavailable)}
+              className={`${styles.option} disabled:pointer-events-none ${worktree === isolated ? styles.optionSelected : ''}`}
               onClick={() => {
                 onWorktreeChange(isolated);
                 onOpenChange(false);
               }}
             >
               <span
-                className={`${styles.optionIcon} ${isolated ? styles.iconWorktree : styles.iconCurrent}`}
+                className={`${styles.optionIcon} ${isolated ? worktreeIcon : styles.iconCurrent}`}
               >
                 {isolated ? (
                   <GitForkIcon size={15} />
@@ -101,12 +110,12 @@ export function ManagedWorktreePopover({
                 </span>
                 {isolated && (
                   <span className={styles.optionDesc}>
-                    {t('gitMode.worktreeDesc')}
+                    {unavailableMessage ?? t('gitMode.worktreeDesc')}
                   </span>
                 )}
-                {!isolated && currentBranch && (
+                {!isolated && currentDescription && (
                   <span className={styles.optionDesc}>
-                    {t('gitMode.currentDesc', { branch: currentBranch })}
+                    {currentDescription}
                   </span>
                 )}
               </span>
@@ -122,19 +131,21 @@ export function ManagedWorktreePopover({
               )}
             </button>
           ))}
-          <div className={styles.footer}>
-            <button
-              type="button"
-              disabled={disabled}
-              className={styles.option}
-              onClick={() => {
-                onOpenChange(false);
-                onManage();
-              }}
-            >
-              {text('manage')}
-            </button>
-          </div>
+          {onManage && (
+            <div className={styles.footer}>
+              <button
+                type="button"
+                disabled={disabled}
+                className={styles.option}
+                onClick={() => {
+                  onOpenChange(false);
+                  onManage();
+                }}
+              >
+                {text('manage')}
+              </button>
+            </div>
+          )}
         </PopoverContent>
       </Popover>
       {worktree && (

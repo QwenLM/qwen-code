@@ -97,6 +97,7 @@ export const MANAGED_SESSION_DOMAINS = [
   'monitor_run',
   'goal_state',
   'todo_state',
+  'rules_state',
   'plan_mode',
   'team_state',
   'team_task',
@@ -124,6 +125,7 @@ export const MANAGED_SESSION_ENABLED_DOMAINS: readonly ManagedSessionDomain[] =
     'skill_activation',
     'goal_state',
     'todo_state',
+    'rules_state',
     'session_metadata',
     'file_history',
     'session_source',
@@ -308,6 +310,7 @@ export const MANAGED_SESSION_ENVELOPE_DOMAINS: readonly ManagedSessionDomain[] =
     'skill_activation',
     'goal_state',
     'todo_state',
+    'rules_state',
     'session_metadata',
     'file_history',
     'session_source',
@@ -482,6 +485,19 @@ export class ManagedSessionModeGateError extends ManagedSessionRecordError {
       `schedule session mode ${sessionMode} is not enabled for submission.`,
     );
     this.name = 'ManagedSessionModeGateError';
+  }
+}
+
+/**
+ * A durable resource the Store cannot serve intact: absent or failing its
+ * recorded kind, schema version, length or digest check.
+ */
+export class ManagedSessionResourceUnreadableError extends ManagedSessionRecordError {
+  override readonly code: string = 'managed_session_resource_unreadable';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'ManagedSessionResourceUnreadableError';
   }
 }
 

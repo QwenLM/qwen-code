@@ -23,6 +23,8 @@ export { signedManagedHeaders } from './managed-local-signed-headers.js';
 
 export interface ManagedLocalOpsRuntimeInfo {
   cliVersion?: string;
+  hostCliVersion?: string;
+  resolveHostCliVersion?: () => string | undefined;
   javaVersion?: string;
   javaSource?: 'bundled' | 'system';
   serverSha256Prefix?: string;
@@ -372,7 +374,12 @@ export function parseManagedLocalJavaUrl(javaUrl: string): URL {
 
 export function mountManagedLocalWeb(
   app: Application,
-  options: ManagedLocalWebOptions,
+  options: ManagedLocalWebOptions & { managedSubSessionBinding?: string },
+  observeTicket?: (
+    request: IncomingMessage,
+    response: IncomingMessage,
+    path: string,
+  ) => void,
 ): void {
   const java = parseManagedLocalJavaUrl(options.javaUrl);
   const localOpsAvailable = Boolean(options.localOps && options.dataDirectory);
@@ -382,6 +389,7 @@ export function mountManagedLocalWeb(
       productScope: options.productScope,
       agentId: options.agentId,
       enableWorkspaceBinding: true,
+      managedSubSessionBinding: options.managedSubSessionBinding,
       modelPresets: options.modelPresets,
       ...(options.managedOnly ? { managedOnly: true } : {}),
       ...(localOpsAvailable
@@ -503,6 +511,7 @@ export function mountManagedLocalWeb(
           res.setHeader('cache-control', 'no-store');
           res.setHeader('x-content-type-options', 'nosniff');
           response.on('error', () => res.destroy());
+          observeTicket?.(req, response, rawPath);
           response.pipe(res);
         },
       );

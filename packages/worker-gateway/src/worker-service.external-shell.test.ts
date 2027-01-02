@@ -5,7 +5,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { sha256Hex } from './crypto-utils.js';
+import { computePhysicalKey, sha256Hex } from './crypto-utils.js';
 import { GatewayError } from './errors.js';
 import type { JavaWorkspaceRegistrationClient } from './java-workspace-client.js';
 import type { RelayCoordinator } from './relay-coordinator.js';
@@ -140,6 +140,93 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
     } finally {
       clearInterval(hbTimer);
     }
+  });
+
+  it('fences a late materialization and scopes both Java receipts to the new binding', async () => {
+    const store = new SqliteGatewayStore(':memory:');
+    cleanups.push(() => store.close());
+    const relay = {
+      send: async () => ({
+        status: 200,
+        body: JSON.stringify({
+          allowed: true,
+          canonicalRoot: '/repo',
+          markerId: 'same',
+        }),
+      }),
+    } as unknown as RelayCoordinator;
+    let resume!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const keys: string[] = [];
+    const service = new WorkerService({
+      store,
+      relay,
+      hasActiveStream: () => true,
+      providerId: 'worker-gateway',
+      javaClient: {
+        registerExternalStorage: async (input) => {
+          keys.push(input.idempotencyKey!);
+          return {};
+        },
+        materializeExternalWorkspace: async (input) => {
+          keys.push(input.idempotencyKey!);
+          if (keys.length === 2) await blocked;
+          return {};
+        },
+      },
+    });
+    const token = service.createEnrollmentToken('tenant-1', 'alice', 'Node');
+    const { nodeId, deviceToken } = service.enrollWithToken({
+      enrollmentToken: token.enrollmentToken,
+      platform: 'linux',
+    });
+    service.recordHeartbeat(service.authenticateBearerToken(deviceToken)!, {
+      connectionId: 'conn-1',
+      platform: 'linux',
+    });
+    const register = () =>
+      service.registerWorkspace({
+        tenantId: 'tenant-1',
+        actorId: 'alice',
+        nodeId,
+        path: '/repo',
+        idempotencyKey: 'same-key',
+      });
+    const late = register();
+    await vi.waitFor(() => expect(keys).toHaveLength(2));
+    const first = await register();
+    service.manageWorkspace('tenant-1', 'alice', first.workspaceId, '1', null);
+    const second = await register();
+    resume();
+    await expect(late).rejects.toMatchObject({ code: 'workspace_changed' });
+    const physicalKey = computePhysicalKey(
+      'tenant-1',
+      'alice',
+      nodeId,
+      '/repo',
+    );
+    const storageKeyFor = (id: string) =>
+      `pw-storage-${sha256Hex(`tenant-1\0${physicalKey}\0${id}`).slice(0, 32)}`;
+    const materializeKeyFor = (id: string) =>
+      `pw-workspace-${sha256Hex(`tenant-1\0${physicalKey}\0${id}`).slice(0, 32)}`;
+    expect(keys).toEqual([
+      storageKeyFor(first.workspaceId),
+      materializeKeyFor(first.workspaceId),
+      storageKeyFor(first.workspaceId),
+      materializeKeyFor(first.workspaceId),
+      storageKeyFor(second.workspaceId),
+      materializeKeyFor(second.workspaceId),
+    ]);
+    expect(storageKeyFor(first.workspaceId)).not.toBe(
+      storageKeyFor(second.workspaceId),
+    );
+    expect(
+      store
+        .listWorkspacesByOwner('tenant-1', 'alice')
+        .map((ws) => ws.workspaceId),
+    ).toEqual([second.workspaceId]);
   });
 
   it('retries partial Java registration after node shell toggle without idempotency digest conflict', async () => {

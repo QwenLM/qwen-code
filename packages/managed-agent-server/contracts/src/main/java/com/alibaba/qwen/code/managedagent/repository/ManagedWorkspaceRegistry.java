@@ -13,7 +13,6 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 public interface ManagedWorkspaceRegistry {
     public static void requireSessionVisibility(
@@ -63,10 +62,15 @@ public interface ManagedWorkspaceRegistry {
 
     public boolean externalFilesAllowed(ContextBinding binding);
 
-    /** Storage ids among the given ones not backed by LOCAL or SSH_LOCAL storage. */
-    default Set<String> unsupportedFileStorageIds(String tenantId,
+    /** All non-LOCAL/SSH_LOCAL storage ids, with a preview hint only for the registered owner. */
+    default Map<String, Boolean> nonLocalFilePreviews(String tenantId, String actorId,
             Collection<String> storageIds) {
-        return Set.of();
+        return Map.of();
+    }
+
+    /** Whether this binding targets a registered EXTERNAL workspace storage. */
+    default boolean isExternal(ContextBinding binding) {
+        return false;
     }
 
     /** Whether this binding still identifies a registered, shared external package Workspace. */
@@ -86,6 +90,9 @@ public interface ManagedWorkspaceRegistry {
         }
         return allowed;
     }
+
+    /** Effective profile for built-in creation, or null for a non-external Workspace. */
+    String externalCreationProfile(String tenantId, String actorId, String workspaceId, boolean shellEnabled);
 
     /** Whether the external foreground-Shell profile is negotiated and current. */
     public boolean externalShellAllowed(ContextBinding binding);

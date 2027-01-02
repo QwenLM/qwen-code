@@ -2,13 +2,18 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
+import com.alibaba.qwen.code.managedagent.contracts.session.UserMessagePolicy;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.ExternalWorkspaceFiles;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ExternalWorkspaceGit;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
+import com.alibaba.qwen.code.managedagent.session.ManagedUserMessagePolicy;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -17,6 +22,9 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import javax.sql.DataSource;
 
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -37,13 +45,18 @@ class ExternalWorkspaceGitTest {
     private ExternalWorkspaceMaterializationStore materializations;
     private JdbcManagedWorkspaceRegistry registry;
     private ManagedAgentProperties properties;
-    private WorkspaceFileStore files;
+    WorkspaceFileStore files;
     private ExternalWorkspaceGit externalGit;
+    private com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService ssh;
 
     @BeforeEach
     void setUp() {
         DataSource source = new DriverManagerDataSource("jdbc:h2:mem:external-git-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        initialize(source);
+    }
+
+    void initialize(DataSource source) {
         ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         manager = new DataSourceTransactionManager(source);
@@ -60,7 +73,7 @@ class ExternalWorkspaceGitTest {
         ReflectionTestUtils.setField(registry, "externalRegistrations", registrations);
         ReflectionTestUtils.setField(registry, "externalFilesActivation", (java.util.function.BooleanSupplier) () -> true);
 
-        var ssh = mock(com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService.class);
+        ssh = mock(com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService.class);
         files = new WorkspaceFileStore(registry, new WorkspaceStorageGuard(jdbc, manager, properties, path ->
                 new com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader.Identity(
                         path.toString(), "test-host", "1", "2", "2026-12-31T00:00:00Z")),
@@ -88,6 +101,249 @@ class ExternalWorkspaceGitTest {
                 sessionId, workspaceId, workspaceId, WorkspaceExecutionProfile.CONTEXT_CONFIG_REF,
                 WorkspaceExecutionProfile.CONFIG_REF, WorkspaceExecutionProfile.POLICY_REF,
                 "hosted-workspace-external-files/1", "actor");
+    }
+
+    private WorkspaceFileStore.Locator privateSession() {
+        registrations.registerExternalStorage("tenant", "reg-pw", new ExternalStorageRegistration(
+                new ExternalStorageRegistration.ExternalStorageIdentity("worker-gateway", "pwk_ws", 1),
+                new ExternalStorageRegistration.StorageAlias("pw_ws", "/personal/pw_ws", "/personal/pw_ws", "workspace", "actor", true)));
+        materializations.materialize("tenant", "pw_ws", "Name", "actor", "mat-pw", null);
+        insertSession("sess-1", "pw_ws");
+        return new WorkspaceFileStore.Locator("sess-1", null, null);
+    }
+
+    @Test
+    void sharedSessionDoesNotGrantTeamMembersAccessToPrivateWorkerFiles() {
+        var locator = privateSession();
+        jdbc.update("UPDATE ma_session SET owner_only = 0, owner_actor_key = creator_actor_key WHERE session_id = 'sess-1'");
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                + " VALUES ('tenant', 'pw_ws', 'member', 'OPERATOR')");
+        var transport = mock(ExternalWorkspaceFiles.class);
+        files.configureExternalFiles(transport);
+        assertThat(registry.nonLocalFilePreviews("tenant", "member", List.of("pw_ws"))).containsEntry("pw_ws", false);
+        assertManagedError(() -> files.query("tenant", "member", locator, ".", "", null), 404, "session_not_found");
+        verify(transport, never()).readFiles(any(), any(), any());
+    }
+
+    @Test
+    void previewsOnlySessionBoundDirectoryPagesAndSmallSnapshotsWithoutEditorOrUploadLimits() {
+        var locator = privateSession();
+        assertThat(registry.nonLocalFilePreviews("tenant", "actor", List.of("pw_ws"))).containsEntry("pw_ws", true);
+        assertThat(registry.nonLocalFilePreviews("tenant", "other", List.of("pw_ws"))).containsEntry("pw_ws", false);
+        var calls = new AtomicInteger();
+        files.configureExternalFiles((binding, storage, request) -> {
+            assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            assertThat(storage.privateOwnerActorId()).isEqualTo("actor");
+            assertThat(binding.getWorkspaceId()).isEqualTo("pw_ws");
+            assertThat(request.get("protocolVersion")).isEqualTo(1);
+            calls.incrementAndGet();
+            if ("query".equals(request.get("operation"))) {
+                assertThat(request.get("scopeRevision")).isInstanceOf(String.class);
+                return Map.of("files", Map.of("protocolVersion", 1, "directory", ".", "truncated", false,
+                        "entries", List.of(Map.of("name", "file.txt", "path", "file.txt", "kind", "file")),
+                        "maxEditBytes", 262144, "maxUploadBytes", 8388608));
+            }
+            assertThat(request.get("operation")).isEqualTo("read");
+            return Map.of("files", Map.of("protocolVersion", 1, "name", "file.txt", "path", "file.txt", "text", "marker",
+                    "byteLength", 6, "sha256", DigestUtils.sha256Hex("marker")));
+        });
+        var page = files.query("tenant", "actor", locator, ".", "", null);
+        assertThat(page.entries()).containsExactly(new WorkspaceFileStore.Entry("file.txt", "file.txt", "file"));
+        assertThat(page.maxEditBytes()).isNull();
+        assertThat(page.maxUploadBytes()).isNull();
+        String revision = page.scopeRevision();
+        assertThat(files.read("tenant", "actor", locator, "file.txt", revision).text()).isEqualTo("marker");
+        assertManagedError(() -> files.query("tenant", "actor", "pw_ws", ".", ".", "", null), 409, "workspace_files_unsupported");
+        assertManagedError(() -> files.query("tenant", "actor", locator, ".", "search", null), 409, "workspace_files_unsupported");
+        assertManagedError(() -> files.read("tenant", "actor", locator, "../file.txt", revision), 409, "workspace_files_unsupported");
+        assertManagedError(() -> files.read("tenant", "actor", locator, "file.txt", null), 409, "workspace_files_unsupported");
+        assertManagedError(() -> files.read("tenant", "actor", locator, "file.txt", "stale"), 409, "workspace_file_scope_changed");
+        assertManagedError(() -> files.readEditor("tenant", "actor", locator, "file.txt", revision), 409, "workspace_files_unsupported");
+        var writes = new WorkspaceFileUploadStore(files, registry, files.guard, files.ssh, properties,
+                jdbc, manager, new ObjectMapper(), Runnable::run);
+        assertManagedError(() -> writes.save("tenant", "actor", locator, "file.txt", revision, "a".repeat(64),
+                UUID.randomUUID().toString(), "write"), 409, "workspace_files_unsupported");
+        assertManagedError(() -> writes.upload("tenant", "actor", locator, "file.txt", revision,
+                UUID.randomUUID().toString(), new java.io.ByteArrayInputStream(new byte[]{1}), 1), 409, "workspace_files_unsupported");
+        assertManagedError(() -> files.query("tenant", "other", locator, ".", "", null), 404, "session_not_found");
+        assertManagedError(() -> files.query("other", "actor", locator, ".", "", null), 404, "session_not_found");
+        jdbc.update("UPDATE ma_storage_owner SET mount_revision = 2 WHERE storage_id = 'pw_ws'");
+        assertManagedError(() -> files.query("tenant", "actor", locator, ".", "", null), 409, "workspace_files_unsupported");
+        assertThat(calls).hasValue(2);
+    }
+
+    @Test
+    void externalPreviewRequiresTheDeclaredUtf8ByteLength() {
+        var locator = privateSession();
+        String text = "你好";
+        var snapshot = new HashMap<String, Object>(Map.of("protocolVersion", 1,
+                "name", "file.txt", "path", "file.txt", "text", text, "sha256", DigestUtils.sha256Hex(text)));
+        files.configureExternalFiles((binding, storage, request) -> Map.of("files", "query".equals(request.get("operation"))
+                ? Map.of("protocolVersion", 1, "directory", ".", "entries", List.of(), "truncated", false) : snapshot));
+        String revision = files.query("tenant", "actor", locator, ".", "", null).scopeRevision();
+        Runnable read = () -> files.read("tenant", "actor", locator, "file.txt", revision);
+        assertManagedError(read, 409, "workspace_file_unavailable");
+        snapshot.put("byteLength", text.length());
+        assertManagedError(read, 409, "workspace_file_unavailable");
+        snapshot.put("byteLength", 6);
+        assertThat(files.read("tenant", "actor", locator, "file.txt", revision).text()).isEqualTo(text);
+    }
+
+    @Test
+    void refusesUnownedStorageOfflineAndLegacyPeersAndDiscardsDrift() {
+        registerWorkspace("public", "actor");
+        insertSession("public-session", "public");
+        var locator = privateSession();
+        var transport = mock(ExternalWorkspaceFiles.class);
+        files.configureExternalFiles(transport);
+        assertManagedError(() -> files.query("tenant", "actor", new WorkspaceFileStore.Locator("public-session", null, null),
+                ".", "", null), 409, "workspace_files_unsupported");
+        verify(transport, never()).readFiles(any(), any(), any());
+        when(transport.readFiles(any(), any(), any()))
+                .thenThrow(new RuntimeBrokerException(409, "workspace_files_unsupported", "old", false))
+                .thenThrow(new RuntimeBrokerException(503, "runtime_external_provider_failed", "offline", true))
+                .thenAnswer(invocation -> {
+                    jdbc.update("UPDATE ma_session SET context_revision = 2 WHERE session_id = 'sess-1'");
+                    return Map.of("files", Map.of("protocolVersion", 1, "directory", ".", "entries", List.of(), "truncated", false));
+                }).thenAnswer(invocation -> {
+                    jdbc.update("DELETE FROM ma_workspace_access WHERE tenant_id = 'tenant' AND workspace_id = 'pw_ws'");
+                    return Map.of("files", Map.of("protocolVersion", 1, "directory", ".", "entries", List.of(), "truncated", false));
+                });
+        Runnable query = () -> files.query("tenant", "actor", locator, ".", "", null);
+        assertManagedError(query, 409, "workspace_files_unsupported");
+        assertManagedError(query, 503, "workspace_file_unavailable");
+        assertManagedError(query, 409, "workspace_file_scope_changed");
+        assertManagedError(query, 404, "session_not_found");
+    }
+
+    static Map<String, Object> textFrame(String text, String mime) {
+        return Map.of("files", Map.of("protocolVersion", 1, "path", "dir/a.txt", "name", "a.txt",
+                "mimeType", mime, "text", text, "byteLength", text.getBytes(StandardCharsets.UTF_8).length,
+                "sha256", DigestUtils.sha256Hex(text)));
+    }
+
+    Map<String, String> reference(String text) {
+        var locator = privateSession();
+        String revision = files.readScope("tenant", "actor", locator).revision();
+        return Map.of("path", "dir/a.txt", "scopeRevision", revision, "sha256", DigestUtils.sha256Hex(text));
+    }
+
+    @Test
+    void retriesFrozenTextOnlyForTheOriginalAuthorizedScope() {
+        String text = "文".repeat(8192);
+        var reference = reference(text);
+        var calls = new AtomicInteger();
+        files.configureExternalFiles((binding, storage, request) -> {
+            assertThat(request).isEqualTo(Map.of("operation", "read", "protocolVersion", 1, "path", "dir/a.txt"));
+            return textFrame(calls.incrementAndGet() == 1 ? text : "changed", "text/plain");
+        });
+        var policy = mock(UserMessagePolicy.class);
+        var resolver = new ExternalTextReferences(files, policy);
+        var snapshot = resolver.resolve("tenant", "actor", "sess-1", reference);
+        assertThat(snapshot.file().byteLength()).isEqualTo(24576);
+        assertThat(resolver.retry("tenant", "actor", "sess-1", snapshot).file().text()).isEqualTo(text);
+        assertManagedError(() -> resolver.retry("tenant", "other", "sess-1", snapshot), 409, "workspace_file_unavailable");
+        assertManagedError(() -> resolver.retry("tenant", "actor", "sess-2", snapshot), 409, "workspace_file_unavailable");
+        assertManagedError(() -> resolver.retry("other", "actor", "sess-1", snapshot), 409, "workspace_file_unavailable");
+        assertThat(calls).hasValue(1);
+        assertManagedError(() -> resolver.resolve("tenant", "actor", "sess-1", reference), 409, "workspace_file_scope_changed");
+        jdbc.update("UPDATE ma_session SET context_revision = 2 WHERE session_id = ?", "sess-1");
+        assertManagedError(() -> resolver.retry("tenant", "actor", "sess-1", snapshot), 409, "workspace_file_scope_changed");
+        assertManagedError(() -> resolver.resolve("tenant", "actor", "sess-1", reference), 409, "workspace_file_scope_changed");
+        assertThat(calls).hasValue(2);
+    }
+
+    @Test
+    void refusesUntrustedFieldsPathsAndOrdinaryInputBeforeDispatch() {
+        var policy = mock(UserMessagePolicy.class);
+        var resolver = new ExternalTextReferences(files, policy);
+        var input = new HashMap<>(reference("text"));
+        Runnable resolve = () -> resolver.resolve("tenant", "actor", "sess-1", input);
+        for (String key : List.of("nodeId", "root", "text", "data", "sessionId", "workspaceId")) {
+            input.put(key, "client");
+            assertManagedError(resolve, 400, "invalid_input");
+            input.remove(key);
+        }
+        for (String path : List.of("../a", "C:/a", "/a", "a\\b", ".git/config", "a//b")) {
+            input.put("path", path);
+            assertManagedError(resolve, 400, "invalid_input");
+        }
+        input.put("path", "a");
+        input.put("sha256", "bad");
+        assertManagedError(resolve, 400, "invalid_input");
+        input.remove("scopeRevision");
+        assertManagedError(resolve, 400, "invalid_input");
+        verify(policy, never()).authorizeUserMessages(any(), any(), any());
+        var ordinary = new ManagedUserMessagePolicy(null, null, null, registry);
+        assertManagedError(() -> ordinary.userMessageInput(List.of(new InputBlock("external_text_reference", "text"))),
+                400, "unsupported_input");
+    }
+
+    @Test
+    void rejectsOfflineInvalidTextAndBindingChangesDuringRead() {
+        var reference = reference("ok");
+        var resolver = new ExternalTextReferences(files, mock(UserMessagePolicy.class));
+        Runnable resolve = () -> resolver.resolve("tenant", "actor", "sess-1", reference);
+        for (String text : List.of("", "a\0b", "\ud800", "文".repeat(8192) + "a")) {
+            files.configureExternalFiles((binding, storage, request) -> textFrame(text, "text/plain"));
+            assertManagedError(resolve, 409, "workspace_file_unavailable");
+        }
+        files.configureExternalFiles((binding, storage, request) -> textFrame("ok", "application/octet-stream"));
+        assertManagedError(resolve, 409, "workspace_file_unavailable");
+        files.configureExternalFiles((binding, storage, request) -> {
+            throw new RuntimeBrokerException(503, "runtime_external_provider_failed", "offline", true);
+        });
+        assertManagedError(resolve, 503, "workspace_file_unavailable");
+        files.configureExternalFiles((binding, storage, request) -> {
+            jdbc.update("UPDATE ma_session SET context_revision = 2 WHERE session_id = ?", "sess-1");
+            return textFrame("ok", "text/plain");
+        });
+        assertManagedError(resolve, 409, "workspace_file_scope_changed");
+    }
+
+    @Test
+    void rechecksSubmissionAuthorityAfterReadAndBeforeRetry() {
+        var reference = reference("ok");
+        var policy = mock(UserMessagePolicy.class);
+        var resolver = new ExternalTextReferences(files, policy);
+        var calls = new AtomicInteger();
+        files.configureExternalFiles((binding, storage, request) ->
+                textFrame(calls.incrementAndGet() == 1 ? "ok" : "changed", "text/plain"));
+        var snapshot = resolver.resolve("tenant", "actor", "sess-1", reference);
+        when(policy.authorizeUserMessages("tenant", "actor", "sess-1")).thenReturn(null)
+                .thenThrow(new ManagedAgentException(403, "session_operation_forbidden", "denied"));
+        Runnable resolve = () -> resolver.resolve("tenant", "actor", "sess-1", reference);
+        assertManagedError(resolve, 403, "session_operation_forbidden");
+        assertManagedError(resolve, 403, "session_operation_forbidden");
+        assertManagedError(() -> resolver.retry("tenant", "actor", "sess-1", snapshot), 403, "session_operation_forbidden");
+        assertThat(calls).hasValue(2);
+    }
+
+    @Test
+    void refusesNonExternalStorageAndRetryReportsTheSameUnavailable() {
+        var reference = reference("ok");
+        var calls = new AtomicInteger();
+        files.configureExternalFiles((binding, storage, request) -> {
+            calls.incrementAndGet();
+            return textFrame("ok", "text/plain");
+        });
+        var resolver = new ExternalTextReferences(files, mock(UserMessagePolicy.class));
+        var snapshot = resolver.resolve("tenant", "actor", "sess-1", reference);
+        assertThat(calls).hasValue(1);
+        jdbc.update("UPDATE ma_storage SET storage_kind = 'LOCAL' WHERE tenant_id = 'tenant' AND storage_id = 'pw_ws'");
+        assertManagedError(() -> resolver.resolve("tenant", "actor", "sess-1", reference), 409, "workspace_file_unavailable");
+        assertManagedError(() -> resolver.retry("tenant", "actor", "sess-1", snapshot), 409, "workspace_file_unavailable");
+        assertThat(calls).hasValue(1);
+        verify(ssh, never()).files(any(), any(), any());
+    }
+
+    @Test
+    void storeRefusesTextThatCannotRoundTripUtf8() {
+        var locator = privateSession();
+        String revision = files.readScope("tenant", "actor", locator).revision();
+        files.configureExternalFiles((binding, storage, request) -> textFrame("\ud800", "text/plain"));
+        assertManagedError(() -> files.read("tenant", "actor", locator, "dir/a.txt", revision, true),
+                409, "workspace_file_unavailable");
     }
 
     private static Map<String, Object> validStatus() {
