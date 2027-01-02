@@ -215,6 +215,7 @@ describe('NativeLspService query failures', () => {
 
   it.each([
     { first: [], retry: new Error('LSP connection closed') },
+    { first: null, retry: new Error('LSP connection closed') },
     {
       first: undefined,
       retry: new LspJsonRpcError('Method not found', -32601),
@@ -244,16 +245,43 @@ describe('NativeLspService query failures', () => {
     },
   );
 
-  it('does not count a server stopped during warmup as queried', async () => {
-    const request = server('ts');
+  function disconnectDuringWarmup() {
+    const request = server('lost');
     vi.mocked(
       LspServerManager.prototype.warmupTypescriptServer,
     ).mockImplementationOnce(async (handle) => {
       handle.connection = undefined;
       handle.status = 'NOT_STARTED';
     });
+    return request;
+  }
+
+  it.each(queries)(
+    'reports a ready server lost before $method dispatch',
+    async ({ run }) => {
+      const lost = disconnectDuringWarmup();
+      await expect(run()).rejects.toThrow(/\(lost: connection closed\)/);
+      expect(lost).not.toHaveBeenCalled();
+    },
+  );
+
+  it('includes a lost server alongside a dispatched failure', async () => {
+    const lost = disconnectDuringWarmup();
+    server('asked').mockRejectedValue(
+      new LspJsonRpcError('bad request', -32603),
+    );
+    await expect(service.documentSymbols(uri)).rejects.toThrow(
+      /\(lost: connection closed.*asked: JSON-RPC -32603\)/,
+    );
+    expect(lost).not.toHaveBeenCalled();
+  });
+
+  it('keeps a peer answer when a ready server disconnects', async () => {
+    const lost = disconnectDuringWarmup();
+    const peer = server('peer').mockResolvedValue(null);
     await expect(service.workspaceSymbols('fn')).resolves.toEqual([]);
-    expect(request).not.toHaveBeenCalled();
+    expect(peer).toHaveBeenCalledOnce();
+    expect(lost).not.toHaveBeenCalled();
   });
 
   it('does not count a failed sync as a request', async () => {

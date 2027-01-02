@@ -150,7 +150,7 @@ function nothingRetrievedForDiagnostics(
 }
 
 class LspQueryAttempts {
-  private readonly requested = new Set<string>();
+  private readonly attempted = new Set<string>();
   private readonly failures = new Map<string, string>();
   private receivedEmptyAnswer = false;
 
@@ -161,9 +161,8 @@ class LspQueryAttempts {
     connection: LspConnectionInterface | undefined,
     params: unknown,
   ) {
-    // Warmup and sync can fail before dispatch. A retry is still one server.
     if (!connection) throw new Error('LSP connection closed');
-    this.requested.add(name);
+    this.attempted.add(name);
     const response = await connection.request(this.method, params);
     if (response === undefined) {
       debugLogger.warn(`LSP ${this.method}: ${name} returned no response`);
@@ -181,18 +180,24 @@ class LspQueryAttempts {
     return response;
   }
 
-  failed(name: string, error: unknown): void {
-    if (this.requested.has(name) && isMethodNotFound(error)) {
+  failed(name: string, error: unknown, disconnected = false): void {
+    if (this.attempted.has(name) && isMethodNotFound(error)) {
       // A refusal neither fails the query nor masks a peer's failure. Keep
       // any earlier no-response failure if this was an indexing retry.
-      if (!this.failures.has(name)) this.requested.delete(name);
+      if (!this.failures.has(name)) this.attempted.delete(name);
       debugLogger.warn(
         `LSP ${this.method}: ${name} does not implement this method`,
       );
       return;
     }
     debugLogger.warn(`LSP ${this.method} failed for ${name}:`, error);
-    if (!this.requested.has(name)) return;
+    if (!this.attempted.has(name)) {
+      // A local sync skip is different from losing a ready server.
+      if (!disconnected) return;
+      this.attempted.add(name);
+      this.failures.set(name, `${name}: connection closed`);
+      return;
+    }
 
     // Server messages can contain source text. Keep the details in the log.
     let reason = 'request failed';
@@ -214,7 +219,7 @@ class LspQueryAttempts {
     if (
       !this.receivedEmptyAnswer &&
       this.failures.size &&
-      this.failures.size === this.requested.size
+      this.failures.size === this.attempted.size
     ) {
       throw new LspAllRequestsFailedError(
         `All ${this.method} requests failed (${boundedRejectionDetail([...this.failures.values()])})`,
@@ -1110,6 +1115,13 @@ export class NativeLspService {
       );
   }
 
+  private lostQueryConnection(name: string, handle: LspServerHandle): boolean {
+    // Reload may have deliberately replaced this handle with a healthy one.
+    return (
+      !handle.connection && this.serverManager.getHandles().get(name) === handle
+    );
+  }
+
   /** Synchronize disk text before a query; only a new didOpen needs warmup delay. */
   private async ensureDocumentSynchronized(
     serverName: string,
@@ -1600,7 +1612,11 @@ export class NativeLspService {
           }
         }
       } catch (error) {
-        attempts.failed(serverName, error);
+        attempts.failed(
+          serverName,
+          error,
+          this.lostQueryConnection(serverName, handle),
+        );
       }
     }
 
@@ -1673,7 +1689,7 @@ export class NativeLspService {
           return definitions.slice(0, limit);
         }
       } catch (error) {
-        attempts.failed(name, error);
+        attempts.failed(name, error, this.lostQueryConnection(name, handle));
       }
     }
 
@@ -1880,7 +1896,7 @@ export class NativeLspService {
           return symbols.slice(0, limit);
         }
       } catch (error) {
-        attempts.failed(name, error);
+        attempts.failed(name, error, this.lostQueryConnection(name, handle));
       }
     }
 
@@ -1956,7 +1972,7 @@ export class NativeLspService {
           return implementations.slice(0, limit);
         }
       } catch (error) {
-        attempts.failed(name, error);
+        attempts.failed(name, error, this.lostQueryConnection(name, handle));
       }
     }
 

@@ -171,7 +171,10 @@ retryable stale error. Ordinary non-file requests pass through unchanged.
   failure belongs to a server the queried file excludes.
 - Definition, implementation, document and workspace symbol, and incoming and
   outgoing call queries report a tool error if a request fails and no server
-  answers successfully. A JSON-RPC `-32601` refusal means the server does not
+  answers successfully. For definitions, implementations and symbol queries,
+  losing a ready server's connection before dispatch also counts as a failure.
+  A disk read failure or a handle replaced during reload still skips that
+  server. A JSON-RPC `-32601` refusal means the server does not
   implement the method. If all servers refuse, the query returns `[]`. A
   refusal or a server skipped before dispatch cannot mask a sibling failure.
   A valid `null` or `[]` reply survives a failed indexing retry. A missing
