@@ -17,7 +17,20 @@ export interface PreviewSources {
 }
 
 const startupLine =
-  /^\s*(?:[-➜*┃]\s*)?(?:[a-z][a-z0-9'’.-]*:?[ \t]+){0,3}[a-z][a-z0-9'’.-]*:?[ \t]+(https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d{1,5}\/?)[ \t]*$/i;
+  /^\s*(?:[-➜*┃]\s*)?((?:[a-z][a-z0-9'’.-]*:?[ \t]+){0,3}[a-z][a-z0-9'’.-]*:?)[ \t]+(https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d{1,5}\/?)[ \t]*$/i;
+const startupCue =
+  /^(?:local|loopback|listen(?:ing)?|running|available|accepting|serving|start(?:ed|ing)?|ready)$/i;
+
+function startupAddress(line: string): string | undefined {
+  const match = startupLine.exec(line);
+  if (!match) return undefined;
+  const words = match[1]
+    .trim()
+    .split(/[ \t]+/)
+    .map((word) => word.replace(/:$/, ''));
+  if (!words.some((word) => startupCue.test(word))) return undefined;
+  return match[2];
+}
 
 export function webPreviewServices(
   { tasks, artifacts }: PreviewSources,
@@ -44,7 +57,7 @@ export function webPreviewServices(
     )
       continue;
     for (const { line } of task.recentEvents ?? []) {
-      const address = startupLine.exec(line)?.[1];
+      const address = startupAddress(line);
       if (address) add(address, 'monitor');
       if (services.size === 5) return [...services.values()];
     }

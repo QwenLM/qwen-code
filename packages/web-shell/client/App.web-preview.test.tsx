@@ -36,6 +36,7 @@ function openArtifact(
   title: string,
   id: string,
   sourceSessionId = 'session-1',
+  url = artifact.url,
 ) {
   return act(async () => {
     testState.latestMessageListProps!.onTurnOutputOpen!({
@@ -43,7 +44,7 @@ function openArtifact(
       id: `artifact:${id}`,
       artifactId: id,
       title,
-      artifact: { ...artifact, id, title },
+      artifact: { ...artifact, id, title, url },
       sourceSessionId,
       turnId: 'turn-1',
     });
@@ -423,6 +424,82 @@ describe('web preview App integration', () => {
       'https://preview.example/other.html',
     );
     expect(afterNavigation[0]?.['liveSource']).toBeUndefined();
+    view.unmount();
+  });
+
+  it('keeps mounted preview order when saved previews restore in another order', async () => {
+    const tasks =
+      deferred<Awaited<ReturnType<typeof mockSessionActions.getTasks>>>();
+    mockSessionActions.getTasks.mockReturnValue(tasks.promise);
+    const liveSource = JSON.stringify([null, '/tmp/project', 'session-1']);
+    const previewA = {
+      id: 'web-preview:a',
+      kind: 'web_preview',
+      title: 'Page A',
+      url: 'https://preview.example/a.html',
+      viewport: 'desktop',
+      liveSource,
+    };
+    const previewB = {
+      id: 'web-preview:b',
+      kind: 'web_preview',
+      title: 'Page B',
+      url: 'https://preview.example/b.html',
+      viewport: 'desktop',
+      liveSource,
+    };
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: previewA.id,
+          tabs: [
+            { id: 'monitor:m', kind: 'monitor', title: 'Dev', taskId: 'm' },
+            previewA,
+            previewB,
+          ],
+        },
+      }),
+    );
+    const view = renderApp({ rightPanel: { items: ['webPreview'] } });
+    await flush();
+    await flush();
+    await openArtifact(
+      'Page B',
+      'b',
+      'session-1',
+      'https://preview.example/b.html',
+    );
+    await flush();
+    await openArtifact(
+      'Page A',
+      'a',
+      'session-1',
+      'https://preview.example/a.html',
+    );
+    await flush();
+    const frames = () =>
+      Array.from(
+        view.container.querySelectorAll<HTMLIFrameElement>(
+          'iframe[title="Web preview frame"]',
+        ),
+      );
+    const pageName = (frame: HTMLIFrameElement) =>
+      frame.getAttribute('srcdoc')?.includes('/b.html') ? 'b' : 'a';
+    const frameB = frames().find((frame) => pageName(frame) === 'b');
+    const frameA = frames().find((frame) => pageName(frame) === 'a');
+    expect(frameB).toBeDefined();
+    expect(frameA).toBeDefined();
+    expect(frames().map(pageName)).toEqual(['b', 'a']);
+    await act(async () => {
+      tasks.resolve({ v: 1, sessionId: 'session-1', now: 1, tasks: [] });
+      await tasks.promise;
+    });
+    await flush();
+    expect(frames().map(pageName)).toEqual(['b', 'a']);
+    expect(frames()[0]).toBe(frameB);
+    expect(frames()[1]).toBe(frameA);
     view.unmount();
   });
 });

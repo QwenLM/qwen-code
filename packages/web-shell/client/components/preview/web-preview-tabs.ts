@@ -95,6 +95,32 @@ export function removePendingPreviews<T extends { id: string; kind: string }>(
   return true;
 }
 
+export function preserveMountedPreviewOrder(
+  tabs: readonly ArtifactPanelTab[],
+  mountedTabs: readonly ArtifactPanelTab[],
+): ArtifactPanelTab[] {
+  const mountedOrder = new Map<string, number>();
+  for (const tab of mountedTabs) {
+    if (tab.kind === 'web_preview') mountedOrder.set(tab.id, mountedOrder.size);
+  }
+  if (mountedOrder.size === 0) return [...tabs];
+  const previews = tabs.filter(
+    (tab): tab is PreviewTab => tab.kind === 'web_preview',
+  );
+  const ordered = [...previews].sort((a, b) => {
+    const left = mountedOrder.get(a.id);
+    const right = mountedOrder.get(b.id);
+    if (left !== undefined && right !== undefined) return left - right;
+    if (left !== undefined) return -1;
+    if (right !== undefined) return 1;
+    return 0;
+  });
+  let index = 0;
+  return tabs.map((tab) =>
+    tab.kind === 'web_preview' ? ordered[index++]! : tab,
+  );
+}
+
 export function updatePreviewTab(
   tabs: readonly ArtifactPanelTab[],
   tabId: string,

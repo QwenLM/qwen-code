@@ -7,6 +7,7 @@ import { expect, it } from 'vitest';
 import {
   blankPreviewTab,
   livePreviewTab,
+  preserveMountedPreviewOrder,
   removePendingPreviews,
 } from './web-preview-tabs';
 
@@ -95,4 +96,15 @@ it('removes closed pending tabs, preserves others and closes emptied state', () 
   };
   expect(removePendingPreviews(onlyPreview, new Set([preview.id]))).toBe(true);
   expect(onlyPreview).toEqual({ tabs: [], activeTabId: null, open: false });
+});
+
+it('keeps mounted preview tabs in their mounted relative order', () => {
+  const a = { ...blankPreviewTab([], null, 'A'), id: 'a' };
+  const b = { ...blankPreviewTab([], null, 'B'), id: 'b' };
+  const monitor = { id: 'monitor:m', kind: 'monitor' } as const;
+  expect(
+    preserveMountedPreviewOrder([a, monitor, b], [b, monitor, a]).map(
+      (tab) => tab.id,
+    ),
+  ).toEqual(['b', 'monitor:m', 'a']);
 });

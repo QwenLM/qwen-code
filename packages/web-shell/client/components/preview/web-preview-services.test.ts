@@ -138,12 +138,35 @@ describe('web preview services', () => {
       ['monitor', 'http://localhost:8080/'],
     ]);
   });
+  it('does not let failure or request logs crowd out startup and published candidates', () => {
+    expect(
+      collect(
+        [
+          monitor(
+            ...Array.from(
+              { length: 5 },
+              (_, index) =>
+                `Failed to connect to http://localhost:${3000 + index}`,
+            ),
+            'GET http://localhost:3005/',
+          ),
+          monitor('Local: http://localhost:5173/'),
+        ],
+        [publication],
+      ),
+    ).toEqual([
+      ['monitor', 'http://localhost:5173/'],
+      ['published', 'https://site.test/app/'],
+    ]);
+  });
   it('ignores commands, arbitrary logs, unsafe addresses and protected origins', () => {
     expect(
       collect(
         [
           monitor(
             'http://localhost:3000',
+            'Failed to connect to http://localhost:3000',
+            'GET http://localhost:3000/',
             'Local: http://localhost:4170',
             'Local: http://localhost:0',
             'Local: http://localhost:99999',
