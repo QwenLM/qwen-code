@@ -244,6 +244,7 @@ export function SidebarActionSheet({
         disabled={isDisabled}
         title={disabledReasonFallback ? reason : item.disabledTitle}
         {...item.dataAttributes}
+        data-web-shell-action-id={item.id}
         className={`flex min-h-12 w-full ${alignTop ? 'items-start' : 'items-center'} gap-3 rounded-lg px-3 py-2 text-left text-sm font-normal transition-colors disabled:pointer-events-none disabled:opacity-50 ${item.destructive ? 'text-destructive active:bg-destructive/10' : 'text-popover-foreground active:bg-accent'}`}
         onClick={() => handleActionClick(item, inSubpage)}
       >
@@ -353,7 +354,18 @@ export function SidebarActionSheet({
               variant="ghost"
               className="size-11 shrink-0"
               aria-label={t('common.back')}
-              onClick={() => setActiveSubpageId(null)}
+              onClick={() => {
+                const ownerId = activeInlineSubpageOwner?.id;
+                setActiveSubpageId(null);
+                window.requestAnimationFrame(() => {
+                  const selector = ownerId
+                    ? `[data-web-shell-action-id="${ownerId}"]`
+                    : '[role="menuitem"], button';
+                  contentRef.current
+                    ?.querySelector<HTMLElement>(selector)
+                    ?.focus({ preventScroll: true });
+                });
+              }}
             >
               <ArrowLeftIcon />
             </Button>
@@ -384,6 +396,9 @@ export function SidebarActionSheet({
               role="menu"
               aria-label={activeInlineSubpageOwner.label}
             >
+              {typeof details === 'function'
+                ? details(dismissForHandoff)
+                : details}
               {inlineSubpageGroups.map((group, index) => (
                 <Fragment key={group[0]?.key ?? group[0]?.id ?? index}>
                   {index > 0 && (

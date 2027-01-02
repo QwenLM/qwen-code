@@ -7878,6 +7878,7 @@ describe('ManagedSessionsPage', () => {
         exportItem.click();
         await flush();
       });
+      expect(provider.getSession).toHaveBeenCalledWith('s2', expect.anything());
       // The sidebar can export any Session: the refusal must be visible while
       // viewing s1, and must not read as a failed turn in s1's transcript.
       expect(container.querySelector('[role="alert"]')?.textContent).toContain(
@@ -7937,6 +7938,7 @@ describe('ManagedSessionsPage', () => {
         exportItem.click();
         await flush();
       });
+      expect(provider.getSession).toHaveBeenCalledWith('s2', expect.anything());
       expect(container.querySelector('[role="alert"]')?.textContent).toContain(
         'no longer available',
       );

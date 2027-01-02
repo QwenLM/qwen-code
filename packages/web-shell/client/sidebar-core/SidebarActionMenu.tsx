@@ -6,6 +6,8 @@
 
 import {
   Fragment,
+  useEffect,
+  useRef,
   type ComponentProps,
   type CSSProperties,
   type ReactNode,
@@ -21,6 +23,7 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from '../components/ui/dropdown-menu';
+import { focusFirstSubmenuItem } from '../components/ui/shadow-menu';
 import { cn } from '../lib/utils';
 import type { SidebarSheetAction } from './SidebarActionSheet';
 
@@ -61,6 +64,7 @@ function SidebarActionMenuItemContent({
   const alignTop = Boolean(reason || description);
   const showChevron =
     !hideSubChevron &&
+    !item.disabled &&
     (Boolean(item.hasSubmenu) ||
       Boolean(item.subActionGroups?.some((group) => group.length > 0)));
 
@@ -79,7 +83,10 @@ function SidebarActionMenuItemContent({
           </span>
         )}
         {description && (
-          <span className="mt-0.5 block whitespace-normal text-xs leading-snug text-muted-foreground">
+          <span
+            className="mt-0.5 block whitespace-normal text-xs leading-snug text-muted-foreground"
+            aria-hidden="true"
+          >
             {description}
           </span>
         )}
@@ -118,6 +125,22 @@ export function SidebarActionMenuContent({
       style={{ ...SIDEBAR_ACTION_MENU_PORTAL_STYLE, ...style }}
     />
   );
+}
+
+function SidebarActionSubContent({
+  subContentProps,
+  ...props
+}: ComponentProps<typeof DropdownMenuSubContent> & {
+  subContentProps?: ComponentProps<typeof DropdownMenuSubContent>;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const menu = ref.current;
+    if (!menu) return;
+    const raf = requestAnimationFrame(() => focusFirstSubmenuItem(menu));
+    return () => cancelAnimationFrame(raf);
+  }, []);
+  return <DropdownMenuSubContent ref={ref} {...subContentProps} {...props} />;
 }
 
 export function SidebarActionMenuItems({
@@ -203,7 +226,7 @@ export function SidebarActionMenuItems({
                       />
                     </DropdownMenuSubTrigger>
                     <DropdownMenuPortal>
-                      <DropdownMenuSubContent
+                      <SidebarActionSubContent
                         {...subContentProps}
                         className="min-w-56 max-w-80"
                         style={
@@ -222,7 +245,7 @@ export function SidebarActionMenuItems({
                             </DropdownMenuGroup>
                           </Fragment>
                         ))}
-                      </DropdownMenuSubContent>
+                      </SidebarActionSubContent>
                     </DropdownMenuPortal>
                   </DropdownMenuSub>
                 );

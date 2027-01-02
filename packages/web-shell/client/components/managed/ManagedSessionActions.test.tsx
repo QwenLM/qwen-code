@@ -423,6 +423,10 @@ describe('Managed session actions sidebar trigger', () => {
         </I18nProvider>,
       ),
     );
+    const exportingNotice = portal.querySelector<HTMLElement>(
+      '[data-managed-exporting-status]',
+    );
+    expect(exportingNotice?.textContent).toBe('Preparing export…');
     const disabledHtmlBtn = [
       ...portal.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
     ].find((b) => b.textContent?.includes('Export HTML'))!;
@@ -456,5 +460,46 @@ describe('Managed session actions sidebar trigger', () => {
     ].find((b) => b.textContent?.includes('Export HTML'))!;
     await act(async () => enabledHtmlBtn.click());
     expect(onExport).toHaveBeenCalledWith(session.sessionId, 'html');
+  });
+
+  it('shows the failed lifecycle status header inside the touch action sheet', async () => {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedSheetContext.Provider value={true}>
+              <ManagedSessionActions
+                session={session}
+                sidebar
+                lifecycle
+                state={{
+                  action: 'close',
+                  kind: 'close',
+                  status: 'failed',
+                  busy: false,
+                  canConfirm: true,
+                  code: 'workspace_busy',
+                }}
+                onHooks={vi.fn()}
+                onAction={onAction}
+                onConfirm={onConfirm}
+              />
+            </ManagedSheetContext.Provider>
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    await act(async () => container.querySelector('button')!.click());
+    const sheet = portal.querySelector(
+      '[data-web-shell-session-action-sheet]',
+    )!;
+    expect(sheet).not.toBeNull();
+    const status = sheet.querySelector(
+      '[data-managed-lifecycle-menu-status="failed"]',
+    );
+    expect(status).not.toBeNull();
+    expect(status!.getAttribute('role')).toBe('alert');
+    expect(status!.textContent).toContain('Closing this session failed.');
+    expect(status!.textContent).toContain('workspace_busy');
   });
 });

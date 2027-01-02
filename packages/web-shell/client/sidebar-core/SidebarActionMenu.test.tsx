@@ -184,6 +184,37 @@ describe('SidebarActionMenu', () => {
     expect(onHtml).toHaveBeenCalledOnce();
   });
 
+  it('does not advertise a submenu chevron on a disabled item that has sub-actions', () => {
+    renderMenu([
+      [
+        {
+          id: 'export',
+          icon: null,
+          label: 'Export',
+          disabled: true,
+          disabledTitle: 'Preparing export…',
+          subActionGroups: [
+            [
+              {
+                id: 'html',
+                icon: null,
+                label: 'Export HTML',
+                onSelect: vi.fn(),
+              },
+            ],
+          ],
+          onSelect: vi.fn(),
+        },
+      ],
+    ]);
+    const item = screen.getByRole('menuitem', { name: 'Export', exact: true });
+    expect(item.querySelector('svg')).toBeNull();
+    expect(
+      item.querySelector('[data-web-shell-action-disabled-reason]')
+        ?.textContent,
+    ).toBe('Preparing export…');
+  });
+
   it('renders a group header status notice even when the group has no actionable items', () => {
     renderMenu([
       {

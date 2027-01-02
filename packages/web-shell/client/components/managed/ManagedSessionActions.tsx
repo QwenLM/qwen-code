@@ -482,6 +482,21 @@ export function ManagedSessionActions({
     <ManagedLifecycleMenuStatus state={state} />
   ) : undefined;
 
+  const sheetStatus =
+    exporting || lifecycleStatusHeader ? (
+      <>
+        {exporting && (
+          <p
+            className="px-1 text-xs text-muted-foreground"
+            data-managed-exporting-status=""
+          >
+            {t('managed.exporting')}
+          </p>
+        )}
+        {lifecycleStatusHeader}
+      </>
+    ) : undefined;
+
   const menuGroups: SidebarActionMenuGroupObject[] = [
     { key: 'share', items: shareItems },
     { key: 'session', items: sessionItems },
@@ -507,7 +522,7 @@ export function ManagedSessionActions({
         triggerClassName={triggerClassName}
         session={session}
         actionGroups={sheetGroups}
-        details={lifecycleStatusHeader}
+        details={sheetStatus}
       />
     );
   }

@@ -119,6 +119,7 @@ it('opens an inline subpage from subActionGroups with descriptions and separator
         open
         onOpenChange={onOpenChange}
         label="Task"
+        details={<div data-test-detail>Export in progress</div>}
         actions={[]}
         actionGroups={[
           [
@@ -154,8 +155,11 @@ it('opens an inline subpage from subActionGroups with descriptions and separator
     </I18nProvider>,
   );
 
+  expect(screen.getByText('Export in progress')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Export' }));
   expect(screen.getByRole('dialog', { name: 'Export' })).toBeTruthy();
+  // The sheet-level status notice stays visible while a subpage is open.
+  expect(screen.getAllByText('Export in progress').length).toBeGreaterThan(0);
   expect(screen.getByRole('separator')).toBeTruthy();
   const htmlItem = screen.getByRole('menuitem', { name: /Export HTML/ });
   expect(htmlItem.getAttribute('data-export-format')).toBe('html');
@@ -163,4 +167,47 @@ it('opens an inline subpage from subActionGroups with descriptions and separator
   fireEvent.click(htmlItem);
   expect(onHtml).toHaveBeenCalledOnce();
   expect(onOpenChange).toHaveBeenCalledWith(false);
+});
+
+it('returns focus to the owning action when leaving an inline subpage', async () => {
+  render(
+    <I18nProvider initialLanguage="en">
+      <SidebarActionSheet
+        open
+        onOpenChange={vi.fn()}
+        label="Task"
+        actions={[]}
+        actionGroups={[
+          [
+            {
+              id: 'export',
+              label: 'Export',
+              icon: null,
+              subActionGroups: [
+                [
+                  {
+                    id: 'html',
+                    label: 'Export HTML',
+                    icon: null,
+                    onSelect: vi.fn(),
+                  },
+                ],
+              ],
+              onSelect: vi.fn(),
+            },
+          ],
+        ]}
+      />
+    </I18nProvider>,
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'Export' }));
+  const back = screen.getByRole('button', { name: /back/i });
+  fireEvent.click(back);
+  await new Promise<void>((resolve) =>
+    window.requestAnimationFrame(() => resolve()),
+  );
+  expect(document.activeElement).toBe(
+    document.querySelector('[data-web-shell-action-id="export"]'),
+  );
 });
