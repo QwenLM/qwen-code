@@ -661,7 +661,11 @@ async function writeAtomicInDir(
     );
   }
   const tempPath = path.join(dirReal, `.${fileName}.${randomUUID()}.tmp`);
-  await fs.writeFile(tempPath, text, { encoding: 'utf8', flag: 'wx' });
+  await fs.writeFile(tempPath, text, {
+    encoding: 'utf8',
+    flag: 'wx',
+    mode: 0o600,
+  });
   try {
     await fs.rename(tempPath, targetPath);
   } catch (error) {
@@ -680,7 +684,11 @@ async function createExclusiveInDir(
     const candidate = n === 1 ? `${base}.md` : `${base}-${n}.md`;
     const targetPath = path.join(dirReal, candidate);
     try {
-      await fs.writeFile(targetPath, text, { encoding: 'utf8', flag: 'wx' });
+      await fs.writeFile(targetPath, text, {
+        encoding: 'utf8',
+        flag: 'wx',
+        mode: 0o600,
+      });
       return candidate;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
@@ -1019,41 +1027,22 @@ function packCandidatesWithinBudget(
   omittedContentCount: number;
   json: string;
 } {
-  type PackedEntry = {
-    candidate: ScannedMemoryFile;
-    meta: {
-      id: string;
-      scope: MemoryScope;
-      type: BridgeAutoMemoryTopic;
-      name: string;
-      description: string;
-      content?: string;
-      contentOmitted?: true;
-    };
-    omittedMeta: {
-      id: string;
-      scope: MemoryScope;
-      type: BridgeAutoMemoryTopic;
-      name: string;
-      description: string;
-      contentOmitted: true;
-    };
-    withContent?: {
-      id: string;
-      scope: MemoryScope;
-      type: BridgeAutoMemoryTopic;
-      name: string;
-      description: string;
-      content: string;
-    };
-    hasFullContent: boolean;
-    extraBytes: number;
-  };
-
-  // Reserve the first half of the budget for full content of top-ranked
-  // candidates so low-ranked tail metadata cannot starve high-priority matches.
-  const priorityContentBudget = Math.floor(maxBytes / 2);
-  const admitted: PackedEntry[] = [];
+  // Admit full content in strict rank order up to the full prompt budget so
+  // low-ranked tail metadata cannot starve high-priority matches (even when a
+  // top-ranked body exceeds half the budget). Fall back to metadata-only only
+  // when a candidate's full content does not fit in the remaining budget.
+  const included: ScannedMemoryFile[] = [];
+  const contentIncludedIds = new Set<string>();
+  let omittedContentCount = 0;
+  const serialized: Array<{
+    id: string;
+    scope: MemoryScope;
+    type: BridgeAutoMemoryTopic;
+    name: string;
+    description: string;
+    content?: string;
+    contentOmitted?: true;
+  }> = [];
   let totalBytes = 2; // '[]'
 
   for (const candidate of candidates) {
@@ -1064,69 +1053,40 @@ function packCandidatesWithinBudget(
       name: candidate.name,
       description: candidate.description,
     };
-    const omittedMeta = { ...meta, contentOmitted: true as const };
-    const commaBytes = admitted.length > 0 ? 1 : 0;
+    const commaBytes = serialized.length > 0 ? 1 : 0;
 
     if (!candidate.content) {
       const metaBytes = Buffer.byteLength(JSON.stringify(meta), 'utf8');
       if (totalBytes + commaBytes + metaBytes > maxBytes) continue;
-      admitted.push({
-        candidate,
-        meta,
-        omittedMeta,
-        hasFullContent: true,
-        extraBytes: 0,
-      });
+      included.push(candidate);
+      contentIncludedIds.add(candidate.id);
+      serialized.push(meta);
       totalBytes += commaBytes + metaBytes;
       continue;
     }
 
     const withContent = { ...meta, content: candidate.content };
     const fullBytes = Buffer.byteLength(JSON.stringify(withContent), 'utf8');
-    const omittedBytes = Buffer.byteLength(JSON.stringify(omittedMeta), 'utf8');
-
-    if (totalBytes + commaBytes + fullBytes <= priorityContentBudget) {
-      admitted.push({
-        candidate,
-        meta,
-        omittedMeta,
-        withContent,
-        hasFullContent: true,
-        extraBytes: 0,
-      });
+    if (totalBytes + commaBytes + fullBytes <= maxBytes) {
+      included.push(candidate);
+      contentIncludedIds.add(candidate.id);
+      serialized.push(withContent);
       totalBytes += commaBytes + fullBytes;
-    } else if (totalBytes + commaBytes + omittedBytes <= maxBytes) {
-      admitted.push({
-        candidate,
-        meta,
-        omittedMeta,
-        withContent,
-        hasFullContent: false,
-        extraBytes: fullBytes - omittedBytes,
-      });
+      continue;
+    }
+
+    const omittedMeta = { ...meta, contentOmitted: true as const };
+    const omittedBytes = Buffer.byteLength(JSON.stringify(omittedMeta), 'utf8');
+    if (totalBytes + commaBytes + omittedBytes <= maxBytes) {
+      included.push(candidate);
+      omittedContentCount++;
+      serialized.push(omittedMeta);
       totalBytes += commaBytes + omittedBytes;
     }
   }
 
-  let remainingBytes = maxBytes - totalBytes;
-  const contentIncludedIds = new Set<string>();
-  let omittedContentCount = 0;
-  const serialized = admitted.map((entry) => {
-    if (entry.hasFullContent) {
-      contentIncludedIds.add(entry.candidate.id);
-      return entry.withContent ?? entry.meta;
-    }
-    if (entry.withContent && entry.extraBytes <= remainingBytes) {
-      remainingBytes -= entry.extraBytes;
-      contentIncludedIds.add(entry.candidate.id);
-      return entry.withContent;
-    }
-    omittedContentCount++;
-    return entry.omittedMeta;
-  });
-
   return {
-    included: admitted.map((entry) => entry.candidate),
+    included,
     contentIncludedIds,
     omittedContentCount,
     json: JSON.stringify(serialized),

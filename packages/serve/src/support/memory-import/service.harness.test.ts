@@ -185,6 +185,27 @@ describe('MemoryImportService with harness layout target', () => {
         'utf8',
       );
       await fs.writeFile(
+        path.join(userMemoryDir, 'literal-desc.md'),
+        [
+          '---',
+          'name: literal-desc',
+          'description: |',
+          '  Always deploy via staging first',
+          'metadata:',
+          '  type: user',
+          '---',
+          '',
+          'Deploy staging first.',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+      await fs.writeFile(
+        path.join(userMemoryDir, 'quoted-desc.md'),
+        '---\nname: quoted-desc\ndescription: "Use \\"bun\\" for scripts"\nmetadata:\n  type: user\n---\n\nUse bun for scripts.\n',
+        'utf8',
+      );
+      await fs.writeFile(
         path.join(userMemoryDir, 'MEMORY.md'),
         '- [editor-choice](existing-native.md) — Uses Neovim\n',
         'utf8',
@@ -213,6 +234,18 @@ describe('MemoryImportService with harness layout target', () => {
             (e) => e.ref === 'user:pnpm.md',
           );
           expect(pnpmEntry?.indexOnly).toBe(false);
+          const literalEntry = input.existing.find(
+            (e) => e.ref === 'user:literal-desc.md',
+          );
+          expect(literalEntry?.content).toContain(
+            'Always deploy via staging first',
+          );
+          expect(literalEntry?.content).not.toContain('"description":"|"');
+          const quotedEntry = input.existing.find(
+            (e) => e.ref === 'user:quoted-desc.md',
+          );
+          expect(quotedEntry?.content).toContain('Use \\"bun\\" for scripts');
+          expect(quotedEntry?.content).not.toContain('\\\\\\"bun\\\\\\"');
         }
         return {
           items: input.sources.map((s) => ({
@@ -608,19 +641,33 @@ describe('MemoryImportService with harness layout target', () => {
       ]);
     }));
 
-  it('recovers cleanly when the second rename fails mid-publish and allows unrelated sections with the unpublished body (R1-10, R3-5)', () =>
+  it('recovers cleanly when the second rename fails mid-publish and allows unrelated sections and packed siblings (R1-10, R3-5)', () =>
     inRuntime(async () => {
       await fs.mkdir(userMemoryDir, { recursive: true });
       const source = {
         version: 1,
         source: 'codex',
-        files: [{ path: 'MEMORY.md', content: '# Pair\nTwo user facts.' }],
+        files: [
+          {
+            path: 'MEMORY.md',
+            content:
+              '# Pair\nTwo user facts.\n\n# Sibling\nAn independent third user fact.',
+          },
+        ],
       };
-      const section = previewSource(source).sections.find((s) => s.selectable)!;
+      const selectable = previewSource(source).sections.filter(
+        (s) => s.selectable,
+      );
+      const section = selectable[0]!;
+      const siblingSection = selectable[1]!;
       const doc1 = USER_DOC;
       const doc2 = USER_DOC.replace('Prefers pnpm', 'Prefers vitest').replace(
         'Always use pnpm.',
         'Always use vitest.',
+      );
+      const doc3 = USER_DOC.replace('Prefers pnpm', 'Prefers ripgrep').replace(
+        'Always use pnpm.',
+        'Always use ripgrep.',
       );
 
       let failSecondOnce = true;
@@ -644,7 +691,7 @@ describe('MemoryImportService with harness layout target', () => {
             id: s.id,
             decision: 'new' as const,
             reason: 'Facts',
-            documents: proposeDocs,
+            documents: s.id === siblingSection.id ? [doc3] : proposeDocs,
           })),
         })),
       });
@@ -652,15 +699,25 @@ describe('MemoryImportService with harness layout target', () => {
       try {
         const first = await svc.submit(
           source,
-          [{ id: section.id, scope: 'user' }],
+          [
+            { id: section.id, scope: 'user' },
+            { id: siblingSection.id, scope: 'user' },
+          ],
           'pair-mid-crash-1',
         );
         const firstDone = await svc.idle(first.id);
-        expect(firstDone.items[0]?.status).toBe('failed');
-        // Doc 0 survived on disk instead of being unlinked by rollback.
-        expect(await fs.readdir(userMemoryDir)).toEqual([
-          `imported-${section.id}-0.md`,
-        ]);
+        expect(firstDone.items.find((i) => i.id === section.id)?.status).toBe(
+          'failed',
+        );
+        // R1-10: packed sibling in the same batch must still publish ('added')
+        // instead of failing baseline reconciliation against the landed intent.
+        expect(
+          firstDone.items.find((i) => i.id === siblingSection.id)?.status,
+        ).toBe('added');
+        // Doc 0 survived on disk alongside the sibling's published doc.
+        const afterFirst = (await fs.readdir(userMemoryDir)).sort();
+        expect(afterFirst).toContain(`imported-${section.id}-0.md`);
+        expect(afterFirst).toContain(`imported-${siblingSection.id}-0.md`);
 
         // R3-5: an unrelated source proposing doc2 (which never landed) must
         // NOT be blocked as "Previously edited or forgotten".

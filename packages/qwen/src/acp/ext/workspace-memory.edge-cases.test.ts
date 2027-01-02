@@ -680,9 +680,9 @@ describe('workspace memory edge cases', () => {
     ]);
 
     // Seed 200 user + 199 project low-score notes (matching common token "note")
-    // plus 1 exact-phrase high-score project match with a ~320-byte body.
-    const exactBody =
-      'Production canary rollouts require a 30-minute bake window with zero 5xx spikes before promoting to 100% traffic. Always confirm dashboard metrics and alert silence state before flipping the rollout gate in release automation.';
+    // plus 1 exact-phrase high-score project match with a ~20 KiB body (> 16 KiB
+    // half-budget, <= 32 KiB full budget) created at 0o600 (R7-2, R7-3).
+    const exactBody = `${'Production canary rollouts require a 30-minute bake window with zero 5xx spikes before promoting to 100% traffic. '.repeat(180)}END-MARKER`;
     const exactFile = path.join(projectMem, 'canary-rollout.md');
     await fs.writeFile(
       exactFile,
@@ -697,7 +697,7 @@ describe('workspace memory edge cases', () => {
         exactBody,
         '',
       ].join('\n'),
-      'utf8',
+      { encoding: 'utf8', mode: 0o600 },
     );
     await Promise.all([
       ...Array.from({ length: 200 }, (_, i) =>
@@ -750,6 +750,28 @@ describe('workspace memory edge cases', () => {
     expect(await fs.readFile(exactFile, 'utf8')).toContain(
       '45-minute bake window',
     );
+    if (process.platform !== 'win32') {
+      const updatedStat = await fs.stat(exactFile);
+      expect(updatedStat.mode & 0o777).toBe(0o600);
+      const createdApi = setup(async () =>
+        JSON.stringify({
+          action: 'create',
+          scope: 'project',
+          name: 'private-note',
+          description: 'Private note',
+          type: 'project',
+          content: 'Sensitive memory.',
+        }),
+      );
+      const createdRes = await createdApi.remember({
+        cwd: workspace,
+        content: 'Remember sensitive note',
+        scope: 'project',
+      });
+      const createdStat = await fs.stat(createdRes.filesTouched[0]!);
+      expect(createdStat.mode & 0o777).toBe(0o600);
+      await fs.unlink(createdRes.filesTouched[0]!);
+    }
 
     // Batch forget: ENOENT during unlink skips gracefully without failing, and
     // a later unlink error still cleans up MEMORY.md for already-unlinked files.

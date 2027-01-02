@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
+import { isMap, parseDocument } from 'yaml';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getImportedProjectMemoryRoot } from '@qwen-code/qwen-code-core/memory/import-paths.js';
 import {
@@ -346,20 +347,50 @@ function parseExistingMemoryDocument(
       body: content.trim(),
     };
   }
-  const fm: Record<string, string> = {};
-  for (const line of (match[1] ?? '').split('\n')) {
-    const colonIdx = line.indexOf(':');
-    if (colonIdx > 0) {
-      const key = line.slice(0, colonIdx).trim();
-      const value = line.slice(colonIdx + 1).trim();
-      if (value) fm[key] = value.replace(/^["']|["']$/g, '');
+  const frontmatterBlock = match[1] ?? '';
+  let parsedTitle = '';
+  let parsedDescription = '';
+  let parsedType: string | undefined;
+
+  const yamlDoc = parseDocument(frontmatterBlock, { schema: 'core' });
+  if (yamlDoc.errors.length === 0 && isMap(yamlDoc.contents)) {
+    try {
+      const obj = yamlDoc.toJS({ schema: 'core' }) as Record<string, unknown>;
+      if (typeof obj['name'] === 'string') parsedTitle = obj['name'];
+      else if (typeof obj['title'] === 'string') parsedTitle = obj['title'];
+      if (typeof obj['description'] === 'string') {
+        parsedDescription = obj['description'];
+      }
+      const meta = obj['metadata'];
+      if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
+        const metaType = (meta as Record<string, unknown>)['type'];
+        if (typeof metaType === 'string') parsedType = metaType.trim();
+      }
+      if (!parsedType && typeof obj['type'] === 'string') {
+        parsedType = obj['type'].trim();
+      }
+    } catch {
+      // Fall back to line-wise frontmatter scan below.
     }
   }
-  const rawType = fm['type'];
+  if (!parsedTitle && !parsedDescription && !parsedType) {
+    const fm: Record<string, string> = {};
+    for (const line of frontmatterBlock.split('\n')) {
+      const colonIdx = line.indexOf(':');
+      if (colonIdx > 0) {
+        const key = line.slice(0, colonIdx).trim();
+        const value = line.slice(colonIdx + 1).trim();
+        if (value) fm[key] = value.replace(/^["']|["']$/g, '');
+      }
+    }
+    parsedTitle = fm['name'] || fm['title'] || '';
+    parsedDescription = fm['description'] || '';
+    parsedType = fm['type'];
+  }
   const type =
-    rawType && HARNESS_VALID_TYPES.has(rawType) ? rawType : 'project';
-  const title = fm['name'] || fm['title'] || fallbackTitle;
-  const description = fm['description'] || '';
+    parsedType && HARNESS_VALID_TYPES.has(parsedType) ? parsedType : 'project';
+  const title = parsedTitle.replace(/\s+/g, ' ').trim() || fallbackTitle;
+  const description = parsedDescription.replace(/\s+/g, ' ').trim();
   return {
     title,
     description,
@@ -1057,12 +1088,27 @@ export class MemoryImportService {
     const expected = new Map(
       journal.baseline.map((item) => [item.ref, item.digest]),
     );
+    const root = this.targetRoot(section.scope);
+    const scopeState = path.join(this.state, 'scopes', digest(root));
     for (const record of Object.values(ledger)) {
-      if (record.phase === 'committed')
+      if (record.phase === 'committed') {
         for (const output of record.outputs) {
           const ref = `${section.scope}:${output.relativePath}`;
           if (!expected.has(ref)) expected.set(ref, output.digest);
         }
+      } else if (this.isHarnessTarget()) {
+        const landed = await this.landedIntentOutputs(
+          scopeState,
+          root,
+          record,
+          section.scope,
+        );
+        for (const output of record.outputs) {
+          if (!landed.has(output.relativePath)) continue;
+          const ref = `${section.scope}:${output.relativePath}`;
+          if (!expected.has(ref)) expected.set(ref, output.digest);
+        }
+      }
     }
     if (
       expected.size !== before.existing.length ||
