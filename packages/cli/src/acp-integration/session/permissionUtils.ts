@@ -22,6 +22,14 @@ import {
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { isStandardAutoModeMessage } from '../../i18n/auto-mode.js';
 
+export function isUnattendedRestorePermissionCancel(reason: unknown): boolean {
+  return (
+    reason === 'timeout' ||
+    reason === 'unattended_timeout' ||
+    reason === 'session_closed'
+  );
+}
+
 const basicPermissionOptions = [
   {
     optionId: ToolConfirmationOutcome.ProceedOnce,

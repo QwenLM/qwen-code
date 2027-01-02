@@ -135,6 +135,10 @@ import {
   type ServeModelProviderRuntimeSyncResult,
   type ServeOptions,
 } from './types.js';
+import {
+  pickBridgePermissionTimeoutOptions,
+  validateServePermissionTimeoutOptions,
+} from './permission-timeout-options.js';
 import { acpChildExtraArgs } from './acp-child-extra-args.js';
 import {
   mountWebShellAssets,
@@ -1047,6 +1051,7 @@ export function createServeApp(
   deps: ServeAppDeps = {},
 ): Application {
   validateHostedHarnessProfile(opts);
+  validateServePermissionTimeoutOptions(opts);
   if (opts.profile === 'hosted-harness' && deps.manageScheduledTaskSessions) {
     throw new Error(
       '--profile hosted-harness cannot manage scheduled task sessions.',
@@ -1777,10 +1782,9 @@ export function createServeApp(
         maxJournalBytes: opts.maxJournalBytes,
         initializeTimeoutMs: opts.initializeTimeoutMs,
         sessionRestoreTimeoutMs,
-        permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs,
-        ...(opts.restoreAskUserQuestion === true
-          ? { restoreAskUserQuestion: true }
-          : {}),
+        ...pickBridgePermissionTimeoutOptions(opts),
+        restoreAskUserQuestion:
+          opts.restoreAskUserQuestion === true || undefined,
         ...defaultBridgeChannels(),
         boundWorkspace,
         sessionShellCommandEnabled,

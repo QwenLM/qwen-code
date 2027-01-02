@@ -3275,6 +3275,7 @@ describe('StandaloneSessionService', () => {
         ? {
             sourceType: 'standalone',
             parentSessionId,
+            personInitiated: true,
           }
         : undefined,
     );
@@ -3315,7 +3316,9 @@ describe('StandaloneSessionService', () => {
       {
         sessionId,
         workspaceCwd: root.canonicalRoot,
+        backgroundClient: true,
         parentSessionId,
+        personInitiated: true,
       },
     );
   });

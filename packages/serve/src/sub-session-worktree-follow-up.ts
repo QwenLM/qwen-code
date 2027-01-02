@@ -535,6 +535,7 @@ export async function restoreColdParentSessionForCompletion(input: {
   const session = await input.bridge.resumeSession({
     sessionId: input.parentSessionId,
     workspaceCwd: input.boundWorkspace,
+    backgroundClient: true,
     ...(metadata ?? {}),
   });
   return {

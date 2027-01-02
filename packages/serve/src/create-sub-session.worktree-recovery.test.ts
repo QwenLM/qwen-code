@@ -260,6 +260,7 @@ it('restores a cold worktree session in its workspace and checkout before dispat
       expect.objectContaining({
         sessionId: fixture.sessionId,
         workspaceCwd: fixture.workspaceCwd,
+        backgroundClient: true,
         suppressWorktreeContextRestore: true,
       }),
     );

@@ -206,7 +206,14 @@ For **M = 2**, split votes (A selects X, B selects Y) can only be resolved by
 voter cancellation, session cancellation, or the optional interaction timeout:
 no option reaches unanimity. `permissionResponseTimeoutMs` is disabled by
 default; when configured, an unresolved split resolves as
-`{cancelled, timeout}` at that deadline. The vote-advance path logs the
+`{cancelled, timeout}` at that deadline. When `unattachedPermissionTimeoutMs > 0`
+is configured on the bridge, pending approvals and questions in model-driven
+sub-sessions without a client attachment also expire. A client attachment
+pauses this timer. It restarts after the last attached client disconnects.
+This expiry uses `unattended_timeout` in the ACP response metadata so the turn
+can continue. `permissionResponseTimeoutMs` retains its existing behavior and
+independently limits the wait from request issuance.
+The vote-advance path logs the
 applicable behavior to stderr for operators.
 
 Operators who want first-vote-wins behavior for M = 2 can explicitly set

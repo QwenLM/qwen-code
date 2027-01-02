@@ -121,6 +121,10 @@ import {
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
   DAEMON_INPUT_ANNOTATIONS_META_KEY,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  awaitRecoveredParentNotification,
+  RECOVERED_PARENT_NOTIFICATION_TIMEOUT_MS,
+} from './recovered-parent-notification.js';
 import type {
   AcpSessionBridge,
   BridgeBackgroundNotification,
@@ -162,6 +166,7 @@ import {
 } from './daemon-links.js';
 import type { StandaloneSessionService } from './conversations/standalone-session-service.js';
 import {
+  readStoredParentForRestore,
   resolveSessionIdForRestore,
   type SessionArchiveCoordinator,
 } from './server/session-archive.js';
@@ -265,11 +270,6 @@ const SENT_MODE_RECONNECT_DELAYS_MS: readonly number[] = [0, 0];
 /** Grace after the execution promise resolves for its terminal event to
  * arrive on the stream before settling from the promise's stopReason. */
 const SENT_MODE_TURN_SETTLE_GRACE_MS = 100;
-
-/** Recovery only applies while this daemon process still owns the sent-mode
- * drain. A daemon restart loses that in-memory drain, so there is no completion
- * to redeliver until sent workers themselves gain a durable job registry. */
-const RECOVERED_PARENT_NOTIFICATION_TIMEOUT_MS = 30 * 60_000;
 
 const SENT_COMPLETION_DELIVERY_RETRY_MS = 100;
 const SENT_COMPLETION_DELIVERY_MAX_RETRY_MS = 30_000;
@@ -760,70 +760,6 @@ type IsolatedWorkspace = NonNullable<
   CreateSubSessionLauncherOptions['isolatedWorkspace']
 >;
 
-function isBackgroundNotificationForTask(
-  event: { type: string; data: unknown },
-  taskId: string,
-): boolean {
-  if (event.type !== 'session_update') return false;
-  const update = (
-    event.data as
-      | {
-          update?: {
-            _meta?: {
-              source?: unknown;
-              backgroundTask?: { taskId?: unknown };
-            };
-          };
-        }
-      | null
-      | undefined
-  )?.update;
-  return (
-    update?._meta?.source === 'background_notification' &&
-    update._meta.backgroundTask?.taskId === taskId
-  );
-}
-
-async function awaitRecoveredParentNotification(
-  bridge: AcpSessionBridge,
-  sessionId: string,
-  notification: BridgeBackgroundNotification,
-  lastEventId: number,
-  eventEpoch: string,
-  stopSignal: AbortSignal,
-): Promise<boolean> {
-  const timeoutAc = new AbortController();
-  const timer = setTimeout(
-    () => timeoutAc.abort(),
-    RECOVERED_PARENT_NOTIFICATION_TIMEOUT_MS,
-  );
-  if (typeof timer.unref === 'function') timer.unref();
-  const signal = AbortSignal.any([stopSignal, timeoutAc.signal]);
-  let observedOwnNotification = false;
-
-  try {
-    for await (const event of bridge.subscribeEvents(sessionId, {
-      lastEventId,
-      epoch: eventEpoch,
-      signal,
-    })) {
-      if (isBackgroundNotificationForTask(event, notification.taskId)) {
-        observedOwnNotification = true;
-      } else if (
-        observedOwnNotification &&
-        event.type === 'background_notification_turn_complete'
-      ) {
-        return true;
-      }
-    }
-  } finally {
-    clearTimeout(timer);
-    timeoutAc.abort();
-  }
-
-  return false;
-}
-
 async function waitForSentCompletionRetry(
   signal: AbortSignal,
   attempt: number,
@@ -888,6 +824,13 @@ async function deliverSentCompletion(
   parentSessionId: string,
   notification: BridgeBackgroundNotification,
   stopSignal: AbortSignal,
+  readStoredParent: (sessionId: string) => Promise<
+    | {
+        parentSessionId?: string;
+        personInitiated?: true;
+      }
+    | undefined
+  >,
   opts?: {
     assertCallerCurrent?: () => void;
     isolatedWorkspace?: IsolatedWorkspace;
@@ -981,9 +924,13 @@ async function deliverSentCompletion(
   let materializedDirectoryUnused = isolatedCwd !== undefined;
   try {
     if (isolatedCwd !== undefined) {
+      const storedParent = await readStoredParent(parentSessionId);
+      assertCallerCurrent?.();
       restoredParent = await bridge.resumeSession({
         sessionId: parentSessionId,
         workspaceCwd: boundWorkspace,
+        backgroundClient: true,
+        ...storedParent,
       });
       if (
         restoredParent.hasActivePrompt === true &&
@@ -1896,6 +1843,15 @@ export function createSubSessionLauncher(
     }
   };
 
+  const readStoredParent = async (sessionId: string) => {
+    const worktreeRoot = await getWorktreeRoot?.();
+    const service = new SessionService(boundWorkspace, {
+      runtimeBaseDir,
+      ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
+    });
+    return readStoredParentForRestore(service, sessionId);
+  };
+
   /**
    * Restore an existing session in this workspace, so a follow-up prompt can
    * be queued on it. A linked caller can only continue its own child.
@@ -1928,7 +1884,7 @@ export function createSubSessionLauncher(
       ? sessionId
       : await resolveSessionIdForRestore(service, sessionId);
     let metadata:
-      | { parentSessionId?: string; sourceType?: string; sourceId?: string }
+      | Awaited<ReturnType<SessionService['readCreationMetadata']>>
       | undefined;
     let isLive = false;
     try {
@@ -2058,6 +2014,7 @@ export function createSubSessionLauncher(
     const session = await bridge.resumeSession({
       sessionId,
       workspaceCwd: boundWorkspace,
+      backgroundClient: true,
       ...metadata,
     });
     return { session, assertTargetReady };
@@ -2362,6 +2319,7 @@ export function createSubSessionLauncher(
             sessionId: randomUUID(),
             parentSessionId: info.callerSessionId,
             promptId,
+            ...(byPerson ? { personInitiated: true } : {}),
             ...(info.sourceType ? { sourceType: info.sourceType } : {}),
             ...(info.sourceId ? { sourceId: info.sourceId } : {}),
             ...selection,
@@ -2641,6 +2599,7 @@ export function createSubSessionLauncher(
           // Record the caller as the sub-session's parent so the UI can link it
           // back. Persisted into the sub-session's transcript at spawn time.
           parentSessionId: info.callerSessionId,
+          ...(byPerson ? { personInitiated: true } : {}),
           sourceType:
             info.sourceType ||
             (byPerson ? WORKSPACE_SEND_SOURCE_TYPE : SUB_SESSION_SOURCE_TYPE),
@@ -3235,6 +3194,7 @@ export function createSubSessionLauncher(
                     info.callerSessionId,
                     notification,
                     stopAc.signal,
+                    readStoredParent,
                     { isolatedWorkspace, standaloneService, parentWorktree },
                   );
                 }
@@ -4448,6 +4408,7 @@ export function createSubSessionLauncher(
               info.callerSessionId,
               notification,
               signal,
+              readStoredParent,
               { assertCallerCurrent, parentWorktree },
             );
           },
@@ -4664,6 +4625,7 @@ export function createSubSessionLauncher(
           callerSessionId,
           notification,
           stopAc.signal,
+          readStoredParent,
           { assertCallerCurrent, parentWorktree },
         )
           .then(() => {
@@ -4872,6 +4834,7 @@ export function createSubSessionLauncher(
               parentSessionId,
               pending.notification,
               stopAc.signal,
+              readStoredParent,
               {
                 isolatedWorkspace,
                 standaloneService: getStandaloneSessionService?.(),

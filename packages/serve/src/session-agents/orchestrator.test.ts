@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import type { WorkspaceAgent } from '@qwen-code/qwen-code-core/agents/workspace-agents/types.js';
 import type {
   AgentAdapterTurnInput,
@@ -1010,21 +1011,50 @@ describe('SessionAgentOrchestrator', () => {
       systemPayload: { runId, displayText: 'hello' },
     });
   });
-
-  it('restores a chat session that is not live through restoreSession', async () => {
-    const restoreSession = vi.fn(async (_sessionId: string) => {});
-    const { orchestrator, bridge } = harness({ extra: { restoreSession } });
-    bridge.appendExternalRecord.mockRejectedValueOnce(
-      new SessionNotFoundError(SESSION),
-    );
-    await orchestrator.mention(SESSION, {
-      text: '@alice hi',
-      clientMessageId: 'm1',
-    });
-    expect(restoreSession).toHaveBeenCalledWith(SESSION);
-    expect(bridge.resumeSession).not.toHaveBeenCalled();
-    expect(bridge.records[0]).toMatchObject({ subtype: 'agent_mention' });
-  });
+  it.each(['restoreSession', 'model', 'person'])(
+    'restores a missing session for an agent record via %s',
+    async (mode) => {
+      const parent = {
+        parentSessionId: 'parent',
+        ...(mode === 'person' ? { personInitiated: true as const } : {}),
+      };
+      const restoreSession = vi.fn(async (_sessionId: string) => {});
+      const { orchestrator, bridge } = harness(
+        mode === 'restoreSession' ? { extra: { restoreSession } } : {},
+      );
+      const lookup = vi
+        .spyOn(SessionService.prototype, 'findSessionIdIgnoringCase')
+        .mockResolvedValue(SESSION);
+      const metadata = vi
+        .spyOn(SessionService.prototype, 'readCreationMetadataIfReadable')
+        .mockResolvedValue(parent);
+      try {
+        bridge.appendExternalRecord.mockRejectedValueOnce(
+          new SessionNotFoundError(SESSION),
+        );
+        await orchestrator.mention(SESSION, {
+          text: '@alice hi',
+          clientMessageId: 'm1',
+        });
+        expect(bridge.records[0]).toMatchObject({ subtype: 'agent_mention' });
+        if (mode === 'restoreSession') {
+          expect(restoreSession).toHaveBeenCalledWith(SESSION);
+          expect(bridge.resumeSession).not.toHaveBeenCalled();
+          return;
+        }
+        expect(bridge.resumeSession).toHaveBeenCalledWith({
+          sessionId: SESSION,
+          workspaceCwd: projectRoot,
+          backgroundClient: true,
+          ...parent,
+        });
+        expect(metadata).toHaveBeenCalledWith(SESSION, 'active');
+      } finally {
+        lookup.mockRestore();
+        metadata.mockRestore();
+      }
+    },
+  );
 
   it('adopts runs after a restart and retries an interrupted one', async () => {
     await updateSessionAgents(projectRoot, SESSION, (file) => {

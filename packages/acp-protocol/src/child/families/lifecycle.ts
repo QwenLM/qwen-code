@@ -55,7 +55,11 @@ export interface LifecycleRequests {
     result: { sessionId: string; released: true };
   };
   [SERVE_CONTROL_EXT_METHODS.sessionParent]: {
-    params: { sessionId: string; parentSessionId: string };
+    params: {
+      sessionId: string;
+      parentSessionId: string;
+      personInitiated?: true;
+    };
     result: SessionParentResult;
   };
   [SERVE_CONTROL_EXT_METHODS.sessionSource]: {

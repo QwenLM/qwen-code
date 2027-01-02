@@ -488,6 +488,12 @@ export interface BridgeSpawnRequest {
    * top-level session that no other session spawned.
    */
   parentSessionId?: string;
+  /**
+   * True when a human operator initiated this child session (for example via
+   * `/send`), exempting it from opt-in unattended sub-session permission
+   * expiry.
+   */
+  personInitiated?: boolean;
   /** Immutable attribution supplied by the creator of a fresh session. */
   sourceType?: string;
   /** Optional source-specific identifier. Valid only with `sourceType`. */
@@ -558,6 +564,12 @@ export interface BridgeStandaloneSpawnRequest {
   sessionId: string;
   /** Explicit standalone parent lineage for a depth-1 sub-session. */
   parentSessionId?: string;
+  /**
+   * True when a human operator initiated this standalone child session (for
+   * example via `/send`), exempting it from opt-in unattended sub-session
+   * permission expiry.
+   */
+  personInitiated?: boolean;
   /** Optional explicit model service id; falls back to settings default. */
   modelServiceId?: string;
   approvalMode?: ApprovalMode;
@@ -705,6 +717,8 @@ export interface BridgeRestoreSessionRequest {
   workspaceCwd: string;
   /** Optional echo of a daemon-issued client id for this session. */
   clientId?: string;
+  /** Daemon-internal attachment that must not suppress unattached timers. */
+  backgroundClient?: true;
   /** Internal replay transport for `session/load`; defaults to stream. */
   historyReplay?: 'stream' | 'response';
   /** Optional newest persisted-record page requested for response replay. */
@@ -730,6 +744,8 @@ export interface BridgeRestoreSessionRequest {
    * for a top-level session.
    */
   parentSessionId?: string;
+  /** Persisted indication that a person initiated this sub-session. */
+  personInitiated?: true;
   /** Persisted creator attribution recovered from the transcript. */
   sourceType?: string;
   /** Optional persisted identifier paired with `sourceType`. */

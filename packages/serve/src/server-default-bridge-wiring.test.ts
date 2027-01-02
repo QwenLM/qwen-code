@@ -425,6 +425,13 @@ describe('createServeApp default bridge wiring', () => {
       );
       return built;
     };
+
+    expect(() => build({ unattachedPermissionTimeoutMs: 1.5 })).toThrow(
+      /Invalid unattachedPermissionTimeoutMs/,
+    );
+    expect(() => build({ permissionResponseTimeoutMs: NaN })).toThrow(
+      /Invalid permissionResponseTimeoutMs/,
+    );
     const managedChildProcesses = {
       registry: new ProcessRegistry(),
       policy: createChildHeapPolicy({
@@ -464,6 +471,7 @@ describe('createServeApp default bridge wiring', () => {
       maxJournalBytes: 4_567_890,
       initializeTimeoutMs: 12_345,
       permissionResponseTimeoutMs: 56_789,
+      unattachedPermissionTimeoutMs: 4_321,
     };
     const plainEnabled = build(enabled);
     const pairedEnabled = build({
@@ -476,6 +484,7 @@ describe('createServeApp default bridge wiring', () => {
       sessionShellCommandEnabled: true,
       initializeTimeoutMs: 12_345,
       permissionResponseTimeoutMs: 56_789,
+      unattachedPermissionTimeoutMs: 4_321,
     });
     const withArgs = spawnFactories.filter((created) =>
       created.extraArgs?.includes('--experimental-lsp'),
