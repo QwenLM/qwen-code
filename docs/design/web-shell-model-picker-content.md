@@ -107,10 +107,13 @@ slower and leaves little space for the list on small screens. In `ChatEditor`,
 pin search above the list only when the unfiltered, deduplicated catalog has
 more than eight rows, including unavailable models. Clear the query if a reload
 shrinks the list to eight or fewer. In the desktop popover, pin the host
-header at the very top immediately above the search field (or directly above
-the list when search is hidden). In the bottom sheet, keep the host header
-inside the scrolling list so even a tall header leaves the search field and
-effort control reachable. An omitted or declined header leaves no empty region.
+header above the search and sort controls. Reserve room for a section title
+and a model row. If the header exceeds the remaining space, let its content
+scroll independently. If even the minimum layout cannot fit, the popover
+itself scrolls to keep all controls reachable. In the bottom sheet, keep the
+host header inside the scrolling list so even a tall header leaves the search
+field and effort control reachable. An omitted or declined header leaves no
+empty region.
 
 On each open, use `useModelRefresh` to invoke the host's `onRefreshModels`
 before the existing workspace reload when supported. Coalesce pending requests.
@@ -259,6 +262,8 @@ example using an owner, signals, `render`, and disposal.
   unchanged disabled-state enforcement.
 - Header placement with and without reasoning controls, following the selected
   model of its own composer without following hover.
+- In a short desktop window with a tall header, filter to a single model,
+  select the visible result, and confirm the selection after reopening.
 - Stable mounts, context updates, immutable map replacement, filtering,
   reopening, scope changes, cleanup failures, and StrictMode pairing.
 - A host overlay with a link or button that neither selects a model nor
