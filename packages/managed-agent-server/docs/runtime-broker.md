@@ -313,6 +313,25 @@ includes the `EXTERNAL_STORAGE` receipt namespace; existing development catalogs
 be recreated under the existing fresh-schema policy. This registration endpoint
 itself does not mutate existing aliases or perform mount/execution I/O.
 
+### Release of an idle external Workspace
+
+`POST /internal/managed-workspaces/v1/workspace:release-external` takes back the
+Worker of a shared external Workspace that no Session uses, for example to free a
+slot of a [shared Worker](../../../docs/design/2026-12-31-managed-external-shared-worker.md).
+It needs the operator credential and `X-Qwen-Tenant-Id`. The body is
+`{"workspaceId","provisionRequestId","requestId"?}`, with the `provisionRequestId`
+that the provider received for this generation.
+
+| Answer                          | Meaning                                                                               |
+| ------------------------------- | ------------------------------------------------------------------------------------- |
+| `200 {"released":true}`         | The Worker proved its drain. Also for a repeated request. The slot can be deleted     |
+| `409 workspace_busy`            | A Session has a Turn, call, background run, message or staged output. Nothing changed |
+| `404 runtime_binding_not_found` | The tenant has no shared external binding with these IDs                              |
+| `503`, retryable                | Not finished. Repeat the request; the next request of a Session finishes it too       |
+
+The next Turn of a Session starts the next generation. The changes of earlier Turns
+can no longer be undone then, so do not release after a short idle time.
+
 ## Trusted local recovery
 
 Durable local provisioning and trusted reboot recovery are separate opt-ins;

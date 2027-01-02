@@ -819,6 +819,21 @@
   overflow-wrap: normal;
 }
 
+/* Same-name Managed destinations are distinguished by the trailing ID. */
+.slashItem[data-managed-target] .slashCommand {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.slashItem:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.slashItem:disabled.slashItemActive {
+  background: transparent;
+}
+
 .slashItem:hover,
 .slashItemActive {
   background: var(--accent);

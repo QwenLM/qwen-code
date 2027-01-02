@@ -541,7 +541,10 @@ export function registerHostedEventPushRoute(
       return error(res, 400, 'invalid_hosted_event_delivery');
     if (body['eventEpoch'] !== epoch)
       return error(res, 409, 'hosted_event_epoch_mismatch');
-    if ((afterSequence as number) > session.managed.authority.committedSequence)
+    const maxCursor =
+      session.managed.authority.observedSequenceHighWater ??
+      session.managed.authority.committedSequence;
+    if ((afterSequence as number) > maxCursor)
       return error(res, 400, 'invalid_event_cursor');
     if (!session.stores)
       return error(res, 409, 'hosted_event_ingest_unavailable');

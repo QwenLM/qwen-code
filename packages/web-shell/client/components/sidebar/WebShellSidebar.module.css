@@ -4863,6 +4863,7 @@ button.livePendingSession:hover {
 
 .sessionRow:not(.sessionRowTwoLine):has(> .compactPrMarkers)
   .sessionStatusSlot {
+  /* First-line center: 2px row padding + 30px .sessionMetaSlot min-height / 2. */
   top: 17px;
 }
 

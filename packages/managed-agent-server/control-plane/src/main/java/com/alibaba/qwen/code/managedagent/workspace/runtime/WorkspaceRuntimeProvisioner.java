@@ -211,6 +211,11 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public CompletionStage<Boolean> isRunning(RuntimeBindingRecord binding) {
+        return delegate.isRunning(binding);
+    }
+
+    @Override
     public CompletionStage<Void> recoverResources(RuntimeBindingRecord binding) {
         if (!binding.getRequest().isManagedContext()) {
             return delegate.recoverResources(binding);

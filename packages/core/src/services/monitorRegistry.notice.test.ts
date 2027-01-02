@@ -47,6 +47,19 @@ describe('MonitorRegistry for tasks that are not shell monitors', () => {
     vi.useRealTimers();
   });
 
+  it('tells a status subscriber whether a notice of the cancellation follows', () => {
+    const notices: boolean[] = [];
+    registry.setStatusChangeCallback((entry) => {
+      if (entry?.status === 'cancelled') notices.push(!entry.notified);
+    });
+    for (const notify of [true, false]) {
+      registry.register(subscriptionTask());
+      registry.cancel('sub-1', { notify });
+    }
+    expect(notices).toEqual([true, false]);
+    expect(notified).toHaveBeenCalledOnce();
+  });
+
   it('runs no idle timer when idleTimeoutMs is 0', () => {
     const task = registry.register(subscriptionTask());
 

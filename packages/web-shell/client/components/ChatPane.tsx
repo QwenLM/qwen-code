@@ -238,6 +238,7 @@ import {
 } from './artifacts/turnOutputSelectors';
 import { nonEmptyCwd } from '../utils/autofixPrWatches';
 import { PaneHeaderActions } from './PaneHeaderActions';
+import { ChatModelLabel } from './ChatModelLabel';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
 import { useTouchSidebarActions } from './sidebar/use-touch-sidebar-actions';
 import { openableSessionPrs } from './SessionPrBadge';
@@ -1174,7 +1175,7 @@ export function ChatPane({
       return connection.localPrompt.startedAt;
     }
     if (connection.backgroundTurn) return connection.backgroundTurn.startedAt;
-    if (!isResponding) return undefined;
+    if (!isResponding && !sessionHasActivePrompt) return undefined;
     for (let i = messages.length - 1; i >= 0; i--) {
       const message = messages[i];
       if (message?.role === 'user' && !message.agentMessage?.sentTo) {
@@ -1185,6 +1186,7 @@ export function ChatPane({
   }, [
     messages,
     isResponding,
+    sessionHasActivePrompt,
     connection.backgroundTurn,
     connection.localPrompt,
     connection.sessionId,
@@ -2903,49 +2905,57 @@ export function ChatPane({
               <span className={styles.workspaceTagText}>{workspaceLabel}</span>
             </span>
           )}
-          {showSessionDetails && sessionSummary && !hidden ? (
-            <SessionDetailsTooltip
-              session={{
-                ...sessionSummary,
-                ...(connection.sessionContext?.kind !== 'standalone'
-                  ? {
-                      workspaceCwd:
-                        nonEmptyCwd(sessionSummary.workspaceCwd) ??
-                        nonEmptyCwd(paneWorkspaceCwd),
-                    }
-                  : {}),
-                hasActivePrompt: sessionHasActivePrompt,
-              }}
-              label={headerLabel}
-              time={sessionStamp ? formatDateTime(sessionStamp) : ''}
-              completedUnread={false}
-              workspaceLabel={workspaceLabel}
-              readOnly={connection.sessionContext?.kind === 'standalone'}
-              onRefreshPr={headerPrBindings.onRefreshPr}
-              prActions={headerPrBindings.prActions}
-              openOnClick={isTouchActions}
-              side="bottom"
-            >
-              {isTouchActions ? (
-                <button
-                  type="button"
-                  className={`${styles.title} ${styles.titleButton}`}
-                  aria-label={t('sessionsOverview.details', {
-                    name: headerLabel,
-                  })}
-                  data-web-shell-pane-title-trigger=""
-                >
-                  <span className={styles.titleText}>{headerLabel}</span>
-                </button>
-              ) : (
-                <span className={styles.title}>{headerLabel}</span>
-              )}
-            </SessionDetailsTooltip>
-          ) : (
-            <span className={styles.title} title={headerLabel}>
-              {headerLabel}
-            </span>
-          )}
+          <div className={styles.titleGroup}>
+            {showSessionDetails && sessionSummary && !hidden ? (
+              <SessionDetailsTooltip
+                session={{
+                  ...sessionSummary,
+                  ...(connection.sessionContext?.kind !== 'standalone'
+                    ? {
+                        workspaceCwd:
+                          nonEmptyCwd(sessionSummary.workspaceCwd) ??
+                          nonEmptyCwd(paneWorkspaceCwd),
+                      }
+                    : {}),
+                  hasActivePrompt: sessionHasActivePrompt,
+                }}
+                label={headerLabel}
+                time={sessionStamp ? formatDateTime(sessionStamp) : ''}
+                completedUnread={false}
+                workspaceLabel={workspaceLabel}
+                readOnly={connection.sessionContext?.kind === 'standalone'}
+                onRefreshPr={headerPrBindings.onRefreshPr}
+                prActions={headerPrBindings.prActions}
+                openOnClick={isTouchActions}
+                side="bottom"
+              >
+                {isTouchActions ? (
+                  <button
+                    type="button"
+                    className={`${styles.title} ${styles.titleButton}`}
+                    aria-label={t('sessionsOverview.details', {
+                      name: headerLabel,
+                    })}
+                    data-web-shell-pane-title-trigger=""
+                  >
+                    <span className={styles.titleText}>{headerLabel}</span>
+                  </button>
+                ) : (
+                  <span className={styles.title}>{headerLabel}</span>
+                )}
+              </SessionDetailsTooltip>
+            ) : (
+              <span className={styles.title} title={headerLabel}>
+                {headerLabel}
+              </span>
+            )}
+            {connection.sessionId && (
+              <ChatModelLabel
+                modelId={connection.currentModel}
+                models={connection.models}
+              />
+            )}
+          </div>
           <PaneHeaderActions
             meta={headerMeta}
             status={paneStatus}
@@ -3232,6 +3242,7 @@ export function ChatPane({
                                       .catch(() => undefined);
                                   }
                             }
+                            cancelHint={!readOnly}
                             onCancel={
                               readOnly
                                 ? undefined

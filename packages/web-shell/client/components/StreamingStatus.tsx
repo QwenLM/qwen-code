@@ -45,6 +45,7 @@ interface StreamingStatusProps {
    * so the status line reflects what the next Esc will do.
    */
   cancelArmed?: boolean;
+  cancelHint?: boolean;
   /** Optional compression state folded into this single status line. */
   compression?: ComposerCompressionStripProps;
 }
@@ -95,6 +96,7 @@ export function StreamingStatus({
   showResponseTokensPerSecond = false,
   onCancel,
   cancelArmed = false,
+  cancelHint = true,
   compression,
 }: StreamingStatusProps) {
   const streamingState = useStreamingState();
@@ -111,7 +113,9 @@ export function StreamingStatus({
   const { t } = useI18n();
   const estimateDescriptionId = useId();
   const backgroundDescriptionId = useId();
-  const [elapsed, setElapsed] = useState(0);
+  const [elapsed, setElapsed] = useState(() =>
+    startedAt === undefined ? 0 : elapsedSeconds(startedAt),
+  );
   const startTime = useRef(Date.now());
   const [dotFrame, setDotFrame] = useState(0);
   const [, setRetryTick] = useState(0);
@@ -362,7 +366,16 @@ export function StreamingStatus({
                 </span>
               ) : (
                 <>
-                  {timeStr}
+                  {backgroundStatus ? (
+                    timeStr
+                  ) : (
+                    <>
+                      <span className={styles.elapsed}>{timeStr}</span>
+                      <span className={styles.compactLabel}>
+                        {t('turn.processing')}
+                      </span>
+                    </>
+                  )}
                   {tokenStr}
                   {tokenRateStr}
                 </>
@@ -390,25 +403,29 @@ export function StreamingStatus({
                   </button>
                 </>
               )}
-              {' · '}
-              <button
-                type="button"
-                className={styles.cancelHint}
-                data-web-shell-streaming-cancel
-                onTouchStart={() => {
-                  pressWasTouchRef.current = true;
-                }}
-                onPointerDown={(event) => {
-                  pressWasTouchRef.current = event.pointerType !== 'mouse';
-                }}
-                onMouseDown={(event) => {
-                  if (pressWasTouchRef.current) event.preventDefault();
-                }}
-                onClick={handleCancelClick}
-                disabled={!onCancel}
-              >
-                {cancelLabel}
-              </button>
+              {cancelHint && (
+                <>
+                  {' · '}
+                  <button
+                    type="button"
+                    className={styles.cancelHint}
+                    data-web-shell-streaming-cancel
+                    onTouchStart={() => {
+                      pressWasTouchRef.current = true;
+                    }}
+                    onPointerDown={(event) => {
+                      pressWasTouchRef.current = event.pointerType !== 'mouse';
+                    }}
+                    onMouseDown={(event) => {
+                      if (pressWasTouchRef.current) event.preventDefault();
+                    }}
+                    onClick={handleCancelClick}
+                    disabled={!onCancel}
+                  >
+                    {cancelLabel}
+                  </button>
+                </>
+              )}
             </span>
           </>
         )}

@@ -352,6 +352,7 @@ type MockConnection = {
       sessionId: string;
     };
     errorCode?: 'working_directory_missing';
+    optionsError?: string;
   };
 };
 
@@ -1435,6 +1436,7 @@ const {
         sourcesVersion: 0,
         extensionsVersion: 0,
         skillsVersion: 0,
+        subSessionTaskVersions: undefined as Record<string, number> | undefined,
         lastSkillMutation: undefined as DaemonSkillToggleMutation | undefined,
         skillMutationsByCwd: undefined as
           | Record<string, DaemonSkillToggleMutation[]>
@@ -4875,6 +4877,7 @@ beforeEach(() => {
     sourcesVersion: 0,
     extensionsVersion: 0,
     skillsVersion: 0,
+    subSessionTaskVersions: undefined,
     lastSkillMutation: undefined,
     skillMutationsByCwd: undefined,
   };

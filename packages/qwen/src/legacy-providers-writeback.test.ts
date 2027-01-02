@@ -14,8 +14,14 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CustomProviderManager, Storage } from '@qwen-code/core';
+import {
+  ChatCompletionsTransport,
+  CustomProviderManager,
+  ModelTransportManager,
+  Storage,
+} from '@qwen-code/core';
 import type { SettingsService } from '@qwen-code/resource';
+import { withEnvOpenAIProviders } from './framework-factory.js';
 import { customEnvKey } from './legacy-providers-writeback.js';
 import { stripJsonc } from './legacy-settings-migration.js';
 import {
@@ -854,6 +860,33 @@ describe('write-back of providers', () => {
     for (const { settings } of [session, session.start()]) {
       expect(settings.merged.model?.name).toBe(kernelName);
     }
+  });
+
+  it('omits env-only openai provider from provider management while providing it to model resolution', async () => {
+    const env = {
+      OPENAI_API_KEY: 'sk-env',
+      OPENAI_BASE_URL: URL_B,
+      OPENAI_MODEL: 'env-model',
+    };
+    const session = open(
+      { general: { language: 'en' } },
+      { envAuth: true, env },
+    );
+    expect(await session.manager.list()).toEqual([]);
+    expect(session.manager.getModelEdit('openai/env-model')).toBeUndefined();
+    expect(session.settings.user.settings.providers).toBeUndefined();
+    expect(session.settings.merged.model?.name).toBe('openai/env-model');
+
+    const providers = withEnvOpenAIProviders(
+      [],
+      session.service,
+      new ModelTransportManager([new ChatCompletionsTransport()]),
+    );
+    expect(providers.map((provider) => provider.providerId)).toEqual([
+      'openai',
+    ]);
+    const models = await providers[0]!.listModels();
+    expect(models.map((model) => model.key)).toEqual(['openai/env-model']);
   });
 
   it('does not store the provider of the environment', () => {

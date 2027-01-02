@@ -1032,6 +1032,11 @@ it('protects admins and owners, saving only explicit changes and using returned 
   );
   expect(screen.getByText('Owner')).toBeTruthy();
   expect(screen.getByText('admin')).toBeTruthy();
+  expect(
+    screen.queryByRole('button', { name: 'Create empty session' }),
+  ).toBeNull();
+  expect(document.querySelectorAll('ul[role="list"]')).toHaveLength(2);
+  expect(screen.getAllByRole('listitem')).toHaveLength(5);
   expect(screen.getAllByRole('combobox')).toHaveLength(1);
   expect(screen.queryByRole('option', { name: 'Owner' })).toBeNull();
   for (const role of ['OPERATOR', 'NONE', 'READER']) {
@@ -1054,6 +1059,95 @@ it('protects admins and owners, saving only explicit changes and using returned 
       role,
     );
   }
+  const calls = request.mock.calls.length;
+  fireEvent.click(screen.getByRole('button', { name: 'Save: bob' }));
+  expect(request).toHaveBeenCalledTimes(calls);
+});
+
+it('keeps focus on save after a role update', async () => {
+  await manage();
+  fireEvent.change(screen.getByLabelText('Access: bob'), {
+    target: { value: 'OPERATOR' },
+  });
+  reply({ members: [owner, { ...reader, role: 'OPERATOR' }] });
+  const save = screen.getByRole('button', { name: 'Save: bob' });
+  save.focus();
+  fireEvent.click(save);
+  await screen.findByText('Access saved.');
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Save: bob' }),
+    ),
+  );
+});
+
+it('leaves focus in another field when a delayed save completes', async () => {
+  await manage();
+  render(<input aria-label="New member" />);
+  const input = screen.getByRole('textbox', { name: 'New member' });
+  fireEvent.change(screen.getByLabelText('Access: bob'), {
+    target: { value: 'OPERATOR' },
+  });
+  const pending = deferred<Response>();
+  request.mockReturnValueOnce(pending.promise);
+  const save = screen.getByRole('button', { name: 'Save: bob' });
+  save.focus();
+  fireEvent.click(save);
+  input.focus();
+  await act(async () =>
+    pending.resolve(
+      Response.json({ members: [{ ...reader, role: 'OPERATOR' }] }),
+    ),
+  );
+  await screen.findByText('Access saved.');
+  expect(document.activeElement).toBe(input);
+});
+
+it('scopes member details to the selected workspace', async () => {
+  reply({ data: [first, second], hasMore: false });
+  render(panel());
+  reply({ users });
+  reply({ members: [owner, reader] });
+  fireEvent.click(
+    await screen.findByRole('button', { name: /Manage access: Alpha/ }),
+  );
+  await screen.findByLabelText('Access: bob');
+  fireEvent.change(screen.getByLabelText('Access: bob'), {
+    target: { value: 'OPERATOR' },
+  });
+  reply({ users });
+  reply({ members: [owner] });
+  fireEvent.click(screen.getByRole('button', { name: /Manage access: Beta/ }));
+  await screen.findByRole('heading', { name: /Manage access: Beta/ });
+  await waitFor(() =>
+    expect(screen.getByLabelText<HTMLSelectElement>('Access: bob').value).toBe(
+      'NONE',
+    ),
+  );
+});
+
+it('mints create keys without crypto.randomUUID', async () => {
+  const cryptoBefore = globalThis.crypto;
+  vi.stubGlobal(
+    'crypto',
+    cryptoBefore?.getRandomValues
+      ? { getRandomValues: cryptoBefore.getRandomValues.bind(cryptoBefore) }
+      : undefined,
+  );
+  reply({ data: [first] });
+  render(panel(false));
+  reply({ sessionId: 'created' });
+  reply({ data: [] });
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Create empty session' }),
+  );
+  await screen.findByText('Empty session created: created');
+  const create = request.mock.calls.find(
+    ([path]) => path === '/team/workspaces/sessions/create',
+  );
+  const body = JSON.parse(String(create?.[1]?.body));
+  expect(body.idempotencyKey).toEqual(expect.any(String));
+  expect(body.idempotencyKey.length).toBeGreaterThan(0);
 });
 
 it('focuses the selected heading and retains confirmed access after a failed save', async () => {
@@ -1133,10 +1227,14 @@ it('only offers revocation for a disabled member with access', async () => {
   reply({ users: [{ ...users[2], enabled: false }] });
   reply({ members: [reader] });
   render(panel());
-  fireEvent.click(await screen.findByRole('button', { name: /Manage access/ }));
+  const manageAccess = await screen.findByRole('button', {
+    name: /Manage access/,
+  });
+  fireEvent.click(manageAccess);
   const revoke = await screen.findByRole('button', { name: 'Revoke: bob' });
   expect(screen.queryByRole('combobox')).toBeNull();
   reply({ members: [] });
+  revoke.focus();
   fireEvent.click(revoke);
   await screen.findByText('Access saved.');
   expect(request).toHaveBeenLastCalledWith(
@@ -1150,6 +1248,7 @@ it('only offers revocation for a disabled member with access', async () => {
     }),
   );
   expect(screen.queryByRole('button', { name: 'Revoke: bob' })).toBeNull();
+  expect(document.activeElement).toBe(manageAccess);
   expect(screen.queryByRole('combobox')).toBeNull();
 });
 

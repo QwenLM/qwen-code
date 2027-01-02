@@ -267,4 +267,57 @@ describe('qwen serve 0.28 tool names preflight', () => {
     expect(r.stderr).not.toContain('ACP preheat failed');
     expect(r.stdout).not.toContain('listening on');
   });
+
+  it('emits non-fatal migration notices for 0.28 agent tool names and bare Edit deny rules while starting cleanly (#23751)', async () => {
+    const sandbox = await newSandbox();
+    await sandbox.writeUserSettings({
+      ...fakeProviderSettings('http://127.0.0.1:9/v1'),
+      permissions: { deny: ['Edit'] },
+    });
+    const agentsDir = path.join(sandbox.home, '.qwen', 'agents');
+    await fs.mkdir(agentsDir, { recursive: true });
+    await fs.writeFile(
+      path.join(agentsDir, 'reviewer.md'),
+      '---\nname: reviewer\ntools: [Read, run_shell_command]\n---\nReview the code.\n',
+    );
+
+    const output = await startServeAndVerifySession(
+      sandbox,
+      '44444444-4444-4444-8444-444444444444',
+    );
+    expect(output).toContain('reviewer.md');
+    expect(output).toContain('use `Bash` instead');
+    expect(output).toContain('bare `Edit`');
+    expect(output).not.toContain('ACP preheat failed');
+  });
+
+  it('emits non-fatal notices for unmigrated .toml custom commands and skips migrated siblings (#23243)', async () => {
+    const sandbox = await newSandbox();
+    await sandbox.writeUserSettings(
+      fakeProviderSettings('http://127.0.0.1:9/v1'),
+    );
+    const commandsDir = path.join(sandbox.home, '.qwen', 'commands');
+    await fs.mkdir(commandsDir, { recursive: true });
+    await fs.writeFile(
+      path.join(commandsDir, 'legacy-cmd.toml'),
+      'prompt = "Review the diff"\n',
+    );
+    await fs.writeFile(
+      path.join(commandsDir, 'migrated-cmd.toml'),
+      'prompt = "Old version"\n',
+    );
+    await fs.writeFile(
+      path.join(commandsDir, 'migrated-cmd.md'),
+      'Review the diff.\n',
+    );
+
+    const output = await startServeAndVerifySession(
+      sandbox,
+      '55555555-5555-4555-8555-555555555555',
+    );
+    expect(output).toContain('legacy-cmd.toml');
+    expect(output).toContain('Markdown `.md` command file');
+    expect(output).not.toContain('migrated-cmd.toml');
+    expect(output).not.toContain('ACP preheat failed');
+  });
 });

@@ -23,6 +23,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import {
   createNonInteractivePromptId,
   main,
@@ -2421,23 +2422,48 @@ describe('llm.tsx main function', () => {
       'rejected',
       true,
       true,
+      '',
       [
         'Project hooks in .qwen/settings.json were not loaded: they, or an',
-        'Project MCP servers were not started: db, web.',
+        'Project MCP servers were not started: db, web. They, or earlier versions of them, were rejected',
       ],
+    ],
+    [
+      'not approved in a container sandbox',
+      true,
+      true,
+      'qwen-sandbox',
+      [
+        'Project hooks in .qwen/settings.json need approval',
+        'Project MCP servers were not started: db, web. They are not approved',
+      ],
+    ],
+    [
+      'container stderr attached to a TTY',
+      true,
+      true,
+      'qwen-sandbox-tty',
+      ['Project hooks in .qwen/settings.json need approval'],
     ],
     [
       'in an untrusted folder',
       false,
       false,
+      '',
       [
         'Project hooks in .qwen/settings.json were not loaded: the folder is not trusted.',
       ],
     ],
-    ['allowed', false, true, []],
+    ['allowed', false, true, '', []],
   ])(
     'names on stderr the project hooks and MCP servers that were withheld (%s)',
-    async (_label, rejected, trusted, expected) => {
+    async (_label, withheld, trusted, sandbox, expected) => {
+      vi.stubEnv('SANDBOX', sandbox);
+      vi.spyOn(process, 'stderr', 'get').mockReturnValue(
+        Object.assign(new PassThrough(), {
+          isTTY: !sandbox || sandbox === 'qwen-sandbox-tty',
+        }) as unknown as typeof process.stderr,
+      );
       const hooks = {
         SessionStart: [{ hooks: [{ type: 'command', command: './x.sh' }] }],
       };
@@ -2489,10 +2515,10 @@ describe('llm.tsx main function', () => {
         .mockResolvedValue(0);
       const configStub = {
         isInteractive: () => false,
-        isProjectHooksPendingApproval: () => rejected,
-        isProjectHooksRejected: () => rejected,
+        isProjectHooksPendingApproval: () => withheld,
+        isProjectHooksRejected: () => withheld && !sandbox,
         isTrustedFolder: () => trusted,
-        getMcpGating: () => ({ pending: rejected ? ['db', 'web'] : [] }),
+        getMcpGating: () => ({ pending: withheld ? ['db', 'web'] : [] }),
         getQuestion: () => 'hello',
         getSandbox: () => false,
         getApprovalMode: () => ApprovalMode.DEFAULT,

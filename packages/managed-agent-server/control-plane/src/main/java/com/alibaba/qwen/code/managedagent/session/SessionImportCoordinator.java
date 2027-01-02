@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationStorageException;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.AgentDefinitionCompiler;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
@@ -179,14 +180,23 @@ public class SessionImportCoordinator implements SessionImportWorkSource {
         if (items == null || items.isEmpty()) {
             return;
         }
+        boolean releasedAny = false;
         for (HarnessWorkPoll.RequestItem item : items) {
             ParsedDispatch parsed = parseDispatchRequestId(item.requestId());
             if (parsed == null) {
                 continue;
             }
-            releaseClaimQuietly(item.tenantId(), parsed.importId(), parsed.claimGeneration(),
-                    "import_dispatch_undelivered",
-                    "Harness poll closed before receiving Session import dispatch.", true);
+            try {
+                if (store.releaseUndelivered(item.tenantId(), parsed.importId(), parsed.claimGeneration())) {
+                    releasedAny = true;
+                }
+            } catch (RuntimeException error) {
+                LOG.warn("Could not release undelivered Session import claim tenant={} importId={} gen={} failure={}",
+                        item.tenantId(), parsed.importId(), parsed.claimGeneration(), error.getMessage());
+            }
+        }
+        if (releasedAny) {
+            wakePollers();
         }
     }
 
@@ -248,6 +258,13 @@ public class SessionImportCoordinator implements SessionImportWorkSource {
             long length = end - start + 1L;
             InputStream stream = objects.openRange(stagingKey, start, length, guard);
             return new SourceStream(stream, start, end, totalBytes, true);
+        } catch (ToolPublicationStorageException error) {
+            if (error.getReason() == ToolPublicationStorageException.Reason.NOT_FOUND) {
+                throw new ManagedAgentException(409, "import_source_missing",
+                        "Session import staging object was not found.", error);
+            }
+            throw new ManagedAgentException(503, "import_storage_unavailable",
+                    "Object storage could not stream the Session import source.", error);
         } catch (NoSuchElementException error) {
             throw new ManagedAgentException(409, "import_source_missing",
                     "Session import staging object was not found.", error);

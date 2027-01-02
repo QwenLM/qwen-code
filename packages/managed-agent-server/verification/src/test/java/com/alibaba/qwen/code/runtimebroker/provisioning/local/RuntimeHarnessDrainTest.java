@@ -112,6 +112,27 @@ public class RuntimeHarnessDrainTest {
     }
 
     @Test
+    void teamIdleReleaseUsesTheAdministratorForPreviewAndCommit() throws Exception {
+        var jdbc = activeWorkspaceSession();
+        var team = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32]),
+                null, () -> UUID.randomUUID().toString(), "team-admin");
+        var first = ready(team);
+        var id = first.getBindingId();
+        long generation = first.getGeneration();
+        provisioner.registered = true;
+        provisioner.stop = CompletableFuture.completedFuture(receipt(first));
+        try (var service = restoredService(team, Duration.ofSeconds(30))) {
+            jdbc.update("UPDATE ma_session SET owner_only=1, owner_actor_key='member'");
+            assertFalse(service.isIdleBinding("tenant", id, generation));
+            assertFalse(service.releaseIdleBinding("tenant", id, generation).toCompletableFuture().get());
+            jdbc.update("UPDATE ma_session SET owner_actor_key='team-admin'");
+            assertTrue(service.isIdleBinding("tenant", id, generation));
+            assertTrue(service.releaseIdleBinding("tenant", id, generation).toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertEquals(RuntimeBindingRecord.State.RELEASED, team.findById(id).getState());
+        }
+    }
+
+    @Test
     void idleReleaseFencesAdmissionWithoutClosingTheWorkspaceOrHarness() throws Exception {
         var jdbc = activeWorkspaceSession();
         var first = ready();

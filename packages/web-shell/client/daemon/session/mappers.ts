@@ -52,6 +52,27 @@ function parseReasoningSelection(
   return REASONING_SELECTIONS.find((selection) => selection === value);
 }
 
+export function extractStandaloneOptionsError(
+  status:
+    | Pick<DaemonWorkspaceProvidersStatus, 'errors' | 'providers'>
+    | undefined,
+): string | undefined {
+  if (!status) return undefined;
+  const topError = status.errors
+    ?.find((cell) => typeof cell.error === 'string' && cell.error.trim())
+    ?.error?.trim();
+  if (topError) return topError;
+  const providerError = status.providers
+    .find(
+      (provider) =>
+        provider.status === 'error' &&
+        typeof provider.error === 'string' &&
+        provider.error.trim(),
+    )
+    ?.error?.trim();
+  return providerError || undefined;
+}
+
 export function mapProviderStatus(
   status:
     | Pick<
