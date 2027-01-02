@@ -661,12 +661,15 @@ export class HostedContextCompression {
         ) {
           // Keep Core's growth guard intact, but settle a valid summary that
           // would grow the history as a manual no-op instead of a retryable
-          // generic failure.
+          // generic failure. A summary judged not smaller on the provider's
+          // own numbers is the same no-op: the counts are then not on one
+          // scale, so that verdict is read from the flag, not from them.
           const noop =
             result.info.compressionStatus === CompressionStatus.NOOP ||
             (result.info.compressionStatus ===
               CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT &&
-              result.info.newTokenCount > result.info.originalTokenCount);
+              (result.info.newTokenCount > result.info.originalTokenCount ||
+                result.info.summaryExceedsSummarizedHistory === true));
           await this.commit({
             ...current,
             phase: 'settled',

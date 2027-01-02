@@ -292,6 +292,45 @@ describe('Hosted context compression inflated summary handling', () => {
     },
   );
 
+  it("settles as completed noop when the summary is not smaller than the history it replaced on the provider's numbers", async () => {
+    // The provider counts this history far above its local estimate, so the
+    // two counts are not on one scale and the summary is judged by the
+    // provider's numbers alone: 2,500 output tokens for 2,000 summarized.
+    // The dense turn is old enough to be summarized away, and the short one
+    // after it is kept, so the rebuilt history is far smaller than this one.
+    await writeTurn([{ text: 'dense prior answer '.repeat(100) }]);
+    await writeTurn([{ text: 'short follow-up' }]);
+    await enableManagedSessionDiagnostics(session);
+    mockRealCompression(
+      '<state_snapshot><primary_request_and_intent>Echo marker ALPHA-42.</primary_request_and_intent></state_snapshot>',
+      {
+        promptTokenCount: 3_000,
+        candidatesTokenCount: 2_500,
+        totalTokenCount: 5_500,
+      },
+      true,
+    );
+    const request = {
+      operationId: randomUUID(),
+      expectedCompactionRevision: 0,
+    };
+    const beforeHistory = (await session.sink.projectModelHistory()).apiHistory;
+
+    await compression.admit(request);
+    await compression.wait();
+
+    expect(compression.status(request.operationId)).toEqual({
+      operationId: request.operationId,
+      status: 'completed',
+      outcome: 'noop',
+      compactionRevision: 0,
+    });
+    expect(onCompactionCommitted).not.toHaveBeenCalled();
+    expect((await session.sink.projectModelHistory()).apiHistory).toEqual(
+      beforeHistory,
+    );
+  });
+
   it('excludes unsent signatures from the resumed OpenAI prompt count', async () => {
     await writeTurn([
       {
