@@ -145,7 +145,7 @@ import {
   invokeSlashCommandHandler,
   SLASH_COMMAND_PATTERN,
 } from '../utils/slash-command-action';
-import { isManagedSend } from '../utils/sendCommand';
+import { isManagedSend, parseSendCommand } from '../utils/sendCommand';
 import * as slashQuotePolicy from '../utils/slash-quote-policy';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import {
@@ -1493,10 +1493,21 @@ export function ChatPane({
       }
       // Embedded panes share neither the main composer's caller session nor
       // its binding context; never forward a Managed target to the model.
-      if (sendArgs !== undefined && isManagedSend(sendArgs)) {
-        const message = t('managed.unavailable');
-        reportError(new Error(message), message);
-        return false;
+      if (sendArgs !== undefined) {
+        const managed = isManagedSend(sendArgs);
+        const parsed = parseSendCommand(sendArgs);
+        if (managed || !parsed.ok) {
+          const message =
+            managed || parsed.ok
+              ? t('managed.unavailable')
+              : parsed.error === 'missing-message'
+                ? t('send.missingMessage')
+                : parsed.error === 'missing-value'
+                  ? t('send.missingValue', { option: parsed.option ?? '' })
+                  : t('send.duplicateOption', { option: parsed.option ?? '' });
+          reportError(new Error(message), message);
+          return false;
+        }
       }
       const planOperation = planCommand
         ? parsePlanCommand(planCommand[1] ?? '', planMode)

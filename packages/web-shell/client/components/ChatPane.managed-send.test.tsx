@@ -233,6 +233,8 @@ describe('ChatPane /send managed:', () => {
     '/send --workspace local --workspace managed:docs secret',
     '/send --session-id= --workspace managed:docs secret',
     '/send --session-id\n--workspace managed:docs secret',
+    '/send --session-id\nfoo --workspace managed:docs run',
+    '/send --workspace\n"managed:docs" run',
   ])(
     'reserves malformed managed drafts even without a host callback: %s',
     async (draft) => {

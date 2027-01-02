@@ -151,7 +151,9 @@ export function shouldRefuseManagedDraft(
   const source = (draftText ?? text).trim();
   return (
     isManagedSendDraft(source) &&
-    (source !== text.trim() || hiddenCommands.has('send'))
+    (source !== text.trim() ||
+      text !== text.trimStart() ||
+      hiddenCommands.has('send'))
   );
 }
 
@@ -159,7 +161,7 @@ export function shouldRefuseManagedDraft(
 export function getSendWorkspace(args: string): string | undefined | null {
   const parsed = readSendOptions(args);
   const { values, error } = parsed;
-  if (values['--daemon'] || error?.option === '--daemon' || isManagedSend(args))
+  if (values['--daemon'] || error !== undefined || isManagedSend(args))
     return null;
   return values['--workspace'];
 }

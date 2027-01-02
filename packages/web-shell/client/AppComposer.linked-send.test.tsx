@@ -86,6 +86,40 @@ describe('App /send managed:', () => {
     expect(editorCommit).not.toHaveBeenCalled();
   });
 
+  it.each([
+    '/send --session-id\nfoo --workspace managed:docs run',
+    '/send --workspace\n"managed:docs" run',
+  ])(
+    'keeps newline-broken option drafts off the legacy model: %s',
+    async (draft) => {
+      mockConnection.capabilities.features = [];
+      const { container } = renderApp();
+      await flush();
+      testState.prompt = draft;
+      await clickSubmit(container);
+      await flush();
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(editorCommit).not.toHaveBeenCalled();
+      expect(testState.prompt).toBe(draft);
+    },
+  );
+
+  it('refuses an untrimmed Managed slash draft passed directly to onSubmit', async () => {
+    mockConnection.capabilities.features = [];
+    renderApp();
+    await flush();
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit(
+        '\n/send --workspace managed:docs untrimmed',
+        undefined,
+        undefined,
+        editorCommit,
+      );
+    });
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(editorCommit).not.toHaveBeenCalled();
+  });
+
   it('preserves legacy model routing for ordinary message text', async () => {
     mockConnection.capabilities.features = [];
     const { container } = renderApp();
