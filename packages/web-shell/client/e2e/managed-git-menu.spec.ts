@@ -191,3 +191,113 @@ test('@smoke Git keeps keyboard and pointer focus in a shadow host', async ({
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
 });
+
+test('@smoke discovery rows stay mounted through the card exit', async ({
+  page,
+}) => {
+  await page.route('**/workspaces/git/read', (route) =>
+    route.fulfill({
+      json: {
+        operation: 'status',
+        data: {
+          v: 2,
+          branch: 'main',
+          detached: false,
+          hasHead: true,
+          staged: 0,
+          unstaged: 0,
+          untracked: 0,
+          conflicted: 0,
+        },
+      },
+    }),
+  );
+  await page.route('**/workspaces/discovery/query', (route) =>
+    route.fulfill({
+      json: { discoveredSkills: 3, contextFiles: 2, rules: 1 },
+    }),
+  );
+  await page.goto('/e2e/fixtures/sidebar-parity-managed.html?git');
+  const header = page.locator('[data-managed-workspace="one"] button').first();
+  await header.focus();
+  const card = page.getByRole('dialog', { name: 'Project' });
+  await expect(card).toBeVisible();
+
+  const observed = page.evaluate(
+    () =>
+      new Promise<{ closedRows: number; leftAfterExit: number }>((resolve) => {
+        const card = document.querySelector<HTMLElement>('[role="dialog"]');
+        if (!card) return resolve({ closedRows: -1, leftAfterExit: -1 });
+        let closedRows = -1;
+        const rows = () =>
+          card.querySelectorAll('[data-web-shell-workspace-discovery]').length;
+        const connectedRows = () =>
+          document.querySelectorAll('[data-web-shell-workspace-discovery]')
+            .length;
+        const observer = new MutationObserver(() => {
+          if (closedRows < 0 && card.dataset.state === 'closed')
+            closedRows = rows();
+          if (!card.isConnected) {
+            observer.disconnect();
+            resolve({ closedRows, leftAfterExit: connectedRows() });
+          }
+        });
+        observer.observe(card, {
+          attributes: true,
+          childList: true,
+          subtree: true,
+        });
+        window.setTimeout(
+          () => resolve({ closedRows, leftAfterExit: connectedRows() }),
+          2000,
+        );
+      }),
+  );
+  await page.keyboard.press('Escape');
+  expect(await observed).toEqual({ closedRows: 3, leftAfterExit: 0 });
+});
+
+test('@smoke pointer dismissal after a reopened card leaves focus where clicked', async ({
+  page,
+}) => {
+  await page.route('**/workspaces/git/read', (route) =>
+    route.fulfill({
+      json: {
+        operation: 'status',
+        data: {
+          v: 2,
+          branch: 'main',
+          detached: false,
+          hasHead: true,
+          staged: 0,
+          unstaged: 0,
+          untracked: 0,
+          conflicted: 0,
+        },
+      },
+    }),
+  );
+  await page.route('**/workspaces/discovery/query', (route) =>
+    route.fulfill({
+      json: { discoveredSkills: 3, contextFiles: 2, rules: 1 },
+    }),
+  );
+  await page.goto('/e2e/fixtures/sidebar-parity-managed.html?git');
+  const header = page.locator('[data-managed-workspace="one"] button').first();
+  const card = page.getByRole('dialog', { name: 'Project' });
+  await header.focus();
+  await expect(card).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(card).toHaveCount(0);
+  await page.waitForTimeout(500);
+
+  await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+  await header.focus();
+  await expect(card).toBeVisible();
+  await page.mouse.click(640, 640);
+  await page.waitForTimeout(500);
+  await expect(card).toHaveCount(0);
+  expect(await header.evaluate((el) => document.activeElement === el)).toBe(
+    false,
+  );
+});

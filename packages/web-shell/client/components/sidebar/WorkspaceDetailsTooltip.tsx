@@ -509,8 +509,7 @@ export function WorkspaceDetailsTooltip({
         // the picker is open.
         onInteractOutside={(event) => {
           if (pickerOpenRef.current) event.preventDefault();
-          if (event.detail.originalEvent.type === 'focusin')
-            tabbedOutRef.current = true;
+          tabbedOutRef.current = event.detail.originalEvent.type === 'focusin';
         }}
         onPointerEnter={() => {
           cancelClose();
