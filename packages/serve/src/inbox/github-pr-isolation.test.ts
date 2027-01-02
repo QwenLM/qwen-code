@@ -731,65 +731,68 @@ it.skipIf(process.platform === 'win32')(
   },
 );
 
+async function oversizedBlobFixture(allowFilter: boolean) {
+  const root = await mkdtemp(join(tmpdir(), 'pr-fetch-blob-limit-'));
+  onTestFinished(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+  const git = (...args: string[]) =>
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'user.name=test',
+        '-c',
+        'user.email=test@example.invalid',
+        '-c',
+        'core.hooksPath=/dev/null',
+        ...args,
+      ],
+      { cwd: root, encoding: 'utf8' },
+    ).trim();
+  git('init', '--template=', '-q', '-b', 'main');
+  git('config', 'uploadpack.allowFilter', String(allowFilter));
+  await writeFile(join(root, 'small'), 'base');
+  git('add', 'small');
+  git('commit', '-q', '-m', 'base');
+  const baseRefOid = git('rev-parse', 'HEAD');
+  git('switch', '-qc', 'change');
+  await writeFile(join(root, 'large'), '');
+  await truncate(join(root, 'large'), 2 * 1024 * 1024);
+  git('add', 'large');
+  git('commit', '-q', '-m', 'large');
+  const headSha = git('rev-parse', 'HEAD');
+  const bigOid = git('rev-parse', `${headSha}:large`);
+  git('update-ref', 'refs/pull/42/head', headSha);
+  const bare = join(root, 'objects.git');
+  await mkdir(bare);
+  const fetch = () =>
+    fetchPrCommits(
+      bare,
+      `file://${root}`,
+      42,
+      headSha,
+      new AbortController().signal,
+      { baseRefName: 'main', baseRefOid },
+    );
+  return { root, bare, bigOid, git, fetch };
+}
+
 it.skipIf(process.platform === 'win32')(
   'rejects an oversized changed blob before transferring it',
   async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pr-fetch-blob-limit-'));
-    onTestFinished(async () => {
-      await rm(root, { recursive: true, force: true });
-    });
-    const git = (...args: string[]) =>
-      execFileSync(
-        'git',
-        [
-          '-c',
-          'user.name=test',
-          '-c',
-          'user.email=test@example.invalid',
-          '-c',
-          'core.hooksPath=/dev/null',
-          ...args,
-        ],
-        { cwd: root, encoding: 'utf8' },
-      ).trim();
-    git('init', '--template=', '-q', '-b', 'main');
-    git('config', 'uploadpack.allowFilter', 'true');
-    await writeFile(join(root, 'small'), 'base');
-    git('add', 'small');
-    git('commit', '-q', '-m', 'base');
-    const baseRefOid = git('rev-parse', 'HEAD');
-    git('switch', '-qc', 'change');
-    await writeFile(join(root, 'large'), '');
-    await truncate(join(root, 'large'), 2 * 1024 * 1024);
-    git('add', 'large');
-    git('commit', '-q', '-m', 'large');
-    const headSha = git('rev-parse', 'HEAD');
-    const bigOid = git('rev-parse', `${headSha}:large`);
-    git('update-ref', 'refs/pull/42/head', headSha);
-    const bare = join(root, 'objects.git');
-    await mkdir(bare);
-    await expect(
-      fetchPrCommits(
-        bare,
-        `file://${root}`,
-        42,
-        headSha,
-        new AbortController().signal,
-        { baseRefName: 'main', baseRefOid },
-      ),
-    ).rejects.toThrow('PR blob too large: exceeds fetch transfer limit');
-    const objects = execFileSync(
-      'git',
-      [
-        '-C',
-        bare,
-        'rev-list',
-        '--objects',
-        '--missing=print',
-        '--no-object-names',
-        'refs/heads/pr',
-      ],
-      { encoding: 'utf8' },
+    const { bare, bigOid, git, fetch } = await oversizedBlobFixture(true);
+    await expect(fetch()).rejects.toThrow(
+      'PR blob too large: exceeds fetch transfer limit',
+    );
+    const objects = git(
+      '-C',
+      bare,
+      'rev-list',
+      '--objects',
+      '--missing=print',
+      '--no-object-names',
+      'refs/heads/pr',
     );
     expect(objects).toContain(`?${bigOid}`);
   },
@@ -799,124 +802,49 @@ it.skipIf(process.platform === 'win32')(
 it.skipIf(process.platform === 'win32')(
   'refuses an origin that ignores blob filtering before downloading',
   async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pr-fetch-no-filter-'));
-    onTestFinished(async () => {
-      await rm(root, { recursive: true, force: true });
-    });
-    const git = (...args: string[]) =>
-      execFileSync(
-        'git',
-        [
-          '-c',
-          'user.name=test',
-          '-c',
-          'user.email=test@example.invalid',
-          '-c',
-          'core.hooksPath=/dev/null',
-          ...args,
-        ],
-        { cwd: root, encoding: 'utf8' },
-      ).trim();
-    git('init', '--template=', '-q', '-b', 'main');
-    git('config', 'uploadpack.allowFilter', 'false');
-    await writeFile(join(root, 'small'), 'base');
-    git('add', 'small');
-    git('commit', '-q', '-m', 'base');
-    const baseRefOid = git('rev-parse', 'HEAD');
-    git('switch', '-qc', 'change');
-    await writeFile(join(root, 'large'), '');
-    await truncate(join(root, 'large'), 2 * 1024 * 1024);
-    git('add', 'large');
-    git('commit', '-q', '-m', 'large');
-    const headSha = git('rev-parse', 'HEAD');
-    const bigOid = git('rev-parse', `${headSha}:large`);
-    git('update-ref', 'refs/pull/42/head', headSha);
-    const bare = join(root, 'objects.git');
-    await mkdir(bare);
-    await expect(
-      fetchPrCommits(
-        bare,
-        `file://${root}`,
-        42,
-        headSha,
-        new AbortController().signal,
-        { baseRefName: 'main', baseRefOid },
-      ),
-    ).rejects.toThrow('PR origin does not support blob filtering');
-    const objects = execFileSync(
-      'git',
-      ['-C', bare, 'rev-list', '--objects', '--no-object-names', '--all'],
-      { encoding: 'utf8' },
+    const { bare, git, fetch } = await oversizedBlobFixture(false);
+    await expect(fetch()).rejects.toThrow(
+      'PR origin does not support blob filtering',
     );
-    expect(objects).not.toContain(bigOid);
-    expect(objects.trim()).toBe('');
+    // A fetch can leave unreachable objects even when no refs were updated.
+    expect(
+      git('-C', bare, 'cat-file', '--batch-all-objects', '--batch-check'),
+    ).toBe('');
   },
   10000,
 );
 
 it.skipIf(process.platform === 'win32')(
-  'rejects a present oversized blob even when the filter warning is hidden',
+  'refuses an unverified filter capability before downloading',
   async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pr-fetch-blob-backstop-'));
-    onTestFinished(async () => {
+    const { root, bare, git, fetch } = await oversizedBlobFixture(true);
+    const bin = await createGitShim(root, { hidePacketTrace: true });
+    onTestFinished(() => {
       vi.unstubAllEnvs();
-      await rm(root, { recursive: true, force: true });
     });
-    const bin = await createGitShim(root, { hideFilterWarning: true });
     vi.stubEnv('PATH', `${bin}:${process.env['PATH'] ?? ''}`);
-    const git = (...args: string[]) =>
-      execFileSync(
-        'git',
-        [
-          '-c',
-          'user.name=test',
-          '-c',
-          'user.email=test@example.invalid',
-          '-c',
-          'core.hooksPath=/dev/null',
-          ...args,
-        ],
-        { cwd: root, encoding: 'utf8' },
-      ).trim();
-    git('init', '--template=', '-q', '-b', 'main');
-    git('config', 'uploadpack.allowFilter', 'false');
-    await writeFile(join(root, 'small'), 'base');
-    git('add', 'small');
-    git('commit', '-q', '-m', 'base');
-    const baseRefOid = git('rev-parse', 'HEAD');
-    git('switch', '-qc', 'change');
-    await writeFile(join(root, 'large'), '');
-    await truncate(join(root, 'large'), 2 * 1024 * 1024);
-    git('add', 'large');
-    git('commit', '-q', '-m', 'large');
-    const headSha = git('rev-parse', 'HEAD');
-    const bigOid = git('rev-parse', `${headSha}:large`);
-    git('update-ref', 'refs/pull/42/head', headSha);
-    const bare = join(root, 'objects.git');
-    await mkdir(bare);
-    await expect(
-      fetchPrCommits(
-        bare,
-        `file://${root}`,
-        42,
-        headSha,
-        new AbortController().signal,
-        { baseRefName: 'main', baseRefOid },
-      ),
-    ).rejects.toThrow('PR blob too large: exceeds fetch transfer limit');
-    const objects = execFileSync(
-      'git',
-      [
-        '-C',
-        bare,
-        'rev-list',
-        '--objects',
-        '--no-object-names',
-        'refs/heads/pr',
-      ],
-      { encoding: 'utf8' },
+    await expect(fetch()).rejects.toThrow(
+      'Could not verify PR origin blob filtering',
     );
-    expect(objects).toContain(bigOid);
+    expect(
+      git('-C', bare, 'cat-file', '--batch-all-objects', '--batch-check'),
+    ).toBe('');
+  },
+  10000,
+);
+
+it.skipIf(process.platform === 'win32')(
+  'rejects an oversized changed blob already present in the object database',
+  async () => {
+    const { root, bare, bigOid, git, fetch } = await oversizedBlobFixture(true);
+    git('init', '--bare', '--template=', '-q', bare);
+    expect(git('-C', bare, 'hash-object', '-w', join(root, 'large'))).toBe(
+      bigOid,
+    );
+    await expect(fetch()).rejects.toThrow(
+      'PR blob too large: exceeds fetch transfer limit',
+    );
+    expect(git('-C', bare, 'rev-parse', 'refs/heads/pr:large')).toBe(bigOid);
   },
   10000,
 );
@@ -1194,8 +1122,7 @@ it.skipIf(process.platform === 'win32')(
       (line) =>
         line.includes('ARGS=') &&
         line.includes(' fetch ') &&
-        line.includes('refs/pull/42/head') &&
-        !line.includes('--dry-run'),
+        line.includes('refs/pull/42/head'),
     );
     expect(fetchCall).toBeDefined();
     expect(fetchCall).toContain('ASKPASS=/tmp/askpass-fixture');

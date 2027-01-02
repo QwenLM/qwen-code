@@ -33,7 +33,6 @@ const execute = promisify(execFile);
 const MAX_SNAPSHOT_BYTES = 512 * 1024 * 1024;
 const MAX_DIFF_BYTES = 4 * 1024 * 1024;
 const FETCH_BLOB_LIMIT_BYTES = 1024 * 1024;
-const FILTER_UNSUPPORTED = /filtering not recognized by server/i;
 const ZERO_OID = '0'.repeat(40);
 const EXCLUDED_PATH_PARTS = new Set([
   '.qwen',
@@ -607,20 +606,17 @@ export async function fetchPrCommits(
     GIT_TERMINAL_PROMPT: '0',
     GIT_NO_LAZY_FETCH: '1',
   };
+  const gitConfig = [
+    '-c',
+    'core.hooksPath=/dev/null',
+    '-c',
+    'http.followRedirects=false',
+    '-c',
+    'protocol.version=2',
+  ];
+  const gitOptions = { cwd: directory, env, signal, timeout: 120000 };
   const git = async (...args: string[]) =>
-    (
-      await execute(
-        'git',
-        [
-          '-c',
-          'core.hooksPath=/dev/null',
-          '-c',
-          'http.followRedirects=false',
-          ...args,
-        ],
-        { cwd: directory, env, signal, timeout: 120000 },
-      )
-    ).stdout.trim();
+    (await execute('git', [...gitConfig, ...args], gitOptions)).stdout.trim();
   let probe: { supported: boolean };
   try {
     probe = await probeNoLazyFetchSupport(env, signal);
@@ -644,43 +640,29 @@ export async function fetchPrCommits(
   } catch {
     await git('remote', 'set-url', 'origin', remote);
   }
-  const filterFlag = `--filter=blob:limit=${FETCH_BLOB_LIMIT_BYTES}`;
-  const refspecs = [
-    `refs/heads/${baseRefName}:refs/heads/base`,
-    `refs/pull/${prNumber}/head:refs/heads/pr`,
-  ];
-  // A dry-run negotiates the filter capability without transferring objects, so
-  // an origin that would silently fetch unfiltered is refused before any pack
-  // download; the per-blob size check below remains the hard backstop.
-  let dryRunStderr = '';
+  // fetch --dry-run can still download a pack. ls-remote only lists refs,
+  // and its protocol v2 packet trace includes the server's fetch capabilities.
+  let capabilities: string | undefined;
   try {
-    dryRunStderr = (
-      await execute(
-        'git',
-        [
-          '-c',
-          'core.hooksPath=/dev/null',
-          '-c',
-          'http.followRedirects=false',
-          'fetch',
-          '--dry-run',
-          '--no-tags',
-          '--no-recurse-submodules',
-          filterFlag,
-          '--depth=1',
-          '--',
-          'origin',
-          ...refspecs,
-        ],
-        { cwd: directory, env, signal, timeout: 120000 },
-      )
-    ).stderr;
-  } catch (error) {
+    const { stderr } = await execute(
+      'git',
+      [
+        ...gitConfig,
+        'ls-remote',
+        '--refs',
+        '--',
+        'origin',
+        `refs/heads/${baseRefName}`,
+      ],
+      { ...gitOptions, env: { ...env, GIT_TRACE_PACKET: '1' } },
+    );
+    capabilities = /packet:\s+\S+< fetch=(.*)/.exec(stderr)?.[1];
+  } catch {
     signal.throwIfAborted();
-    dryRunStderr = (error as { stderr?: string }).stderr ?? '';
-    if (!FILTER_UNSUPPORTED.test(dryRunStderr)) throw error;
   }
-  if (FILTER_UNSUPPORTED.test(dryRunStderr))
+  if (!capabilities)
+    throw new Error('Could not verify PR origin blob filtering');
+  if (!capabilities.split(' ').includes('filter'))
     throw new Error('PR origin does not support blob filtering');
   for (const depth of [32, 128, 512, 2048]) {
     await git(
@@ -688,11 +670,12 @@ export async function fetchPrCommits(
       '--atomic',
       '--no-tags',
       '--no-recurse-submodules',
-      filterFlag,
+      `--filter=blob:limit=${FETCH_BLOB_LIMIT_BYTES}`,
       `--depth=${depth}`,
       '--',
       'origin',
-      ...refspecs,
+      `refs/heads/${baseRefName}:refs/heads/base`,
+      `refs/pull/${prNumber}/head:refs/heads/pr`,
     );
     const head = await git('rev-parse', 'refs/heads/pr^{commit}');
     if (head !== expectedHead)
