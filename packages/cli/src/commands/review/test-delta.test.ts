@@ -85,6 +85,21 @@ describe('failingFilesOf', () => {
     ]);
   });
 
+  it('reads CJK and route-style bracketed path names', () => {
+    const out = [
+      ' FAIL  src/中文.test.ts > case',
+      ' FAIL  src/[id].test.ts > case',
+      ' FAIL  src/(group).test.ts > case',
+      ' FAIL  src/foo+bar.test.ts > case',
+    ].join('\n');
+    expect(failingFilesOf(out)).toEqual([
+      'src/(group).test.ts',
+      'src/[id].test.ts',
+      'src/foo+bar.test.ts',
+      'src/中文.test.ts',
+    ]);
+  });
+
   it('names no file from output with no failure lines', () => {
     expect(failingFilesOf('Tests  12 passed (12)')).toEqual([]);
   });

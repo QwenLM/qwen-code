@@ -34,7 +34,9 @@ export function failingFilesOf(output: string, root = ''): string[] {
     // `\\` and `:` in the path class: a Windows runner prints
     // `FAIL  C:\\repo\\src\\x.test.ts`, which the POSIX-only class missed —
     // and a missed parse is an unattributed failure, not a loud error.
-    /(?:^|\s)(?:FAIL\s+|❯\s+)(?:\|([^|]+)\|\s+)?([\w@.:\\/-]+\.(?:test|spec)\.[cm]?[jt]sx?)\b([^\n]*)/gm;
+    // `\p{L}\p{N}` and `+()[]` cover CJK file names and route-style
+    // segments such as `[id]` and `(group)`, which `\w` alone missed.
+    /(?:^|\s)(?:FAIL\s+|❯\s+)(?:\|([^|]+)\|\s+)?([\p{L}\p{N}_@.:\\/+()[\]-]+\.(?:test|spec)\.[cm]?[jt]sx?)\b([^\n]*)/gmu;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text))) {
     // The `❯` progress line lists every file; only a failing one counts.
