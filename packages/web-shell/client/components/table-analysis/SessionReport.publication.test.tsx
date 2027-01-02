@@ -162,6 +162,36 @@ it.each(transientPrepareFailures)(
   },
 );
 
+it('lets the user retry a busy draft without losing the confirmation', async () => {
+  await mount();
+  const busy = { status: 409, body: { code: 'report_busy' } };
+  prepare.mockRejectedValueOnce(busy).mockResolvedValueOnce(prepared());
+  publish.mockRejectedValueOnce(busy).mockResolvedValueOnce(published);
+  await click(review);
+  expect(h.portal.textContent).toContain('Report is busy');
+  await click(review);
+  await click(confirm);
+  expect(h.portal.textContent).toContain('Report is busy');
+  expect(h.portal.textContent).not.toContain('Publication outcome unknown');
+  expect(publish).toHaveBeenCalledOnce();
+  await click(confirm);
+  expect(publish).toHaveBeenCalledTimes(2);
+  expect(publish.mock.calls[1][1]).toEqual(publish.mock.calls[0][1]);
+  expect(h.portal.textContent).toContain(published.url);
+});
+
+it('clears the busy notice when cancelling a pending confirmation', async () => {
+  await mount();
+  prepare.mockResolvedValueOnce(prepared());
+  publish.mockRejectedValueOnce({ status: 409, body: { code: 'report_busy' } });
+  await click(review);
+  await click(confirm);
+  expect(h.portal.textContent).toContain('Report is busy');
+  await click('cancel');
+  expect(h.portal.textContent).not.toContain('Report is busy');
+  expect(h.portal.textContent).not.toContain(confirm);
+});
+
 it('does not dismiss the dialog while publication is pending', async () => {
   await mount();
   prepare.mockResolvedValueOnce(prepared());
@@ -544,10 +574,18 @@ it('keeps a published link after closing and reopening the dialog', async () => 
 
 it('isolates published links when the API client changes', async () => {
   prepare.mockResolvedValueOnce(prepared());
-  publish.mockResolvedValueOnce(published);
+  publish.mockResolvedValueOnce({
+    publicationId: published.publicationId,
+    status: 'published',
+    registration: 'failed',
+    url: published.url,
+  });
   const apiB = {
     ...target.api,
-    get: vi.fn().mockRejectedValue({ status: 403 }),
+    get: vi
+      .fn()
+      .mockRejectedValueOnce({ status: 403 })
+      .mockResolvedValueOnce({ revision: doc.revision, document: doc }),
   };
   let switchClient!: () => void;
   function Host() {
@@ -581,13 +619,13 @@ it('isolates published links when the API client changes', async () => {
   await act(async () => closeButton.click());
   await act(async () => switchClient());
   await act(async () => h.host.querySelector('button')!.click());
-  await vi.waitFor(() =>
-    expect(
-      h.portal.querySelector('[data-web-shell-session-report]'),
-    ).not.toBeNull(),
-  );
+  await vi.waitFor(() => expect(h.portal.textContent).toContain('Retry'));
   expect(h.portal.textContent).not.toContain(published.url);
   expect(h.portal.querySelector('button[aria-label^="Copy link"]')).toBeNull();
+  await click('Retry');
+  expect(title().value).toBe(doc.title);
+  expect(h.portal.textContent).not.toContain(published.url);
+  expect(h.portal.textContent).toContain(review);
 });
 
 it('keeps the destination visible and offers review again after an unknown outcome', async () => {

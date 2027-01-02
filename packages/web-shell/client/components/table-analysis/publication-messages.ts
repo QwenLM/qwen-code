@@ -18,6 +18,7 @@ export const publicationMessages = {
     sensitive: 'Possibly sensitive text',
     columns: 'Possibly sensitive columns',
     expires: 'Confirm before',
+    busy: 'Report is busy. Try again in a moment.',
     expired: 'Confirmation expired or invalid. Review again.',
     forbidden:
       'Publication is unavailable right now. You can try again, or preview and download HTML.',
@@ -49,6 +50,7 @@ export const publicationMessages = {
     sensitive: '可能含有敏感信息的文本',
     columns: '可能含有敏感信息的列',
     expires: '确认截止时间',
+    busy: '报表正忙，请稍后重试。',
     expired: '确认已过期或无效，请重新核对。',
     forbidden: '当前无法发布。你可以重试，或继续预览和下载 HTML。',
     deleteWarning: '删除草稿不会撤回已发布的副本。',
@@ -76,6 +78,7 @@ export const publicationMessages = {
     sensitive: '可能含有敏感資訊的文字',
     columns: '可能含有敏感資訊的欄位',
     expires: '確認截止時間',
+    busy: '報表忙碌中，請稍後重試。',
     expired: '確認已過期或無效，請重新核對。',
     forbidden: '目前無法發布。你可以重試，或繼續預覽和下載 HTML。',
     deleteWarning: '刪除草稿不會撤回已發布的副本。',
@@ -104,6 +107,7 @@ export const publicationMessages = {
     sensitive: '機密情報を含む可能性のあるテキスト',
     columns: '機密情報を含む可能性のある列',
     expires: '確認期限',
+    busy: 'レポートは処理中です。しばらくしてからもう一度お試しください。',
     expired: '確認期限が切れたか、確認が無効です。再度内容を確認してください。',
     forbidden:
       '現在は公開できません。再試行するか、プレビューと HTML のダウンロードを利用できます。',
@@ -135,6 +139,7 @@ export const publicationMessages = {
     sensitive: 'Возможно, текст содержит конфиденциальные сведения',
     columns: 'Столбцы с потенциально конфиденциальными данными',
     expires: 'Подтвердите до',
+    busy: 'Отчёт занят. Повторите попытку чуть позже.',
     expired:
       'Срок подтверждения истёк или оно недействительно. Повторите проверку.',
     forbidden:
@@ -166,6 +171,7 @@ export const publicationMessages = {
     sensitive: 'نص قد يحتوي على معلومات حساسة',
     columns: 'أعمدة قد تحتوي على معلومات حساسة',
     expires: 'أكّد قبل',
+    busy: 'التقرير قيد المعالجة. حاول مرة أخرى بعد قليل.',
     expired: 'انتهت صلاحية التأكيد أو أنه غير صالح. راجع المحتوى مجددًا.',
     forbidden:
       'النشر غير متاح الآن. يمكنك المحاولة مجددًا أو معاينة التقرير وتنزيله بصيغة HTML.',

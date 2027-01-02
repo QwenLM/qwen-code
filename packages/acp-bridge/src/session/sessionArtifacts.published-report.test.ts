@@ -60,6 +60,28 @@ describe('SessionArtifactStore published reports', () => {
     ).toBe('Report');
   });
 
+  it.each([
+    ['A'.repeat(199) + '📊', 'A'.repeat(199)],
+    ['A'.repeat(198) + '📊', 'A'.repeat(198) + '📊'],
+    ['Revenue\ud83d', 'Revenue'],
+    ['\u200b'.repeat(200) + 'Revenue', 'Revenue'],
+    ['\u2060'.repeat(200) + 'Revenue', 'Report'],
+    ['\u2800'.repeat(200) + 'Revenue', 'Report'],
+    ['\u00ad'.repeat(200) + 'Revenue', 'Report'],
+    ['Revenue < Forecast', 'Report'],
+    ['Q1 &amp; Q2', 'Report'],
+  ])('keeps display title %# visible and intact', async (title, expected) => {
+    const store = new SessionArtifactStore({
+      sessionId: 'published-title',
+      workspaceCwd: workspace,
+    });
+    const url = 'https://example.com/reports/title/index.html';
+    await store.registerPublishedReport(url, title);
+    expect((await store.list()).artifacts).toMatchObject([
+      { url, title: expected },
+    ]);
+  });
+
   it('separates published-report duplicate and capacity rejections', async () => {
     const store = new SessionArtifactStore({
       sessionId: 'published-capacity',

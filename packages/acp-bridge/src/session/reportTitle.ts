@@ -3,24 +3,24 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-const REPORT_TITLE_CONTROL_CHARACTERS =
+const INVALID_TITLE_CHARACTERS =
   // eslint-disable-next-line no-control-regex
-  /[\u0000-\u001f\u007f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/g;
+  /[\u0000-\u001f\u007f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff\p{Cs}]/gu;
+const BLANK_TITLE =
+  /^[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]*$/u;
 
 export function normalizeReportTitle(
   title: string,
   hasUnsafeMarkup: (value: string) => boolean,
 ): string {
-  const cleanedTitle = title
-    .replace(REPORT_TITLE_CONTROL_CHARACTERS, '')
-    .trim();
+  const cleanedTitle = title.replace(INVALID_TITLE_CHARACTERS, '').trim();
   let normalizedTitle = '';
   for (const character of cleanedTitle) {
     if (normalizedTitle.length + character.length > 200) break;
     normalizedTitle += character;
   }
   normalizedTitle = normalizedTitle.trim();
-  return !normalizedTitle || hasUnsafeMarkup(normalizedTitle)
+  return BLANK_TITLE.test(normalizedTitle) || hasUnsafeMarkup(normalizedTitle)
     ? 'Report'
     : normalizedTitle;
 }

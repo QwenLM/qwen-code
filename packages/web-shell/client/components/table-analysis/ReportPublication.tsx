@@ -164,6 +164,7 @@ export function ReportPublication({
   const [review, setReview] = useState<Review>();
   const [notice, setNotice] = useState<
     | 'expired'
+    | 'busy'
     | 'forbidden'
     | 'credential'
     | 'destination'
@@ -261,6 +262,10 @@ export function ReportPublication({
         'code' in err.body
           ? err.body.code
           : undefined;
+      if (status === 409 && code === 'report_busy') {
+        setNotice('busy');
+        return;
+      }
       setReview(undefined);
       if (
         code === 'report_not_found' ||
@@ -368,7 +373,10 @@ export function ReportPublication({
               <Button
                 variant="ghost"
                 disabled={paused || disabled}
-                onClick={() => setReview(undefined)}
+                onClick={() => {
+                  setReview(undefined);
+                  setNotice(undefined);
+                }}
               >
                 {t('common.cancel')}
               </Button>

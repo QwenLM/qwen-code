@@ -89,7 +89,7 @@ afterEach(async () => {
 });
 
 async function setup(
-  options: { authorize?: boolean; secondary?: boolean } = {},
+  options: { authorize?: boolean; secondary?: boolean; title?: string } = {},
 ) {
   const auth = vi
     .spyOn(csrf, 'getRequestOAuthSession')
@@ -180,16 +180,16 @@ async function setup(
     },
   );
   const api = request(app);
-  await api
-    .put(url)
-    .set(headers)
-    .send({ expectedRevision: 0, document })
-    .expect(200);
+  const save = {
+    expectedRevision: 0,
+    document: { ...document, title: options.title ?? document.title },
+  };
+  await api.put(url).set(headers).send(save).expect(200);
   if (secondary) {
     await api
       .put(`/session/${secondaryId}/report`)
       .set(headers)
-      .send({ expectedRevision: 0, document })
+      .send(save)
       .expect(200);
   }
   const post = (action: string, body: object) =>
@@ -232,6 +232,9 @@ async function setup(
 }
 
 it('publishes preview bytes exactly once, independently of later edits and client artifact POST', async () => {
+  const prefix = 'A'.repeat(119);
+  const title = prefix + '📊' + 'B'.repeat(78) + '📊';
+  const publish = vi.spyOn(LocalPublisher.prototype, 'publish');
   const {
     api,
     authorize,
@@ -241,7 +244,7 @@ it('publishes preview bytes exactly once, independently of later edits and clien
     confirm,
     post,
     artifacts,
-  } = await setup();
+  } = await setup({ title });
   const { body } = await prepare().expect(200);
   expect(authorize).toHaveBeenCalledWith({
     providerId: 'github',
@@ -268,10 +271,8 @@ it('publishes preview bytes exactly once, independently of later edits and clien
     registration: 'ephemeral',
     artifactId: 'trusted-id',
   });
-  expect(register).toHaveBeenCalledExactlyOnceWith(
-    published.url,
-    document.title,
-  );
+  expect(publish.mock.calls[0][0].title).toBe(prefix);
+  expect(register).toHaveBeenCalledExactlyOnceWith(published.url, title);
   expect(bridge.addSessionArtifactCalls).toEqual([]);
   await api
     .put(url)
@@ -281,6 +282,25 @@ it('publishes preview bytes exactly once, independently of later edits and clien
   const file = path.join(artifacts, body.publicationId, 'index.html');
   expect(fileURLToPath(published.url)).toBe(file);
   expect(await readFile(file, 'utf8')).toBe(body.html);
+});
+
+it('reports lock contention without consuming a pending confirmation', async () => {
+  const { prepare, confirm, draftFile, register, artifacts } = await setup();
+  const { body } = await prepare().expect(200);
+  const lock = await storage.lockDraft(draftFile);
+  try {
+    const results = await Promise.all([prepare(), confirm(body.publicationId)]);
+    for (const result of results) {
+      expect(result.status).toBe(409);
+      expect(result.body.code).toBe('report_busy');
+    }
+    expect(register).not.toHaveBeenCalled();
+    await expect(stat(artifacts)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await lock.release();
+  }
+  await confirm(body.publicationId).expect(200);
+  expect(register).toHaveBeenCalledOnce();
 });
 
 function failNextRelease() {
@@ -445,14 +465,7 @@ it('does not follow an alternate local publication directory', async () => {
 
 it('aborts in-flight OSS on generation close without claiming rollback', async () => {
   const { authorize, prepare, confirm, guard, register } = await setup();
-  authorize.mockReturnValue({
-    target: 'oss',
-    trustedHost: true,
-    writable: true,
-    bucket: 'fixture',
-    endpoint: 'oss-cn-hangzhou.aliyuncs.com',
-    acl: 'private',
-  });
+  authorize.mockReturnValue(ossGrant);
   vi.stubEnv('OSS_ACCESS_KEY_ID', 'fixture');
   vi.stubEnv('OSS_ACCESS_KEY_SECRET', 'fixture');
   vi.stubEnv('OSS_SESSION_TOKEN', 'fixture');
@@ -487,17 +500,9 @@ it('binds the host OSS ACL, never retries uncertainty and preserves a partial su
   vi.stubEnv('OSS_ACCESS_KEY_SECRET', 'fixture');
   vi.stubEnv('OSS_SESSION_TOKEN', 'fixture');
   const { authorize, prepare, confirm, register, post, guard } = await setup();
-  const grant = {
-    target: 'oss',
-    writable: true,
-    trustedHost: true,
-    bucket: 'fixture',
-    endpoint: 'oss-cn-hangzhou.aliyuncs.com',
-    acl: 'private',
-  } as const;
-  authorize.mockReturnValue(grant);
+  authorize.mockReturnValue(ossGrant);
   const first = await prepare().expect(200);
-  authorize.mockReturnValue({ ...grant, acl: 'public-read' });
+  authorize.mockReturnValue({ ...ossGrant, acl: 'public-read' });
   await confirm(first.body.publicationId).expect(409);
   const second = await prepare().expect(200);
   expect(second.body.destination.visibility).toBe('public-read');

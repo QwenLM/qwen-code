@@ -10,6 +10,7 @@ import path from 'node:path';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { sanitizeArtifactTitle } from '@qwen-code/qwen-code-core/tools/artifact/html.js';
 import { LocalPublisher } from '@qwen-code/qwen-code-core/tools/artifact/local-publisher.js';
 import {
   OssPublisher,
@@ -195,7 +196,7 @@ export async function handlePublication(options: {
           return {
             delivery: preflight.confirm(context, report, req.body),
             grant,
-            title: report.title.trim().slice(0, 200) || 'Report',
+            title: report.title,
           };
         },
         () => {
@@ -270,7 +271,13 @@ export async function handlePublication(options: {
     let url: string;
     try {
       ({ url } = await publisher.publish(
-        { id: publicationId, html, title },
+        {
+          id: publicationId,
+          html,
+          // The publisher's title limit can cut a UTF-16 pair in half.
+          title:
+            sanitizeArtifactTitle(title).replace(/\p{Cs}/gu, '') || 'Report',
+        },
         controller.signal,
       ));
     } catch (error) {

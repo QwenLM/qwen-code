@@ -363,6 +363,18 @@ export function reportReplacementRequired(revision: number) {
   };
 }
 
+async function lockReportDraft(file: string) {
+  try {
+    return await lockDraft(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ELOCKED') throw error;
+    return {
+      status: 409,
+      body: { code: 'report_busy', error: 'The report is busy. Try again.' },
+    };
+  }
+}
+
 export async function withSavedReport<T extends object>(
   service: SessionService,
   id: string,
@@ -371,7 +383,8 @@ export async function withSavedReport<T extends object>(
 ) {
   const file = draftPath(service, id);
   if (!reportDirectory(file)) return;
-  const lock = await lockDraft(file);
+  const lock = await lockReportDraft(file);
+  if ('status' in lock) return lock;
   let result: T | undefined;
   try {
     const { document, revision } = await readDraft(file);
@@ -401,18 +414,11 @@ export async function sessionReport(
 ) {
   const file = draftPath(service, id);
   assertCurrent();
-  let lock: Awaited<ReturnType<typeof lockDraft>> | undefined;
-  if (method === 'PUT' || method === 'DELETE') {
-    try {
-      lock = await lockDraft(file);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ELOCKED') throw error;
-      return {
-        status: 409,
-        body: { code: 'report_busy', error: 'The report is busy. Try again.' },
-      };
-    }
-  }
+  const lock =
+    method === 'PUT' || method === 'DELETE'
+      ? await lockReportDraft(file)
+      : undefined;
+  if (lock && 'status' in lock) return lock;
   try {
     assertCurrent();
     if (lock && !isLiveOwner()) {
