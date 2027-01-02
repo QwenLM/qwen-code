@@ -354,7 +354,8 @@ export class MonitorRegistry {
    * - `notify: false` (silent cancel, e.g. owner-agent teardown): settle to
    *   `'cancelled'` *first*, then abort. The status transition is locked in
    *   before any abort-listener can run, so an abort-triggered `fail()` or
-   *   `complete()` can't race in and overwrite the terminal status. The
+   *   `complete()` can't race in and overwrite the terminal status. `notified`
+   *   is set first, so a status subscriber sees that no notice follows. The
    *   owner is woken via `dispatchOwnerLifecycleWake()` instead of the
    *   notification channel.
    *
@@ -370,8 +371,8 @@ export class MonitorRegistry {
     if (!entry || entry.status !== 'running') return;
 
     if (options.notify === false) {
-      this.settle(entry, 'cancelled');
       entry.notified = true;
+      this.settle(entry, 'cancelled');
       debugLogger.info(`Monitor cancelled: ${monitorId}`);
       entry.abortController.abort();
       this.dispatchOwnerLifecycleWake(entry);

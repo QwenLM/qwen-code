@@ -287,11 +287,14 @@ input message.
 A one-shot run does not end while work that it started is still going on. When such work ends after the model has answered, the model gets a notice and one more turn. In text output its reply is printed after the earlier ones; in JSON and stream-JSON output the last reply is the `result`.
 
 - **Background agents and workflows** are waited for until they are done.
-- **Background shell commands** are waited for until they exit, for at most 10 minutes each. Only time in which the run has nothing else to do counts: not while the model answers or uses a tool, while a background agent or workflow works, or while a scheduled task is still to come. A command that reaches the limit is stopped and stderr names it; the exit code does not change. The model is told to stop servers and watchers before it answers.
+- **Background shell commands** are waited for until they exit, for at most 10 minutes each. Only time in which the run has nothing else to do counts: not while the model answers or uses a tool, while a background agent or workflow works, or while a scheduled task is still to come. The model is told to stop servers and watchers before it answers.
+- **Monitors** are followed until their command exits or they reach their silence timeout or event limit, for at most 10 minutes each, counted in the same way. Each event gives the model another turn. If a monitor keeps printing, at least 10 seconds pass between such turns, and the next one gets all events of that time together. The model is told to stop a monitor as soon as it needs no more events.
 
-A command started while processing a `SessionStart` message keeps running for the prompt that follows, and the run waits for it after the model answers. If the prompt returns locally or the hook message fails, the run stops the remaining commands and reports their final status before the result.
+A command or monitor that reaches the 10 minutes is stopped, the model gets a notice and one more turn, and stderr names it. The exit code does not change.
 
-In JSON and stream-JSON output, each background agent and command has a `task_started` and a `task_notification` system message. A command that the model stops itself starts no further turn.
+A command or monitor started while processing a `SessionStart` message keeps running for the prompt that follows, and the run waits for it after the model answers. If the prompt returns locally or the hook message fails, the run stops the remaining ones and reports their final status before the result.
+
+In JSON and stream-JSON output, each background agent, command and monitor has a `task_started` and a `task_notification` system message, and each event of a monitor has a `task_notification` with the status `running`. A command or monitor that the model stops itself starts no further turn.
 
 To limit the whole run, use `--max-wall-time`. When the run is cancelled, reaches a limit or ends with a `structured_output` call, it stops its background work at once.
 
@@ -375,7 +378,7 @@ qwen -p "Run the tests and explain the failures" --allowed-tools 'Shell(npm test
 qwen -p "Summarize the open issues of this repository" --approval-mode auto
 ```
 
-- **Shell commands** that only read inside the workspace, such as `git status` or `cat README.md`, run without a rule. Any other command needs one, such as `Shell(npm test)`. In Ask Permissions, a command that writes files also needs the rules `Edit` and `WriteFile`. In an untrusted folder, with `--safe-mode` and in the [tool execution sandbox](./sandbox.md), the model does not get the shell tool unless a rule names it.
+- **Shell commands** that only read inside the workspace, such as `git status` or `cat README.md`, run without a rule. Any other command needs one, such as `Shell(npm test)`. Commands for the [`monitor` tool](../../developers/tools/monitor.md), such as `tail -f app.log`, are decided in the same way. In Ask Permissions, a command that writes files also needs the rules `Edit` and `WriteFile`. In an untrusted folder, with `--safe-mode` and in the [tool execution sandbox](./sandbox.md), the model gets neither the shell tool nor the monitor tool unless a rule names it.
 - **File edits** need a rule in Ask Permissions and Auto.
 
 - **Subagents** start without a rule and always use the mode of the run, whatever their definition names. Each call of an in-process subagent is checked like a call of the main agent, while an external executor handles its own tool approvals. A definition with an external `executor`, `mcpServers` or `hooks` starts programs, so it needs a rule such as `Agent(name)`. Creating a Git worktree with `isolation: worktree` or launching in another worktree with `working_dir` also needs approval.

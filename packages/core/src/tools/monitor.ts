@@ -27,6 +27,7 @@ import { randomUUID } from 'node:crypto';
 import stripAnsi from 'strip-ansi';
 import type { Config } from '../config/config.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
+import { runningMonitorGuidance } from './shell-background-guidance.js';
 import { sanitizeMonitorLine } from './monitor-sanitize.js';
 import type {
   ToolInvocation,
@@ -53,6 +54,7 @@ import {
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isSubpaths } from '../utils/paths.js';
+import { stopLeftovers as stopProcessGroup } from '../utils/stop-leftovers.js';
 import {
   getMonitorOutputPath,
   type MonitorTaskRegistration,
@@ -521,24 +523,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
           ),
         );
       } else {
-        try {
-          process.kill(-pid, 'SIGTERM');
-        } catch (err) {
-          debugLogger.warn(
-            `Monitor ${monitorId} SIGTERM failed (pid=${pid}): ${getErrorMessage(err)}`,
-          );
-        }
-        setTimeout(() => {
-          if (!exited) {
-            try {
-              process.kill(-pid, 'SIGKILL');
-            } catch (err) {
-              debugLogger.warn(
-                `Monitor ${monitorId} SIGKILL escalation failed (pid=${pid}): ${getErrorMessage(err)}`,
-              );
-            }
-          }
-        }, 200).unref?.();
+        stopProcessGroup(pid);
       }
     };
 
@@ -777,7 +762,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
         `idle_timeout: ${idleTimeoutMs}ms\n` +
         `Events will be delivered as notifications. ` +
         `The monitor auto-stops after ${maxEvents} events or ${idleTimeoutMs}ms of silence.\n` +
-        `To inspect: /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter — detail view + live updates).`,
+        runningMonitorGuidance(this.config, monitorId),
       ...codeModeFields(() => ({
         task_id: monitorId,
         max_events: maxEvents,
