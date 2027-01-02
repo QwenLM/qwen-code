@@ -84,6 +84,16 @@ describe('GitHubPrScheduler', () => {
       },
     });
   }
+
+  async function interruptFirstHead(withSession = true) {
+    await start(1);
+    await scheduler.enqueue(push('a'), 'flash', true);
+    await count(1);
+    if (withSession) await runs[0]!.args[2]('prior');
+    await scheduler.dispose();
+    return runs[0]!.args;
+  }
+
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'github-pr-'));
     file = join(dir, 'state.json');
@@ -309,13 +319,71 @@ describe('GitHubPrScheduler', () => {
     expect(runs).toHaveLength(1);
   });
 
-  it('rotates interrupted ownership, exposes the prior session only to recovery and ignores late callbacks', async () => {
-    await start();
-    await scheduler.enqueue(push('a'), 'flash');
+  it.each([false, true])(
+    'keeps a dispatched head deduplicated during recovery (session: %s)',
+    async (withSession) => {
+      await interruptFirstHead(withSession);
+      expect((await loadGitHubPrLedger(file)).tasks[0]?.dispatched).toBe(true);
+
+      const checking = deferred();
+      const gate = deferred();
+      await start(1, async () => {
+        checking.resolve();
+        await gate.promise;
+        return 'blocked';
+      });
+      await checking.promise;
+      await scheduler.enqueue(push('b'), 'flash', true);
+      await scheduler.enqueue(push('a', 'review', repo, 'a-2'), 'flash', true);
+      gate.resolve();
+      expect(scheduler.snapshot().tasks.map((t) => t.state)).toEqual([
+        'superseded',
+        'superseded',
+      ]);
+    },
+  );
+
+  it('does not recheck a revoked worker after returning to a successful head', async () => {
+    await start(1);
+    await scheduler.enqueue(push('a'), 'flash', true);
     await count(1);
-    const [old, , session] = runs[0]!.args;
-    await session('prior');
+    runs[0]!.finish();
+    await vi.waitFor(() =>
+      expect(scheduler.snapshot().tasks[0]?.state).toBe('succeeded'),
+    );
+    await scheduler.enqueue(push('b'), 'flash', true);
+    await count(2);
+    await scheduler.enqueue(push('a', 'review', repo, 'fresh'), 'flash', true);
     await scheduler.dispose();
+
+    const check = vi.fn(async () => 'blocked' as const);
+    await start(1, check);
+    expect((await loadGitHubPrLedger(file)).tasks[1]?.state).toBe('superseded');
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it('ignores session updates after run returns while dispatch is being saved', async () => {
+    const late = deferred();
+    scheduler = await GitHubPrScheduler.recover({
+      file,
+      maxConcurrentTasks: 1,
+      recheck: async () => 'current',
+      async run(_task, _signal, onSession) {
+        setImmediate(() => {
+          void onSession('late').then(late.resolve, late.reject);
+        });
+      },
+    });
+    await scheduler.enqueue(push('a'), 'flash');
+    await late.promise;
+    await scheduler.dispose();
+    const [task] = (await loadGitHubPrLedger(file)).tasks;
+    expect(task?.state).toBe('succeeded');
+    expect(task?.sessionId).toBeUndefined();
+  });
+
+  it('rotates interrupted ownership, exposes the prior session only to recovery and ignores late callbacks', async () => {
+    const [old, , session] = await interruptFirstHead();
     const checked: Array<string | undefined> = [];
     await start(1, async (task) => {
       checked.push(task.sessionId);
@@ -808,44 +876,24 @@ describe('GitHubPrScheduler', () => {
   });
 
   it('persists recovered ownership before recheck and exposes the prior session', async () => {
-    const oldId = crypto.randomUUID();
-    await saveGitHubPrLedger(
-      file,
-      JSON.stringify({
-        version: 1,
-        tasks: [
-          {
-            ...push('a'),
-            taskId: oldId,
-            modelServiceId: 'flash',
-            state: 'running',
-            sessionId: 'prior',
-          },
-        ],
-        closed: [],
-        deliveries: [],
-      }),
-    );
+    const [old] = await interruptFirstHead();
     const gate = deferred();
     let seen: string | undefined;
-    scheduler = await GitHubPrScheduler.recover({
-      file,
-      maxConcurrentTasks: 1,
-      async recheck(task) {
-        seen = task.sessionId;
-        await gate.promise;
-        return 'current';
-      },
-      async run() {},
+    await start(1, async (task) => {
+      seen = task.sessionId;
+      await gate.promise;
+      return 'current';
     });
     const saved = await loadGitHubPrLedger(file);
     expect(saved.tasks[0]).toMatchObject({
       state: 'queued',
       sessionId: 'prior',
     });
-    expect(saved.tasks[0]?.taskId).not.toBe(oldId);
+    expect(saved.tasks[0]?.taskId).not.toBe(old.taskId);
     await vi.waitFor(() => expect(seen).toBe('prior'));
     gate.resolve();
+    await count(2);
+    runs[1]!.finish();
     await vi.waitFor(async () =>
       expect((await loadGitHubPrLedger(file)).tasks[0]?.state).toBe(
         'succeeded',

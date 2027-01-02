@@ -90,7 +90,7 @@ export class GitHubPrScheduler {
       if (task.state === 'cancel_requested' || closed || task.previousOpen) {
         task.state = 'canceled';
         task.reason ??= closed?.reason ?? 'restarted';
-      } else if (seen.has(task.taskKey)) {
+      } else if (task.reason === 'new_head' || seen.has(task.taskKey)) {
         task.state = 'superseded';
         task.reason = 'new_head';
       } else {
@@ -98,7 +98,6 @@ export class GitHubPrScheduler {
         if (task.state === 'running') {
           task.state = 'queued';
           task.taskId = randomUUID();
-          delete task.dispatched;
         }
       }
     }
@@ -231,19 +230,15 @@ export class GitHubPrScheduler {
       closed.push({ key, reason });
     }
     this.markPreviousOpen(key);
-    const abort = new Set<AbortController>();
-    for (const [taskKey, controller] of this.workers) {
-      if (taskKey.startsWith(`${key}:`)) abort.add(controller);
-    }
     for (const task of tasks) {
       if (!matches(task, key) || !active(task)) continue;
       task.state = task.state === 'queued' ? 'canceled' : 'cancel_requested';
       task.reason = reason;
-      const controller = this.workers.get(task.taskKey);
-      if (controller) abort.add(controller);
     }
     const saved = this.persist();
-    for (const controller of abort) controller.abort();
+    for (const [taskKey, controller] of this.workers) {
+      if (taskKey.startsWith(`${key}:`)) controller.abort();
+    }
     await saved;
   }
 
@@ -353,6 +348,9 @@ export class GitHubPrScheduler {
     let failureCode: GitHubPrRecord['failureCode'];
     if (this.isCurrent(taskId)) {
       task.dispatched = true;
+      // Queue the write without yielding before run or extending ownership
+      // after it returns. A write failure stops the scheduler in persist().
+      void this.persist().catch(() => undefined);
       try {
         await this.options.run(input, signal, async (sessionId) => {
           if (!this.isCurrent(taskId)) return;
