@@ -35,7 +35,11 @@ import {
 } from './cli-model-overlay.js';
 import { PRIVATE_PARENT_CAPABILITY_ENV } from './acp/daemon-protocol.js';
 import { isLegacyFolderTrusted } from './legacy-folder-trust.js';
-import { type ProviderIds } from './legacy-providers.js';
+import {
+  resolveLegacyGenerationOverrides,
+  type LegacyGenerationOverrides,
+  type ProviderIds,
+} from './legacy-providers.js';
 import {
   isRecord,
   type LegacyMigrationScope,
@@ -539,6 +543,41 @@ export class QwenSettingsService extends SettingsService {
           }
         : {}),
     };
+  }
+
+  private cachedRawUserText: string | undefined;
+  private cachedRawUserRoot: SettingsRoot | undefined;
+
+  /**
+   * Resolves legacy 0.x `generationConfig.samplingParams` and `extra_body`
+   * for a provider/model pair from raw user settings (cached by raw text).
+   */
+  resolveLegacyGenerationOverrides(
+    providerId: string,
+    modelKey: string,
+  ): LegacyGenerationOverrides | undefined {
+    const raw = super.peekUserSettingsSource()?.read();
+    if (raw === undefined) {
+      this.cachedRawUserText = undefined;
+      this.cachedRawUserRoot = undefined;
+      return undefined;
+    }
+    if (raw !== this.cachedRawUserText) {
+      this.cachedRawUserText = raw;
+      try {
+        const parsed: unknown = JSON.parse(stripJsonc(raw));
+        this.cachedRawUserRoot = isRecord(parsed) ? parsed : undefined;
+      } catch {
+        this.cachedRawUserRoot = undefined;
+      }
+    }
+    if (!this.cachedRawUserRoot) return undefined;
+    return resolveLegacyGenerationOverrides(
+      this.cachedRawUserRoot,
+      this.providerIds,
+      providerId,
+      modelKey,
+    );
   }
 
   /**

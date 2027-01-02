@@ -156,8 +156,14 @@ export interface DerivedProvider {
   readonly bucketId?: string;
   /** Positions in the bucket, repeated models included. */
   readonly indices: readonly number[];
+  readonly entries: readonly LegacyModelEntry[];
   readonly route: string;
   readonly setting: CustomProviderSetting;
+}
+
+export interface LegacyGenerationOverrides {
+  readonly samplingParams?: Readonly<Record<string, unknown>>;
+  readonly extraBody?: Readonly<Record<string, unknown>>;
 }
 
 export const providerRoute = (
@@ -288,6 +294,7 @@ export function deriveProviders(
       id,
       bucketId: group.bucketId,
       indices: group.indices,
+      entries: group.entries,
       route: routeOf(group),
       setting: {
         protocol: group.protocol,
@@ -299,6 +306,70 @@ export function deriveProviders(
       },
     };
   });
+}
+
+function mergePlainRecords(
+  base: unknown,
+  override: unknown,
+): Readonly<Record<string, unknown>> | undefined {
+  const merged: Record<string, unknown> = {};
+  for (const source of [base, override]) {
+    if (!isRecord(source)) continue;
+    for (const [key, value] of Object.entries(source)) {
+      if (
+        value === undefined ||
+        key === '__proto__' ||
+        key === 'constructor' ||
+        key === 'prototype'
+      ) {
+        continue;
+      }
+      merged[key] = value;
+    }
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
+/**
+ * Looks up legacy 0.x `generationConfig.samplingParams` and `extra_body` for
+ * the given kernel provider/model pair from raw settings. Model-entry values
+ * in `modelProviders` override top-level `model.generationConfig` per key.
+ */
+export function resolveLegacyGenerationOverrides(
+  root: SettingsRoot,
+  ids: ProviderIds | undefined,
+  providerId: string,
+  modelKey: string,
+): LegacyGenerationOverrides | undefined {
+  const modelRecord = isRecord(root['model']) ? root['model'] : undefined;
+  const topGenConfig = isRecord(modelRecord?.['generationConfig'])
+    ? modelRecord['generationConfig']
+    : undefined;
+  const provider = deriveProviders(root, ids).find(
+    (candidate) => candidate.id === providerId,
+  );
+  const prefix = `${providerId}/`;
+  const bareModelId = modelKey.startsWith(prefix)
+    ? modelKey.slice(prefix.length)
+    : modelKey;
+  const entry = provider?.entries.find(
+    (candidate) => candidate.id === bareModelId || candidate.id === modelKey,
+  );
+  const entryGenConfig = entry?.generationConfig;
+
+  const samplingParams = mergePlainRecords(
+    topGenConfig?.['samplingParams'],
+    entryGenConfig?.['samplingParams'],
+  );
+  const extraBody = mergePlainRecords(
+    topGenConfig?.['extra_body'],
+    entryGenConfig?.['extra_body'],
+  );
+  if (!samplingParams && !extraBody) return undefined;
+  return {
+    ...(samplingParams ? { samplingParams } : {}),
+    ...(extraBody ? { extraBody } : {}),
+  };
 }
 
 /**
