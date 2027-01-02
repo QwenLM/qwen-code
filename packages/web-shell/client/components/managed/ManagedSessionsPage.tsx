@@ -148,10 +148,9 @@ import {
   useManagedGitDialog,
 } from './use-managed-git-dialog';
 import { useManagedSessionHeaderWorkspaceDisplay } from './ManagedSessionWorkspaceBadges';
-import {
-  ManagedSessionNavigationRow,
-  ManagedSessionUnreadSlot,
-} from './ManagedSessionNavigationRow';
+import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
+import { ManagedSessionUnreadSlot } from './ManagedSessionUnreadSlot';
+import { managedSessionListsComplete } from './managed-session-lists-complete';
 import { useManagedSessionDetails } from './ManagedSessionDetailsDialog';
 import { ManagedGitHubPrsDialogs } from './ManagedGitHubPrsDialogs';
 import { useManagedGitHubPrs } from './use-managed-github-prs';
@@ -3190,19 +3189,20 @@ function ManagedSessionsContent({
     artifactLibraryAvailable: grouped ? canOpenLibrary : false,
     sessionTitles: sidebarSessionTitles,
   });
+  const listsComplete = managedSessionListsComplete({
+    listLoaded,
+    listLoading,
+    listError,
+    nextCursor,
+    unfilteredTruncated,
+  });
   const sessionDetails = useManagedSessionDetails({
     provider,
     clientId,
     sessions: unfilteredSessions,
     searchSessions: sessions,
     archivedSessions: archivedSummaries,
-    listsComplete:
-      listLoaded &&
-      !listLoading &&
-      !listError &&
-      !nextCursor &&
-      !unfilteredTruncated &&
-      archivedListsComplete,
+    listsComplete: listsComplete && archivedListsComplete,
     openSummary: summary,
     activeSessionId:
       navigationActive && !workersNav.open ? sessionId : undefined,
@@ -3483,13 +3483,14 @@ function ManagedSessionsContent({
                 : session;
             const rowActive =
               navigationActive && sessionId === session.sessionId;
+            const unread = sessionDetails.unread.has(session.sessionId);
             if (home || gateway) {
               return (
                 <ManagedSessionNavigationRow
                   key={session.sessionId}
                   session={current}
                   active={rowActive}
-                  completedUnread={sessionDetails.unread.has(session.sessionId)}
+                  completedUnread={unread}
                   onRefreshPrs={sessionDetails.getRefreshPrsAction(current)}
                   onSelect={() =>
                     openSession(
@@ -3517,9 +3518,7 @@ function ManagedSessionsContent({
                     )
                   }
                 >
-                  <ManagedSessionUnreadSlot
-                    unread={sessionDetails.unread.has(session.sessionId)}
-                  />
+                  <ManagedSessionUnreadSlot unread={unread} />
                   <span className="min-w-0">
                     <span className="block truncate">
                       {current.title || session.sessionId}

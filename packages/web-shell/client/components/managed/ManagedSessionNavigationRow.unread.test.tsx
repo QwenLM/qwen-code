@@ -19,10 +19,8 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import type { ManagedAgentSessionSummary } from './managed-agent-provider';
-import {
-  ManagedSessionNavigationRow,
-  ManagedSessionUnreadSlot,
-} from './ManagedSessionNavigationRow';
+import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
+import { ManagedSessionUnreadSlot } from './ManagedSessionUnreadSlot';
 
 afterEach(() => {
   document.body.replaceChildren();
