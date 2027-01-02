@@ -156,6 +156,7 @@ export function TerminalPanel({
     | 'exited'
   >('connecting');
   const [exitCode, setExitCode] = useState('?');
+  const [checkingAvailability, setCheckingAvailability] = useState(false);
   const [term, setTerm] = useState<Terminal | null>(null);
   const theme = presets[usePresetId()].terminal;
   const { baseUrl } = useWorkspace();
@@ -199,6 +200,7 @@ export function TerminalPanel({
     }
     const container = containerRef.current;
     if (!container) return;
+    setCheckingAvailability(false);
 
     let disposed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -316,7 +318,6 @@ export function TerminalPanel({
       const attempt = ++connectionAttempt;
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
-      setStatus('connecting');
 
       ws.onopen = () => {
         if (releaseRequested) {
@@ -382,11 +383,25 @@ export function TerminalPanel({
         reconnectTimer = undefined;
       }
       reconnectDelay = RECONNECT_INITIAL_MS;
+      const pending = wsRef.current;
+      if (pending) {
+        wsRef.current = null;
+        pending.close();
+      }
       connect();
     };
+    let checkingProbe = false;
     retryRef.current = () => {
       if (availability && availability.getSnapshot() !== 'available') {
-        void availability.check(true);
+        if (checkingProbe) return;
+        checkingProbe = true;
+        setCheckingAvailability(true);
+        void Promise.resolve(availability.check(true))
+          .catch(() => {})
+          .finally(() => {
+            checkingProbe = false;
+            if (!disposed) setCheckingAvailability(false);
+          });
         return;
       }
       reconnectNow();
@@ -497,6 +512,7 @@ export function TerminalPanel({
             <Button
               size="xs"
               variant="outline"
+              disabled={checkingAvailability}
               onClick={() => retryRef.current?.()}
             >
               {t('common.retry')}
