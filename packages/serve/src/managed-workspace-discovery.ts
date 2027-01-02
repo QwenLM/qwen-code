@@ -12,6 +12,7 @@ import {
 } from '@qwen-code/qwen-code-core/config/storage.js';
 import { parseSkillContent } from '@qwen-code/qwen-code-core/skills/skill-load.js';
 import {
+  isSkippedInstructionDir,
   isWorkspaceFilePath,
   openPinnedDirectory,
   signature,
@@ -139,6 +140,7 @@ async function countRules(base: Directory, check: () => void) {
       check();
       if (!isWorkspaceFilePath(entry.name)) continue;
       if (entry.isDirectory()) {
+        if (isSkippedInstructionDir(entry.name)) continue;
         await descend(parent, entry.name, (child) => visit(child, depth + 1));
       } else if (entry.isFile() && entry.name.endsWith('.md')) count++;
     }

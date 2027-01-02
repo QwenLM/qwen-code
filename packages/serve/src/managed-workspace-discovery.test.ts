@@ -148,6 +148,12 @@ describe('LOCAL workspace discovery', () => {
     expect(await discover()).toEqual({ ...empty, contextFiles: 3 });
   });
 
+  it('skips rule directories the rule importer never reads', async () => {
+    await write('.qwen/rules/a.md');
+    await write('.qwen/rules/node_modules/pkg/rule.md');
+    expect(await discover()).toEqual({ ...empty, rules: 1 });
+  });
+
   it('skips interrupted install artifacts like the core loader does', async () => {
     await write('.qwen/skills/real/SKILL.md', manifest('real'));
     await write(

@@ -238,7 +238,7 @@ function compareLex(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function isSkippedInstructionDir(name: string): boolean {
+export function isSkippedInstructionDir(name: string): boolean {
   return name === 'node_modules' || isPrivateWorkspaceSegment(name);
 }
 
