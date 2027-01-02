@@ -180,6 +180,11 @@ describe('MemoryImportService with harness layout target', () => {
         'utf8',
       );
       await fs.writeFile(
+        path.join(userMemoryDir, 'pnpm.md'),
+        '---\nname: pnpm\ndescription: Always use pnpm\nmetadata:\n  type: user\n---\n\nPrefer pnpm in workspaces.\n',
+        'utf8',
+      );
+      await fs.writeFile(
         path.join(userMemoryDir, 'MEMORY.md'),
         '- [editor-choice](existing-native.md) — Uses Neovim\n',
         'utf8',
@@ -202,14 +207,22 @@ describe('MemoryImportService with harness layout target', () => {
       const userSection = selectable[0]!;
       const projectSection = selectable[1]!;
 
-      const propose = vi.fn(async (input: MemoryImportModelInput) => ({
-        items: input.sources.map((s) => ({
-          id: s.id,
-          decision: 'new' as const,
-          reason: 'New fact',
-          documents: [input.scope === 'user' ? USER_DOC : PROJECT_DOC],
-        })),
-      }));
+      const propose = vi.fn(async (input: MemoryImportModelInput) => {
+        if (input.scope === 'user') {
+          const pnpmEntry = input.existing.find(
+            (e) => e.ref === 'user:pnpm.md',
+          );
+          expect(pnpmEntry?.indexOnly).toBe(false);
+        }
+        return {
+          items: input.sources.map((s) => ({
+            id: s.id,
+            decision: 'new' as const,
+            reason: 'New fact',
+            documents: [input.scope === 'user' ? USER_DOC : PROJECT_DOC],
+          })),
+        };
+      });
 
       const svc = new MemoryImportService({
         projectRoot: projectDir,

@@ -672,4 +672,166 @@ describe('workspace memory edge cases', () => {
     await Promise.all([pB, pC]);
     expect(cEnteredBeforeBDone).toBe(false);
   });
+
+  it('preserves full content for high-ranked matches when 400 candidates compete for the 32 KiB budget and handles ENOENT/partial errors during batch forget', async () => {
+    await Promise.all([
+      fs.mkdir(userMem, { recursive: true }),
+      fs.mkdir(projectMem, { recursive: true }),
+    ]);
+
+    // Seed 200 user + 199 project low-score notes (matching common token "note")
+    // plus 1 exact-phrase high-score project match with a ~320-byte body.
+    const exactBody =
+      'Production canary rollouts require a 30-minute bake window with zero 5xx spikes before promoting to 100% traffic. Always confirm dashboard metrics and alert silence state before flipping the rollout gate in release automation.';
+    const exactFile = path.join(projectMem, 'canary-rollout.md');
+    await fs.writeFile(
+      exactFile,
+      [
+        '---',
+        'name: canary-rollout',
+        'description: Canary rollout bake window note',
+        'metadata:',
+        '  type: project',
+        '---',
+        '',
+        exactBody,
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    await Promise.all([
+      ...Array.from({ length: 200 }, (_, i) =>
+        fs.writeFile(
+          path.join(userMem, `note-${String(i).padStart(3, '0')}.md`),
+          `---\nname: user-note-${i}\ndescription: Generic note ${i} about misc topic\nmetadata:\n  type: user\n---\n\nShort note ${i}.\n`,
+          'utf8',
+        ),
+      ),
+      ...Array.from({ length: 199 }, (_, i) =>
+        fs.writeFile(
+          path.join(projectMem, `note-${String(i).padStart(3, '0')}.md`),
+          `---\nname: proj-note-${i}\ndescription: Generic note ${i} about misc topic\nmetadata:\n  type: project\n---\n\nShort note ${i}.\n`,
+          'utf8',
+        ),
+      ),
+    ]);
+
+    let rememberPrompt = '';
+    const api = setup(async (req) => {
+      if (req.prompt.includes('Store the user memory request')) {
+        rememberPrompt = req.prompt;
+        return JSON.stringify({
+          action: 'update',
+          target: 'project/canary-rollout.md',
+          scope: 'project',
+          name: 'canary-rollout',
+          description: 'Canary rollout 45-minute bake window note',
+          type: 'project',
+          content: 'Updated: 45-minute bake window before 100% traffic.',
+        });
+      }
+      return JSON.stringify({
+        ids: ['project/canary-rollout.md', 'project/note-000.md'],
+      });
+    });
+
+    // Exact match receives full content (not contentOmitted) and can be updated.
+    const remRes = await api.remember({
+      cwd: workspace,
+      content: 'Update canary rollout bake window note to 45 minutes',
+      scope: 'project',
+    });
+    expect(rememberPrompt).toContain(exactBody);
+    expect(rememberPrompt).not.toContain(
+      '"id":"project/canary-rollout.md","scope":"project","type":"project","name":"canary-rollout","description":"Canary rollout bake window note","contentOmitted":true',
+    );
+    expect(remRes.filesTouched).toEqual([exactFile]);
+    expect(await fs.readFile(exactFile, 'utf8')).toContain(
+      '45-minute bake window',
+    );
+
+    // Batch forget: ENOENT during unlink skips gracefully without failing, and
+    // a later unlink error still cleans up MEMORY.md for already-unlinked files.
+    await fs.writeFile(
+      path.join(projectMem, 'MEMORY.md'),
+      [
+        '- [canary-rollout](canary-rollout.md) — Canary rollout 45-minute bake window note',
+        '- [proj-note-0](note-000.md) — Generic note 0 about misc topic',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const origUnlink = fs.unlink.bind(fs);
+    let unlinkCalls = 0;
+    const unlinkSpy = vi.spyOn(fs, 'unlink').mockImplementation(async (p) => {
+      unlinkCalls++;
+      if (String(p).endsWith('note-000.md') && unlinkCalls === 2) {
+        const err = new Error('ENOENT') as NodeJS.ErrnoException;
+        err.code = 'ENOENT';
+        throw err;
+      }
+      return origUnlink(p);
+    });
+    try {
+      const forgetRes = await api.forget({
+        cwd: workspace,
+        query: 'canary rollout note',
+        scope: 'project',
+      });
+      expect(forgetRes.removedEntries).toHaveLength(1);
+      expect(forgetRes.summary).toContain('Skipped 1 memory file(s)');
+      const indexAfter = await fs.readFile(
+        path.join(projectMem, 'MEMORY.md'),
+        'utf8',
+      );
+      expect(indexAfter).not.toContain('(canary-rollout.md)');
+      expect(indexAfter).toContain('(note-000.md)');
+    } finally {
+      unlinkSpy.mockRestore();
+    }
+
+    // Mid-batch hard unlink error still strips already-deleted entries from MEMORY.md.
+    await fs.writeFile(
+      path.join(projectMem, 'canary-rollout.md'),
+      '---\nname: canary-rollout\ndescription: Canary rollout note\nmetadata:\n  type: project\n---\n\nCanary.\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(projectMem, 'MEMORY.md'),
+      [
+        '- [canary-rollout](canary-rollout.md) — Canary rollout note',
+        '- [proj-note-0](note-000.md) — Generic note 0 about misc topic',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const hardErrSpy = vi.spyOn(fs, 'unlink').mockImplementation(async (p) => {
+      if (String(p).endsWith('note-000.md')) {
+        const err = new Error('EACCES') as NodeJS.ErrnoException;
+        err.code = 'EACCES';
+        throw err;
+      }
+      return origUnlink(p);
+    });
+    try {
+      await expect(
+        api.forget({
+          cwd: workspace,
+          query: 'canary rollout note',
+          scope: 'project',
+        }),
+      ).rejects.toMatchObject({
+        code: -32099,
+        data: { errorKind: 'forget_failed' },
+      });
+      const indexAfterFail = await fs.readFile(
+        path.join(projectMem, 'MEMORY.md'),
+        'utf8',
+      );
+      expect(indexAfterFail).not.toContain('(canary-rollout.md)');
+      expect(indexAfterFail).toContain('(note-000.md)');
+    } finally {
+      hardErrSpy.mockRestore();
+    }
+  });
 });

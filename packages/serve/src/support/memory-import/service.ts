@@ -413,7 +413,14 @@ function selectImportContext(
       usage_scenarios: parsed.usageScenarios,
     });
     const words = tokenizeMemoryRecallText(
-      [parsed.title, ...parsed.keywords].join(' '),
+      [
+        parsed.title,
+        ...(parsed.keywords.length > 0
+          ? parsed.keywords
+          : parsed.description
+            ? [parsed.description]
+            : []),
+      ].join(' '),
     );
     const anchors = [parsed.title, parsed.description]
       .map((text) => text.normalize('NFKC').toLowerCase().trim())
@@ -1366,11 +1373,27 @@ export class MemoryImportService {
       const existing: MemoryImportModelInput['existing'] = [];
       for (const name of entries) {
         const filePath = path.join(dirReal, name);
-        const fileStat = await fs.lstat(filePath);
-        if (fileStat.isSymbolicLink() || !fileStat.isFile()) continue;
+        const fileStat = await fs.lstat(filePath).catch((error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            return undefined;
+          }
+          throw error;
+        });
+        if (!fileStat || fileStat.isSymbolicLink() || !fileStat.isFile()) {
+          continue;
+        }
+        const content = await fs
+          .readFile(filePath, 'utf8')
+          .catch((error: unknown) => {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return undefined;
+            }
+            throw error;
+          });
+        if (content === undefined) continue;
         existing.push({
           ref: `${scope}:${name}`,
-          content: await fs.readFile(filePath, 'utf8'),
+          content,
         });
       }
       existing.sort((a, b) => a.ref.localeCompare(b.ref));

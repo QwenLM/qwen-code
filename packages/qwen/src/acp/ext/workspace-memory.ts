@@ -1019,7 +1019,7 @@ function packCandidatesWithinBudget(
   omittedContentCount: number;
   json: string;
 } {
-  const metaEntries: Array<{
+  type PackedEntry = {
     candidate: ScannedMemoryFile;
     meta: {
       id: string;
@@ -1038,9 +1038,24 @@ function packCandidatesWithinBudget(
       description: string;
       contentOmitted: true;
     };
-  }> = [];
+    withContent?: {
+      id: string;
+      scope: MemoryScope;
+      type: BridgeAutoMemoryTopic;
+      name: string;
+      description: string;
+      content: string;
+    };
+    hasFullContent: boolean;
+    extraBytes: number;
+  };
 
+  // Reserve the first half of the budget for full content of top-ranked
+  // candidates so low-ranked tail metadata cannot starve high-priority matches.
+  const priorityContentBudget = Math.floor(maxBytes / 2);
+  const admitted: PackedEntry[] = [];
   let totalBytes = 2; // '[]'
+
   for (const candidate of candidates) {
     const meta = {
       id: candidate.id,
@@ -1050,41 +1065,68 @@ function packCandidatesWithinBudget(
       description: candidate.description,
     };
     const omittedMeta = { ...meta, contentOmitted: true as const };
-    const reserveBytes =
-      Buffer.byteLength(
-        JSON.stringify(candidate.content ? omittedMeta : meta),
-        'utf8',
-      ) + (metaEntries.length > 0 ? 1 : 0);
-    if (totalBytes + reserveBytes > maxBytes) {
+    const commaBytes = admitted.length > 0 ? 1 : 0;
+
+    if (!candidate.content) {
+      const metaBytes = Buffer.byteLength(JSON.stringify(meta), 'utf8');
+      if (totalBytes + commaBytes + metaBytes > maxBytes) continue;
+      admitted.push({
+        candidate,
+        meta,
+        omittedMeta,
+        hasFullContent: true,
+        extraBytes: 0,
+      });
+      totalBytes += commaBytes + metaBytes;
       continue;
     }
-    metaEntries.push({ candidate, meta, omittedMeta });
-    totalBytes += reserveBytes;
+
+    const withContent = { ...meta, content: candidate.content };
+    const fullBytes = Buffer.byteLength(JSON.stringify(withContent), 'utf8');
+    const omittedBytes = Buffer.byteLength(JSON.stringify(omittedMeta), 'utf8');
+
+    if (totalBytes + commaBytes + fullBytes <= priorityContentBudget) {
+      admitted.push({
+        candidate,
+        meta,
+        omittedMeta,
+        withContent,
+        hasFullContent: true,
+        extraBytes: 0,
+      });
+      totalBytes += commaBytes + fullBytes;
+    } else if (totalBytes + commaBytes + omittedBytes <= maxBytes) {
+      admitted.push({
+        candidate,
+        meta,
+        omittedMeta,
+        withContent,
+        hasFullContent: false,
+        extraBytes: fullBytes - omittedBytes,
+      });
+      totalBytes += commaBytes + omittedBytes;
+    }
   }
 
   let remainingBytes = maxBytes - totalBytes;
   const contentIncludedIds = new Set<string>();
   let omittedContentCount = 0;
-  const serialized = metaEntries.map(({ candidate, meta, omittedMeta }) => {
-    if (!candidate.content) {
-      contentIncludedIds.add(candidate.id);
-      return meta;
+  const serialized = admitted.map((entry) => {
+    if (entry.hasFullContent) {
+      contentIncludedIds.add(entry.candidate.id);
+      return entry.withContent ?? entry.meta;
     }
-    const withContent = { ...meta, content: candidate.content };
-    const extraBytes =
-      Buffer.byteLength(JSON.stringify(withContent), 'utf8') -
-      Buffer.byteLength(JSON.stringify(omittedMeta), 'utf8');
-    if (extraBytes <= remainingBytes) {
-      remainingBytes -= extraBytes;
-      contentIncludedIds.add(candidate.id);
-      return withContent;
+    if (entry.withContent && entry.extraBytes <= remainingBytes) {
+      remainingBytes -= entry.extraBytes;
+      contentIncludedIds.add(entry.candidate.id);
+      return entry.withContent;
     }
     omittedContentCount++;
-    return omittedMeta;
+    return entry.omittedMeta;
   });
 
   return {
-    included: metaEntries.map((entry) => entry.candidate),
+    included: admitted.map((entry) => entry.candidate),
     contentIncludedIds,
     omittedContentCount,
     json: JSON.stringify(serialized),
@@ -1575,44 +1617,73 @@ export function createWorkspaceMemoryHandlers(
             await withDirLock(dirReal, async () => {
               await assertSafeMemoryIndex(dirReal);
               const deletedFileNames: string[] = [];
-              for (const candidate of group) {
-                const candidatePath = path.join(dirReal, candidate.fileName);
-                let fileReal: string;
-                try {
-                  fileReal = await verifySafeFileInDir(dirReal, candidatePath);
-                } catch (error) {
-                  if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              let loopError: unknown;
+              try {
+                for (const candidate of group) {
+                  const candidatePath = path.join(dirReal, candidate.fileName);
+                  let fileReal: string;
+                  try {
+                    fileReal = await verifySafeFileInDir(
+                      dirReal,
+                      candidatePath,
+                    );
+                  } catch (error) {
+                    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                      skippedConflicts++;
+                      continue;
+                    }
+                    throw error;
+                  }
+                  const latestRaw = await fs
+                    .readFile(fileReal, 'utf8')
+                    .catch((error: unknown) => {
+                      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                        return undefined;
+                      }
+                      throw error;
+                    });
+                  if (
+                    latestRaw === undefined ||
+                    sha256(latestRaw) !== candidate.sha256
+                  ) {
                     skippedConflicts++;
                     continue;
                   }
-                  throw error;
-                }
-                const latestRaw = await fs
-                  .readFile(fileReal, 'utf8')
-                  .catch((error: unknown) => {
+                  try {
+                    await fs.unlink(fileReal);
+                  } catch (error) {
                     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-                      return undefined;
+                      skippedConflicts++;
+                      continue;
                     }
                     throw error;
+                  }
+                  deletedFileNames.push(candidate.fileName);
+                  removedEntries.push({
+                    topic: candidate.type,
+                    summary: candidate.description || candidate.name,
+                    filePath: candidate.filePath,
                   });
-                if (
-                  latestRaw === undefined ||
-                  sha256(latestRaw) !== candidate.sha256
-                ) {
-                  skippedConflicts++;
-                  continue;
+                  touchedTopics.add(candidate.type);
+                  touchedScopes.add(candidate.scope);
                 }
-                await fs.unlink(fileReal);
-                deletedFileNames.push(candidate.fileName);
-                removedEntries.push({
-                  topic: candidate.type,
-                  summary: candidate.description || candidate.name,
-                  filePath: candidate.filePath,
-                });
-                touchedTopics.add(candidate.type);
-                touchedScopes.add(candidate.scope);
+              } catch (error) {
+                loopError = error;
+                throw error;
+              } finally {
+                if (deletedFileNames.length > 0) {
+                  const cleanupSignal = signal?.aborted
+                    ? AbortSignal.timeout(2_000)
+                    : signal;
+                  await removeIndexEntries(
+                    dirReal,
+                    deletedFileNames,
+                    cleanupSignal,
+                  ).catch((cleanupError) => {
+                    if (!loopError) throw cleanupError;
+                  });
+                }
               }
-              await removeIndexEntries(dirReal, deletedFileNames, signal);
             });
           }
 
