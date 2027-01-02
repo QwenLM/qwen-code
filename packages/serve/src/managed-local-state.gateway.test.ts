@@ -423,5 +423,35 @@ describe.skipIf(process.platform === 'win32')(
         await reopened.release();
       }
     });
+
+    it('preserves last.origin rather than disproven previousOrigin when ownsPairing fails on a post-rename interruption', async () => {
+      const first = await restart();
+      const second = origin(Number(new URL(first).port) + 1);
+      const third = origin(Number(new URL(first).port) + 2);
+      await seedWorker(second);
+      const stateFile = path.join(directory, 'state.json');
+      await writeFile(
+        stateFile,
+        JSON.stringify({
+          ...(await readManagedLocalStateFile(directory))!,
+          bundledGateway: { origin: second, previousOrigin: first },
+        }),
+      );
+      const reopened = await openManagedLocalState(directory, {
+        gatewayPorts: { publicPort: 0, providerPort: 0, proxyPort: 0 },
+      });
+      try {
+        await expect(
+          reopened.syncBundledGateway(third, worker, async () => {
+            throw new Error('transient lookup error');
+          }),
+        ).rejects.toThrow(/transient lookup error/);
+        expect(
+          (await readManagedLocalStateFile(directory))!.bundledGateway,
+        ).toEqual({ origin: third, previousOrigin: second });
+      } finally {
+        await reopened.release();
+      }
+    });
   },
 );

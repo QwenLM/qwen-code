@@ -52,6 +52,7 @@ import {
 } from '../../managed-local-state.js';
 import {
   assertWorkerGatewaySpawnPortsAvailable,
+  inspectManagedLocalDataDirectoryPreflight,
   MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS,
   resolveManagedLocalWorkerGatewayConfig,
   scrubFileSourcedWorkerGatewayEnv,
@@ -1024,22 +1025,9 @@ export function buildManagedLocalRestartPlan(
         workerGatewayDataDirectory,
       );
     Object.assign(env, gatewayEnv);
-    let preflightDirInvalid: 'symlink' | 'not_directory' | undefined;
-    try {
-      const stat = fs.lstatSync(workerGatewayDataDirectory, {
-        throwIfNoEntry: false,
-      });
-      if (stat?.isSymbolicLink()) preflightDirInvalid = 'symlink';
-      else if (stat && !stat.isDirectory()) {
-        preflightDirInvalid = 'not_directory';
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') {
-        preflightDirInvalid = 'not_directory';
-      } else {
-        throw error;
-      }
-    }
+    const preflightDirInvalid = inspectManagedLocalDataDirectoryPreflight(
+      workerGatewayDataDirectory,
+    );
     if (managedLocal.dataDirectory === undefined && preflightDirInvalid) {
       throw new Error(
         preflightDirInvalid === 'symlink'
@@ -1214,6 +1202,16 @@ export async function validateManagedLocalRestartDatabase(
         throw new Error('Managed data directory must be a directory.');
       }
       throw error;
+    }
+    if (!storageState) {
+      const invalid = inspectManagedLocalDataDirectoryPreflight(dataDirectory);
+      if (invalid) {
+        throw new Error(
+          invalid === 'symlink'
+            ? 'Managed data directory cannot be a symbolic link.'
+            : 'Managed data directory must be a directory.',
+        );
+      }
     }
   }
   const childCwd =

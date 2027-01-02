@@ -77,10 +77,10 @@ import {
   assertWorkerGatewaySpawnPortsAvailable,
   buildManagedLocalWorkerGatewayJavaEnv,
   describeDisabledDefaultWorkerGatewayNotice,
+  inspectManagedLocalDataDirectoryPreflight,
   isManagedWorkerGatewayEntry,
   ownsBundledGatewayPairing,
   resolveManagedLocalWorkerGatewayConfig,
-  scrubFileSourcedWorkerGatewayEnv,
   startManagedLocalWorkerGateway,
   type ManagedLocalWorkerGatewayHandle,
 } from './managed-local-worker-gateway.js';
@@ -751,7 +751,10 @@ export async function runManagedLocalServe(
       QWEN_SERVE_PROCESS_STARTED_AT: `${process.pid}:${inheritedProcessStartedAt}`,
     };
     scrubFileSourcedDelegation(recoveryEnv);
-    scrubFileSourcedWorkerGatewayEnv(recoveryEnv);
+    for (const key of Object.keys(recoveryEnv)) {
+      if (isManagedLocalWorkerGatewayEnvKey(key)) delete recoveryEnv[key];
+    }
+    Object.assign(recoveryEnv, workerGatewayOperatorEnv);
     recoveryEnv[DELEGATION_ENV] = String(crossWorkspaceDelegationEnabled);
     recoveryEnv[WORKTREE_DELEGATION_ENV] = String(worktreeDelegationEnabled);
     for (const key of [
@@ -789,22 +792,9 @@ export async function runManagedLocalServe(
     validated.dataDirectory,
     options.team,
   );
-  let preflightDirInvalid = false;
-  try {
-    const preflightDirStat = lstatSync(dataDirectoryForPreflight, {
-      throwIfNoEntry: false,
-    });
-    preflightDirInvalid = Boolean(
-      preflightDirStat &&
-        (preflightDirStat.isSymbolicLink() || !preflightDirStat.isDirectory()),
-    );
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') {
-      preflightDirInvalid = true;
-    } else {
-      throw error;
-    }
-  }
+  const preflightDirInvalid = Boolean(
+    inspectManagedLocalDataDirectoryPreflight(dataDirectoryForPreflight),
+  );
   const workerGatewayPreflight = resolveManagedLocalWorkerGatewayConfig(
     {
       dataDirectory: dataDirectoryForPreflight,

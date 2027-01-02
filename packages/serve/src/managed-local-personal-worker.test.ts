@@ -629,11 +629,41 @@ if (action === 'connect') {
       await guarded.disconnect();
 
       // Dual-stack localhost inactiveOrigin must still pause [::1]:8780 when
-      // activeOrigin is single-stack 127.0.0.1:8780.
+      // activeOrigin is single-stack 127.0.0.1:8780, and external localhost
+      // activeOrigin must not exempt inactive 127.0.0.1:8780.
       await guarded.pair({ ...input, serverUrl: 'http://[::1]:8780' });
       await writeFile(file('enabled'), '');
       await guarded.resume(['http://localhost:8780'], 'http://127.0.0.1:8780');
       expect((await guarded.status()).running).toBe(false);
+      await guarded.disconnect();
+
+      const externalGuarded = new ManagedLocalPersonalWorker(
+        directory,
+        entry,
+        {},
+        undefined,
+        undefined,
+        {
+          isAlive: () => false,
+          getActiveOrigin: () => 'http://localhost:8780',
+          getInactiveOrigins: () => ['http://127.0.0.1:8780'],
+        },
+      );
+      try {
+        await expect(
+          externalGuarded.pair({
+            ...input,
+            serverUrl: 'http://127.0.0.1:8780',
+          }),
+        ).rejects.toThrow(/Bundled Worker Gateway is not running/);
+        await externalGuarded.pair({
+          ...input,
+          serverUrl: 'http://localhost:8780',
+        });
+        expect((await externalGuarded.start()).running).toBe(true);
+      } finally {
+        await externalGuarded.close();
+      }
     } finally {
       await guarded.close();
     }

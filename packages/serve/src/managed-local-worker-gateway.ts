@@ -847,6 +847,37 @@ export async function ownsBundledGatewayPairing(
   return body.nodes.some((node) => node?.nodeId === nodeId);
 }
 
+export function inspectManagedLocalDataDirectoryPreflight(
+  directory: string,
+): 'symlink' | 'not_directory' | undefined {
+  if (!directory || directory.includes('\0')) return undefined;
+  let cursor = path.resolve(directory);
+  let leaf = true;
+  for (;;) {
+    try {
+      const stat = lstatSync(cursor, { throwIfNoEntry: false });
+      if (stat) {
+        if (stat.isSymbolicLink()) {
+          if (leaf) return 'symlink';
+          try {
+            const target = statSync(cursor);
+            return target.isDirectory() ? undefined : 'not_directory';
+          } catch {
+            return 'not_directory';
+          }
+        }
+        return stat.isDirectory() ? undefined : 'not_directory';
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOTDIR') throw error;
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) return undefined;
+    cursor = parent;
+    leaf = false;
+  }
+}
+
 export function scrubFileSourcedWorkerGatewayEnv(env: NodeJS.ProcessEnv): void {
   for (const key of Object.keys(env)) {
     const normalized = key.replace(/\./g, '_').toUpperCase();

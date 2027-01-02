@@ -355,6 +355,42 @@ export class ManagedLocalPersonalWorker {
     return child;
   }
 
+  private isBlockedGatewayTarget(
+    url: URL,
+    activeOrigin: string | null | undefined,
+    inactiveOrigins: readonly string[],
+  ): boolean {
+    if (
+      this.bundledGateway?.origin &&
+      !this.bundledGateway.isAlive() &&
+      matchesBundledOrigin(url, new URL(this.bundledGateway.origin))
+    ) {
+      return true;
+    }
+    const activeUrl = activeOrigin ? new URL(activeOrigin) : undefined;
+    const activeIsLiveBundled = Boolean(
+      activeUrl &&
+        this.bundledGateway?.origin &&
+        this.bundledGateway.isAlive() &&
+        activeUrl.origin === new URL(this.bundledGateway.origin).origin,
+    );
+    return inactiveOrigins.some((origin) => {
+      let inactiveUrl: URL;
+      try {
+        inactiveUrl = new URL(origin);
+      } catch {
+        return url.origin === origin;
+      }
+      if (!matchesBundledOrigin(url, inactiveUrl)) return false;
+      if (!activeUrl) return true;
+      if (url.origin === activeUrl.origin) return false;
+      // Only exempt loopback host aliases when the active origin is this
+      // instance's own live bundled gateway; for external gateways, require an
+      // exact origin match so single-stack localhost cannot exempt the other stack.
+      return !(activeIsLiveBundled && matchesBundledOrigin(url, activeUrl));
+    });
+  }
+
   pair(input: {
     serverUrl: string;
     token: string;
@@ -374,19 +410,22 @@ export class ManagedLocalPersonalWorker {
       if (this.closed || !input.allowedRoots.length || !input.token.trim()) {
         throw new Error('Cannot pair personal worker.');
       }
-      if (this.bundledGateway?.origin && !this.bundledGateway.isAlive()) {
-        let targetUrl: URL | undefined;
+      const checkPairTargetBlocked = (): boolean => {
+        if (!this.bundledGateway) return false;
+        let targetUrl: URL;
         try {
           targetUrl = new URL(input.serverUrl);
         } catch {
-          targetUrl = undefined;
+          return false;
         }
-        if (
-          targetUrl &&
-          matchesBundledOrigin(targetUrl, new URL(this.bundledGateway.origin))
-        ) {
-          throw new Error('Bundled Worker Gateway is not running.');
-        }
+        return this.isBlockedGatewayTarget(
+          targetUrl,
+          this.bundledGateway.getActiveOrigin?.(),
+          this.bundledGateway.getInactiveOrigins?.() ?? [],
+        );
+      };
+      if (checkPairTargetBlocked()) {
+        throw new Error('Bundled Worker Gateway is not running.');
       }
       mkdirSync(this.home, { recursive: true, mode: 0o700 });
       rmSync(this.enabled, { force: true });
@@ -408,20 +447,9 @@ export class ManagedLocalPersonalWorker {
         this.pairing = undefined;
         this.pairingTarget = undefined;
         const result = await this.status();
-        let bundledDeadAfterPair = false;
-        if (this.bundledGateway?.origin && !this.bundledGateway.isAlive()) {
-          try {
-            bundledDeadAfterPair = matchesBundledOrigin(
-              new URL(input.serverUrl),
-              new URL(this.bundledGateway.origin),
-            );
-          } catch {
-            bundledDeadAfterPair = false;
-          }
-        }
         if (
           this.closed ||
-          bundledDeadAfterPair ||
+          checkPairTargetBlocked() ||
           code !== 0 ||
           !result.paired
         ) {
@@ -451,39 +479,25 @@ export class ManagedLocalPersonalWorker {
     const status = await this.status();
     if (status.serverUrl) {
       const url = new URL(status.serverUrl);
-      if (
-        this.bundledGateway?.origin &&
-        !this.bundledGateway.isAlive() &&
-        matchesBundledOrigin(url, new URL(this.bundledGateway.origin))
-      ) {
-        if (resume) return status;
-        throw new Error('Bundled Worker Gateway is not running.');
-      }
       const effectiveActive =
         resume !== undefined
           ? resume.activeOrigin
           : this.bundledGateway?.getActiveOrigin?.();
-      const activeUrl = effectiveActive ? new URL(effectiveActive) : undefined;
       const effectiveInactive =
         resume !== undefined
           ? resume.inactiveOrigins
           : (this.bundledGateway?.getInactiveOrigins?.() ?? []);
-      const hitsInactive = effectiveInactive.some((origin) => {
-        try {
-          return (
-            matchesBundledOrigin(url, new URL(origin)) &&
-            (!activeUrl || !matchesBundledOrigin(url, activeUrl))
-          );
-        } catch {
-          return url.origin === origin;
-        }
-      });
-      if (hitsInactive) {
+      if (
+        this.isBlockedGatewayTarget(url, effectiveActive, effectiveInactive)
+      ) {
         if (resume) return status;
         throw new Error('Bundled Worker Gateway is not running.');
       }
       if (resume) {
         if (!status.enabled) return status;
+        const activeUrl = effectiveActive
+          ? new URL(effectiveActive)
+          : undefined;
         // When this instance serves a loopback bundled gateway, match loopback
         // pairings by port so localhost/[::1] aliases on the active port still
         // resume while stale bundled ports stay paused. When no gateway is
