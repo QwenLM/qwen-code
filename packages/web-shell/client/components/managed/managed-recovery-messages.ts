@@ -71,14 +71,17 @@ export const MANAGED_RECOVERY_MESSAGES_EN = {
   'managed.recovery.externalReattach.bannerTitle': 'External device recovery',
   'managed.recovery.externalReattach.bannerDescription':
     'If your device restarted and its Worker was lost, confirm to reconnect.',
+  'managed.recovery.externalReattach.bannerDescriptionClosing':
+    'This Session cannot finish closing or be deleted while its lost Worker holds the folder. Confirm the restart to continue.',
   'managed.recovery.externalReattach.action':
     'Confirm device restart & reattach',
+  'managed.recovery.externalReattach.actionClosing': 'Confirm device restart',
   'managed.recovery.externalReattach.dialogTitle':
     'Confirm device restart and reattach',
   'managed.recovery.externalReattach.dialogDescription':
     'Confirm only if the device restarted or the Worker is permanently gone. This also clears idle bindings for other sessions on this private storage.',
   'managed.recovery.externalReattach.riskWarning':
-    'Active or unsettled tool calls block reattachment and are never silently replayed.',
+    'Active or unsettled tool calls block reattachment and are never silently replayed. A command that outlived its Worker cannot be detected, so make sure none is still running on the device.',
   'managed.recovery.externalReattach.reasonLabel': 'Reason (optional)',
   'managed.recovery.externalReattach.reasonPlaceholder':
     'e.g. Laptop rebooted after OS update',
@@ -91,6 +94,7 @@ export const MANAGED_RECOVERY_MESSAGES_EN = {
   'managed.recovery.externalReattach.cancel': 'Cancel',
   'managed.recovery.externalReattach.close': 'Close',
   'managed.recovery.externalReattach.confirm': 'Confirm and reattach',
+  'managed.recovery.externalReattach.confirmClosing': 'Confirm and continue',
   'managed.recovery.externalReattach.retry': 'Retry confirmation',
   'managed.recovery.externalReattach.submitting': 'Confirming...',
   'managed.recovery.externalReattach.successReattached':
@@ -101,6 +105,8 @@ export const MANAGED_RECOVERY_MESSAGES_EN = {
     'Device restart confirmed. The Workspace has been released, and this Session can finish closing.',
   'managed.recovery.externalReattach.error.activeExecution':
     'An active or unsettled execution still exists. The server fenced the old binding and refused silent replay—wait for or resolve the active execution instead of retrying.',
+  'managed.recovery.externalReattach.error.workerRunning':
+    'The original Worker is still running, so nothing was changed. Use or close the Session as usual, or stop that Worker first.',
   'managed.recovery.externalReattach.error.unavailable':
     'Owner self-recovery is not available for this Session or Workspace.',
   'managed.recovery.externalReattach.error.draining':
@@ -200,13 +206,16 @@ export const MANAGED_RECOVERY_MESSAGES_JA: Record<
   'managed.recovery.externalReattach.bannerTitle': '外部デバイスの復旧',
   'managed.recovery.externalReattach.bannerDescription':
     'デバイスが再起動して Worker が失われた場合は、確認して再接続できます。',
+  'managed.recovery.externalReattach.bannerDescriptionClosing':
+    '失われた Worker がフォルダーを保持しているため、このセッションのクローズや削除が完了しません。続けるにはデバイスの再起動を確定してください。',
   'managed.recovery.externalReattach.action': 'デバイス再起動を確定して再接続',
+  'managed.recovery.externalReattach.actionClosing': 'デバイス再起動を確定',
   'managed.recovery.externalReattach.dialogTitle':
     'デバイス再起動と再接続の確定',
   'managed.recovery.externalReattach.dialogDescription':
     'デバイスが再起動したか、Worker が完全に失われた場合にのみ確定してください。同じプライベートストレージを使う他のセッションの待機中のバインディングも解除されます。',
   'managed.recovery.externalReattach.riskWarning':
-    '実行中または結果が未確定のツール呼び出しがある間は再接続できません。これらが自動で再実行されることはありません。',
+    '実行中または結果が未確定のツール呼び出しがある間は再接続できません。これらが自動で再実行されることはありません。Worker の終了後も動き続けているコマンドは検出できません。デバイス上に残っていないことを確認してください。',
   'managed.recovery.externalReattach.reasonLabel': '理由（任意）',
   'managed.recovery.externalReattach.reasonPlaceholder':
     '例: OS アップデート後にノート PC を再起動',
@@ -219,6 +228,7 @@ export const MANAGED_RECOVERY_MESSAGES_JA: Record<
   'managed.recovery.externalReattach.cancel': 'キャンセル',
   'managed.recovery.externalReattach.close': '閉じる',
   'managed.recovery.externalReattach.confirm': '確定して再接続',
+  'managed.recovery.externalReattach.confirmClosing': '確定して続行',
   'managed.recovery.externalReattach.retry': '確定を再試行',
   'managed.recovery.externalReattach.submitting': '確定中…',
   'managed.recovery.externalReattach.successReattached':
@@ -229,6 +239,8 @@ export const MANAGED_RECOVERY_MESSAGES_JA: Record<
     'デバイスの再起動を確認しました。ワークスペースは解放され、このセッションは終了処理を完了できます。',
   'managed.recovery.externalReattach.error.activeExecution':
     '実行中または未確定の実行が残っています。サーバーは古いバインディングを隔離し、暗黙の再実行を拒否しました。再試行せず、その実行の完了または解決を待ってください。',
+  'managed.recovery.externalReattach.error.workerRunning':
+    '元の Worker がまだ動作しているため、何も変更していません。通常どおりセッションを使用またはクローズするか、先にその Worker を停止してください。',
   'managed.recovery.externalReattach.error.unavailable':
     'このセッションまたはワークスペースでは所有者によるセルフ復旧を利用できません。',
   'managed.recovery.externalReattach.error.draining':
@@ -319,12 +331,15 @@ export const MANAGED_RECOVERY_MESSAGES_ZH: Record<
   'managed.recovery.externalReattach.bannerTitle': '外部设备恢复',
   'managed.recovery.externalReattach.bannerDescription':
     '如果设备重启后原 Worker 已丢失，可确认重启并重新挂载。',
+  'managed.recovery.externalReattach.bannerDescriptionClosing':
+    '原 Worker 已丢失但仍占用目录，此会话无法完成关闭或删除。确认设备重启后即可继续。',
   'managed.recovery.externalReattach.action': '确认设备重启并重新挂载',
+  'managed.recovery.externalReattach.actionClosing': '确认设备重启',
   'managed.recovery.externalReattach.dialogTitle': '确认设备重启并重新挂载',
   'managed.recovery.externalReattach.dialogDescription':
     '仅在设备确实已重启或原 Worker 已永久丢失时确认。此操作也会清除使用同一私有存储的其他会话的空闲绑定。',
   'managed.recovery.externalReattach.riskWarning':
-    '如果工具仍在执行或结果尚未确定，系统会拒绝重新挂载，也不会自动重放这些调用。',
+    '如果工具仍在执行或结果尚未确定，系统会拒绝重新挂载，也不会自动重放这些调用。系统无法发现 Worker 退出后仍在运行的命令，请先确认设备上没有这样的命令。',
   'managed.recovery.externalReattach.reasonLabel': '原因（可选）',
   'managed.recovery.externalReattach.reasonPlaceholder':
     '例如：本机更新系统后重启',
@@ -337,6 +352,7 @@ export const MANAGED_RECOVERY_MESSAGES_ZH: Record<
   'managed.recovery.externalReattach.cancel': '取消',
   'managed.recovery.externalReattach.close': '关闭',
   'managed.recovery.externalReattach.confirm': '确认并重新挂载',
+  'managed.recovery.externalReattach.confirmClosing': '确认并继续',
   'managed.recovery.externalReattach.retry': '重试确认',
   'managed.recovery.externalReattach.submitting': '正在确认…',
   'managed.recovery.externalReattach.successReattached':
@@ -347,6 +363,8 @@ export const MANAGED_RECOVERY_MESSAGES_ZH: Record<
     '已确认设备重启，工作区已释放，此会话可以完成关闭。',
   'managed.recovery.externalReattach.error.activeExecution':
     '当前存在活跃或未落定的执行，服务端已围栏旧绑定并拒绝静默重放。请先处理或等待该执行落定，不要盲目重试。',
+  'managed.recovery.externalReattach.error.workerRunning':
+    '原 Worker 仍在运行，因此未做任何更改。请照常使用或关闭会话，或先停止该 Worker。',
   'managed.recovery.externalReattach.error.unavailable':
     '当前会话或工作区不可使用归属者自助恢复。',
   'managed.recovery.externalReattach.error.draining':
@@ -438,12 +456,15 @@ const MANAGED_RECOVERY_MESSAGES_ZH_TW: Record<
   'managed.recovery.externalReattach.bannerTitle': '外部裝置恢復',
   'managed.recovery.externalReattach.bannerDescription':
     '如果裝置重新啟動後原 Worker 已遺失，可確認重新啟動並重新掛載。',
+  'managed.recovery.externalReattach.bannerDescriptionClosing':
+    '原 Worker 已遺失但仍佔用目錄，此工作階段無法完成關閉或刪除。確認裝置重新啟動後即可繼續。',
   'managed.recovery.externalReattach.action': '確認裝置重啟並重新掛載',
+  'managed.recovery.externalReattach.actionClosing': '確認裝置重啟',
   'managed.recovery.externalReattach.dialogTitle': '確認裝置重啟並重新掛載',
   'managed.recovery.externalReattach.dialogDescription':
     '僅在裝置確實已重新啟動或原 Worker 已永久遺失時確認。此操作也會清除使用同一私有儲存空間的其他工作階段的閒置綁定。',
   'managed.recovery.externalReattach.riskWarning':
-    '如果工具仍在執行或結果尚未確定，系統會拒絕重新掛載，也不會自動重播這些呼叫。',
+    '如果工具仍在執行或結果尚未確定，系統會拒絕重新掛載，也不會自動重播這些呼叫。系統無法發現 Worker 結束後仍在執行的命令，請先確認裝置上沒有這樣的命令。',
   'managed.recovery.externalReattach.reasonLabel': '原因（選填）',
   'managed.recovery.externalReattach.reasonPlaceholder':
     '例如：本機更新系統後重啟',
@@ -456,6 +477,7 @@ const MANAGED_RECOVERY_MESSAGES_ZH_TW: Record<
   'managed.recovery.externalReattach.cancel': '取消',
   'managed.recovery.externalReattach.close': '關閉',
   'managed.recovery.externalReattach.confirm': '確認並重新掛載',
+  'managed.recovery.externalReattach.confirmClosing': '確認並繼續',
   'managed.recovery.externalReattach.retry': '重試確認',
   'managed.recovery.externalReattach.submitting': '正在確認…',
   'managed.recovery.externalReattach.successReattached':
@@ -466,6 +488,8 @@ const MANAGED_RECOVERY_MESSAGES_ZH_TW: Record<
     '已確認裝置重新啟動，工作區已釋放，此工作階段可以完成關閉。',
   'managed.recovery.externalReattach.error.activeExecution':
     '目前存在活躍或未落定的執行，服務端已圍欄舊綁定並拒絕靜默重放。請先處理或等待該執行落定，不要盲目重試。',
+  'managed.recovery.externalReattach.error.workerRunning':
+    '原 Worker 仍在執行，因此未做任何變更。請照常使用或關閉工作階段，或先停止該 Worker。',
   'managed.recovery.externalReattach.error.unavailable':
     '目前會話或工作區無法使用歸屬者自助恢復。',
   'managed.recovery.externalReattach.error.draining':
@@ -568,14 +592,18 @@ export const MANAGED_RECOVERY_MESSAGES_RU: Record<
     'Восстановление внешнего устройства',
   'managed.recovery.externalReattach.bannerDescription':
     'Если после перезагрузки устройства процесс Worker утрачен, подтвердите перезагрузку для повторного подключения.',
+  'managed.recovery.externalReattach.bannerDescriptionClosing':
+    'Сеанс не может закрыться или удалиться, пока утраченный Worker удерживает папку. Подтвердите перезапуск устройства, чтобы продолжить.',
   'managed.recovery.externalReattach.action':
     'Подтвердить перезапуск и переподключить',
+  'managed.recovery.externalReattach.actionClosing':
+    'Подтвердить перезапуск устройства',
   'managed.recovery.externalReattach.dialogTitle':
     'Подтверждение перезапуска устройства и переподключения',
   'managed.recovery.externalReattach.dialogDescription':
     'Подтверждайте только после перезагрузки устройства или окончательной потери Worker. Это также удалит неактивные привязки других сеансов в том же личном хранилище.',
   'managed.recovery.externalReattach.riskWarning':
-    'Пока есть активные вызовы инструментов или вызовы с неизвестным результатом, подключение невозможно. Система не повторяет их автоматически.',
+    'Пока есть активные вызовы инструментов или вызовы с неизвестным результатом, подключение невозможно. Система не повторяет их автоматически. Команду, которая продолжает работать после завершения Worker, обнаружить нельзя: убедитесь, что на устройстве таких команд нет.',
   'managed.recovery.externalReattach.reasonLabel': 'Причина (необязательно)',
   'managed.recovery.externalReattach.reasonPlaceholder':
     'Например: ноутбук перезагрузился после обновления',
@@ -588,6 +616,8 @@ export const MANAGED_RECOVERY_MESSAGES_RU: Record<
   'managed.recovery.externalReattach.cancel': 'Отмена',
   'managed.recovery.externalReattach.close': 'Закрыть',
   'managed.recovery.externalReattach.confirm': 'Подтвердить и переподключить',
+  'managed.recovery.externalReattach.confirmClosing':
+    'Подтвердить и продолжить',
   'managed.recovery.externalReattach.retry': 'Повторить подтверждение',
   'managed.recovery.externalReattach.submitting': 'Подтверждение…',
   'managed.recovery.externalReattach.successReattached':
@@ -598,6 +628,8 @@ export const MANAGED_RECOVERY_MESSAGES_RU: Record<
     'Перезапуск устройства подтверждён. Рабочая область освобождена, и эта сессия может завершить закрытие.',
   'managed.recovery.externalReattach.error.activeExecution':
     'Обнаружено активное или неподтверждённое выполнение. Сервер изолировал старую привязку и отклонил скрытый повтор — дождитесь завершения или обработайте его, не повторяя запрос вслепую.',
+  'managed.recovery.externalReattach.error.workerRunning':
+    'Исходный Worker всё ещё работает, поэтому ничего не изменено. Используйте или закройте сеанс как обычно либо сначала остановите этот Worker.',
   'managed.recovery.externalReattach.error.unavailable':
     'Самостоятельное восстановление владельцем недоступно для этой сессии или рабочего пространства.',
   'managed.recovery.externalReattach.error.draining':
@@ -694,14 +726,17 @@ export const MANAGED_RECOVERY_MESSAGES_AR: Record<
   'managed.recovery.externalReattach.bannerTitle': 'استرداد الجهاز الخارجي',
   'managed.recovery.externalReattach.bannerDescription':
     'إذا فُقدت عملية Worker بعد إعادة تشغيل جهازك، فأكّد إعادة التشغيل للاتصال مجددًا.',
+  'managed.recovery.externalReattach.bannerDescriptionClosing':
+    'لا يمكن إكمال إغلاق هذه الجلسة أو حذفها ما دامت عملية Worker المفقودة تحجز المجلد. أكّد إعادة تشغيل الجهاز للمتابعة.',
   'managed.recovery.externalReattach.action':
     'تأكيد إعادة تشغيل الجهاز وإعادة الربط',
+  'managed.recovery.externalReattach.actionClosing': 'تأكيد إعادة تشغيل الجهاز',
   'managed.recovery.externalReattach.dialogTitle':
     'تأكيد إعادة تشغيل الجهاز وإعادة الربط',
   'managed.recovery.externalReattach.dialogDescription':
     'لا تؤكّد إلا إذا أُعيد تشغيل الجهاز أو فُقدت عملية Worker نهائيًا. سيؤدي التأكيد أيضًا إلى إزالة الارتباطات الخاملة للجلسات الأخرى التي تستخدم مساحة التخزين الخاصة نفسها.',
   'managed.recovery.externalReattach.riskWarning':
-    'تتعذر إعادة الربط ما دامت هناك استدعاءات أدوات نشطة أو لم تُحسم نتائجها. لن يعيد النظام تنفيذها تلقائيًا.',
+    'تتعذر إعادة الربط ما دامت هناك استدعاءات أدوات نشطة أو لم تُحسم نتائجها. لن يعيد النظام تنفيذها تلقائيًا. لا يمكن اكتشاف أمر استمر في العمل بعد انتهاء Worker، لذا تأكد من عدم وجود أمر كهذا على الجهاز.',
   'managed.recovery.externalReattach.reasonLabel': 'السبب (اختياري)',
   'managed.recovery.externalReattach.reasonPlaceholder':
     'مثال: أُعيد تشغيل الجهاز بعد تحديث النظام',
@@ -714,6 +749,7 @@ export const MANAGED_RECOVERY_MESSAGES_AR: Record<
   'managed.recovery.externalReattach.cancel': 'إلغاء',
   'managed.recovery.externalReattach.close': 'إغلاق',
   'managed.recovery.externalReattach.confirm': 'تأكيد وإعادة الربط',
+  'managed.recovery.externalReattach.confirmClosing': 'تأكيد ومتابعة',
   'managed.recovery.externalReattach.retry': 'إعادة محاولة التأكيد',
   'managed.recovery.externalReattach.submitting': 'جارٍ التأكيد…',
   'managed.recovery.externalReattach.successReattached':
@@ -724,6 +760,8 @@ export const MANAGED_RECOVERY_MESSAGES_AR: Record<
     'تم تأكيد إعادة تشغيل الجهاز. تم تحرير مساحة العمل، ويمكن لهذه الجلسة إكمال الإغلاق.',
   'managed.recovery.externalReattach.error.activeExecution':
     'لا يزال هناك تنفيذ نشط أو غير محسوم. عزل الخادم الارتباط القديم ورفض الإعادة الصامتة — انتظر حسم التنفيذ أو عالجه بدلاً من إعادة المحاولة.',
+  'managed.recovery.externalReattach.error.workerRunning':
+    'لا تزال عملية Worker الأصلية قيد التشغيل، لذلك لم يتغير شيء. استخدم الجلسة أو أغلقها كالمعتاد، أو أوقف عملية Worker تلك أولًا.',
   'managed.recovery.externalReattach.error.unavailable':
     'الاسترداد الذاتي للمالك غير متاح لهذه الجلسة أو مساحة العمل.',
   'managed.recovery.externalReattach.error.draining':
