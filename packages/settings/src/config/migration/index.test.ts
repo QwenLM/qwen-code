@@ -361,6 +361,72 @@ describe('Migration Framework Integration', () => {
       expect(result.executedMigrations).toHaveLength(0);
     });
 
+    it.each([
+      {
+        name: 'V2 disable* keys',
+        input: { $version: '2', general: { disableAutoUpdate: true } },
+        expected: { general: { enableAutoUpdate: false } },
+      },
+      {
+        name: 'a V3 boolean gitCoAuthor',
+        input: { $version: '3', general: { gitCoAuthor: false } },
+        expected: { general: { gitCoAuthor: { commit: false, pr: false } } },
+      },
+      {
+        name: 'V5 wrapped modelProviders',
+        input: {
+          $version: '5',
+          modelProviders: {
+            openai: { protocol: 'openai', models: [{ id: 'gpt-4o' }] },
+          },
+        },
+        expected: { modelProviders: { openai: [{ id: 'gpt-4o' }] } },
+      },
+    ])(
+      'should migrate $name when the version is a numeric string',
+      ({ input, expected }) => {
+        const before = structuredClone(input);
+
+        expect(needsMigration(input)).toBe(true);
+        const result = runMigrations(input, 'user');
+
+        expect(result.settings).toEqual({
+          $version: SETTINGS_VERSION,
+          ...expected,
+        });
+        expect(result.finalVersion).toBe(SETTINGS_VERSION);
+        expect(input).toEqual(before);
+      },
+    );
+
+    it('should still move V1 top-level keys when the version is a numeric string', () => {
+      const settings = {
+        $version: '2',
+        theme: 'dark',
+        general: { disableAutoUpdate: true },
+      };
+
+      expect(needsMigration(settings)).toBe(true);
+      expect(runMigrations(settings, 'user').settings).toEqual({
+        $version: SETTINGS_VERSION,
+        ui: { theme: 'dark' },
+        general: { enableAutoUpdate: false },
+      });
+    });
+
+    it.each([String(SETTINGS_VERSION), 'v2', '2.0', '-2', ''])(
+      'should leave nested V2 keys alone when the version is %j',
+      (version) => {
+        const settings = {
+          $version: version,
+          general: { disableAutoUpdate: true },
+        };
+
+        expect(needsMigration(settings)).toBe(false);
+        expect(runMigrations(settings, 'user').executedMigrations).toEqual([]);
+      },
+    );
+
     it('should avoid repeated no-op migration loops', () => {
       // Settings that might cause repeated migrations
       const current = {

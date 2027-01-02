@@ -68,6 +68,27 @@ const CONVERGENCE_MIGRATIONS: SettingsMigration[] = [
 ];
 
 /**
+ * Reads a `$version` written as a numeric string, such as `"2"`, as that number.
+ *
+ * V2 -> V3, V3 -> V4 and V5 -> V4 match `$version` by number, so none of them
+ * claims a string and the loader would stamp SETTINGS_VERSION over keys that
+ * nothing reads any more. A file V1 -> V2 claims is returned unchanged: V1 -> V2
+ * treats a string version as missing, and a number >= 2 would stop it from
+ * moving the file's top-level keys.
+ */
+function withNumericVersion(settings: unknown): unknown {
+  const version = (settings as Record<string, unknown> | null)?.['$version'];
+  if (
+    typeof version !== 'string' ||
+    !/^\d+$/.test(version) ||
+    v1ToV2Migration.shouldMigrate(settings)
+  ) {
+    return settings;
+  }
+  return { ...(settings as object), $version: Number(version) };
+}
+
+/**
  * Convenience function that runs all migrations on the given settings.
  * This is the primary entry point for settings migration.
  *
@@ -88,7 +109,7 @@ export function runMigrations(
   scope: string,
 ): MigrationResult {
   const scheduler = new MigrationScheduler([...CONVERGENCE_MIGRATIONS], scope);
-  return scheduler.migrate(settings);
+  return scheduler.migrate(withNumericVersion(settings));
 }
 
 /**
@@ -96,7 +117,8 @@ export function runMigrations(
  * Returns true only if at least one registered migration would be applied.
  *
  * This function checks:
- * 1. If $version field exists and is a number:
+ * 1. If $version field exists and is a number, or a numeric string that
+ *    V1 -> V2 does not claim:
  *    - Returns false only when $version === SETTINGS_VERSION (already current)
  *    - Otherwise (a lower OR higher version) returns true only when at least
  *      one migration can execute for the current settings shape. A version
@@ -117,10 +139,10 @@ export function needsMigration(settings: unknown): boolean {
     return false;
   }
 
-  const s = settings as Record<string, unknown>;
+  const s = withNumericVersion(settings) as Record<string, unknown>;
   const version = s['$version'];
   const hasApplicableMigration = CONVERGENCE_MIGRATIONS.some((migration) =>
-    migration.shouldMigrate(settings),
+    migration.shouldMigrate(s),
   );
 
   // If $version is a valid number, use version comparison
