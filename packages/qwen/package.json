@@ -1,6 +1,6 @@
 {
   "name": "@qwen-code/qwen-code-next",
-  "version": "0.36.0",
+  "version": "0.36.1",
   "description": "Qwen Code CLI on the Harness kernel",
   "repository": {
     "type": "git",
