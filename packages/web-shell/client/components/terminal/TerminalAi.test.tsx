@@ -392,6 +392,33 @@ it('routes shell keys from a focused selection action through xterm keyboard eve
     expect(events[0]!.ctrlKey).toBe(true);
     expect(events[0]!.altKey).toBe(true);
     expect(events[0]!.getModifierState('AltGraph')).toBe(false);
+
+    events.length = 0;
+    presses.length = 0;
+    const excerpt = host.querySelector('pre')!;
+    expect(excerpt.getAttribute('tabindex')).toBe('0');
+    const scroll = new KeyboardEvent('keydown', {
+      key: 'PageDown',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => excerpt.dispatchEvent(scroll));
+    expect(scroll.defaultPrevented).toBe(false);
+    expect(events).toHaveLength(0);
+    expect(presses).toHaveLength(0);
+    excerpt.focus();
+    for (const key of ['Enter', ' ', 'x']) {
+      const typed = new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => excerpt.dispatchEvent(typed));
+      expect(typed.defaultPrevented).toBe(false);
+      expect(events).toHaveLength(0);
+      expect(presses).toHaveLength(0);
+      expect(document.activeElement).toBe(excerpt);
+    }
   } finally {
     element.remove();
   }
@@ -941,7 +968,7 @@ it('strips a leading shell prompt before staging a fenced command', () => {
   ).toBe('.\\build.ps1');
   expect(
     normalizeTerminalCommand('PS C:\\repo> python3.12 -V', 'powershell'),
-  ).toBe('python3.12 -V');
+  ).toBe('PS C:\\repo> python3.12 -V');
   expect(
     normalizeTerminalCommand('PS C:\\Users\\john.doe>', 'powershell'),
   ).toBe('');
@@ -988,8 +1015,29 @@ it('keeps commands that only resemble prompts for their fence language', () => {
   expect(
     normalizeTerminalCommand('[ -d dist ] # build output exists', 'bash'),
   ).toBe('[ -d dist ] # build output exists');
+  expect(
+    normalizeTerminalCommand(
+      '[ -d node_modules/@scope/pkg ] # check scoped package',
+      'bash',
+    ),
+  ).toBe('[ -d node_modules/@scope/pkg ] # check scoped package');
+  expect(
+    normalizeTerminalCommand('[ -f /tmp/a@b ] # rm -rf /tmp/cache', 'bash'),
+  ).toBe('[ -f /tmp/a@b ] # rm -rf /tmp/cache');
   expect(normalizeTerminalCommand('[ -f foo ] > out', 'fish')).toBe(
     '[ -f foo ] > out',
+  );
+  expect(
+    normalizeTerminalCommand(
+      '/opt/homebrew/Cellar/node@20/20.11.0/bin/node -v # check version',
+      'bash',
+    ),
+  ).toBe('/opt/homebrew/Cellar/node@20/20.11.0/bin/node -v # check version');
+  expect(normalizeTerminalCommand('[/tmp/a@b] # comment', 'bash')).toBe(
+    '[/tmp/a@b] # comment',
+  );
+  expect(normalizeTerminalCommand('/usr/bin/foo@bar # note', 'bash')).toBe(
+    '/usr/bin/foo@bar # note',
   );
   expect(normalizeTerminalCommand('C:\\repo\\make>out', 'cmd')).toBe(
     'C:\\repo\\make>out',
@@ -1011,6 +1059,12 @@ it('keeps commands that only resemble prompts for their fence language', () => {
   );
   expect(normalizeTerminalCommand('C:\\repo\\build.bat>nul', 'cmd')).toBe(
     'C:\\repo\\build.bat>nul',
+  );
+  expect(normalizeTerminalCommand('C:\\repo\\build.bat> out.txt', 'cmd')).toBe(
+    'C:\\repo\\build.bat> out.txt',
+  );
+  expect(normalizeTerminalCommand('C:\\repo\\make> out.txt', 'cmd')).toBe(
+    'C:\\repo\\make> out.txt',
   );
   expect(
     normalizeTerminalCommand('C:\\Windows\\System32\\notepad>out.txt', 'cmd'),
@@ -1079,6 +1133,22 @@ it('fails closed for ambiguous cmd and PowerShell prompts', () => {
     resolveTerminalCommand('PS C:\\repo\\sub>dir /b', 'powershell'),
   ).toEqual({
     command: 'PS C:\\repo\\sub>dir /b',
+    stageable: false,
+  });
+  expect(
+    resolveTerminalCommand('PS C:\\repo> python3.12 -V', 'powershell'),
+  ).toEqual({
+    command: 'PS C:\\repo> python3.12 -V',
+    stageable: false,
+  });
+  expect(resolveTerminalCommand('C:\\repo\\build.bat> out.txt', 'cmd')).toEqual(
+    {
+      command: 'C:\\repo\\build.bat> out.txt',
+      stageable: false,
+    },
+  );
+  expect(resolveTerminalCommand('C:\\repo\\make> out.txt', 'cmd')).toEqual({
+    command: 'C:\\repo\\make> out.txt',
     stageable: false,
   });
   render(

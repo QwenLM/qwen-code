@@ -55,8 +55,8 @@ export function isSafeTerminalCommand(text: string): boolean {
 }
 
 const SHELL_PROMPT_PATTERNS: Record<ShellKind | 'fish', RegExp> = {
-  bash: /^(?:[$%]|(?:\[[^\]\r\n]*@[^\]\r\n]*\]|[^\s@]+@[^\s@:]+)(?:[ \t]+[^\s]+|:[^\s]*)?[ \t]*[#$%])(?:[ \t]+|$)/,
-  fish: /^(?:[$%]|(?:\[[^\]\r\n]*@[^\]\r\n]*\]|[^\s@]+@[^\s@:]+)(?:[ \t]+[^\s>]+|:[^\s]*)?[ \t]*[>#%$])(?:[ \t]+|$)/,
+  bash: /^(?:[$%]|(?:\[[A-Za-z0-9._-]+@[^\]\r\n]*\]|[A-Za-z0-9._-]+@[A-Za-z0-9._-]+)(?:[ \t]+[^\s]+|:[^\s]*)?[ \t]*[#$%])(?:[ \t]+|$)/,
+  fish: /^(?:[$%]|(?:\[[A-Za-z0-9._-]+@[^\]\r\n]*\]|[A-Za-z0-9._-]+@[A-Za-z0-9._-]+)(?:[ \t]+[^\s>]+|:[^\s]*)?[ \t]*[>#%$])(?:[ \t]+|$)/,
   powershell:
     /^PS(?:[ \t]+(?:[A-Za-z]:|\\\\|~|\/)(?:[^>|&;"'\r\n ]| [^ />|&;"'\r\n-])*)?>/,
   cmd: /^[A-Za-z]:(?:[^>|&;"'\r\n ]| [^ />|&;"'\r\n-])*>/,
@@ -74,33 +74,27 @@ function resolveCommandPrompt(
   const match = SHELL_PROMPT_PATTERNS[shell].exec(trimmed);
   if (!match) return { command: trimmed, stageable: true };
   const restRaw = trimmed.slice(match[0].length);
-  if (!restRaw) return { command: '', stageable: true };
-  if (/^[ \t]/.test(restRaw)) {
-    return {
-      command: restRaw.replace(/^[ \t]+/, ''),
-      stageable: true,
-    };
-  }
+  const hadSpace = /^[ \t]/.test(restRaw);
+  const rest = restRaw.replace(/^[ \t]+/, '');
+  if (!rest) return { command: '', stageable: true };
   if (shell === 'bash' || shell === 'fish') {
-    return { command: restRaw, stageable: true };
+    return { command: rest, stageable: true };
   }
-  const tokens = restRaw.split(/[ \t]+/);
-  if (tokens.length === 1) {
-    return { command: trimmed, stageable: false };
-  }
+  const tokens = rest.split(/[ \t]+/);
   const firstToken = tokens[0]!;
-  const secondToken = tokens[1]!;
+  const secondToken = tokens[1];
   const promptPath = match[0].slice(0, -1).replace(/^PS[ \t]+/i, '');
   const lastSegment = promptPath.split('\\').pop() ?? promptPath;
   if (
-    firstToken.includes('.') ||
-    lastSegment.includes('.') ||
-    /[<>|&]/.test(restRaw) ||
-    /^[/-]/.test(secondToken)
+    (firstToken.includes('.') && !/^\.{1,2}[\\/]/.test(firstToken)) ||
+    /\.(?:exe|com|bat|cmd|ps1|sh)$/i.test(lastSegment) ||
+    /[<>|&]/.test(rest) ||
+    (secondToken !== undefined && !hadSpace && /^[/-]/.test(secondToken)) ||
+    (!hadSpace && tokens.length === 1)
   ) {
     return { command: trimmed, stageable: false };
   }
-  return { command: restRaw, stageable: true };
+  return { command: rest, stageable: true };
 }
 
 export function resolveTerminalCommand(
@@ -667,6 +661,13 @@ export function TerminalSelection({
           return;
         }
         const target = event.target;
+        if (
+          target instanceof HTMLElement &&
+          target.dataset.terminalSelectionExcerpt === 'true'
+        ) {
+          event.stopPropagation();
+          return;
+        }
         const onButton =
           target instanceof HTMLElement && target.closest('button') !== null;
         if (
@@ -686,7 +687,12 @@ export function TerminalSelection({
         }
       }}
     >
-      <pre dir="ltr" className="whitespace-pre-wrap break-all">
+      <pre
+        dir="ltr"
+        tabIndex={0}
+        data-terminal-selection-excerpt="true"
+        className="whitespace-pre-wrap break-all"
+      >
         {excerpt}
       </pre>
       <p>
