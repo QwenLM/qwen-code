@@ -13,6 +13,7 @@ import {
   INHERITED_LOADER_ENV_KEYS,
   isHardcodedProjectEnvExclusion,
   isLoaderEnvKey,
+  isPrivateProvenanceEnvKey,
   type LoaderKeyRejectionReporter,
   PROJECT_ENV_HARDCODED_EXCLUSIONS,
   reportRejectedLoaderKeys,
@@ -24,6 +25,13 @@ import {
 } from './shared-env-keys.js';
 
 describe('PROJECT_ENV_HARDCODED_EXCLUSIONS', () => {
+  it('keeps the launcher exclusive to the launch environment', () => {
+    const key = 'QWEN_CODE_EXECUTION_LAUNCHER';
+    expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(key);
+    expect(isPrivateProvenanceEnvKey(key)).toBe(true);
+    expect(isPrivateProvenanceEnvKey(key.toLowerCase())).toBe(true);
+  });
+
   // Security guard: a project `.env` must never be able to disable TLS
   // certificate verification. Removing this key would let an untrusted repo
   // silently turn off MITM protection for all API connections.

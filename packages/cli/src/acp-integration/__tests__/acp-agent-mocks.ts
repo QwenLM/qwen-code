@@ -130,9 +130,15 @@ const { mockDebugLogger } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
-  createDebugLogger: () => mockDebugLogger,
-}));
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/debugLogger.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/debugLogger.js')
+    >()),
+    createDebugLogger: () => mockDebugLogger,
+  }),
+);
 
 const { mockPreloadContentGenerator } = vi.hoisted(() => ({
   mockPreloadContentGenerator: vi.fn().mockResolvedValue(undefined),

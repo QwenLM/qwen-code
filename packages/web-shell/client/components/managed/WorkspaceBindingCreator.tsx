@@ -2642,7 +2642,11 @@ export function WorkspaceBindingCreator({
       <ManagedWorktreePopover
         worktree={worktreeRequested}
         currentBranch={observed?.currentBranch}
-        unavailable={worktreeUnavailable}
+        unavailableMessage={
+          worktreeUnavailable
+            ? worktreeReason(observed.reason, 'creation')
+            : undefined
+        }
         open={worktreePopoverOpen}
         onOpenChange={(open) => {
           setWorktreePopoverOpen(open);
