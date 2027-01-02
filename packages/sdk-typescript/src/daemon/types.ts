@@ -3819,6 +3819,8 @@ export interface DaemonSessionContextUsage {
   instructionFiles?: DaemonContextMemoryDetail[];
   memoryFiles: DaemonContextMemoryDetail[];
   skills: DaemonContextSkillDetail[];
+  /** Confirmed current bodies, estimated independently of request totals. */
+  residentSkills?: Array<{ name: string; bodyTokens: number }>;
   isEstimated?: boolean;
   showDetails?: boolean;
 }

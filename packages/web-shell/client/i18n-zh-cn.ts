@@ -1967,6 +1967,12 @@ export const ZH: Messages = {
   'contextUsage.overLimit':
     '上下文已超过限制！请使用 /compress 或 /clear 减少占用。',
   'contextUsage.skills': 'Skills',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'contextUsage.residentSkills': '已确认驻留的技能 · 正文用量估算',
+        'contextUsage.bodyEstimate': '正文估算',
+      }),
   'contextUsage.systemPrompt': '系统提示词',
   'contextUsage.title': '上下文使用情况',
   'contextUsage.sampledAt': (v) => `读取于 ${v?.time}`,

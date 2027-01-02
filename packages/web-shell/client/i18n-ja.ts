@@ -1899,6 +1899,7 @@ ${v.url}`
   'contextUsage.active': 'アクティブ',
   'contextUsage.autocompactBuffer': '自動圧縮バッファ',
   'contextUsage.bodyLoaded': '本文を読み込みました',
+  'contextUsage.bodyEstimate': '本文の推定量',
   'contextUsage.builtinTools': '組み込みツール',
   'contextUsage.contextWindow': 'コンテキストウィンドウ',
   'contextUsage.detailHint':
@@ -1926,6 +1927,7 @@ ${v.url}`
   'contextUsage.overLimit':
     'コンテキストが上限を超えています！/compress または /clear で削減してください。',
   'contextUsage.skills': 'スキル',
+  'contextUsage.residentSkills': '読み込みを確認したスキル · 本文の推定使用量',
   'contextUsage.systemPrompt': 'システムプロンプト',
   'contextUsage.title': 'コンテキスト使用量',
   'contextUsage.sampledAt': (v) => `読み取り時刻 ${v?.time}`,

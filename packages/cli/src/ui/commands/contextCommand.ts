@@ -40,6 +40,7 @@ import {
   contextTokenCounter,
   type CountText,
 } from './context-token-counter.js';
+import { SKILL_NAME_PATTERN } from '@qwen-code/qwen-code-core/skills/types.js';
 import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import { DiscoveredMCPTool } from '@qwen-code/qwen-code-core/tools/mcp-tool.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
@@ -438,6 +439,45 @@ function splitStartupReminders(
   ];
 }
 
+function confirmedSkillBodies(
+  config: import('@qwen-code/qwen-code-core').Config,
+  countText: CountText,
+) {
+  const client = config.getLlmClient?.();
+  if (!client?.isInitialized?.()) return;
+  const tool = config.getToolRegistry()?.getTool?.(ToolNames.SKILL) as
+    | Partial<import('@qwen-code/qwen-code-core/tools/skill.js').SkillTool>
+    | undefined;
+  const names = tool?.getLoadedSkillNames?.();
+  if (!names?.size) return;
+  const tracked = tool?.getLoadedSkillContentNames?.();
+  if (!tracked) return;
+
+  // Refresh retains old bodies for billing. A name alone cannot select a version.
+  const bodies = new Map<string, string | undefined>();
+  for (const [body, name] of tracked) {
+    if (
+      names.has(name) &&
+      name !== '.' &&
+      name !== '..' &&
+      SKILL_NAME_PATTERN.test(name)
+    ) {
+      bodies.set(name, bodies.has(name) ? undefined : body);
+    }
+  }
+  const remaining = new Set(tracked.keys());
+  for (const content of client.getChat().getHistoryShallow(true)) {
+    for (const part of content.parts ?? []) {
+      if (part.functionResponse?.name === ToolNames.SKILL) {
+        consumeBilledSkillBody(part, remaining);
+      }
+    }
+  }
+  return Array.from(bodies).flatMap(([name, body]) =>
+    body && !remaining.has(body) ? [{ name, bodyTokens: countText(body) }] : [],
+  );
+}
+
 export async function collectContextData(
   config: import('@qwen-code/qwen-code-core').Config,
   showDetails: boolean,
@@ -795,8 +835,12 @@ export async function collectContextData(
     currentTier: currentTier(tierTokens, thresholds),
   };
 
+  const residentSkills = showDetails
+    ? confirmedSkillBodies(config, countText)
+    : undefined;
   return {
     type: MessageType.CONTEXT_USAGE,
+    ...(residentSkills?.length && { residentSkills }),
     modelName,
     totalTokens,
     contextWindowSize,

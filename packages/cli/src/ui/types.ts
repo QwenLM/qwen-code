@@ -617,6 +617,7 @@ export type HistoryItemContextUsage = HistoryItemBase & {
   instructionFiles?: ContextMemoryDetail[];
   memoryFiles: ContextMemoryDetail[];
   skills: ContextSkillDetail[];
+  residentSkills?: Array<{ name: string; bodyTokens: number }>;
   /** True when totalTokens is absent or derived from a local estimate rather than provider usage. */
   isEstimated?: boolean;
   /** When true, show per-item detail sections (tools, memory, skills). Default: false (compact). */

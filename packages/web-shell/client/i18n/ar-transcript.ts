@@ -392,6 +392,13 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'contextUsage.overLimit':
     'السياق يتجاوز الحد! استخدم ‎/compress أو ‎/clear للتقليل.',
   'contextUsage.skills': 'المهارات',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'contextUsage.residentSkills':
+          'المهارات المؤكد تحميلها · حجم النص التقديري',
+        'contextUsage.bodyEstimate': 'حجم النص التقديري',
+      }),
   'contextUsage.systemPrompt': 'موجه النظام',
   'contextUsage.title': 'استخدام السياق',
   'contextUsage.sampledAt': (v) => `وقت القراءة: ${v?.time}`,

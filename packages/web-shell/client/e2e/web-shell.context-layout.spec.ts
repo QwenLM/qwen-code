@@ -54,6 +54,7 @@ for (const theme of ['light', 'dark']) {
         memoryFiles: [
           { path: '/workspace/a/long/project/path/QWEN.md', tokens: 5_000 },
         ],
+        residentSkills: [{ name: 'review', bodyTokens: 5_000 }],
         skills: [
           { name: 'review', tokens: 5_000, loaded: true, bodyTokens: 5_000 },
         ],
@@ -384,7 +385,9 @@ for (const theme of ['light', 'dark']) {
       await summary.click();
     }
     await expect(panel.getByText(longName, { exact: true })).toBeVisible();
-    await expect(panel).toContainText('body loaded');
+    await expect(panel).toContainText('Body estimate');
+    await expect(panel).toContainText('Confirmed loaded skills');
+    await expect(panel).toContainText('≈5.0k tokens');
 
     const context = panel.locator('[class*="compact"]');
     const rows = context.locator('[class*="detailRow"]');

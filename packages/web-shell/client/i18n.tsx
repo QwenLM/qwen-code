@@ -1970,6 +1970,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.overLimit':
     'Context exceeds limit! Use /compress or /clear to reduce.',
   'contextUsage.skills': 'Skills',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'contextUsage.residentSkills':
+          'Confirmed loaded skills · estimated body size',
+        'contextUsage.bodyEstimate': 'Body estimate',
+      }),
   'contextUsage.systemPrompt': 'System prompt',
   'contextUsage.title': 'Context Usage',
   'contextUsage.sampledAt': (v) => `Read at ${v?.time}`,

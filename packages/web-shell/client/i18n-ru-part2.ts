@@ -730,6 +730,7 @@ export const RU_PART2: Record<
   'contextUsage.active': 'активно',
   'contextUsage.autocompactBuffer': 'Буфер автосжатия',
   'contextUsage.bodyLoaded': 'тело загружено',
+  'contextUsage.bodyEstimate': 'Оценка объёма текста',
   'contextUsage.builtinTools': 'Встроенные инструменты',
   'contextUsage.contextWindow': 'Окно контекста',
   'contextUsage.detailHint':
@@ -757,6 +758,8 @@ export const RU_PART2: Record<
   'contextUsage.overLimit':
     'Контекст превышает лимит! Используйте /compress или /clear, чтобы уменьшить.',
   'contextUsage.skills': 'Skills',
+  'contextUsage.residentSkills':
+    'Загруженные навыки · оценка объёма инструкций',
   'contextUsage.systemPrompt': 'Системный промпт',
   'contextUsage.title': 'Использование контекста',
   'contextUsage.sampledAt': (v) => `Замер в ${v?.time}`,

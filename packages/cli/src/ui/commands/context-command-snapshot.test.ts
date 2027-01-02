@@ -43,7 +43,9 @@ function fixture(...history: Content[]) {
     getLastPromptTokenCount: () => 1381,
     isLastPromptTokenCountEstimated: () => false,
     getLastCachedContentTokenCount: () => 500,
-    getHistoryShallow: () => [{ role: 'model', parts: [{ text: 'later' }] }],
+    getHistoryShallow: (): Content[] => [
+      { role: 'model', parts: [{ text: 'later' }] },
+    ],
   };
   const config = {
     getModel: () => 'alias',
@@ -61,7 +63,7 @@ function fixture(...history: Content[]) {
     getSkillManager: () => undefined,
     getAutoCompactThreshold: () => undefined,
   } as unknown as Config;
-  return { config, snapshot };
+  return { config, snapshot, chat };
 }
 
 describe('request-scoped context breakdown', () => {
@@ -113,6 +115,75 @@ describe('request-scoped context breakdown', () => {
       expect(breakdown.messages).toBe(count(plan) + count(question));
     },
   );
+
+  it('confirms current bodies independently of old billing, compression and restore', async () => {
+    const response = (output: string) => ({
+      functionResponse: { name: 'skill', response: { output } },
+    });
+    const { config, chat } = fixture({
+      role: 'user',
+      parts: [response('evicted body')],
+    });
+    const body = 'Base directory: /private\nsecret instructions';
+    const names = new Set(['ext:review', '/private/path', 'changed']);
+    const tracked = new Map([
+      [body, 'ext:review'],
+      ['private', '/private/path'],
+      ['old', 'changed'],
+      ['new', 'changed'],
+      ['evicted body', 'old-skill'],
+    ]);
+    const tool = {
+      getLoadedSkillNames: () => names,
+      getLoadedSkillContentNames: () => tracked,
+    };
+    const registry = config.getToolRegistry();
+    Object.assign(registry, { getTool: () => tool });
+    config.getToolRegistry = () => registry;
+    const history: Content[] = [
+      {
+        role: 'user',
+        parts: [
+          response('query results'),
+          response('already loaded'),
+          response('private'),
+          response('old'),
+          response('evicted body'),
+        ],
+      },
+    ];
+    chat.getHistoryShallow = () => history;
+    const read = async () =>
+      (await collectContextData(config, true)).residentSkills;
+    expect(await read()).toBeUndefined();
+    const loaded = {
+      role: 'user',
+      parts: [response(`${body}\nwarning`), response(body)],
+    };
+    history.push(loaded);
+    const count = await contextTokenCounter('qwen4-max');
+    const expected = [{ name: 'ext:review', bodyTokens: count(body) }];
+    expect(await read()).toEqual(expected);
+    expect(
+      (await collectContextData(config, false)).residentSkills,
+    ).toBeUndefined();
+    history.pop();
+    expect(await read()).toBeUndefined();
+    names.clear();
+    history.push(loaded);
+    expect(await read()).toBeUndefined();
+    names.add('ext:review');
+    expect(await read()).toEqual(expected);
+    for (const name of ['-debug', '.hidden', ':ext', '.', '..']) {
+      names.add(name);
+      tracked.set(body, name);
+      expect(await read()).toEqual(
+        name === '.' || name === '..'
+          ? undefined
+          : [{ name, bodyTokens: count(body) }],
+      );
+    }
+  });
 
   it('bills a sent skill body once under skills', async () => {
     const { config } = fixture({

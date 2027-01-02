@@ -1750,6 +1750,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.active': '已啟用',
   'contextUsage.autocompactBuffer': '自動壓縮緩衝區',
   'contextUsage.bodyLoaded': '已載入正文',
+  'contextUsage.bodyEstimate': '正文估算',
   'contextUsage.builtinTools': '內建工具',
   'contextUsage.contextWindow': '上下文視窗',
   'contextUsage.detailHint': '執行 /context detail 檢視逐項明細。',
@@ -1776,6 +1777,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.overLimit':
     '上下文已超過限制！請使用 /compress 或 /clear 減少佔用。',
   'contextUsage.skills': 'Skills',
+  'contextUsage.residentSkills': '已確認駐留的技能 · 正文用量估算',
   'contextUsage.systemPrompt': '系統提示詞',
   'contextUsage.title': '上下文使用情況',
   'contextUsage.sampledAt': (v) => `讀取於 ${v?.time}`,
