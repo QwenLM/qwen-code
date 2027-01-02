@@ -58,6 +58,7 @@ import {
   removeDaemonTokenFromUrl,
   waitForDaemonTokenMessage,
 } from './config/daemon';
+import { hydrateShellState } from './config/shell-state';
 import {
   browserLanguage,
   languageDirection,
@@ -93,12 +94,6 @@ const REQUESTED_DAEMON_TARGET =
   '';
 const INVALID_DAEMON_TARGET =
   Boolean(REQUESTED_DAEMON_TARGET) && !DAEMON_BASE_URL;
-// A `?daemon=` link can name any origin; one this browser has never connected
-// to is shown for confirmation instead of being probed on load.
-const UNCONFIRMED_DAEMON_TARGET =
-  Boolean(DAEMON_BASE_URL) &&
-  !isKnownDaemonTarget(DAEMON_BASE_URL) &&
-  !isRemoteConnectionKnown(DAEMON_BASE_URL);
 
 const STANDALONE_COMPOSER_TOOLBAR_ADDITIONS = ['addMenu', 'plan'] as const;
 
@@ -585,7 +580,14 @@ async function main() {
   )
     return;
   if (team && setupToken) persistTeamSetupToken(setupToken);
-  if (!MANAGED_APP && isDesktopShell()) await restoreDesktopUiPreferences();
+  if (!MANAGED_APP && isDesktopShell()) {
+    await Promise.all([hydrateShellState(), restoreDesktopUiPreferences()]);
+  }
+  // Check both session approvals and the saved catalog after desktop hydration.
+  const unconfirmedDaemonTarget =
+    Boolean(DAEMON_BASE_URL) &&
+    !isKnownDaemonTarget(DAEMON_BASE_URL) &&
+    !isRemoteConnectionKnown(DAEMON_BASE_URL);
   let explicitLanguage = getInitialLanguage();
   const bootLanguage = explicitLanguage ?? browserLanguage();
   const localeReady = loadLanguage(bootLanguage);
@@ -659,7 +661,7 @@ async function main() {
           theme={resolveMode(readMode())}
           appearance={readAppearance()}
           invalidTarget={INVALID_DAEMON_TARGET}
-          unconfirmedTarget={UNCONFIRMED_DAEMON_TARGET}
+          unconfirmedTarget={unconfirmedDaemonTarget}
         >
           {(token) =>
             MANAGED_APP ? (

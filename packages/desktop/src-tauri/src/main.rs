@@ -5,13 +5,16 @@ mod lifecycle_gate;
 mod runtime;
 mod tray;
 
-use desktop_state::{default_window_size, restore_window, zoom_after, SettingsStore, DEFAULT_ZOOM};
+use desktop_state::{
+    default_window_size, is_shell_state_key_allowed, restore_window, zoom_after, SettingsStore,
+    DEFAULT_ZOOM, REMOTE_CONNECTIONS_KEY, WORKSPACE_HOSTS_KEY,
+};
 use runtime::{
-    graceful_stop_runtime_handle, resolve_workspace, stop_runtime_handle, DesktopRuntime,
-    GracefulStopOutcome, RuntimeStopped, SharedChild,
+    fanout_origin, graceful_stop_runtime_handle, resolve_workspace, stop_runtime_handle,
+    DesktopRuntime, GracefulStopOutcome, RuntimeStopped, SharedChild,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::future::Future;
@@ -189,6 +192,7 @@ pub(crate) struct ApplicationState {
     settings: SettingsStore,
     log_path: PathBuf,
     pub(crate) origin: Arc<Mutex<Option<Url>>>,
+    shell_nonce: Arc<Mutex<Option<String>>>,
     preview_origins: Arc<Mutex<HashMap<String, Url>>>,
     pub(crate) last_error: Mutex<Option<RuntimeFailure>>,
     pub(crate) last_workspace: Mutex<Option<(PathBuf, bool)>>,
@@ -318,6 +322,8 @@ fn main() {
             restart_runtime,
             set_ui_preference,
             set_web_preview_origin,
+            shell_state_read,
+            shell_state_write,
             install_update,
         ])
         .setup(setup_app);
@@ -437,6 +443,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     let _ = fs::write(&log_path, b"");
     let origin = Arc::new(Mutex::new(None));
+    let shell_nonce = Arc::new(Mutex::new(None));
     let navigation_origin = Arc::clone(&origin);
     let preview_origins = Arc::new(Mutex::new(HashMap::new()));
     let navigation_preview_origins = Arc::clone(&preview_origins);
@@ -522,6 +529,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         settings,
         log_path,
         origin,
+        shell_nonce,
         preview_origins,
         last_error: Mutex::new(None),
         last_workspace: Mutex::new(None),
@@ -643,6 +651,32 @@ fn change_zoom(
 }
 
 #[tauri::command]
+fn shell_state_read(
+    _access: WebShellStateAccess,
+    state: State<'_, ApplicationState>,
+    key: String,
+    nonce: String,
+) -> Result<Option<String>, String> {
+    require_shell_nonce(lock(&state.shell_nonce).as_deref(), &nonce)?;
+    if !is_shell_state_key_allowed(&key) {
+        return Err(format!("Unsupported desktop shell state key: {key}"));
+    }
+    Ok(state.settings.shell_state(&key))
+}
+
+#[tauri::command]
+fn shell_state_write(
+    _access: WebShellStateAccess,
+    state: State<'_, ApplicationState>,
+    key: String,
+    value: String,
+    nonce: String,
+) -> Result<(), String> {
+    require_shell_nonce(lock(&state.shell_nonce).as_deref(), &nonce)?;
+    state.settings.set_shell_state(&key, &value)
+}
+
+#[tauri::command]
 async fn choose_workspace(
     webview: WebviewWindow,
     app: AppHandle,
@@ -759,30 +793,30 @@ fn conversations_dir_state(
 // Tauri keeps dynamic grants across daemon restarts. Check the IPC caller's
 // matched grant as well as the top-level URL: a preview frame can be served
 // from a different loopback port, including a previously used one.
-struct PreferenceAccess;
+struct WebShellStateAccess;
 
-fn current_preference_grant(context: &ExecutionContext, origin: &Url) -> bool {
+fn current_web_shell_grant(context: &ExecutionContext, origin: &Url) -> bool {
     matches!(context, ExecutionContext::Remote { url } if url.as_str() == origin.as_str())
 }
 
-impl<'de> CommandArg<'de, tauri::Wry> for PreferenceAccess {
+impl<'de> CommandArg<'de, tauri::Wry> for WebShellStateAccess {
     fn from_command(item: CommandItem<'de, tauri::Wry>) -> Result<Self, InvokeError> {
         let acl = item.acl.as_deref().unwrap_or_default();
         let webview = WebviewWindow::from_command(item)?;
         let origin = require_runtime_origin(&webview)?;
         if acl
             .iter()
-            .any(|grant| current_preference_grant(&grant.context, &origin))
+            .any(|grant| current_web_shell_grant(&grant.context, &origin))
         {
             return Ok(Self);
         }
-        Err("Desktop UI preferences require the current Web Shell origin.".into())
+        Err("Desktop state commands require the current Web Shell origin.".into())
     }
 }
 
 #[tauri::command]
 fn read_ui_preferences(
-    _access: PreferenceAccess,
+    _access: WebShellStateAccess,
     state: State<'_, ApplicationState>,
 ) -> desktop_state::UiPreferences {
     state.settings.ui_preferences()
@@ -790,7 +824,7 @@ fn read_ui_preferences(
 
 #[tauri::command]
 fn set_ui_preference(
-    _access: PreferenceAccess,
+    _access: WebShellStateAccess,
     state: State<'_, ApplicationState>,
     key: String,
     value: Option<String>,
@@ -929,6 +963,62 @@ async fn install_update(webview: WebviewWindow, app: AppHandle) -> Result<(), St
         UpdateCheckResult::Unavailable => {
             Err("Desktop updates are not available in this build.".to_string())
         }
+    }
+}
+
+// Bound the number of hosts announced at startup. The URL builder also
+// enforces a byte budget after percent encoding.
+const MAX_LAUNCH_FANOUT_ORIGINS: usize = 32;
+
+/// Origins the very first document of a launch must be served with. The daemon
+/// derives `connect-src` from the request URL alone, while the catalogs reach
+/// the client only through hydration, so without this a saved host is blocked
+/// until the user reloads or clicks through to it.
+fn launch_fanout_origins(settings: &SettingsStore, page_origin: &str) -> Vec<String> {
+    let mut origins = fanout_origins_from_catalogs(
+        settings.shell_state(REMOTE_CONNECTIONS_KEY).as_deref(),
+        settings.shell_state(WORKSPACE_HOSTS_KEY).as_deref(),
+        page_origin,
+    );
+    origins.truncate(MAX_LAUNCH_FANOUT_ORIGINS);
+    origins
+}
+
+fn fanout_origins_from_catalogs(
+    connections: Option<&str>,
+    hosts: Option<&str>,
+    page_origin: &str,
+) -> Vec<String> {
+    let mut origins = Vec::new();
+    if let Some(entries) = parse_catalog(connections) {
+        origins.extend(
+            entries
+                .iter()
+                .filter_map(|entry| entry.as_str())
+                .filter_map(fanout_origin),
+        );
+    }
+    if let Some(entries) = parse_catalog(hosts) {
+        origins.extend(
+            entries
+                .iter()
+                .filter_map(|entry| entry.get("origin")?.as_str())
+                .filter_map(fanout_origin),
+        );
+    }
+    // The call site passes `origin_of(runtime.base_url())`, whose path is "/", so
+    // the page origin arrives with a trailing slash while `fanout_origin` strips
+    // it — normalise through the same function or the skip below never matches.
+    let page_origin = fanout_origin(page_origin).unwrap_or_else(|| page_origin.to_string());
+    let mut seen = HashSet::new();
+    origins.retain(|origin| origin != &page_origin && seen.insert(origin.clone()));
+    origins
+}
+
+fn parse_catalog(raw: Option<&str>) -> Option<Vec<serde_json::Value>> {
+    match serde_json::from_str::<serde_json::Value>(raw?) {
+        Ok(serde_json::Value::Array(entries)) => Some(entries),
+        _ => None,
     }
 }
 
@@ -1114,16 +1204,21 @@ pub(crate) fn start_runtime_async(
                         return;
                     }
                 };
-                let preferences = CapabilityBuilder::new("web-shell-preferences")
+                let access = CapabilityBuilder::new("web-shell-state")
                     .local(false)
                     .window("main")
                     .remote(origin.to_string())
                     .permission("allow-read-ui-preferences")
-                    .permission("allow-set-ui-preference");
-                if let Err(error) = app.add_capability(preferences) {
-                    eprintln!("Failed to enable desktop UI preferences: {error}");
+                    .permission("allow-set-ui-preference")
+                    .permission("allow-shell-state-read")
+                    .permission("allow-shell-state-write");
+                if let Err(error) = app.add_capability(access) {
+                    eprintln!("Failed to enable desktop Web Shell state: {error}");
                 }
+                let fanout = launch_fanout_origins(&state.settings, origin.as_str());
+                let shell_nonce = runtime.shell_nonce().to_string();
                 *lock(&state.origin) = Some(origin);
+                *lock(&state.shell_nonce) = Some(shell_nonce);
                 let Some(window) = app.get_webview_window("main") else {
                     *lock(&state.origin) = None;
                     lock(&state.preview_origins).clear();
@@ -1138,7 +1233,9 @@ pub(crate) fn start_runtime_async(
                     );
                     return;
                 };
-                if let Err(error) = window.navigate(runtime.authenticated_web_url()) {
+                if let Err(error) =
+                    window.navigate(runtime.authenticated_web_url_with_fanout(&fanout))
+                {
                     *lock(&state.origin) = None;
                     lock(&state.preview_origins).clear();
                     drop(finalize_guard.take());
@@ -1548,6 +1645,14 @@ fn require_bootstrap_origin(webview: &WebviewWindow) -> Result<(), String> {
     }
 }
 
+fn require_shell_nonce(expected: Option<&str>, nonce: &str) -> Result<(), String> {
+    if expected.is_some_and(|value| !value.is_empty() && value == nonce) {
+        Ok(())
+    } else {
+        Err("Desktop catalogs require the current launch nonce.".into())
+    }
+}
+
 // Desktop-owned settings commands accept the bootstrap page and the
 // daemon-served Web Shell (the Settings panel lives there). The capability
 // files already restrict which origins may invoke them; this guards against
@@ -1910,13 +2015,14 @@ mod tests {
         apply_runtime_stopped, bootstrap_status, bootstrap_workspace, catch_tray_init,
         check_update_feeds, classify_failure, commit_runtime,
         configured_updater_target_from_plugins, default_workspace_override_dir,
-        default_workspace_path, ensure_workspace_dir, is_allowed_navigation, is_bootstrap_url,
-        is_rosetta_sysctl_output, is_safe_external_url, is_same_origin, origin_of,
-        preview_origin_of, resolve_update_endpoints, runtime_start_block_reason,
-        stop_runtime_handles, update_check_notice, update_check_notice_dialog,
-        update_web_preview_origin, updates_disabled_value, ApplicationState, BootstrapState,
-        ErrorKind, PendingRuntime, RuntimeFailure, SettingsStore, UpdateCheckNotice,
-        UpdateCheckResult, BOOTSTRAP_URL, DESKTOP_DOWNLOAD_URL, STOP_UNCONFIRMED_START_ERROR,
+        default_workspace_path, ensure_workspace_dir, fanout_origins_from_catalogs,
+        is_allowed_navigation, is_bootstrap_url, is_rosetta_sysctl_output, is_safe_external_url,
+        is_same_origin, launch_fanout_origins, origin_of, preview_origin_of,
+        resolve_update_endpoints, runtime_start_block_reason, stop_runtime_handles,
+        update_check_notice, update_check_notice_dialog, update_web_preview_origin,
+        updates_disabled_value, ApplicationState, BootstrapState, ErrorKind, PendingRuntime,
+        RuntimeFailure, SettingsStore, UpdateCheckNotice, UpdateCheckResult, BOOTSTRAP_URL,
+        DESKTOP_DOWNLOAD_URL, MAX_LAUNCH_FANOUT_ORIGINS, STOP_UNCONFIRMED_START_ERROR,
         UPDATE_FEED_URLS,
     };
     #[cfg(target_os = "macos")]
@@ -1979,6 +2085,7 @@ mod tests {
             settings: SettingsStore::for_test(),
             log_path: PathBuf::from("/tmp/qwen-desktop-test.log"),
             origin: Arc::new(Mutex::new(None)),
+            shell_nonce: Arc::default(),
             preview_origins: Arc::new(Mutex::new(HashMap::new())),
             last_error: Mutex::new(None),
             last_workspace: Mutex::new(None),
@@ -2319,15 +2426,15 @@ mod tests {
     }
 
     #[test]
-    fn ui_preferences_require_the_exact_active_runtime_grant() {
-        use super::{current_preference_grant, ExecutionContext};
+    fn web_shell_state_requires_the_exact_active_runtime_grant() {
+        use super::{current_web_shell_grant, ExecutionContext};
         let origin = Url::parse("http://127.0.0.1:49152/").unwrap();
         let grant = |pattern: &str| ExecutionContext::Remote {
             url: pattern.parse().unwrap(),
         };
-        assert!(current_preference_grant(&grant(origin.as_str()), &origin));
-        assert!(!current_preference_grant(&ExecutionContext::Local, &origin));
-        assert!(!current_preference_grant(
+        assert!(current_web_shell_grant(&grant(origin.as_str()), &origin));
+        assert!(!current_web_shell_grant(&ExecutionContext::Local, &origin));
+        assert!(!current_web_shell_grant(
             &grant("http://127.0.0.1:49153/"),
             &origin
         ));
@@ -2348,6 +2455,103 @@ mod tests {
             &Url::parse("https://example.com/").expect("external"),
             &origin,
         ));
+    }
+
+    #[test]
+    fn fanout_origins_cover_saved_hosts_and_skip_the_page_origin() {
+        let connections = Some(
+            r#"["https://remote.example","https://other.example","http://127.0.0.1:49152/","https://remote.example/ws","not a url"]"#,
+        );
+        let hosts = Some(
+            r#"[{"origin":"https://remote.example","workspaces":[]},{"origin":"http://10.0.0.2:4170","workspaces":[]}]"#,
+        );
+        // The page origin as `start_runtime` passes it, with a trailing slash.
+        // `https://remote.example` sits in both catalogs with a different origin
+        // between its two entries, so after the page origin is skipped its
+        // duplicates are still not adjacent — the shape a `Vec::dedup` misses.
+        // One fixture, both properties.
+        assert_eq!(
+            fanout_origins_from_catalogs(connections, hosts, "http://127.0.0.1:49152/"),
+            [
+                "https://remote.example",
+                "https://other.example",
+                "http://10.0.0.2:4170",
+            ]
+        );
+    }
+
+    /// A store backed by a real settings file — the same file the IPC writes.
+    fn settings_with_shell_state(shell_state: serde_json::Value) -> (PathBuf, SettingsStore) {
+        // Callers run in parallel and the Windows clock ticks coarsely, so a
+        // timestamp alone let two of them share one directory — each then read
+        // the other's catalog.
+        static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let root = std::env::temp_dir().join(format!(
+            "qwen-desktop-launch-fanout-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).expect("temp dir");
+        let path = root.join("desktop-state.json");
+        let contents = serde_json::json!({ "shellState": shell_state });
+        std::fs::write(&path, contents.to_string()).expect("settings");
+        let store = SettingsStore::load_from_path(path).expect("store");
+        (root, store)
+    }
+
+    #[test]
+    fn launch_fanout_origins_reads_the_persisted_catalogs() {
+        let shell_state = serde_json::json!({
+            "qwen-remote-connections": serde_json::Value::Array(vec![
+                "https://only-in-connections.example/".into(),
+                "http://127.0.0.1:49152".into(),
+            ])
+            .to_string(),
+            "qwen-workspace-hosts": serde_json::Value::Array(vec![
+                serde_json::json!({ "origin": "https://remote.example" }),
+                serde_json::json!({ "origin": "http://10.0.0.2:4170" }),
+            ])
+            .to_string(),
+        });
+        let (root, store) = settings_with_shell_state(shell_state);
+        assert_eq!(
+            launch_fanout_origins(&store, "http://127.0.0.1:49152/"),
+            [
+                "https://only-in-connections.example",
+                "https://remote.example",
+                "http://10.0.0.2:4170",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn launch_fanout_origins_caps_the_boot_url() {
+        let shell_state = serde_json::json!({
+            "qwen-remote-connections": serde_json::Value::Array(
+                (0..MAX_LAUNCH_FANOUT_ORIGINS + 8)
+                    .map(|index| format!("http://10.0.0.{}:4170", index + 1).into())
+                    .collect(),
+            )
+            .to_string(),
+        });
+        let (root, store) = settings_with_shell_state(shell_state);
+        let origins = launch_fanout_origins(&store, "http://127.0.0.1:49152/");
+        assert_eq!(origins.len(), MAX_LAUNCH_FANOUT_ORIGINS);
+        assert_eq!(
+            origins.first().map(String::as_str),
+            Some("http://10.0.0.1:4170")
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn shell_state_requires_the_current_launch_nonce() {
+        use super::require_shell_nonce;
+        assert!(require_shell_nonce(Some("launch"), "launch").is_ok());
+        assert!(require_shell_nonce(Some("launch"), "previous").is_err());
+        assert!(require_shell_nonce(None, "launch").is_err());
+        assert!(require_shell_nonce(Some(""), "").is_err());
     }
 
     #[test]

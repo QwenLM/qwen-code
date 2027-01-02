@@ -22,6 +22,12 @@ export function tauriInvoke(): TauriInvoke | undefined {
     : undefined;
 }
 
+/** Nested Web Preview frames keep their own browser storage. */
+export function desktopStateInvoke(): TauriInvoke | undefined {
+  const invoke = tauriInvoke();
+  return invoke && window.top === window ? invoke : undefined;
+}
+
 /** True when the Web Shell runs inside the packaged Tauri desktop window. */
 export function isDesktopShell(): boolean {
   return tauriInvoke() !== undefined;

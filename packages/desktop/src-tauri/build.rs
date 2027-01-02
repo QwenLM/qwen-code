@@ -16,6 +16,8 @@ const COMMANDS: &[&str] = &[
     "restart_runtime",
     "set_ui_preference",
     "set_web_preview_origin",
+    "shell_state_read",
+    "shell_state_write",
 ];
 
 fn main() {

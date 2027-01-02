@@ -23,6 +23,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const testState = vi.hoisted(() => ({
   containers: [] as Array<Element | null>,
+  daemonBaseUrl: '' as string,
   rendered: [] as Array<ReactNode>,
   resolveToken: undefined as ((token: string) => void) | undefined,
   removeToken: vi.fn(),
@@ -54,7 +55,7 @@ vi.mock('./ManagedAgentWebShell', () => ({
 vi.mock('./config/daemon', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./config/daemon')>();
   return {
-    getDaemonBaseUrl: () => '',
+    getDaemonBaseUrl: () => testState.daemonBaseUrl,
     getAllowedDaemonOrigin: (value: string) => value,
     confirmDaemonTarget: vi.fn(),
     isKnownDaemonTarget: () => false,
@@ -79,6 +80,7 @@ vi.mock('./config/daemon', async (importOriginal) => {
 describe('web shell boot', () => {
   beforeEach(() => {
     testState.containers = [];
+    testState.daemonBaseUrl = '';
     testState.rendered = [];
     testState.resolveToken = undefined;
     testState.removeToken.mockClear();
@@ -87,6 +89,7 @@ describe('web shell boot', () => {
   });
 
   afterEach(() => {
+    delete (window as { __TAURI__?: unknown }).__TAURI__;
     document.body.innerHTML = '';
     document.documentElement.removeAttribute(
       'data-web-shell-unsupported-browser',
@@ -139,6 +142,81 @@ describe('web shell boot', () => {
     expect(testState.rendered[0]).toMatchObject({
       props: { bootstrapToken: 'setup-only' },
     });
+  });
+
+  it('waits for desktop catalogs and UI preferences before rendering', async () => {
+    const catalog = Promise.withResolvers<null>();
+    const preferences = Promise.withResolvers<null>();
+    const invoke = vi.fn((command: string) =>
+      command === 'read_ui_preferences' ? preferences.promise : catalog.promise,
+    );
+    (window as { __TAURI__?: unknown }).__TAURI__ = { core: { invoke } };
+    testState.storedToken = 'boot-token';
+    document.body.innerHTML = '<div id="root"></div>';
+    await import('./main');
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
+    expect(testState.rendered).toHaveLength(0);
+    preferences.resolve(null);
+    await vi.dynamicImportSettled();
+    expect(testState.rendered).toHaveLength(0);
+    catalog.resolve(null);
+    await vi.waitFor(() => expect(testState.rendered).toHaveLength(1));
+  });
+
+  it('does not gate a daemon the desktop catalog already names', async () => {
+    // The desktop shell keeps the saved-connection catalog in its own settings
+    // file, so the boot-time confirmation decision cannot be made before
+    // hydration: a module-scope read sees an empty store and asks the user to
+    // confirm a host they added and saved themselves.
+    const invoke = vi.fn(
+      async (command: string, args?: Record<string, unknown>) => {
+        if (command !== 'shell_state_read') return undefined;
+        return args?.['key'] === 'qwen-remote-connections'
+          ? '["https://daemon.test"]'
+          : null;
+      },
+    );
+    (window as { __TAURI__?: unknown }).__TAURI__ = { core: { invoke } };
+    testState.daemonBaseUrl = 'https://daemon.test';
+    window.history.replaceState(null, '', '/?daemon=https://daemon.test');
+    document.body.innerHTML = '<div id="root"></div>';
+    await import('./main');
+    await vi.waitFor(() => expect(testState.rendered).toHaveLength(1));
+
+    const strictMode = testState.rendered[0] as React.ReactElement<{
+      children: React.ReactElement<{
+        baseUrl: string;
+        unconfirmedTarget: boolean;
+      }>;
+    }>;
+    const gate = strictMode.props.children;
+    expect(gate.props.baseUrl).toBe('https://daemon.test');
+    expect(gate.props.unconfirmedTarget).toBe(false);
+  });
+
+  it('gates a daemon no catalog names', async () => {
+    // The case above pins only the false direction. Without this one,
+    // replacing the computation with `const unconfirmedDaemonTarget = false`
+    // would ship green and send a stored credential to an origin the user
+    // never approved.
+    window.localStorage.clear();
+    const invoke = vi.fn(async () => null);
+    (window as { __TAURI__?: unknown }).__TAURI__ = { core: { invoke } };
+    testState.daemonBaseUrl = 'https://unknown.example';
+    window.history.replaceState(null, '', '/?daemon=https://unknown.example');
+    document.body.innerHTML = '<div id="root"></div>';
+    await import('./main');
+    await vi.waitFor(() => expect(testState.rendered).toHaveLength(1));
+
+    const strictMode = testState.rendered[0] as React.ReactElement<{
+      children: React.ReactElement<{
+        baseUrl: string;
+        unconfirmedTarget: boolean;
+      }>;
+    }>;
+    const gate = strictMode.props.children;
+    expect(gate.props.baseUrl).toBe('https://unknown.example');
+    expect(gate.props.unconfirmedTarget).toBe(true);
   });
 
   it('keeps the native HTML update message on unsupported browsers', async () => {
@@ -328,6 +406,7 @@ describe('web shell boot', () => {
     // on screen when the token finally arrives.
     expect(root.querySelector('[data-boot-fallback]')).not.toBeNull();
 
+    await vi.waitFor(() => expect(testState.resolveToken).toBeDefined());
     testState.resolveToken?.('token');
     await vi.waitFor(() => expect(testState.containers).toHaveLength(1));
 
@@ -520,6 +599,7 @@ describe('web shell boot', () => {
     const root = document.getElementById('root') as HTMLElement;
 
     await import('./main');
+    await vi.waitFor(() => expect(testState.resolveToken).toBeDefined());
     testState.resolveToken?.('token');
     await vi.waitFor(() => expect(testState.containers).toHaveLength(1));
 

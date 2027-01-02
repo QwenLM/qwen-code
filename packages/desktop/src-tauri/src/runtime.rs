@@ -1,6 +1,7 @@
 #[cfg(unix)]
 use command_group::{CommandGroup, GroupChild, Signal, UnixChildExt};
 use rand::RngCore;
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -13,7 +14,7 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
-use url::Url;
+use url::{Host, Url};
 
 const LISTEN_PREFIX: &str = "qwen serve listening on ";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(45);
@@ -136,6 +137,9 @@ pub struct DesktopRuntime {
     id: u64,
     pub base_url: Url,
     token: String,
+    /// Beside `token` in the boot fragment; the `shell_state_*` commands demand
+    /// it, so only the document that can read that fragment may use them.
+    shell_nonce: String,
     child: SharedChild,
     stopping: Arc<AtomicBool>,
     monitored: AtomicBool,
@@ -157,6 +161,7 @@ impl DesktopRuntime {
         let layout = RuntimeLayout::resolve(app)?;
         // Callers pass a workspace already resolved by resolve_workspace.
         let token = random_token();
+        let shell_nonce = random_token();
         let mut command = Command::new(&layout.node);
         command
             .arg(&layout.entry)
@@ -216,6 +221,7 @@ impl DesktopRuntime {
             id,
             base_url,
             token,
+            shell_nonce,
             child,
             stopping,
             monitored: AtomicBool::new(false),
@@ -228,6 +234,7 @@ impl DesktopRuntime {
             id,
             base_url: Url::parse("http://127.0.0.1:1/").expect("test runtime URL"),
             token: "test-token".to_string(),
+            shell_nonce: "test-nonce".to_string(),
             child: SharedChild::from_child(None, Arc::new(AtomicBool::new(false))),
             stopping: Arc::new(AtomicBool::new(false)),
             monitored: AtomicBool::new(false),
@@ -270,9 +277,16 @@ impl DesktopRuntime {
         &self.token
     }
 
+    pub fn shell_nonce(&self) -> &str {
+        &self.shell_nonce
+    }
+
     pub fn authenticated_web_url(&self) -> Url {
         let mut url = self.base_url.clone();
-        url.set_fragment(Some(&format!("token={}", self.token)));
+        url.set_fragment(Some(&format!(
+            "token={}&shell={}",
+            self.token, self.shell_nonce
+        )));
         url
     }
 
@@ -289,6 +303,57 @@ impl DesktopRuntime {
         url.set_fragment(Some(&format!("token={}", self.token)));
         url
     }
+
+    /// The boot URL plus one `fanout=<origin>` per saved remote host. The
+    /// daemon derives `connect-src` from the request URL alone, and the
+    /// catalogs are hydrated long after this document is served, so a saved
+    /// host stays blocked for that whole first document unless the URL names it.
+    pub fn authenticated_web_url_with_fanout(&self, origins: &[String]) -> Url {
+        let mut url = self.authenticated_web_url();
+        if origins.is_empty() {
+            return url;
+        }
+        // Leave headroom for request headers. Measure the encoded URL,
+        // since a count limit alone cannot bound long host names.
+        const MAX_BOOT_URL_BYTES: usize = 8 * 1024;
+        let mut seen = HashSet::new();
+        for origin in origins {
+            if seen.insert(origin.as_str()) {
+                let mut next = url.clone();
+                next.query_pairs_mut().append_pair("fanout", origin);
+                if next.as_str().len() > MAX_BOOT_URL_BYTES {
+                    break;
+                }
+                url = next;
+            }
+        }
+        url
+    }
+}
+
+/// The bare origin a stored catalog entry contributes to the boot document's
+/// `?fanout=` list, mirroring the daemon's `remoteDaemonConnectOrigins` rules:
+/// http/https only, no credentials, root path, no query, no fragment, and no
+/// bracketed IPv6 host (not a valid CSP host-source, so the daemon drops it).
+/// The daemon silently drops anything else, leaving that host CSP-blocked.
+pub fn fanout_origin(value: &str) -> Option<String> {
+    let url = Url::parse(value).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    if matches!(url.host(), Some(Host::Ipv6(_))) {
+        return None;
+    }
+    if url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    Some(url.origin().ascii_serialization())
 }
 
 impl Drop for DesktopRuntime {
@@ -873,9 +938,9 @@ fn apply_daemon_env(command: &mut Command) {
 mod tests {
     use super::{
         append_failure_output, apply_daemon_env, build_health_wait_agent,
-        daemon_path_prepend_entries, merged_daemon_path, monitor_exit_signal, parse_listening_url,
-        resolve_workspace, runtime_arguments, stop_runtime_handle, DesktopRuntime,
-        GracefulStopOutcome, RuntimeStopped, SharedChild, FAILURE_OUTPUT_LIMIT,
+        daemon_path_prepend_entries, fanout_origin, merged_daemon_path, monitor_exit_signal,
+        parse_listening_url, resolve_workspace, runtime_arguments, stop_runtime_handle,
+        DesktopRuntime, GracefulStopOutcome, RuntimeStopped, SharedChild, FAILURE_OUTPUT_LIMIT,
     };
     #[cfg(unix)]
     use super::{
@@ -1006,18 +1071,19 @@ mod tests {
     }
 
     #[test]
-    fn carries_the_daemon_token_only_in_the_url_fragment() {
+    fn carries_the_daemon_token_and_shell_nonce_only_in_the_url_fragment() {
         let runtime = DesktopRuntime {
             id: 1,
             base_url: Url::parse("http://127.0.0.1:49152/").expect("base URL"),
             token: "secret-token".to_string(),
+            shell_nonce: "launch-nonce".to_string(),
             child: super::SharedChild::empty(),
             stopping: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             monitored: std::sync::atomic::AtomicBool::new(false),
         };
         assert_eq!(
             runtime.authenticated_web_url().as_str(),
-            "http://127.0.0.1:49152/#token=secret-token"
+            "http://127.0.0.1:49152/#token=secret-token&shell=launch-nonce"
         );
         assert_eq!(runtime.base_url().as_str(), "http://127.0.0.1:49152/");
         assert_eq!(runtime.token(), "secret-token");
@@ -1031,6 +1097,63 @@ mod tests {
             runtime.authenticated_session_url("sess-1", None).as_str(),
             "http://127.0.0.1:49152/session/sess-1#token=secret-token"
         );
+    }
+
+    #[test]
+    fn boot_url_names_each_saved_origin_once_and_keeps_the_token_in_the_fragment() {
+        let runtime = DesktopRuntime {
+            id: 1,
+            base_url: Url::parse("http://127.0.0.1:49152/").expect("base URL"),
+            token: "secret-token".to_string(),
+            shell_nonce: "launch-nonce".to_string(),
+            child: super::SharedChild::empty(),
+            monitored: std::sync::atomic::AtomicBool::new(false),
+            stopping: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let url = runtime.authenticated_web_url_with_fanout(&[
+            "https://remote.example".to_string(),
+            "http://10.0.0.2:4170".to_string(),
+            "https://remote.example".to_string(),
+            format!("https://{}.example", "a".repeat(8192)),
+        ]);
+        let parsed = Url::parse(url.as_str()).expect("boot URL");
+        assert_eq!(
+            parsed.fragment(),
+            Some("token=secret-token&shell=launch-nonce")
+        );
+        let fanout: Vec<_> = parsed
+            .query_pairs()
+            .filter(|(name, _)| name == "fanout")
+            .map(|(_, value)| value.into_owned())
+            .collect();
+        assert_eq!(fanout, ["https://remote.example", "http://10.0.0.2:4170"]);
+    }
+
+    #[test]
+    fn fanout_origin_keeps_only_bare_http_origins_the_daemon_accepts() {
+        assert_eq!(
+            fanout_origin("https://remote.example"),
+            Some("https://remote.example".to_string())
+        );
+        assert_eq!(
+            fanout_origin("https://remote.example/"),
+            Some("https://remote.example".to_string())
+        );
+        assert_eq!(
+            fanout_origin("http://10.0.0.2:4170"),
+            Some("http://10.0.0.2:4170".to_string())
+        );
+        for rejected in [
+            "https://remote.example/workspace",
+            "https://remote.example/?daemon=https://other.example",
+            "https://remote.example/#token=leak",
+            "https://user:pass@remote.example",
+            "ftp://remote.example",
+            "http://[::1]:4170",
+            "not a url",
+        ] {
+            assert_eq!(fanout_origin(rejected), None, "{rejected}");
+        }
     }
 
     #[test]
@@ -1598,6 +1721,7 @@ mod tests {
             id: 99,
             base_url: url::Url::parse("http://127.0.0.1:1/").expect("runtime URL"),
             token: "test-token".to_string(),
+            shell_nonce: "test-nonce".to_string(),
             child: SharedChild::from_child(Some(child), Arc::new(AtomicBool::new(false))),
             stopping: Arc::new(AtomicBool::new(false)),
             monitored: AtomicBool::new(false),
