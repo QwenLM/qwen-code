@@ -135,6 +135,10 @@ it('closes credential leaks, benign prose mangling, and quadratic scans', () => 
     ['API key: AIzaSyDEXAMPLE1234567890', ['AIzaSyDEXAMPLE1234567890']],
     ['password:\nhunter2', ['hunter2']],
     ['password: Active', ['Active']],
+    ['password: active', ['active']],
+    ['.token: abc123def', ['abc123def']],
+    ['--token abc123def', ['abc123def']],
+    ['x .secret: abc123def', ['abc123def']],
     ['session id 9f8e7d6c5b4a not found', ['9f8e7d6c5b4a']],
     ['session id: 9f8e7d6c5b4a', ['9f8e7d6c5b4a']],
     ['GET /reset/0123456789abcdef.min.js failed', ['0123456789abcdef']],
@@ -164,9 +168,19 @@ it('closes credential leaks, benign prose mangling, and quadratic scans', () => 
   expect(record('GET /session-manager/x failed').message).toBe(
     'GET /session-manager/x failed',
   );
+  expect(record('GET /token-manager/x failed').message).toBe(
+    'GET /token-manager/x failed',
+  );
   expect(record('GET /token-manager/x failed').key).not.toBe(
     record('GET /session-manager/x failed').key,
   );
+  expect(record('.token: abc123def').message).toBe('.token: [redacted]');
+  expect(record('--token abc123def').message).toBe('--token [redacted]');
+  expect(record('x .secret: abc123def').message).toBe('x .secret: [redacted]');
+  expect(
+    record('GET https://api.example.com/reset/9f8e7d6c5b4a?x=1').message,
+  ).toBe('GET https://api.example.com/reset/[redacted]');
+  expect(record('password: active').message).toBe('password: [redacted]');
   expect(record('run@app.js:10:5').message).toBe('run@app.js:10:5');
   expect(record('authorization expired, please retry').message).toBe(
     'authorization expired, please retry',
