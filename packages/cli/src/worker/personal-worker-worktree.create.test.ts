@@ -20,18 +20,25 @@ import { sanitizedGitEnv } from './personal-worker-git-layout.js';
 import { workspaceIdentity } from './personal-worker-git-legacy.js';
 import { handleWorkspaceWorktree } from './personal-worker-worktree.js';
 
-const beforeAdd = vi.hoisted(() => vi.fn<() => void>());
+const beforeAdd = vi.hoisted(() =>
+  vi.fn<(argv: string[]) => void | Promise<void>>(),
+);
 vi.mock('@qwen-code/serve/workspace-git-read.js', async (load) => {
   const git =
     await load<typeof import('@qwen-code/serve/workspace-git-read.js')>();
   return {
     ...git,
-    execGit: (...args: Parameters<typeof git.execGit>) => {
-      if (args[0].includes('worktree') && args[0].includes('add')) beforeAdd();
+    execGit: async (...args: Parameters<typeof git.execGit>) => {
+      if (args[0].includes('worktree') && args[0].includes('add'))
+        await beforeAdd(args[0]);
       return git.execGit(...args);
     },
   };
 });
+
+function reservedDir(argv: string[]): string {
+  return argv[argv.indexOf('--') + 1]!;
+}
 
 async function fixture() {
   const parentPath = await realpath(
@@ -83,12 +90,24 @@ async function fixture() {
   return repo;
 }
 
-it('preserves a branch created by someone else between the ref check and add', async () => {
+it('removes the branch this request created when add fails', async () => {
   const repo = await fixture();
   const { git, create } = await repo('one');
-  const tip = git('rev-parse', 'HEAD');
-  git('commit', '-qm', 'advance main', '--allow-empty');
-  beforeAdd.mockImplementationOnce(() => git('branch', 'topic', tip));
+  beforeAdd.mockImplementationOnce(async (argv) => {
+    await writeFile(join(reservedDir(argv), 'blocker'), 'x');
+  });
+  expect((await create()).errorCode).toBe('worktree_create_failed');
+  expect(() => git('rev-parse', '--verify', 'refs/heads/topic')).toThrow();
+});
+
+it('keeps a self-created branch that advanced before cleanup', async () => {
+  const repo = await fixture();
+  const { git, create } = await repo('one');
+  const tip = git('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'advance');
+  beforeAdd.mockImplementationOnce(async (argv) => {
+    await writeFile(join(reservedDir(argv), 'blocker'), 'x');
+    git('update-ref', 'refs/heads/topic', tip);
+  });
   expect((await create()).errorCode).toBe('worktree_create_failed');
   expect(git('rev-parse', 'refs/heads/topic')).toBe(tip);
 });

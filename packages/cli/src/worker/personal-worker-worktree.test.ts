@@ -877,6 +877,44 @@ describe('personal worker workspace worktree', () => {
     expect(existsSync(path.join(vendored, 'keep.txt'))).toBe(true);
   }, 30000);
 
+  it('treats a nested bare repository as a hard blocker', async () => {
+    const created = await worktreeReq(agent, {
+      operation: 'create',
+      path: mainRepo,
+      markerId: mainMarkerId,
+      branchName: 'feat/nested-bare',
+    });
+    const wt = JSON.parse(created.body!) as {
+      canonicalPath: string;
+      markerId: string;
+    };
+    const bare = path.join(wt.canonicalPath, 'vendor', 'mirror.git');
+    await mkdir(bare, { recursive: true });
+    gitIn(bare, 'init', '--bare', '-q');
+
+    const pre = await worktreeReq(agent, {
+      operation: 'preflightRemove',
+      path: wt.canonicalPath,
+      markerId: wt.markerId,
+    });
+    expect(JSON.parse(pre.body!).blockers).toContainEqual(
+      expect.objectContaining({
+        code: 'worktree_nested_repository',
+        overridable: false,
+      }),
+    );
+    const forced = await worktreeReq(agent, {
+      operation: 'remove',
+      path: wt.canonicalPath,
+      markerId: wt.markerId,
+      force: true,
+    });
+    expect(forced.status).toBe(409);
+    expect(forced.errorCode).toBe('worktree_nested_repository');
+    expect(existsSync(path.join(bare, 'HEAD'))).toBe(true);
+    expect(existsSync(path.join(bare, 'objects'))).toBe(true);
+  }, 30000);
+
   it('treats a case-variant .GIT directory and a symlinked .git as nested repositories', async () => {
     const created = await worktreeReq(agent, {
       operation: 'create',

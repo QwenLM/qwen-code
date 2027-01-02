@@ -311,13 +311,20 @@ async function handleCreate(p: Req, rs: Roots, dl: number) {
       throw error;
     }
     const { markerId } = await workspaceIdentity(dst);
-    const add = ex
-      ? ['worktree', 'add', '--', dst, branch]
-      : ['worktree', 'add', '-b', branch, '--', dst, baseCommit];
+    // Create a new branch with an explicit compare-and-swap so its ownership
+    // is provable: `worktree add -b` can create the ref and then fail, and a
+    // later rollback cannot tell that ref from one someone else created.
+    if (!ex) {
+      const zero = '0'.repeat(baseCommit.length);
+      if (!(await okGit(g.m(false, 'update-ref', ref, baseCommit, zero))))
+        return fail(409, 'worktree_branch_conflict');
+    }
+    const add = ['worktree', 'add', '--', dst, branch];
     if (!(await okGit(g.m(false, ...add)))) {
-      // Git may have rejected an existing ref. Only release our empty directory.
+      // Release only what this request reserved or created.
       if ((await checkId(dst, markerId, rs)) === 'ok')
         await rmdir(dst).catch(() => {});
+      if (!ex) await okGit(g.m(false, 'update-ref', '-d', ref, baseCommit));
       return fail(409, 'worktree_create_failed');
     }
     try {
@@ -362,6 +369,11 @@ async function scanNestedRepo(root: string, dl: number): Promise<NestedScan> {
       incomplete = true;
       continue;
     }
+    // A bare repository has no `.git` entry: HEAD + objects/ + refs/ is the
+    // layout git itself recognises, and it is just as unrecoverable.
+    const names = new Set(es.map((e) => e.name.toLowerCase()));
+    if (d > 0 && names.has('head') && names.has('objects') && names.has('refs'))
+      return 'found';
     for (const e of es) {
       // git discovers its directory through lstat, so a `.GIT` spelling is a
       // real repository on a case-insensitive volume and a symlinked `.git`
