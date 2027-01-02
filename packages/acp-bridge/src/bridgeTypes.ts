@@ -12,6 +12,12 @@ import type {
 import type { PrAttention } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { ChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import type { ChannelAttendance } from '@qwen-code/acp-protocol/child/channel-attendance.js';
+import {
+  LOAD_REPLAY_BULK_MODE,
+  LOAD_REPLAY_MAX_BYTES,
+  LOAD_REPLAY_MAX_UPDATES,
+  LOAD_REPLAY_VERSION,
+} from '@qwen-code/acp-protocol/child/load-replay.js';
 import type {
   ApprovalMode,
   ManagedToolV2Client,
@@ -803,10 +809,12 @@ export {
   WORKTREE_MCP_DEFER_META_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
-export const LOAD_REPLAY_BULK_MODE = 'bulk';
-export const LOAD_REPLAY_VERSION = 1 as const;
-export const LOAD_REPLAY_MAX_BYTES = 32 * 1024 * 1024;
-export const LOAD_REPLAY_MAX_UPDATES = 10_000;
+export {
+  LOAD_REPLAY_BULK_MODE,
+  LOAD_REPLAY_MAX_BYTES,
+  LOAD_REPLAY_MAX_UPDATES,
+  LOAD_REPLAY_VERSION,
+};
 
 export const MANAGED_SESSION_STORE_META_KEY = 'qwen.managedSessionStore.v1';
 export const SESSION_INITIALIZATION_TIMEOUT_ERROR_KIND =
@@ -2104,21 +2112,6 @@ export interface WorkspaceEventBridge extends WorkspaceEventPublisher {
   knownClientIds(): ReadonlySet<string>;
 }
 
-/** The protocol types a method once its family has moved there. */
-export type WorkspaceCommandArgs<M extends string> =
-  M extends keyof DaemonToChildRequests
-    ? [
-        params: ParamsOf<DaemonToChildRequests, M>,
-        opts?: { timeoutMs?: number },
-      ]
-    : [params?: Record<string, unknown>, opts?: { timeoutMs?: number }];
-
-/** `unknown` until the protocol types the method; the caller narrows it. */
-export type WorkspaceCommandResult<M extends string> =
-  M extends keyof DaemonToChildRequests
-    ? ResultOf<DaemonToChildRequests, M>
-    : unknown;
-
 /**
  * Delegation approval guard. `allowIdleEviction` guards accept `observed` to
  * validate the first context read exactly once (a second `observed` call
@@ -2130,20 +2123,6 @@ export type SessionApprovalModeGuard = (observed?: {
   mode: ApprovalMode;
   planExecutionMode?: ApprovalMode;
 }) => void;
-
-/** The bridge adds the workspace's directory. */
-export type WorkspaceStatusParams<M extends string> =
-  M extends keyof DaemonToChildRequests
-    ? Omit<ParamsOf<DaemonToChildRequests, M>, 'cwd'>
-    : Record<string, unknown>;
-
-/** What the caller's `idle` returns until the protocol types the method. */
-export type WorkspaceStatusResult<
-  M extends string,
-  T,
-> = M extends keyof DaemonToChildRequests
-  ? ResultOf<DaemonToChildRequests, M>
-  : T;
 
 export interface AcpSessionBridge extends WorkspaceEventBridge {
   retireSessionIfIdle?(
@@ -2792,14 +2771,14 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
 
   /**
    * Generic workspace-status query delegated through the live ACP channel.
-   * Returns `idle()` when no child is running. Used by DaemonWorkspaceService
-   * to forward status methods without coupling to their concrete shapes.
+   * Returns `idle()` when no child is running. The bridge adds the
+   * workspace's directory to `params`.
    */
-  queryWorkspaceStatus<M extends string, T>(
+  queryWorkspaceStatus<M extends keyof DaemonToChildRequests>(
     method: M,
-    idle: () => WorkspaceStatusResult<M, T>,
-    params?: WorkspaceStatusParams<M>,
-  ): Promise<WorkspaceStatusResult<M, T>>;
+    idle: () => ResultOf<DaemonToChildRequests, M>,
+    params?: Omit<ParamsOf<DaemonToChildRequests, M>, 'cwd'>,
+  ): Promise<ResultOf<DaemonToChildRequests, M>>;
 
   /**
    * Generic workspace command invocation delegated through the live ACP
@@ -2807,10 +2786,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * idle fallback). Used by DaemonWorkspaceService for mutations that
    * require an active channel (e.g. MCP restart).
    */
-  invokeWorkspaceCommand<M extends string>(
+  invokeWorkspaceCommand<M extends keyof DaemonToChildRequests>(
     method: M,
-    ...args: WorkspaceCommandArgs<M>
-  ): Promise<WorkspaceCommandResult<M>>;
+    params: ParamsOf<DaemonToChildRequests, M>,
+    opts?: { timeoutMs?: number },
+  ): Promise<ResultOf<DaemonToChildRequests, M>>;
 
   /**
    * Run a hidden workspace-level managed-memory remember task. This

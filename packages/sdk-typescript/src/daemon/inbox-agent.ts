@@ -94,6 +94,15 @@ export interface DaemonInboxAgentState {
   autopilot?: DaemonInboxAutopilotStatus;
 }
 
+export interface DaemonInboxEventPayload {
+  deliveryId: string;
+  repository: string;
+  prNumber: number;
+  headSha: string;
+  workspaceId: string;
+  action: 'review' | 'verify-pr';
+}
+
 export interface DaemonInboxEvent {
   eventNumber?: number;
   id: string;
@@ -103,6 +112,8 @@ export interface DaemonInboxEvent {
   sessionId?: string;
   summary: string;
   occurredAt: number;
+  payload?: DaemonInboxEventPayload;
+  taskKey?: string;
 }
 
 export interface DaemonInboxAnalysis {
@@ -287,6 +298,18 @@ function isEventNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
+function isInboxEventPayload(value: unknown): value is DaemonInboxEventPayload {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value['deliveryId']) &&
+    isNonEmptyString(value['repository']) &&
+    isEventNumber(value['prNumber']) &&
+    isNonEmptyString(value['headSha']) &&
+    isNonEmptyString(value['workspaceId']) &&
+    (value['action'] === 'review' || value['action'] === 'verify-pr')
+  );
+}
+
 function isInboxEvent(e: unknown): e is DaemonInboxEvent {
   return (
     isRecord(e) &&
@@ -298,6 +321,8 @@ function isInboxEvent(e: unknown): e is DaemonInboxEvent {
     Number.isFinite(e['occurredAt']) &&
     isOptionalString(e['workspaceId']) &&
     isOptionalString(e['sessionId']) &&
+    (e['payload'] === undefined || isInboxEventPayload(e['payload'])) &&
+    (e['taskKey'] === undefined || isNonEmptyString(e['taskKey'])) &&
     (e['eventNumber'] === undefined || isEventNumber(e['eventNumber']))
   );
 }

@@ -5,24 +5,40 @@
  */
 
 import { RequestError } from '@agentclientprotocol/sdk';
+import type {
+  SessionRewindParams,
+  SessionRewindResult as WireSessionRewindResult,
+} from '@qwen-code/acp-protocol/child/families/history.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
+import { asWireRecord, type ProtocolHandlerEntry } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 
+export type SessionRewindRequest =
+  | SessionRewindParams
+  | {
+      sessionId: string;
+      promptId?: string;
+      targetTurnIndex: number;
+      rewindFiles?: boolean;
+    };
+
 export type SessionRewindExtHandler = (
-  params: Record<string, unknown>,
-) => Promise<Record<string, unknown>>;
+  params: SessionRewindRequest,
+) => Promise<WireSessionRewindResult>;
 
 export interface RewindFileFailure {
   readonly path: string;
   readonly error: string;
 }
 
-export interface SessionRewindResult {
+export interface KernelSessionRewindResult {
   readonly status?: string;
   readonly error?: string;
   readonly filesChanged?: readonly string[];
   readonly failedFiles?: readonly RewindFileFailure[];
 }
+
+export type SessionRewindResult = KernelSessionRewindResult;
 
 export interface SessionRewindSnapshotEntry {
   readonly messageId: string;
@@ -45,7 +61,9 @@ export interface SessionRewindHost {
 }
 
 export interface SessionRewindController {
-  handlers(): Array<[string, SessionRewindExtHandler]>;
+  handlers(): readonly [
+    ProtocolHandlerEntry<typeof SERVE_CONTROL_EXT_METHODS.sessionRewind>,
+  ];
   rewind: SessionRewindExtHandler;
   cleanupSession(sessionId: string): void;
 }
@@ -76,8 +94,11 @@ export function createSessionRewindController(
     }
   };
 
-  const handleSessionRewind: SessionRewindExtHandler = async (params) => {
-    const rawSessionId = params['sessionId'];
+  const handleSessionRewind: SessionRewindExtHandler = async (
+    params: SessionRewindRequest,
+  ): Promise<WireSessionRewindResult> => {
+    const raw = asWireRecord(params);
+    const rawSessionId = raw['sessionId'];
     if (typeof rawSessionId !== 'string' || rawSessionId.trim().length === 0) {
       throw RequestError.invalidParams(
         undefined,
@@ -92,7 +113,7 @@ export function createSessionRewindController(
       );
     }
 
-    const rawRewindFiles = params['rewindFiles'];
+    const rawRewindFiles = raw['rewindFiles'];
     if (rawRewindFiles !== undefined && typeof rawRewindFiles !== 'boolean') {
       throw RequestError.invalidParams(
         undefined,
@@ -101,7 +122,7 @@ export function createSessionRewindController(
     }
     const rewindFiles = rawRewindFiles !== false;
 
-    const rawPromptId = params['promptId'];
+    const rawPromptId = raw['promptId'];
     if (
       rawPromptId !== undefined &&
       (typeof rawPromptId !== 'string' || rawPromptId.trim().length === 0)
@@ -113,7 +134,7 @@ export function createSessionRewindController(
     const promptId =
       typeof rawPromptId === 'string' ? rawPromptId.trim() : undefined;
 
-    const rawTurnIndex = params['targetTurnIndex'];
+    const rawTurnIndex = raw['targetTurnIndex'];
     const hasTurnIndex = rawTurnIndex !== undefined && rawTurnIndex !== null;
     if (
       hasTurnIndex &&
@@ -191,7 +212,6 @@ export function createSessionRewindController(
       host.onRewound?.(sessionId, userMessageId);
 
       return {
-        success: true,
         targetTurnIndex,
         filesChanged,
         filesFailed,
@@ -200,9 +220,8 @@ export function createSessionRewindController(
   };
 
   return {
-    handlers: () => [
-      [SERVE_CONTROL_EXT_METHODS.sessionRewind, handleSessionRewind],
-    ],
+    handlers: () =>
+      [[SERVE_CONTROL_EXT_METHODS.sessionRewind, handleSessionRewind]] as const,
     rewind: handleSessionRewind,
     cleanupSession: (sessionId) => {
       inFlight.delete(normalizeSessionId(sessionId));

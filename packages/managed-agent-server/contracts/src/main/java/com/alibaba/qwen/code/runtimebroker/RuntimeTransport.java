@@ -248,6 +248,11 @@ public interface RuntimeTransport {
         return CompletableFuture.completedFuture(null);
     }
 
+    /** Whether this Worker declared that it can run and supervise work that outlives its call. */
+    public default boolean supportsBackgroundWork(RuntimeLease lease) {
+        return false;
+    }
+
     public CompletionStage<Boolean> release(RuntimeLease lease,
             RuntimeSession session);
 
@@ -264,6 +269,15 @@ public interface RuntimeTransport {
     public default CompletionStage<Void> externalPublicationRenew(RuntimeLease lease,
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision,
             String channelId, long expiresAt) {
+        return CompletableFuture.failedFuture(new RuntimeBrokerException(501,
+                "runtime_external_publication_unsupported",
+                "Runtime transport does not support external Shell publication.", false));
+    }
+
+    /** Retires an external capture channel whose execution never started. */
+    public default CompletionStage<Void> externalPublicationDiscard(RuntimeLease lease,
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision,
+            String executionCallId) {
         return CompletableFuture.failedFuture(new RuntimeBrokerException(501,
                 "runtime_external_publication_unsupported",
                 "Runtime transport does not support external Shell publication.", false));
@@ -296,6 +310,12 @@ public interface RuntimeTransport {
         return CompletableFuture.failedFuture(new RuntimeBrokerException(503,
                 "runtime_broker_attestation_unavailable",
                 "Runtime transport does not support external publication attestation.", false));
+    }
+
+    /** Returns true only for a verified, previously confirmed file drain. Never sends a stop. */
+    default CompletionStage<Boolean> recoverExternalFileDrain(RuntimeLease lease,
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision) {
+        return CompletableFuture.completedFuture(false);
     }
 
     /** Stops only the attested original external Workspace, after the Broker has admitted its drain. */

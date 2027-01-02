@@ -13,7 +13,7 @@ import {
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { readRegularFile } from '../support/commands/autofix-pr/state.js';
 import { HOSTNAME_RE } from '../support/commands/review/lib/gh-hostname.js';
-import { normalizeWatchHost } from './pr-watch-observation.js';
+import { normalizeWatchHost } from './pr-watch-host.js';
 
 /**
  * gh's own config directory, in go-gh's precedence order: `GH_CONFIG_DIR`,

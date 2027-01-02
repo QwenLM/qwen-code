@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/serve",
   "private": true,
-  "version": "0.35.0",
+  "version": "0.36.0",
   "description": "The daemon behind qwen serve",
   "repository": {
     "type": "git",
@@ -65,7 +65,7 @@
     "tar": "^8.1.5",
     "undici": "^7.30.2",
     "unified": "^11.0.0",
-    "ws": "^8.23.0",
+    "ws": "^8.23.4",
     "yaml": "^2.8.1",
     "yargs": "^17.7.2",
     "yauzl": "^3.4.0",

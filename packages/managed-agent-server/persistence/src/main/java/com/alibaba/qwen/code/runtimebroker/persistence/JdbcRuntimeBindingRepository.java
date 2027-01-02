@@ -48,6 +48,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -417,10 +418,7 @@ public final class JdbcRuntimeBindingRepository
             requireHarnessAdmission(scope, harnessSessionId, authority);
             return;
         }
-        JdbcRepositorySupport.transaction(dataSource, connection -> {
-            RuntimeAdmissionFences.requireHarnessAdmission(connection, scope, harnessSessionId, authority, fence(true));
-            return null;
-        });
+        requireFence(scope, harnessSessionId, authority, fence(true));
     }
 
     @Override
@@ -442,8 +440,13 @@ public final class JdbcRuntimeBindingRepository
 
     @Override
     public void requireHarnessCleanup(RuntimeScope scope, String harnessSessionId, RuntimeLifecycleAuthority authority) {
+        requireFence(scope, harnessSessionId, authority, fence(false, HarnessFence.CLEANUP));
+    }
+
+    @Override
+    public void requireHarnessCleanup(String tenantId, String harnessSessionId, RuntimeLifecycleAuthority authority) {
         JdbcRepositorySupport.transaction(dataSource, connection -> {
-            RuntimeAdmissionFences.requireHarnessAdmission(connection, scope, harnessSessionId, authority, fence(false, HarnessFence.CLEANUP));
+            RuntimeAdmissionFences.requireHarnessPhase(connection, tenantId, harnessSessionId, authority, fence(false, HarnessFence.CLEANUP));
             return null;
         });
     }
@@ -455,18 +458,12 @@ public final class JdbcRuntimeBindingRepository
             requireHarnessCleanup(scope, harnessSessionId, authority);
             return;
         }
-        JdbcRepositorySupport.transaction(dataSource, connection -> {
-            RuntimeAdmissionFences.requireHarnessAdmission(connection, scope, harnessSessionId, authority, fence(true, HarnessFence.CLEANUP));
-            return null;
-        });
+        requireFence(scope, harnessSessionId, authority, fence(true, HarnessFence.CLEANUP));
     }
 
     @Override
     public void requireHookAdmission(RuntimeScope scope, String harnessSessionId, RuntimeLifecycleAuthority authority) {
-        JdbcRepositorySupport.transaction(dataSource, connection -> {
-            RuntimeAdmissionFences.requireHarnessAdmission(connection, scope, harnessSessionId, authority, fence(false, HarnessFence.LEGACY_HOOK));
-            return null;
-        });
+        requireFence(scope, harnessSessionId, authority, fence(false, HarnessFence.LEGACY_HOOK));
     }
 
     @Override
@@ -476,8 +473,12 @@ public final class JdbcRuntimeBindingRepository
             requireHookAdmission(scope, harnessSessionId, authority);
             return;
         }
+        requireFence(scope, harnessSessionId, authority, fence(true, HarnessFence.LEGACY_HOOK));
+    }
+
+    private void requireFence(RuntimeScope scope, String harnessSessionId, RuntimeLifecycleAuthority authority, Set<HarnessFence> fence) {
         JdbcRepositorySupport.transaction(dataSource, connection -> {
-            RuntimeAdmissionFences.requireHarnessAdmission(connection, scope, harnessSessionId, authority, fence(true, HarnessFence.LEGACY_HOOK));
+            RuntimeAdmissionFences.requireHarnessAdmission(connection, scope, harnessSessionId, authority, fence);
             return null;
         });
     }
@@ -1097,7 +1098,7 @@ public final class JdbcRuntimeBindingRepository
 
     @Override
     public boolean isIdleBinding(RuntimeBindingRecord expected) {
-        return JdbcRepositorySupport.read(dataSource, connection -> IdleBindingCheck.allowed(connection, expected));
+        return IdleBindingCheck.preview(dataSource, expected);
     }
 
     @Override
@@ -1134,7 +1135,7 @@ public final class JdbcRuntimeBindingRepository
                     if (current == null || !current.sameIdentity(expected)
                             || current.getVersion() != expected.getVersion()
                             || !current.sameOperation(expected) || !current.hasLiveOperationAt(now)
-                            || idleDrain && !IdleBindingCheck.allowed(connection, current)) {
+                            || idleDrain && !IdleBindingCheck.beginDrain(connection, current)) {
                         return null;
                     }
                     if (!current.isActive() && replacement.isActive()) {

@@ -119,6 +119,10 @@ export interface TurnControlNotifications {
       timestamp: string;
     };
   };
+  /** The first model request of the prompt goes out. */
+  [CHILD_NOTIFICATIONS.llmRequestDispatched]: {
+    params: { sessionId: string; promptId: string; dispatchedAtMs: number };
+  };
   [RETRY_STATUS_NOTIFICATION_METHOD]: { params: RetryStatusNotification };
   [CHILD_NOTIFICATIONS.terminalSequence]: {
     params: {
@@ -335,6 +339,8 @@ export type GoalTurnEnd = {
 /** A stored file; `type` is the kind of content block that stands for it. */
 export interface SessionAttachmentReference {
   type: 'image' | 'resource';
+  /** Resolve a stored resource to its daemon path without embedding its bytes. */
+  pathOnly?: true;
   attachmentId: string;
   mimeType: string;
   size: number;

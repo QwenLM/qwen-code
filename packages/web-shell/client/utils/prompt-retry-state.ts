@@ -92,9 +92,10 @@ export interface CancelledPromptTakeBack {
 }
 
 export function settlesCancelledPrompt(
-  event: { promptId: string; originatorClientId?: string },
+  event: { promptId: string; originatorClientId?: string; queued?: boolean },
   takeBack: CancelledPromptTakeBack,
 ): boolean {
+  if (event.queued) return false;
   if (takeBack.promptId !== undefined) {
     return event.promptId === takeBack.promptId;
   }

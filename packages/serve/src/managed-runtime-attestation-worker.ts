@@ -45,7 +45,10 @@ import {
   MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
 } from './managed-workspace-activation.js';
 import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
-import type { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
+import type {
+  ManagedRuntimeTerminals,
+  UserShellEnvironmentFactory,
+} from './managed-runtime-terminal.js';
 import { runPrivateRootShell } from './managed-private-root.js';
 import {
   EXTERNAL_PUBLICATION_ROUTES,
@@ -116,6 +119,7 @@ export interface ManagedRuntimeAttestationWorkerOptions
   extends ManagedRuntimeWorkerRuntimeOptions {
   readonly disableShell?: boolean;
   readonly externalStorage?: ManagedRuntimeExternalStorageOption;
+  readonly createUserShellEnvironment?: UserShellEnvironmentFactory;
 }
 
 export interface ManagedRuntimeAttestationWorkerHandle {
@@ -736,12 +740,11 @@ export async function startManagedRuntimeAttestationWorker(
         boot.managedExtensions ? publication : undefined,
         confinementQualified,
         preloadedContextDeps,
-        passthroughEnv || disableShell
-          ? {
-              ...(passthroughEnv ? { passthroughEnv } : {}),
-              ...(disableShell ? { disableShell } : {}),
-            }
-          : undefined,
+        {
+          passthroughEnv,
+          disableShell,
+          executionEnvironment: csiBoot ? 'container' : 'local',
+        },
       );
       sshRuntime?.register(app, boot, executor);
       // The main listener mounts the same publication channels as the
@@ -808,6 +811,7 @@ export async function startManagedRuntimeAttestationWorker(
       boot.capabilityDigest === EXTERNAL_SHELL_CAPABILITY_DIGEST ||
       boot.capabilityDigest === MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST);
   let terminals: ManagedRuntimeTerminals | undefined;
+  let drainUserShell: (() => Promise<void>) | undefined;
   try {
     if (routePlan.routes.includes(MANAGED_USER_SHELL_WORKER_ROUTE)) {
       const [
@@ -821,14 +825,22 @@ export async function startManagedRuntimeAttestationWorker(
       ]);
       terminals = new ManagedRuntimeTerminals(
         boot,
-        boot.version === 2 ? boot.mountRoot : boot.workspaceCwd,
+        boot.version === 2
+          ? { mountRoot: boot.mountRoot, executor }
+          : boot.workspaceCwd,
         process.env,
       );
       if (interactiveTerminal) {
         terminals.register(server);
       }
+      publication?.attachTerminals(terminals);
       registerManagedTerminalRoutes(app, boot, terminals);
-      registerManagedUserShellRoutes(app, boot, terminals);
+      drainUserShell = registerManagedUserShellRoutes(
+        app,
+        boot,
+        terminals,
+        options?.createUserShellEnvironment,
+      );
     }
   } catch (error) {
     terminals?.dispose();
@@ -956,6 +968,7 @@ export async function startManagedRuntimeAttestationWorker(
               server.close((error) => (error ? reject(error) : resolve()));
               server.closeAllConnections();
             }),
+            drainUserShell?.(),
             csiMount?.close(),
             publication?.close(),
             publicationServer &&
@@ -1057,6 +1070,7 @@ export async function readManagedRuntimeContainerBoot(
   | ManagedExternalContextBoot
   | ManagedCsiBoot
   | ManagedCsiFileBoot
+  | ManagedRuntimePoolBoot
 > {
   if (!path.isAbsolute(bootPath)) throw new Error(INVALID_BOOT_MESSAGE);
   const input = createReadStream(bootPath);
@@ -1065,6 +1079,20 @@ export async function readManagedRuntimeContainerBoot(
     const parsed: unknown = JSON.parse(
       new TextDecoder('utf-8', { fatal: true }).decode(document),
     );
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      'type' in parsed &&
+      parsed.type === 'pool-boot'
+    ) {
+      const [{ parseManagedRuntimePoolBoot }, { privateDirectory }] =
+        await Promise.all([
+          import('./managed-runtime-pool-worker.js'),
+          import('./managed-external-storage.js'),
+        ]);
+      await privateDirectory(path.dirname(bootPath));
+      return parseManagedRuntimePoolBoot(parsed);
+    }
     if (
       parsed &&
       typeof parsed === 'object' &&
@@ -1114,6 +1142,14 @@ export async function readManagedRuntimeContainerBoot(
   } finally {
     input.destroy();
   }
+}
+
+async function readSlotBoot(
+  bootPath: string,
+): Promise<ManagedExternalContextBoot> {
+  const boot = await readManagedRuntimeContainerBoot(bootPath);
+  if (boot.version === 2 && 'storage' in boot) return boot;
+  throw new Error(INVALID_BOOT_MESSAGE);
 }
 
 export async function runManagedRuntimeAttestationWorker(
@@ -1220,15 +1256,31 @@ export async function runManagedRuntimeAttestationWorker(
       return;
     }
   }
-  const observationEnabled =
-    process.env['QWEN_MANAGED_RUNTIME_OBSERVATION'] === '1';
+  const observation = process.env['QWEN_MANAGED_RUNTIME_OBSERVATION'];
+  const observationEnabled = observation === '1';
   const worker =
     boot.type === 'pool-boot'
       ? await (
           await import('./managed-runtime-pool-worker.js')
         ).startManagedRuntimePoolWorker(boot, {
           env: workerEnv,
-          observationEnabled,
+          // As for a dedicated external worker, see below.
+          observationEnabled:
+            observationEnabled ||
+            (containerBootPath !== undefined && observation === undefined),
+          ...(containerBootPath === undefined
+            ? {}
+            : {
+                external: {
+                  port: containerPort,
+                  contextsDirectory: path.join(
+                    path.dirname(containerBootPath),
+                    'contexts',
+                  ),
+                  readBoot: readSlotBoot,
+                  passthroughEnv,
+                },
+              }),
         })
       : await (() => {
           const contextBoot =
@@ -1247,10 +1299,17 @@ export async function runManagedRuntimeAttestationWorker(
               (isWorkspaceToolCapability(contextBoot.capabilityDigest) ||
                 contextBoot.managedExtensions !== undefined)
               ? new ManagedShellPublisherRegistry({
-                  // Phase 3b: the worker-owned background capture is gated by the
-                  // worker capability, off by default until the registration chain
-                  // and characterization prove resident equivalence.
-                  enabled: observationEnabled,
+                  // Phase 3b: a worker owns its background captures only if the
+                  // operator opts in, until the registration chain and
+                  // characterization prove resident equivalence. An external
+                  // worker has no other way to run background work, so it needs
+                  // no opt-in, and any value but '1' turns it off there.
+                  enabled:
+                    observationEnabled ||
+                    (observation === undefined &&
+                      'storage' in contextBoot &&
+                      contextBoot.managedExtensions?.mode ===
+                        'developer-process-group'),
                   workspaceId: (contextBoot as { workspaceId?: string })
                     .workspaceId,
                 })

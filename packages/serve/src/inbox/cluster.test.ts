@@ -263,4 +263,23 @@ describe('clusterInboxEvents', () => {
     );
     eq(ids(r.modelCandidates), ['unwatched-pr', 'done-ev', 'no-ev', 'unk-ev']);
   });
+
+  it('excludes operator GitHub PR task events from Inbox Agent model triage', () => {
+    const events = [
+      mkEvent({ id: 'push', kind: 'pr_push', workspaceId: 'w' }),
+      mkEvent({ id: 'closed', kind: 'pr_closed', workspaceId: 'w' }),
+      mkEvent({ id: 'reopened', kind: 'pr_reopened', workspaceId: 'w' }),
+      mkEvent({
+        id: 'turn',
+        kind: 'turn_completed',
+        workspaceId: 'w',
+        sessionId: 's',
+      }),
+    ];
+    const r = clusterInboxEvents(events, new Map());
+    eq(ids(r.modelCandidates), ['turn']);
+    eq(r.autoCleanEvents, []);
+    eq(r.suppressedEvents, []);
+    eq(r.stats.totalEvents, 4);
+  });
 });

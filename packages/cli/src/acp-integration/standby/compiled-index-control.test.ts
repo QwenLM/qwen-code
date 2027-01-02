@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -16,7 +17,9 @@ import {
 } from '@qwen-code/acp-bridge/standbyChannelPool';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { initializeExtensionsWithWorkspaceCache } from '@qwen-code/qwen-code-core/config/workspace-session-cache.js';
 import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { ExtensionStore } from '@qwen-code/qwen-code-core/extension/extension-store.js';
 import { bumpExtensionMutationEpoch } from '@qwen-code/qwen-code-core/extension/workspace-extension-cache.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import {
@@ -345,5 +348,141 @@ describe('ACP compiled extension index standby handoff, cache, and reload RPC', 
       ]),
     ).toBeUndefined();
     expect(bareEnv[PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV]).toBeUndefined();
+  });
+
+  it('retains standby-bound compiled extension pins across new/reloaded sessions and refresh when a sibling workspace writes global state.json', async () => {
+    const idx1 = writeIdx('rev-multi', SHA_1, '1.0.0');
+    const pins = [{ name: 'ext-one', version: '1.0.0', sha256: SHA_1 }];
+    const dimsA = {
+      cwd: workspaceDir,
+      safeMode: false,
+      bareMode: false,
+      runtimeBaseDir: qwenHome,
+      isTrustedFolder: true,
+    };
+
+    const rtA = createAcpCompiledIndexRuntime({
+      boundWorkspaceCwd: workspaceDir,
+      settings: SETTINGS,
+      compiledIndexPath: idx1,
+      extensionPins: pins,
+      debugLogger: { warn: vi.fn() },
+    });
+
+    // Session 1 on Workspace A hydrates ext-one from the compiled catalog.
+    const session1Mgr = new ExtensionManager({
+      workspaceDir,
+      isWorkspaceTrusted: true,
+    });
+    await initializeExtensionsWithWorkspaceCache({
+      extensionManager: session1Mgr,
+      workspaceSessionCache: rtA.workspaceSessionCache,
+      dimensions: dimsA,
+    });
+    expect(
+      session1Mgr
+        .getLoadedExtensions()
+        .filter((e) => e.isActive)
+        .map((e) => e.name),
+    ).toEqual(['ext-one']);
+
+    // Sibling Workspace B installs ext-b via global ExtensionStore (simulating
+    // another workspace on the same daemon writing shared state.json).
+    const store = new ExtensionStore({
+      extensionsDir: Storage.getUserExtensionsDir(),
+      storeDir,
+    });
+    const stagingRoot = path.join(storeDir, 'staging');
+    fs.mkdirSync(stagingRoot, { recursive: true });
+    const stagingDir = fs.mkdtempSync(path.join(stagingRoot, 'stage-b-'));
+    fs.writeFileSync(
+      path.join(stagingDir, 'qwen-extension.json'),
+      JSON.stringify({ name: 'ext-b', version: '1.0.0' }),
+    );
+    await store.commitArtifact({
+      operation: 'install',
+      identity: {
+        id: createHash('sha256').update('ext-b').digest('hex'),
+        name: 'ext-b',
+      },
+      destinationDirectory: path.join(store.extensionsDir, 'ext-b'),
+      stagingDirectory: stagingDir,
+      initialActivation: {
+        scope: 'workspace',
+        workspacePath: otherWorkspaceDir,
+      },
+    });
+
+    // Session 2 on the SAME standby runtime rebuilds the stale compiled
+    // snapshot with updated state.json stamps instead of dropping ext-one.
+    const session2Mgr = new ExtensionManager({
+      workspaceDir,
+      isWorkspaceTrusted: true,
+    });
+    await initializeExtensionsWithWorkspaceCache({
+      extensionManager: session2Mgr,
+      workspaceSessionCache: rtA.workspaceSessionCache,
+      dimensions: dimsA,
+    });
+    expect(
+      session2Mgr
+        .getLoadedExtensions()
+        .filter((e) => e.isActive)
+        .map((e) => e.name),
+    ).toEqual(['ext-one']);
+
+    // Session 3 on a freshly bound/reloaded runtime also retains ext-one.
+    const rtAReloaded = createAcpCompiledIndexRuntime({
+      boundWorkspaceCwd: workspaceDir,
+      settings: SETTINGS,
+      compiledIndexPath: idx1,
+      extensionPins: pins,
+      debugLogger: { warn: vi.fn() },
+    });
+    const session3Mgr = new ExtensionManager({
+      workspaceDir,
+      isWorkspaceTrusted: true,
+    });
+    await initializeExtensionsWithWorkspaceCache({
+      extensionManager: session3Mgr,
+      workspaceSessionCache: rtAReloaded.workspaceSessionCache,
+      dimensions: dimsA,
+    });
+    expect(
+      session3Mgr
+        .getLoadedExtensions()
+        .filter((e) => e.isActive)
+        .map((e) => e.name),
+    ).toEqual(['ext-one']);
+
+    // Live Session 1 also keeps ext-one on refreshCacheIfSourcesChanged().
+    expect(await session1Mgr.refreshCacheIfSourcesChanged()).toBe(false);
+    expect(
+      session1Mgr
+        .getLoadedExtensions()
+        .filter((e) => e.isActive)
+        .map((e) => e.name),
+    ).toEqual(['ext-one']);
+
+    // Once Workspace A itself receives an override in global state.json,
+    // both cached snapshot reuse and live refresh fall back cleanly to disk.
+    await store.setWorkspaceActivation(
+      {
+        id: createHash('sha256').update('ext-b').digest('hex'),
+        name: 'ext-b',
+      },
+      workspaceDir,
+      'enabled',
+    );
+    expect(
+      rtA.workspaceSessionCache.getExtensionSnapshot(dimsA),
+    ).toBeUndefined();
+    expect(await session1Mgr.refreshCacheIfSourcesChanged()).toBe(true);
+    expect(
+      session1Mgr
+        .getLoadedExtensions()
+        .filter((e) => e.isActive)
+        .map((e) => e.name),
+    ).toEqual(['ext-b']);
   });
 });

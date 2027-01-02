@@ -195,7 +195,7 @@ describe('RemoteComputeNodesCard & WorkerWorkspaceBindDialog effective Shell cap
     );
   });
 
-  it('shows Files + Shell (approval required) when server enables External Shell and node supports fg-shell/1', async () => {
+  it('shows Files + Shell when server enables External Shell and node supports fg-shell/1', async () => {
     const node = makeNode();
     const request: WorkerGatewayRequester = vi.fn(async (path) => {
       if (path === '/v1/personal-workers/nodes') {
@@ -225,7 +225,7 @@ describe('RemoteComputeNodesCard & WorkerWorkspaceBindDialog effective Shell cap
         '[data-node-execution-mode="files-and-shell"]',
       );
       expect(nodeBadge).not.toBeNull();
-      expect(nodeBadge?.textContent).toBe('Files + Shell (approval required)');
+      expect(nodeBadge?.textContent).toBe('Files + Shell');
     });
   });
 
@@ -556,5 +556,136 @@ describe('RemoteComputeNodesCard & WorkerWorkspaceBindDialog effective Shell cap
         `[data-testid="compute-node-shell-cap-note-${node.nodeId}"]`,
       ),
     ).toBeNull();
+  });
+
+  it('blocks the bind dialog after the live list revokes its selected worker and keeps the path', async () => {
+    const online = makeNode();
+    let current: WorkerGatewayNode = online;
+    let failNodes = false;
+    let probeCalls = 0;
+    let createCalls = 0;
+    const findButtonByText = (root: ParentNode, label: string) =>
+      Array.from(root.querySelectorAll<HTMLButtonElement>('button')).find(
+        (button) => button.textContent?.trim() === label,
+      );
+    const request: WorkerGatewayRequester = vi.fn(async (path, init) => {
+      if (path === '/v1/personal-workers/nodes') {
+        return failNodes
+          ? jsonResponse({ error: { message: 'HTTP 503' } }, 503)
+          : jsonResponse({ nodes: [current] });
+      }
+      if (path === '/v1/personal-workers/workspaces') {
+        if (init?.method === 'POST') {
+          createCalls += 1;
+          return jsonResponse({
+            workspaceId: 'pw_new',
+            nodeId: online.nodeId,
+            canonicalRoot: '/Users/alice/projects/repo',
+            isolationClass: 'session',
+          });
+        }
+        return jsonResponse({ workspaces: [] });
+      }
+      if (path === '/managed/local/ops/status') {
+        return jsonResponse({
+          workerGateway: { enabled: true, externalShellEnabled: true },
+        });
+      }
+      if (path === '/v1/personal-workers/probe-directory') {
+        probeCalls += 1;
+        return jsonResponse({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: '/Users/alice/projects/repo',
+        });
+      }
+      return jsonResponse({ error: 'Not found' }, 404);
+    });
+    await renderInShell(<RemoteComputeNodesCard request={request} />);
+    await vi.waitFor(() => {
+      expect(findButtonByText(container, 'Bind workspace')).toBeDefined();
+    });
+    await act(async () => {
+      findButtonByText(container, 'Bind workspace')!.click();
+    });
+    const dialog = container.querySelector<HTMLElement>(
+      '[data-testid="worker-workspace-bind-dialog"]',
+    )!;
+    const input = dialog.querySelector<HTMLInputElement>(
+      '#worker-workspace-path',
+    )!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, '/Users/alice/projects/repo');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => findButtonByText(dialog, 'Probe directory')!.click());
+    await vi.waitFor(() => {
+      expect(findButtonByText(dialog, 'Create workspace')!.disabled).toBe(
+        false,
+      );
+    });
+    expect(probeCalls).toBe(1);
+
+    current = {
+      ...online,
+      status: 'REVOKED',
+      online: false,
+      onlineState: 'OFFLINE',
+      revokedAt: Date.now(),
+    };
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await vi.waitFor(() => {
+      expect(findButtonByText(dialog, 'Probe directory')!.disabled).toBe(true);
+    });
+    expect(findButtonByText(dialog, 'Create workspace')!.disabled).toBe(true);
+    expect(input.value).toBe('/Users/alice/projects/repo');
+    await act(async () => {
+      findButtonByText(dialog, 'Probe directory')!.click();
+      findButtonByText(dialog, 'Create workspace')!.form!.requestSubmit();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(probeCalls).toBe(1);
+    expect(createCalls).toBe(0);
+
+    current = online;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await vi.waitFor(() => {
+      expect(findButtonByText(dialog, 'Probe directory')!.disabled).toBe(false);
+    });
+    expect(input.value).toBe('/Users/alice/projects/repo');
+
+    failNodes = true;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await vi.waitFor(() => {
+      expect(findButtonByText(dialog, 'Probe directory')!.disabled).toBe(true);
+    });
+    expect(findButtonByText(dialog, 'Create workspace')!.disabled).toBe(true);
+    expect(input.value).toBe('/Users/alice/projects/repo');
+    await act(async () => {
+      findButtonByText(dialog, 'Probe directory')!.click();
+      findButtonByText(dialog, 'Create workspace')!.form!.requestSubmit();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(probeCalls).toBe(1);
+    expect(createCalls).toBe(0);
+
+    failNodes = false;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await vi.waitFor(() => {
+      expect(findButtonByText(dialog, 'Probe directory')!.disabled).toBe(false);
+    });
+    expect(input.value).toBe('/Users/alice/projects/repo');
   });
 });

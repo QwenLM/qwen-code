@@ -19,6 +19,7 @@ const CHANNELS_SCENARIO_FEATURES = [
 ];
 
 interface ChannelsMockOptions {
+  workspaceName?: string;
   startupGate?: Promise<void>;
   onStartupRequest?: (
     name: string,
@@ -43,6 +44,24 @@ async function installChannelsMock(
       },
     ],
   });
+  if (options.workspaceName) {
+    scenario.capabilities.workspaces = [
+      {
+        id: 'primary',
+        cwd: '/tmp/qwen-web-shell-e2e',
+        displayName: options.workspaceName,
+        primary: true,
+        trusted: true,
+      },
+      {
+        id: 'secondary',
+        cwd: '/tmp/qwen-channel-secondary',
+        displayName: 'Beta',
+        primary: false,
+        trusted: true,
+      },
+    ];
+  }
   const daemon = await installMockDaemon(page, scenario, { baseURL });
   const snapshot: {
     revision: string;
@@ -389,6 +408,59 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
     }));
     expect(firstPlatform.testId).toMatch(/^channel-platform-/);
   });
+
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 1440, height: 900 },
+  ]) {
+    test(`keeps the configuration toolbar usable at ${viewport.width}px`, async ({
+      page,
+      baseURL,
+    }) => {
+      const workspaceName = `Release-${'ExtraLongWorkspace'.repeat(10)}`;
+      await page.setViewportSize(viewport);
+      await installChannelsMock(page, baseURL!, { workspaceName });
+      await page.goto('/channels?language=en-US');
+      const hub = page.getByTestId('channels-hub-page');
+      const picker = hub.getByRole('combobox');
+      const refresh = hub.getByRole('button', { name: 'Refresh', exact: true });
+      for (const name of [workspaceName, 'Beta']) {
+        await expect(picker).toContainText(name);
+        await expect(refresh).toBeEnabled();
+        const label = await refresh.evaluate((button) => {
+          const text = Array.from(button.childNodes).find(
+            (node) => node.textContent?.trim() === 'Refresh',
+          );
+          const range = document.createRange();
+          range.selectNodeContents(text!);
+          const { x, y, width, height } = range.getBoundingClientRect();
+          return { x, y, width, height };
+        });
+        for (const box of [
+          await picker.boundingBox(),
+          await refresh.boundingBox(),
+          label,
+        ]) {
+          expect(box!.width).toBeGreaterThan(0);
+          expect(box!.height).toBeGreaterThan(0);
+          expect(box!.x).toBeGreaterThanOrEqual(0);
+          expect(box!.y).toBeGreaterThanOrEqual(0);
+          expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
+          expect(box!.y + box!.height).toBeLessThanOrEqual(viewport.height);
+        }
+        const reload = page.waitForResponse('**/channels');
+        await refresh.click();
+        expect((await reload).ok()).toBe(true);
+        await picker.click();
+        await page
+          .getByRole('option', {
+            name: name === 'Beta' ? workspaceName : 'Beta',
+          })
+          .click();
+      }
+      await expect(picker).toContainText(workspaceName);
+    });
+  }
 
   test('renders Channels hub tabs cleanly on mobile without horizontal overflow', async ({
     browser,

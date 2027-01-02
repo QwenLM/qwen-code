@@ -23,9 +23,11 @@ import { isDeepStrictEqual } from 'node:util';
 import type { AnyToolInvocation } from '../tools/tools.js';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/approval-mode.js';
+import { InputFormat } from '../output/types.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { getGlobPatternConcreteTargets } from '../tools/glob-native.js';
 import {
+  canUsePlanDefaultGrant,
   canUsePlanFullAccess,
   getPlanExecutionPolicy,
 } from './plan-execution-policy.js';
@@ -34,6 +36,7 @@ import {
   evaluatePermissionRules,
 } from './permission-helpers.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
+import { canReadWithoutApproval } from '../tools/file-read-permission.js';
 import {
   parseRule,
   resolveToolName,
@@ -56,7 +59,10 @@ interface UnattendedWriteRules {
 export function createSessionPermissionManager(
   config: Config,
 ): PermissionManager {
-  if (!config.permissionsAllowOnly.length) return new PermissionManager(config);
+  const canRead = canReadWithoutApproval(config);
+  if (!config.permissionsAllowOnly.length) {
+    return new PermissionManager(config, canRead);
+  }
 
   // File operations inside a command never reach evaluatePermissionFlow as
   // separate calls. Keep the old deny rules for those operations alone, using
@@ -99,7 +105,7 @@ export function createSessionPermissionManager(
     }
   }
 
-  return new UnattendedPermissionManager(config);
+  return new UnattendedPermissionManager(config, canRead);
 }
 
 export function canUsePortableApproval(
@@ -128,12 +134,42 @@ export function canUsePortableApproval(
   );
 }
 
-/** Plan constrains actions while Shell keeps the selected execution policy. */
+const PLAN_READ_TOOLS = new Set<string>([
+  ToolNames.READ_FILE,
+  ToolNames.ZOOM_IMAGE,
+  ToolNames.GREP,
+  ToolNames.GLOB,
+  ToolNames.LS,
+  ToolNames.WEB_FETCH,
+  ToolNames.WEB_SEARCH,
+  ToolNames.READ_MCP_RESOURCE,
+]);
+
+function isPlanRead(invocation: AnyToolInvocation, name: string) {
+  if (
+    invocation.mcpIdentity ||
+    name === ToolNames.SKILL ||
+    name === ToolNames.AGENT
+  ) {
+    return invocation.isReadOnlyForPlan?.() ?? false;
+  }
+  return PLAN_READ_TOOLS.has(name);
+}
+
+/** Plan keeps its write restrictions. Only eligible calls inherit Auto review. */
 export function getToolApprovalMode(
   config: Config,
   toolName: string,
+  flow?: PermissionFlowResult,
 ): ApprovalMode {
   const mode = config.getApprovalMode();
+  if (
+    mode === ApprovalMode.PLAN &&
+    flow?.planAutoReview &&
+    !isStalePlanRead(config, flow)
+  ) {
+    return ApprovalMode.AUTO;
+  }
   if (
     mode === ApprovalMode.PLAN &&
     (toolName === ToolNames.SHELL || toolName === ToolNames.MONITOR)
@@ -144,6 +180,8 @@ export function getToolApprovalMode(
 }
 
 export interface PermissionFlowResult {
+  /** Auto may review an existing MCP grant. Only a verified read may prompt in Plan. */
+  planAutoReview?: { revision: number; readOnlyMcp: boolean };
   /** The tool's intrinsic L3 permission before PermissionManager rules. */
   defaultPermission: PermissionFlowPermission;
   /** The final permission after L3→L4 (allow | deny | ask | default) */
@@ -164,6 +202,18 @@ export interface PermissionFlowResult {
    * than the one-shot run that started it.
    */
   needsRuleOrHook?: boolean;
+}
+
+export function isStalePlanRead(
+  config: Config,
+  flow: PermissionFlowResult,
+): boolean {
+  return (
+    flow.planAutoReview !== undefined &&
+    (flow.planAutoReview.revision !==
+      (config.getApprovalModeRevision?.() ?? 0) ||
+      !canUsePlanDefaultGrant(config, flow.pmCtx.toolName, ApprovalMode.AUTO))
+  );
 }
 
 /**
@@ -317,6 +367,31 @@ export async function evaluatePermissionFlow(
     }
   }
 
+  if (
+    result.finalPermission !== 'deny' &&
+    !result.requiresUserInteraction &&
+    !result.needsRuleOrHook &&
+    canUsePlanDefaultGrant(config, toolName, ApprovalMode.AUTO)
+  ) {
+    const revision = config.getApprovalModeRevision?.() ?? 0;
+    const read = await isPlanRead(invocation, toolName);
+    // A trusted server can already run calls in Plan. Apply Auto's additional
+    // review to those grants without admitting an unverified pending call.
+    if (
+      read ||
+      (invocation.mcpIdentity && result.finalPermission === 'allow')
+    ) {
+      result.planAutoReview = {
+        revision,
+        readOnlyMcp: !!invocation.mcpIdentity && read,
+      };
+      if (isStalePlanRead(config, result)) {
+        result.finalPermission = 'deny';
+        result.denyMessage =
+          'Approval mode changed before confirmation. Please retry.';
+      }
+    }
+  }
   return result;
 }
 
@@ -353,6 +428,17 @@ function isToolWideDenyRule(raw: string): boolean {
   }
   // `*` is the documented catch-all for command and domain specifiers.
   return rule.specifier === '*';
+}
+
+/** Only an initialized stream-JSON host can answer control requests. */
+export function canPromptForToolApproval(config: Config): boolean {
+  return (
+    !config.getShouldAvoidPermissionPrompts?.() &&
+    (config.isInteractive() ||
+      config.getExperimentalZedIntegration() ||
+      (config.getInputFormat() === InputFormat.STREAM_JSON &&
+        config.getSdkMode()))
+  );
 }
 
 /**
@@ -409,12 +495,16 @@ export function isPlanModeBlocked(
   isAskUserQuestionTool: boolean,
   confirmationDetails?: ToolCallConfirmationDetails,
   isEnterPlanModeTool?: boolean,
+  flow?: PermissionFlowResult,
 ): boolean {
   return (
     isPlanMode &&
     !isExitPlanModeTool &&
     !isAskUserQuestionTool &&
     !isEnterPlanModeTool &&
+    !(
+      confirmationDetails?.type === 'mcp' && flow?.planAutoReview?.readOnlyMcp
+    ) &&
     confirmationDetails?.type !== 'info'
   );
 }

@@ -83,6 +83,48 @@ qwen backup create --to "$target" "${opts[@]}" --managed-data-dir /srv/managed
 
 This separate `managed` snapshot contains `database/managed.mv.db`, private `state.json`, `storage-meta.json` and a backup manifest. It excludes ordinary data, workspace contents and MySQL. Preserve imported projects and other filesystem state separately; for MySQL use database-native backups plus the corresponding Managed directory. Allow space for a temporary private database copy under `backups/`. Do not store your own copies under generated `portable-*` names; later exports can remove abandoned copies.
 
+## Choose a read-only check
+
+For one repository, reuse `target` and `opts` from [Prepare a repository](#prepare-a-repository): `--from`, `--repository-id` and `--key-file`, plus `--oss-region` and `--oss-credentials-file` for OSS only. On POSIX, the key file must grant no group or other permissions. OSS and `status --backup-config` also require the POSIX owner and ancestor checks described above.
+
+For read-only OSS access, allow STS credentials to list `snapshots/` and read `repository.json` and the manifests under the repository prefix. Only `doctor` also needs to read referenced blocks under `objects/`. These queries require no writes, deletes or `GetBucketVersioning`.
+
+**A readable manifest does not prove a snapshot is recoverable.** `status`, `list`, `list --stats` and `prune --dry-run` authenticate visible manifests without reading data blocks. They cannot detect missing blocks or unpublished objects. Enumeration is not atomic.
+
+**How recent are my backups?** Run `status` for one repository:
+
+```bash
+qwen backup status --from "$target" "${opts[@]}"
+```
+
+Or, on POSIX, replace **all** repository flags with the [private schedule](#schedule-ordinary-backups), which can list directory targets, OSS targets, or both:
+
+```bash
+qwen backup status --backup-config /srv/private/schedule.json
+```
+
+The JSON report says `"verification": "manifests-only"`. Match `targets` by configuration order; names and target IDs are omitted. `snapshotCount` counts authenticated manifests. `latest` gives the newest one's `snapshotId`, `createdAt` and `ageSeconds`. This uses creation time, not completion time, and includes manual and Managed snapshots. It does not report daemon activity, the next run or failure history.
+
+- **Exit 0:** `available` for a direct query (no age limit) or `fresh` for every configured target. Only when the latest snapshot is older than `intervalMinutes` minutes does the target become `stale`. The comparison uses milliseconds, even though `ageSeconds` rounds down.
+- **Exit 1 with a report:** any target is `stale`, `empty` (no snapshots), `incomplete` (some manifests skipped or a future timestamp, which gives `"ageSeconds": null`) or `unavailable` (e.g. wrong or unreadable key, invalid or expired OSS credentials, storage failure or all manifests unreadable; in `--backup-config` mode, per-target failures such as invalid `intervalMinutes` remain isolated as `unavailable`). An `unavailable` target has no count or error details; the next target is still checked.
+- **Exit 1 without a report:** in direct mode, check for a missing, empty or repeated `--key-file` (its file contents are checked when opening the target), a missing, blank or repeated `--oss-credentials-file` (its file contents likewise), a missing or invalid `--from` (path or URI form) or `--repository-id`, a missing or invalid `--oss-region`, or failed shared data root checks. Do not combine repository/OSS flags with `--backup-config`, or pass OSS flags with a directory `--from`. For `Cannot load private --backup-config`, check the private schedule file and shared data roots.
+
+**Which snapshot should I restore?** [Use `list`](#restore-to-a-new-directory) to compare `snapshotId`, `createdAt`, `sources` and `fileCount`. The array is not sorted by date. Exit 0 includes an empty array `[]` or partial results with warnings on stderr. Only failures to decode or validate a retrieved manifest can be skipped. If all are skipped, a listed manifest disappears, or storage or pagination fails, `list` exits 1.
+
+**How are snapshot sizes changing?**
+
+```bash
+qwen backup list --stats --from "$target" "${opts[@]}"
+```
+
+The report has `"dataBlocksVerified": false` and orders `snapshots` by `createdAt` (oldest first, by UTC millisecond), breaking same-millisecond ties by lowercase hexadecimal `snapshotId` in locale-independent code-point order. Each row adds `logicalBytes` (sum of plaintext file sizes) and `growthBytes` (this snapshot minus the previous one, possibly negative, `null` for the first). `totalLogicalBytes` counts repeated content in every snapshot. **Do not use these figures to estimate disk usage or OSS charges.**
+
+A complete report exits 0, even for an empty repository (`snapshotCount` and `totalLogicalBytes` both zero). Unlike plain `list`, a single invalid manifest causes exit 1 with no partial report. The same applies to a missing listed manifest, a read or listing failure, or a total above `Number.MAX_SAFE_INTEGER`.
+
+**What would a retention rule drop?** Run `qwen backup prune --dry-run [--keep-last N] [--keep-daily N] [--keep-weekly N] [--keep-monthly N] --from "$target" "${opts[@]}"`, with `--dry-run` required once (`--apply` does not exist) and at least one retention flag. Each retention flag must appear once as a canonical positive safe integer (`1` through `Number.MAX_SAFE_INTEGER`). `--keep-last N` keeps the newest `N` snapshots (plus ties and the latest per source); `--keep-daily`, `--keep-weekly` and `--keep-monthly` group by UTC day (`YYYY-MM-DD`), UTC ISO-8601 week (`YYYY-Www`, Monday–Sunday) and UTC month (`YYYY-MM`) respectively and keep the latest timestamp and its ties in each of the `N` most recent populated buckets. The report contains `"dryRun": true`, the enabled policy fields (`keepLast` / `keepDaily` / `keepWeekly` / `keepMonthly`), `kept` and `candidates` (`snapshotId` and `logicalBytes`), `"dataBlocksVerified": false` and a warning. Both `kept` and `candidates` are ordered newest first by `createdAt`, breaking same-millisecond ties by descending code-point `snapshotId`. Nothing is deleted or written, and no data blocks are read. `kept` can exceed `N`: enabled rules combine by union and also keep the latest snapshot (with ties) of each source (`global`, `user-memory`, `project-memory`, `sessions`, `managed`) and the latest ordinary-only snapshot (no sessions, no Managed). `candidates` is **not** a safe-to-delete list, and `logicalBytes` does not estimate reclaimable space or OSS billing. A failed page, missing or invalid listed manifest, unknown source or invalid timestamp causes exit 1 with no partial report. On OSS, storage errors show only the generic stage failure, while local preview policy errors (bad creation time or sources) also show the affected `snapshotId`.
+
+**Are the data blocks intact?** [Run `doctor`](#verify-a-repository-without-restoring) to verify visible snapshots, including their blocks. Add `--restore-parent DIR` to check for interrupted staging on Linux. Exit 0 requires `"ok": true`; exit 1 can also mean an empty repository, residue, a refused root or an unfinished check. Even a passing check cannot detect missing history or replace a restore drill.
+
 ## Restore to a new directory
 
 On a trusted recovery host, reselect the original repository and key. If damaged settings prevent listing or restoring, explicitly set `QWEN_RUNTIME_DIR` to the absolute runtime path. Read both stdout and stderr:
@@ -117,7 +159,9 @@ Both stage decrypted files beside the destination in `.qwen-restore-*`. Check `p
 qwen backup doctor --from "$target" "${opts[@]}"
 ```
 
-Streams every referenced block of every snapshot the repository exposes — including one whose manifest `list` skips as unreadable — through the restore verifier, and writes nothing: no repair, no deletion, no restored files. Exit 0 with `"ok": true` means every snapshot authenticated end to end. Exit 1 covers several causes: `integrity` says which of them is about snapshots, and `failedSnapshotIds` lists broken snapshots only when one failed — it is empty for an empty repository and for a residue finding, and when the listing stopped early it holds only the snapshots that failed among those examined before it stopped. Nothing reports health for an empty repository, an unreadable manifest, a bad digest or an incomplete listing. `verified` counts the snapshots that authenticated; `applicationRestart` stays `"not-checked"`, so verification never proves the application starts, a verified snapshot can still hold entries the current `restore` refuses, and missing history cannot be detected. `scope` is printed with every report and states what the run did and did not cover. An unusable `--restore-parent` also exits 1, with a message and no report at all — see below.
+`doctor` checks each listed manifest before streaming its referenced blocks through the restore verifier. An unreadable manifest that `list` would skip fails that snapshot before any of its blocks can be checked. Nothing is repaired, deleted or restored.
+
+Exit 0 with `"ok": true` means every visible snapshot authenticated end to end. On exit 1 with a report, check `integrity`: `empty` means no snapshots, `failed` means at least one failed verification, and `incomplete` means listing stopped early. `failedSnapshotIds` includes only failures among snapshots actually examined. It is empty for an empty repository or a residue-only failure. Even with `integrity: "verified"`, residue findings or a refused or unfinished scan cause exit 1. `verified` counts the snapshots that authenticated; `applicationRestart` stays `"not-checked"`, so verification never proves the application starts, a verified snapshot can still hold entries the current `restore` refuses, and missing history cannot be detected. `scope` is printed with every report and states what the run did and did not cover. An unusable `--restore-parent` also exits 1, with a message and no report at all — see below.
 
 Add `--restore-parent DIR` — the directory holding a restore destination, i.e. the parent of `--to` or of `--managed-data-dir` — to report interrupted restore staging there as well. Restore destinations cannot live inside the repository, so the repository side reports publication residue only. The parent must already exist and be a canonical directory: a relative path, one containing `..`, a path that does not exist or is not a directory, or a symlink is rejected before anything is read, with a message and no report — the same shape as a wrong key or an unconfigured runtime root (`QWEN_RUNTIME_DIR`, as described for `list` above), so read stderr for those. The filesystem root and your home directory itself are refused later, inside the report, as `restoreResidue: "unsafe"` with a stderr line and exit 1.
 
@@ -125,9 +169,13 @@ Each residue arm is either an object of counts or a string. `publicationResidue`
 
 Counts are hints that may reflect an operation still running and never mean safe deletion; an orphan count is a floor, so empty, mixed or link-bearing residue directories are not reported. Compare counts to zero rather than with `>`, because `orphanCandidates` becomes the string `"unknown"` when the snapshot listing stopped early and `"unknown" > 0` is false.
 
-## Schedule ordinary directory backups
+<a id="schedule-ordinary-directory-backups"></a>
 
-Scheduling is off by default. On a trusted single-user POSIX host, save `/srv/private/schedule.json` privately. The example uses an initialized directory repository. For an initialized OSS repository, use its `repositoryId` and `keyFile`, set `type` to `"oss"` and replace `directory` with `bucket`, `region`, `prefix` and `credentialsFile`. Managed database exports require a manual backup. Set `includeSessions` to `true` only for destinations approved for conversations.
+## Schedule ordinary backups
+
+Scheduling is off by default. The example backs up to a [directory](#directory) daily and to [OSS](#alibaba-cloud-oss-via-cli) hourly. For a single destination, remove the unused entry from `targets`. Each target must point to an initialized repository. Use that repository's location, `repositoryId` and `keyFile`.
+
+On a trusted single-user POSIX host, save the schedule as a private file at `/srv/private/schedule.json`. Set `includeSessions` to `true` only for destinations approved for conversations. Managed database exports require a manual backup.
 
 ```json
 {
@@ -141,10 +189,27 @@ Scheduling is off by default. On a trusted single-user POSIX host, save `/srv/pr
       "keyFile": "/srv/private/disk.key",
       "intervalMinutes": 1440,
       "includeSessions": false
+    },
+    {
+      "id": "cloud",
+      "name": "Hourly OSS",
+      "type": "oss",
+      "bucket": "example-backup",
+      "region": "cn-hangzhou",
+      "prefix": "archive",
+      "credentialsFile": "/srv/private/sts.json",
+      "repositoryId": "fedcba9876543210fedcba9876543210",
+      "keyFile": "/srv/private/oss.key",
+      "intervalMinutes": 60,
+      "includeSessions": false
     }
   ]
 }
 ```
+
+- For `oss://example-backup/archive`, use just `archive` as `prefix`. Use 1–906 ASCII bytes, with nonempty `/`-separated segments matching `[a-zA-Z0-9_-][a-zA-Z0-9_.-]*`. The daemon reads the schedule only at startup. An invalid prefix, inline credentials or an `endpoint` field prevents the whole schedule from starting. Only the default public HTTPS endpoint is supported, without redirects.
+- Renew STS credentials externally before expiry. Replace the private JSON file at `credentialsFile` with the same permissions. Each OSS run rereads it without a restart. Keep the original recovery key for each repository; do not rotate it with STS.
+- Once running, targets retry independently at their next interval. If STS expires, `Backup target cloud: Backup failed` does not stop `disk`. Check credential validity, prefix permissions and `GetBucketVersioning` access. The bucket must never have had versioning enabled.
 
 Start a local unsandboxed [daemon](./qwen-serve.md) from a separate workspace, with the default profile and a loopback bind. Pass the [configuration flag](./qwen-serve-config.md) explicitly on launch:
 
@@ -154,7 +219,9 @@ qwen serve --hostname 127.0.0.1 --backup-config /srv/private/schedule.json
 
 Scheduling requires `--profile default` (default) and is rejected with `--join`, `--local-control`, `--managed-only`, `--managed-web-config`, `--agent-host-server`, `--experimental-managed-runtime-worker`, `--experimental-managed-runtime-url`, or a non-loopback `--hostname`. It has no environment-variable fallback. The flag is **not preserved across any restart**: `qwen daemon restart` resets it to default, and update-triggered self-restarts deliberately strip `--backup-config` from the new process's arguments (`stripBackupConfigArgs`). After every restart or update, relaunch `qwen serve` with `--backup-config` and verify new timestamps with `qwen backup list`; scheduling stops silently when the flag is absent.
 
-Use a unique `id` (1–64 ASCII letters, digits, `_` or `-`), a nonblank `name` (1–80 letters, numbers, spaces, `_` or `-`) and an integer `intervalMinutes` from 1 to 35791. The first run waits a full interval after readiness. The same target skips ticks while busy. Take a manual snapshot now if needed and confirm new timestamps with `list` after the interval.
+Use a unique `id` (1–64 ASCII letters, digits, `_` or `-`), a nonblank `name` (1–80 letters, numbers, spaces, `_` or `-`) and an integer `intervalMinutes` from 1 to 35791. Each target's first backup starts one full interval after the daemon is ready. If a backup is still running, the daemon skips that target's next scheduled run. Take a manual snapshot if you need one immediately.
+
+After each target's first run, set `target` and `opts` for that repository as shown above, using the `repositoryId` returned by `init`. Run `qwen backup list --from "$target" "${opts[@]}"` and check for a new snapshot timestamp.
 
 ### Respond to warnings
 

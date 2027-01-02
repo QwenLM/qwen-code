@@ -23,7 +23,12 @@ export function useComposerHover(
   const [preview, setPreview] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   const passive = useRef(false);
-  const cancel = useCallback(() => window.clearTimeout(timer.current), []);
+  const hoverDismissed = useRef(false);
+  const hoverCapability = useRef<MediaQueryList | null>(null);
+  const cancel = useCallback(() => {
+    window.clearTimeout(timer.current);
+    timer.current = undefined;
+  }, []);
   const dismiss = useCallback(() => {
     cancel();
     setPreview(false);
@@ -32,6 +37,7 @@ export function useComposerHover(
     (open: boolean) => {
       cancel();
       if (open) passive.current = false;
+      hoverDismissed.current = !open;
       setPreview(false);
       setPinned(open);
     },
@@ -46,7 +52,10 @@ export function useComposerHover(
     dismiss();
     if (blocked || pinned) return;
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') cancel();
+      if (event.key === 'Escape' && timer.current !== undefined) {
+        hoverDismissed.current = true;
+        cancel();
+      }
     };
     window.addEventListener('keydown', escape, true);
     window.addEventListener('blur', dismiss);
@@ -79,31 +88,38 @@ export function useComposerHover(
     active,
     open: active || pinned,
     trigger: {
-      onPointerEnter(event: PointerEvent<HTMLButtonElement>) {
+      onPointerEnter() {
+        hoverDismissed.current = false;
+      },
+      onPointerMove(event: PointerEvent<HTMLButtonElement>) {
         if (
           blocked ||
           pinned ||
+          hoverDismissed.current ||
           event.pointerType !== 'mouse' ||
-          event.buttons ||
-          !window.matchMedia('(hover: hover) and (pointer: fine)').matches
+          event.buttons
         )
           return;
+        hoverCapability.current ??= window.matchMedia(
+          '(hover: hover) and (pointer: fine)',
+        );
+        if (!hoverCapability.current.matches) return;
         cancel();
-        if (!active) {
-          const button = event.currentTarget;
-          timer.current = window.setTimeout(() => {
-            if (
-              !button.isConnected ||
-              button.disabled ||
-              !button.getClientRects().length
-            ) {
-              dismiss();
-              return;
-            }
-            passive.current = true;
-            setPreview(true);
-          }, 180);
-        }
+        if (active) return;
+        const button = event.currentTarget;
+        timer.current = window.setTimeout(() => {
+          timer.current = undefined;
+          if (
+            !button.isConnected ||
+            button.disabled ||
+            !button.getClientRects().length
+          ) {
+            dismiss();
+            return;
+          }
+          passive.current = true;
+          setPreview(true);
+        }, 180);
       },
       onPointerLeave: leave,
       onPointerDownCapture: cancel,

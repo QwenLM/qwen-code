@@ -68,9 +68,10 @@ export const PROMPT_IDEMPOTENCY_KEY_MAX_LENGTH = 200;
 const PROMPT_IDEMPOTENCY_KEYS_PER_SESSION = 128;
 const PROMPT_IDEMPOTENCY_MAX_SESSIONS = 1024;
 interface PromptReceipt {
+  callerAssigned?: boolean;
   modelRouting?: InboxModelRoutingAudit;
   promptId: string;
-  extensionPromptHash?: string;
+  promptHash?: string;
   extensionGeneration?: number;
   replayCursor?: { lastEventId: number; eventEpoch: string };
 }
@@ -202,6 +203,7 @@ export function classifyPromptRequest(
   delete forwardedBody['deadlineMs'];
   delete forwardedBody['delivery'];
   delete forwardedBody['idempotencyKey'];
+  delete forwardedBody['promptId'];
   delete forwardedBody['suppressInputHistory'];
   delete forwardedBody['promptLinkId'];
   delete forwardedBody['promptLinkEdited'];
@@ -327,7 +329,7 @@ export interface SessionPromptAdmissionInput {
   turnSkillLease?: string;
   turnModelOverride?: TurnModelOverride;
   modelRouting?: InboxModelRoutingAudit;
-  extensionPromptHash?: string;
+  promptHash?: string;
   extensionGeneration?: number;
   onPromptAdmitted?: (promptId: string) => void;
   onTurnFailed?: (outcome?: 'cancelled' | 'failed') => void;
@@ -533,12 +535,17 @@ export function admitSessionPrompt(
     // slip past the check above (the whole check-admit-remember
     // sequence is synchronous). A deferred pre-admission rejection
     // forgets it again in the failure handler below.
+    // Internal callers may also mint an ID. Only explicit HTTP IDs with a
+    // request fingerprint opt into replaying the original admission cursor.
+    const callerAssigned =
+      input.promptId !== undefined && input.promptHash !== undefined;
     rememberPromptIdempotencyKey(receiptScope, idempotencyKey, {
       promptId,
       extensionGeneration: input.extensionGeneration,
-      extensionPromptHash: input.extensionPromptHash,
+      promptHash: input.promptHash,
+      callerAssigned,
       modelRouting: input.modelRouting,
-      ...(input.extensionGeneration !== undefined
+      ...(input.extensionGeneration !== undefined || callerAssigned
         ? { replayCursor: { lastEventId, eventEpoch } }
         : {}),
     });

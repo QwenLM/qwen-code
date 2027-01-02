@@ -1,6 +1,9 @@
 package com.alibaba.qwen.code.runtimebroker.spi;
 
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 /**
@@ -30,4 +33,19 @@ public interface ExternalRuntimeClient {
      * handle and endpoint; implementations must never provision a replacement.
      */
     public CompletionStage<Map<String, Object>> reattach(Map<String, Object> request);
+
+    /** Lists a registered directory or previews a text file without provisioning a Runtime. */
+    public default CompletionStage<Map<String, Object>> workspaceFiles(Map<String, Object> request) {
+        return CompletableFuture.failedFuture(new RuntimeBrokerException(
+                409, "workspace_files_unsupported", "External file preview is not supported.", false));
+    }
+
+    /**
+     * Executes a read-only Workspace Git request against registered {@code EXTERNAL} storage.
+     * Providers that do not support Workspace Git fail closed with {@code workspace_files_unsupported}.
+     */
+    public default CompletionStage<Map<String, Object>> workspaceGit(Map<String, Object> request) {
+        return CompletableFuture.failedFuture(new RuntimeBrokerException(
+                409, "workspace_files_unsupported", "External Workspace Git access is not supported.", false));
+    }
 }

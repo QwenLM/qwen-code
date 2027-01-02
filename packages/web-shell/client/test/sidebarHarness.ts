@@ -92,6 +92,24 @@ export function clickSidebarElement(
   element.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 }
 
+export async function selectSidebarView(
+  container: ParentNode,
+  label: 'Workspace' | 'Recently visited' | 'Recent activity',
+): Promise<void> {
+  const trigger = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Display options"]',
+  );
+  if (!trigger) throw new Error('Display options trigger not found');
+  await React.act(async () => clickSidebarElement(trigger, true));
+  const item = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '[data-slot="dropdown-menu-content"] [role="menuitemradio"]',
+    ),
+  ).find((option) => option.textContent === label);
+  if (!item) throw new Error(`Sidebar view "${label}" not found`);
+  await React.act(async () => clickSidebarElement(item, true));
+}
+
 // ---------------------------------------------------------------------------
 // Shared mocked-daemon skeleton for the WebShellSidebar suites.
 //

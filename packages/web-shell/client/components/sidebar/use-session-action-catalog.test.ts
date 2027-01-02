@@ -461,6 +461,85 @@ describe('useSessionActionCatalog', () => {
     expect(list).toHaveBeenCalledTimes(5);
   });
 
+  it('keeps only uncovered cached rows for incomplete owners until a successful retry', async () => {
+    const { options, list } = fixture('/a', '/b');
+    const cached = { ...row('known', '/b'), needsContinuation: true };
+    options.loaded = [
+      { workspaceCwd: '/a', session: row('gone') },
+      { workspaceCwd: '/b', session: cached },
+      { workspaceCwd: '/b', session: row('covered', '/b') },
+    ];
+    const covered = { ...row('covered', '/b'), isWaitingForPermission: true };
+    list.mockResolvedValueOnce({ sessions: [] }).mockResolvedValueOnce({
+      sessions: [covered],
+      truncated: true,
+    });
+    await render(options);
+    expect(result.partial).toBe(true);
+    expect(result.entries.map(({ session }) => session)).toEqual([
+      covered,
+      cached,
+    ]);
+    const store = getSessionCatalogStore(options.client);
+    act(() => store.markSessionsArchived(['covered'], '/b'));
+    expect(result.entries.map(({ session }) => session)).toEqual([cached]);
+    act(() => store.markSessionsArchived(['known'], '/b'));
+    expect(result.entries).toEqual([]);
+    act(() => store.unmarkSessionsArchived(['known'], '/b'));
+    expect(result.entries.map(({ session }) => session)).toEqual([cached]);
+    await render({ ...options, refreshKey: 1 });
+    expect(result.entries).toEqual([]);
+    expect(result.partial).toBe(false);
+  });
+
+  it('includes newly cached actions when a later walk fails', async () => {
+    const { options, list } = fixture('/a');
+    const old = { workspaceCwd: '/a', session: row('old') };
+    await render({ ...options, loaded: [old] });
+    expect(result.partial).toBe(false);
+    const fresh = { workspaceCwd: '/a', session: row('new') };
+    const loaded = [old, fresh];
+    list.mockRejectedValueOnce(new Error('offline'));
+    await render({ ...options, loaded, refreshKey: 1 });
+    expect(result.partial).toBe(true);
+    expect(result.entries).toEqual([fresh]);
+    await render({ ...options, loaded, refreshKey: 2 });
+    expect(result.entries).toEqual([]);
+  });
+
+  it('recognizes an external restore on a later page but preserves concurrent archives', async () => {
+    const { options, list } = fixture('/a');
+    const store = getSessionCatalogStore(options.client);
+    store.markSessionsArchived(['older', 'during'], '/a');
+    store.markSessionsArchived(['older'], '/b');
+    list
+      .mockResolvedValueOnce({ sessions: [], nextCursor: 'next' })
+      .mockImplementationOnce(async () => {
+        store.markSessionsArchived(['during'], '/a');
+        return { sessions: [row('older'), row('during')] };
+      });
+    await render(options);
+    expect(result.entries.map(({ session }) => session.sessionId)).toEqual([
+      'older',
+    ]);
+    expect(store.isSessionArchived('older', '/b')).toBe(true);
+  });
+
+  it('does not treat a cache addition during another workspace read as previously excluded', async () => {
+    const { options, list } = fixture('/a', '/b');
+    const slow = Promise.withResolvers<DaemonSessionListPage>();
+    list
+      .mockResolvedValueOnce({ sessions: [] })
+      .mockReturnValueOnce(slow.promise);
+    await render(options);
+    const loaded = [{ workspaceCwd: '/a', session: row('new') }];
+    await render({ ...options, loaded });
+    await act(async () => slow.resolve({ sessions: [] }));
+    list.mockRejectedValueOnce(new Error('offline'));
+    await render({ ...options, loaded, refreshKey: 1 });
+    expect(result.entries).toEqual(loaded);
+  });
+
   it('drops confirmed deletions without rescanning or hiding other owners', async () => {
     const { options, list } = fixture('/a', '/b');
     list.mockImplementation(async (cwd) => ({ sessions: [row('same', cwd)] }));

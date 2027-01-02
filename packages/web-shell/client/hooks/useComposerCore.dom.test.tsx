@@ -2265,6 +2265,36 @@ describe('useComposerCore paste', () => {
     }
   });
 
+  it('only takes typing from its own focused transcript', async () => {
+    await mount();
+    container!.setAttribute('data-web-shell-chat-surface', '');
+    const other = document.createElement('div');
+    other.setAttribute('data-web-shell-chat-surface', '');
+    document.body.append(other);
+    const list = document.createElement('div');
+    list.setAttribute('data-web-shell-message-list', '');
+    list.tabIndex = -1;
+    const button = document.createElement('button');
+    list.append(button);
+    const type = (target: HTMLElement) => {
+      target.focus();
+      expect(document.activeElement).toBe(target);
+      const init = { key: 'x', bubbles: true, cancelable: true };
+      target.dispatchEvent(new KeyboardEvent('keydown', init));
+    };
+    try {
+      other.append(list);
+      act(() => type(list));
+      container!.prepend(list);
+      act(() => type(button));
+      expect(latest!.getText()).toBe('');
+      act(() => type(list));
+      expect(latest!.getText()).toBe('x');
+    } finally {
+      other.remove();
+    }
+  });
+
   it('leaves keystrokes alone when focus parks on an unmarked focusable element', async () => {
     await mount();
     const outside = document.createElement('div');

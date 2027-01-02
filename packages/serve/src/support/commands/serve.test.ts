@@ -1860,6 +1860,51 @@ describe('serve rate limit env parsing', () => {
     );
   });
 
+  it.each(['headless', 'failed', 'opened'])(
+    'keeps the team sign-in URL out of terminal output when the browser is %s',
+    async (scenario) => {
+      const output: string[] = [];
+      for (const stream of [process.stdout, process.stderr]) {
+        vi.spyOn(stream, 'write').mockImplementation((chunk) => {
+          output.push(String(chunk));
+          return true;
+        });
+      }
+      const exit = vi.spyOn(process, 'exit').mockImplementation((code) => {
+        throw new Error(`exit ${code}`);
+      });
+      mockShouldLaunchBrowser.mockReturnValueOnce(scenario !== 'headless');
+      const url = 'http://127.0.0.1:4170/';
+      const resolvedToken = 'team-placeholder';
+      mockRunManagedLocalServe.mockResolvedValueOnce({
+        url,
+        resolvedToken,
+        webShellMounted: true,
+        finished: Promise.resolve(0),
+      });
+      if (scenario === 'failed') {
+        mockOpenBrowserSecurely.mockRejectedValueOnce(
+          new Error(`Cannot open ${url}#token=${resolvedToken}`),
+        );
+      }
+      const argv = buildParser().parseSync('--managed --team --open-with-auth');
+      const handler = serveCommand.handler!;
+      await expect(
+        handler(argv as Parameters<typeof handler>[0]),
+      ).rejects.toThrow('exit 1');
+      expect(exit).toHaveBeenNthCalledWith(1, 0);
+      expect(output.join('')).not.toContain(resolvedToken);
+      if (scenario === 'headless') {
+        expect(mockOpenBrowserSecurely).not.toHaveBeenCalled();
+      } else {
+        expect(mockOpenBrowserSecurely).toHaveBeenCalledWith(
+          `${url}#token=${resolvedToken}`,
+          { sensitiveUrl: true },
+        );
+      }
+    },
+  );
+
   it('dispatches --managed --managed-only with managedOnly: true to runManagedLocalServe', async () => {
     vi.spyOn(process, 'exit').mockImplementation((code) => {
       throw new Error(`process.exit(${code}) called`);

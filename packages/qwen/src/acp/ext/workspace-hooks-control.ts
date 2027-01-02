@@ -17,6 +17,8 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
+import type { HooksRequests } from '@qwen-code/acp-protocol/child/families/hooks.js';
+import type { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import {
   ConfigSource,
   HOOKS_CONFIG_FIELDS,
@@ -28,6 +30,7 @@ import {
 import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
 import * as dotenv from 'dotenv';
 import stripJsonComments from 'strip-json-comments';
+import { asWireRecord } from '../child-protocol.js';
 
 export const HOOK_APPROVALS_FILENAME = 'hookApprovals.json';
 
@@ -826,10 +829,15 @@ function readOptionalCwd(params: Record<string, unknown>): string | undefined {
 }
 
 export async function handleProjectHooksApprove(
-  params: Record<string, unknown>,
+  rawParams: HooksRequests[typeof SERVE_CONTROL_EXT_METHODS.projectHooksApprove]['params'] & {
+    cwd?: string;
+  },
   host: WorkspaceHooksControlHost,
   decisionOverrides?: Map<string, HookDecisionOverride>,
-): Promise<{ decision: HookApprovalDecision; reloaded: boolean }> {
+): Promise<
+  HooksRequests[typeof SERVE_CONTROL_EXT_METHODS.projectHooksApprove]['result']
+> {
+  const params = asWireRecord(rawParams);
   const decision = params['decision'];
   if (decision !== 'approve' && decision !== 'reject') {
     throw RequestError.invalidParams(
@@ -921,10 +929,13 @@ export async function handleProjectHooksApprove(
 }
 
 export async function handleWorkspaceHooksReload(
-  params: Record<string, unknown>,
+  rawParams: { cwd?: string },
   host: WorkspaceHooksControlHost,
   decisionOverrides?: Map<string, HookDecisionOverride>,
-): Promise<{ reloaded: boolean }> {
+): Promise<
+  HooksRequests[typeof SERVE_CONTROL_EXT_METHODS.workspaceHooksReload]['result']
+> {
+  const params = asWireRecord(rawParams);
   const cwd = readOptionalCwd(params);
   const { targetRoot, configs } = collectMatchingConfigs(cwd, host);
   if (configs.length === 0) {

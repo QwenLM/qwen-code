@@ -592,9 +592,11 @@ export async function runAcpToolBatch(
     };
     if (outcome === ToolConfirmationOutcome.ProceedOnceAndSwitchToDefault) {
       outcome = ToolConfirmationOutcome.ProceedOnce;
-      config.setApprovalMode(ApprovalMode.DEFAULT);
-      await host.sendModeUpdate();
-      if (tools.signal.aborted) return;
+      if (config.getApprovalMode() === ApprovalMode.AUTO) {
+        config.setApprovalMode(ApprovalMode.DEFAULT);
+        await host.sendModeUpdate();
+        if (tools.signal.aborted) return;
+      }
     }
     state.modeUpdateBeforeStart =
       details.type === 'edit' &&

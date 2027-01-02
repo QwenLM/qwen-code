@@ -224,6 +224,7 @@ it.each([
 });
 
 it('allows another attempt after a definite workspace_unavailable acquire refusal', async () => {
+  const { start } = observeWait();
   const refusal = new HostedWorkspaceBrokerRejection(
     409,
     'workspace_unavailable',
@@ -241,6 +242,7 @@ it('allows another attempt after a definite workspace_unavailable acquire refusa
   await turn.finish();
   expect(broker.acquire).toHaveBeenCalledTimes(2);
   expect(broker.release).toHaveBeenCalledOnce();
+  expect(start).not.toHaveBeenCalled();
 });
 
 it('queues a definite workspace_busy acquire refusal until the mount frees', async () => {
@@ -262,7 +264,26 @@ it('queues a definite workspace_busy acquire refusal until the mount frees', asy
   );
 });
 
+function observeWait() {
+  const end = vi.fn();
+  const start = vi.fn(() => end);
+  turn = new HostedWorkspaceToolTurn(
+    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+    session,
+    harness,
+    'prompt',
+    commit,
+    messageFitsInline,
+    undefined,
+    undefined,
+    undefined,
+    { onWorkspaceWait: start },
+  );
+  return { start, end };
+}
+
 it('keeps polling across repeated workspace_busy refusals until the mount frees', async () => {
+  const { start, end } = observeWait();
   const log = vi
     .spyOn(stdio, 'writeStderrLineSafe')
     .mockImplementation(() => {});
@@ -279,9 +300,13 @@ it('keeps polling across repeated workspace_busy refusals until the mount frees'
   expect(broker.acquire).toHaveBeenCalledTimes(3);
   expect(broker.release).toHaveBeenCalledOnce();
   expect(log).toHaveBeenCalledTimes(1);
+  expect(start).toHaveBeenCalledExactlyOnceWith(calls[0]);
+  expect(end).toHaveBeenCalledOnce();
+  expect(end).toHaveBeenCalledBefore(broker.prepare);
 });
 
 it('cancels a queued workspace_busy acquisition with the turn', async () => {
+  const { end } = observeWait();
   const controller = new AbortController();
   broker.acquire.mockImplementation(async () => {
     queueMicrotask(() => controller.abort());
@@ -296,12 +321,14 @@ it('cancels a queued workspace_busy acquisition with the turn', async () => {
       (cause: unknown) => cause,
     );
   expect(rejection).toBe(controller.signal.reason);
+  expect(end).toHaveBeenCalledOnce();
   await expect(turn.finish()).resolves.toBeUndefined();
   expect(broker.prepare).not.toHaveBeenCalled();
   expect(broker.release).not.toHaveBeenCalled();
 });
 
 it('keeps an ambiguous queued-acquire failure recovery-blocking even when the turn is cancelled', async () => {
+  const { end } = observeWait();
   const controller = new AbortController();
   broker.acquire
     .mockRejectedValueOnce(
@@ -314,6 +341,7 @@ it('keeps an ambiguous queued-acquire failure recovery-blocking even when the tu
   await expect(
     turn.execute(calls, parts, 'model', controller.signal),
   ).rejects.toBeInstanceOf(HostedToolRecoveryRequiredError);
+  expect(end).toHaveBeenCalledOnce();
   await expect(turn.finish()).rejects.toBeInstanceOf(
     HostedToolRecoveryRequiredError,
   );
@@ -432,6 +460,7 @@ it.each(['files', 'shell', 'mcp'])(
         'write_file',
         'edit',
         'web_fetch',
+        'get_worker_info',
         'mcp_write',
       ]);
       expect(declarations.at(-1)).toEqual(remote);

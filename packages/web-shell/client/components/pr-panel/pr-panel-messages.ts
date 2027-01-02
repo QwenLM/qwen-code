@@ -23,6 +23,12 @@ export const PR_PANEL_MESSAGES_EN: Record<string, MessageEntry> = {
   'prPanel.actions.editLabels': 'Edit labels',
   'prPanel.actions.closePrConfirmPrompt': (v) =>
     `Close pull request #${v?.['number'] ?? ''}?`,
+  'prPanel.dependency.candidate': (v) =>
+    `${v?.['delivery']} may depend on #${v?.['upstream']}`,
+  'prPanel.dependency.bind': 'Review dependency',
+  'prPanel.dependency.confirm': 'Confirm dependency',
+  'prPanel.dependency.refresh': 'Could not verify. Refresh the PR and retry.',
+  'prPanel.dependency.sent': 'Check the command result in chat.',
   'prPanel.actions.addToChat': 'Add to chat',
   'prPanel.actions.addReportToChatAria': (v) =>
     `Add ${v?.['name'] ?? ''} report to chat`,
@@ -198,6 +204,13 @@ export const PR_PANEL_MESSAGES_JA: Record<string, MessageEntry> = {
   'prPanel.actions.editLabels': 'ラベルを編集',
   'prPanel.actions.closePrConfirmPrompt': (v) =>
     `プルリクエストを閉じる #${v?.['number'] ?? ''}?`,
+  'prPanel.dependency.candidate': (v) =>
+    `${v?.['delivery']} は #${v?.['upstream']} に依存する可能性があります`,
+  'prPanel.dependency.bind': '依存関係を確認',
+  'prPanel.dependency.confirm': '依存関係を設定',
+  'prPanel.dependency.refresh':
+    '確認できません。PR を更新して再試行してください。',
+  'prPanel.dependency.sent': 'チャットでコマンドの結果を確認してください。',
   'prPanel.actions.addToChat': 'チャットに追加',
   'prPanel.actions.addReportToChatAria': (v) =>
     `追加 ${v?.['name'] ?? ''} チャットに報告`,
@@ -378,6 +391,12 @@ export const PR_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
   'prPanel.actions.editLabels': '编辑标签',
   'prPanel.actions.closePrConfirmPrompt': (v) =>
     `确认关闭 PR #${v?.['number'] ?? ''}？`,
+  'prPanel.dependency.candidate': (v) =>
+    `${v?.['delivery']} 可能依赖 #${v?.['upstream']}`,
+  'prPanel.dependency.bind': '核对依赖',
+  'prPanel.dependency.confirm': '确认绑定依赖',
+  'prPanel.dependency.refresh': '无法验证，请刷新 PR 后重试。',
+  'prPanel.dependency.sent': '请在对话中查看命令结果。',
   'prPanel.actions.addToChat': '加入对话',
   'prPanel.actions.addReportToChatAria': (v) =>
     `将 ${v?.['name'] ?? ''} 报告加入对话`,
@@ -541,6 +560,12 @@ export const PR_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'prPanel.actions.editLabels': '編輯標籤',
   'prPanel.actions.closePrConfirmPrompt': (v) =>
     `確認關閉 PR #${v?.['number'] ?? ''}？`,
+  'prPanel.dependency.candidate': (v) =>
+    `${v?.['delivery']} 可能依賴 #${v?.['upstream']}`,
+  'prPanel.dependency.bind': '核對依賴',
+  'prPanel.dependency.confirm': '確認綁定依賴',
+  'prPanel.dependency.refresh': '無法驗證，請重新整理 PR 後重試。',
+  'prPanel.dependency.sent': '請在對話中查看指令結果。',
   'prPanel.actions.addToChat': '加入對話',
   'prPanel.actions.addReportToChatAria': (v) =>
     `將 ${v?.['name'] ?? ''} 報告加入對話`,
@@ -705,6 +730,13 @@ export const PR_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
   'prPanel.actions.editLabels': 'Изменить метки',
   'prPanel.actions.closePrConfirmPrompt': (v) =>
     `Закрыть пул-реквест #${v?.['number'] ?? ''}?`,
+  'prPanel.dependency.candidate': (v) =>
+    `${v?.['delivery']} может зависеть от #${v?.['upstream']}`,
+  'prPanel.dependency.bind': 'Проверить зависимость',
+  'prPanel.dependency.confirm': 'Подтвердить зависимость',
+  'prPanel.dependency.refresh':
+    'Не удалось проверить. Обновите PR и повторите попытку.',
+  'prPanel.dependency.sent': 'Результат команды доступен в чате.',
   'prPanel.actions.addToChat': 'В чат',
   'prPanel.actions.addReportToChatAria': (v) =>
     `Добавить отчёт ${v?.['name'] ?? ''} в чат`,
@@ -887,6 +919,12 @@ export const PR_PANEL_MESSAGES_AR: Record<string, MessageEntry> = {
   'prPanel.actions.editLabels': 'تعديل التصنيفات',
   'prPanel.actions.closePrConfirmPrompt': (v) =>
     `إغلاق طلب السحب #${v?.['number'] ?? ''}؟`,
+  'prPanel.dependency.candidate': (v) =>
+    `قد يعتمد ${v?.['delivery']} على #${v?.['upstream']}`,
+  'prPanel.dependency.bind': 'مراجعة التبعية',
+  'prPanel.dependency.confirm': 'تأكيد التبعية',
+  'prPanel.dependency.refresh': 'تعذر التحقق. حدّث طلب السحب وحاول مجددًا.',
+  'prPanel.dependency.sent': 'راجع نتيجة الأمر في المحادثة.',
   'prPanel.actions.addToChat': 'إضافة إلى المحادثة',
   'prPanel.actions.addReportToChatAria': (v) =>
     `إضافة تقرير ${v?.['name'] ?? ''} إلى المحادثة`,

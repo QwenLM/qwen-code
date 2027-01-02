@@ -811,6 +811,21 @@ class ManagedWorkspaceAdmissionTest {
                         .principal(actor(tenant, "actor-a")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.default_workspace").value((Object) null));
+        mvc.perform(post("/api/agent/web-shell/v1/workspaces/get")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "actor-a"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"workspaceId\":\"d-default\"}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(post("/api/agent/web-shell/v1/workspaces/get")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "actor-a"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"workspaceId\":\"d-default\",\"includeRemoved\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.workspaceId").value("d-default"))
+                .andExpect(jsonPath("$.state").value("removed"))
+                .andExpect(jsonPath("$.canCreateSession").value(false));
         jdbc.update("DELETE FROM ma_workspace_access"
                         + " WHERE tenant_id = ? AND workspace_id = ?",
                 tenant, "b-visible");
@@ -833,11 +848,73 @@ class ManagedWorkspaceAdmissionTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data.length()").value(1))
                 .andExpect(jsonPath("$.data[0].workspaceId")
-                        .value("c-readonly"))
-                .andExpect(jsonPath("$.data[1].workspaceId")
-                        .value("d-default"));
+                        .value("c-readonly"));
+        mvc.perform(post("/api/agent/web-shell/v1/workspaces/get")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "actor-a"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"workspaceId\":\"d-default\"}"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void webShellListFiltersRemovedBeforePagingWhilePublicListKeepsThem() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        register(tenant, "a-removed", "physical-a-removed");
+        register(tenant, "b-removed", "physical-b-removed");
+        register(tenant, "c-active", "physical-c-active");
+        register(tenant, "d-active", "physical-d-active");
+        register(tenant, "e-active", "physical-e-active");
+        register(tenant, "f-removed", "physical-f-removed");
+        for (String id : List.of("a-removed", "b-removed", "c-active", "d-active", "e-active", "f-removed")) {
+            grant(tenant, id, "actor-a", true);
+        }
+        jdbc.update("UPDATE ma_workspace SET state = 'REMOVED'"
+                + " WHERE tenant_id = ? AND workspace_id IN ('a-removed', 'b-removed', 'f-removed')", tenant);
+
+        var first = mvc.perform(post("/api/agent/web-shell/v1/workspaces/query")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "actor-a"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"limit\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data[0].workspaceId").value("c-active"))
+                .andExpect(jsonPath("$.data[1].workspaceId").value("d-active"))
+                .andExpect(jsonPath("$.hasMore").value(true))
+                .andReturn();
+        String cursor = mapper.readTree(first.getResponse().getContentAsString()).get("nextCursor").asText();
+        mvc.perform(post("/api/agent/web-shell/v1/workspaces/query")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "actor-a"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of("limit", 2, "cursor", cursor))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].workspaceId").value("e-active"))
+                .andExpect(jsonPath("$.hasMore").value(false))
+                .andExpect(jsonPath("$.nextCursor").value((Object) null));
+        mvc.perform(post("/api/agent/web-shell/v1/workspaces/query")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "actor-a"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"limit\":4}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(3))
+                .andExpect(jsonPath("$.hasMore").value(false));
+
+        mvc.perform(get("/v1/agents/workspaces")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "actor-a"))
+                        .param("limit", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data[0].id").value("a-removed"))
+                .andExpect(jsonPath("$.data[0].state").value("removed"))
+                .andExpect(jsonPath("$.data[1].id").value("b-removed"))
+                .andExpect(jsonPath("$.has_more").value(true));
     }
 
     @ParameterizedTest

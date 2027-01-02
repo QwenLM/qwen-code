@@ -107,6 +107,13 @@ describe('Hosted tool approval settings', () => {
     ).toBe(false);
   });
 
+  it('never asks before reading the Worker labels already injected', () => {
+    for (const mode of ['default', 'auto-edit', 'auto', 'yolo'] as const)
+      expect(
+        hostedApprovalAsks({ mode, timeoutMs: 1_000 }, 'get_worker_info'),
+      ).toBe(false);
+  });
+
   it('never asks before the loop cron list/cancel arm (D5)', () => {
     for (const mode of ['default', 'auto-edit', 'auto', 'yolo'] as const)
       for (const tool of ['cron_list', 'cron_delete'])

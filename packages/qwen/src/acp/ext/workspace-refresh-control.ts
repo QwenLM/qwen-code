@@ -5,8 +5,19 @@
  */
 
 import { RequestError } from '@agentclientprotocol/sdk';
+import type { ExtensionsRefreshParams } from '@qwen-code/acp-protocol/child/families/extensions.js';
+import type {
+  ServeWorkspaceSkillsRefreshReason,
+  ServeWorkspaceSkillsRefreshResult,
+  SkillsRefreshParams,
+} from '@qwen-code/acp-protocol/child/families/skills.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import type { Config } from '@qwen-code/core';
+import {
+  asWireRecord,
+  protocolEntry,
+  type ProtocolHandlerEntry,
+} from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 import {
   handleProjectHooksApprove,
@@ -15,19 +26,15 @@ import {
 } from './workspace-hooks-control.js';
 import { handleWorkspaceModelProvidersReload } from './workspace-model-providers-reload.js';
 
-export type WorkspaceSkillsRefreshReason = 'settings' | 'content' | 'all';
+export type WorkspaceSkillsRefreshReason = ServeWorkspaceSkillsRefreshReason;
+export type WorkspaceSkillsRefreshResult = ServeWorkspaceSkillsRefreshResult;
 
-export interface WorkspaceSkillsRefreshResult {
-  sessionsRefreshed: number;
-  sessionsFailed: number;
-  configsRefreshed: number;
-  configsFailed: number;
-  reason: WorkspaceSkillsRefreshReason;
-}
-
-export type WorkspaceControlExtHandler = (
-  params: Record<string, unknown>,
-) => Record<string, unknown> | Promise<Record<string, unknown>>;
+export type WorkspaceRefreshMethod =
+  | typeof SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh
+  | typeof SERVE_CONTROL_EXT_METHODS.workspaceExtensionsRefresh
+  | typeof SERVE_CONTROL_EXT_METHODS.projectHooksApprove
+  | typeof SERVE_CONTROL_EXT_METHODS.workspaceHooksReload
+  | typeof SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload;
 
 export interface WorkspaceRefreshControlHost {
   getActiveSessionIds(): readonly string[];
@@ -48,12 +55,13 @@ export interface WorkspaceRefreshControlHost {
 }
 
 export async function handleWorkspaceSkillsRefresh(
-  params: Record<string, unknown>,
+  rawParams: Omit<SkillsRefreshParams, 'cwd'> & { cwd?: string },
   host: Pick<
     WorkspaceRefreshControlHost,
     'getActiveSessionIds' | 'isLive' | 'reloadSkills'
   >,
 ): Promise<WorkspaceSkillsRefreshResult> {
+  const params = asWireRecord(rawParams);
   const rawReason = params['reason'];
   const rawSessionIds = params['sessionIds'];
   const includeUserSettings = params['includeUserSettings'];
@@ -144,16 +152,13 @@ export async function handleWorkspaceSkillsRefresh(
 }
 
 export async function handleWorkspaceExtensionsRefresh(
-  params: Record<string, unknown>,
+  rawParams: ExtensionsRefreshParams,
   host: Pick<
     WorkspaceRefreshControlHost,
-    | 'getActiveSessionIds'
-    | 'isLive'
-    | 'reloadPlugins'
-    | 'reloadSkills'
-    | 'refreshAvailableCommands'
+    'isLive' | 'reloadPlugins' | 'reloadSkills' | 'refreshAvailableCommands'
   >,
-): Promise<Record<string, unknown>> {
+): Promise<{ ok: true }> {
+  const params = asWireRecord(rawParams);
   const rawSessionId = params['sessionId'];
   const rawRefreshBootstrap = params['refreshBootstrap'];
   const rawSkillsOnly = params['skillsOnly'];
@@ -170,101 +175,68 @@ export async function handleWorkspaceExtensionsRefresh(
       'refreshBootstrap must be a boolean',
     );
   }
-  if (
-    rawSessionId !== undefined &&
-    (typeof rawSessionId !== 'string' || rawSessionId.trim().length === 0)
-  ) {
+  if (typeof rawSessionId !== 'string' || rawSessionId.trim().length === 0) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
   }
 
-  const skillsOnly = rawSkillsOnly === true;
-  const refreshSession = async (sessionId: string): Promise<void> => {
-    const result = skillsOnly
-      ? await host.reloadSkills(sessionId)
-      : await host.reloadPlugins(sessionId);
-    if (!skillsOnly) {
-      await host.refreshAvailableCommands?.(sessionId);
-      const errorCount =
-        typeof result === 'object' && result !== null
-          ? (result as Record<string, unknown>)['error_count']
-          : undefined;
-      if (typeof errorCount === 'number' && errorCount > 0) {
-        throw new Error(`Plugin reload reported ${errorCount} error(s)`);
-      }
-    }
-  };
-
-  if (rawSessionId !== undefined) {
-    const sessionId = normalizeSessionId(rawSessionId.trim());
-    if (!host.isLive(sessionId)) {
-      throw RequestError.invalidParams(
-        undefined,
-        `Session not found: ${sessionId}`,
-      );
-    }
-    await refreshSession(sessionId);
-    return { ok: true };
+  const sessionId = normalizeSessionId(rawSessionId.trim());
+  if (!host.isLive(sessionId)) {
+    throw RequestError.invalidParams(
+      undefined,
+      `Session not found: ${sessionId}`,
+    );
   }
 
-  const activeSessionIds = [...host.getActiveSessionIds()];
-  const settled = await Promise.allSettled(
-    activeSessionIds.map((sessionId) => refreshSession(sessionId)),
-  );
-  const sessionsRefreshed = settled.filter(
-    (result) => result.status === 'fulfilled',
-  ).length;
-  const sessionsFailed = settled.length - sessionsRefreshed;
-  return {
-    ok: sessionsFailed === 0,
-    sessionsRefreshed,
-    sessionsFailed,
-  };
+  const skillsOnly = rawSkillsOnly === true;
+  const result = skillsOnly
+    ? await host.reloadSkills(sessionId)
+    : await host.reloadPlugins(sessionId);
+  if (!skillsOnly) {
+    await host.refreshAvailableCommands?.(sessionId);
+    const errorCount =
+      typeof result === 'object' && result !== null
+        ? (result as Record<string, unknown>)['error_count']
+        : undefined;
+    if (typeof errorCount === 'number' && errorCount > 0) {
+      throw new Error(`Plugin reload reported ${errorCount} error(s)`);
+    }
+  }
+  return { ok: true };
 }
 
 export function createWorkspaceRefreshHandlers(
   host: WorkspaceRefreshControlHost,
-): Array<[string, WorkspaceControlExtHandler]> {
+): readonly [
+  ProtocolHandlerEntry<typeof SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh>,
+  ProtocolHandlerEntry<
+    typeof SERVE_CONTROL_EXT_METHODS.workspaceExtensionsRefresh
+  >,
+  ProtocolHandlerEntry<typeof SERVE_CONTROL_EXT_METHODS.projectHooksApprove>,
+  ProtocolHandlerEntry<typeof SERVE_CONTROL_EXT_METHODS.workspaceHooksReload>,
+  ProtocolHandlerEntry<
+    typeof SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload
+  >,
+] {
   const decisionOverrides =
     host.hookDecisionOverrides ?? new Map<string, HookDecisionOverride>();
 
   return [
-    [
-      SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
-      async (params) =>
-        (await handleWorkspaceSkillsRefresh(params, host)) as unknown as Record<
-          string,
-          unknown
-        >,
-    ],
-    [
+    protocolEntry(SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh, (params) =>
+      handleWorkspaceSkillsRefresh(params, host),
+    ),
+    protocolEntry(
       SERVE_CONTROL_EXT_METHODS.workspaceExtensionsRefresh,
       (params) => handleWorkspaceExtensionsRefresh(params, host),
-    ],
-    [
-      SERVE_CONTROL_EXT_METHODS.projectHooksApprove,
-      async (params) =>
-        (await handleProjectHooksApprove(
-          params,
-          host,
-          decisionOverrides,
-        )) as unknown as Record<string, unknown>,
-    ],
-    [
-      SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
-      async (params) =>
-        (await handleWorkspaceHooksReload(
-          params,
-          host,
-          decisionOverrides,
-        )) as unknown as Record<string, unknown>,
-    ],
-    [
+    ),
+    protocolEntry(SERVE_CONTROL_EXT_METHODS.projectHooksApprove, (params) =>
+      handleProjectHooksApprove(params, host, decisionOverrides),
+    ),
+    protocolEntry(SERVE_CONTROL_EXT_METHODS.workspaceHooksReload, (params) =>
+      handleWorkspaceHooksReload(params, host, decisionOverrides),
+    ),
+    protocolEntry(
       SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload,
-      async (params) =>
-        (await handleWorkspaceModelProvidersReload(
-          params,
-          host,
-        )) as unknown as Record<string, unknown>,
-    ],
+      (params) => handleWorkspaceModelProvidersReload(params, host),
+    ),
   ];
 }

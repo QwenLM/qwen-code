@@ -448,8 +448,11 @@ final class ManagedSchemaCatalog {
                     && meta.size() < 1_048_576) {
                 throw new SQLException("Managed schema body capacity differs: " + name + "." + key);
             }
+            if ("TEXT".equals(column.type()) && meta.size() < 16_383) {
+                throw new SQLException("Managed schema body capacity differs: " + name + "." + key);
+            }
             if ("MySQL".equals(snapshot.product())
-                    && Set.of("LONGTEXT", "MEDIUMTEXT", "MEDIUMBLOB", "LONGBLOB")
+                    && Set.of("TEXT", "LONGTEXT", "MEDIUMTEXT", "MEDIUMBLOB", "LONGBLOB")
                             .contains(column.type())
                     && !column.type().equalsIgnoreCase(meta.typeName())) {
                 throw new SQLException(
@@ -548,7 +551,7 @@ final class ManagedSchemaCatalog {
                             || type == Types.BIT
                             || type == Types.TINYINT;
             case "DATETIME" -> type == Types.TIMESTAMP;
-            case "LONGTEXT", "MEDIUMTEXT" ->
+            case "TEXT", "LONGTEXT", "MEDIUMTEXT" ->
                     type == Types.LONGVARCHAR
                             || type == Types.CLOB
                             || type == Types.VARCHAR;

@@ -5659,7 +5659,7 @@ long@5.3.2
 
 
 ============================================================
-ws@8.23.1
+ws@8.23.4
 (git+https://github.com/websockets/ws.git)
 
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>

@@ -33,6 +33,19 @@ describe('textUtils', () => {
       });
     });
 
+    it('preserves line order when the top-overflow ring buffer wraps at a non-zero index', () => {
+      // 5 lines into a 3-row window wraps with ringIndex=2 (non-zero), so an
+      // un-rotated buffer would scramble the tail into "dd\\nee\\ncc".
+      const sliced = sliceTextByVisualHeight('aa\nbb\ncc\ndd\nee', 3, 80, {
+        overflowDirection: 'top',
+      });
+
+      expect(sliced).toEqual({
+        text: 'cc\ndd\nee',
+        hiddenLinesCount: 2,
+      });
+    });
+
     it('keeps the head when overflowing from the bottom', () => {
       const sliced = sliceTextByVisualHeight('a\nb\nc\nd', 3, 80, {
         overflowDirection: 'bottom',

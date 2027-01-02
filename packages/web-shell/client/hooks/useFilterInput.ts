@@ -22,6 +22,8 @@ export interface UseFilterInputResult {
   filterValue: string;
   /** Spread onto the search `<input>` (carries the raw value + IME handlers). */
   inputProps: FilterInputProps;
+  /** Clears both the visible input and the committed filter value. */
+  reset: () => void;
 }
 
 /**
@@ -35,11 +37,12 @@ export interface UseFilterInputResult {
  */
 export function useFilterInput(
   onFilterChange?: (value: string) => void,
+  initialValue = '',
 ): UseFilterInputResult {
-  const [inputValue, setInputValue] = useState('');
-  const [filterValue, setFilterValue] = useState('');
+  const [inputValue, setInputValue] = useState(initialValue);
+  const [filterValue, setFilterValue] = useState(initialValue);
   const composingRef = useRef(false);
-  const committedRef = useRef('');
+  const committedRef = useRef(initialValue);
   const onFilterChangeRef = useRef(onFilterChange);
   onFilterChangeRef.current = onFilterChange;
 
@@ -83,6 +86,15 @@ export function useFilterInput(
     [commit],
   );
 
+  const reset = useCallback(() => {
+    composingRef.current = false;
+    setInputValue('');
+    if (committedRef.current === '') return;
+    committedRef.current = '';
+    setFilterValue('');
+    onFilterChangeRef.current?.('');
+  }, []);
+
   return {
     filterValue,
     inputProps: {
@@ -91,5 +103,6 @@ export function useFilterInput(
       onCompositionStart,
       onCompositionEnd,
     },
+    reset,
   };
 }

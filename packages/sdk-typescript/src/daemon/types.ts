@@ -655,6 +655,14 @@ export interface DaemonGitBranchesResult {
 export type {
   DaemonGitWorktree,
   DaemonGitWorktreeArtifacts,
+  DaemonGitWorktreeArtifactReleasePreviewResult,
+  DaemonGitWorktreeArtifactReleaseResult,
+  DaemonGitWorktreeHibernateBuildOutputs,
+  DaemonGitWorktreeHibernateDependencies,
+  DaemonGitWorktreeHibernateDependencyRootKind,
+  DaemonGitWorktreeHibernatePreviewResult,
+  DaemonGitWorktreeHibernateRestoreRequirements,
+  DaemonGitWorktreeHibernateSnapshot,
   DaemonGitWorktreeRemoveResult,
   DaemonGitWorktreeSessionSummary,
   DaemonGitWorktreeStatus,
@@ -1013,6 +1021,7 @@ export interface DaemonUpdateStatus {
   currentVersion?: string;
   latestVersion?: string;
   canInstall: boolean;
+  canAdoptRuntime?: boolean;
   instructions?: string[];
   message?: string;
 }
@@ -1957,6 +1966,8 @@ export interface DaemonForkSessionResult {
  * (`POST /session/:id/sub-sessions`, capability `session_sub_session_send`).
  */
 export interface SendToSubSessionRequest {
+  /** Reuse on retries of one Managed send. 1–256 visible ASCII characters. */
+  idempotencyKey?: string;
   prompt: string;
   /** Configured link name on the caller's daemon. Requires `workspace`. */
   daemon?: string;
@@ -1976,6 +1987,9 @@ export interface DaemonSubSessionSendResult {
   daemonLink?: string;
   workspaceId?: string;
   workspaceGeneration?: string;
+  managedWorkspaceId?: string;
+  managedWorkspaceDisplayName?: string;
+  managedTurnId?: string;
 }
 
 /** Wire-format mirror of the bridge's `BridgeSessionSummary`; keep fields synchronized. */
@@ -3842,6 +3856,7 @@ export interface DaemonSessionSupportedCommandsStatus {
     workflowStepId: boolean;
     /** Whether `run-saved` reads `args` and `sourceRef` from the request. */
     runSavedArgs?: boolean;
+    runSavedBudget?: boolean;
     /** Whether the `run-script` action exists. */
     runScript?: boolean;
     /**
@@ -3883,6 +3898,17 @@ export interface DaemonSessionSavedWorkflowDetail {
   script: string;
   /** Parsed meta block, or null when the script declares none or it is malformed. */
   meta: DaemonSavedWorkflowMeta | null;
+  /** Unvalidated literal meta.inputs for the launch form, never executed. */
+  inputs?: unknown;
+  preview?: {
+    error?: 'syntax' | 'determinism' | 'agent' | 'parallel' | 'pipeline';
+    fanOut?: boolean;
+    agentCallSites: number;
+    argsMaxDepth: number;
+    warningAgents: number;
+    warningTokens: number;
+    defaultModels?: string[];
+  };
   /** Why `meta` is null although a meta block is present. */
   metaError?: string;
 }
@@ -3918,6 +3944,8 @@ export interface DaemonSessionAgentTaskStatus {
   outputFile?: string;
   subagentType?: string;
   isBackgrounded: boolean;
+  /** A teammate can be waiting for input while its lifecycle is still running. */
+  isIdle?: boolean;
   error?: string;
   resumeBlockedReason?: string;
   stats?: { totalTokens: number; toolUses: number; durationMs: number };
@@ -4064,6 +4092,13 @@ export interface DaemonWorkflowCallTrace {
  * `args` and `sourceRef`. Mirrors the daemon's `ServeWorkflowActionInput`.
  */
 export interface DaemonWorkflowActionInput {
+  /** Only for run-saved with runSavedBudget. In-flight agents can overshoot output limits. */
+  budget?: {
+    maxAgents?: number;
+    concurrency?: number;
+    maxOutputTokens?: number;
+    defaultModel?: string;
+  };
   /** Bound to the script's `args` global; any JSON value. */
   args?: unknown;
   /** The caller's own definition id and revision, recorded on the run. */
@@ -4835,6 +4870,19 @@ export interface DaemonSkillMutationResult {
   archiveSha256?: string;
   activationWarning?: string;
 }
+
+export type {
+  DaemonSkillSourceMetadata,
+  DaemonSkillFileEntry,
+  DaemonSkillFilesResult,
+  DaemonSkillFileContent,
+  DaemonSkillCreateRequest,
+  DaemonSkillFileWriteRequest,
+  DaemonSkillFileWriteResult,
+  DaemonSkillFileDeleteResult,
+  DaemonSkillRefreshSummary,
+  DaemonSkillSourceRefreshResult,
+} from './skill-files-types.js';
 
 export type {
   DaemonSettingDescriptor,

@@ -42,6 +42,7 @@ describe('handleSessionSupportedCommands', () => {
         agentStepId: false,
         workflowStepId: false,
         runSavedArgs: false,
+        runSavedBudget: false,
         runScript: false,
         nameOnly: false,
         retryHistorical: false,
@@ -89,7 +90,10 @@ describe('handleSessionSupportedCommands', () => {
       getSkills: () => [],
     };
     await expect(
-      handleSessionSupportedCommands({}, host),
+      handleSessionSupportedCommands(
+        {} as Parameters<typeof handleSessionSupportedCommands>[0],
+        host,
+      ),
     ).rejects.toMatchObject({
       code: -32602,
     });

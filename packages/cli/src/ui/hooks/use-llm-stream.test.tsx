@@ -810,6 +810,30 @@ describe('useLlmStream', () => {
     return { turn };
   };
 
+  it('forwards resolved skill metadata to the first model send', async () => {
+    const skillInvocation = {
+      displayText: '/probe sample',
+      skillActivation: {
+        trigger: 'manual' as const,
+        source: 'project' as const,
+      },
+    };
+    mockHandleSlashCommand.mockResolvedValue({
+      type: 'submit_prompt',
+      content: [{ text: 'expanded' }],
+      skillInvocation,
+    });
+    const { result } = renderTestHook();
+    await act(async () => {
+      await result.current.submitQuery('/probe sample');
+    });
+    expect(mockSendMessageStream).toHaveBeenCalledOnce();
+    expect(mockSendMessageStream.mock.calls[0]![3]).toMatchObject({
+      type: SendMessageType.UserQuery,
+      skillInvocation,
+    });
+  });
+
   describe('Mod startup admission', () => {
     it.each([
       ['@image.png describe', SendMessageType.UserQuery],

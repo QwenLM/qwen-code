@@ -827,7 +827,9 @@ it.each([WORKSPACE_CAPABILITY_DIGEST, RESIDENT_WORKSPACE_CAPABILITY_DIGEST])(
       'read_file',
       'write_file',
       'edit',
-      ...(digest === WORKSPACE_CAPABILITY_DIGEST ? ['web_fetch'] : []),
+      ...(digest === WORKSPACE_CAPABILITY_DIGEST
+        ? ['web_fetch', 'get_worker_info']
+        : []),
     ]);
     expect(broker.warm).toHaveBeenCalledOnce();
     expect(broker.acquire).not.toHaveBeenCalled();

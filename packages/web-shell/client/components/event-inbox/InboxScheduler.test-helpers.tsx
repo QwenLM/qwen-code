@@ -7,7 +7,7 @@
 
 import type * as Sdk from '@qwen-code/sdk/daemon';
 // eslint-disable-next-line import/no-extraneous-dependencies
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { InboxScheduler } from './InboxScheduler';
@@ -141,6 +141,25 @@ export function renderScheduler(
 
 export const button = (name: string) =>
   screen.getByRole('button', { name }) as HTMLButtonElement;
+
+export function makeSettingsDirty() {
+  fireEvent.mouseDown(
+    screen.getByRole('tab', { name: 'Project access and instructions' }),
+    { button: 0 },
+  );
+  fireEvent.change(screen.getByLabelText('Instructions'), {
+    target: { value: 'edited' },
+  });
+}
+
+export function chooseModel(label: string, option: string) {
+  fireEvent.click(screen.getByRole('button', { name: label }));
+  fireEvent.click(
+    within(screen.getByRole('listbox', { name: label })).getByRole('option', {
+      name: option,
+    }),
+  );
+}
 
 export async function openCase(title: string) {
   fireEvent.click(

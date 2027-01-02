@@ -73,6 +73,11 @@ final class RoutingWorkspacePhysicalTransport implements WorkspacePhysicalTransp
     }
 
     @Override
+    public CompletionStage<Map<String, String>> observeWorkerEnvironment(RuntimeBindingRecord runtime) {
+        return delegate(runtime).observeWorkerEnvironment(runtime);
+    }
+
+    @Override
     public void configureExtensionPreparation(ExtensionPreparation preparation) {
         primary.configureExtensionPreparation(preparation);
         external.configureExtensionPreparation(preparation);
@@ -145,6 +150,11 @@ final class RoutingWorkspacePhysicalTransport implements WorkspacePhysicalTransp
     public CompletionStage<Map<String, Object>> statusV3(RuntimeLease lease,
             RuntimeSession session, Map<String, Object> reference, long afterSequence) {
         return delegate(lease).statusV3(lease, session, reference, afterSequence);
+    }
+
+    @Override
+    public boolean supportsBackgroundWork(RuntimeLease lease) {
+        return delegate(lease).supportsBackgroundWork(lease);
     }
 
     @Override
@@ -306,6 +316,14 @@ final class RoutingWorkspacePhysicalTransport implements WorkspacePhysicalTransp
     }
 
     @Override
+    public CompletionStage<Void> externalPublicationDiscard(RuntimeLease lease,
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision,
+            String executionCallId) {
+        return delegate(request, lease).externalPublicationDiscard(
+                lease, request, seed, registrationRevision, executionCallId);
+    }
+
+    @Override
     public CompletionStage<Map<String, Object>> externalPublicationRead(RuntimeLease lease,
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision,
             String channelId, String streamId, long sequence, long acknowledgedSequence) {
@@ -326,6 +344,12 @@ final class RoutingWorkspacePhysicalTransport implements WorkspacePhysicalTransp
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision) {
         return delegate(request, lease).externalPublicationReady(
                 lease, request, seed, registrationRevision);
+    }
+
+    @Override
+    public CompletionStage<Boolean> recoverExternalFileDrain(RuntimeLease lease,
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision) {
+        return delegate(request, lease).recoverExternalFileDrain(lease, request, seed, registrationRevision);
     }
 
     @Override

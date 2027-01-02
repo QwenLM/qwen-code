@@ -36,6 +36,11 @@ public interface WorkspacePhysicalTransport extends RuntimeTransport {
         }
     }
 
+    /** Live, optional labels only. Older transports cannot observe a worker before context installation. */
+    default CompletionStage<Map<String, String>> observeWorkerEnvironment(RuntimeBindingRecord runtime) {
+        return CompletableFuture.completedFuture(Map.of());
+    }
+
     void configureExtensionPreparation(ExtensionPreparation preparation);
     CompletionStage<Map<String, Object>> installExtensionPackage(RuntimeBindingRecord runtime, String digest, Path archive);
     default CompletionStage<Set<String>> probeExtensionPackages(

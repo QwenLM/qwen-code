@@ -810,6 +810,7 @@ describe('createServeApp', () => {
           {
             type: 'resource',
             attachmentId: 'notes.txt',
+            pathOnly: true,
             mimeType: 'text/plain',
             size: 0,
           },
@@ -832,6 +833,7 @@ describe('createServeApp', () => {
               {
                 type: 'resource',
                 attachmentId: 'notes.txt',
+                pathOnly: true,
                 mimeType: 'text/plain',
                 size: 0,
               },

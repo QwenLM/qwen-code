@@ -4435,7 +4435,7 @@ describe('App read-only local commands mid-turn', () => {
             type: 'status',
             promptId: expect.stringMatching(/^local-command:echo:/),
             clearActiveText: false,
-            text: 'No PRs bound to this session.\nUsage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+            text: 'No PRs bound to this session.\nUsage: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
           }),
         ]);
       });
@@ -4590,7 +4590,7 @@ describe('App read-only local commands mid-turn', () => {
             type: 'status',
             promptId: expect.stringMatching(/^local-command:echo:/),
             clearActiveText: false,
-            text: 'Bound PRs: #42 (open)\nUsage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+            text: 'Bound PRs: #42 (open)\nUsage: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
           }),
         ]);
       });
@@ -4631,7 +4631,7 @@ describe('App read-only local commands mid-turn', () => {
             type: 'status',
             promptId: expect.stringMatching(/^local-command:echo:/),
             clearActiveText: false,
-            text: 'No PRs bound to this session.\nUsage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+            text: 'No PRs bound to this session.\nUsage: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
           }),
         ]);
       });

@@ -51,7 +51,11 @@ import {
   markApiHistoryDirectoryContext,
   markInheritedSideTaskPrompt,
 } from '../utils/api-history-metadata.js';
-import { replayMicrocompactionEdits } from './microcompaction/microcompact.js';
+import {
+  type MicrocompactionEdit,
+  replayMicrocompactionEdits,
+} from './microcompaction/microcompact.js';
+import type { UserPromptAttachmentReference } from './user-input-record-payloads.js';
 import { withoutCompactionTranscriptHint } from './compaction-transcript-hint.js';
 import {
   getToolOutputRecovery,
@@ -410,6 +414,66 @@ function isExternalRecordExcludedFromModelContext(record: ChatRecord): boolean {
   );
 }
 
+// Keep references off the wire and out of the transcript. Anchoring them to
+// the surviving content also drops them on rewind or full compression.
+const pendingImages = Symbol('pendingSessionImages');
+interface PendingImageGroup {
+  offset: number;
+  references: UserPromptAttachmentReference[];
+  editsAfter: MicrocompactionEdit[][];
+}
+type ImageContent = Content & { [pendingImages]?: PendingImageGroup[] };
+
+function rememberImages(
+  target: ImageContent,
+  record: ChatRecord,
+  offset: number,
+): void {
+  if (
+    record.type !== 'user' ||
+    (record.subtype && record.subtype !== 'mid_turn_user_message') ||
+    record.message?.parts?.some((part) =>
+      part.inlineData?.mimeType?.startsWith('image/'),
+    )
+  )
+    return;
+  const payload = record.systemPayload as UserPromptRecordPayload | undefined;
+  if (!Array.isArray(payload?.attachmentReferences)) return;
+  const references = payload.attachmentReferences.filter(
+    (ref) => ref?.type === 'image',
+  );
+  if (references.length) {
+    (target[pendingImages] ??= []).push({ offset, references, editsAfter: [] });
+  }
+}
+
+function rememberMediaEdits(
+  history: ImageContent[],
+  edits: MicrocompactionEdit[],
+): void {
+  const media = edits.filter((edit) => edit?.kind === 'media');
+  if (!media.length) return;
+  // Replay against the same prefix, never a later upload of the same bytes.
+  for (let index = history.length - 1; index >= 0; index--) {
+    const last = history[index]?.[pendingImages]?.at(-1);
+    if (last) {
+      last.editsAfter.push(media);
+      return;
+    }
+  }
+}
+
+export function takePendingSessionImages(history: ImageContent[]) {
+  const groups = [];
+  for (const content of history) {
+    const pending = content[pendingImages];
+    if (!pending) continue;
+    for (const group of pending) groups.push({ content, ...group });
+    delete content[pendingImages];
+  }
+  return groups;
+}
+
 function appendApiHistoryRecord(
   history: Content[],
   record: ChatRecord,
@@ -449,6 +513,7 @@ function appendApiHistoryRecord(
           completedToolCallIds.has(part.functionResponse.id),
       )
     ) {
+      rememberImages(previous, record, previous.parts?.length ?? 0);
       previous.parts = [...(previous.parts ?? []), ...(message.parts ?? [])];
       clearApiHistoryDirectoryContext(previous);
       if (!record.forkedFrom) clearInheritedSideTaskPrompt(previous);
@@ -456,6 +521,7 @@ function appendApiHistoryRecord(
     }
   }
 
+  rememberImages(message, record, 0);
   history.push(message);
 }
 
@@ -597,6 +663,17 @@ export class SessionApiHistoryAccumulator {
     private readonly options: { recoverPendingNotifications?: boolean } = {},
   ) {}
 
+  private popPrompt(): void {
+    const removed: ImageContent | undefined = this.history.pop();
+    this.systemNotificationFlags.pop();
+    // Removing a rejected prompt must not undo clears of earlier images.
+    for (const group of removed?.[pendingImages] ?? []) {
+      for (const edits of group.editsAfter) {
+        rememberMediaEdits(this.history, edits);
+      }
+    }
+  }
+
   add(record: ChatRecord): void {
     // Internal calls have no model-emitted function-call partner.
     if (isInternalCodeModeToolResult(record)) {
@@ -616,6 +693,7 @@ export class SessionApiHistoryAccumulator {
           | MicrocompactionRecordPayload
           | undefined;
         if (Array.isArray(payload?.edits)) {
+          rememberMediaEdits(this.history, payload.edits);
           replayMicrocompactionEdits(this.history, payload.edits);
         }
         return;
@@ -684,8 +762,7 @@ export class SessionApiHistoryAccumulator {
           isTrailingUserPrompt(this.history, record.promptId)
         ) {
           this.rejectedPromptIds.add(record.promptId);
-          this.history.pop();
-          this.systemNotificationFlags.pop();
+          this.popPrompt();
           this.lastMaterialRecord = undefined;
         }
         return;
@@ -696,8 +773,7 @@ export class SessionApiHistoryAccumulator {
         // result. Neither belongs in model history. TUI invocations fence off
         // earlier input, including custom commands submitted to the model.
         if (isCompletedLocalSlashCommandInput(previous, record)) {
-          this.history.pop();
-          this.systemNotificationFlags.pop();
+          this.popPrompt();
         }
         if (previous?.type === 'user') this.lastMaterialRecord = undefined;
         return;

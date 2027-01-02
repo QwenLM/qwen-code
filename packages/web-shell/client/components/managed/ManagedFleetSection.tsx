@@ -28,6 +28,7 @@ import { TaskStatusBadge } from '../../tasks-core/TaskStatusBadge';
 import { SessionPrBadge } from '../SessionPrBadge';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { RunningRingIcon } from '../ui/running-ring';
 import {
   Tooltip,
   TooltipContent,
@@ -447,7 +448,7 @@ function ManagedStatusIndicator({
       title={label}
     >
       {status === 'running' && (
-        <span className={panelStyles.loading} aria-hidden="true" />
+        <RunningRingIcon className="size-3 shrink-0 text-muted-foreground" />
       )}
       {status === 'needsApproval' && (
         <ShieldAlertIcon className="size-3.5 shrink-0" aria-hidden="true" />
@@ -505,6 +506,7 @@ function ManagedFleetSessionRow({
     item.tasks.backgroundShells > 0 ||
     item.tasks.monitors > 0 ||
     item.tasks.workflows > 0 ||
+    item.tasks.delegations > 0 ||
     item.tasks.automationRuns > 0 ||
     item.tasks.channelDeliveries > 0 ||
     item.tasks.other > 0 ||
@@ -693,6 +695,17 @@ function ManagedFleetSessionRow({
               <LayersIcon className="size-3" aria-hidden="true" />
               {t('sessionsOverview.fleet.tasks.workflows', {
                 count: item.tasks.workflows,
+              })}
+            </span>
+          )}
+          {item.tasks.delegations > 0 && (
+            <span
+              className={pillClass('info')}
+              data-web-shell-managed-task-pill="session_delegation"
+            >
+              <LayersIcon className="size-3" aria-hidden="true" />
+              {t('sessionsOverview.fleet.tasks.delegations', {
+                count: item.tasks.delegations,
               })}
             </span>
           )}
@@ -894,6 +907,25 @@ function ManagedFleetSessionRow({
                     }}
                   >
                     {t('sessionsOverview.fleet.tasks.openChild')}
+                  </Button>
+                )}
+                {task.target && onOpenSession && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    aria-label={`${t('sessionsOverview.fleet.tasks.openTarget')}: ${task.target.sessionId}`}
+                    data-web-shell-managed-task-open-target={
+                      task.target.sessionId
+                    }
+                    onClick={() =>
+                      onOpenSession(
+                        task.target!.sessionId,
+                        task.target!.workspaceId,
+                      )
+                    }
+                  >
+                    {t('sessionsOverview.fleet.tasks.openTarget')}
                   </Button>
                 )}
                 <span className="font-mono text-muted-foreground">

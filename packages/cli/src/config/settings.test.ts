@@ -4478,6 +4478,34 @@ describe('Settings Loading and Merging', () => {
     },
   );
 
+  it('warns about noncanonical repository map keys in operator settings files', () => {
+    const validMap = { 'github.com/owner/repo': 'ws' };
+    (mockFsExistsSync as Mock).mockReturnValue(true);
+    (fs.readFileSync as Mock).mockReturnValue(
+      JSON.stringify({
+        serve: {
+          eventInbox: {
+            githubPrTasks: {
+              repositories: { ...validMap, 'owner/repo': 'ws' },
+            },
+          },
+        },
+      }),
+    );
+    const settings = loadSettings(MOCK_WORKSPACE_DIR);
+    const mapWarnings = getSettingsWarnings(settings).filter((warning) =>
+      warning.includes('serve.eventInbox.githubPrTasks.repositories'),
+    );
+    expect(mapWarnings).toEqual([
+      expect.stringContaining(getSystemSettingsPath()),
+      expect.stringContaining(getSystemDefaultsPath()),
+      expect.stringContaining(USER_SETTINGS_PATH),
+    ]);
+    expect(
+      settings.merged.serve?.eventInbox?.githubPrTasks?.repositories,
+    ).toMatchObject(validMap);
+  });
+
   describe('WORKSPACE_RESTRICTED_SETTINGS as the single source', () => {
     it.each([undefined, 'off', 'en'])(
       'ignores workspace display translation when the user value is %s',

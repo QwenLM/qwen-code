@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
+  formatCompactTokens,
   getSwarmMemberColor,
   getSwarmMemberSessionId,
   projectMembers,
@@ -72,6 +73,8 @@ export function SwarmMembersTab({
             })
         : undefined;
     const primaryTask = currentTasks[0];
+    const memberTokens = snapshot.usage?.memberTokensByName?.[member.name] ?? 0;
+    const resetCount = member.resetCount ?? 0;
 
     return (
       <button
@@ -136,9 +139,42 @@ export function SwarmMembersTab({
           </div>
         )}
 
+        {(member.forkedFrom || resetCount > 0) && (
+          <div className={styles.badgeRow}>
+            {member.forkedFrom && (
+              <span
+                className={styles.memberMetaPill}
+                data-testid={`swarm-member-${member.name}-forked`}
+              >
+                {t('swarm.members.forkedFrom', { source: member.forkedFrom })}
+              </span>
+            )}
+            {resetCount > 0 && (
+              <span
+                className={styles.memberMetaPill}
+                data-tone="attention"
+                data-testid={`swarm-member-${member.name}-resets`}
+              >
+                {t('swarm.members.resetCount', { count: resetCount })}
+              </span>
+            )}
+          </div>
+        )}
+
         <div className={styles.memberMetaRow}>
           <div className={styles.memberMetaLeft}>
             {member.model && <span>{member.model}</span>}
+            {member.reasoningEffort && (
+              <span
+                className={styles.memberMetaPill}
+                data-tone="accent"
+                data-testid={`swarm-member-${member.name}-effort`}
+              >
+                {t('swarm.members.effort', {
+                  effort: t(`reasoning.effort.${member.reasoningEffort}`),
+                })}
+              </span>
+            )}
             <span className={styles.workspaceTag}>
               {t(
                 `swarm.members.workspace.${member.workspaceMode === 'share' ? 'branch' : member.workspaceMode}`,
@@ -151,6 +187,16 @@ export function SwarmMembersTab({
                   ? t('swarm.members.latestSeq', { seq: member.lastPostSeq })
                   : t('swarm.members.noPosts')}
             </span>
+            {memberTokens > 0 && (
+              <span
+                className={styles.memberMetaPill}
+                data-testid={`swarm-member-${member.name}-tokens`}
+              >
+                {t('swarm.members.outputTokens', {
+                  tokens: formatCompactTokens(memberTokens),
+                })}
+              </span>
+            )}
           </div>
           <span className={styles.memberActionHint}>
             {openConversation

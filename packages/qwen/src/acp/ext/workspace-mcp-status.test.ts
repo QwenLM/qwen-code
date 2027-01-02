@@ -53,6 +53,42 @@ describe('workspace MCP status projections', () => {
     expect(sanitizeUrlCredentials('https://example.com/mcp')).toBe(
       'https://example.com/mcp',
     );
+    expect(
+      sanitizeUrlCredentials('https://user:s3cret@example.com:${PORT}/mcp'),
+    ).toBe('https://example.com:${PORT}/mcp');
+    expect(sanitizeUrlCredentials('https://user:s3cret@${HOST}/mcp')).toBe(
+      'https://${HOST}/mcp',
+    );
+    expect(
+      sanitizeUrlCredentials('https://${USER}:s3cret@example.com:${PORT}/mcp'),
+    ).toBe('https://example.com:${PORT}/mcp');
+    expect(
+      sanitizeUrlCredentials('https://${USER}:${PASS}@example.com:${PORT}/mcp'),
+    ).toBe('https://${USER}:${PASS}@example.com:${PORT}/mcp');
+    expect(
+      sanitizeUrlCredentials('https://example.com:${PORT}/a@b?to=c@d'),
+    ).toBe('https://example.com:${PORT}/a@b?to=c@d');
+    expect(sanitizeUrlCredentials('${PREFIX}user:s3cret@h.invalid/hook')).toBe(
+      '${PREFIX}h.invalid/hook',
+    );
+    expect(sanitizeUrlCredentials('${SCHEME}:user:s3cret@h.invalid/hook')).toBe(
+      '${SCHEME}:h.invalid/hook',
+    );
+    expect(
+      sanitizeUrlCredentials('${PREFIX}${USER}:${PASS}@h.invalid/hook'),
+    ).toBe('${PREFIX}${USER}:${PASS}@h.invalid/hook');
+    expect(sanitizeUrlCredentials('${BASE_URL}/users/alice@example.com')).toBe(
+      '${BASE_URL}/users/alice@example.com',
+    );
+    expect(sanitizeUrlCredentials('git@github.com:org/repo.git')).toBe(
+      'git@github.com:org/repo.git',
+    );
+    expect(sanitizeUrlCredentials('local:my-plugin@1.0.0')).toBe(
+      'local:my-plugin@1.0.0',
+    );
+    expect(sanitizeUrlCredentials('mailto:alice@example.com')).toBe(
+      'mailto:alice@example.com',
+    );
     const config = new MCPServerConfig(
       'npx',
       ['-y', '@demo/mcp'],
@@ -352,9 +388,12 @@ describe('workspace MCP status projections', () => {
       }),
     };
 
-    await expect(handleWorkspaceMcpToolsStatus({}, host)).rejects.toMatchObject(
-      { code: -32602 },
-    );
+    await expect(
+      handleWorkspaceMcpToolsStatus(
+        {} as Parameters<typeof handleWorkspaceMcpToolsStatus>[0],
+        host,
+      ),
+    ).rejects.toMatchObject({ code: -32602 });
     await expect(
       handleWorkspaceMcpResourcesStatus({ serverName: '' }, host),
     ).rejects.toMatchObject({ code: -32602 });

@@ -93,6 +93,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
      * their own window.
      */
     public static final Duration MIN_V3_RESULT_WINDOW = Duration.ofSeconds(1);
+    public static final Duration DEFAULT_CONFIRM_FRESHNESS = Duration.ofSeconds(30);
     private static final Duration DEFAULT_V3_RESULT_WINDOW = Duration.ofMinutes(30);
 
     private final HarnessSessionResolver sessionResolver;
@@ -130,6 +131,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     private final RuntimeHarnessLifecycle harnessLifecycle;
     private final RuntimeHoldInventory holdInventory;
     private final RuntimeObservationCoordinator observationCoordinator;
+    private final ExternalBackgroundRuns externalRuns;
 
     public void configureTracer(ManagedTracer tracer) {
         bindingProvisioning.configureTracer(tracer);
@@ -137,6 +139,29 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
 
     public void configureMetrics(ManagedMetrics metrics) {
         bindingProvisioning.tracing().configureMetrics(metrics);
+    }
+
+    public void configureConfirmFreshness(Duration freshness) {
+        bindingRegistry.configureConfirmFreshness(freshness);
+    }
+
+    public boolean isBindingWarm(RuntimeBindingRecord binding) {
+        return !closed.get() && bindingRegistry.isConfirmFreshnessEnabled() && bindingRegistry.isBindingWarm(binding);
+    }
+
+    @Override
+    public boolean isWarm(String harnessSessionId) {
+        if (closed.get() || !bindingRegistry.isConfirmFreshnessEnabled()) {
+            return false;
+        }
+        try {
+            String harnessId = BrokerValues.requirePathSafe(
+                    BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId"), "harnessSessionId");
+            RuntimeScope scope = resolveScope(harnessId, true, null).toCompletableFuture().join();
+            return termination.isWarm(bindingRepository.findLatestForRequest(provisionRequest(scope, harnessId)));
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
     }
 
     public RuntimeBindingRecord findLatestBindingByHarnessSession(String tenantId, String harnessSessionId) {
@@ -175,81 +200,55 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 Clock.systemUTC(), () -> UUID.randomUUID().toString(), newScheduler(), newRenewalScheduler());
     }
 
-    public RuntimeBrokerService(HarnessSessionResolver sessionResolver,
-            RuntimeProvisioner provisioner, RuntimeTransport transport,
-            RuntimeBindingRepository bindingRepository,
-            RuntimeSessionRepository sessionRepository,
-            ToolExecutionRepository executionRepository,
-            String brokerOwnerId, Duration operationLeaseDuration,
-            Duration dispatchLeaseDuration,
+    public RuntimeBrokerService(HarnessSessionResolver sessionResolver, RuntimeProvisioner provisioner,
+            RuntimeTransport transport, RuntimeBindingRepository bindingRepository,
+            RuntimeSessionRepository sessionRepository, ToolExecutionRepository executionRepository,
+            String brokerOwnerId, Duration operationLeaseDuration, Duration dispatchLeaseDuration,
             RuntimePublicationVerifier publicationVerifier) {
-        this(sessionResolver, provisioner, transport, bindingRepository,
-                sessionRepository, executionRepository, brokerOwnerId,
-                operationLeaseDuration, dispatchLeaseDuration, publicationVerifier,
-                DEFAULT_V3_RESULT_WINDOW, Clock.systemUTC(),
-                () -> UUID.randomUUID().toString(), newScheduler(),
-                newRenewalScheduler());
+        this(sessionResolver, provisioner, transport, bindingRepository, sessionRepository, executionRepository,
+                brokerOwnerId, operationLeaseDuration, dispatchLeaseDuration, publicationVerifier,
+                DEFAULT_V3_RESULT_WINDOW, Clock.systemUTC(), () -> UUID.randomUUID().toString(),
+                newScheduler(), newRenewalScheduler());
     }
 
-    public RuntimeBrokerService(HarnessSessionResolver sessionResolver,
-            RuntimeProvisioner provisioner, RuntimeTransport transport,
-            RuntimeBindingRepository bindingRepository,
-            RuntimeSessionRepository sessionRepository,
-            ToolExecutionRepository executionRepository,
-            String brokerOwnerId, Duration operationLeaseDuration,
-            Duration dispatchLeaseDuration,
-            RuntimePublicationVerifier publicationVerifier,
-            Duration v3ResultWindow) {
-        this(sessionResolver, provisioner, transport, bindingRepository,
-                sessionRepository, executionRepository, brokerOwnerId,
-                operationLeaseDuration, dispatchLeaseDuration, publicationVerifier,
-                v3ResultWindow, Clock.systemUTC(),
-                () -> UUID.randomUUID().toString(), newScheduler(),
-                newRenewalScheduler());
+    public RuntimeBrokerService(HarnessSessionResolver sessionResolver, RuntimeProvisioner provisioner,
+            RuntimeTransport transport, RuntimeBindingRepository bindingRepository,
+            RuntimeSessionRepository sessionRepository, ToolExecutionRepository executionRepository,
+            String brokerOwnerId, Duration operationLeaseDuration, Duration dispatchLeaseDuration,
+            RuntimePublicationVerifier publicationVerifier, Duration v3ResultWindow) {
+        this(sessionResolver, provisioner, transport, bindingRepository, sessionRepository, executionRepository,
+                brokerOwnerId, operationLeaseDuration, dispatchLeaseDuration, publicationVerifier,
+                v3ResultWindow, Clock.systemUTC(), () -> UUID.randomUUID().toString(),
+                newScheduler(), newRenewalScheduler());
     }
 
-    RuntimeBrokerService(HarnessSessionResolver sessionResolver,
-            RuntimeProvisioner provisioner, RuntimeTransport transport,
-            RuntimeBindingRepository bindingRepository,
-            RuntimeSessionRepository sessionRepository,
-            ToolExecutionRepository executionRepository,
-            String brokerOwnerId, Duration operationLeaseDuration,
-            Duration dispatchLeaseDuration, Clock clock,
-            Supplier<String> executionIdSupplier) {
-        this(sessionResolver, provisioner, transport, bindingRepository,
-                sessionRepository, executionRepository, brokerOwnerId,
-                operationLeaseDuration, dispatchLeaseDuration, null,
-                DEFAULT_V3_RESULT_WINDOW, clock, executionIdSupplier, newScheduler(), newRenewalScheduler());
+    RuntimeBrokerService(HarnessSessionResolver sessionResolver, RuntimeProvisioner provisioner,
+            RuntimeTransport transport, RuntimeBindingRepository bindingRepository,
+            RuntimeSessionRepository sessionRepository, ToolExecutionRepository executionRepository,
+            String brokerOwnerId, Duration operationLeaseDuration, Duration dispatchLeaseDuration,
+            Clock clock, Supplier<String> executionIdSupplier) {
+        this(sessionResolver, provisioner, transport, bindingRepository, sessionRepository, executionRepository,
+                brokerOwnerId, operationLeaseDuration, dispatchLeaseDuration, null, DEFAULT_V3_RESULT_WINDOW,
+                clock, executionIdSupplier, newScheduler(), newRenewalScheduler());
     }
 
-    private RuntimeBrokerService(HarnessSessionResolver sessionResolver,
-            RuntimeProvisioner provisioner, RuntimeTransport transport,
-            RuntimeBindingRepository bindingRepository,
-            RuntimeSessionRepository sessionRepository,
-            ToolExecutionRepository executionRepository,
-            String brokerOwnerId, Duration operationLeaseDuration,
-            Duration dispatchLeaseDuration,
-            RuntimePublicationVerifier publicationVerifier,
-            Duration v3ResultWindow, Clock clock,
-            Supplier<String> executionIdSupplier,
-            ScheduledExecutorService scheduler,
+    private RuntimeBrokerService(HarnessSessionResolver sessionResolver, RuntimeProvisioner provisioner,
+            RuntimeTransport transport, RuntimeBindingRepository bindingRepository,
+            RuntimeSessionRepository sessionRepository, ToolExecutionRepository executionRepository,
+            String brokerOwnerId, Duration operationLeaseDuration, Duration dispatchLeaseDuration,
+            RuntimePublicationVerifier publicationVerifier, Duration v3ResultWindow, Clock clock,
+            Supplier<String> executionIdSupplier, ScheduledExecutorService scheduler,
             ScheduledExecutorService renewalScheduler) {
-        if (sessionResolver == null || provisioner == null
-                || transport == null || bindingRepository == null
-                || sessionRepository == null || executionRepository == null
-                || clock == null || executionIdSupplier == null
-                || scheduler == null || renewalScheduler == null) {
+        if (sessionResolver == null || provisioner == null || transport == null || bindingRepository == null
+                || sessionRepository == null || executionRepository == null || clock == null
+                || executionIdSupplier == null || scheduler == null || renewalScheduler == null) {
             throw new IllegalArgumentException(
                     "service dependencies are required");
         }
-        this.brokerOwnerId = BrokerValues.requireWorkerOwner(brokerOwnerId,
-                "brokerOwnerId");
-        this.operationLeaseDuration = requireDuration(
-                operationLeaseDuration, "operationLeaseDuration");
-        this.dispatchLeaseDuration = requireDuration(
-                dispatchLeaseDuration, "dispatchLeaseDuration");
-        this.v3ResultWindow = requireDuration(v3ResultWindow,
-                "v3ResultWindow");
+        this.brokerOwnerId = BrokerValues.requireWorkerOwner(brokerOwnerId, "brokerOwnerId");
+        this.operationLeaseDuration = requireDuration(operationLeaseDuration, "operationLeaseDuration");
+        this.dispatchLeaseDuration = requireDuration(dispatchLeaseDuration, "dispatchLeaseDuration");
+        this.v3ResultWindow = requireDuration(v3ResultWindow, "v3ResultWindow");
         if (this.v3ResultWindow.compareTo(MIN_V3_RESULT_WINDOW) < 0) {
             // In managed-agent-server a suffix-less override binds as
             // seconds, so the floor refuses only sub-second values; a
@@ -284,8 +283,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 sessionRepository, executionRepository, clock, closed);
         this.backgroundProcessAdmission = new BackgroundProcessAdmission(bindingRepository,
                 sessionRepository, executionRepository);
+        this.externalRuns = new ExternalBackgroundRuns(executionRepository, sessionRepository, transport);
         this.payloadAdmission = new RuntimeDispatchPayloadAdmission(publicationVerifier,
-                executionRepository, clock);
+                executionRepository, externalRuns, clock);
         this.executionState = new RuntimeExecutionState(bindingRepository, sessionRepository, executionRepository,
                 transport, this.brokerOwnerId, this.dispatchLeaseDuration, clock, terminalHolds::clearReused);
         this.executionDispatcher = new RuntimeExecutionDispatcher(bindingRegistry, executionState,
@@ -296,7 +296,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 provisioner, transport, publicationVerifier, this.operationLeaseDuration, clock, scheduler, closed,
                 new ExecutionObservationCooldown(clock, scheduler));
         this.executionRecovery = new RuntimeExecutionRecovery(bindingRegistry, executionState, executionRepository,
-                sessionRepository, transport, executionReconciler, closed, bindingProvisioning.tracing());
+                sessionRepository, transport, executionReconciler, externalRuns, closed, bindingProvisioning.tracing());
         this.executionCancellation = new RuntimeExecutionCancellation(bindingRegistry, executionState, executionRepository,
                 transport, publicationVerifier, executionDispatcher, scheduler, this.operationLeaseDuration, closed);
         this.mounts = new RuntimeMountOperations(sessionRepository, renewalScheduler, this.operationLeaseDuration);
@@ -311,7 +311,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 (scope, harnessId) -> provisionRequest(scope, harnessId));
         this.observationCoordinator = new RuntimeObservationCoordinator(sessionResolver, bindingRegistry,
                 bindingProvisioning, bindingRepository, sessionRepository, provisioner, transport,
-                executionRecovery, this.brokerOwnerId, clock, closed);
+                executionRecovery, externalRuns, this.brokerOwnerId, clock, closed);
         this.executionRecovery.setAdoptedSessionLookup(observationCoordinator::requireOrAdoptReadySession);
         this.executionDispatcher.setSharedSlotOccupantReconciler(executionRecovery::reconcileUnknownOccupant);
     }
@@ -341,17 +341,13 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         return harnessLifecycle.drainHarnessReceipts(tenantId, harnessSessionId);
     }
 
-    public boolean supportsDrainedStop() {
-        return harnessLifecycle.supportsDrainedStop();
-    }
+    public boolean supportsDrainedStop() { return harnessLifecycle.supportsDrainedStop(); }
 
     public boolean supportsDrainedStopKind(String kind) {
         return harnessLifecycle.supportsDrainedStopKind(kind);
     }
 
-    public boolean supportsDrainedStop(RuntimeBindingRecord binding) {
-        return harnessLifecycle.supportsDrainedStop(binding);
-    }
+    public boolean supportsDrainedStop(RuntimeBindingRecord binding) { return harnessLifecycle.supportsDrainedStop(binding); }
 
     public void requestHarnessDrain(String tenantId, String harnessSessionId) {
         harnessLifecycle.requestHarnessDrain(tenantId, harnessSessionId);
@@ -381,6 +377,10 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     public boolean isIdleBinding(String tenantId, String bindingId, long generation) { return harnessLifecycle.idleBinding(tenantId, bindingId, generation) != null; }
 
     public CompletionStage<Boolean> releaseIdleBinding(String tenantId, String bindingId, long generation) { return harnessLifecycle.releaseIdleBinding(tenantId, bindingId, generation); }
+
+    public CompletionStage<Boolean> drainPersonalFiles(String tenant, String storage, String lease, String runtime) {
+        return harnessLifecycle.drainPersonalFiles(tenant, storage, lease, runtime);
+    }
 
     public CompletionStage<RuntimeBindingRecord> warm(String harnessSessionId) {
         return warm(harnessSessionId, null);
@@ -640,6 +640,11 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         RuntimeBindingRecord binding = mcpParking ? bindingRepository.findById(record.getBindingId()) : null;
         return binding != null && binding.getRequest().isManagedContext()
                 && !WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest());
+    }
+
+    /** Whether the external Worker of this Session takes background Shells and Monitors. */
+    public boolean admitsBackgroundWork(RuntimeSessionRecord record) {
+        return externalRuns.admits(bindingRepository.findById(record.getBindingId()));
     }
 
     @Override
@@ -1071,57 +1076,46 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                 return CompletableFuture.completedFuture(record);
                             }
                             bindingRegistry.requireUsableLease(context);
-                            var externalShell = WorkspaceExecutionProfile.usesExternalBrokerPull(
-                                    context.binding().getRequest())
-                                            ? publicationVerifier.externalShell() : null;
+                            // The detached family publishes nothing for its start.
+                            ManagedHoldFamily family = ManagedHoldFamily.startedBy(payload);
+                            boolean external = WorkspaceExecutionProfile.usesExternalBrokerPull(
+                                    context.binding().getRequest());
+                            var externalShell = external && family == null
+                                    ? publicationVerifier.externalShell() : null;
                             // The external worker holds no control-plane credential:
                             // the Broker opens its own capture channel and becomes
                             // the producer, so no grant is installed there.
                             boolean resuming = externalShell != null && executionState.lostItsBroker(context, record);
-                            CompletionStage<?> installed = bindingRegistry.handoffDeployment(!resuming, () -> externalShell == null
-                                    ? safeStage(() -> transport.installPublication(
-                                            context.lease(), context.session(), grant))
-                                    : safeStage(() -> externalShell.begin(context.lease(), context.binding(), record, grant)));
+                            CompletionStage<?> installed = bindingRegistry.handoffDeployment(!resuming, () -> externalShell != null
+                                    ? safeStage(() -> externalShell.begin(context.lease(), context.binding(), record, grant))
+                                    : external ? CompletableFuture.completedFuture(null)
+                                    : safeStage(() -> transport.installPublication(context.lease(), context.session(), grant)));
                             return mapFailure(installed,
                                     "runtime_publication_install_failed", "Publication installation failed")
-                                    .thenApply(channel -> {
+                                    .thenCompose(channel -> {
                                         context.lock();
                                         try {
-                                            ToolExecutionRecord current = executionRepository
-                                                    .findByExecutionCallId(executionId);
-                                            if (current != null && executionState.lostItsBroker(context, current)) {
+                                            ToolExecutionRecord current = executionRepository.findByExecutionCallId(executionId);
+                                            if (!closed.get() && current != null && family == null && executionState.lostItsBroker(context, current)) {
                                                 executionDispatcher.resumeExternalShell(context, current,
                                                         grant, channel instanceof String id ? id : null);
-                                                return executionRepository.findByExecutionCallId(executionId);
+                                                return CompletableFuture.completedFuture(executionRepository.findByExecutionCallId(executionId));
                                             }
-                                            if (resuming || current == null || current.isTerminal()
-                                                    || current.isCancelRequested()
+                                            if (closed.get() || resuming || current == null || current.isTerminal() || current.isCancelRequested()
                                                     || current.getState() == ToolExecutionRecord.State.UNKNOWN) {
-                                                return current == null ? record : current;
+                                                return RuntimeBrokerSupport.discardUnusedChannel(externalShell, context, record,
+                                                        closed.get() ? RuntimeBrokerSupport.settleClosedPrepared(
+                                                                executionRepository, clock, executionState, executionId) : current,
+                                                        grant, channel);
                                             }
-                                            // The detached family holds its Runtime
-                                            // through its own ledger row: a monitor
-                                            // turn for `monitor`, the Shell process
-                                            // for `is_background`. The family keys on
-                                            // the validated toolName, never on the
-                                            // optional caller marker (#13930 R1-23):
-                                            // a marker-less monitor payload must
-                                            // still admit its hold row.
-                                            Map<?, ?> toolInput = (Map<?, ?>) payload.get("input");
-                                            ManagedHoldFamily family = "monitor".equals(toolName)
-                                                    ? ManagedHoldFamily.MONITOR
-                                                    : Boolean.TRUE.equals(toolInput.get("is_background"))
-                                                            ? ManagedHoldFamily.SHELL
-                                                            : null;
                                             if (family != null) {
                                                 admitBackgroundProcess(context, current, family);
                                             }
                                             executionDispatcher.beginDispatch(context, current, payload,
                                                     grant, verifiedPayload,
                                                     channel instanceof String id ? id : null);
-                                            ToolExecutionRecord latest = executionRepository
-                                                    .findByExecutionCallId(executionId);
-                                            return latest == null ? current : latest;
+                                            ToolExecutionRecord latest = executionRepository.findByExecutionCallId(executionId);
+                                            return CompletableFuture.completedFuture(latest == null ? current : latest);
                                         } finally {
                                             context.unlock();
                                         }
@@ -1255,7 +1249,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     }
 
     @Override
-    public CompletionStage<List<Map<String, Object>>> listStagedDeliveries(
+    public CompletionStage<RuntimeStageStore.StagedDeliveries> listStagedDeliveries(
             String harnessSessionId, String writerId, long writerGeneration, RuntimeLifecycleAuthority authority) {
         return mapStoreFailure(safeStage(() -> observationCoordinator.listStagedDeliveries(
                 harnessSessionId, writerId, writerGeneration, authority)));
@@ -1354,9 +1348,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                             bindingRegistry.requireUsableLease(context);
                             return RuntimeToolMeasurements.selected(original.getReference())
                                     ? executionReconciler.acknowledgeMeasured(context, original, receipt)
-                                    : transport.acknowledgeV3(context.lease(),
-                                    context.session(), original.getReference(),
-                                    receipt);
+                                    : externalRuns.acknowledgeStart(context.binding(), transport.acknowledgeV3(
+                                            context.lease(), context.session(), original.getReference(), receipt));
                         }), "runtime_execution_ack_failed", "Tool v3 acknowledgement failed")
                             .whenComplete((ignored, error) -> context.endControl());
                     }

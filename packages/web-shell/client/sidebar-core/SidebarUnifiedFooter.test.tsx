@@ -82,6 +82,16 @@ describe('SidebarUnifiedFooter', () => {
     expect(trigger.querySelector('[data-level="warning"]')).not.toBeNull();
   });
 
+  it('keeps the disconnect warning when the host replaces the More icon', () => {
+    const trigger = mount({
+      railFooterSlot: <span>AC</span>,
+      disconnected: true,
+      showStatusRing: false,
+    }).querySelector('[data-web-shell-rail-more-trigger]')!;
+    expect(trigger.getAttribute('aria-description')).toBe('Disconnected');
+    expect(trigger.querySelector('[data-level="critical"]')).not.toBeNull();
+  });
+
   it('replaces the default trigger body with the primary slot and opens popover content', () => {
     const onMoreOpenChange = vi.fn();
     mount({

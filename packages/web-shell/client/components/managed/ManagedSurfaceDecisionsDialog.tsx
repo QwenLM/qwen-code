@@ -1,4 +1,4 @@
-import { useEffect, useId } from 'react';
+import { useEffect, useId, type RefObject } from 'react';
 import { useI18n, type WebShellLanguage } from '../../i18n';
 import { useFilterInput } from '../../hooks/useFilterInput';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
@@ -56,6 +56,12 @@ function localized(
 ): string {
   const index = ['en', 'zh-CN', 'zh-TW', 'ru'].indexOf(language);
   return value[index] ?? value[0];
+}
+
+export function managedSurfaceDecisionsTitle(
+  language: WebShellLanguage,
+): string {
+  return localized(TEXT.title, language);
 }
 
 function ManagedSurfaceDecisionsContent() {
@@ -182,24 +188,50 @@ function ManagedSurfaceDecisionsContent() {
   );
 }
 
-export function ManagedSurfaceDecisionsDialog() {
+export interface ManagedSurfaceDecisionsDialogProps {
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  /** When false, renders only the controlled dialog without a built-in button trigger. */
+  showTrigger?: boolean;
+  /** Focus target to restore when closed after being opened from a menu or external button. */
+  returnFocusRef?: RefObject<HTMLElement | null>;
+}
+
+export function ManagedSurfaceDecisionsDialog({
+  open,
+  onOpenChange,
+  showTrigger = true,
+  returnFocusRef,
+}: ManagedSurfaceDecisionsDialogProps = {}) {
   const { language, t } = useI18n();
   return (
-    <Dialog>
-      <DialogTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-managed-surface-decisions-trigger
-        >
-          {localized(TEXT.title, language)}
-        </Button>
-      </DialogTrigger>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      {showTrigger && (
+        <DialogTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-managed-surface-decisions-trigger
+          >
+            {localized(TEXT.title, language)}
+          </Button>
+        </DialogTrigger>
+      )}
       <DialogContent
         className="max-h-[calc(85vh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-3xl"
         data-managed-surface-decisions
         closeLabel={t('common.close')}
+        onCloseAutoFocus={
+          returnFocusRef
+            ? (event) => {
+                const target = returnFocusRef.current;
+                if (!target?.isConnected) return;
+                event.preventDefault();
+                target.focus();
+              }
+            : undefined
+        }
       >
         <ManagedSurfaceDecisionsContent />
       </DialogContent>

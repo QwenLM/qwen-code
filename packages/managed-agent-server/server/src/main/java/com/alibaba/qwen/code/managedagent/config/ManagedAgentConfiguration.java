@@ -25,6 +25,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedModelHealthStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.managedagent.session.ManagedModelHealthService;
+import com.alibaba.qwen.code.managedagent.workspace.ExternalWorkspaceGitService;
 import com.alibaba.qwen.code.managedagent.workspace.SshSessionWorktreeOperations;
 import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.host.WorkspaceFileProcess;
@@ -84,6 +85,7 @@ import java.util.Optional;
     ParkedMcpReclamationConfiguration.class,
     ManagedArtifactConfiguration.class,
     ToolPublicationConfiguration.class,
+    SessionImportConfiguration.class,
     SessionResourceGcConfiguration.class,
     EventTransportConfiguration.class,
     ManagedMemoryConfiguration.class,
@@ -183,6 +185,21 @@ public class ManagedAgentConfiguration {
         var registry = new RuntimeProviderRegistry();
         registry.validateSelected(properties, externalDependencies(externalRuntime, null));
         return registry.ssh().createConnections(URI.create(properties.getToolPublication().getServiceBaseUrl()));
+    }
+
+    @Bean(destroyMethod = "close")
+    @Nullable
+    public ExternalWorkspaceGitService managedExternalWorkspaceGit(ManagedAgentProperties properties,
+            @Nullable ExternalRuntimeClient externalRuntime) {
+        if (externalRuntime != null) {
+            return new ExternalWorkspaceGitService(externalRuntime, properties, false);
+        }
+        if (!RuntimeBackendSelection.from(properties)
+                .includes(RuntimeProviderKinds.EXTERNAL_WORKSPACE)) {
+            return null;
+        }
+        var registry = new RuntimeProviderRegistry();
+        return new ExternalWorkspaceGitService(registry.external().createClient(properties), properties, true);
     }
 
     private static RuntimeProviderDependencies externalDependencies(

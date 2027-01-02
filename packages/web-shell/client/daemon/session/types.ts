@@ -36,6 +36,7 @@ import type {
   DaemonRemovePendingPromptResult,
   DaemonSessionContextStatus,
   DaemonSessionSavedWorkflowDetail,
+  DaemonWorkflowActionInput,
   DaemonSessionContextUsageStatus,
   DaemonSessionRecapResult,
   DaemonRewindResult,
@@ -87,6 +88,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { TranscriptTooLargeInfo } from './transcript-too-large.js';
 import type { DaemonConnectionRetryStatus } from './retry-status.js';
+import type { WorkflowStartError } from './workflow-start-error.js';
 
 export type DaemonConnectionStatus =
   | 'idle'
@@ -154,6 +156,7 @@ export interface DaemonConnectionState {
   followupScope?: string;
   /** Typed restore-integrity failure waiting for user intervention. */
   worktreeRestoreCode?: string;
+  retainedWorktree?: { sessionId: string; workspaceCwd: string };
   runtimeStopped?: boolean;
   runtimeStopPersistenceUnconfirmed?: boolean;
   capacityRecovery?: {
@@ -416,6 +419,8 @@ export interface DaemonPromptSettledEvent {
   promptId: string;
   outcome: DaemonPromptSettlementOutcome;
   replay?: boolean;
+  /** Terminal for a prompt that never became the session's active turn. */
+  queued?: boolean;
   /**
    * The client that submitted the prompt, from the terminal frame's
    * envelope. Lets a submitter recognise its own turn when the admission
@@ -506,6 +511,7 @@ export interface DaemonSessionNotice {
   message: string;
   debugMessage?: string;
   recoverable?: boolean;
+  workflowStartError?: WorkflowStartError;
   gitLock?: {
     stale: boolean;
     lockPath: string;
@@ -1036,12 +1042,16 @@ export interface DaemonSessionActions {
     options?: DaemonSessionTaskRuntimeOptions,
   ): Promise<DaemonSessionTaskRuntimeStatus>;
   getWorkflowTasks(
-    opts?: GetTasksActionOptions,
+    opts?: GetTasksActionOptions & {
+      forceRefresh?: boolean;
+      isCurrent?: () => boolean;
+    },
   ): Promise<DaemonSessionWorkflowTasksStatus>;
   cancelTask(
     taskId: string,
     kind: DaemonSessionCancelableTaskKind,
     source?: 'cron' | 'wakeup',
+    expectedSessionId?: string,
   ): Promise<{ cancelled: boolean }>;
   retryVideoDownload?(
     sessionId: string,
@@ -1050,12 +1060,18 @@ export interface DaemonSessionActions {
   controlWorkflowTask(
     taskId: string,
     action: 'pause' | 'resume' | 'retry' | 'rerun' | 'delete-history',
+    expectedSessionId?: string,
   ): Promise<{
     changed: boolean;
     status?: DaemonSessionWorkflowTaskStatus['status'];
     taskId?: string;
   }>;
-  runSavedWorkflow(name: string): Promise<{
+  runSavedWorkflow(
+    name: string,
+    args?: unknown,
+    budget?: DaemonWorkflowActionInput['budget'],
+    expectedSessionId?: string,
+  ): Promise<{
     started: boolean;
     status?: DaemonSessionWorkflowTaskStatus['status'];
     taskId?: string;

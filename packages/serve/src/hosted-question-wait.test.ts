@@ -227,31 +227,69 @@ describe('question wait ownership', () => {
 
   it('retries only workspace_busy during expected acquisition', async () => {
     const f = fixture();
-    f.acquire.mockRejectedValueOnce(
-      new HostedWorkspaceBrokerRejection(409, 'workspace_busy'),
-    );
-    const acquiring = acquireHostedQuestionRuntime(
-      f.broker,
-      original,
-      f.abort.signal,
-    );
-    await acquiring;
-    expect(f.acquire).toHaveBeenCalledTimes(2);
-    const unavailable = new HostedWorkspaceBrokerRejection(
-      409,
-      'workspace_unavailable',
-    );
-    f.acquire.mockRejectedValueOnce(unavailable);
+    const end = vi.fn();
+    const onWait = vi.fn(() => end);
+    const clearPersistedWait = vi.fn();
+    const busy = new HostedWorkspaceBrokerRejection(409, 'workspace_busy');
+    f.acquire.mockRejectedValueOnce(busy).mockRejectedValueOnce(busy);
     await expect(
-      acquireHostedQuestionRuntime(f.broker, original, f.abort.signal),
-    ).rejects.toBe(unavailable);
+      acquireHostedQuestionRuntime(f.broker, original, f.abort.signal, {
+        onWait,
+        clearPersistedWait,
+      }),
+    ).resolves.toBe(true);
+    expect(f.acquire).toHaveBeenCalledTimes(3);
+    expect(onWait).toHaveBeenCalledOnce();
+    expect(end).toHaveBeenCalledOnce();
+    expect(clearPersistedWait).not.toHaveBeenCalled();
   });
+
+  it('clears a previous wait on immediate reacquisition without reporting a new wait', async () => {
+    const f = fixture();
+    const onWait = vi.fn();
+    const clearPersistedWait = vi.fn();
+    await expect(
+      acquireHostedQuestionRuntime(f.broker, original, f.abort.signal, {
+        onWait,
+        clearPersistedWait,
+      }),
+    ).resolves.toBe(true);
+    expect(onWait).not.toHaveBeenCalled();
+    expect(clearPersistedWait).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    'propagates a non-busy refusal and ends any reported wait (busy first: %s)',
+    async (busy) => {
+      const f = fixture();
+      const end = vi.fn();
+      const onWait = vi.fn(() => end);
+      const unavailable = new HostedWorkspaceBrokerRejection(
+        409,
+        'workspace_unavailable',
+      );
+      if (busy)
+        f.acquire.mockRejectedValueOnce(
+          new HostedWorkspaceBrokerRejection(409, 'workspace_busy'),
+        );
+      f.acquire.mockRejectedValueOnce(unavailable);
+      await expect(
+        acquireHostedQuestionRuntime(f.broker, original, f.abort.signal, {
+          onWait,
+        }),
+      ).rejects.toBe(unavailable);
+      expect(onWait).toHaveBeenCalledTimes(busy ? 1 : 0);
+      expect(end).toHaveBeenCalledTimes(busy ? 1 : 0);
+    },
+  );
 
   it.each(['cancel', 'expire'] as const)(
     'stops definite busy acquisition on %s',
     async (terminal) => {
       vi.useFakeTimers({ toFake: ['Date'] });
       const f = fixture();
+      const end = vi.fn();
+      const onWait = vi.fn(() => end);
       const expiresAt = Date.now() + 30;
       f.acquire.mockRejectedValue(
         new HostedWorkspaceBrokerRejection(409, 'workspace_busy'),
@@ -260,7 +298,7 @@ describe('question wait ownership', () => {
         f.broker,
         original,
         f.abort.signal,
-        terminal === 'expire' ? expiresAt : undefined,
+        { expiresAt: terminal === 'expire' ? expiresAt : undefined, onWait },
       );
       await Promise.resolve();
       expect(f.acquire).toHaveBeenCalledOnce();
@@ -268,6 +306,8 @@ describe('question wait ownership', () => {
       else vi.setSystemTime(expiresAt);
       await expect(acquiring).resolves.toBe(false);
       expect(f.acquire).toHaveBeenCalledOnce();
+      expect(onWait).toHaveBeenCalledOnce();
+      expect(end).toHaveBeenCalledOnce();
     },
   );
 

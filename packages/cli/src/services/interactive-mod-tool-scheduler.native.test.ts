@@ -13,7 +13,7 @@ import {
   Kind,
   ToolConfirmationOutcome,
 } from '@qwen-code/qwen-code-core/tools/tools.js';
-import type { ModToolCall } from '@qwen-code/qwen-code-core/mods/tool-events.js';
+import type { ModToolRunner } from '@qwen-code/qwen-code-core/mods/tool-events.js';
 import {
   InteractiveModToolScheduler,
   type InteractiveToolCall,
@@ -53,7 +53,7 @@ describe('interactive Mod adapter with the real native scheduler', () => {
         execute,
       }),
     );
-    const middleware: ModToolCall = async (input, next, signal) => {
+    const middleware: ModToolRunner = async (input, next, signal) => {
       const first = await next(
         input,
         signal,
@@ -65,7 +65,7 @@ describe('interactive Mod adapter with the real native scheduler', () => {
     const controller = new AbortController();
     mocks.session.mockReturnValue({
       ready: Promise.resolve(),
-      toolCall: () => middleware,
+      toolCall: () => Object.assign(middleware, { hears: () => true }),
       captureToolSignal: () => controller.signal,
     });
     let current: InteractiveToolCall[] = [];
@@ -150,7 +150,7 @@ describe('interactive Mod adapter with the real native scheduler', () => {
           execute,
         }),
       );
-      const middleware: ModToolCall = async (input, next, signal) => {
+      const middleware: ModToolRunner = async (input, next, signal) => {
         let result = await next(
           input,
           signal,
@@ -169,7 +169,7 @@ describe('interactive Mod adapter with the real native scheduler', () => {
         mods
           ? {
               ready: Promise.resolve(),
-              toolCall: () => middleware,
+              toolCall: () => Object.assign(middleware, { hears: () => true }),
               captureToolSignal: () => generation.signal,
             }
           : undefined,
@@ -223,6 +223,77 @@ describe('interactive Mod adapter with the real native scheduler', () => {
     },
   );
 
+  it('resets native validation counts after a mixed Mod batch', async () => {
+    const config = makeFakeConfig({ interactive: true, chatRecording: false });
+    const registry = new ToolRegistry(config);
+    vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
+    for (const name of ['read_file', 'write_file']) {
+      registry.registerTool(
+        new MockTool({
+          name,
+          params: {
+            type: 'object',
+            properties: { file_path: { type: 'string' } },
+            required: ['file_path'],
+          },
+          execute: async () => ({ llmContent: 'ok', returnDisplay: 'ok' }),
+        }),
+      );
+    }
+    const middleware: ModToolRunner = (input, next, signal) =>
+      next(input, signal, async (_input, verdict) => verdict);
+    const { signal } = new AbortController();
+    mocks.session.mockReturnValue({
+      ready: Promise.resolve(),
+      toolCall: () =>
+        Object.assign(middleware, {
+          hears: (name: string) => name === 'write_file',
+        }),
+      captureToolSignal: () => signal,
+    });
+    const complete = vi.fn(
+      async (_calls: InteractiveCompletedToolCall[]) => {},
+    );
+    const scheduler = new InteractiveModToolScheduler({
+      config,
+      getPreferredEditor: () => undefined,
+      onEditorClose: () => {},
+      onAllToolCallsComplete: complete,
+    });
+    const read = {
+      name: 'read_file',
+      args: {},
+      isClientInitiated: false,
+      prompt_id: 'validation-turn',
+    };
+    const batches = [
+      [{ ...read, callId: 'invalid-1' }],
+      [{ ...read, callId: 'invalid-2' }],
+      [
+        { ...read, callId: 'valid-read', args: { file_path: 'read.txt' } },
+        {
+          ...read,
+          callId: 'valid-write',
+          name: 'write_file',
+          args: { file_path: 'write.txt' },
+        },
+      ],
+      [{ ...read, callId: 'invalid-after-success' }],
+    ];
+    for (const [index, batch] of batches.entries()) {
+      await scheduler.schedule(batch, signal);
+      await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(index + 1));
+    }
+    const [first, second, mixed, after] = complete.mock.calls.map(
+      ([calls]) => calls,
+    );
+    expect([first[0].status, second[0].status]).toEqual(['error', 'error']);
+    expect(mixed.map((call) => call.status)).toEqual(['success', 'success']);
+    const error = after[0].response.error?.message;
+    expect(error).toContain('file_path');
+    expect(error).not.toContain('RETRY LOOP DETECTED');
+  });
+
   it.each([false, true])(
     'keeps nested Code Mode approval visible (Mods=%s)',
     async (mods) => {
@@ -256,13 +327,13 @@ describe('interactive Mod adapter with the real native scheduler', () => {
           execute,
         }),
       );
-      const middleware: ModToolCall = (input, next, signal) =>
+      const middleware: ModToolRunner = (input, next, signal) =>
         next(input, signal, async (_input, verdict) => verdict);
       mocks.session.mockReturnValue(
         mods
           ? {
               ready: Promise.resolve(),
-              toolCall: () => middleware,
+              toolCall: () => Object.assign(middleware, { hears: () => true }),
               captureToolSignal: () => new AbortController().signal,
             }
           : undefined,

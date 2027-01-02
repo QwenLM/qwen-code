@@ -28,7 +28,8 @@ public class ManagedToolDetailsService {
 
     public WebShellToolDetails get(TenantContext tenant, String sessionId, String itemId) {
         SessionRecord session = authorize(tenant, sessionId);
-        WebShellToolDetails result = details.read(tenant.tenantId(), session.workspace().getWorkspaceId(),
+        String workspaceId = session.workspace() == null ? null : session.workspace().getWorkspaceId();
+        WebShellToolDetails result = details.read(tenant.tenantId(), workspaceId,
                 session.sessionId(), itemId);
         authorize(tenant, sessionId);
         return result;
@@ -38,8 +39,9 @@ public class ManagedToolDetailsService {
             List<String> itemIds) {
         List<String> uniqueIds = validateAndDeduplicate(itemIds);
         SessionRecord session = authorize(tenant, sessionId);
+        String workspaceId = session.workspace() == null ? null : session.workspace().getWorkspaceId();
         WebShellToolDetailsBatchResponse result = details.readBatch(tenant.tenantId(),
-                session.workspace().getWorkspaceId(), session.sessionId(), uniqueIds);
+                workspaceId, session.sessionId(), uniqueIds);
         authorize(tenant, sessionId);
         return result;
     }
@@ -65,7 +67,7 @@ public class ManagedToolDetailsService {
     private SessionRecord authorize(TenantContext tenant, String sessionId) {
         tenant.requireActorId();
         SessionRecord session = sessions.requireReadableSession(tenant.tenantId(), tenant.actorId(), sessionId);
-        if (session.workspace() == null || "DELETING".equals(session.status())) {
+        if ("DELETING".equals(session.status())) {
             throw new ManagedAgentException(404, "tool_details_not_found", "Tool details are unavailable.");
         }
         return session;

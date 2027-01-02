@@ -900,6 +900,7 @@ describe('qwen-autofix.yml design-record pointers', () => {
   // every section it pointed at and this suite reads it as dead prose.
   const pointerSources = [
     workflow,
+    readFileSync(join(WORKFLOW_DIR, 'qwen-autofix-issue.yml'), 'utf8'),
     readFileSync('.github/scripts/autofix-push-and-report.sh', 'utf8'),
   ].join('\n');
 

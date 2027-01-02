@@ -52,6 +52,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_RU } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_RU } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_RU } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_RU } from './components/dialogs/workspace-prs-s4-messages.js';
+import { SKILL_EDITOR_MESSAGES_RU } from './components/skills/skill-editor-messages.js';
 import { PR_PANEL_MESSAGES_RU } from './components/pr-panel/pr-panel-messages.js';
 import { WATCH_FLEET_MESSAGES_RU } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_RU } from './components/watch-fix-check-messages.js';
@@ -66,6 +67,7 @@ import { PORTABLE_SESSION_MESSAGES_RU } from './components/dialogs/portable-sess
 import { GOAL_STAGES_MESSAGES_RU } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_RU } from './components/team/team-messages.js';
 import { SWARM_PANEL_MESSAGES_RU } from './components/swarm/swarm-messages.js';
+import { ARTIFACT_LIST_MESSAGES_RU } from './components/artifacts/artifact-list-messages.js';
 import { EVENT_INBOX_MESSAGES_RU } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_RU } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_RU } from './components/workspaces/workspace-removal-messages.js';
@@ -141,12 +143,45 @@ export const RU: Messages = {
   ...WORKSPACE_PRS_S2_MESSAGES_RU,
   ...WORKSPACE_PRS_S3_MESSAGES_RU,
   ...WORKSPACE_PRS_S4_MESSAGES_RU,
+  ...SKILL_EDITOR_MESSAGES_RU,
   ...PR_PANEL_MESSAGES_RU,
   ...WATCH_FLEET_MESSAGES_RU,
   ...WATCH_FIX_CHECK_MESSAGES_RU,
   ...MANAGED_LOCAL_OPS_MESSAGES_RU,
   ...MONITOR_MESSAGES_RU,
   ...WORKTREE_LOCK_MESSAGES_RU,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'worktreeRestore.capacity':
+          'Достигнут предел сеансов или процессов. Проверьте состояние после освобождения ресурсов.',
+        'worktreeRestore.untrusted':
+          'Рабочая область не является доверенной. Проверьте исходный каталог и настройки доверия.',
+        'worktreeRestore.runtime':
+          'Рабочая область не готова. Перед повторной попыткой проверьте её состояние.',
+        'worktreeRestore.unavailable':
+          'Не удалось восстановить снимок. Обновите список сеансов и проверьте доступность снимка в исходной рабочей области.',
+        'worktreeRestore.busy':
+          'Сеанс занят. Дождитесь завершения операции и обновите список сеансов.',
+        'worktreeRestore.overloaded':
+          'Сервер перегружен. Проверьте состояние сеанса позже.',
+        'worktreeRestore.unsupported':
+          'Здесь восстановление снимков не поддерживается. Проверьте сеанс в исходной рабочей области.',
+        'worktreeRestore.workspace':
+          'Рабочая область не совпадает. Проверьте исходную рабочую область и каталог сеанса.',
+        'worktreeRestore.session':
+          'Не удалось однозначно определить активный сеанс. Обновите список и проверьте архив.',
+        'worktreeRestore.superseded':
+          'Этот сеанс рабочего дерева был заменён более новым сеансом. Обновите список сеансов и откройте замещающий сеанс.',
+        'worktreeRestore.checkout':
+          'Рабочее дерево отсутствует или недоступно. Проверьте исходный каталог и права доступа.',
+        'worktreeRestore.integrity':
+          'Не удалось проверить рабочее дерево. Перед изменениями проверьте владельца и метаданные.',
+        'worktreeRestore.unknown':
+          'Не удалось подтвердить восстановление снимка. Перед повторной попыткой проверьте соединение и обновите список сеансов.',
+        'worktreeRestore.openFailed':
+          'Снимок восстановлен, но сеанс не открылся. Обновите список и снова откройте сеанс.',
+      }),
   ...SCHEDULED_TASK_WEBHOOK_MESSAGES_RU,
   ...LIVE_COMMAND_MESSAGES.ru,
   ...TASK_OBSERVABILITY_MESSAGES_RU,
@@ -155,6 +190,7 @@ export const RU: Messages = {
   ...GOAL_STAGES_MESSAGES_RU,
   ...TEAM_PANEL_MESSAGES_RU,
   ...SWARM_PANEL_MESSAGES_RU,
+  ...ARTIFACT_LIST_MESSAGES_RU,
   ...EVENT_INBOX_MESSAGES_RU,
   ...CHANNELS_HUB_MESSAGES_RU,
   ...WORKSPACE_REMOVAL_MESSAGES_RU,
