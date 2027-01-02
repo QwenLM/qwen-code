@@ -1157,7 +1157,15 @@ async function isSymlinkEntry(
  * `git apply` expects. `core.fsmonitor` is handled for every client in
  * `loadSimpleGit`.
  */
-const NO_EXEC_DIFF_FLAGS = ['--no-ext-diff', '--no-textconv'] as const;
+const PATCH_DIFF_FLAGS = [
+  '--no-ext-diff',
+  '--no-textconv',
+  '--no-color',
+  '--submodule=short',
+  '--unified=3',
+  '--src-prefix=a/',
+  '--dst-prefix=b/',
+] as const;
 
 export type StrictWorktreeSessionMarker =
   | { state: 'missing' }
@@ -3250,13 +3258,15 @@ export class GitWorktreeService {
   ): Promise<string> {
     try {
       const { simpleGit } = await loadSimpleGit();
-      const worktreeGit = simpleGit(worktreePath);
+      const worktreeGit = simpleGit(worktreePath, {
+        config: ['core.quotePath=false'],
+      });
       const base =
         (await this.resolveBaseline(worktreeGit)) ??
         baseBranch ??
         (await this.getCurrentBranch());
       return await this.withStagedChanges(worktreeGit, () =>
-        worktreeGit.diff([...NO_EXEC_DIFF_FLAGS, '--binary', '--cached', base]),
+        worktreeGit.diff([...PATCH_DIFF_FLAGS, '--binary', '--cached', base]),
       );
     } catch (error) {
       return `Error getting diff: ${error instanceof Error ? error.message : 'Unknown error'}`;
@@ -3294,7 +3304,7 @@ export class GitWorktreeService {
       }
 
       const patch = await this.withStagedChanges(worktreeGit, () =>
-        worktreeGit.diff([...NO_EXEC_DIFF_FLAGS, '--binary', '--cached', base]),
+        worktreeGit.diff([...PATCH_DIFF_FLAGS, '--binary', '--cached', base]),
       );
 
       if (!patch.trim()) {

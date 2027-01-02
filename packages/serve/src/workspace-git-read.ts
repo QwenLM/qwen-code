@@ -352,6 +352,8 @@ function reader(
         'core.splitIndex=false',
         '-c',
         'color.ui=false',
+        '-c',
+        'diff.suppressBlankEmpty=false',
         ...args,
       ],
       {

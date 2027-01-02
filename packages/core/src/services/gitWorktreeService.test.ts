@@ -474,6 +474,11 @@ describe('GitWorktreeService', () => {
     expect(git.diff).toHaveBeenCalledWith([
       '--no-ext-diff',
       '--no-textconv',
+      '--no-color',
+      '--submodule=short',
+      '--unified=3',
+      '--src-prefix=a/',
+      '--dst-prefix=b/',
       '--binary',
       '--cached',
       'main',
@@ -497,6 +502,11 @@ describe('GitWorktreeService', () => {
     expect(git.diff).toHaveBeenCalledWith([
       '--no-ext-diff',
       '--no-textconv',
+      '--no-color',
+      '--submodule=short',
+      '--unified=3',
+      '--src-prefix=a/',
+      '--dst-prefix=b/',
       '--binary',
       '--cached',
       'baseline-sha',

@@ -310,6 +310,19 @@ describe.skipIf(process.platform === 'win32')(
       expect(ssh.dispose).toHaveBeenCalledOnce();
     });
 
+    it('returns tracked file hunks with diff.noprefix enabled', async () => {
+      init();
+      git('config', 'diff.noprefix', 'true');
+      writeFileSync(join(remote, 'tracked.txt'), 'after\n');
+      const response = await supertest(app)
+        .get(url('/git/diff/file'))
+        .query({ path: 'tracked.txt' });
+      expect(response.body).toMatchObject({
+        available: true,
+        hunks: [{ lines: ['-before', '+after'] }],
+      });
+    });
+
     it('treats hostile file names literally and clears inherited Git selectors', async () => {
       init();
       const name = "file ' ; $(touch injected).txt";

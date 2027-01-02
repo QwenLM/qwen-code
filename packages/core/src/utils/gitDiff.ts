@@ -291,6 +291,18 @@ export async function fetchGitDiff(cwd: string): Promise<GitDiffResult | null> {
   return { stats, perFileStats };
 }
 
+export const PATCH_DIFF_ARGS = [
+  '-c',
+  'diff.suppressBlankEmpty=false',
+  'diff',
+  '--no-color',
+  '--submodule=short',
+  '--no-ext-diff',
+  '--no-textconv',
+  '--src-prefix=a/',
+  '--dst-prefix=b/',
+] as const;
+
 /**
  * Fetch structured hunks for the current working tree vs HEAD. Separate
  * from `fetchGitDiff` so callers that only need stats do not pay the full
@@ -320,7 +332,7 @@ export async function fetchGitDiffHunks(
   // read-only utility. The stats variants in `fetchGitDiff` already bypass
   // both, but plain diff fires both unless told not to.
   const diffOut = await runGit(
-    ['--no-optional-locks', 'diff', '--no-ext-diff', '--no-textconv', 'HEAD'],
+    ['--no-optional-locks', ...PATCH_DIFF_ARGS, 'HEAD'],
     gitRoot,
   );
   if (diffOut == null) return new Map();
@@ -367,9 +379,7 @@ export async function fetchGitDiffHunksForFile(
   const diffArgs = [
     '--no-optional-locks',
     '--literal-pathspecs',
-    'diff',
-    '--no-ext-diff',
-    '--no-textconv',
+    ...PATCH_DIFF_ARGS,
   ];
   if (oldRelPath != null) diffArgs.push('-M');
   diffArgs.push('HEAD', '--');

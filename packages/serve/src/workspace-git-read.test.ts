@@ -248,6 +248,16 @@ it.each(['never', 'always'])(
   },
 );
 
+it('preserves blank context with diff.suppressBlankEmpty enabled', async () => {
+  write('a', 'first\n\nold\n');
+  commit();
+  write('a', 'first\n\nnew\n');
+  git('config', 'diff.suppressBlankEmpty', 'true');
+  expect(await read({ operation: 'diffFile', path: 'a' })).toMatchObject({
+    hunks: [{ lines: [' first', ' ', '-old', '+new'] }],
+  });
+});
+
 it('keeps unborn branch and returns unavailable for HEAD reads', async () => {
   write('new', 'text');
   expect(await read({ operation: 'status' })).toMatchObject({
