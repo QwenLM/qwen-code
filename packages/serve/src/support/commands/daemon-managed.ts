@@ -1028,7 +1028,11 @@ export function buildManagedLocalRestartPlan(
     const preflightDirInvalid = inspectManagedLocalDataDirectoryPreflight(
       workerGatewayDataDirectory,
     );
-    if (managedLocal.dataDirectory === undefined && preflightDirInvalid) {
+    if (
+      managedLocal.dataDirectory === undefined &&
+      preflightDirInvalid &&
+      preflightDirInvalid !== 'invalid'
+    ) {
       throw new Error(
         preflightDirInvalid === 'symlink'
           ? 'Managed data directory cannot be a symbolic link.'
@@ -1205,7 +1209,7 @@ export async function validateManagedLocalRestartDatabase(
     }
     if (!storageState) {
       const invalid = inspectManagedLocalDataDirectoryPreflight(dataDirectory);
-      if (invalid) {
+      if (invalid && invalid !== 'invalid') {
         throw new Error(
           invalid === 'symlink'
             ? 'Managed data directory cannot be a symbolic link.'

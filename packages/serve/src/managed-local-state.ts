@@ -1245,7 +1245,6 @@ async function resolveOwnedOriginToRepoint(
   worker: Pick<ManagedLocalPersonalWorker, 'readPairingIdentity'>,
   fromOrigin: string,
   ownsPairing?: (nodeId: string) => Promise<boolean>,
-  onMatched?: (matchedOrigin: string) => void,
 ): Promise<string | undefined> {
   const pairing = await worker.readPairingIdentity();
   if (!pairing) return undefined;
@@ -1261,7 +1260,6 @@ async function resolveOwnedOriginToRepoint(
     ? matchesBundledOrigin(paired, new URL(fromOrigin))
     : paired.origin === fromOrigin;
   if (!matches) return undefined;
-  onMatched?.(paired.origin);
   if (ownsPairing && !(await ownsPairing(pairing.nodeId))) return undefined;
   return paired.origin;
 }
@@ -1504,25 +1502,27 @@ export async function openManagedLocalState(
           // `origin` in one hop (never rewriting config.json to a dead
           // intermediate last.origin).
           let staleOrigin: string | undefined;
+          let alreadyAtTarget = false;
           if (last?.previousOrigin) {
             const pendingOrigin = await resolveOwnedOriginToRepoint(
               worker,
               last.previousOrigin,
               ownsPairing,
-              (matched) => {
-                currentPrevious = matched;
-              },
             );
             if (pendingOrigin) {
               currentPrevious = pendingOrigin;
-              if (pendingOrigin !== origin) staleOrigin = pendingOrigin;
+              if (pendingOrigin === origin) {
+                alreadyAtTarget = true;
+              } else {
+                staleOrigin = pendingOrigin;
+              }
             } else if (last.origin !== origin) {
               // Config did not match last.previousOrigin; prefer last.origin
               // as fallback if looking up last.origin fails in ownsPairing.
               currentPrevious = last.origin;
             }
           }
-          if (!staleOrigin) {
+          if (!alreadyAtTarget && !staleOrigin) {
             if (last === undefined) {
               staleOrigin = await readStaleBundledPairing(
                 worker,
@@ -1530,16 +1530,18 @@ export async function openManagedLocalState(
                 ownsPairing,
               );
             } else if (last.origin !== origin) {
-              staleOrigin =
-                (await resolveOwnedOriginToRepoint(
-                  worker,
-                  last.origin,
-                  ownsPairing,
-                  (matched) => {
-                    currentPrevious = matched;
-                  },
-                )) ??
-                (await readStaleBundledPairing(worker, origin, ownsPairing));
+              const matchedOrigin = await resolveOwnedOriginToRepoint(
+                worker,
+                last.origin,
+                ownsPairing,
+              );
+              if (matchedOrigin === origin) {
+                alreadyAtTarget = true;
+              } else {
+                staleOrigin =
+                  matchedOrigin ??
+                  (await readStaleBundledPairing(worker, origin, ownsPairing));
+              }
             } else if (last.previousOrigin) {
               staleOrigin = await readStaleBundledPairing(
                 worker,
@@ -1549,7 +1551,7 @@ export async function openManagedLocalState(
             }
             if (staleOrigin) currentPrevious = staleOrigin;
           }
-          if (staleOrigin) {
+          if (staleOrigin && staleOrigin !== origin) {
             const pendingState = { origin, previousOrigin: staleOrigin };
             await writeState(canonical, {
               ...state,

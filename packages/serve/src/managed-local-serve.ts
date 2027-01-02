@@ -1394,10 +1394,17 @@ export async function runManagedLocalServe(
           const detail = `worker-gateway exited unexpectedly (${sig ?? code}). See ${workerGatewayLogPath}`;
           appendLifecycleLog(workerGatewayLogPath, detail);
           writeStderrLine(`qwen serve --managed: ${detail}`);
-          if (managedSpawn) {
+          if (workerGatewayConfig.mode === 'spawn') {
             void personalWorker
-              ?.stopIfPairedTo(managedSpawn.publicUrl)
+              ?.stopIfPairedTo(workerGatewayConfig.publicUrl)
               .catch(() => {});
+            if (workerGatewayConfig.publicHost === '::') {
+              void personalWorker
+                ?.stopIfPairedTo(
+                  `http://[::1]:${workerGatewayConfig.publicPort}`,
+                )
+                .catch(() => {});
+            }
           }
         },
       },
@@ -1841,7 +1848,9 @@ export async function runManagedLocalServe(
         : undefined,
       resolveHostCliVersion,
       {
-        ...(managedSpawn ? { origin: managedSpawn.publicUrl } : {}),
+        ...(workerGatewayConfig.mode === 'spawn'
+          ? { origin: workerGatewayConfig.publicUrl }
+          : {}),
         isAlive: isBundledGatewayAlive,
         getActiveOrigin: getActiveGatewayOrigin,
         getInactiveOrigins: getInactiveGatewayOrigins,

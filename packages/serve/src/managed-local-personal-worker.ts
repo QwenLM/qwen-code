@@ -368,12 +368,6 @@ export class ManagedLocalPersonalWorker {
       return true;
     }
     const activeUrl = activeOrigin ? new URL(activeOrigin) : undefined;
-    const activeIsLiveBundled = Boolean(
-      activeUrl &&
-        this.bundledGateway?.origin &&
-        this.bundledGateway.isAlive() &&
-        activeUrl.origin === new URL(this.bundledGateway.origin).origin,
-    );
     return inactiveOrigins.some((origin) => {
       let inactiveUrl: URL;
       try {
@@ -384,10 +378,15 @@ export class ManagedLocalPersonalWorker {
       if (!matchesBundledOrigin(url, inactiveUrl)) return false;
       if (!activeUrl) return true;
       if (url.origin === activeUrl.origin) return false;
-      // Only exempt loopback host aliases when the active origin is this
-      // instance's own live bundled gateway; for external gateways, require an
-      // exact origin match so single-stack localhost cannot exempt the other stack.
-      return !(activeIsLiveBundled && matchesBundledOrigin(url, activeUrl));
+      // Exempt only when the active gateway matches the exact same normalized
+      // host and port (never allowing single-stack localhost to exempt the
+      // opposite IP stack).
+      return !(
+        url.protocol === activeUrl.protocol &&
+        normalizedBundledHost(url.hostname) ===
+          normalizedBundledHost(activeUrl.hostname) &&
+        (url.port || '80') === (activeUrl.port || '80')
+      );
     });
   }
 

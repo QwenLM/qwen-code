@@ -849,8 +849,9 @@ export async function ownsBundledGatewayPairing(
 
 export function inspectManagedLocalDataDirectoryPreflight(
   directory: string,
-): 'symlink' | 'not_directory' | undefined {
-  if (!directory || directory.includes('\0')) return undefined;
+): 'symlink' | 'not_directory' | 'invalid' | undefined {
+  if (!directory) return undefined;
+  if (directory.includes('\0')) return 'invalid';
   let cursor = path.resolve(directory);
   let leaf = true;
   for (;;) {
