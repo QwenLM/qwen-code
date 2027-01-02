@@ -9,6 +9,7 @@ import { expect, it } from 'vitest';
 import {
   collectPreviewTexts,
   previewValueIndices,
+  rememberPreviewSelectionTexts,
   rememberPreviewTexts,
 } from './composer-preview-texts';
 
@@ -107,4 +108,49 @@ it('collects known previews from restored, top, and inline tags', () => {
     ]),
   );
   expect(texts).toHaveLength(4);
+});
+
+it('keeps preview-selection serializations separate from the table registry', () => {
+  const table = new Set<string>();
+  const selections = new Set<string>();
+  rememberPreviewTexts(table, [annotation('table-text', 'table-selection')]);
+  rememberPreviewSelectionTexts(selections, [
+    annotation('selection-text', 'preview-selection'),
+    annotation('@a.txt', 'file'),
+  ]);
+  expect([...table]).toEqual(['table-text']);
+  expect([...selections]).toEqual(['selection-text']);
+
+  const texts = collectPreviewTexts(
+    table,
+    [
+      {
+        id: 'selection',
+        kind: 'preview-selection',
+        serialized: '[Web Preview Element]\n#save',
+        value: '#save',
+      },
+    ],
+    [
+      {
+        start: 0,
+        end: 4,
+        tag: {
+          id: 'inline-selection',
+          kind: 'preview-selection',
+          serialized: '[Web Preview Element]\n#inline',
+          value: '#inline',
+        },
+      },
+    ],
+    selections,
+  );
+  expect(texts).toEqual(
+    expect.arrayContaining([
+      'table-text',
+      'selection-text',
+      '[Web Preview Element]\n#save',
+      '[Web Preview Element]\n#inline',
+    ]),
+  );
 });

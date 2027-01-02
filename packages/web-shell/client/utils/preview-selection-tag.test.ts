@@ -82,6 +82,37 @@ it('leaves unannotated preview-like prose, bullet lists, and indentation intact'
   ).toBe('    indented code line\nplain');
 });
 
+it('strips a known preview block after a one-character edit without touching prose', () => {
+  const block = previewBlock({});
+  expect(
+    stripPreviewSelectionBlocks(`${block.replace('#save', '#savf')}\nwhy`, [
+      block,
+    ]),
+  ).toBe('why');
+  const prose =
+    'Bug report: the composer keeps this block as plain text.\n\n[Web Preview Element]\n- URL: http://localhost:4000/\n- Selector: `#save`\n- Element: <button> · bounds=1,2 80x32\n\nWhy is it stripped?';
+  expect(stripPreviewSelectionBlocks(prose, [block])).toBe(prose);
+});
+
+it.each([
+  [
+    'marker',
+    (block: string) =>
+      block.replace('[Web Preview Element]', '[Web Preview Elemen]'),
+  ],
+  ['url', (block: string) => block.replace('localhost:4000', 'localhost:4001')],
+  ['selector insertion', (block: string) => block.replace('#save', '#saves')],
+  [
+    'html text',
+    (block: string) => block.replace('Save</button>', 'Savo</button>'),
+  ],
+])('strips a known preview block edited in %s', (_name, edit) => {
+  const block = previewBlock({});
+  expect(stripPreviewSelectionBlocks(`${edit(block)}\nwhy`, [block])).toBe(
+    'why',
+  );
+});
+
 it('sizes the selector code delimiter to the longest backtick run', () => {
   const block = formatPickedElementForComposer(
     {

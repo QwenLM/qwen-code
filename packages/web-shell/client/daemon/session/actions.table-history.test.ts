@@ -67,6 +67,24 @@ it.each(['text', 'submittedPrompt'])(
   },
 );
 
+it.each(['text', 'submittedPrompt'])(
+  'suppresses unannotated preview selection snapshots in %s after an edit',
+  async (field) => {
+    const session = createMockSession('session-a');
+    const { actions } = createActionsHarness({ session });
+    const edited =
+      '[Web Preview Element]\n- URL: http://localhost:4000/\n- Selector: `#savf`\n- Element: <button> · bounds=1,2 80x32\n\nask';
+    const text = field === 'text' ? edited : 'ask';
+    await actions.submitPrompt(text, {
+      submittedPrompt: field === 'submittedPrompt' ? edited : 'ask',
+    });
+    expect(session.submitPrompt.mock.calls[0][0]).toMatchObject({
+      prompt: [{ type: 'text', text }],
+      suppressInputHistory: true,
+    });
+  },
+);
+
 it('recognizes an edited preview prefix from the remaining table data', async () => {
   const session = createMockSession('session-a');
   const { actions } = createActionsHarness({ session });

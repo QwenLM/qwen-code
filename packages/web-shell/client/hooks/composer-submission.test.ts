@@ -46,6 +46,22 @@ it('preserves preview-format prose when no snapshot evidence exists', () => {
   expect(withoutRestoredSnapshots(cssPlan, [], [])).toBe(cssPlan);
 });
 
+it('keeps a literal copy of a removed preview selection block in the question', () => {
+  const block =
+    '[Web Preview Element]\n- URL: http://localhost:4000/\n- Selector: `#save`\n- Element: <button> · bounds=1,2 80x32';
+  const text = `${block}\n\nWhy this?\n\n${block}`;
+  const annotation = {
+    type: 'reference',
+    start: 0,
+    end: block.length,
+    text: block,
+    reference: { id: 'preview:cta', kind: 'preview-selection' },
+  } as never;
+  expect(withoutRestoredSnapshots(text, [annotation], [block])).toBe(
+    `Why this?\n\n${block}`,
+  );
+});
+
 it('keeps the question after a restored preview', () => {
   const tag = previewTag();
   const preview = tag.serialized!;

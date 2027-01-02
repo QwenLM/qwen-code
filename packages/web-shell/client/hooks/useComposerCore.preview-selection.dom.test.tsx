@@ -270,6 +270,30 @@ it('keeps serialized preview blocks out of prompt history', async () => {
   expect(stored.join('\n')).not.toContain('[Web Preview Element]');
 });
 
+it('keeps an edited restored preview block out of prompt history', async () => {
+  const { onSubmit } = await mount();
+  const block =
+    '[Web Preview Element]\n- URL: http://localhost:4000/\n- Selector: `#save`\n- Element: <button> · bounds=1,2 80x32\n```html\n<button id="save">Save</button>\n```';
+  const text = `${block}\n\nMake it green`;
+  act(() => {
+    latest.setText(text);
+    latest.handle.restoreInputAnnotations?.([restoredPreviewBlock(block)]);
+  });
+  act(() => latest.setText(text.replace('#save', '#savf')));
+  act(() => latest.handle.saveCurrentDraftToHistory());
+  const readStored = () =>
+    JSON.parse(
+      localStorage.getItem(getPromptHistoryStorageKey(workspace)) ?? '[]',
+    ) as string[];
+  expect(readStored().join('\n')).not.toContain('[Web Preview Element]');
+  expect(readStored().join('\n')).not.toContain('<button id="save">');
+  expect(readStored().join('\n')).toContain('Make it green');
+  act(() => latest.submitText());
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  expect(readStored().join('\n')).not.toContain('[Web Preview Element]');
+  expect(readStored().join('\n')).toContain('Make it green');
+});
+
 it('blocks shell commands when a preview selection is restored as an annotation only', async () => {
   const { onSubmit, notices } = await mount({ shellModeEnabled: true });
   const text = 'selected preview element';

@@ -15,6 +15,7 @@ import {
 import {
   hasPreviewEvidence as hasPreviewEvidenceSource,
   hasPreviewSource,
+  PREVIEW_SELECTION_MARKER,
   stripPreviewSelectionBlocks,
 } from '../utils/preview-selection-tag';
 import {
@@ -872,9 +873,16 @@ export function withoutRestoredSnapshots(
 
   // Edits invalidate individual ranges and can insert newlines in a sample.
   // A literal copy of an intact reference in the question stays user text.
+  const tablePreviews = knownPreviews.filter(
+    (preview) => !preview.startsWith(PREVIEW_SELECTION_MARKER),
+  );
+  const selectionPreviews = knownPreviews.filter(
+    (preview) =>
+      preview.startsWith(PREVIEW_SELECTION_MARKER) && !removed.has(preview),
+  );
   return stripPreviewSelectionBlocks(
-    stripPreviewSpans(remaining, removed, knownPreviews),
-    knownPreviews,
+    stripPreviewSpans(remaining, removed, tablePreviews),
+    selectionPreviews,
   );
 }
 

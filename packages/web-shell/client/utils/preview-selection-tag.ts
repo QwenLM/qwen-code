@@ -119,6 +119,67 @@ export function hasPreviewSource(
   return hasPreviewEvidence(tags, annotations) || hasPreviewSelectionText(text);
 }
 
+function isOneEditAway(left: string, right: string): boolean {
+  if (left === right) return true;
+  if (Math.abs(left.length - right.length) > 1) return false;
+  let leftIndex = 0;
+  let rightIndex = 0;
+  let edits = 0;
+  while (leftIndex < left.length && rightIndex < right.length) {
+    if (left[leftIndex] === right[rightIndex]) {
+      leftIndex += 1;
+      rightIndex += 1;
+      continue;
+    }
+    edits += 1;
+    if (edits > 1) return false;
+    if (left.length > right.length) {
+      leftIndex += 1;
+    } else if (left.length < right.length) {
+      rightIndex += 1;
+    } else {
+      leftIndex += 1;
+      rightIndex += 1;
+    }
+  }
+  if (leftIndex < left.length || rightIndex < right.length) edits += 1;
+  return edits <= 1;
+}
+
+function matchPreviewSelectionBlock(
+  lines: string[],
+  index: number,
+  blocks: readonly string[][],
+): number | null {
+  for (const block of blocks) {
+    if (index + block.length > lines.length) continue;
+    let exact = 0;
+    let edited = 0;
+    let matches = true;
+    for (let offset = 0; offset < block.length; offset += 1) {
+      const line = lines[index + offset]!;
+      const expected = block[offset]!;
+      if (line === expected) {
+        exact += 1;
+        continue;
+      }
+      if (!isOneEditAway(line, expected)) {
+        matches = false;
+        break;
+      }
+      edited += 1;
+      if (edited > 1) {
+        matches = false;
+        break;
+      }
+    }
+    if (!matches) continue;
+    if (exact === block.length) return block.length;
+    if (block.length > 1 && exact === block.length - 1) return block.length;
+  }
+  return null;
+}
+
 export function stripPreviewSelectionBlocks(
   text: string,
   known: readonly string[] = [],
@@ -134,16 +195,14 @@ export function stripPreviewSelectionBlocks(
   let removedAny = false;
   let index = 0;
   while (index < lines.length) {
-    const matched = blocks.find((block) =>
-      block.every((line, offset) => lines[index + offset] === line),
-    );
-    if (!matched) {
+    const matchedLength = matchPreviewSelectionBlock(lines, index, blocks);
+    if (matchedLength === null) {
       out.push(lines[index]!);
       index += 1;
       continue;
     }
     removedAny = true;
-    index += matched.length;
+    index += matchedLength;
     while (index < lines.length && lines[index] === '') index += 1;
     if (out.length > 0 && out[out.length - 1] === '') out.pop();
   }
