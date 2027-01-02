@@ -115,6 +115,17 @@ describe('scheduled-task session lifecycle', () => {
     await removeTasksForSessions(workspace, ['sess-1']);
     expect(Object.keys(await byId()).sort()).toEqual(['b', 'c']);
   });
+  it('removes a bound task when session deletion is the first access after upgrade', async () => {
+    const dir = new Storage(workspace).getProjectTempDir();
+    await fsp.mkdir(dir, { recursive: true });
+    await fsp.writeFile(
+      path.join(dir, 'scheduled_tasks.json'),
+      JSON.stringify([task({ sessionId: 'sess-1' }), task({ id: 'keep' })]),
+    );
+    await removeTasksForSessions(workspace, ['sess-1']);
+    expect(Object.keys(await byId())).toEqual(['keep']);
+  });
+
   it('cleans webhook config and deliveries for removed session tasks without touching another session', async () => {
     await seed([
       task({ id: 'shared', sessionId: 'sess-1' }),

@@ -573,6 +573,19 @@ it('ignores empty schedules and unrelated tasks without changing their files', a
     JSON.stringify([{ ...unbound, runs: [{ at: 5, sessionId: first }] }]),
   );
   expect(canMoveIdleSession(cwd, file, first)).toBe(false);
+  const tmp = new Storage(cwd).getProjectTempDir();
+  fs.mkdirSync(tmp, { recursive: true });
+  const legacy = path.join(tmp, 'scheduled_tasks.json');
+  fs.renameSync(cron, legacy);
+  expect(canMoveIdleSession(cwd, file, first)).toBe(false);
+  expect((await move([first])).body.errors).toHaveLength(1);
+  expect(fs.existsSync(cron)).toBe(false);
+  fs.writeFileSync(cron, '[]');
+  expect(canMoveIdleSession(cwd, file, first)).toBe(true);
+  fs.writeFileSync(legacy + '.lock', '123');
+  expect(canMoveIdleSession(cwd, file, first)).toBe(false);
+  fs.unlinkSync(legacy + '.lock');
+  fs.unlinkSync(legacy);
   fs.unlinkSync(cron);
   expect((await move([first])).body.archived).toEqual([first]);
   fs.writeFileSync(

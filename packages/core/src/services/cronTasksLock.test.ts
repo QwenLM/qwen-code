@@ -1,9 +1,12 @@
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   getLockFilePath,
+  matchesCronLock,
+  ownsSchedulerLock,
   releaseLock,
   tryAcquireLock,
 } from './cronTasksLock.js';
@@ -62,6 +65,50 @@ describe('cronTasksLock', () => {
     });
   });
 
+  describe('matchesCronLock', () => {
+    it('requires an exact token match', async () => {
+      const lock = path.join(tmpDir, 'lock');
+      await fs.writeFile(lock, 'owner-a');
+      expect(matchesCronLock(lock, 'owner-a')).toBe(true);
+      expect(matchesCronLock(lock, 'owner-b')).toBe(false);
+      expect(matchesCronLock(lock, 'owner')).toBe(false);
+    });
+
+    it('rejects a symlink even when its target holds the token', async () => {
+      const lock = path.join(tmpDir, 'lock');
+      const target = path.join(tmpDir, 'target');
+      await fs.writeFile(target, 'owner');
+      await fs.symlink(target, lock);
+      expect(matchesCronLock(lock, 'owner')).toBe(false);
+      expect(await fs.readFile(target, 'utf8')).toBe('owner');
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'rejects a FIFO without blocking on a writer',
+      () => {
+        const fifo = path.join(tmpDir, 'lock');
+        execFileSync('mkfifo', [fifo]);
+        // Bound a blocking open in a child. An empty token matches the
+        // FIFO's size and EOF, so only a regular-file check can reject it.
+        const output = execFileSync(
+          process.execPath,
+          [
+            '--import',
+            'tsx',
+            '--input-type=module',
+            '--eval',
+            `import { matchesCronLock } from './cronTasksLock.ts';
+             console.log(matchesCronLock(process.argv[1], ''));`,
+            fifo,
+          ],
+          { cwd: import.meta.dirname, encoding: 'utf8', timeout: 5000 },
+        );
+        expect(output.trim()).toBe('false');
+      },
+      10_000,
+    );
+  });
+
   describe('lockId fencing', () => {
     it('does not treat a different lockId as an idempotent re-acquire', async () => {
       expect(await tryAcquireLock(tmpDir, 'session-1', 'lock-a')).toBe(true);
@@ -69,6 +116,8 @@ describe('cronTasksLock', () => {
       // shares our pid and sessionId but carries a new lockId. The old
       // holder's pid is alive (it is ours), so this must not adopt.
       expect(await tryAcquireLock(tmpDir, 'session-1', 'lock-b')).toBe(false);
+      expect(ownsSchedulerLock(tmpDir, 'session-1', 'lock-a')).toBe(true);
+      expect(ownsSchedulerLock(tmpDir, 'session-1', 'lock-b')).toBe(false);
       const content = JSON.parse(
         await fs.readFile(getLockFilePath(tmpDir), 'utf-8'),
       );
@@ -189,6 +238,16 @@ describe('cronTasksLock', () => {
   });
 
   describe('releaseLock', () => {
+    it('leaves a substituted link in place even if it points to our token', async () => {
+      await tryAcquireLock(tmpDir, 'session-1', 'lock-a');
+      const lock = getLockFilePath(tmpDir);
+      const target = path.join(tmpDir, 'original');
+      await fs.rename(lock, target);
+      await fs.symlink(target, lock);
+      await releaseLock(tmpDir, 'session-1', 'lock-a');
+      expect((await fs.lstat(lock)).isSymbolicLink()).toBe(true);
+    });
+
     it('deletes lock file when we own it', async () => {
       await tryAcquireLock(tmpDir, 'session-1');
       await releaseLock(tmpDir, 'session-1');

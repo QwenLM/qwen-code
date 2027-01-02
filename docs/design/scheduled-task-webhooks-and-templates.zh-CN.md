@@ -9,7 +9,7 @@
 1. **冷启动编写成本高**：用户新建常见工程巡检任务（如每日 PR 巡检、依赖安全审计、文档漂移检查、周报汇总）时，每次都需要从空白表单编写 Prompt 与 Cron 表达式。
 2. **缺少外部事件驱动能力**：希望让定时任务响应 CI、GitHub 或发布系统等外部 HTTP 事件时，用户要么只能靠定时轮询，要么被迫把守护进程的全局操作员 Bearer Token 暴露给第三方系统。
 
-本设计在严守 `qwen serve` + `@qwen-code/sdk` + `@qwen-code/web-shell` 边界的前提下同时补齐这两项能力，不修改 `packages/core` 与 `packages/managed-agent-server` OpenAPI 合同。
+模板与 Webhook 由 `qwen serve`、`@qwen-code/sdk` 和 `@qwen-code/web-shell` 共同实现，定时任务的数据结构与 Managed OpenAPI 合同保持不变。
 
 ## 2. 范围与非目标
 
@@ -26,7 +26,7 @@
 
 ### 非目标
 
-- 不修改 `packages/core`（`cron-tasks.json` 结构零变更，Webhook 密钥不进入 core 的 `cron_list` 等模型工具）。
+- `scheduled_tasks.json` 结构不变，Webhook 密钥不进入 core 的 `cron_list` 等模型工具。`packages/core` 中的存储路径迁移见[定时任务持久化存储](./durable-cron-storage.zh-CN.md)。
 - 不修改 `packages/managed-agent-server` 或 Managed OpenAPI 合同（在 `capability-parity.ts` 中显式声明为 `NO_MANAGED_EQUIVALENT`）。
 - 不实现出站 Webhook 推送或第三方平台 OAuth 应用托管。
 
@@ -55,14 +55,14 @@
 
 ### 5.1 工作区隔离的私有持久化文件
 
-Webhook 配置与投递日志存放在与项目 `cron-tasks.json` 同目录（`path.dirname(getCronFilePath(workspaceCwd))`），所有读写均在 `Storage.runWithResolvedRuntimeBaseDir(target.runtimeBaseDir, ...)` 上下文内执行：
+Webhook 配置与投递日志仍保存在 `<runtime>/tmp/<project-hash>/`，任务列表迁至 `<runtime>/cron/<project-hash>/` 后仍可访问原有数据。在 `Storage.runWithResolvedRuntimeBaseDir(target.runtimeBaseDir, ...)` 上下文中，`new Storage(workspaceCwd).getProjectTempDir()` 返回项目临时目录。保活服务监听这两个目录，共用一个防抖定时器。
 
 - `scheduled-task-webhooks.json`（`0o600` 权限、随机临时文件原子 `rename`、进程内队列加跨进程 `<file>.lock` 锁覆盖整个读改写过程）
 - `scheduled-task-webhook-deliveries.json`（`0o600` 权限、原子写，每个 `(taskId, sessionId, webhookId)` 实例键最多保留 50 条最新记录，按 `receivedAt` 倒序排列）
 
 所有存储写入与清理复用同一跨进程锁路径与加锁顺序，多 daemon 指向同一工作区也不会互相覆盖记录。锁文件携带持有者 token 并检查存活 PID，不会仅按锁龄接管存活写入者；提交前验证所有权，释放时仅删除自己的 token。管理变更在提交前后都会检查工作区 generation 守卫，失效或后续提交失败时恢复先前文件状态并返回 `503 workspace_runtime_unavailable`；删除先提交 Webhook 配置再清理投递历史，配置写入失败不会丢失原历史，而投递存储不可读时直接删除仍按要求返回错误且保留配置。
 
-将密钥与 `cron-tasks.json` 物理分离可彻底杜绝模型工具读取到 Webhook 凭据。投递历史与最近一次投递摘要按 Webhook 实例 id 隔离，删除后重建的新实例不会继承旧实例的残留记录。通过 `DELETE .../scheduled-tasks/:id` 删除定时任务、删除绑定会话或消费单次任务时，即投递存储不可读也会级联移除对应的 Webhook 配置；残留投递行仍按原 `(taskId, sessionId, webhookId)` 键保留，并由对账流程（Serve 列表/管理读取以及定时任务 keepalive/文件监听触发）在任何持久任务删除后（包括 `cron_delete`）清理孤儿配置与投递行，且不影响后来重建的实例或其他任务。对账与投递清理在任务文件或 Webhook 配置文件缺失时会跳过，而不是当作空集合处理，因此临时移走的文件仍可恢复；确实存在且为空的任务列表仍会正常清理孤儿数据。配置成功提交后会写入 `scheduled-task-webhooks.json.initialized` 标记（首次标记写入失败会回滚本次配置/投递文件写入并返回 `webhook_store_unreadable`，已存在的标记不会重复覆写）；初始化后的存储若配置缺失，读取与 upsert 均以 `webhook_store_unreadable` 失败关闭，直接 DELETE 返回可重试错误，只有未初始化的确认缺失才返回 `{ deleted: false }`。配置读取与 upsert 会重新打开已有文件以从一次读取瞬时 `ENOENT` 中恢复；若文件实际存在但两次读取仍报 `ENOENT`，即使没有初始化标记也会失败关闭，避免无标记旧存储被空快照覆盖。密钥轮换使用相同的失败关闭判定，并在读取返回空但磁盘配置文件仍存在时同样以 `webhook_store_unreadable` 失败关闭。直接 `DELETE .../webhook`（`throwOnIndeterminateMissing`）在返回 `{ deleted: false }` 前也执行同样的文件存在性或初始化标记检查，避免无标记但存在的配置在读取故障窗口被误报为未配置。投递追加、投递列表读取与直接 `DELETE .../webhook` 清理都会重试瞬时缺失的投递文件，文件仍存在或历史已初始化时以 `webhook_store_unreadable` 失败关闭；追加路径否则跳过并报告错误，避免用空快照覆盖，而任务列表的最近投递摘要会退化为无最近投递。存储中的每条投递记录都会校验必需字段、状态枚举、时间戳、可选文本字段与字符串 header 映射；结构损坏时以 `webhook_store_corrupt` 失败关闭并保留原文件字节。`PUT .../webhook`、`DELETE .../webhook` 与 `PATCH .../scheduled-tasks/:id` 转单次任务共享跨进程的按工作区/任务状态转换互斥锁，锁文件存放在目标 runtime 解析后的临时根目录下的 `webhook-task-locks/` 子目录（在 `runWithScheduledTaskTarget` 上下文内取 `path.dirname(getCronFilePath(workspaceCwd))` 的父目录，而非 ambient runtime 或 `os.tmpdir()`），清理路径也在同一 runtime 上下文内获取该锁。因此即使多 daemon 的默认 runtime 目录或 `TMPDIR` 不同（如 systemd `PrivateTmp`），只要共享目标 runtime 目录就仍然互斥；同时锁目录位于按项目哈希划分的 cron 目录之外，删除不存在任务时不会顺带创建工作区任务存储目录。并发请求不会产生「单次任务仍带启用 Webhook」的组合（分别返回 `409 task_has_webhook` 或 `409 webhook_requires_recurring`）。锁获取超时及锁文件读写 I/O 错误在 Webhook 管理路由以及任务 `PATCH`/`DELETE` 路由上均返回带 `webhook_store_unreadable` 错误码的结构化错误。Webhook 管理写请求共享 24 秒请求级截止时间（短于客户端 30 秒动作超时），对账清理使用 750ms 有界锁等待；过期请求会在获取锁或提交前所有权复核时被拒绝，不会修改配置或密钥，避免客户端超时后服务端仍延迟完成轮换/提交。直接 `DELETE .../webhook` 在无法读取投递存储以完成清理时返回 `webhook_store_unreadable`/`webhook_store_corrupt`（`500`）且保留配置，调用方修复存储后可重试。
+将密钥与 `scheduled_tasks.json` 物理分离可彻底杜绝模型工具读取到 Webhook 凭据。投递历史与最近一次投递摘要按 Webhook 实例 id 隔离，删除后重建的新实例不会继承旧实例的残留记录。通过 `DELETE .../scheduled-tasks/:id` 删除定时任务、删除绑定会话或消费单次任务时，即投递存储不可读也会级联移除对应的 Webhook 配置；残留投递行仍按原 `(taskId, sessionId, webhookId)` 键保留，并由对账流程（Serve 列表/管理读取以及定时任务 keepalive/文件监听触发）在任何持久任务删除后（包括 `cron_delete`）清理孤儿配置与投递行，且不影响后来重建的实例或其他任务。对账与投递清理在任务文件或 Webhook 配置文件缺失时会跳过，而不是当作空集合处理，因此临时移走的文件仍可恢复；确实存在且为空的任务列表仍会正常清理孤儿数据。配置成功提交后会写入 `scheduled-task-webhooks.json.initialized` 标记（首次标记写入失败会回滚本次配置/投递文件写入并返回 `webhook_store_unreadable`，已存在的标记不会重复覆写）；初始化后的存储若配置缺失，读取与 upsert 均以 `webhook_store_unreadable` 失败关闭，直接 DELETE 返回可重试错误，只有未初始化的确认缺失才返回 `{ deleted: false }`。配置读取与 upsert 会重新打开已有文件以从一次读取瞬时 `ENOENT` 中恢复；若文件实际存在但两次读取仍报 `ENOENT`，即使没有初始化标记也会失败关闭，避免无标记旧存储被空快照覆盖。密钥轮换使用相同的失败关闭判定，并在读取返回空但磁盘配置文件仍存在时同样以 `webhook_store_unreadable` 失败关闭。直接 `DELETE .../webhook`（`throwOnIndeterminateMissing`）在返回 `{ deleted: false }` 前也执行同样的文件存在性或初始化标记检查，避免无标记但存在的配置在读取故障窗口被误报为未配置。投递追加、投递列表读取与直接 `DELETE .../webhook` 清理都会重试瞬时缺失的投递文件，文件仍存在或历史已初始化时以 `webhook_store_unreadable` 失败关闭；追加路径否则跳过并报告错误，避免用空快照覆盖，而任务列表的最近投递摘要会退化为无最近投递。存储中的每条投递记录都会校验必需字段、状态枚举、时间戳、可选文本字段与字符串 header 映射；结构损坏时以 `webhook_store_corrupt` 失败关闭并保留原文件字节。`PUT .../webhook`、`DELETE .../webhook` 与 `PATCH .../scheduled-tasks/:id` 转单次任务共享跨进程的按工作区/任务状态转换互斥锁，锁文件存放在目标 runtime 解析后的临时根目录下的 `webhook-task-locks/` 子目录（在 `runWithScheduledTaskTarget` 上下文内调用 `Storage.getGlobalTempDir()` 获取），清理路径也在同一 runtime 上下文内获取该锁。因此即使多 daemon 的默认 runtime 目录或 `TMPDIR` 不同（如 systemd `PrivateTmp`），只要共享目标 runtime 目录就仍然互斥；同时锁目录位于按项目哈希划分的 cron 目录之外，删除不存在任务时不会顺带创建工作区任务存储目录。并发请求不会产生「单次任务仍带启用 Webhook」的组合（分别返回 `409 task_has_webhook` 或 `409 webhook_requires_recurring`）。锁获取超时及锁文件读写 I/O 错误在 Webhook 管理路由以及任务 `PATCH`/`DELETE` 路由上均返回带 `webhook_store_unreadable` 错误码的结构化错误。Webhook 管理写请求共享 24 秒请求级截止时间（短于客户端 30 秒动作超时），对账清理使用 750ms 有界锁等待；过期请求会在获取锁或提交前所有权复核时被拒绝，不会修改配置或密钥，避免客户端超时后服务端仍延迟完成轮换/提交。直接 `DELETE .../webhook` 在无法读取投递存储以完成清理时返回 `webhook_store_unreadable`/`webhook_store_corrupt`（`500`）且保留配置，调用方修复存储后可重试。
 
 读取操作使用配置锁，避免读到仍可能回滚的中间状态。写入的 24 秒时限从清理前开始计算，清理过程中的嵌套锁共享 750 毫秒预算。写入方在重命名临时文件前检查锁归属和截止时间。追加投递记录时，通过同一份校验过的快照区分首次创建和更新。已有的旧版文件先写初始化标记再替换，避免磁盘满时丢失原数据。首次创建时，标记写入失败只会移除刚创建的文件。Webhook 管理操作在同一把锁内为每个待替换的已有文件保留临时副本。操作失败后通过重命名恢复原文件，即使磁盘已满也无需重新写入 JSON。
 

@@ -34,7 +34,7 @@ import type { DurableCronTask } from '@qwen-code/qwen-code-core';
 import {
   readCronTasks,
   updateCronTasks,
-  getCronFilePath,
+  getCronFilePaths,
   taskHasLegacyCondition,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
@@ -482,68 +482,55 @@ export function startScheduledTaskKeepalive(
     }
   };
 
-  // In-flight guard: a pass can outlast the interval (each revive awaits up to
-  // the revive timeout), so skip a tick while the previous is still running —
-  // overlapping passes would issue duplicate concurrent resumeSession spawns for
-  // the same dead sessions.
+  // Both directories share the heartbeat's in-flight guard and debounce.
+  let stopped = false;
   let running = false;
-  const timer: ReturnType<typeof setInterval> = setInterval(() => {
-    if (running) return;
+  const refresh = () => {
+    if (stopped || running) return;
     running = true;
     void tick().finally(() => {
       running = false;
     });
-  }, intervalMs);
-  // The heartbeat alone must never hold the daemon process open.
+  };
+  const timer = setInterval(refresh, intervalMs);
   timer.unref?.();
 
-  // Watch the tasks file so a newly created cron_create task is bound to a
-  // dedicated session immediately, not after the next interval. Same
-  // directory-watch + debounce pattern the scheduler uses.
-  let bindDebounce: ReturnType<typeof setTimeout> | undefined;
-  const cronFilePath =
+  const { filePath, tempDir } =
     opts.runtimeBaseDir === undefined
-      ? getCronFilePath(boundWorkspace)
+      ? getCronFilePaths(boundWorkspace)
       : Storage.runWithResolvedRuntimeBaseDir(opts.runtimeBaseDir, () =>
-          getCronFilePath(boundWorkspace),
+          getCronFilePaths(boundWorkspace),
         );
-  const cronDir = path.dirname(cronFilePath);
-  const cronFileName = path.basename(cronFilePath);
-  let fileWatcher: ReturnType<typeof fsSync.watch> | undefined;
-  try {
-    fsSync.mkdirSync(cronDir, { recursive: true });
-    fileWatcher = fsSync.watch(
-      cronDir,
-      { persistent: false },
-      (_event, filename) => {
-        // On Linux fs.watch delivers null as filename — treat it as a match
-        // (could be our file); non-matching filenames are skipped.
-        if (
-          filename !== null &&
-          filename !== cronFileName &&
-          filename !== SCHEDULED_TASK_WEBHOOKS_FILE_NAME &&
-          filename !== SCHEDULED_TASK_WEBHOOK_DELIVERIES_FILE_NAME
-        )
-          return;
-        if (bindDebounce) clearTimeout(bindDebounce);
-        bindDebounce = setTimeout(() => {
-          if (running) return;
-          running = true;
-          void tick().finally(() => {
-            running = false;
-          });
-        }, 500);
-        bindDebounce.unref?.();
-      },
-    );
-    fileWatcher.on('error', () => {
-      // Watch errors are non-fatal — the interval timer still ticks.
-    });
-  } catch {
-    // Directory doesn't exist or can't be watched — interval timer still runs.
+  let bindDebounce: ReturnType<typeof setTimeout> | undefined;
+  const watchers: fsSync.FSWatcher[] = [];
+  function watch(dir: string, names: string[]) {
+    try {
+      fsSync.mkdirSync(dir, { recursive: true });
+      const watcher = fsSync.watch(
+        dir,
+        { persistent: false },
+        (_event, filename) => {
+          // Some platforms omit the filename. Refresh conservatively then.
+          if (stopped || (filename !== null && !names.includes(filename)))
+            return;
+          if (bindDebounce) clearTimeout(bindDebounce);
+          bindDebounce = setTimeout(refresh, 500);
+          bindDebounce.unref?.();
+        },
+      );
+      watcher.on('error', () => {
+        // The interval still runs if a watcher fails.
+      });
+      watchers.push(watcher);
+    } catch {
+      // Keep the other directory's watcher and the periodic heartbeat.
+    }
   }
-
-  let stopped = false;
+  watch(path.dirname(filePath), [path.basename(filePath)]);
+  watch(tempDir, [
+    SCHEDULED_TASK_WEBHOOKS_FILE_NAME,
+    SCHEDULED_TASK_WEBHOOK_DELIVERIES_FILE_NAME,
+  ]);
   return {
     get activeWork() {
       return activeTicks > 0 || reviving.size > 0 || binding.size > 0;
@@ -553,7 +540,7 @@ export function startScheduledTaskKeepalive(
       stopped = true;
       clearInterval(timer);
       if (bindDebounce) clearTimeout(bindDebounce);
-      fileWatcher?.close();
+      for (const watcher of watchers) watcher.close();
     },
     tick,
   };

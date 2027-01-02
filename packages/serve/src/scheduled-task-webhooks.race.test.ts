@@ -17,6 +17,7 @@ import type { DurableCronTask } from '@qwen-code/qwen-code-core';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   getCronFilePath,
+  readCronTasks,
   updateCronTasks,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import {
@@ -92,14 +93,10 @@ function task(id: string, sessionId = `sess-${id}`): DurableCronTask {
     lastFiredAt: null,
   };
 }
-const lockDirOf = (ws: string) =>
-  path.join(
-    path.dirname(path.dirname(getCronFilePath(ws))),
-    'webhook-task-locks',
-  );
 describe('scheduled task webhook cleanup races', () => {
   let scratch: string;
   let workspace: string;
+  let lockDir: string;
   let configPath: string;
   let deliveriesPath: string;
   beforeEach(async () => {
@@ -107,6 +104,7 @@ describe('scheduled task webhook cleanup races', () => {
     workspace = path.join(scratch, 'workspace');
     await fsp.mkdir(workspace, { recursive: true });
     Storage.setRuntimeBaseDir(scratch);
+    lockDir = path.join(scratch, 'tmp', 'webhook-task-locks');
     configPath = getScheduledTaskWebhooksFilePath(workspace);
     deliveriesPath = getScheduledTaskWebhookDeliveriesFilePath(workspace);
   });
@@ -172,6 +170,22 @@ describe('scheduled task webhook cleanup races', () => {
       p === file && ++reads === attempt ? faultError('ENOENT') : null;
     return () => expect(reads).toBeGreaterThanOrEqual(attempt);
   }
+
+  it('keeps existing webhook settings and deliveries when the schedule migrates', async () => {
+    await seedOwner('a');
+    const tmp = new Storage(workspace).getProjectTempDir();
+    expect(path.dirname(configPath)).toBe(tmp);
+    expect(path.dirname(deliveriesPath)).toBe(tmp);
+    const before = snapshot();
+    await fsp.writeFile(
+      path.join(tmp, 'scheduled_tasks.json'),
+      JSON.stringify([task('a')]),
+    );
+    expect(await readCronTasks(workspace)).toHaveLength(1);
+    await reconcileScheduledTaskWebhooks(workspace);
+    expect(await taskIds()).toEqual(['a']);
+    expect(snapshot()).toEqual(before);
+  });
 
   it('preserves delivery history when the config read itself hits ENOENT during pruning', async () => {
     await updateCronTasks(workspace, () => [task('a'), task('b')]);
@@ -448,7 +462,7 @@ describe('scheduled task webhook cleanup races', () => {
       .mockImplementation(() => (now += 25000));
     await expectUnreadable(upsertRecord('t'), /Timed out waiting for/);
     clock.mockRestore();
-    await fsp.writeFile(lockDirOf(workspace), 'block');
+    await fsp.writeFile(lockDir, 'block');
     await expectUnreadable(
       withScheduledTaskWebhookTaskLock(workspace, 'm', async () => {}),
     );
@@ -480,7 +494,6 @@ describe('scheduled task webhook cleanup races', () => {
   });
   it('holds a cross-process task transition lock file while the callback runs', async () => {
     const key = `${path.resolve(workspace)}\0task-1`;
-    const lockDir = lockDirOf(workspace);
     const lockPath = path.join(
       lockDir,
       `${createHash('sha256').update(key).digest('hex').slice(0, 32)}.lock`,

@@ -1,7 +1,7 @@
 /**
  * Cron scheduler with optional durable (file-backed) task support.
  * In-memory jobs live and die with the process. Durable jobs persist
- * under the user runtime dir (~/.qwen/tmp/<project-hash>/) and survive
+ * under the user runtime dir (~/.qwen/cron/<project-hash>/) and survive
  * restarts.
  */
 
@@ -47,7 +47,11 @@ import {
   type CronGateRunner,
 } from './cron-gate.js';
 import { getErrorMessage } from '../utils/errors.js';
-import { tryAcquireLock, releaseLock } from './cronTasksLock.js';
+import {
+  ownsSchedulerLock,
+  tryAcquireLock,
+  releaseLock,
+} from './cronTasksLock.js';
 
 const debugLogger = createDebugLogger('CRON_SCHEDULER');
 
@@ -905,8 +909,7 @@ export class CronScheduler {
         this.lockId,
       );
       if (generation !== this.durableGeneration) {
-        // stop() ran during the acquire — it saw isOwner=false and couldn't
-        // release this lock, so hand it back here.
+        // stop() may have checked for our token before the acquire finished.
         this.releaseLateAcquisition(acquired, projectRoot, sessionId);
         return;
       }
@@ -931,42 +934,7 @@ export class CronScheduler {
         return;
       }
 
-      if (!this.isOwner) {
-        // Probe periodically to take over if the owner dies.
-        // unref() so this timer doesn't prevent process exit in headless mode.
-        this.lockProbeTimer = setInterval(() => {
-          void tryAcquireLock(projectRoot, sessionId, this.lockId)
-            .then((acquired) => {
-              if (generation !== this.durableGeneration) {
-                // stop() ran while this probe was in flight.
-                this.releaseLateAcquisition(acquired, projectRoot, sessionId);
-                return;
-              }
-              if (acquired && !this.isOwner) {
-                this.isOwner = true;
-                if (this.lockProbeTimer) {
-                  clearInterval(this.lockProbeTimer);
-                  this.lockProbeTimer = null;
-                }
-                // Already loaded and watching — reload once with missed-task
-                // handling for one-shots that went stale while no owner ran.
-                // Separate promise from the outer .catch chain, so guard its
-                // own rejection — an unhandled one crashes Node >=22.
-                void this.loadFileTasks(true).catch((err) => {
-                  debugLogger.warn(`Cron takeover reload failed: ${err}`);
-                });
-              }
-            })
-            .catch((err) => {
-              // tryAcquireLock rethrows non-EEXIST errors (EACCES/EIO on
-              // the lock path); without this handler a transient blip
-              // becomes an unhandled rejection and crashes the process.
-              // The next probe interval retries.
-              debugLogger.warn(`Cron lock probe failed: ${err}`);
-            });
-        }, LOCK_PROBE_INTERVAL_MS);
-        this.lockProbeTimer.unref();
-      }
+      if (!this.isOwner) this.startLockProbe(projectRoot, sessionId);
     } catch (error) {
       // Failed setup must not leave durable mode half-on: the guard at
       // the top would turn every later enableDurable() into a no-op for
@@ -986,6 +954,45 @@ export class CronScheduler {
       }
       throw error;
     }
+  }
+
+  private startLockProbe(projectRoot: string, sessionId: string): void {
+    if (this.lockProbeTimer) return;
+    const generation = this.durableGeneration;
+    // Probe periodically to take over if the owner dies.
+    // unref() so this timer doesn't prevent process exit in headless mode.
+    this.lockProbeTimer = setInterval(() => {
+      void tryAcquireLock(projectRoot, sessionId, this.lockId)
+        .then((acquired) => {
+          if (generation !== this.durableGeneration) {
+            // stop() ran while this probe was in flight.
+            this.releaseLateAcquisition(acquired, projectRoot, sessionId);
+            return;
+          }
+          if (acquired && !this.isOwner) {
+            this.isOwner = true;
+            if (this.lockProbeTimer) {
+              clearInterval(this.lockProbeTimer);
+              this.lockProbeTimer = null;
+            }
+            // Already loaded and watching — reload once with missed-task
+            // handling for one-shots that went stale while no owner ran.
+            // Separate promise from the outer .catch chain, so guard its
+            // own rejection — an unhandled one crashes Node >=22.
+            void this.loadFileTasks(true).catch((err) => {
+              debugLogger.warn(`Cron takeover reload failed: ${err}`);
+            });
+          }
+        })
+        .catch((err) => {
+          // tryAcquireLock rethrows non-EEXIST errors (EACCES/EIO on
+          // the lock path); without this handler a transient blip
+          // becomes an unhandled rejection and crashes the process.
+          // The next probe interval retries.
+          debugLogger.warn(`Cron lock probe failed: ${err}`);
+        });
+    }, LOCK_PROBE_INTERVAL_MS);
+    this.lockProbeTimer.unref();
   }
 
   /**
@@ -1355,9 +1362,10 @@ export class CronScheduler {
         const skipped: DurableCronTask[] = [];
         const runnable = pending.tasks.filter((t) => {
           const job = durableTaskToJob(t, this.recurringMaxAgeMs);
-          // `job.durable &&` mirrors catch-up/final/tick — durableTaskToJob always
-          // sets durable, so it's a no-op today, but keeps the four skip sites
-          // identical so a future non-durable carrier can't be silently dropped.
+          if (!this.#canDispatch(job)) {
+            skipped.push(t);
+            return false;
+          }
           if (job.durable && this.skipDurableFire?.(job)) {
             debugLogger.debug(
               `Skipping durable job ${t.id} (missed): consumer cannot run it`,
@@ -1398,7 +1406,7 @@ export class CronScheduler {
         for (const id of pending.ids) {
           const job = this.jobs.get(id);
           if (!job) continue; // deleted while buffered
-          if (job.durable && !this.#shouldFireDurable(job)) continue;
+          if (!this.#canDispatch(job)) continue;
           // Same skip as the tick loop (job.durable && …): a durable job this
           // consumer can't run is not fired and not stamped (left out of
           // persistCatchUpStamps), so its overdue schedule survives for the
@@ -1418,7 +1426,7 @@ export class CronScheduler {
       case 'final': {
         const fired: Array<Pick<DurableCronTask, 'id' | 'sessionId'>> = [];
         for (const job of pending.jobs) {
-          if (job.durable && !this.#shouldFireDurable(job)) {
+          if (!this.#canDispatch(job)) {
             this.pendingRemoval.delete(runtimeJobKey(job));
             continue;
           }
@@ -2176,10 +2184,10 @@ export class CronScheduler {
     if (this.durableEnabled) {
       // Invalidate in-flight durable continuations (see durableGeneration).
       this.durableGeneration++;
-      if (this.isOwner && this.projectRoot && this.sessionId) {
-        // Release only after in-flight fire persists land (see
-        // pendingPersist); sessionId may be reassigned by a re-enable
-        // before the chain runs, so capture it now.
+      if (this.projectRoot && this.sessionId !== null) {
+        // A transient ownership check can clear isOwner while our token
+        // remains on disk. Check the captured session's token for release
+        // once all pending writes have landed.
         const projectRoot = this.projectRoot;
         const sessionId = this.sessionId;
         this.pendingRelease = this.pendingPersist.then(() =>
@@ -2265,6 +2273,24 @@ export class CronScheduler {
       return job.boundSessionId === this.sessionId;
     }
     return this.isOwner;
+  }
+
+  // Check only at dispatch, before stamping the slot. A tmp cleanup can
+  // let another session acquire the lock while this scheduler is still live.
+  #canDispatch(job: CronJob): boolean {
+    if (!job.durable) return true;
+    if (!this.#shouldFireDurable(job)) return false;
+    if (job.boundSessionId !== undefined) return true;
+    if (!this.projectRoot || this.sessionId === null) return false;
+    if (ownsSchedulerLock(this.projectRoot, this.sessionId, this.lockId))
+      return true;
+    this.isOwner = false;
+    this.startLockProbe(this.projectRoot, this.sessionId);
+    // eslint-disable-next-line no-console -- report the transition once, before subsequent ticks skip unbound tasks
+    console.warn(
+      'CronScheduler could not verify the scheduler lock. This session will pause unbound tasks and retry ownership.',
+    );
+    return false;
   }
 
   /**
@@ -2533,6 +2559,7 @@ export class CronScheduler {
     ) {
       return 'none';
     }
+    if (!this.#canDispatch(job)) return 'none';
     // A covered patrol can match the preceding jittered slot at the 15-minute cap.
     job.lastFiredAt =
       job.coveredUntil !== undefined && currentMs < job.coveredUntil

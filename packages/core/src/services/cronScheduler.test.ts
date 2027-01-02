@@ -869,6 +869,8 @@ describe('CronScheduler', () => {
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, content);
   };
+  const legacyFile = () =>
+    path.join(new Storage(tmpDir).getProjectTempDir(), 'scheduled_tasks.json');
   const lockedBy = async (): Promise<string> =>
     JSON.parse(await fs.readFile(getLockFilePath(tmpDir), 'utf-8')).sessionId;
   // stop() releases the lock fire-and-forget; wait for the unlink.
@@ -2865,6 +2867,34 @@ describe('CronScheduler', () => {
       expect(fired).toHaveLength(0);
     });
 
+    it('yields to the new owner after tmp cleanup and can take over again', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(at(10, 30));
+      await load([diskTask('shared')]);
+      const other = new CronScheduler(tmpDir);
+      try {
+        await fs.rm(path.join(tmpDir, 'tmp'), { recursive: true });
+        await other.enableDurable('session-2');
+        expect(await lockedBy()).toBe('session-2');
+        const first = startAndTick(at(10, 31, 59));
+        expect(first).toHaveLength(0);
+        expect(scheduler.list()[0]!.lastFiredAt).toBeUndefined();
+        expect((await readCronTasks(tmpDir))[0]!.lastFiredAt).toBeNull();
+        const second = collectFires(other);
+        other.tick(at(10, 31, 59));
+        expect(second.map((job) => job.id)).toEqual(['shared']);
+        await settle(other);
+        await vi.advanceTimersByTimeAsync(5050);
+        await vi.waitFor(async () => {
+          expect(await lockedBy()).toBe('session-1');
+          scheduler.tick(at(10, 32, 59));
+          expect(first.map((job) => job.id)).toEqual(['shared']);
+        });
+      } finally {
+        await settle(other);
+      }
+    });
+
     it('takes over via the lock probe after the owner releases the lock', async () => {
       // The 5s probe is the sole failover: fake timers fire it, but its real
       // fs I/O needs real timers, so waitFor the lock.
@@ -3127,7 +3157,7 @@ describe('CronScheduler', () => {
       await scheduler.enableDurable('session-1');
 
       // Hold the update lock so createDurable's write parks in lock-retry.
-      const updateLock = `${getCronFilePath(tmpDir)}.lock`;
+      const updateLock = `${legacyFile()}.lock`;
       await writeRaw(updateLock, '99999');
 
       const creating = scheduler.createDurable('* * * * *', 'in flight', true);

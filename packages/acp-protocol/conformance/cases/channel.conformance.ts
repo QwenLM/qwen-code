@@ -80,7 +80,7 @@ conformance.childToDaemonRequest(
       lastFiredAt: minutesAgo(80),
     });
     const hash = createHash('sha256').update(project).digest('hex');
-    const tasksDir = path.join(runtimeDir, 'tmp', hash);
+    const tasksDir = path.join(runtimeDir, 'cron', hash);
     await mkdir(tasksDir, { recursive: true });
     await writeFile(
       path.join(tasksDir, 'scheduled_tasks.json'),

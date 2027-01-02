@@ -3,7 +3,7 @@
  * session fires file-backed tasks when multiple sessions share a project.
  *
  * Lock file: `~/.qwen/tmp/<project-hash>/scheduled_tasks.lock` (per-machine
- * runtime state — kept out of the working tree, next to the tasks file).
+ * runtime state, separate from the durable schedule).
  * Content: `{ "pid": <number>, "sessionId": "<string>", "lockId": "<string>" }`
  *
  * `lockId` distinguishes lock holders that share a pid and sessionId —
@@ -21,6 +21,14 @@
  * Release: delete the file (best-effort on exit).
  */
 
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+} from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
@@ -40,13 +48,53 @@ interface LockContent {
 }
 
 export function getLockFilePath(projectRoot: string): string {
-  // Co-located with the tasks file under the user runtime dir, keyed by a
-  // hash of the project root — the lock is per-machine state and must not
-  // live in (or be committed from) the working tree.
   return path.join(
     Storage.getGlobalTempDir(),
     getProjectHash(projectRoot),
     LOCK_FILENAME,
+  );
+}
+
+// Both cron locks have a unique token. Compare its bytes even on filesystems
+// without stable inode numbers. A substituted link or FIFO must not block a tick.
+export function matchesCronLock(lockPath: string, token: string): boolean {
+  try {
+    if (constants.O_NOFOLLOW === undefined && !lstatSync(lockPath).isFile()) {
+      return false;
+    }
+    const fd = openSync(
+      lockPath,
+      constants.O_RDONLY |
+        (constants.O_NOFOLLOW ?? 0) |
+        (constants.O_NONBLOCK ?? 0),
+    );
+    try {
+      const stat = fstatSync(fd);
+      return (
+        stat.isFile() &&
+        stat.size === Buffer.byteLength(token) &&
+        readFileSync(fd, 'utf8') === token
+      );
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+function schedulerToken(sessionId: string, lockId?: string): string {
+  return JSON.stringify({ pid: process.pid, sessionId, lockId });
+}
+
+export function ownsSchedulerLock(
+  projectRoot: string,
+  sessionId: string,
+  lockId: string,
+): boolean {
+  return matchesCronLock(
+    getLockFilePath(projectRoot),
+    schedulerToken(sessionId, lockId),
   );
 }
 
@@ -72,7 +120,7 @@ export async function tryAcquireLock(
   lockId?: string,
 ): Promise<boolean> {
   const lockPath = getLockFilePath(projectRoot);
-  const content: LockContent = { pid: process.pid, sessionId, lockId };
+  const token = schedulerToken(sessionId, lockId);
   await fs.mkdir(path.dirname(lockPath), { recursive: true });
 
   // Two attempts: one against the current state, one after clearing a
@@ -81,7 +129,7 @@ export async function tryAcquireLock(
   for (let attempt = 0; attempt < 2; attempt++) {
     // Exclusive create — only one racing session can succeed.
     try {
-      await fs.writeFile(lockPath, JSON.stringify(content), {
+      await fs.writeFile(lockPath, token, {
         encoding: 'utf-8',
         flag: 'wx',
       });
@@ -171,17 +219,7 @@ export async function releaseLock(
   lockId?: string,
 ): Promise<void> {
   const lockPath = getLockFilePath(projectRoot);
-  try {
-    const raw = await fs.readFile(lockPath, 'utf-8');
-    const existing: LockContent = JSON.parse(raw);
-    if (
-      existing.pid === process.pid &&
-      existing.sessionId === sessionId &&
-      existing.lockId === lockId
-    ) {
-      await fs.unlink(lockPath);
-    }
-  } catch {
-    // Best-effort cleanup
+  if (matchesCronLock(lockPath, schedulerToken(sessionId, lockId))) {
+    await fs.unlink(lockPath).catch(() => {});
   }
 }

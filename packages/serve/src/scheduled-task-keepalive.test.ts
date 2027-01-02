@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DurableCronTask } from '@qwen-code/qwen-code-core';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
+  getCronFilePath,
   readCronTasks,
   updateCronTasks,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
@@ -21,6 +22,10 @@ import {
   rehydrateScheduledTaskSessions,
 } from './scheduled-task-keepalive.js';
 import { registerScheduledTaskDelivery } from './routes/scheduled-tasks.js';
+import {
+  getScheduledTaskWebhooksFilePath,
+  getScheduledTaskWebhookDeliveriesFilePath,
+} from './scheduled-task-webhooks.js';
 import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
 
 function task(over: Partial<DurableCronTask>): DurableCronTask {
@@ -73,6 +78,71 @@ describe('scheduled-task keepalive', () => {
   afterEach(async () => {
     Storage.setRuntimeBaseDir(null);
     await fsp.rm(scratch, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['config', getScheduledTaskWebhooksFilePath],
+    ['deliveries', getScheduledTaskWebhookDeliveriesFilePath],
+  ] as const)(
+    'reconciles a webhook %s change before the next heartbeat',
+    async (_, resolveFile) => {
+      const runtimeBaseDir = path.join(scratch, 'pinned');
+      const file = Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
+        resolveFile(workspace),
+      );
+      await fsp.mkdir(path.dirname(file), { recursive: true });
+      const onTasksRead = vi.fn();
+      const keepalive = startScheduledTaskKeepalive({
+        bridge,
+        boundWorkspace: workspace,
+        runtimeBaseDir,
+        intervalMs: 60_000,
+        onTasksRead,
+      });
+      try {
+        await fsp.writeFile(file, '{}');
+        await vi.waitFor(() => expect(onTasksRead).toHaveBeenCalledWith([]), {
+          timeout: 2500,
+        });
+      } finally {
+        keepalive.stop();
+      }
+    },
+  );
+
+  it('binds a newly written durable task before the next heartbeat', async () => {
+    const runtimeBaseDir = path.join(scratch, 'pinned');
+    const file = Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
+      getCronFilePath(workspace),
+    );
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    const spawnOrAttach = vi.fn(async () => ({ sessionId: 'new-session' }));
+    const keepalive = startScheduledTaskKeepalive({
+      bridge: { ...bridge, spawnOrAttach },
+      boundWorkspace: workspace,
+      runtimeBaseDir,
+      intervalMs: 60_000,
+    });
+    try {
+      await fsp.writeFile(file, JSON.stringify([task({ id: 'unbound' })]));
+      await vi.waitFor(
+        () => {
+          expect(spawnOrAttach).toHaveBeenCalledWith(
+            expect.objectContaining({ sourceId: 'unbound' }),
+          );
+          expect(keepalive.activeWork).toBe(false);
+        },
+        { timeout: 2500 },
+      );
+      const [bound] = await Storage.runWithResolvedRuntimeBaseDir(
+        runtimeBaseDir,
+        () => readCronTasks(workspace),
+      );
+      expect(bound?.sessionId).toBe('new-session');
+      expect(spawnOrAttach).toHaveBeenCalledTimes(1);
+    } finally {
+      keepalive.stop();
+    }
   });
 
   it('heartbeats each distinct bound session, skipping unbound tasks', async () => {
