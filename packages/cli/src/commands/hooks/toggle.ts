@@ -21,6 +21,7 @@ import {
 } from '../../config/hook-management.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import {
+  disabledScopeLabel,
   failWith,
   loadHookSettings,
   requireTarget,
@@ -225,7 +226,7 @@ export function handleEnable(argv: EnableArgs): void {
   const remaining = scopesStillDisabling(settings, hook);
   if (remaining.length > 0) {
     writeStdoutLine(
-      `Still disabled by hooks.disabled in: ${remaining.map(scopeLabel).join(', ')}.`,
+      `Still disabled by hooks.disabled in: ${remaining.map(disabledScopeLabel).join(', ')}.`,
     );
   }
   if (settings.merged.disableAllHooks === true) {

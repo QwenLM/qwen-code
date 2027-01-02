@@ -101,6 +101,23 @@ describe('qwen hooks doctor', () => {
     expect(text).toContain('absent.sh');
   });
 
+  it('keeps the hooks.disabled label without listing disabling scopes', () => {
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [
+          commandHook(`bash ${fixture.root}/absent.sh`, { name: 'notify' }),
+        ]),
+        disabled: ['notify'],
+      },
+    });
+
+    handleDoctor({});
+
+    const text = state.out.join('\n');
+    expect(text).toContain('disabled (hooks.disabled)');
+    expect(text).not.toContain('hooks.disabled in');
+  });
+
   it('does not suggest an unsupported deletion scope for system hooks', () => {
     fixture.writeSystem({
       hooks: hookBlock('Stop', [
