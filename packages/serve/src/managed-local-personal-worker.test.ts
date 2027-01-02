@@ -586,6 +586,35 @@ if (action === 'connect') {
     expect((await worker.status()).running).toBe(false);
     await worker.resume(['http://127.0.0.1:54321'], null);
     expect((await worker.status()).running).toBe(false);
+    await writeFile(
+      file('config.json'),
+      JSON.stringify({ ...raw, serverUrl: 'http://localhost:54321' }),
+      { mode: 0o600 },
+    );
+    await worker.resume(['http://127.0.0.1:54321'], null);
+    expect((await worker.status()).running).toBe(false);
+  });
+
+  it('refuses manual start() when paired to a dead bundled gateway port', async () => {
+    let alive = false;
+    const guarded = new ManagedLocalPersonalWorker(
+      directory,
+      entry,
+      {},
+      undefined,
+      undefined,
+      { origin: 'http://127.0.0.1:8780', isAlive: () => alive },
+    );
+    try {
+      await guarded.pair({ ...input, serverUrl: 'http://localhost:8780' });
+      await expect(guarded.start()).rejects.toThrow(
+        /Bundled Worker Gateway is not running/,
+      );
+      alive = true;
+      expect((await guarded.start()).running).toBe(true);
+    } finally {
+      await guarded.close();
+    }
   });
 
   it('stops a running worker only when paired to the dead bundled gateway port', async () => {

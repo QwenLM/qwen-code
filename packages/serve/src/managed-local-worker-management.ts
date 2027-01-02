@@ -1003,7 +1003,7 @@ export function mountManagedLocalWorkerManagement(
               const input = res.locals['workerInput'] as
                 | { nodeId?: unknown; path?: unknown }
                 | undefined;
-              const listed = await fetch(
+              const listed = await gatewayFetch(
                 `${gateway.origin}${base}/workspaces`,
                 {
                   method: 'GET',
@@ -1039,7 +1039,7 @@ export function mountManagedLocalWorkerManagement(
                       )) === 'removed'
                     ) {
                       const path = `/workspaces/${candidate.workspaceId}/manage`;
-                      const retired = await fetch(
+                      const retired = await gatewayFetch(
                         `${gateway.origin}${base}${path}`,
                         {
                           method: 'POST',
@@ -1057,18 +1057,23 @@ export function mountManagedLocalWorkerManagement(
                       await retired.body?.cancel();
                       if (retired.ok) cleaned = true;
                     }
-                  } catch {
+                  } catch (error) {
+                    if (error instanceof GatewayStoppedError) throw error;
                     // Keep original registration failure on cleanup errors.
                   }
                 }
               } else {
                 await listed.body?.cancel();
               }
-            } catch {
+            } catch (error) {
+              if (error instanceof GatewayStoppedError) throw error;
               // Keep original registration failure on listing errors.
             }
             if (cleaned) {
-              const retry = await forward().catch(() => undefined);
+              const retry = await forward().catch((error) => {
+                if (error instanceof GatewayStoppedError) throw error;
+                return undefined;
+              });
               if (retry?.ok) response = retry;
               else {
                 await retry?.body?.cancel();

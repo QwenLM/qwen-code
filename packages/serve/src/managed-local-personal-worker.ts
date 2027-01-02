@@ -43,8 +43,12 @@ function isLoopbackUrlHost(hostname: string): boolean {
 
 function canonicalInactiveOrigin(url: URL): string {
   const mapped = canonicalMappedIpv4Host(url.hostname);
-  if (!mapped) return url.origin;
-  return `${url.protocol}//${mapped}${url.port ? `:${url.port}` : ''}`;
+  if (mapped)
+    return `${url.protocol}//${mapped}${url.port ? `:${url.port}` : ''}`;
+  if (url.hostname.toLowerCase() === 'localhost') {
+    return `${url.protocol}//127.0.0.1${url.port ? `:${url.port}` : ''}`;
+  }
+  return url.origin;
 }
 const MAX_VERSION_LENGTH = 64;
 const MAX_PACKAGE_JSON_BYTES = 1024 * 1024;
@@ -163,6 +167,10 @@ export class ManagedLocalPersonalWorker {
       isAlive: () => boolean;
     },
     private readonly resolveCliVersion?: () => string | undefined,
+    private readonly bundledGateway?: {
+      origin: string;
+      isAlive: () => boolean;
+    },
   ) {
     this.home = path.join(directory, 'personal-worker');
     this.config = path.join(this.home, 'config.json');
@@ -383,6 +391,24 @@ export class ManagedLocalPersonalWorker {
     activeOrigin?: string | null;
   }): Promise<WorkerStatus> {
     const status = await this.status();
+    if (
+      status.serverUrl &&
+      this.bundledGateway &&
+      !this.bundledGateway.isAlive()
+    ) {
+      const url = new URL(status.serverUrl);
+      const bundled = new URL(this.bundledGateway.origin);
+      if (
+        url.protocol === 'http:' &&
+        isLoopbackUrlHost(url.hostname) &&
+        bundled.protocol === 'http:' &&
+        isLoopbackUrlHost(bundled.hostname) &&
+        (url.port || '80') === (bundled.port || '80')
+      ) {
+        if (resume) return status;
+        throw new Error('Bundled Worker Gateway is not running.');
+      }
+    }
     if (resume) {
       if (!status.enabled || !status.serverUrl) return status;
       const url = new URL(status.serverUrl);
@@ -733,7 +759,9 @@ export class ManagedLocalPersonalWorker {
         isLoopbackUrlHost(target.hostname) &&
         (url.port || '80') === (target.port || '80')
       ) {
-        await this.drainAndTerminate();
+        // The bundled gateway already exited; terminate immediately instead of
+        // waiting up to 50s in drainFiles() while the worker reconnects.
+        await this.terminate();
       }
     });
   }

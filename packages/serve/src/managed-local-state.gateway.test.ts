@@ -368,7 +368,7 @@ describe.skipIf(process.platform === 'win32')(
         ).rejects.toThrow(/Invalid personal worker configuration\./);
         expect(
           (await readManagedLocalStateFile(directory))!.bundledGateway,
-        ).toEqual({ origin: second });
+        ).toEqual({ origin: second, previousOrigin: first });
       } finally {
         await local.release();
       }

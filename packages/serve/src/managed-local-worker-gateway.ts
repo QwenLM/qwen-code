@@ -193,6 +193,7 @@ export interface ManagedLocalWorkerGatewayHandle {
   readonly providerUrl?: string;
   readonly proxyOrigin?: string;
   readonly pid?: number;
+  isProcessAlive: () => boolean;
   probeHealth: () => Promise<WorkerGatewayHealthResult>;
   getStatus: () => ManagedLocalWorkerGatewayStatus;
   stop: () => Promise<void>;
@@ -1729,6 +1730,7 @@ export async function startManagedLocalWorkerGateway(
       enabled: false,
       mode: 'disabled',
       config,
+      isProcessAlive: () => false,
       probeHealth: async () => ({
         ok: false,
         url: '',
@@ -1792,6 +1794,7 @@ export async function startManagedLocalWorkerGateway(
       publicUrl: config.publicUrl,
       providerUrl: config.providerUrl,
       proxyOrigin: config.proxyOrigin,
+      isProcessAlive: () => true,
       probeHealth,
       getStatus: () => ({
         enabled: true,
@@ -1980,7 +1983,7 @@ export async function startManagedLocalWorkerGateway(
   };
 
   const probeHealth = async (): Promise<WorkerGatewayHealthResult> => {
-    if (exited) {
+    if (exited || stopping || spawnError) {
       healthy = false;
       return {
         ok: false,
@@ -1994,7 +1997,7 @@ export async function startManagedLocalWorkerGateway(
       timeoutMs: healthTimeoutMs,
       fetchImpl,
     });
-    if (exited || spawnError) {
+    if (exited || stopping || spawnError) {
       healthy = false;
       return {
         ok: false,
@@ -2135,6 +2138,7 @@ export async function startManagedLocalWorkerGateway(
     providerUrl: config.providerUrl,
     proxyOrigin: config.proxyOrigin,
     pid: child.pid,
+    isProcessAlive: () => !exited && !stopping && !spawnError,
     probeHealth,
     getStatus: () => ({
       enabled: true,

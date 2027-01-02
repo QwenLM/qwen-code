@@ -1512,18 +1512,26 @@ export async function openManagedLocalState(
             await worker.repointBundledGateway(staleOrigin, origin);
           }
         } catch (error) {
-          // If personal-worker/config.json is corrupt, there is no valid
-          // pairing to migrate; still record the active bundled origin so a
-          // fresh in-session pairing on this port is tracked on later restarts.
+          // If personal-worker/config.json is corrupt or temporarily unreadable
+          // (e.g. wide permissions), record the new active origin while keeping
+          // the previous origin so both stay in inactiveOrigins and recovery
+          // can still migrate once the config is repaired.
           if (
             error instanceof Error &&
             error.message === 'Invalid personal worker configuration.'
           ) {
+            const preservedPrevious =
+              last?.origin && last.origin !== origin
+                ? last.origin
+                : last?.previousOrigin;
+            const nextBundled = preservedPrevious
+              ? { origin, previousOrigin: preservedPrevious }
+              : { origin };
             await writeState(canonical, {
               ...state,
-              bundledGateway: { origin },
+              bundledGateway: nextBundled,
             });
-            state.bundledGateway = { origin };
+            state.bundledGateway = nextBundled;
           }
           throw error;
         }

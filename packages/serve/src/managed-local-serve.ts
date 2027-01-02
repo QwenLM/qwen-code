@@ -1805,6 +1805,8 @@ export async function runManagedLocalServe(
       readCliEntryPackageVersion(runtime.cliEntry) ??
       normalizedHostCliVersion ??
       normalizeHostVersion(runtimeMetadata.cliVersion);
+    const isBundledGatewayAlive = () =>
+      workerGateway?.isProcessAlive() === true;
     personalWorker = new ManagedLocalPersonalWorker(
       directory,
       runtime.cliEntry,
@@ -1819,10 +1821,16 @@ export async function runManagedLocalServe(
           }
         : undefined,
       resolveHostCliVersion,
+      managedSpawn
+        ? {
+            origin: managedSpawn.publicUrl,
+            isAlive: isBundledGatewayAlive,
+          }
+        : undefined,
     );
     let personalWorkerRepointFailed = false;
     if (managedSpawn) {
-      if (workerGateway.getStatus().healthy === false) {
+      if (!isBundledGatewayAlive()) {
         personalWorkerRepointFailed = true;
         writeStderrLine(
           'qwen serve --managed: bundled Worker Gateway exited before pairing sync. Skipping auto-resume.',
@@ -1831,7 +1839,7 @@ export async function runManagedLocalServe(
         const activeWorker = personalWorker;
         const ownsPairing = managedSpawn.managementToken
           ? async (nodeId: string) => {
-              if (workerGateway?.getStatus().healthy === false) {
+              if (!isBundledGatewayAlive()) {
                 throw new Error(
                   'Bundled Worker Gateway exited before node lookup.',
                 );
@@ -1871,7 +1879,7 @@ export async function runManagedLocalServe(
     const management =
       workerGatewayConfig.mode === 'external'
         ? workerGatewayConfig
-        : managedSpawn && workerGateway.getStatus().healthy !== false
+        : managedSpawn && isBundledGatewayAlive()
           ? managedSpawn
           : undefined;
     const managementSupported = Boolean(
@@ -1896,7 +1904,7 @@ export async function runManagedLocalServe(
               managementToken: management!.managementToken,
               ...(managedSpawn && management === managedSpawn
                 ? {
-                    isAlive: () => workerGateway?.getStatus().healthy !== false,
+                    isAlive: isBundledGatewayAlive,
                   }
                 : {}),
               ...(workerGatewayConfig.mode === 'external' &&
@@ -2186,8 +2194,7 @@ export async function runManagedLocalServe(
       // null indicates no live gateway is active: recorded inactiveOrigins stay
       // paused while pairings to operator-managed gateways can still resume.
       const spawnedGatewayAlive =
-        workerGatewayConfig.mode !== 'spawn' ||
-        workerGateway.getStatus().healthy !== false;
+        workerGatewayConfig.mode !== 'spawn' || isBundledGatewayAlive();
       const activeOrigin =
         workerGatewayConfig.mode === 'disabled' || !spawnedGatewayAlive
           ? null
