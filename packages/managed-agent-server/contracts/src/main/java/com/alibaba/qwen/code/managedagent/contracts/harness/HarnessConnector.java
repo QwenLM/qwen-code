@@ -43,7 +43,13 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsApprovalSelection() { return false; }
 
+    public default boolean supportsAskUserQuestionControl() { return false; }
+
     public default boolean supportsLiveApprovalSelection() { return false; }
+
+    public default boolean supportsCrossWorkspaceDelegation() { return false; }
+
+    public default boolean supportsSameWorkspaceWorktreeDelegation() { return false; }
 
     public default boolean supportsAutoApproval() { return false; }
 
@@ -51,15 +57,33 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsAgentDefinitionApprovalSelection() { return false; }
 
+    public default boolean supportsExternalShellApprovalSelection() { return false; }
+
     public default boolean supportsModelSelection() { return false; }
 
+    public default boolean supportsHostModelCatalog() { return false; }
+
     public default boolean supportsReasoningEffort() { return false; }
+
+    public default boolean supportsModelReasoning() { return false; }
+
+    public default boolean supportsShellEnvironment() { return false; }
+
+    public default boolean supportsHostInstructions() { return false; }
+
+    public default boolean supportsDisabledSkills() { return false; }
 
     public default boolean supportsPersonalMemory() { return false; }
 
     public default boolean supportsModelConfiguration() { return false; }
 
     public default boolean supportsUserMessageQueue() { return false; }
+
+    public default boolean supportsUserMessageSendNow() { return false; }
+
+    public default boolean sendUserMessagesNow(String tenantId, String sessionId) {
+        return false;
+    }
 
     public default boolean supportsContextCompression() { return false; }
 
@@ -363,9 +387,17 @@ public interface HarnessConnector extends AutoCloseable {
     public record RecoveryStatus(String state, String reasonCode, String promptId,
             boolean inputSettled, boolean continuationReady, boolean nextTurnAllowed) {}
 
-    /** Inspects an existing attachment without loading or acquiring anything. */
+    /**
+     * Inspects an existing attachment for a Session view, without loading or acquiring anything.
+     * The read fails early when the holder does not answer, so that the view does not hang.
+     */
     public default RecoveryStatus inspectRecovery(String tenantId, String sessionId, String promptId) {
         return null;
+    }
+
+    /** The same inspection for a caller that acts on the answer: the holder gets the full request timeout. */
+    public default RecoveryStatus confirmRecovery(String tenantId, String sessionId, String promptId) {
+        return inspectRecovery(tenantId, sessionId, promptId);
     }
 
     /**

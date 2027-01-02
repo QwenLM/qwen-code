@@ -1,4 +1,6 @@
 .approval {
+  container-type: inline-size;
+  container-name: approval-card;
   margin: 0 auto;
   width: 100%;
   max-width: min(100%, var(--chat-content-width, 1000px));

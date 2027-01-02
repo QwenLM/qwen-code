@@ -188,7 +188,7 @@ test('hides desktop header PR summary while sidebar is open and reveals it when 
         ),
       ),
   ).toEqual(['200', '100']);
-  await expect(details).toContainText('CI failing (2)');
+  await expect(details).toContainText('Checks failing (2)');
   await expect(details).toContainText('CI / unit, CI / lint');
   await expect(details).toContainText('Changes requested');
   await expect(

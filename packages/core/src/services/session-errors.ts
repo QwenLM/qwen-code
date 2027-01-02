@@ -30,6 +30,8 @@ export type SessionMoveRefusal =
   | 'unreadable_session'
   | 'archived'
   | 'worktree'
+  | 'worktree_conflict'
+  | 'worktree_occupied'
   | 'managed'
   | 'channel'
   | 'artifact_snapshot'

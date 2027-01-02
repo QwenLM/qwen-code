@@ -95,7 +95,10 @@ export default function DelimitedTablePreview({
   renderSource,
 }: DelimitedTablePreviewProps) {
   const { t } = useI18n();
-  const [content, setContent] = useState<string | null>(previewContent ?? null);
+  const [{ content, complete }, setContent] = useState<{
+    content: string | null;
+    complete: boolean;
+  }>({ content: previewContent ?? null, complete: false });
   const [sizeBytes, setSizeBytes] = useState<number | undefined>(
     previewSizeBytes,
   );
@@ -114,12 +117,8 @@ export default function DelimitedTablePreview({
     col: number;
     anchor?: { row: number; col: number };
   }>();
-  const pendingFocusRef = useRef<{ row: number; col: number } | null>(null);
-  useTableSelectionReset(() => {
-    pendingFocusRef.current = null;
-    setSelectedCoord(undefined);
-  });
   const [tableCopied, setTableCopied] = useState(false);
+  const pendingFocusRef = useRef<{ row: number; col: number } | null>(null);
 
   const onLoadErrorRef = useRef(onLoadError);
   onLoadErrorRef.current = onLoadError;
@@ -129,6 +128,20 @@ export default function DelimitedTablePreview({
     undefined,
   );
   const copyGenRef = useRef(0);
+  const resetCopyConfirmation = useCallback(() => {
+    copyGenRef.current += 1;
+    if (copyTimerRef.current !== undefined) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = undefined;
+    }
+    setTableCopied(false);
+  }, []);
+
+  useTableSelectionReset(() => {
+    pendingFocusRef.current = null;
+    setSelectedCoord(undefined);
+    resetCopyConfirmation();
+  });
 
   useEffect(
     () => () => {
@@ -148,16 +161,16 @@ export default function DelimitedTablePreview({
       const measuredBytes =
         previewSizeBytes ?? new TextEncoder().encode(previewContent).byteLength;
       setSizeBytes(measuredBytes);
-      setContent(previewContent);
+      setContent({ content: previewContent, complete: false });
       return undefined;
     }
 
     if (previewOnly || !workspaceActions) {
-      setContent(null);
+      setContent({ content: null, complete: false });
       return undefined;
     }
 
-    setContent(null);
+    setContent({ content: null, complete: false });
     setSizeBytes(undefined);
 
     const load = async () => {
@@ -177,7 +190,10 @@ export default function DelimitedTablePreview({
       if (cancelled) return;
       if (!initial.truncated) {
         setSizeBytes(initial.sizeBytes ?? stat.sizeBytes);
-        setContent(initial.content);
+        setContent({
+          content: initial.content,
+          complete: initial.truncated === false,
+        });
         return;
       }
       const blob = await readWorkspaceFileAsBlob(
@@ -197,7 +213,7 @@ export default function DelimitedTablePreview({
       );
       if (cancelled) return;
       setSizeBytes(blob.size);
-      setContent(decoded);
+      setContent({ content: decoded, complete: true });
     };
 
     void load().catch((reason: unknown) => {
@@ -288,6 +304,10 @@ export default function DelimitedTablePreview({
     });
   }, [allDataRows, normalizedQuery, activeSortState]);
 
+  useEffect(() => {
+    resetCopyConfirmation();
+  }, [resetCopyConfirmation, visibleRows, headerCells]);
+
   const baseColumnWidths = useMemo(() => {
     if (!parsed || parsed.columnCount === 0) return [];
     return computeSpreadsheetColumnWidths({
@@ -325,11 +345,7 @@ export default function DelimitedTablePreview({
 
   // Reset interactive view state when opening a different file.
   useEffect(() => {
-    copyGenRef.current += 1;
-    if (copyTimerRef.current !== undefined) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = undefined;
-    }
+    resetCopyConfirmation();
     setViewMode('table');
     setFirstRowHeader(true);
     setSearchQuery('');
@@ -337,8 +353,7 @@ export default function DelimitedTablePreview({
     pendingFocusRef.current = null;
     setSelectedCoord(undefined);
     resetWidths();
-    setTableCopied(false);
-  }, [workspacePath, artifactVersion, resetWidths]);
+  }, [workspacePath, artifactVersion, resetWidths, resetCopyConfirmation]);
 
   const handleSortToggle = useCallback((col: number) => {
     setSortState((prev) => {
@@ -372,12 +387,19 @@ export default function DelimitedTablePreview({
         }
         copyTimerRef.current = setTimeout(() => {
           copyTimerRef.current = undefined;
-          if (copyGenRef.current === gen) {
-            setTableCopied(false);
-          }
+          setTableCopied(false);
         }, COPY_CONFIRMED_MS);
       })
-      .catch(warnClipboardWriteFailure);
+      .catch((error: unknown) => {
+        if (copyGenRef.current === gen) {
+          if (copyTimerRef.current !== undefined) {
+            clearTimeout(copyTimerRef.current);
+            copyTimerRef.current = undefined;
+          }
+          setTableCopied(false);
+        }
+        warnClipboardWriteFailure(error);
+      });
   }, [parsed, firstRowHeader, headerCells, visibleRows]);
 
   useLayoutEffect(() => {
@@ -411,12 +433,16 @@ export default function DelimitedTablePreview({
       sourceRowIndex: visibleRows[row]!.sourceRowIndex,
     });
   };
-  const range = delimitedSelection(
-    selectedCoord,
-    visibleRows,
-    headerCells,
-    searchQuery,
-    activeSortState,
+  const range = useMemo(
+    () =>
+      delimitedSelection(
+        selectedCoord,
+        visibleRows,
+        headerCells,
+        searchQuery,
+        activeSortState,
+      ),
+    [selectedCoord, visibleRows, headerCells, searchQuery, activeSortState],
   );
   const inspectedCell = useMemo<InspectedSpreadsheetCell | undefined>(() => {
     if (!selectedCoord || !parsed) return undefined;
@@ -594,6 +620,7 @@ export default function DelimitedTablePreview({
             </Button>
             <Button
               type="button"
+              data-web-shell-copy-table
               variant="ghost"
               size="sm"
               className="h-7 gap-1 px-2 text-xs [@media(any-pointer:coarse)]:h-8"
@@ -682,8 +709,28 @@ export default function DelimitedTablePreview({
                 source: parsed.delimiter === '\t' ? 'TSV' : 'CSV',
                 path: workspacePath,
                 version: artifactVersion,
+                totalRows:
+                  complete && !parsed.truncated
+                    ? allDataRows.length
+                    : undefined,
+                totalColumns:
+                  complete && !parsed.truncated
+                    ? parsed.columnCount
+                    : undefined,
+                returnedRows: allDataRows.length,
+                filteredRows: normalizedQuery ? visibleRows.length : undefined,
                 previewTruncated: parsed.truncated,
                 ...range.sample,
+                locate: (sourceRow, col) => {
+                  const row = visibleRows.findIndex(
+                    (item) => item.sourceRowIndex === sourceRow - 1,
+                  );
+                  if (row < 0) return;
+                  pendingFocusRef.current = { row, col };
+                  select(row, col, false);
+                  if (typeof scrollRef.current?.scrollTo === 'function')
+                    virtualizer.scrollToIndex(row, { align: 'auto' });
+                },
               }
             }
             onClear={() => setSelectedCoord(undefined)}

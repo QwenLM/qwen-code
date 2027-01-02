@@ -244,19 +244,17 @@ describe('visual capture contracts', () => {
       shotAt,
     );
   });
-  it('keeps the background-dot action hide inside the hover media query', () => {
-    // Touch devices get no hover reveal: the (hover: none) block keeps row
-    // actions always visible, and this (0,4,0) rule would out-specify it on a
-    // sticky tap-hover, hiding (but not disarming) the buttons.
+  it('hides actions on background hover only for fine pointers without action focus', () => {
+    // Sticky tap-hover must never hide the always-visible touch buttons.
     const css = readFileSync(
       join(HERE, 'components/sidebar/WebShellSidebar.module.css'),
       'utf8',
-    );
+    ).replace(/\s+/g, ' ');
     const hideRule =
       '.sessionRow:has(.sessionBackgroundRunning:hover) .sessionActions';
-    expect(css.indexOf(hideRule)).toBe(css.lastIndexOf(hideRule));
-    expect(css, 'the hide rule must live inside @media (hover: hover)').toMatch(
-      /@media \(hover: hover\)(?:\s+and\s+\(pointer: fine\))?\s*\{\s*\.sessionRow:has\(\.sessionBackgroundRunning:hover\) \.sessionActions \{/,
+    expect(css.split(hideRule)).toHaveLength(2);
+    expect(css).toContain(
+      `@media (hover: hover) and (pointer: fine) { ${hideRule}:where(:not(:focus-within)) {`,
     );
   });
 

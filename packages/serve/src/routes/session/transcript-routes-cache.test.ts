@@ -24,6 +24,7 @@ import {
 } from '../../workspace-registry.js';
 import type { WorkspaceFileSystemFactory } from '../../fs/index.js';
 import { gzipJsonResponses } from '../../gzip-response.js';
+import type { DaemonLogger } from '../../daemon-logger.js';
 import { sendBridgeError } from '../../server/error-response.js';
 import { registerSessionRoutes } from '../session.js';
 import { DEFAULT_MAX_ENTRIES } from './transcript-response-cache.js';
@@ -62,7 +63,7 @@ function makeRuntime(opts: {
 
 function makeApp(
   runtimes: WorkspaceRuntime[],
-  options: { gzip?: boolean } = {},
+  options: { gzip?: boolean; daemonLog?: DaemonLogger } = {},
 ) {
   const app = express();
   app.use(express.json());
@@ -77,7 +78,9 @@ function makeApp(
       runSharedMany: async (_sessionIds, fn) => await fn(),
     } as Parameters<typeof registerSessionRoutes>[1]['archiveCoordinator'],
     mutate: () => (_req, _res, next) => next(),
-    sendBridgeError,
+    sendBridgeError: options.daemonLog
+      ? (res, err, ctx) => sendBridgeError(res, err, ctx, options.daemonLog)
+      : sendBridgeError,
     sessionShellCommandEnabled: true,
     languageCodes: ['en'],
   });
@@ -160,7 +163,12 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
   });
 
   function setup(
-    opts: { live?: boolean; active?: boolean; gzip?: boolean } = {},
+    opts: {
+      live?: boolean;
+      active?: boolean;
+      gzip?: boolean;
+      daemonLog?: DaemonLogger;
+    } = {},
   ) {
     const sessionId = '33333333-3333-4333-8333-333333333331';
     const runtime = makeRuntime({
@@ -178,7 +186,10 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
     return {
       sessionId,
       runtime,
-      app: makeApp([runtime], { gzip: opts.gzip === true }),
+      app: makeApp([runtime], {
+        gzip: opts.gzip === true,
+        daemonLog: opts.daemonLog,
+      }),
     };
   }
 
@@ -727,5 +738,34 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
     );
     expect(refetched.status).toBe(200);
     expect(readSpy).toHaveBeenCalledTimes(readsBeforeConditional + 1);
+  });
+
+  it('logs structured warn diagnostics when /transcript rejects an unknown beforeRecordId with 400', async () => {
+    const daemonLog = {
+      warn: vi.fn(),
+      error: vi.fn(),
+    } as unknown as DaemonLogger;
+    const { sessionId, app } = setup({ daemonLog });
+    await writeSessionTranscript(workspaceCwd, sessionId);
+
+    const res = await request(app).get(
+      `/session/${sessionId}/transcript?beforeRecordId=nonexistent-record-anchor`,
+    );
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({
+      error: 'Invalid transcript cursor',
+      code: 'invalid_transcript_cursor',
+      sessionId,
+    });
+    expect(daemonLog.warn).toHaveBeenCalledWith('Invalid transcript cursor', {
+      route: 'GET /session/:id/transcript',
+      sessionId,
+      errorType: 'InvalidSessionTranscriptCursorError',
+      errorCode: 'invalid_transcript_cursor',
+      anchorMode: 'before_record_id',
+      hasSnapshot: false,
+    });
+    expect(daemonLog.error).not.toHaveBeenCalled();
   });
 });

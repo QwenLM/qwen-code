@@ -14,7 +14,7 @@ import {
   sessionTransferLinksPath,
 } from '../daemon-links.js';
 import { check, PortabilityError, sessionIdSchema } from './bundle.js';
-import { operationKey } from './input.js';
+import { MOVE_VERIFICATION_VERSION, operationKey } from './input.js';
 
 const workspaceId = z.string().regex(/^[a-f0-9]{16}$/);
 const receiver = z.object({
@@ -33,14 +33,24 @@ const targets = receiver.extend({
 const destination = receiver.extend({
   workspaceId,
   sessionId: sessionIdSchema,
+  moveVerificationVersion: z.number().optional(),
+});
+const preflightResult = destination.extend({
+  workspaceIdentity: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
 });
 const receipt = destination.extend({
   digest: z.string(),
   includeArtifacts: z.boolean(),
   operationId: operationKey,
   status: z.enum(['succeeded', 'pending', 'failed']),
+  code: z.string().optional(),
   artifacts: z.array(z.object({ artifactId: z.string(), status: z.string() })),
 });
+
+export type TransferPurpose = 'copy' | 'move';
 
 export type TransferInput = {
   sourceWorkspaceId: string;
@@ -59,10 +69,11 @@ export type TransferSnapshot = TransferInput & {
   sizeBytes: number;
   exportedAt: string;
   sourceVersion: string;
+  targetIdentity?: string;
   artifacts: Array<{ artifactId: string; status: string }>;
 };
 
-function configuredLink(name: string) {
+export function configuredLink(name: string) {
   const link = readDaemonLinks(sessionTransferLinksPath()).find(
     (entry) => entry.name === name,
   );
@@ -75,31 +86,62 @@ function configuredLink(name: string) {
   return link;
 }
 
+export function destinationReportStateConflict() {
+  return new PortabilityError(
+    409,
+    'session_artifact_snapshot',
+    'The destination has saved report state for this session ID. Choose another destination or have its operator inspect the report state.',
+  );
+}
+
 async function request(
   link: DaemonLink,
   route = '',
-  body?: FormData | string,
-  key?: string,
+  {
+    body,
+    key,
+    verifyMove,
+  }: {
+    body?: FormData | string;
+    key?: string;
+    verifyMove?: boolean;
+  } = {},
 ) {
   const url = daemonLinkUrl({ url: link.url });
   if (!url.pathname.endsWith('/')) url.pathname += '/';
   url.pathname += 'daemon-link/session-transfers' + route;
-  const response = await fetchDaemonLink(url, {
-    redirect: 'error',
-    method: body ? 'POST' : 'GET',
-    body,
-    headers: {
-      Authorization: 'Bearer ' + link.secret,
-      ...(key && { 'Idempotency-Key': key }),
-      ...(typeof body === 'string' && { 'Content-Type': 'application/json' }),
-    },
-    signal: AbortSignal.timeout(key ? 300_000 : 30_000),
-  });
-  const data: unknown = JSON.parse(await readCapped(response, 1024 * 1024));
+  if (verifyMove) url.searchParams.set('verifyMove', '1');
+  let response: Response;
+  let data: unknown;
+  try {
+    response = await fetchDaemonLink(url, {
+      redirect: 'error',
+      method: body ? 'POST' : 'GET',
+      body,
+      headers: {
+        Authorization: 'Bearer ' + link.secret,
+        ...(key && { 'Idempotency-Key': key }),
+        ...(typeof body === 'string' && { 'Content-Type': 'application/json' }),
+      },
+      signal: AbortSignal.timeout(key ? 300_000 : 30_000),
+    });
+    data = JSON.parse(await readCapped(response, 1024 * 1024));
+  } catch {
+    throw new PortabilityError(
+      502,
+      'target_unavailable',
+      'Could not read a response from the transfer destination.',
+    );
+  }
   if (!response.ok) {
     const error = z.object({ code: z.string() }).safeParse(data);
     if (response.status === 404 && error.data?.code === 'operation_not_found')
       return undefined;
+    if (
+      response.status === 409 &&
+      error.data?.code === 'session_artifact_snapshot'
+    )
+      throw destinationReportStateConflict();
     if (response.status === 409 && error.data?.code === 'target_changed')
       throw new PortabilityError(
         409,
@@ -116,13 +158,21 @@ async function request(
 }
 
 export async function discoverTransferTarget(name: string) {
-  return targets.parse(await request(configuredLink(name)));
+  const result = targets.safeParse(await request(configuredLink(name)));
+  check(
+    result.success,
+    'target_unavailable',
+    'Invalid transfer destination response.',
+    502,
+  );
+  return result.data;
 }
 
 function options(item: TransferSnapshot) {
   const {
     receiverId,
     workspaceGeneration,
+    targetIdentity,
     sessionId,
     includeArtifacts,
     digest,
@@ -132,6 +182,7 @@ function options(item: TransferSnapshot) {
     protocolVersion: 1,
     receiverId,
     workspaceGeneration,
+    ...(targetIdentity && { workspaceIdentity: targetIdentity }),
     sessionId,
     includeArtifacts,
     digest,
@@ -147,20 +198,31 @@ function matches(target: z.infer<typeof destination>, item: TransferSnapshot) {
   );
 }
 
-export async function preflight(item: TransferSnapshot) {
+export async function preflight(
+  item: TransferSnapshot,
+  purpose: TransferPurpose,
+) {
   const link = configuredLink(item.linkName);
   const reply = await request(
     link,
     '/' + workspaceId.parse(item.workspaceId) + '/check',
-    JSON.stringify(options(item)),
+    { body: JSON.stringify(options(item)) },
   );
+  const target = preflightResult.safeParse(reply);
   check(
-    matches(destination.parse(reply), item),
+    target.success && matches(target.data, item),
     'target_changed',
     'The destination changed.',
     409,
   );
-  return link;
+  check(
+    purpose !== 'move' ||
+      target.data.moveVerificationVersion === MOVE_VERIFICATION_VERSION,
+    'target_move_unsupported',
+    'Upgrade the destination daemon to move sessions.',
+    409,
+  );
+  return { link, targetIdentity: target.data.workspaceIdentity };
 }
 
 export async function upload(
@@ -182,16 +244,23 @@ export async function upload(
     'The transfer link changed after preflight.',
     409,
   );
-  await request(checked, '/' + item.workspaceId, form, item.operationId);
+  await request(checked, '/' + item.workspaceId, {
+    body: form,
+    key: item.operationId,
+  });
 }
 
-export async function confirm(item: TransferSnapshot) {
+export async function confirm(
+  item: TransferSnapshot,
+  purpose: TransferPurpose,
+) {
   const reply = await request(
     configuredLink(item.linkName),
     '/' +
       workspaceId.parse(item.workspaceId) +
       '/' +
       operationKey.parse(item.operationId),
+    { verifyMove: purpose === 'move' },
   );
   if (reply === undefined) return 'missing';
   const saved = receipt.parse(reply);
@@ -202,8 +271,16 @@ export async function confirm(item: TransferSnapshot) {
     saved.includeArtifacts !== item.includeArtifacts
   )
     return 'target_changed';
-  if (saved.status === 'failed') return 'failed';
-  if (saved.status === 'pending') return 'awaiting_confirmation';
+  if (saved.status === 'failed' && saved.code === 'session_artifact_snapshot')
+    return 'report_state_conflict';
+  if (saved.status === 'failed')
+    return saved.code === 'target_changed' ? 'target_changed' : 'failed';
+  if (
+    saved.status === 'pending' ||
+    (purpose === 'move' &&
+      saved.moveVerificationVersion !== MOVE_VERIFICATION_VERSION)
+  )
+    return 'awaiting_confirmation';
   if (
     saved.artifacts.length !== item.artifacts.length ||
     !saved.artifacts.every(({ artifactId, status }, index) => {

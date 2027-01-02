@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
@@ -14,7 +15,16 @@ import type {
   WorkspaceSessionCache,
   WorkspaceSessionCacheKeyDimensions,
 } from '@qwen-code/qwen-code-core/config/workspace-session-cache.js';
-import type { ExtensionManagerCacheSnapshot } from '@qwen-code/qwen-code-core/extension/workspace-extension-cache.js';
+import type {
+  CompiledExtensionPin,
+  SharedCompiledExtensionCatalog,
+} from '@qwen-code/qwen-code-core/extension/compiled-extension-catalog.js';
+import {
+  getExtensionMutationEpoch,
+  verifyExtensionWatchedStamps,
+  type ExtensionManagerCacheSnapshot,
+} from '@qwen-code/qwen-code-core/extension/workspace-extension-cache.js';
+import { getWorkspaceExtensionsManifestPath } from '@qwen-code/qwen-code-core/extension/workspace-extension-manifest.js';
 import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import {
   acquireSharedSkillWatcher,
@@ -58,6 +68,9 @@ export interface SessionSettingsSnapshotState
   extends SessionSettingsReloadRevisions {
   readonly settingsLoadDir: string;
   readonly settingsFilesStamp: string | undefined;
+  readonly envGeneration: number;
+  readonly ownEnvStamp: string | undefined;
+  readonly hasUnappliedWorkspaceEnv: boolean;
 }
 
 function isRealLoadedSettings(settings: LoadedSettings): boolean {
@@ -183,13 +196,90 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
   private appliedOwnWorkspaceEnv:
     | { key: string; stamp: string; envGeneration: number }
     | undefined;
+  private noopEnvGenerationRange: { from: number; to: number } | undefined;
   private readonly activeWatcherLeases = new Set<SharedSkillWatcherLease>();
   private readonly watcherAcquirer: SkillWatcherAcquirer;
+  private compiledCatalog: SharedCompiledExtensionCatalog | undefined;
+  private compiledExtensionPins: readonly CompiledExtensionPin[] | undefined;
+  private compiledBoundWorkspaceCwd: string | undefined;
+  private compiledCatalogLocale: (() => string | undefined) | undefined;
+  private compiledBaselineMutationEpoch: number | undefined;
 
   constructor(
     watcherAcquirer: SkillWatcherAcquirer = acquireSharedSkillWatcher,
   ) {
     this.watcherAcquirer = watcherAcquirer;
+  }
+
+  configureCompiledExtensionCatalog(
+    catalog: SharedCompiledExtensionCatalog,
+    pins?: readonly CompiledExtensionPin[],
+    boundWorkspaceCwd?: string,
+    options?: { readonly getLocale?: () => string | undefined },
+  ): void {
+    const hadCatalog = this.compiledCatalog !== undefined;
+    this.compiledCatalog = catalog;
+    this.compiledExtensionPins = pins ? [...pins] : undefined;
+    this.compiledBoundWorkspaceCwd = boundWorkspaceCwd
+      ? canonicalWorkspacePath(boundWorkspaceCwd)
+      : undefined;
+    this.compiledCatalogLocale = options?.getLocale;
+    this.compiledBaselineMutationEpoch = getExtensionMutationEpoch();
+    if (hadCatalog || (pins && pins.length > 0) || catalog.getSnapshot()) {
+      this.invalidateExtensions();
+    }
+  }
+
+  private tryBuildCompiledExtensionSnapshot(
+    dimensions: WorkspaceSessionCacheKeyDimensions,
+  ): ExtensionManagerCacheSnapshot | undefined {
+    const catalog = this.compiledCatalog;
+    const pins = this.compiledExtensionPins;
+    if (
+      !catalog ||
+      !pins ||
+      pins.length === 0 ||
+      dimensions.safeMode ||
+      dimensions.bareMode ||
+      (this.compiledBaselineMutationEpoch !== undefined &&
+        getExtensionMutationEpoch() !== this.compiledBaselineMutationEpoch)
+    ) {
+      return undefined;
+    }
+    try {
+      if (
+        this.compiledBoundWorkspaceCwd !== undefined &&
+        canonicalWorkspacePath(dimensions.cwd) !==
+          this.compiledBoundWorkspaceCwd
+      ) {
+        return undefined;
+      }
+      if (dimensions.isTrustedFolder) {
+        try {
+          fs.lstatSync(getWorkspaceExtensionsManifestPath(dimensions.cwd));
+          return undefined;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+            return undefined;
+          }
+        }
+      }
+      const snapshot = catalog.getSnapshot();
+      const matched = catalog.matchPins(pins);
+      if (!snapshot || !matched) return undefined;
+      return (
+        catalog.buildExtensionCacheSnapshot({
+          matched,
+          snapshot,
+          workspaceDir: dimensions.cwd,
+          isWorkspaceTrusted: dimensions.isTrustedFolder,
+          locale: this.compiledCatalogLocale?.(),
+        }) ?? undefined
+      );
+    } catch {
+      return undefined;
+    }
   }
 
   private buildExtensionKey(
@@ -209,14 +299,32 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
   ): ExtensionManagerCacheSnapshot | undefined {
     const key = this.buildExtensionKey(dimensions);
     const snapshot = this.extensionSnapshots.get(key);
-    if (!snapshot) return undefined;
-    setBoundedLru(
-      this.extensionSnapshots,
-      key,
-      snapshot,
-      MAX_EXTENSION_CACHE_ENTRIES,
-    );
-    return snapshot;
+    if (snapshot) {
+      if (
+        !snapshot.compiledCatalog ||
+        (snapshot.mutationEpoch === getExtensionMutationEpoch() &&
+          verifyExtensionWatchedStamps(snapshot.watchedStamps))
+      ) {
+        setBoundedLru(
+          this.extensionSnapshots,
+          key,
+          snapshot,
+          MAX_EXTENSION_CACHE_ENTRIES,
+        );
+        return snapshot;
+      }
+      this.extensionSnapshots.delete(key);
+    }
+    const compiled = this.tryBuildCompiledExtensionSnapshot(dimensions);
+    if (compiled) {
+      setBoundedLru(
+        this.extensionSnapshots,
+        key,
+        compiled,
+        MAX_EXTENSION_CACHE_ENTRIES,
+      );
+    }
+    return compiled;
   }
 
   setExtensionSnapshot(
@@ -266,6 +374,7 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
     if (!inner) return undefined;
     let released = false;
     const tracked: SharedSkillWatcherLease = {
+      ...(inner.ready ? { ready: inner.ready } : {}),
       release: () => {
         if (released) return;
         released = true;
@@ -279,6 +388,61 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
 
   getActiveSkillWatcherLeaseCount(): number {
     return this.activeWatcherLeases.size;
+  }
+
+  private hasUnappliedWorkspaceEnvForSnapshot(
+    settings: LoadedSettings,
+    settingsLoadDir: string,
+    ownEnvStamp: string | undefined,
+  ): boolean {
+    if (!isRealLoadedSettings(settings)) {
+      return true;
+    }
+    if (
+      ownEnvStamp !== undefined &&
+      this.isOwnWorkspaceEnvApplied(settingsLoadDir, ownEnvStamp)
+    ) {
+      return false;
+    }
+    if (this.appliedOwnWorkspaceEnv !== undefined) {
+      return true;
+    }
+    if (
+      (settings.merged.env && Object.keys(settings.merged.env).length > 0) ||
+      (settings.isTrusted &&
+        settings.workspace?.settings?.env &&
+        Object.keys(settings.workspace.settings.env).length > 0)
+    ) {
+      return true;
+    }
+    let envFiles: string[];
+    try {
+      envFiles = findEnvFiles(settings.merged, settingsLoadDir);
+    } catch {
+      return true;
+    }
+    return envFiles.length > 0;
+  }
+
+  private isSameEnvGeneration(captured: number): boolean {
+    const current = getProcessEnvWriteGeneration();
+    if (current === captured) return true;
+    const range = this.noopEnvGenerationRange;
+    return (
+      range !== undefined && current === range.to && captured >= range.from
+    );
+  }
+
+  recordNoopEnvGenerationAdvance(from: number, to: number): void {
+    if (to !== from + 1) return;
+    if (this.noopEnvGenerationRange?.to === from) {
+      this.noopEnvGenerationRange = {
+        from: this.noopEnvGenerationRange.from,
+        to,
+      };
+      return;
+    }
+    this.noopEnvGenerationRange = { from, to };
   }
 
   captureSettingsSnapshot(
@@ -302,10 +466,21 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
         settingsFilesStamp = undefined;
       }
     }
+    const ownEnvStamp = this.computeOwnWorkspaceEnvStamp(
+      settingsLoadDir,
+      settings,
+    );
     return {
       ...revisions,
       settingsLoadDir: path.resolve(settingsLoadDir),
       settingsFilesStamp,
+      envGeneration: getProcessEnvWriteGeneration(),
+      ownEnvStamp,
+      hasUnappliedWorkspaceEnv: this.hasUnappliedWorkspaceEnvForSnapshot(
+        settings,
+        settingsLoadDir,
+        ownEnvStamp,
+      ),
     };
   }
 
@@ -316,13 +491,25 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
     if (!snapshot || snapshot.settingsFilesStamp === undefined) {
       return false;
     }
-    // Settings expand environment references while loading, before a session's
-    // workspace `.env` is applied. File stamps cannot see that re-expansion,
-    // so decline reuse when non-hook settings reference environment variables.
-    if (nonHookSettingsHaveEnvReferences(settings)) {
+    if (computeSettingsFilesStamp(settings) !== snapshot.settingsFilesStamp) {
       return false;
     }
-    return computeSettingsFilesStamp(settings) === snapshot.settingsFilesStamp;
+    // Settings expand environment references while loading, before a session's
+    // workspace `.env` is applied. Allow reuse when no workspace env source is
+    // pending application and neither `process.env` writes nor env file stamps
+    // have changed since the snapshot was captured.
+    if (nonHookSettingsHaveEnvReferences(settings)) {
+      if (
+        snapshot.hasUnappliedWorkspaceEnv ||
+        !this.isSameEnvGeneration(snapshot.envGeneration) ||
+        snapshot.ownEnvStamp === undefined ||
+        this.computeOwnWorkspaceEnvStamp(snapshot.settingsLoadDir, settings) !==
+          snapshot.ownEnvStamp
+      ) {
+        return false;
+      }
+    }
+    return true;
   }
 
   getSettingsFilesStamp(settings: LoadedSettings): string | undefined {
@@ -520,6 +707,7 @@ export async function reconcileSessionSettingsBeforePublish(
               ownEnvStamp,
             )
           ) {
+            const envGenBefore = getProcessEnvWriteGeneration();
             const envReload = reloadWorkspaceEnvironment(
               daemonRoot,
               config.getTargetDir(),
@@ -541,8 +729,17 @@ export async function reconcileSessionSettingsBeforePublish(
               envReload.removedKeys.length > 0;
             if (envChanged) {
               workspaceSessionCache.invalidateExtensions();
+            } else if (!envReload.envFileReadFailed) {
+              workspaceSessionCache.recordNoopEnvGenerationAdvance(
+                envGenBefore,
+                getProcessEnvWriteGeneration(),
+              );
             }
           }
+        }
+        if (envChanged && nonHookSettingsHaveEnvReferences(settings)) {
+          forceAuthenticationRefresh = true;
+          continue;
         }
         if (forceAuthenticationRefresh || envChanged) {
           await ensureAuthenticated();

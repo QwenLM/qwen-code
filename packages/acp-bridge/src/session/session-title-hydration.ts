@@ -29,8 +29,7 @@ export function hydrateRestoredTitle(
     }).getSessionTitleInfo(sessionId);
     if (titleInfo.title) {
       entry.displayName = titleInfo.title;
-      entry.displayNameSource =
-        titleInfo.source === 'manual' ? 'manual' : 'auto';
+      entry.displayNameSource = titleInfo.source === 'auto' ? 'auto' : 'manual';
     }
   } catch {
     /* title stays unknown */

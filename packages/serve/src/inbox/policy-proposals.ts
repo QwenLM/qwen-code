@@ -20,7 +20,9 @@ import {
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { z } from 'zod';
 import {
+  configuredInboxAgentSettings,
   InboxAgentSettingsError,
+  resolveInboxAgentSettings,
   type InboxAgentSettingsService,
   type SettingsView,
 } from './agent-settings.js';
@@ -430,6 +432,22 @@ function collectWorkspaceCandidates(
         );
       let emitted = false;
       if (corrections.length >= MIN_CORRECTION_SUPPORT) {
+        const countContradictions = (
+          votes: readonly InboxEpisode[],
+          policyId?: string,
+        ) => {
+          const hasPrRedirect =
+            g.eventKind === 'pr_attention' &&
+            votes.some((ep) => ep.humanAction === 'redirect');
+          return g.episodes.filter(
+            (ep) =>
+              (!policyId || ep.policyIds.includes(policyId)) &&
+              (ep.humanAction === 'accept' ||
+                ep.humanAction === 'manual_archive' ||
+                (hasPrRedirect &&
+                  (ep.humanAction === 'defer' || ep.humanAction === 'cancel'))),
+          ).length;
+        };
         for (const pol of enabledPolicies) {
           if (
             !pol.eventKinds.includes(g.eventKind) ||
@@ -445,17 +463,11 @@ function collectWorkspaceCandidates(
               correctionRelevantToPolicy(ep, pol),
           );
           if (polCorr.length < MIN_CORRECTION_SUPPORT) continue;
-          const pos = g.episodes.filter(
-            (ep) =>
-              ep.policyIds.includes(pol.id) &&
-              (ep.humanAction === 'accept' ||
-                ep.humanAction === 'manual_archive'),
-          ).length;
           const tightenDraft = buildTightenCandidate(
             g,
             pol,
             polCorr,
-            pos,
+            countContradictions(polCorr, pol.id),
             settings,
             plannedSettings,
             isWorkspaceVisible,
@@ -485,16 +497,11 @@ function collectWorkspaceCandidates(
               ),
           );
           if (fallbackCorrections.length >= MIN_CORRECTION_SUPPORT) {
-            const pos = g.episodes.filter(
-              (ep) =>
-                ep.humanAction === 'accept' ||
-                ep.humanAction === 'manual_archive',
-            ).length;
             push(
               buildExperienceCandidate(
                 g,
                 fallbackCorrections,
-                pos,
+                countContradictions(fallbackCorrections),
                 `Detected ${fallbackCorrections.length} repeated operator corrections for ${g.eventKind} without a specific enabled policy; proposing workspace experience guidance.`,
               ),
             );
@@ -656,7 +663,8 @@ export function createInboxPolicyProposalService(
   }
   function readSettings(tolerateAuth: boolean): SettingsView | undefined {
     try {
-      return deps.settingsService.current();
+      const view = deps.settingsService.current();
+      return { ...view, settings: configuredInboxAgentSettings(view) };
     } catch (error) {
       if (
         tolerateAuth &&
@@ -706,8 +714,28 @@ export function createInboxPolicyProposalService(
     replacements = new Map<string, CandidateDraft[]>(),
   ) {
     if (!episodes.length) return undefined;
-    const original = new Set(proposal.evidenceEpisodeIds);
-    if (episodes.some((ep) => original.has(ep.id))) return proposal;
+    if (proposal.kind === 'experience_candidate') {
+      if (!proposal.draftExperience) return undefined;
+      const ids = new Set(
+        experienceEvidenceIds(
+          proposal.draftExperience,
+          proposal.evidenceEpisodeIds,
+        ),
+      );
+      const support = episodes.filter((ep) => ids.has(ep.id));
+      if (!ids.size || support.length !== ids.size) return undefined;
+      // New feedback can invalidate a preference even if every original vote remains.
+      if (
+        !support.some(
+          (ep) =>
+            ep.eventKind === 'pr_attention' && ep.humanAction === 'redirect',
+        )
+      )
+        return proposal;
+    } else {
+      const original = new Set(proposal.evidenceEpisodeIds);
+      if (episodes.some((ep) => original.has(ep.id))) return proposal;
+    }
     const { workspaceId, draftPolicy } = proposal;
     const fingerprint = proposalFingerprint(proposal);
     let signalOnly = false;
@@ -755,25 +783,33 @@ export function createInboxPolicyProposalService(
     );
   }
 
+  function createVisibilityCache() {
+    const seen = new Map<string, boolean>();
+    return (workspaceId: string) => {
+      let allowed = seen.get(workspaceId);
+      if (allowed === undefined) {
+        allowed = deps.isWorkspaceVisible(workspaceId);
+        seen.set(workspaceId, allowed);
+      }
+      return allowed;
+    };
+  }
+
   function isPendingValid(
     p: InboxPolicyProposal,
     view: SettingsView | undefined,
     episodes?: readonly InboxEpisode[],
     replacements?: Map<string, CandidateDraft[]>,
+    isWorkspaceVisible: (
+      workspaceId: string,
+    ) => boolean = deps.isWorkspaceVisible,
   ): boolean {
-    if (!deps.isWorkspaceVisible(p.workspaceId)) return false;
+    if (!isWorkspaceVisible(p.workspaceId)) return false;
     if (!view) return true;
     const cfg = view.settings;
     if (!cfg.workspaceIds.includes(p.workspaceId)) return false;
     if (p.kind === 'experience_candidate') {
-      if (!p.draftExperience) return false;
-      if (!episodes) return true;
-      const ids = experienceEvidenceIds(
-        p.draftExperience,
-        p.evidenceEpisodeIds,
-      );
-      const live = new Set(episodes.map((episode) => episode.id));
-      return ids.length > 0 && ids.every((id) => live.has(id));
+      return !episodes || !!policyEvidence(p, cfg, episodes, replacements);
     }
     if (!p.draftPolicy) return false;
     let targetPolicy: InboxAgentPolicy | undefined;
@@ -802,7 +838,7 @@ export function createInboxPolicyProposalService(
         workspaceId: p.workspaceId,
         draftPolicy: p.draftPolicy,
         currentSettings: cfg,
-        isWorkspaceVisible: deps.isWorkspaceVisible,
+        isWorkspaceVisible,
         targetPolicy,
         episodes,
         evidenceEpisodeIds: evidence.evidenceEpisodeIds,
@@ -816,6 +852,9 @@ export function createInboxPolicyProposalService(
     base: ReadonlyMap<string, InboxPolicyProposal>,
     view: SettingsView | undefined,
     nowMs: number,
+    isWorkspaceVisible: (
+      workspaceId: string,
+    ) => boolean = createVisibilityCache(),
   ) {
     let wokenCount = 0;
     let supersededCount = 0;
@@ -837,7 +876,7 @@ export function createInboxPolicyProposalService(
       }
       if (
         (cur.status === 'pending' || cur.status === 'snoozed') &&
-        !isPendingValid(cur, view)
+        !isPendingValid(cur, view, undefined, undefined, isWorkspaceVisible)
       ) {
         const { snoozeUntil: _s, ...rest } = cur;
         cur = {
@@ -851,8 +890,17 @@ export function createInboxPolicyProposalService(
     }
     return { next, counts: { wokenCount, supersededCount } };
   }
-  function reconcileWithView(view: SettingsView | undefined, mode?: 'preview') {
-    const projected = projectReconcile(rows, view, getNow());
+  function reconcileWithView(
+    view: SettingsView | undefined,
+    mode?: 'preview',
+    isWorkspaceVisible?: (workspaceId: string) => boolean,
+  ) {
+    const projected = projectReconcile(
+      rows,
+      view,
+      getNow(),
+      isWorkspaceVisible,
+    );
     if (
       mode !== 'preview' &&
       (projected.counts.wokenCount > 0 || projected.counts.supersededCount > 0)
@@ -865,8 +913,11 @@ export function createInboxPolicyProposalService(
   function requireVisible(rawId: string, mode?: 'preview') {
     const id = parseOrThrow(opaqueId, rawId, 'Invalid proposal id');
     const view = readSettings(true);
-    const proposal = reconcileWithView(view, mode).next.get(id);
-    if (!proposal || !deps.isWorkspaceVisible(proposal.workspaceId)) {
+    const isWorkspaceVisible = createVisibilityCache();
+    const proposal = reconcileWithView(view, mode, isWorkspaceVisible).next.get(
+      id,
+    );
+    if (!proposal || !isWorkspaceVisible(proposal.workspaceId)) {
       throw new InboxProposalError(404, 'Inbox proposal not found');
     }
     return { proposal, view };
@@ -874,18 +925,19 @@ export function createInboxPolicyProposalService(
   function commitSettingsAndProposal(
     activeView: SettingsView,
     expectedRevision: number,
-    nextSettings: InboxAgentSettings,
+    policies: InboxAgentSettings['policies'],
     buildProposal: (updatedView: SettingsView) => InboxPolicyProposal,
   ) {
     if (expectedRevision !== activeView.revision) {
       throw new InboxProposalError(409, 'Inbox Agent settings changed');
     }
     assertSafeTargetPath(deps.file);
+    const configured = configuredInboxAgentSettings(activeView);
     let updatedView: SettingsView;
     try {
       updatedView = deps.settingsService.update({
         revision: expectedRevision,
-        settings: nextSettings,
+        settings: { ...configured, policies },
       });
     } catch (error) {
       mapDependencyError(error);
@@ -899,7 +951,7 @@ export function createInboxPolicyProposalService(
       try {
         deps.settingsService.update({
           revision: updatedView.revision,
-          settings: activeView.settings,
+          settings: configured,
         });
       } catch {
         // Best-effort compensating revert when proposal persistence fails.
@@ -950,16 +1002,21 @@ export function createInboxPolicyProposalService(
         filter,
         'Invalid proposal filter',
       );
-      if (workspaceId !== undefined && !deps.isWorkspaceVisible(workspaceId)) {
+      const isWorkspaceVisible = createVisibilityCache();
+      if (workspaceId !== undefined && !isWorkspaceVisible(workspaceId)) {
         throw new InboxProposalError(403, 'Workspace not authorized');
       }
-      const { next } = reconcileWithView(readSettings(true), mode);
+      const { next } = reconcileWithView(
+        readSettings(true),
+        mode,
+        isWorkspaceVisible,
+      );
       const items: InboxPolicyProposal[] = [];
       for (const p of next.values()) {
-        if (!deps.isWorkspaceVisible(p.workspaceId)) continue;
         if (workspaceId !== undefined && p.workspaceId !== workspaceId)
           continue;
         if (status !== undefined && p.status !== status) continue;
+        if (!isWorkspaceVisible(p.workspaceId)) continue;
         items.push(structuredClone(p));
       }
       return { items: items.sort(compareProposals) };
@@ -1012,10 +1069,12 @@ export function createInboxPolicyProposalService(
         const attemptNowMs = getNow();
         const attemptBaseRows = new Map(rows);
         const committedSignatureAtStart = activeSignature(rows);
+        const attemptVisible = createVisibilityCache();
         const initialReconcile = projectReconcile(
           attemptBaseRows,
           view,
           attemptNowMs,
+          attemptVisible,
         );
         let workingRows = initialReconcile.next;
         const cleaned = new Map(workingRows);
@@ -1029,6 +1088,7 @@ export function createInboxPolicyProposalService(
               view,
               episodesFor(proposal.workspaceId),
               replacements,
+              attemptVisible,
             )
           )
             continue;
@@ -1128,6 +1188,10 @@ export function createInboxPolicyProposalService(
           if (attempt < 2) continue;
           return { created: [], skippedExisting: 0 };
         }
+        const replayBaseline = resolveInboxAgentSettings(
+          view.settings,
+          view.modelServiceIds,
+        ).settings;
         const candidates = drafts.map((draft) => ({
           draft,
           replayReport: replayForCandidate(
@@ -1135,6 +1199,7 @@ export function createInboxPolicyProposalService(
             draft,
             episodesFor(draft.workspaceId),
             attemptNowMs,
+            replayBaseline,
           ),
         }));
         const rationales = await Promise.all(
@@ -1507,16 +1572,16 @@ export function createInboxPolicyProposalService(
           de,
           existing.evidenceEpisodeIds,
         );
-        const liveEpisodeIds = new Set(
-          loadEpisodes(existing.workspaceId).map((episode) => episode.id),
-        );
-        if (
-          evidenceIds.length === 0 ||
-          evidenceIds.some((id) => !liveEpisodeIds.has(id))
-        ) {
+        const liveEpisodes = loadEpisodes(existing.workspaceId);
+        if (!policyEvidence(existing, cfg, liveEpisodes)) {
+          saveProposal({
+            ...rest,
+            status: 'superseded',
+            updatedAt: Math.max(existing.updatedAt, nowMs),
+          });
           throw new InboxProposalError(
             409,
-            'Proposal evidence is no longer available',
+            'Proposal evidence no longer supports this experience',
           );
         }
         const target = resolveExperienceProposalTarget(
@@ -1536,6 +1601,9 @@ export function createInboxPolicyProposalService(
           };
         }
         const contentEntry = target.action === 'update' ? target.entry : null;
+        const liveEpisodeIds = new Set(
+          liveEpisodes.map((episode) => episode.id),
+        );
         if (
           contentEntry &&
           contentEntry.evidenceEpisodeIds.some(
@@ -1648,7 +1716,10 @@ export function createInboxPolicyProposalService(
         throw new InboxProposalError(409, 'Inbox Agent settings changed');
       }
       const freshReplaySummary = replayInboxPolicies({
-        baselineSettings: cfg,
+        baselineSettings: resolveInboxAgentSettings(
+          cfg,
+          activeView.modelServiceIds,
+        ).settings,
         candidateSettings: nextSettings,
         episodes: validationEpisodes,
         authorizedWorkspaceIds: [existing.workspaceId],
@@ -1681,7 +1752,7 @@ export function createInboxPolicyProposalService(
       return commitSettingsAndProposal(
         activeView,
         req.settingsRevision,
-        nextSettings,
+        nextSettings.policies,
         (uv) =>
           inboxPolicyProposalSchema.parse({
             ...rest,
@@ -1802,7 +1873,7 @@ export function createInboxPolicyProposalService(
       return commitSettingsAndProposal(
         activeView,
         req.settingsRevision,
-        restoredSettings,
+        restoredPolicies,
         (uv) =>
           inboxPolicyProposalSchema.parse({
             ...existing,

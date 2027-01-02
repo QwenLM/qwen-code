@@ -54,7 +54,7 @@ jobs:
   prepare:
     name: 'Prepare Release Metadata'
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen-hk4-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
-    timeout-minutes: 30
+    timeout-minutes: 45
     if: |-
       ${{ github.repository == 'QwenLM/qwen-code' }}
     permissions:
@@ -623,6 +623,7 @@ jobs:
       OPENAI_API_KEY: '${{ secrets.OPENAI_API_KEY }}'
       OPENAI_BASE_URL: '${{ secrets.OPENAI_BASE_URL }}'
       OPENAI_MODEL: '${{ secrets.OPENAI_MODEL }}'
+      QWEN_USAGE_STATISTICS_ENABLED: 'false'
 
     steps:
       - *restore_release_workspace
@@ -1155,7 +1156,6 @@ jobs:
           NPM_TAG: '${{ needs.prepare.outputs.npm_tag }}'
           IS_DRY_RUN: '${{ needs.prepare.outputs.is_dry_run }}'
           PUBLISH_AUDIO_CAPTURE: "${{ github.repository == 'QwenLM/qwen-code' }}"
-          PUBLISH_EXTERNAL_CONTEXT_MEM0: "${{ github.repository == 'QwenLM/qwen-code' && vars.NPM_EXTERNAL_CONTEXT_MEM0_TRUSTED_PUBLISHING_ENABLED == 'true' }}"
           QWEN_REQUIRE_MACOS_NATIVE_SIGNING: "${{ github.repository == 'QwenLM/qwen-code' && '1' || '' }}"
           QWEN_MACOS_HELPERS_DIR: '${{ runner.temp }}/macos-native-helpers'
         run: '.release-workflow/.github/scripts/run-release-step.sh publish-packages'

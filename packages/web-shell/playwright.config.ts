@@ -60,7 +60,10 @@ export default defineConfig({
       name: 'webkit',
       grep: /@smoke/,
       use: { ...devices['Desktop Safari'] },
-      testMatch: '**/managed-tool-content.shadow.spec.ts',
+      testMatch: [
+        '**/managed-tool-content.shadow.spec.ts',
+        '**/web-shell.environment-sub-sessions.spec.ts',
+      ],
     },
     {
       name: 'mobile-webkit',

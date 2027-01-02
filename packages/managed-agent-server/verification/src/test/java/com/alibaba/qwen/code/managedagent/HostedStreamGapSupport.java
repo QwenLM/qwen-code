@@ -32,6 +32,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import java.util.stream.LongStream;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.servedEvent;
@@ -212,7 +213,12 @@ final class HostedStreamGapSupport {
 
     Observer openObserver(String surface, String session, long after)
             throws Exception {
-        return new Observer(surface, session, after);
+        return openObserver(surface, session, after, false);
+    }
+
+    Observer openObserver(String surface, String session, long after,
+            boolean conflictingAfterZero) throws Exception {
+        return new Observer(surface, session, after, conflictingAfterZero);
     }
 
     void stop(Path evidenceDirectory, List<String> extraEvidenceFiles,
@@ -301,13 +307,16 @@ final class HostedStreamGapSupport {
         private final Thread reader;
         private volatile boolean aborted;
 
-        Observer(String surface, String session, long after) throws Exception {
+        Observer(String surface, String session, long after,
+                boolean conflictingAfterZero) throws Exception {
             this.surface = surface;
             HttpRequest.Builder request;
             if ("public".equals(surface)) {
+                String query = after > 0 && conflictingAfterZero
+                        ? "stream=true&after=0" : "stream=true";
                 request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
                         + port + "/v1/agents/sessions/" + session
-                        + "/events?stream=true")).GET();
+                        + "/events?" + query)).GET();
                 if (after > 0) {
                     request.header("Last-Event-ID", Long.toString(after));
                 }
@@ -377,6 +386,10 @@ final class HostedStreamGapSupport {
                     : frames.get(frames.size() - 1).path("sequence").asLong();
         }
 
+        List<JsonNode> frames() {
+            return List.copyOf(frames);
+        }
+
         /** The server has served this client at least its first frame. */
         void awaitFirstFrame() {
             await().atMost(Duration.ofSeconds(60))
@@ -394,6 +407,26 @@ final class HostedStreamGapSupport {
                         assertThat(frames.stream().map(frame -> frame.path(
                                 "type").asText()).toList())
                                 .contains(type);
+                    });
+        }
+
+        /** The stream has delivered a frame matching the given predicate. */
+        void awaitFrameMatching(Predicate<JsonNode> predicate) {
+            await().atMost(Duration.ofSeconds(60))
+                    .pollInterval(Duration.ofMillis(250)).untilAsserted(() -> {
+                        assertThat(failure.get()).isNull();
+                        assertThat(frames.stream().anyMatch(predicate))
+                                .isTrue();
+                    });
+        }
+
+        /** The stream has delivered frames through at least the sequence. */
+        void awaitSequenceAtLeast(long sequence) {
+            await().atMost(Duration.ofSeconds(60))
+                    .pollInterval(Duration.ofMillis(250)).untilAsserted(() -> {
+                        assertThat(failure.get()).isNull();
+                        assertThat(lastSequence())
+                                .isGreaterThanOrEqualTo(sequence);
                     });
         }
 

@@ -38,7 +38,8 @@ import { MemoryUsageRecorder, flushMemoryUsage } from './usage-ledger.js';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { AutoMemoryMetadata } from './types.js';
+import { AUTO_SKILL_THRESHOLD, type AutoMemoryMetadata } from './types.js';
+export { AUTO_SKILL_THRESHOLD };
 import type { Content, Part } from '@google/genai';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
@@ -336,7 +337,6 @@ export const EXTRACT_TASK_TYPE = 'managed-auto-memory-extraction' as const;
 export const DREAM_TASK_TYPE = 'managed-auto-memory-dream' as const;
 export const USER_DREAM_TASK_TYPE = 'managed-user-auto-memory-dream' as const;
 export const SKILL_REVIEW_TASK_TYPE = 'managed-skill-extractor' as const;
-export const AUTO_SKILL_THRESHOLD = 20;
 
 export const DEFAULT_AUTO_DREAM_MIN_HOURS = 24;
 export const DEFAULT_AUTO_DREAM_MIN_SESSIONS = 5;

@@ -1073,7 +1073,7 @@ export function AskUserQuestion({
   if (questions.length === 0) return null;
 
   const displayIdx = Math.min(currentIdx, questions.length - 1);
-  const isLastQuestion = currentIdx === questions.length - 1;
+  const isLastQuestion = currentIdx >= questions.length - 1;
   const isSingleQuestion = questions.length === 1;
   const hasCurrentCustomAnswer =
     currentAllowText && hasCustomAnswer(customInputs[currentIdx]);
@@ -1480,20 +1480,26 @@ export function AskUserQuestion({
               <>
                 <button
                   type="button"
-                  className={styles.button}
+                  className={`${styles.button} ${styles.secondaryButton}`}
                   disabled={submitting || currentIdx <= 0}
                   onClick={handlePrevious}
                 >
                   {t('common.previous')}
                 </button>
-                <button
-                  type="button"
-                  className={styles.button}
-                  disabled={submitting || currentIdx >= questions.length - 1}
-                  onClick={handleNext}
-                >
-                  {t('common.next')}
-                </button>
+                {!isLastQuestion && (
+                  <button
+                    type="button"
+                    className={
+                      !submitBlocked && allQuestionsAnswered
+                        ? `${styles.button} ${styles.secondaryButton}`
+                        : styles.button
+                    }
+                    disabled={submitting}
+                    onClick={handleNext}
+                  >
+                    {t('common.next')}
+                  </button>
+                )}
               </>
             )}
             <button

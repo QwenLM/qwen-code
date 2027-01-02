@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { DaemonLogsQuery } from './logs-types.js';
 import type {
   DaemonChannelEventsQuery,
   DaemonSessionListPageOptions,
@@ -104,6 +105,23 @@ export function daemonStatusQuerySuffix(
   return query ? `?${query}` : '';
 }
 
+export function daemonLogsQuerySuffix(
+  query: DaemonLogsQuery | undefined,
+): string {
+  const params = new URLSearchParams();
+  if (query?.tailLines !== undefined) {
+    params.set('tailLines', String(query.tailLines));
+  }
+  if (query?.level !== undefined) {
+    params.set('level', query.level);
+  }
+  if (query?.search !== undefined && query.search.length > 0) {
+    params.set('search', query.search);
+  }
+  const encoded = params.toString();
+  return encoded ? `?${encoded}` : '';
+}
+
 export function channelEventsQuerySuffix(
   query: DaemonChannelEventsQuery | undefined,
 ): string {
@@ -155,6 +173,7 @@ export interface DaemonSessionTasksOptions {
   includeSubSessions?: boolean;
   /** Also list launches on linked daemons; see `daemonLink`. */
   includeRemoteSubSessions?: boolean;
+  includeManagedSubSessions?: boolean;
   /** Include bounded recent event buffers for monitor tasks. */
   includeMonitorEvents?: boolean;
 }
@@ -163,6 +182,8 @@ export function sessionTasksSuffix(opts: DaemonSessionTasksOptions): string {
   const query = new URLSearchParams();
   if (opts.includeSubSessions) {
     query.set('includeSubSessions', 'true');
+    if (opts.includeManagedSubSessions)
+      query.set('includeManagedSubSessions', 'true');
     if (opts.includeRemoteSubSessions) {
       query.set('includeRemoteSubSessions', 'true');
     }

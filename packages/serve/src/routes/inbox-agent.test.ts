@@ -272,6 +272,7 @@ describe('Inbox Agent HTTP', () => {
       { role: 'user', text: 'first' },
       { role: 'assistant', text: answer.answer },
     ];
+    events.mockReturnValue([{ ...baseEvent, eventNumber: 1 }]);
     expect((await json()).messages).toEqual(msgs);
     expect((await json({ ...input, question: 'why' })).reset).toBe(false);
     const sent = analyze.mock.calls[1]![1].slice(0, -1);
@@ -285,6 +286,22 @@ describe('Inbox Agent HTTP', () => {
     await request(input);
     events.mockReturnValue([]);
     expect((await json()).messages).toEqual([]);
+  });
+
+  it('keeps an in-flight analysis when only the event number is published', async () => {
+    const { request, analyze, events } = await start();
+    const numbered = { ...baseEvent, eventNumber: 1 };
+    analyze.mockImplementationOnce(async () => {
+      events.mockReturnValue([numbered]);
+      return JSON.stringify(answer);
+    });
+    expect((await request(input)).status).toBe(200);
+    expect(await (await request(input)).json()).toMatchObject({
+      events: [numbered],
+      reset: false,
+    });
+    events.mockReturnValue([{ ...numbered, version: '2' }]);
+    expect((await (await request()).json()).messages).toEqual([]);
   });
 
   it('drops in-flight results on credential rotation (409) but tolerates unrelated event churn without 409 starvation', async () => {
@@ -580,6 +597,9 @@ describe('Inbox Agent HTTP', () => {
 
   it('registers merged multi-PR prompt without leaking prNumbers and checks session-wide watch', async () => {
     const [u1, u2] = [gh(301), gh(302)];
+    const dispatchPlaybookWithModelPool = vi.fn(async () => ({
+      mode: 'legacy' as const,
+    }));
     const [id1, id2] = [
       computePrEventId('ws-1', 's-multi', u1),
       computePrEventId('ws-1', 's-multi', u2),
@@ -620,7 +640,11 @@ describe('Inbox Agent HTTP', () => {
         },
       ],
       runtimes: [rt],
-      executorDeps: mkExec(rt, { dispatchPrompt, hasActivePrWatch }),
+      executorDeps: mkExec(rt, {
+        dispatchPrompt,
+        hasActivePrWatch,
+        dispatchPlaybookWithModelPool,
+      }),
     });
     analyze.mockResolvedValueOnce(
       JSON.stringify({
@@ -672,6 +696,9 @@ describe('Inbox Agent HTTP', () => {
     ).json();
     expect(execRes.results[0].status).toBe('succeeded');
     expect(hasActivePrWatch).toHaveBeenCalledWith(rt, 's-multi', undefined);
+    expect(dispatchPlaybookWithModelPool).toHaveBeenCalledWith(
+      expect.objectContaining({ prSignals: ['conflict', 'conflict'] }),
+    );
     expect(dispatchPrompt).toHaveBeenCalledWith(
       rt,
       's-multi',

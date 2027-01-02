@@ -10,10 +10,12 @@ let latest: UseFilterInputResult | null = null;
 
 function Harness({
   onFilterChange,
+  initialValue,
 }: {
   onFilterChange?: (value: string) => void;
+  initialValue?: string;
 }) {
-  const result = useFilterInput(onFilterChange);
+  const result = useFilterInput(onFilterChange, initialValue);
   latest = result;
   return <input {...result.inputProps} />;
 }
@@ -21,12 +23,17 @@ function Harness({
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
-function mount(onFilterChange?: (value: string) => void) {
+function mount(
+  onFilterChange?: (value: string) => void,
+  initialValue?: string,
+) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
   act(() => {
-    root!.render(<Harness onFilterChange={onFilterChange} />);
+    root!.render(
+      <Harness onFilterChange={onFilterChange} initialValue={initialValue} />,
+    );
   });
 }
 
@@ -134,5 +141,21 @@ describe('useFilterInput', () => {
     type('abcd');
     expect(latest!.filterValue).toBe('abcd');
     expect(onFilterChange).toHaveBeenLastCalledWith('abcd');
+  });
+
+  it('supports an initial value and explicit reset', () => {
+    const onFilterChange = vi.fn();
+    mount(onFilterChange, 'spec');
+    expect(input().value).toBe('spec');
+    expect(latest!.filterValue).toBe('spec');
+
+    act(() => latest!.reset());
+    expect(input().value).toBe('');
+    expect(latest!.filterValue).toBe('');
+    expect(onFilterChange).toHaveBeenLastCalledWith('');
+
+    // Resetting an already-empty field stays silent.
+    act(() => latest!.reset());
+    expect(onFilterChange).toHaveBeenCalledTimes(1);
   });
 });

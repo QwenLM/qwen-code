@@ -18,6 +18,7 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
 export const DEFAULT_SCOPED_WORKSPACES = [
+  'packages/core',
   'packages/cli',
   'packages/serve',
   'packages/web-shell',
@@ -32,6 +33,30 @@ export const DEFAULT_SCOPED_WORKSPACES = [
 export const DEFAULT_MAX_RATIO = 0.65;
 export const DEFAULT_MAX_CHANGED_FILES = 300;
 export const DEFAULT_CORE_SCC_MIN_SIZE = 20;
+
+// Contract tests that walk production sources through the filesystem instead of
+// importing them, so no reverse edge in the import graph can ever select them.
+// Each entry lists the workspaces whose production edits trigger it, or null
+// when the scanner walks every workspace.
+const SOURCE_SCAN_CONTRACT_TESTS = [
+  {
+    test: 'packages/core/src/managed-runtime/managed-event-envelope.test.ts',
+    workspaces: null,
+  },
+  {
+    test: 'packages/serve/src/daemon-housekeeping.degradation.test.ts',
+    workspaces: [
+      'packages/cli',
+      'packages/core',
+      'packages/serve',
+      'packages/acp-bridge',
+    ],
+  },
+  {
+    test: 'packages/serve/src/process-env-guard.test.ts',
+    workspaces: ['packages/serve', 'packages/acp-bridge'],
+  },
+];
 
 const CODE_EXT_RE = /\.[cm]?[jt]sx?$/;
 const TEST_FILE_RE = /\.(test|spec)\.[cm]?[jt]sx?$/;
@@ -979,12 +1004,7 @@ function walkWorkspaceFiles(root, wsDir) {
   const stack = [wsDir];
   while (stack.length > 0) {
     const relDir = stack.pop();
-    let entries;
-    try {
-      entries = readdirSync(join(root, relDir), { withFileTypes: true });
-    } catch {
-      continue;
-    }
+    const entries = readdirSync(join(root, relDir), { withFileTypes: true });
     for (const ent of entries) {
       if (ent.isDirectory()) {
         if (SKIP_DIRS.has(ent.name)) continue;
@@ -1323,7 +1343,7 @@ function createResolver(
  * Iterative Tarjan's Strongly Connected Components algorithm over a directed
  * graph. Returns all components with size >= minSize.
  */
-function computeLargeSccs(nodes, forwardEdges, minSize) {
+export function computeLargeSccs(nodes, forwardEdges, minSize) {
   let nextIndex = 0;
   const index = new Map();
   const lowlink = new Map();
@@ -1523,6 +1543,15 @@ export function buildImportGraph(root = process.cwd(), options = {}) {
   const forwardEdges = new Map();
   const reverseEdges = new Map();
 
+  const addReverseEdge = (from, to) => {
+    let consumers = reverseEdges.get(to);
+    if (!consumers) {
+      consumers = new Set();
+      reverseEdges.set(to, consumers);
+    }
+    consumers.add(from);
+  };
+
   const addEdge = (from, to) => {
     if (from === to) return;
     let fwd = forwardEdges.get(from);
@@ -1531,13 +1560,7 @@ export function buildImportGraph(root = process.cwd(), options = {}) {
       forwardEdges.set(from, fwd);
     }
     fwd.add(to);
-
-    let rev = reverseEdges.get(to);
-    if (!rev) {
-      rev = new Set();
-      reverseEdges.set(to, rev);
-    }
-    rev.add(from);
+    addReverseEdge(from, to);
 
     // Also record cross-workspace dependency observed directly from imports
     // (catches Vitest alias edges even when omitted from package.json),
@@ -1556,12 +1579,8 @@ export function buildImportGraph(root = process.cwd(), options = {}) {
   };
 
   for (const filePath of codeFiles) {
-    let source;
-    try {
-      source = readFileSync(join(absRoot, filePath), 'utf8');
-    } catch {
-      continue;
-    }
+    // A partial graph can omit a consumer. CI runs full suites on selector errors.
+    const source = readFileSync(join(absRoot, filePath), 'utf8');
     const ownerDir = fileOwner.get(filePath);
     const parsed = parseValueImports(source);
     for (const spec of parsed.specifiers) {
@@ -1570,6 +1589,31 @@ export function buildImportGraph(root = process.cwd(), options = {}) {
         addEdge(filePath, target);
       }
     }
+  }
+
+  // These entry points are launched by path. Follow their consumers during
+  // selection without turning process boundaries into module import cycles.
+  for (const [launcher, entry] of [
+    ['utils/filesearch/fzfWorkerHandle.ts', 'fzfWorker.ts'],
+    ['code-mode/host-client.ts', 'host.ts'],
+    ['sandbox/bwrap-execution.ts', 'bwrap-relay.ts'],
+    ['sandbox/private-root-bwrap.ts', 'bwrap-relay.ts'],
+    ['sandbox/landlock-execution.ts', 'landlock-relay.ts'],
+    ['sandbox/file-worker-client.ts', 'file-worker.ts'],
+    ['sandbox/bwrap-relay.test.ts', 'bwrap-relay.ts'],
+    ['sandbox/bwrap-relay.test.ts', 'landlock-relay.ts'],
+  ]) {
+    const from = `packages/core/src/${launcher}`;
+    const to = posix.join(posix.dirname(from), entry);
+    if (allFiles.has(from) && allFiles.has(to)) addReverseEdge(from, to);
+  }
+
+  // The integration test spawns both built servers, so neither entry point
+  // appears in its imports.
+  const mcpTest = 'integrations/generated-ui/src/mcp.integration.test.ts';
+  if (testFileSet.has(mcpTest)) {
+    addEdge(mcpTest, 'integrations/generated-ui/src/main.ts');
+    addEdge(mcpTest, 'integrations/generated-ui/src/bundled-main.ts');
   }
 
   // Compute runtime SCC inside packages/core (non-test files only).
@@ -1939,6 +1983,7 @@ export function selectAffectedTests(
   };
 
   const reverseTraverse = (startNodes, triggerFile) => {
+    let coreCovered = false;
     const visited = new Set();
     const queue = [];
     for (const node of startNodes) {
@@ -1955,6 +2000,7 @@ export function selectAffectedTests(
       // that workspace's runner only (downstream workspaces do not load it).
       const setupWs = graph.setupFileOwner.get(current);
       if (setupWs) {
+        if (setupWs === 'packages/core') coreCovered = true;
         markFullWorkspace(
           setupWs,
           `transitive dependency of setup file ${current} (via ${triggerFile})`,
@@ -1963,6 +2009,7 @@ export function selectAffectedTests(
 
       // Reaching packages/core runtime SCC fails closed for all core dependents.
       if (graph.coreRuntimeSccNodes.has(current)) {
+        coreCovered = true;
         markWorkspaceAndDependentsFull(
           'packages/core',
           `touches packages/core runtime SCC (${graph.coreRuntimeSccNodes.size} modules) via ${triggerFile}`,
@@ -1974,6 +2021,7 @@ export function selectAffectedTests(
         const testWs = graph.fileOwner.get(current);
         if (testWs && wsSelectedTests.has(testWs)) {
           wsSelectedTests.get(testWs).add(current);
+          if (testWs === 'packages/core') coreCovered = true;
         }
       }
 
@@ -1986,6 +2034,7 @@ export function selectAffectedTests(
         }
       }
     }
+    return coreCovered;
   };
 
   for (const filePath of normalized.paths) {
@@ -2043,7 +2092,37 @@ export function selectAffectedTests(
           continue;
         }
         if (graph.allFiles.has(filePath)) {
-          reverseTraverse([filePath], filePath);
+          const coreCovered = reverseTraverse([filePath], filePath);
+          // Check each source independently: a covered edit in the same PR
+          // must not hide a missing runtime edge for another Core file.
+          if (
+            ownerWs === 'packages/core' &&
+            scopedSet.has(ownerWs) &&
+            !coreCovered
+          ) {
+            return makeGlobalFullResult(
+              graph,
+              `no Core test reaches ${filePath}`,
+            );
+          }
+          // Nothing imports these scanners, so force-run them in whichever
+          // scoped workspace owns them whenever a scanned workspace changes.
+          if (!TEST_FILE_RE.test(filePath)) {
+            for (const {
+              test: scanTest,
+              workspaces,
+            } of SOURCE_SCAN_CONTRACT_TESTS) {
+              if (workspaces && !workspaces.includes(ownerWs)) continue;
+              const scanWs = graph.fileOwner.get(scanTest);
+              if (
+                graph.testFileSet.has(scanTest) &&
+                scanWs &&
+                wsSelectedTests.has(scanWs)
+              ) {
+                wsSelectedTests.get(scanWs).add(scanTest);
+              }
+            }
+          }
           continue;
         }
         // Excluded E2E test/helper files inside packages/web-shell/client/e2e/

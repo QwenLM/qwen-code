@@ -464,14 +464,14 @@ const zhCN: AutofixPrToolCopy = {
   },
   status: {
     needsHuman: (count) => `需人工处理：${count}`,
-    ended: '看守已结束',
+    ended: '监视已结束',
     merged: 'PR 已合入',
     closed: 'PR 已关闭',
     fixing: '修复中',
-    watching: '看守中',
+    watching: '监视中',
     notScheduled: '未定时',
-    noWatch: '没有看守',
-    watches: (count) => `${count} 个看守`,
+    noWatch: '没有监视',
+    watches: (count) => `${count} 个监视`,
     unreadable: (count) => `无法读取：${count}`,
   },
   unattended: {

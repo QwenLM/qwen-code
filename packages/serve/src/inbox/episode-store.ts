@@ -120,6 +120,7 @@ export const inboxEpisodeSchema = z.strictObject({
   policyIds: z.array(opaqueId),
   humanAction: inboxEpisodeHumanActionSchema,
   hasHumanDecision: z.literal(true).optional(),
+  verifiedDeveloperRedirect: z.literal(true).optional(),
   selectedTargetKind: inboxEpisodeTargetKindSchema.optional(),
   outcome: inboxEpisodeOutcomeSchema,
   caseId: opaqueId.optional(),
@@ -341,6 +342,14 @@ function normalizeEpisode(input: InboxEpisodeInput): InboxEpisode {
   }
   if (input.selectedTargetKind !== undefined) {
     candidate['selectedTargetKind'] = input.selectedTargetKind;
+  }
+  // Older ledgers labelled every live redirect as a developer session.
+  if (
+    input.source === 'live' &&
+    input.humanAction === 'redirect' &&
+    input.selectedTargetKind === 'existing_developer'
+  ) {
+    candidate['verifiedDeveloperRedirect'] = true;
   }
   if (input.caseId !== undefined) {
     candidate['caseId'] = input.caseId;
@@ -668,6 +677,18 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
     };
   }
 
+  function createVisibilityCache() {
+    const seen = new Map<string, boolean>();
+    return (id: string) => {
+      let allowed = seen.get(id);
+      if (allowed === undefined) {
+        allowed = deps.visible(id);
+        seen.set(id, allowed);
+      }
+      return allowed;
+    };
+  }
+
   return {
     append(input: InboxEpisodeInput): {
       added: boolean;
@@ -723,13 +744,14 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
         cursor !== undefined ? decodeCursor(cursor) : undefined;
       const { retentionDays } = deps.learning();
       const cutoff = now() - retentionDays * DAY_MS;
+      const isVisible = createVisibilityCache();
       const visibleEpisodes = rows
         .map((row) => row.episode)
         .filter(
           (ep) =>
             ep.recordedAt >= cutoff &&
             (workspaceId === undefined
-              ? deps.visible(ep.workspaceId)
+              ? isVisible(ep.workspaceId)
               : ep.workspaceId === workspaceId) &&
             (eventKind === undefined || ep.eventKind === eventKind),
         )
@@ -762,11 +784,12 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
     listVisible(): InboxEpisode[] {
       const { retentionDays } = deps.learning();
       const cutoff = now() - retentionDays * DAY_MS;
+      const isVisible = createVisibilityCache();
       return rows
         .filter(
           (row) =>
             row.episode.recordedAt >= cutoff &&
-            deps.visible(row.episode.workspaceId),
+            isVisible(row.episode.workspaceId),
         )
         .map((row) => structuredClone(row.episode));
     },

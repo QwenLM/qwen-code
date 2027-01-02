@@ -80,10 +80,17 @@ import {
   pruneZombieSummaryCacheEntries,
 } from './usage-record-incremental-cache.js';
 import {
+  hasAuthoritativeLegacyCoverageInUsageHistoryAsync,
   isTranscriptAlreadyCovered,
   isTranscriptCoveredInUsageHistoryAsync,
   isTranscriptCoveredInUsageHistorySync,
 } from './usage-coverage-index.js';
+import {
+  hasValidRequestIds,
+  preferEqualTimestampRecord,
+  rebuildCoversRun,
+} from './usage-history-dedup.js';
+import { readTranscriptHeaderIdentityForSalvage } from './usage-salvage-prefetch.js';
 
 const debugLogger = createDebugLogger('USAGE_HISTORY');
 
@@ -1063,13 +1070,44 @@ export async function prepareUsageBeforeTranscriptDeletion(
   transcriptPath: string,
 ): Promise<PreparedUsageBeforeTranscriptDeletion | null> {
   try {
+    const usagePath = getUsageHistoryPath();
+    const header = await readTranscriptHeaderIdentityForSalvage(
+      transcriptPath,
+      retainTranscriptRows,
+    );
+    if (header.kind === 'skip') return null;
+    let prefetchStamp: string | undefined;
+    let streamingFallback = false;
+    if (header.kind === 'header') {
+      try {
+        const legacyCheck =
+          await hasAuthoritativeLegacyCoverageInUsageHistoryAsync(
+            usagePath,
+            header.sessionId,
+            header.project,
+          );
+        if (legacyCheck.covered) {
+          return null;
+        }
+        prefetchStamp = legacyCheck.verifiedStamp;
+        streamingFallback = legacyCheck.indeterminate === true;
+      } catch (e) {
+        debugLogger.debug(
+          `prepareUsageBeforeTranscriptDeletion: legacy prefetch check failed: ${e}`,
+        );
+      }
+    }
+
     const summarized = await summarizeTranscriptFile(transcriptPath);
     const rebuilt = summarized?.record;
     if (!rebuilt) return null;
-
-    const usagePath = getUsageHistoryPath();
     try {
-      if (await isTranscriptCoveredInUsageHistoryAsync(usagePath, rebuilt)) {
+      if (
+        await isTranscriptCoveredInUsageHistoryAsync(usagePath, rebuilt, {
+          verifiedStamp: prefetchStamp,
+          streamingFallback,
+        })
+      ) {
         return null;
       }
     } catch (e) {
@@ -3550,70 +3588,44 @@ function withCoveredRunSkills(
   };
 }
 
-// Model execution identity does not prove best-effort tool/file telemetry survived.
-function toolsAndFilesCoverRun(
-  rebuilt: UsageSummaryRecord,
-  run: UsageSummaryRecord,
-): boolean {
-  if (
-    !rebuilt.tools?.byName ||
-    !run.tools?.byName ||
-    !rebuilt.files ||
-    !run.files
-  ) {
-    return false;
-  }
-  return (
-    rebuilt.tools.totalCalls >= run.tools.totalCalls &&
-    rebuilt.tools.totalSuccess >= run.tools.totalSuccess &&
-    rebuilt.tools.totalFail >= run.tools.totalFail &&
-    Object.entries(run.tools.byName).every(([name, counters]) => {
-      const full = rebuilt.tools.byName[name];
-      return (
-        full &&
-        full.count >= counters.count &&
-        full.success >= counters.success &&
-        full.fail >= counters.fail
-      );
-    }) &&
-    rebuilt.files.linesAdded >= run.files.linesAdded &&
-    rebuilt.files.linesRemoved >= run.files.linesRemoved
-  );
-}
-
-function rebuildCoversRun(
-  rebuilt: UsageSummaryRecord,
-  run: UsageSummaryRecord,
-  allowLaterStart = false,
-): boolean {
-  // Exit/persist is a separate clock from the last transcript event.
-  if (!allowLaterStart && rebuilt.startTime > run.startTime) return false;
-  if (run.requestExecutionIds && rebuilt.requestExecutionIds) {
-    const rebuiltIds = new Set(rebuilt.requestExecutionIds);
-    if (!run.requestExecutionIds.every((id) => rebuiltIds.has(id))) {
-      return false;
+function matchSnapshotToRuns(
+  snapshot: UsageSummaryRecord,
+  runs: UsageSummaryRecord[],
+) {
+  const compatibleRuns: UsageSummaryRecord[] = [];
+  const coveredRuns: UsageSummaryRecord[] = [];
+  for (const run of runs) {
+    if (run.requestExecutionIds && snapshot.requestExecutionIds) {
+      if (rebuildCoversRun(snapshot, run)) {
+        coveredRuns.push(run);
+      } else if (requestIdsOverlap(snapshot, run) === false) {
+        compatibleRuns.push(run);
+      } else if (
+        requestIdsPartiallyOverlap(snapshot, run) &&
+        snapshot.requestExecutionIds.length > run.requestExecutionIds.length &&
+        rebuildCoversRun(snapshot, run, true)
+      ) {
+        coveredRuns.push(run);
+      } else {
+        return undefined;
+      }
+    } else if (
+      run.timestamp === snapshot.timestamp &&
+      run.startTime === snapshot.startTime
+    ) {
+      return undefined;
+    } else if (
+      run.timestamp <= snapshot.startTime ||
+      snapshot.timestamp <= run.startTime
+    ) {
+      compatibleRuns.push(run);
+    } else if (rebuildCoversRun(snapshot, run)) {
+      coveredRuns.push(run);
+    } else {
+      return undefined;
     }
   }
-  if (!!run.requestExecutionIds !== !!rebuilt.requestExecutionIds) return false;
-  const fields = [
-    'requests',
-    'errors',
-    'inputTokens',
-    'outputTokens',
-    'cachedTokens',
-    'thoughtsTokens',
-    'totalTokens',
-  ] as const;
-  if (!run.models || !rebuilt.models) return false;
-  return (
-    Object.entries(run.models).every(([model, counters]) => {
-      const full = rebuilt.models[model];
-      return (
-        full &&
-        fields.every((field) => (full[field] ?? 0) >= (counters[field] ?? 0))
-      );
-    }) && toolsAndFilesCoverRun(rebuilt, run)
-  );
+  return { snapshot, compatibleRuns, coveredRuns };
 }
 
 export function dedupBySessionId(
@@ -3638,24 +3650,26 @@ export function dedupBySessionId(
       const last = group[group.length - 1]!;
       const newestRebuild = rebuilt.length
         ? rebuilt.reduce((latest, record) =>
-            record.timestamp > latest.timestamp ? record : latest,
+            record.timestamp > latest.timestamp ||
+            (record.timestamp === latest.timestamp &&
+              preferEqualTimestampRecord(record, latest))
+              ? record
+              : latest,
           )
         : undefined;
       // Replay can emit a whole snapshot beside its own bounded tail.
-      const validRequestIds = (ids: readonly string[] | undefined) =>
-        Array.isArray(ids) &&
-        ids.length > 0 &&
-        ids.every((id) => typeof id === 'string' && id.length > 0) &&
-        new Set(ids).size === ids.length;
       const coversSupplement =
         newestRebuild !== undefined &&
         last.transcriptSupplement === true &&
-        validRequestIds(last.requestExecutionIds) &&
-        validRequestIds(newestRebuild.requestExecutionIds) &&
+        hasValidRequestIds(last.requestExecutionIds) &&
+        hasValidRequestIds(newestRebuild.requestExecutionIds) &&
         rebuildCoversRun(newestRebuild, last, true);
       if (
         newestRebuild &&
-        (newestRebuild.timestamp > last.timestamp || coversSupplement)
+        (newestRebuild.timestamp > last.timestamp ||
+          coversSupplement ||
+          (newestRebuild.timestamp === last.timestamp &&
+            preferEqualTimestampRecord(newestRebuild, last)))
       ) {
         out.push(newestRebuild);
       } else {
@@ -3697,54 +3711,34 @@ export function dedupBySessionId(
           identifiedConsumptionKey(record) !== undefined,
       ),
     ];
-    const latestRebuild = coveringSnapshots.length
+    const preferred = coveringSnapshots.length
       ? coveringSnapshots.reduce((latest, record) =>
-          record.timestamp > latest.timestamp ? record : latest,
+          record.timestamp > latest.timestamp ||
+          (record.timestamp === latest.timestamp &&
+            preferEqualTimestampRecord(record, latest))
+            ? record
+            : latest,
         )
       : undefined;
-    if (latestRebuild) {
-      const compatibleRuns: UsageSummaryRecord[] = [];
-      const coveredRuns: UsageSummaryRecord[] = [];
-      let canKeepRebuild = true;
-      for (const run of kept) {
-        if (run.requestExecutionIds && latestRebuild.requestExecutionIds) {
-          if (rebuildCoversRun(latestRebuild, run)) {
-            coveredRuns.push(run);
-          } else if (requestIdsOverlap(latestRebuild, run) === false) {
-            compatibleRuns.push(run);
-          } else if (
-            requestIdsPartiallyOverlap(latestRebuild, run) &&
-            (latestRebuild.requestExecutionIds?.length ?? 0) >
-              (run.requestExecutionIds?.length ?? 0) &&
-            rebuildCoversRun(latestRebuild, run, true)
+    if (preferred) {
+      let match = matchSnapshotToRuns(preferred, kept);
+      // A fuller replay can overlap a run without its tools. A tied
+      // snapshot may still account for the independent requests.
+      if (!match && preferred.transcriptRebuild) {
+        for (const candidate of rebuilt) {
+          if (
+            candidate === preferred ||
+            candidate.timestamp !== preferred.timestamp ||
+            (match && !preferEqualTimestampRecord(candidate, match.snapshot))
           ) {
-            coveredRuns.push(run);
-          } else {
-            canKeepRebuild = false;
-            break;
+            continue;
           }
-          continue;
-        }
-        if (
-          run.timestamp === latestRebuild.timestamp &&
-          run.startTime === latestRebuild.startTime
-        ) {
-          canKeepRebuild = false;
-          break;
-        }
-        if (
-          run.timestamp <= latestRebuild.startTime ||
-          latestRebuild.timestamp <= run.startTime
-        ) {
-          compatibleRuns.push(run);
-        } else if (!rebuildCoversRun(latestRebuild, run)) {
-          canKeepRebuild = false;
-          break;
-        } else {
-          coveredRuns.push(run);
+          const retried = matchSnapshotToRuns(candidate, kept);
+          if (retried) match = retried;
         }
       }
-      if (canKeepRebuild) {
+      if (match) {
+        const { snapshot: latestRebuild, coveredRuns } = match;
         if (coveredRuns.length === 0) {
           out.push(latestRebuild);
         } else {
@@ -3778,18 +3772,16 @@ export function dedupBySessionId(
           }
           out.push({ ...latestRebuild, skills });
         }
+        out.push(...match.compatibleRuns);
+      } else {
+        if (
+          preferred.runScoped !== true &&
+          preferred.transcriptRebuild !== true
+        ) {
+          out.push(preferred);
+        }
+        out.push(...kept);
       }
-      out.push(
-        ...(canKeepRebuild
-          ? compatibleRuns
-          : [
-              ...(latestRebuild.runScoped !== true &&
-              latestRebuild.transcriptRebuild !== true
-                ? [latestRebuild]
-                : []),
-              ...kept,
-            ]),
-      );
     } else {
       out.push(...kept);
     }

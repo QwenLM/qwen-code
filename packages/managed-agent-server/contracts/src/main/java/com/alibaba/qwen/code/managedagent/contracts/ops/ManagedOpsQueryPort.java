@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.Cluster
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.HarnessFleetSnapshot;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.QueuesSummarySnapshot;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.RecoveryInboxSnapshot;
+import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.RuntimeWorkSnapshot;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.TenantTopEntry;
 
 import java.util.List;
@@ -19,4 +20,7 @@ public interface ManagedOpsQueryPort {
     List<TenantTopEntry> queryTopTenants(String sortBy, int limit);
 
     QueuesSummarySnapshot queryQueuesSummary();
+
+    /** Null when no Worker was provisioned under this request. */
+    RuntimeWorkSnapshot queryRuntimeWork(String provisionRequestId);
 }

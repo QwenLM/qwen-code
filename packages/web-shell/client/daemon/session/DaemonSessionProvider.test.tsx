@@ -19875,6 +19875,36 @@ describe('DaemonSessionProvider', () => {
     });
   });
 
+  it('parks a retained worktree on the requested workspace without retrying', async () => {
+    const target = { sessionId: 'session-b', workspaceCwd: '/secondary' };
+    sdkMocks.MockDaemonSessionClient.load.mockRejectedValueOnce(
+      new DaemonHttpError(
+        409,
+        { code: 'worktree_restore_unavailable', sessionId: target.sessionId },
+        'retained',
+      ),
+    );
+    let connection: DaemonConnectionState | undefined;
+    function Harness() {
+      connection = useDaemonConnection();
+      return null;
+    }
+    await renderWithProvider(<Harness />, {
+      ...target,
+      baseUrl: 'https://retained.invalid',
+      autoConnect: true,
+      reconnectDelayMs: 1,
+      maxReconnectDelayMs: 1,
+    });
+    await act(async () => wait(50));
+    expect(sdkMocks.MockDaemonSessionClient.load).toHaveBeenCalledOnce();
+    expect(connection).toMatchObject({
+      ...target,
+      status: 'error',
+      retainedWorktree: target,
+    });
+  });
+
   it('parks an archived session on its 409 session_archived error instead of retrying', async () => {
     sdkMocks.capabilities.mockResolvedValue({
       v: 1,
@@ -20479,6 +20509,128 @@ describe('DaemonSessionProvider', () => {
       efforts: ['low', 'medium', 'xhigh'],
       defaultEffort: 'xhigh',
     });
+  });
+
+  it('updates the current model reasoning preview on a persisted config_option_update', async () => {
+    sdkMocks.workspaceProviders.mockResolvedValue(
+      workspaceProvidersWithReasoningPreview(),
+    );
+    const push = createDeferred<void>();
+    const session = createMockSession({
+      context: vi.fn(async () => sessionContextWithModels('session-1')),
+      async *events(opts: { signal?: AbortSignal } = {}) {
+        yield {
+          v: 1,
+          id: 1,
+          type: 'session_snapshot',
+          data: { sessionId: 'session-1' },
+        };
+        await push.promise;
+        yield {
+          v: 1,
+          id: 2,
+          type: 'session_update',
+          data: {
+            update: {
+              sessionUpdate: 'config_option_update',
+              configOptions: reasoningConfigOptions('low'),
+              _meta: { 'qwenCode/reasoningSelectionPersisted': true },
+            },
+          },
+        };
+        await untilAborted(opts.signal);
+        yield* [];
+      },
+    });
+    sdkMocks.sessions.push(session);
+    let connection: DaemonConnectionState | undefined;
+
+    function Harness() {
+      connection = useDaemonConnection();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      autoReconnect: false,
+    });
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(connection?.models?.[0]?.reasoningPreview).toMatchObject({
+      effort: 'xhigh',
+    });
+
+    await act(async () => {
+      push.resolve();
+      await flushPromises();
+    });
+
+    expect(connection?.reasoning?.effort).toBe('low');
+    expect(connection?.models?.[0]?.reasoningPreview).toMatchObject({
+      enabled: true,
+      effort: 'low',
+    });
+  });
+
+  it('refreshes session reasoning after a model preference settings_changed event', async () => {
+    sdkMocks.workspaceProviders.mockResolvedValue(
+      workspaceProvidersWithReasoningPreview(),
+    );
+    let reasoningValue = 'xhigh';
+    const context = vi.fn(async () => ({
+      ...sessionContextWithModels('session-1'),
+      state: {
+        ...sessionContextWithModels('session-1').state,
+        configOptions: reasoningConfigOptions(reasoningValue),
+      },
+    }));
+    const push = createDeferred<void>();
+    const session = createMockSession({
+      context,
+      async *events(opts: { signal?: AbortSignal } = {}) {
+        yield {
+          v: 1,
+          id: 1,
+          type: 'session_snapshot',
+          data: { sessionId: 'session-1' },
+        };
+        await push.promise;
+        reasoningValue = 'low';
+        yield {
+          v: 1,
+          id: 2,
+          type: 'settings_changed',
+          data: { key: 'model.preferences', scope: 'workspace', value: [] },
+        };
+        await untilAborted(opts.signal);
+        yield* [];
+      },
+    });
+    sdkMocks.sessions.push(session);
+    let connection: DaemonConnectionState | undefined;
+
+    function Harness() {
+      connection = useDaemonConnection();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      autoReconnect: false,
+    });
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(connection?.reasoning?.effort).toBe('xhigh');
+
+    await act(async () => {
+      push.resolve();
+      await flushPromises();
+    });
+
+    expect(connection?.reasoning?.effort).toBe('low');
+    expect(context.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
   it.each([401, 403])(

@@ -172,6 +172,43 @@ it('reads a fresh saved Workspace context after capabilities were cached', async
 });
 
 it.each([
+  ['a lost connection', { drop: true }],
+  ['an outage', { code: 503, body: { error: 'unavailable' } }],
+])('repeats the context read of a Turn after %s', async (_name, failure) => {
+  let requests = 0;
+  const broker = await fixture(() =>
+    ++requests === 1
+      ? failure
+      : {
+          body: {
+            protocolVersion: 1,
+            harnessSessionId: 'session',
+            scope: {
+              tenantId: 'tenant',
+              workspaceId: 'workspace',
+              workspaceGeneration: '1',
+              capabilityDigest: WORKSPACE_CAPABILITY_DIGEST,
+              isolationClass: 'session',
+            },
+            workspaceContext: {
+              cwdRelative: '.qwen-managed-worktrees/id/queries',
+              contextRevision: '3',
+              projectRelative: 'queries',
+            },
+          },
+        },
+  );
+  await expect(broker.readWorkspaceContext()).rejects.toThrow();
+  requests = 0;
+  expect(
+    await broker.readWorkspaceContext(new AbortController().signal),
+  ).toMatchObject({ projectRelative: 'queries' });
+  expect(requests).toBe(2);
+});
+
+it.each([
+  { cwdRelative: '.', contextRevision: '1', projectRelative: '../other' },
+  { cwdRelative: '.', contextRevision: '1', projectRelative: null },
   { cwdRelative: '.', contextRevision: 1 },
   { cwdRelative: '.', contextRevision: '0' },
   { cwdRelative: '.', contextRevision: '01' },
@@ -370,6 +407,47 @@ it('pins a child prompt acquisition to the verified shared external process Runt
     expectedGeneration: '7',
   });
   expect(requests.at(-1)).not.toHaveProperty('recoveryBindingId');
+});
+
+it('learns from each acquire whether the Worker supervises background work', async () => {
+  let declared: unknown = true;
+  const broker = await fixture(() => ({
+    body: {
+      ...runtimeResponse('external-workspace'),
+      ...(declared === undefined ? {} : { backgroundWork: declared }),
+    },
+  }));
+  await broker.warm();
+  expect(broker.backgroundWork).toBe(false);
+  await broker.acquire();
+  expect(broker.backgroundWork).toBe(true);
+  declared = undefined;
+  await broker.acquire();
+  expect(broker.backgroundWork).toBe(false);
+});
+
+it('reads the runs that the Broker gave up beside the staged entries', async () => {
+  let answer: Record<string, unknown> = { entries: [], givenUp: ['lost'] };
+  const broker = await fixture((path) => {
+    expect(path).toContain('/staged-deliveries/list');
+    return {
+      body: { protocolVersion: 1, harnessSessionId: 'session', ...answer },
+    };
+  });
+  const writer = { writerId: 'writer', writerGeneration: 1 };
+  expect(await broker.listStagedDeliveries(writer)).toEqual({
+    entries: [],
+    givenUp: ['lost'],
+  });
+  answer = { entries: [] };
+  expect(await broker.listStagedDeliveries(writer)).toEqual({
+    entries: [],
+    givenUp: [],
+  });
+  answer = { entries: [], givenUp: [1] };
+  await expect(broker.listStagedDeliveries(writer)).rejects.toThrow(
+    'staged deliveries response is invalid',
+  );
 });
 
 it.each(['local-process', 'ssh-process', 'external-workspace'])(
@@ -847,36 +925,28 @@ it('waits for original terminal evidence after a cancellation request', async ()
   expect(starts).toBe(1);
 });
 
-it.each(['v2', 'v3'] as const)(
-  'marks a dropped execution poll in Tool %s',
-  async (protocol) => {
-    const paths: string[] = [];
-    const broker = await fixture((path) => {
-      paths.push(path);
-      return path.endsWith(':start')
-        ? {
-            body: {
-              ...identity,
-              executionCallId: 'execution',
-              status: { state: 'executing' },
-            },
-          }
-        : { drop: true };
-    });
-    const signal = new AbortController().signal;
-    const result =
-      protocol === 'v2'
-        ? broker.execute('execution', '{}', signal)
-        : broker.executeV3('execution', '{}', 'publication', 'token', signal);
-    await expect(result).rejects.toBeInstanceOf(
-      HostedWorkspaceBrokerTransportError,
-    );
-    expect(paths).toEqual([
-      '/internal/runtime-broker/v1/executions/execution:start',
-      '/internal/runtime-broker/v1/executions/execution',
-    ]);
-  },
-);
+it('marks a dropped execution poll outside a Turn', async () => {
+  const paths: string[] = [];
+  const broker = await fixture((path) => {
+    paths.push(path);
+    return path.endsWith(':start')
+      ? {
+          body: {
+            ...identity,
+            executionCallId: 'execution',
+            status: { state: 'executing' },
+          },
+        }
+      : { drop: true };
+  });
+  await expect(
+    broker.execute('execution', '{}', new AbortController().signal),
+  ).rejects.toBeInstanceOf(HostedWorkspaceBrokerTransportError);
+  expect(paths).toEqual([
+    '/internal/runtime-broker/v1/executions/execution:start',
+    '/internal/runtime-broker/v1/executions/execution',
+  ]);
+});
 
 it('retries a lost prepare reply with the original reservation', async () => {
   const requests: Array<Record<string, unknown>> = [];
@@ -912,16 +982,6 @@ it('retries a lost prepare reply with the original reservation', async () => {
       argsDigest: 'sha256:original',
     },
   });
-});
-
-it('stops after two lost prepare replies', async () => {
-  let requests = 0;
-  const broker = await fixture(() => {
-    requests++;
-    return { drop: true };
-  });
-  await expect(broker.prepare('call', 'digest')).rejects.toThrow();
-  expect(requests).toBe(2);
 });
 
 it.each([
@@ -1869,6 +1929,31 @@ it('refuses a replayable reservation the Broker answers mid-flight', async () =>
   await expect(
     broker.prepareReplayable('run:gate', 'sha256:digest'),
   ).rejects.toThrow(/neither fresh nor settled/);
+});
+
+it('drops Worker facts when the binding changes or warm returns no runtime', async () => {
+  const facts = { platform: 'linux', arch: 'arm64', osVersion: 'Linux 6.8' };
+  let generation = '1';
+  const broker = await fixture(() => {
+    const response = runtimeResponse('external-workspace');
+    return {
+      body: {
+        ...response,
+        runtime: generation ? { ...response.runtime, generation } : undefined,
+        workerEnvironment: { ...facts, hostname: 'private' },
+      },
+    };
+  });
+  await broker.warm();
+  expect(broker.workerEnvironment).toEqual(facts);
+  generation = '2';
+  await broker.acquire();
+  expect(broker.workerEnvironment).toBeUndefined();
+  await broker.warm();
+  expect(broker.workerEnvironment).toEqual(facts);
+  generation = '';
+  await broker.warm();
+  expect(broker.workerEnvironment).toBeUndefined();
 });
 
 it('records only the latest warm selection and lets a child dispatch pin outrank it', async () => {

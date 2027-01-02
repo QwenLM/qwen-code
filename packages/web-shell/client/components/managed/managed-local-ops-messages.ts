@@ -9,12 +9,103 @@ type MessageEntry =
   | ((vars?: Record<string, string | number>) => string);
 
 /**
- * Interactive-only strings for `ManagedLocalOpsCard` inside the fused
- * `qwen serve --managed` Daemon Status dialog. Replaced with
+ * Interactive-only strings for `ManagedLocalOpsCard` and the local Managed
+ * workspace PR preview. Replaced with
  * `managed-local-ops-messages.transcript-stub.ts` during `--mode transcript`
  * builds so exported HTML transcripts stay lean.
  */
 export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
+  'resources.title': 'Runtime resources',
+  'resources.description': 'Bulk actions apply across all pages.',
+  'resources.shared': 'Shared process',
+  'resources.processes': 'Identified processes',
+  'resources.reclaimable': 'Estimated reclaimable memory',
+  'resources.none': 'No runtime resources yet',
+  'resources.details': 'Details',
+  'resources.unavailable':
+    'Runtime inventory unavailable. Check access and service version; diagnostics remain available.',
+  'resources.search': 'Search runtimes',
+  'resources.sort': 'Sort runtimes',
+  'resources.memory': 'Highest memory first',
+  'resources.recent': 'Most recent first',
+  'resources.active': 'Last active:',
+  'resources.showRetired': 'Show retired',
+  'resources.empty': 'No matching runtimes',
+  'resources.idle': 'Idle',
+  'resources.busy': 'Busy',
+  'resources.unknown': 'Unknown',
+  'resources.retired': 'Retired',
+  'resources.remoteRelease': 'Release remote runtime',
+  'resources.remoteIdle': 'Idle (remote)',
+  'resources.release': 'Release',
+  'resources.workspace': 'Release idle in workspace',
+  'resources.all': 'Release all matching idle',
+  'resources.preview': (v) =>
+    `Release ${v?.['count']} runtimes? Estimated RSS: ${v?.['total']}`,
+  'resources.notice':
+    'Sessions and workspace files are preserved. Runtimes restart on demand. Busy runtimes will be skipped.',
+  'resources.pending': 'Releasing…',
+  'resources.confirm': 'Confirm release',
+  'resources.released': 'Released',
+  'resources.skipped': 'Not released',
+  'managed.prRefreshPending':
+    'PR bindings are changing. Refresh when the update finishes.',
+  'managed.prRefreshUnsupported':
+    'This workspace does not support online PR refresh. Your bindings are unchanged.',
+  'managed.prRefreshCredentials':
+    'Refreshing PRs requires GitHub credentials. Your bindings are unchanged.',
+  'managed.prRefreshFailed': 'PR refresh failed. Showing the previous results.',
+  'managed.prListExpired': 'This list has expired. Refresh to load it again.',
+  'managed.prListTimeout':
+    'Refresh timed out. Showing the last successful result.',
+  'managed.workspaceRemovedList': 'Removed workspaces',
+  'managed.workspaceBackToDirectory': 'Back to directory path',
+  'managed.workspaceRemovedEmpty': 'No removed workspaces.',
+  'managed.workspaceSelectionLostNotice': (v) =>
+    `The selected workspace (${v?.['name'] ?? ''}) is no longer available. Please select another workspace.`,
+  'managed.workspaceSelectionFallbackNotice': (v) =>
+    `The selected workspace (${v?.['name'] ?? ''}) is no longer available. Switched to the default workspace.`,
+  'managed.workspaceStorageRemovedHint':
+    'A removed workspace still uses this parent folder. Restore it before importing other folders from the same parent, or go back.',
+  'managed.workspaceStorageRestoreUnavailable':
+    'The workspace that blocked this import is unavailable to restore. Try importing the directory again.',
+  'managed.workspaceRestore': 'Restore workspace',
+  'managed.workspaceRestoreChoose': 'Choose a workspace to restore.',
+  'managed.workspaceRestoreConfirm':
+    'Restore this workspace with its original ID, name and session history?',
+  'managed.workspaceSharedStorage':
+    'Workspaces with shared storage cannot be removed.',
+  'managed.workspaceRemoveBlocked':
+    'Close open sessions and finish running work before removing this workspace.',
+  'managed.workspaceDetails': 'Workspace details',
+  'managed.workspaceCopyId': 'Copy workspace ID',
+  'managed.workspaceCopyFailed': 'Could not copy workspace ID',
+  'managed.workspaceRemoveConfirm':
+    'Remove this workspace from the list? Files and session history will be kept.',
+  'managed.prPreview': 'PR quick preview',
+  'managed.prPreviewFull': 'Open full list',
+  'managed.prPreviewLoad': 'Load CI',
+  'managed.prPreviewRetry': 'Retry CI',
+  'managed.prPreviewCoverage': 'Confirmed CI',
+  'managed.prPreviewLimit':
+    'Only the latest 30 PRs are shown. Open the full list for all filters and actions.',
+  'managed.prPreviewNotice':
+    'Read-only preview. Open the full list for all filters and actions.',
+  'managed.prPreviewExpired': 'Preview expired. Refresh to try again.',
+  'managed.prPreviewError':
+    'Preview unavailable. A local workspace, a public github.com repository and a workspace token are required. Open the full list to check credentials.',
+  'managed.prPreviewAll': 'All',
+  'managed.prPreviewDraft': 'Draft',
+  'managed.prPreviewNone': 'No checks',
+  'managed.prPreviewUnavailable': 'CI temporarily unavailable',
+  'managed.prPreviewEmpty': 'No matching PRs',
+  'managed.prPreviewCachedBadge': 'Cached summary',
+  'managed.prPreviewCachedObserved': (v) =>
+    `Cache window age ${v?.['seconds'] ?? 0}s`,
+  'managed.prPreviewObservedAt': 'Observed at',
+  'managed.prCommentsObservedAt': 'Comments observed at',
+  'managed.prThreadsIncomplete': 'Unknown (incomplete)',
+  'managed.prPreviewCachedAt': 'Cached at',
   'managedLocalOps.title': 'Local Managed runtime',
   'managedLocalOps.subtitle':
     'Java control plane, Hosted Harness, H2 storage, and restart lease takeover',
@@ -22,7 +113,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
     'Java control plane, Hosted Harness, MySQL storage, and restart lease takeover',
   'managedLocalOps.openDialogButton': 'Local service status',
   'managedLocalOps.dialogDescription':
-    'Read-only status, storage, durable workers, and redacted logs for this Managed Local instance.',
+    'Check local service status and manage runtime resources.',
   'managedLocalOps.refresh': 'Refresh',
   'managedLocalOps.refreshing': 'Refreshing…',
   'managedLocalOps.loading': 'Loading local Managed diagnostics…',
@@ -73,6 +164,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
     'Showing the first 50 summarized workers',
   'managedLocalOps.workers.aliveTag': 'alive',
   'managedLocalOps.workers.staleTag': 'stale',
+  'managedLocalOps.workers.recordFormatV1': (v) =>
+    `record format v${v?.['version'] ?? 1}`,
+  'managedLocalOps.workers.recordFormatCgroupV2': 'cgroup v2 format',
   'managedLocalOps.takeover.phase': 'SQL writer lease',
   'managedLocalOps.takeover.steady': (v) =>
     `Steady (${v?.['seconds'] ?? 60}s lease window)`,
@@ -182,6 +276,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOff': 'Auto-start off',
   'managedLocalOps.worker.exitedHint':
     'Process exited. Select Start to resume manually.',
+  'managedLocalOps.worker.restartToApplyVersion': (v) =>
+    `Restart worker to apply ${v?.['version'] ?? ''}.`,
   'managedLocalOps.worker.allowedRoots': 'Read/write directories',
   'managedLocalOps.worker.shell': 'Shell',
   'managedLocalOps.worker.shellAllowed': 'allowed',
@@ -210,6 +306,100 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.worker.pair': 'Pair',
 };
 export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
+  'resources.title': 'ランタイムリソース',
+  'resources.description': '一括操作は全ページが対象です。',
+  'resources.shared': '共有プロセス',
+  'resources.processes': '識別済みプロセス',
+  'resources.reclaimable': '解放可能なメモリの推定量',
+  'resources.none': '現在、ランタイムリソースはありません',
+  'resources.details': '詳細',
+  'resources.unavailable':
+    'ランタイム一覧を取得できません。権限とサービスのバージョンを確認してください。診断情報は引き続き確認できます。',
+  'resources.search': 'ランタイムを検索',
+  'resources.sort': 'ランタイムの並べ替え',
+  'resources.memory': 'メモリ使用量の多い順',
+  'resources.recent': '最近のアクティビティ順',
+  'resources.active': '最終利用：',
+  'resources.showRetired': '終了済みを表示',
+  'resources.empty': '該当するランタイムはありません',
+  'resources.idle': 'アイドル',
+  'resources.busy': '使用中',
+  'resources.unknown': '不明',
+  'resources.retired': '終了済み',
+  'resources.remoteRelease': 'リモート環境を解放',
+  'resources.remoteIdle': 'アイドル（リモート）',
+  'resources.release': '解放',
+  'resources.workspace': 'ワークスペースのアイドル分を解放',
+  'resources.all': '該当するアイドル分をすべて解放',
+  'resources.preview': (v) =>
+    `${v?.['count']} 件を解放しますか？推定 RSS：${v?.['total']}`,
+  'resources.notice':
+    'セッションとワークスペースのファイルは保持され、必要時に再起動します。使用中のランタイムはスキップします。',
+  'resources.pending': '解放中…',
+  'resources.confirm': '解放を確定',
+  'resources.released': '解放済み',
+  'resources.skipped': '未解放',
+  'managed.prRefreshPending':
+    'PR の紐付けを変更中です。完了後に更新してください。',
+  'managed.prRefreshUnsupported':
+    'このワークスペースでは PR のオンライン更新はサポートされていません。紐付けは変更されていません。',
+  'managed.prRefreshCredentials':
+    'PR の更新には GitHub の認証情報が必要です。紐付けは変更されていません。',
+  'managed.prRefreshFailed':
+    'PR の更新に失敗しました。前回の結果を表示しています。',
+  'managed.prListExpired': '一覧の有効期限が切れました。更新してください。',
+  'managed.prListTimeout':
+    '更新がタイムアウトしました。前回取得した結果を表示しています。',
+  'managed.workspaceRemovedList': '削除済みのワークスペース',
+  'managed.workspaceBackToDirectory': 'ディレクトリ入力に戻る',
+  'managed.workspaceRemovedEmpty': '削除されたワークスペースはありません。',
+  'managed.workspaceSelectionLostNotice': (v) =>
+    `選択したワークスペース（${v?.['name'] ?? ''}）は利用できなくなりました。別のワークスペースを選択してください。`,
+  'managed.workspaceSelectionFallbackNotice': (v) =>
+    `選択したワークスペース（${v?.['name'] ?? ''}）は利用できなくなったため、デフォルトのワークスペースに切り替えました。`,
+  'managed.workspaceStorageRemovedHint':
+    '削除されたワークスペースがこの親フォルダーを使用しています。同じ親フォルダー内の別のフォルダーを読み込む前に、そのワークスペースを復元してください。',
+  'managed.workspaceStorageRestoreUnavailable':
+    'インポートを妨げていたワークスペースは復元できません。ディレクトリのインポートをやり直してください。',
+  'managed.workspaceRestore': 'ワークスペースを復元',
+  'managed.workspaceRestoreChoose':
+    '復元するワークスペースを選択してください。',
+  'managed.workspaceRestoreConfirm':
+    '元の ID と名前でワークスペースとセッション履歴を復元しますか？',
+  'managed.workspaceSharedStorage':
+    '共有ストレージを使用するワークスペースは削除できません。',
+  'managed.workspaceRemoveBlocked':
+    '開いているセッションを閉じ、実行中の処理を完了してから削除してください。',
+  'managed.workspaceDetails': 'ワークスペースの詳細',
+  'managed.workspaceCopyId': 'ワークスペース ID をコピー',
+  'managed.workspaceCopyFailed': 'ワークスペース ID をコピーできませんでした',
+  'managed.workspaceRemoveConfirm':
+    'このワークスペースを一覧から削除しますか？ファイルとセッション履歴は保持されます。',
+  'managed.prPreview': 'PR クイックプレビュー',
+  'managed.prPreviewFull': '全件表示',
+  'managed.prPreviewLoad': 'CI を読み込む',
+  'managed.prPreviewRetry': 'CI を再試行',
+  'managed.prPreviewCoverage': '確認済みの CI',
+  'managed.prPreviewLimit':
+    '最新の 30 件のみ表示しています。すべてのフィルターと操作を使うには全件表示に切り替えてください。',
+  'managed.prPreviewNotice':
+    '読み取り専用のプレビューです。すべてのフィルターと操作を使うには全件表示に切り替えてください。',
+  'managed.prPreviewExpired':
+    'プレビューの有効期限が切れました。更新してください。',
+  'managed.prPreviewError':
+    'プレビューを利用できません。ローカルワークスペース、github.com の公開リポジトリ、ワークスペーストークンが必要です。「全件表示」で認証情報を確認してください。',
+  'managed.prPreviewAll': 'すべて',
+  'managed.prPreviewDraft': '下書き',
+  'managed.prPreviewNone': 'チェックなし',
+  'managed.prPreviewUnavailable': 'CI は一時的に利用できません',
+  'managed.prPreviewEmpty': '一致する PR はありません',
+  'managed.prPreviewCachedBadge': 'キャッシュ済み概要',
+  'managed.prPreviewCachedObserved': (v) =>
+    `キャッシュウィンドウの経過時間 ${v?.['seconds'] ?? 0}秒`,
+  'managed.prPreviewObservedAt': '観測時刻',
+  'managed.prCommentsObservedAt': 'コメントの観測時刻',
+  'managed.prThreadsIncomplete': '不明（一部のみ取得）',
+  'managed.prPreviewCachedAt': 'キャッシュ時刻',
   'managedLocalOps.title': 'ローカル Managed ランタイム',
   'managedLocalOps.subtitle':
     'Java コントロールプレーン、Hosted Harness、H2 ストレージ、再起動時のリース引き継ぎ',
@@ -217,7 +407,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
     'Java コントロールプレーン、Hosted Harness、MySQL ストレージ、再起動時のリース引き継ぎ',
   'managedLocalOps.openDialogButton': 'ローカルサービスの状態',
   'managedLocalOps.dialogDescription':
-    'この Managed Local インスタンスの読み取り専用のステータス、ストレージ、永続ワーカー、およびマスキング済みログです。',
+    'ローカルサービスの状態を確認し、ランタイムリソースを管理します。',
   'managedLocalOps.refresh': '更新',
   'managedLocalOps.refreshing': '更新中…',
   'managedLocalOps.loading': 'ローカルの Managed 診断情報を読み込み中…',
@@ -270,6 +460,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
     '要約されたワーカーの先頭 50 件を表示中',
   'managedLocalOps.workers.aliveTag': '稼働中',
   'managedLocalOps.workers.staleTag': '古い',
+  'managedLocalOps.workers.recordFormatV1': (v) =>
+    `記録形式 v${v?.['version'] ?? 1}`,
+  'managedLocalOps.workers.recordFormatCgroupV2': 'cgroup v2 形式',
   'managedLocalOps.takeover.phase': 'SQL ライターリース',
   'managedLocalOps.takeover.steady': (v) =>
     `安定 (${v?.['seconds'] ?? 60}秒のリース期間)`,
@@ -381,6 +574,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOff': '自動起動オフ',
   'managedLocalOps.worker.exitedHint':
     'プロセスが終了しました。「開始」を選択して手動で再開してください。',
+  'managedLocalOps.worker.restartToApplyVersion': (v) =>
+    `${v?.['version'] ?? ''} を適用するにはワーカーを再起動してください。`,
   'managedLocalOps.worker.allowedRoots': '読み書き可能なディレクトリ',
   'managedLocalOps.worker.shell': 'シェル',
   'managedLocalOps.worker.shellAllowed': '許可',
@@ -410,14 +605,97 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'resources.title': '运行资源',
+  'resources.description': '批量操作适用于所有页面。',
+  'resources.shared': '共享进程',
+  'resources.processes': '已识别进程',
+  'resources.reclaimable': '预计可释放',
+  'resources.none': '暂无运行资源',
+  'resources.details': '详情',
+  'resources.unavailable':
+    '运行资源暂不可用。请检查访问权限和服务版本，诊断信息仍可查看。',
+  'resources.search': '搜索运行资源',
+  'resources.sort': '运行资源排序',
+  'resources.memory': '内存从高到低',
+  'resources.recent': '最近活动优先',
+  'resources.active': '最近活动：',
+  'resources.showRetired': '显示已退役进程',
+  'resources.empty': '没有符合条件的运行资源',
+  'resources.idle': '空闲',
+  'resources.busy': '忙碌',
+  'resources.unknown': '未知',
+  'resources.retired': '已退役',
+  'resources.remoteRelease': '释放远程运行环境',
+  'resources.remoteIdle': '空闲（远程）',
+  'resources.release': '释放',
+  'resources.workspace': '释放本工作区空闲进程',
+  'resources.all': '释放全部匹配的空闲进程',
+  'resources.preview': (v) =>
+    `释放 ${v?.['count']} 个进程？预估 RSS：${v?.['total']}`,
+  'resources.notice':
+    '会话记录和工作区文件会保留，进程将在需要时重建。已转为忙碌的进程会跳过。',
+  'resources.pending': '正在释放…',
+  'resources.confirm': '确认释放',
+  'resources.released': '已释放',
+  'resources.skipped': '未释放',
+  'managed.prRefreshPending': '正在更改 PR 绑定，请在完成后刷新。',
+  'managed.prRefreshUnsupported': '此工作区不支持在线刷新 PR，原有绑定已保留。',
+  'managed.prRefreshCredentials': '刷新 PR 需要 GitHub 凭据，原有绑定已保留。',
+  'managed.prRefreshFailed': '刷新 PR 失败，仍显示上次的结果。',
+  'managed.prListExpired': '列表已过期，请刷新。',
+  'managed.prListTimeout': '刷新超时，正在显示上次成功获取的结果。',
+  'managed.workspaceRemovedList': '已移除的工作区',
+  'managed.workspaceBackToDirectory': '返回目录输入',
+  'managed.workspaceRemovedEmpty': '没有已移除的工作区。',
+  'managed.workspaceSelectionLostNotice': (v) =>
+    `所选工作区（${v?.['name'] ?? ''}）已不可用，请选择其他工作区。`,
+  'managed.workspaceSelectionFallbackNotice': (v) =>
+    `所选工作区（${v?.['name'] ?? ''}）已不可用，已切换到默认工作区。`,
+  'managed.workspaceStorageRemovedHint':
+    '某个已移除的工作区仍占用此父文件夹。请先恢复该工作区，再导入同一父文件夹下的其他目录，或返回修改路径。',
+  'managed.workspaceStorageRestoreUnavailable':
+    '此前阻止导入的工作区已无法恢复。请重试导入此目录。',
+  'managed.workspaceRestore': '恢复工作区',
+  'managed.workspaceRestoreChoose': '选择要恢复的工作区。',
+  'managed.workspaceRestoreConfirm':
+    '使用原 ID 和名称恢复此工作区及其会话历史记录？',
+  'managed.workspaceSharedStorage': '使用共享存储的工作区无法移除。',
+  'managed.workspaceRemoveBlocked':
+    '请先关闭打开的会话并等待运行中的任务结束，再移除此工作区。',
+  'managed.workspaceDetails': '工作区详情',
+  'managed.workspaceCopyId': '复制工作区 ID',
+  'managed.workspaceCopyFailed': '无法复制工作区 ID',
+  'managed.workspaceRemoveConfirm':
+    '从列表中移除此工作区？文件和会话历史记录将保留。',
+  'managed.prPreview': 'PR 快速预览',
+  'managed.prPreviewFull': '打开完整列表',
+  'managed.prPreviewLoad': '加载 CI',
+  'managed.prPreviewRetry': '重试 CI',
+  'managed.prPreviewCoverage': '已确认 CI',
+  'managed.prPreviewLimit': '仅显示最近 30 条，完整筛选和操作请打开完整列表',
+  'managed.prPreviewNotice': '只读预览，完整筛选和操作请打开完整列表',
+  'managed.prPreviewExpired': '预览已过期，请刷新',
+  'managed.prPreviewError':
+    '预览不可用。预览需要本地工作区、github.com 公开仓库和工作区令牌。请打开完整列表检查凭据。',
+  'managed.prPreviewAll': '全部',
+  'managed.prPreviewDraft': '草稿',
+  'managed.prPreviewNone': '无检查',
+  'managed.prPreviewUnavailable': 'CI 暂不可用',
+  'managed.prPreviewEmpty': '无匹配的 PR',
+  'managed.prPreviewCachedBadge': '缓存摘要',
+  'managed.prPreviewCachedObserved': (v) =>
+    `缓存窗口已计时 ${v?.['seconds'] ?? 0} 秒`,
+  'managed.prPreviewObservedAt': '观测时间',
+  'managed.prCommentsObservedAt': '评论观测时间',
+  'managed.prThreadsIncomplete': '未知（结果不完整）',
+  'managed.prPreviewCachedAt': '缓存时间',
   'managedLocalOps.title': '本地 Managed 运行态运维',
   'managedLocalOps.subtitle':
     'Java 控制面、Hosted Harness、H2 存储与重启租约接管状态',
   'managedLocalOps.subtitleMysql':
     'Java 控制面、Hosted Harness、MySQL 存储与重启租约接管状态',
   'managedLocalOps.openDialogButton': '本地服务状态',
-  'managedLocalOps.dialogDescription':
-    '查看当前本地托管实例的只读状态、存储占用、持久 Worker 与脱敏日志。',
+  'managedLocalOps.dialogDescription': '查看本地服务状态，管理运行资源。',
   'managedLocalOps.refresh': '刷新',
   'managedLocalOps.refreshing': '刷新中…',
   'managedLocalOps.loading': '正在加载本地 Managed 诊断信息…',
@@ -466,6 +744,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managedLocalOps.workers.itemsTruncated': '仅展示前 50 条 Worker 摘要',
   'managedLocalOps.workers.aliveTag': '存活',
   'managedLocalOps.workers.staleTag': '陈旧',
+  'managedLocalOps.workers.recordFormatV1': (v) =>
+    `记录格式 v${v?.['version'] ?? 1}`,
+  'managedLocalOps.workers.recordFormatCgroupV2': 'cgroup v2 格式',
   'managedLocalOps.takeover.phase': 'SQL Writer 租约',
   'managedLocalOps.takeover.steady': (v) =>
     `稳态（租约窗口 ${v?.['seconds'] ?? 60} 秒）`,
@@ -574,6 +855,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOn': '自动启动已开启',
   'managedLocalOps.worker.autoStartOff': '自动启动已关闭',
   'managedLocalOps.worker.exitedHint': '进程已退出，请点击“启动”手动恢复。',
+  'managedLocalOps.worker.restartToApplyVersion': (v) =>
+    `重启 Worker 以应用 ${v?.['version'] ?? ''}。`,
   'managedLocalOps.worker.allowedRoots': '可读写目录',
   'managedLocalOps.worker.shell': 'Shell 命令',
   'managedLocalOps.worker.shellAllowed': '允许',
@@ -601,14 +884,99 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  'resources.title': '執行資源',
+  'resources.description': '批次操作適用於所有頁面。',
+  'resources.shared': '共用程序',
+  'resources.processes': '已識別程序',
+  'resources.reclaimable': '預計可釋放',
+  'resources.none': '暫無執行資源',
+  'resources.details': '詳細資料',
+  'resources.unavailable':
+    '執行資源目前無法使用。請檢查存取權限與服務版本，診斷資訊仍可檢視。',
+  'resources.search': '搜尋執行資源',
+  'resources.sort': '執行資源排序',
+  'resources.memory': '記憶體由高到低',
+  'resources.recent': '最近活動優先',
+  'resources.active': '最近活動：',
+  'resources.showRetired': '顯示已退役程序',
+  'resources.empty': '沒有符合條件的執行資源',
+  'resources.idle': '閒置',
+  'resources.busy': '忙碌',
+  'resources.unknown': '未知',
+  'resources.retired': '已退役',
+  'resources.remoteRelease': '釋放遠端執行環境',
+  'resources.remoteIdle': '閒置（遠端）',
+  'resources.release': '釋放',
+  'resources.workspace': '釋放本工作區閒置程序',
+  'resources.all': '釋放所有符合條件的閒置程序',
+  'resources.preview': (v) =>
+    `釋放 ${v?.['count']} 個程序？預估 RSS：${v?.['total']}`,
+  'resources.notice':
+    '會保留工作階段記錄與工作區檔案，程序將在需要時重建。已轉為忙碌的程序會略過。',
+  'resources.pending': '正在釋放…',
+  'resources.confirm': '確認釋放',
+  'resources.released': '已釋放',
+  'resources.skipped': '未釋放',
+  'managed.prRefreshPending': '正在變更 PR 繫結，請在完成後重新整理。',
+  'managed.prRefreshUnsupported':
+    '此工作區不支援線上重新整理 PR，已保留原有繫結。',
+  'managed.prRefreshCredentials':
+    '重新整理 PR 需要 GitHub 憑證，已保留原有繫結。',
+  'managed.prRefreshFailed': '重新整理 PR 失敗，仍顯示上次的結果。',
+  'managed.prListExpired': '清單已過期，請重新整理。',
+  'managed.prListTimeout': '重新整理逾時，正在顯示上次成功取得的結果。',
+  'managed.workspaceRemovedList': '已移除的工作區',
+  'managed.workspaceBackToDirectory': '返回目錄輸入',
+  'managed.workspaceRemovedEmpty': '沒有已移除的工作區。',
+  'managed.workspaceSelectionLostNotice': (v) =>
+    `所選工作區（${v?.['name'] ?? ''}）已不可用，請選擇其他工作區。`,
+  'managed.workspaceSelectionFallbackNotice': (v) =>
+    `所選工作區（${v?.['name'] ?? ''}）已不可用，已切換到預設工作區。`,
+  'managed.workspaceStorageRemovedHint':
+    '某個已移除的工作區仍佔用此父資料夾。請先還原該工作區，再匯入同一父資料夾下的其他目錄，或返回修改路徑。',
+  'managed.workspaceStorageRestoreUnavailable':
+    '先前阻止匯入的工作區已無法還原。請重新匯入此目錄。',
+  'managed.workspaceRestore': '還原工作區',
+  'managed.workspaceRestoreChoose': '選擇要還原的工作區。',
+  'managed.workspaceRestoreConfirm':
+    '使用原始 ID 和名稱還原此工作區及其工作階段歷程記錄？',
+  'managed.workspaceSharedStorage': '無法移除使用共用儲存空間的工作區。',
+  'managed.workspaceRemoveBlocked':
+    '請先關閉開啟的工作階段並等待執行中的任務結束，再移除此工作區。',
+  'managed.workspaceDetails': '工作區詳細資訊',
+  'managed.workspaceCopyId': '複製工作區 ID',
+  'managed.workspaceCopyFailed': '無法複製工作區 ID',
+  'managed.workspaceRemoveConfirm':
+    '從清單中移除此工作區？檔案和工作階段歷程記錄將保留。',
+  'managed.prPreview': 'PR 快速預覽',
+  'managed.prPreviewFull': '開啟完整清單',
+  'managed.prPreviewLoad': '載入 CI',
+  'managed.prPreviewRetry': '重試 CI',
+  'managed.prPreviewCoverage': '已確認 CI',
+  'managed.prPreviewLimit': '僅顯示最近 30 筆，完整篩選和操作請開啟完整清單',
+  'managed.prPreviewNotice': '唯讀預覽，完整篩選和操作請開啟完整清單',
+  'managed.prPreviewExpired': '預覽已過期，請重新整理',
+  'managed.prPreviewError':
+    '無法使用預覽。預覽需要本機工作區、github.com 公開儲存庫和工作區權杖。請開啟完整清單檢查認證資訊。',
+  'managed.prPreviewAll': '全部',
+  'managed.prPreviewDraft': '草稿',
+  'managed.prPreviewNone': '無檢查',
+  'managed.prPreviewUnavailable': 'CI 暫時無法使用',
+  'managed.prPreviewEmpty': '沒有符合條件的 PR',
+  'managed.prPreviewCachedBadge': '快取摘要',
+  'managed.prPreviewCachedObserved': (v) =>
+    `快取視窗已計時 ${v?.['seconds'] ?? 0} 秒`,
+  'managed.prPreviewObservedAt': '觀測時間',
+  'managed.prCommentsObservedAt': '留言觀測時間',
+  'managed.prThreadsIncomplete': '未知（結果不完整）',
+  'managed.prPreviewCachedAt': '快取時間',
   'managedLocalOps.title': '本機 Managed 執行態維運',
   'managedLocalOps.subtitle':
     'Java 控制面、Hosted Harness、H2 儲存與重啟租約接管狀態',
   'managedLocalOps.subtitleMysql':
     'Java 控制面、Hosted Harness、MySQL 儲存與重啟租約接管狀態',
   'managedLocalOps.openDialogButton': '本機服務狀態',
-  'managedLocalOps.dialogDescription':
-    '檢視目前本機託管執行個體的唯讀狀態、儲存空間、持久 Worker 與脫敏日誌。',
+  'managedLocalOps.dialogDescription': '檢視本機服務狀態，管理執行資源。',
   'managedLocalOps.refresh': '重新整理',
   'managedLocalOps.refreshing': '重新整理中…',
   'managedLocalOps.loading': '正在載入本機 Managed 診斷資訊…',
@@ -658,6 +1026,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managedLocalOps.workers.itemsTruncated': '僅顯示前 50 筆 Worker 摘要',
   'managedLocalOps.workers.aliveTag': '存活',
   'managedLocalOps.workers.staleTag': '陳舊',
+  'managedLocalOps.workers.recordFormatV1': (v) =>
+    `紀錄格式 v${v?.['version'] ?? 1}`,
+  'managedLocalOps.workers.recordFormatCgroupV2': 'cgroup v2 格式',
   'managedLocalOps.takeover.phase': 'SQL Writer 租約',
   'managedLocalOps.takeover.steady': (v) =>
     `穩態（租約視窗 ${v?.['seconds'] ?? 60} 秒）`,
@@ -766,6 +1137,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOn': '自動啟動已開啟',
   'managedLocalOps.worker.autoStartOff': '自動啟動已關閉',
   'managedLocalOps.worker.exitedHint': '程序已結束，請點擊「啟動」手動恢復。',
+  'managedLocalOps.worker.restartToApplyVersion': (v) =>
+    `重啟 Worker 以套用 ${v?.['version'] ?? ''}。`,
   'managedLocalOps.worker.allowedRoots': '可讀寫目錄',
   'managedLocalOps.worker.shell': 'Shell 指令',
   'managedLocalOps.worker.shellAllowed': '允許',
@@ -793,6 +1166,99 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
+  'resources.title': 'Ресурсы среды выполнения',
+  'resources.description': 'Групповые действия охватывают все страницы.',
+  'resources.shared': 'Общий процесс',
+  'resources.processes': 'Распознанные процессы',
+  'resources.reclaimable': 'Можно освободить (оценка)',
+  'resources.none': 'Пока нет ресурсов среды выполнения',
+  'resources.details': 'Подробнее',
+  'resources.unavailable':
+    'Список недоступен. Проверьте права доступа и версию службы; диагностика остаётся доступной.',
+  'resources.search': 'Поиск процессов',
+  'resources.sort': 'Порядок процессов',
+  'resources.memory': 'Сначала по объёму памяти',
+  'resources.recent': 'Сначала недавние',
+  'resources.active': 'Последняя активность:',
+  'resources.showRetired': 'Показать завершённые',
+  'resources.empty': 'Подходящих процессов нет',
+  'resources.idle': 'Простаивает',
+  'resources.busy': 'Занят',
+  'resources.unknown': 'Неизвестно',
+  'resources.retired': 'Завершён',
+  'resources.remoteRelease': 'Освободить удалённую среду',
+  'resources.remoteIdle': 'Простаивает (удалённо)',
+  'resources.release': 'Освободить',
+  'resources.workspace': 'Освободить простаивающие в области',
+  'resources.all': 'Освободить все подходящие простаивающие',
+  'resources.preview': (v) =>
+    `Освободить процессы (${v?.['count']})? Оценка RSS: ${v?.['total']}`,
+  'resources.notice':
+    'Сеансы и файлы сохранятся. Процессы запустятся снова при необходимости. Занятые процессы будут пропущены.',
+  'resources.pending': 'Освобождение…',
+  'resources.confirm': 'Подтвердить освобождение',
+  'resources.released': 'Освобождён',
+  'resources.skipped': 'Не освобождён',
+  'managed.prRefreshPending':
+    'Привязки PR меняются. Обновите данные после завершения операции.',
+  'managed.prRefreshUnsupported':
+    'Эта рабочая область не поддерживает обновление PR через сеть. Привязки сохранены.',
+  'managed.prRefreshCredentials':
+    'Для обновления PR нужны учётные данные GitHub. Привязки сохранены.',
+  'managed.prRefreshFailed':
+    'Не удалось обновить PR. Показаны предыдущие результаты.',
+  'managed.prListExpired': 'Срок действия списка истёк. Обновите его.',
+  'managed.prListTimeout':
+    'Время обновления истекло. Показан последний успешный результат.',
+  'managed.workspaceRemovedList': 'Удалённые рабочие области',
+  'managed.workspaceBackToDirectory': 'Назад к вводу каталога',
+  'managed.workspaceRemovedEmpty': 'Нет удалённых рабочих пространств.',
+  'managed.workspaceSelectionLostNotice': (v) =>
+    `Выбранное рабочее пространство (${v?.['name'] ?? ''}) больше недоступно. Выберите другое рабочее пространство.`,
+  'managed.workspaceSelectionFallbackNotice': (v) =>
+    `Выбранное рабочее пространство (${v?.['name'] ?? ''}) больше недоступно. Выполнено переключение на рабочее пространство по умолчанию.`,
+  'managed.workspaceStorageRemovedHint':
+    'Удалённое рабочее пространство всё ещё использует эту родительскую папку. Сначала восстановите его, чтобы импортировать другие папки из того же родителя, или вернитесь назад.',
+  'managed.workspaceStorageRestoreUnavailable':
+    'Рабочая область, которая блокировала импорт, недоступна для восстановления. Повторите импорт каталога.',
+  'managed.workspaceRestore': 'Восстановить рабочую область',
+  'managed.workspaceRestoreChoose':
+    'Выберите рабочую область для восстановления.',
+  'managed.workspaceRestoreConfirm':
+    'Восстановить рабочую область с исходным ID, названием и историей сеансов?',
+  'managed.workspaceSharedStorage':
+    'Нельзя удалить рабочую область с общим хранилищем.',
+  'managed.workspaceRemoveBlocked':
+    'Закройте открытые сеансы и дождитесь завершения работы, прежде чем удалять рабочую область.',
+  'managed.workspaceDetails': 'Сведения о рабочей области',
+  'managed.workspaceCopyId': 'Копировать ID рабочей области',
+  'managed.workspaceCopyFailed': 'Не удалось скопировать ID рабочей области',
+  'managed.workspaceRemoveConfirm':
+    'Убрать рабочую область из списка? Файлы и история сеансов сохранятся.',
+  'managed.prPreview': 'Быстрый просмотр PR',
+  'managed.prPreviewFull': 'Открыть полный список',
+  'managed.prPreviewLoad': 'Загрузить CI',
+  'managed.prPreviewRetry': 'Повторить загрузку CI',
+  'managed.prPreviewCoverage': 'Подтверждённые результаты CI',
+  'managed.prPreviewLimit':
+    'Показаны только последние 30 PR. Откройте полный список для доступа ко всем фильтрам и действиям.',
+  'managed.prPreviewNotice':
+    'Только просмотр. Откройте полный список для доступа ко всем фильтрам и действиям.',
+  'managed.prPreviewExpired': 'Срок просмотра истёк. Обновите данные.',
+  'managed.prPreviewError':
+    'Предпросмотр недоступен. Требуются локальное рабочее пространство, публичный репозиторий на github.com и токен рабочего пространства. Откройте полный список, чтобы проверить учётные данные.',
+  'managed.prPreviewAll': 'Все',
+  'managed.prPreviewDraft': 'Черновики',
+  'managed.prPreviewNone': 'Нет проверок',
+  'managed.prPreviewUnavailable': 'CI временно недоступен',
+  'managed.prPreviewEmpty': 'Нет подходящих PR',
+  'managed.prPreviewCachedBadge': 'Кэшированная сводка',
+  'managed.prPreviewCachedObserved': (v) =>
+    `Возраст окна кэша: ${v?.['seconds'] ?? 0} с`,
+  'managed.prPreviewObservedAt': 'Время наблюдения',
+  'managed.prCommentsObservedAt': 'Время проверки комментариев',
+  'managed.prThreadsIncomplete': 'Неизвестно (неполные данные)',
+  'managed.prPreviewCachedAt': 'Кэшировано',
   'managedLocalOps.title': 'Локальная среда Managed',
   'managedLocalOps.subtitle':
     'Контрольная плоскость Java, Hosted Harness, хранилище H2 и перехват аренды при перезапуске',
@@ -800,7 +1266,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
     'Контрольная плоскость Java, Hosted Harness, хранилище MySQL и перехват аренды при перезапуске',
   'managedLocalOps.openDialogButton': 'Состояние локальной службы',
   'managedLocalOps.dialogDescription':
-    'Статус только для чтения, хранилище, постоянные воркеры и очищенные журналы этого локального управляемого экземпляра.',
+    'Проверяйте состояние локальной службы и управляйте ресурсами среды выполнения.',
   'managedLocalOps.refresh': 'Обновить',
   'managedLocalOps.refreshing': 'Обновление…',
   'managedLocalOps.loading': 'Загрузка локальной диагностики Managed…',
@@ -852,6 +1318,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
     'Показаны первые 50 сводок по воркерам',
   'managedLocalOps.workers.aliveTag': 'активен',
   'managedLocalOps.workers.staleTag': 'устарел',
+  'managedLocalOps.workers.recordFormatV1': (v) =>
+    `формат записи v${v?.['version'] ?? 1}`,
+  'managedLocalOps.workers.recordFormatCgroupV2': 'формат cgroup v2',
   'managedLocalOps.takeover.phase': 'Аренда SQL-записи',
   'managedLocalOps.takeover.steady': (v) =>
     `Стабильно (окно аренды ${v?.['seconds'] ?? 60} с)`,
@@ -965,6 +1434,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOff': 'Автозапуск отключён',
   'managedLocalOps.worker.exitedHint':
     'Процесс завершён. Нажмите «Запустить», чтобы возобновить вручную.',
+  'managedLocalOps.worker.restartToApplyVersion': (v) =>
+    `Перезапустите воркер, чтобы применить ${v?.['version'] ?? ''}.`,
   'managedLocalOps.worker.allowedRoots': 'Каталоги для чтения и записи',
   'managedLocalOps.worker.shell': 'Оболочка',
   'managedLocalOps.worker.shellAllowed': 'Разрешено',
@@ -994,6 +1465,96 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
+  'resources.title': 'موارد التشغيل',
+  'resources.description': 'تشمل الإجراءات الجماعية جميع الصفحات.',
+  'resources.shared': 'عملية مشتركة',
+  'resources.processes': 'العمليات التي تم التعرف عليها',
+  'resources.reclaimable': 'الذاكرة المتوقع تحريرها',
+  'resources.none': 'لا توجد موارد تشغيل حاليًا',
+  'resources.details': 'التفاصيل',
+  'resources.unavailable':
+    'قائمة الموارد غير متاحة. تحقق من الصلاحيات وإصدار الخدمة؛ ما زالت التشخيصات متاحة.',
+  'resources.search': 'البحث في موارد التشغيل',
+  'resources.sort': 'ترتيب موارد التشغيل',
+  'resources.memory': 'الأكثر استهلاكًا للذاكرة أولًا',
+  'resources.recent': 'الأحدث نشاطًا أولًا',
+  'resources.active': 'آخر نشاط:',
+  'resources.showRetired': 'إظهار العمليات المنتهية',
+  'resources.empty': 'لا توجد موارد مطابقة',
+  'resources.idle': 'خاملة',
+  'resources.busy': 'مشغولة',
+  'resources.unknown': 'غير معروفة',
+  'resources.retired': 'منتهية',
+  'resources.remoteRelease': 'تحرير بيئة التشغيل البعيدة',
+  'resources.remoteIdle': 'خامل (عن بُعد)',
+  'resources.release': 'تحرير',
+  'resources.workspace': 'تحرير العمليات الخاملة في مساحة العمل',
+  'resources.all': 'تحرير كل العمليات الخاملة المطابقة',
+  'resources.preview': (v) =>
+    `تحرير العمليات (${v?.['count']})؟ تقدير RSS: ${v?.['total']}`,
+  'resources.notice':
+    'ستبقى الجلسات والملفات محفوظة. ستبدأ العمليات مجددًا عند الحاجة وسيتم تخطي العمليات المشغولة.',
+  'resources.pending': 'جارٍ التحرير…',
+  'resources.confirm': 'تأكيد التحرير',
+  'resources.released': 'تم التحرير',
+  'resources.skipped': 'لم يتم التحرير',
+  'managed.prRefreshPending':
+    'يجري تغيير روابط طلبات السحب. حدّثها بعد اكتمال العملية.',
+  'managed.prRefreshUnsupported':
+    'مساحة العمل هذه لا تدعم تحديث طلبات السحب عبر الإنترنت. لم تتغيّر الروابط.',
+  'managed.prRefreshCredentials':
+    'يتطلّب تحديث طلبات السحب بيانات اعتماد GitHub. لم تتغيّر الروابط.',
+  'managed.prRefreshFailed': 'تعذّر تحديث طلبات السحب. تظهر النتائج السابقة.',
+  'managed.prListExpired': 'انتهت صلاحية القائمة. حدّثها لتحميلها مجددًا.',
+  'managed.prListTimeout': 'انتهت مهلة التحديث. تُعرض آخر نتيجة ناجحة.',
+  'managed.workspaceRemovedList': 'مساحات العمل المُزالة',
+  'managed.workspaceBackToDirectory': 'العودة إلى إدخال المسار',
+  'managed.workspaceRemovedEmpty': 'لا توجد مساحات عمل محذوفة.',
+  'managed.workspaceSelectionLostNotice': (v) =>
+    `مساحة العمل المحددة (${v?.['name'] ?? ''}) لم تعد متاحة. يرجى اختيار مساحة عمل أخرى.`,
+  'managed.workspaceSelectionFallbackNotice': (v) =>
+    `مساحة العمل المحددة (${v?.['name'] ?? ''}) لم تعد متاحة. تم التبديل إلى مساحة العمل الافتراضية.`,
+  'managed.workspaceStorageRemovedHint':
+    'ما زالت مساحة عمل محذوفة تستخدم هذا المجلد الأب. استعدها أولاً لاستيراد مجلدات أخرى من المجلد الأب نفسه، أو ارجع لتحديد مسار آخر.',
+  'managed.workspaceStorageRestoreUnavailable':
+    'مساحة العمل التي منعت الاستيراد غير متاحة للاستعادة. حاول استيراد المجلد مرة أخرى.',
+  'managed.workspaceRestore': 'استعادة مساحة العمل',
+  'managed.workspaceRestoreChoose': 'اختر مساحة العمل المراد استعادتها.',
+  'managed.workspaceRestoreConfirm':
+    'استعادة مساحة العمل بمعرّفها واسمها الأصليين وسجل جلساتها؟',
+  'managed.workspaceSharedStorage':
+    'لا يمكن إزالة مساحة عمل تستخدم تخزينًا مشتركًا.',
+  'managed.workspaceRemoveBlocked':
+    'أغلق الجلسات المفتوحة وأنهِ العمل الجاري قبل إزالة مساحة العمل هذه.',
+  'managed.workspaceDetails': 'تفاصيل مساحة العمل',
+  'managed.workspaceCopyId': 'نسخ معرّف مساحة العمل',
+  'managed.workspaceCopyFailed': 'تعذّر نسخ معرّف مساحة العمل',
+  'managed.workspaceRemoveConfirm':
+    'إزالة مساحة العمل هذه من القائمة؟ سيتم الاحتفاظ بالملفات وسجل الجلسات.',
+  'managed.prPreview': 'معاينة سريعة لطلبات السحب',
+  'managed.prPreviewFull': 'فتح القائمة الكاملة',
+  'managed.prPreviewLoad': 'تحميل نتائج CI',
+  'managed.prPreviewRetry': 'إعادة محاولة تحميل نتائج CI',
+  'managed.prPreviewCoverage': 'نتائج CI المؤكدة',
+  'managed.prPreviewLimit':
+    'تظهر أحدث 30 طلب سحب فقط. افتح القائمة الكاملة لاستخدام جميع عوامل التصفية والإجراءات.',
+  'managed.prPreviewNotice':
+    'معاينة للقراءة فقط. افتح القائمة الكاملة لاستخدام جميع عوامل التصفية والإجراءات.',
+  'managed.prPreviewExpired': 'انتهت صلاحية المعاينة. يرجى التحديث.',
+  'managed.prPreviewError':
+    'المعاينة غير متاحة. تتطلب المعاينة مساحة عمل محلية ومستودعًا عامًا على github.com ورمز وصول لمساحة العمل. افتح القائمة الكاملة للتحقق من بيانات الاعتماد.',
+  'managed.prPreviewAll': 'الكل',
+  'managed.prPreviewDraft': 'مسودات',
+  'managed.prPreviewNone': 'لا توجد فحوصات',
+  'managed.prPreviewUnavailable': 'نتائج CI غير متاحة مؤقتًا',
+  'managed.prPreviewEmpty': 'لا توجد طلبات سحب مطابقة',
+  'managed.prPreviewCachedBadge': 'ملخص مخزّن مؤقتًا',
+  'managed.prPreviewCachedObserved': (v) =>
+    `مدة نافذة التخزين المؤقت: ${v?.['seconds'] ?? 0} ث`,
+  'managed.prPreviewObservedAt': 'وقت الرصد',
+  'managed.prCommentsObservedAt': 'وقت رصد التعليقات',
+  'managed.prThreadsIncomplete': 'غير معروف (نتائج غير مكتملة)',
+  'managed.prPreviewCachedAt': 'وقت التخزين المؤقت',
   'managedLocalOps.title': 'تشغيل Managed المحلي',
   'managedLocalOps.subtitle':
     'مستوى تحكم Java وHosted Harness وتخزين H2 وتولي عقد الإيجار بعد إعادة التشغيل',
@@ -1001,7 +1562,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
     'مستوى تحكم Java وHosted Harness وتخزين MySQL وتولي عقد الإيجار بعد إعادة التشغيل',
   'managedLocalOps.openDialogButton': 'حالة الخدمة المحلية',
   'managedLocalOps.dialogDescription':
-    'حالة للقراءة فقط والتخزين والعمّال الدائمون والسجلات المنقّحة لهذا المثيل المحلي المُدار.',
+    'تحقق من حالة الخدمة المحلية وأدر موارد التشغيل.',
   'managedLocalOps.refresh': 'تحديث',
   'managedLocalOps.refreshing': 'جارٍ التحديث…',
   'managedLocalOps.loading': 'جارٍ تحميل تشخيصات Managed المحلية…',
@@ -1051,6 +1612,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managedLocalOps.workers.itemsTruncated': 'تعرض أول 50 ملخصاً للعمّال',
   'managedLocalOps.workers.aliveTag': 'نشط',
   'managedLocalOps.workers.staleTag': 'قديم',
+  'managedLocalOps.workers.recordFormatV1': (v) =>
+    `تنسيق السجل \u2066v${v?.['version'] ?? 1}\u2069`,
+  'managedLocalOps.workers.recordFormatCgroupV2': 'تنسيق cgroup v2',
   'managedLocalOps.takeover.phase': 'عقد إيجار كاتب SQL',
   'managedLocalOps.takeover.steady': (v) =>
     `مستقر (نافذة الإيجار ${v?.['seconds'] ?? 60} ثانية)`,
@@ -1161,6 +1725,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOff': 'التشغيل التلقائي متوقف',
   'managedLocalOps.worker.exitedHint':
     'توقفت العملية. اختر «تشغيل» للاستئناف يدوياً.',
+  'managedLocalOps.worker.restartToApplyVersion': (v) =>
+    `أعد تشغيل العامل لتطبيق \u2066${v?.['version'] ?? ''}\u2069.`,
   'managedLocalOps.worker.allowedRoots': 'الدلائل القابلة للقراءة والكتابة',
   'managedLocalOps.worker.shell': 'أوامر Shell',
   'managedLocalOps.worker.shellAllowed': 'مسموح',

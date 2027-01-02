@@ -3,13 +3,17 @@ package com.alibaba.qwen.code.runtimebroker.service;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
@@ -49,6 +53,52 @@ final class RuntimeHarnessLifecycle {
             }
             return bindingRepository.findLatestForRequest(provisionRequest.apply(scope, harnessId));
         });
+    }
+
+    RuntimeBindingRecord idleBinding(String tenantId, String bindingId, long generation) {
+        requireOpen(closed);
+        var binding = bindingRepository.findById(bindingId);
+        boolean external = binding != null && WorkspaceExecutionProfile.supportsIndividualExternalRelease(binding.getRequest());
+        boolean resume = external && binding.getState() == RuntimeBindingRecord.State.DRAINING
+                && binding.isDrainRequested();
+        if (binding == null || binding.getGeneration() != generation || !binding.getBindingId().equals(bindingId)
+                || !resume && (binding.getState() != RuntimeBindingRecord.State.READY || binding.isDrainRequested())
+                || !external && binding.getOperationOwner() != null || binding.getLease() == null
+                || !binding.getRequest().getScope().getTenantId().equals(tenantId)
+                || !"session".equals(binding.getRequest().getScope().getIsolationClass())
+                || !external && !RuntimeProviderKinds.LOCAL_PROCESS.equals(binding.getRequest().getProvisionerKind())
+                || !provisioner.supportsDrainedStop(binding)
+                || !bindingRepository.isIdleBinding(binding)
+                || !external && provisioner.registeredLocalPid(binding.getProvisionSeed().getProvisionRequestId(),
+                        binding.getResourceHandle().toJson()) == null) {
+            return null;
+        }
+        return binding;
+    }
+
+    CompletionStage<Boolean> releaseIdleBinding(String tenantId, String bindingId, long generation) {
+        boolean external = bindingId.startsWith("external/");
+        String id = external ? bindingId.substring("external/".length()) : bindingId;
+        var binding = idleBinding(tenantId, id, generation);
+        return binding == null || external != WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
+                ? CompletableFuture.completedFuture(false)
+                : drainCoordinator.drainBinding(binding, null, null, null, true).thenApply(ignored -> true);
+    }
+
+    CompletionStage<Boolean> drainPersonalFiles(String tenant, String storage, String lease, String runtime) {
+        requireOpen(closed);
+        var binding = bindingRepository.findActiveByLeaseId(tenant, storage, lease).orElse(null);
+        if (binding == null || binding.getLease() == null || binding.getState() != RuntimeBindingRecord.State.READY
+                || binding.isDrainRequested() || binding.getOperationOwner() != null
+                || !tenant.equals(binding.getRequest().getScope().getTenantId()) || !storage.equals(binding.getRequest().getStorageId())
+                || !lease.equals(binding.getLease().getLeaseId()) || !runtime.equals(binding.getLease().getRuntimeInstanceId())
+                || !WorkspaceExecutionProfile.isSessionFilesRequest(binding.getRequest())) {
+            return CompletableFuture.completedFuture(false);
+        }
+        return drainCoordinator.drainBinding(binding, null, null, null, true).thenApply(ignored -> true)
+                .exceptionallyCompose(error -> RuntimeBrokerSupport.unwrap(error) instanceof RuntimeBrokerException failure
+                        && "runtime_idle_drain_refused".equals(failure.getCode())
+                                ? CompletableFuture.completedFuture(false) : CompletableFuture.failedFuture(error));
     }
 
     public boolean supportsDrainedStop() {

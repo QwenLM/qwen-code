@@ -211,10 +211,6 @@ describe('request-telemetry-aggregation', () => {
       ],
       {
         sessionId: 'sess-1',
-        turnIdByPromptId: new Map([
-          ['p-1', 'turn_1'],
-          ['p-2', 'turn_2'],
-        ]),
       },
     );
 
@@ -267,16 +263,16 @@ describe('request-telemetry-aggregation', () => {
     });
     expect(aggregate.usageHistory.turns).toEqual([
       {
-        turnId: 'turn_1',
-        daemonPromptId: 'turn_1',
+        turnId: 'p-1',
+        daemonPromptId: 'p-1',
         startMs: baseMinute + 1_000,
         requests: 2,
         errors: 1,
         slowestMs: 400,
       },
       {
-        turnId: 'turn_2',
-        daemonPromptId: 'turn_2',
+        turnId: 'p-2',
+        daemonPromptId: 'p-2',
         startMs: baseMinute + 65_000,
         requests: 1,
         errors: 0,
@@ -429,10 +425,21 @@ describe('request-telemetry-aggregation', () => {
 
     const coderKey = managedModelTelemetryKey('qwen3-coder-plus');
     expect(aggregate.timingSamplesTruncated).toBe(true);
-    expect(aggregate.timingSamplesByModel[coderKey]).toHaveLength(3);
+    expect(
+      aggregate.timingSamplesByModel[coderKey]?.map((sample) => sample.at),
+    ).toEqual([1_700_000_003_500, 1_700_000_004_500, 1_700_000_005_500]);
     expect(aggregate.failuresByModel[coderKey]?.byKind['500']).toBe(6);
-    expect(aggregate.failuresByModel[coderKey]?.recent).toHaveLength(2);
-    expect(aggregate.attempts).toHaveLength(4);
+    expect(
+      aggregate.failuresByModel[coderKey]?.recent.map(
+        (failure) => failure.executionId,
+      ),
+    ).toEqual(['err-4', 'err-5']);
+    expect(aggregate.attempts.map((attempt) => attempt.executionId)).toEqual([
+      'ok-4',
+      'err-4',
+      'ok-5',
+      'err-5',
+    ]);
     expect(aggregate.truncated).toBe(true);
   });
 

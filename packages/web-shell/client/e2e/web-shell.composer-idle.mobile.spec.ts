@@ -40,23 +40,36 @@ test('idle chat keeps reading actions beside the input without moving Send', asy
     await page.setViewportSize({ width, height: 844 });
     await input.blur();
     await expect(up).toBeHidden();
+    await expect(send).toBeHidden();
     await input.tap({ trial: true });
     const idle = (await surface.boundingBox())!;
-    const target = (await send.boundingBox())!;
     const box = (await input.boundingBox())!;
-    expect(target).toMatchObject({ width: 44, height: 44 });
-    await expect(send).toHaveCSS('border-radius', '50%');
     for (const name of ['Input history', 'Hide input', 'Expand editor']) {
       const action = page.getByRole('button', { name, exact: true });
       await action.tap({ trial: true });
-      expect((await action.boundingBox())!.x).toBeGreaterThanOrEqual(
-        box.x + box.width,
-      );
+      const gap = await action.evaluate((button) => {
+        const editor = document.querySelector(
+          'textarea[data-web-shell-composer-editor]',
+        )!;
+        return (
+          button.getBoundingClientRect().left -
+          editor.getBoundingClientRect().right
+        );
+      });
+      expect(gap).toBeGreaterThanOrEqual(0);
     }
     await input.tap();
     await expect(up).toBeVisible();
     expect((await surface.boundingBox())!.height).toBeGreaterThan(idle.height);
     expect((await input.boundingBox())!.y).toBe(box.y);
+    await expect(send).toBeHidden();
+    await input.fill('Draft');
+    await expect(send).toBeVisible();
+    const target = (await send.boundingBox())!;
+    expect(target).toMatchObject({ width: 44, height: 44 });
+    await expect(send).toHaveCSS('border-radius', '50%');
+    await input.blur();
     expect(await send.boundingBox()).toEqual(target);
+    await input.fill('');
   }
 });

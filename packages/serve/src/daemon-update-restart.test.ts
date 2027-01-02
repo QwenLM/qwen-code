@@ -112,6 +112,15 @@ describe('daemon update restart', () => {
       },
     );
     expect(env.QWEN_CODE_MANAGED_NPM_PIN).toBe('old');
+    const verified = JSON.stringify({
+      bootstrap: launcher,
+      updateRoot: directory,
+      version: '2.0.0',
+    });
+    await restart!(launcher, verified);
+    expect(execve.mock.calls.at(-1)?.[2]?.['QWEN_CODE_MANAGED_NPM_PIN']).toBe(
+      verified,
+    );
   });
 
   it('strips one-shot managed-local flags and moves --managed-db-password to env', async () => {

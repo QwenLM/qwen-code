@@ -35,6 +35,14 @@ export interface MaterializeExternalWorkspaceInput {
   readonly requestId: string;
 }
 
+export interface UpdateExternalStorageCapabilitiesInput {
+  readonly tenantId: string;
+  readonly providerId: string;
+  readonly tenantWorkspaceId: string;
+  readonly foregroundShellSupported: boolean;
+  readonly requestId: string;
+}
+
 export interface JavaWorkspaceRegistrationClient {
   registerExternalStorage(
     input: RegisterExternalStorageInput,
@@ -42,6 +50,16 @@ export interface JavaWorkspaceRegistrationClient {
   materializeExternalWorkspace(
     input: MaterializeExternalWorkspaceInput,
   ): Promise<Record<string, unknown>>;
+  updateExternalStorageCapabilities?(
+    input: UpdateExternalStorageCapabilitiesInput,
+  ): Promise<Record<string, unknown>>;
+  manageExternalWorkspace?(input: {
+    tenantId: string;
+    workspaceId: string;
+    ownerActorId: string;
+    operation: 'remove';
+    requestId: string;
+  }): Promise<Record<string, unknown>>;
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -131,6 +149,33 @@ export class HttpJavaWorkspaceClient
       'java_workspace_materialization_failed',
     );
   }
+
+  async updateExternalStorageCapabilities(
+    input: UpdateExternalStorageCapabilitiesInput,
+  ): Promise<Record<string, unknown>> {
+    const body = {
+      providerId: input.providerId,
+      tenantWorkspaceId: input.tenantWorkspaceId,
+      foregroundShellSupported: input.foregroundShellSupported,
+      requestId: input.requestId,
+    };
+    return this.#postJson(
+      '/internal/managed-workspaces/v1/storage:update-capabilities',
+      input.tenantId,
+      body,
+      'java_storage_capability_update_failed',
+    );
+  }
+
+  manageExternalWorkspace: NonNullable<
+    JavaWorkspaceRegistrationClient['manageExternalWorkspace']
+  > = ({ tenantId, ...rest }) =>
+    this.#postJson(
+      '/internal/managed-workspaces/v1/workspace:manage-external',
+      tenantId,
+      rest,
+      'java_workspace_management_failed',
+    );
 
   async #postJson(
     routePath: string,

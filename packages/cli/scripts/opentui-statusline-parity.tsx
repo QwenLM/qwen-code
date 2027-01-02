@@ -500,9 +500,9 @@ await scenario(
     assert.equal(closed, 0);
     assert.deepEqual(bytes(settings), initial);
     await key(s, 'BACKSPACE');
-    assert.ok(frame(s).includes('> zzzzz'));
+    assert.ok(frame(s).includes('/ zzzzz'));
     await key(s, 'DELETE');
-    assert.ok(frame(s).includes('> zzzz'));
+    assert.ok(frame(s).includes('/ zzzz'));
     await key(s, 'ESCAPE');
     assert.equal(closed, 0);
     await key(s, 'ESCAPE');
@@ -535,7 +535,7 @@ await scenario(
     await type(s, 'identifier');
     await act(async () => s.resize(80, 9));
     await idle(s);
-    assert.ok(!frame(s).includes('Type to search'));
+    assert.ok(!frame(s).includes('/ identifier'));
     await key(s, 'ESCAPE');
     assert.equal(closed, 1);
     assert.deepEqual(bytes(settings), before);
@@ -638,9 +638,9 @@ await scenario(
       await act(async () => s.resize(width, region + 4));
       await idle(s);
       regionGeometry(s, region);
-      assert.equal(frame(s).includes('Type to search'), region >= 7);
-      if (region >= 7) {
-        assert.ok(frame(s).includes('> identifier'));
+      assert.equal(frame(s).includes('/ identifier'), region >= 6);
+      if (region >= 6) {
+        assert.ok(frame(s).includes('/ identifier'));
         assert.ok(frame(s).includes('session-id'));
       }
     }
@@ -757,11 +757,11 @@ await scenario(
     assert.ok(composer);
     assert.equal(composer.height, 7);
     assert.ok(composer.y + composer.height <= 24);
-    assert.ok(frame(setup).includes('Type to search'));
-    assert.ok(!frame(setup).includes('Configure Status Line'));
+    assert.ok(frame(setup).includes('/ Search status items'));
+    assert.ok(frame(setup).includes('Configure Status Line'));
     assert.match(frame(setup), /Use theme colors/);
     await type(setup, 'context');
-    assert.match(frame(setup), /> context/);
+    assert.match(frame(setup), /\/ context/);
     assert.match(frame(setup), /context-remaining/);
     assert.ok(!frame(setup).includes('model-only'));
     await key(setup, 'ARROW_DOWN');

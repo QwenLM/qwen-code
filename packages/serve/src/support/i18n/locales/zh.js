@@ -7,6 +7,26 @@
 // Chinese translations for Qwen Code CLI
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    '在自动模式下，读取工作区外的文件需要手动批准。',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    '在自动模式下，写入工作区外的文件需要手动批准。',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    '在自动模式下，在工作区外执行命令需要手动批准。',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    '在自动模式下，改写提交需要手动批准。',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    '自动模式之前已拦截过此操作。请手动审核。',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    '自动模式连续拒绝此操作的次数已达上限{{detail}}。请手动审核。',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    '自动模式在本次会话中的拒绝次数已达上限{{detail}}。请手动审核。',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    '自动模式连续多次无法判断操作是否安全。请手动审核本次操作。',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    '自动模式无法判断此操作是否安全{{detail}}。请手动审核。如需在不使用分类器的情况下继续，建议切换到默认模式。',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    '自动模式无法判断此操作是否安全{{detail}}。请手动审核。',
   'Media upload failed. No video generation request was sent.':
     '媒体上传失败，未发送视频生成请求。',
   'Video submission timed out.': '视频提交超时。',
@@ -224,6 +244,15 @@ export default {
   'Claude plugin marketplace': 'Claude 插件市场',
   Commands: '命令',
   'Components:': '组件：',
+  'Mod:': 'Mod：',
+  'not running: {{reason}}': '未运行：{{reason}}',
+  'Skipped:': '已跳过：',
+  'hooks for {{events}}': '{{events}} 的 hook',
+  'Failures:': '失败：',
+  '{{count}} in this session, last: {{failure}}':
+    '本会话 {{count}} 次，最近一次：{{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    '另一个 Mod 已被禁用或移除，重启后其余的才会运行',
   'Could not load this marketplace.': '无法加载该市场源。',
   'Current: {{scope}}': '当前：{{scope}}',
   Disabled: '已禁用',
@@ -381,6 +410,7 @@ export default {
   'toolDisplayName.ListSubSessions': '列出子会话',
   'toolDisplayName.WaitSubSessions': '等待子会话',
   'toolDisplayName.ListAgents': '列出 Agent',
+  'toolDisplayName.GetContextRemaining': '查询剩余上下文',
   'toolDisplayName.TaskCreate': '创建任务',
   'toolDisplayName.TaskUpdate': '更新任务',
   'toolDisplayName.TaskList': '任务列表',
@@ -1190,6 +1220,9 @@ export default {
     '当前工作区没有启用的扩展。使用 --all 查看所有已安装的版本。',
   'Removes unreferenced versioned extensions.':
     '清理未被任何工作区引用的版本化扩展。',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    '检查本地扩展中的 Mod，并列出它在 Qwen Code 中能运行的部分。',
+  'The directory of the extension.': '扩展所在的目录。',
   'Show what would be pruned without modifying disk or store state.':
     '仅预览将被清理的内容，不修改磁盘或存储状态。',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
@@ -1558,12 +1591,12 @@ export default {
     '没有匹配的托管自动记忆条目：{{query}}',
   'Bind a GitHub pull request to this session':
     '将 GitHub 拉取请求绑定到本会话',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '用法：/pr [编号 | url | ~编号 | unbind <编号 | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '用法：/pr [编号 | url | ~编号 | unbind <编号 | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': '本会话尚未绑定 PR。',
   'Bound PRs: {{list}}': '已绑定 PR：{{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '无效的 PR 引用。用法：/pr [编号 | url | ~编号 | unbind <编号 | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '无效的 PR 引用。用法：/pr [编号 | url | ~编号 | unbind <编号 | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     '无法通过 gh 解析 PR #{{number}}。请改用完整 PR URL。',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -2728,6 +2761,9 @@ export default {
   'Background agent needs approval': '后台 agent 等待审批',
   'Approve or deny the request above': '请批准或拒绝上方的请求',
   'from nested agent': '来自嵌套 agent',
+  'Requested by {{agent}}': '由 {{agent}} 发起',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '「{{agent}}」需要你审批。发送或清空输入框后即可处理。',
   Running: '运行中',
   Pausing: '暂停中',
   Paused: '已暂停',
@@ -3190,4 +3226,19 @@ export default {
     '记忆仅为建议性上下文，并非强制规则。必须强制执行的规则请使用 /permissions。',
   'advisory context only; use /permissions for enforced rules':
     '仅为建议性上下文；强制规则请使用 /permissions',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    '已设置 PR 依赖：{{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': '已清除 PR 依赖：{{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'PR 依赖仅支持 GitHub HTTPS 拉取请求 URL。',
+  'A PR cannot depend on itself.': 'PR 不能依赖自身。',
+  'Cannot set a dependency on a review or verify PR.':
+    '不能为评审或验证 PR 设置依赖。',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'PR #{{number}} 匹配到多个绑定，无法选择依赖目标。',
+  'Failed to update PR dependency: {{message}}':
+    '更新 PR 依赖失败：{{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'PR 依赖冲突。请先用 /pr 刷新，再重试。',
+  'Failed to update PR dependency.': '更新 PR 依赖失败。',
 };

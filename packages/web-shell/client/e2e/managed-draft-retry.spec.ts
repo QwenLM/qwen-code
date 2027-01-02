@@ -129,17 +129,18 @@ for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
     const stream = page.locator('[data-web-shell-message-list]');
     if (gatewayError) {
       await expect(stream.locator('pre')).toHaveText(
-        '发送消息失败\nHTTP 500 · http_500 · 请求 ID：request-submit-500',
+        '发送消息失败\n原因尚不明确。请刷新会话，核对状态后再继续。',
       );
     } else {
       await expect(
-        stream.locator('pre').filter({ hasText: 'Unconfirmed admission' }),
+        stream.locator('pre').filter({ hasText: 'The cause is unknown' }),
       ).toBeVisible();
     }
     const retry = stream.getByRole('button', { name: /Ctrl\+Y/ });
     await expect(retry).toBeVisible();
     await choose('B');
     await expect(editor).toContainText('Unrelated B draft');
+    await expect(stream).not.toContainText(/The cause is unknown|原因尚不明确/);
     if (retryFrom === 'restored-foreign') {
       await page.reload();
       await choose('B');
@@ -163,7 +164,10 @@ for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
     ).toHaveAttribute('aria-current', 'page');
     await expect(editor).toHaveAttribute('contenteditable', 'true');
     await expect(editor).not.toContainText('Accepted A input');
-    await expect(send).toBeDisabled();
+    await expect(send).toBeHidden();
+    await expect(
+      page.locator('[data-web-shell-composer-continue]'),
+    ).toHaveCount(0);
     expect(requests).toHaveLength(2);
     expect(requests[1]).toMatchObject({
       sessionId: 'session-a',
@@ -274,7 +278,7 @@ test('a foreign pending keeps its composer editable and resolves through its own
   await expect(
     page
       .locator('[data-web-shell-message-list] pre')
-      .filter({ hasText: 'Unconfirmed admission' }),
+      .filter({ hasText: 'The cause is unknown' }),
   ).toBeVisible();
 
   await choose('B');

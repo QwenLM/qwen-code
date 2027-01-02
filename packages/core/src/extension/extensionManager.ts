@@ -5,10 +5,10 @@
  */
 
 import type {
+  Config,
   MCPServerConfig,
   ExtensionInstallMetadata,
 } from '../config/config.js';
-import { Config } from '../config/config.js';
 import { validateSkillName, type SkillConfig } from '../skills/types.js';
 import type { SubagentConfig, SubagentError } from '../subagents/types.js';
 import type { ClaudeMarketplaceConfig } from './claude-converter.js';
@@ -86,7 +86,7 @@ import {
   filterMcpConfig,
   loadCommandsFromDir,
 } from './extension-manager-helpers.js';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { ExtensionStorage } from './storage.js';
 import {
   resolveExtensionConfigLocale,
@@ -184,7 +184,9 @@ import {
   computeExtensionStoreFingerprint,
   exportExtensionManagerCacheSnapshot,
   hydrateExtensionManagerFromCacheSnapshot,
+  isExtensionSourcesUnchanged,
   type ExtensionManagerCacheSnapshot,
+  type ExtensionSourceBaseline,
 } from './workspace-extension-cache.js';
 import type { TokenStorageType } from '../mcp/token-storage/types.js';
 
@@ -314,23 +316,11 @@ export function isExtensionCommittedWithWarningsError(
   );
 }
 
-export interface ExtensionUpdateStatus {
-  status: ExtensionUpdateState;
-  processed: boolean;
-}
-
-export enum ExtensionUpdateState {
-  CHECKING_FOR_UPDATES = 'checking for updates',
-  UPDATED_NEEDS_RESTART = 'updated, needs restart',
-  UPDATED_WITH_WARNINGS = 'updated with warnings',
-  UPDATING = 'updating',
-  UPDATED = 'updated',
-  UPDATE_AVAILABLE = 'update available',
-  UP_TO_DATE = 'up to date',
-  ERROR = 'error',
-  NOT_UPDATABLE = 'not updatable',
-  UNKNOWN = 'unknown',
-}
+import {
+  ExtensionUpdateState,
+  type ExtensionUpdateStatus,
+} from './extension-update-state.js';
+export { ExtensionUpdateState, type ExtensionUpdateStatus };
 
 export type ExtensionRequestOptions = {
   extensionConfig: ExtensionConfig;
@@ -554,7 +544,7 @@ export class ExtensionManager {
   private discoverCache: DiscoveredPlugin[] | null = null;
   private discoverCacheCwd: string | undefined;
   /** See `sourceFingerprint`. `undefined` until the first refresh commits. */
-  private lastSourceFingerprint: string | undefined;
+  private lastSourceFingerprint: ExtensionSourceBaseline | undefined;
   private inFlightSourceRevalidation: Promise<boolean> | undefined;
   // Subresource stamps sampled before each extension's async subresource load,
   // keyed by Extension instance so two installs sharing a linked source path
@@ -630,35 +620,43 @@ export class ExtensionManager {
    * always opens and uploads bypass the configured proxy (#12770).
    */
   private getTelemetryConfig(cwd: string): Config {
-    // The Config constructor normalizes the proxy eagerly and throws for
-    // values a session would reject at startup (e.g. SOCKS). Telemetry must
-    // never abort the extension mutation this throwaway is built for, so
-    // drop an unsupported proxy and let the upload fall back to a direct
-    // connection — the pre-#12789 behavior for that case.
+    // Normalize the proxy eagerly but never let an unsupported value (e.g.
+    // SOCKS) abort the extension mutation this throwaway is built for; drop it
+    // and let the upload fall back to a direct connection (#12789).
     let proxy: string | undefined;
     try {
       proxy = normalizeProxyUrl(this.proxy);
     } catch {
       proxy = undefined;
     }
-    return new Config({
-      telemetry: this.telemetrySettings,
-      usageStatisticsEnabled: this.usageStatisticsEnabled,
-      proxy,
-      // Telemetry-only Config: the RUM logger pins its own proxy agent from
-      // `config.getProxy()` at upload time, so the proxy must stay visible —
-      // but installing the process-global undici dispatcher (which nothing
-      // ever restores) would re-route the host process's plain `fetch` on
-      // every lifecycle event. In `qwen serve` that would leak one
-      // workspace's proxy into every other workspace the daemon hosts.
-      installProxyDispatcher: false,
-      interactive: false,
-      targetDir: cwd,
-      cwd,
-      model: '',
-      debugMode: false,
-      chatRecording: false,
-    });
+    const sessionId = randomUUID();
+    const usageStatisticsEnabled = this.usageStatisticsEnabled ?? true;
+    const telemetrySettings = this.telemetrySettings;
+    // Lightweight telemetry-only Config view: avoids constructing a nested
+    // full Config (and installing the process-global undici proxy dispatcher
+    // that would leak one workspace's proxy across a multi-workspace daemon).
+    return {
+      getUsageStatisticsEnabled: () => usageStatisticsEnabled,
+      getProxy: () => proxy,
+      getSessionId: () => sessionId,
+      getAuthType: () => undefined,
+      getCliVersion: () => undefined,
+      getModel: () => '',
+      getContentGeneratorConfig: () => ({}),
+      getChannel: () => undefined,
+      getTargetDir: () => cwd,
+      getWorkingDir: () => cwd,
+      getCwd: () => cwd,
+      getDebugMode: () => false,
+      isInteractive: () => false,
+      getTelemetryEnabled: () => telemetrySettings?.enabled ?? false,
+      getTelemetryLogPromptsEnabled: () =>
+        telemetrySettings?.logPrompts ?? true,
+      getTelemetryTarget: () => telemetrySettings?.target,
+      getTelemetryOtlpEndpoint: () => telemetrySettings?.otlpEndpoint,
+      getTelemetryOtlpProtocol: () => telemetrySettings?.otlpProtocol,
+      getTelemetryOutfile: () => telemetrySettings?.outfile,
+    } as unknown as Config;
   }
 
   setConfig(config: Config): void {
@@ -2231,15 +2229,12 @@ export class ExtensionManager {
     });
   }
 
-  private extensionStoreFingerprint(): string {
-    return computeExtensionStoreFingerprint(
+  private sourceFingerprint(dirFingerprint: string): string {
+    const store = computeExtensionStoreFingerprint(
       this.configFilePath,
       this.extensionStore.storeDir,
     );
-  }
-
-  private sourceFingerprint(dirFingerprint: string): string {
-    return `${dirFingerprint}||${this.extensionStoreFingerprint()}`;
+    return `${dirFingerprint}||${store}`;
   }
 
   /**
@@ -2260,7 +2255,8 @@ export class ExtensionManager {
     const inFlight = this.inFlightSourceRevalidation;
     if (inFlight) return await inFlight;
     const current = this.sourceFingerprint(this.extensionDirFingerprint());
-    if (this.lastSourceFingerprint === current) return false;
+    if (isExtensionSourcesUnchanged(this.lastSourceFingerprint, current))
+      return false;
     const revalidation = (async () => {
       // `refreshCache` commits the new baseline itself, from its pre-load
       // fingerprint. A throw leaves the old baseline in place so the next call
@@ -2309,6 +2305,7 @@ export class ExtensionManager {
         workspaceDir: this.workspaceDir,
         configDir: this.configDir,
         storeDir: this.extensionStore.storeDir,
+        versionsDir: this.extensionStore.versionsDir,
         isWorkspaceTrusted: this.isWorkspaceTrusted,
         locale: this.locale,
         enabledExtensionNamesOverride: this.enabledExtensionNamesOverride,

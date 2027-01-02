@@ -27,6 +27,8 @@ import {
   HostedWorkspaceToolTurn,
 } from './hosted-workspace-tool-turn.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
+import { hostedConfigScopedOwnerId } from './hosted-hook-session.js';
+import type { HostedMcpSession } from './hosted-mcp-session.js';
 import { WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
 import {
   HostedApprovalWaiters,
@@ -218,8 +220,19 @@ const scenarios: Array<{
   mixed?: boolean;
   local?: boolean;
   child?: boolean;
+  extensionMcp?: boolean;
   cancelAfterAnswerAcquire?: boolean;
 }> = [
+  // An extension's MCP server is not in the Session definition, but its owner
+  // holds the mount.
+  {
+    mode: 'yolo',
+    profile: 'hosted-workspace-shell/1',
+    restart: 'none',
+    planMode: false,
+    local: true,
+    extensionMcp: true,
+  },
   {
     mode: 'yolo',
     profile: 'hosted-workspace-files/1',
@@ -293,7 +306,7 @@ const scenarios: Array<{
 ];
 
 it.each(scenarios)(
-  'handles the original question ($mode, $profile, restart=$restart, plan=$planMode, terminal=$terminal, mixed=$mixed, local=$local, child=$child, cancelAfterAnswerAcquire=$cancelAfterAnswerAcquire)',
+  'handles the original question ($mode, $profile, restart=$restart, plan=$planMode, terminal=$terminal, mixed=$mixed, local=$local, child=$child, extensionMcp=$extensionMcp, cancelAfterAnswerAcquire=$cancelAfterAnswerAcquire)',
   async ({
     mode,
     profile,
@@ -303,6 +316,7 @@ it.each(scenarios)(
     mixed,
     local,
     child,
+    extensionMcp,
     cancelAfterAnswerAcquire,
   }) => {
     const root = await mkdtemp(path.join(tmpdir(), 'managed-user-questions-'));
@@ -448,6 +462,19 @@ it.each(scenarios)(
             );
           },
         );
+      const mcpBroker = new HostedWorkspaceBroker(
+        { baseUrl: 'http://127.0.0.1:1', token: 'test-no-network' },
+        sessionKey,
+        hostedConfigScopedOwnerId(sessionKey, 1),
+      );
+      const mcp = {
+        broker: mcpBroker,
+        mountHeld: true,
+        ensureReady: () => mcpBroker.warm(),
+        refresh: async () => undefined,
+        tools: () => [],
+        toolInput: () => undefined,
+      } as unknown as HostedMcpSession;
       const makeTurn = (
         owner: ManagedSession,
         ownerWaiters: HostedApprovalWaiters,
@@ -488,6 +515,7 @@ it.each(scenarios)(
             profile,
             publicPlanMode: planMode,
             ...(child ? { childDepth: 1 } : {}),
+            ...(extensionMcp ? { mcp } : {}),
             ...extra,
           },
         );
@@ -568,7 +596,13 @@ it.each(scenarios)(
         { timeout: 15000 },
       );
       const action = session.authority.action(actionId)!;
-      if (local) {
+      if (extensionMcp) {
+        const saved = await findHostedApprovalContinuation(session, promptId);
+        expect(saved?.plan.runtime).toMatchObject({
+          runtimeSessionId: mcpBroker.runtimeSessionId,
+        });
+        expect(saved?.plan.runtime).not.toHaveProperty('provisionerKind');
+      } else if (local) {
         // The mount release follows the same async authority path as the
         // authorization wait above, so it needs that wait's budget rather
         // than vi.waitFor's 1000ms default (#16552).
@@ -721,7 +755,8 @@ it.each(scenarios)(
         return;
       }
       expect(result).not.toBeInstanceOf(Error);
-      if (local) {
+      if (extensionMcp) expect(releaseMount).not.toHaveBeenCalled();
+      else if (local) {
         expect(acquire).toHaveBeenLastCalledWith({
           runtimeBindingId: 'original-binding',
           generation: '1',

@@ -353,6 +353,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/turn-bookmarks-messages.transcript-stub.ts',
     ],
     [
+      './client/utils/reply-quote-messages.ts',
+      './client/utils/reply-quote-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/MessageBookmarkButton.tsx',
       './client/components/MessageBookmarkButton.transcript-stub.tsx',
     ],
@@ -434,6 +438,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/utils/selectionClipboard.transcript-stub.ts',
     ],
     [
+      './client/components/messages/WorkflowRecoveryAction.tsx',
+      './client/components/messages/WorkflowRecoveryAction.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/workflow-agent-details.ts',
       './client/components/messages/workflow-agent-details.transcript-stub.ts',
     ],
@@ -466,6 +474,14 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/workspace-artifact-library-messages.transcript-stub.ts',
     ],
     [
+      './client/components/artifacts/artifact-list-messages.ts',
+      './client/components/artifacts/artifact-list-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/workspace-tool-scope-messages.ts',
+      './client/components/workspace-tool-scope-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/context-compression-ux-messages.ts',
       './client/components/context-compression-ux-messages.transcript-stub.ts',
     ],
@@ -484,6 +500,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/sidebar/pr-attention-messages.ts',
       './client/components/sidebar/pr-attention-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/pr/pr-discussion-messages.ts',
+      './client/components/pr/pr-discussion-messages.transcript-stub.ts',
     ],
     [
       './client/components/sidebar/session-stack-lifecycle-messages.ts',
@@ -520,6 +540,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/dialogs/daemon-cleanup-messages.ts',
       './client/components/dialogs/daemon-cleanup-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/daemon-logs-messages.ts',
+      './client/components/dialogs/daemon-logs-messages.transcript-stub.ts',
     ],
     [
       './client/typography/font-scale-messages.ts',
@@ -578,6 +602,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/managed/local-workspace-managed-import-messages.transcript-stub.ts',
     ],
     [
+      './client/components/managed/managed-session-import-messages.ts',
+      './client/components/managed/managed-session-import-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/workspace-prs-s2-messages.ts',
       './client/components/dialogs/workspace-prs-s2-messages.transcript-stub.ts',
     ],
@@ -588,6 +616,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/dialogs/workspace-prs-s4-messages.ts',
       './client/components/dialogs/workspace-prs-s4-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/skills/skill-editor-messages.ts',
+      './client/components/skills/skill-editor-messages.transcript-stub.ts',
     ],
     [
       './client/components/dialogs/scheduled-task-webhook-messages.ts',
@@ -626,6 +658,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/worktree-lock-messages.transcript-stub.ts',
     ],
     [
+      './client/components/messages/LiveCommandSummary.tsx',
+      './client/components/messages/LiveCommandSummary.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/live-command-messages.ts',
       './client/components/messages/live-command-messages.transcript-stub.ts',
     ],
@@ -644,6 +680,14 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/team/TeamOpenActions.tsx',
       './client/components/team/TeamOpenActions.transcript-stub.tsx',
+    ],
+    [
+      './client/components/swarm/swarm-messages.ts',
+      './client/components/swarm/swarm-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/swarm/SwarmOpenActions.tsx',
+      './client/components/swarm/SwarmOpenActions.transcript-stub.tsx',
     ],
     [
       './client/components/new-session-policy-messages.ts',
@@ -813,6 +857,8 @@ export default defineConfig(({ mode }) => ({
           'remark-cjk-friendly',
           /^remark-cjk-friendly\//,
           'remark-gfm',
+          'remark-parse',
+          'unified',
           'hast-util-from-html-isomorphic',
           'katex',
           /^katex\/(?!dist\/katex\.min\.css$)/,

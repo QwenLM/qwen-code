@@ -168,7 +168,91 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
     return dir;
   }
 
+  it('refuses Bun before it writes or stops anything', async () => {
+    const root = await makeTempDir('qwen-managed-bun-');
+    vi.stubEnv('QWEN_HOME', root);
+    vi.stubEnv('QWEN_RUNTIME_DIR', root);
+    Object.defineProperty(process.versions, 'bun', {
+      value: '1.5.0',
+      configurable: true,
+    });
+    try {
+      const started = await runDaemonCli(['start', '--managed']);
+      expect(started.exitCode).toBe(1);
+      expect(started.stderr).toContain('--managed requires Node.js');
+      expect(fs.readdirSync(root)).toEqual([]);
+
+      const plan = buildDaemonRestartPlan(makeManagedRecord(), {}, 'qwen', []);
+      expect(plan.error).toContain('--managed requires Node.js');
+    } finally {
+      delete process.versions['bun'];
+    }
+  });
+
   describe('daemon start --managed CLI integration', () => {
+    it('keeps caller cwd and forwards only explicit Managed directories', async () => {
+      const root = fs.realpathSync(await makeTempDir('qwen-only-'));
+      vi.stubEnv('QWEN_HOME', root);
+      vi.stubEnv('QWEN_RUNTIME_DIR', root);
+      const a = path.join(root, 'a');
+      const b = path.join(root, 'b');
+      fs.mkdirSync(a);
+      fs.mkdirSync(b);
+      const start = ['start', '--managed', '--managed-only'];
+      mockedProcessLiveness.alivePids.add(process.pid);
+      writeDaemonDiscovery(
+        makeManagedRecord({
+          pid: process.pid,
+          managedLocal: undefined,
+          workspaces: [a],
+          startupWorkspaces: [a],
+          primaryWorkspace: a,
+        }),
+      );
+      const invalidPaths = [`${a} `];
+      if (process.platform !== 'win32') {
+        fs.mkdirSync(`${a} `);
+        invalidPaths.push(`${a} /`);
+        fs.mkdirSync(path.join(a, 'sub'));
+        fs.mkdirSync(path.join(a, 'b'));
+        fs.symlinkSync(path.join(a, 'sub'), path.join(root, 'link'));
+        const ambiguous = await runDaemonCli([
+          ...start,
+          '--workspace',
+          `${root}/link/../b`,
+        ]);
+        expect(ambiguous.stderr).toContain('ambiguous directory');
+        fs.mkdirSync(path.join(root, 'alias'));
+        fs.symlinkSync(path.join(root, 'alias'), path.join(a, 'alias'));
+        const linked = await runDaemonCli([
+          ...start,
+          '--workspace',
+          `${root}/link/../alias/`,
+        ]);
+        expect(linked.stderr).toContain('symbolic link');
+      }
+      for (const input of invalidPaths) {
+        const invalid = await runDaemonCli([...start, '--workspace', input]);
+        expect(invalid.stderr).toContain('whitespace');
+      }
+      expect(spawn).not.toHaveBeenCalled();
+      for (const dirs of [[], [a, b, a]]) {
+        vi.mocked(spawn).mockReturnValueOnce(
+          Object.assign(makeFakeChild(54321), { exitCode: 2 }),
+        );
+        await runDaemonCli([
+          ...start,
+          ...dirs.flatMap((dir) => ['--workspace', dir]),
+        ]);
+        const [, args, options] = vi.mocked(spawn).mock.calls.at(-1)!;
+        expect(options).toMatchObject({ cwd: process.cwd() });
+        expect(args.slice(args.indexOf('--managed-only') + 1)).toEqual(
+          dirs.length ? ['--workspace', a, '--workspace', b] : [],
+        );
+      }
+      expect(spawn).toHaveBeenCalledTimes(2);
+    });
+
     it('enforces auth gates before spawning and strips empty inherited QWEN_SERVER_TOKEN on loopback', async () => {
       const root = await makeTempDir('qwen-managed-auth-');
       vi.stubEnv('QWEN_HOME', root);
@@ -461,12 +545,12 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       expect(emittedFlags).not.toContain('--no-web');
     });
 
-    it('emits --managed-only without --workspace or --conversations-dir', () => {
+    it('forwards explicit --managed-only directories without --conversations-dir', () => {
       const { args } = buildDaemonStartArgs({
         entry: '/usr/local/bin/qwen',
         port: 4176,
         hostname: '127.0.0.1',
-        workspaces: ['/ignored'],
+        workspaces: ['/a', '/b'],
         conversationsDir: '/ignored-conv',
         web: true,
         requireAuth: false,
@@ -488,8 +572,11 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         '--managed-approval-mode',
         'default',
         '--managed-only',
+        '--workspace',
+        '/a',
+        '--workspace',
+        '/b',
       ]);
-      expect(args).not.toContain('--workspace');
       expect(args).not.toContain('--conversations-dir');
     });
 
@@ -664,6 +751,8 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         makeManagedRecord({
           pid: process.pid,
           port: 4171,
+          workspaces: ['/tmp/only-data/workspaces'],
+          managedOnlyWorkspaces: ['/repo/a', '/repo/b'],
           managedLocal: {
             enabled: true,
             dataDirectory: '/tmp/only-data',
@@ -676,6 +765,11 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       const table = await runDaemonCli(['status']);
       expect(table.stdout).toContain(':4170  [managed-local]');
       expect(table.stdout).toContain(':4171  [managed-local:only]');
+      const managedOnlyRow = table.stdout
+        .split('\n')
+        .find((line) => line.includes(':4171'));
+      expect(managedOnlyRow).toContain('/repo/a, /repo/b');
+      expect(managedOnlyRow).not.toContain('/tmp/only-data/workspaces');
 
       const jsonRes = await runDaemonCli(['status', '--json']);
       const rows = jsonRes.stdout
@@ -688,6 +782,10 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         approvalMode: 'auto-edit',
         managedOnly: true,
       });
+      expect(rows.find((r) => r['port'] === 4171)?.['workspaces']).toEqual([
+        '/repo/a',
+        '/repo/b',
+      ]);
     });
 
     it('uses serviceStartedAt for JSON ageMs and the table age column', async () => {
@@ -728,11 +826,138 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       env: NodeJS.ProcessEnv = {},
     ) => buildDaemonRestartPlan(record, options, cli, [], env);
 
+    it('checks team state before stop and forwards team mode through daemon start', async () => {
+      const root = fs.realpathSync(await makeTempDir('team-restart-'));
+      vi.stubEnv('QWEN_RUNTIME_DIR', root);
+      const dataDirectory = path.join(root, 'custom');
+      const managedLocal = {
+        enabled: true,
+        managedOnly: true,
+        team: true,
+        dataDirectory,
+      } as const;
+      const record = makeManagedRecord({
+        pid: process.pid,
+        managedLocal,
+        managedOnlyWorkspaces: [],
+      });
+      mockedProcessLiveness.alivePids.add(process.pid);
+      const deps: DaemonRestartDeps = {
+        run: vi.fn(() => ({ status: 0 })),
+        entries: () => [{ path: root, record: { ...record, pid: 9999 } }],
+        hostedBy: () => false,
+        validateWorkspaces: async () => undefined,
+        rejectsToken: vi.fn(async () => true),
+      };
+      const env = { QWEN_SERVER_TOKEN: 'setup-only' };
+      const restart = plan(record, {}, env);
+      expect(plan(record, { token: 'explicit' }).error).toContain('--token');
+      expect(restart.env?.['QWEN_SERVER_TOKEN']).toBeUndefined();
+      expect(env.QWEN_SERVER_TOKEN).toBe('setup-only');
+      expect(restart.startArgs).toContain('--team');
+      expect(plan({ ...record, hostname: 'localhost' }).error).toContain(
+        'literal loopback',
+      );
+      expect(
+        plan(record, {}, { QWEN_MANAGED_AGENT_SECURITY_PROFILE: 'enterprise' })
+          .error,
+      ).toContain('security profiles');
+      expect(
+        plan(
+          record,
+          {},
+          { QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'https://gw.example.com' },
+        ).error,
+      ).toContain('Worker Gateway');
+      await expect(runDaemonRestart(record, restart, deps)).resolves.toBe(1);
+      const { openManagedLocalState } = await import(
+        '../../managed-local-state.js'
+      );
+      const local = await openManagedLocalState(dataDirectory, {
+        team: true,
+        cliVersion: '1.0.0',
+        runtimeFingerprint: `sha256:${'a'.repeat(64)}`,
+      });
+      const probe = vi.fn(async () => Response.json({ needsSetup: false }));
+      vi.stubGlobal('fetch', probe);
+      await expect(runDaemonRestart(record, restart, deps)).resolves.toBe(1);
+      expect(probe).not.toHaveBeenCalled();
+      const { createTeamUsers } = await import('../../managed-team-users.js');
+      await createTeamUsers(dataDirectory, local.state).setup('test-password');
+      await local.release();
+      for (const stale of [
+        { ...record, startedAt: 'invalid' },
+        { ...record, pidNamespace: 'foreign' },
+        { ...record, url: 'http://127.0.0.1:4180' },
+        { ...record, managedOnlyWorkspaces: undefined },
+      ]) {
+        await expect(runDaemonRestart(stale, plan(stale), deps)).resolves.toBe(
+          1,
+        );
+      }
+      expect(probe).not.toHaveBeenCalled();
+      probe.mockResolvedValueOnce(Response.json({ needsSetup: true }));
+      await expect(runDaemonRestart(record, restart, deps)).resolves.toBe(1);
+      expect(probe).toHaveBeenCalledOnce();
+      const legacy = makeManagedRecord({
+        managedLocal: { enabled: true, managedOnly: true, dataDirectory },
+      });
+      await expect(runDaemonRestart(legacy, plan(legacy), deps)).resolves.toBe(
+        1,
+      );
+      expect(deps.run).not.toHaveBeenCalled();
+      await expect(runDaemonRestart(record, restart, deps)).resolves.toBe(0);
+      expect(deps.run).toHaveBeenCalledTimes(2);
+      expect(deps.rejectsToken).not.toHaveBeenCalled();
+      expect(probe).toHaveBeenLastCalledWith(
+        new URL('/team/auth/status', record.url),
+        expect.not.objectContaining({ headers: expect.anything() }),
+      );
+      vi.stubEnv('QWEN_SERVER_TOKEN', 'setup-only');
+      const detail = vi.fn(async () => DAEMON_DETAIL_AUTH_REQUIRED);
+      probe.mockResolvedValueOnce(Response.json({ needsSetup: true }));
+      expect(await waitForDaemonReady(record, undefined, 0, 1, detail)).toEqual(
+        { status: 'ok', issues: [] },
+      );
+      probe.mockResolvedValueOnce(Response.json({ needsSetup: false }));
+      expect(await waitForDaemonReady(record, undefined, 0, 1, detail)).toEqual(
+        { status: 'ok', issues: [] },
+      );
+      expect(detail).not.toHaveBeenCalled();
+      for (const replacement of [
+        legacy,
+        { ...record, managedLocal: { ...managedLocal, dataDirectory: root } },
+        { ...record, url: 'http://127.0.0.1:4180' },
+      ]) {
+        await expect(
+          runDaemonRestart(record, restart, {
+            ...deps,
+            entries: () => [
+              { path: root, record: { ...replacement, pid: 9999 } },
+            ],
+          }),
+        ).resolves.toBe(1);
+      }
+      vi.mocked(spawn).mockReturnValueOnce(
+        Object.assign(makeFakeChild(54321), { exitCode: 2 }),
+      );
+      await runDaemonCli(restart.startArgs!.slice(2));
+      expect(vi.mocked(spawn).mock.calls[0]?.[1]).toEqual(
+        expect.arrayContaining([
+          '--managed',
+          '--managed-only',
+          '--team',
+          '--managed-data-dir',
+          dataDirectory,
+        ]),
+      );
+    });
+
     it('replays --managed-only without workspaces and skips validateWorkspaces', async () => {
       const record = makeManagedRecord({
         port: 4181,
-        workspaces: ['/legacy/ignored'],
-        startupWorkspaces: undefined,
+        workspaces: ['/srv/only-data/workspaces'],
+        startupWorkspaces: ['/srv/only-data/workspaces'],
         conversationsDir: '/ignored/conv',
         managedLocal: {
           enabled: true,
@@ -744,6 +969,12 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       const restartPlan = plan(record);
       expect(restartPlan.error).toBeUndefined();
       expect(restartPlan.workspaces).toBeUndefined();
+      expect(restartPlan.notices?.join('\n')).toContain(
+        'did not record its explicit Managed workspaces',
+      );
+      expect(
+        plan({ ...record, managedOnlyWorkspaces: [] }).notices?.join('\n'),
+      ).not.toContain('did not record its explicit Managed workspaces');
       expect(restartPlan.startArgs).toEqual([
         cli,
         'daemon',

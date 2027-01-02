@@ -152,7 +152,24 @@ describe('LlmClient non-blocking startup git status', () => {
     return { generateContentStream };
   }
 
-  it('does not block startChat() on a slow git probe and splices snapshot before sendMessageStream hits the model', async () => {
+  // Resolves once the next turn has actually reached the startup git-probe
+  // wait, instead of sleeping a fixed time and hoping it got there.
+  function waitForEnsureApplied(client: LlmClient): Promise<void> {
+    let resolveStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+    const coordinator = client['startupGitStatus'];
+    const ensureApplied = coordinator.ensureApplied.bind(coordinator);
+    vi.spyOn(coordinator, 'ensureApplied').mockImplementation((...args) => {
+      const pending = ensureApplied(...args);
+      resolveStarted();
+      return pending;
+    });
+    return started;
+  }
+
+  it('does not block startChat() or Turn 1 on a slow git probe and splices snapshot on Turn 2 before hitting the model', async () => {
     const gate = createDeferred<string | null>();
     const probeCalls: string[] = [];
     probeControl.handler = (cwd) => {
@@ -189,27 +206,43 @@ describe('LlmClient non-blocking startup git status', () => {
 
     const setHistorySpy = vi.spyOn(client.getChat(), 'setHistory');
 
-    // First sendMessageStream awaits the in-flight probe and splices the
-    // snapshot into history[0] via updateStartupPrelude (never setHistory,
-    // which would wipe loaded-skill tracking restored during resume).
+    // Turn 1 uses FIRST_TURN_GIT_STATUS_MAX_WAIT_MS (0) so a slow git probe
+    // does not delay the first model request while leaving the pending probe
+    // intact for Turn 2+.
+    const ac = new AbortController();
+    const turn1 = client.sendMessageStream('hello', ac.signal, 'prompt-1');
+    let step1 = await turn1.next();
+    while (!step1.done) {
+      step1 = await turn1.next();
+    }
+    expect(generateContentStream).toHaveBeenCalledOnce();
+    expect(
+      observedHistories[0]?.[0]?.parts?.some((p) =>
+        p.text?.includes('Git snapshot at conversation start'),
+      ),
+    ).toBe(false);
+
+    // Turn 2 awaits the still-in-flight probe and splices the snapshot into
+    // history[0] via updateStartupPrelude (never setHistory, which would wipe
+    // loaded-skill tracking restored during resume).
     const snapshot =
       'Git snapshot at conversation start.\n```text\ngit: Current branch: feat/fast\n```';
-    const ac = new AbortController();
-    const stream = client.sendMessageStream('hello', ac.signal, 'prompt-1');
-    const firstNext = stream.next();
-    await new Promise((r) => setTimeout(r, 15));
-    expect(generateContentStream).not.toHaveBeenCalled();
+    const turn2AtProbe = waitForEnsureApplied(client);
+    const turn2 = client.sendMessageStream('follow-up', ac.signal, 'prompt-2');
+    const firstNext = turn2.next();
+    await turn2AtProbe;
+    expect(generateContentStream).toHaveBeenCalledOnce();
 
     gate.resolve(snapshot);
-    let step = await firstNext;
-    while (!step.done) {
-      step = await stream.next();
+    let step2 = await firstNext;
+    while (!step2.done) {
+      step2 = await turn2.next();
     }
 
     expect(setHistorySpy).not.toHaveBeenCalled();
-    expect(generateContentStream).toHaveBeenCalledOnce();
+    expect(generateContentStream).toHaveBeenCalledTimes(2);
     expect(
-      observedHistories[0]?.[0]?.parts?.some(
+      observedHistories[1]?.[0]?.parts?.some(
         (p) => p.text === wrapSystemReminder(snapshot),
       ),
     ).toBe(true);
@@ -221,7 +254,7 @@ describe('LlmClient non-blocking startup git status', () => {
     ).toBe(true);
   });
 
-  it('unblocks sendMessageStream cleanly on abort without dropping pending snapshot for the next prompt', async () => {
+  it('unblocks Turn 2 sendMessageStream cleanly on abort without dropping pending snapshot for the next prompt', async () => {
     const gate = createDeferred<string | null>();
     probeControl.handler = () => gate.promise;
 
@@ -234,10 +267,21 @@ describe('LlmClient non-blocking startup git status', () => {
     const client = new LlmClient(config);
     await client.startChat(undefined, SessionStartSource.Resume);
 
+    // Turn 1 proceeds without waiting on the pending probe and keeps it intact.
+    const ac0 = new AbortController();
+    const turn1 = client.sendMessageStream('warm turn', ac0.signal, 'p-1');
+    let res0 = await turn1.next();
+    while (!res0.done) {
+      res0 = await turn1.next();
+    }
+    expect(generateContentStream).toHaveBeenCalledOnce();
+
+    // Turn 2 awaits the pending probe and unblocks cleanly when aborted.
+    const turn2AtProbe = waitForEnsureApplied(client);
     const ac1 = new AbortController();
-    const stream1 = client.sendMessageStream('cancel me', ac1.signal, 'p-1');
+    const stream1 = client.sendMessageStream('cancel me', ac1.signal, 'p-2');
     const first = stream1.next();
-    await new Promise((r) => setTimeout(r, 15));
+    await turn2AtProbe;
     ac1.abort();
     const events1: Array<{ type: string }> = [];
     let res1 = await first;
@@ -245,21 +289,21 @@ describe('LlmClient non-blocking startup git status', () => {
       events1.push(res1.value as { type: string });
       res1 = await stream1.next();
     }
-    expect(generateContentStream).not.toHaveBeenCalled();
+    expect(generateContentStream).toHaveBeenCalledOnce();
     expect(events1.some((e) => e.type === 'user_cancelled')).toBe(true);
 
     // Pending probe survived abort and applies cleanly on the next turn.
-    const snapshot = 'Git snapshot delivered on turn 2';
+    const snapshot = 'Git snapshot delivered on turn 3';
     gate.resolve(snapshot);
     const ac2 = new AbortController();
-    const stream2 = client.sendMessageStream('try again', ac2.signal, 'p-2');
+    const stream2 = client.sendMessageStream('try again', ac2.signal, 'p-3');
     let res2 = await stream2.next();
     while (!res2.done) {
       res2 = await stream2.next();
     }
-    expect(generateContentStream).toHaveBeenCalledOnce();
+    expect(generateContentStream).toHaveBeenCalledTimes(2);
     expect(
-      observedHistories[0]?.[0]?.parts?.some(
+      observedHistories[1]?.[0]?.parts?.some(
         (p) => p.text === wrapSystemReminder(snapshot),
       ),
     ).toBe(true);

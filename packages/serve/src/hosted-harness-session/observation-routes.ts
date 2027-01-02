@@ -5,7 +5,7 @@
  */
 
 import { readManagedMessageBody } from '@qwen-code/qwen-code-core/managed-runtime/managed-message-chunks.js';
-import { readManagedTurnUsage } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-diagnostics.js';
+import type { ManagedTurnUsage } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-diagnostics.js';
 import type {
   ManagedSessionDurableRef,
   ManagedSessionEvent,
@@ -17,6 +17,10 @@ import { HOSTED_UUID } from '../hosted-file-history.js';
 import { HOSTED_MODEL_API_ERROR_MESSAGES } from '../hosted-harness-model.js';
 import { inspectHostedRecovery } from '../hosted-recovery-status.js';
 import { hostedToolProgress } from '../hosted-tool-progress.js';
+import {
+  hostedLoopStopMessage,
+  type HostedLoopStop,
+} from '../hosted-turn-tool-call-cap.js';
 import { checkSseAdmission, countSseStream } from '../sse-occupancy.js';
 import type { HostedRuntimeOwnership } from './runtime-ownership.js';
 import { error, identity, object } from './session-http.js';
@@ -26,16 +30,24 @@ import {
   type HostedSession,
 } from './session-state.js';
 
-/** Usage is for display, so a failed read must not hold back the Turn's end. */
-async function turnUsage(session: HostedSession, event: ManagedSessionEvent) {
+/** Display details are optional; a failed read must not hold back settlement. */
+async function turnDisplayDetails(
+  session: HostedSession,
+  event: ManagedSessionEvent,
+): Promise<{ loopStop?: HostedLoopStop; usage?: ManagedTurnUsage }> {
   const resultRef = event.payload['resultRef'];
   if (!resultRef) return {};
   try {
-    const usage = await readManagedTurnUsage(
-      session.managed.resources,
+    const bytes = await session.managed.resources.read(
       resultRef as unknown as ManagedSessionDurableRef,
     );
-    return usage ? { usage } : {};
+    const record = JSON.parse(bytes.toString('utf8')) as ChatRecord;
+    return (
+      (record.systemPayload as {
+        loopStop?: HostedLoopStop;
+        usage?: ManagedTurnUsage;
+      }) ?? {}
+    );
   } catch {
     return {};
   }
@@ -231,6 +243,7 @@ export async function eventEnvelope(
   if (event.kind === 'turn.settled') {
     const promptId = event.payload['turnId'] as string;
     const outcome = event.payload['outcome'];
+    const { loopStop, usage } = await turnDisplayDetails(session, event);
     if (outcome === 'completed' || outcome === 'cancelled') {
       return {
         v: 1,
@@ -241,7 +254,27 @@ export async function eventEnvelope(
           sessionId,
           promptId,
           stopReason: event.payload['stopReason'] ?? 'end_turn',
-          ...(await turnUsage(session, event)),
+          ...(usage ? { usage } : {}),
+        },
+      };
+    }
+    if (event.payload['stopReason'] === 'loop_detected') {
+      return {
+        v: 1,
+        id: event.sequence,
+        type: 'turn_error',
+        promptId,
+        data: {
+          sessionId,
+          promptId,
+          code: 'loop_detected',
+          errorKind: 'loop_detected',
+          message: hostedLoopStopMessage(loopStop),
+          loopType: loopStop?.loopType,
+          loopReason: loopStop?.loopReason,
+          toolCallCount: loopStop?.toolCallCount,
+          toolCallLimit: loopStop?.toolCallLimit,
+          ...(usage ? { usage } : {}),
         },
       };
     }
@@ -298,7 +331,7 @@ export async function eventEnvelope(
                 : roundLimit
                   ? 'The Hosted Harness Turn reached its configured model round limit.'
                   : 'Hosted Harness turn failed.',
-        ...(await turnUsage(session, event)),
+        ...(usage ? { usage } : {}),
       },
     };
   }

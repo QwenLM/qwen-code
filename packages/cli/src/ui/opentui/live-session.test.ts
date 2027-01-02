@@ -1866,6 +1866,32 @@ describe('livePromptEvents', () => {
     expect(secondOptions).toEqual({ type: SendMessageType.ToolResult });
   });
 
+  it('forwards a resolved skill invocation on the first live send only', async () => {
+    const sendMessageStream = oneToolBatchStream({
+      callId: 'skill-t1',
+      name: 'test_tool',
+      args: {},
+    });
+    const config = createFakeConfig(sendMessageStream);
+    const skillInvocation = {
+      displayText: '/probe sample',
+      skillActivation: { trigger: 'manual', source: 'project' },
+    } as const;
+
+    await drain(
+      livePromptEvents(config, 'expanded payload', undefined, {
+        skillInvocation,
+      }),
+    );
+
+    expect(sendMessageStream).toHaveBeenCalledTimes(2);
+    const [first, second] = sendMessageStream.mock.calls.map(
+      (call) => (call as unknown[])[3],
+    );
+    expect(first).toMatchObject({ skillInvocation });
+    expect(second).not.toHaveProperty('skillInvocation');
+  });
+
   it("rides the Mods' prompt context on the first send only", async () => {
     const sendMessageStream = oneToolBatchStream({
       callId: 'ctx-tool',
@@ -3789,6 +3815,7 @@ describe('livePromptEvents', () => {
   });
 
   it('tells the turn when every tool of a round was declined', async () => {
+    const clearToolCallCap = vi.fn();
     const sendMessageStream = vi.fn(function* (): Generator<{
       type: string;
       value?: unknown;
@@ -3808,6 +3835,7 @@ describe('livePromptEvents', () => {
       getGeminiClient: () => ({
         sendMessageStream,
         addHistory: vi.fn(),
+        clearToolCallCap,
         isInitialized: () => true,
         getHistoryToolCallFingerprints: () => new Map<string, string>(),
         recordCompletedToolCall: vi.fn(),
@@ -3816,9 +3844,15 @@ describe('livePromptEvents', () => {
     } as unknown as Config;
     const onToolsCancelled = vi.fn();
 
-    await drain(livePromptEvents(config, 'q', undefined, { onToolsCancelled }));
+    await drain(
+      livePromptEvents(config, 'q', undefined, {
+        onToolsCancelled,
+        promptId: 'declined-prompt',
+      }),
+    );
 
     expect(onToolsCancelled).toHaveBeenCalledOnce();
+    expect(clearToolCallCap).toHaveBeenCalledExactlyOnceWith('declined-prompt');
     expect(sendMessageStream).toHaveBeenCalledOnce();
   });
 

@@ -133,8 +133,9 @@ test('composer context ring opens the shared right panel context tab @smoke', as
   ).toBeVisible();
   await page.keyboard.press('Escape');
 
-  // The diagnostics button still opens the shared diagnostics dialog.
-  await page.getByRole('button', { name: 'Session diagnostics' }).click();
+  // The diagnostics menu item still opens the shared diagnostics dialog.
+  await page.locator('button[data-managed-header-actions-trigger]').click();
+  await page.getByRole('menuitem', { name: 'Session diagnostics' }).click();
   const dialog = page.locator('[role="dialog"]', {
     hasText: 'Session diagnostics',
   });
@@ -195,7 +196,10 @@ test('without the diagnostics capability the context contribution stays hidden',
     });
   });
   const errors = await openManagedSession(page, RP_SESSION_1);
-  await page.getByRole('button', { name: 'Outputs', exact: true }).click();
+  await page
+    .getByTestId('chat-context-header')
+    .getByRole('button', { name: 'Toggle right panel' })
+    .click();
   await page.locator('button[aria-label="Add panel"]').click();
   await expect(page.getByRole('menuitem', { name: 'Outputs' })).toBeVisible();
   await expect(

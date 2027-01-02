@@ -11,8 +11,10 @@ const COMMANDS: &[&str] = &[
     "install_update",
     "open_download_page",
     "open_logs",
+    "read_ui_preferences",
     "reset_conversations_dir",
     "restart_runtime",
+    "set_ui_preference",
     "set_web_preview_origin",
 ];
 

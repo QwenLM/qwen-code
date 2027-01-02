@@ -503,8 +503,10 @@ describe('cross-workflow build deduplication contracts', () => {
       assert.equal(matchesPaths(skipped), false, `should skip ${skipped}`);
     }
 
-    // Must TRIGGER (serve/settings prod code + all qwen/harness files including tests & SKILL.md):
+    // Must TRIGGER (serve/settings prod code + all acp-protocol/qwen/harness files including tests & SKILL.md):
     for (const triggered of [
+      'packages/acp-protocol/src/child/methods.ts',
+      'packages/acp-protocol/conformance/cases/lifecycle.conformance.ts',
       'packages/serve/src/server.ts',
       'packages/settings/src/config/storage-paths-lite.ts',
       'packages/qwen/src/main.ts',

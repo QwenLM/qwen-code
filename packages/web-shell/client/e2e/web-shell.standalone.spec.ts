@@ -1,3 +1,4 @@
+import { openSidebarSettings } from './utils/sidebar';
 import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
@@ -197,7 +198,8 @@ test('hides the empty no-workspace group while keeping New session available', a
 
   await expect(page.getByTestId('standalone-active-group')).toHaveCount(0);
   await clickNewTask(page);
-  await expect(page.locator('[data-web-shell-composer-submit]')).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer-editor]')).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer-submit]')).toBeHidden();
   await selectNoWorkspaceTarget(page);
   await fillComposer(page, 'Start the first standalone conversation');
   await page.locator('[data-web-shell-composer-submit]').click();
@@ -549,6 +551,9 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   const scenario = createWebShellDaemonScenario({
     capabilities: {
       features: [...standaloneFeatures, 'workspace_qualified_rest_core'],
+      workspaces: [
+        { id: 'primary', cwd: WORKSPACE_CWD, primary: true, trusted: true },
+      ],
     },
     standaloneSessions: [
       standaloneSummary(sessionId, 'Independent conversation'),
@@ -564,7 +569,7 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
       exact: true,
     })
     .first();
-  await expect(sidebar.getByTestId('recent-sessions')).toBeVisible();
+  const recent = sidebar.getByTestId('recent-sessions');
   const group = sidebar.getByTestId('standalone-active-group');
   const toggle = group.getByRole('button', {
     name: 'No-workspace sessions',
@@ -573,10 +578,16 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   });
   const row = group.getByText('Independent conversation', { exact: true });
   await expect(row).toBeVisible();
+  await expect(
+    sidebar.locator('[data-sidebar-workspace]').getByText('Previous Session'),
+  ).toBeVisible();
+  await expect(recent).toHaveCount(0);
   await projects.click();
   await expect(projects).toHaveAttribute('aria-expanded', 'false');
   await expect(group).toBeVisible();
   await expect(row).toBeVisible();
+  await expect(recent.getByText('Previous Session')).toBeVisible();
+  await expect(recent.getByText('Independent conversation')).toHaveCount(0);
   await page.reload();
   await expect(projects).toHaveAttribute('aria-expanded', 'false');
   await expect(row).toBeVisible();
@@ -590,6 +601,8 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   await projects.click();
   await expect(projects).toHaveAttribute('aria-expanded', 'true');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(recent.getByText('Independent conversation')).toBeVisible();
+  await expect(recent.getByText('Previous Session')).toHaveCount(0);
   await page.reload();
   await expect(projects).toHaveAttribute('aria-expanded', 'true');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
@@ -644,7 +657,12 @@ test('no-workspace category matches peer header geometry and expansion affordanc
   await page.goto('/');
 
   const sidebar = page.getByRole('complementary');
-  const names = ['Pinned', 'Workspaces', 'No-workspace sessions', 'Recent'];
+  const names = [
+    'Pinned',
+    'Workspaces',
+    'No-workspace sessions',
+    'Recent activity',
+  ];
   const toggles = names.map((name) =>
     sidebar.getByRole('button', { name, exact: true }).first(),
   );
@@ -760,7 +778,7 @@ test('standalone Recents keeps lifecycle actions on exact standalone routes', as
   await expect(
     page.getByText('Renamed conversation', { exact: true }),
   ).toHaveCount(0);
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await openSidebarSettings(page);
   await page
     .getByRole('navigation', { name: 'Settings' })
     .getByRole('button', { name: 'Archived conversations', exact: true })

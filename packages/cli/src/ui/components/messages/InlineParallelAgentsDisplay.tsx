@@ -133,11 +133,11 @@ function statusGlyph(status: AgentResultDisplay['status']): {
     case 'background':
       return { glyph: ICON.CIRCLE_EMPTY, color: theme.status.warning };
     case 'completed':
-      return { glyph: '✔', color: theme.status.success };
+      return { glyph: '●', color: theme.status.success };
     case 'failed':
-      return { glyph: '✖', color: theme.status.error };
+      return { glyph: '×', color: theme.status.error };
     case 'cancelled':
-      return { glyph: '✖', color: theme.status.warning };
+      return { glyph: '×', color: theme.status.warning };
     default:
       return { glyph: '·', color: theme.text.secondary };
   }

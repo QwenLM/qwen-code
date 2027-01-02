@@ -6,7 +6,7 @@
 
 #22269 合入后，`serve --managed` 启动网关子进程时忽略独立网关的 `WORKER_GATEWAY_*` 变量。继续保持隔离，避免旧 Java 地址或令牌改变控制面或鉴权行为。管理鉴权请使用 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN`。
 
-对于托管启动的网关（`QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` 并指定 `ENTRY`），使用前缀 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_` 配合以下后缀：
+对于托管启动的网关（`QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true`，未指定 `ENTRY` 时默认使用内置打包的 `worker-gateway` 入口），使用前缀 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_` 配合以下后缀：
 
 | 后缀                      | 值                                                                                                           |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -17,7 +17,7 @@
 
 重启时需再次提供配置。留空或未设置时沿用网关默认值。这些选项不会启用网关，也不会配置外部进程。
 
-独立或外部网关向 Java 注册工作区时，需要配置 `WORKER_GATEWAY_JAVA_API_URL`、`WORKER_GATEWAY_JAVA_OPERATOR_TOKEN` 和可选的 `WORKER_GATEWAY_JAVA_OPERATOR_HEADER`。当 managed-local 使用本机回环地址启动官方内置 Gateway 入口并提供管理令牌时，会自动注入 Java 内部监听器的回环运维地址与 runtime broker token，并提供同源 Worker 管理接口。自定义启动入口、非回环或非 HTTPS 管理地址以及带路径前缀的地址不会获得该运维凭据或同源管理代理。若显式提供了管理令牌但同源管理被禁用，managed-local 保留本地服务和会话运行并打印不含令牌的警告。请将 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL` 指向外部网关的公共地址，并在相同托管前缀下配置与其匹配的 `PROVIDER_URL`、`PROVIDER_TOKEN` 和 `PROVIDER_ID`。
+独立或外部网关向 Java 注册工作区时，需要配置 `WORKER_GATEWAY_JAVA_API_URL`、`WORKER_GATEWAY_JAVA_OPERATOR_TOKEN` 和可选的 `WORKER_GATEWAY_JAVA_OPERATOR_HEADER`。当 managed-local 在本机回环地址启动官方内置 Gateway 入口时，若未配置 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN` 会自动生成临时管理令牌，并自动注入 Java 内部监听器的回环运维地址与 runtime broker token、开启同源 Worker 管理接口。非回环 `publicHost` 仍必须显式提供管理令牌。自定义启动入口、非回环或非 HTTPS 管理地址以及带路径前缀的地址不会获得自动生成的令牌、该运维凭据或同源管理代理。若显式提供了管理令牌但同源管理被禁用，managed-local 保留本地服务和会话运行并打印不含令牌的警告。请将 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL` 指向外部网关的公共地址，并在相同托管前缀下配置与其匹配的 `PROVIDER_URL`、`PROVIDER_TOKEN` 和 `PROVIDER_ID`。
 
 ## 实现与验收
 

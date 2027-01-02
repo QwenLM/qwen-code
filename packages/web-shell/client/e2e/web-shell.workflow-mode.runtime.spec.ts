@@ -557,10 +557,9 @@ test('real browsers share owner mode while a turn runs and persist only that ses
     expect(heldRequest!.transport.closedAt).toBeUndefined();
     hold.release();
     await expect(
-      firstClient.page.getByRole('button', {
-        name: 'Send message',
-        exact: true,
-      }),
+      firstClient.page
+        .getByText('DW04B held stream completed', { exact: false })
+        .first(),
     ).toBeVisible();
     const exitMarker = `DW04B_${randomUUID()}`;
     await send(firstClient.page, exitMarker);
@@ -574,11 +573,8 @@ test('real browsers share owner mode while a turn runs and persist only that ses
       )
       .toBe(true);
     await expect(
-      firstClient.page.getByRole('button', {
-        name: 'Send message',
-        exact: true,
-      }),
-    ).toBeVisible();
+      firstClient.page.getByText('DW04B complete', { exact: true }),
+    ).toHaveCount(1);
     const finalMarker = `DW04B_${randomUUID()}`;
     await send(firstClient.page, finalMarker);
     await expect
@@ -591,11 +587,8 @@ test('real browsers share owner mode while a turn runs and persist only that ses
       )
       .toBe(true);
     await expect(
-      firstClient.page.getByRole('button', {
-        name: 'Send message',
-        exact: true,
-      }),
-    ).toBeVisible();
+      firstClient.page.getByText('DW04B complete', { exact: true }),
+    ).toHaveCount(2);
     const exit = runtime.server.requests.find(
       ({ body }) =>
         body['stream'] === true && currentTurnIfPresent(body, exitMarker),
@@ -718,7 +711,7 @@ test('real browser restores requested mode after child restart and can disable u
       )
       .toBe(true);
     await expect(
-      client.page.getByRole('button', { name: 'Send message', exact: true }),
+      client.page.getByText('DW04B complete', { exact: true }).first(),
     ).toBeVisible();
     const requestsBeforeRestore = runtime.server.requests.length;
     expect(

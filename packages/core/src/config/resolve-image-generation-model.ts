@@ -10,7 +10,7 @@ import { normalizeImageGenerationBaseUrl } from '../services/image-generation-se
 import { isImageGenerationCapable } from '../models/image-generation-capability.js';
 import { parseVisionModelSetting } from './config-constants.js';
 import { resolveModelId } from '../utils/modelId.js';
-import { AuthType } from '../core/contentGenerator.js';
+import { AuthType } from '../utils/auth-type.js';
 import type { Config, ImageGenerationConfig } from './config.js';
 export function resolveImageGenerationModel(
   config: Config,

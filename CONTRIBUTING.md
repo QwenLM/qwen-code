@@ -302,6 +302,7 @@ npm run lint
 
 - Please adhere to the coding style, patterns, and conventions used throughout the existing codebase.
 - **Imports:** Pay special attention to import paths. The project uses ESLint to enforce restrictions on relative imports between packages.
+- **License headers (new files only):** For newly created original JS/TS source and test files, add the standard Qwen Apache-2.0 header (`Copyright 2026 Qwen Team` and `SPDX-License-Identifier: Apache-2.0`), and do not copy `Google LLC` headers onto new original files. Leave existing modified files' headers as-is. For third-party ports, Java, and independently licensed subtrees, see [AGENTS.md](./AGENTS.md#code-conventions).
 
 ### Project Structure
 

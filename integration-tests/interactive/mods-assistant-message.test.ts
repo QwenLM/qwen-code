@@ -97,6 +97,7 @@ describe(`Reply rows in the ${renderer} terminal`, () => {
       QWEN_CODE_DISABLE_CRON: '1',
       QWEN_CODE_DISABLE_UPDATE_CHECK: '1',
       QWEN_SANDBOX: 'false',
+      QWEN_USAGE_STATISTICS_ENABLED: 'false',
     };
     for (const directory of [workspace, qwenHome, env.HOME])
       mkdirSync(directory, { recursive: true });
@@ -109,6 +110,7 @@ describe(`Reply rows in the ${renderer} terminal`, () => {
       },
       ui: { enableFollowupSuggestions: false },
       memory: E2E_MEMORY_SETTINGS_DEFAULTS,
+      privacy: { usageStatisticsEnabled: false },
       security: {
         folderTrust: { enabled: true },
         auth: { selectedType: 'openai' },

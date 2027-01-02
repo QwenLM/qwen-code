@@ -1,3 +1,4 @@
+import { openSidebarSettings } from './utils/sidebar';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DaemonSettingDescriptor } from '@qwen-code/sdk/daemon';
@@ -302,6 +303,9 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
       .locator('[data-web-shell-message-row] [class*="messageFooter"]')
       .first();
     const submitButton = page.locator('[data-web-shell-composer-submit]');
+    await page
+      .locator('[data-web-shell-composer-editor] .cm-content')
+      .fill('Draft');
 
     await expect(root).not.toHaveAttribute('data-web-shell-care-mode', 'true');
     await expect(portalRoot).not.toHaveAttribute(
@@ -345,10 +349,7 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
     await maybeCapture(page, 'before-chat-light.png');
 
     // Open Settings -> UI category.
-    const settingsButton = page
-      .getByRole('button', { name: /设置|Settings/ })
-      .first();
-    await settingsButton.click();
+    await openSidebarSettings(page);
     const settingsNav = page.getByRole('navigation', { name: /设置|Settings/ });
     await expect(settingsNav).toBeVisible();
     await settingsNav.getByRole('button', { name: /界面|UI/ }).click();
@@ -1013,6 +1014,9 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
       );
       expect(bodyContrast).toBeGreaterThanOrEqual(7);
       expect(timeContrast).toBeGreaterThanOrEqual(7);
+      await page
+        .locator('[data-web-shell-composer-editor] .cm-content')
+        .fill('Draft');
 
       const metrics = await page.evaluate(() => {
         const p = document.querySelector<HTMLElement>(
@@ -1179,10 +1183,7 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
 
       // The RTL switch arm uses a mirrored translate; prove the thumb stays
       // inside the track in both directions instead of trusting the CSS.
-      await page
-        .getByRole('button', { name: /设置|الإعدادات/ })
-        .first()
-        .click();
+      await openSidebarSettings(page);
       const nav = page.getByRole('navigation', { name: /设置|الإعدادات/ });
       await expect(nav).toBeVisible();
       await nav.getByRole('button', { name: /界面|الواجهة/ }).click();
@@ -1260,4 +1261,33 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
       );
     });
   }
+
+  test('keeps the desktop model trigger fixed while typing in Care Mode @smoke', async ({
+    page,
+  }, testInfo) => {
+    const scenario = createCareModeScenario(false);
+    await page.addInitScript(() => {
+      window.localStorage.setItem('qwen-code-web-shell-care-mode', 'true');
+    });
+    await openCareModeSession(page, scenario, testInfo, {
+      theme: 'light',
+      language: 'en',
+    });
+    const root = page.locator('[data-web-shell-root][data-web-shell-shadcn]');
+    await expect(root).toHaveAttribute('data-web-shell-care-mode', 'true');
+    const surface = page.locator('[data-web-shell-composer-surface]');
+    const model = surface.locator('[data-web-shell-model-button]');
+    await expect(model).toBeVisible();
+    const idle = (await model.boundingBox())!;
+    await surface.locator('.cm-content[contenteditable="true"]').fill('Draft');
+    const send = page.locator('[data-web-shell-composer-submit]');
+    await expect(send).toBeVisible();
+    expect((await send.boundingBox())!.width).toBeGreaterThanOrEqual(44);
+    expect(
+      Math.abs((await model.boundingBox())!.x - idle.x),
+    ).toBeLessThanOrEqual(0.5);
+    expect(
+      await surface.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(1);
+  });
 });

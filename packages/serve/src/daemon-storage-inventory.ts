@@ -5,7 +5,7 @@
  */
 
 import type { Dirent, Stats } from 'node:fs';
-import { lstat, readdir } from 'node:fs/promises';
+import { lstat, opendir, readdir, realpath } from 'node:fs/promises';
 import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { safeRealpath } from '@qwen-code/qwen-code-core/utils/fs-safety.js';
@@ -29,10 +29,31 @@ export const STORAGE_INVENTORY_TOP_LEVEL_DIRS = [
   'daemon',
 ] as const;
 
-const RECLAIMABLE_WORKTREE_DIRS: ReadonlySet<string> = new Set([
+export const RECLAIMABLE_WORKTREE_DIRS: ReadonlySet<string> = new Set([
   'node_modules',
   'dist',
 ]);
+
+export function artifactPathKey(
+  value: string,
+  platform = process.platform,
+): string {
+  if (platform === 'darwin') return value.normalize('NFC').toLowerCase();
+  if (platform === 'win32') return value.toLowerCase();
+  return value;
+}
+
+export function isReclaimableWorktreeDirName(
+  name: string,
+  platform = process.platform,
+): boolean {
+  return RECLAIMABLE_WORKTREE_DIRS.has(artifactPathKey(name, platform));
+}
+
+export function previewFileBytes(stat: Pick<Stats, 'size' | 'blocks'>): number {
+  if (stat.size === 0) return 0;
+  return stat.blocks > 0 ? Math.min(stat.size, stat.blocks * 512) : stat.size;
+}
 
 export interface StorageInventoryWorkspace {
   readonly workspaceCwd: string;
@@ -110,7 +131,7 @@ interface InventoryBudgetOptions {
   signal?: AbortSignal;
 }
 
-class InventoryBudget {
+export class InventoryBudget {
   entries = 0;
   truncated = false;
 
@@ -149,11 +170,30 @@ interface SubtreeMeasure {
   reclaimableBytes: number;
 }
 
+export async function measureWorktreePreview(
+  rootPath: string,
+  rootStat: Stats,
+  budget: InventoryBudget,
+) {
+  const artifactParents = new Set<string>();
+  const result = await measureSubtree(
+    rootPath,
+    rootStat,
+    budget,
+    RECLAIMABLE_WORKTREE_DIRS,
+    { artifactParents },
+  );
+  return budget.truncated || !budget.canContinue()
+    ? null
+    : { ...result, artifactParents };
+}
+
 async function measureSubtree(
   rootPath: string,
   rootStat: Stats,
   budget: InventoryBudget,
   reclaimableDirNames?: ReadonlySet<string>,
+  preview?: { artifactParents: Set<string> },
 ): Promise<SubtreeMeasure> {
   const measure: SubtreeMeasure = { bytes: 0, files: 0, reclaimableBytes: 0 };
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return measure;
@@ -164,40 +204,77 @@ async function measureSubtree(
   outer: while (stack.length > 0) {
     if (!budget.canContinue()) break;
     const current = stack.pop()!;
-    let entries: Dirent[];
     try {
-      entries = await readdir(current.dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (!budget.consume()) break outer;
-      const entryPath = path.join(current.dir, entry.name);
-      let stat: Stats;
-      try {
-        stat = await lstat(entryPath);
-      } catch {
-        continue;
+      if (preview && (await realpath(current.dir)) !== current.dir) {
+        budget.truncated = true;
+        break;
       }
-      if (stat.isSymbolicLink()) continue;
-      if (stat.isDirectory()) {
-        const nextDepth = current.depth + 1;
-        if (nextDepth > budget.maxDepth) {
-          budget.truncated = true;
+      const entries = preview
+        ? await opendir(current.dir)
+        : await readdir(current.dir, { withFileTypes: true });
+      let hasHead = false;
+      let hasObjects = false;
+      let hasRefs = false;
+      for await (const entry of entries) {
+        if (!budget.consume()) break outer;
+        const entryPath = path.join(current.dir, entry.name);
+        let stat: Stats;
+        try {
+          stat = await lstat(entryPath);
+        } catch {
+          if (preview) budget.truncated = true;
           continue;
         }
-        stack.push({
-          dir: entryPath,
-          depth: nextDepth,
-          reclaimable:
+        if (preview) {
+          const marker = entry.name.toLowerCase();
+          hasHead ||= marker === 'head';
+          hasObjects ||=
+            marker === 'objects' &&
+            (stat.isDirectory() || stat.isSymbolicLink());
+          hasRefs ||=
+            marker === 'refs' && (stat.isDirectory() || stat.isSymbolicLink());
+          if (
+            stat.dev !== rootStat.dev ||
+            (current.depth > 0 &&
+              (marker === '.git' || (hasHead && hasObjects && hasRefs)))
+          ) {
+            budget.truncated = true;
+            break outer;
+          }
+        }
+        if (stat.isSymbolicLink()) continue;
+        if (stat.isDirectory()) {
+          const nextDepth = current.depth + 1;
+          if (nextDepth > budget.maxDepth) {
+            budget.truncated = true;
+            continue;
+          }
+          const reclaimable =
             current.reclaimable ||
-            reclaimableDirNames?.has(entry.name) === true,
-        });
-      } else if (stat.isFile()) {
-        measure.files++;
-        measure.bytes += stat.size;
-        if (current.reclaimable) measure.reclaimableBytes += stat.size;
+            (reclaimableDirNames === RECLAIMABLE_WORKTREE_DIRS
+              ? isReclaimableWorktreeDirName(entry.name)
+              : reclaimableDirNames?.has(entry.name) === true);
+          if (preview && reclaimable && !current.reclaimable) {
+            // Git records only the gitlink, never the files below it.
+            const parts = artifactPathKey(
+              path.relative(rootPath, entryPath),
+            ).split(path.sep);
+            while (parts.length > 1) {
+              parts.pop();
+              preview.artifactParents.add(parts.join('/'));
+            }
+          }
+          stack.push({ dir: entryPath, depth: nextDepth, reclaimable });
+        } else if (stat.isFile()) {
+          if (preview && stat.nlink !== 1) continue;
+          const bytes = preview ? previewFileBytes(stat) : stat.size;
+          measure.files++;
+          measure.bytes += bytes;
+          if (current.reclaimable) measure.reclaimableBytes += bytes;
+        }
       }
+    } catch {
+      if (preview) budget.truncated = true;
     }
   }
   return measure;

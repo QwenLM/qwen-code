@@ -4,11 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { sanitizeTerminalText } from '../../ui/utils/textUtils.js';
 import type { Config, ToolCallRequestInfo } from '@qwen-code/qwen-code-core';
 import type { CLIAssistantMessage, CLIMessage } from '../types.js';
 import {
   BaseJsonOutputAdapter,
+  extractTextFromBlocks,
   type JsonOutputAdapterInterface,
   type ResultOptions,
 } from './BaseJsonOutputAdapter.js';
@@ -114,6 +114,17 @@ export class JsonOutputAdapter
     );
   }
 
+  getRoundAssistantText(): string {
+    return this.messages
+      .slice(this.attemptMessageCheckpoint)
+      .filter(
+        (message): message is CLIAssistantMessage =>
+          message.type === 'assistant' && message.parent_tool_use_id === null,
+      )
+      .map((message) => extractTextFromBlocks(message.message.content))
+      .join('');
+  }
+
   emitResult(options: ResultOptions): void {
     const resultMessage = this.buildResultMessage(
       options,
@@ -123,12 +134,8 @@ export class JsonOutputAdapter
 
     if (this.config.getOutputFormat() === 'text') {
       if (resultMessage.is_error) {
-        if (options.partialText)
-          process.stdout.write(
-            sanitizeTerminalText(options.partialText) + '\n',
-          );
         process.stderr.write(`${resultMessage.error?.message || ''}\n`);
-      } else {
+      } else if (!options.replyPrinted) {
         process.stdout.write(`${resultMessage.result}\n`);
       }
     } else {

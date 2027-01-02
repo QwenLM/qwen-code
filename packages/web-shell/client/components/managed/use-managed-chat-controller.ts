@@ -29,6 +29,10 @@ import type {
   ManagedAgentSessionSummary,
 } from './managed-agent-provider';
 import { managedRequestId } from './managed-session-storage';
+import {
+  canResumeResponse,
+  sendManagedResponse,
+} from './managed-response-guard';
 import { createManagedMessageProjector } from './managed-session-messages';
 import { encodeManagedInput } from './managed-input';
 import {
@@ -491,21 +495,14 @@ export function useManagedChatController({
           settle({ admission: 'unknown' });
           return;
         }
-        let submission: Promise<void>;
-        try {
-          submission = reader.respond(action, response, {
-            clientId: source.clientId,
-            idempotencyKey,
-            signal,
-            onAccepted,
-            onSettlement,
-          });
-        } catch (error) {
-          settle(admissionFromError(error));
-          return;
-        }
-        void submission.then(
-          () => settle({ admission: 'unknown' }),
+        void sendManagedResponse(source.provider, action, response, {
+          clientId: source.clientId,
+          idempotencyKey,
+          signal,
+          onAccepted,
+          onSettlement,
+        }).then(
+          (sent) => settle({ admission: sent ? 'unknown' : 'rejected' }),
           (error) => settle(admissionFromError(error)),
         );
       }),
@@ -592,6 +589,8 @@ export function useManagedChatController({
         return undefined;
       },
       loadOlder: () => facts(owner).detail.loadOlder(),
+      canResumeResponse: (action, operationId) =>
+        canResumeResponse(owner.provider, owner.clientId, action, operationId),
       get pendingActions() {
         return facts(owner).pendingActions;
       },
@@ -938,6 +937,8 @@ export function useManagedChatControllerFromState({
         return undefined;
       },
       loadOlder: () => facts(owner).detail.loadOlder(),
+      canResumeResponse: (action, operationId) =>
+        canResumeResponse(owner.provider, owner.clientId, action, operationId),
       get pendingActions() {
         return facts(owner).selectedActions;
       },

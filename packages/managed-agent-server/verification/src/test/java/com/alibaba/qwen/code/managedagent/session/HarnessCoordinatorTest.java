@@ -284,7 +284,7 @@ class HarnessCoordinatorTest {
             verify(store, never()).deferTurnRetry(anyString(), anyString(),
                     anyString(), anyString(), anyLong());
             verify(harness).isWorkspaceFilesAvailable();
-            verify(harness).inspectRecovery(tenantId, sessionId,
+            verify(harness).confirmRecovery(tenantId, sessionId,
                     "11111111-1111-4111-8111-111111111111");
             verifyNoMoreInteractions(harness);
             verifyNoInteractions(runtimeWarmer);
@@ -3345,7 +3345,7 @@ class HarnessCoordinatorTest {
                 .thenReturn(new Attachment("boot-new", ready, 4L, "epoch-new"));
         when(harness.cancelManagedRuntime("tenant", "session", "original-prompt",
                 "checkpoint", "activation")).thenReturn(new Admission(5L, "epoch-new"));
-        when(harness.inspectRecovery("tenant", "session", "original-prompt"))
+        when(harness.confirmRecovery("tenant", "session", "original-prompt"))
                 .thenReturn(new HarnessConnector.RecoveryStatus("awaiting_evidence", "unconfirmed",
                                 "original-prompt", false, false, false),
                         new HarnessConnector.RecoveryStatus("ready", null,

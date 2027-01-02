@@ -16,7 +16,7 @@ import type {
 import * as path from 'node:path';
 import type { Config } from '../../config/config.js';
 import { getCustomSystemPrompt } from '../prompts.js';
-import { computeThresholds } from '../../services/chatCompressionService.js';
+import { computeThresholds } from '../../services/chat-compression-thresholds.js';
 import {
   estimateContentTokens,
   estimateContextTextTokens,

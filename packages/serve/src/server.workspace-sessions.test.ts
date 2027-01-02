@@ -17,6 +17,7 @@ import {
 } from './__tests__/server-test-fixture.js';
 import { describe, it, expect, vi } from 'vitest';
 import { listWorkspaceSessionsForResponse } from './server.js';
+import * as sessionListEtag from './server/session-list-etag.js';
 import * as qwenCore from '@qwen-code/qwen-code-core';
 import { SessionService } from '@qwen-code/qwen-code-core';
 import type { SessionListItem } from '@qwen-code/qwen-code-core';
@@ -1941,6 +1942,45 @@ describe('createServeApp workspace session catalog scans', () => {
         expect(response.status).toBe(503);
         expect(response.headers['retry-after']).toBe('1');
         expect(response.body.code).toBe('workspace_runtime_unavailable');
+      }
+    });
+
+    it('rejects invalid session sorts before starting a workspace listing', async () => {
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge: fakeBridge(), boundWorkspace: WS_BOUND },
+      );
+      const list = (query: string) =>
+        request(app)
+          .get(`/workspace/${encodeURIComponent(WS_BOUND)}/sessions?${query}`)
+          .set('Host', `127.0.0.1:${baseOpts.port}`);
+      const resolveListing = vi.spyOn(
+        sessionListEtag,
+        'resolveUsePersistedForSessionList',
+      );
+      try {
+        for (const query of [
+          'sortBy=bogus',
+          'sortBy=updatedAt&sortBy=createdAt',
+          'sortBy=archivedAt',
+          'sortBy=archivedAt&archiveState=active',
+        ]) {
+          const res = await list(query).expect(400);
+          expect(res.body.code).toBe('invalid_session_sort');
+          expect(resolveListing).not.toHaveBeenCalled();
+        }
+
+        await list('sortBy=lastUserPromptAt').expect(200);
+        await list('sortBy=archivedAt&archiveState=archived').expect(200);
+        expect(
+          resolveListing.mock.calls.map(([call]) => call.options),
+        ).toMatchObject([
+          { sortBy: 'lastUserPromptAt' },
+          { sortBy: 'archivedAt', archiveState: 'archived' },
+        ]);
+      } finally {
+        resolveListing.mockRestore();
       }
     });
 

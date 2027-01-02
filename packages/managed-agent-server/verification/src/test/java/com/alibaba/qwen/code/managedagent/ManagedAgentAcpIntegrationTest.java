@@ -1503,19 +1503,31 @@ class ManagedAgentAcpIntegrationTest {
                       {"id":"cli","label":"CLI","description":"Command line"}]}
                  ]}
                 """);
+        AtomicInteger promptIndex = new AtomicInteger();
         when(sessions.submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), any())).thenAnswer(invocation -> {
-            events.add(event(1, null, "action.updated", null,
+            long sequence = switch (promptIndex.incrementAndGet()) {
+                case 1 -> 1;
+                case 2 -> 10;
+                default -> 20;
+            };
+            events.add(event(sequence, null, "action.updated", null,
                     Map.of("actionId", "q-act-1", "state", "requested"), false));
             return new CommandAdmission(SESSION, TURN, "running", false);
         });
         when(actions.get(TENANT, ACTOR, SESSION, "q-act-1", true)).thenReturn(questionAction);
         AtomicReference<JsonNode> capturedAnswers = new AtomicReference<>();
+        AtomicInteger responseIndex = new AtomicInteger();
         when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq("q-act-1"), anyString(), eq("question"),
                 any(), eq("policy-q"), isNull(), any(), eq(false))).thenAnswer(invocation -> {
                     capturedAnswers.set(invocation.getArgument(9));
-                    events.add(event(2, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
+                    long sequence = responseIndex.incrementAndGet() == 1 ? 2 : 11;
+                    events.add(event(sequence, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
                     return null;
                 });
+        when(sessions.cancelTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq(TURN))).thenAnswer(invocation -> {
+            events.add(event(21, TURN, "turn.cancelled", null, Map.of(), true));
+            return new CommandAdmission(SESSION, TURN, "cancelling", false);
+        });
 
         String connection = initialize();
         try (BufferedReader control = stream(connection, null)) {
@@ -1557,17 +1569,6 @@ class ManagedAgentAcpIntegrationTest {
 
                 // Second prompt: reply with structured array answers (including snake_case fields).
                 events.clear();
-                when(sessions.submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), any())).thenAnswer(inv -> {
-                    events.add(event(10, null, "action.updated", null,
-                            Map.of("actionId", "q-act-1", "state", "requested"), false));
-                    return new CommandAdmission(SESSION, TURN, "running", false);
-                });
-                when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq("q-act-1"), anyString(), eq("question"),
-                        any(), eq("policy-q"), isNull(), any(), eq(false))).thenAnswer(inv -> {
-                            capturedAnswers.set(inv.getArgument(9));
-                            events.add(event(11, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
-                            return null;
-                        });
                 post(connection, SESSION, """
                         {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{
                          "sessionId":"s1","prompt":[{"type":"text","text":"Ask with structured answers"}]}}
@@ -1590,15 +1591,6 @@ class ManagedAgentAcpIntegrationTest {
 
                 // Third prompt: question cancelled via optionId="cancel" cancels the Turn.
                 events.clear();
-                when(sessions.submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), any())).thenAnswer(inv -> {
-                    events.add(event(20, null, "action.updated", null,
-                            Map.of("actionId", "q-act-1", "state", "requested"), false));
-                    return new CommandAdmission(SESSION, TURN, "running", false);
-                });
-                when(sessions.cancelTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq(TURN))).thenAnswer(inv -> {
-                    events.add(event(21, TURN, "turn.cancelled", null, Map.of(), true));
-                    return new CommandAdmission(SESSION, TURN, "cancelling", false);
-                });
                 post(connection, SESSION, """
                         {"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{
                          "sessionId":"s1","prompt":[{"type":"text","text":"Ask again"}]}}
@@ -3593,24 +3585,24 @@ class ManagedAgentAcpIntegrationTest {
 
         PublicTask agentTask = new PublicTask("task-agent", "agent.task", SESSION, "child_agent", "running",
                 1L, "running", 1_700_000_000_000L, 1_700_000_001_000L, null, null, List.of(), List.of("cancel"),
-                "child-s1", false, "default");
+                "child-s1", false, "default", null, null, null);
         PublicTask agentWaiting = new PublicTask("task-agent-wait", "agent.task", SESSION, "child_agent", "waiting",
                 1L, "awaiting input", 1_700_000_000_000L, 1_700_000_001_000L, null, null, List.of(), List.of("cancel"),
-                "child-s2", false, "default");
+                "child-s2", false, "default", null, null, null);
         PublicTask agentBlocked = new PublicTask("task-agent-blocked", "agent.task", SESSION, "child_agent",
                 "recovery_blocked", 1L, "blocked", 1_700_000_000_000L, 1_700_000_001_000L, null, null, List.of(),
-                List.of(), "child-s3", false, "default");
+                List.of(), "child-s3", false, "default", null, null, null);
         PublicTask shellTask = new PublicTask("task-shell", "agent.task", SESSION, "background_shell", "completed",
                 1L, "exited", 1_700_000_000_000L, 1_700_000_001_000L, 1_700_000_005_000L, null, List.of(), List.of(),
-                null, false, null);
+                null, false, null, null, null, null);
         PublicTask shellDegraded = new PublicTask("task-shell-deg", "agent.task", SESSION, "background_shell",
                 "degraded", 1L, "degraded", 1_700_000_000_000L, 1_700_000_001_000L, null, null, List.of(), List.of(),
-                null, false, null);
+                null, false, null, null, null, null);
         PublicTask monitorTask = new PublicTask("task-mon", "agent.task", SESSION, "monitor", "cancelled",
                 1L, "stopped", 1_700_000_000_000L, 1_700_000_001_000L, 1_700_000_003_000L, null, List.of(), List.of(),
-                null, false, null);
+                null, false, null, null, null, null);
         PublicTask internalTask = new PublicTask("task-chan", "agent.task", SESSION, "channel_delivery", "pending",
-                1L, "queued", 1_700_000_000_000L, null, null, null, List.of(), List.of(), null, false, null);
+                1L, "queued", 1_700_000_000_000L, null, null, null, List.of(), List.of(), null, false, null, null, null, null);
         when(tasks.listPublicTasks(TENANT, ACTOR, SESSION, null, 100))
                 .thenReturn(new PublicList<>("list",
                         List.of(agentTask, agentWaiting, agentBlocked, shellTask, shellDegraded,

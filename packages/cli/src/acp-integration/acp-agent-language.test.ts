@@ -745,8 +745,7 @@ describe('sessionLanguage multi-session propagation', () => {
         restartRequired: false,
       }),
     });
-    const reloadReasoningSelection = vi.fn();
-    const getSessionReasoningSelection = vi.fn().mockReturnValue('default');
+    const reloadReasoningForModelChange = vi.fn();
 
     vi.mocked(loadSettings).mockReturnValue(settings);
     vi.mocked(loadCliConfig).mockResolvedValue(cfg as unknown as Config);
@@ -758,8 +757,7 @@ describe('sessionLanguage multi-session propagation', () => {
           shouldHintAskUserQuestionRestore: vi.fn().mockReturnValue(false),
           getConfig: vi.fn().mockReturnValue(cfg),
           isIdle: vi.fn().mockReturnValue(true),
-          reloadReasoningSelection,
-          getSessionReasoningSelection,
+          reloadReasoningForModelChange,
           sendAvailableCommandsUpdate: vi.fn().mockResolvedValue(undefined),
           installMods: vi.fn(),
           startCronScheduler: vi.fn(),
@@ -800,8 +798,7 @@ describe('sessionLanguage multi-session propagation', () => {
     mergedSettings = { modelProviders: providerConfig, disableAllHooks: false };
     vi.mocked(cfg.refreshAuth).mockClear();
     vi.mocked(cfg.reloadModelProvidersConfig).mockClear();
-    vi.mocked(getSessionReasoningSelection).mockClear();
-    vi.mocked(reloadReasoningSelection).mockClear();
+    vi.mocked(reloadReasoningForModelChange).mockClear();
     await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {});
 
     expect(cfg.reloadModelProvidersConfig).toHaveBeenCalledWith(
@@ -809,8 +806,7 @@ describe('sessionLanguage multi-session propagation', () => {
       {},
     );
     expect(cfg.refreshAuth).toHaveBeenCalledWith('openai', undefined);
-    expect(getSessionReasoningSelection).toHaveBeenCalledOnce();
-    expect(reloadReasoningSelection).toHaveBeenCalledOnce();
+    expect(reloadReasoningForModelChange).toHaveBeenCalledOnce();
     expect(cfg.getDisableAllHooks()).toBe(false);
     mockConnectionState.resolve();
     await agentPromise;

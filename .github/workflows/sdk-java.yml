@@ -10,6 +10,10 @@ on:
         description: 'Immutable source commit selected by the caller.'
         required: true
         type: 'string'
+      historical_broker_sha:
+        description: 'Pre-gate annotated tag commit verified by the Java release preflight.'
+        type: 'string'
+        default: ''
       tier:
         description: 'fast for the Linux Java checks; full for the background suite.'
         required: false
@@ -41,6 +45,7 @@ permissions:
 env:
   MAVEN_VERSION: '3.9.11'
   MAVEN_SHA512: 'bcfe4fe305c962ace56ac7b5fc7a08b87d5abd8b7e89027ab251069faebee516b0ded8961445d6d91ec1985dfe30f8153268843c89aa392733d1a3ec956c9978'
+  QWEN_USAGE_STATISTICS_ENABLED: 'false'
 
 concurrency:
   # Event and commit keys prevent a new pending fast/full run from replacing
@@ -574,6 +579,27 @@ jobs:
             mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -DforkCount=2 '-Dtest=com/alibaba/qwen/code/runtimebroker/**/Test*.java,com/alibaba/qwen/code/runtimebroker/**/*Test.java,com/alibaba/qwen/code/runtimebroker/**/*Tests.java,com/alibaba/qwen/code/runtimebroker/**/*TestCase.java' clean test
           fi
 
+      - name: 'Verify Runtime Broker tenant cases'
+        if: "${{ matrix.java == '21' }}"
+        shell: 'bash'
+        env:
+          TIER: '${{ inputs.tier }}'
+          HISTORICAL_SHA: '${{ inputs.historical_broker_sha }}'
+          SOURCE_SHA: '${{ inputs.ref }}'
+        run: |-
+          # Match the producers exactly; Actions string comparisons ignore case.
+          if [[ "$TIER" == fast ]]; then exit 0; fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch &&
+                "$GITHUB_WORKFLOW_REF" == 'QwenLM/qwen-code/.github/workflows/release-sdk-java.yml@refs/heads/main' &&
+                "$HISTORICAL_SHA" =~ ^[0-9a-f]{40}$ && "$HISTORICAL_SHA" == "$SOURCE_SHA" &&
+                "$SOURCE_SHA" != "$GITHUB_SHA" && "$SOURCE_SHA" == "$(git rev-parse HEAD)" ]]; then
+            echo '::warning::Historical Java SDK release: Broker tenant cases unverified; original checks only.'
+          else
+            result=$(node .github/scripts/managed-agent-gate-unit-shards.mjs verify-broker packages/managed-agent-server)
+            echo "$result"
+            [[ "$result" == 'Verified both Broker tenant cases' ]]
+          fi
+
       - name: 'Require Java SDK tests to have run'
         if: "${{ steps.sdk_java_tests_self_hosted.outcome == 'skipped' && steps.sdk_java_tests_hosted.outcome == 'skipped' }}"
         shell: 'bash'
@@ -635,9 +661,10 @@ jobs:
           MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml'
         run: 'mvn --batch-mode --no-transfer-progress -DskipTests -Dgpg.skip=true package'
 
-  # The Flyway duplicate-version guard is the fast filename scan. Server
-  # resources and Java migrations share one version sequence, including any
-  # migrations supplied by its compile-scope SDK dependency.
+  # The Flyway duplicate-version guard is the fast filename scan. Managed
+  # schema SQL migrations under classpath:db/managed-schema share one version
+  # sequence across the server and any migrations supplied by its compile-scope
+  # SDK dependency.
   #
   # Trusted triggers run on the ECS pool (#13245): a five-second scan sat 26
   # minutes in the hosted queue. Untrusted fork PRs stay hosted, and the
@@ -1556,7 +1583,7 @@ jobs:
     needs: ['build-cli-bundle']
     if: "${{ inputs.tier != 'fast' && inputs.hosted_shards != '[]' }}"
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' && github.event_name != ''pull_request_review'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
-    # The step ceilings today (234 + 20 + 50 + 20 = 324 — the FG8 letters
+    # The step ceilings today (252 + 20 + 50 + 20 = 342 — the FG8 letters
     # grew the shared failsafe fork to 3600 s, FG9 slice 3 to 3990 s, the
     # FG10b–f workflow relay letters to 4484 s, the FG12a MCP reply-loss
     # letter to 4499 s, the FG12c restart matrix to 4548 s, the FG13c Hook
@@ -1655,17 +1682,64 @@ jobs:
     # uncommitted-catalog withholding cells add 89 s (2x their measured
     # 44.4 s), moving the fork to 13372 s and Verify to 233 minutes; the
     # FG12d inherited-stdout drain cell adds 59 s (2x its measured 29.2 s),
-    # moving the fork to 13431 s and Verify to 234 minutes;
+    # moving the fork to 13431 s and Verify to 234 minutes; the FG12e
+    # remaining replacement cells add 136 s (2x their measured 67.9 s),
+    # moving the fork to 13567 s and Verify to 237 minutes; the Stage F
+    # team_state/team_task storage-failure fold-in adds 394 s (2x its
+    # measured 196.9 s: 71.6 s in HostedTeamLeadMySqlIT plus 125.3 s in
+    # HostedTeamMemberCommandMySqlIT), moving the fork to 13961 s and
+    # Verify to 243 minutes; the FG11b remaining cells
+    # (revision-race-timeout and store-transport-before-commit) add 62 s
+    # (2x their measured 30.7 s incremental cost: 12.0 s past the shared
+    # minute boundary plus 18.7 s warm focused run), moving the fork to
+    # 14023 s and Verify to 244 minutes; the FG11c remaining cells
+    # (parked-tool-crash in HostedAutomationFaultGatesIT and
+    # stale-lease-takeover in HostedAutomationSpringCrashIT) add 153 s
+    # (2x their measured 76.3 s slower Linux sample: 41.3 s plus 34.9 s),
+    # moving the fork to 14176 s and Verify to 247 minutes; the FG11d
+    # remaining cells (retire-committed-intent and queue_one queued-run
+    # cancel in HostedAutomationFaultGatesIT) add 49 s (2x their measured
+    # 24.2 s incremental Linux cost: 22.2 s slower sample for
+    # fg11dRetireCommittedIntentCancelsNeverStartedOnMySql plus 2.0 s
+    # incremental cancel-and-settle allowance in
+    # fg11dQueueOneAdmitsASecondFireOnMySql), moving the fork to 14225 s
+    # and Verify to 248 minutes; the FG11e remaining cells (task-stream
+    # 409 cursor_expired, delivery-gap frame drop + floor-crossing
+    # projection fallback + permanent projection gap, and lost activation
+    # after a wake_covered_sequence claim in HostedAutomationFaultGatesIT)
+    # add 113 s (2x their measured 56.5 s slower Linux samples: 24.7 s
+    # plus 9.2 s plus 22.6 s), moving the fork to 14338 s and Verify to
+    # 249 minutes; the FG6e public Workspace Turn admission SSE-gap cell
+    # (HostedWorkspaceToolTurnIT.publicWorkspaceTurnAdmissionResumesDisconnectedObserversOnMySql)
+    # adds 19 s (2x its measured 9.3 s slower warm Linux sample on JDK 21
+    # + MySQL 8.0.46), moving the fork to 14357 s and Verify to 250 minutes;
+    # the FG13c remaining prompt-Hook and lifecycle-DELETE Harness-kill cells
+    # in HostedHookFaultGatesIT add 75 s (2x their measured 37.5 s warm Linux
+    # samples on JDK 21 + MySQL 8.0.46: 17.1 s plus 20.4 s), moving the fork
+    # to 14432 s and Verify to 251 minutes; the FG8c Broker-restart
+    # held-Runtime backfill cell
+    # (HostedMonitorRunFaultGatesIT.fg8cBrokerRestartBackfillRetiresUnprovenHoldOnMySql)
+    # adds 60 s (2x its ~30 s Linux budget covering Spring restart and the
+    # 10 s writer-lease lapse), moving the fork to 14492 s and Verify to
+    # 252 minutes; HostedDynamicModelCatalogProcessIT adds 60 s (~2x its
+    # measured ~28 s runtime), moving the fork to 14552 s and Verify to
+    # 253 minutes; HostedShellEnvironmentProcessIT adds 115 s (2x its
+    # measured 57.5 s on Linux JDK 21 + MySQL 8.4.4), moving the fork to
+    # 14667 s and Verify to 255 minutes; HostedSessionDelegationIT adds
+    # 120 s (measured 119.1 s on Linux JDK 21 + MySQL 8.4; the setup
+    # allowance below leaves no room for 2x), moving the fork to 14787 s
+    # and Verify to 257 minutes; its later cases take 402 s from classes
+    # that CI measured below their provisional budgets, so neither moves;
     # the Broker fault gates use 20,
-    # and admission plus O4 keep per-fork ceilings) plus a 33-minute
+    # and admission plus O4 keep per-fork ceilings) plus a 13-minute
     # allowance for the uncapped setup steps (Checkout.. cgroup delegation,
     # the report checks), which took under 10 minutes on every nightly from
-    # 10-14 to 10-30: 324 + 33. A Verify that timed out used to skip
+    # 10-14 to 10-30: 347 + 13. A Verify that timed out used to skip
     # admission, leaving that path 50 minutes spare; admission now runs
     # after it, so that path too can fill all four capped ceilings. The
     # allowance leaves time for slow setup and CLI install retries.
     # The failover arms run in hosted-failover-e2e.
-    timeout-minutes: 357
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -1896,10 +1970,10 @@ jobs:
         # fork leaves no per-test failure lines, so the main-CI failure
         # analyzer can only file an undiagnosable per-commit issue (#13503).
         # hosted-process-ci.test.js pins this ordering; the fork budget is
-        # 13431 s, so the step wraps to fork + 600 s plus margin (234 min,
-        # 9 s left before the step must move), including provisional
+        # 14787 s, so the step wraps to fork + 600 s plus margin (257 min,
+        # 33 s left before the step must move), including provisional
         # reservations for the pool fixture and Action parking slice cases.
-        timeout-minutes: 234
+        timeout-minutes: 257
         env:
           MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
           HOSTED_SELECTOR: '${{ steps.hosted_selector.outputs.selector }}'
@@ -1960,6 +2034,7 @@ jobs:
             packages/managed-agent-server/verification/target/fg11-cases/
             packages/managed-agent-server/verification/target/fg12-cases/
             packages/managed-agent-server/verification/target/fg13-cases/
+            packages/managed-agent-server/verification/target/fg6e-public-cases/
             packages/managed-agent-server/verification/target/l4-shell-lifecycle/
             packages/managed-agent-server/verification/target/boot-lease-cases/
           retention-days: 7
@@ -1970,8 +2045,10 @@ jobs:
         # reports and the fg7-cases evidence the hosts upload above, so it
         # runs after the fixture. The hosted-harness-gates profile carries a
         # 2400 s failsafe fork budget for both admission witness classes
-        # (@Timeout(1800) each); the same killed-after-timeout pattern as the
-        # hosted-harness-mysql verify applies.
+        # (@Timeout(1800) each), HostedExternalBackgroundWorkGate, which
+        # took 410 s on one macOS host, and HostedSharedExternalWorkerGate,
+        # which took 140 s on one Linux host; the same killed-after-timeout
+        # pattern as the hosted-harness-mysql verify applies.
         # Like the fault gates it rebuilds the module and needs only what the
         # bundle step installs and builds, the installed SDK and the MySQL
         # service, so a red Hosted verify must not skip it: without this it

@@ -143,7 +143,15 @@ export function isTranscriptAlreadyCovered(
   );
 }
 
-function fileStamp(st: fs.BigIntStats): string {
+interface FileStampFields {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+}
+
+function fileStamp(st: FileStampFields): string {
   return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
 }
 
@@ -232,6 +240,23 @@ function foldProjectedRecord(
     return { addedKey, windowDelta: maxCachedCoverageWindows + 1 };
   }
   return { addedKey, windowDelta: 1 - removed };
+}
+
+function isAuthoritativeLegacyCoveredByIndex(
+  entry: Pick<
+    CoverageIndexCacheEntry,
+    'committedBySession' | 'trailingRecords'
+  >,
+  sessionId: string,
+  project: string | null | undefined,
+): boolean {
+  if (entry.committedBySession.get(sessionId)?.get(project)?.legacy) {
+    return true;
+  }
+  return entry.trailingRecords.some(
+    (rec) =>
+      rec.legacy && rec.sessionId === sessionId && rec.project === project,
+  );
 }
 
 function isCoveredByIndex(
@@ -1285,6 +1310,40 @@ async function ensureCoverageLoadedAsync(
   }
 }
 
+export interface LegacyCoveragePrefetchResult {
+  covered: boolean;
+  /** Snapshot stat stamp verified during prefetch so prepare can re-verify the same snapshot without double-counting exactHits. */
+  verifiedStamp?: string;
+  /** Index exceeded its budgets, so legacy coverage cannot be predicted without a full stream scan. */
+  indeterminate?: boolean;
+}
+
+/**
+ * Checks whether `(sessionId, project)` already has an authoritative legacy
+ * summary in `usagePath`, allowing pre-deletion salvage to skip parsing the
+ * transcript file completely.
+ */
+export async function hasAuthoritativeLegacyCoverageInUsageHistoryAsync(
+  usagePath: string,
+  sessionId: string,
+  project: string | null | undefined,
+): Promise<LegacyCoveragePrefetchResult> {
+  if (!sessionId) return { covered: false };
+  const key = path.resolve(usagePath);
+  const ensured = await ensureCoverageLoadedAsync(key);
+  if (ensured.kind === 'missing') return { covered: false };
+  if (ensured.kind === 'cached') {
+    const entry = ensured.entry;
+    return {
+      covered: isAuthoritativeLegacyCoveredByIndex(entry, sessionId, project),
+      verifiedStamp: fileStamp(entry),
+    };
+  }
+  // Oversized index: defer matching until the caller has a full window target
+  // so a miss does not stream the ledger twice (legacy prefetch + coverage).
+  return { covered: false, indeterminate: true };
+}
+
 /**
  * Checks whether `target` is already covered by a persisted record in
  * `usagePath` without reading or retaining the full JSONL payload in memory.
@@ -1293,16 +1352,10 @@ async function ensureCoverageLoadedAsync(
  * checks, cooperative event-loop yields on cold builds, and single-flight
  * coalescing across concurrent callers (e.g. `removeSessions`).
  */
-export async function isTranscriptCoveredInUsageHistoryAsync(
-  usagePath: string,
+async function streamingCoverageMatchAsync(
+  key: string,
   target: UsageSummaryRecord,
 ): Promise<boolean> {
-  const key = path.resolve(usagePath);
-  const ensured = await ensureCoverageLoadedAsync(key);
-  if (ensured.kind === 'missing') return false;
-  if (ensured.kind === 'cached') {
-    return isCoveredByIndex(ensured.entry, target);
-  }
   // Oversized index fallback: stream the file directly without caching.
   let handle: fs.promises.FileHandle | undefined;
   try {
@@ -1322,6 +1375,60 @@ export async function isTranscriptCoveredInUsageHistoryAsync(
   } finally {
     await handle?.close().catch(() => {});
   }
+}
+
+export async function isTranscriptCoveredInUsageHistoryAsync(
+  usagePath: string,
+  target: UsageSummaryRecord,
+  options?: { verifiedStamp?: string; streamingFallback?: boolean },
+): Promise<boolean> {
+  const key = path.resolve(usagePath);
+  if (options?.streamingFallback) {
+    return streamingCoverageMatchAsync(key, target);
+  }
+  if (options?.verifiedStamp !== undefined) {
+    const cached = coverageCache.get(key);
+    if (
+      cached &&
+      cached.keyCount <= maxCachedCoverageKeys &&
+      cached.windowCount <= maxCachedCoverageWindows &&
+      // Trailing bytes after the last newline are outside the tail anchor and
+      // were never folded into committed records; re-read them incrementally.
+      cached.parsedBytes === Number(cached.size) &&
+      fileStamp(cached) === options.verifiedStamp
+    ) {
+      let handle: fs.promises.FileHandle | undefined;
+      try {
+        handle = await fs.promises.open(key, getNonblockReadFlags());
+        const before = await handle.stat({ bigint: true });
+        if (
+          before.isFile() &&
+          fileStamp(before) === options.verifiedStamp &&
+          (await verifyAnchorsAsync(
+            handle,
+            cached.headAnchorBytes,
+            cached.tailAnchorOffset,
+            cached.tailAnchorBytes,
+          ))
+        ) {
+          const after = await handle.stat({ bigint: true });
+          if (fileStamp(after) === options.verifiedStamp) {
+            return isCoveredByIndex(cached, target);
+          }
+        }
+      } catch {
+        // Fall through to full check below.
+      } finally {
+        await handle?.close().catch(() => {});
+      }
+    }
+  }
+  const ensured = await ensureCoverageLoadedAsync(key);
+  if (ensured.kind === 'missing') return false;
+  if (ensured.kind === 'cached') {
+    return isCoveredByIndex(ensured.entry, target);
+  }
+  return streamingCoverageMatchAsync(key, target);
 }
 
 /**

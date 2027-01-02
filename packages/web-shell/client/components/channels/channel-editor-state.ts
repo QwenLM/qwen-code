@@ -65,7 +65,9 @@ export type ChannelEditorValidationCode =
   | 'number'
   | 'outOfRange'
   | 'policy'
-  | 'requiresBoundDeliveryForWatchGate';
+  | 'requiresBoundDeliveryForWatchGate'
+  | 'requiresBoundDeliveryForActions'
+  | 'requiresUserScope';
 
 export type ChannelEditorValidationErrors = Record<
   string,
@@ -605,13 +607,20 @@ export function validateChannelEditorDraft(
       }
     }
   }
+  if (
+    draft.values['multiSession'] === true &&
+    draft.values['sessionScope'] &&
+    draft.values['sessionScope'] !== 'user'
+  ) {
+    errors['sessionScope'] = 'requiresUserScope';
+  }
   if (descriptor.type === 'github') {
     const tokenField = descriptor.fields.find((f) => f.key === 'token');
     const hasToken = tokenField ? !isMissingField(tokenField, draft) : false;
     if (!hasToken && draft.values['useLocalGh'] !== true) {
       errors['token'] = 'credential';
     }
-    // Mirror validateBoundSessionConfig's remaining dependency. prWatchEvents
+    // Mirror validateBoundSessionConfig's dependencies. prWatchEvents
     // is deprecated and accepted without bound delivery, so it has no check.
     if (
       draft.values['requireBoundWatch'] === true &&
@@ -620,6 +629,14 @@ export function validateChannelEditorDraft(
       // Own code: the copy names the watch gate, not the watch events, so a
       // shared message would point at a control this operator never touched.
       errors['requireBoundWatch'] = 'requiresBoundDeliveryForWatchGate';
+    }
+    const actions = draft.values['boundSessionActions'];
+    if (
+      draft.values['deliverToBoundSessions'] !== true &&
+      typeof actions === 'string' &&
+      recordHasRoute(actions)
+    ) {
+      errors['deliverToBoundSessions'] = 'requiresBoundDeliveryForActions';
     }
     // Mirror validateRepoFilterConfig: an active mode needs a non-empty list
     // of owner/repo entries. While the mode is off the list is ignored (and

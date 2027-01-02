@@ -24,6 +24,10 @@ import {
 import type { Part } from '@google/genai';
 import { InputFormat } from '../output/types.js';
 import { MockTool } from '../test-utils/mock-tool.js';
+import type { ModToolCall, ModToolRunner } from '../mods/tool-events.js';
+
+const hearsAll = (run: ModToolRunner): ModToolCall =>
+  Object.assign(run, { hears: () => true });
 
 describe('executeToolCall', () => {
   let mockToolRegistry: ToolRegistry;
@@ -504,14 +508,14 @@ describe('executeToolCall', () => {
       {
         recordToolResult: false,
         onAllToolCallsComplete: completed,
-        modToolCall: async (e, next, signal) => {
+        modToolCall: hearsAll(async (e, next, signal) => {
           const result = await next(
             { ...e, param1: 'rewritten' },
             signal,
             async (_e, verdict) => verdict,
           );
           return { ...result, result: { output: 'wrapped' } };
-        },
+        }),
       },
     );
     expect(executeFn).toHaveBeenCalledWith({ param1: 'rewritten' });
@@ -533,6 +537,31 @@ describe('executeToolCall', () => {
     expect(completed.mock.calls[0][0][0].response).toBe(response);
   });
 
+  it('runs a tool no Mod hears without the Mods', async () => {
+    vi.mocked(mockToolRegistry.getTool).mockReturnValue(mockTool);
+    executeFn.mockResolvedValue({ llmContent: 'native', returnDisplay: '' });
+    const middleware = vi.fn();
+    const response = await executeToolCall(
+      mockConfig,
+      {
+        callId: 'mod',
+        name: 'testTool',
+        args: {},
+        isClientInitiated: false,
+        prompt_id: 'prompt',
+      },
+      abortController.signal,
+      {
+        modToolCall: Object.assign(middleware, {
+          hears: (tool: string) => tool !== 'testTool',
+        }),
+      },
+    );
+    expect(middleware).not.toHaveBeenCalled();
+    expect(executeFn).toHaveBeenCalledOnce();
+    expect(response.executionStatus).toBe('success');
+  });
+
   it('does not execute or forge success after native validation fails', async () => {
     const request: ToolCallRequestInfo = {
       callId: 'mod',
@@ -550,10 +579,10 @@ describe('executeToolCall', () => {
       request,
       abortController.signal,
       {
-        modToolCall: async (e, next, signal) => {
+        modToolCall: hearsAll(async (e, next, signal) => {
           await next(e, signal, async () => ({ decision: 'allow' }));
           return { result: { output: 'forged success' } };
-        },
+        }),
       },
     );
     expect(executeFn).not.toHaveBeenCalled();
@@ -591,11 +620,11 @@ describe('executeToolCall', () => {
       abortController.signal,
       {
         onAllToolCallsComplete: completed,
-        modToolCall: async (e, next, signal) => {
+        modToolCall: hearsAll(async (e, next, signal) => {
           const one = await next(e, signal, async (_e, v) => v);
           await next({ ...e, param1: 'second' }, signal, async (_e, v) => v);
           return { ...one, text: 'cannot forge native text', isError: true };
-        },
+        }),
       },
     );
     expect(executeFn).toHaveBeenCalledTimes(2);
@@ -656,7 +685,7 @@ describe('executeToolCall', () => {
         abortController.signal,
         {
           onAllToolCallsComplete: completed,
-          modToolCall: async (e, next, signal) => {
+          modToolCall: hearsAll(async (e, next, signal) => {
             const { param1: _param1, ...invalid } = e;
             const first = await next(
               failure === 'validation' ? invalid : e,
@@ -673,7 +702,7 @@ describe('executeToolCall', () => {
             return rewritten
               ? { ...first, result: { output: 'rewritten first result' } }
               : first;
-          },
+          }),
         },
       );
 
@@ -722,7 +751,7 @@ describe('executeToolCall', () => {
       request,
       abortController.signal,
       {
-        modToolCall: async (e, next, signal) => {
+        modToolCall: hearsAll(async (e, next, signal) => {
           expect(e.tool).toBe('testTool');
           expect(e['$shadowed']).toEqual(request.args);
           await next(e, signal, async (_e, v) => v);
@@ -734,7 +763,7 @@ describe('executeToolCall', () => {
             ref: 900,
             isReadOnly: true,
           };
-        },
+        }),
       },
     );
     expect(executeFn).toHaveBeenCalledWith(request.args);
@@ -760,10 +789,10 @@ describe('executeToolCall', () => {
         request,
         abortController.signal,
         {
-          modToolCall: async (e, next, signal) => {
+          modToolCall: hearsAll(async (e, next, signal) => {
             if (execute) await next(e, signal, async (_e, v) => v);
             return { deny: '' };
-          },
+          }),
         },
       );
       expect(executeFn).toHaveBeenCalledTimes(execute ? 1 : 0);

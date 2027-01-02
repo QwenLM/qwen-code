@@ -18,6 +18,7 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -29,6 +30,8 @@ import java.util.Set;
 @Repository
 public class JdbcChildWorkspaceStore
         implements ChildWorkspaceStore {
+    static final int MAX_CONFLICT_PATHS_BYTES = 16_777_215;
+
     /** The merge is in the parent's working tree; only the worktree and the pins remain. */
 
     /**
@@ -98,6 +101,7 @@ public class JdbcChildWorkspaceStore
                 throw WorkspaceExecutionStore.unavailable();
             }
             WorkspaceStorageKindGuard.requireLocalAlias(jdbc, tenantId, storages.getFirst());
+            WorkspaceMigrationAdmission.requireOpen(jdbc, tenantId, storages.getFirst());
             String childId = ChildWorkspaceStore.childWorkspaceId(tenantId, parentSessionId, childRunId);
             jdbc.update("INSERT IGNORE INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id,"
                     + " display_name, config_ref, policy_ref, state, workspace_kind, parent_workspace_id, parent_session_id,"
@@ -401,7 +405,12 @@ public class JdbcChildWorkspaceStore
 
     private static String json(List<?> values) {
         try {
-            return JSON.writeValueAsString(values);
+            String encoded = JSON.writeValueAsString(values);
+            if (encoded.getBytes(StandardCharsets.UTF_8).length > MAX_CONFLICT_PATHS_BYTES) {
+                throw new IllegalArgumentException(
+                        "Conflict paths exceed " + MAX_CONFLICT_PATHS_BYTES + " UTF-8 bytes");
+            }
+            return encoded;
         } catch (JsonProcessingException error) {
             throw new IllegalStateException("Conflict paths are not serializable", error);
         }

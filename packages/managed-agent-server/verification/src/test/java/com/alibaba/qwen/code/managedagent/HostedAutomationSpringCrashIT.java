@@ -6,7 +6,9 @@
 
 package com.alibaba.qwen.code.managedagent;
 
+import com.alibaba.qwen.code.managedagent.automation.ManagedAutomationService;
 import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
+import com.alibaba.qwen.code.managedagent.repository.AutomationShards;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -30,6 +32,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -80,6 +85,7 @@ class HostedAutomationSpringCrashIT {
     private int fixturePublicPort;
     private String fixtureDatabaseUrl;
     private IsolatedManagedSchemaMySqlTestDatabase isolated;
+    private final List<ProcessHandle> workers = new ArrayList<>();
 
     @AfterEach
     void tearDown() throws Exception {
@@ -89,11 +95,14 @@ class HostedAutomationSpringCrashIT {
             publisher.waitFor(10, TimeUnit.SECONDS);
             publisher = null;
         }
+        // A recovered input can start a worker before its handle reaches the ledger.
         if (fixture != null) {
+            workers.addAll(fixture.descendants().toList());
             fixture.destroyForcibly();
             fixture.waitFor(10, TimeUnit.SECONDS);
             fixture = null;
         }
+        workers.forEach(ProcessHandle::destroyForcibly);
         if (harness != null) {
             harness.descendants().forEach(child -> child.destroyForcibly());
             harness.destroyForcibly();
@@ -108,6 +117,9 @@ class HostedAutomationSpringCrashIT {
         if (isolated != null) {
             isolated.close();
             isolated = null;
+        }
+        for (var worker : workers) {
+            HostedProcessLiveness.awaitStopped(worker, Duration.ofSeconds(10), "automation worker cleanup");
         }
     }
 
@@ -211,12 +223,20 @@ class HostedAutomationSpringCrashIT {
     private Child startChild(Path root, String tenant, int internalPort,
             int publicPort, int broker, int storeBasePort) throws Exception {
         return startChild(root, tenant, internalPort, publicPort, broker,
-                storeBasePort, null, 0, null);
+                storeBasePort, null, 0, null, Map.of());
     }
 
     private Child startChild(Path root, String tenant, int internalPort,
             int publicPort, int broker, int storeBasePort, Path ossDir,
             int publicationPort, String role) throws Exception {
+        return startChild(root, tenant, internalPort, publicPort, broker,
+                storeBasePort, ossDir, publicationPort, role, Map.of());
+    }
+
+    private Child startChild(Path root, String tenant, int internalPort,
+            int publicPort, int broker, int storeBasePort, Path ossDir,
+            int publicationPort, String role, Map<String, String> extraEnv)
+            throws Exception {
         if (fixtureDatabaseUrl == null) {
             // Cases that do not need a private database share the one the
             // pass provided.
@@ -247,33 +267,55 @@ class HostedAutomationSpringCrashIT {
         if (role != null) {
             builder.environment().put("FG11F_ROLE", role);
         }
+        builder.environment().putAll(extraEnv);
         Process process = builder.redirectErrorStream(true)
                 .redirectOutput(log.toFile()).start();
-        await("fixture ready", 90, () -> {
-            if (!process.isAlive()) {
-                return new IllegalStateException("fixture exited:\n"
-                        + HostedChannelGateSupport.safeRead(log));
+        try {
+            await("fixture ready", 90, () -> {
+                if (!process.isAlive()) {
+                    return new IllegalStateException("fixture exited:\n"
+                            + HostedChannelGateSupport.safeRead(log));
+                }
+                return Files.exists(root.resolve("ready.json")) ? true : null;
+            });
+            JsonNode ready = json.readTree(
+                    Files.readString(root.resolve("ready.json")));
+            String childControlUrl = ready.path("controlUrl").asText();
+            if (!"publisher".equals(role) && internalPort != 0
+                    && harness != null && harness.isAlive()) {
+                await("harness contract ready", 60,
+                        () -> harnessContractReady(childControlUrl) ? true : null);
             }
-            return Files.exists(root.resolve("ready.json")) ? true : null;
-        });
-        JsonNode ready = json.readTree(
-                Files.readString(root.resolve("ready.json")));
-        String childControlUrl = ready.path("controlUrl").asText();
-        if (!"publisher".equals(role) && internalPort != 0
-                && harness != null && harness.isAlive()) {
-            await("harness contract ready", 60,
-                    () -> harnessContractReady(childControlUrl) ? true : null);
+            return new Child(process, childControlUrl,
+                    ready.path("publicUrl").asText());
+        } catch (Exception | AssertionError failure) {
+            process.destroyForcibly();
+            if (!process.waitFor(15, TimeUnit.SECONDS)) {
+                failure.addSuppressed(new IllegalStateException("fixture did not exit"));
+            }
+            failure.addSuppressed(new IllegalStateException("fixture log:\n"
+                    + HostedChannelGateSupport.safeRead(log)));
+            throw failure;
         }
-        return new Child(process, childControlUrl,
-                ready.path("publicUrl").asText());
     }
 
     private void startFixture(Path root, String tenant) throws Exception {
-        startFixture(root, tenant, null, 0);
+        startFixture(root, tenant, null, 0, Map.of());
+    }
+
+    private void startFixture(Path root, String tenant,
+            Map<String, String> extraEnv) throws Exception {
+        startFixture(root, tenant, null, 0, extraEnv);
     }
 
     private void startFixture(Path root, String tenant, Path ossDir,
             int publicationPort) throws Exception {
+        startFixture(root, tenant, ossDir, publicationPort, Map.of());
+    }
+
+    private void startFixture(Path root, String tenant, Path ossDir,
+            int publicationPort, Map<String, String> extraEnv)
+            throws Exception {
         if (fixtureInternalPort == 0) {
             fixtureInternalPort = reservePort();
             fixturePublicPort = reservePort();
@@ -281,7 +323,7 @@ class HostedAutomationSpringCrashIT {
         brokerPort = fixtureInternalPort;
         Child child = startChild(root, tenant, fixtureInternalPort,
                 fixturePublicPort, brokerPort, fixtureInternalPort, ossDir,
-                publicationPort, null);
+                publicationPort, null, extraEnv);
         fixture = child.process();
         controlUrl = child.controlUrl();
         publicUrl = child.publicUrl();
@@ -530,10 +572,10 @@ class HostedAutomationSpringCrashIT {
                 + harnessLogSnapshot() + suffix, lastFailure);
     }
 
-    private boolean watermarkReached() {
+    private boolean watermarkReached(String base) {
         try {
             HttpRequest request = HttpRequest.newBuilder(
-                            URI.create(controlUrl
+                            URI.create(base
                                     + "/control/watermark-reached"))
                     .timeout(Duration.ofSeconds(5)).GET().build();
             HttpResponse<String> response = HttpClient.newHttpClient()
@@ -550,17 +592,6 @@ class HostedAutomationSpringCrashIT {
                 "SELECT watermark_slot FROM ma_schedule WHERE tenant_id = ?"
                         + " AND schedule_id = ?", Long.class, tenant,
                 scheduleId);
-    }
-
-    private void triggerScanAsync() {
-        Thread.ofPlatform().daemon().start(() -> {
-            try {
-                control("scan", "");
-            } catch (Exception parked) {
-                // The scanner thread is parked on the watermark row; the
-                // kill ends it, so the control answer never arrives.
-            }
-        });
     }
 
     @Test
@@ -590,13 +621,12 @@ class HostedAutomationSpringCrashIT {
                 definition(session, "FG11C2_KILL_WATERMARK"),
                 "fg11c2-kw-def", 202).path("id").asText();
         control("arm-watermark", "");
-        triggerScanAsync();
-        await("the occurrence settled before the watermark move", 120,
-                () -> "fired".equals(occurrenceOutcome(definition))
-                        ? true : null);
-        await("the watermark advance reached the hold", 60,
-                () -> watermarkReached() ? true : null);
-        // The answer landed; the covered marker has not moved yet.
+        control("scan", "");
+        await("the watermark advance reached the hold", 120,
+                () -> watermarkReached(controlUrl) ? true : null);
+        assertThat(occurrenceOutcome(definition)).isEqualTo("firing");
+        assertThat(committedRuns(session)).isZero();
+        Long before = watermarkSlot(definition);
         killFixture();
         startFixture(root, tenantName);
         await("the watermark catches up without a second fire", 240, () -> {
@@ -605,8 +635,9 @@ class HostedAutomationSpringCrashIT {
                             + " WHERE tenant_id = ? AND schedule_id = ?"
                             + " AND outcome = 'fired'",
                     Integer.class, tenant, definition);
-            return watermarkSlot(definition) != null && chains != null
-                    && chains == 1 ? true : null;
+            Long after = watermarkSlot(definition);
+            return after != null && (before == null || after > before)
+                    && chains != null && chains == 1 ? true : null;
         });
         String runId = runIdOf(definition);
         assertThat(committedRuns(session))
@@ -630,6 +661,8 @@ class HostedAutomationSpringCrashIT {
 
     private void killFixture() throws Exception {
         assertThat(fixture).as("a fixture to kill").isNotNull();
+        // Keep crash semantics: reap this generation's workers only at teardown.
+        workers.addAll(fixture.descendants().toList());
         fixture.destroyForcibly();
         assertThat(fixture.waitFor(15, TimeUnit.SECONDS))
                 .as("the killed Spring generation exited").isTrue();
@@ -830,6 +863,263 @@ class HostedAutomationSpringCrashIT {
         } finally {
             second.process().destroyForcibly();
             second.process().waitFor(15, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    @Timeout(600)
+    void shardedSurvivorRecoversOneAcceptedInputAfterOwnerDeath() throws Exception {
+        freshDatabaseUrl();
+        jdbc = new JdbcTemplate(isolated.source());
+        jdbc.setQueryTimeout(10);
+        temporary = temporary.toRealPath();
+        startModel();
+        var env = Map.of("QWEN_MANAGED_AGENT_AUTOMATION_SHARDING_ENABLED", "true",
+                "FG11C_SCAN_DELAY", "5m", "FG11C_LEASE", "10m", "FG11C_LATE_TOLERANCE", "5m");
+        startFixture(Files.createDirectories(temporary.resolve("survivor")), UUID.randomUUID().toString(), env);
+        startHarness();
+        control("scan", "");
+        String survivor = jdbc.queryForObject("SELECT node_id FROM ma_automation_scheduler", String.class);
+        Child peer = startChild(Files.createDirectories(temporary.resolve("owner")), tenant,
+                0, reservePort(), reservePort(), fixtureInternalPort, null, 0, null, env);
+        try {
+            controlAt(peer.controlUrl(), "scan", "");
+            String owner = jdbc.queryForObject("SELECT node_id FROM ma_automation_scheduler WHERE node_id <> ?",
+                    String.class, survivor);
+            var shards = AutomationShards.ownedBy(List.of(survivor, owner), owner);
+            String key = java.util.stream.IntStream.range(0, 256).mapToObj(i -> "sharded-" + i)
+                    .filter(k -> shards.ids().contains(AutomationShards.shardFor(
+                            ManagedAutomationService.scheduleIdFor(tenant, k))))
+                    .findFirst().orElseThrow();
+            String session = createSession("sharded");
+            long slot = Math.floorDiv(System.currentTimeMillis(), 60_000L) * 60_000L;
+            var utc = Instant.ofEpochMilli(slot).atZone(ZoneOffset.UTC);
+            String cron = utc.getMinute() + " " + utc.getHour() + " * * *";
+            String id = apiRequest("POST", "/v1/agent-automations",
+                    definition(session, "SHARD_TAKEOVER", cron), key, 202).path("id").asText();
+            assertThat(jdbc.update("UPDATE ma_schedule SET armed_at = ? WHERE tenant_id = ? AND schedule_id = ?",
+                    slot - 1_000L, tenant, id)).isEqualTo(1);
+            controlAt(peer.controlUrl(), "arm-watermark", "");
+            controlAt(peer.controlUrl(), "scan", "");
+            await("shard owner persisted firing before watermark", 60, () -> watermarkReached(peer.controlUrl()));
+            assertThat(occurrenceOutcome(id)).isEqualTo("firing");
+            assertThat(watermarkSlot(id)).isNull();
+            assertThat(committedRuns(session)).isZero();
+            peer.process().destroyForcibly();
+            assertThat(peer.process().waitFor(15, TimeUnit.SECONDS)).isTrue();
+            assertThat(jdbc.update("UPDATE ma_schedule SET lease_until = 0 WHERE tenant_id = ?"
+                    + " AND schedule_id = ? AND lease_owner = ?", tenant, id, owner)).isEqualTo(1);
+            assertThat(jdbc.update("UPDATE ma_automation_scheduler SET lease_until = 0 WHERE node_id = ?", owner))
+                    .isEqualTo(1);
+            control("scan", "");
+            await("surviving scanner settled the orphaned occurrence", 120,
+                    () -> "fired".equals(occurrenceOutcome(id))
+                            && jdbc.queryForObject("SELECT lease_owner FROM ma_schedule"
+                                    + " WHERE tenant_id = ? AND schedule_id = ?", String.class, tenant, id) == null);
+            // Recovery does not derive slots. The next scan must cover the
+            // persisted slot without submitting a second input.
+            await("next scan advanced the watermark", 60, () -> {
+                try {
+                    control("scan", "");
+                } catch (Exception error) {
+                    return error;
+                }
+                Long watermark = watermarkSlot(id);
+                return watermark != null && watermark >= slot;
+            });
+            assertThat(jdbc.queryForList("SELECT node_id FROM ma_automation_scheduler", String.class))
+                    .containsExactly(survivor);
+            assertThat(occurrences(tenant)).isOne();
+            String runId = jdbc.queryForObject("SELECT run_id FROM ma_schedule_occurrence WHERE tenant_id = ?"
+                    + " AND schedule_id = ? AND slot = ?", String.class, tenant, id, slot);
+            assertThat(committedRuns(session)).isOne();
+            assertThat(acceptedInputs(session, runId)).isOne();
+        } finally {
+            if (peer.process().isAlive()) {
+                peer.process().destroyForcibly();
+                assertThat(peer.process().waitFor(15, TimeUnit.SECONDS)).isTrue();
+            }
+        }
+    }
+
+    // FG11c slice 2 (issue #15750): stale-lease takeover by a second scanner.
+    // Scanner A claims the schedule lease (fence 1) and parks right before
+    // recordOccurrence. Once its lease expires, scanner B claims the schedule
+    // under a higher fence (fence 2) and also parks before recordOccurrence.
+    // A's fenced insert fails, so it skips the watermark and cannot clear
+    // B's lease. B records the slot and delivers it once under a fresh lease.
+    @Test
+    @Timeout(600)
+    void fg11c2StaleLeaseTakeoverFencesFirstScannerOnMySql() throws Exception {
+        assertThat(System.getProperty("mysql.url"))
+                .as("FG11c slice 2 requires -Dmysql.url")
+                .startsWith("jdbc:mysql:");
+        String databaseUrl = freshDatabaseUrl();
+        jdbc = new com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate(
+                new DriverManagerDataSource(databaseUrl,
+                        required("mysql.user"),
+                        System.getProperty("mysql.password", "")));
+        jdbc.setQueryTimeout(10);
+        temporary = temporary.toRealPath();
+        String tenantName = UUID.randomUUID().toString();
+        startModel();
+        Map<String, String> scannerEnv = Map.of(
+                "FG11C_LEASE", "4s",
+                "FG11C_SCAN_DELAY", "10m",
+                "FG11C_LATE_TOLERANCE", "180s");
+        Path rootA = Files.createDirectories(temporary.resolve("takeover-a"));
+        Path rootB = Files.createDirectories(temporary.resolve("takeover-b"));
+        startFixture(rootA, tenantName, scannerEnv);
+        startHarness();
+        Child second = startChild(rootB, tenantName, 0, reservePort(),
+                reservePort(), fixtureInternalPort, null, 0, null, scannerEnv);
+        try {
+            String session = createSession("takeover");
+            long slot = Math.floorDiv(System.currentTimeMillis(), 60_000L)
+                    * 60_000L;
+            ZonedDateTime slotUtc = Instant.ofEpochMilli(slot)
+                    .atZone(ZoneOffset.UTC);
+            String cron = slotUtc.getMinute() + " " + slotUtc.getHour()
+                    + " * * *";
+            String definition = apiRequest("POST", "/v1/agent-automations",
+                    definition(session, "FG11C2_TAKEOVER", cron),
+                    "fg11c2-takeover-def", 202).path("id").asText();
+            // Backdate armed_at by 1 s before the current UTC minute so exactly
+            // this single daily cron slot is due immediately without waiting on
+            // a minute boundary or opening a second slot across lease expiry.
+            jdbc.update("UPDATE ma_schedule SET armed_at = ? WHERE tenant_id = ?"
+                    + " AND schedule_id = ?", slot - 1_000L, tenant,
+                    definition);
+
+            controlAt(controlUrl, "arm-record", "");
+            controlAt(controlUrl, "scan", "");
+            await("scanner A claimed the lease and reached recordOccurrence",
+                    60, () -> recordStatus(controlUrl, "reached"));
+            Map<String, Object> leaseA = jdbc.queryForMap(
+                    "SELECT lease_owner, fence, lease_until FROM ma_schedule"
+                            + " WHERE tenant_id = ? AND schedule_id = ?",
+                    tenant, definition);
+            String ownerA = (String) leaseA.get("lease_owner");
+            long fenceA = ((Number) leaseA.get("fence")).longValue();
+            assertThat(ownerA).as("scanner A owns the initial lease")
+                    .isNotBlank();
+            assertThat(fenceA).as("scanner A holds a positive fence")
+                    .isGreaterThanOrEqualTo(1L);
+            assertThat(occurrences(tenant))
+                    .as("no occurrence exists before scanner A records")
+                    .isZero();
+
+            controlAt(second.controlUrl(), "arm-record", "");
+            await("scanner A's 4 s lease expired on MySQL clock", 30, () -> {
+                Integer expired = jdbc.queryForObject(
+                        "SELECT CASE WHEN lease_until"
+                                + " < FLOOR(UNIX_TIMESTAMP(NOW(3)) * 1000)"
+                                + " THEN 1 ELSE 0 END FROM ma_schedule"
+                                + " WHERE tenant_id = ? AND schedule_id = ?",
+                        Integer.class, tenant, definition);
+                return expired != null && expired == 1 ? true : null;
+            });
+            controlAt(second.controlUrl(), "scan", "");
+            await("scanner B took over the lease and reached recordOccurrence",
+                    60, () -> recordStatus(second.controlUrl(), "reached"));
+            Map<String, Object> leaseB = jdbc.queryForMap(
+                    "SELECT lease_owner, fence FROM ma_schedule"
+                            + " WHERE tenant_id = ? AND schedule_id = ?",
+                    tenant, definition);
+            String ownerB = (String) leaseB.get("lease_owner");
+            long fenceB = ((Number) leaseB.get("fence")).longValue();
+            assertThat(ownerB).as("scanner B took over the lease")
+                    .isNotBlank().isNotEqualTo(ownerA);
+            assertThat(fenceB).as("scanner B moved the fence")
+                    .isGreaterThan(fenceA);
+
+            // Keep B parked until A has tried both its insert and its release.
+            controlAt(controlUrl, "release-record", "");
+            await("stale scanner A attempted to release its fence", 60,
+                    () -> recordStatus(controlUrl, "finished"));
+            assertThat(occurrences(tenant))
+                    .as("stale scanner A inserted no occurrence").isZero();
+            Map<String, Object> afterStale = jdbc.queryForMap(
+                    "SELECT lease_owner, fence, watermark_slot FROM ma_schedule"
+                            + " WHERE tenant_id = ? AND schedule_id = ?",
+                    tenant, definition);
+            assertThat(afterStale.get("lease_owner"))
+                    .as("stale scanner A did not clear scanner B's lease")
+                    .isEqualTo(ownerB);
+            assertThat(((Number) afterStale.get("fence")).longValue())
+                    .as("scanner B's fence stands").isEqualTo(fenceB);
+            assertThat(afterStale.get("watermark_slot"))
+                    .as("stale scanner A did not advance the watermark")
+                    .isNull();
+            assertThat(committedRuns(session))
+                    .as("stale scanner A committed no run").isZero();
+            assertThat(modelPrompts).filteredOn(prompt -> prompt
+                    .contains("FG11C2_TAKEOVER"))
+                    .as("stale scanner A started no model Turn").isEmpty();
+
+            // Delivery takes a new lease after the decision is durable.
+            controlAt(second.controlUrl(), "release-record", "");
+            await("scanner B settled the occurrence and released delivery", 120,
+                    () -> "fired".equals(occurrenceOutcome(definition))
+                            && jdbc.queryForObject("SELECT lease_owner FROM ma_schedule"
+                                    + " WHERE tenant_id = ? AND schedule_id = ?",
+                                    String.class, tenant, definition) == null);
+            List<Map<String, Object>> rows = jdbc.queryForList(
+                    "SELECT outcome, fence, run_id FROM ma_schedule_occurrence"
+                            + " WHERE tenant_id = ? AND schedule_id = ?",
+                    tenant, definition);
+            assertThat(rows).as("one occurrence written by scanner B")
+                    .hasSize(1);
+            assertThat(rows.get(0)).containsEntry("outcome", "fired");
+            assertThat(((Number) rows.get(0).get("fence")).longValue())
+                    .as("occurrence carries scanner B's fence")
+                    .isEqualTo(fenceB);
+            assertThat(watermarkSlot(definition))
+                    .as("scanner B advanced the watermark")
+                    .isNotNull().isGreaterThanOrEqualTo(slot);
+            assertThat(jdbc.queryForObject(
+                    "SELECT lease_owner FROM ma_schedule WHERE tenant_id = ?"
+                            + " AND schedule_id = ?", String.class, tenant,
+                    definition)).as("scanner B released its lease").isNull();
+            String runId = (String) rows.get(0).get("run_id");
+            assertThat(committedRuns(session))
+                    .as("one committed automation_run after takeover")
+                    .isEqualTo(1);
+            assertThat(acceptedInputs(session, runId))
+                    .as("one accepted input after takeover").isEqualTo(1);
+            await("one model Turn for the taken-over slot", 120,
+                    () -> modelPrompts.stream().anyMatch(prompt -> prompt
+                            .contains("FG11C2_TAKEOVER")) ? true : null);
+            assertThat(modelPrompts).filteredOn(prompt -> prompt
+                    .contains("FG11C2_TAKEOVER"))
+                    .as("one model Turn for the taken-over slot").hasSize(1);
+        } finally {
+            try {
+                controlAt(controlUrl, "release-record", "");
+            } catch (Exception ignored) {
+                // Best-effort unblock before teardown.
+            }
+            try {
+                controlAt(second.controlUrl(), "release-record", "");
+            } catch (Exception ignored) {
+                // Best-effort unblock before teardown.
+            }
+            second.process().destroyForcibly();
+            second.process().waitFor(15, TimeUnit.SECONDS);
+        }
+    }
+
+    private boolean recordStatus(String base, String field) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder(
+                            URI.create(base + "/control/record-status"))
+                    .timeout(Duration.ofSeconds(5)).GET().build();
+            HttpResponse<String> response = HttpClient.newHttpClient()
+                    .send(request, HttpResponse.BodyHandlers.ofString());
+            return response.statusCode() == 200
+                    && json.readTree(response.body()).path(field).asBoolean();
+        } catch (Exception unavailable) {
+            return false;
         }
     }
 
@@ -1256,8 +1546,13 @@ class HostedAutomationSpringCrashIT {
     }
 
     private Map<String, Object> definition(String session, String goal) {
+        return definition(session, goal, "* * * * *");
+    }
+
+    private Map<String, Object> definition(String session, String goal,
+            String cron) {
         return Map.of("session_id", session, "goal", goal,
-                "cron", "* * * * *", "timezone", "UTC",
+                "cron", cron, "timezone", "UTC",
                 "prompt", goal + " reply with FG11C2_DONE.");
     }
 

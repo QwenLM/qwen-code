@@ -1,8 +1,13 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalWorkspaceFiles;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrPreview;
+import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore;
+import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore.WorkspaceToken;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
@@ -43,9 +48,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -54,6 +61,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
 
 class WorkspaceFileUploadStoreTest {
     @TempDir
@@ -844,6 +852,177 @@ class WorkspaceFileUploadStoreTest {
         assertThat(uploads.query("tenant", "actor", id).state()).isEqualTo("completed");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_operation WHERE operation_kind = 'WORKSPACE_UPLOAD'", Long.class)).isOne();
         assertSharedMembers(0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"before", "unstable", "worker"})
+    void previewIdentityChangeRevokesBothTabsEvenIfTheOriginalRepoReturns(String change) {
+        var local = mock(LocalWorkspaceFiles.class);
+        files.configureLocalFiles(local);
+        when(local.supportsGitHubPreview(anyString(), anyString())).thenReturn(true);
+        var credentials = mock(WorkspaceGitHubCredentialStore.class);
+        when(credentials.workspaceToken("tenant", workspace)).thenReturn(new WorkspaceToken("token", "1"));
+        var preview = new ManagedGitHubPrPreview(true, files, credentials, System::nanoTime);
+        var key = new AtomicReference<>("a".repeat(64));
+        var calls = new AtomicInteger();
+        String sha = "a".repeat(40);
+        var row = Map.of("number", 3, "headSha", sha, "title", "title", "url", "https://github.com/org/repo/pull/3",
+                "isDraft", false, "author", "user", "updatedAt", 1L, "ci", Map.of("state", "unconfirmed"));
+        when(local.readGitHub(anyString(), anyString(), any(), any())).thenAnswer(call -> {
+            calls.incrementAndGet();
+            Map<String, Object> envelope = call.getArgument(2);
+            var op = ((Map<?, ?>) envelope.get("github")).get("operation");
+            if ("worker".equals(change) && "previewChecks".equals(op)) {
+                return Map.of("qwenVersion", "test", "github", Map.of("protocolVersion", 1, "kind", "previewScopeChanged"));
+            }
+            if ("unstable".equals(change) && "listIdentity".equals(op) && key.get().startsWith("b")) {
+                throw new RuntimeBrokerException(503, "workspace_github_unavailable", "Unstable identity", true);
+            }
+            return Map.of("github", "listIdentity".equals(op) ? Map.of("kind", "ok", "key", key.get())
+                    : Map.of("protocolVersion", 1, "kind", "preview", "gitIdentity", key.get(), "repositoryId", "id",
+                            "repositoryName", "org/repo", "visibility", "PUBLIC", "rows", List.of(row), "hasMore", false));
+        });
+        var request = new LinkedHashMap<String, Object>(Map.of("version", 1, "clientId", "shared",
+                "workspaceId", workspace, "cwdRelative", "."));
+        var a = preview.read("tenant", "actor", request, false);
+        var b = preview.read("tenant", "actor", request, false);
+        request.putAll(Map.of("previewId", a.get("previewId"), "number", 3, "headSha", sha));
+        boolean duringQuery = "worker".equals(change);
+        if (!duringQuery) {
+            key.set("b".repeat(64));
+        }
+        assertThatThrownBy(() -> preview.read("tenant", "actor", request, true))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> assertThat(e.getStatus()).isEqualTo(409));
+        int afterFailure = duringQuery ? 8 : 7;
+        assertThat(calls).hasValue(afterFailure);
+        key.set("a".repeat(64));
+        request.put("previewId", b.get("previewId"));
+        assertThatThrownBy(() -> preview.read("tenant", "actor", request, true)).isInstanceOf(ManagedAgentException.class);
+        assertThat(calls).hasValue(afterFailure);
+    }
+
+    @Test
+    void previewBoundsIdentityWorkersAndReleasesPermitsAfterFailure() throws Exception {
+        var local = mock(LocalWorkspaceFiles.class);
+        files.configureLocalFiles(local);
+        var entered = new CountDownLatch(2);
+        var release = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        when(local.readGitHub(anyString(), anyString(), any(), any())).thenAnswer(call -> {
+            Map<String, Object> envelope = call.getArgument(2);
+            assertThat(((Map<?, ?>) envelope.get("github")).get("operation")).isEqualTo("listIdentity");
+            if (calls.incrementAndGet() <= 2) {
+                entered.countDown();
+                assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+            }
+            throw new IllegalStateException("probe failed");
+        });
+        var selection = new WorkspaceSelection(workspace, ".");
+        Runnable read = () -> files.preview("tenant", "actor", selection, null, Map.of("operation", "preview"),
+                () -> new WorkspaceToken("token", "1"));
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = pool.submit(read);
+            var second = pool.submit(read);
+            try {
+                assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThatThrownBy(read::run).isInstanceOfSatisfying(ManagedAgentException.class,
+                        e -> assertThat(e.getCode()).isEqualTo("workspace_files_busy"));
+                assertThat(calls).hasValue(2);
+            } finally {
+                release.countDown();
+            }
+            for (var task : List.of(first, second)) {
+                assertThatThrownBy(() -> task.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(IllegalStateException.class);
+            }
+            assertThatThrownBy(read::run).isInstanceOf(IllegalStateException.class);
+            assertThat(calls).hasValue(3);
+        }
+    }
+
+    @Test
+    void previewRequiresMatchingWorkerIdentityBetweenStableProbesAndStripsIt() {
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                + " VALUES ('tenant', ?, 'reader', 'READER')", workspace);
+        var selection = new com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection(workspace, ".");
+        var token = new com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore.WorkspaceToken("test", "1");
+        var local = mock(com.alibaba.qwen.code.managedagent.contracts.workspace.LocalWorkspaceFiles.class);
+        files.configureLocalFiles(local);
+        var reply = new LinkedHashMap<String, Object>();
+        String key = "a".repeat(64);
+        org.mockito.Mockito.when(local.readGitHub(anyString(), anyString(), any(), any())).thenAnswer(call -> {
+            Map<String, Object> envelope = call.getArgument(2);
+            Map<?, ?> github = (Map<?, ?>) envelope.get("github");
+            return Map.of("github", "listIdentity".equals(github.get("operation"))
+                    ? Map.of("protocolVersion", 1, "kind", "ok", "key", key) : Map.copyOf(reply));
+        });
+        for (String kind : List.of("preview", "previewChecks", "previewIncomplete")) {
+            var request = Map.<String, Object>of("protocolVersion", 1, "operation",
+                    "preview".equals(kind) ? "preview" : "previewChecks");
+            var expected = Map.<String, Object>of("protocolVersion", 1, "kind", kind);
+            reply.clear();
+            reply.putAll(expected);
+            assertThatThrownBy(() -> files.preview("tenant", "reader", selection, null, request, () -> token))
+                    .isInstanceOf(ManagedAgentException.class);
+            reply.put("gitIdentity", "b".repeat(64));
+            assertThatThrownBy(() -> files.preview("tenant", "reader", selection, null, request, () -> token))
+                    .isInstanceOf(ManagedAgentException.class);
+            reply.put("gitIdentity", key);
+            var result = files.preview("tenant", "reader", selection, null, request, () -> token);
+            assertThat(result.github()).isEqualTo(expected);
+            assertThat(result.scope().gitIdentity()).isEqualTo(key);
+        }
+        var request = Map.<String, Object>of("protocolVersion", 1, "operation", "preview");
+        for (var malformed : List.of(
+                Map.of("protocolVersion", 1, "kind", "previewUnavailable"),
+                Map.of("protocolVersion", 2, "kind", "previewScopeChanged"),
+                Map.of("protocolVersion", 1, "kind", "previewScopeChanged", "gitIdentity", "b".repeat(64)))) {
+            reply.clear();
+            reply.putAll(malformed);
+            assertThatThrownBy(() -> files.preview("tenant", "reader", selection, null, request, () -> token))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            error -> assertThat(error.getCode()).isEqualTo("workspace_file_unavailable"));
+        }
+    }
+
+    @Test
+    void previewRevalidatesReaderGitIdentityAndCredentialAfterDispatch() {
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                + " VALUES ('tenant', ?, 'reader', 'READER')", workspace);
+        var selection = new com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection(workspace, ".");
+        var token = new com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore.WorkspaceToken("test", "1");
+        var request = Map.<String, Object>of("protocolVersion", 1, "operation", "preview");
+        var local = mock(com.alibaba.qwen.code.managedagent.contracts.workspace.LocalWorkspaceFiles.class);
+        files.configureLocalFiles(local);
+        var calls = new AtomicInteger();
+        var change = new AtomicInteger();
+        org.mockito.Mockito.when(local.readGitHub(anyString(), anyString(), any(), any())).thenAnswer(call -> {
+            Map<String, Object> envelope = call.getArgument(2);
+            Map<?, ?> github = (Map<?, ?>) envelope.get("github");
+            if (calls.incrementAndGet() % 3 != 2) {
+                assertThat((Object) github).isEqualTo(Map.of("protocolVersion", 1, "operation", "listIdentity"));
+                return Map.of("github", Map.of("kind", "ok", "protocolVersion", 1,
+                        "key", (change.get() == 1 && calls.get() % 3 == 0 ? "b" : "a").repeat(64)));
+            }
+            assertThat(github.get("auth")).isEqualTo(Map.of("mode", "token", "token", "test", "host", "github.com"));
+            if (change.get() == 2) {
+                jdbc.update("DELETE FROM ma_workspace_access WHERE actor_id = 'reader'");
+            }
+            return Map.of("qwenVersion", "test", "github", Map.of("protocolVersion", 1, "kind", "preview",
+                    "gitIdentity", "a".repeat(64)));
+        });
+        var result = files.preview("tenant", "reader", selection, null, request, () -> token);
+        assertThat(calls.get()).isEqualTo(3);
+        assertThatThrownBy(() -> files.preview("tenant", "reader", selection, result.scope(), request,
+                () -> calls.get() % 3 == 1 ? token : null)).isInstanceOf(ManagedAgentException.class);
+        for (int mode : List.of(1, 2)) {
+            change.set(mode);
+            assertThatThrownBy(() -> files.preview("tenant", "reader", selection, result.scope(), request, () -> token))
+                    .isInstanceOf(ManagedAgentException.class);
+        }
+        assertThat(calls.get()).isEqualTo(12);
+        assertThatThrownBy(() -> files.preview("tenant", "reader", selection, null, request, () -> token))
+                .isInstanceOf(ManagedAgentException.class);
+        assertThat(calls.get()).isEqualTo(12);
     }
 
     @Test

@@ -359,7 +359,7 @@ const RECORDED_DEFAULTS: Record<string, unknown> = {
   'model.maxSessionTurns': -1,
   'model.maxSubagentDepth': 5,
   'model.maxToolCalls': -1,
-  'model.maxToolCallsPerTurn': undefined,
+  'model.maxToolCallsPerTurn': 1000,
   'model.maxWallTimeSeconds': -1,
   'model.name': undefined,
   'model.openAILogRetentionDays': 7,

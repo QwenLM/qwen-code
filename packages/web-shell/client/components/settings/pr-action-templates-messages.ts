@@ -67,7 +67,7 @@ export const prActionTemplatesMessages: Record<
     invalidKeyError: '无法识别的 PR 事件或角色键。',
     allKeysConfigured: '所有支持的键均已配置。',
     modeSwitchWarning:
-      '新增第一个模板会将 PR 看守投递切换为模板映射模式；没有匹配模板的事件将不再投递给已绑定角色。',
+      '新增第一个模板会将 PR 监视投递切换为模板映射模式；没有匹配模板的事件将不再投递给已绑定角色。',
     modeSwitchConfirm: '新增并切换',
   },
   'zh-TW': {
@@ -87,7 +87,7 @@ export const prActionTemplatesMessages: Record<
     invalidKeyError: '無法識別的 PR 事件或角色鍵。',
     allKeysConfigured: '所有支援的鍵皆已設定。',
     modeSwitchWarning:
-      '新增第一個範本會將 PR 看守投遞切換為範本對應模式；沒有符合範本的事件將不再投遞給已綁定角色。',
+      '新增第一個範本會將 PR 監視投遞切換為範本對應模式；沒有符合範本的事件將不再投遞給已綁定角色。',
     modeSwitchConfirm: '新增並切換',
   },
   ru: {

@@ -391,6 +391,18 @@ describe('WebShellTranscript contract', () => {
     expect(latestObservation().props.messages).toEqual([]);
   });
 
+  it('negotiates browser language preferences without an explicit language prop', () => {
+    vi.stubGlobal('navigator', { language: 'fr', languages: ['fr', 'zh-TW'] });
+    window.history.replaceState(null, '', '/');
+    try {
+      mount(<WebShellTranscript blocks={[]} />);
+      expect(latestObservation().language).toBe('zh-TW');
+    } finally {
+      vi.unstubAllGlobals();
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
   it('sets dir="rtl" and lang="ar" when language is ar', () => {
     mount(<WebShellTranscript blocks={[]} language="ar" />);
     const root = document.querySelector<HTMLElement>('[data-web-shell-root]');

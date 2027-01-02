@@ -45,12 +45,19 @@ function makeTool(overrides: Partial<ACPToolCall> = {}): ACPToolCall {
 }
 
 function renderZhToolGroup(tools: ACPToolCall[]): HTMLElement {
+  return renderToolGroup(tools, 'zh-CN');
+}
+
+function renderToolGroup(
+  tools: ACPToolCall[],
+  language: 'en' | 'zh-CN' = 'en',
+): HTMLElement {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => {
     root.render(
-      <I18nProvider language="zh-CN">
+      <I18nProvider language={language}>
         <WebShellCustomizationProvider value={{}}>
           <ToolGroup tools={tools} />
         </WebShellCustomizationProvider>
@@ -60,6 +67,60 @@ function renderZhToolGroup(tools: ACPToolCall[]): HTMLElement {
   mounted.push({ root, container });
   return container;
 }
+
+describe('file location badges', () => {
+  it.each(['list_directory', 'read_file', 'write_file', 'search_files'])(
+    'marks local-files %s without a path or live bridge',
+    (name) => {
+      const container = renderToolGroup([
+        makeTool({ toolName: `mcp__local-files__${name}` }),
+      ]);
+      const button = container.querySelector('button')!;
+      expect(button.textContent).toContain('On device');
+      expect(button.textContent).not.toContain('Workspace');
+    },
+  );
+
+  it('distinguishes grouped calls with the same path by tool name alone', () => {
+    const names = [
+      'mcp__local-files__read_file',
+      'read_file',
+      'WriteFile',
+      'edit',
+      'grep_search',
+      'mcp__other__read_file',
+      'mcp__other__edit',
+      'mcp__other__write_file',
+      'mcp__local-files__read_file_extra',
+      'Shell',
+    ];
+    const container = renderToolGroup(
+      names.map((toolName, i) =>
+        makeTool({ callId: String(i), toolName, args: { path: 'notes.md' } }),
+      ),
+    );
+    act(() => container.querySelector('button')!.click());
+    const lines = container.querySelectorAll(
+      '[class*="chatSummaryGroup"] [class*="lineMain"]',
+    );
+    expect(
+      Array.from(lines, (line) =>
+        line.textContent?.match(/On device|Workspace/g),
+      ),
+    ).toEqual([
+      ['On device'],
+      ['Workspace'],
+      ['Workspace'],
+      ['Workspace'],
+      ['Workspace'],
+      null,
+      null,
+      null,
+      null,
+      null,
+    ]);
+  });
+});
 
 describe('compact MCP tool summary rows', () => {
   const jdUrl =

@@ -712,9 +712,11 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_github_prs',
   'workspace_github_prs_refresh',
   'workspace_github_pr_files',
+  'workspace_github_pr_discussion_summary',
   'workspace_github_pr_resolve',
   'workspace_github_pr_decision',
   'workspace_github_pr_actions',
+  'workspace_github_pr_retarget',
   'workspace_github_pr_discussion',
   'workspace_github_pr_discussion_actions',
   'workspace_github_pr_file_diff',
@@ -746,6 +748,7 @@ const EXPECTED_STAGE1_FEATURES = [
   // on; runtime-active policy is at `/capabilities` body `policy.permission`.
   'permission_mediation',
   'non_blocking_prompt',
+  'caller_prompt_id',
   'session_language',
   'session_message_deletion',
   'session_rewind',
@@ -773,6 +776,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_session_bundle_export_files_v1',
   'workspace_session_import_v1',
   'workspace_session_import_files_v1',
+  'workspace_session_transfer_v1',
   'workspace_archived_session_export',
   'workspace_session_live_state',
   'workspace_session_live_state_batch',
@@ -781,6 +785,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_session_metadata',
   'session_pr_actions',
   'session_pr_merge',
+  'session_pr_retarget',
   'session_pr_unbind',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
@@ -788,6 +793,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_worktree_branch_v1',
   'session_worktree_handoff_v1',
   'session_move_v1',
+  'session_move_worktree_v1',
   // Baseline (always advertised) — presence means the `/voice/stream`
   // endpoint exists; the WS errors if no voice model is configured.
   'voice_transcribe',
@@ -815,6 +821,9 @@ const EXPECTED_REGISTERED_FEATURES = [
   // they appear here in their registry-declaration order, not the
   // stage1 order.
   ...EXPECTED_STAGE1_FEATURES.flatMap((feature) => {
+    if (feature === 'session_sub_session_send_daemon') {
+      return [feature, 'session_sub_session_send_managed'];
+    }
     if (feature === 'workspace_skill_settings_batch_toggle') {
       return [feature, 'user_skill_activation'];
     }
@@ -837,7 +846,12 @@ const EXPECTED_REGISTERED_FEATURES = [
       return [feature, 'workspace_skills_config_runtime'];
     }
     if (feature === 'workspace_skill_manage') {
-      return [feature, 'skill_archive_install', 'skill_zip_file_source'];
+      return [
+        feature,
+        'skill_archive_install',
+        'skill_zip_file_source',
+        'workspace_skill_files',
+      ];
     }
     if (feature === 'session_artifacts') {
       return [
@@ -877,9 +891,11 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_github_prs' &&
       f !== 'workspace_github_prs_refresh' &&
       f !== 'workspace_github_pr_files' &&
+      f !== 'workspace_github_pr_discussion_summary' &&
       f !== 'workspace_github_pr_resolve' &&
       f !== 'workspace_github_pr_decision' &&
       f !== 'workspace_github_pr_actions' &&
+      f !== 'workspace_github_pr_retarget' &&
       f !== 'workspace_github_pr_discussion' &&
       f !== 'workspace_github_pr_discussion_actions' &&
       f !== 'workspace_github_pr_file_diff' &&
@@ -905,10 +921,12 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'auth_device_flow' &&
       f !== 'permission_mediation' &&
       f !== 'non_blocking_prompt' &&
+      f !== 'caller_prompt_id' &&
       f !== 'session_language' &&
       f !== 'session_message_deletion' &&
       f !== 'session_pr_actions' &&
       f !== 'session_pr_merge' &&
+      f !== 'session_pr_retarget' &&
       f !== 'session_pr_unbind' &&
       f !== 'session_rewind' &&
       f !== 'workspace_hooks' &&
@@ -935,6 +953,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_session_bundle_export_files_v1' &&
       f !== 'workspace_session_import_v1' &&
       f !== 'workspace_session_import_files_v1' &&
+      f !== 'workspace_session_transfer_v1' &&
       f !== 'workspace_archived_session_export' &&
       f !== 'workspace_session_live_state' &&
       f !== 'workspace_session_live_state_batch' &&
@@ -947,6 +966,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_worktree_branch_v1' &&
       f !== 'session_worktree_handoff_v1' &&
       f !== 'session_move_v1' &&
+      f !== 'session_move_worktree_v1' &&
       f !== 'voice_transcribe' &&
       f !== 'realtime_voice' &&
       f !== 'realtime_voice_web' &&
@@ -968,9 +988,11 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_github_prs',
   'workspace_github_prs_refresh',
   'workspace_github_pr_files',
+  'workspace_github_pr_discussion_summary',
   'workspace_github_pr_resolve',
   'workspace_github_pr_decision',
   'workspace_github_pr_actions',
+  'workspace_github_pr_retarget',
   'workspace_github_pr_discussion',
   'workspace_github_pr_discussion_actions',
   'workspace_github_pr_file_diff',
@@ -978,6 +1000,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_github_pr_review_guide',
   'workspace_git_log_exclude_refs',
   'workspace_git_worktrees',
+  'workspace_git_worktree_artifact_release',
   'workspace_git_check_ignore',
   'workspace_input_history',
   'workspace_input_history_metadata',
@@ -1001,6 +1024,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'prompt_absolute_deadline',
   'writer_idle_timeout',
   'non_blocking_prompt',
+  'caller_prompt_id',
   'session_language',
   'user_language_sync',
   'session_message_deletion',
@@ -1053,6 +1077,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_session_bundle_export_files_v1',
   'workspace_session_import_v1',
   'workspace_session_import_files_v1',
+  'workspace_session_transfer_v1',
   'workspace_archived_session_export',
   'workspace_session_live_state',
   'workspace_session_live_state_batch',
@@ -1062,6 +1087,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'session_pr_refresh',
   'session_pr_actions',
   'session_pr_merge',
+  'session_pr_retarget',
   'session_pr_unbind',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
@@ -1069,6 +1095,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'session_worktree_branch_v1',
   'session_worktree_handoff_v1',
   'session_move_v1',
+  'session_move_worktree_v1',
   'workspace_qualified_acp',
   'client_mcp_over_ws',
   'cdp_tunnel_over_ws',
@@ -1257,6 +1284,7 @@ interface FakeBridgeOpts {
       | 'rerun'
       | 'delete-history'
       | 'run-saved'
+      | 'run-saved-with-budget'
       | 'run-script',
     context?: BridgeClientRequestContext,
     input?: ServeWorkflowActionInput,
@@ -1606,6 +1634,7 @@ interface FakeBridge extends AcpSessionBridge {
       | 'rerun'
       | 'delete-history'
       | 'run-saved'
+      | 'run-saved-with-budget'
       | 'run-script';
     context?: BridgeClientRequestContext;
     input?: ServeWorkflowActionInput;
@@ -3315,6 +3344,8 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
     setSessionWorktree(sessionId, worktree) {
       setSessionWorktreeCalls.push({ sessionId, worktree });
     },
+    setSessionResetPending: () => true,
+    clearSessionResetPending: () => {},
     fireDeferredRestoreAskUserQuestionPrompt(sessionId, clientId) {
       fireDeferredRestoreAskUserQuestionPromptCalls.push({
         sessionId,

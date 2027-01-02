@@ -183,6 +183,22 @@ function createMockClient(
 ) {
   const inboxLearning: DaemonInboxLearningClient = {
     listInboxEpisodes: vi.fn().mockResolvedValue({ items: [sampleEpisode] }),
+    listInboxObservations: vi.fn().mockResolvedValue({
+      items: [],
+      summary: {
+        totalCount: 0,
+        withUsageCount: 0,
+        byAction: {},
+        byPrSignal: {},
+        byModel: [],
+        tokens: {
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+        },
+      },
+    }),
     backfillInboxEpisodes: vi.fn().mockResolvedValue({
       scannedSessions: 12,
       addedEpisodes: 4,
@@ -194,6 +210,9 @@ function createMockClient(
       .mockResolvedValue({ items: [sampleExperience] }),
     upsertInboxExperience: vi.fn().mockResolvedValue(sampleExperience),
     deleteInboxExperience: vi.fn().mockResolvedValue({ deleted: true }),
+    listInboxSkills: vi.fn().mockRejectedValue({ status: 404 }),
+    installInboxSkill: vi.fn(),
+    uninstallInboxSkill: vi.fn(),
     listInboxProposals: vi
       .fn()
       .mockImplementation(async (query?: { status?: string }) => ({
@@ -213,6 +232,12 @@ function createMockClient(
       settingsView: { ...baseView, revision: 5 },
     }),
     replayInboxPolicy: vi.fn().mockResolvedValue(sampleReplay),
+    listInboxKnowledge: vi
+      .fn()
+      .mockResolvedValue({ revision: 'empty', items: [] }),
+    previewInboxKnowledge: vi.fn(),
+    saveInboxKnowledge: vi.fn(),
+    revokeInboxKnowledge: vi.fn(),
     askInboxAgentManager: vi.fn().mockResolvedValue({
       kind: 'answer',
       answer: 'Rule p1 fired on case-1.',
@@ -346,6 +371,71 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         expect.any(AbortSignal),
       );
     });
+  });
+  it('previews only active local experience as a skill without installing it', async () => {
+    const { client, inboxLearning } = createMockClient({
+      listInboxExperience: vi.fn().mockResolvedValue({
+        items: [
+          sampleExperience,
+          { ...sampleExperience, id: 'disabled', status: 'disabled' },
+          { ...sampleExperience, id: 'stale', status: 'stale' },
+        ],
+      }),
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    fireEvent.click(await screen.findByText('Preview SKILL.md draft'));
+    const link = screen.getByRole('link', {
+      name: 'Download draft (not installed)',
+    });
+    expect(link.getAttribute('download')).toBe('SKILL.md');
+    const draft = decodeURIComponent(link.getAttribute('href')!.split(',')[1]!);
+    expect(draft).toMatch(
+      /^---\nname: inbox-pr-attention\ndescription: .*failingCi.*\n---\n/,
+    );
+    expect(draft).toContain(sampleExperience.guidance);
+    expect(link.closest('details')?.querySelector('pre')?.textContent).toBe(
+      draft,
+    );
+    expect(draft).toContain('"alpha"');
+    expect(draft).not.toContain('ep-1');
+    expect(inboxLearning.upsertInboxExperience).not.toHaveBeenCalled();
+  });
+  it.each([
+    { title: 'Inspect ep-1' },
+    { guidance: 'Refer to ep-1 before dispatch.' },
+    { guidance: 'Check Authorization: Bearer TEST_ONLY_000000' },
+    { title: 'API_KEY=example-test-value' },
+  ])('withholds both draft surfaces for sensitive text %o', async (fields) => {
+    const { client } = createMockClient({
+      listInboxExperience: vi.fn().mockResolvedValue({
+        items: [{ ...sampleExperience, ...fields }],
+      }),
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-experience-card-exp-1');
+    expect(await within(card).findByText(/Draft unavailable/)).toBeTruthy();
+    expect(card.querySelector('pre')).toBeNull();
+    expect(card.querySelector('a[download]')).toBeNull();
   });
   it('supports Experience CRUD, Backfill history bounds, and two-step Clear samples', async () => {
     const { client, inboxLearning } = createMockClient();
@@ -1455,6 +1545,357 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         expect.any(AbortSignal),
       );
     });
+  });
+  it('replays against saved settings and blocks confirmation during a temporary stop', async () => {
+    const { client, inboxLearning } = createMockClient();
+    vi.mocked(client.getInboxAgentSettings).mockResolvedValue({
+      ...baseView,
+      revision: 4,
+      settings: {
+        ...baseView.settings,
+        mode: 'off',
+        modelServiceId: undefined,
+      },
+      unavailableModels: { mode: 'assist', modelServiceId: 'model1' },
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    expect(
+      (await screen.findByTestId('inbox-learning-write-blocked')).textContent,
+    ).toContain('Restore unavailable models in Settings');
+    const card = await screen.findByTestId('inbox-proposal-card-prop-1');
+    const accept = within(card).getByRole('button', {
+      name: 'Accept',
+    }) as HTMLButtonElement;
+    expect(accept.disabled).toBe(true);
+    expect(accept.getAttribute('aria-describedby')).toBe(
+      'inbox-policy-write-blocked',
+    );
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Edit & accept' }),
+    );
+    const editor = await screen.findByTestId('inbox-proposal-editor-prop-1');
+    const confirm = within(editor).getByRole('button', {
+      name: 'Confirm edited policy',
+    }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    expect(confirm.getAttribute('aria-describedby')).toBe(
+      'inbox-policy-write-blocked',
+    );
+    fireEvent.click(within(editor).getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Run S11 replay' }),
+    );
+    await waitFor(() => {
+      expect(inboxLearning.replayInboxPolicy).toHaveBeenCalledTimes(1);
+    });
+    expect(inboxLearning.replayInboxPolicy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        settings: expect.objectContaining({
+          mode: 'assist',
+          modelServiceId: 'model1',
+        }),
+        workspaceIds: ['alpha'],
+      }),
+      expect.any(AbortSignal),
+    );
+    expect(inboxLearning.decideInboxProposal).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Proposal status'), {
+      target: { value: 'accepted' },
+    });
+    const acceptedCard = await screen.findByTestId(
+      'inbox-proposal-card-prop-2',
+    );
+    expect(
+      (
+        within(acceptedCard).getByRole('button', {
+          name: 'Rollback',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+  });
+  it('keeps experience candidate acceptance available during a temporary stop', async () => {
+    const candidate: DaemonInboxPolicyProposal = {
+      ...pendingProposal,
+      id: 'prop-exp',
+      kind: 'experience_candidate',
+      targetPolicyId: undefined,
+      draftPolicy: undefined,
+      previousPolicy: null,
+      draftExperience: {
+        workspaceId: 'alpha',
+        eventKinds: ['pr_attention'],
+        prSignals: ['failingCi'],
+        title: 'Verify base branch',
+        guidance: 'Check the PR base branch first.',
+        evidenceEpisodeIds: ['ep-1'],
+        status: 'active',
+      },
+    };
+    const { client, inboxLearning } = createMockClient({
+      listInboxProposals: vi.fn().mockResolvedValue({ items: [candidate] }),
+      decideInboxProposal: vi.fn().mockResolvedValue({
+        proposal: { ...candidate, status: 'accepted' },
+      }),
+    });
+    vi.mocked(client.getInboxAgentSettings).mockResolvedValue({
+      ...baseView,
+      revision: 4,
+      settings: {
+        ...baseView.settings,
+        mode: 'off',
+        modelServiceId: undefined,
+      },
+      unavailableModels: { mode: 'assist', modelServiceId: 'model1' },
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-proposal-card-prop-exp');
+    const accept = within(card).getByRole('button', {
+      name: 'Accept',
+    }) as HTMLButtonElement;
+    expect(accept.disabled).toBe(false);
+    fireEvent.click(accept);
+    await waitFor(() => {
+      expect(inboxLearning.decideInboxProposal).toHaveBeenCalledWith(
+        'prop-exp',
+        expect.objectContaining({
+          choice: 'accept',
+          expectedReplayId: sampleReplay.id,
+        }),
+        expect.any(AbortSignal),
+      );
+    });
+  });
+  it('blocks policy writes when a saved pool member is unavailable outside off mode', async () => {
+    const { client } = createMockClient();
+    vi.mocked(client.getInboxAgentSettings).mockResolvedValue({
+      ...baseView,
+      settings: {
+        ...baseView.settings,
+        modelPools: [
+          {
+            id: 'pool-a',
+            name: 'Pool A',
+            purpose: 'maintenance',
+            costTier: 'flash',
+            members: [
+              {
+                modelServiceId: 'model1',
+                reasoningEffort: 'high',
+                enabled: true,
+              },
+              {
+                modelServiceId: 'removed',
+                reasoningEffort: 'low',
+                enabled: false,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    expect(
+      (await screen.findByTestId('inbox-learning-pool-blocked')).textContent,
+    ).toContain('Repair unavailable pool members in Settings');
+    const card = await screen.findByTestId('inbox-proposal-card-prop-1');
+    expect(
+      (
+        within(card).getByRole('button', {
+          name: 'Accept',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    fireEvent.change(screen.getByLabelText('Proposal status'), {
+      target: { value: 'accepted' },
+    });
+    const acceptedCard = await screen.findByTestId(
+      'inbox-proposal-card-prop-2',
+    );
+    expect(
+      (
+        within(acceptedCard).getByRole('button', {
+          name: 'Rollback',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+  });
+  it('allows paused policy confirmation for an in-budget policy and replays the saved execution model', async () => {
+    const pausedProposal = {
+      ...pendingProposal,
+      draftPolicy: { ...pendingProposal.draftPolicy!, mode: 'off' as const },
+    };
+    const { client, inboxLearning } = createMockClient({
+      listInboxProposals: vi
+        .fn()
+        .mockResolvedValue({ items: [pausedProposal] }),
+    });
+    vi.mocked(inboxLearning.replayInboxPolicy).mockResolvedValue({
+      ...sampleReplay,
+      falsePositiveCount: 0,
+    });
+    vi.mocked(client.getInboxAgentSettings).mockResolvedValue({
+      ...baseView,
+      revision: 4,
+      settings: {
+        ...baseView.settings,
+        mode: 'off',
+        modelServiceId: undefined,
+      },
+      unavailableModels: {
+        mode: 'off',
+        executionModelServiceId: 'removed',
+      },
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-proposal-card-prop-1');
+    const accept = within(card).getByRole('button', {
+      name: 'Accept',
+    }) as HTMLButtonElement;
+    expect(accept.disabled).toBe(false);
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Edit & accept' }),
+    );
+    const editor = await screen.findByTestId('inbox-proposal-editor-prop-1');
+    fireEvent.click(
+      within(editor).getByRole('button', {
+        name: 'Confirm edited policy',
+      }),
+    );
+    await waitFor(() => {
+      expect(inboxLearning.replayInboxPolicy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          settings: expect.objectContaining({
+            mode: 'off',
+            executionModelServiceId: 'removed',
+          }),
+          workspaceIds: ['alpha'],
+        }),
+        expect.any(AbortSignal),
+      );
+    });
+    await waitFor(() => {
+      expect(inboxLearning.decideInboxProposal).toHaveBeenCalledWith(
+        'prop-1',
+        expect.objectContaining({
+          settingsRevision: 4,
+          choice: 'accept',
+          expectedReplayId: sampleReplay.id,
+          editedPolicy: expect.objectContaining({ id: 'p1', mode: 'off' }),
+        }),
+        expect.any(AbortSignal),
+      );
+    });
+  });
+  it('blocks policy confirmation and rollback above the saved global mode', async () => {
+    const { client } = createMockClient({
+      listInboxProposals: vi
+        .fn()
+        .mockImplementation(async (query?: { status?: string }) => ({
+          items:
+            query?.status === 'accepted'
+              ? [acceptedProposal]
+              : [pendingProposal],
+        })),
+    });
+    vi.mocked(client.getInboxAgentSettings).mockResolvedValue({
+      ...baseView,
+      revision: 4,
+      settings: {
+        ...baseView.settings,
+        mode: 'off',
+        modelServiceId: undefined,
+      },
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-proposal-card-prop-1');
+    const accept = within(card).getByRole('button', {
+      name: 'Accept',
+    }) as HTMLButtonElement;
+    expect(accept.disabled).toBe(true);
+    expect(accept.getAttribute('aria-describedby')).toBe(
+      'inbox-policy-mode-blocked-prop-1',
+    );
+    expect(
+      screen.getByTestId('inbox-policy-mode-blocked-prop-1').textContent,
+    ).toContain('exceeds the saved global mode');
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Edit & accept' }),
+    );
+    const editor = await screen.findByTestId('inbox-proposal-editor-prop-1');
+    const confirm = within(editor).getByRole('button', {
+      name: 'Confirm edited policy',
+    }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    expect(confirm.getAttribute('aria-describedby')).toBe(
+      'inbox-policy-mode-blocked-prop-1',
+    );
+    fireEvent.click(within(editor).getByRole('button', { name: 'Cancel' }));
+    fireEvent.change(screen.getByLabelText('Proposal status'), {
+      target: { value: 'accepted' },
+    });
+    const acceptedCard = await screen.findByTestId(
+      'inbox-proposal-card-prop-2',
+    );
+    const rollback = within(acceptedCard).getByRole('button', {
+      name: 'Rollback',
+    }) as HTMLButtonElement;
+    expect(rollback.disabled).toBe(true);
+    expect(rollback.getAttribute('aria-describedby')).toBe(
+      'inbox-policy-mode-blocked-prop-2',
+    );
+    expect(
+      screen.getByTestId('inbox-policy-mode-blocked-prop-2').textContent,
+    ).toContain('exceeds the saved global mode');
   });
   it('preserves an edited draft after replay conflict while the proposal stays pending', async () => {
     const { client, inboxLearning } = createMockClient();

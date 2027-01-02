@@ -620,91 +620,106 @@ describe.skipIf(process.platform === 'win32')(
       },
     );
 
-    it('records a captured v3 Shell group and retires only after its committed ACK', async () => {
-      const tools = createManagedToolSet(workspace, 'session-b');
-      const identity = { ...csiAckFixture.response.captureIdentity };
-      const manifest = { ...csiAckFixture.request.acknowledgement.manifest };
-      const sink = {
-        identity,
-        write: async () => {},
-        finish: async () => {},
-        setStarted: () => {},
-        setProcessResult: () => {},
-        finalize: async (
-          executionStatus: ToolResultEnvelope['executionStatus'],
-          responseParts: readonly unknown[],
-        ): Promise<ToolResultEnvelope> => ({
-          executionStatus,
-          responseParts,
-          capture: {
-            captureStatus: 'complete',
-            captureReason: null,
-            manifest,
-            deliveryStatus: 'pending',
-            previewTruncated: false,
-          },
-        }),
-      } as unknown as ManagedShellCaptureSink;
-      const exec = new ManagedToolExecutor(
-        async () => tools,
-        { prepare: async () => ({ identity, sink }) },
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        { ledger },
-      );
-      const input = {
-        command: 'sleep 0.2',
-        description: 'captured foreground command',
-      };
-      const ref = reference('ssh-v3', input);
-      const capture = {
-        ...csiAckFixture.capture,
-        sessionId: ref.sessionId,
-        turnId: ref.promptId,
-      };
-      const running = exec.executeV3({
-        reference: ref,
-        toolName: 'run_shell_command',
-        input,
-        capture,
-      });
-      const pgid = await recordedGroup();
-      strayGroups.add(pgid);
-      expect(
-        ledgerTestInternals
-          .readLedgerDocument(ledgerFile)
-          ?.groups.some((group) => group.pgid === pgid),
-      ).toBe(true);
-      expect(await running).toMatchObject({
-        state: 'settled',
-        result: {
-          executionStatus: 'success',
-          responseParts: [
-            {
-              text: expect.stringMatching(/^Command: sleep 0\.2\nDirectory: /),
+    it.each(['complete', 'partial'] as const)(
+      'records a captured v3 Shell group (%s) and retires only after a committed ACK',
+      async (captureStatus) => {
+        const tools = createManagedToolSet(workspace, 'session-b');
+        const identity = { ...csiAckFixture.response.captureIdentity };
+        const manifest = { ...csiAckFixture.request.acknowledgement.manifest };
+        const sink = {
+          identity,
+          write: async () => {},
+          finish: async () => {},
+          setStarted: () => {},
+          setProcessResult: () => {},
+          finalize: async (
+            executionStatus: ToolResultEnvelope['executionStatus'],
+            responseParts: readonly unknown[],
+          ): Promise<ToolResultEnvelope> => ({
+            executionStatus,
+            responseParts,
+            capture: {
+              captureStatus,
+              captureReason:
+                captureStatus === 'partial' ? 'storage_failed' : null,
+              manifest,
+              deliveryStatus: 'pending',
+              previewTruncated: false,
             },
-          ],
-        },
-      });
-      const retirementId = '550e8400-e29b-41d4-a716-446655440000';
-      await expect(exec.retireSsh(retirementId)).rejects.toBeInstanceOf(
-        ManagedToolUnavailableError,
-      );
-      exec.acknowledgeV3(ref, {
-        executionCallId: capture.executionCallId,
-        manifest,
-        deliveryStatus: 'committed',
-        historyRevision: 1,
-      });
-      await expect(exec.retireSsh(retirementId)).resolves.toBeUndefined();
-      expect(existsSync(ledgerFile)).toBe(false);
-      expect(processGroupLiveness(pgid)).toBe('gone');
-      strayGroups.delete(pgid);
-    });
+          }),
+        } as unknown as ManagedShellCaptureSink;
+        const exec = new ManagedToolExecutor(
+          async () => tools,
+          { prepare: async () => ({ identity, sink }) },
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { ledger },
+        );
+        const input = {
+          command: 'sleep 0.2',
+          description: 'captured foreground command',
+        };
+        const ref = reference(`ssh-v3-${captureStatus}`, input);
+        const capture = {
+          ...csiAckFixture.capture,
+          sessionId: ref.sessionId,
+          turnId: ref.promptId,
+        };
+        const running = exec.executeV3({
+          reference: ref,
+          toolName: 'run_shell_command',
+          input,
+          capture,
+        });
+        const pgid = await recordedGroup();
+        strayGroups.add(pgid);
+        expect(
+          ledgerTestInternals
+            .readLedgerDocument(ledgerFile)
+            ?.groups.some((group) => group.pgid === pgid),
+        ).toBe(true);
+        expect(await running).toMatchObject({
+          state: 'settled',
+          result: {
+            executionStatus: 'success',
+            responseParts: [
+              {
+                text: expect.stringMatching(
+                  /^Command: sleep 0\.2\nDirectory: /,
+                ),
+              },
+            ],
+          },
+        });
+        const retirementId = '550e8400-e29b-41d4-a716-446655440000';
+        await expect(exec.retireSsh(retirementId)).rejects.toBeInstanceOf(
+          ManagedToolUnavailableError,
+        );
+        exec.acknowledgeV3(ref, {
+          executionCallId: capture.executionCallId,
+          manifest,
+          deliveryStatus:
+            captureStatus === 'complete' ? 'committed' : 'blocked',
+          historyRevision: captureStatus === 'complete' ? 1 : null,
+        });
+        if (captureStatus === 'complete') {
+          await expect(exec.retireSsh(retirementId)).resolves.toBeUndefined();
+          expect(existsSync(ledgerFile)).toBe(false);
+        } else {
+          await expect(exec.retireSsh(retirementId)).rejects.toBeInstanceOf(
+            ManagedToolUnavailableError,
+          );
+          expect(existsSync(ledgerFile)).toBe(true);
+          await exec.close();
+        }
+        expect(processGroupLiveness(pgid)).toBe('gone');
+        strayGroups.delete(pgid);
+      },
+    );
 
     it('retires a drain-proof lane on its settled capture without a committed ACK', async () => {
       // The external worker holds no control-plane credential: the Broker is
@@ -2009,6 +2024,36 @@ describe('Managed Tool worker admission seal', () => {
       }
     },
   );
+});
+
+describe('Managed Tool executor MCP input validation', () => {
+  it('rejects deeply nested MCP input without overflowing the stack', async () => {
+    const mcp = new ManagedMcpRuntime(
+      {
+        tenantId: 'tenant-a',
+        workspaceId: 'workspace-a',
+        workspaceGeneration: '1',
+      },
+      async () => '/fixture',
+      { version: 1, servers: [] },
+    );
+    const executor = new ManagedToolExecutor(
+      async () => ({
+        sessionId: reference.sessionId,
+        directory: '/fixture',
+        admitsDirectory: () => true,
+        tools: new Map(),
+      }),
+      undefined,
+      mcp,
+    );
+    const nested = `${'['.repeat(10_000)}0${']'.repeat(10_000)}`;
+    const input = JSON.parse(`{"extra":${nested}}`) as Record<string, unknown>;
+    await expect(
+      executor.execute(reference, 'managed_mcp_call', input),
+    ).rejects.toBeInstanceOf(ManagedToolInvalidError);
+    await executor.close();
+  });
 });
 
 describe('Managed Tool executor shutdown', () => {

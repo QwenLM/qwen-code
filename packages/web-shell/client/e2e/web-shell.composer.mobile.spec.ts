@@ -224,7 +224,7 @@ test('simple mobile composer grows and submits Chinese multiline input @smoke', 
   const send = composer.locator('[data-web-shell-composer-submit]');
   await expect(textarea).toBeVisible();
   await expect(composer.locator('.cm-editor')).toHaveCount(0);
-  await expect(send).toBeVisible();
+  await expect(send).toBeHidden();
   await expect(send).toBeDisabled();
   await expect(
     composer.getByRole('button', {
@@ -236,11 +236,12 @@ test('simple mobile composer grows and submits Chinese multiline input @smoke', 
   expect(restingHeight).toBeLessThanOrEqual(72);
   await textarea.tap();
   await expect(textarea).toBeFocused();
+  await textarea.fill('第一行');
+  await expect(send).toBeVisible();
   const editorBox = (await textarea.boundingBox())!;
   const sendBox = (await send.boundingBox())!;
   expect(editorBox.y + editorBox.height).toBeLessThanOrEqual(sendBox.y);
   expect(editorBox.x + editorBox.width).toBeGreaterThan(sendBox.x);
-  await textarea.fill('第一行');
   await textarea.press('Enter');
   await page.keyboard.insertText('第二行');
   await expect(textarea).toHaveValue('第一行\n第二行');
@@ -295,18 +296,14 @@ test('simple mobile add drawer keeps advanced controls in advanced mode @smoke',
   ).toEqual([
     'Photos',
     'Take photo',
-    'Attach files',
-    'Upload to workspace',
-    'Reference file',
+    'Add file',
     'Extensions',
     'MCP',
     'Skills',
   ]);
   await expect(
-    drawer
-      .getByTestId('composer-add-menu-reference-file')
-      .getByText('Reference file', { exact: true }),
-  ).toBeVisible();
+    drawer.getByTestId('composer-add-menu-reference-file'),
+  ).toHaveCount(0);
   await drawer.getByRole('button', { name: /^close$/i }).tap();
   await composer.locator('[data-web-shell-composer-expand]').tap();
   await expect(composer).toHaveAttribute(
@@ -533,7 +530,7 @@ test('model sheet rows and search field stay touch-sized, including on a tablet'
   expect(daemon.configOptionRequests()[0]!.body).toEqual({
     configId: 'reasoning_effort',
     value: 'none',
-    persistIfUnset: true,
+    persistModelPreference: true,
   });
   await expect(sheet).toBeVisible();
   await expect(status).toHaveText('Thinking Off');
@@ -580,7 +577,7 @@ test('model sheet rows and search field stay touch-sized, including on a tablet'
   expect(daemon.configOptionRequests()[1]?.body).toEqual({
     configId: 'reasoning_effort',
     value: 'low',
-    persistIfUnset: true,
+    persistModelPreference: true,
   });
   await done.tap();
   await expect(sheet).toBeHidden();
@@ -646,8 +643,10 @@ test('simple mobile composer switches directly to advanced mode without losing i
     'default',
   );
   await expect(microphone).toBeVisible();
+  await expect(send).toBeHidden();
+  await textarea.fill('Draft');
   await expect(send).toBeVisible();
-  await expect(send).toBeDisabled();
+  await expect(send).toBeEnabled();
   const advancedModeBox = (await modeButton.boundingBox())!;
   const advancedMicBox = (await microphone.boundingBox())!;
   const advancedSendBox = (await send.boundingBox())!;
@@ -1216,7 +1215,7 @@ test('keeps voice controls reachable on an extra-narrow touch viewport', async (
   await expect(model).toBeVisible();
   await expect(add).toBeVisible();
   await expect(voice).toBeVisible();
-  await expect(send).toBeVisible();
+  await expect(send).toBeHidden();
 
   await voice.tap();
 
@@ -1894,7 +1893,7 @@ test('mobile drawer inserts commands without replacing or submitting the draft',
   await expect(textarea).toHaveValue('/goal keep my instructions');
 });
 
-test('mobile stop remains reachable with a queued draft', async ({
+test('mobile stop remains reachable with a queued draft @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -1907,6 +1906,31 @@ test('mobile stop remains reachable with a queued draft', async ({
   await textarea.fill('keep this follow-up');
   const stop = page.locator('[data-web-shell-composer-stop]');
   await expect(stop).toBeVisible();
+  const square = stop.locator('span');
+  const ring = square.locator('[data-running-ring]');
+  const ringAnimation = () =>
+    ring.evaluate((el) => getComputedStyle(el).animationName);
+  await expect(square).toHaveCSS('animation-name', 'none');
+  await expect(ring).toBeVisible();
+  expect(await ringAnimation()).not.toBe('none');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect.poll(ringAnimation).toBe('none');
+  const squareColor = await square.evaluate(
+    (icon) => getComputedStyle(icon).backgroundColor,
+  );
+  const shapes = ring.locator(
+    'circle, ellipse, line, path, polygon, polyline, rect',
+  );
+  const opacities = await shapes.evaluateAll((nodes) =>
+    nodes.map((el) => Number(getComputedStyle(el).strokeOpacity)),
+  );
+  expect(opacities.length).toBeGreaterThan(0);
+  expect(opacities.every((opacity) => opacity > 0)).toBe(true);
+  const strokes = await shapes.evaluateAll((nodes) =>
+    nodes.map((el) => getComputedStyle(el).stroke),
+  );
+  expect(strokes.length).toBeGreaterThan(0);
+  expect(strokes.every((stroke) => stroke === squareColor)).toBe(true);
   await expect(page.locator('[data-web-shell-composer-submit]')).toBeEnabled();
   await stop.tap();
   await expect
@@ -1997,6 +2021,7 @@ test('mobile context icon is centered in a compact toolbar target', async ({
   });
   const context = page.locator('[data-web-shell-context-usage]');
   await expect(context).toBeVisible();
+  await page.locator(COMPOSER_TEXTAREA).fill('Draft');
   const button = (await context.boundingBox())!;
   const icon = (await context.locator('svg').boundingBox())!;
   expect(button.width).toBe(44);
@@ -3538,6 +3563,7 @@ test('shows the approval icon and model label on a dedicated row in narrow new-s
   await page.keyboard.press('Escape');
   await expect(modeSheet).toHaveCount(0);
 
+  await page.locator(COMPOSER_TEXTAREA).fill('草稿');
   const measureGeometry = async () => {
     const [rowBox, modeBox, modelBox, addBox, sendBox] = await Promise.all([
       controlsRow.boundingBox(),

@@ -129,7 +129,7 @@ public final class ManagedExtensionProjection {
             "degraded", "recovery_blocked");
     public static final List<String> TASK_KINDS = List.of("child_agent",
             "workflow", "background_shell", "monitor", "automation_run",
-            "channel_delivery");
+            "channel_delivery", ManagedDelegationRecords.KIND);
     public static final List<String> RUNTIME_STATES = List.of("unbound",
             "provisioning", "ready", "draining", "lost");
     /**
@@ -144,11 +144,17 @@ public final class ManagedExtensionProjection {
      * (#13746 F3) cancels only while no adapter has claimed it: its
      * cancelRequested flag is its stop request. An automation run stops
      * its own wake Turn and proves cancellation through its cancelled
-     * terminal record.
+     * terminal record. A delegation (#22906) rides the child_run stop
+     * request too.
      */
     public static final Set<String> CANCELLABLE_TASK_KINDS = Set.of(
             "child_agent", "workflow", "background_shell", "monitor",
-            "channel_delivery", "automation_run");
+            "channel_delivery", "automation_run",
+            ManagedDelegationRecords.KIND);
+    /** The task kinds whose record names another Session: the child that runs
+     * the task, or the target of a delegation. */
+    public static final Set<String> LINKED_TASK_KINDS = Set.of("child_agent",
+            "workflow", ManagedDelegationRecords.KIND);
     /** Task states a cancel may still act on: the run has not ended and
      * is not waiting on recovery reconciliation. */
     private static final Set<String> CANCELLABLE_TASK_STATES = Set.of(

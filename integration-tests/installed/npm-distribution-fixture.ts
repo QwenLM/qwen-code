@@ -11,6 +11,33 @@ import * as fs from 'node:fs';
 import path from 'node:path';
 import type { InteractiveSession } from '../interactive/interactive-session.js';
 
+export const hosts: Record<string, { bun: string; native: string }> = {
+  'darwin-arm64': {
+    bun: '@oven/bun-darwin-aarch64',
+    native: '@opentui/core-darwin-arm64/libopentui.dylib',
+  },
+  'darwin-x64': {
+    bun: '@oven/bun-darwin-x64',
+    native: '@opentui/core-darwin-x64/libopentui.dylib',
+  },
+  'linux-arm64': {
+    bun: '@oven/bun-linux-aarch64',
+    native: '@opentui/core-linux-arm64/libopentui.so',
+  },
+  'linux-x64': {
+    bun: '@oven/bun-linux-x64',
+    native: '@opentui/core-linux-x64/libopentui.so',
+  },
+};
+
+export type Tarball = { path: string; sha256: string; bytes: number };
+export type Artifact = {
+  source: { head: string; diff: string };
+  tarball: Tarball;
+  natives: Record<string, Tarball>;
+  files: { path: string; sha256: string };
+};
+
 export const sha = (file: string) =>
   createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 export const save = (file: string, value: unknown) =>

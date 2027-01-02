@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.host.HostCommandRunner;
+import com.alibaba.qwen.code.runtimebroker.host.WorkspaceFileProcess;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeNode;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.sdk.trace.data.SpanData;
@@ -43,6 +44,76 @@ class SshConnectionManagerTest {
     Path controlDirectory;
     private static final SshRuntimeNode NODE = new SshRuntimeNode("linux", "Linux", "worker-linux", "/opt/node",
             "/opt/qwen's cli/cli.js", "/var/tmp/qwen", List.of("/workspace"), 34561);
+
+    @Test
+    void gitProbeTransportFailureIsRetryableAndStopsBeforeDispatch() {
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"), (command, input, timeout) -> {
+            if (input.length == 0) {
+                return success();
+            }
+            assertTrue(command.getLast().endsWith(" --help"));
+            return new HostCommandRunner.Result(255, new byte[0]);
+        })) {
+            var failure = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, Map.of("git", Map.of("protocolVersion", 1, "operation", "status"))));
+            assertEquals(502, failure.getStatusCode());
+            assertEquals("workspace_git_unavailable", failure.getCode());
+            assertTrue(failure.isRetryable());
+        }
+    }
+
+    @Test
+    void gitRequiresItsOwnHandshakeAndBoundsTheRemoteExchange() {
+        var enabled = new AtomicBoolean();
+        var calls = new AtomicInteger();
+        var runner = new SshConnectionManager.CommandRunner() {
+            public HostCommandRunner.Result run(List<String> command, byte[] input, Duration timeout) {
+                if (input.length == 0) {
+                    return success();
+                }
+                assertTrue(command.getLast().endsWith(" --help"));
+                return new HostCommandRunner.Result(0, JsonCodec.encode(Map.of("protocolVersion", 1,
+                        "capabilities", Map.of(enabled.get() ? "workspaceGit" : "workspaceGitHub", 1))));
+            }
+
+            public HostCommandRunner.Result run(List<String> command, byte[] input, Duration timeout, int limit) {
+                assertEquals(Duration.ofSeconds(30), timeout);
+                assertEquals(2097152, limit);
+                assertTrue(command.getLast().endsWith(" managed-runtime-bootstrap"));
+                assertFalse(JsonCodec.parseObject(input, "git").containsKey("auth"));
+                if (calls.incrementAndGet() == 1) {
+                    return new HostCommandRunner.Result(0, new byte[limit + 1]);
+                }
+                return new HostCommandRunner.Result(0, JsonCodec.encode(Map.of("protocolVersion", 1,
+                        "ok", true, "result", Map.of("qwenVersion", "test", "git", Map.of("protocolVersion", 1)))));
+            }
+        };
+        try (var manager = new SshConnectionManager(URI.create("http://127.0.0.1:8080"), controlDirectory, runner)) {
+            Map<String, Object> request = Map.of("git", Map.of("protocolVersion", 1, "operation", "status"));
+            assertThrows(IllegalArgumentException.class, () -> manager.bootstrap(NODE,
+                    Map.of("git", Map.of("protocolVersion", 1, "operation", "diffFile", "path", "a".repeat(65536)))));
+            var unsupported = assertThrows(RuntimeBrokerException.class, () -> manager.bootstrap(NODE, request));
+            assertEquals("workspace_files_unsupported", unsupported.getCode());
+            assertEquals(409, unsupported.getStatusCode());
+            assertFalse(unsupported.isRetryable());
+            assertEquals(0, calls.get());
+            Map<String, Object> discovery = Map.of("git", Map.of("protocolVersion", 1, "operation", "capabilities"));
+            var discoveryRefused = assertThrows(RuntimeBrokerException.class, () -> manager.bootstrap(NODE, discovery));
+            assertEquals("workspace_files_unsupported", discoveryRefused.getCode());
+            assertEquals(409, discoveryRefused.getStatusCode());
+            assertFalse(discoveryRefused.isRetryable());
+            enabled.set(true);
+            assertEquals(Map.of("workspaceGit", 1), manager.bootstrap(NODE, discovery));
+            assertEquals(0, calls.get());
+            assertEquals("workspace_git_unavailable", assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, request)).getCode());
+            assertEquals("test", manager.bootstrap(NODE, request).get("qwenVersion"));
+            var withExtra = manager.bootstrap(NODE, Map.of("git", Map.of(
+                    "protocolVersion", 1, "operation", "capabilities", "extra", true)));
+            assertEquals("test", withExtra.get("qwenVersion"));
+            assertEquals(3, calls.get());
+        }
+    }
 
     @Test
     void adoptsPersistedForwardsAndRetiresTheOriginalPortWithoutResolvingItAgain() {
@@ -742,6 +813,58 @@ class SshConnectionManagerTest {
                     () -> manager.bootstrap(NODE, Map.of("operation", "worktree-cleanup")));
             assertEquals(409, error.getStatusCode());
             assertEquals("worktree_index_flags", error.getCode());
+        }
+    }
+
+    @Test
+    void githubBootstrapRequiresCapabilityAndAllowsResponsesAbove64KiB() {
+        AtomicBoolean supported = new AtomicBoolean();
+        AtomicInteger dispatches = new AtomicInteger();
+        List<Integer> githubResponseLimits = new ArrayList<>();
+        String largeTitle = "t".repeat(70_000);
+        SshConnectionManager.CommandRunner runner = new SshConnectionManager.CommandRunner() {
+            @Override
+            public HostCommandRunner.Result run(List<String> command, byte[] input, Duration timeout) {
+                if (command.contains("-N") || command.contains("check") || command.contains("exit")) {
+                    return success();
+                }
+                if (command.getLast().endsWith(" --help")) {
+                    return new HostCommandRunner.Result(0, JsonCodec.encode(Map.of("protocolVersion", 1, "capabilities",
+                            Map.of("workspaceFiles", 1, "workspaceGitHub", supported.get() ? 1 : 0))));
+                }
+                dispatches.incrementAndGet();
+                assertEquals(Duration.ofSeconds(30), timeout);
+                return new HostCommandRunner.Result(0, JsonCodec.encode(Map.of(
+                        "protocolVersion", 1,
+                        "ok", true,
+                        "result", Map.of("github", Map.of("kind", "ok", "title", largeTitle)))));
+            }
+
+            @Override
+            public HostCommandRunner.Result run(List<String> command, byte[] input, Duration timeout, int maxOutputBytes) {
+                githubResponseLimits.add(maxOutputBytes);
+                HostCommandRunner.Result result = run(command, input, timeout);
+                if (result.exitCode() == 0 && result.stdout().length > maxOutputBytes) {
+                    return new HostCommandRunner.Result(
+                            result.exitCode(), Arrays.copyOf(result.stdout(), maxOutputBytes));
+                }
+                return result;
+            }
+        };
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"), runner)) {
+            var request = Map.<String, Object>of(
+                    "operation", "probe",
+                    "github", Map.of("protocolVersion", 1, "operation", "list"));
+            supported.set(false);
+            assertEquals("workspace_files_unsupported",
+                    assertThrows(RuntimeBrokerException.class, () -> manager.bootstrap(NODE, request)).getCode());
+            assertEquals(0, dispatches.get());
+            supported.set(true);
+            var response = manager.bootstrap(NODE, request);
+            assertEquals(1, dispatches.get());
+            assertEquals(largeTitle, ((Map<?, ?>) response.get("github")).get("title"));
+            assertTrue(WorkspaceFileProcess.MAX_GITHUB_RESPONSE_BYTES > 64 * 1024);
+            assertEquals(List.of(WorkspaceFileProcess.MAX_GITHUB_RESPONSE_BYTES), githubResponseLimits);
         }
     }
 

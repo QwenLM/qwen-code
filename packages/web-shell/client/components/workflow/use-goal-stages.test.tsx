@@ -69,6 +69,7 @@ function makeState(overrides: Partial<GoalStagesState> = {}): GoalStagesState {
     isTurnRunning: false,
     blockedBannerAcknowledged: false,
     showAttentionDot: true,
+    goalReadOnly: false,
     goalSnapshot: sampleGoal,
     toolActivityMessages: [],
     sessionActions: {
@@ -900,4 +901,86 @@ describe('useGoalStagesProjection & useGoalStagesWorkflow', () => {
       });
     },
   );
+
+  it('maps connection.goalReadOnly and omits workflow write callbacks', async () => {
+    const t = getTranslator('en');
+    const getGoalStages = vi.fn().mockResolvedValue({ stages: sampleStages });
+    const acknowledgeGoalStage = vi
+      .fn()
+      .mockResolvedValue({ stages: sampleStages });
+    const controlGoal = vi.fn().mockResolvedValue({ snapshot: sampleGoal });
+    let capturedState: GoalStagesState | undefined;
+    let capturedWorkflow: ReturnType<typeof useGoalStagesWorkflow> | undefined;
+
+    function Harness() {
+      const state = useGoalStages({
+        workspaceSettings: [
+          { key: 'experimental.goalStages', values: { effective: true } },
+        ],
+        workspaceSettingsState: { status: 'loaded' },
+        sessionWorkflowEnabled: false,
+        connection: {
+          status: 'connected',
+          sessionId: 'sess-readonly',
+          goalReadOnly: true,
+        },
+        logicalSessionKey: 'sess-readonly',
+        goalSnapshot: sampleGoal,
+        toolActivityMessages: [],
+        sessionActions: {
+          getGoalStages,
+          acknowledgeGoalStage,
+          controlGoal,
+        },
+        sessionOwnerGuard: {
+          capture: () => ({ isCurrent: () => true }),
+        },
+        streamingState: 'idle',
+        sessionHasActivePrompt: false,
+      });
+      const projection = useGoalStagesProjection(state, [], [], []);
+      capturedState = state;
+      capturedWorkflow = useGoalStagesWorkflow({
+        state,
+        workflow: projection,
+        goalSnapshotRef: { current: sampleGoal },
+        goalControlBusy: false,
+        approvalOverlayActive: false,
+        artifacts: [],
+        selectedWorkflowTodoId: undefined,
+        setSelectedWorkflowTodoId: vi.fn(),
+        mainView: 'chat',
+        refreshGoal: vi.fn().mockResolvedValue(sampleGoal),
+        runGoalControl: vi.fn(),
+        sendPrompt: vi.fn().mockResolvedValue(true),
+        openWorkflowInspector: vi.fn(),
+        expandWorkflowGraph: vi.fn(),
+        openSubagentPanel: vi.fn(),
+        openArtifactPanel: vi.fn(),
+        t,
+      });
+      return null;
+    }
+
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<Harness />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(capturedState?.goalReadOnly).toBe(true);
+    const goalContext = capturedWorkflow?.panelWorkflow?.goalContext;
+    expect(goalContext?.readOnly).toBe(true);
+    expect(goalContext?.onPause).toBeUndefined();
+    expect(goalContext?.onResume).toBeUndefined();
+    expect(goalContext?.onConfirmContinue).toBeUndefined();
+    expect(controlGoal).not.toHaveBeenCalled();
+    expect(acknowledgeGoalStage).not.toHaveBeenCalled();
+
+    act(() => {
+      root.unmount();
+    });
+  });
 });

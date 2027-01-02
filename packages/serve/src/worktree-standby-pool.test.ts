@@ -777,4 +777,195 @@ describe('WorktreeStandbyPool', () => {
     ).filter(isStandbyWorktreeName);
     expect(dirs).toHaveLength(1);
   });
+
+  it('pre-warms standbys at an explicit baseCommit and preserves it on refill, falling back to HEAD on invalid ref', async () => {
+    const { repoDir, initialHead } = await createGitRepo();
+    gitSync(repoDir, ['checkout', '-b', 'ahead-ref']);
+    await fs.writeFile(path.join(repoDir, 'file.txt'), 'v2\n', 'utf8');
+    gitSync(repoDir, ['add', 'file.txt']);
+    gitSync(repoDir, ['commit', '-m', 'ahead']);
+    const aheadCommit = gitSync(repoDir, ['rev-parse', 'HEAD']);
+    gitSync(repoDir, ['checkout', 'main']);
+    expect(gitSync(repoDir, ['rev-parse', 'HEAD'])).toBe(initialHead);
+
+    const manager = new WorktreeStandbyPoolManager({ size: 1 });
+    poolsToDispose.push({ dispose: () => manager.disposeAll() });
+
+    await manager.warmForWorkspace(repoDir, { baseCommit: aheadCommit });
+    const pool = manager.getPool(repoDir);
+    expect(pool).toBeDefined();
+    expect(pool!.readyCount).toBe(1);
+
+    const wtDir = path.join(repoDir, '.qwen', 'worktrees');
+    const [standbyBefore] = (await fs.readdir(wtDir)).filter(
+      isStandbyWorktreeName,
+    );
+    expect(standbyBefore).toBeDefined();
+    expect(
+      gitSync(path.join(wtDir, standbyBefore!), ['rev-parse', 'HEAD']),
+    ).toBe(aheadCommit);
+
+    const claimed = await manager.claimForWorkspace(repoDir, {
+      slug: 'fresh-claimed',
+      baseCommit: aheadCommit,
+      detached: true,
+    });
+    expect(claimed).not.toBeNull();
+    expect(gitSync(claimed!.worktree.path, ['rev-parse', 'HEAD'])).toBe(
+      aheadCommit,
+    );
+
+    // Replenishment triggered by claim must continue warming at aheadCommit.
+    await pool!.warm();
+    const [standbyAfter] = (await fs.readdir(wtDir)).filter(
+      isStandbyWorktreeName,
+    );
+    expect(standbyAfter).toBeDefined();
+    expect(
+      gitSync(path.join(wtDir, standbyAfter!), ['rev-parse', 'HEAD']),
+    ).toBe(aheadCommit);
+
+    // An unresolvable warm baseCommit clears cleanly and falls back to HEAD.
+    const fallbackPool = new WorktreeStandbyPool(repoDir, {
+      size: 1,
+      worktreeRoot: '.alt-trees',
+    });
+    poolsToDispose.push(fallbackPool);
+    await fallbackPool.warm({ baseCommit: '0'.repeat(40) });
+    expect(fallbackPool.readyCount).toBe(1);
+    const altDir = path.join(repoDir, '.alt-trees');
+    const [fallbackStandby] = (await fs.readdir(altDir)).filter(
+      isStandbyWorktreeName,
+    );
+    expect(
+      gitSync(path.join(altDir, fallbackStandby!), ['rev-parse', 'HEAD']),
+    ).toBe(initialHead);
+  });
+
+  it('POST /session upgrades a stale clean main to origin/main, warms standby at origin/main, and claims it on the next request', async () => {
+    const { repoDir, initialHead } = await createGitRepo();
+    const runtimeBaseDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-standby-fresh-'),
+    );
+    tempDirs.push(runtimeBaseDir);
+
+    gitSync(repoDir, ['checkout', '-b', 'tmp-remote']);
+    await fs.writeFile(path.join(repoDir, 'file.txt'), 'v2\n', 'utf8');
+    gitSync(repoDir, ['add', 'file.txt']);
+    gitSync(repoDir, ['commit', '-m', 'remote-ahead']);
+    const remoteCommit = gitSync(repoDir, ['rev-parse', 'HEAD']);
+    gitSync(repoDir, ['update-ref', 'refs/remotes/origin/main', remoteCommit]);
+    gitSync(repoDir, [
+      'symbolic-ref',
+      'refs/remotes/origin/HEAD',
+      'refs/remotes/origin/main',
+    ]);
+    gitSync(repoDir, ['checkout', 'main']);
+    gitSync(repoDir, ['branch', '-D', 'tmp-remote']);
+    expect(gitSync(repoDir, ['rev-parse', 'HEAD'])).toBe(initialHead);
+
+    const manager = new WorktreeStandbyPoolManager({ size: 1 });
+    poolsToDispose.push({ dispose: () => manager.disposeAll() });
+
+    let nextId = 0;
+    const fakeBridge = {
+      listWorkspaceSessions: () => [],
+      spawnOrAttach: vi.fn(
+        async (req: {
+          workspaceCwd: string;
+          initialCwd?: { path: string };
+          worktree?: Record<string, unknown>;
+        }) => {
+          const sessionId = `00000000-0000-4000-8000-${String(++nextId).padStart(12, '0')}`;
+          const landed = req.initialCwd?.path
+            ? await fs.realpath(req.initialCwd.path)
+            : req.workspaceCwd;
+          return {
+            sessionId,
+            clientId: 'test-client',
+            attached: false,
+            workspaceCwd: req.workspaceCwd,
+            currentCwd: landed,
+            worktree: req.worktree,
+          };
+        },
+      ),
+      changeSessionCwd: vi.fn(async (_id: string, opts: { path: string }) => ({
+        newCwd: await fs.realpath(opts.path),
+      })),
+      setSessionWorktree: vi.fn(),
+    };
+
+    const workspaceRegistry = createWorkspaceRegistry([
+      {
+        workspaceId: 'primary',
+        workspaceCwd: repoDir,
+        sessionRuntimeBaseDir: runtimeBaseDir,
+        primary: true,
+        trusted: true,
+        env: { mode: 'parent-process', overlayKeys: [] },
+        bridge: fakeBridge as never,
+        workspaceService: {} as never,
+        routeFileSystemFactory: { sshWorkspace: false } as never,
+        clientMcpSenderRegistry: {} as never,
+      },
+    ]);
+
+    const app = express();
+    app.use(express.json());
+    registerSessionRoutes(app, {
+      boundWorkspace: repoDir,
+      bridge: fakeBridge as never,
+      workspaceRegistry,
+      archiveCoordinator: {
+        runSharedMany: async (_ids, fn) => await fn(),
+      } as Parameters<typeof registerSessionRoutes>[1]['archiveCoordinator'],
+      mutate: () => (_req, _res, next) => next(),
+      sendBridgeError: (res, err) => {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : String(err),
+        });
+      },
+      worktreeStandbyPools: manager,
+      sessionShellCommandEnabled: false,
+      languageCodes: ['en'],
+    });
+
+    const createSpy = vi.spyOn(
+      GitWorktreeService.prototype,
+      'createUserWorktree',
+    );
+
+    const first = await request(app)
+      .post('/session')
+      .send({ worktree: { slug: 'fresh-cold' } });
+    expect(first.status).toBe(200);
+    expect(first.body.worktree.baseCommit).toBe(remoteCommit);
+    expect(gitSync(first.body.worktree.path, ['rev-parse', 'HEAD'])).toBe(
+      remoteCommit,
+    );
+    expect(createSpy).toHaveBeenCalledTimes(1);
+
+    const pool = manager.getPool(repoDir);
+    expect(pool).toBeDefined();
+    await pool!.warm();
+    const wtDir = path.join(repoDir, '.qwen', 'worktrees');
+    const [standbyName] = (await fs.readdir(wtDir)).filter(
+      isStandbyWorktreeName,
+    );
+    expect(standbyName).toBeDefined();
+    expect(gitSync(path.join(wtDir, standbyName!), ['rev-parse', 'HEAD'])).toBe(
+      remoteCommit,
+    );
+
+    const second = await request(app)
+      .post('/session')
+      .send({ worktree: { slug: 'fresh-warm' } });
+    expect(second.status).toBe(200);
+    expect(second.body.worktree.baseCommit).toBe(remoteCommit);
+    expect(gitSync(second.body.worktree.path, ['rev-parse', 'HEAD'])).toBe(
+      remoteCommit,
+    );
+    expect(createSpy).toHaveBeenCalledTimes(1);
+  });
 });

@@ -22,6 +22,7 @@ import type {
   ChannelOutputSegmentContext,
   ChannelOutputSegmentEndReason,
   ChannelPermissionRequestContext,
+  ChannelResponseOutcome,
   ChannelTaskLifecycleEvent,
   ChannelUserInputRequestContext,
   ChannelWorkflowOrigin,
@@ -2022,6 +2023,7 @@ function getCompleteHook(
   text: string,
   sessionId: string,
   segment?: ChannelOutputSegmentContext,
+  outcome?: ChannelResponseOutcome,
 ) => Promise<void> {
   const fn = (channel as unknown as Record<string, unknown>)[
     'onResponseComplete'
@@ -2030,6 +2032,7 @@ function getCompleteHook(
     text: string,
     sessionId: string,
     segment?: ChannelOutputSegmentContext,
+    outcome?: ChannelResponseOutcome,
   ) => Promise<void>;
   return fn.bind(channel);
 }
@@ -4306,6 +4309,24 @@ describe('DingtalkChannel status cards', () => {
       String((fetchSpy.mock.calls[0]![1] as RequestInit).body),
     ) as { markdown: { text: string } };
     expect(fallbackBody.markdown.text).toBe('second');
+
+    await getCompleteHook(channel)(
+      'cid-1',
+      'Reached the tool-call cap',
+      'session-1',
+      {
+        ...segment,
+        segmentId: 'capped-segment',
+      },
+      { type: 'failed', error: new Error('Reached the tool-call cap') },
+    );
+    expect(closeOutput).toHaveBeenCalledTimes(2);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(
+      JSON.parse(String((fetchSpy.mock.calls[1]![1] as RequestInit).body)),
+    ).toMatchObject({
+      markdown: { text: 'Reached the tool-call cap' },
+    });
   });
 
   it('falls back to the reply delivery with the projected text when no presenter exists', async () => {

@@ -56,6 +56,13 @@ describe('QwenSettingsService', () => {
     ) as SettingsSchemaType;
 
     expect(schema.privacy.properties.usageStatisticsEnabled.default).toBe(true);
+    expect(
+      (
+        schema.permissions.properties.additionalDirectories as {
+          mergeStrategy?: string;
+        }
+      ).mergeStrategy,
+    ).toBe('concat');
   });
 
   it('adapts user and project settings in memory and leaves the files alone', () => {
@@ -123,6 +130,60 @@ describe('QwenSettingsService', () => {
 
       // Project settings file on disk remains byte-for-byte untouched
       expect(readFileSync(projectSettingsPath, 'utf8')).toBe(projectOriginal);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('concatenates additionalDirectories across user, trusted project/local, and flag layers and excludes untrusted layers', () => {
+    const root = mkdtempSync(join(tmpdir(), 'qwen-settings-concat-dirs-'));
+    try {
+      const userDir = join(root, 'home', '.qwen');
+      const projectDir = join(root, 'repo');
+      const projectConfigDir = join(projectDir, '.qwen');
+      mkdirSync(userDir, { recursive: true });
+      mkdirSync(projectConfigDir, { recursive: true });
+
+      writeFileSync(
+        join(userDir, 'settings.json'),
+        JSON.stringify({ context: { includeDirectories: ['/u'] } }),
+      );
+      writeFileSync(
+        join(projectConfigDir, 'settings.json'),
+        JSON.stringify({ context: { includeDirectories: ['/w'] } }),
+      );
+      writeFileSync(
+        join(projectConfigDir, 'settings.local.json'),
+        JSON.stringify({ context: { includeDirectories: ['/l'] } }),
+      );
+
+      const resolveWithTrust = (trusted: boolean) => {
+        const service = new QwenSettingsService();
+        service.configureDefaults(
+          {
+            schema: {},
+            validation: {
+              safeParse: (data: unknown) => ({ success: true, data }),
+            },
+          } as unknown as Parameters<SettingsService['configureDefaults']>[0],
+          { resolveTrust: () => trusted, recomputeTrust: false },
+        );
+        service.initialize({
+          userConfigDir: userDir,
+          projectConfigDirName: '.qwen',
+        });
+        return service.resolve({
+          projectPath: projectDir,
+          flagSettings: { permissions: { additionalDirectories: ['/f'] } },
+        });
+      };
+
+      expect(
+        resolveWithTrust(true).merged.permissions?.additionalDirectories,
+      ).toEqual(['/u', '/w', '/l', '/f']);
+      expect(
+        resolveWithTrust(false).merged.permissions?.additionalDirectories,
+      ).toEqual(['/u', '/f']);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -294,7 +355,7 @@ describe('QwenSettingsService envAuth', () => {
     vi.unstubAllEnvs();
   });
 
-  it('declares the OPENAI_* provider without a user settings file, in memory only', () => {
+  it('resolves the OPENAI_* provider without a user settings file and omits it from user settings providers', () => {
     const root = mkdtempSync(join(tmpdir(), 'qwen-settings-env-auth-'));
     try {
       vi.stubEnv('OPENAI_API_KEY', 'sk-env');
@@ -309,7 +370,8 @@ describe('QwenSettingsService envAuth', () => {
 
       const user = JSON.parse(service.peekUserSettingsSource()!.read()!);
       expect(user.model).toEqual({ name: 'openai/env-model' });
-      expect(user.providers.openai).toMatchObject({
+      expect(user.providers).toBeUndefined();
+      expect(service.resolveEnvOpenAIProvider()).toMatchObject({
         apiKey: 'sk-env',
         models: [{ model: 'env-model' }, { model: 'undeclared' }],
       });
@@ -335,7 +397,8 @@ describe('QwenSettingsService envAuth', () => {
       service.initialize({ userConfigDir: userDir });
 
       const user = JSON.parse(service.peekUserSettingsSource()!.read()!);
-      expect(user.providers.openai).toMatchObject({
+      expect(user.providers).toBeUndefined();
+      expect(service.resolveEnvOpenAIProvider()).toMatchObject({
         baseUrl: 'http://127.0.0.1:1/v1',
         apiKey: 'sk-file',
         model: 'process-model',
@@ -774,7 +837,7 @@ describe('prepareQwenSettings', () => {
       return options;
     };
 
-    it('passes the id and environment auth on only when the run is headless', async () => {
+    it('keeps cliModel headless-only while enabling envAuth for interactive runs', async () => {
       expect(await createdOptions(true)).toEqual({
         cliModel: 'undeclared',
         envAuth: true,
@@ -782,7 +845,7 @@ describe('prepareQwenSettings', () => {
       });
       expect(await createdOptions(false)).toEqual({
         cliModel: undefined,
-        envAuth: false,
+        envAuth: true,
         legacyFolderTrust: false,
       });
       vi.stubEnv('CI', 'true');

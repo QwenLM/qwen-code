@@ -60,6 +60,24 @@ const mockClient: {
   workspaceByCwd: typeof workspaceByCwd;
   setSessionModel?: ReturnType<typeof vi.fn>;
 } = { workspaceByCwd };
+const settingsRef: {
+  current: {
+    status?: {
+      settings: Array<{
+        key: string;
+        values: { effective?: unknown };
+      }>;
+    };
+    reloadWithOutcome?: () => Promise<{
+      data?: {
+        settings: Array<{
+          key: string;
+          values: { effective?: unknown };
+        }>;
+      };
+    }>;
+  };
+} = { current: {} };
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useSession: () => ({
     connection,
@@ -67,6 +85,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     promptStatus: 'idle',
   }),
   useWorkspace: () => ({ client: mockClient }),
+  useSettings: () => settingsRef.current,
 }));
 
 const now = Date.now();
@@ -247,21 +266,110 @@ describe('inbox PR owner and freshness', () => {
     );
     fireEvent.click(screen.getByTestId('event-inbox-pr-fix'));
     const send = screen.getByTestId('event-inbox-pr-send');
-    act(() => {
+    await act(async () => {
       send.click();
       send.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(sendPrompt).toHaveBeenCalledTimes(1);
     expect(sendPrompt).toHaveBeenCalledWith(
-      expect.stringMatching(/acme\/tools\/pull\/42.*conflict/i),
+      expect.stringMatching(/acme\/tools\/pull\/42/i),
       expect.objectContaining({ onAdmitted: expect.any(Function) }),
     );
+    const sentPrompt = String(sendPrompt.mock.calls[0]?.[0]);
+    expect(sentPrompt).toContain('https://github.com/acme/tools/pull/42');
+    expect(sentPrompt).toMatch(/conflict/i);
+    expect(sentPrompt).toContain("Verify the PR's base repository");
+    expect(sentPrompt).toContain('git diff --name-only --diff-filter=U');
+    expect(sentPrompt).toContain('Do not auto-merge the PR');
     expect(screen.queryByTestId('event-inbox-pr-fix')).toBeNull();
     await act(async () => {
       request.resolve();
       await request.promise;
     });
     unmount();
+  });
+
+  it('includes preflight conflict details and resolves the prompt language from output settings', async () => {
+    sendPrompt.mockReset();
+    sendPrompt.mockResolvedValue(undefined);
+    settingsRef.current = {
+      status: {
+        settings: [
+          {
+            key: 'general.outputLanguage',
+            values: { effective: '中文' },
+          },
+        ],
+      },
+    };
+    const conflict = {
+      ...pr,
+      headRefName: 'feat/fix',
+      baseRefName: 'main',
+      activity: {
+        ...pr.activity!,
+        mergeable: 'conflicting' as const,
+        observedAt: new Date().toISOString(),
+      },
+    };
+    const getGitConflictPreflight = vi.fn(
+      async (options?: { baseRef?: string }) => ({
+        status: 'conflicting' as const,
+        headSha: conflict.activity.headSha,
+        headRef: 'feat/fix',
+        baseRef: options?.baseRef ?? 'refs/remotes/origin/main',
+        baseRefRemoteName: 'origin',
+        behindCount: 404,
+        conflictedFiles: ['packages/app.ts', 'packages/web.ts'],
+        totalConflictedFiles: 2,
+      }),
+    );
+    workspaceByCwd.mockReset();
+    workspaceByCwd.mockReturnValue({
+      workspaceGitRemotes: vi.fn(async () => ({
+        available: true,
+        remotes: [
+          { name: 'origin', fetchUrl: 'https://github.com/acme/tools.git' },
+        ],
+      })),
+      getGitConflictPreflight,
+    });
+    try {
+      const { unmount } = render(
+        <I18nProvider language="en">
+          <EventInboxPrActions {...scenario([conflict])} />
+        </I18nProvider>,
+      );
+      fireEvent.click(screen.getByTestId('event-inbox-pr-fix'));
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      const dialog = screen.getByRole('alertdialog');
+      expect(dialog.textContent).toContain('packages/app.ts');
+      expect(dialog.textContent).toContain('404');
+      expect(dialog.textContent).toContain('源分支：feat/fix');
+      expect(dialog.textContent).toContain('本地预检冲突文件清单');
+      await act(async () => {
+        screen.getByTestId('event-inbox-pr-send').click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(getGitConflictPreflight).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId,
+          baseRef: 'refs/remotes/origin/main',
+        }),
+      );
+      const sentPrompt = String(sendPrompt.mock.calls[0]?.[0]);
+      expect(sentPrompt).toContain('源分支：feat/fix');
+      expect(sentPrompt).toContain('packages/app.ts');
+      expect(sentPrompt).toContain('落后基线 404 个提交');
+      expect(sentPrompt).toContain('解决');
+      unmount();
+    } finally {
+      workspaceByCwd.mockReset();
+      settingsRef.current = {};
+    }
   });
 
   it('dispatches triple-fix playbook with transient model switch and fails closed on switch errors', async () => {
@@ -367,6 +475,194 @@ describe('inbox PR owner and freshness', () => {
       expect(screen.getByRole('alert').textContent).toContain('unavailable');
     } finally {
       unmount();
+    }
+  });
+
+  it('loads output-language settings before sending when they were not loaded yet', async () => {
+    sendPrompt.mockReset();
+    sendPrompt.mockResolvedValue(undefined);
+    workspaceByCwd.mockReset();
+    settingsRef.current = {
+      reloadWithOutcome: async () => ({
+        data: {
+          settings: [
+            { key: 'general.outputLanguage', values: { effective: '中文' } },
+          ],
+        },
+      }),
+    };
+    const conflict = {
+      ...pr,
+      activity: {
+        ...pr.activity!,
+        mergeable: 'conflicting' as const,
+        observedAt: new Date().toISOString(),
+      },
+    };
+    try {
+      const { unmount } = render(
+        <I18nProvider language="en">
+          <EventInboxPrActions {...scenario([conflict])} />
+        </I18nProvider>,
+      );
+      fireEvent.click(screen.getByTestId('event-inbox-pr-fix'));
+      await act(async () => {
+        screen.getByTestId('event-inbox-pr-send').click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      const sentPrompt = String(sendPrompt.mock.calls[0]?.[0]);
+      expect(sentPrompt).toContain('解决');
+      expect(sentPrompt).toContain('不要自动合并 PR');
+      unmount();
+    } finally {
+      settingsRef.current = {};
+    }
+  });
+
+  it('retries a failed preflight probe on send instead of caching null permanently', async () => {
+    sendPrompt.mockReset();
+    sendPrompt.mockResolvedValue(undefined);
+    workspaceByCwd.mockReset();
+    settingsRef.current = {};
+    const conflict = {
+      ...pr,
+      headRefName: 'feat/fix',
+      baseRefName: 'main',
+      activity: {
+        ...pr.activity!,
+        mergeable: 'conflicting' as const,
+        observedAt: new Date().toISOString(),
+      },
+    };
+    const getGitConflictPreflight = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        status: 'conflicting' as const,
+        headSha: conflict.activity.headSha,
+        headRef: 'feat/fix',
+        baseRef: 'refs/remotes/origin/main',
+        baseRefRemoteName: 'origin',
+        behindCount: 404,
+        conflictedFiles: ['packages/app.ts'],
+      });
+    workspaceByCwd.mockReturnValue({
+      workspaceGitRemotes: vi.fn(async () => ({
+        available: true,
+        remotes: [
+          { name: 'origin', fetchUrl: 'https://github.com/acme/tools.git' },
+        ],
+      })),
+      getGitConflictPreflight,
+    });
+    try {
+      const { unmount } = render(
+        <I18nProvider language="en">
+          <EventInboxPrActions {...scenario([conflict])} />
+        </I18nProvider>,
+      );
+      fireEvent.click(screen.getByTestId('event-inbox-pr-fix'));
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(getGitConflictPreflight).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        screen.getByTestId('event-inbox-pr-send').click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(getGitConflictPreflight).toHaveBeenCalledTimes(2);
+      const sentPrompt = String(sendPrompt.mock.calls[0]?.[0]);
+      expect(sentPrompt).toContain('packages/app.ts');
+      expect(sentPrompt).toContain('behind base by 404 commits');
+      unmount();
+    } finally {
+      workspaceByCwd.mockReset();
+    }
+  });
+
+  it('keeps a confirmed conflict send across a benign PR observation refresh', async () => {
+    sendPrompt.mockReset();
+    sendPrompt.mockResolvedValue(undefined);
+    workspaceByCwd.mockReset();
+    settingsRef.current = {};
+    const now = Date.now();
+    const conflict = {
+      ...pr,
+      headRefName: 'feat/fix',
+      baseRefName: 'main',
+      activity: {
+        ...pr.activity!,
+        mergeable: 'conflicting' as const,
+        observedAt: new Date(now - 3000).toISOString(),
+      },
+    };
+    const deferred = Promise.withResolvers<{
+      status: 'conflicting';
+      headSha: string;
+      headRef: string;
+      baseRef: string;
+      baseRefRemoteName: string;
+      behindCount: number;
+      conflictedFiles: string[];
+    }>();
+    const getGitConflictPreflight = vi.fn(() => deferred.promise);
+    workspaceByCwd.mockReturnValue({
+      workspaceGitRemotes: vi.fn(async () => ({
+        available: true,
+        remotes: [
+          { name: 'origin', fetchUrl: 'https://github.com/acme/tools.git' },
+        ],
+      })),
+      getGitConflictPreflight,
+    });
+    try {
+      const { rerender, unmount } = render(
+        <I18nProvider language="en">
+          <EventInboxPrActions {...scenario([conflict])} />
+        </I18nProvider>,
+      );
+      fireEvent.click(screen.getByTestId('event-inbox-pr-fix'));
+      await act(async () => {
+        screen.getByTestId('event-inbox-pr-send').click();
+        await Promise.resolve();
+      });
+      expect(sendPrompt).not.toHaveBeenCalled();
+      const refreshed = {
+        ...conflict,
+        activity: {
+          ...conflict.activity,
+          observedAt: new Date(now - 1000).toISOString(),
+        },
+      };
+      await act(async () => {
+        rerender(
+          <I18nProvider language="en">
+            <EventInboxPrActions {...scenario([refreshed])} />
+          </I18nProvider>,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(sendPrompt).not.toHaveBeenCalled();
+      expect(getGitConflictPreflight).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        deferred.resolve({
+          status: 'conflicting',
+          headSha: conflict.activity.headSha,
+          headRef: 'feat/fix',
+          baseRef: 'refs/remotes/origin/main',
+          baseRefRemoteName: 'origin',
+          behindCount: 404,
+          conflictedFiles: ['packages/app.ts'],
+        });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(sendPrompt).toHaveBeenCalledTimes(1);
+      const sentPrompt = String(sendPrompt.mock.calls[0]?.[0]);
+      expect(sentPrompt).toContain('packages/app.ts');
+      expect(sentPrompt).toContain('behind base by 404 commits');
+      unmount();
+    } finally {
+      workspaceByCwd.mockReset();
     }
   });
 

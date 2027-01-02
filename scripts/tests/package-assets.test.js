@@ -719,14 +719,20 @@ describe('package asset scripts', () => {
       'export-transcript-document.css',
     );
     expect(distPackageJson.files).toContain('execution-worker.js');
+    expect(distPackageJson.files).toContain(
+      'managed-workspace-github-identity.mjs',
+    );
     expect(distPackageJson.files).toContain('mem0');
+    expect(distPackageJson.files).toContain('worker-gateway');
     expect(distPackageJson.files).toContain('generated-ui');
   });
 
   it.each([
     'execution-worker.js',
+    'managed-workspace-github-identity.mjs',
     'mem0/main.js',
     'mem0/write-confirmation.js',
+    'worker-gateway/cli.js',
     'generated-ui/main.js',
     'generated-ui/app.html',
     'generated-ui/skills/generated-ui/SKILL.md',
@@ -762,7 +768,11 @@ describe('package asset scripts', () => {
     ).toBe(true);
   });
 
-  it.each(['mem0/main.js', 'mem0/write-confirmation.js'])(
+  it.each([
+    'mem0/main.js',
+    'mem0/write-confirmation.js',
+    'worker-gateway/cli.js',
+  ])(
     'recognizes a Windows missing-artifact error for %s',
     (missingArtifact) => {
       const message =
@@ -2068,6 +2078,8 @@ describe('package asset scripts', () => {
   it('includes extension examples in the prepared dist package', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
+    writeFile(rootDir, 'dist/examples/stale-template/NOTES.txt', 'stale\n');
+    writeFile(rootDir, 'dist/locales/stale.js', 'stale\n');
     stubConsole();
 
     preparePackage({ rootDir, requireNativeAudioCapture: false });
@@ -2139,6 +2151,15 @@ describe('package asset scripts', () => {
         path.join(rootDir, 'dist', 'examples', 'mcp-server', 'package.json'),
       ),
     ).toBe(true);
+    expect(
+      existsSync(path.join(rootDir, 'dist', 'examples', 'stale-template')),
+    ).toBe(false);
+    expect(existsSync(path.join(rootDir, 'dist', 'locales', 'stale.js'))).toBe(
+      false,
+    );
+    expect(existsSync(path.join(rootDir, 'dist', 'locales', 'en.json'))).toBe(
+      true,
+    );
   });
 
   it('falls back to the hoisted sharp when core has no nested copy', () => {
@@ -2227,7 +2248,7 @@ describe('package asset scripts', () => {
     ).toThrow(/installed 0\.35\.4, packages\/core declares \^0\.34\.0/);
   });
 
-  it('publishes a complete POSIX asset tree and leaves host-only dist assets intact', () => {
+  it('ships one complete OpenTUI tree per supported native package and preserves dist', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
     stubConsole();
@@ -2238,19 +2259,28 @@ describe('package asset scripts', () => {
     const published = JSON.parse(
       readFileSync(path.join(rootDir, 'dist/package.json'), 'utf8'),
     );
-    expect(published.files).toEqual(
-      expect.arrayContaining([
-        'opentui-assets/@opentui/core',
-        'opentui-assets/web-tree-sitter',
-        ...Object.keys(NPM_OPENTUI_NATIVE_ASSETS).map(
-          (name) => `opentui-assets/${name}`,
-        ),
-      ]),
-    );
-    expect(published.files).not.toContain('opentui-assets');
-    expect(published.files).not.toContain(
-      'opentui-assets/@opentui/core-win32-x64',
-    );
+    expect(
+      published.files.some((file) => file.startsWith('opentui-assets')),
+    ).toBe(false);
+    for (const { id } of NATIVE_PLATFORM_SPECS) {
+      const dir = path.join(rootDir, 'dist-native', id);
+      const manifest = JSON.parse(
+        readFileSync(path.join(dir, 'package.json'), 'utf8'),
+      );
+      const assets = path.join(dir, 'opentui-assets');
+      const renderer = `@opentui/core-${id}`;
+      const library = NPM_OPENTUI_NATIVE_ASSETS[renderer];
+      expect(manifest.files.includes('opentui-assets')).toBe(Boolean(library));
+      expect(existsSync(assets)).toBe(Boolean(library));
+      if (!library) continue;
+      expect(readdirSync(path.join(assets, '@opentui')).sort()).toEqual([
+        'core',
+        `core-${id}`,
+      ]);
+      for (const key of [...OPENTUI_COMMON_ASSETS, `${renderer}/${library}`]) {
+        expect(readFileSync(path.join(assets, key), 'utf8')).toBe(key);
+      }
+    }
     expect(readFileSync(path.join(rootDir, windowsAsset), 'utf8')).toBe(
       'windows-host-library',
     );
@@ -2542,12 +2572,12 @@ syncBuiltinESMExports();
     ).toThrow(/Prepared package unpacked size \d+ bytes exceeds 50000 bytes/);
   });
 
-  it('enforces a 168 MiB default unpacked size budget', () => {
+  it('enforces a 172 MiB default unpacked size budget', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
     writeFile(rootDir, 'dist/chunks/large.bin', '');
     const largeFile = path.join(rootDir, 'dist', 'chunks', 'large.bin');
-    truncateSync(largeFile, 167 * 1024 * 1024);
+    truncateSync(largeFile, 171 * 1024 * 1024);
     stubConsole();
 
     expect(() =>
@@ -2557,7 +2587,7 @@ syncBuiltinESMExports();
       }),
     ).not.toThrow();
 
-    truncateSync(largeFile, 168 * 1024 * 1024);
+    truncateSync(largeFile, 172 * 1024 * 1024);
 
     expect(() =>
       preparePackage({
@@ -2565,7 +2595,7 @@ syncBuiltinESMExports();
         requireNativeAudioCapture: false,
       }),
     ).toThrow(
-      /Prepared package unpacked size \d+ bytes exceeds 176160768 bytes/,
+      /Prepared package unpacked size \d+ bytes exceeds 180355072 bytes/,
     );
   });
 
@@ -2968,6 +2998,7 @@ syncBuiltinESMExports();
     createNativeVendorArtifacts(rootDir);
     writeFile(rootDir, 'dist/mem0/main.js', '');
     writeFile(rootDir, 'dist/mem0/write-confirmation.js', '');
+    writeFile(rootDir, 'dist/worker-gateway/cli.js', '');
     for (const file of [
       'main.js',
       'app.html',
@@ -2978,6 +3009,7 @@ syncBuiltinESMExports();
     }
     writeFile(rootDir, 'dist/cli.js', '');
     writeFile(rootDir, 'dist/execution-worker.js', '');
+    writeFile(rootDir, 'dist/managed-workspace-github-identity.mjs', '');
     writeFile(rootDir, 'dist/sandboxBwrapRelay.js', '');
     writeFile(rootDir, 'dist/sandboxLandlockRelay.js', '');
     writeFile(rootDir, 'dist/sandboxFileWorker.js', '');

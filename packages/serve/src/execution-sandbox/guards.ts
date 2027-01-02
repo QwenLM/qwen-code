@@ -5,7 +5,10 @@
  */
 
 import type { SetSessionModelRequest } from '@agentclientprotocol/sdk';
-import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  SESSION_INITIAL_CWD_META_KEY,
+  SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
+} from '@qwen-code/acp-bridge/bridgeTypes';
 import type { Application, RequestHandler } from 'express';
 import type { ChannelFactory } from '@qwen-code/acp-bridge/channel';
 import {
@@ -92,6 +95,7 @@ const SANDBOX_ALLOWED_GET_PATTERNS: readonly RegExp[] = [
   /^\/capabilities$/,
   /^\/brand$/,
   /^\/daemon\/status$/,
+  /^\/daemon\/logs$/,
   /^\/daemon\/model-health$/,
   /^\/usage\/dashboard$/,
   /^\/acp$/,
@@ -342,6 +346,9 @@ export type ServeExecutionSandboxStartupOpts = Partial<
     | 'cdpTunnelOverWs'
     | 'enableSessionShell'
     | 'channelSelection'
+    | 'standbyOnly'
+    | 'standbyPoolSize'
+    | 'standbyReplenish'
   >
 >;
 
@@ -373,6 +380,13 @@ export function assertServeExecutionSandboxStartupAllowed(
   }
   if (opts.channelSelection !== undefined) {
     unsupported.push('channel workers');
+  }
+  if (
+    opts.standbyOnly === true ||
+    opts.standbyPoolSize !== undefined ||
+    opts.standbyReplenish !== undefined
+  ) {
+    unsupported.push('standby-only mode');
   }
   if (extra.sshWorkspace) {
     unsupported.push('SSH workspaces');
@@ -691,7 +705,10 @@ export function getServeSandboxSessionRequestError(
       ? (body['_meta'] as Record<string, unknown>)
       : undefined;
   if (
+    body['workingDir'] !== undefined ||
+    body['initialCwd'] !== undefined ||
     body['initialWorkingDir'] !== undefined ||
+    meta?.[SESSION_INITIAL_CWD_META_KEY] !== undefined ||
     meta?.['qwen.initialWorkingDir'] !== undefined ||
     meta?.['initialWorkingDir'] !== undefined
   ) {

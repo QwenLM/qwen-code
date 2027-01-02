@@ -550,8 +550,15 @@ describe('Worker Gateway E2E', () => {
     expect(virtualMountRoot).toBe(`/personal/${workspaceId}`);
     expect(wsRes.json['canonicalRoot']).toBe(realWindowsRoot);
 
-    expect(mockJava.requests).toHaveLength(2);
-    const [regReq, matReq] = mockJava.requests;
+    expect(mockJava.requests).toHaveLength(3);
+    const [regReq, matReq, capReq] = mockJava.requests;
+    expect(capReq!.path).toBe(
+      '/internal/managed-workspaces/v1/storage:update-capabilities',
+    );
+    expect(capReq!.body).toMatchObject({
+      providerId: 'worker-gateway',
+      tenantWorkspaceId: workspaceId,
+    });
     expect(regReq!.path).toBe(
       '/internal/managed-workspaces/v1/storage:register-external',
     );
@@ -840,19 +847,23 @@ describe('Worker Gateway E2E', () => {
     );
     activeCleanups.push(() => javaServer.close());
 
-    const gateway = await createWorkerGateway({
-      dbPath: ':memory:',
-      providerToken: 'java-provider-secret',
-      providerId: 'worker-gateway',
-      managementToken: 'mgmt-secret',
-      javaWorkspaceApi: {
-        baseUrl: javaServer.baseUrl,
-        operatorAuth: {
-          token: 'java-op-secret',
-          headerName: 'X-Qwen-Operator-Token',
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'receipt-'));
+    activeCleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const startGateway = () =>
+      createWorkerGateway({
+        dbPath: path.join(dir, 'gw.db'),
+        providerToken: 'java-provider-secret',
+        providerId: 'worker-gateway',
+        managementToken: 'mgmt-secret',
+        javaWorkspaceApi: {
+          baseUrl: javaServer.baseUrl,
+          operatorAuth: {
+            token: 'java-op-secret',
+            headerName: 'X-Qwen-Operator-Token',
+          },
         },
-      },
-    });
+      });
+    let gateway = await startGateway();
     activeCleanups.push(() => gateway.close());
 
     const enrollTokenRes = await postJson(
@@ -967,6 +978,14 @@ describe('Worker Gateway E2E', () => {
             },
             body: JSON.stringify({
               protocolVersion: 2,
+              proof: {
+                resourceId: 'f120dc54-3d91-4dbb-84e3-3ca1127a883c',
+                kind: 'external-publication',
+                schemaVersion: 1,
+                byteLength: 231,
+                digest: 'a'.repeat(64),
+              },
+              receipts: [],
               state: 'drained',
             }),
           };
@@ -1008,6 +1027,11 @@ describe('Worker Gateway E2E', () => {
       }),
       handle: javaHandle,
     };
+    const files =
+      'sha256:7df3981fa14b397fe09f6ba84ed0c096c71902394da667bf47f3b315866e7f91';
+    const body = provBody as Record<string, unknown>;
+    (body['boot'] as Record<string, unknown>)['capabilityDigest'] = files;
+    delete (body['scope'] as Record<string, unknown>)['capabilityDigest'];
     const provisioned = await postJson(
       `${gateway.providerUrl}/provision`,
       provBody,
@@ -1017,6 +1041,12 @@ describe('Worker Gateway E2E', () => {
     expect(provisioned.json['handle']).toEqual(javaHandle);
     expect(sawExternalStorage).toBe(true);
 
+    const conflict = await postJson(
+      `${gateway.providerUrl}/provision`,
+      { ...provBody, identity: 'wrong' },
+      { Authorization: 'Bearer java-provider-secret' },
+    );
+    expect(conflict.status).toBe(409);
     const stopHeaders = {
       Authorization: 'Bearer lease-tok-obj-1',
       'X-Qwen-Managed-Lease-Id': 'lease-obj-1',
@@ -1041,6 +1071,13 @@ describe('Worker Gateway E2E', () => {
     expect(observedWhileUndrained.status).toBe(200);
     expect(observedWhileUndrained.json['state']).toBe('RUNNING');
 
+    const originalLease = gateway.store.findLeaseById('lease-obj-1')!;
+    const pendingQuery = await postJson(
+      `${gateway.proxyOrigin}/internal/managed-runtime/v2/publication:drain-receipt`,
+      { protocolVersion: 2, channel: 'all' },
+      stopHeaders,
+    );
+    expect(pendingQuery.status).toBe(403);
     const drained = await postJson(
       `${gateway.proxyOrigin}/internal/managed-runtime/v2/publication:stop-drained`,
       { protocolVersion: 2, channel: 'all' },
@@ -1058,5 +1095,67 @@ describe('Worker Gateway E2E', () => {
     expect(observedAfterStop.status).toBe(200);
     expect(observedAfterStop.json['handle']).toEqual(javaHandle);
     expect(observedAfterStop.json['state']).toBe('GONE');
+    await worker.close();
+    await gateway.close();
+    gateway = await startGateway();
+    const url = `${gateway.proxyOrigin}/internal/managed-runtime/v2/publication:drain-receipt`;
+    const query = { protocolVersion: 2, channel: 'all' };
+    const hint = await fetch(
+      `${gateway.proxyOrigin}/internal/managed-runtime/v3/attest`,
+      { method: 'POST', headers: stopHeaders, body: '{}' },
+    );
+    expect(hint.status).toBe(403);
+    expect(hint.headers.get('X-Qwen-Drain-Receipt')).toBe('available');
+    await hint.text();
+    for (const header of [
+      'X-Qwen-Managed-Storage-Revision',
+      'X-Qwen-Managed-Runtime-Incarnation',
+      'X-Qwen-Managed-Lease-Epoch',
+      'Authorization',
+    ]) {
+      const headers: Record<string, string> = { ...stopHeaders };
+      delete headers[header];
+      expect((await postJson(url, query, headers)).status).not.toBe(200);
+      expect(
+        (await postJson(url, query, { ...stopHeaders, [header]: '2' })).status,
+      ).not.toBe(200);
+    }
+    expect(
+      (await postJson(url, { ...query, extra: true }, stopHeaders)).status,
+    ).toBe(403);
+    const recovered = await postJson(url, query, stopHeaders);
+    expect(recovered.status).toBe(200);
+    expect(recovered.json).toEqual(drained.json);
+    expect(stopDrainedCalls).toBe(2);
+    expect(() => gateway.store.upsertLease(originalLease)).toThrow(
+      'original lease changed',
+    );
+    expect(
+      (
+        await postJson(
+          `${gateway.proxyOrigin}/internal/managed-runtime/v2/publication:stop-drained`,
+          query,
+          stopHeaders,
+        )
+      ).status,
+    ).toBe(403);
+    const db = new DatabaseSync(path.join(dir, 'gw.db'));
+    try {
+      const revision = db.prepare(
+        'UPDATE personal_workspaces SET registration_revision=? WHERE workspace_id=?',
+      );
+      expect(revision.run(2, workspaceId).changes).toBe(1);
+      expect(
+        gateway.store.findWorkspaceById('tenant-a', workspaceId)
+          ?.registrationRevision,
+      ).toBe(2);
+      expect((await postJson(url, query, stopHeaders)).status).toBe(403);
+      revision.run(1, workspaceId);
+      expect((await postJson(url, query, stopHeaders)).status).toBe(200);
+      db.exec('DELETE FROM confirmed_drains');
+      expect((await postJson(url, query, stopHeaders)).status).toBe(403);
+    } finally {
+      db.close();
+    }
   });
 });

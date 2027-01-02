@@ -13,6 +13,8 @@ import {
   hasManagedLocalAotArtifact,
   shouldEnableManagedLocalAot,
 } from './managed-local-aot.js';
+import { managedLocalJavaEnvironment } from './managed-local-serve.js';
+import type { ManagedLocalState } from './managed-local-state.js';
 
 const AOT_INIT_CLASS =
   'com/alibaba/qwen/code/managedagent/ManagedAgentServerApplication__ApplicationContextInitializer.class';
@@ -274,12 +276,18 @@ describe('managed-local-aot', () => {
       ),
     ).toBe(false);
 
-    // Dynamic telemetry @ConditionalOnProperty flags fall back to non-AOT mode.
+    // Dynamic telemetry, channels, and tool-publication/external-shell flags fall back to non-AOT mode.
     for (const envKey of [
       'QWEN_MANAGED_AGENT_TELEMETRY_ENABLED',
       'qwen.managed-agent.telemetry.enabled',
       'QWEN_MANAGED_AGENT_TELEMETRY_METRICS_EXPORT_ENABLED',
       'qwen.managed-agent.telemetry.metrics-export-enabled',
+      'QWEN_MANAGED_AGENT_CHANNELS_ENABLED',
+      'qwen.managed-agent.channels.enabled',
+      'QWEN_MANAGED_AGENT_TOOL_PUBLICATION_ENABLED',
+      'qwen.managed-agent.tool-publication.enabled',
+      'QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_SHELL_ENABLED',
+      'qwen.managed-agent.harness.external-workspace-shell-enabled',
     ]) {
       expect(
         shouldEnableManagedLocalAot(
@@ -315,5 +323,54 @@ describe('managed-local-aot', () => {
         {},
       ),
     ).toBe(true);
+
+    for (const json of [
+      JSON.stringify({ 'qwen.managed-agent.channels.enabled': true }),
+      JSON.stringify({
+        qwen: { 'managed-agent': { channels: { enabled: true } } },
+      }),
+    ]) {
+      expect(
+        shouldEnableManagedLocalAot(
+          aotJar,
+          { ...baseJavaEnv, SPRING_APPLICATION_JSON: json },
+          {},
+        ),
+      ).toBe(false);
+    }
+
+    const state: ManagedLocalState = {
+      schemaVersion: 1,
+      installationId: 'local-id',
+      publicToken: 'public-token',
+      harnessToken: 'harness-token',
+      brokerToken: 'broker-token',
+      signingKey: 'signing-key',
+      writerBindingKey: 'writer-key',
+      runtimeCredentialKey: 'runtime-key',
+      capabilityDigest: `sha256:${'a'.repeat(64)}`,
+      javaPort: 5011,
+      harnessPort: 5012,
+    };
+    const runtime = { java: '/java', serverJar: aotJar, cliEntry: '/cli.js' };
+    const baseServeJavaEnv = managedLocalJavaEnvironment(
+      state,
+      '/tmp/managed-local-aot-test',
+      runtime,
+    );
+    expect(shouldEnableManagedLocalAot(aotJar, baseServeJavaEnv, {})).toBe(
+      true,
+    );
+    const channelJavaEnv = managedLocalJavaEnvironment(
+      state,
+      '/tmp/managed-local-aot-test',
+      runtime,
+      [],
+      'default',
+      undefined,
+      undefined,
+      { internalPort: 5013 },
+    );
+    expect(shouldEnableManagedLocalAot(aotJar, channelJavaEnv, {})).toBe(false);
   });
 });

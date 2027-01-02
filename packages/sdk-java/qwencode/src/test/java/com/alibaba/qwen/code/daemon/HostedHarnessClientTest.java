@@ -1912,6 +1912,27 @@ class HostedHarnessClientTest {
     }
 
     @Test
+    void crossWorkspaceDelegationIsSentOnlyWhenAllowedAndSurvivesEveryLoadCopy() {
+        var create = CreateHarnessSession.builder().harnessSessionId(SESSION_ID);
+        assertFalse(create.build().toJson().containsKey("crossWorkspaceDelegation"));
+        assertEquals(Boolean.TRUE,
+                create.crossWorkspaceDelegation(true).build().toJson().get("crossWorkspaceDelegation"));
+        assertFalse(new LoadHarnessSession(SESSION_ID).withCrossWorkspaceDelegation(false).toJson()
+                .containsKey("crossWorkspaceDelegation"));
+        assertFalse(create.build().toJson().containsKey("sameWorkspaceWorktreeDelegation"));
+        assertEquals(Boolean.TRUE, create.sameWorkspaceWorktreeDelegation(true).build().toJson()
+                .get("sameWorkspaceWorktreeDelegation"));
+        var allowed = new LoadHarnessSession(SESSION_ID).withCrossWorkspaceDelegation(true)
+                .withSameWorkspaceWorktreeDelegation(true);
+        for (var load : List.of(allowed, allowed.withChildWorkspaces(true), allowed.withForegroundOnly(false),
+                allowed.withAskUserQuestionEnabled(false), allowed.forLifecycle("op-1", 3),
+                allowed.withStoppedMessages())) {
+            assertEquals(Boolean.TRUE, load.toJson().get("crossWorkspaceDelegation"));
+            assertEquals(Boolean.TRUE, load.toJson().get("sameWorkspaceWorktreeDelegation"));
+        }
+    }
+
+    @Test
     void preservesTheForegroundOnlyRestrictionAcrossEveryLoadCopy() {
         CreateHarnessSession.Builder create = CreateHarnessSession.builder()
                 .harnessSessionId(SESSION_ID);
@@ -10502,6 +10523,47 @@ class HostedHarnessClientTest {
                     "modelSelection", Map.of("modelId", "gpt-5.4", "revision", 2, "reasoningEffort", "high")))
                     .get("status"));
             assertTrue(sentCompress.get().contains("\"reasoningEffort\":\"high\""));
+        }
+    }
+
+    @Test
+    void shellEnvironmentRequiresCapabilityAndIsPartOfActivePromptIdentity() {
+        requiresCapabilityAndIsPartOfActivePromptIdentity("shell-environment/1",
+                (turn, project) -> turn.shellEnvironment(Map.of("PROJECT_ID", project)));
+    }
+
+    @Test
+    void hostInstructionsRequireCapabilityAndArePartOfActivePromptIdentity() {
+        requiresCapabilityAndIsPartOfActivePromptIdentity("host-instructions/1",
+                (turn, project) -> turn.hostInstructionsRef(Map.of("resourceId", "host-instructions-" + project)));
+    }
+
+    @Test
+    void disabledSkillsRequireCapabilityAndArePartOfActivePromptIdentity() {
+        requiresCapabilityAndIsPartOfActivePromptIdentity("disabled-skills/1",
+                (turn, project) -> turn.disabledSkills(List.of(project)));
+    }
+
+    private void requiresCapabilityAndIsPartOfActivePromptIdentity(String feature,
+            java.util.function.BiFunction<SubmitHarnessTurn.Builder, String, SubmitHarnessTurn.Builder> setting) {
+        server.createContext("/session", exchange -> sendSessionJson(exchange, 200, sessionJson()));
+        server.createContext("/session/" + SESSION_ID + "/prompt", exchange -> sendSessionJson(exchange, 202,
+                "{\"promptId\":\"" + PROMPT_ID + "\",\"lastEventId\":0,\"eventEpoch\":\"" + EVENT_EPOCH + "\"}"));
+        for (boolean supported : List.of(false, true)) {
+            capabilitiesBody.set(capabilitiesJson(DIGEST, BOOT_ID).replace("\"hostedHarness\":{",
+                    "\"hostedHarness\":{\"features\":[" + (supported ? "\"" + feature + "\"" : "") + "],"));
+            try (HostedHarnessClient client = newClient()) {
+                HarnessSessionRef session = createSession(client);
+                java.util.function.Function<String, SubmitHarnessTurn> turn = project -> setting.apply(
+                        SubmitHarnessTurn.builder().session(session).promptId(PROMPT_ID).addText("hello")
+                                .payloadDigest(SubmitHarnessTurn.computePayloadDigest(
+                                        List.of(Map.of("type", "text", "text", "hello")))), project).build();
+                if (supported) {
+                    client.submitTurn(turn.apply("alpha"));
+                    client.submitTurn(turn.apply("alpha"));
+                }
+                assertThrows(DaemonException.class, () -> client.submitTurn(turn.apply("beta")));
+            }
         }
     }
 

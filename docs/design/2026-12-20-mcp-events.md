@@ -67,7 +67,7 @@ A session-level module, `packages/core/src/mcp/events/event-subscriptions.ts`, o
 - **Gaps.** When the SDK reports a gap, the next notice and the next read say that events may have been missed and that the model can check the current state with the server's tools.
 - **Closed connection.** When the loop ends with `CONNECTION_CLOSED`, the subscription waits. When the server is connected again, it subscribes again with the kept cursor, on the server's current client. It ends when the server is removed or disabled, or when the server reconnects without Events.
 - **Other endings.** A refusal by the server, an authorization failure, the server ending the stream, the deadline, a stop, or the notice limit ends the subscription with one final notice that names the reason. Unread events stay readable after the subscription ends, except after a stop by the user or the model, a switch to YOLO, or when the server is removed, disabled or changed.
-- **Limits.** At most 8 subscriptions per session. An optional deadline (`timeout_ms`, at most 24 hours). A subscription stops after 100 notices.
+- **Limits.** At most 8 subscriptions per session. An optional deadline (`timeout_ms`, at most 24 hours). A subscription stops after 100 notices. Since 2026-12-28, the notices of a session also [pause after 20](2026-12-28-mcp-events-unattended-limit.md) without a message from a person.
 - **Mode change.** When the approval mode changes to YOLO, every subscription stops with a final notice.
 - **Session end.** Subscriptions are cancelled with the registry's other tasks.
 
@@ -135,7 +135,7 @@ Reason: an event can start agent work while nobody watches, and its data comes f
 
 ## Risks
 
-- **Unattended work.** A subscription starts turns while the user is away. The confirmation, the refusal in YOLO, the notice limit and the 10 s minimum between interim turns bound it.
+- **Unattended work.** A subscription starts turns while the user is away. The confirmation, the refusal in YOLO, the notice limits and the 10 s minimum between interim turns bound it.
 - **Injection.** Event data is third-party text. It arrives only as a tool result inside a data boundary, with a size limit.
 - **Slow subscribe.** Behind a host that buffers responses, `subscribe()` takes 60 s before it uses poll. The tool call can be cancelled.
 - **Error noise.** During an outage the SDK reports many errors. On 2026-07-28 connections they are logged and recorded only, so `/mcp` can show an old error for a connected server.

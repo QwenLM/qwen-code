@@ -9,17 +9,23 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { loadCliRuntimeHelpers } from '@qwen-code/cli';
 import {
+  MergeStrategy,
   SettingsService,
   mutateSettingsFile,
+  type CustomProviderSetting,
   type InitializeSettingsOptions,
   type LoadedSettings,
   type LoadedSettingsFile,
   type LoadedSettingsHost,
+  type LoadedSettingsSnapshot,
+  type MergedSettings,
   type ResolveSettingsOptions,
   type Settings,
   type SettingsFileMutation,
   type SettingsFileSource,
   type SettingsMutationOptions,
+  type SettingsSchema,
+  type SettingsSchemaDefaults,
   type UserSettingsSource,
 } from '@qwen-code/resource';
 import { parse as parseEnvFile } from 'dotenv';
@@ -38,6 +44,7 @@ import {
 import {
   adaptLegacySettingsText,
   dropRepeatedSettings,
+  resolveEnvOpenAIProviderSetting,
   stripJsonc,
 } from './legacy-settings-migration.js';
 import {
@@ -45,7 +52,10 @@ import {
   writeBackMutation,
   type WriteBackContext,
 } from './legacy-settings-writeback.js';
-import { findLegacyToolNamesInSettings } from './legacy-tool-settings.js';
+import {
+  labelLegacyToolNames,
+  legacyToolNamesMessage,
+} from './legacy-tool-settings.js';
 import {
   loadWithTelemetryEnv,
   optsOut,
@@ -59,18 +69,6 @@ function setUsageStatistics(settings: Settings, enabled?: boolean): void {
 }
 
 type LayerName = 'user' | 'project' | 'local' | 'flag';
-
-function labelLegacyToolNames(label: string, settings: unknown): string[] {
-  return findLegacyToolNamesInSettings(settings).map(
-    (problem) => `  ${label}: ${problem}`,
-  );
-}
-
-function legacyToolNamesMessage(problems: string[]): string | undefined {
-  return problems.length > 0
-    ? ['Settings name 0.28 tools:', ...problems].join('\n')
-    : undefined;
-}
 
 function describeLegacyToolNamesInLayers(
   layers: ReadonlyArray<readonly [LayerName, LoadedSettingsFile]>,
@@ -108,8 +106,79 @@ const hostOwners = new WeakMap<LoadedSettingsHost, LoadedSettings>();
 type SettingsInternals = {
   host: LoadedSettingsHost;
   _projectFile: LoadedSettingsFile;
+  _merged: MergedSettings;
+  _snapshot: LoadedSettingsSnapshot;
   ownWriteIds: Set<string>;
 };
+
+const concatWrappedHosts = new WeakSet<LoadedSettingsHost>();
+
+/**
+ * 0.28 declared `context.includeDirectories` with MergeStrategy.CONCAT, whereas
+ * harness `permissions.additionalDirectories` defaults to replace. Concatenate
+ * across all active layers in priority order so higher scopes do not drop
+ * lower-scope directories.
+ */
+function concatAdditionalDirectories(
+  merged: MergedSettings,
+  user: Settings,
+  project: Settings,
+  trusted: boolean,
+  local?: Settings,
+  flag?: Settings,
+): MergedSettings {
+  const layers = [user, ...(trusted ? [project, local] : []), flag];
+  const directories: string[] = [];
+  let hasAny = false;
+  for (const layer of layers) {
+    const value = layer?.permissions?.additionalDirectories;
+    if (Array.isArray(value)) {
+      hasAny = true;
+      directories.push(...value);
+    }
+  }
+  if (!hasAny) return merged;
+  return {
+    ...merged,
+    permissions: {
+      ...merged.permissions,
+      additionalDirectories: directories,
+    },
+  };
+}
+
+function ensureConcatAdditionalDirectories(settings: LoadedSettings): void {
+  const internals = settings as unknown as SettingsInternals;
+  const { host } = internals;
+  if (!concatWrappedHosts.has(host)) {
+    concatWrappedHosts.add(host);
+    const baseMerge = host.merge.bind(host);
+    host.merge = (user, project, trusted, local, flag) =>
+      concatAdditionalDirectories(
+        baseMerge(user, project, trusted, local, flag),
+        user,
+        project,
+        trusted,
+        local,
+        flag,
+      );
+  }
+  const nextMerged = concatAdditionalDirectories(
+    internals._merged,
+    settings.user.settings,
+    internals._projectFile.settings,
+    settings.isTrusted,
+    settings.local.settings,
+    settings.flag.settings,
+  );
+  if (nextMerged !== internals._merged) {
+    internals._merged = nextMerged;
+    internals._snapshot = {
+      ...internals._snapshot,
+      merged: nextMerged,
+    };
+  }
+}
 
 function describeProjectLegacyToolNames(
   settings: LoadedSettings,
@@ -267,6 +336,27 @@ export class QwenSettingsService extends SettingsService {
     this.shellTelemetryEnv = pickShellTelemetryEnv(options.env ?? process.env);
   }
 
+  override getSchema(defaults: SettingsSchemaDefaults): SettingsSchema {
+    const base = super.getSchema(defaults);
+    const permissions = base['permissions'];
+    const additionalDirectories =
+      permissions?.properties?.['additionalDirectories'];
+    if (!permissions?.properties || !additionalDirectories) return base;
+    return {
+      ...base,
+      permissions: {
+        ...permissions,
+        properties: {
+          ...permissions.properties,
+          additionalDirectories: {
+            ...additionalDirectories,
+            mergeStrategy: MergeStrategy.CONCAT,
+          },
+        },
+      },
+    };
+  }
+
   override initialize(options: InitializeSettingsOptions): void {
     if (!this.isInitialized) {
       const settingsPath = options.userSettingsPath
@@ -328,7 +418,14 @@ export class QwenSettingsService extends SettingsService {
       }),
       ...(mergeSettings && {
         mergeSettings: (user, project, trusted, local, flag) => {
-          const merged = mergeSettings(user, project, trusted, local, flag);
+          const merged = concatAdditionalDirectories(
+            mergeSettings(user, project, trusted, local, flag),
+            user,
+            project,
+            trusted,
+            local,
+            flag,
+          );
           setUsageStatistics(merged, usageStatisticsFromEnv());
           // The kernel ignores the decision when its own settings, which may
           // be another file, turn folder trust off.
@@ -350,6 +447,7 @@ export class QwenSettingsService extends SettingsService {
   // `qwen mcp list` keep working so the file can still be inspected.
   override resolve(options: ResolveSettingsOptions): LoadedSettings {
     const settings = super.resolve(options);
+    ensureConcatAdditionalDirectories(settings);
     this.connectWriteBack(settings);
     if (!this.createFatalError) {
       // Resolved before the service had its rules: refreshSettingsRules()
@@ -358,6 +456,7 @@ export class QwenSettingsService extends SettingsService {
       const refresh = settings.refreshSettingsRules.bind(settings);
       settings.refreshSettingsRules = () => {
         refresh();
+        ensureConcatAdditionalDirectories(settings);
         if (this.createFatalError) guardLaterSettings(settings);
       };
       return settings;
@@ -442,6 +541,33 @@ export class QwenSettingsService extends SettingsService {
     };
   }
 
+  /**
+   * Resolves the in-memory `openai` provider derived from `OPENAI_*` variables
+   * when `envAuth` is enabled and user settings declare no providers. Kept out
+   * of the adapted settings projection so provider management never lists an
+   * unsaved env-only provider as editable or deletable.
+   */
+  resolveEnvOpenAIProvider(): CustomProviderSetting | undefined {
+    if (!this.options.envAuth) return undefined;
+    const raw = super.peekUserSettingsSource()?.read();
+    let target: SettingsRoot = {};
+    if (raw !== undefined) {
+      try {
+        const parsed: unknown = JSON.parse(stripJsonc(raw));
+        if (!isRecord(parsed)) return undefined;
+        target = parsed;
+      } catch {
+        return undefined;
+      }
+    }
+    const context = this.contextFor('user');
+    return resolveEnvOpenAIProviderSetting(
+      target,
+      { env: context.env, providerIds: context.providerIds },
+      this.options.cliModel,
+    );
+  }
+
   /** What the kernel reads for the text of a settings file. */
   private adaptText(
     text: string | undefined,
@@ -450,6 +576,7 @@ export class QwenSettingsService extends SettingsService {
     const { cliModel } = this.options;
     const adapted = adaptLegacySettingsText(text, {
       ...this.contextFor(scope),
+      omitEnvProvider: scope === 'user',
     });
     return scope === 'user' && cliModel
       ? addCliModelToSettingsText(adapted, cliModel)
@@ -555,8 +682,10 @@ export async function prepareQwenSettings(
 ): Promise<() => void> {
   const env = { ...process.env };
   const { AppFramework } = await loadCliRuntimeHelpers();
-  // Only headless: interactive provider editing reads the same user source and
-  // would show the in-memory provider and model as saved ones.
+  // Keep `-m` model overlay headless-only so interactive provider editing does
+  // not treat a transient CLI model as a saved one, while still allowing
+  // OPENAI_* environment auth in interactive mode (write-back always starts
+  // from disk so env-only providers are never persisted accidentally).
   const headless = isHeadlessRun(options.explicitHeadless ?? false);
   const cliModel = headless ? options.cliModel : undefined;
   // Only a child the daemon started has this variable; the ACP framework
@@ -566,7 +695,7 @@ export async function prepareQwenSettings(
     () =>
       new QwenSettingsService({
         cliModel,
-        envAuth: headless,
+        envAuth: true,
         env,
         legacyFolderTrust,
       }),

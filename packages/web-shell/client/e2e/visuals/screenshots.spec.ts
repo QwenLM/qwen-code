@@ -496,9 +496,7 @@ for (const theme of THEMES) {
         await page
           .getByRole('button', { name: 'Add to message', exact: true })
           .tap();
-        await expect(
-          page.getByText('Reference file', { exact: true }),
-        ).toBeVisible();
+        await expect(page.getByText('Add file', { exact: true })).toBeVisible();
         await captureScreenshot(page, `mobile-composer-add-${theme}`);
       } finally {
         await context.close();
@@ -1696,6 +1694,7 @@ for (const theme of THEMES) {
       await editor
         .getByRole('switch', { name: 'Use Local GitHub CLI Authentication' })
         .click();
+      await editor.getByRole('button', { name: 'PR-bound sessions' }).click();
       await editor
         .getByRole('switch', { name: 'Deliver To PR-Bound Sessions' })
         .click();
@@ -1848,9 +1847,9 @@ for (const theme of THEMES) {
         scenario,
         resolveBaseURL(testInfo),
       );
-      // The shared mock daemon does not serve the journal route yet; fulfill
-      // it with a fixed GitHub-heavy journal registered after the catch-all
-      // so this route wins. `user-gh` is deliberately absent from the channel
+      // Fulfill the journal route with a fixed GitHub-heavy journal registered
+      // after the catch-all so this route wins over the shared mock daemon's
+      // empty default. `user-gh` is deliberately absent from the channel
       // listing: it mirrors a channel inherited from user settings, whose
       // link metadata rides on the journal response instead.
       await page.route('**/channels/events*', async (route) => {
@@ -2147,6 +2146,7 @@ for (const theme of THEMES) {
       // The bound-session panel gates watch events on delivery. Capture the
       // gated state (disabled boxes + hint), then enabled with a selection,
       // so the published pictures document the dependency itself.
+      await page.getByRole('button', { name: 'PR-bound sessions' }).click();
       const watchGroup = page.getByRole('group', { name: 'PR Watch Events' });
       await watchGroup.scrollIntoViewIfNeeded();
       await expect(watchGroup).toBeInViewport({ ratio: 1 });

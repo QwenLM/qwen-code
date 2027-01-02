@@ -32,6 +32,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -52,7 +53,7 @@ const failureIssue = parse(
 );
 // `on:` parses as the boolean true in YAML 1.1.
 const triggers = ci[true] ?? ci['on'];
-const LANES = ['test_macos_shards', 'test_windows'];
+const LANES = ['test_macos_shards', 'test_windows_shards'];
 const PUSH_JOBS = [
   'classify_pr',
   'test_build',
@@ -62,29 +63,70 @@ const PUSH_JOBS = [
 ];
 const condOf = (job) => String(ci.jobs[job].if ?? '');
 
-describe('complete macOS test groups', () => {
-  it('partitions both heavy suites and retains every remaining test group', () => {
-    const job = ci.jobs.test_macos_shards;
+describe.each([
+  ['test_macos', 'macos-latest', 'MACOS'],
+  ['test_windows', 'windows-latest', 'WINDOWS'],
+])('complete %s groups', (lane, label, prefix) => {
+  it('partitions the heavy suites and retains every remaining test group', () => {
+    const job = ci.jobs[`${lane}_shards`];
     expect(job.strategy['fail-fast']).toBe(false);
     expect(job.strategy.matrix.include).toEqual([
-      { group: 'cli', shard: '1/3' },
-      { group: 'cli', shard: '2/3' },
-      { group: 'cli', shard: '3/3' },
+      { group: 'cli', shard: '1/2' },
+      { group: 'cli', shard: '2/2' },
+      { group: 'serve', shard: '1/3' },
+      { group: 'serve', shard: '2/3' },
+      { group: 'serve', shard: '3/3' },
       { group: 'core', shard: '1/2' },
       { group: 'core', shard: '2/2' },
+      { group: 'web-shell', shard: '1/2' },
+      { group: 'web-shell', shard: '2/2' },
       { group: 'rest', shard: '' },
       { group: 'scripts', shard: '' },
     ]);
     const step = job.steps.find(
       (candidate) => candidate.name === 'Run tests and generate reports',
     );
-    expect(step.env.MACOS_TEST_GROUP).toBe('${{ matrix.group }}');
-    expect(step.env.MACOS_TEST_SHARD).toBe('${{ matrix.shard }}');
+    expect(step.env[`${prefix}_TEST_GROUP`]).toBe('${{ matrix.group }}');
+    expect(step.env[`${prefix}_TEST_SHARD`]).toBe('${{ matrix.shard }}');
     expect(step.run).toContain(
-      'node scripts/run-macos-ci-group.js "$MACOS_TEST_GROUP" "$MACOS_TEST_SHARD"',
+      `node scripts/run-platform-ci-group.js "$${prefix}_TEST_GROUP" "$${prefix}_TEST_SHARD"`,
     );
   });
 
+  it('keeps the original check name and rejects incomplete matrix results', () => {
+    const aggregate = ci.jobs[lane];
+    expect(aggregate.name).toBe(`Test (${label}, Node 22.x)`);
+    expect(aggregate.needs).toBe(`${lane}_shards`);
+    expect(aggregate.if).toContain('always()');
+    const [step] = aggregate.steps;
+    expect(step.env[`${prefix}_RESULT`]).toBe(
+      `\${{ needs.${lane}_shards.result }}`,
+    );
+    expect(step.run).toBe(`test "$${prefix}_RESULT" = success`);
+    for (const result of ['failure', 'cancelled', 'skipped', '']) {
+      expect(() =>
+        execFileSync('bash', ['-c', step.run], {
+          env: { ...process.env, [`${prefix}_RESULT`]: result },
+          stdio: 'pipe',
+        }),
+      ).toThrow();
+    }
+  });
+
+  it('keeps the aggregate gate on exactly the events the shards run on', () => {
+    // The aggregate only reads the shards' result, so a gate that drifts from
+    // the shards' makes the preserved check name report `skipped` while the
+    // legs run and fail.
+    for (const event of ['merge_group', 'schedule', 'workflow_dispatch']) {
+      expect(gateRunsOn(condOf(lane), event)).toBe(
+        gateRunsOn(condOf(`${lane}_shards`), event),
+      );
+    }
+    expect(gateRunsOn(condOf(lane), 'pull_request')).toBe(false);
+  });
+});
+
+describe('complete macOS test groups', () => {
   it('runs the scripts group on a bash 4 for workflow step tests', () => {
     // macOS system bash is 3.2; the scripts suite executes workflow steps
     // that rely on bash 4 expansions, so the group needs a newer one on PATH.
@@ -113,36 +155,6 @@ describe('complete macOS test groups', () => {
         (candidate) => candidate.name === 'Run tests and generate reports',
       ),
     );
-  });
-
-  it('keeps the original check name and rejects incomplete matrix results', () => {
-    const aggregate = ci.jobs.test_macos;
-    expect(aggregate.name).toBe('Test (macos-latest, Node 22.x)');
-    expect(aggregate.needs).toBe('test_macos_shards');
-    expect(aggregate.if).toContain('always()');
-    const [step] = aggregate.steps;
-    expect(step.env.MACOS_RESULT).toBe('${{ needs.test_macos_shards.result }}');
-    expect(step.run).toBe('test "$MACOS_RESULT" = success');
-    for (const result of ['failure', 'cancelled', 'skipped', '']) {
-      expect(() =>
-        execFileSync('bash', ['-c', step.run], {
-          env: { ...process.env, MACOS_RESULT: result },
-          stdio: 'pipe',
-        }),
-      ).toThrow();
-    }
-  });
-
-  it('keeps the aggregate gate on exactly the events the shards run on', () => {
-    // The aggregate only reads `needs.test_macos_shards.result`, so a gate
-    // that drifts from the shards' makes the preserved check name report
-    // `skipped` while the seven legs run and fail.
-    for (const event of ['merge_group', 'schedule', 'workflow_dispatch']) {
-      expect(gateRunsOn(condOf('test_macos'), event)).toBe(
-        gateRunsOn(condOf('test_macos_shards'), event),
-      );
-    }
-    expect(gateRunsOn(condOf('test_macos'), 'pull_request')).toBe(false);
   });
 });
 
@@ -356,7 +368,7 @@ it('gives the shared Linux test lane one ceiling on both pools', () => {
     expect(timeoutMinutesOn('test', runner)).toBe(75);
   }
   expect(ci.jobs.test.strategy['fail-fast']).toBe(false);
-  expect(ci.jobs.test.strategy.matrix.shard).toEqual([1, 2]);
+  expect(ci.jobs.test.strategy.matrix.shard).toEqual([1, 2, 3]);
 });
 
 it('prices the test step above the measured lane cost on either event', () => {
@@ -375,7 +387,7 @@ it('prices the test step above the measured lane cost on either event', () => {
   const step = ci.jobs.test.steps.find(
     (s) => s.name === 'Run tests and generate reports',
   );
-  expect(step['timeout-minutes']).toBe(55);
+  expect(step['timeout-minutes']).toBe(60);
   expect(typeof step['timeout-minutes']).toBe('number');
   // 41.1min measured honest cost, so the cap must leave real headroom over
   // it rather than the sub-four-minute margin that timed out.
@@ -390,7 +402,7 @@ it('prices the test step above the measured lane cost on either event', () => {
   // cap stays a numeric literal: check-ci-budget.mjs counts an
   // expression-valued one as unbounded.
   const jobCap = ci.jobs.test['timeout-minutes'];
-  expect(typeof jobCap).toBe('number');
+  expect(jobCap).toBe(75);
   expect(jobCap - step['timeout-minutes']).toBeGreaterThanOrEqual(15);
 });
 
@@ -751,6 +763,10 @@ const gateValue = (cond, event, results = {}) => {
     [/needs\.classify_pr\.outputs\.skip_ci/g, output('skip_ci', 'false')],
     [/needs\.classify_pr\.outputs\.ci_profile/g, output('ci_profile', 'full')],
     [
+      /needs\.classify_pr\.outputs\.comment_only/g,
+      output('comment_only', 'false'),
+    ],
+    [
       /needs\.classify_pr\.outputs\.web_shell_smoke/g,
       output('web_shell_smoke', 'true'),
     ],
@@ -787,6 +803,15 @@ it.each([
   ['github_ci_only', {}, false, 'skipped'],
   ['ci_meta_only', {}, false, 'skipped'],
   ['java_only', {}, false, 'skipped'],
+  ['full', { comment_only: 'true' }, false, 'skipped'],
+  ['full', { comment_only: 'unknown' }, true, 'success'],
+  [
+    'full',
+    { comment_only: 'true', lint_and_static: 'failure' },
+    false,
+    'success',
+  ],
+  ['full', { comment_only: 'true', classify_pr: 'failure' }, true, 'success'],
   ['docs_only', { lint_and_static: 'failure' }, false, 'success'],
   ['ci_meta_only', { lint_and_static: 'failure' }, false, 'success'],
   ['java_only', { lint_and_static: 'skipped' }, false, 'success'],
@@ -987,9 +1012,7 @@ describe('platform lanes — triggers', () => {
       // The nightly's alert fires only when the run completes; a lane hung
       // on a host-specific prompt otherwise sits out GitHub's default
       // timeout before it fails and anyone is told.
-      expect(ci.jobs[lane]['timeout-minutes'], lane).toBe(
-        lane === 'test_windows' ? 120 : 60,
-      );
+      expect(ci.jobs[lane]['timeout-minutes'], lane).toBe(60);
     });
   }
 
@@ -1034,7 +1057,11 @@ describe('platform lanes — triggers', () => {
     // therefore either exclude `schedule` outright or gate on an event
     // allowlist that cannot contain it — otherwise the nightly quietly
     // becomes a full CI run every day.
-    assertEventReachesOnly('schedule', [...LANES, 'test_macos']);
+    assertEventReachesOnly('schedule', [
+      ...LANES,
+      'test_macos',
+      'test_windows',
+    ]);
   });
 });
 
@@ -1345,7 +1372,7 @@ describe('post-merge push lane', () => {
       'Report npm cache usage (self-hosted)',
     ];
     for (const n of shared) {
-      if (n === profileStep) continue;
+      if (n === profileStep || n === 'Checkout') continue;
       if (PRELUDE_IF_DIVERGENCE.includes(n)) continue;
       expect(l.get(n), `step "${n}" drifted between the two jobs`).toBe(
         t.get(n),
@@ -1748,6 +1775,7 @@ describe('post-merge push lane', () => {
       [
         'check:desktop-isolation',
         'check:tui-dep-direction',
+        'check:core-scc',
         'check:serve-boundary',
       ],
     ],
@@ -1800,6 +1828,7 @@ ${run}`;
       'Generate Web Shell and VS Code companion notices',
       'Check Web Shell and VS Code companion notices are up-to-date',
       'Run .github/scripts helper tests',
+      'Run test-scope drift guard',
     ];
     const steps = ci.jobs.lint_and_static.steps ?? [];
     const stepByName = new Map(steps.map((x) => [x.name, x]));
@@ -1967,6 +1996,8 @@ ${run}`;
         'git status --porcelain packages/vscode-ide-companion/NOTICES.txt',
       'Run .github/scripts helper tests':
         'node --test --test-concurrency=4 ${{ env.HELPER_TESTS }}',
+      'Run test-scope drift guard':
+        'node --test --test-concurrency=1 .github/scripts/ci/pr-test-scope.test.mjs',
     };
     expect(
       Object.keys(LOAD_BEARING_RUN).sort(),
@@ -2254,13 +2285,35 @@ describe('platform lanes — the retired sensitivity classifier', () => {
 });
 
 describe('GitHub helper tests', () => {
-  it('includes the precheck production and real-workflow suites on both lanes', () => {
+  it('includes the precheck, comment-only diff and ephemeral runner suites on both lanes', () => {
     for (const suite of [
       '.github/scripts/pr-safety-precheck.test.mjs',
       '.github/scripts/pr-safety-precheck.workflow.test.mjs',
+      '.github/scripts/ci/comment-only-diff.test.mjs',
+      'scripts/ci/ephemeral-runner/manager.test.mjs',
+      'scripts/ci/ephemeral-runner/fleet.test.mjs',
     ]) {
       expect(ci.env.HELPER_TESTS).toContain(suite);
       expect(ci.env.HELPER_TESTS_DEP_FREE).toContain(suite);
+    }
+  });
+
+  it('keeps every split ephemeral-runner suite imported by its test entry', () => {
+    const dir = 'scripts/ci/ephemeral-runner';
+    for (const [entryName, prefix] of [
+      ['manager.test.mjs', 'manager.'],
+      ['fleet.test.mjs', 'fleet.'],
+    ]) {
+      const entry = readFileSync(`${dir}/${entryName}`, 'utf8');
+      const suites = readdirSync(dir).filter(
+        (name) =>
+          name !== entryName &&
+          name.startsWith(prefix) &&
+          name.endsWith('.test.mjs'),
+      );
+      expect(suites.length).toBeGreaterThan(0);
+      for (const suite of suites)
+        expect(entry).toContain(`import './${suite}';`);
     }
   });
 

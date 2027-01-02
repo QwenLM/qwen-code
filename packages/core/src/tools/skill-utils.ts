@@ -17,6 +17,7 @@ import {
   type SkillLevel,
 } from '../skills/types.js';
 import type { ToolRegistry } from './tool-registry.js';
+import type { SkillHookPin } from '../hooks/skill-hook-trust.js';
 import { registerSkillHooks } from '../hooks/registerSkillHooks.js';
 import { isBundledAutofixPr } from './autofix-pr-grants.js';
 import { ToolNames } from './tool-names.js';
@@ -703,6 +704,35 @@ export function canApplySkillSideEffects(
   return skill.level !== 'project' || config.isExplicitlyTrustedFolder();
 }
 
+export type SkillEffects = Pick<SkillConfig, 'hooks' | 'allowedTools'>;
+
+/**
+ * The hooks and `allowedTools` that take effect when this session loads the
+ * skill, i.e. those that `applySkillSideEffects` does not drop. Empty for a
+ * bundled skill, which needs no confirmation.
+ */
+export function activeSkillEffects(
+  skill: SkillConfig | null,
+  config: Pick<
+    Config,
+    'getHookSystem' | 'isExplicitlyTrustedFolder' | 'isWorkspaceAgentSession'
+  >,
+): SkillEffects {
+  if (
+    !skill ||
+    skill.level === 'bundled' ||
+    config.isWorkspaceAgentSession() ||
+    !canApplySkillSideEffects(skill, config)
+  ) {
+    return {};
+  }
+  return {
+    ...(Object.keys(skill.hooks ?? {}).length &&
+      config.getHookSystem() && { hooks: skill.hooks }),
+    ...(skill.allowedTools?.length && { allowedTools: skill.allowedTools }),
+  };
+}
+
 /**
  * Grants a skill's `allowedTools` as session-scoped permission allow rules.
  *
@@ -767,6 +797,7 @@ export function applySkillAllowedTools(
 export function applySkillHooks(
   config: Pick<Config, 'getHookSystem' | 'getSessionId'>,
   skill: SkillConfig,
+  skillPin?: SkillHookPin,
 ): void {
   // `{}` is truthy, and `parseSkillContent` assigns an empty object for an
   // explicit `hooks: {}` as well as for a block whose event names are all
@@ -798,6 +829,7 @@ export function applySkillHooks(
     hookSystem.getSessionHooksManager(),
     sessionId,
     skill,
+    skillPin,
   );
   if (count > 0) {
     debugLogger.info(`Registered ${count} hooks from skill "${skill.name}"`);
@@ -851,6 +883,7 @@ export async function applySkillSideEffects(
     | null
     | undefined,
   skill: SkillConfig,
+  skillPin?: SkillHookPin,
 ): Promise<void> {
   if (!config) {
     return;
@@ -878,7 +911,7 @@ export async function applySkillSideEffects(
   applySkillAllowedTools(config.getPermissionManager(), skill.allowedTools, {
     trustGated: skill.level === 'project',
   });
-  applySkillHooks(config, skill);
+  applySkillHooks(config, skill, skillPin);
   if (skill.level === 'bundled' && skill.name === 'review') {
     try {
       await config.enableReviewWorkflow();

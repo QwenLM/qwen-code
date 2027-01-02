@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import { getMemoryBaseDir } from '@qwen-code/qwen-code-core/memory/paths.js';
 import {
   getProjectKey,
+  isSubpath,
   realpathNearestExisting,
 } from '@qwen-code/qwen-code-core/utils/paths.js';
 import {
@@ -225,6 +226,30 @@ export interface WorkspaceSessionOwnerIndex {
   isWorkspaceUnavailable(workspaceCwd: string): boolean;
   removeWorkspace(workspaceCwd: string): void;
   handleBridgeSessionLifecycle(event: WorkspaceSessionLifecycleEvent): void;
+}
+
+export function resolveSessionAccess(
+  registry: WorkspaceRegistry | undefined,
+  source: string,
+  directory: string,
+): { root: string; generation?: string } | undefined {
+  const caller = registry?.getByWorkspaceCwd(source);
+  if (!registry || !caller?.trusted || caller.generationGuard?.closed) return;
+  const owner = registry
+    .listAllEntries()
+    .filter((entry) => isSubpath(entry.workspaceCwd, directory))
+    .sort((a, b) => b.workspaceCwd.length - a.workspaceCwd.length)[0];
+  if (!owner) return { root: directory };
+  const guard = owner.current?.guard;
+  if (
+    owner.internal ||
+    owner.state !== 'active' ||
+    !owner.current?.runtime.trusted ||
+    !guard?.id ||
+    guard.closed
+  )
+    return;
+  return { root: owner.workspaceCwd, generation: guard.id };
 }
 
 export interface WorkspaceRegistry {

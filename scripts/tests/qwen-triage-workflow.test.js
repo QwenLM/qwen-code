@@ -4613,7 +4613,7 @@ describe('qwen-triage verify hardening', () => {
       serverProc.kill();
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 60000);
+  });
 
   it('restricts every verify notice to pull requests', () => {
     // 'Explain denied verify request' is gone by design: an external author
@@ -15112,9 +15112,7 @@ describe('qwen-triage verify maintainer-review round', () => {
     // A mid-body stall closes the response (curl 18), not a hang until the
     // client's own timeout (curl 28).
     expect(out).toContain('stall_exit=18');
-    // 20 chunks x 200 ms is 4 s before the stall arm even starts, so this
-    // cannot fit vitest's 5 s default. It was timing out on main.
-  }, 30000);
+  });
 
   // GitHub cancels the OLDER pending run in a concurrency group, so the
   // requester's own /verify proceeds — the earlier "queued behind other
@@ -15394,9 +15392,7 @@ describe('qwen-triage tmux lane parity', () => {
     const out = runProxyWatchdogTest(proxy);
     expect(out).toContain('chunks=20');
     expect(out).toContain('stall_exit=18');
-    // Same reason as its verify-lane twin: the stream alone outlasts the
-    // 5 s default.
-  }, 30000);
+  });
 
   // PR lifecycle scripts run before the agent and can plant a
   // tmp/<name>-tmux-<ts>/ directory whose report.md and transcript the
@@ -16346,7 +16342,7 @@ describe('qwen-triage verify Java toolchain', () => {
       'timeout -k 30 300 qwen-apt-retry apt-get install -y --no-install-recommends util-linux zip',
     );
     expect(tools).toContain(
-      "timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest'",
+      'timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org "@qwen-code/qwen-code@${QWEN_CLI_VERSION}"',
     );
   });
 
@@ -16746,7 +16742,7 @@ describe('qwen-triage build-process guard', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 30000);
+  });
 });
 
 describe('triage job budget', () => {

@@ -1,7 +1,7 @@
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../i18n';
 import { formatDateTime } from '../utils/formatDateTime';
-import { hasVisibleGoal } from './GoalStatusStrip';
+import { hasVisibleGoal } from '../utils/goalGate';
 
 export function SessionProgress({
   session,

@@ -217,6 +217,11 @@ describe('LiveMonitorGrid', () => {
     );
     expect(cards).toHaveLength(18);
     expect(
+      container.querySelectorAll(
+        '[data-monitor-status="running"] [data-running-ring][aria-hidden="true"]',
+      ),
+    ).toHaveLength(14);
+    expect(
       cards.slice(0, 3).map((el) => el.getAttribute('data-session-id')),
     ).toEqual(['perm-1', 'ask-1', 'err-1']);
     expect(container.textContent).toContain('#404');

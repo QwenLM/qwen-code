@@ -16,6 +16,7 @@ import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimingCol
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessPreparationFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -67,6 +68,8 @@ public class HarnessPoolConnector implements HarnessConnector {
     private static final long CLAIM_WAIT_MILLIS = 2_000;
     // A poller polls at least every 20 seconds, so an older document belongs to a process that stopped.
     private static final long HOLDER_POLL_MILLIS = 60_000;
+    // As patient as a view without an attachment, see HostedHarnessClient.UNATTACHED_STATUS_TIMEOUT.
+    private static final long RECOVERY_VIEW_SECONDS = 2;
     private static final long CONTRACT_LEASE_MILLIS = 60_000;
     private static final long CONTRACT_RENEW_INTERVAL_MILLIS = 15_000;
     private static final long CONTRACT_PROMOTE_PROBE_MILLIS = 5_000;
@@ -245,7 +248,7 @@ public class HarnessPoolConnector implements HarnessConnector {
         Holder holder = placements.holder(tenant, session);
         Placement placement = holder.placement();
         if (pullHeld(holder) && holder.live()) {
-            return new Selected(placement, channel(placement), poolCall(tenant, session, placement));
+            return selected(tenant, session, placement);
         }
         if (!mayAcquire) {
             return null;
@@ -319,8 +322,7 @@ public class HarnessPoolConnector implements HarnessConnector {
             metrics.recordTurnClaimWait(outcome, waitNanos);
             TurnPhaseTimingCollector.recordClaimWaitMs(TimeUnit.NANOSECONDS.toMillis(waitNanos));
         }
-        return claimed == null ? null
-                : new Selected(claimed, channel(claimed), poolCall(tenant, session, claimed));
+        return claimed == null ? null : selected(tenant, session, claimed);
     }
 
     private static boolean pullHeld(Holder holder) {
@@ -333,12 +335,16 @@ public class HarnessPoolConnector implements HarnessConnector {
         return pullHeld(holder) && holder.live() ? holder.placement().bootId() : null;
     }
 
-    private QwenHostedHarnessConnector.PoolCall poolCall(String tenant, String session, Placement placement) {
+    private Selected selected(String tenant, String session, Placement placement) {
+        if (!tenant.equals(placement.tenantId()) || !session.equals(placement.sessionId())) {
+            throw unavailable();
+        }
         String workspace = placement.workspaceId() == null
                 ? properties.getSessionStore().getWorkspaceId() : placement.workspaceId();
         var descriptor = new HostedHarnessPlacement(placement.instanceId(), placement.bootId(), placement.epoch());
         String token = credentials.issue(tenant, workspace, session, placement.instanceId(), placement.bootId(), placement.epoch());
-        return new QwenHostedHarnessConnector.PoolCall(tenant, session, descriptor, token);
+        return new Selected(placement, channel(placement), new QwenHostedHarnessConnector.PoolCall(
+                tenant, session, descriptor, token, placement.workspaceId(), false));
     }
 
     /**
@@ -680,9 +686,9 @@ public class HarnessPoolConnector implements HarnessConnector {
         if (closed || !holderPoller(owner)) {
             throw unavailable();
         }
-        Channel target = channel(placement);
-        return target.connector().withPlacement(poolCall(tenant, session, placement),
-                () -> target.connector().passiveWakeLoad(tenant, session));
+        Selected selected = selected(tenant, session, placement);
+        var connector = selected.channel().connector();
+        return connector.withPlacement(selected.call(), () -> connector.passiveWakeLoad(tenant, session));
     }
 
     @Override
@@ -728,7 +734,7 @@ public class HarnessPoolConnector implements HarnessConnector {
             Selected fresh = select(tenant, session, true);
             var selectedCall = fresh.call();
             var retry = new QwenHostedHarnessConnector.PoolCall(tenant, session, selectedCall.placement(),
-                    selectedCall.writerToken(), true);
+                    selectedCall.writerToken(), selectedCall.registeredWorkspaceId(), true);
             return call(new Selected(fresh.placement(), fresh.channel(), retry), action);
         }
     }
@@ -775,8 +781,23 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsAskUserQuestionControl() {
+        return feature(HarnessFeature.ASK_USER_QUESTION_CONTROL);
+    }
+
+    @Override
     public boolean supportsLiveApprovalSelection() {
         return feature(HarnessFeature.LIVE_APPROVAL_SELECTION);
+    }
+
+    @Override
+    public boolean supportsCrossWorkspaceDelegation() {
+        return feature(HarnessFeature.CROSS_WORKSPACE_DELEGATION);
+    }
+
+    @Override
+    public boolean supportsSameWorkspaceWorktreeDelegation() {
+        return feature(HarnessFeature.SAME_WORKSPACE_WORKTREE_DELEGATION);
     }
 
     @Override
@@ -795,13 +816,43 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsExternalShellApprovalSelection() {
+        return feature(HarnessFeature.EXTERNAL_SHELL_APPROVAL_SELECTION);
+    }
+
+    @Override
     public boolean supportsModelSelection() {
         return feature(HarnessFeature.MODEL_SELECTION);
     }
 
     @Override
+    public boolean supportsShellEnvironment() {
+        return feature(HarnessFeature.SHELL_ENVIRONMENT);
+    }
+
+    @Override
+    public boolean supportsHostInstructions() {
+        return feature(HarnessFeature.HOST_INSTRUCTIONS);
+    }
+
+    @Override
+    public boolean supportsDisabledSkills() {
+        return feature(HarnessFeature.DISABLED_SKILLS);
+    }
+
+    @Override
     public boolean supportsReasoningEffort() {
         return feature(HarnessFeature.REASONING_EFFORT);
+    }
+
+    @Override
+    public boolean supportsHostModelCatalog() {
+        return feature(HarnessFeature.HOST_MODEL_CATALOG);
+    }
+
+    @Override
+    public boolean supportsModelReasoning() {
+        return feature(HarnessFeature.MODEL_REASONING);
     }
 
     @Override
@@ -817,6 +868,17 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public boolean supportsUserMessageQueue() {
         return feature(HarnessFeature.USER_MESSAGE_QUEUE);
+    }
+
+    @Override
+    public boolean supportsUserMessageSendNow() {
+        return feature(HarnessFeature.USER_MESSAGE_SEND_NOW);
+    }
+
+    @Override
+    public boolean sendUserMessagesNow(String tenant, String session) {
+        return observe(tenant, session, Boolean.FALSE,
+                leaf -> leaf.sendUserMessagesNow(tenant, session));
     }
 
     @Override
@@ -880,7 +942,7 @@ public class HarnessPoolConnector implements HarnessConnector {
                 || !Objects.equals(bootId, placement.bootId())) {
             return;
         }
-        Selected selected = new Selected(placement, channel(placement), poolCall(tenant, session, placement));
+        Selected selected = selected(tenant, session, placement);
         call(selected, leaf -> {
             leaf.cancelSideQuery(tenant, session, queryId, instanceId, bootId, claim);
             return null;
@@ -1118,7 +1180,30 @@ public class HarnessPoolConnector implements HarnessConnector {
             Map<String, Object> body) {
         Selected selected = select(tenant, session, true);
         var submission = call(selected, leaf -> leaf.prepareContextCompression(tenant, session, body));
-        return () -> call(selected, leaf -> submission.submit());
+        return () -> {
+            try {
+                return call(selected, leaf -> submission.submit());
+            } catch (HarnessAttachmentLostFailure lost) {
+                Selected target;
+                ContextCompressionSubmission prepared;
+                try {
+                    Selected fresh = select(tenant, session, true);
+                    var selectedCall = fresh.call();
+                    var retry = new QwenHostedHarnessConnector.PoolCall(tenant, session, selectedCall.placement(),
+                            selectedCall.writerToken(), selectedCall.registeredWorkspaceId(), true);
+                    target = new Selected(fresh.placement(), fresh.channel(), retry);
+                    prepared = call(target, leaf -> leaf.prepareContextCompression(tenant, session, body));
+                } catch (RuntimeException error) {
+                    if (error instanceof HarnessClaimWait
+                            || error instanceof HarnessAttachmentLostFailure
+                            || error instanceof HarnessPreparationFailure) {
+                        throw error;
+                    }
+                    throw new HarnessPreparationFailure(HarnessSdkValues.runtime(error));
+                }
+                return call(target, leaf -> prepared.submit());
+            }
+        };
     }
 
     @Override
@@ -1285,7 +1370,7 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public void rename(String tenant, String session, String title) {
-        call(tenant, session, leaf -> {
+        observe(tenant, session, null, leaf -> {
             leaf.rename(tenant, session, title);
             return null;
         });
@@ -1293,7 +1378,9 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public void rename(String tenant, String session, String title, long revision) {
-        call(tenant, session, leaf -> {
+        // The title is already durable in SQL, so it reaches only a live holder: demand recorded for it on a
+        // Session with no Turn would never be consumed.
+        observe(tenant, session, null, leaf -> {
             leaf.rename(tenant, session, title, revision);
             return null;
         });
@@ -1322,7 +1409,7 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public Map<String, Object> readContextCompression(String tenant, String session, String operation) {
-        return call(tenant, session, leaf -> leaf.readContextCompression(tenant, session, operation));
+        return admissionCall(tenant, session, leaf -> leaf.readContextCompression(tenant, session, operation));
     }
 
     @Override
@@ -1383,6 +1470,14 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public RecoveryStatus inspectRecovery(String tenant, String session, String prompt) {
+        Selected selected = select(tenant, session, false);
+        return selected == null ? null : selected.channel().transport().beforeDeadline(
+                System.nanoTime() + TimeUnit.SECONDS.toNanos(RECOVERY_VIEW_SECONDS),
+                () -> call(selected, leaf -> leaf.inspectRecovery(tenant, session, prompt)));
+    }
+
+    @Override
+    public RecoveryStatus confirmRecovery(String tenant, String session, String prompt) {
         return observe(tenant, session, null, leaf -> leaf.inspectRecovery(tenant, session, prompt));
     }
 

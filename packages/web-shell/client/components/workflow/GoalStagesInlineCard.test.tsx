@@ -23,6 +23,7 @@ describe('GoalStagesInlineCard', () => {
     const onExpandGraph = vi.fn();
     const onResume = vi.fn();
     const onConfirmContinue = vi.fn();
+    const onDismissConfirmation = vi.fn();
     const onOpenArtifact = vi.fn();
 
     const adapted = adaptGoalStages(
@@ -98,6 +99,7 @@ describe('GoalStagesInlineCard', () => {
               snapshot: goalSnapshot,
               onResume,
               onConfirmContinue,
+              onDismissConfirmation,
               stageDetails: adapted.stageDetails,
             }}
           />
@@ -140,6 +142,18 @@ describe('GoalStagesInlineCard', () => {
     act(() => deliverableChip?.click());
     expect(onOpenArtifact).toHaveBeenCalledWith('art-plan');
 
+    const dismissBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="goal-stages-inline-dismiss"]',
+    );
+    expect(dismissBtn?.textContent).toBe('Dismiss');
+    act(() => dismissBtn?.click());
+    expect(onDismissConfirmation).toHaveBeenCalledWith(
+      '2',
+      'Review plan.md and confirm execution',
+    );
+    expect(onConfirmContinue).not.toHaveBeenCalled();
+    expect(onResume).not.toHaveBeenCalled();
+
     const confirmBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="goal-stages-inline-confirm"]',
     );
@@ -163,9 +177,11 @@ describe('GoalStagesInlineCard', () => {
         ?.click();
     });
     expect(onResume).toHaveBeenCalledOnce();
+    expect(onResume).toHaveBeenCalledWith();
     expect(onExpandGraph).toHaveBeenCalledOnce();
 
-    // Collapsing hides the flowchart body while keeping the blocking confirmation banner visible.
+    // Collapsing hides both the flowchart body and the confirmation banner so the
+    // conversation remains readable, and re-expanding restores both.
     const toggleBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="goal-stages-inline-toggle"]',
     );
@@ -173,6 +189,21 @@ describe('GoalStagesInlineCard', () => {
     expect(
       container.querySelector('[data-testid="goal-stages-inline-flowchart"]'),
     ).toBeNull();
+    expect(
+      container.querySelector(
+        '[data-testid="goal-stages-inline-confirmation"]',
+      ),
+    ).toBeNull();
+    expect(
+      container
+        .querySelector('[data-testid="goal-stages-inline-progress"]')
+        ?.getAttribute('data-status'),
+    ).toBe('attention');
+
+    act(() => toggleBtn?.click());
+    expect(
+      container.querySelector('[data-testid="goal-stages-inline-flowchart"]'),
+    ).toBeTruthy();
     expect(
       container.querySelector(
         '[data-testid="goal-stages-inline-confirmation"]',
@@ -351,6 +382,175 @@ describe('GoalStagesInlineCard', () => {
         '[data-testid="goal-stages-inline-flowchart"] [data-plan-node-id]',
       ),
     ).toHaveLength(6);
+
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('confirms before renewing a usage-limited budget Goal and discards a stale confirmation', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onResume = vi.fn();
+    const adapted = adaptGoalStages([
+      {
+        id: '1',
+        subject: 'Analyze repository',
+        description: 'Map architecture',
+        status: 'completed',
+        blocks: [],
+        blockedBy: [],
+      },
+    ]);
+    const projection = buildSessionWorkflowProjection(adapted.todos, [], []);
+    const limitedSnapshot = (revision: number): GoalSnapshotV2 => ({
+      v: 2,
+      activity: 'idle',
+      goal: {
+        goalId: 'goal-inline',
+        revision,
+        objective: 'Complete multi-stage refactor',
+        status: 'usage_limited',
+        limitKind: 'token_budget',
+        evidenceCursor: { recordId: null },
+        turnCount: 4,
+        activeTimeMs: 45_000,
+        createdAt: 1_000,
+        updatedAt: 5_000,
+      },
+    });
+    const renderCard = (
+      snapshot: GoalSnapshotV2,
+      goalContextOverrides: {
+        readOnly?: boolean;
+        blockedBannerAcknowledged?: boolean;
+        onConfirmContinue?: (stageId: string, pendingAction?: string) => void;
+        onDismissConfirmation?: (
+          stageId: string,
+          pendingAction?: string,
+        ) => void;
+      } = {},
+    ) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <GoalStagesInlineCard
+              todos={adapted.todos}
+              tools={[]}
+              tasks={[]}
+              projection={projection}
+              artifacts={[]}
+              onSelectStage={vi.fn()}
+              onExpandGraph={vi.fn()}
+              onOpenSubagent={vi.fn()}
+              goalContext={{
+                snapshot,
+                onResume,
+                stageDetails: adapted.stageDetails,
+                ...goalContextOverrides,
+              }}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+    const resumeBtn = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="goal-stages-inline-resume"]',
+      );
+    renderCard(limitedSnapshot(4));
+
+    act(() => resumeBtn()?.click());
+    expect(
+      document.querySelector('[role="alertdialog"]')?.textContent,
+    ).toContain('Complete multi-stage refactor');
+    expect(onResume).not.toHaveBeenCalled();
+
+    act(() => {
+      document
+        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-cancel"]')
+        ?.click();
+    });
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(onResume).not.toHaveBeenCalled();
+
+    act(() => resumeBtn()?.click());
+    act(() => {
+      document
+        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-action"]')
+        ?.click();
+    });
+    expect(onResume).toHaveBeenCalledOnce();
+    expect(onResume).toHaveBeenCalledWith({
+      goalId: 'goal-inline',
+      revision: 4,
+      status: 'usage_limited',
+      limitKind: 'token_budget',
+    });
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+
+    act(() => resumeBtn()?.click());
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    renderCard(limitedSnapshot(5));
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+
+    act(() => resumeBtn()?.click());
+    act(() => {
+      document
+        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-action"]')
+        ?.click();
+    });
+    expect(onResume).toHaveBeenCalledTimes(2);
+    expect(onResume).toHaveBeenLastCalledWith({
+      goalId: 'goal-inline',
+      revision: 5,
+      status: 'usage_limited',
+      limitKind: 'token_budget',
+    });
+
+    renderCard(limitedSnapshot(6), { readOnly: true });
+    expect(resumeBtn()).toBeNull();
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+
+    const blocked = limitedSnapshot(7);
+    blocked.goal = {
+      ...blocked.goal!,
+      status: 'blocked',
+      lastReason: 'Review plan.md and confirm execution',
+    };
+    const onDismissReadOnly = vi.fn();
+    renderCard(blocked, {
+      readOnly: true,
+      onConfirmContinue: vi.fn(),
+      onDismissConfirmation: onDismissReadOnly,
+    });
+    expect(
+      container.querySelector('[data-testid="goal-stages-inline-confirm"]'),
+    ).toBeNull();
+    const readOnlyDismiss = container.querySelector<HTMLButtonElement>(
+      '[data-testid="goal-stages-inline-dismiss"]',
+    );
+    expect(readOnlyDismiss).toBeTruthy();
+    readOnlyDismiss?.focus();
+    expect(document.activeElement).toBe(readOnlyDismiss);
+    await act(async () => {
+      readOnlyDismiss?.click();
+      renderCard(blocked, {
+        readOnly: true,
+        blockedBannerAcknowledged: true,
+        onDismissConfirmation: onDismissReadOnly,
+      });
+      await Promise.resolve();
+    });
+    expect(onDismissReadOnly).toHaveBeenCalledWith('', undefined);
+    expect(
+      container.querySelector(
+        '[data-testid="goal-stages-inline-confirmation"]',
+      ),
+    ).toBeNull();
+    expect(document.activeElement).toBe(
+      container.querySelector('[data-testid="goal-stages-inline-toggle"]'),
+    );
 
     act(() => root.unmount());
     container.remove();

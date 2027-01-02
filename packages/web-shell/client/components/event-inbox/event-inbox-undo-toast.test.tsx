@@ -122,6 +122,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     loading: false,
     reload: mocks.reloadStatus,
   }),
+  useSettings: () => ({ status: undefined, settings: [] }),
   useSession: () => ({
     actions: mockActions,
     promptStatus: 'idle',

@@ -1165,4 +1165,44 @@ describe('runAutoMemoryExtractionByAgent', () => {
     expect(taskPrompt).toContain('## Existing keyword vocabulary');
     expect(taskPrompt).toContain('terse responses');
   });
+
+  it('bounds description length in the extraction system prompt and existing-memory summary', async () => {
+    vi.mocked(scanAutoMemoryTopicDocuments).mockResolvedValue([
+      {
+        scope: 'project',
+        type: 'feedback',
+        filePath: '/tmp/auto-memory/feedback/bloated.md',
+        relativePath: 'feedback/bloated.md',
+        filename: 'bloated.md',
+        title: `Title ${'T'.repeat(500)}TITLE_TAIL`,
+        description: `Summary ${'D'.repeat(20_000)}DESC_TAIL`,
+        category: 'common_pitfall',
+        keywords: [],
+        usageScenarios: [],
+        body: 'Concise rule body.',
+        mtimeMs: 1,
+      },
+    ]);
+    vi.mocked(runForkedAgent).mockResolvedValue({
+      status: 'completed',
+      filesTouched: [],
+      filesWritten: [],
+    });
+
+    await runAutoMemoryExtractionByAgent(mockConfig, '/tmp');
+
+    const call = forkedCall();
+    expect(call?.systemPrompt).toContain(
+      'Keep each memory description to a single concise line of at most 512 characters',
+    );
+    expect(call?.taskPrompt).not.toContain('DESC_TAIL');
+    expect(call?.taskPrompt).not.toContain('TITLE_TAIL');
+    const summaryLine = call?.taskPrompt
+      .split('\n')
+      .find((line) => line.includes('(feedback/bloated.md) — '));
+    expect(summaryLine).toBeDefined();
+    const renderedDesc = summaryLine!.split(') — ')[1] ?? '';
+    expect(renderedDesc.length).toBe(512);
+    expect(call?.taskPrompt.length).toBeLessThan(5_000);
+  });
 });

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -78,8 +79,72 @@ it('requires the primary credential and loopback host before parsing', async () 
   expect(upstream).not.toHaveBeenCalled();
 });
 
+const revision = '7318dd32-6230-456c-8336-e8a148d1e745';
+const runner = `${base}/nodes/pwn_1/runner`;
+
+it.each([true, false])(
+  'projects runner enabled=%s for the server owner',
+  async (enabled) => {
+    upstream.mockResolvedValueOnce(
+      Response.json({ enabled, internal: 'hidden' }),
+    );
+    await request(app)
+      .post(`${runner}?actorId=other`)
+      .set('Authorization', auth)
+      .set('X-Qwen-Actor-Id', 'other')
+      .send({ enabled, revision, tenantId: 'other', actorId: 'other' })
+      .expect(200, { enabled });
+    expect(upstream.mock.calls).toHaveLength(1);
+    expect(upstream.mock.calls[0]).toMatchObject([
+      `https://gateway.example${runner}`,
+      {
+        method: 'POST',
+        headers: {
+          'X-Qwen-Tenant-Id': options.tenantId,
+          'X-Qwen-Actor-Id': options.actorId,
+          'X-Qwen-Management-Token': options.managementToken,
+        },
+        body: JSON.stringify(enabled ? { enabled, revision } : { enabled }),
+      },
+    ]);
+  },
+);
+
+it('rejects invalid runner responses instead of confirming a change', async () => {
+  for (const result of [{}, { enabled: 'true' }]) {
+    upstream.mockResolvedValueOnce(Response.json(result));
+    await request(app)
+      .post(runner)
+      .set('Authorization', auth)
+      .send({ enabled: true, revision })
+      .expect(502);
+  }
+});
+
+it('rejects unauthorized or malformed runner requests before forwarding', async () => {
+  await request(app).post(runner).send({ enabled: false }).expect(403);
+  for (const body of [
+    { enabled: 'false' },
+    { enabled: true },
+    { enabled: true, revision: 1 },
+  ]) {
+    await request(app)
+      .post(runner)
+      .set('Authorization', auth)
+      .send(body)
+      .expect(400);
+  }
+  await request(app)
+    .post(`${base}/nodes/pwn_1/runner-report`)
+    .set('Authorization', auth)
+    .expect(404);
+  expect(upstream).not.toHaveBeenCalled();
+});
+
 it('uses only server credentials and the supported discovery query', async () => {
-  const result = { nodes: [{ nodeId: 'pwn_1' }] };
+  const result = {
+    nodes: [{ nodeId: 'pwn_1', fleet: { enabled: false, revision } }],
+  };
   upstream.mockResolvedValueOnce(
     Response.json(result, {
       headers: {
@@ -151,6 +216,33 @@ it('projects the client fields for /probe-directory', async () => {
   );
 });
 
+it('projects the client fields for /list-directory', async () => {
+  const listing = { nodeId: 'pwn_1', path: '/project' };
+  const payload = {
+    exists: true,
+    isDirectory: true,
+    allowed: true,
+    canonicalPath: '/project',
+    directories: [{ name: 'repo', canonicalPath: '/project/repo' }],
+    truncated: false,
+  };
+  upstream.mockResolvedValueOnce(Response.json(payload));
+  await request(app)
+    .post(`${base}/list-directory`)
+    .set('Authorization', auth)
+    .send({
+      ...listing,
+      tenantId: 'other',
+      actorId: 'other',
+      token: 'client',
+    })
+    .expect(200, payload);
+  expect(upstream).toHaveBeenCalledWith(
+    `https://gateway.example${base}/list-directory`,
+    expect.objectContaining({ method: 'POST', body: JSON.stringify(listing) }),
+  );
+});
+
 const workspace = {
   tenantId: options.tenantId,
   actorId: options.actorId,
@@ -200,7 +292,12 @@ it('projects workspace input and requires Java visibility before confirming crea
   expect(upstream.mock.calls[1]?.[1]).toMatchObject({
     method: 'POST',
     redirect: 'error',
-    body: Buffer.from(JSON.stringify({ workspaceId: workspace.workspaceId })),
+    body: Buffer.from(
+      JSON.stringify({
+        workspaceId: workspace.workspaceId,
+        includeRemoved: true,
+      }),
+    ),
   });
   const headers = new Headers(upstream.mock.calls[1]?.[1]?.headers);
   expect(headers.get('X-Qwen-Signature')).toMatch(/^v1=/);
@@ -249,6 +346,268 @@ it('rejects a workspace response that does not match the requested node and path
   }
 });
 
+const updateUrl = `${options.java.internalUrl}/internal/managed-workspaces/v1/storage:update-capabilities`;
+
+it('syncs standalone gateway capabilities after backfill and on rebind without changing the registration digest', async () => {
+  const standalone = { ...workspace, foregroundShellSupported: false };
+  upstream
+    .mockResolvedValueOnce(Response.json(standalone))
+    .mockResolvedValueOnce(Response.json({}, { status: 404 }))
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json(workspace))
+    .mockResolvedValueOnce(Response.json({ updated: true }));
+  await createWorkspace().expect(200, standalone);
+  expect(
+    JSON.parse(String(upstream.mock.calls[2]?.[1]?.body)).alias,
+  ).not.toHaveProperty('foregroundShellSupported');
+  expect(upstream.mock.calls[5]?.[0]).toBe(updateUrl);
+  expect(JSON.parse(String(upstream.mock.calls[5]?.[1]?.body))).toEqual({
+    providerId: workspace.providerId,
+    tenantWorkspaceId: workspace.workspaceId,
+    foregroundShellSupported: false,
+    requestId: expect.any(String),
+  });
+  upstream
+    .mockResolvedValueOnce(
+      Response.json({ ...workspace, foregroundShellSupported: true }),
+    )
+    .mockResolvedValueOnce(Response.json(workspace))
+    .mockResolvedValueOnce(Response.json({}, { status: 500 }));
+  await createWorkspace().expect(502);
+  expect(upstream.mock.calls[8]?.[0]).toBe(updateUrl);
+  expect(
+    JSON.parse(String(upstream.mock.calls[8]?.[1]?.body))
+      .foregroundShellSupported,
+  ).toBe(true);
+});
+
+it('reconciles changed standalone capabilities, retries failures and stops at shutdown', async () => {
+  vi.useFakeTimers();
+  const shutdown = new AbortController();
+  let supported = true;
+  const updates: boolean[] = [];
+  const list = `${options.publicUrl}v1/personal-workers/workspaces`;
+  upstream.mockImplementation(async (url, init) => {
+    if (url === list) {
+      return Response.json({
+        workspaces: [{ ...workspace, foregroundShellSupported: supported }],
+      });
+    }
+    if (url === updateUrl) {
+      updates.push(JSON.parse(String(init?.body)).foregroundShellSupported);
+      return Response.json({}, { status: updates.length === 2 ? 500 : 200 });
+    }
+    return Response.json({ data: [workspace], hasMore: false });
+  });
+  try {
+    mountManagedLocalWorkerManagement(express(), {
+      ...options,
+      capabilitySyncSignal: shutdown.signal,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(updates).toEqual([true]);
+    expect(upstream.mock.calls[0]).toEqual([
+      list,
+      expect.objectContaining({
+        method: 'GET',
+        redirect: 'error',
+        headers: {
+          'X-Qwen-Tenant-Id': options.tenantId,
+          'X-Qwen-Actor-Id': options.actorId,
+          'X-Qwen-Management-Token': options.managementToken,
+        },
+      }),
+    ]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(updates).toEqual([true]);
+    supported = false;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(updates).toEqual([true, false, false]);
+    supported = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(updates).toEqual([true, false, false, true]);
+    shutdown.abort();
+    const calls = upstream.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(upstream).toHaveBeenCalledTimes(calls);
+  } finally {
+    shutdown.abort();
+    vi.useRealTimers();
+  }
+});
+
+it('prunes capability cache entries for workspaces that leave the gateway snapshot', async () => {
+  vi.useFakeTimers();
+  const shutdown = new AbortController();
+  let present = true;
+  const updates: boolean[] = [];
+  const list = `${options.publicUrl}v1/personal-workers/workspaces`;
+  upstream.mockImplementation(async (url, init) => {
+    if (url === list) {
+      return Response.json({
+        workspaces: present
+          ? [{ ...workspace, foregroundShellSupported: true }]
+          : [],
+      });
+    }
+    if (url === updateUrl) {
+      updates.push(JSON.parse(String(init?.body)).foregroundShellSupported);
+      return Response.json({ updated: true });
+    }
+    return Response.json({ data: [workspace], hasMore: false });
+  });
+  try {
+    mountManagedLocalWorkerManagement(express(), {
+      ...options,
+      capabilitySyncSignal: shutdown.signal,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(updates).toEqual([true]);
+    // An unchanged snapshot reuses the cached entry without a redundant sync.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(updates).toEqual([true]);
+    // The workspace leaves the snapshot (unbind/remove): its entry is pruned.
+    present = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(updates).toEqual([true]);
+    // Re-binding the same workspace re-syncs because the stale entry was pruned.
+    present = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(updates).toEqual([true, true]);
+  } finally {
+    shutdown.abort();
+    vi.useRealTimers();
+  }
+});
+
+it('never overlaps reconciliation ticks and waits 10s after completion', async () => {
+  vi.useFakeTimers();
+  const shutdown = new AbortController();
+  let releasePost = () => {};
+  const gate = new Promise<void>((resolve) => {
+    releasePost = resolve;
+  });
+  const list = `${options.publicUrl}v1/personal-workers/workspaces`;
+  let listCalls = 0;
+  let postCalls = 0;
+  upstream.mockImplementation(async (url) => {
+    if (url === list) {
+      listCalls += 1;
+      return Response.json({
+        workspaces: [{ ...workspace, foregroundShellSupported: false }],
+      });
+    }
+    if (url === updateUrl) {
+      postCalls += 1;
+      if (postCalls === 1) await gate;
+      return Response.json({ updated: true });
+    }
+    return Response.json({ data: [workspace], hasMore: false });
+  });
+  try {
+    mountManagedLocalWorkerManagement(express(), {
+      ...options,
+      capabilitySyncSignal: shutdown.signal,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect({ listCalls, postCalls }).toEqual({ listCalls: 1, postCalls: 1 });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect({ listCalls, postCalls }).toEqual({ listCalls: 1, postCalls: 1 });
+    releasePost();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(listCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect({ listCalls, postCalls }).toEqual({ listCalls: 2, postCalls: 1 });
+    shutdown.abort();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect({ listCalls, postCalls }).toEqual({ listCalls: 2, postCalls: 1 });
+  } finally {
+    shutdown.abort();
+    vi.useRealTimers();
+  }
+});
+
+it('scopes capability reconciliation to our tenant and Java-visible workspaces', async () => {
+  vi.useFakeTimers();
+  const shutdown = new AbortController();
+  const secondRoot = '/project-two';
+  const physicalKey = `pwk_${createHash('sha256')
+    .update(
+      `personal-worker-storage/1\0${options.tenantId}\0${options.actorId}\0pwn_2\0${secondRoot}`,
+    )
+    .digest('hex')
+    .slice(0, 48)}`;
+  const workspaceId = `pw_${createHash('sha256')
+    .update(`personal-worker-workspace/1\0${physicalKey}`)
+    .digest('hex')
+    .slice(0, 16)}`;
+  const second = {
+    ...workspace,
+    workspaceId,
+    physicalKey,
+    nodeId: 'pwn_2',
+    canonicalRoot: secondRoot,
+    virtualMountRoot: `/personal/${workspaceId}`,
+    aliasPath: `/personal/${workspaceId}`,
+  };
+  const list = `${options.publicUrl}v1/personal-workers/workspaces`;
+  let gatewayRows = [
+    { ...workspace, foregroundShellSupported: false, tenantId: 'other-tenant' },
+  ];
+  let javaIds = [workspace.workspaceId];
+  const updates: Array<{
+    headers: Record<string, string>;
+    body: { tenantWorkspaceId: string; foregroundShellSupported: boolean };
+  }> = [];
+  upstream.mockImplementation(async (url, init) => {
+    if (url === list) return Response.json({ workspaces: gatewayRows });
+    if (url === updateUrl) {
+      updates.push({
+        headers: init?.headers as Record<string, string>,
+        body: JSON.parse(String(init?.body)),
+      });
+      return Response.json({ updated: true });
+    }
+    return Response.json({
+      data: javaIds.map((id) => ({ workspaceId: id })),
+      hasMore: false,
+    });
+  });
+  try {
+    mountManagedLocalWorkerManagement(express(), {
+      ...options,
+      capabilitySyncSignal: shutdown.signal,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(updates).toEqual([]);
+
+    javaIds = [workspaceId];
+    gatewayRows = [
+      { ...workspace, foregroundShellSupported: false },
+      { ...second, foregroundShellSupported: true },
+    ];
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(updates).toEqual([
+      {
+        headers: expect.objectContaining({
+          'X-Qwen-Tenant-Id': options.tenantId,
+          Authorization: `Bearer ${options.java.operatorToken}`,
+        }),
+        body: expect.objectContaining({
+          providerId: second.providerId,
+          tenantWorkspaceId: workspaceId,
+          foregroundShellSupported: true,
+        }),
+      },
+    ]);
+  } finally {
+    shutdown.abort();
+    vi.useRealTimers();
+  }
+});
+
 it('backfills Java registration when only the Gateway record exists', async () => {
   upstream
     .mockResolvedValueOnce(Response.json(workspace))
@@ -288,7 +647,7 @@ it('backfills Java registration when only the Gateway record exists', async () =
       privateOwnerActorId: options.actorId,
       ownerSelfRecovery: true,
     },
-    idempotencyKey: `pw-reg-${workspace.workspaceId}:storage`,
+    idempotencyKey: 'pw-storage-020c3bd371c657963475731ba6e79d37',
   });
   const materializeCall = upstream.mock.calls[3];
   expect(materializeCall?.[0]).toBe(
@@ -298,34 +657,43 @@ it('backfills Java registration when only the Gateway record exists', async () =
     registeredAliasId: workspace.workspaceId,
     displayName: workspace.displayName,
     ownerActorId: options.actorId,
-    idempotencyKey: `pw-reg-${workspace.workspaceId}:workspace`,
+    idempotencyKey: 'pw-workspace-020c3bd371c657963475731ba6e79d37',
   });
   expect(upstream.mock.calls[4]?.[0]).toBe(
     `${options.java.url}/api/agent/web-shell/v1/workspaces/get`,
   );
 });
 
-it.each([
-  [409, 200],
-  [200, 409],
-  [409, 409],
-])(
-  'accepts replay conflicts during backfill and still requires Java confirmation',
-  async (storageStatus, materializeStatus) => {
+it.each(['alias_conflict', 'idempotency_conflict'])(
+  'stops backfill before materialization on a storage %s',
+  async (code) => {
     upstream
       .mockResolvedValueOnce(Response.json(workspace))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
       .mockResolvedValueOnce(
-        Response.json({ error: 'not_found' }, { status: 404 }),
+        Response.json({ error: { code } }, { status: 409 }),
       )
-      .mockResolvedValueOnce(Response.json({}, { status: storageStatus }))
-      .mockResolvedValueOnce(Response.json({}, { status: materializeStatus }))
+      .mockResolvedValueOnce(Response.json({}))
       .mockResolvedValueOnce(
         Response.json({ workspaceId: workspace.workspaceId }),
       );
-    await createWorkspace().expect(200, workspace);
-    expect(upstream).toHaveBeenCalledTimes(5);
+    await createWorkspace().expect(409);
+    expect(upstream).toHaveBeenCalledTimes(3);
   },
 );
+
+it('accepts a materialization replay conflict only after Java confirms visibility', async () => {
+  upstream
+    .mockResolvedValueOnce(Response.json(workspace))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json({}, { status: 409 }))
+    .mockResolvedValueOnce(
+      Response.json({ workspaceId: workspace.workspaceId }),
+    );
+  await createWorkspace().expect(200, workspace);
+  expect(upstream).toHaveBeenCalledTimes(5);
+});
 
 it('fails closed when Java remains absent, fails, or returns an unexpected workspace', async () => {
   for (const replies of [

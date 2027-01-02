@@ -36,6 +36,7 @@ import {
   isPromptLedgerRecord,
   isPromptLedgerRecoveryDismissedRecord,
   isPromptLedgerTerminalRecord,
+  isUndeliveredInboxPrompt,
   readPromptLedgerEntriesAsync,
   readPromptLedgerRecordsAsync,
   recentPromptTerminalRecords,
@@ -54,6 +55,20 @@ afterEach(() => {
 function ledgerPath(name: string): string {
   return path.join(tmpRoot, `${name}.ledger.jsonl`);
 }
+
+it('requires an explicit undelivered marker without a transcript turn', () => {
+  const failed = { v: 1, promptId: 'p', terminal: 'error', at: 1 } as const;
+  const marked = { ...failed, code: 'inbox_not_delivered' };
+  expect(isUndeliveredInboxPrompt(marked)).toBe(true);
+  expect(isUndeliveredInboxPrompt({ ...marked, terminal: 'cancelled' })).toBe(
+    true,
+  );
+  expect(isUndeliveredInboxPrompt(failed)).toBe(false);
+  expect(isUndeliveredInboxPrompt({ ...marked, turnId: 't' })).toBe(false);
+  expect(isUndeliveredInboxPrompt({ ...marked, terminal: 'completed' })).toBe(
+    false,
+  );
+});
 
 describe('appendPromptLedgerRecord + readPromptLedgerRecordsAsync', () => {
   it('round-trips the in_flight dispatch marker, dropping invalid ones', async () => {

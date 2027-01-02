@@ -71,6 +71,8 @@ export interface PermissionRequestRecord {
    * rejection regardless of policy.
    */
   readonly allowedOptionIds: ReadonlySet<string>;
+  /** Recheck the offered choice against live session state before recording it. */
+  readonly isVoteCurrent?: (vote: PermissionVote) => boolean;
   /**
    * Wallclock ms when the request was issued; the mediator decides
    * resolution timeouts relative to this.

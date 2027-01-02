@@ -213,6 +213,7 @@ export interface UsePrDiscussionActionsOptions {
   replyToReviewThread?: (
     threadId: string,
     body: string,
+    repo?: string,
   ) => Promise<PrReviewThreadReplyResult>;
   deliverReplySuccess?: (
     threadId: string,
@@ -231,12 +232,15 @@ export interface UsePrDiscussionActionsOptions {
   setReviewThreadResolution?: (
     threadId: string,
     resolved: boolean,
+    repo?: string,
   ) => Promise<PrReviewThreadResolutionResult>;
   toggleReaction?: (
     subjectId: string,
     content: PrReactionContent,
     action: 'add' | 'remove',
+    repo?: string,
   ) => Promise<PrReactionMutationResult>;
+  actionRepo?: string;
   draftStore?: PrPanelDraftStore | null;
   draftKey?: string;
   formatErrorMessage?: (err: unknown) => string;
@@ -257,6 +261,7 @@ export function usePrDiscussionActions({
   deliverReactionSuccess,
   setReviewThreadResolution,
   toggleReaction,
+  actionRepo,
   draftStore,
   draftKey,
   formatErrorMessage,
@@ -289,7 +294,7 @@ export function usePrDiscussionActions({
     async (threadId: string, body: string) => {
       if (!replyToReviewThread) return;
       const prKey = activePrKeyRef.current;
-      const result = await replyToReviewThread(threadId, body);
+      const result = await replyToReviewThread(threadId, body, actionRepo);
       const postedAtSeq = allocateDiscussionActionSeq();
       if (!aliveRef.current || activePrKeyRef.current !== prKey) {
         deliverReplySuccess?.(result.threadId, result.comment, postedAtSeq);
@@ -316,6 +321,7 @@ export function usePrDiscussionActions({
       }
     },
     [
+      actionRepo,
       activePrKeyRef,
       aliveRef,
       deliverReplySuccess,
@@ -332,7 +338,11 @@ export function usePrDiscussionActions({
     async (threadId: string, resolved: boolean) => {
       if (!setReviewThreadResolution) return;
       const prKey = activePrKeyRef.current;
-      const result = await setReviewThreadResolution(threadId, resolved);
+      const result = await setReviewThreadResolution(
+        threadId,
+        resolved,
+        actionRepo,
+      );
       const updatedAtSeq = allocateDiscussionActionSeq();
       if (!aliveRef.current || activePrKeyRef.current !== prKey) {
         deliverResolutionSuccess?.(result.thread, updatedAtSeq);
@@ -357,6 +367,7 @@ export function usePrDiscussionActions({
       void loadDecision(true);
     },
     [
+      actionRepo,
       activePrKeyRef,
       aliveRef,
       deliverResolutionSuccess,
@@ -394,7 +405,12 @@ export function usePrDiscussionActions({
       });
       const prKey = activePrKeyRef.current;
       try {
-        const result = await toggleReaction(subjectId, content, action);
+        const result = await toggleReaction(
+          subjectId,
+          content,
+          action,
+          actionRepo,
+        );
         const updatedAtSeq = allocateDiscussionActionSeq();
         if (!aliveRef.current || activePrKeyRef.current !== prKey) {
           deliverReactionSuccess?.(
@@ -451,6 +467,7 @@ export function usePrDiscussionActions({
       }
     },
     [
+      actionRepo,
       activeDraftKey,
       activeDraftStore,
       activePrKeyRef,

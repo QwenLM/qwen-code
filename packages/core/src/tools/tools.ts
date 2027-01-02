@@ -71,6 +71,9 @@ export interface ToolInvocation<
    */
   getDefaultPermission(signal?: AbortSignal): Promise<PermissionDecision>;
 
+  /** Whether the resolved skill, agent or MCP call can use Auto while planning. */
+  isReadOnlyForPlan?(): boolean | Promise<boolean>;
+
   /**
    * Whether this invocation must be approved through an explicit host/user
    * interaction. Permission rules and automatic approval modes cannot satisfy
@@ -623,6 +626,8 @@ export interface ToolResult {
   codeModeData?: CodeModeData;
   /** In-process projection used only after a nested shell call settles. */
   projectCodeModeShell?: ProjectShellReceipt;
+  /** Verified read-only shell fingerprint propagated by code mode exec. */
+  shellReadKey?: string;
   /** Numeric size before a producer reduces its semantic result. */
   rawOutputSize?: ToolOutputSize | null;
   /**
@@ -734,8 +739,8 @@ export interface ToolResult {
   skillRestoreEffects?: false | string;
 
   /**
-   * End the current Goal turn after recording this successful result. Only
-   * honored when the tool batch carries a Goal context; ignored otherwise.
+   * End the current turn after recording this successful result, for example
+   * at a Goal checkpoint or when another session takes over implementation.
    */
   terminateTurn?: boolean;
 
@@ -838,6 +843,8 @@ export interface AgentResultDisplay {
   taskDescription: string;
   taskPrompt: string;
   executionMode?: 'foreground' | 'background';
+  /** Which executor runs this subagent; `in-process` is an ordinary Qwen agent. */
+  executor?: 'acp' | 'codex' | 'in-process';
   /** Whether the registered subagent session is available for inspection. */
   subagentSessionReady?: boolean;
   status: 'running' | 'completed' | 'failed' | 'cancelled' | 'background';
@@ -852,6 +859,10 @@ export interface AgentResultDisplay {
   // this contains the confirmation details for inline UI rendering.
   pendingConfirmation?: ToolCallConfirmationDetails;
   pendingConfirmationCallId?: string;
+  /** UI key that distinguishes requests even when their call IDs match. */
+  pendingConfirmationKey?: string;
+  /** The nested agent that asks, if it is not this one. */
+  pendingConfirmationAgent?: string;
 
   toolCalls?: Array<{
     callId: string;
@@ -1197,6 +1208,8 @@ export interface PlanResultDisplay {
   message: string;
   plan: string;
   rejected?: boolean;
+  childSessionId?: string;
+  planApprovalId?: string;
 }
 
 export interface ToolEditConfirmationDetails {
@@ -1231,6 +1244,10 @@ export interface ToolConfirmationPayload {
   hostResult?: unknown;
   /** Execution permission displayed when approving a DAC plan. */
   expectedPlanExecutionMode?: string;
+  /** Execution approval mode explicitly chosen by the user on plan approval. */
+  requestedPlanExecutionMode?: string;
+  /** Single-use daemon approval for implementation in a fresh session. */
+  planApprovalId?: string;
   // used to override `modifiedProposedContent` for modifiable tools in the
   // inline modify flow
   newContent?: string;
@@ -1305,11 +1322,15 @@ export interface ToolInfoConfirmationDetails {
   /** Display the prompt literally instead of interpreting inline Markdown. */
   renderPromptAsPlainText?: boolean;
   urls?: string[];
+  /** Auto-Edit asks for this call instead of approving it. */
+  autoEditAsks?: boolean;
   /** Permission rules for persistence, e.g. 'WebFetch(example.com)'. */
   permissionRules?: string[];
 }
 
 export interface AutoModeFallbackConfirmation {
+  /** Plan may use Auto for review, but approval must not leave Plan. */
+  inPlan?: true;
   reason:
     | 'classifier_blocked_retry'
     | 'classifier_unavailable'
@@ -1322,6 +1343,7 @@ export interface AutoModeFallbackConfirmation {
     // A human-only safety floor, currently the `git commit --amend` guard.
     | 'safety_check';
   message: string;
+  detail?: string;
 }
 
 export type ToolCallConfirmationDetails = (
@@ -1332,6 +1354,8 @@ export type ToolCallConfirmationDetails = (
   | ToolPlanConfirmationDetails
   | ToolAskUserQuestionConfirmationDetails
 ) & {
+  /** Allow saving this exact hook approval without creating a general skill rule. */
+  canTrustSkillHooks?: boolean;
   /** Explains why an AUTO-mode call was routed to manual confirmation. */
   autoModeFallback?: AutoModeFallbackConfirmation;
   /**
@@ -1344,6 +1368,7 @@ export type ToolCallConfirmationDetails = (
 export interface ToolPlanConfirmationDetails {
   type: 'plan';
   title: string;
+  canExecuteInSubSession?: boolean;
   /** @see ToolEditConfirmationDetails.hideAlwaysAllow */
   hideAlwaysAllow?: boolean;
   plan: string;

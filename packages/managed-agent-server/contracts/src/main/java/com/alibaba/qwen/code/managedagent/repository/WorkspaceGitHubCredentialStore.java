@@ -40,6 +40,15 @@ public interface WorkspaceGitHubCredentialStore {
         }
     }
 
+    record WorkspaceToken(String token, String generation) {
+        @Override
+        public String toString() {
+            return "WorkspaceToken[redacted]";
+        }
+    }
+
+    WorkspaceToken workspaceToken(String tenantId, String workspaceId);
+
     CredentialStatus status(String tenantId, String workspaceId, boolean localGithubAuthEnabled);
 
     ResolvedCredential resolve(String tenantId, String workspaceId, boolean localGithubAuthEnabled);

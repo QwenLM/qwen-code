@@ -35,6 +35,7 @@ final class RuntimeSessionAcquisition {
         CompletionStage<BindingContext> selected = RuntimeBrokerSupport.selectBinding(
                 bindingProvisioning, bindingRegistry, request, pinned);
         return selected.thenCompose(binding -> {
+            bindingRegistry.checkDeployment();
             if (pinned != null && !pinned.sameIdentity(binding.record())) {
                 throw conflict("runtime_binding_changed", "The selected Runtime generation changed");
             }
@@ -66,7 +67,8 @@ final class RuntimeSessionAcquisition {
             }
             return mounts.run(context, Mode.INITIAL, mountClaimId, op -> {
                 RuntimeSessionRecord expected = stored.withMountOperation(op.id());
-                return mapFailure(safeStage(() -> transport.acquire(binding.lease(), expected.getSession())),
+                return mapFailure(safeStage(() -> bindingRegistry.handoffDeployment(
+                        () -> transport.acquire(binding.lease(), expected.getSession()))),
                         "runtime_session_acquire_failed",
                         "Runtime Session acquisition failed")
                         .handle((ignored, error) -> {

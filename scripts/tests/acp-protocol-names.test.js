@@ -25,6 +25,7 @@ const COPIES = {
   'packages/channels/base/src/AcpBridge.ts': [
     'craft/drainMidTurnQueue',
     'qwen/control/session/close',
+    'qwen/control/session/user_message_accepted',
   ],
   'packages/channels/base/src/ChannelAgentBridge.ts': [
     'qwen/control/session/btw',

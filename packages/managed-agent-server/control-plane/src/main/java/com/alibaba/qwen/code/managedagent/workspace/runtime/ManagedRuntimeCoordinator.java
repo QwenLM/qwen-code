@@ -6,11 +6,13 @@ import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceProvider;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -24,6 +26,8 @@ import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -46,6 +50,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
+    private static final Logger LOG = LoggerFactory.getLogger(ManagedRuntimeCoordinator.class);
     private final RuntimeBrokerOperations service;
     private final SessionQueryStore store;
     private final WorkspaceRuntimeResolver workspaces;
@@ -55,6 +60,8 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
     private final RuntimeBindingRepository extensionBindings;
     private final WorkspacePhysicalTransport extensionTransport;
     private final Executor extensionExecutor;
+    private volatile ExtensionPackages extensionPackages;
+    private volatile ManagedSessionSkills sessionSkills;
     private record ConfirmedDigests(String leaseId, Set<String> digests, long expiresAtNanos, long epoch) {
         boolean isLive(long nowNanos) {
             return expiresAtNanos - nowNanos > 0L;
@@ -63,10 +70,12 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
 
     private final Set<String> retired = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, ConfirmedDigests> confirmedWorkerDigests = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, CompletableFuture<Void>> inFlightUploads = new ConcurrentHashMap<>();
     private final AtomicLong nextConfirmedDigestEpoch = new AtomicLong(1L);
     private static final int MAX_CONFIRMED_BINDINGS = 1024;
     private static final long CONFIRMED_DIGEST_TTL_NANOS = Duration.ofMinutes(5).toNanos();
     private static final int EXTENSION_UPLOAD_CONCURRENCY = 4;
+    private static final int PREWARM_STORAGE_BINDING_SCAN_LIMIT = 8;
     private static final Set<String> LIFECYCLE_FENCED = Set.of("CLOSING", "CLOSED", "ARCHIVING", "ARCHIVED", "DELETING", "DELETED");
 
     public ManagedRuntimeCoordinator(RuntimeBrokerOperations service, SessionQueryStore store, WorkspaceRuntimeResolver workspaces,
@@ -153,8 +162,11 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
                 SessionRecord session = store.findSessionById(sessionId).orElse(null);
                 if (session != null && session.workspace() != null && workspaces != null) {
                     var resolved = workspaces.resolve(sessionId, authority);
+                    String cwd = resolved.binding().getCwdRelative();
                     return CompletableFuture.completedFuture(new Capabilities(resolved.scope(),
-                            new WorkspaceContext(resolved.binding().getCwdRelative(), Long.toString(resolved.binding().getContextRevision()))));
+                            new WorkspaceContext(cwd, Long.toString(resolved.binding().getContextRevision()),
+                                    store.projectRelative(session.tenantId(), cwd)),
+                            resolved.grepSupported()));
                 }
                 return HarnessSessionResolver.super.resolveCapabilities(sessionId, authority);
             }
@@ -217,6 +229,12 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
     }
 
     public void configureExtensions(ExtensionPackages packages) {
+        configureExtensions(packages, null);
+    }
+
+    public void configureExtensions(ExtensionPackages packages, ManagedSessionSkills sessionSkills) {
+        this.extensionPackages = packages;
+        this.sessionSkills = sessionSkills;
         extensionTransport.configureExtensionPreparation(new WorkspacePhysicalTransport.ExtensionPreparation() {
             @Override
             public CompletionStage<Map<String, Object>> prepare(
@@ -256,39 +274,62 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
         }
         @SuppressWarnings("unchecked")
         var selected = (List<Map<String, Object>>) operation.get("extensions");
-        List<ManagedExtensionPackages.Pin> parsedPins = new ArrayList<>(selected.size());
+        List<ManagedExtensionPackages.Pin> parsedPins = parseExtensionPins(selected);
         Set<String> allDigests = new LinkedHashSet<>();
-        for (var pin : selected) {
-            var parsed = new ManagedExtensionPackages.Pin((String) pin.get("extensionId"),
-                    ((Number) pin.get("packageRevision")).longValue(), (String) pin.get("packageDigest"),
-                    pin.get("settingsRevision") == null ? null : ((Number) pin.get("settingsRevision")).longValue());
-            parsedPins.add(parsed);
+        for (var parsed : parsedPins) {
             allDigests.add(parsed.packageDigest());
         }
         String bindingKey = extensionCacheKey(binding);
         String leaseId = binding.getLease() == null ? null : binding.getLease().getLeaseId();
         Set<String> cachedDigests = liveConfirmedDigests(bindingKey);
-        List<String> unconfirmedDigests = allDigests.stream()
-                .filter(digest -> !cachedDigests.contains(digest)).toList();
+        Map<String, CompletableFuture<Void>> inFlightForSession = new LinkedHashMap<>();
+        List<String> unconfirmedDigests = new ArrayList<>();
+        for (String digest : allDigests) {
+            if (cachedDigests.contains(digest)) {
+                continue;
+            }
+            CompletableFuture<Void> running = bindingKey == null ? null : inFlightUploads.get(uploadKey(bindingKey, digest));
+            if (running != null) {
+                inFlightForSession.put(digest, running);
+            } else {
+                unconfirmedDigests.add(digest);
+            }
+        }
         CompletionStage<Set<String>> probedStage;
-        if (unconfirmedDigests.isEmpty()) {
+        if (unconfirmedDigests.isEmpty() && inFlightForSession.isEmpty()) {
             probedStage = CompletableFuture.completedFuture(Set.copyOf(allDigests));
         } else {
+            RuntimeBindingRecord activeBinding;
             try {
-                var activeBinding = requireExtensionBinding(tenant, session, binding);
-                var rawProbe = extensionTransport.probeExtensionPackages(activeBinding, unconfirmedDigests, false);
-                probedStage = (rawProbe == null ? CompletableFuture.<Set<String>>completedFuture(Set.of()) : rawProbe)
-                        .handle((found, error) -> {
-                            Set<String> present = new LinkedHashSet<>(cachedDigests);
-                            if (error == null && found != null) {
-                                present.addAll(found);
-                                recordConfirmedDigests(bindingKey, leaseId, found);
-                            }
-                            return Collections.unmodifiableSet(present);
-                        });
+                activeBinding = requireExtensionBinding(tenant, session, binding);
             } catch (RuntimeException error) {
                 return CompletableFuture.failedFuture(error);
             }
+            CompletionStage<Set<String>> probeOnly;
+            if (unconfirmedDigests.isEmpty()) {
+                probeOnly = CompletableFuture.completedFuture(Set.of());
+            } else {
+                try {
+                    var rawProbe = extensionTransport.probeExtensionPackages(activeBinding, unconfirmedDigests, false);
+                    probeOnly = (rawProbe == null ? CompletableFuture.<Set<String>>completedFuture(Set.of()) : rawProbe)
+                            .handle((found, error) -> {
+                                if (error == null && found != null && !found.isEmpty()) {
+                                    recordConfirmedDigests(bindingKey, leaseId, found);
+                                    return found;
+                                }
+                                return Set.<String>of();
+                            });
+                } catch (RuntimeException error) {
+                    return CompletableFuture.failedFuture(error);
+                }
+            }
+            CompletionStage<Set<String>> joinedInFlight = awaitInFlightDigests(inFlightForSession);
+            probedStage = probeOnly.thenCombine(joinedInFlight, (probed, uploaded) -> {
+                Set<String> present = new LinkedHashSet<>(cachedDigests);
+                present.addAll(probed);
+                present.addAll(uploaded);
+                return Collections.unmodifiableSet(present);
+            });
         }
         return probedStage.thenComposeAsync(presentDigests -> {
             boolean externalChildren = session.publicChildAgentsVersion() == 1
@@ -437,6 +478,122 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
     }
 
     @Override
+    public CompletionStage<Set<String>> prewarmExtensionPackages(
+            RuntimeBindingRecord binding, Collection<ManagedExtensionPackages.Pin> pins) {
+        ExtensionPackages packages = this.extensionPackages;
+        if (packages == null || pins == null || pins.isEmpty()) {
+            return CompletableFuture.completedFuture(Set.of());
+        }
+        RuntimeBindingRecord activeBinding = resolvePrewarmBinding(binding);
+        if (activeBinding == null) {
+            return CompletableFuture.completedFuture(Set.of());
+        }
+        Map<String, ManagedExtensionPackages.Pin> uniquePins = new LinkedHashMap<>();
+        for (ManagedExtensionPackages.Pin pin : pins) {
+            if (pin != null && pin.packageDigest() != null && !pin.packageDigest().isBlank()) {
+                uniquePins.putIfAbsent(pin.packageDigest(), pin);
+            }
+        }
+        if (uniquePins.isEmpty()) {
+            return CompletableFuture.completedFuture(Set.of());
+        }
+        String bindingKey = extensionCacheKey(activeBinding);
+        String leaseId = activeBinding.getLease().getLeaseId();
+        Set<String> cached = liveConfirmedDigests(bindingKey);
+        Map<String, CompletableFuture<Void>> inFlight = new LinkedHashMap<>();
+        List<String> toProbe = new ArrayList<>();
+        for (String digest : uniquePins.keySet()) {
+            if (cached.contains(digest)) {
+                continue;
+            }
+            CompletableFuture<Void> running = bindingKey == null ? null : inFlightUploads.get(uploadKey(bindingKey, digest));
+            if (running != null) {
+                inFlight.put(digest, running);
+            } else {
+                toProbe.add(digest);
+            }
+        }
+        if (toProbe.isEmpty() && inFlight.isEmpty()) {
+            return CompletableFuture.completedFuture(Set.copyOf(uniquePins.keySet()));
+        }
+        CompletionStage<Set<String>> probeStage;
+        if (toProbe.isEmpty()) {
+            probeStage = CompletableFuture.completedFuture(Set.of());
+        } else {
+            try {
+                var rawProbe = extensionTransport.probeExtensionPackages(activeBinding, toProbe, true);
+                probeStage = (rawProbe == null ? CompletableFuture.<Set<String>>completedFuture(Set.of()) : rawProbe)
+                        .handle((found, error) -> {
+                            if (error == null && found != null && !found.isEmpty()) {
+                                recordConfirmedDigests(bindingKey, leaseId, found);
+                                return found;
+                            }
+                            return Set.<String>of();
+                        });
+            } catch (RuntimeException error) {
+                LOG.debug("Extension package prewarm probe failed binding={}", activeBinding.getBindingId(), error);
+                probeStage = CompletableFuture.completedFuture(Set.of());
+            }
+        }
+        CompletionStage<Set<String>> joinedInFlight = awaitInFlightDigests(inFlight);
+        return probeStage.thenCombineAsync(joinedInFlight, (probed, uploadedInFlight) -> {
+            Set<String> confirmed = Collections.synchronizedSet(new LinkedHashSet<>());
+            for (String digest : uniquePins.keySet()) {
+                if (cached.contains(digest) || probed.contains(digest) || uploadedInFlight.contains(digest)) {
+                    confirmed.add(digest);
+                }
+            }
+            List<ManagedExtensionPackages.Pin> missing = new ArrayList<>();
+            for (var entry : uniquePins.entrySet()) {
+                if (!confirmed.contains(entry.getKey())) {
+                    missing.add(entry.getValue());
+                }
+            }
+            if (missing.isEmpty()) {
+                return CompletableFuture.completedFuture(Set.copyOf(confirmed));
+            }
+            return uploadPrewarmBounded(packages, activeBinding, missing, confirmed, bindingKey, leaseId)
+                    .thenApply(ignored -> Set.copyOf(confirmed));
+        }, extensionExecutor).thenCompose(stage -> stage);
+    }
+
+    @Override
+    public void prewarmReadyWorkspaceExtensions(
+            String tenantId, String sessionId, Collection<ManagedExtensionPackages.Pin> pins) {
+        if (extensionPackages == null || extensionBindings == null
+                || tenantId == null || sessionId == null || pins == null || pins.isEmpty()) {
+            return;
+        }
+        List<ManagedExtensionPackages.Pin> snapshot = List.copyOf(pins);
+        extensionExecutor.execute(() -> {
+            try {
+                SessionRecord session = store.findSession(tenantId, sessionId).orElse(null);
+                if (session == null || session.workspace() == null || LIFECYCLE_FENCED.contains(session.status())) {
+                    return;
+                }
+                List<RuntimeBindingRecord> candidates = extensionBindings.findActiveByStorage(
+                        tenantId, session.workspace().getStorageId(), null, PREWARM_STORAGE_BINDING_SCAN_LIMIT);
+                if (candidates == null || candidates.isEmpty()) {
+                    return;
+                }
+                for (RuntimeBindingRecord candidate : candidates) {
+                    if (matchesReadyPrewarmBinding(session, candidate)) {
+                        prewarmExtensionPackages(candidate, snapshot).whenComplete((ignored, error) -> {
+                            if (error != null) {
+                                LOG.debug("Ready workspace extension prewarm failed tenant={} session={} binding={}",
+                                        tenantId, sessionId, candidate.getBindingId(), error);
+                            }
+                        });
+                        return;
+                    }
+                }
+            } catch (RuntimeException error) {
+                LOG.debug("Ready workspace extension prewarm skipped tenant={} session={}", tenantId, sessionId, error);
+            }
+        });
+    }
+
+    @Override
     public void invalidateConfirmedDigests(String leaseId) {
         clearConfirmedDigestsForLease(leaseId, Long.MAX_VALUE);
     }
@@ -534,28 +691,290 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
         manifests.put(extensionId, metadata);
     }
 
+    private static String uploadKey(String bindingKey, String digest) {
+        return bindingKey + ":" + digest;
+    }
+
+    private static List<ManagedExtensionPackages.Pin> parseExtensionPins(Object rawExtensions) {
+        if (!(rawExtensions instanceof List<?> list) || list.isEmpty()) {
+            return List.of();
+        }
+        List<ManagedExtensionPackages.Pin> parsedPins = new ArrayList<>(list.size());
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> pin)) {
+                continue;
+            }
+            Object extensionId = pin.get("extensionId");
+            Object packageRevision = pin.get("packageRevision");
+            Object packageDigest = pin.get("packageDigest");
+            if (!(extensionId instanceof String id)
+                    || !(packageRevision instanceof Number revision)
+                    || !(packageDigest instanceof String digest)) {
+                continue;
+            }
+            Object settingsRevision = pin.get("settingsRevision");
+            parsedPins.add(new ManagedExtensionPackages.Pin(id, revision.longValue(), digest,
+                    settingsRevision instanceof Number number ? number.longValue() : null));
+        }
+        return parsedPins;
+    }
+
+    private static CompletionStage<Set<String>> awaitInFlightDigests(
+            Map<String, CompletableFuture<Void>> inFlight) {
+        if (inFlight.isEmpty()) {
+            return CompletableFuture.completedFuture(Set.of());
+        }
+        Set<String> succeeded = Collections.synchronizedSet(new LinkedHashSet<>());
+        CompletableFuture<?>[] waits = new CompletableFuture<?>[inFlight.size()];
+        int i = 0;
+        for (var entry : inFlight.entrySet()) {
+            String digest = entry.getKey();
+            waits[i++] = entry.getValue().handle((ignored, error) -> {
+                if (error == null) {
+                    succeeded.add(digest);
+                }
+                return null;
+            });
+        }
+        return CompletableFuture.allOf(waits).thenApply(ignored -> Collections.unmodifiableSet(succeeded));
+    }
+
+    private CompletableFuture<Void> uploadPrewarmBounded(ExtensionPackages packages, RuntimeBindingRecord binding,
+            List<ManagedExtensionPackages.Pin> missing, Set<String> confirmed, String bindingKey, String leaseId) {
+        AtomicInteger nextIndex = new AtomicInteger(0);
+        int workers = Math.min(EXTENSION_UPLOAD_CONCURRENCY, missing.size());
+        CompletableFuture<?>[] chains = new CompletableFuture<?>[workers];
+        for (int i = 0; i < workers; i++) {
+            chains[i] = CompletableFuture.completedFuture(null).thenComposeAsync(ignored -> runNextPrewarmUpload(
+                    packages, binding, missing, nextIndex, confirmed, bindingKey, leaseId), extensionExecutor);
+        }
+        return CompletableFuture.allOf(chains);
+    }
+
+    private CompletableFuture<Void> runNextPrewarmUpload(ExtensionPackages packages, RuntimeBindingRecord binding,
+            List<ManagedExtensionPackages.Pin> missing, AtomicInteger nextIndex,
+            Set<String> confirmed, String bindingKey, String leaseId) {
+        int index = nextIndex.getAndIncrement();
+        if (index >= missing.size()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        if (resolvePrewarmBinding(binding) == null) {
+            return CompletableFuture.completedFuture(null);
+        }
+        ManagedExtensionPackages.Pin pin = missing.get(index);
+        return uploadArchiveForPrewarm(packages, binding, pin, bindingKey, leaseId)
+                .toCompletableFuture()
+                .handle((ignored, error) -> {
+                    if (error == null) {
+                        confirmed.add(pin.packageDigest());
+                    } else {
+                        LOG.debug("Prewarm extension archive upload failed binding={} extension={}",
+                                binding.getBindingId(), pin.extensionId(), error);
+                    }
+                    return null;
+                })
+                .thenComposeAsync(ignored -> runNextPrewarmUpload(
+                        packages, binding, missing, nextIndex, confirmed, bindingKey, leaseId),
+                        extensionExecutor);
+    }
+
+    private CompletionStage<Void> uploadArchiveForPrewarm(ExtensionPackages packages, RuntimeBindingRecord binding,
+            ManagedExtensionPackages.Pin parsed, String bindingKey, String leaseId) {
+        if (liveConfirmedDigests(bindingKey).contains(parsed.packageDigest())) {
+            return CompletableFuture.completedFuture(null);
+        }
+        String key = bindingKey == null ? null : uploadKey(bindingKey, parsed.packageDigest());
+        CompletableFuture<Void> created = new CompletableFuture<>();
+        if (key != null) {
+            CompletableFuture<Void> existing = inFlightUploads.putIfAbsent(key, created);
+            if (existing != null) {
+                return existing.thenApply(ignored -> null);
+            }
+        }
+        startArchiveUpload(packages, binding, parsed, null, null, bindingKey, leaseId, key, created);
+        return created.thenApply(ignored -> null);
+    }
+
     private CompletionStage<Void> prepareExtension(ExtensionPackages packages, RuntimeBindingRecord binding,
             ManagedExtensionPackages.Pin parsed,
             Map<String, Map<String, String>> settings, Map<String, Object> manifests, String bindingKey, String leaseId) {
+        return prepareExtension(packages, binding, parsed, settings, manifests, bindingKey, leaseId, true);
+    }
+
+    private CompletionStage<Void> prepareExtension(ExtensionPackages packages, RuntimeBindingRecord binding,
+            ManagedExtensionPackages.Pin parsed,
+            Map<String, Map<String, String>> settings, Map<String, Object> manifests, String bindingKey, String leaseId,
+            boolean allowJoin) {
+        String key = bindingKey == null ? null : uploadKey(bindingKey, parsed.packageDigest());
+        CompletableFuture<Void> created = new CompletableFuture<>();
+        if (allowJoin && key != null) {
+            CompletableFuture<Void> existing = inFlightUploads.putIfAbsent(key, created);
+            if (existing != null) {
+                return existing.handle((ignored, error) -> error == null)
+                        .thenComposeAsync(uploaded -> {
+                            if (uploaded) {
+                                return populateMetadataAfterJoinedUpload(
+                                        packages, binding, parsed, settings, manifests, bindingKey, leaseId);
+                            }
+                            return prepareExtension(
+                                    packages, binding, parsed, settings, manifests, bindingKey, leaseId, false);
+                        }, extensionExecutor);
+            }
+        }
+        startArchiveUpload(packages, binding, parsed, settings, manifests, bindingKey, leaseId,
+                allowJoin ? key : null, created);
+        return created.thenApply(ignored -> null);
+    }
+
+    private CompletionStage<Void> populateMetadataAfterJoinedUpload(ExtensionPackages packages,
+            RuntimeBindingRecord binding, ManagedExtensionPackages.Pin parsed,
+            Map<String, Map<String, String>> settings, Map<String, Object> manifests,
+            String bindingKey, String leaseId) {
+        String tenant = binding.getRequest().getScope().getTenantId();
+        String workspace = binding.getRequest().getScope().getWorkspaceId();
+        try {
+            ExtensionPackages.PinMetadata meta = packages.resolvePinMetadata(tenant, workspace, parsed);
+            if (meta != null) {
+                putManifestMetadata(manifests, parsed.extensionId(), meta.descriptor().manifest());
+                settings.put(parsed.extensionId(), meta.settings());
+                return CompletableFuture.completedFuture(null);
+            }
+            try (var resolved = packages.resolvePin(tenant, workspace, parsed)) {
+                putManifestMetadata(manifests, parsed.extensionId(), resolved.descriptor().manifest());
+                settings.put(parsed.extensionId(), resolved.settings());
+                recordConfirmedDigests(bindingKey, leaseId, Set.of(parsed.packageDigest()));
+                return CompletableFuture.completedFuture(null);
+            }
+        } catch (IOException | RuntimeException error) {
+            return CompletableFuture.failedFuture(error);
+        }
+    }
+
+    private void startArchiveUpload(ExtensionPackages packages, RuntimeBindingRecord binding,
+            ManagedExtensionPackages.Pin parsed,
+            Map<String, Map<String, String>> settings, Map<String, Object> manifests,
+            String bindingKey, String leaseId, String uploadKey, CompletableFuture<Void> completion) {
         String tenant = binding.getRequest().getScope().getTenantId();
         String workspace = binding.getRequest().getScope().getWorkspaceId();
         try {
             var resolved = packages.resolvePin(tenant, workspace, parsed);
             try {
-                putManifestMetadata(manifests, parsed.extensionId(), resolved.descriptor().manifest());
-                return extensionTransport.installExtensionPackage(binding, parsed.packageDigest(), resolved.archive())
-                        .whenComplete((ignored, error) -> resolved.close())
-                        .thenAccept(ignored -> {
-                            recordConfirmedDigests(bindingKey, leaseId, Set.of(parsed.packageDigest()));
-                            settings.put(parsed.extensionId(), resolved.settings());
+                if (manifests != null) {
+                    putManifestMetadata(manifests, parsed.extensionId(), resolved.descriptor().manifest());
+                }
+                extensionTransport.installExtensionPackage(binding, parsed.packageDigest(), resolved.archive())
+                        .whenComplete((ignored, error) -> {
+                            Throwable closeError = null;
+                            try {
+                                resolved.close();
+                            } catch (RuntimeException failure) {
+                                closeError = failure;
+                            }
+                            if (error == null) {
+                                recordConfirmedDigests(bindingKey, leaseId, Set.of(parsed.packageDigest()));
+                                if (settings != null) {
+                                    settings.put(parsed.extensionId(), resolved.settings());
+                                }
+                            }
+                            if (uploadKey != null) {
+                                inFlightUploads.remove(uploadKey, completion);
+                            }
+                            if (error != null) {
+                                completion.completeExceptionally(error);
+                            } else if (closeError != null) {
+                                completion.completeExceptionally(closeError);
+                            } else {
+                                completion.complete(null);
+                            }
                         });
             } catch (RuntimeException error) {
-                resolved.close();
-                return CompletableFuture.failedFuture(error);
+                try {
+                    resolved.close();
+                } finally {
+                    if (uploadKey != null) {
+                        inFlightUploads.remove(uploadKey, completion);
+                    }
+                    completion.completeExceptionally(error);
+                }
             }
         } catch (IOException | RuntimeException error) {
-            return CompletableFuture.failedFuture(error);
+            if (uploadKey != null) {
+                inFlightUploads.remove(uploadKey, completion);
+            }
+            completion.completeExceptionally(error);
         }
+    }
+
+    private static boolean isPrewarmBindingCandidate(RuntimeBindingRecord binding) {
+        return binding != null
+                && binding.getState() == RuntimeBindingRecord.State.READY
+                && !binding.isDrainRequested()
+                && binding.getLease() != null
+                && binding.getRequest() != null
+                && binding.getRequest().getScope() != null
+                && ManagedExtensionExecutionProfile.admits(binding.getRequest().getScope().getCapabilityDigest());
+    }
+
+    private RuntimeBindingRecord resolvePrewarmBinding(RuntimeBindingRecord expected) {
+        if (!isPrewarmBindingCandidate(expected) || extensionBindings == null) {
+            return null;
+        }
+        RuntimeBindingRecord current = extensionBindings.findById(expected.getBindingId());
+        if (!isPrewarmBindingCandidate(current)
+                || current.getGeneration() != expected.getGeneration()
+                || !current.getRequest().equals(expected.getRequest())
+                || !Objects.equals(current.getProvisionSeed(), expected.getProvisionSeed())
+                || !sameExtensionLease(current.getLease(), expected.getLease())) {
+            return null;
+        }
+        return current;
+    }
+
+    private static boolean matchesReadyPrewarmBinding(SessionRecord session, RuntimeBindingRecord candidate) {
+        if (!isPrewarmBindingCandidate(candidate) || session.workspace() == null) {
+            return false;
+        }
+        RuntimeScope scope = candidate.getRequest().getScope();
+        if (!session.tenantId().equals(scope.getTenantId())
+                || !session.workspace().getWorkspaceId().equals(scope.getWorkspaceId())
+                || !Long.toString(session.workspace().getWorkspaceGeneration()).equals(scope.getWorkspaceGeneration())) {
+            return false;
+        }
+        boolean sharedWorkspace = "workspace".equals(scope.getIsolationClass())
+                && HarnessOwnership.sharesRuntimeSessions(candidate.getRequest());
+        boolean sameSession = "session".equals(scope.getIsolationClass())
+                && session.sessionId().equals(candidate.getRequest().getIsolationKey());
+        return sharedWorkspace || sameSession;
+    }
+
+    private void triggerSessionExtensionPrewarm(String sessionId, RuntimeBindingRecord binding) {
+        ManagedSessionSkills skills = this.sessionSkills;
+        if (extensionPackages == null || skills == null || !isPrewarmBindingCandidate(binding)) {
+            return;
+        }
+        extensionExecutor.execute(() -> {
+            try {
+                SessionRecord session = store.findSessionById(sessionId).orElse(null);
+                if (session == null || session.workspace() == null || LIFECYCLE_FENCED.contains(session.status())) {
+                    return;
+                }
+                Map<String, Object> initial = skills.initialSelection(session.tenantId(), sessionId);
+                List<ManagedExtensionPackages.Pin> pins = initial == null
+                        ? List.of() : parseExtensionPins(initial.get("extensions"));
+                if (pins.isEmpty()) {
+                    return;
+                }
+                prewarmExtensionPackages(binding, pins).whenComplete((ignored, error) -> {
+                    if (error != null) {
+                        LOG.debug("Session extension prewarm failed session={} binding={}",
+                                sessionId, binding.getBindingId(), error);
+                    }
+                });
+            } catch (RuntimeException error) {
+                LOG.debug("Session extension prewarm skipped session={} binding={}",
+                        sessionId, binding.getBindingId(), error);
+            }
+        });
     }
 
     private RuntimeBindingRecord requireExtensionBinding(String tenantId, SessionRecord session, RuntimeBindingRecord expected) {
@@ -597,7 +1016,15 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
                     "Harness Session is closed.", false));
             return failed;
         }
-        return service.warm(sessionId).thenApply(ignored -> null);
+        return service.warm(sessionId).thenApply(binding -> {
+            triggerSessionExtensionPrewarm(sessionId, binding);
+            return null;
+        });
+    }
+
+    @Override
+    public boolean isWarm(String sessionId) {
+        return !retired.contains(sessionId) && service.isWarm(sessionId);
     }
 
     @Override

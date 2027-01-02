@@ -57,7 +57,7 @@ import { HTTP_MANAGED_SESSION_STORE_CONTRACT } from '@qwen-code/qwen-code-core/m
 import type { ManagedToolResultPayload } from './managed-runtime-tool-executor.js';
 import {
   childRunEndedText,
-  childWorkspaceAnswerSuffix,
+  childAnswerSuffix,
   type HostedChildAgentSession,
 } from './hosted-child-agent-session.js';
 import type { HostedSessionMessageSession } from './hosted-session-message-session.js';
@@ -97,13 +97,8 @@ import {
   type HostedTeamSession,
 } from './hosted-team-session.js';
 import {
-  CHILD_LEDGER_TOOL_NAMES,
   fitChildResultInline as baseFitChildResultInline,
-  HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
-  HOSTED_AGENT_WAIT_ABANDONED_TEXT,
-  HOSTED_CHILD_LEDGER_UNKNOWN_TEXT,
   HostedToolRecoveryRequiredError,
-  hostedChildBackgroundStartedText,
   hostedBroadcastCommitted,
   hostedChildRunIdFor,
   hostedMessageToChildText,
@@ -129,6 +124,17 @@ import {
   readHostedActionOptions,
   readHostedApprovalDefinition,
 } from './hosted-tool-approval.js';
+import type { SessionDelegationRun } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-record.js';
+import {
+  CHILD_LEDGER_TOOL_NAMES,
+  HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
+  HOSTED_CHILD_LEDGER_UNKNOWN_TEXT,
+  hostedChildBackgroundStartedText,
+} from './hosted-child-call-answers.js';
+import {
+  abandonChildWait,
+  hostedDelegationSentAnswer,
+} from './hosted-session-delegation.js';
 import { writeStderrLineSafe } from './support/utils/stdioHelpers.js';
 import {
   commitHostedFileHistory,
@@ -942,7 +948,7 @@ async function answerAbandonedTurnCalls(input: {
     // their answers: what committed is answered as committed, never as a
     // call that never ran.
     const launched = CHILD_LEDGER_TOOL_NAMES.has(call.name)
-      ? input.children?.record(callKey)
+      ? input.children?.acceptedRun(callKey)
       : undefined;
     const sent =
       call.name === 'send_message'
@@ -992,7 +998,32 @@ async function answerAbandonedTurnCalls(input: {
       parts = convertToFunctionResponse(call.name, functionCallId, [
         { text: sent },
       ]);
-    } else if (launched?.completion === 'sent') {
+    } else if (
+      launched?.kind === 'session_delegation' &&
+      launched.completion === 'sent'
+    ) {
+      parts = delegationSentParts(
+        input.session,
+        launched,
+        call.name,
+        functionCallId,
+      );
+    } else if (
+      launched?.kind === 'session_delegation' &&
+      uncommitted === 'all'
+    ) {
+      // Its record would still start the target after this Turn ends.
+      parts = convertToFunctionErrorResponse(
+        call.name,
+        functionCallId,
+        [],
+        await abandonChildWait(input.children, callKey),
+      );
+    } else if (
+      launched !== undefined &&
+      launched.kind !== 'session_delegation' &&
+      launched.completion === 'sent'
+    ) {
       const member = input.teams?.membership(callKey);
       parts = convertToFunctionResponse(call.name, functionCallId, [
         {
@@ -1666,13 +1697,33 @@ export function answerResumedTurnCalls(input: {
   });
 }
 
+/** What an interrupted `sent` delegation call answers from its record. */
+function delegationSentParts(
+  session: ManagedSession,
+  record: SessionDelegationRun,
+  name: string,
+  callId: string,
+): Part[] {
+  const sent = hostedDelegationSentAnswer(
+    record,
+    managedChildTaskId(
+      session.authority.sessionHeader.sessionKey.sessionId,
+      record.childRunId,
+    ),
+  );
+  return sent.error
+    ? convertToFunctionErrorResponse(name, callId, [], sent.text)
+    : convertToFunctionResponse(name, callId, [{ text: sent.text }]);
+}
+
 /**
  * The agent wait's cancellation settlement (#13708): every outstanding
  * wait run folds the live arm's own abandoned answer and the resolve
  * moves the checkpoint past the wait, so the terminal record can land.
  * The journaled set keeps a replayed cancel silent; the abandoned child
- * is never revoked. Shared by the cancel route and the interrupted-turn
- * funnel: both call the same code the wedge suite pins.
+ * is never revoked, while a delegation is asked to stop. Shared by the
+ * cancel route and the interrupted-turn funnel: both call the same code the
+ * wedge suite pins.
  */
 export async function settleCancelledAgentWaitRuns(input: {
   managed: ManagedSession;
@@ -1680,6 +1731,7 @@ export async function settleCancelledAgentWaitRuns(input: {
   promptId: string;
   cwd: string;
   runs: readonly HarnessAgentWaitRun[];
+  children?: HostedChildAgentSession;
 }): Promise<void> {
   const harness = createManagedHarnessHandle(input.managed);
   const journaled = await journaledToolResultIds(input.managed, input.promptId);
@@ -1688,7 +1740,7 @@ export async function settleCancelledAgentWaitRuns(input: {
       run.toolName,
       run.functionCallId,
       [],
-      HOSTED_AGENT_WAIT_ABANDONED_TEXT,
+      await abandonChildWait(input.children, run.childRunId),
     );
     if (!journaled.has(run.functionCallId))
       await writeRecoveryRecord(input.managed, {
@@ -1917,7 +1969,7 @@ export async function fillParkedRoundAgentGaps(input: {
     const admitted =
       children === undefined
         ? undefined
-        : children.record(hostedChildRunIdFor(input.promptId, callId));
+        : children.acceptedRun(hostedChildRunIdFor(input.promptId, callId));
     if (admitted)
       recoveredTasks.set(
         callId,
@@ -1945,9 +1997,13 @@ export async function fillParkedRoundAgentGaps(input: {
             hostedChildRunIdFor(input.promptId, callId),
         );
         await writeFold(
-          convertToFunctionResponse(name, callId, [
-            { text: hostedChildBackgroundStartedText(admitted.kind, taskId) },
-          ]),
+          admitted.kind === 'session_delegation'
+            ? delegationSentParts(input.managed, admitted, name, callId)
+            : convertToFunctionResponse(name, callId, [
+                {
+                  text: hostedChildBackgroundStartedText(admitted.kind, taskId),
+                },
+              ]),
         );
         filled += 1;
       }
@@ -1966,14 +2022,14 @@ export async function fillParkedRoundAgentGaps(input: {
                 name,
                 callId,
                 [],
-                HOSTED_AGENT_WAIT_ABANDONED_TEXT,
+                await abandonChildWait(children, runId),
               ),
             );
             filled += 1;
           }
           break;
         }
-        const record = children.record(runId);
+        const record = children.acceptedRun(runId);
         // #14387: a recovery-blocked child is an ending too — its outcome
         // is unwitnessed, but the orphan fill must not poll forever.
         if (
@@ -2010,10 +2066,8 @@ export async function fillParkedRoundAgentGaps(input: {
             callId,
             text,
             fits,
-            await childWorkspaceAnswerSuffix(
-              record?.kind === 'child_agent' ? record : undefined,
-              acceptance,
-              (ref) => input.managed.resources.read(ref),
+            await childAnswerSuffix(record, acceptance, (ref) =>
+              input.managed.resources.read(ref),
             ),
           );
           if (foldOwed) {
@@ -2283,8 +2337,7 @@ export async function fillParkedRoundCommandGaps(input: {
  * decline — an owed Runtime call cannot be proven stopped or never run.
  */
 const JOURNAL_ONLY_ANSWERABLE_TOOLS: ReadonlySet<string> = new Set([
-  'agent',
-  'workflow',
+  ...CHILD_LEDGER_TOOL_NAMES,
   'send_message',
   'team_plan_approval',
   ...HOSTED_TEAM_TOOL_NAMES,
@@ -2602,6 +2655,7 @@ export async function settleInterruptedTurnRuntime(input: {
           promptId: input.promptId,
           cwd: input.cwd,
           runs: outstanding,
+          children: input.children,
         });
       }
       // The funnel settles the way the takeover cancellation does — so it

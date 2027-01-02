@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { Application } from 'express';
+import type { Application, Request, Response } from 'express';
 import { atomicWriteJSON } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import {
   parseOperationGrant,
@@ -16,6 +16,7 @@ import {
 import { ManagedOperationGrantGate } from '@qwen-code/qwen-code-core/managed-runtime/managed-operation-grant-gate.js';
 import {
   authorizeManagedRuntime,
+  handleManagedRuntimeJsonError,
   managedRuntimeJsonBody,
   managedRuntimeNoStore,
   nameManagedRuntimeIncarnation,
@@ -318,7 +319,7 @@ export function registerManagedExtensionCommandRoute(
     authorizeManagedRuntime(identity),
     nameManagedRuntimeIncarnation(identity),
     managedRuntimeJsonBody(64 * 1024),
-    async (req, res) => {
+    async (req: Request, res: Response) => {
       try {
         const body = req.body as Record<string, unknown>;
         if (
@@ -342,6 +343,7 @@ export function registerManagedExtensionCommandRoute(
         res.status(409).json({ code: 'managed_extension_command_refused' });
       }
     },
+    handleManagedRuntimeJsonError,
   );
 }
 

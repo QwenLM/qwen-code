@@ -5,17 +5,35 @@
  */
 
 import * as path from 'node:path';
+import {
+  BranchWhilePromptActiveError,
+  SessionResetPendingError,
+} from '@qwen-code/acp-bridge/bridgeErrors';
 import type {
   AcpSessionBridge,
   BridgeSpawnRequest,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { isLazyWorktreeSupportedPlatform } from '@qwen-code/qwen-code-core/services/lazy-worktree-paths.js';
+import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import type { DaemonLogger } from '../daemon-logger.js';
+import { getServeHost } from '../host.js';
+import {
+  resolveBranchWorktreeBaseCheckout,
+  type BranchWorktreeBaseCheckout,
+} from '../branch-worktree-preparation.js';
+import {
+  acpMethodNotFoundPayload,
+  errorMessage,
+  isAcpMethodNotFoundError,
+} from '../server/acp-method-not-found.js';
+import { acquireWorktreeOwnershipOp } from '../server/worktree-ownership-op.js';
 import { realpathAsync } from '../workspace-route-runtime.js';
 
 const WORKTREE_INITIAL_CWD_REJECTION_KINDS = new Set([
   'directory_not_found',
   'directory_not_trusted',
+  'directory_materialization_failed',
   'restrictive_sandbox',
   'containment_violation',
 ]);
@@ -84,6 +102,243 @@ export async function resolveWorktreeCreateAllowedRoots(
     );
   }
   return allowedRoots;
+}
+
+export function resolveLazyRequest(
+  wtReq: Record<string, unknown>,
+  runtime: {
+    trusted: boolean;
+    routeFileSystemFactory: { sshWorkspace?: unknown };
+  },
+  rootIsDefault: boolean,
+  source: { sourceType?: string; sourceId?: string },
+): { lazy: boolean; refusal?: string } {
+  if (wtReq['lazy'] !== true) return { lazy: false };
+  const refusal =
+    Object.keys(wtReq).length !== 1
+      ? 'skipped:sole-property'
+      : !runtime.trusted
+        ? 'skipped:untrusted'
+        : !rootIsDefault
+          ? 'skipped:root'
+          : source.sourceType !== 'default' || source.sourceId !== undefined
+            ? 'skipped:source'
+            : runtime.routeFileSystemFactory.sshWorkspace
+              ? 'skipped:ssh'
+              : !isLazyWorktreeSupportedPlatform()
+                ? 'skipped:platform'
+                : !getServeHost().supportsLazyWorktree
+                  ? 'skipped:acp'
+                  : undefined;
+  return {
+    lazy: refusal === undefined,
+    ...(refusal === undefined ? {} : { refusal }),
+  };
+}
+
+export function readWorktreeCheckoutDecision(
+  requestedLazy: boolean,
+  result: { checkoutDecision?: string },
+  refusal?: string,
+): string | undefined {
+  if (!requestedLazy) return undefined;
+  return result.checkoutDecision ?? refusal ?? 'unknown';
+}
+
+export function logLazyCheckout(
+  daemonLog: DaemonLogger,
+  decision: string | undefined,
+  sessionId: string,
+): void {
+  if (decision) {
+    daemonLog.info(`lazy-worktree: git=${decision}`, { sessionId });
+  }
+}
+
+interface ResetBarrierBridge {
+  acquireSessionResetPending?(sessionId: string): () => void;
+  setSessionResetPending?(sessionId: string): boolean;
+  clearSessionResetPending?(sessionId: string): void;
+}
+
+interface BranchFenceBridge extends ResetBarrierBridge {
+  getSessionSummary(sessionId: string): {
+    hasActivePrompt: boolean;
+    hasActiveSideRequest?: boolean;
+    pendingPromptCount?: number;
+  };
+  isSessionResetPending?(sessionId: string): boolean;
+}
+
+export function armResetPendingBarrier(
+  bridge: ResetBarrierBridge,
+  sessionId: string,
+  unsupportedMessage: string,
+): () => void {
+  if (typeof bridge.acquireSessionResetPending === 'function') {
+    return bridge.acquireSessionResetPending(sessionId);
+  }
+  const setResetPending = bridge.setSessionResetPending;
+  const clearResetPending = bridge.clearSessionResetPending;
+  if (setResetPending === undefined || clearResetPending === undefined) {
+    throw new Error(unsupportedMessage);
+  }
+  setResetPending.call(bridge, sessionId);
+  let cleared = false;
+  return () => {
+    if (cleared) return;
+    cleared = true;
+    clearResetPending.call(bridge, sessionId);
+  };
+}
+
+function assertBranchSummaryIdle(
+  sessionId: string,
+  summary: {
+    hasActivePrompt: boolean;
+    hasActiveSideRequest?: boolean;
+    pendingPromptCount?: number;
+  },
+): void {
+  if (
+    summary.hasActivePrompt ||
+    summary.hasActiveSideRequest === true ||
+    (summary.pendingPromptCount ?? 0) > 0
+  ) {
+    throw new BranchWhilePromptActiveError(
+      sessionId,
+      summary.hasActiveSideRequest === true &&
+        !summary.hasActivePrompt &&
+        (summary.pendingPromptCount ?? 0) === 0,
+    );
+  }
+}
+
+export function assertSessionBranchIdle(
+  bridge: BranchFenceBridge,
+  sessionId: string,
+): void {
+  if (bridge.isSessionResetPending?.(sessionId)) {
+    throw new SessionResetPendingError(sessionId);
+  }
+  assertBranchSummaryIdle(sessionId, bridge.getSessionSummary(sessionId));
+}
+
+export function armBranchFence(
+  bridge: BranchFenceBridge,
+  sessionId: string,
+): () => void {
+  if (bridge.isSessionResetPending?.(sessionId)) {
+    throw new SessionResetPendingError(sessionId);
+  }
+  const release = armResetPendingBarrier(
+    bridge,
+    sessionId,
+    'Bridge does not support branch serialization',
+  );
+  try {
+    assertBranchSummaryIdle(sessionId, bridge.getSessionSummary(sessionId));
+  } catch (error) {
+    release();
+    throw error;
+  }
+  return release;
+}
+
+export interface BranchRouteFence {
+  releaseBarrier(): void;
+  release(): void;
+}
+
+export async function armBranchRouteFence(
+  bridge: BranchFenceBridge,
+  sessionId: string,
+  checkoutCwd: string,
+): Promise<BranchRouteFence> {
+  const releaseOwnership = await acquireWorktreeOwnershipOp(checkoutCwd);
+  let releaseBarrier: (() => void) | undefined;
+  try {
+    releaseBarrier = armBranchFence(bridge, sessionId);
+  } catch (error) {
+    releaseOwnership();
+    throw error;
+  }
+  let released = false;
+  return {
+    releaseBarrier() {
+      releaseBarrier?.();
+      releaseBarrier = undefined;
+    },
+    release() {
+      if (released) return;
+      released = true;
+      releaseBarrier?.();
+      releaseBarrier = undefined;
+      releaseOwnership();
+    },
+  };
+}
+
+export async function armBranchWorktreeBaseFence({
+  runtime,
+  sessionId,
+  sessionService,
+  base,
+  worktreeRoot,
+  res,
+}: {
+  runtime: {
+    workspaceCwd: string;
+    bridge: BranchFenceBridge & {
+      getSessionExecutionSnapshot(
+        sessionId: string,
+      ): Parameters<typeof resolveBranchWorktreeBaseCheckout>[0]['snapshot'];
+    };
+  };
+  sessionId: string;
+  sessionService: { getWorktreeSessionPath(sessionId: string): string };
+  base: BranchWorktreeBaseCheckout;
+  worktreeRoot?: string;
+  res: {
+    writable: boolean;
+    status: (code: number) => { json: (body: unknown) => void };
+  };
+}): Promise<BranchRouteFence | undefined> {
+  const fence = await armBranchRouteFence(
+    runtime.bridge,
+    sessionId,
+    base.checkoutCwd,
+  );
+  try {
+    const currentBase = await resolveBranchWorktreeBaseCheckout({
+      workspaceCwd: runtime.workspaceCwd,
+      sessionId,
+      snapshot: runtime.bridge.getSessionExecutionSnapshot(sessionId),
+      sidecarPath: sessionService.getWorktreeSessionPath(sessionId),
+      worktreeRoot,
+    });
+    if (
+      !currentBase ||
+      currentBase.repoTop !== base.repoTop ||
+      currentBase.checkoutCwd !== base.checkoutCwd ||
+      currentBase.headCommit !== base.headCommit ||
+      currentBase.branch !== base.branch
+    ) {
+      fence.release();
+      if (res.writable) {
+        res.status(409).json({
+          error: 'The current session cwd cannot be used as a worktree base',
+          code: 'worktree_base_checkout_unsupported',
+        });
+      }
+      return undefined;
+    }
+    await materializeLazyWorktree(base.checkoutCwd);
+    return fence;
+  } catch (error) {
+    fence.release();
+    throw error;
+  }
 }
 
 export function getWorktreeInitialCwdRejectionKind(
@@ -397,7 +652,7 @@ export async function finalizeWorktreeEntryAfterSpawn<
   } catch (cdErr) {
     daemonLog?.warn('worktree cd failed, rolling back', {
       sessionId: session.sessionId,
-      error: cdErr instanceof Error ? cdErr.message : String(cdErr),
+      error: errorMessage(cdErr),
     });
     const removedSession = await deleteOrphanSession().catch(() => false);
     if (removedSession) {
@@ -414,6 +669,10 @@ export async function finalizeWorktreeEntryAfterSpawn<
         'preserving worktree after relocation failure because session cleanup was inconclusive',
         { ...worktreeMeta, sessionId: session.sessionId },
       );
+    }
+    if (isAcpMethodNotFoundError(cdErr)) {
+      res.status(501).json(acpMethodNotFoundPayload(cdErr));
+      return undefined;
     }
     res.status(500).json({
       error: 'Failed to relocate session into worktree',

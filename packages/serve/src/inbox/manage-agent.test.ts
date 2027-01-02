@@ -68,6 +68,7 @@ function createHarness(options?: {
   completeModel?: InboxManageModelCompleter;
   modelServiceIds?: string[];
   proposalTtlMs?: number;
+  unavailableModels?: SettingsView['unavailableModels'];
 }) {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-manage-'));
   tempDirs.push(dir);
@@ -111,6 +112,9 @@ function createHarness(options?: {
       settings: state.settings,
       workspaceIds: [...state.visible],
       modelServiceIds: [...state.modelServiceIds],
+      ...(options?.unavailableModels
+        ? { unavailableModels: options.unavailableModels }
+        : {}),
     });
   const settingsService: Pick<InboxAgentSettingsService, 'current' | 'update'> =
     {
@@ -301,6 +305,99 @@ describe('createInboxManageAgent - manage phase', () => {
     expect(sentPrompt).not.toContain('ws-b');
     expect(sentPrompt).not.toContain('pol-b');
     expect(sentPrompt).not.toContain(h.ids.epB);
+  });
+
+  it('reports the saved mode and unavailable models in the management prompt', async () => {
+    const h = createHarness({
+      unavailableModels: {
+        mode: 'automatic',
+        executionModelServiceId: 'removed',
+      },
+    });
+    await h.agent.manage({ message: 'Status', workspaceId: 'ws-a' });
+    const prompt = h.prompts[0]!;
+    expect(prompt).toContain('"mode":"automatic"');
+    expect(prompt).toContain('"unavailableModels"');
+    expect(prompt).toContain('"executionModelServiceId":"removed"');
+  });
+
+  it('blocks enabling while a saved pool member is unavailable', async () => {
+    const h = createHarness({
+      settings: {
+        mode: 'off',
+        workspaceIds: ['ws-a'],
+        modelPools: [
+          {
+            id: 'pool-a',
+            name: 'Pool A',
+            purpose: 'maintenance',
+            costTier: 'flash',
+            members: [
+              {
+                modelServiceId: 'model-1',
+                reasoningEffort: 'high',
+                enabled: true,
+              },
+              {
+                modelServiceId: 'removed',
+                reasoningEffort: 'low',
+                enabled: false,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    h.setReply({
+      kind: 'proposal',
+      operation: 'patch_mode',
+      summary: 'Enable',
+      payload: { mode: 'assist' },
+    });
+    await expect(h.agent.manage({ message: 'Enable' })).rejects.toMatchObject({
+      status: 403,
+    });
+  });
+
+  it('proposes enabling when every saved pool member is available', async () => {
+    const h = createHarness({
+      settings: {
+        mode: 'off',
+        workspaceIds: ['ws-a'],
+        policies: [makePolicy()],
+        modelPools: [
+          {
+            id: 'pool-a',
+            name: 'Pool A',
+            purpose: 'maintenance',
+            costTier: 'flash',
+            members: [
+              {
+                modelServiceId: 'model-1',
+                reasoningEffort: 'high',
+                enabled: true,
+              },
+              {
+                modelServiceId: 'model-1',
+                reasoningEffort: 'low',
+                enabled: false,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    h.setReply({
+      kind: 'proposal',
+      operation: 'patch_mode',
+      summary: 'Enable',
+      payload: { mode: 'assist' },
+    });
+    const result = await h.agent.manage({ message: 'Enable' });
+    expect(result.kind).toBe('proposal');
+    if (result.kind === 'proposal') {
+      expect(result.proposal.operation).toBe('patch_mode');
+    }
   });
 
   it('uses completeInboxDecision by default when completeModel is not injected', async () => {

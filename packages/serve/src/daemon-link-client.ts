@@ -59,6 +59,7 @@ export interface LinkedLaunchRequest extends LinkedWorkspace {
   sessionId?: string;
   name?: string;
   model?: string;
+  reasoningEffort?: string;
   callerReasoningEffort?: string;
 }
 
@@ -68,7 +69,11 @@ export type LinkedLaunchEvent =
   | { type: 'waiting'; waitingForInput: boolean }
   | { type: 'first_turn'; result: string; stopReason: string }
   | { type: 'completion'; notification: Record<string, unknown> }
-  | { type: 'settled'; status: 'completed' | 'failed' | 'cancelled' };
+  | {
+      type: 'settled';
+      status: 'completed' | 'failed' | 'cancelled';
+      lostContact?: boolean;
+    };
 
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
@@ -252,7 +257,10 @@ export async function resolveLinkedWorkspace(
   selector: string,
   signal?: AbortSignal,
   requireFollowUp = false,
-  capabilities?: { callerReasoningEffort?: boolean },
+  capabilities?: {
+    callerReasoningEffort?: boolean;
+    requestedReasoningEffort?: boolean;
+  },
 ): Promise<LinkedWorkspace> {
   // The URL policy is checked before anything is sent.
   const url = endpoint(link, 'daemon-link/sub-sessions/resolve');
@@ -294,6 +302,8 @@ export async function resolveLinkedWorkspace(
   if (capabilities) {
     capabilities.callerReasoningEffort =
       body['supportsCallerReasoningEffort'] === true;
+    capabilities.requestedReasoningEffort =
+      body['supportsRequestedReasoningEffort'] === true;
   }
   return {
     workspaceId: body['workspaceId'] as string,
@@ -377,7 +387,11 @@ function parseEvent(
       return status === 'completed' ||
         status === 'failed' ||
         status === 'cancelled'
-        ? { type: 'settled', status }
+        ? {
+            type: 'settled',
+            status,
+            ...(value['lostContact'] === true ? { lostContact: true } : {}),
+          }
         : undefined;
     }
     case 'error':

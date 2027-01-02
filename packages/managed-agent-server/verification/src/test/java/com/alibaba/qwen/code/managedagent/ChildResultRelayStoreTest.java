@@ -336,7 +336,7 @@ class ChildResultRelayStoreTest {
                 0, 400);
         assertThat(relayStore.findPendingChildren("probe", 10))
                 .extracting(PendingChild::childRunId)
-                .containsExactly("run-settled", "workflow-live");
+                .containsExactly("workflow-live", "run-settled");
         relayStore.classify(relayStore.find(TENANT, session, "run-settled"),
                 "owner", "done", null, 500);
         assertThat(relayStore.findPendingChildren("probe", 10))
@@ -712,6 +712,34 @@ class ChildResultRelayStoreTest {
                 "done", null, now + 2_000);
     }
 
+    @Test
+    void runningChildrenTakeTurnsWithANewLaunch() {
+        String session = UUID.randomUUID().toString();
+        long now = databaseNow();
+        for (int index = 0; index < 3; index++) {
+            insertRecordRow("scope-turns", session, "run-" + index,
+                    "child_agent", "planned", "pending", now - 60_000 + index);
+            RelayRow row = relayStore.claim(TENANT, session, "run-" + index,
+                    "key-" + index, "owner", 30_000, now);
+            relayStore.advance(row, "owner", "watching", "child-" + index, 0,
+                    null, 30_000, now);
+        }
+        elapse(10_000);
+        insertRecordRow("scope-turns", session, "new-launch", "child_agent",
+                "planned", "pending", now - 1_000);
+        List<PendingChild> first = relayStore.findPendingChildren("owner", 3);
+        assertThat(first).extracting(PendingChild::childRunId)
+                .containsExactly("run-0", "run-1", "run-2");
+        for (PendingChild each : first) {
+            relayStore.scheduleRetry(relayStore.find(TENANT, session,
+                    each.childRunId()), "owner", 5_000, 30_000, now);
+        }
+        elapse(5_000);
+        assertThat(relayStore.findPendingChildren("owner", 3))
+                .extracting(PendingChild::childRunId)
+                .containsExactly("new-launch", "run-0", "run-1");
+    }
+
     @ParameterizedTest
     @CsvSource({"7,7", "1,7", "7,1", "0,7", "7,0"})
     void takesTheGlobalTopNFromUnevenBranches(int starts, int debts) {
@@ -755,6 +783,9 @@ class ChildResultRelayStoreTest {
             inserted.add(new PendingChild(TENANT, session, run, 1,
                     "planned", "resource-" + run));
         }
+        // Rows that are due since the same moment sort by their creation.
+        jdbc.update("UPDATE ma_operation SET available_at = 0 WHERE tenant_id = ?",
+                TENANT);
         assertThat(relayStore.findPendingChildren("owner", 3))
                 .containsExactly(inserted.get(4), inserted.get(3), inserted.get(2));
         assertThat(relayStore.findPendingChildren("owner", 5))
@@ -840,6 +871,8 @@ class ChildResultRelayStoreTest {
             }
             retainDiscoveryCloseDebt(session, run, "owner", now - 100 + index, 0);
         }
+        jdbc.update("UPDATE ma_operation SET available_at = 0"
+                + " WHERE tenant_id = ? AND operation_id LIKE 'debt-%'", TENANT);
         insertRecordRow("scope-debt", session, "launch", "child_agent",
                 "planned", "pending", now - 1);
         assertThat(relayStore.findPendingChildren("owner", 4))
@@ -851,9 +884,10 @@ class ChildResultRelayStoreTest {
         assertThat(relayStore.findPendingChildren("stranger", 4))
                 .extracting(PendingChild::childRunId).containsExactly("launch");
         elapse(30_000);
-        assertThat(relayStore.findPendingChildren("stranger", 3))
+        assertThat(relayStore.findPendingChildren("stranger", 10))
                 .extracting(PendingChild::childRunId)
-                .containsExactly("launch", "backed-off", "foreign-lease");
+                .containsExactly("launch", "debt-0", "debt-1", "debt-2",
+                        "debt-3", "foreign-lease", "backed-off");
     }
 
     private RelayRow retainDiscoveryCloseDebt(String session, String run, String owner,

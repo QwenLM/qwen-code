@@ -3682,6 +3682,36 @@ describe('LlmChat', async () => {
       );
     });
 
+    it('pairs context details with usage across config refresh and unmetered sends', async () => {
+      chat.setSystemInstruction('first');
+      mockStream(textStream('response', { promptTokenCount: 42 }));
+      await sendDrain('hello', 'counted');
+      const prompt = chat.getLastPromptSnapshot();
+      expect(prompt?.systemInstruction).toBe('first');
+      expect(prompt?.contents).toEqual([userText('hello')]);
+      chat.setHistory(chat.getHistory(), [], { preserveCountedPrompt: true });
+      expect(chat.getLastPromptSnapshot()).toBe(prompt);
+
+      chat.setSystemInstruction('second');
+      chat.enablePermissionContext();
+      vi.mocked(mockConfig.getApprovalMode).mockReturnValue(ApprovalMode.AUTO);
+      mockStream(textStream('unmetered'));
+      await sendDrain('again', 'no-usage');
+      expect(chat.getLastPromptTokenCount()).toBeGreaterThan(42);
+      expect(chat.getLastPromptSnapshot()).toBe(prompt);
+      expect(prompt?.promptTokenCount).toBe(42);
+      mockStream(textStream('reply', { promptTokenCount: 42 }));
+      await sendDrain('last', 'same-count');
+      expect(chat.getLastPromptSnapshot()?.systemInstruction).toBe('second');
+      chat.setHistory([]);
+      expect(chat.getLastPromptSnapshot()).toBeUndefined();
+      mockStream(textStream('reply', { promptTokenCount: 42 }));
+      await sendDrain('new', 'new-count');
+      expect(chat.getLastPromptSnapshot()).toBeDefined();
+      chat.seedResumeTokenCounts(42, 0);
+      expect(chat.getLastPromptSnapshot()).toBeUndefined();
+    });
+
     it('retains unchanged memory snapshots and appends only the latest revision', async () => {
       let catalog = 'first catalog';
       mockConfig.getAutoMemoryContext = () => catalog;

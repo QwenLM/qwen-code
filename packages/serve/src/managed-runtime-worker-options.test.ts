@@ -47,6 +47,32 @@ describe('parseManagedRuntimeWorkerOptions', () => {
     });
   });
 
+  it('accepts --publication-port with a container boot', () => {
+    expect(
+      parseManagedRuntimeWorkerOptions([
+        '--container-boot',
+        '/boot.json',
+        '--port',
+        '4096',
+        '--publication-port',
+        '4097',
+      ]),
+    ).toEqual({
+      bootPath: '/boot.json',
+      containerPort: 4096,
+      publicationPort: 4097,
+    });
+    expect(
+      parseManagedRuntimeWorkerOptions([
+        '--publication-port=4097',
+        '--container-boot=/boot.json',
+      ]),
+    ).toEqual({
+      bootPath: '/boot.json',
+      publicationPort: 4097,
+    });
+  });
+
   it('accepts --passthrough-env in stdin, standby, and container-boot modes', () => {
     expect(
       parseManagedRuntimeWorkerOptions([
@@ -88,6 +114,31 @@ describe('parseManagedRuntimeWorkerOptions', () => {
     [['--standby', '--container-boot', '/boot.json']],
     [['--container-boot', '/boot.json', '--standby']],
     [['--standby', '--port', '4096']],
+    [['--standby', '--publication-port', '4097']],
+    [['--publication-port', '4097']],
+    [
+      [
+        '--container-boot',
+        '/boot.json',
+        '--publication-port',
+        '4097',
+        '--publication-port',
+        '4098',
+      ],
+    ],
+    [['--container-boot', '/boot.json', '--publication-port', '0']],
+    [['--container-boot', '/boot.json', '--publication-port', '65536']],
+    [['--container-boot', '/boot.json', '--publication-port']],
+    [
+      [
+        '--container-boot',
+        '/boot.json',
+        '--port',
+        '4096',
+        '--publication-port',
+        '4096',
+      ],
+    ],
     [['--standby', '--container']],
     [['--standby=true']],
     [['--standby=false']],

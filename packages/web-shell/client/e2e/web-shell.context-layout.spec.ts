@@ -8,6 +8,7 @@ import {
 
 for (const theme of ['light', 'dark']) {
   test(`context details stay readable and keyboard accessible in ${theme}`, async ({
+    browserName,
     page,
   }, testInfo) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -164,6 +165,13 @@ for (const theme of ['light', 'dark']) {
       theme === 'dark' ? 'rgb(252, 129, 129)' : 'rgb(192, 54, 44)';
     await expect(percentage).toBeVisible();
     await expect(percentage).toHaveCSS('color', secondaryColor);
+    const model = surface.locator('[data-web-shell-model-button]');
+    const idleModel = (await model.boundingBox())!;
+    await editor.fill('Draft');
+    await expect(
+      surface.locator('[data-web-shell-composer-submit]'),
+    ).toBeVisible();
+    expect((await model.boundingBox())!.x).toBeCloseTo(idleModel.x, 0);
     for (const width of [520, 521]) {
       await surface.evaluate((element, width) => {
         (element as HTMLElement).style.width = `${width}px`;
@@ -188,7 +196,10 @@ for (const theme of ['light', 'dark']) {
           ),
         )
         .toBe(true);
-      const model = surface.locator('[data-web-shell-model-button]');
+      const modelBox = (await model.boundingBox())!;
+      const usageBox = (await usage.boundingBox())!;
+      expect(modelBox.x).toBeGreaterThanOrEqual(usageBox.x + usageBox.width);
+      expect(modelBox.x + modelBox.width).toBeLessThanOrEqual(sendBox!.x);
       await expect
         .poll(() =>
           model.evaluate((element) => {
@@ -227,14 +238,22 @@ for (const theme of ['light', 'dark']) {
     await page.setViewportSize({ width: 1440, height: 900 });
     await expect(percentage).toBeVisible();
     const tooltip = page.locator('[data-web-shell-context-popover]');
+    const tab =
+      browserName === 'webkit' && process.platform === 'darwin'
+        ? 'Alt+Tab'
+        : 'Tab';
     await page.getByRole('button', { name: 'Ultra wide', exact: true }).focus();
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(tab);
     await expect(usage).toBeFocused();
     await expect(tooltip).toBeVisible();
     await expect(tooltip).toContainText('60,000 tokens');
     expect(contextRequests).toEqual([]);
     await page.keyboard.press('Escape');
     await expect(tooltip).toHaveCount(0);
+    await page.keyboard.press(tab);
+    await expect(
+      surface.locator('[data-web-shell-model-button]'),
+    ).toBeFocused();
     await page.getByRole('button', { name: 'Ultra wide', exact: true }).focus();
     await page.getByRole('button', { name: 'Ultra wide', exact: true }).hover();
     await usage.hover();
@@ -327,15 +346,18 @@ for (const theme of ['light', 'dark']) {
     await expect(tools.locator('summary')).toHaveText(
       'Built-in tools 10.0k (16.7%)',
     );
-    const plainCategoryLabel = await panel
-      .getByText('System prompt', { exact: true })
-      .boundingBox();
-    const expandableCategoryLabel = await tools
-      .getByText('Built-in tools', { exact: true })
-      .boundingBox();
-    expect(plainCategoryLabel).not.toBeNull();
-    expect(expandableCategoryLabel).not.toBeNull();
-    expect(expandableCategoryLabel!.x).toBe(plainCategoryLabel!.x);
+    const plainLabel = panel.getByText('System prompt', { exact: true });
+    const expandableLabel = tools.getByText('Built-in tools', { exact: true });
+    await expect(plainLabel).toBeVisible();
+    await expect(expandableLabel).toBeVisible();
+    // Measure both labels in the same frame while the panel slides in.
+    const positions = await plainLabel
+      .or(expandableLabel)
+      .evaluateAll((labels) =>
+        labels.map((label) => label.getBoundingClientRect().x),
+      );
+    expect(positions).toHaveLength(2);
+    expect(positions[0]).toBe(positions[1]);
     await expect(tools.locator('summary [class*="ratio"]')).toHaveCSS(
       'color',
       secondaryColor,

@@ -34,8 +34,18 @@ import {
 } from './hosted-user-question.js';
 
 import { isHostedMemoryTool } from './hosted-memory-session.js';
+import {
+  HOSTED_DELEGATION_LIST_TOOL,
+  HOSTED_DELEGATION_TOOL,
+  HOSTED_DELEGATION_WAIT_TOOL,
+  validDelegationWait,
+} from './hosted-session-delegation.js';
+import { isLocalInfoTool } from './hosted-worker-info.js';
 import { hostedRuntimeSessionId } from './hosted-workspace-broker.js';
-import { isHostedConfigScopedOwner } from './hosted-hook-session.js';
+import {
+  isHostedActivationHookOwner,
+  isHostedConfigScopedOwner,
+} from './hosted-hook-session.js';
 import { isHostedDurableMcpOwner } from './hosted-mcp-session.js';
 import { MANAGED_MCP_TOOL } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js';
 import { readHostedTurnApprovalSelection } from './hosted-approval-selection.js';
@@ -62,6 +72,9 @@ function isHostedMcpModelToolName(name: unknown): boolean {
 }
 
 const NATIVE_TOOLS = new Set([
+  'get_worker_info',
+  HOSTED_DELEGATION_LIST_TOOL.name,
+  HOSTED_DELEGATION_WAIT_TOOL.name,
   'read_file',
   'write_file',
   'edit',
@@ -210,6 +223,11 @@ export async function readHostedApprovalContinuation(
   const hooksPlan = plan.calls.some((item) =>
     Object.hasOwn(item ?? {}, 'hookResults'),
   );
+  const publicPlanExit =
+    plan.calls.length === 1 &&
+    plan.calls[0]?.call?.name === 'exit_plan_mode' &&
+    (await readHostedTurnApprovalSelection(session, promptId))?.planMode ===
+      true;
   if (plan.runtime === null) {
     if (
       plan.commandStep ||
@@ -233,10 +251,14 @@ export async function readHostedApprovalContinuation(
           plan.calls[0]?.call?.name !== 'ask_user_question')) ||
       // A Hooks or MCP Session's batch runs on the durable MCP owner or a
       // config-scoped one; any other batch on its Turn's Runtime session.
+      // A single public plan exit also records an activation-scoped Hook owner
+      // so live approval verification can prove the batch; parking and cold
+      // takeover still refuse that owner.
       (!plan.commandStep &&
         !(
           isHostedDurableMcpOwner(runtimeSessionId) ||
           isHostedConfigScopedOwner(runtimeSessionId) ||
+          (publicPlanExit && isHostedActivationHookOwner(runtimeSessionId)) ||
           (!hooksPlan && runtimeSessionId === hostedRuntimeSessionId(promptId))
         )) ||
       !/^[1-9][0-9]{0,18}$/u.test(plan.runtime.generation) ||
@@ -348,11 +370,6 @@ export async function readHostedApprovalContinuation(
   const runtimeIds = new Set<string>();
   const partIndexes = new Set<number>();
   const inputs = [];
-  const publicPlanExit =
-    plan.calls.length === 1 &&
-    plan.calls[0].call?.name === 'exit_plan_mode' &&
-    (await readHostedTurnApprovalSelection(session, promptId))?.planMode ===
-      true;
   const questionBatch =
     plan.calls.length === 1 && plan.calls[0].call?.name === 'ask_user_question';
   if (
@@ -385,6 +402,7 @@ export async function readHostedApprovalContinuation(
         (plan.commandStep && item.call.name === 'skill') ||
         publicPlanExit ||
         (publicChildren && item.call.name === 'agent') ||
+        item.call.name === HOSTED_DELEGATION_TOOL.name ||
         item.call.name === 'run_shell_command'
       ) ||
       item.call.prompt_id !== promptId ||
@@ -448,6 +466,11 @@ export async function readHostedApprovalContinuation(
       !payload.input ||
       typeof payload.input !== 'object' ||
       Array.isArray(payload.input) ||
+      (isLocalInfoTool(item.call.name) &&
+        (!isDeepStrictEqual(payload.input, item.call.args) ||
+          (item.call.name === HOSTED_DELEGATION_WAIT_TOOL.name
+            ? !validDelegationWait(payload.input)
+            : !isDeepStrictEqual(payload.input, {})))) ||
       (mcpCall &&
         (payload.input['kind'] !== 'mcp-invoke' ||
           payload.input['operationId'] !== item.runtimeCallId)) ||

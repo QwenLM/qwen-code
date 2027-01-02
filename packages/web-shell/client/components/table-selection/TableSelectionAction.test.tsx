@@ -8,8 +8,11 @@ import {
   type TranscriptRenderMode,
 } from '../../transcriptRenderMode';
 import { EnhancedMarkdownTable } from '../messages/EnhancedMarkdownTable';
+import { DelimitedSelectionBar } from './SelectionBar';
 import { TooltipProvider } from '../ui/tooltip';
 import DelimitedTablePreview from '../artifacts/DelimitedTablePreview';
+import { copyTableButton } from '../../test/copy-table-button';
+import { createDeferred } from '../../test/deferred';
 import {
   TableComposerProvider,
   TableSelectionAction,
@@ -58,14 +61,14 @@ const markdownForLayout = (
           <td>Not selected</td>
         </tr>
         <tr>
-          <td>West</td>
-          <td>3</td>
-          <td>Omitted note</td>
-        </tr>
-        <tr>
           <td>North</td>
           <td>5</td>
           <td>Kept note</td>
+        </tr>
+        <tr>
+          <td>West</td>
+          <td>3</td>
+          <td>Omitted note</td>
         </tr>
       </tbody>
     </EnhancedMarkdownTable>
@@ -175,14 +178,87 @@ function snapshot() {
   return JSON.parse(text.slice(text.indexOf('{'))) as unknown;
 }
 
+describe('selection statistics', () => {
+  const bar = () => container.querySelector('[data-table-statistics]');
+
+  it('copies only the summary, not raw cells or a chat draft', async () => {
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText');
+    await render(markdown);
+    const grid = container.querySelector('[aria-description]')!;
+    key(grid, 'Enter');
+    expect(bar()).toBeNull();
+    key(grid, 'ArrowRight', true);
+    key(grid, 'ArrowDown', true);
+    await act(async () => bar()!.querySelector('button')!.click());
+    expect(writeText).toHaveBeenCalledWith(
+      'Selected 4\tNon-empty 4\tNumeric 2\tBlank 0\tSum 11\tAverage 5.5\tMin 3\tMax 8',
+    );
+    expect(editor.addTags).not.toHaveBeenCalled();
+    key(grid, 'Escape');
+    expect(bar()).toBeNull();
+  });
+
+  it('keeps the preview scope in the clipboard and discards over-budget metrics', async () => {
+    const selection = {
+      source: 'CSV' as const,
+      previewTruncated: true,
+      search: 'private',
+      rowCount: 2,
+      columns: [0],
+      value: (row: number) => (row ? '  ' : '0.1'),
+      heading: () => 'Sales',
+      sourceRow: (row: number) => row + 1,
+    };
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText');
+    await render(<DelimitedSelectionBar selection={selection} />);
+    await act(async () => bar()!.querySelector('button')!.click());
+    expect(writeText).toHaveBeenCalledWith(
+      'Preview only · Filtered selection\tSelected 2\tNon-empty 1\tNumeric 1\tBlank 1\tSum 0.1\tAverage 0.1\tMin 0.1\tMax 0.1',
+    );
+    await render(
+      <DelimitedSelectionBar selection={{ ...selection, rowCount: 25001 }} />,
+    );
+    expect(bar()?.textContent).toContain('Selection too large');
+    expect(bar()?.textContent).not.toContain('Sum');
+    expect(bar()?.querySelector('button')).toBeNull();
+  });
+
+  it('limits TSV statistics to the explicit filtered range and reports copy failure', async () => {
+    await render(file);
+    search('ok');
+    expect(bar()).toBeNull();
+    const cell =
+      container.querySelector<HTMLTableCellElement>('td[data-col="1"]')!;
+    act(() => cell.click());
+    key(cell, 'ArrowDown', true);
+    expect(bar()?.textContent).toContain('Filtered selection');
+    expect(bar()?.textContent).toContain('Sum 11');
+    vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(
+      new Error('denied'),
+    );
+    await act(async () => bar()!.querySelector('button')!.click());
+    expect(bar()?.textContent).toContain('Could not copy');
+    search('North');
+    expect(bar()).toBeNull();
+  });
+});
+
 describe('table draft references', () => {
   it('selects a rectangle by keyboard, keeps only the selected columns and focuses the original editor', async () => {
     await render(markdown);
     expect(button()).toBeUndefined();
     const scroller = container.querySelector('[aria-description]')!;
+    const targetCell = scroller.querySelector<HTMLElement>(
+      'td[data-row-index="1"][data-column-index="1"]',
+    )!;
+    targetCell.scrollIntoView = vi.fn();
     key(scroller, 'Enter');
     key(scroller, 'ArrowDown', true);
     key(scroller, 'ArrowRight', true);
+    expect(targetCell.scrollIntoView).toHaveBeenCalledExactlyOnceWith({
+      block: 'nearest',
+      inline: 'nearest',
+    });
     act(() => button()!.click());
     expect(snapshot()).toMatchObject({
       source: 'Markdown',
@@ -246,6 +322,12 @@ describe('table draft references', () => {
     const scroller = container.querySelector('[aria-description]')!;
     key(scroller, 'Enter');
     expect(button()).toBeDefined();
+    expect(
+      container.querySelectorAll('td[class*="selectedCell"]'),
+    ).toHaveLength(1);
+    expect(
+      container.querySelector('th[aria-sort="ascending"]')?.textContent,
+    ).toContain('Sales');
     const visibleRows = () =>
       [...container.querySelectorAll('tbody tr')]
         .map((row) => row.textContent ?? '')
@@ -255,13 +337,21 @@ describe('table draft references', () => {
       expect.stringContaining('North'),
     ]);
     expect(container.textContent).toContain('2/3 rows');
+    key(scroller, 'ArrowRight');
+    key(scroller, 'ArrowDown', true);
+    const stats = container.querySelector('[data-table-statistics]');
+    expect(stats?.textContent).toContain('Filtered selection');
+    expect(stats?.textContent).toContain('Sum 8');
 
     await render(markdownForLayout, 'interactive', false);
     await render(markdownForLayout);
     expect(button()?.textContent).toContain('filtered');
-    expect(container.querySelectorAll('td[data-selected=true]')).toHaveLength(
-      0,
-    );
+    expect(
+      container.querySelectorAll('td[class*="selectedCell"]'),
+    ).toHaveLength(0);
+    expect(
+      container.querySelector('th[aria-sort="ascending"]')?.textContent,
+    ).toContain('Sales');
     expect(visibleRows()).toEqual([
       expect.stringContaining('West'),
       expect.stringContaining('North'),
@@ -610,6 +700,62 @@ describe('table draft references', () => {
     await render(file);
     expect(button()).toBeUndefined();
     expect(container.querySelector('td[data-selected=true]')).toBeNull();
+  });
+
+  it('clears CSV copy confirmation when the composer scope changes', async () => {
+    vi.spyOn(navigator.clipboard, 'writeText');
+    const preview = (
+      <DelimitedTablePreview
+        workspacePath="data/sales.csv"
+        artifactVersion="v1"
+        previewContent={'A,B\n1,2\n3,4'}
+      />
+    );
+    await render(preview);
+    const copyButton = () => copyTableButton(container);
+    await act(async () => {
+      copyButton().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(copyButton().textContent).toBe('Copied');
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(
+      'A\tB\n1\t2\n3\t4',
+    );
+
+    target = { ...target, scope: 'another/session' };
+    await render(preview);
+
+    expect(copyButton().textContent).toBe('Copy table');
+
+    const clipboardDescriptor = Object.getOwnPropertyDescriptor(
+      navigator,
+      'clipboard',
+    )!;
+    const writeDone = createDeferred<void>();
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn(() => writeDone.promise) },
+    });
+    try {
+      await act(async () => {
+        copyButton().click();
+        await Promise.resolve();
+      });
+      expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(
+        'A\tB\n1\t2\n3\t4',
+      );
+      target = { ...target, scope: 'workspace/session' };
+      await render(preview);
+      await act(async () => {
+        writeDone.resolve();
+        await writeDone.promise;
+        await Promise.resolve();
+      });
+      expect(copyButton().textContent).toBe('Copy table');
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', clipboardDescriptor);
+    }
   });
 
   it('drops a queued CSV keyboard focus when the composer scope changes', async () => {

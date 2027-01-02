@@ -19,8 +19,26 @@ import type {
   ManagedRuntimeSkillOwner,
 } from './managed-extension-types';
 import type { components } from './generated/managed-agent-api';
+import {
+  InvalidWorkspaceGitCapabilitiesError,
+  normalizeGitCwd,
+} from './managed-workspace-git';
+import type {
+  ControlRequest,
+  ControlResult,
+  Preview,
+  GitScope,
+  Locator,
+  Query,
+  Result,
+} from './managed-workspace-git';
+import type {
+  Request as InspectRequest,
+  Result as InspectResult,
+} from './git/changes/SessionChanges';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
 import type {
+  ManagedAgentSessionSummary,
   ManagedWorkspaceFileQueryRequest,
   ManagedWorkspaceFileReadRequest,
   ManagedWorkspaceFileSaveRequest,
@@ -75,6 +93,7 @@ export interface JavaAgentEnvironment {
   environmentId?: string;
   state?: string;
   errorCode?: string;
+  workerEnvironment?: ManagedAgentSessionSummary['workerEnvironment'] | null;
 }
 
 export type JavaAgentSession = Omit<
@@ -98,14 +117,10 @@ export interface ManagedWorkspaceGitHubCredentialStatus {
   localGhFallbackEnabled: boolean;
 }
 
-export interface ManagedWorkspaceGitHubPrListRaw {
-  protocolVersion?: number;
-  kind: string;
-  pullRequests?: DaemonGitHubPullRequest[];
-  truncated?: boolean;
-  limit?: number;
-  message?: string;
-}
+export type ManagedWorkspaceGitHubPrListRaw =
+  Schemas['WebShellWorkspaceGitHubPrListResponse'] & {
+    pullRequests?: DaemonGitHubPullRequest[];
+  };
 
 export interface ManagedWorkspaceGitHubPrFilesRaw {
   protocolVersion?: number;
@@ -210,6 +225,7 @@ export class JavaManagedAgentHttpError extends Error {
     readonly serverMessage: string | undefined,
     readonly requestId?: string,
     readonly traceId?: string,
+    readonly removedWorkspaceId?: string,
   ) {
     super(serverMessage || `Managed Agent request failed (${status})`);
     this.name = 'JavaManagedAgentHttpError';
@@ -356,6 +372,23 @@ export class JavaManagedAgentClient {
     );
   }
 
+  getWorkspaceOrder(
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellWorkspaceOrder']> {
+    return this.post('/workspaces/order/query', {}, signal);
+  }
+
+  setWorkspaceOrder(
+    workspaceIds: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellWorkspaceOrder']> {
+    return this.post(
+      '/workspaces/order/set',
+      { workspaceIds: [...workspaceIds] },
+      signal,
+    );
+  }
+
   bindSessionPr(
     request: {
       sessionId: string;
@@ -387,15 +420,271 @@ export class JavaManagedAgentClient {
     return this.post('/sessions/prs/refresh', { sessionId }, signal);
   }
 
+  async inspectWorkspaceGit(
+    request: InspectRequest,
+    signal?: AbortSignal,
+  ): Promise<InspectResult> {
+    const result = await this.post<InspectResult>(
+      '/workspaces/git/inspect',
+      request,
+      signal,
+    );
+    if (result?.operation !== request.operation || result?.data?.v !== 1) {
+      throw new Error('Invalid workspace Git inspection response');
+    }
+    return result;
+  }
+
+  async workspaceGitCapabilities(scope: GitScope, signal: AbortSignal) {
+    const {
+      workspaceId,
+      cwdRelative,
+      sessionId,
+      worktreeId,
+      worktreeRevision,
+    } = scope;
+    let cwd: string;
+    try {
+      cwd = normalizeGitCwd(cwdRelative);
+    } catch {
+      throw new InvalidWorkspaceGitCapabilitiesError(
+        'Invalid workspace Git scope',
+      );
+    }
+    if (
+      !workspaceId?.trim() ||
+      (sessionId !== undefined && !sessionId?.trim()) ||
+      (worktreeId === undefined
+        ? worktreeRevision !== undefined
+        : !sessionId ||
+          !worktreeId?.trim() ||
+          !Number.isSafeInteger(worktreeRevision) ||
+          (worktreeRevision ?? 0) < 1)
+    )
+      throw new InvalidWorkspaceGitCapabilitiesError(
+        'Invalid workspace Git scope',
+      );
+    const result = await this.postWithTimeout<{
+      operation?: unknown;
+      data?: Record<string, unknown>;
+    }>(
+      '/workspaces/git/read',
+      {
+        operation: 'capabilities',
+        ...(sessionId !== undefined
+          ? { sessionId }
+          : { workspaceId, cwdRelative: cwd }),
+      },
+      signal,
+    ).catch((error: unknown) => {
+      if (
+        error instanceof SyntaxError ||
+        (error instanceof DOMException && error.name === 'SyntaxError')
+      )
+        return undefined;
+      throw error;
+    });
+    const data = result?.data;
+    if (
+      result?.operation !== 'capabilities' ||
+      data?.['v'] !== 1 ||
+      data['gitRead'] !== true ||
+      typeof data['gitInspect'] !== 'boolean' ||
+      data['workspaceId'] !== workspaceId ||
+      data['cwdRelative'] !== cwd ||
+      data['sessionId'] !== sessionId ||
+      data['worktreeId'] !== worktreeId ||
+      data['worktreeRevision'] !== worktreeRevision ||
+      (data['gitInspect'] && !worktreeId)
+    )
+      throw new InvalidWorkspaceGitCapabilitiesError(
+        'Invalid workspace Git capabilities',
+      );
+    return { gitInspect: data['gitInspect'] };
+  }
+
+  async previewPrs(
+    request: Schemas['WebShellPrPreviewRequest'],
+    signal: AbortSignal,
+  ): Promise<Schemas['WebShellPrPreview']> {
+    const result = await this.post<Schemas['WebShellPrPreview']>(
+      '/workspaces/github/prs/preview',
+      request,
+      signal,
+    );
+    const MAX_DATE_MS = 8_640_000_000_000_000;
+    const negotiated = request.summaryCacheMode !== undefined;
+    if (
+      !result ||
+      typeof result !== 'object' ||
+      result.kind !== 'preview' ||
+      result.version !== 1 ||
+      typeof result.previewId !== 'string' ||
+      result.previewId.trim().length === 0 ||
+      typeof result.remainingMs !== 'number' ||
+      !Number.isSafeInteger(result.remainingMs) ||
+      result.remainingMs < 1 ||
+      result.remainingMs > 60_000 ||
+      typeof result.hasMore !== 'boolean' ||
+      !Array.isArray(result.rows)
+    ) {
+      throw new Error('Invalid PR preview response');
+    }
+    if (
+      typeof result.observedAt !== 'number' ||
+      !Number.isSafeInteger(result.observedAt) ||
+      result.observedAt < 0 ||
+      result.observedAt > MAX_DATE_MS
+    ) {
+      throw new Error('Invalid PR preview observedAt');
+    }
+    if (negotiated) {
+      if (typeof result.fromCache !== 'boolean') {
+        throw new Error('Invalid PR preview cache metadata');
+      }
+      if (result.fromCache) {
+        if (
+          typeof result.cachedAt !== 'number' ||
+          !Number.isSafeInteger(result.cachedAt) ||
+          result.cachedAt <= 0 ||
+          result.cachedAt > MAX_DATE_MS
+        ) {
+          throw new Error('Invalid PR preview cachedAt');
+        }
+      } else if ('cachedAt' in result && result.cachedAt !== undefined) {
+        throw new Error('Unexpected PR preview cachedAt');
+      }
+    } else if (
+      ('fromCache' in result && result.fromCache !== undefined) ||
+      ('cachedAt' in result && result.cachedAt !== undefined)
+    ) {
+      throw new Error('Unexpected PR preview cache metadata');
+    }
+    return result;
+  }
+
+  previewChecks(
+    request: Schemas['WebShellPrPreviewChecksRequest'],
+    signal: AbortSignal,
+  ): Promise<Schemas['WebShellPrPreviewChecks']> {
+    return this.post('/workspaces/github/prs/preview-checks', request, signal);
+  }
+
+  previewWorkspaceGit(
+    request: Extract<ControlRequest, Preview>,
+    signal: AbortSignal,
+  ) {
+    return this.gitOperation<Extract<ControlResult, Preview>>(
+      'inspect',
+      request,
+      signal,
+    );
+  }
+
+  mutateWorkspaceGit(
+    request: Exclude<ControlRequest, Preview>,
+    signal: AbortSignal,
+  ) {
+    return this.gitOperation<Exclude<ControlResult, Preview>>(
+      'mutate',
+      request,
+      signal,
+    );
+  }
+
+  private async gitOperation<T extends ControlResult>(
+    route: 'inspect' | 'mutate',
+    request: ControlRequest,
+    signal: AbortSignal,
+  ) {
+    const result = await this.post<T>(
+      `/workspaces/git/${route}`,
+      request,
+      signal,
+    );
+    if (result.operation !== request.operation || result.data.v !== 1)
+      throw new Error('Invalid workspace Git response');
+    return result;
+  }
+
+  async readWorkspaceGit(
+    request: Locator & Query,
+    signal?: AbortSignal,
+  ): Promise<Result> {
+    const result = await this.post<Result>(
+      '/workspaces/git/read',
+      request,
+      signal,
+    );
+    const nonNegativeInt = (value: unknown) =>
+      Number.isInteger(value) && (value as number) >= 0;
+    if (
+      !result ||
+      typeof result !== 'object' ||
+      !result.data ||
+      result.operation !== request.operation ||
+      result.data.v !== (request.operation === 'status' ? 2 : 1) ||
+      (result.operation === 'status' &&
+        (typeof result.data.branch !== 'string' ||
+          !result.data.branch ||
+          typeof result.data.detached !== 'boolean' ||
+          typeof result.data.hasHead !== 'boolean' ||
+          !nonNegativeInt(result.data.staged) ||
+          !nonNegativeInt(result.data.unstaged) ||
+          !nonNegativeInt(result.data.untracked) ||
+          !nonNegativeInt(result.data.conflicted))) ||
+      (result.operation !== 'status' &&
+        typeof result.data.available !== 'boolean') ||
+      (result.operation === 'diff' &&
+        (!nonNegativeInt(result.data.filesCount) ||
+          !nonNegativeInt(result.data.linesAdded) ||
+          !nonNegativeInt(result.data.linesRemoved) ||
+          !nonNegativeInt(result.data.hiddenCount) ||
+          !Array.isArray(result.data.files) ||
+          result.data.files.some(
+            (file) =>
+              typeof file?.path !== 'string' ||
+              !file.path ||
+              (file.oldPath !== undefined &&
+                typeof file.oldPath !== 'string') ||
+              (file.added !== undefined && !nonNegativeInt(file.added)) ||
+              (file.removed !== undefined && !nonNegativeInt(file.removed)) ||
+              typeof file.isBinary !== 'boolean' ||
+              typeof file.isUntracked !== 'boolean' ||
+              typeof file.isDeleted !== 'boolean' ||
+              typeof file.truncated !== 'boolean',
+          ))) ||
+      (result.operation === 'log' &&
+        (!Array.isArray(result.data.entries) ||
+          typeof result.data.hasMore !== 'boolean' ||
+          (result.data.hasMore && result.data.entries.length === 0) ||
+          result.data.entries.some(
+            (entry) =>
+              typeof entry?.sha !== 'string' ||
+              typeof entry.shortSha !== 'string' ||
+              typeof entry.subject !== 'string' ||
+              typeof entry.authorName !== 'string' ||
+              !Number.isFinite(entry.authorDate),
+          ))) ||
+      (result.operation === 'diffFile' &&
+        request.operation === 'diffFile' &&
+        (result.data.path !== request.path ||
+          !Array.isArray(result.data.hunks) ||
+          result.data.hunks.some(
+            (hunk) =>
+              !Number.isInteger(hunk?.oldStart) ||
+              !Number.isInteger(hunk.newStart) ||
+              !Array.isArray(hunk.lines) ||
+              hunk.lines.some((line) => typeof line !== 'string'),
+          )))
+    ) {
+      throw new Error('Invalid workspace Git response');
+    }
+    return result;
+  }
+
   listWorkspaceGitHubPrs(
-    request: {
-      workspaceId: string;
-      cwdRelative?: string;
-      state?: 'open' | 'closed' | 'merged' | 'all';
-      author?: string;
-      search?: string;
-      limit?: number;
-    },
+    request: Schemas['WebShellWorkspaceGitHubPrListRequest'],
     signal?: AbortSignal,
   ): Promise<ManagedWorkspaceGitHubPrListRaw> {
     return this.post('/workspaces/github/prs/list', request, signal);
@@ -467,6 +756,52 @@ export class JavaManagedAgentClient {
       { operationId },
       signal,
     );
+  }
+
+  listRemovedWorkspaces(
+    request: Schemas['WebShellWorkspaceRemovedQueryRequest'],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellWorkspaceRemovedQueryResult']>(
+      '/workspaces/removed/query',
+      request,
+      signal,
+    );
+  }
+
+  async restoreWorkspace(
+    request: Schemas['WebShellWorkspaceRestoreRequest'],
+    signal?: AbortSignal,
+  ) {
+    const item = await this.post<Schemas['WebShellWorkspace']>(
+      '/workspaces/restore',
+      request,
+      signal,
+    );
+    if (item.workspaceId !== request.workspaceId || item.state !== 'active')
+      throw new Error('Workspace restoration not confirmed');
+    return item;
+  }
+
+  async renameWorkspace(workspaceId: string, displayName: string) {
+    const result = await this.post<Schemas['WebShellWorkspaceActionResult']>(
+      '/workspaces/rename',
+      {
+        workspaceId,
+        displayName,
+      },
+    );
+    if (result.ok !== true) throw new Error('Workspace rename not confirmed');
+  }
+
+  async removeWorkspace(workspaceId: string) {
+    const result = await this.post<Schemas['WebShellWorkspaceActionResult']>(
+      '/workspaces/remove',
+      {
+        workspaceId,
+      },
+    );
+    if (result.ok !== true) throw new Error('Workspace removal not confirmed');
   }
 
   createWorkspace(
@@ -547,8 +882,13 @@ export class JavaManagedAgentClient {
   getSessionOptions(
     agentId: string,
     signal?: AbortSignal,
+    workspaceId?: string,
   ): Promise<Schemas['WebShellSessionOptions']> {
-    return this.post('/session-options/query', { agentId }, signal);
+    return this.post(
+      '/session-options/query',
+      { agentId, workspaceId },
+      signal,
+    );
   }
 
   lifecycleCommand(
@@ -579,6 +919,41 @@ export class JavaManagedAgentClient {
       request,
       signal,
     );
+  }
+
+  createSessionImport(
+    request: Schemas['WebShellSessionImportCreateRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImport']> {
+    return this.post('/session-imports/create', request, signal);
+  }
+
+  refreshSessionImportUploadUrls(
+    request: Schemas['WebShellSessionImportUploadUrlsRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImportUploadPlan']> {
+    return this.post('/session-imports/upload-urls', request, signal);
+  }
+
+  startSessionImport(
+    request: Schemas['WebShellSessionImportStartRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImport']> {
+    return this.post('/session-imports/start', request, signal);
+  }
+
+  getSessionImport(
+    request: Schemas['WebShellSessionImportRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImport']> {
+    return this.post('/session-imports/get', request, signal);
+  }
+
+  cancelSessionImport(
+    request: Schemas['WebShellSessionImportRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImport']> {
+    return this.post('/session-imports/cancel', request, signal);
   }
 
   getTranscript(
@@ -654,6 +1029,17 @@ export class JavaManagedAgentClient {
     signal?: AbortSignal,
   ): Promise<JavaAgentActionPage> {
     return this.post('/actions/query', request, signal);
+  }
+
+  queryActionsBatch(
+    request: Schemas['WebShellActionBatchRequest'],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellActionBatchResponse']>(
+      '/actions/query-batch',
+      request,
+      signal,
+    );
   }
 
   listTasks(
@@ -1208,6 +1594,18 @@ export class JavaManagedAgentClient {
     return this.post<Schemas['WebShellToolDetails']>(
       '/tool-details/get',
       { sessionId, itemId },
+      signal,
+    );
+  }
+
+  getToolDetailsBatch(
+    sessionId: string,
+    itemIds: readonly string[],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellToolDetailsBatchResponse']>(
+      '/tool-details/batch-get',
+      { sessionId, itemIds: [...itemIds] },
       signal,
     );
   }
@@ -1915,6 +2313,7 @@ async function toHttpError(
   let message: string | undefined;
   let requestId = response.headers.get('x-request-id')?.trim() || undefined;
   let traceId = response.headers.get('x-trace-id')?.trim() || undefined;
+  let removedWorkspaceId: string | undefined;
   try {
     const payload: unknown = await response.json();
     if (typeof payload === 'object' && payload !== null) {
@@ -1923,6 +2322,8 @@ async function toHttpError(
         const fields = error as Record<string, unknown>;
         if (typeof fields['code'] === 'string') code = fields['code'];
         if (typeof fields['message'] === 'string') message = fields['message'];
+        if (typeof fields['removedWorkspaceId'] === 'string')
+          removedWorkspaceId = fields['removedWorkspaceId'];
         if (typeof fields['request_id'] === 'string')
           requestId = fields['request_id'].trim() || undefined;
         if (typeof fields['trace_id'] === 'string')
@@ -1938,6 +2339,7 @@ async function toHttpError(
     message,
     requestId,
     traceId,
+    removedWorkspaceId,
   );
 }
 

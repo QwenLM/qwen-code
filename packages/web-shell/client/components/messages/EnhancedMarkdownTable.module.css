@@ -598,11 +598,16 @@
 }
 
 .scroller {
+  --action-column-width: 40px;
   position: relative;
   container: table-scroller / inline-size;
   max-width: 100%;
-  max-height: min(75vh, 720px);
+  max-height: calc(min(75vh, 720px) - var(--statistics-space, 0px));
   overflow: auto;
+  scroll-padding-block-start: calc(40px * var(--web-shell-font-scale, 1));
+  scroll-padding-inline-start: calc(
+    var(--action-column-width) + var(--frozen-column-width, 0px)
+  );
   border-radius: 0 0 11px 11px;
   outline: none;
 }
@@ -934,6 +939,24 @@
   user-select: none;
 }
 
+/* Keep bottom-follow from pushing the selection offscreen when the bar
+   appears. Leave the grid at its original height during pointer drags. */
+.tableShell:not(.fullscreenTable):not(.dragging):has([data-table-statistics]) {
+  --statistics-offset: 48px;
+  --statistics-space: calc(var(--statistics-offset) + 3rem);
+  margin-bottom: var(--statistics-offset);
+}
+
+/* Leave room for the transcript's floating jump-to-bottom button. */
+.tableShell:not(.fullscreenTable) [data-table-statistics] {
+  bottom: var(--statistics-offset);
+}
+
+.dragging [data-table-statistics] {
+  position: static;
+  pointer-events: none;
+}
+
 tr:hover .cell,
 tr:hover .fillerCell {
   background: var(--table-row-hover-bg);
@@ -941,6 +964,7 @@ tr:hover .fillerCell {
 
 .selectedCell,
 tr:hover .selectedCell {
+  scroll-margin-bottom: var(--statistics-space, 0px);
   background: var(--card);
   box-shadow: inset 0 0 0 1px var(--table-selected-border);
 }
@@ -1161,7 +1185,7 @@ tr:hover .frozenCell.selectedCell {
 @supports (container-type: inline-size) {
   @container table-toolbar (max-width: 900px) {
     .toolbar [data-table-add],
-    .toolbar [data-web-shell-table-chart-trigger],
+    .toolbar [data-table-analysis-action],
     [data-table-add] ~ .selectionStats .selectionCopyButton {
       width: 28px;
       height: 28px;
@@ -1173,7 +1197,7 @@ tr:hover .frozenCell.selectedCell {
     }
 
     .toolbar [data-table-add] > span,
-    .toolbar [data-web-shell-table-chart-trigger] > span,
+    .toolbar [data-table-analysis-action] > span,
     [data-table-add] ~ .selectionStats .selectionCopyButton span {
       display: none;
     }
@@ -1287,10 +1311,10 @@ tr:hover .frozenCell.selectedCell {
   }
 }
 
-/* The chart trigger shares the 28px icon budget; tighten gaps only for
+/* Analysis actions share the 28px icon budget; tighten gaps only for
    toolbars that have it so the existing row summary and trailing copy fit. */
 @media (max-width: 420px) {
-  .toolbar:has([data-web-shell-table-chart-trigger]) {
+  .toolbar:has([data-table-analysis-action]) {
     gap: 1px;
     padding-inline: 4px;
   }

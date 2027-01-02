@@ -51,6 +51,7 @@ const mocks = vi.hoisted(() => ({
 const mockClient = {
   getInboxAgent: vi.fn(),
   getInboxAgentSettings: vi.fn(),
+  updateInboxAgentSettings: vi.fn(),
   getInboxAgentStatus: vi.fn(),
   listInboxCases: vi.fn(),
   getInboxCase: vi.fn(),
@@ -228,6 +229,91 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
     window.localStorage.removeItem(CASE_WAKE_STORAGE_KEY);
     window.localStorage.removeItem(BRIEFING_WATERMARK_STORAGE_KEY);
     vi.unstubAllGlobals();
+  });
+
+  it('opens model settings directly while off and saves independent routes without analysis', async () => {
+    const settings = {
+      mode: 'off',
+      workspaceIds: ['alpha'],
+      instructions: '',
+      policies: [],
+      knowledge: [],
+      limits: {
+        maxConcurrentTasks: 3,
+        maxTasksPerWorkspace: 2,
+        maxConcurrentDecisions: 2,
+        maxModelCallsPerHour: 60,
+        maxNewSessionsPerDay: 10,
+        maxAttemptsPerCase: 2,
+      },
+      session: {
+        strategy: 'prefer_existing',
+        allowCreate: false,
+        archive: 'never',
+        useWorktree: true,
+        archiveDelayMinutes: 30,
+      },
+    };
+    const view = {
+      ...defaultAgentSettingsView,
+      settings,
+      modelServiceIds: ['flash(anthropic)', 'local'],
+    };
+    const savedSettings = {
+      ...settings,
+      modelServiceId: 'flash(anthropic)',
+      executionModelServiceId: 'local',
+    };
+    mockClient.getInboxAgentStatus.mockResolvedValue({ mode: 'off' });
+    mockClient.getInboxAgentSettings.mockResolvedValue(view);
+    mockClient.updateInboxAgentSettings.mockResolvedValue({
+      ...view,
+      revision: 2,
+      settings: savedSettings,
+    });
+    mockClient.listInboxCases.mockResolvedValue({ items: [] });
+    const onClose = vi.fn();
+    render(
+      <I18nProvider language="en">
+        <EventInboxPanel
+          includeOtherWorkspaces
+          onClose={onClose}
+          onOpenSession={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Smart processing settings' }),
+    );
+    const decision = await screen.findByLabelText('Decision model');
+    await waitFor(() => expect(decision.matches(':disabled')).toBe(false));
+    expect(screen.getByTestId('event-inbox-back')).toBeTruthy();
+    expect(mockClient.listInboxCases).not.toHaveBeenCalled();
+    fireEvent.click(decision);
+    fireEvent.click(screen.getByRole('option', { name: /flash\(anthropic\)/ }));
+    fireEvent.click(screen.getByLabelText('New session model'));
+    fireEvent.click(screen.getByRole('option', { name: /local/i }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    });
+    expect(mockClient.updateInboxAgentSettings).toHaveBeenCalledWith(
+      {
+        revision: 1,
+        settings: savedSettings,
+      },
+      expect.any(AbortSignal),
+    );
+    expect(await screen.findByText('Settings saved')).toBeTruthy();
+    expect(screen.getByTestId('inbox-scheduler-settings-panel')).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Decision model' }).textContent,
+    ).toContain('flash(anthropic)');
+    expect(mockClient.analyzeInbox).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('event-inbox-back'));
+    await waitFor(() =>
+      expect(screen.queryByTestId('event-inbox-agent')).toBeNull(),
+    );
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('wires S7 local case wake with zero backend writes and S10 quiet first visit + delta dismiss', async () => {

@@ -447,14 +447,24 @@
   pointer-events: auto;
 }
 
+.app[data-compact-sidebar] {
+  --compact-toggle-size: 40px;
+  --compact-toggle-inset: 12px;
+  --compact-toggle-clearance: calc(
+    var(--compact-toggle-inset) + var(--compact-toggle-size) + 4px
+  );
+}
+
 .app[data-compact-sidebar] .hamburgerButton {
   display: flex;
 }
 
 .app[data-compact-sidebar] .hamburgerButtonFloating {
   position: absolute;
-  top: 12px;
-  inset-inline-start: 12px;
+  top: var(--compact-toggle-inset);
+  inset-inline-start: var(--compact-toggle-inset);
+  width: var(--compact-toggle-size);
+  height: var(--compact-toggle-size);
   z-index: 10;
 }
 .appChatEmpty.appWithSidebar {
@@ -689,6 +699,21 @@
   flex: 1 1 0%;
 }
 
+/* The shelf sits below the list, so move the floating panel clearance to
+   the bottom of the entire transcript while the shelf is present. */
+.content:has([data-web-shell-result-shelf]) {
+  padding-bottom: var(--web-shell-bottom-panel-inset, 0px);
+}
+
+.content:has([data-web-shell-result-shelf]) [data-web-shell-message-list] {
+  --web-shell-bottom-panel-inset: 0px;
+}
+
+.content:has(+ .footer > .scrollToBottomLayer) [data-web-shell-result-shelf] {
+  /* The 34px scroll button floats 10px above the footer. */
+  margin-bottom: 44px;
+}
+
 .appChatEmpty .content {
   flex: 0 0 auto;
   overflow: visible;
@@ -897,6 +922,42 @@
   contain: none;
   flex: 0 0 auto;
   overflow: visible;
+}
+
+.appChatEmpty[data-web-shell-welcome-layout='bottom-composer'] .chatPane {
+  justify-content: flex-start;
+  overflow: hidden;
+}
+
+.appChatEmpty[data-web-shell-welcome-layout='bottom-composer'] .chatViewWrap {
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.appChatEmpty[data-web-shell-welcome-layout='bottom-composer'] .content {
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-top: 24px;
+  padding-bottom: 16px;
+}
+
+/* `.content`'s only layout child is `.listFrame` (`flex: 1`), so aligning
+   `.content` itself can never move the welcome header — the header is a row
+   inside `.list`, which is the real scroll container. `safe` keeps the header's
+   top reachable once it grows taller than the pane; the plain fallback matches
+   what `.listWithWelcomeHeader` already ships for the mobile empty state. */
+.appChatEmpty[data-web-shell-welcome-layout='bottom-composer']
+  .content
+  [data-web-shell-message-list] {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  justify-content: safe center;
 }
 
 .appChatEmpty .chatViewWithApproval {
@@ -1406,6 +1467,14 @@
   color: var(--foreground);
 }
 
+/* Keep in-session retry actions tappable on touch devices. */
+@media (hover: none) and (pointer: coarse) {
+  .composerActionTipButton {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 .emptyWelcomeFooter {
   padding: 12px 0 0;
 }
@@ -1735,7 +1804,18 @@
   white-space: nowrap;
 }
 
+.queuedPromptNotice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline-start: 24px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 18px;
+  color: var(--secondary-foreground);
+}
+
 .queuedPromptSpinner {
+  flex-shrink: 0;
   width: 10px;
   height: 10px;
   border: 1.5px solid currentColor;

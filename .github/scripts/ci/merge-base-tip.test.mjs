@@ -443,3 +443,82 @@ test('ci.yml inline merge step bootstraps merge-base-tip.sh from BASE_TIP_SHA fo
     `WORKFLOW_SIZE_BASE_SHA=${baseTipSha}`,
   );
 });
+
+test('trial-merges cleanly into a blobless non-cone sparse checkout (docs_only)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'merge-base-tip-sparse-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const remote = join(dir, 'remote.git');
+  const work = join(dir, 'work');
+  mkdirSync(remote);
+  mkdirSync(work);
+
+  git(remote, 'init', '--bare', '--initial-branch=main');
+  git(remote, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  git(remote, 'config', 'uploadpack.allowFilter', 'true');
+
+  git(work, 'init', '--initial-branch=main');
+  mkdirSync(join(work, 'docs'), { recursive: true });
+  mkdirSync(join(work, 'packages/core'), { recursive: true });
+  writeFileSync(join(work, 'docs/guide.md'), '# Guide v1\n');
+  writeFileSync(join(work, 'packages/core/index.ts'), 'export const v = 1;\n');
+  git(work, 'add', '.');
+  git(work, 'commit', '-m', 'base');
+  const mergeBaseSha = git(work, 'rev-parse', 'HEAD');
+
+  // PR edits only docs/guide.md.
+  git(work, 'checkout', '-b', 'docs-pr');
+  writeFileSync(join(work, 'docs/guide.md'), '# Guide v2\n');
+  git(work, 'add', '.');
+  git(work, 'commit', '-m', 'update docs');
+  const headSha = git(work, 'rev-parse', 'HEAD');
+
+  // Main advances both a sparse-excluded package file and a docs file.
+  git(work, 'checkout', 'main');
+  writeFileSync(join(work, 'packages/core/index.ts'), 'export const v = 2;\n');
+  writeFileSync(join(work, 'docs/other.md'), '# Other\n');
+  git(work, 'add', '.');
+  git(work, 'commit', '-m', 'main advance');
+  const baseTipSha = git(work, 'rev-parse', 'HEAD');
+
+  git(work, 'remote', 'add', 'origin', remote);
+  git(work, 'push', 'origin', 'main', 'docs-pr');
+
+  // Replicate actions/checkout with filter: blob:none + non-cone sparse-checkout.
+  const checkout = join(dir, 'checkout');
+  git(
+    dir,
+    'clone',
+    '--no-tags',
+    '--depth=1',
+    '--filter=blob:none',
+    '--no-checkout',
+    '-b',
+    'docs-pr',
+    pathToFileURL(remote).href,
+    checkout,
+  );
+  git(checkout, 'sparse-checkout', 'init', '--no-cone');
+  git(checkout, 'sparse-checkout', 'set', '/docs/');
+  git(checkout, 'checkout', headSha);
+
+  const res = runMergeScript(checkout, {
+    HEAD_SHA: headSha,
+    BASE_TIP_SHA: baseTipSha,
+    MERGE_BASE_SHA: mergeBaseSha,
+    BASE_REF: 'main',
+  });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.equal(git(checkout, 'rev-parse', 'HEAD^1'), headSha);
+  assert.equal(git(checkout, 'rev-parse', 'HEAD^2'), baseTipSha);
+  assert.equal(
+    readFileSync(join(checkout, 'docs/guide.md'), 'utf8'),
+    '# Guide v2\n',
+  );
+  assert.equal(
+    readFileSync(join(checkout, 'docs/other.md'), 'utf8'),
+    '# Other\n',
+  );
+  // Sparse-excluded packages/core/index.ts stays unmaterialized on disk.
+  assert.throws(() => readFileSync(join(checkout, 'packages/core/index.ts')));
+});

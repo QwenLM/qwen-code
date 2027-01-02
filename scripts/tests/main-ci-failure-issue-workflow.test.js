@@ -2760,7 +2760,7 @@ printf '%s\\n' '{"jobs":[]}'
       // The annotation read is per check-run id taken from the jobs payload's
       // own check_run_url, and the match is the same grep the PR scan uses.
       expect(infraScript).toContain(
-        'jq -r \'.jobs[] | select(.conclusion == "failure") | select(([(.steps // [])[] | select(.conclusion == "failure") | .name] | map(select(. == "Report the tier result" or . == "Require every macOS test group to pass" or . == "Require the build and every Linux test shard to pass")) | length) == 0) | [(.id | tostring), ((.check_run_url // "") | split("/")[-1])] | @tsv\'',
+        'jq -r \'.jobs[] | select(.conclusion == "failure") | select(([(.steps // [])[] | select(.conclusion == "failure") | .name] | map(select(. == "Report the tier result" or . == "Require every macOS test group to pass" or . == "Require every Windows test group to pass" or . == "Require the build and every Linux test shard to pass")) | length) == 0) | [(.id | tostring), ((.check_run_url // "") | split("/")[-1])] | @tsv\'',
       );
       // The literal above is only correct while it matches ci.yml's step name.
       expect(linuxAggregateStep, 'test_ubuntu gate step missing').toBeTruthy();
@@ -2895,6 +2895,7 @@ printf '%s\\n' '{"jobs":[]}'
     it.each(
       [
         ['macOS', 'Require every macOS test group to pass'],
+        ['Windows', 'Require every Windows test group to pass'],
         ['Linux', linuxAggregateStep],
       ].flatMap(([lane, gate]) => [
         [lane, gate, 'No space left on device', 'true'],

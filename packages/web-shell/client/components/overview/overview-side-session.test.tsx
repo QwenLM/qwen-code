@@ -757,10 +757,11 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     expect(
       stackBar()?.getAttribute('data-web-shell-overview-side-stack-position'),
     ).toBe('1/3');
-    expect(
-      stackBar()?.querySelector('[data-web-shell-overview-side-stack-current]')
-        ?.textContent,
-    ).toBe('#701 (current)');
+    const current = stackBar()!
+      .querySelector('[data-web-shell-overview-side-stack-current]')!
+      .cloneNode(true) as HTMLElement;
+    current.querySelector('.sr-only')?.remove();
+    expect(current.textContent).toBe('#701 (current)');
     expect(
       stackBar()?.querySelector(
         '[data-web-shell-overview-side-downstream-impact="2"]',

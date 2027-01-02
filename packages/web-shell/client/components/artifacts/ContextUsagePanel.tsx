@@ -257,7 +257,9 @@ export function ContextUsagePanel({
           inFlightRef.current = entry;
           const raw = await entry.promise;
           snapshot =
-            raw.sessionId === sessionId && raw.usage.contextWindowSize > 0
+            raw.sessionId === sessionId &&
+            !raw.unavailable &&
+            raw.usage.contextWindowSize > 0
               ? raw
               : null;
         }

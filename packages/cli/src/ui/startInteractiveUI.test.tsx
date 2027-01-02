@@ -54,6 +54,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
 
 vi.mock('ink', () => ({
   render: inkRender,
+  getFrameController: () => undefined,
 }));
 
 vi.mock('./AppContainer.js', async () => {
@@ -850,5 +851,21 @@ describe('startInteractiveUI cross-session messaging', () => {
         delete (process.stdout as { isTTY?: boolean }).isTTY;
       }
     }
+  });
+
+  it('enables incremental rendering for interactive TTYs and disables it for screen readers', async () => {
+    await start(makeConfig(), settings);
+    expect(inkRender.mock.calls[0]?.[1]).toMatchObject({
+      incrementalRendering: true,
+    });
+
+    vi.clearAllMocks();
+    const srConfig = Object.assign(makeConfig(), {
+      getScreenReader: () => true,
+    });
+    await start(srConfig, settings);
+    expect(inkRender.mock.calls[0]?.[1]).toMatchObject({
+      incrementalRendering: false,
+    });
   });
 });

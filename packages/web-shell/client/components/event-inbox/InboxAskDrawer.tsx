@@ -17,6 +17,7 @@ import { isRtlLanguage, useI18n } from '../../i18n';
 import { useOverlayLayer } from '../overlays/overlay-stack';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { InboxNumber } from './InboxNumber';
 import {
   Drawer,
   DrawerContent,
@@ -43,6 +44,7 @@ import {
   type InboxAskTarget,
 } from './inbox-ask-context';
 import { analyzeInboxWithBusyRetry } from './inbox-ask-request';
+import { formatInboxTimestamp } from './inbox-timestamp';
 import styles from './InboxAskDrawer.module.css';
 
 export interface InboxAskDrawerProps {
@@ -61,6 +63,7 @@ export interface InboxAskDrawerProps {
   advanceAnalysisSequence?: () => number;
   analysisRequestGate?: InboxAnalysisRequestGate;
   onOpenManual?: (handoff: InboxAskManualHandoff) => void;
+  allowNumberLink?: boolean;
 }
 
 const DEFAULT_VISIBLE_GROUP_EVENTS = 10;
@@ -73,25 +76,6 @@ const QUICK_PROMPT_KEYS = [
   'promptPrs',
   'promptCleanup',
 ] as const;
-
-const dateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
-
-function formatTimestamp(at: number, language: string): string {
-  const date = new Date(at);
-  if (!Number.isFinite(date.getTime())) return '';
-  let formatter = dateTimeFormatters.get(language);
-  if (!formatter && typeof Intl !== 'undefined' && Intl.DateTimeFormat) {
-    formatter = new Intl.DateTimeFormat(language, {
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: 'numeric',
-    });
-    dateTimeFormatters.set(language, formatter);
-  }
-  return formatter ? formatter.format(date) : date.toLocaleString(language);
-}
 
 function resolveInitialScope(
   scopeDefault: InboxAskScope | undefined,
@@ -160,6 +144,7 @@ export function InboxAskDrawer({
   advanceAnalysisSequence,
   analysisRequestGate,
   onOpenManual,
+  allowNumberLink = false,
 }: InboxAskDrawerProps) {
   const { language, t } = useI18n();
   const isRtl = isRtlLanguage(language);
@@ -519,6 +504,7 @@ export function InboxAskDrawer({
             client={client}
             source={inspectingSource}
             onBack={() => setSource(undefined)}
+            allowNumberLink={allowNumberLink}
           />
         )}
         <div
@@ -689,35 +675,42 @@ export function InboxAskDrawer({
                               {visibleIds.map((id) => {
                                 const event = eventsById.get(id);
                                 if (!event) return null;
-                                const formattedTime = formatTimestamp(
+                                const formattedTime = formatInboxTimestamp(
                                   event.occurredAt,
                                   language,
                                 );
                                 const label = formattedTime
                                   ? `${event.summary} · ${formattedTime}`
                                   : event.summary;
-                                return canInspectInboxSource(
+                                const inspectable = canInspectInboxSource(
                                   event,
                                   workspaces,
-                                ) ? (
-                                  <Button
-                                    key={id}
-                                    type="button"
-                                    variant="outline"
-                                    className={styles.eventButton}
-                                    data-testid={`inbox-ask-event-${id}`}
-                                    aria-label={`${ask('inspectEvent')}: ${event.summary}`}
-                                    onClick={() => setSource(event)}
-                                  >
-                                    <span>{label}</span>
-                                  </Button>
-                                ) : (
-                                  <div
-                                    key={id}
-                                    className={styles.eventStatic}
-                                    data-testid={`inbox-ask-event-${id}`}
-                                  >
-                                    {label}
+                                );
+                                return (
+                                  <div key={id} className="space-y-1">
+                                    <InboxNumber
+                                      event={event}
+                                      allowLink={allowNumberLink && inspectable}
+                                    />
+                                    {inspectable ? (
+                                      <Button
+                                        type="button"
+                                        variant="outline"
+                                        className={styles.eventButton}
+                                        data-testid={`inbox-ask-event-${id}`}
+                                        aria-label={`${ask('inspectEvent')}: ${event.summary}`}
+                                        onClick={() => setSource(event)}
+                                      >
+                                        <span>{label}</span>
+                                      </Button>
+                                    ) : (
+                                      <div
+                                        className={styles.eventStatic}
+                                        data-testid={`inbox-ask-event-${id}`}
+                                      >
+                                        {label}
+                                      </div>
+                                    )}
                                   </div>
                                 );
                               })}
@@ -818,20 +811,28 @@ export function InboxAskDrawer({
                             </Badge>
                           </div>
                           <p className={styles.actionReason}>{action.reason}</p>
-                          {canInspect && actionEvent && (
-                            <div>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="xs"
-                                className={styles.wrapButton}
-                                data-testid={`inbox-ask-action-inspect-${action.actionId}`}
-                                onClick={() => setSource(actionEvent)}
-                              >
-                                {ask('inspectEvent')}
-                              </Button>
-                            </div>
-                          )}
+                          {actionEvent &&
+                            (canInspect ||
+                              actionEvent.eventNumber !== undefined) && (
+                              <div className="space-y-1">
+                                <InboxNumber
+                                  event={actionEvent}
+                                  allowLink={allowNumberLink && canInspect}
+                                />
+                                {canInspect && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    className={styles.wrapButton}
+                                    data-testid={`inbox-ask-action-inspect-${action.actionId}`}
+                                    onClick={() => setSource(actionEvent)}
+                                  >
+                                    {ask('inspectEvent')}
+                                  </Button>
+                                )}
+                              </div>
+                            )}
                         </div>
                       );
                     })}

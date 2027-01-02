@@ -193,6 +193,14 @@ const cases: Case[] = [
     edited: { model: 'inherit' },
   },
   {
+    next: 'permissions.additionalDirectories',
+    legacy: 'context.includeDirectories',
+    value: ['/extra/one'],
+    stored: ['/extra/one'],
+    edit: ['/extra/two'],
+    edited: ['/extra/two'],
+  },
+  {
     next: 'context.loadMemoryFromIncludeDirectories',
     legacy: 'context.loadFromIncludeDirectories',
     value: true,
@@ -1120,5 +1128,27 @@ describe('values that exist only in memory', () => {
     expect(existsSync(session.paths.user)).toBe(false);
     session.settings.setValue('user', 'ui.language', 'en');
     expect(session.disk()).toEqual({ general: { language: 'en' } });
+  });
+
+  it('concatenates context.includeDirectories across user and project layers in order', () => {
+    const session = open({
+      user: { context: { includeDirectories: ['/u'] } },
+      project: { context: { includeDirectories: ['/w'] } },
+    });
+    expect(
+      at(session.settings.merged, 'permissions.additionalDirectories'),
+    ).toEqual(['/u', '/w']);
+    session.settings.setValue('project', 'permissions.additionalDirectories', [
+      '/w2',
+    ]);
+    expect(
+      at(session.settings.merged, 'permissions.additionalDirectories'),
+    ).toEqual(['/u', '/w2']);
+    expect(at(session.disk('user'), 'context.includeDirectories')).toEqual([
+      '/u',
+    ]);
+    expect(at(session.disk('project'), 'context.includeDirectories')).toEqual([
+      '/w2',
+    ]);
   });
 });

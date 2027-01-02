@@ -39,7 +39,8 @@ Harness 只从 journal 投影公开终态事件。`turn_complete` 与 `turn_erro
 设计决策：
 
 - **兜底而非覆盖。** owner 副本仍报告它的活证据，例如 Turn 刚结束时的 `cleanup_pending` / `file_history_pending`。被替换的只是"没有证据"，而持久状态如今恰好证明了这种缺失过去所拦下的那件事。若覆盖活证据，就会把真实的 Turn 后义务藏起来，而唯一能看到这些义务的正是 owner 副本。
-- **只认原生终态。** 最新 Turn 只能证明它自己的 prompt 已结清。正常路径下，更早的输入也被覆盖：Harness 同一时刻只运行一个 Turn（`hosted_turn_active`），而加载时若发现更早的未结清输入，会在 `open()` 中拒绝。因此在更早输入仍待结清时，不会出现更新的原生终态（未被证明的剩余情况见 §9）。从未提交的 SQL 失败（`is_submission_attempted = false`）**不**算证明：它对更早 Turn 毫无说明，而那个 Turn 的输入可能仍未在 journal 中结清。
+- **只认原生终态。** 最新 Turn 只能证明它自己的 prompt 已结清。正常路径下，更早的输入也被覆盖：Harness 同一时刻只运行一个 Turn（`hosted_turn_active`），而加载时若发现更早的未结清输入，会在 `open()` 中拒绝。因此在更早输入仍待结清时，不会出现更新的原生终态（未被证明的剩余情况见 §9）。从未提交的 SQL 失败（`is_submission_attempted = false`）**不**算证明：它对更早 Turn 毫无说明，而那个 Turn 的输入可能仍未在 journal 中结清。因此视图会越过它继续往前看，见下一条决策。
+- **没有 Harness 收到过的 Turn 不改变任何事。** Turn 可能在任何提交之前就被取消，或因认领超时而失败。此时 Session 仍停在前一个 Turn 留下的状态：Harness 在某个 Turn 结清后崩溃，而下一个 Turn 没能及时等到 Harness 时，Session 的就绪程度与该 Turn 之前相同。因此本分支读取的是“输入可能被 Harness 持有的最新 Turn”的原生终态，也就是满足以下任一条件的最新 Turn：带有提交标记或事件 epoch；既未取消也未失败；其 prompt 已被 journal 接收。之所以要查 journal（按该 prompt 的 `submitInput` 命令做一次查找），是因为接收回复丢失后，提交标记可能被撤回。本分支的其他条件全部保留，公开的 `turnId` 仍是最新 Turn 的。worktree 未就绪时会拒绝之后的每个 Turn。因此对没有 Harness 收到过的 Turn，无论取消还是失败，本分支与活证据分支都只在 worktree 就绪时回答 `ready`。它只限制这个回答：证据与清理仍面向 Harness 可能持有的最后一个输入。被取消的首个 Turn 保持其初始状态回答。
 - **只针对活跃 head。** 未通过挂起证明的已 seal head（例如缺少 wake 证明）保持保守回答：那里迟到的 wake 输入没有 owner 来处理。
 
 ## 4. Recheck 变更（#17543）
@@ -48,6 +49,7 @@ Harness 只从 journal 投影公开终态事件。`turn_complete` 与 `turn_erro
 - 没有任何 Hosted Harness 能服务的冷清理 recheck，现在以 `503 recovery_runtime_unavailable` 失败。这覆盖 `recheckRecoveryCleanup` 除下述类型化终止拒绝之外所有非 `ManagedAgentException` 的失败，这类失败过去以无错误码的错误出现。有错误码的拒绝原样透传，包括 pool 的 `503 harness_pool_unavailable`。`409 recovery_recheck_unavailable` 保持契约含义：recheck 已运行，但工作不符合条件。
 - 类型化的终止拒绝（`HostedHarnessRecoveryDeclinedException`）映射为 `409 hosted_turn_recovery_declined`，并保留原拒绝作为 cause。拒绝是终局的——重试永远改变不了它——因此不能披上上面那个可重试的 `503`。public 与 WebShell 两处 recheck 描述都写明这两个错误码；这就是那次仅改描述的 OpenAPI 变更，版本 1.123.0。
 - 清理债务的 recheck 仍依赖 Harness，issue 允许这一点。
+- 最新 Turn 没有被任何 Harness 收到时，活证据与清理遵循同一规则。向 Harness 询问的是它最后接收的输入，因为对从未见过的 prompt，它会回答 `original_input_missing`。recheck 重试的是 Harness 所指认的已结清 prompt 的清理；它没有指认时，失败 Turn 的 recheck 面向“输入可能被 Harness 持有的最新 Turn”，被取消的 Turn 则与以前一样不提供 recheck。
 
 ## 5. #17542 的分析与后续
 
@@ -65,9 +67,10 @@ Broker 已有 `LOST` generation 与有界的 drain 轮次（`RuntimeBindingProvi
 ## 6. 实现形态
 
 - `SessionRecoveryRepository.hasNativeTerminal(tenantId, sessionId, turnId)`，在 `JdbcSessionRecoveryRepository` 中实现为一条针对 `ma_public_event` 的 `EXISTS`。
+- `SessionRecoveryRepository.lastHarnessInput(tenantId, sessionId)`：输入可能被 Harness 持有的最新 Turn。仅当最新 Turn 从未提交时才执行：一条语句从新到旧读取该 Session 的 Turn，直到最后一个可能已提交的为止；另一条按 `command_ref` 查找它们的接收记录。
 - `SessionRecoveryService.inspect()`：§3 的兜底分支，以缓存 attachment 读取为闸门。
 - `SessionRecoveryService.recheck()`：两处清理调用都经过 `recheckCleanup`，后者实施 §4 的 `503` 映射、把类型化终止拒绝映射为 `409 hosted_turn_recovery_declined`，并记录原始失败，因为 API 映射 `ManagedAgentException` 时不会记录其 cause。
-- 开销：在没有活证据的副本上，最新 Turn 不活跃且处于活跃 head 的 Session 读取，现在会额外执行那条带索引的 `EXISTS`；它成立时，还会执行现有的 `hasUnsettledWork` 语句。
+- 开销：在没有活证据的副本上，最新 Turn 不活跃且处于活跃 head 的 Session 读取，现在会额外执行那条带索引的 `EXISTS`；它成立时，还会执行现有的 `hasUnsettledWork` 语句。最新 Turn 从未提交时，`lastHarnessInput` 的两条语句在 `EXISTS` 之前执行；在 MySQL 8.4 上两条都走现有索引。worktree 放在最后读取，仅当其他条件都已允许 `ready` 时才读，因为读取已就绪的 worktree 还会校验它。
 
 ## 7. 验证
 
@@ -84,12 +87,20 @@ Broker 已有 `LOST` generation 与有界的 drain 轮次（`RuntimeBindingProvi
 - owner 副本的状态读取抛异常或回应别的 prompt 时，即使存在原生终态也保持非 ready：缓存 attachment 否决该分支；
 - 清理 recheck 遇到类型化终止拒绝时返回 `409 hosted_turn_recovery_declined`，而不是可重试的 `503`。
 
+`SessionRecoveryInitialStateTest` 中的用例，使用真实表结构与存储：
+
+- 在原生结清的 Turn 之后，一个或多个没有 Harness 收到过的已取消或失败 Turn，在没有 attachment 时保持 `ready`，且下一个 Turn 可被准入；
+- 这样的 Turn 不会掩盖任何事：已结清 Turn 缺少原生终态、存在存活的 Runtime execution、存在缓存的 attachment、head 已 seal、worktree 受阻，或 journal 接收过任一未提交 Turn 的 prompt 时，视图都不为 ready；
+- worktree 受阻时，recheck 仍可重试 Harness 所指认的已结清 prompt 的清理（`SessionRecoveryServiceTest`）；
+- 没有活证据时，对失败 Turn 的 recheck 重试已结清 Turn 的 prompt 的清理；若 journal 接收过未提交 Turn 自己的 prompt，则重试该 prompt 的清理。
+
 尚欠：在真实 MySQL 上确认 `ma_public_event` 查询走 `idx_ma_event_turn` 的执行计划，以及在双副本环境中证明读取稳定。`EXISTS` 按 `sequence_id` 升序扫过该 Turn 的行，而终态位于结清批次末尾；已达成一致的最小改写是 `ORDER BY sequence_id DESC LIMIT 1`（同一索引反向扫描；负例仍走全量），由该计划检查决定采纳或量化后再定。
 
 ## 8. 验收标准
 
 - 在活跃 head 上，Harness 已结清的 Turn 在没有未完成持久义务时，从每个副本读取都报告 `ready` / `nextTurnAllowed = true`。摘要与恢复接口一致。
 - SQL 写入的终态从不被当作原生结清。
+- 最新 Turn 没有被任何 Harness 收到时，视图与前一个 Turn 留下的一致，且从不掩盖那个 Turn 缺失的证明。
 - owner 副本的活证据以及所有 sealed-head 分支保持不变。
 - owner 副本的状态读取失败从不授予 readiness，即使存在原生终态。
 - 对持久已结清 Turn 的 recheck 不加载 Session 即返回 `ready`；Harness 不可达时返回带错误码的 `503`，类型化终止拒绝返回带错误码的 `409`。

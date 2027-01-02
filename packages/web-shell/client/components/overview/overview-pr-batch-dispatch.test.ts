@@ -154,6 +154,33 @@ describe('overview-pr-batch-dispatch templates & candidate preparation', () => {
     );
   });
 
+  it('builds a PR-specific conflict preset when given PR context', () => {
+    const prompt = getOverviewPrBatchTemplatePrompt('conflict', {
+      pr: {
+        number: 42,
+        url: 'https://github.com/acme/tools/pull/42',
+        headRefName: 'feat/x',
+        baseRefName: 'main',
+      },
+      preflight: {
+        status: 'conflicting',
+        baseRef: 'refs/remotes/origin/main',
+        baseRefRemoteName: 'origin',
+        headRef: 'feat/x',
+        behindCount: 404,
+        conflictedFiles: ['src/app.ts'],
+      },
+      language: 'zh-CN',
+    });
+    expect(prompt).toContain('#42');
+    expect(prompt).toContain('feat/x');
+    expect(prompt).toContain('src/app.ts');
+    expect(prompt).toContain('落后基线 404 个提交');
+    expect(getOverviewPrBatchTemplatePrompt('conflict')).toContain(
+      '不要假设 origin/main',
+    );
+  });
+
   it('classifies idle/error eligible sessions and skips busy, waiting, standalone, restricted, or managed-only sessions', () => {
     const idle = makeCard('idle-1');
     const errored = makeCard('err-1', { status: 'error' });
@@ -612,5 +639,64 @@ describe('runOverviewPrBatchDispatch execution guarantees', () => {
       [['no-prompt-client', 'failed', 'prompt']],
     );
     expect(results[0]?.error).toContain('unavailable');
+  });
+
+  it('dispatches per-candidate prompts and falls back when tailoring fails or returns empty', async () => {
+    const a = makeCard('a');
+    const b = makeCard('b');
+    const c = makeCard('c');
+    const candidates = prepareOverviewPrBatchCandidates([a, b, c]);
+    const promptNonBlocking = vi.fn(async () => ({
+      promptId: 'p',
+      lastEventId: 1,
+    }));
+    const results = await runOverviewPrBatchDispatch({
+      candidates,
+      prompt: 'Shared fallback',
+      promptForCandidate: async (candidate) => {
+        if (candidate.card.sessionId === 'a') return 'PR-specific A';
+        if (candidate.card.sessionId === 'b') throw new Error('boom');
+        return '   ';
+      },
+      concurrency: 1,
+      client: makeDispatchClient({ promptNonBlocking }),
+    });
+
+    expect(
+      promptNonBlocking.mock.calls.map(([sessionId, request]) => [
+        sessionId,
+        request.prompt[0].text,
+      ]),
+    ).toEqual([
+      ['a', 'PR-specific A'],
+      ['b', 'Shared fallback'],
+      ['c', 'Shared fallback'],
+    ]);
+    expect(results.every((result) => result.status === 'succeeded')).toBe(true);
+  });
+
+  it('reports aborted instead of dispatching when aborted while tailoring the prompt', async () => {
+    const card = makeCard('aborted-during-tailor');
+    const candidates = prepareOverviewPrBatchCandidates([card]);
+    const controller = new AbortController();
+    const promptNonBlocking = vi.fn(async () => ({
+      promptId: 'p',
+      lastEventId: 1,
+    }));
+    const results = await runOverviewPrBatchDispatch({
+      candidates,
+      prompt: 'Fix conflicts',
+      promptForCandidate: async () => {
+        controller.abort();
+        return 'Tailored prompt';
+      },
+      signal: controller.signal,
+      client: makeDispatchClient({ promptNonBlocking }),
+    });
+
+    expect(promptNonBlocking).not.toHaveBeenCalled();
+    expect(results.map((result) => [result.sessionId, result.status])).toEqual([
+      ['aborted-during-tailor', 'aborted'],
+    ]);
   });
 });

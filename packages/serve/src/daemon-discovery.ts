@@ -34,6 +34,7 @@ export interface DaemonDiscoveryManagedLocal {
   dataDirectory?: string;
   approvalMode?: DaemonDiscoveryManagedLocalApprovalMode;
   managedOnly?: boolean;
+  team?: boolean;
   databaseEngine?: DaemonDiscoveryManagedLocalDatabaseEngine;
   databaseTarget?: string;
   databasePasswordProtected?: boolean;
@@ -43,6 +44,7 @@ export interface BuildDaemonDiscoveryManagedLocalInput {
   dataDirectory?: string;
   approvalMode?: DaemonDiscoveryManagedLocalApprovalMode;
   managedOnly?: boolean;
+  team?: boolean;
   databaseEngine?: DaemonDiscoveryManagedLocalDatabaseEngine;
   databaseTarget?: string;
   databasePasswordProtected?: boolean;
@@ -78,6 +80,8 @@ export interface DaemonDiscoveryRecord {
    * Absent on records written before this field existed.
    */
   startupWorkspaces?: string[];
+  /** Explicit Managed-only imports, never the gateway's internal root. */
+  managedOnlyWorkspaces?: string[];
   /** Resolved configured Conversations root, retained across daemon restart. */
   conversationsDir?: string;
   /** Whether the Web Shell was enabled at startup. */
@@ -85,6 +89,7 @@ export interface DaemonDiscoveryRecord {
   /** Whether `--require-auth` was set at startup. */
   requireAuth?: boolean;
   logPath?: string;
+  auditLogPath?: string;
   /**
    * The writer's PID namespace (`pid:[4026531836]`). A reader outside it
    * cannot resolve `pid`, so the number must not be read as proof of life
@@ -259,6 +264,7 @@ const ALLOWED_MANAGED_LOCAL_KEYS = new Set([
   'dataDirectory',
   'approvalMode',
   'managedOnly',
+  'team',
   'databaseEngine',
   'databaseTarget',
   'databasePasswordProtected',
@@ -317,6 +323,7 @@ export function buildDaemonDiscoveryManagedLocal(
       ? { approvalMode: input.approvalMode }
       : {}),
     ...(input.managedOnly === true ? { managedOnly: true } : {}),
+    ...(input.team ? { team: true } : {}),
     ...(input.databaseEngine === 'h2'
       ? { databaseEngine: 'h2' as const }
       : mysqlValid
@@ -361,6 +368,7 @@ function isValidManagedLocal(
   ) {
     return false;
   }
+  if (obj['team'] !== undefined && obj['team'] !== true) return false;
   const engine = obj['databaseEngine'];
   if (engine !== undefined && engine !== 'h2' && engine !== 'mysql') {
     return false;
@@ -416,6 +424,9 @@ function isValidRecord(value: unknown): value is DaemonDiscoveryRecord {
         record['startupWorkspaces'].every(
           (workspace) => typeof workspace === 'string' && workspace.length > 0,
         ))) &&
+    (record['managedOnlyWorkspaces'] === undefined ||
+      (Array.isArray(record['managedOnlyWorkspaces']) &&
+        record['managedOnlyWorkspaces'].every(isValidAbsoluteDirPath))) &&
     (record['conversationsDir'] === undefined ||
       isValidAbsoluteDirPath(record['conversationsDir'])) &&
     (record['web'] === undefined || typeof record['web'] === 'boolean') &&
@@ -423,6 +434,8 @@ function isValidRecord(value: unknown): value is DaemonDiscoveryRecord {
       typeof record['requireAuth'] === 'boolean') &&
     (record['logPath'] === undefined ||
       typeof record['logPath'] === 'string') &&
+    (record['auditLogPath'] === undefined ||
+      typeof record['auditLogPath'] === 'string') &&
     (record['pidNamespace'] === undefined ||
       typeof record['pidNamespace'] === 'string') &&
     (record['managedLocal'] === undefined ||

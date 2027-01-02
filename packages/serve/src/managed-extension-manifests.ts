@@ -48,7 +48,10 @@ export function stageManagedExtensionManifests(input: {
   baseHookCatalog: ManagedHookCatalogPin | null;
   mcp: ManagedMcpRuntime;
   hooks: ManagedHookRuntime;
-  hydrated: (assetRoot: string) => {
+  hydrated: (
+    assetRoot: string,
+    extensionId: string,
+  ) => {
     contributions: ManagedPackageContributions;
     environment: Readonly<Record<string, string>>;
   };
@@ -59,7 +62,10 @@ export function stageManagedExtensionManifests(input: {
     : [];
   const revision = input.command.expectedRevision + 1;
   for (const pkg of input.packages) {
-    const { contributions, environment } = input.hydrated(pkg.assetRoot);
+    const { contributions, environment } = input.hydrated(
+      pkg.assetRoot,
+      pkg.pin.extensionId,
+    );
     const settings = Object.fromEntries(
       pkg.contributions.settings
         .filter((setting) => Object.hasOwn(environment, setting.envVar))

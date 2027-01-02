@@ -47,7 +47,7 @@ import {
   type Tracer,
   type TracerProvider,
 } from '@opentelemetry/api';
-import * as telemetrySdk from '@qwen-code/qwen-code-core/telemetry/sdk.js';
+import * as telemetrySdk from '@qwen-code/qwen-code-core/telemetry/sdk-state.js';
 import { getInternalTracePropagationHeaders } from '@qwen-code/qwen-code-core/telemetry/trace-context.js';
 import {
   withInteractionSpan,

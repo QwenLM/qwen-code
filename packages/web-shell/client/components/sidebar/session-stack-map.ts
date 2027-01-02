@@ -9,7 +9,7 @@ import { deriveSessionStacks, type SessionStackInfo } from './session-stack';
 
 export interface SidebarStackState {
   stackSessions: DaemonSessionSummary[];
-  stacksById: Map<string, SessionStackInfo>;
+  stacksByIdentity: Map<string, SessionStackInfo>;
 }
 
 export function deriveSidebarStacks(
@@ -25,5 +25,11 @@ export function deriveSidebarStacks(
     byIdentity.set(identityOf(session), session);
   }
   const stackSessions = [...byIdentity.values()];
-  return { stackSessions, stacksById: deriveSessionStacks(stackSessions) };
+  const stacks = deriveSessionStacks(stackSessions);
+  const stacksByIdentity = new Map<string, SessionStackInfo>();
+  for (const [identity, session] of byIdentity) {
+    const stack = stacks.get(session.sessionId);
+    if (stack) stacksByIdentity.set(identity, stack);
+  }
+  return { stackSessions, stacksByIdentity };
 }

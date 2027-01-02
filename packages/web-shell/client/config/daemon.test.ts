@@ -211,12 +211,24 @@ describe('isPageOriginDaemon', () => {
   });
 });
 
+describe('isAuditUnavailableStatus', () => {
+  it('accepts only the expected unavailable statuses', async () => {
+    const mod = await import('./daemon');
+    for (const status of [403, 404, 503]) {
+      expect(mod.isAuditUnavailableStatus(status)).toBe(true);
+    }
+    for (const status of [400, 401, 402, 500, 501, 502, 504]) {
+      expect(mod.isAuditUnavailableStatus(status)).toBe(false);
+    }
+  });
+});
+
 describe('buildDaemonConnectionUrl', () => {
   it('switches daemon while clearing session-scoped state', async () => {
     const { buildDaemonConnectionUrl } = await import('./daemon');
     const result = buildDaemonConnectionUrl(
       'http://remote.example:4170/',
-      'http://localhost:5173/app/session/old?workspace=one&context=live&theme=light&split=a,b#token=secret',
+      'http://localhost:5173/app/session/old?workspace=one&context=live&inboxEvent=E123&theme=light&split=a,b#token=secret',
     );
     expect(result).toBe(
       'http://localhost:5173/app?theme=light&daemon=http%3A%2F%2Fremote.example%3A4170',

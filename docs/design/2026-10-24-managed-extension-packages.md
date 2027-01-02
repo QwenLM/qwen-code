@@ -90,7 +90,10 @@ nothing waits in admission. A second Turn, `recovery_required`, a recovery to pr
 content, a later reconfiguration and a command that differs from the receipt stay
 refused. A Turn cannot be marked as submitted to the Harness while the installation is
 unsettled, so an owner lost during activation leaves the original operation
-reconcilable. When the Session has never been bound to a Harness and another replica is
+reconcilable. Turns that were cancelled or failed before any possible submission, for
+example because no Harness claimed the Session in time, do not count against the
+bootstrap: the Harness that serves the next Turn still installs the initial selection.
+When the Session has never been bound to a Harness and another replica is
 still opening it, dispatch polls for that open for a few seconds, honouring cancellation
 and lease loss, before it spends its ordinary retries.
 

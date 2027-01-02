@@ -69,6 +69,10 @@ import type {
  * Covers all built-in tools plus common aliases (including Claude Code's "Bash").
  */
 export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
+  // Context tools
+  get_context_remaining: 'get_context_remaining',
+  GetContextRemaining: 'get_context_remaining',
+
   // Exec tool
   exec: 'exec',
   Exec: 'exec',
@@ -747,7 +751,10 @@ const FILE_TARGETED_TOOLS = new Set([
  *   - **literal** tools (Skill/Task): `Skill(name)` / `Task(type)`
  *
  * If no specifier is available the rule falls back to the bare display name
- * (e.g. `Read`), which matches **all** invocations of that tool category.
+ * (e.g. `WebFetch`), which matches **all** invocations of that tool. Path
+ * tools are the exception: their display names are meta-categories covering
+ * several tools, so without a concrete path they persist no rule at all and
+ * the confirmation stays a one-time prompt.
  *
  * @param ctx - The permission check context (built in coreToolScheduler L4).
  * @returns Rule strings, or an empty list for a one-time root approval.
@@ -791,7 +798,9 @@ export function buildPermissionRules(ctx: PermissionCheckContext): string[] {
             : `${posixDir}/**`;
         return [`${displayName}(${specifier})`];
       }
-      return [displayName];
+      // No concrete path: a bare `Read` / `Edit` would grant the whole
+      // meta-category, external paths included, so nothing is persisted.
+      return [];
 
     case 'domain':
       if (ctx.domain) {

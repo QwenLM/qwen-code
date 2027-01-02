@@ -20,11 +20,21 @@ import { sessionCommandId } from '@qwen-code/qwen-code-core/managed-runtime/mana
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import type { HarnessCommandWaitRun } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-checkpoint.js';
 import { ManagedSessionConflictError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
-import { ManagedSessionAppendUnsettledError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import {
+  ManagedSessionStoreHttpError,
+  ManagedSessionStoreTransportError,
+} from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
+import {
+  ManagedSessionAppendUnsettledError,
+  ManagedSessionJournalFencedError,
+  ManagedSessionWritesStoppedError,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import {
   HostedToolRecoveryRequiredError,
   HostedWorkspaceToolTurn,
 } from './hosted-workspace-tool-turn.js';
+import { HostedWorkspaceBrokerRejection } from './hosted-workspace-broker.js';
+import { HostedPromptDeltaBuffer } from './hosted-ephemeral-deltas.js';
 import {
   answerResumedTurnCalls,
   settleCancelledCommandWaitRuns,
@@ -142,6 +152,11 @@ function createTurn(
   promptName = 'prompt',
   memberPlanMode = false,
   hooks?: import('./hosted-hook-session.js').HostedHookSession,
+  onWorkspaceWait?: (call: {
+    callId: string;
+    name: string;
+  }) => (() => void) | undefined,
+  onWorkspaceWaitResolved?: (call: { callId: string; name: string }) => void,
 ): HostedWorkspaceToolTurn {
   return new HostedWorkspaceToolTurn(
     { baseUrl: 'http://127.0.0.1:1', token: 'test' },
@@ -175,6 +190,8 @@ function createTurn(
     },
     undefined,
     {
+      onWorkspaceWait,
+      onWorkspaceWaitResolved,
       profile: 'hosted-workspace-shell/1',
       ...(memberPlanMode ? { memberPlanMode: true } : {}),
       childAgents: {
@@ -330,6 +347,7 @@ afterEach(async () => {
  */
 async function parkCalls(
   calls: ReadonlyArray<{ callId: string; toolName: string }>,
+  holdsWorkspaceMount = false,
 ): Promise<HarnessCommandWaitRun[]> {
   const runs = calls.map(({ callId, toolName }) => ({
     commandId: commandIdOf(callId),
@@ -346,7 +364,7 @@ async function parkCalls(
     runs,
     { turnId: 'prompt', promptId: 'prompt' },
     {
-      holdsWorkspaceMount: false,
+      holdsWorkspaceMount,
       attempt: { attemptId: runs[0]!.modelMessageId, routeRef: argsRef },
     },
   );
@@ -364,6 +382,127 @@ async function journaledResults(): Promise<string> {
       .flatMap((entry) => entry.message?.parts ?? []),
   );
 }
+
+it('reports a resumed command wait while reacquiring its held mount is busy', async () => {
+  await seedFirstInput(
+    teamMemberPreamble({ name: 'alice', teamName: 'review' }) +
+      'write the board',
+  );
+  const [run] = await parkCalls(
+    [{ callId: 'call-hold', toolName: 'task_create' }],
+    true,
+  );
+  const controller = new AbortController();
+  const end = vi.fn();
+  const start = vi.fn(() => {
+    controller.abort();
+    return end;
+  });
+  broker.acquire.mockRejectedValueOnce(
+    new HostedWorkspaceBrokerRejection(409, 'workspace_busy'),
+  );
+  await expect(
+    createTurn('prompt', false, undefined, start).resumeCommandWaitRuns(
+      [run!],
+      true,
+      'model',
+      controller.signal,
+    ),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(start).toHaveBeenCalledExactlyOnceWith({
+    callId: 'call-hold',
+    name: 'task_create',
+  });
+  expect(end).toHaveBeenCalledOnce();
+});
+
+it.each([false, true])(
+  'clears the mount wait for an unsent command on takeover (busy: %s)',
+  async (busy) => {
+    await seedFirstInput(
+      teamMemberPreamble({ name: 'alice', teamName: 'review' }) +
+        'write the board',
+    );
+    const [run] = await parkCalls(
+      [{ callId: 'call-hold', toolName: 'task_create' }],
+      true,
+    );
+    if (busy)
+      broker.acquire.mockRejectedValueOnce(
+        new HostedWorkspaceBrokerRejection(409, 'workspace_busy'),
+      );
+    const buffer = new HostedPromptDeltaBuffer();
+    const anchor = () => session.authority.committedSequence;
+    const wake = () => {};
+    await createTurn(
+      'prompt',
+      false,
+      undefined,
+      (call) => buffer.workspaceWait(call, anchor, wake),
+      (call) => buffer.workspaceWaitResolved(call, anchor, wake),
+    ).resumeCommandWaitRuns(
+      [run!],
+      true,
+      'model',
+      new AbortController().signal,
+    );
+    expect(
+      buffer.unacknowledged(0, 0).map((delta) => delta.toolUpdate),
+    ).toEqual(
+      (busy ? ['queued', 'pending'] : ['pending']).map((status) => ({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call-hold',
+        name: 'task_create',
+        status,
+      })),
+    );
+  },
+);
+
+it('does not report progress for a resumed command whose result is already journaled', async () => {
+  await seedFirstInput(
+    teamMemberPreamble({ name: 'alice', teamName: 'review' }) +
+      'write the board',
+  );
+  const [run] = await parkCalls(
+    [{ callId: 'call-hold', toolName: 'task_create' }],
+    true,
+  );
+  await session.sink.write({
+    uuid: randomUUID(),
+    parentUuid: null,
+    sessionId: sessionKey.sessionId,
+    timestamp: new Date().toISOString(),
+    model: 'model',
+    type: 'tool_result',
+    cwd: rootDir,
+    version: 'test',
+    daemonPromptId: 'prompt',
+    message: {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            id: 'call-hold',
+            name: 'task_create',
+            response: { result: 'done' },
+          },
+        },
+      ],
+    },
+  });
+  const start = vi.fn();
+  const resolved = vi.fn();
+  await createTurn(
+    'prompt',
+    false,
+    undefined,
+    start,
+    resolved,
+  ).resumeCommandWaitRuns([run!], true, 'model', new AbortController().signal);
+  expect(start).not.toHaveBeenCalled();
+  expect(resolved).not.toHaveBeenCalled();
+});
 
 // #14063: every wait settlement preserves the member-message guidance.
 it.each([
@@ -780,6 +919,79 @@ it.each(['bob', '*'] as const)(
       expect(failure).toBeInstanceOf(HostedToolRecoveryRequiredError);
       expect((failure as Error).cause).toBe(conflict);
       const record = commands.command(commandIdOf('call-conflict-msg'));
+      expect(record?.kind).toBe('member_message');
+      expect(
+        (await session.sink.project())
+          .slice(recordsBefore)
+          .map((entry) => entry.type),
+      ).toEqual(['assistant']);
+      const checkpoint = await runnableCheckpoint();
+      expect(checkpoint.continuation.phase).toBe('await_command');
+    } finally {
+      run.mockRestore();
+    }
+  },
+);
+
+const MEMBER_MESSAGE_STORE_FAULTS = [
+  [
+    'store-http',
+    () =>
+      new ManagedSessionStoreHttpError(
+        503,
+        'store_unavailable',
+        'store unavailable',
+      ),
+  ],
+  [
+    'store-transport',
+    () => new ManagedSessionStoreTransportError('store unreachable'),
+  ],
+  [
+    'writes-stopped',
+    () =>
+      new ManagedSessionWritesStoppedError(new Error('earlier append failed')),
+  ],
+  [
+    'journal-fenced',
+    () =>
+      new ManagedSessionJournalFencedError('writer fenced by another owner'),
+  ],
+] as const;
+
+it.each(
+  MEMBER_MESSAGE_STORE_FAULTS.flatMap(([label, createFault]) =>
+    (['bob', '*'] as const).map((to) => [label, to, createFault] as const),
+  ),
+)(
+  'propagates %s fault on member send_message (%s) instead of answering the tool call',
+  async (label, to, createFault) => {
+    await seedFirstInput(
+      teamMemberPreamble({ name: 'alice', teamName: 'review' }) +
+        'sync with teammates',
+    );
+    const turn = createTurn();
+    const recordsBefore = (await session.sink.project()).length;
+    const fault = createFault();
+    const callId = `call-${label}-msg`;
+    const realRun = commands.runCommand.bind(commands);
+    const run = vi
+      .spyOn(commands, 'runCommand')
+      .mockImplementationOnce(async (params) => {
+        await realRun(params);
+        throw fault;
+      });
+    try {
+      const running = execute(turn, [
+        call({ to, message: 'sync at noon' }, callId, 'send_message'),
+      ]);
+      const failure = await running.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(HostedToolRecoveryRequiredError);
+      expect((failure as Error).cause).toBe(fault);
+      const record = commands.command(commandIdOf(callId));
       expect(record?.kind).toBe('member_message');
       expect(
         (await session.sink.project())

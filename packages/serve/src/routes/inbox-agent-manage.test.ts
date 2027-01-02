@@ -5,7 +5,7 @@
  */
 
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,6 +27,7 @@ import {
 import { createInboxCaseStore } from '../inbox/case-store.js';
 import { createInboxEpisodeStore } from '../inbox/episode-store.js';
 import { createInboxExperienceStore } from '../inbox/experience-store.js';
+import { createInboxKnowledgePreferenceStore } from '../inbox/knowledge-preference-store.js';
 import {
   MAX_MANAGE_PROPOSAL_TTL_MS,
   createInboxManageAgent,
@@ -197,6 +198,10 @@ async function startServer(
     now: () => state.nowMs,
   });
   const service = createInboxManageAgent({
+    knowledgeStore: createInboxKnowledgePreferenceStore({
+      file: join(dir, 'knowledge.json'),
+      canAccess: isVisible,
+    }),
     isWorkspaceVisible: isVisible,
     settingsService,
     caseStore,
@@ -231,6 +236,10 @@ async function startServer(
     baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     state,
     seededCase,
+    snapshot: () =>
+      readdirSync(dir)
+        .sort()
+        .map((name) => [name, readFileSync(join(dir, name))]),
     experienceStore,
     proposalService,
     setReply(value: unknown) {
@@ -241,6 +250,204 @@ async function startServer(
 }
 
 describe('registerInboxAgentManageRoutes', () => {
+  it('binds explicit knowledge confirmation to preview and both revisions', async ({
+    onTestFinished,
+  }) => {
+    const h = await startServer(onTestFinished);
+    const post = async (
+      action: string,
+      body: object,
+      status = 200,
+      headers = {},
+    ) => {
+      const res = await fetch(`${h.baseUrl}${base}/knowledge/${action}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer primary-secret',
+          ...headers,
+        },
+        body: JSON.stringify(body),
+      });
+      expect(res.status).toBe(status);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      if (res.ok) return res.json();
+      return undefined;
+    };
+    const scope = { workspaceId: 'ws-a' };
+    const preview = {
+      ...scope,
+      eventKind: 'pr_attention',
+      prSignal: 'failingCi',
+      source: 'user_preference',
+      text: '维护用 Flash',
+    };
+    const before = h.snapshot();
+    const { token } = await post('preview', preview);
+    const save = { preview, token, confirmed: true };
+    for (const action of ['list', 'save', 'revoke']) {
+      await post(action, {}, 403, { Authorization: 'Bearer wrong' });
+      await post(action, {}, 401, { 'x-strict': '0' });
+    }
+    await post('save', { preview, token }, 400);
+    await post('save', { ...save, confirmed: false }, 400);
+    await post('save', { ...save, drafts: [] }, 400);
+    await post('save', { ...save, token: '0'.repeat(64) }, 409);
+    for (const patch of [
+      { source: 'user_correction' },
+      { workspaceId: 'ws-b' },
+      { text: '日常维护用 Flash' },
+      { text: '维护用高能力模型' },
+    ]) {
+      await post('save', { ...save, preview: { ...preview, ...patch } }, 409);
+    }
+    for (const text of [
+      '维护用 Flash，维护用高能力模型',
+      '如果可以，维护用 Flash',
+      '...',
+    ]) {
+      const input = { ...preview, text };
+      expect(await post('preview', input)).not.toHaveProperty('token');
+      await post('save', { ...save, preview: input }, 409);
+    }
+    h.state.revision++;
+    await post('save', save, 409);
+    expect(h.snapshot()).toEqual(before);
+    const fresh = { ...save, token: (await post('preview', preview)).token };
+    await post('save', fresh);
+    const saved = await post('list', scope);
+    expect(saved.items).toEqual([
+      {
+        ...scope,
+        eventKind: 'pr_attention',
+        prSignal: 'failingCi',
+        routine: 'maintenance',
+        preference: 'flash',
+      },
+    ]);
+    expect((await post('list', { workspaceId: 'ws-b' })).items).toEqual([]);
+    const confirm = async (text: string, status: number) => {
+      const input = { ...preview, text };
+      await post(
+        'save',
+        {
+          preview: input,
+          token: (await post('preview', input)).token,
+          confirmed: true,
+        },
+        status,
+      );
+    };
+    await confirm(preview.text, 200);
+    await confirm('开发用 Flash，维护用低成本模型', 409);
+    expect(await post('list', scope)).toEqual(saved);
+    const revoke = {
+      item: saved.items[0],
+      revision: saved.revision,
+      confirmed: true,
+    };
+    await post('revoke', { ...revoke, confirmed: false }, 400);
+    await post(
+      'revoke',
+      { ...revoke, item: { ...revoke.item, preference: 'low_cost' } },
+      409,
+    );
+    await post('revoke', revoke);
+    await post('save', fresh, 409);
+    expect((await post('list', scope)).items).toEqual([]);
+    await confirm(preview.text, 200);
+    await post('revoke', revoke, 409);
+  });
+
+  it('keeps knowledge preview local, scoped and read-only', async ({
+    onTestFinished,
+  }) => {
+    const h = await startServer(onTestFinished);
+    const before = h.snapshot();
+    let calls = 0;
+    h.state.onModelCall = async () => {
+      calls++;
+      return h.state.modelReply;
+    };
+    const post = async (overrides = {}, headers = {}, status = 200) => {
+      const res = await fetch(`${h.baseUrl}${base}/knowledge/preview`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer primary-secret',
+          ...headers,
+        },
+        body: JSON.stringify({
+          workspaceId: 'ws-a',
+          eventKind: 'pr_attention',
+          prSignal: 'failingCi',
+          source: 'user_preference',
+          text: '维护用 Flash',
+          ...overrides,
+        }),
+      });
+      expect(res.status).toBe(status);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      const body = await res.text();
+      expect(body).not.toMatch(/维护用|Bearer|ep-[ab]-|secret/);
+      return res.ok ? (JSON.parse(body) as unknown) : body;
+    };
+    const first = await post();
+    expect(first).toMatchObject({
+      drafts: [
+        {
+          workspaceId: 'ws-a',
+          eventKind: 'pr_attention',
+          prSignal: 'failingCi',
+          source: 'user_preference',
+          status: 'draft',
+          untrusted: true,
+          grantsAuthority: false,
+          preference: 'flash',
+          supportCount: 0,
+          evidenceFingerprints: [],
+        },
+      ],
+    });
+    expect(await post()).toEqual(first);
+    for (const [text, reviewReason] of [
+      ['维护用 Flash，维护用高能力模型', 'conflict'],
+      ['Bearer secret', 'ambiguous'],
+    ]) {
+      expect(await post({ text, source: 'user_correction' })).toMatchObject({
+        drafts: [
+          {
+            source: 'user_correction',
+            preference: null,
+            reviewReason,
+            grantsAuthority: false,
+          },
+        ],
+      });
+    }
+    await post({}, { Authorization: 'Bearer wrong' }, 403);
+    await post({}, { 'x-strict': '0' }, 401);
+    for (const invalid of [
+      { evidence: [{ episodeId: 'ep-b-0' }] },
+      { eventKind: 'turn_completed' },
+      { text: ' ' },
+      { text: 'x'.repeat(4097) },
+    ])
+      await post(invalid, {}, 400);
+    h.state.settings.workspaceIds = ['ws-a'];
+    await post({ workspaceId: 'ws-b' }, {}, 403);
+    h.state.visible.delete('ws-a');
+    await post({}, {}, 403);
+    h.state.visible.add('ws-a');
+    h.state.settings.learning!.enabled = false;
+    await post({}, {}, 403);
+    h.state.offline = true;
+    await post({}, {}, 503);
+    expect(calls).toBe(0);
+    expect(h.state.revision).toBe(5);
+    expect(h.snapshot()).toEqual(before);
+  });
+
   it('passes real SDK learningValidators end-to-end for answer and all 7 operations', async ({
     onTestFinished,
   }) => {

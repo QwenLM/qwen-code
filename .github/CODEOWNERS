@@ -24,9 +24,11 @@
 /packages/cua-driver/  @LaZzyMan
 /packages/mobile-mcp/  @LaZzyMan
 
-# --- Harness and the Qwen Code CLI on it ---
+# --- Harness kernel (synced from upstream) ---
 /packages/harness/     @sorrycc @luoxuanzao
-/packages/qwen/        @sorrycc @luoxuanzao
+
+# --- Qwen Code 1.x CLI product layer ---
+/packages/qwen/        @pomelo-nwu @wenshao @yiliang114 @qqqys @sorrycc @luoxuanzao
 
 # --- Managed Agent database schema & immutability guards ---
 /packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/  @doudouOUC
@@ -38,7 +40,6 @@
 /.github/workflows/managed-schema-reset-recheck.yml                               @doudouOUC @yiliang114 @wenshao
 
 # --- Release version bumps (do not block on single-module owners) ---
-/packages/qwen/package.json          @pomelo-nwu @wenshao @yiliang114 @qqqys @sorrycc @luoxuanzao
 /packages/harness/*/package.json     @pomelo-nwu @wenshao @yiliang114 @qqqys @sorrycc @luoxuanzao
 /packages/mobile-mcp/package.json    @pomelo-nwu @wenshao @yiliang114 @qqqys @LaZzyMan
 /packages/cua-driver/*/package.json  @pomelo-nwu @wenshao @yiliang114 @qqqys @LaZzyMan

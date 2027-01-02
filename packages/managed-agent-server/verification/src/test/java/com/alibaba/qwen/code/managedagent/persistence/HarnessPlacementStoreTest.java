@@ -33,6 +33,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -724,11 +725,12 @@ public class HarnessPlacementStoreTest {
     }
 
     @Test
-    void aLapsedPlacementOnlyClaimIsClaimedAgainAndTheFirstClaimersCreateIsFenced() {
+    void anAbandonedPlacementOnlyClaimIsClaimedAgainAndTheFirstClaimersCreateIsFenced() {
         tx.execute(status -> placements.recordDemand(TENANT, SESSION));
         var first = tx.execute(status -> placements.claim(TENANT, SESSION, unplaced(), "pod-b", "boot-b"));
-        jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = 1 WHERE tenant_id = ? AND session_id = ?",
-                TENANT, SESSION);
+        assertThat(tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, SESSION, "pod-b", "boot-b", 1))).isTrue();
+        assertThat(jdbc.queryForObject("SELECT harness_claim_reserved_until FROM ma_session"
+                + " WHERE tenant_id = ? AND session_id = ?", Long.class, TENANT, SESSION)).isZero();
         assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).isEmpty();
         assertThat(placements.findClaimCandidates(10))
                 .containsExactly(new Candidate(first.placement(), false));
@@ -742,6 +744,68 @@ public class HarnessPlacementStoreTest {
         tx.executeWithoutResult(status -> store.acquireWriter(TENANT, SESSION, token(second.placement()),
                 new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-c", 60_000L)));
         assertThat(placements.findReservedClaims("pod-c", "boot-c", 10)).isEmpty();
+    }
+
+    @Test
+    void abandoningAnOldPlacementOnlyDemandDoesNotReserveAnotherSlot() {
+        tx.execute(status -> placements.recordDemand(TENANT, SESSION));
+        ageDemand(SESSION);
+        var first = tx.execute(status -> placements.claim(TENANT, SESSION, unplaced(), "pod-b", "boot-b"));
+        assertThat(tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, SESSION, "pod-b", "boot-b",
+                first.placement().epoch()))).isTrue();
+
+        assertThat(placements.findClaimCandidates(10)).isEmpty();
+        assertThat(placements.demandBacklog()).isEqualTo(new DemandBacklog(0, 0));
+        assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).isEmpty();
+        assertThat(claimWithDemand(SESSION, first.placement(), "pod-c", "boot-c").placement().epoch()).isEqualTo(2);
+    }
+
+    // #22650: otherwise a call that gave up keeps taking a slot, one reservation after another.
+    @Test
+    void aPlacementOnlyClaimThatLapsesUnusedEndsItsDemand() {
+        tx.execute(status -> placements.recordDemand(TENANT, SESSION));
+        var claimed = tx.execute(status -> placements.claim(TENANT, SESSION, unplaced(), "pod-b", "boot-b")).placement();
+        elapse(SESSION, 31_000);
+        assertThat(placements.findClaimCandidates(10)).containsExactly(new Candidate(claimed, false));
+
+        assertThat(tx.<Claim>execute(status -> placements.claim(TENANT, SESSION, claimed, "pod-c", "boot-c"))).isNull();
+        assertThat(placements.get(TENANT, SESSION)).isEqualTo(claimed);
+        assertThat(placements.findClaimCandidates(10)).isEmpty();
+        assertThat(placements.demandBacklog()).isEqualTo(new DemandBacklog(0, 0));
+
+        // A caller that comes back asks again and is served.
+        assertThat(tx.<Long>execute(status -> placements.recordDemand(TENANT, SESSION))).isZero();
+        var second = tx.execute(status -> placements.claim(TENANT, SESSION, claimed, "pod-c", "boot-c"));
+        assertThat(second.placement().epoch()).isEqualTo(2);
+        tx.executeWithoutResult(status -> store.acquireWriter(TENANT, SESSION, token(second.placement()),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-c", 60_000L)));
+        assertThat(placements.holder(TENANT, SESSION)).isEqualTo(new Holder(second.placement(), true, true));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aWaitingTurnKeepsItsDemandWhenItsPlacementOnlyClaimLapses(boolean abandon) {
+        var agents = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(),
+                Clock.systemUTC(), events -> {}, mock(JdbcManagedWorkspaceRegistry.class), new ManagedAgentProperties(),
+                new SdkHarnessRules());
+        String session = tx.execute(status -> agents.insertSessionCommand(TENANT, "CREATE_SESSION", "create", "digest",
+                "qwen-code", "1", null, List.of(), null)).sessionId();
+        tx.execute(status -> agents.insertTurnCommand(TENANT, "SUBMIT", "submit", "digest", session,
+                List.of(Map.of("type", "text", "text", "hi")), "payload"));
+        tx.execute(status -> placements.recordDemand(TENANT, session));
+        var candidate = placements.findClaimCandidates(10).getFirst().placement();
+        var claimed = tx.execute(status -> placements.claim(TENANT, session, candidate, "pod-b", "boot-b")).placement();
+        if (abandon) {
+            ageDemand(session);
+            assertThat(tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, session, "pod-b", "boot-b",
+                    claimed.epoch()))).isTrue();
+        } else {
+            elapse(session, 31_000);
+        }
+
+        assertThat(tx.execute(status -> placements.claim(TENANT, session, claimed, "pod-c", "boot-c")).placement().epoch())
+                .isEqualTo(2);
+        assertThat(tx.<Long>execute(status -> placements.recordDemand(TENANT, session))).isGreaterThanOrEqualTo(31_000);
     }
 
     @Test
@@ -770,6 +834,7 @@ public class HarnessPlacementStoreTest {
     void aRefusedClaimLapsesAtOnceAndKeepsItsDemandForASuccessor() {
         var released = released();
         tx.execute(status -> placements.recordDemand(TENANT, SESSION));
+        ageDemand(SESSION);
         Long requestedAt = jdbc.queryForObject("SELECT harness_claim_requested_at FROM ma_session", Long.class);
         var claim = tx.execute(status -> placements.claim(TENANT, SESSION, released, "pod-b", "boot-b"));
         var claimed = claim.placement();
@@ -1353,6 +1418,18 @@ public class HarnessPlacementStoreTest {
 
     private Placement place(String instance, String boot) {
         return claimWithDemand(SESSION, unplaced(), instance, boot).placement();
+    }
+
+    private void ageDemand(String session) {
+        jdbc.update("UPDATE ma_session SET harness_claim_requested_at = harness_claim_requested_at - 31000"
+                + " WHERE tenant_id = ? AND session_id = ?", TENANT, session);
+    }
+
+    /** Ages the Session's demand and its claim, as if that much time had passed. */
+    private void elapse(String session, long millis) {
+        jdbc.update("UPDATE ma_session SET harness_claim_requested_at = harness_claim_requested_at - ?,"
+                + " harness_claim_reserved_until = harness_claim_reserved_until - ? WHERE tenant_id = ? AND session_id = ?",
+                millis, millis, TENANT, session);
     }
 
     private Claim claimWithDemand(String session, Placement expected, String instance, String boot) {

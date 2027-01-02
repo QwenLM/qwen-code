@@ -129,6 +129,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_sub_session_send_daemon: NO_MANAGED_EQUIVALENT(
     'no Managed sends to linked daemons',
   ),
+  session_sub_session_send_managed: NO_MANAGED_EQUIVALENT(
+    'only a daemon parent delegates through its same-instance bridge',
+  ),
   session_prompt: { standing: 'managed', evidence: 'surface:TURN_SUBMIT' },
   session_references: LEGACY_ONLY('references local persisted sessions'),
   session_retire_if_idle: NO_MANAGED_EQUIVALENT(
@@ -166,9 +169,10 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:USER_MESSAGE_QUERY',
   },
-  session_mid_turn_send_now: NO_MANAGED_EQUIVALENT(
-    'Managed consumes queued guidance automatically at safe model boundaries',
-  ),
+  session_mid_turn_send_now: {
+    standing: 'managed',
+    evidence: 'surface:USER_MESSAGE_COMMAND',
+  },
   session_mid_turn_reorder: NO_MANAGED_EQUIVALENT(
     'Managed does not support reordering queued guidance',
   ),
@@ -437,6 +441,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   skill_zip_file_source: NO_MANAGED_EQUIVALENT(
     'no Managed daemon-local Skill ZIP source or receipt route',
   ),
+  workspace_skill_files: NO_MANAGED_EQUIVALENT(
+    'no Managed inline Skill file editor, creation, or source refresh route',
+  ),
   web_shell_brand: {
     standing: 'managed',
     evidence: 'docs:packages/web-shell/README.md',
@@ -475,6 +482,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:WORKSPACE_GITHUB_PR_FILES',
   },
+  workspace_github_pr_discussion_summary: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR discussion summary route',
+  ),
   workspace_github_pr_resolve: {
     standing: 'managed',
     evidence: 'surface:WORKSPACE_GITHUB_PR_RESOLVE',
@@ -484,6 +494,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   workspace_github_pr_actions: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR maintainer actions route',
+  ),
+  workspace_github_pr_retarget: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR retarget route',
   ),
   workspace_github_pr_discussion: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR discussion route',
@@ -505,6 +518,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   workspace_git_worktrees: NO_MANAGED_EQUIVALENT(
     'Managed lists, inspects and cleans up its own Session worktrees, not the repository-wide Git worktree set',
+  ),
+  workspace_git_worktree_artifact_release: NO_MANAGED_EQUIVALENT(
+    'Managed manages its own Session worktrees and does not expose host Linux /proc-guarded repository build-output release',
   ),
   workspace_git_check_ignore: NO_MANAGED_EQUIVALENT(
     'no Managed Git ignore query route',
@@ -571,6 +587,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'a TUI writer timeout; Managed has no TUI writer',
   ),
   non_blocking_prompt: { standing: 'managed', evidence: 'surface:TURN_SUBMIT' },
+  caller_prompt_id: NO_MANAGED_EQUIVALENT(
+    'Managed turn IDs are assigned by the service',
+  ),
   session_language: NO_MANAGED_EQUIVALENT('no Managed language route'),
   user_language_sync: NO_MANAGED_EQUIVALENT('no Managed language route'),
   session_message_deletion: NO_MANAGED_EQUIVALENT(
@@ -622,12 +641,14 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:WORKSPACE_REGISTRATION_GET',
   },
-  workspace_display_name: NO_MANAGED_EQUIVALENT(
-    'Workspace identity is the registered directory',
-  ),
-  workspace_order: NO_MANAGED_EQUIVALENT(
-    'daemon-local workspace presentation order',
-  ),
+  workspace_display_name: {
+    standing: 'managed',
+    evidence: 'surface:WORKSPACE_RENAME',
+  },
+  workspace_order: {
+    standing: 'managed',
+    evidence: 'surface:WORKSPACE_ORDER_SET',
+  },
   scratch_workspace_registration: {
     standing: 'managed',
     evidence: 'surface:WORKSPACE_CREATE',
@@ -635,9 +656,10 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   git_workspace_clone: NO_MANAGED_EQUIVALENT(
     'the Managed workspace creation surface only creates empty directories',
   ),
-  workspace_runtime_removal: NO_MANAGED_EQUIVALENT(
-    'no Managed Workspace removal route',
-  ),
+  workspace_runtime_removal: {
+    standing: 'managed',
+    evidence: 'surface:WORKSPACE_REMOVE',
+  },
   workspace_directories: NO_MANAGED_EQUIVALENT(
     'a Managed Workspace exposes one root; there is no extra-directory list',
   ),
@@ -706,6 +728,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_session_import_files_v1: NO_MANAGED_EQUIVALENT(
     'Managed sessions have no local transcript bundle transport',
   ),
+  workspace_session_transfer_v1: NO_MANAGED_EQUIVALENT(
+    'Moves require two linked local daemons',
+  ),
   workspace_archived_session_export: {
     standing: 'managed',
     evidence: 'surface:ITEM_LIST',
@@ -735,6 +760,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_pr_merge: NO_MANAGED_EQUIVALENT(
     'Managed sessions do not expose daemon-local pull request merge or auto-merge actions',
   ),
+  session_pr_retarget: NO_MANAGED_EQUIVALENT(
+    'Managed sessions do not expose daemon-local pull request base-branch retarget actions',
+  ),
   session_pr_unbind: {
     standing: 'managed',
     evidence: 'surface:SESSION_PR_UNBIND',
@@ -756,6 +784,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   session_move_v1: NO_MANAGED_EQUIVALENT(
     'Managed has no operation that moves a Session into another Workspace',
+  ),
+  session_move_worktree_v1: NO_MANAGED_EQUIVALENT(
+    'Managed has no operation that moves a worktree-bound Session into another Workspace',
   ),
   workspace_qualified_acp: LEGACY_ONLY('Managed ACP uses a single /acp route'),
   client_mcp_over_ws: NO_MANAGED_EQUIVALENT(
@@ -829,6 +860,7 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'ACTION_LIST',
   'WORKSPACE_GET',
   'WORKSPACE_LIST',
+  'WORKSPACE_ORDER_GET',
   'WORKSPACE_DIRECTORY_CHECK',
   'WORKSPACE_FILES_QUERY',
   'WORKSPACE_FILES_READ',
@@ -847,11 +879,15 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   // Loopback operator registration and instruction maintenance have no client
   // capability.
   'EXTERNAL_STORAGE_REGISTER',
+  'EXTERNAL_STORAGE_UPDATE_CAPABILITIES',
+  'EXTERNAL_WORKSPACE_MANAGE',
   'EXTERNAL_WORKSPACE_MATERIALIZE',
   'DEFAULT_USER_INSTRUCTIONS_GET',
   'DEFAULT_USER_INSTRUCTIONS_SET',
   'OPERATOR_WORKSPACE_INSTRUCTIONS_GET',
   'WORKSPACE_INSTRUCTIONS_SYNC',
+  'OPERATOR_WORKSPACE_RULES_GET',
+  'WORKSPACE_RULES_SYNC',
   // Internal relay MCP leg the Hosted Harness connects back to, behind the
   // relay credential, never a client capability.
   'INTERNAL_CLIENT_FILES_MCP',
@@ -882,6 +918,8 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'PUB_STREAM_SEAL',
   'STORE_APPROVAL_QUERY',
   'STORE_MODEL_CONFIG_QUERY',
+  'STORE_SHELL_ENVIRONMENT_QUERY',
+  'STORE_TURN_SETTINGS_QUERY',
   'STORE_SKILL_GRANTS_QUERY',
   'STORE_MEMORY_QUERY',
   'STORE_USER_MESSAGE_CLAIM',
@@ -898,7 +936,9 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'STORE_DELIVERABLE_RECORD',
   'STORE_DELIVERABLE_UPLOAD',
   'STORE_SESSION_PR_RECORD',
+  'STORE_DELEGATION_DISPATCH',
   'STORE_RESTORE',
+  'STORE_SESSION_IMPORT',
   'STORE_SIDE_QUERY',
   'STORE_SNAPSHOT_GET',
   'STORE_SNAPSHOT_PAGES',
@@ -931,11 +971,20 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'OPS_HARNESS_FLEET',
   'OPS_QUEUES_SUMMARY',
   'OPS_RECOVERY_INBOX',
+  'OPS_RUNTIME_WORK',
   'OPS_TENANTS_TOP',
   'OPS_TENANT_THROTTLE',
   'OPS_UI_INDEX',
   'OPS_UI_SCRIPT',
   'OPS_UI_STYLES',
+  // Internal operator host model-catalog routes on the isolated internal
+  // listener (operator credential required), never a client capability.
+  'MODEL_CATALOG_GET',
+  'MODEL_CATALOG_PUT',
+  'MODEL_CATALOG_DELETE',
+  // Admission-only partial clone route; the matrix's git_workspace_clone row
+  // stays absent until a Managed executor serves real clone operations.
+  'WORKSPACE_GIT_CLONE',
 ]);
 
 /**
@@ -951,11 +1000,13 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
  * `SESSION_RECOVERY_QUERY` reads a Session's recovery state and
  * `SESSION_RECOVERY_RECHECK` re-runs its recovery checks.
  * Personal MemoryStore create/list differs from Workspace memory-file CRUD.
- * Workspace and user instructions are stored records pinned per Session, not
- * the daemon's QWEN.md files.
+ * Workspace and user instructions and Workspace rules are stored records pinned
+ * per Session, not the daemon's QWEN.md and rule files.
  * The `STATUS_*` labels expose the tenant-scoped Managed Service Status
  * surface (summary, sessions, incidents, channel-delivery retry, usage, and
  * performance) rather than the single-host daemon status document.
+ * `SESSION_IMPORT_*` covers cloud-native staged OSS JSONL Session import
+ * (distinct from the local daemon's workspace `.tar.gz` bundle import routes).
  */
 export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'CLIENT_FILES_REGISTER',
@@ -981,6 +1032,15 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'SESSION_ACTIVITY_STATS',
   'SESSION_COMPONENT_TIMINGS',
   'SESSION_CONTEXT_COMPRESSION',
+  'SESSION_DISABLED_SKILLS_GET',
+  'SESSION_DISABLED_SKILLS_REPLACE',
+  'SESSION_ENVIRONMENT_GET',
+  'SESSION_ENVIRONMENT_REPLACE',
+  'SESSION_IMPORT_CANCEL',
+  'SESSION_IMPORT_CREATE',
+  'SESSION_IMPORT_GET',
+  'SESSION_INSTRUCTIONS_GET',
+  'SESSION_INSTRUCTIONS_REPLACE',
   'SESSION_PR_BIND',
   'SESSION_RECOVERY_CONFIRM_REATTACH',
   'SESSION_RECOVERY_QUERY',
@@ -1004,8 +1064,17 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'USER_MESSAGE_GET',
   'WORKSPACE_GITHUB_CREDENTIALS_SET',
   'WORKSPACE_GITHUB_CREDENTIALS_STATUS',
+  'WORKSPACE_GITHUB_PRS_PREVIEW',
+  'WORKSPACE_GITHUB_PRS_PREVIEW_CHECKS',
+  'WORKSPACE_GIT_INSPECT',
+  'WORKSPACE_GIT_MUTATE',
+  'WORKSPACE_GIT_READ',
   'WORKSPACE_INSTRUCTIONS_GET',
   'WORKSPACE_INSTRUCTIONS_SET',
+  'WORKSPACE_REMOVED_QUERY',
+  'WORKSPACE_RESTORE',
+  'WORKSPACE_RULES_GET',
+  'WORKSPACE_RULES_IMPORT',
 ];
 
 /**

@@ -13,6 +13,8 @@ import {
 import { getConversationMetering } from '../usage/conversation-metering.js';
 import { TurnTiming } from '../model-request/turn-timing.js';
 import { createModelStreamResponse } from '../provider/modelStreamResponseFactory.js';
+import { createRetryingCustomInference } from '../provider/impl/customModelInference.js';
+import type { CustomClient } from '../client/customClient.js';
 import { ModelInferenceError } from '../provider/modelInferenceError.js';
 import {
   hasModelRequestObservationListeners,
@@ -95,6 +97,7 @@ import { CustomModelSelector } from '../provider/impl/customModelSelector.js';
 import { CustomProviderConfig } from '../provider/impl/customProviderConfig.js';
 import { OPENAI_CHAT_COMPLETIONS } from '../provider/transport/modelProtocol.js';
 import { ModelNotFoundError } from '../utils/httpErrors.js';
+import { createUserAbortError } from '../utils/errors.js';
 import type { CompressOptions } from '../compression-v2/pipeline.js';
 import type { ModelStreamRequest } from '../provider/modelStreamRequest.js';
 import type { ModelSelectContext } from '../provider/model/modelSelectContext.js';
@@ -233,6 +236,7 @@ vi.mock('./query-turn.js', async (importOriginal) => {
 // ---------------------------------------------------------------------------
 
 import { createQueryEventBus, query, type QueryParams } from './agent-loop.js';
+import type { BeforeInterTurnDrain } from './query-params.js';
 import { runForkedAgent } from './forkedAgent.js';
 import {
   READ_FILE_TOOL_NAME,
@@ -430,6 +434,27 @@ async function drain(gen: AsyncGenerator<QueryEvent, Terminal>): Promise<{
     result = await gen.next();
   }
   return { events, terminal: result.value };
+}
+
+async function skipBackoff(
+  config: Config,
+  gen: AsyncGenerator<QueryEvent, Terminal>,
+) {
+  const session = config.getSessionState();
+  let retry: QueryEvent | undefined;
+  let step = await gen.next();
+  while (!step.done) {
+    const event = step.value;
+    if (event.type === 'system' && event.subtype === 'api_retry') {
+      expect(retry).toBeUndefined();
+      retry = event;
+      expect(session.skipRetryDelay()).toBe(true);
+    }
+    step = await gen.next();
+  }
+  expect(step.value.reason).toBe('end_turn');
+  expect(session.skipRetryDelay()).toBe(false);
+  return retry;
 }
 
 function isRuntimeAssistantEvent(event: QueryEvent): event is QueryEvent & {
@@ -1725,6 +1750,60 @@ describe('query', () => {
         >;
       return { manager, modelRouter, config };
     }
+
+    it('keeps auxiliary requests out of the foreground retry control', async () => {
+      const { config, manager } = setup();
+      setStreamEvents('done');
+      const input = { config, prompt: 'hello', promptId: 'auxiliary' };
+      await drain(queryT({ ...input, isSubagent: true, agentId: 'child' }));
+      await drain(queryT({ ...input, querySource: 'side_question' }));
+      expect(manager.inference).toHaveBeenCalledTimes(2);
+      for (const [request] of manager.inference.mock.calls) {
+        expect(request.control).not.toHaveProperty('retryDelay');
+      }
+    });
+
+    it('publishes and skips the full initial provider backoff within one request', async () => {
+      const { config, manager } = setup();
+      let attempts = 0;
+      manager.inference.mockImplementationOnce(async (request) =>
+        createRetryingCustomInference(
+          {
+            protocol: OPENAI_CHAT_COMPLETIONS,
+            async *stream() {
+              if (++attempts === 1) {
+                throw new ModelInferenceError('busy', {
+                  kind: 'rate_limited',
+                  phase: 'before_output',
+                  status: 429,
+                  retryAfterMs: 60_000,
+                });
+              }
+              yield* buildMessagesStreamEvents(
+                (async function* () {
+                  yield* makeTextStreamEvents(
+                    'done',
+                  ) as RawMessageStreamEvent[];
+                })(),
+              );
+            },
+          },
+          {} as CustomClient,
+          request,
+          () => ({ kind: 'unknown' }),
+        ),
+      );
+      const gen = queryT({ config, prompt: 'hello', promptId: 'retry' });
+      expect(await skipBackoff(config, gen)).toMatchObject({
+        attempt: 1,
+        max_retries: 4,
+        retry_delay_ms: 60_000,
+        error_status: 429,
+        error: 'rate_limit',
+      });
+      expect(attempts).toBe(2);
+      expect(manager.inference).toHaveBeenCalledOnce();
+    });
 
     it.each(['default', 'disabled', 'skill-switch'] as const)(
       'keeps Task tool guidance and declarations aligned in SDK requests for %s',
@@ -12046,6 +12125,210 @@ Break the remaining work into smaller pieces and continue until the original tas
     });
   });
 
+  describe('beforeInterTurnDrain', () => {
+    const marker = 'PULLED_MESSAGE_MARKER';
+
+    function runTools(
+      beforeInterTurnDrain: BeforeInterTurnDrain | undefined,
+      options: {
+        batches?: string[][];
+        denied?: boolean;
+        query?: Partial<QueryTestOptions>;
+      } = {},
+    ) {
+      for (const ids of options.batches ?? [['tool-1']]) {
+        mockStreamTurns.push(
+          makeParallelToolUseStreamEvents(
+            ids.map((id) => ({
+              id,
+              name: READ_FILE_TOOL_NAME,
+              input: { file_path: `/workspace/${id}.ts` },
+            })),
+          ),
+        );
+      }
+      mockStreamTurns.push(makeTextStreamEvents('Done'));
+      mockFetch.mockResolvedValue(mockOkResponse());
+      const toolBridge = createMockToolBridge(async (blocks) => ({
+        toolResults: blocks.map((block) => ({
+          type: 'tool_result' as const,
+          tool_use_id: block.id,
+          content: options.denied ? REJECT_MESSAGE : 'File read.',
+          is_error: options.denied === true,
+        })),
+        allMessages: [],
+        ...(options.denied
+          ? {
+              permissionDenials: blocks.map((block) => ({
+                tool_name: block.name,
+                tool_use_id: block.id,
+                tool_input: block.input,
+                message: REJECT_MESSAGE,
+              })),
+            }
+          : {}),
+      }));
+      return drain(
+        queryT({
+          prompt: 'Read the files',
+          model: 'test-model',
+          promptId: 'before-inter-turn-drain',
+          toolBridge,
+          attachmentCtx: createAttachmentContext('/workspace'),
+          config: Object.assign(
+            makeFakeConfig(),
+            testRequestConfig(),
+            { beforeInterTurnDrain },
+          ),
+          ...options.query,
+        }),
+      );
+    }
+
+    const requestTexts = () =>
+      mockInferenceRequests.map((request) =>
+        JSON.stringify((request as ModelStreamRequest).prompt.messages),
+      );
+
+    it('delivers a message queued by the hook once, in the very next request', async () => {
+      let pulled = false;
+      const hook = vi.fn<BeforeInterTurnDrain>(async () => {
+        if (pulled) return;
+        pulled = true;
+        await Promise.resolve();
+        enqueue({
+          prompt: marker,
+          commandMode: 'prompt',
+          priority: 'next',
+          sessionId: 'test-session',
+          uuid: 'pulled-message',
+        });
+      });
+
+      const { events, terminal } = await runTools(hook, {
+        batches: [['first'], ['second']],
+      });
+
+      expect(terminal.reason).toBe('end_turn');
+      const requests = requestTexts();
+      expect(requests).toHaveLength(3);
+      expect(requests[0]).not.toContain(marker);
+      expect(requests[1].split(marker)).toHaveLength(2);
+      // Still in history, but not injected a second time.
+      expect(requests[2].split(marker)).toHaveLength(2);
+      expect(hook).toHaveBeenCalledTimes(2);
+      expect(getCommandQueue()).toHaveLength(0);
+      expect(
+        events.filter(
+          (event) =>
+            event.type === 'command_lifecycle' &&
+            event.uuid === 'pulled-message',
+        ),
+      ).toMatchObject([{ state: 'started' }, { state: 'completed' }]);
+    });
+
+    it('runs once for a parallel tool batch and never before the first request', async () => {
+      const requestsBefore: number[] = [];
+      const hook = vi.fn<BeforeInterTurnDrain>(async () => {
+        requestsBefore.push(mockInferenceRequests.length);
+      });
+
+      await runTools(hook, { batches: [['a', 'b', 'c']] });
+
+      expect(requestsBefore).toEqual([1]);
+      expect(hook).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 'test-session',
+        isSubagent: false,
+        signal: expect.any(AbortSignal),
+      });
+    });
+
+    it('does not run in a turn without tools', async () => {
+      const hook = vi.fn<BeforeInterTurnDrain>(async () => {});
+
+      await runTools(hook, { batches: [] });
+
+      expect(mockInferenceRequests).toHaveLength(1);
+      expect(hook).not.toHaveBeenCalled();
+    });
+
+    it('still runs when every tool of the batch was denied', async () => {
+      const hook = vi.fn<BeforeInterTurnDrain>(async () => {});
+
+      const { events, terminal } = await runTools(hook, {
+        batches: [['a', 'b']],
+        denied: true,
+      });
+
+      expect(events.filter(isPermissionDeniedEvent)).toHaveLength(2);
+      expect(terminal.reason).toBe('end_turn');
+      expect(hook).toHaveBeenCalledTimes(1);
+    });
+
+    it('tells a subagent apart from the session it shares an id with', async () => {
+      const hook = vi.fn<BeforeInterTurnDrain>(async () => {});
+
+      await runTools(hook, { query: { isSubagent: true, agentId: 'agent-1' } });
+
+      expect(hook).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 'test-session',
+        isSubagent: true,
+        agentId: 'agent-1',
+        signal: expect.any(AbortSignal),
+      });
+    });
+
+    it.each([
+      ['rejects', async () => Promise.reject(new Error('pull failed'))],
+      [
+        'throws synchronously',
+        () => {
+          throw new Error('pull failed');
+        },
+      ],
+    ] satisfies Array<[string, BeforeInterTurnDrain]>)(
+      'finishes the turn normally when the hook %s',
+      async (_name, hook) => {
+        const { terminal } = await runTools(hook);
+
+        expect(terminal.reason).toBe('end_turn');
+        expect(terminal.error).toBeUndefined();
+        expect(mockInferenceRequests).toHaveLength(2);
+      },
+    );
+
+    it('stops waiting and ends as aborted when the turn is cancelled', async () => {
+      const controller = new AbortController();
+      let scopeSignal: AbortSignal | undefined;
+      const hook: BeforeInterTurnDrain = ({ signal }) => {
+        scopeSignal = signal;
+        // Queued before the cancel: it must stay queued, not be consumed.
+        enqueue({
+          prompt: marker,
+          commandMode: 'prompt',
+          priority: 'next',
+          sessionId: 'test-session',
+          uuid: 'pulled-message',
+        });
+        queueMicrotask(() => controller.abort(createUserAbortError()));
+        return new Promise<void>(() => {});
+      };
+
+      const { events, terminal } = await runTools(hook, {
+        query: { signal: controller.signal },
+      });
+
+      expect(terminal).toMatchObject({
+        reason: 'abort',
+        abortKind: 'aborted_streaming',
+      });
+      expect(scopeSignal?.aborted).toBe(true);
+      expect(mockInferenceRequests).toHaveLength(1);
+      expect(getCommandQueue()).toHaveLength(1);
+      expect(JSON.stringify(events)).not.toContain(marker);
+    });
+  });
+
   describe('inter-turn attachments', () => {
     it('announces environment changes through attachments before the next model request', async () => {
       const { getAttachmentMessages } = await import(
@@ -13083,6 +13366,36 @@ Break the remaining work into smaller pieces and continue until the original tas
         }
       },
     );
+
+    it('skips a continuation backoff without replaying the completed tool', async () => {
+      const config = createRequestConfig();
+      const session = config.getSessionState();
+      const bridge = bridgeWithEvidence('completed');
+      mockStreamTurns.push(
+        [
+          ...makeToolUseStreamEvents('retry_tool', 'Write', {
+            path: 'a',
+          }).slice(0, 4),
+          new ModelInferenceError('busy', {
+            kind: 'server',
+            phase: 'after_output',
+            retryAfterMs: 60_000,
+          }),
+        ],
+        makeTextStreamEvents('done'),
+      );
+      const gen = queryT({
+        ...options(bridge),
+        config,
+        sessionId: session.sessionId,
+      });
+      expect(await skipBackoff(config, gen)).toMatchObject({
+        attempt: 1,
+        max_retries: 2,
+        retry_delay_ms: 60_000,
+      });
+      expect(bridge.execute).toHaveBeenCalledOnce();
+    });
 
     it.each([
       { path: 'text', status: 503 },

@@ -479,6 +479,13 @@ function minimalTaskExecutionFallback(
       projectStringToJsonByteBudget(base['subagentName'], 256),
     );
   }
+  if (
+    base['executor'] === 'acp' ||
+    base['executor'] === 'codex' ||
+    base['executor'] === 'in-process'
+  ) {
+    defineProjectedProperty(fallback, 'executor', base['executor']);
+  }
   defineProjectedProperty(fallback, 'toolCalls', []);
   if (callCount > 0) {
     defineProjectedProperty(fallback, 'toolCallsOmittedCount', callCount);

@@ -806,6 +806,7 @@ describe('createInboxActionExecutor', () => {
       '   ',
       '\nmodel',
       'bad\u0007id',
+      ' inbox-http:channel ',
       'a'.repeat(257),
       ' '.repeat(513) + 'a',
       99 as unknown as string,
@@ -887,6 +888,32 @@ describe('createInboxActionExecutor', () => {
       ['pb-pool-fail', 'failed', 'pool exhausted', false],
     ]);
     expect(poolDeps.dispatchPrompt).toHaveBeenCalledTimes(1);
+
+    const applyRepair = vi.fn(async () => ({ ok: true as const }));
+    const dispatchPlaybookWithModelPool = vi.fn(async () => ({
+      ok: true as const,
+      modelRouting: {
+        outcome: 'selected' as const,
+        poolId: 'pool-1',
+        modelServiceId: 'flash-a',
+      },
+    }));
+    const { deps: combinedDeps } = mkDeps({
+      applyDefaultRepairModel: applyRepair,
+      dispatchPlaybookWithModelPool,
+    });
+    const exCombined = mk(combinedDeps);
+    reg(exCombined, pb('pb-combined', 's1'));
+    const combinedRes = await exCombined.execute({
+      actionIds: ['pb-combined'],
+      confirmed: true,
+    });
+    expect(rows(combinedRes)).toEqual([
+      ['pb-combined', 'succeeded', undefined, false],
+    ]);
+    expect(applyRepair).not.toHaveBeenCalled();
+    expect(dispatchPlaybookWithModelPool).toHaveBeenCalledOnce();
+    expect(combinedDeps.dispatchPrompt).not.toHaveBeenCalled();
   });
 
   it('persists execution source and suppresses autopilot after undo across restarts until manually re-archived', async () => {

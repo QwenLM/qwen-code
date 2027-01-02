@@ -13,7 +13,7 @@ import {
   statSync,
 } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import semver from 'semver';
+import nodeModule from 'node:module';
 import type { ArgumentsCamelCase, Argv, Options } from 'yargs';
 import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
@@ -36,6 +36,7 @@ import { initStartupProfiler } from './utils/startupProfiler.js';
 import { installBundledChunkResolver } from './utils/bundled-chunk-resolver.js';
 import { initCpuProfiler } from './utils/cpuProfiler.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
+import { exitAfterStdout } from './utils/flush-stdout.js';
 import { installCliServeHost } from './serve-host.js';
 import {
   handleUncaughtException,
@@ -67,6 +68,10 @@ export const TOP_LEVEL_COMMANDS = [
     'Internal helpers used by the /autofix-pr skill (PR worktree setup, change snapshot and its gate probe, CI logs, guarded push, replies, re-runs, the scheduled task, status, cleanup)',
   ],
   ['auth', 'Configure authentication (removed)'],
+  [
+    'backup',
+    'Back up and restore Qwen data or offline Managed H2 using a directory or OSS',
+  ],
   [
     'batch <command>',
     'Run many independent requests through the DashScope Batch API',
@@ -613,8 +618,27 @@ export async function runCliEntry(
     );
     return runRestrictedWorker();
   }
-  const workerRole = resolveWorkerRole(rawArgv);
+
+  async function enableEntryCompileCache(publishToEnv: boolean): Promise<void> {
+    const result = nodeModule.enableCompileCache?.();
+    if (!publishToEnv) return;
+    const { publishEntryCompileCache } = await import(
+      './config/compile-cache.js'
+    );
+    publishEntryCompileCache(
+      result,
+      nodeModule.constants?.compileCacheStatus?.ENABLED,
+    );
+  }
+  const workerRole = resolveWorkerRole(normalizeServeFastPathArgv(rawArgv));
   if (workerRole?.skipsStartup) {
+    if (
+      normalizeServeFastPathArgv(rawArgv)[0] ===
+      'managed-runtime-bootstrap-worker'
+    ) {
+      await enableEntryCompileCache(false);
+      delete process.env['NODE_COMPILE_CACHE'];
+    }
     await workerRole.run();
     return;
   }
@@ -679,19 +703,18 @@ export async function runCliEntry(
     }
   }
 
-  if (route === 'serve' || route === 'default') {
+  const isRuntimeWorker =
+    route === 'worker' &&
+    normalizeServeFastPathArgv(argv)[0] === 'managed-runtime-worker';
+  if (route === 'serve' || route === 'default' || isRuntimeWorker) {
     // The bin launcher only enables the cache for its in-process fast paths;
-    // direct `node dist/cli.js serve` and default CLI launches pay for
-    // compiling every loaded chunk on each start without it. Publishing the
-    // directory also lets the ACP/tool children they spawn reuse the cache.
-    const { default: nodeModule } = await import('node:module');
-    const { publishEntryCompileCache } = await import(
-      './config/compile-cache.js'
-    );
-    publishEntryCompileCache(
-      nodeModule.enableCompileCache?.(),
-      nodeModule.constants?.compileCacheStatus?.ENABLED,
-    );
+    // direct `node dist/cli.js serve`, default CLI, and managed-runtime-worker
+    // launches pay for compiling every loaded chunk on each start without it.
+    // Only `serve`/`default` publish the directory to env for ACP/tool
+    // children; worker launches keep `process.env` clean for workspace shells,
+    // including an inherited NODE_COMPILE_CACHE from the launching host.
+    await enableEntryCompileCache(!isRuntimeWorker);
+    if (isRuntimeWorker) delete process.env['NODE_COMPILE_CACHE'];
   }
 
   if (route === 'serve') {
@@ -718,12 +741,14 @@ export async function runCliEntry(
     return;
   }
 
+  // Install the bundled chunk resolver before importing the full CLI entry
+  // graph (`llm.js` and its 500+ split chunks), unless `serve` already did.
+  if (route !== 'serve') {
+    installBundledChunkResolver(import.meta.url);
+  }
   const isAcpStartup = rawArgv.some(
     (arg) => arg === '--acp' || arg === '--experimental-acp',
   );
-  if (isAcpStartup && route !== 'serve') {
-    installBundledChunkResolver(import.meta.url);
-  }
   const acpStartupProfiler = isAcpStartup
     ? await import('./utils/acp-startup-profiler.js')
     : undefined;
@@ -739,17 +764,16 @@ export async function handleCriticalError(error: unknown): Promise<void> {
     import('./utils/deferred-core-runtime.js'),
     import('./utils/errors.js'),
   ]);
-
   if (error instanceof FatalError) {
     let errorMessage = error.message;
     if (!process.env['NO_COLOR']) {
       errorMessage = `\x1b[31m${errorMessage}\x1b[0m`;
     }
     writeStderrLine(errorMessage);
-    process.exit(error.exitCode);
+    return exitAfterStdout(error.exitCode);
   }
   if (error instanceof AlreadyReportedError) {
-    process.exit(error.exitCode);
+    return exitAfterStdout(error.exitCode);
   }
   writeStderrLine('An unexpected critical error occurred:');
   if (error instanceof Error) {
@@ -757,7 +781,7 @@ export async function handleCriticalError(error: unknown): Promise<void> {
   } else {
     writeStderrLine(String(error));
   }
-  process.exit(1);
+  return exitAfterStdout(1);
 }
 
 function writeStderrLine(line: string): void {
@@ -849,6 +873,17 @@ export function stampCliEntryEnv(entryPath?: string): void {
 // disables the bootstrap guard at the bottom.
 export { handleUncaughtException, isExpectedPtyRaceError };
 
+function isAffectedNodeVersion(version: string): boolean {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:\+.*)?$/.exec(version);
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (major === 24) return minor < 22 || (minor === 22 && patch <= 1);
+  if (major === 25) return minor < 9 || (minor === 9 && patch === 0);
+  return false;
+}
+
 export async function runCliEntryPoint(
   run: () => Promise<void> = runCliEntry,
   handleError: (error: unknown) => Promise<void> = handleCriticalError,
@@ -863,10 +898,7 @@ export async function runCliEntryPoint(
   if (
     !process.versions['bun'] &&
     checkedNodeVersion !== process.versions.node &&
-    semver.satisfies(
-      process.versions.node,
-      '>=24.0.0 <=24.22.1 || >=25.0.0 <=25.9.0',
-    )
+    isAffectedNodeVersion(process.versions.node)
   ) {
     writeStderrLine(
       `Warning: Node.js ${process.versions.node} can cause high temporary memory usage during shell safety checks. ` +

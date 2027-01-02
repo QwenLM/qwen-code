@@ -490,6 +490,53 @@ class ExternalWorkspaceProvisionerTest {
     }
 
     @Test
+    void aTerminationRecordIsEvidenceOnlyForASharedWorkerOnDurableStorage() throws Exception {
+        var durable = registration(PROVIDER, 1, MOUNT);
+        var subject = provisioner(durable);
+        var shared = place(subject, "terminated", residentRequest());
+        var saved = draining(shared.request(), shared.seed(), shared.handle(), shared.lease(), false)
+                .withState(RuntimeBindingRecord.State.READY, shared.lease(), Instant.now());
+        assertFalse(join(subject.isTerminated(saved)));
+        client.observeState = "GONE";
+        RuntimeBrokerException plainGone = failure(subject.isTerminated(saved));
+        assertEquals("runtime_broker_resource_conflict", plainGone.getCode());
+        assertFalse(plainGone.isRetryable());
+        client.termination = Map.of("provisionRequestId", "terminated", "runtimeIncarnation", "incarnation-a",
+                "terminationId", "t".repeat(128));
+        assertTrue(join(subject.isTerminated(saved)));
+        assertEquals("runtime_broker_runtime_lost", failure(subject.verifyAcquisition(saved)).getCode());
+        var observed = join(subject.reconcile(shared.request(), shared.seed(), shared.handle(), shared.lease()));
+        assertEquals(RuntimeObservation.Outcome.NOT_FOUND, observed.getOutcome());
+        assertEquals("external-provider-termination", observed.getLossEvidence().source());
+        assertEquals("t".repeat(128), observed.getStopEvidence().evidenceId());
+        assertEquals("runtime_broker_runtime_lost", failure(subject.confirm(shared.request(), shared.lease())).getCode());
+        assertFalse(subject.isUsable(shared.lease()));
+
+        client.storage = evidence("confirms", 1);
+        RuntimeBrokerException withStorage = failure(subject.isTerminated(saved));
+        assertEquals("external_storage_registration_mismatch", withStorage.getCode());
+        assertFalse(withStorage.isRetryable());
+        client.storage = null;
+        for (String state : List.of("STARTING", "UNKNOWN", "RUNNING")) {
+            client.observeState = state;
+            assertFalse(join(subject.isTerminated(saved)), state);
+        }
+        subject.close();
+
+        for (boolean ephemeral : new boolean[] {false, true}) {
+            client.termination = null;
+            var other = provisioner(ephemeral ? ephemeralRegistration(1) : durable);
+            var kept = place(other, "terminated", ephemeral ? residentRequest() : request());
+            client.observeState = "GONE";
+            client.termination = Map.of("provisionRequestId", "terminated", "runtimeIncarnation", "incarnation-a",
+                    "terminationId", "termination-a");
+            assertEquals(RuntimeObservation.Outcome.CONFLICT, join(other.reconcile(kept.request(), kept.seed(),
+                    kept.handle(), kept.lease())).getOutcome(), "ephemeral " + ephemeral);
+            other.close();
+        }
+    }
+
+    @Test
     void releaseIsANoOpAndNoCloseProofIsClaimed() throws Exception {
         ExternalWorkspaceProvisioner subject = provisioner(registration(PROVIDER, 1, MOUNT));
         Placement placement = place(subject, "release");
@@ -1261,6 +1308,7 @@ class ExternalWorkspaceProvisionerTest {
         private String endpoint = ENDPOINT;
         private String reattachEndpoint = ENDPOINT;
         private Map<String, Object> storage;
+        private Map<String, Object> termination;
         private Map<String, Object> reattachStorage;
 
         @Override
@@ -1280,6 +1328,9 @@ class ExternalWorkspaceProvisionerTest {
             }
             if (storage != null) {
                 response.put("storage", storage);
+            }
+            if (termination != null) {
+                response.put("termination", termination);
             }
             return CompletableFuture.completedFuture(Map.copyOf(response));
         }

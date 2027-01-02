@@ -34,6 +34,7 @@ import {
   handleManagedRuntimeJsonError,
   managedRuntimeJsonBody,
   managedRuntimeNoStore,
+  MANAGED_BACKGROUND_WORK_HEADER,
 } from './managed-runtime-attestation-contract.js';
 import {
   checkManagedContextAttestation,
@@ -42,6 +43,7 @@ import {
   parseManagedContextBoot,
   type ManagedContextBoot,
   type ManagedContextOutcome,
+  type WorkerEnvironment,
 } from './managed-context-envelope.js';
 import { ManagedChildRunSupervisor } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
@@ -93,6 +95,7 @@ import type {
   ManagedMcpManifest,
   ManagedMcpRuntime,
 } from './managed-mcp-runtime.js';
+import { ManagedProcessGroupSupervisor } from './managed-process-group-supervisor.js';
 import { ManagedBackgroundShellRegistry } from './managed-background-shell-registry.js';
 import { ManagedShellRuntime } from './managed-shell-runtime.js';
 import { registerManagedShellRoutes } from './managed-shell-routes.js';
@@ -254,13 +257,36 @@ export class ManagedContextMount {
    * that path below the pinned root, with no symbolic link on the way.
    */
   async resolve(cwdRelative: string): Promise<string | undefined> {
+    return this.resolveDirectory(cwdRelative, true);
+  }
+
+  /**
+   * Re-check a previously resolved directory after an asynchronous lazy tool
+   * load without repeating the storage verification already performed at entry
+   * (and without adding an extra O(N) mount verification to the hot path).
+   */
+  async revalidateDirectory(cwdRelative: string): Promise<boolean> {
+    return (await this.resolveDirectory(cwdRelative, false)) !== undefined;
+  }
+
+  private async resolveDirectory(
+    cwdRelative: string,
+    verifyStorage: boolean,
+  ): Promise<string | undefined> {
     if (!isHostAbsolute(this.#mountRoot)) {
       return undefined;
+    }
+    if (cwdRelative !== '') {
+      try {
+        normalizeWorkspaceRelativePath(cwdRelative);
+      } catch {
+        return undefined;
+      }
     }
     let rootStats: BigIntStats;
     let directory: string;
     try {
-      await this.verifyStorage?.();
+      if (verifyStorage) await this.verifyStorage?.();
       const root = await fs.realpath(this.#mountRoot);
       rootStats = await fs.stat(root, { bigint: true });
       directory = path.join(root, ...cwdRelative.split('/'));
@@ -436,6 +462,7 @@ function isHostAbsolute(mountRoot: string): boolean {
 export function selectShellCapturePublisher(
   remotePublishers: ManagedShellPublisherRegistry,
   remotePublisher: RemoteShellResultPublisher,
+  brokerPullsBackground = false,
 ): ManagedShellCapturePublisher {
   return {
     // The retirement gate reads this flag — the selector owns both funnels'
@@ -451,8 +478,12 @@ export function selectShellCapturePublisher(
         // The detached handle carries no result manifest, so an
         // unregistered Session funnel is the one place the record could
         // never settle — admission refuses it instead of silently parking
-        // the capture on the publication.
-        if (!remotePublishers.hasSession(request.reference.sessionId))
+        // the capture on the publication. An external worker has no such
+        // funnel: the Broker pulls the run.
+        if (
+          !brokerPullsBackground &&
+          !remotePublishers.hasSession(request.reference.sessionId)
+        )
           throw new Error(
             'Background captures require their Session publisher.',
           );
@@ -477,6 +508,9 @@ export function selectShellCapturePublisher(
         publisher: selected,
       };
     },
+    discardWorkerRun(executionCallId) {
+      remotePublishers.discardWorkerRun?.(executionCallId);
+    },
     releaseExecution(executionCallId) {
       remotePublishers.releaseExecution(executionCallId);
     },
@@ -497,6 +531,12 @@ function wrapExternalPublicationPublisher(
     get hasInstalledPublication() {
       return fallback.hasInstalledPublication;
     },
+    get retiresOnDrainProof() {
+      return (
+        externalPublication.retiresOnDrainProof === true ||
+        fallback.retiresOnDrainProof === true
+      );
+    },
     async prepare(request) {
       if (
         !request.capture.background &&
@@ -514,10 +554,15 @@ function wrapExternalPublicationPublisher(
         publisher: prepared.publisher ?? fallback,
       };
     },
-    discardWorkerRun(executionCallId) {
-      fallback.discardWorkerRun?.(executionCallId);
+    async discardWorkerRun(executionCallId) {
+      if (externalPublication.hasExecution(executionCallId)) {
+        await externalPublication.discardWorkerRun?.(executionCallId);
+        return;
+      }
+      await fallback.discardWorkerRun?.(executionCallId);
     },
     releaseExecution(executionCallId) {
+      externalPublication.releaseExecution?.(executionCallId);
       fallback.releaseExecution?.(executionCallId);
     },
   };
@@ -542,6 +587,7 @@ export function registerManagedContextRoutes(
   runtimeOptions?: {
     readonly passthroughEnv?: readonly string[];
     readonly disableShell?: boolean;
+    readonly executionEnvironment?: 'container' | 'local';
   },
 ): ManagedToolExecutor {
   const boot = parseManagedContextBoot(bootDocument);
@@ -662,6 +708,20 @@ export function registerManagedContextRoutes(
     capturePublisher: capturePublisher !== undefined,
     remotePublishers: remotePublishers !== undefined,
   });
+  // Without a cgroup, a restarted worker must be able to prove from the ledger
+  // that the background commands of this one are gone.
+  const processGroups =
+    restartable &&
+    !foregroundOnly &&
+    extensionConfiguration?.mode === 'developer-process-group' &&
+    ledger?.accountable &&
+    remotePublishers?.ownsBackgroundCaptures
+      ? new ManagedProcessGroupSupervisor(ledger)
+      : undefined;
+  const declareBackgroundWork: express.RequestHandler = (_req, res, next) => {
+    if (processGroups) res.setHeader(MANAGED_BACKGROUND_WORK_HEADER, '1');
+    next();
+  };
   const resident = publisherMode.resident;
   if (resident && boot.isolationClass !== 'workspace')
     throw new Error('Resident Workspace requires Workspace isolation.');
@@ -674,7 +734,11 @@ export function registerManagedContextRoutes(
   const basePublisher: ManagedShellCapturePublisher | undefined =
     capturePublisher ??
     (remotePublishers && remotePublisher
-      ? selectShellCapturePublisher(remotePublishers, remotePublisher)
+      ? selectShellCapturePublisher(
+          remotePublishers,
+          remotePublisher,
+          processGroups !== undefined,
+        )
       : (remotePublishers ?? remotePublisher));
   const publisher: ManagedShellCapturePublisher | undefined =
     externalPublication && basePublisher !== externalPublication
@@ -683,15 +747,35 @@ export function registerManagedContextRoutes(
   remotePublisher?.registerInstallRoute(app, boot, admissionOpen);
   const [attestRoute, contextRoute] = MANAGED_CONTEXT_ROUTES;
 
+  const observeEnvironment = () =>
+    readWorkerEnvironment(
+      transport ?? runtimeOptions?.executionEnvironment ?? 'local',
+      boot.privateRoot
+        ? 'sh'
+        : shellDisabled || resident
+          ? 'none'
+          : 'configured',
+    );
+
   app.post(
     attestRoute.path,
     managedRuntimeNoStore,
     authorizeManagedRuntime(boot),
+    declareBackgroundWork,
     managedRuntimeJsonBody(attestRoute.requestBodyLimitBytes),
-    (req: express.Request, res: express.Response) => {
+    async (req: express.Request, res: express.Response) => {
       const outcome = checkManagedContextAttestation(req.body, boot);
       if (outcome.status === 200 && boot.privateRoot && !confinementQualified) {
         res.status(409).json({ code: CONFINEMENT_UNAVAILABLE });
+        return;
+      }
+      if (
+        outcome.status === 200 &&
+        req.get('X-Qwen-Managed-Worker-Environment') === '1' &&
+        admissionOpen()
+      ) {
+        const workerEnvironment = await observeEnvironment();
+        res.json({ ...outcome.body, workerEnvironment });
         return;
       }
       send(res, outcome);
@@ -706,6 +790,7 @@ export function registerManagedContextRoutes(
     contextRoute.path,
     managedRuntimeNoStore,
     authorizeManagedRuntime(boot),
+    declareBackgroundWork,
     managedRuntimeJsonBody(contextRoute.requestBodyLimitBytes),
     async (req: express.Request, res: express.Response) => {
       if (
@@ -728,12 +813,18 @@ export function registerManagedContextRoutes(
               : await mount.resolve(binding.cwdRelative)) !== undefined,
           admissionOpen,
         );
-      send(
-        res,
-        await (allowMissingInstallDirectory
-          ? executor.serializeContextInstall(install)
-          : install()),
-      );
+      const outcome = await (allowMissingInstallDirectory
+        ? executor.serializeContextInstall(install)
+        : install());
+      if (
+        outcome.status !== 200 ||
+        req.get('X-Qwen-Managed-Worker-Environment') !== '1'
+      ) {
+        send(res, outcome);
+        return;
+      }
+      const workerEnvironment = await observeEnvironment();
+      res.json({ ...outcome.body, workerEnvironment });
     },
     handleManagedRuntimeJsonError,
   );
@@ -874,7 +965,7 @@ export function registerManagedContextRoutes(
   const backgroundSupervisor =
     !foregroundOnly && cgroupRoot
       ? ManagedChildRunSupervisor.create({ cgroupRoot })
-      : undefined;
+      : processGroups;
   const backgroundRegistry = new ManagedBackgroundShellRegistry();
   // One monitor registry shared by executor and maintenance routes: a
   // private second instance could only ever answer unknown.
@@ -889,11 +980,66 @@ export function registerManagedContextRoutes(
       return undefined;
     }
     const binding = installations.installed(sessionId);
-    const directory = binding && (await mount.resolve(binding.cwdRelative));
+    if (!binding) return undefined;
+    const directory = await mount.resolve(binding.cwdRelative);
     if (directory === undefined || !isActive()) {
       return undefined;
     }
-    return { directory, isActive };
+    return { directory, isActive, cwdRelative: binding.cwdRelative };
+  };
+  const containsPath = (directory: string, target: string): boolean => {
+    const relative = path.relative(directory, target);
+    return (
+      relative !== '..' &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative)
+    );
+  };
+  const scanSiblingDirectories = async (
+    sessionId: string,
+    excuseUnlocatable: (root: string) => boolean,
+    onDirectory: (directory: string, root: string) => boolean,
+  ): Promise<'fenced' | 'stopped' | 'done'> => {
+    const root = await mount.rootDirectory();
+    if (root === undefined) return 'fenced';
+    const candidateCwds = new Set<string>();
+    for (const [otherId, binding] of installations.bindings()) {
+      if (otherId === sessionId) continue;
+      if (resident && !activations.isActive(otherId)) continue;
+      if (binding.cwdRelative !== '.') candidateCwds.add(binding.cwdRelative);
+    }
+    const uniqueCwds = [...candidateCwds];
+    const useFastPath =
+      mount.resolve === DEFAULT_MOUNT_RESOLVE &&
+      mount.rootDirectory === DEFAULT_MOUNT_ROOT_DIRECTORY;
+    const concurrency = useFastPath
+      ? FAST_SIBLING_CONCURRENCY
+      : CUSTOM_MOUNT_SIBLING_CONCURRENCY;
+    for (let offset = 0; offset < uniqueCwds.length; offset += concurrency) {
+      const batch = uniqueCwds.slice(offset, offset + concurrency);
+      const directories = await Promise.all(
+        batch.map((cwdRelative) =>
+          useFastPath
+            ? resolveSiblingPathUnderRoot(root, cwdRelative)
+            : siblingDirectory(mount, cwdRelative),
+        ),
+      );
+      for (const directory of directories) {
+        if (directory === undefined) {
+          if (
+            excuseUnlocatable(root) &&
+            (await mount.rootDirectory()) === root
+          ) {
+            continue;
+          }
+          return 'fenced';
+        }
+        if (onDirectory(directory, root)) return 'stopped';
+      }
+    }
+    return useFastPath && (await mount.rootDirectory()) !== root
+      ? 'fenced'
+      : 'done';
   };
   executor = new ManagedToolExecutor(
     async (reference, invocation) => {
@@ -901,7 +1047,7 @@ export function registerManagedContextRoutes(
       if (!resolved) {
         return undefined;
       }
-      const { directory, isActive } = resolved;
+      const { directory, isActive, cwdRelative } = resolved;
       // Built lazily so failed extension admission or read-only asset tools
       // never register an orphaned base sessionProjectDir / sessionModel entry.
       const sessionId = runtimeSessionKey(
@@ -914,6 +1060,18 @@ export function registerManagedContextRoutes(
       if (!cache || !isActive()) {
         return undefined;
       }
+      const revalidate = async () => {
+        if (!isActive()) return false;
+        const binding = installations.installed(reference.sessionId);
+        if (!binding || binding.cwdRelative !== cwdRelative) return false;
+        if (!(await mount.revalidateDirectory(cwdRelative))) return false;
+        const current = installations.installed(reference.sessionId);
+        return (
+          isActive() &&
+          current !== undefined &&
+          current.cwdRelative === cwdRelative
+        );
+      };
       const createBaseToolSet = async (): Promise<ManagedToolSet> => ({
         ...cache.getOrCreate({
           sessionId,
@@ -923,6 +1081,7 @@ export function registerManagedContextRoutes(
           disableShell: shellDisabled,
         }),
         isActive,
+        revalidate,
       });
       let toolSet: ManagedToolSet;
       if (invocation) {
@@ -935,12 +1094,9 @@ export function registerManagedContextRoutes(
           createBaseToolSet,
         );
         if (resident) {
-          const { restrictManagedToolMapToResident } =
+          const { restrictManagedToolSetToResident } =
             await loadManagedToolSetCacheModule();
-          toolSet = {
-            ...toolSet,
-            tools: restrictManagedToolMapToResident(toolSet.tools),
-          };
+          toolSet = restrictManagedToolSetToResident(toolSet);
         }
       } else {
         toolSet = await createBaseToolSet();
@@ -948,6 +1104,7 @@ export function registerManagedContextRoutes(
       return {
         ...toolSet,
         isActive: toolSet.isActive ?? isActive,
+        revalidate: toolSet.revalidate ?? revalidate,
       };
     },
     publisher,
@@ -956,97 +1113,24 @@ export function registerManagedContextRoutes(
     async (sessionId, realPath, ownDirectory) => {
       const targets = typeof realPath === 'string' ? [realPath] : realPath;
       if (targets.length === 0) return false;
-      // A stale binding still owns its missing or symlinked location, but
-      // must not veto targets in unrelated shared directories.
-      const contains = (directory: string, target: string): boolean => {
-        const relative = path.relative(directory, target);
-        return (
-          relative !== '..' &&
-          !relative.startsWith(`..${path.sep}`) &&
-          !path.isAbsolute(relative)
-        );
-      };
-      const root = await mount.rootDirectory();
-      if (root === undefined) return true;
-      const candidateCwds = new Set<string>();
-      for (const [otherId, binding] of installations.bindings()) {
-        if (otherId === sessionId) continue;
-        if (resident && !activations.isActive(otherId)) continue;
-        // Only a binding AT the mount root exempts: the shared Workspace
-        // itself owns nothing. Skipping '.' avoids redundant resolve calls
-        // once the mount root itself has been verified above.
-        if (binding.cwdRelative !== '.') {
-          candidateCwds.add(binding.cwdRelative);
-        }
-      }
-      // A target inside the caller's own directory is the caller's business
-      // only when that directory is private: a Session bound at the mount
-      // root (`'.'`, a Workspace selection without `cwd_relative`) delimits
-      // no private area, so its targets stay subject to sibling ownership.
-      const allOwnEstate =
-        ownDirectory !== root &&
-        targets.every((target) => contains(ownDirectory, target));
-      const claimsAnyTarget = (directory: string): boolean => {
-        if (directory === root) return false;
-        // Ownership runs in both directions. Inside the caller's own estate
-        // only a Session installed strictly below it owns the target: one at
-        // the same directory shares it, and one above it leaves it intact, or
-        // the caller could not read its own files.
-        const strictSubdirOfOwn =
-          directory !== ownDirectory && contains(ownDirectory, directory);
-        for (const target of targets) {
-          if (!contains(directory, target)) continue;
-          const targetOwnEstate =
-            ownDirectory !== root && contains(ownDirectory, target);
-          if (!targetOwnEstate || strictSubdirOfOwn) {
-            return true;
-          }
-        }
-        return false;
-      };
-      const uniqueCwds = [...candidateCwds];
-      // Standard ManagedContextMount shares a single verified root across all
-      // siblings; subclasses (e.g. ManagedCsiMount) and spied mounts keep
-      // per-sibling resolve() so their fencing hooks observe every candidate.
-      const useFastPath =
-        mount.resolve === DEFAULT_MOUNT_RESOLVE &&
-        mount.rootDirectory === DEFAULT_MOUNT_ROOT_DIRECTORY;
-      const concurrency = useFastPath
-        ? FAST_SIBLING_CONCURRENCY
-        : CUSTOM_MOUNT_SIBLING_CONCURRENCY;
-      for (let offset = 0; offset < uniqueCwds.length; offset += concurrency) {
-        const batch = uniqueCwds.slice(offset, offset + concurrency);
-        const directories = await Promise.all(
-          batch.map((cwdRelative) =>
-            useFastPath
-              ? resolveSiblingPathUnderRoot(root, cwdRelative)
-              : siblingDirectory(mount, cwdRelative),
-          ),
-        );
-        for (const directory of directories) {
-          // A binding that cannot be located at all cannot prove the outside
-          // target is shared — and it cannot veto the caller's own estate
-          // either, which is the caller's business by the test above. The
-          // exemption holds only while the root that granted it is still the
-          // live one: a mount that fenced between the read above and this
-          // sibling's resolution made the sibling unlocatable, and excusing it
-          // then would flip the veto from deny to allow.
-          if (directory === undefined) {
-            if (allOwnEstate && (await mount.rootDirectory()) === root) {
-              continue;
-            }
-            return true;
-          }
-          if (claimsAnyTarget(directory)) {
-            return true;
-          }
-        }
-      }
-      // Confirm the mount remained intact across concurrent sibling lookups.
-      if (useFastPath && (await mount.rootDirectory()) !== root) {
-        return true;
-      }
-      return false;
+      const status = await scanSiblingDirectories(
+        sessionId,
+        (root) =>
+          ownDirectory !== root &&
+          targets.every((target) => containsPath(ownDirectory, target)),
+        (directory, root) => {
+          if (directory === root) return false;
+          const strictSubdirOfOwn =
+            directory !== ownDirectory && containsPath(ownDirectory, directory);
+          return targets.some((target) => {
+            if (!containsPath(directory, target)) return false;
+            const targetOwnEstate =
+              ownDirectory !== root && containsPath(ownDirectory, target);
+            return !targetOwnEstate || strictSubdirOfOwn;
+          });
+        },
+      );
+      return status !== 'done';
     },
     backgroundSupervisor,
     backgroundRegistry,
@@ -1055,6 +1139,24 @@ export function registerManagedContextRoutes(
       ledger,
       sshForegroundOnly: shellForegroundOnly,
       directoryForSession: resolveSessionDirectory,
+      siblingSessionDirsFor: async (sessionId, ownDirectory) => {
+        const strictSiblings: string[] = [];
+        const status = await scanSiblingDirectories(
+          sessionId,
+          (root) => ownDirectory !== root,
+          (directory, root) => {
+            if (
+              directory !== root &&
+              directory !== ownDirectory &&
+              containsPath(ownDirectory, directory)
+            ) {
+              strictSiblings.push(directory);
+            }
+            return false;
+          },
+        );
+        return status === 'done' ? strictSiblings : undefined;
+      },
       onClose: () => {
         toolSetCacheClosed = true;
         extensionAssetKeysBySession.clear();
@@ -1146,6 +1248,12 @@ export function registerManagedContextRoutes(
         hooks: eagerHooks,
         executor,
         mount,
+        ...(allowMissingInstallDirectory
+          ? {
+              ensureDirectory: (cwdRelative: string) =>
+                mount.ensureDirectory(cwdRelative),
+            }
+          : {}),
         installations,
         activations,
         requiresActivation,
@@ -1235,6 +1343,43 @@ async function settlePredecessors(
 function runtimeSessionKey(runtimeInstanceId: string, sessionId: string) {
   const digest = createHash('sha256').update(sessionId).digest('hex');
   return `${runtimeInstanceId}.${digest.slice(0, 32)}`;
+}
+
+async function readWorkerEnvironment(
+  executionEnvironment: string,
+  shellMode: 'configured' | 'sh' | 'none',
+): Promise<WorkerEnvironment> {
+  let osVersion: string | undefined;
+  try {
+    const version = `${os.type()} ${os.release()}`;
+    if (/^[A-Za-z_]{1,32} [0-9][A-Za-z0-9._+-]{0,95}$/.test(version))
+      osVersion = version;
+  } catch {
+    // A failed OS lookup must not fail an already recorded installation.
+  }
+  let shell = shellMode === 'sh' ? 'sh' : undefined;
+  if (shellMode === 'configured') {
+    try {
+      const { getShellConfiguration } = await import(
+        '@qwen-code/qwen-code-core/utils/shell-utils.js'
+      );
+      const name = path
+        .basename(getShellConfiguration().executable)
+        .toLowerCase()
+        .replace(/\.exe$/, '');
+      if (['bash', 'sh', 'cmd', 'powershell', 'pwsh'].includes(name))
+        shell = name;
+    } catch {
+      // Shell configuration is optional and loaded lazily by the executor.
+    }
+  }
+  return {
+    platform: process.platform,
+    arch: process.arch,
+    osVersion,
+    shell,
+    executionEnvironment,
+  };
 }
 
 function send<Body>(res: Response, outcome: ManagedContextOutcome<Body>): void {

@@ -126,6 +126,7 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
   function makeLiveSessionInnerConfig(
     recording: ReturnType<typeof makeRecordingService> | null,
   ) {
+    const reg = { abortAll: vi.fn(), settlePendingExits: vi.fn() };
     return {
       getModelProvidersConfig: vi.fn(),
       getProviderProtocolConfig: vi.fn().mockReturnValue({}),
@@ -167,6 +168,7 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
         .mockImplementation(() => recording?.hasWriteOwnership() === true),
       getSessionRuntimeBaseDir: vi.fn().mockReturnValue('/runtime-a'),
       getSessionService: vi.fn(() => new SessionService('/tmp')),
+      getBackgroundShellRegistry: vi.fn(() => reg),
     };
   }
 
@@ -189,6 +191,7 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
     vi.mocked(loadCliConfig).mockResolvedValue(
       innerConfig as unknown as Config,
     );
+    const shells = innerConfig.getBackgroundShellRegistry();
     vi.mocked(Session).mockImplementation(
       () =>
         ({
@@ -217,7 +220,7 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
           replayHistory: vi.fn().mockResolvedValue(undefined),
           installMods: vi.fn(),
           startCronScheduler: vi.fn(),
-          dispose: vi.fn(),
+          dispose: vi.fn(() => shells.abortAll?.('session_dispose')),
           takeQueuedPeerDeliveries: vi.fn().mockReturnValue([]),
         }) as unknown as InstanceType<typeof Session>,
     );
@@ -1457,6 +1460,15 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
       });
       expect(recording.flush).toHaveBeenCalled();
       expect(recording.close).toHaveBeenCalled();
+      const shells = innerConfig.getBackgroundShellRegistry();
+      expect(shells.abortAll).toHaveBeenCalledWith('session_dispose');
+      expect(shells.settlePendingExits).toHaveBeenCalled();
+      expect(
+        shells.settlePendingExits.mock.invocationCallOrder[0],
+      ).toBeLessThan(recording.close.mock.invocationCallOrder[0]);
+      expect(recording.close.mock.invocationCallOrder[0]).toBeLessThan(
+        shells.abortAll.mock.invocationCallOrder[0],
+      );
       await expect(
         agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
           sessionId: liveSessionId,
@@ -1630,6 +1642,35 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
     mockConnectionState.resolve();
     await agentPromise;
   });
+
+  it.each([false, true])(
+    'flushes and closes the recorder (skipTitleReanchor=%s)',
+    async (skipTitleReanchor) => {
+      const recording = makeRecordingService();
+      const { agent, agentPromise } = await bootAgent(
+        makeLiveSessionInnerConfig(recording),
+      );
+      try {
+        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+        await expect(
+          agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
+            sessionId: liveSessionId,
+            requireFlush: true,
+            onlyIfUnheld: true,
+            ...(skipTitleReanchor ? { skipTitleReanchor: true } : {}),
+          }),
+        ).resolves.toEqual({ sessionId: liveSessionId, closed: true });
+        expect(recording.flush).toHaveBeenCalledTimes(2);
+        expect(recording.close).toHaveBeenCalledOnce();
+        expect(recording.finalize).toHaveBeenCalledTimes(
+          skipTitleReanchor ? 0 : 1,
+        );
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
 
   it('passes explicit client close intent through the close gate', async () => {
     const recording = makeRecordingService();

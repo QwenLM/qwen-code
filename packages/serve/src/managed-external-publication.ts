@@ -65,6 +65,7 @@ interface Channel {
   readonly delivered: Record<Stream, number>;
   readonly acknowledged: Record<Stream, number>;
   started?: boolean;
+  prepared?: boolean;
   final?: ToolResultEnvelope;
   finalReceipt?: ManagedSessionDurableRef;
   drained?: boolean;
@@ -104,6 +105,30 @@ function requestDigest(
 /** The publication token rule, shared by the binding and every manifest. */
 const CAPTURE_ID_PATTERN = /^[a-z0-9_-]{1,128}$/;
 
+interface ManagedExternalPublicationTerminals {
+  hasActiveTerminals(): boolean;
+  sealAdmission(): void;
+}
+
+export class ManagedRuntimeBusyError extends Error {
+  readonly code = 'managed_runtime_busy';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'ManagedRuntimeBusyError';
+  }
+}
+
+/** The answer to a proven drain. */
+export interface ManagedExternalDrained {
+  readonly state: 'drained';
+  readonly proof: ManagedSessionDurableRef;
+  readonly receipts: ReadonlyArray<{
+    readonly channelId: string;
+    readonly receipt: ManagedSessionDurableRef | undefined;
+  }>;
+}
+
 /** Foreground captures are local O1a stores; only the authenticated reader is remote. */
 export class ManagedExternalPublication
   implements ManagedShellCapturePublisher
@@ -118,6 +143,7 @@ export class ManagedExternalPublication
   private readonly executions = new Map<string, string>();
   private readonly retired = new Map<string, RetiredChannel>();
   private readonly retirementId = randomUUID();
+  private terminals?: ManagedExternalPublicationTerminals;
   private sealed = false;
   private stopped = false;
   private drainProof?: ManagedSessionDurableRef;
@@ -127,6 +153,11 @@ export class ManagedExternalPublication
   constructor(
     readonly directory: string,
     private readonly boot: ManagedExternalContextBoot,
+    /** A shared worker outlives the drain, and has to remember it. */
+    private readonly journal: {
+      readonly save?: (drained: ManagedExternalDrained) => Promise<void>;
+      drained?: ManagedExternalDrained;
+    } = {},
   ) {
     this.proofResources = LocalManagedSessionResourceStore.create({
       runtimeBaseDir: directory,
@@ -136,6 +167,15 @@ export class ManagedExternalPublication
         sessionId: randomUUID(),
       },
     });
+  }
+
+  attachTerminals(terminals: ManagedExternalPublicationTerminals): void {
+    this.terminals = terminals;
+  }
+
+  /** Whether the drain is proven and saved: nothing of the binding runs. */
+  get isDrained(): boolean {
+    return this.journal.drained !== undefined;
   }
 
   private serialize<T>(action: () => Promise<T>): Promise<T> {
@@ -186,6 +226,20 @@ export class ManagedExternalPublication
       const id = this.executions.get(executionCallId);
       const channel = id && this.channels.get(id);
       if (channel && !channel.final && !channel.started) {
+        await this.retireChannel(id, channel);
+      }
+    });
+  }
+
+  /**
+   * Broker-only cleanup for a channel opened by begin but never handed to the
+   * worker executor. A prepared channel belongs to an in-flight execution.
+   */
+  discardBrokerChannel(executionCallId: string): Promise<void> {
+    return this.serialize(async () => {
+      const id = this.executions.get(executionCallId);
+      const channel = id && this.channels.get(id);
+      if (channel && !channel.prepared && !channel.final && !channel.started) {
         await this.retireChannel(id, channel);
       }
     });
@@ -358,6 +412,7 @@ export class ManagedExternalPublication
     )
       throw new Error(CLOSED);
     this.live(channel);
+    channel.prepared = true;
     return { identity: channel.identity, sink: channel.capture };
   }
 
@@ -575,12 +630,30 @@ export class ManagedExternalPublication
     });
   }
 
-  async stopDrained(executor: ManagedToolExecutor) {
-    this.sealed = true;
-    executor.sealAdmission(this.retirementId);
+  private assertTerminalsIdle(): void {
+    if (this.terminals?.hasActiveTerminals()) {
+      throw new ManagedRuntimeBusyError(
+        'Managed Runtime has active interactive terminals.',
+      );
+    }
+  }
+
+  async stopDrained(executor?: ManagedToolExecutor) {
+    this.assertTerminalsIdle();
     return this.serialize(async () => {
+      if (this.journal.drained) return this.journal.drained;
+      if (!executor) throw new Error(CLOSED);
+      // A terminal can start while this stop waits behind a publication.
+      this.assertTerminalsIdle();
+      this.terminals?.sealAdmission();
+      this.sealed = true;
+      executor.sealAdmission(this.retirementId);
       const pending: string[] = [];
-      for (const [id, channel] of this.channels) {
+      for (const [id, channel] of [...this.channels]) {
+        if (!channel.final && !channel.started && !channel.prepared) {
+          await this.retireChannel(id, channel);
+          continue;
+        }
         if (!channel.drained) this.live(channel);
         if (!channel.final) {
           pending.push(id);
@@ -633,22 +706,27 @@ export class ManagedExternalPublication
             }),
           ),
         );
+        const drained = {
+          state: 'drained' as const,
+          proof: this.drainProof,
+          // Keep history in the proof, not in the 64 KiB Broker response.
+          receipts: residentChannels.map((channel) => ({
+            channelId: channel.id,
+            receipt: channel.final,
+          })),
+        };
+        if (this.journal.save) {
+          await this.journal.save(drained);
+          this.journal.drained = drained;
+        }
+        return drained;
       } catch {
         return { state: 'unknown' as const };
       }
-      return {
-        state: 'drained' as const,
-        proof: this.drainProof,
-        // Keep history in the proof, not in the 64 KiB Broker response.
-        receipts: residentChannels.map((channel) => ({
-          channelId: channel.id,
-          receipt: channel.final,
-        })),
-      };
     });
   }
 
-  register(app: Application, executor: ManagedToolExecutor): void {
+  register(app: Application, executor?: ManagedToolExecutor): void {
     for (const route of EXTERNAL_PUBLICATION_ROUTES) {
       app.post(
         route.path.replace(':', '\\:'),
@@ -758,6 +836,19 @@ export class ManagedExternalPublication
                 stderr: acknowledged['stderr'],
               });
               res.json({ protocolVersion: 2, acknowledged: true });
+            } else if (route.key === 'discard') {
+              const body = publisherFields(req.body, [
+                'protocolVersion',
+                'executionCallId',
+              ]);
+              if (
+                body['protocolVersion'] !== 2 ||
+                typeof body['executionCallId'] !== 'string' ||
+                !body['executionCallId']
+              )
+                throw new Error(CLOSED);
+              await this.discardBrokerChannel(body['executionCallId']);
+              res.json({ protocolVersion: 2, discarded: true });
             } else {
               const body = publisherFields(req.body, [
                 'protocolVersion',
@@ -770,7 +861,14 @@ export class ManagedExternalPublication
                 ...(await this.stopDrained(executor)),
               });
             }
-          } catch {
+          } catch (error) {
+            if (error instanceof ManagedRuntimeBusyError) {
+              res.status(409).json({
+                code: error.code,
+                error: error.message,
+              });
+              return;
+            }
             res.status(409).json({
               code: 'managed_runtime_publication_closed',
               error: CLOSED,

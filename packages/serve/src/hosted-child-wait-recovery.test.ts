@@ -48,11 +48,11 @@ import {
 import { HostedSessionCommandSession } from './hosted-session-command-session.js';
 import { parkNeedsNoRuntimeSettlement } from './hosted-harness-session.js';
 import { HostedChildAgentSession } from './hosted-child-agent-session.js';
+import { HOSTED_AGENT_CALL_NOT_REACHED_TEXT } from './hosted-child-call-answers.js';
 import { HostedTeamSession } from './hosted-team-session.js';
 import { HostedSessionMessageSession } from './hosted-session-message-session.js';
 import { sessionMessageId } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-message-operations.js';
 import {
-  HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
   HostedToolRecoveryRequiredError,
   HostedWorkspaceToolTurn,
 } from './hosted-workspace-tool-turn.js';
@@ -669,7 +669,10 @@ describe('hosted child wait recovery (#13708)', () => {
       // The poll's wait is the behavior this case is named for: the
       // ledger read must fire more than once, never a single read that
       // gives up (R1-36).
-      const ledgerReads = vi.spyOn(HostedChildAgentSession.prototype, 'record');
+      const ledgerReads = vi.spyOn(
+        HostedChildAgentSession.prototype,
+        'acceptedRun',
+      );
       const driving = (async () => {
         await new Promise((resolve) => setTimeout(resolve, 600));
         await settleOrphan(replacement, orphanRunId, 'two late diffs clean');

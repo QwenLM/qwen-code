@@ -742,8 +742,10 @@ class Issue13181QueryBudgetTest {
             assertThat(page).hasSize(size);
             assertThat(page).allSatisfy(row -> assertThat(JSON.valueToTree(row).path("capabilities").path("modelChange").asBoolean()).isTrue());
             // Constant regardless of page size, including the single per-tenant
-            // private-external-workspace exclusion read.
-            assertThat(fixture.ledger.total()).isEqualTo(15);
+            // private-external-workspace exclusion read and per-tenant dynamic
+            // model catalog lookup when model selection is enabled.
+            assertThat(fixture.ledger.total()).isEqualTo(16);
+            assertThat(fixture.ledger.count("from ma_model_catalog")).isEqualTo(1);
             assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
                     .isEqualTo(1);
             assertThat(fixture.ledger.count("select session_id, revision from ma_session_record")).isEqualTo(1);

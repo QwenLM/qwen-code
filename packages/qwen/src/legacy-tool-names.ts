@@ -101,9 +101,8 @@ const LEGACY_TOOL_NAMES: ReadonlyMap<string, string | undefined> = new Map([
   ['LspTool', undefined],
   ['autofix_pr', undefined],
   ['AutofixPr', undefined],
-  ['create_sub_session', undefined],
-  ['CreateSubSession', undefined],
-  ['CreateSubSessionTool', undefined],
+  ['CreateSubSession', 'create_sub_session'],
+  ['CreateSubSessionTool', 'create_sub_session'],
   ['team_create', undefined],
   ['TeamCreate', undefined],
   ['team_delete', undefined],
@@ -170,6 +169,23 @@ const LEGACY_TOOL_NAMES: ReadonlyMap<string, string | undefined> = new Map([
   ['RecallMediaMemory', undefined],
 ]);
 
+/** Settings paths that name tools by rule (`Name` or `Name(specifier)`). */
+export const LEGACY_TOOL_RULE_LISTS = [
+  ['permissions', 'allow'],
+  ['permissions', 'ask'],
+  ['permissions', 'deny'],
+  ['tools', 'core'],
+  ['tools', 'exclude'],
+] as const;
+
+/** Hook events whose matcher is tested against a tool name. */
+export const LEGACY_TOOL_HOOK_EVENTS = [
+  'PreToolUse',
+  'PostToolUse',
+  'PostToolUseFailure',
+  'PermissionRequest',
+] as const;
+
 /** Each 0.28 name with its new name, if any. */
 export const LEGACY_TOOL_ENTRIES: ReadonlyArray<
   readonly [string, string | undefined]
@@ -186,4 +202,220 @@ export function describeLegacyToolName(rule: string): string | undefined {
   return replacement
     ? `\`${name}\` is a 0.28 tool name; use \`${replacement}\` instead.`
     : `\`${name}\` is a 0.28 tool name and is not supported in this version.`;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// The kernel tests a matcher as an unanchored regular expression against tool
+// names, or by exact name when it is not one. A 0.28 name is reported when the
+// matcher matches all of it but not the tool that replaced it, or, for a
+// removed tool, no current tool at all. So `search` (an MCP tool) passes, as it
+// matches only part of `grep_search`, and `^(run_shell_command|Bash)$` passes,
+// as it still fires on Bash.
+function describeLegacyMatcherWithBuiltins(
+  matcher: string,
+  builtinToolNames: readonly string[],
+): string[] {
+  let regex: RegExp;
+  let whole: RegExp;
+  try {
+    regex = new RegExp(matcher);
+    whole = new RegExp(`^(?:${matcher})$`);
+  } catch {
+    const problem = describeLegacyToolName(matcher);
+    return problem ? [problem] : [];
+  }
+  const matchesCurrent = builtinToolNames.some((tool) => regex.test(tool));
+  return LEGACY_TOOL_ENTRIES.filter(
+    ([name, replacement]) =>
+      whole.test(name) &&
+      (replacement ? !regex.test(replacement) : !matchesCurrent),
+  ).map(([name]) => {
+    const problem = describeLegacyToolName(name)!;
+    // `Task`, `Shell` and `Goal` also match current tools, which a new
+    // matcher may mean.
+    const sharing = builtinToolNames.filter((tool) => tool.includes(name));
+    return sharing.length > 0
+      ? `${problem} To match ${sharing.map((tool) => `\`${tool}\``).join(', ')}, name ${sharing.length > 1 ? 'them' : 'it'} instead.`
+      : problem;
+  });
+}
+
+/**
+ * Lists every place in one settings layer that names a 0.28 tool, given the
+ * current builtin tool names (or a strict subset for a core-free superset gate).
+ */
+export function findLegacyToolNamesInSettingsWithBuiltins(
+  settings: unknown,
+  builtinToolNames: readonly string[],
+): string[] {
+  const problems: string[] = [];
+  if (!isPlainRecord(settings)) return problems;
+
+  for (const [section, key] of LEGACY_TOOL_RULE_LISTS) {
+    const parent = settings[section];
+    const rules = isPlainRecord(parent) ? parent[key] : undefined;
+    if (!Array.isArray(rules)) continue;
+    rules.forEach((rule, index) => {
+      if (typeof rule !== 'string') return;
+      const problem = describeLegacyToolName(rule);
+      if (problem) problems.push(`${section}.${key}[${index}]: ${problem}`);
+    });
+  }
+
+  const hooks = settings['hooks'];
+  if (!isPlainRecord(hooks)) return problems;
+  for (const event of LEGACY_TOOL_HOOK_EVENTS) {
+    const entries = hooks[event];
+    if (!Array.isArray(entries)) continue;
+    entries.forEach((entry, index) => {
+      if (!isPlainRecord(entry) || typeof entry['matcher'] !== 'string') return;
+      for (const problem of describeLegacyMatcherWithBuiltins(
+        entry['matcher'],
+        builtinToolNames,
+      )) {
+        problems.push(`hooks.${event}[${index}].matcher: ${problem}`);
+      }
+    });
+  }
+  return problems;
+}
+
+// Mirrors the loader's `FRONTMATTER_REGEX`, which matches raw content: a
+// BOM-prefixed agent never loads, so its tool names are not actionable.
+const FRONTMATTER_PATTERN = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+
+function unquoteYamlScalar(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function splitToolList(raw: string): string[] {
+  const entries: string[] = [];
+  let depth = 0;
+  let current = '';
+  for (const ch of raw) {
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    if (depth === 0 && (ch === ',' || /\s/.test(ch))) {
+      const cleaned = unquoteYamlScalar(current);
+      if (cleaned) entries.push(cleaned);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  const cleaned = unquoteYamlScalar(current);
+  if (cleaned) entries.push(cleaned);
+  return entries;
+}
+
+function extractFrontmatterToolField(
+  frontmatter: string,
+  field: 'tools' | 'disallowedTools',
+): string[] {
+  const lines = frontmatter.split(/\r?\n/);
+  const items: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const match = new RegExp(`^${field}:(.*)$`).exec(lines[i]!);
+    if (!match) continue;
+    const inline = match[1]!.replace(/\s+#.*$/, '').trim();
+    if (inline.startsWith('[')) {
+      // A flow list may span lines; the loader parses it as YAML.
+      let flow = inline;
+      while (!flow.endsWith(']') && i + 1 < lines.length) {
+        i += 1;
+        flow += ` ${lines[i]!.replace(/\s+#.*$/, '').trim()}`;
+      }
+      if (flow.endsWith(']')) {
+        items.push(...splitToolList(flow.slice(1, -1)));
+      }
+      continue;
+    }
+    if (inline.length > 0) {
+      items.push(...splitToolList(inline));
+      continue;
+    }
+    for (let j = i + 1; j < lines.length; j++) {
+      const itemMatch = /^\s+-\s+(.+)$/.exec(lines[j]!);
+      if (itemMatch) {
+        const cleaned = unquoteYamlScalar(
+          itemMatch[1]!.replace(/\s+#.*$/, '').trim(),
+        );
+        if (cleaned) items.push(cleaned);
+        i = j;
+      } else if (lines[j]!.trim() === '' || /^\s+#/.test(lines[j]!)) {
+        i = j;
+      } else {
+        break;
+      }
+    }
+  }
+  return items;
+}
+
+/**
+ * Lists every 0.28 tool name declared in an agent Markdown file's frontmatter
+ * (`tools` or `disallowedTools`).
+ */
+export function findLegacyToolNamesInAgentMarkdown(markdown: string): string[] {
+  const match = FRONTMATTER_PATTERN.exec(markdown);
+  if (!match) return [];
+  const frontmatter = match[1]!;
+  const problems: string[] = [];
+  for (const field of ['tools', 'disallowedTools'] as const) {
+    for (const tool of extractFrontmatterToolField(frontmatter, field)) {
+      const problem = describeLegacyToolName(tool);
+      if (problem) problems.push(`${field}: ${problem}`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * Lists non-fatal migration notices for bare `Edit` or `Read` entries in
+ * `permissions.deny`. In 1.x these match only the named tool instead of the
+ * broader 0.x category (#18442).
+ */
+export function findBareNarrowedDenyRules(settings: unknown): string[] {
+  if (!isPlainRecord(settings)) return [];
+  const permissions = settings['permissions'];
+  if (!isPlainRecord(permissions) || !Array.isArray(permissions['deny'])) {
+    return [];
+  }
+  const deniedRules = new Set(
+    permissions['deny']
+      .filter((entry): entry is string => typeof entry === 'string')
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0),
+  );
+
+  const notices: string[] = [];
+  if (
+    deniedRules.has('Edit') &&
+    !deniedRules.has('Write') &&
+    !deniedRules.has('NotebookEdit')
+  ) {
+    notices.push(
+      'permissions.deny contains bare `Edit`, which in 1.x no longer covers `Write` or `NotebookEdit` (#18442); add them explicitly if you intend to block all file edits.',
+    );
+  }
+  if (
+    deniedRules.has('Read') &&
+    !deniedRules.has('Grep') &&
+    !deniedRules.has('Glob')
+  ) {
+    notices.push(
+      'permissions.deny contains bare `Read`, which in 1.x no longer covers `Grep` or `Glob` (#18442); add them explicitly if you intend to block all file reads.',
+    );
+  }
+  return notices;
 }

@@ -5,7 +5,8 @@
  */
 
 import path from 'node:path';
-import { deriveConfig, type Config } from '../config/config.js';
+import { deriveConfig } from '../config/config-derive.js';
+import type { Config } from '../config/config.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { stripAnsiAndControl } from '../utils/textUtils.js';
@@ -146,6 +147,7 @@ async function buildCleanMemorySystemPrompt(
       /* userSection */ undefined,
       /* teamSection */ undefined,
       {
+        explicitRemember: true,
         keywordVocabularySnapshot: renderWriterKeywordVocabularySnapshot(
           // The vocabulary is advisory prompt context: an unreadable user
           // root must not fail the run, but the failure is logged so a
@@ -200,6 +202,7 @@ async function buildCleanMemorySystemPrompt(
     userMemory,
     /* teamSection */ undefined,
     {
+      explicitRemember: true,
       projectContextWindowSize: contextWindowSize,
       keywordVocabularySnapshot: renderWriterKeywordVocabularySnapshot(
         [...userDocs, ...projectDocs],

@@ -69,6 +69,8 @@ Workspace OPERATOR 授权仍为必要条件。Runtime 执行还需选择平台�
 不再返回 `session_config_recovery_required`；准入阶段不做等待。
 第二个 Turn、`recovery_required`、恢复之前内容、后续重新配置，以及与 receipt 不一致的命令仍被拒绝。
 安装未落定时，Turn 不能被标记为已提交给 Harness，因此激活期间丢失 owner 后，原操作仍可对账。
+在可能提交前就已取消或失败的 Turn（例如没有 Harness 及时认领该 Session）不影响 bootstrap：
+为下一个 Turn 提供服务的 Harness 仍会安装初始选择。
 Session 从未绑定 Harness 且另一副本仍在打开它时，派发会用几秒钟轮询等待该次打开，
 期间响应取消和租约丢失，之后才消耗普通重试次数。
 

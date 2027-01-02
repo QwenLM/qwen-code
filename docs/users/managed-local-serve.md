@@ -2,6 +2,8 @@
 
 [English](managed-local-serve.md) | [简体中文](managed-local-serve.zh-CN.md)
 
+For encrypted snapshots and disaster recovery, see [Offline Managed H2](./backup-recovery.md#offline-managed-h2).
+
 Managed local uses a persistent embedded H2 database by default, and also supports
 connecting to an existing local or remote MySQL 8+ database when configured
 explicitly. With local Java 21 installed,
@@ -29,11 +31,13 @@ qwen serve --managed --open
 ```
 
 Before creating application data or starting services, Qwen checks Java 21 and
-downloads `qwen-managed-agent-server-<cli-version>.jar` plus its checksum from
-the official Aliyun OSS release mirror, with the same GitHub Release as fallback.
-It verifies the checksum and installs a complete runtime atomically under
-`<Qwen home>/managed-runtime/<cli-version>/<platform>-<arch>/`. Later launches
-reuse that cache without networking. Ordinary Qwen commands do not download it.
+downloads `qwen-managed-agent-server-<runtime-version>.jar` plus its checksum
+from the official Aliyun OSS release mirror, with the same GitHub Release as
+fallback. It verifies the checksum and installs a complete runtime atomically
+under `<Qwen home>/managed-runtime/<runtime-version>/<platform>-<arch>/`; the
+runtime version comes from the release-pinned manifest (it defaults to the CLI
+version and can be reused across CLI releases). Later launches reuse that cache
+without networking. Ordinary Qwen commands do not download it.
 Only the service JAR is downloaded; Qwen does not install Java or run Maven.
 If the matching release is unavailable or a download fails, no application data
 or service children are created. Retry later or preinstall a matching runtime.
@@ -50,8 +54,9 @@ qwen serve --managed --open
 ```
 
 The archive installs under
-`<Qwen home>/managed-runtime/<cli-version>/<platform>-<arch>/`. Qwen discovers
-the directory for its exact version and platform automatically. The runtime
+`<Qwen home>/managed-runtime/<runtime-version>/<platform>-<arch>/`. Qwen
+discovers the directory for its pinned runtime version and platform
+automatically. The runtime
 does not include another Node, CLI, Harness, worker or WebShell installation.
 
 For a smaller offline payload, choose `qwen-code-managed-runtime-lite-<platform>-<arch>.tar.gz`
@@ -163,6 +168,9 @@ both tracks side by side, pass `--managed-only` together with `--managed`:
 qwen serve --managed --managed-only --open
 ```
 
+- **Path selection**: `--workspace` rejects leading or trailing whitespace and paths where collapsing `..` across a symlink would select a different directory. Spaces inside a quoted path such as `--workspace "/projects/my repo"` are fine.
+- **In-place updates**: Before stopping the running service, the launcher rechecks all explicit directories. If a directory has moved, restore it and retry the update or start manually with the new path.
+- **Reuse**: Repeating the same canonical path with `--workspace` reuses its CLI registration in the same local catalog. An independently created Web Shell workspace can have its own ID for the same directory.
 - **When to use it**: Recommended when you want a single-track Managed-only
   WebShell with lower memory footprint, no legacy `WorkspaceRegistry`, no legacy
   ACP bridge, and no `~/.qwen/projects` JSONL scanning.
@@ -177,19 +185,20 @@ qwen serve --managed --managed-only --open
   - Keeps `qwen daemon` discovery and health/status probe compatibility
     (`/health`, `/daemon/status`, and `managedLocal.managedOnly: true` in the
     discovery record).
-- **Supported flags**: `--managed`, `--managed-only`, `--managed-data-dir`,
+- **Existing projects**: `qwen serve --managed --managed-only --workspace /repo/a --workspace /repo/b` registers or reuses each existing absolute directory alongside the default Workspace. Repeating a path is safe. Do not nest directories or specify a symlink. Admission failure stops startup; earlier registrations may persist. Omitting `--workspace` does not import the launch directory. No session history is migrated. Channels without `cwd` still use the default Workspace. For background use, run `qwen daemon start --managed --managed-only --workspace /repo/a --workspace /repo/b`. The daemon keeps the caller's working directory. `qwen daemon restart` replays only recorded explicit directories, never the internal storage root from older records. If the final preflight finds a missing or redirected path, the running daemon stays up. Keep directories unchanged until restart finishes; preflight does not lock them.
+- **Supported flags**: `--managed`, `--managed-only`, `--workspace`, `--managed-data-dir`,
   `--managed-approval-mode`, `--managed-db-url`, `--managed-db-username`,
   `--managed-db-password`, `--managed-db-password-file`, `--channel`, `--port`,
   `--hostname`, `--tls-cert`, `--tls-key`,
   `--allow-origin`, `--token`, `--require-auth`, `--web`, `--open`,
   `--no-open`, `--open-with-auth`, `--no-open-with-auth`, `--token-qr`, and
   `--no-token-qr`. Passing `--managed-only` without `--managed` fails
-  immediately, and legacy Local Daemon flags (`--workspace`,
-  `--conversations-dir`, `--openai-logging-dir`, `--max-sessions`,
+  immediately, and legacy Local Daemon flags (`--conversations-dir`,
+  `--openai-logging-dir`, `--max-sessions`,
   `--event-ring-*`, `--memory-budget-mb`, `--rate-limit*`, etc.) are rejected
   fail-closed because no legacy Local Daemon is started.
 
-This one command starts both the ordinary daemon and Managed Agent. The same
+In contrast, `qwen serve --managed` starts both the ordinary daemon and Managed Agent. The same
 WebShell lists ordinary and Managed workspaces and sessions together under Workspaces, with a Managed label on Managed workspaces and no execution-mode tabs. New session follows the selected workspace or conversation. Local sessions use
 the configured `--workspace` directories (or launch directory when omitted), while Managed sessions use their
 application-created Workspaces or explicitly imported local projects. Both use
@@ -236,6 +245,34 @@ After a restart, continuing an existing Session may wait for its previous SQL
 writer lease to expire (60 seconds by default). Keep the original data directory
 and retry after that interval; restarting processes does not clear ownership.
 
+### Cross-Workspace delegation (off by default)
+
+Before enabling delegation, open a Session in the default Workspace and in each imported Workspace. Check that each runs in the intended project directory and can read a known file from that project. If an imported Workspace uses the default root instead, keep delegation off. Every server and Hosted Harness must support `cross-workspace-delegation/1`.
+
+Ordinary Sessions alone do not verify delegated creation. Before rollout, test the server in isolation: delegate to an imported Workspace and confirm that a **new** target Session starts in the selected project, not its parent. Replay and follow-ups preserve the existing directory.
+
+For `qwen serve --managed`, the launcher ignores the standalone server setting `QWEN_MANAGED_AGENT_CROSS_WORKSPACE_DELEGATION_ENABLED`. Set the managed-local variable in the launch shell. Values from `.env` and `settings.env` are ignored.
+
+```sh
+QWEN_MANAGED_LOCAL_CROSS_WORKSPACE_DELEGATION_ENABLED=true qwen serve --managed --managed-only
+```
+
+The same prefix works with `qwen serve --managed`, `qwen daemon start --managed` and `qwen daemon restart --port <port>`. Only the exact value `true` in the launch environment enables it. To turn it off, restart with `false` or unset the variable. Work that already has a target Turn can finish. The server refuses new delegations and follow-ups, including retries still waiting for a target Turn.
+
+An eligible public Shell root Session in a LOCAL Workspace can use `create_sub_session` with a different `workspace` ID and `prompt`; add `sessionId` to send a new turn to an existing Session. An EXTERNAL foreground Shell cannot initiate it. Access and approval checks still apply. Everyone who can read the source Session can read the result.
+
+### Delegate to a new worktree in the same LOCAL Workspace
+
+This is off by default. With a matching server and Hosted Harness supporting `same-workspace-worktree-delegation/1`, opt in from the operator's shell:
+
+```sh
+QWEN_MANAGED_LOCAL_SAME_WORKSPACE_WORKTREE_DELEGATION_ENABLED=true qwen serve --managed --managed-only
+```
+
+The same prefix works for `qwen serve --managed`, `qwen daemon start --managed` and `qwen daemon restart --port <port>`. Only exact `true` counts; workspace settings, `.env` and `settings.env` cannot opt in. Unset it before restarting to disable it. In-place updates and rollbacks keep the original decision. This does not change cross-Workspace delegation, external Shell or terminal access.
+
+Use an eligible public Shell root Session in a registered LOCAL Workspace on a non-Windows host. The Git repository must be below the storage root, not the root itself. Call `create_sub_session` with `{"isolation":"worktree","prompt":"Run the tests"}`. It returns without waiting and starts from committed HEAD, not uncommitted edits. Existing private checkouts, recursive delegation, continuation, stacking and shared-directory fallback are not supported.
+
 ### Updating from Web Shell
 
 Both dual-track (`qwen serve --managed`) and pure (`qwen serve --managed --managed-only`)
@@ -250,16 +287,18 @@ and standard standalone CLI installations:
   sidecar, and MySQL credentials while stripping one-shot flags such as
   `--open` and `--reset-local-storage`).
 - When the new version starts, it resolves/downloads the matching server JAR via
-  `managed-runtime-manifest.json` (falling back to a compatible cached runtime
-  if unpublished or offline), takes a pre-upgrade H2 snapshot, and runs Flyway
-  migrations before Web Shell reloads automatically.
-- Colocated complete bundles (`qwen-code-managed-local-<target>.tar.gz`, native
-  macOS/Linux, with a bundled JRE in `managed-runtime/`), explicit
-  `QWEN_MANAGED_LOCAL_RUNTIME_DIR` overrides, and installed runtimes that rely
-  on a bundled JRE still report update availability in Web Shell, but show
-  manual instructions instead of overwriting the installation automatically
-  (install Java 21 or preinstall the matching runtime before updating so the
-  service does not fail to start without a system Java 21).
+  `managed-runtime-manifest.json`; builds without a pinned server checksum can
+  fall back to a compatible cached runtime if unpublished or offline (this still
+  requires local Java 21), while
+  pinned releases fail closed. It then takes a pre-upgrade H2 snapshot and runs
+  Flyway migrations before Web Shell reloads automatically.
+- Supported Managed bundles and installations with bundled Java can prepare
+  updates without system Java. If no complete archive is listed, Qwen copies
+  the current Java 21 runtime and verifies the matching server JAR before activation.
+- With an eligible `QWEN_MANAGED_LOCAL_RUNTIME_DIR`, confirm adoption in the
+  update menu to use a versioned Qwen cache for this path. The original directory
+  is not overwritten. Confirm restart separately. Fixed launchers and unsupported
+  paths still require manual updates.
 - External `--managed-web-config` gateways never expose local self-update
   endpoints or controls.
 
@@ -369,7 +408,7 @@ through the existing idempotent Workspace API. To use an existing local project,
 open **Workspace → Choose existing directory**, browse or enter its absolute
 path, then add the folder. The service grants OWNER access and keeps existing files in place. New tasks start in the selected project. New imports are shared external directories: independent local installations can import the same project without transferring its parent or replacing an existing global storage marker. The parent remains the shared navigation and worktree-layout boundary within each installation. You can also create an empty Workspace.
 
-The launch directory (or any `--workspace` directories passed on the command
+In dual-track mode, the launch directory (or any `--workspace` directories passed on the command
 line) remains available to Local sessions only and is not imported into Managed
 storage automatically unless `--channel` binds a channel to that directory;
 otherwise select local projects for Managed explicitly in the UI.
@@ -541,8 +580,8 @@ npm run package:standalone -- \
 Use the complete extracted runtime home containing `bin/java`, `lib/modules`,
 `release`, and `legal/`. A macOS JRE may place this under `Contents/Home`.
 The builder checks Java major version, OS and architecture, includes its
-licenses, and records the server SHA-256 and matching CLI version in
-the payload manifest. The complete standalone uses `lib/managed-runtime/` and
+licenses, and records the server SHA-256, CLI version, and pinned runtime
+version in the payload manifest. The complete standalone uses `lib/managed-runtime/` and
 emits `SHA256SUMS`. Verify publisher checksums of runtime inputs before building.
 Windows and Bun managed execution is refused; the launcher requires Node 22+.
 
@@ -553,10 +592,12 @@ CLI directly at a directory containing `manifest.json` and `server.jar`
 It takes precedence over the colocated payload and versioned Qwen-home install.
 An existing colocated payload takes precedence over the Qwen-home install.
 A selected invalid or incomplete payload is never replaced by a different one.
-A missing explicitly selected payload, wrong CLI version, target,
-Java major version or server checksum fails before children start. Only a missing
-default cache triggers JAR installation; existing damaged payloads are not replaced.
-Maven is never run during application startup.
+A missing explicitly selected payload, mismatched runtime target version or
+platform, wrong Java major version, or server checksum mismatch fails before
+children start, except that an explicitly adopted path can cold-start from its
+bound versioned cache even when the original operator directory is unavailable.
+Only a missing default cache triggers JAR installation; existing damaged
+payloads are not replaced. Maven is never run during application startup.
 
 ## Publish the first-use JAR
 
@@ -587,9 +628,10 @@ does not gate runtime delivery.
 
 The CLI downloads from OSS/GitHub, not Maven Central. It does not resolve the
 SDK as a separate user dependency: the executable server JAR includes its Java
-dependencies. Runtime assets must exist for the exact CLI release before the
-first-use download succeeds. This PR's local validation does not publish those
-assets or bypass the production release environment.
+dependencies. Runtime assets must exist for the release-pinned runtime version
+before the first-use download succeeds; later CLI releases can reuse that
+version and its published assets. This PR's local validation does not publish
+those assets or bypass the production release environment.
 
 See the bilingual [design](../design/2026-10-20-managed-local-serve.md), the
 [pure Managed local mode design](../design/2026-12-18-managed-local-managed-only.md),

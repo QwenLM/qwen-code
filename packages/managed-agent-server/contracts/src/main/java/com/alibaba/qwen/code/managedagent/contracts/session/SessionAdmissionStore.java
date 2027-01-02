@@ -8,12 +8,15 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.CommandRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationCommand;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Session, Turn and command admission: creation, idempotent replay,
@@ -63,6 +66,25 @@ public interface SessionAdmissionStore {
         }
         return insertSessionCommand(tenantId, actorId, operation, idempotencyKey,
                 requestDigest, agentId, requestedRevision, title, input, payloadDigest, modelConfig);
+    }
+
+    public default Admission insertSessionCommand(String tenantId, String actorId,
+            String operation, String idempotencyKey, String requestDigest,
+            String agentId, String requestedRevision, String title,
+            List<Map<String, Object>> input, String payloadDigest,
+            SessionModelConfig modelConfig, String memoryStoreId,
+            boolean askUserQuestionEnabled, String hostInstructions, List<String> disabledSkills) {
+        if (!askUserQuestionEnabled) {
+            throw new UnsupportedOperationException("Per-Session ask_user_question control is unavailable");
+        }
+        if (hostInstructions != null) {
+            throw new UnsupportedOperationException("Host instructions are unavailable");
+        }
+        if (disabledSkills != null) {
+            throw new UnsupportedOperationException("Disabling Skills is unavailable");
+        }
+        return insertSessionCommand(tenantId, actorId, operation, idempotencyKey,
+                requestDigest, agentId, requestedRevision, title, input, payloadDigest, modelConfig, memoryStoreId);
     }
 
     /**
@@ -150,6 +172,12 @@ public interface SessionAdmissionStore {
         throw new UnsupportedOperationException("Workspace session creation is unavailable");
     }
 
+    public default List<DelegationOrigin.LocalReceipt> resolveLocalDeliveries(String tenantId,
+            String parentSessionId, String workspaceId, List<String> referencedSessionIds,
+            ChildResultRelayStore records) {
+        throw new UnsupportedOperationException("Local delivery lookup is unavailable");
+    }
+
     public Optional<Admission> findWorkspaceCreateReplay(String tenantId,
             String actorId, String idempotencyKey, String requestDigest);
 
@@ -177,6 +205,18 @@ public interface SessionAdmissionStore {
             String actorId) {
         return insertTurnCommand(tenantId, operation, idempotencyKey,
                 requestDigest, sessionId, input, payloadDigest);
+    }
+
+    /** Run the admission callback after taking the tenant throttle lock, before locking any Session. */
+    public default Admission insertTurnCommand(String tenantId, String operation,
+            String idempotencyKey, String requestDigest, String sessionId,
+            List<Map<String, Object>> input, String payloadDigest,
+            String actorId, TurnOverrides overrides, Function<Supplier<Admission>, Admission> admit) {
+        if (!TurnOverrides.NONE.equals(overrides)) {
+            throw new UnsupportedOperationException("Turn overrides are unavailable");
+        }
+        return admit.apply(() -> insertTurnCommand(tenantId, operation, idempotencyKey,
+                requestDigest, sessionId, input, payloadDigest, actorId));
     }
 
     public Admission insertCancelCommand(String tenantId, String operation,

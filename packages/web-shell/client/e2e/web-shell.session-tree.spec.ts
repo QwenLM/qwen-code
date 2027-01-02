@@ -36,7 +36,7 @@ async function maybeShot(
   await page.screenshot({ path: join(SHOT_DIR, filename) });
 }
 
-test('renders collapsed child status badge, unclipped 5th-root expansion, indented children, and parent header breadcrumb', async ({
+test('renders collapsed child status, aligned branches, 5th-root expansion and the parent breadcrumb', async ({
   page,
 }, testInfo) => {
   const sessions: DaemonSessionSummary[] = [
@@ -98,7 +98,10 @@ test('renders collapsed child status badge, unclipped 5th-root expansion, indent
   await page.goto('/?language=en-US&instanceId=host&instanceType=dsw');
 
   const row = (name: string) =>
-    page.locator('[class*="sessionRow"]').filter({ hasText: name }).first();
+    page
+      .locator('[data-sidebar-workspace] [class*="sessionRow"]')
+      .filter({ hasText: name })
+      .first();
 
   await expect(row('Release Coordination')).toBeVisible();
   await expect(row('Fifth Root Parent')).toBeVisible();
@@ -107,16 +110,18 @@ test('renders collapsed child status badge, unclipped 5th-root expansion, indent
   const firstBadge = row('Release Coordination').locator(
     '[data-web-shell-session-tree-count]',
   );
-  await expect(firstBadge).toHaveText('1/2');
+  await expect(firstBadge).toHaveText('1·2');
+  await expect(firstBadge).toHaveAccessibleName(
+    '2 sub-sessions · Waiting for approval: 1',
+  );
   await expect(firstBadge).toHaveAttribute('data-child-status', 'approval');
   await expect(page.locator('[data-activity-attention]')).toBeVisible();
 
   await maybeShot(page, 'desktop-collapsed.png');
 
   // Expand the 1st and 5th roots: 5th root children must not be clipped by preview limit 5.
-  await row('Release Coordination')
-    .locator('[class*="sessionTreeToggle"]')
-    .click();
+  const chevron = firstBadge.locator('[class*="sessionTreeChevron"]');
+  await chevron.click();
   await expect(row('Approval Sub-task')).toBeVisible();
   await expect(row('Background Audit')).toBeVisible();
   await expect(firstBadge).not.toHaveAttribute('data-child-status');
@@ -136,9 +141,7 @@ test('renders collapsed child status badge, unclipped 5th-root expansion, indent
       .filter({ hasText: 'Show 1 more' }),
   ).toBeVisible();
 
-  // Top-level session titles (both parent and ordinary) must align with the
-  // workspace folder name's leading text edge (30px axis), while children
-  // visibly indent further than their parent.
+  // The gutter carries the tree without pushing child titles inward.
   const workspaceNameBox = await page
     .locator('[class*="headerContent"] [class*="name"]')
     .filter({ hasText: 'qwen-session-tree-e2e' })
@@ -163,10 +166,21 @@ test('renders collapsed child status badge, unclipped 5th-root expansion, indent
   expect(Math.abs(parentTitleBox!.x - plainTitleBox!.x)).toBeLessThanOrEqual(
     0.5,
   );
-  expect(childTitleBox!.x - parentTitleBox!.x).toBeGreaterThanOrEqual(12);
+  expect(Math.abs(childTitleBox!.x - parentTitleBox!.x)).toBeLessThanOrEqual(
+    0.5,
+  );
+  const arrow = await chevron.boundingBox();
+  expect(arrow!.x + arrow!.width).toBeLessThanOrEqual(parentTitleBox!.x);
+  const status = await row('Approval Sub-task')
+    .locator('[class*="sessionStatusSlot"]')
+    .boundingBox();
+  expect(status!.x).toBeGreaterThanOrEqual(
+    childTitleBox!.x + childTitleBox!.width,
+  );
+  await expect(row('Background Audit')).toHaveCSS('height', '32px');
 
-  // Desktop hover stability: hovering a parent row must not slide the inline
-  // toggle pill out from under the pointer, and its More button must align with
+  // Desktop hover stability: hovering a parent row must not slide the
+  // count out from under the pointer, and its More button must align with
   // an ordinary row's More button.
   const toggleBeforeHover = await row('Release Coordination')
     .locator('[class*="sessionTreeToggle"]')
@@ -201,24 +215,26 @@ test('renders collapsed child status badge, unclipped 5th-root expansion, indent
   await expect(breadcrumb).toBeVisible();
   await expect(breadcrumb).toContainText('Release Coordination');
 
-  // Selected child row must preserve the 2px ::before active marker AND the 1px ::after guide rail.
-  const selectedChildPseudos = await row('Approval Sub-task').evaluate((el) => {
-    const before = getComputedStyle(el, '::before');
-    const after = getComputedStyle(el, '::after');
-    return {
-      beforeWidth: before.width,
-      beforeHeight: before.height,
-      beforeLeft: before.left,
-      afterWidth: after.width,
-      afterLeft: after.left,
-      afterContent: after.content,
-    };
-  });
-  expect(selectedChildPseudos.beforeWidth).toBe('2px');
-  expect(selectedChildPseudos.beforeHeight).toBe('14px');
-  expect(selectedChildPseudos.beforeLeft).toBe('3px');
-  expect(selectedChildPseudos.afterWidth).toBe('1px');
-  expect(selectedChildPseudos.afterContent).not.toBe('none');
+  // The selected background starts after the curve. The last branch ends
+  // where its curve starts, without a vertical tail below the final child.
+  const branch = (name: string) =>
+    row(name).evaluate((el) => {
+      const curve = getComputedStyle(el, '::before');
+      const rail = getComputedStyle(el, '::after');
+      return {
+        curveEnd: parseFloat(curve.left) + parseFloat(curve.width),
+        radius: curve.borderBottomLeftRadius,
+        railEnd: parseFloat(rail.top) + parseFloat(rail.height),
+        curveTop: parseFloat(curve.top),
+        height: el.clientHeight,
+      };
+    });
+  const selected = await branch('Approval Sub-task');
+  expect(selected.curveEnd).toBeLessThanOrEqual(0);
+  expect(selected.radius).toBe('6px');
+  expect(selected.railEnd).toBe(selected.height);
+  const last = await branch('Background Audit');
+  expect(last.railEnd).toBe(last.curveTop);
 
   await maybeShot(page, 'desktop-child-header.png');
 
@@ -240,7 +256,7 @@ for (const touch of [false, true]) {
       isMobile: touch,
     });
 
-    test('keyboard collapse keeps the focused preview below the sticky workspace header', async ({
+    test('aligns child previews and keeps keyboard focus below the sticky workspace header @smoke', async ({
       page,
     }, testInfo) => {
       const family = (id: string, count: number, updatedAt: string) => [
@@ -276,6 +292,27 @@ for (const touch of [false, true]) {
       // Leave enough rows below the first family to keep the header pinned.
       const badges = page.locator('[data-web-shell-session-tree-count]');
       const preview = page.locator('[data-web-shell-child-preview]').first();
+      const label = touch ? 'Show 51 more' : 'Show 49 more';
+      const expectAligned = async (expectedLabel: string) => {
+        await expect(preview).toHaveText(expectedLabel);
+        const offset = await preview.evaluate((button) => {
+          const title = button.previousElementSibling!.querySelector(
+            '[data-web-shell-session-title]',
+          )!;
+          const text = document.createRange();
+          text.selectNodeContents(button);
+          return (
+            text.getBoundingClientRect().left -
+            title.getBoundingClientRect().left
+          );
+        });
+        expect(Math.abs(offset)).toBeLessThan(1);
+      };
+      const expandAndCheckAlignment = async () => {
+        await expectAligned(label);
+        await preview.press('Enter');
+        await expectAligned('Collapse');
+      };
       await badges.nth(1).click();
       await preview.click();
       await expect(preview).toHaveText('Collapse');
@@ -284,11 +321,7 @@ for (const touch of [false, true]) {
         .evaluate((el) => el.scrollIntoView({ block: 'center' }));
       await badges.first().click();
 
-      const label = touch ? 'Show 51 more' : 'Show 49 more';
-      await expect(preview).toHaveText(label);
-      await preview.focus();
-      await page.keyboard.press('Enter');
-      await expect(preview).toHaveText('Collapse');
+      await expandAndCheckAlignment();
       await expect(preview).toBeInViewport();
       await page.keyboard.press('Space');
       await expect(preview).toHaveText(label);
@@ -309,6 +342,24 @@ for (const touch of [false, true]) {
           );
         }),
       ).toBe(true);
+
+      if (touch) {
+        await page.setViewportSize({ width: 320, height: 844 });
+        await expect(
+          page.locator('aside[aria-label="Workspace sidebar"]'),
+        ).toHaveAttribute('data-narrow', '');
+        await expandAndCheckAlignment();
+        await preview.press('Space');
+        await expect(preview).toHaveText(label);
+      }
+
+      const select = page.getByRole('button', {
+        name: 'Select sessions',
+        exact: true,
+      });
+      await select.click();
+      await expect(select).toHaveAttribute('aria-pressed', 'true');
+      await expandAndCheckAlignment();
     });
   });
 }

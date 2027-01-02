@@ -148,17 +148,31 @@ async function check(
   }
 }
 
+export function localCodex(cwd: string, env: NodeJS.ProcessEnv) {
+  const executable = findCodexExecutable(env, cwd);
+  if (!executable) return undefined;
+  return { executable, env: scrubAgentEnv(sanitizeChildEnv(env)) };
+}
+
+export function probeLocalCodex(
+  cwd: string,
+  program: NonNullable<ReturnType<typeof localCodex>>,
+) {
+  return probeExecutable('codex', () =>
+    check(program.executable, ['--version'], { cwd, env: program.env }),
+  );
+}
+
 export async function diagnoseCodex(
   cwd: string,
   env: NodeJS.ProcessEnv,
   active: () => boolean,
 ) {
-  const executable = findCodexExecutable(env, cwd);
-  if (!executable) return { status: 'missing' };
-  const options = { cwd, env: scrubAgentEnv(sanitizeChildEnv(env)) };
-  const probe = await probeExecutable('codex', () =>
-    check(executable, ['--version'], options),
-  );
+  const program = localCodex(cwd, env);
+  if (!program) return { status: 'missing' };
+  const { executable } = program;
+  const options = { cwd, env: program.env };
+  const probe = await probeLocalCodex(cwd, program);
   const numbers = parseSemver(probe.version ?? '');
   const version = numbers?.every(Number.isSafeInteger)
     ? numbers.join('.')

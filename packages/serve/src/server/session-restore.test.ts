@@ -624,6 +624,16 @@ describe('restoreSessionCore', () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves deferred recovered shell reports unacked in restoreSessionCore', async () => {
+    const ackRecoveredShells = vi.fn(async () => {});
+    const bridge = fakeBridge({ ackRecoveredShells });
+    const { options } = coreOptions(fakeRuntime(bridge));
+    await expect(restoreSessionCore(options)).resolves.toMatchObject({
+      kind: 'restored',
+    });
+    expect(ackRecoveredShells).not.toHaveBeenCalled();
+  });
+
   it('binds daemon app locals and runtime in createSubSessionWorktreeRestorerFactory', async () => {
     const bridge = fakeBridge({
       fireDeferredRestoreAskUserQuestionPrompt: vi.fn(() => false),

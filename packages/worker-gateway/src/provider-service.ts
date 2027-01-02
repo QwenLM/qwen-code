@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { newHandleId, sha256Hex } from './crypto-utils.js';
+import { computePhysicalKey, newHandleId, sha256Hex } from './crypto-utils.js';
 import { GatewayError, isGatewayError } from './errors.js';
 import {
   clampWorkerErrorStatus,
@@ -13,10 +13,15 @@ import {
 } from './http-utils.js';
 import { translateBootForWorker } from './path-mapping.js';
 import type { RelayCoordinator } from './relay-coordinator.js';
+import { FILES_DIGEST } from './drain-receipt.js';
 import type { GatewayStore } from './store.js';
 import type { WorkerStreamRegistry } from './stream-registry.js';
 import type { PersonalWorkspaceRecord, RuntimeLeaseRecord } from './types.js';
 import type { WorkerService } from './worker-service.js';
+
+const EXTERNAL_SHELL_CAPABILITY_DIGEST = `sha256:${sha256Hex(
+  'managed-workspace-execution/1;external-shell/1',
+)}`;
 
 export type ProviderRuntimeState = 'RUNNING' | 'STARTING' | 'GONE' | 'UNKNOWN';
 export type StorageContinuity = 'confirms' | 'denies' | 'unknown';
@@ -47,6 +52,66 @@ export interface ProviderServiceOptions {
 }
 
 const DEFAULT_CONTROL_TIMEOUT_MS = 30_000;
+const WORKSPACE_GIT_READ_OPERATIONS = new Set([
+  'capabilities',
+  'status',
+  'diff',
+  'diffFile',
+  'log',
+]);
+
+function isValidWorkspaceRelativePath(value: string): boolean {
+  if (value === '.') {
+    return true;
+  }
+  if (
+    value.length === 0 ||
+    value.length > 1024 ||
+    /^[a-zA-Z]:/.test(value) ||
+    /[\\\p{Cc}\p{Cs}]/u.test(value)
+  ) {
+    return false;
+  }
+  return value.split('/').every((segment) => {
+    const lower = segment.toLowerCase();
+    return (
+      segment.length > 0 &&
+      segment !== '.' &&
+      segment !== '..' &&
+      lower !== '.git' &&
+      lower !== '.qwen-child-workspaces' &&
+      !lower.startsWith('.qwen-managed-')
+    );
+  });
+}
+
+function extractWorkerErrorCode(reply: {
+  readonly errorCode?: string;
+  readonly body?: string;
+}): string | null {
+  if (typeof reply.errorCode === 'string' && reply.errorCode.length > 0) {
+    return reply.errorCode;
+  }
+  if (reply.body) {
+    try {
+      const parsed = parseJsonObject(reply.body);
+      if (typeof parsed['code'] === 'string' && parsed['code'].length > 0) {
+        return parsed['code'];
+      }
+      const nested = asObject(parsed['error']);
+      if (
+        nested &&
+        typeof nested['code'] === 'string' &&
+        nested['code'].length > 0
+      ) {
+        return nested['code'];
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 function asObject(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -291,6 +356,21 @@ export class ExternalProviderService {
       );
     }
 
+    const requestedCapabilityDigest =
+      asNonEmptyString(bootObj?.['capabilityDigest']) ??
+      asNonEmptyString(scope?.['capabilityDigest']) ??
+      asNonEmptyString(bootContext?.['capabilityDigest']);
+    if (
+      requestedCapabilityDigest === EXTERNAL_SHELL_CAPABILITY_DIGEST &&
+      !node.capabilities.includes('fg-shell/1')
+    ) {
+      throw new GatewayError(
+        409,
+        'personal_worker_shell_disabled',
+        'Owning personal worker does not allow foreground Shell (--no-shell).',
+      );
+    }
+
     const translated = translateBootForWorker(
       body['boot'],
       workspace.virtualMountRoot,
@@ -330,10 +410,28 @@ export class ExternalProviderService {
         'Provision handle is already bound to a different runtime lease or workspace.',
       );
     }
+    const provisionRequestId =
+      asNonEmptyString(body['provisionRequestId']) ??
+      translated.provisionRequestId;
+    const identity = asNonEmptyString(body['identity']);
+
     const existingByLeaseId = this.#store.findLeaseById(translated.leaseId);
     if (
       existingByLeaseId &&
       (existingByLeaseId.tenantId !== workspace.tenantId ||
+        existingByLeaseId.identity !== identity ||
+        existingByLeaseId.leaseEpoch !== translated.leaseEpoch ||
+        existingByLeaseId.runtimeIncarnation !==
+          translated.runtimeIncarnation ||
+        existingByLeaseId.runtimeInstanceId !== translated.runtimeInstanceId ||
+        existingByLeaseId.leaseTokenHash !== sha256Hex(translated.leaseToken) ||
+        existingByLeaseId.provisionRequestId !== provisionRequestId ||
+        existingByLeaseId.storageRef !== workspace.storageRef ||
+        existingByLeaseId.registrationRevision !==
+          workspace.registrationRevision ||
+        existingByLeaseId.nodeId !== workspace.nodeId ||
+        existingByLeaseId.actorId !== workspace.actorId ||
+        existingByLeaseId.state === 'STOPPED' ||
         existingByLeaseId.workspaceId !== workspace.workspaceId ||
         normalizeStoredHandleKey(existingByLeaseId.handle) !== handleKey)
     ) {
@@ -343,11 +441,6 @@ export class ExternalProviderService {
         'Lease ID is already bound to a different workspace or provision handle.',
       );
     }
-    const provisionRequestId =
-      asNonEmptyString(body['provisionRequestId']) ??
-      translated.provisionRequestId;
-    const identity = asNonEmptyString(body['identity']);
-
     const reply = await this.#relay.send(node.tenantId, node.nodeId, {
       kind: 'PROVISION',
       method: 'POST',
@@ -390,6 +483,12 @@ export class ExternalProviderService {
 
     const now = this.#now();
     const leaseRecord: RuntimeLeaseRecord = {
+      filesDrain:
+        requestedCapabilityDigest === FILES_DIGEST &&
+        workspace.isolationClass === 'session' &&
+        scope?.['isolationClass'] === 'session' &&
+        (scope?.['capabilityDigest'] === undefined ||
+          scope['capabilityDigest'] === FILES_DIGEST),
       leaseId: translated.leaseId,
       leaseTokenHash: sha256Hex(translated.leaseToken),
       leaseEpoch: translated.leaseEpoch,
@@ -412,7 +511,34 @@ export class ExternalProviderService {
       createdAt: now,
       updatedAt: now,
     };
-    this.#store.upsertLease(leaseRecord);
+    let bindingCurrent = false;
+    this.#store.runInTransaction(() => {
+      bindingCurrent = this.#bindingIsCurrent(leaseRecord);
+      if (bindingCurrent) {
+        this.#store.upsertLease(leaseRecord);
+      }
+    });
+    if (!bindingCurrent) {
+      try {
+        await this.#relay.send(node.tenantId, node.nodeId, {
+          kind: 'STOP',
+          method: 'POST',
+          path: '/stop',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            runtimeInstanceId: translated.runtimeInstanceId,
+          }),
+          timeoutMs: this.#controlTimeoutMs,
+        });
+      } catch {
+        // Best-effort stop compensation; the lease was never persisted.
+      }
+      throw new GatewayError(
+        409,
+        'workspace_changed',
+        'Workspace binding changed during provision.',
+      );
+    }
 
     return {
       protocolVersion: 1,
@@ -522,6 +648,17 @@ export class ExternalProviderService {
     return this.#observeLease(lease);
   }
 
+  #bindingIsCurrent(lease: RuntimeLeaseRecord): boolean {
+    const workspace = this.#store.findWorkspaceById(
+      lease.tenantId,
+      lease.workspaceId,
+    );
+    return (
+      workspace?.registrationRevision === lease.registrationRevision &&
+      workspace.storageRef === lease.storageRef
+    );
+  }
+
   async #observeLease(
     lease: RuntimeLeaseRecord,
   ): Promise<ExternalProviderResponse> {
@@ -534,13 +671,9 @@ export class ExternalProviderService {
       };
     }
 
-    const workspace = this.#store.findWorkspaceById(
-      lease.tenantId,
-      lease.workspaceId,
-    );
     const node = this.#store.findNodeById(lease.tenantId, lease.nodeId);
     if (
-      !workspace ||
+      !this.#bindingIsCurrent(lease) ||
       !node ||
       node.status !== 'ACTIVE' ||
       node.actorId !== lease.actorId
@@ -631,6 +764,7 @@ export class ExternalProviderService {
 
     if (workerState === 'alive') {
       if (
+        !this.#bindingIsCurrent(lease) ||
         observedRuntimeId !== lease.runtimeInstanceId ||
         observedIncarnation !== lease.runtimeIncarnation
       ) {
@@ -662,6 +796,291 @@ export class ExternalProviderService {
     };
   }
 
+  async #relayWorkspaceRead(
+    body: Record<string, unknown>,
+    kind: 'files' | 'git',
+  ) {
+    requireProtocolVersionOne(body);
+
+    const scope = asObject(body['scope']);
+    const storage = asObject(body['storage']);
+    const request = asObject(body[kind]);
+    const files = kind === 'files';
+
+    const field = (value: unknown) => {
+      const text = asNonEmptyString(value);
+      return files && value !== text ? null : text;
+    };
+    const tenantId = field(scope?.['tenantId']);
+    const workspaceId = field(scope?.['workspaceId']);
+    const cwdRelative =
+      typeof scope?.['cwdRelative'] === 'string' ? scope['cwdRelative'] : null;
+    const storageProviderId = field(storage?.['providerId']);
+    const physicalKey = field(storage?.['physicalKey']);
+    const rawRegistrationRevision = storage?.['registrationRevision'];
+    const storageMountRoot = field(storage?.['mountRoot']);
+    const operation = field(request?.['operation']);
+    const target =
+      operation === 'query' ? request?.['directory'] : request?.['path'];
+
+    if (
+      !tenantId ||
+      !workspaceId ||
+      !cwdRelative ||
+      !isValidWorkspaceRelativePath(cwdRelative) ||
+      !storageProviderId ||
+      !physicalKey ||
+      typeof rawRegistrationRevision !== 'number' ||
+      !Number.isSafeInteger(rawRegistrationRevision) ||
+      rawRegistrationRevision < 1 ||
+      !storageMountRoot ||
+      !request ||
+      request['protocolVersion'] !== 1 ||
+      !operation ||
+      (files
+        ? !asNonEmptyString(scope?.['actorId']) ||
+          typeof target !== 'string' ||
+          !isValidWorkspaceRelativePath(target) ||
+          !(
+            operation === 'read' ||
+            (operation === 'query' && request['query'] === '')
+          )
+        : !WORKSPACE_GIT_READ_OPERATIONS.has(operation))
+    ) {
+      throw new GatewayError(
+        400,
+        'invalid_request',
+        'Workspace read request is invalid.',
+      );
+    }
+
+    const workspace = this.#store.findWorkspaceById(tenantId, workspaceId);
+    if (!workspace || (files && workspace.actorId !== scope?.['actorId'])) {
+      throw new GatewayError(
+        404,
+        'external_storage_registration_not_found',
+        'No registered personal workspace matches this workspace read.',
+      );
+    }
+    if (
+      workspace.physicalKey !== physicalKey ||
+      workspace.providerId !== storageProviderId ||
+      workspace.registrationRevision !== rawRegistrationRevision ||
+      (files &&
+        computePhysicalKey(
+          tenantId,
+          workspace.actorId,
+          workspace.nodeId,
+          workspace.canonicalRoot,
+        ) !== physicalKey)
+    ) {
+      throw new GatewayError(
+        409,
+        'external_storage_registration_mismatch',
+        'Workspace storage registration does not match the registered personal workspace.',
+      );
+    }
+    if (workspace.virtualMountRoot !== storageMountRoot) {
+      throw new GatewayError(
+        409,
+        'external_storage_scope_mismatch',
+        'Workspace mountRoot does not match the registered virtual mountRoot.',
+      );
+    }
+
+    const node = this.#store.findNodeById(workspace.tenantId, workspace.nodeId);
+    if (
+      !node ||
+      node.status !== 'ACTIVE' ||
+      node.actorId !== workspace.actorId
+    ) {
+      throw new GatewayError(
+        409,
+        'personal_worker_inactive',
+        'Owning personal worker device is no longer active.',
+      );
+    }
+    const online = this.#workerService.isNodeOnline(
+      node,
+      this.#streams.hasActiveStream(node.tenantId, node.nodeId),
+    );
+    if (!online) {
+      throw new GatewayError(
+        503,
+        'personal_worker_offline',
+        'Personal worker device is currently offline.',
+      );
+    }
+    if (
+      files &&
+      (!workspace.markerId || !node.capabilities.includes('workspace/files/1'))
+    ) {
+      throw new GatewayError(
+        409,
+        'workspace_files_unsupported',
+        'Worker does not support file previews.',
+      );
+    }
+    if (!files && !node.capabilities.includes('workspace/git/1')) {
+      throw new GatewayError(
+        409,
+        'workspace_git_unsupported',
+        'Owning personal worker does not support Workspace Git read.',
+      );
+    }
+
+    const reply = await this.#relay.send(node.tenantId, node.nodeId, {
+      kind: files ? 'WORKSPACE_FILES' : 'WORKSPACE_GIT',
+      method: 'POST',
+      path: `/workspace-${kind}`,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        protocolVersion: 1,
+        canonicalRoot: workspace.canonicalRoot,
+        ...(files && { markerId: workspace.markerId }),
+        cwdRelative,
+        [kind]: request,
+      }),
+      timeoutMs: this.#controlTimeoutMs,
+    });
+
+    const latestWorkspace = this.#store.findWorkspaceById(
+      workspace.tenantId,
+      workspace.workspaceId,
+    );
+    if (
+      !latestWorkspace ||
+      latestWorkspace.physicalKey !== workspace.physicalKey ||
+      latestWorkspace.providerId !== workspace.providerId ||
+      latestWorkspace.registrationRevision !== workspace.registrationRevision ||
+      latestWorkspace.virtualMountRoot !== workspace.virtualMountRoot ||
+      (files && latestWorkspace.markerId !== workspace.markerId) ||
+      latestWorkspace.canonicalRoot !== workspace.canonicalRoot ||
+      latestWorkspace.nodeId !== workspace.nodeId ||
+      latestWorkspace.actorId !== workspace.actorId
+    ) {
+      throw new GatewayError(
+        409,
+        'external_storage_registration_mismatch',
+        'Personal workspace registration changed during workspace read.',
+      );
+    }
+    const latestNode = this.#store.findNodeById(
+      workspace.tenantId,
+      workspace.nodeId,
+    );
+    if (
+      !latestNode ||
+      latestNode.status !== 'ACTIVE' ||
+      latestNode.actorId !== workspace.actorId ||
+      (files &&
+        (latestNode.tokenGeneration !== node.tokenGeneration ||
+          latestNode.agentBootId !== node.agentBootId ||
+          latestNode.activeConnectionId !== node.activeConnectionId ||
+          !latestNode.capabilities.includes('workspace/files/1') ||
+          !this.#workerService.isNodeOnline(
+            latestNode,
+            this.#streams.hasActiveStream(node.tenantId, node.nodeId),
+          )))
+    ) {
+      throw new GatewayError(
+        409,
+        'personal_worker_inactive',
+        'Owning personal worker device is no longer active.',
+      );
+    }
+    return reply;
+  }
+
+  async workspaceFiles(
+    body: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const reply = await this.#relayWorkspaceRead(body, 'files');
+    if (
+      reply.status === 200 &&
+      reply.body &&
+      Buffer.byteLength(reply.body) <= 64 * 1024
+    ) {
+      const files = asObject(parseJsonObject(reply.body)['files']);
+      if (files?.['protocolVersion'] === 1) {
+        delete files['maxUploadBytes'];
+        delete files['maxEditBytes'];
+        return { files };
+      }
+    }
+    if (reply.status === 404 || reply.status === 501) {
+      throw new GatewayError(
+        409,
+        'workspace_files_unsupported',
+        'Worker does not support file previews.',
+      );
+    }
+    const status = [400, 409, 503].includes(reply.status) ? reply.status : 502;
+    throw new GatewayError(
+      status,
+      'workspace_file_unavailable',
+      'Worker file preview is unavailable.',
+    );
+  }
+
+  async workspaceGit(
+    body: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const reply = await this.#relayWorkspaceRead(body, 'git');
+    if (reply.status === 200) {
+      try {
+        return parseJsonObject(reply.body);
+      } catch {
+        throw new GatewayError(
+          502,
+          'workspace_git_unavailable',
+          'Personal worker returned an invalid Workspace Git response.',
+        );
+      }
+    }
+    if (reply.status === 400) {
+      throw new GatewayError(
+        400,
+        'invalid_request',
+        'Personal worker rejected the Workspace Git request.',
+      );
+    }
+    if (reply.status === 404 || reply.status === 501) {
+      throw new GatewayError(
+        409,
+        'workspace_git_unsupported',
+        'Owning personal worker does not support Workspace Git read.',
+      );
+    }
+    if (reply.status === 409) {
+      const workerCode = extractWorkerErrorCode(reply);
+      if (workerCode === 'workspace_git_scope_invalid') {
+        throw new GatewayError(
+          409,
+          'workspace_git_scope_invalid',
+          'Personal worker Workspace Git scope is invalid.',
+        );
+      }
+      throw new GatewayError(
+        409,
+        'workspace_git_unsupported',
+        'Owning personal worker does not support Workspace Git read.',
+      );
+    }
+    if (reply.status === 503) {
+      throw new GatewayError(
+        503,
+        reply.errorCode ?? 'workspace_git_unavailable',
+        'Personal worker Workspace Git access is temporarily unavailable.',
+      );
+    }
+    throw new GatewayError(
+      502,
+      'workspace_git_unavailable',
+      'Personal worker Workspace Git request failed.',
+    );
+  }
+
   #findLeaseByNormalizedHandle(normalized: {
     readonly key: string;
     readonly raw: ExternalProviderHandle;
@@ -686,10 +1105,7 @@ export class ExternalProviderService {
     physicalKey: string | null,
   ): PersonalWorkspaceRecord | null {
     if (workspaceId) {
-      const byId = this.#store.findWorkspaceById(tenantId, workspaceId);
-      if (byId) {
-        return byId;
-      }
+      return this.#store.findWorkspaceById(tenantId, workspaceId);
     }
     if (physicalKey) {
       return this.#store.findWorkspaceByPhysicalKey(tenantId, physicalKey);

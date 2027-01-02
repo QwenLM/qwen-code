@@ -94,6 +94,9 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.label.experimental.goalStages': 'Goal Stages Workflow',
   'settings.description.experimental.goalStages':
     'Enable persistent session-scoped stage tracking (task_create/task_update/task_list) for long-running Goals and surface stage progress, summaries, deliverables, and continuation controls in the Web Shell Workflow panel. Disabled by default; coexists with experimental.sessionWorkflow. Applies to new Web Shell sessions immediately; running sessions and the CLI need a restart.',
+  'settings.label.experimental.swarm': 'Swarm',
+  'settings.description.experimental.swarm':
+    'Enable daemon-managed Swarm multi-session orchestration (/swarm) and the Swarm panel in Web Shell. Disabled by default; takes effect immediately without restarting.',
   'settings.description.general.showSessionRecap':
     'Auto-show an expandable two-line "where you left off" recap above the composer after returning from time away. Off by default. Use /recap to trigger manually regardless of this setting.',
 
@@ -363,6 +366,15 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.providerConfiguration': 'Provider configuration',
   'settings.models.providerWarningsTitle': 'Provider configuration warnings',
   'settings.models.editConfiguration': 'Edit configuration',
+  'settings.models.modelId': 'Model ID',
+  'settings.models.modelIdRequired': 'Model ID cannot be empty.',
+  'settings.models.modelIdTooLong': 'Model ID cannot exceed 256 characters.',
+  'settings.models.invalidModelId':
+    'Model ID cannot contain control characters.',
+  'settings.models.modelIdNotBare':
+    'Model ID must be a plain identifier (no comma, reserved word, or provider prefix).',
+  'settings.models.modelIdSubscriptionLocked':
+    'Model ID cannot be changed for Qwen subscription models.',
   'settings.models.displayName': 'Display name',
   'settings.models.wireApi': 'Wire API',
   'settings.models.wireApi.chatCompletions': 'Chat Completions',
@@ -845,6 +857,15 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.models.providerConfiguration': 'プロバイダー設定',
   'settings.models.providerWarningsTitle': 'プロバイダー設定の警告',
   'settings.models.editConfiguration': '設定を編集',
+  'settings.models.modelId': 'モデル ID',
+  'settings.models.modelIdRequired': 'モデル ID は空にできません。',
+  'settings.models.modelIdTooLong':
+    'モデル ID は 256 文字以内で入力してください。',
+  'settings.models.invalidModelId': 'モデル ID に制御文字は使用できません。',
+  'settings.models.modelIdNotBare':
+    'モデル ID は通常の識別子にしてください（カンマ・予約語・プロバイダー接頭辞は不可）。',
+  'settings.models.modelIdSubscriptionLocked':
+    'Qwen サブスクリプションモデルのモデル ID は変更できません。',
   'settings.models.displayName': '表示名',
   'settings.models.media': 'マルチメディア',
   'settings.models.addRole': (v) => `${v?.role ?? ''}を追加`,
@@ -1001,6 +1022,8 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
     '永続化された ACP および daemon セッションに、プロセス間の書き込みフェンスを有効にします。有効値は ACP または daemon プロセスの起動時に固定されます。同時に書き込む ACP または daemon はすべてこの設定をオンにする必要があります。対話型および headless の書き込み側はこのプロトコルに参加しません。',
   'settings.description.experimental.streamingToolDispatch':
     'イベントバス上で、OpenAI Responses が単一のツール呼び出し完了（response.output_item.done）を通知した時点で、条件を満たすローカル読み取り専用ツール（read_file、grep_search、glob、list_directory）を直ちに開始し、モデルストリーム全体の終了を待ちません。ツールライフサイクル Hook、Mod ツール Hook、マネージドなリモート実行、または制限付き headless ツール予算がある場合は、標準のバッチ経路に戻ります。QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 または =0 で上書きできます。プロジェクトの `.env` や `settings.env` ではこの変数を設定できません。',
+  'settings.description.experimental.swarm':
+    'Daemon 管理の Swarm マルチセッションオーケストレーション（/swarm）と Web Shell の Swarm パネルを有効にします。デフォルトはオフで、再起動せずに即座に反映されます。',
   'settings.description.fastModel':
     'プロンプト提案と投機実行に使うモデルです。空欄の場合はメインモデルを使います。より小さく速いモデル（例: qwen3-coder-flash）は遅延とコストを下げられます。',
   'settings.description.general.cleanupPeriodDays':
@@ -1148,6 +1171,7 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
     'ACP セッション書き込みリースを有効化',
   'settings.label.experimental.streamingToolDispatch':
     'ストリーミング中のツール先行実行',
+  'settings.label.experimental.swarm': 'Swarm を有効化',
   'settings.label.general.cleanupPeriodDays': 'クリーンアップ周期（日）',
   'settings.label.general.displayLanguage': '言語: 表示翻訳',
   'settings.label.general.enableAutoUpdate': '自動更新を有効化',
@@ -1559,6 +1583,14 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.providerConfiguration': '供应商配置',
   'settings.models.providerWarningsTitle': '供应商配置警告',
   'settings.models.editConfiguration': '编辑配置',
+  'settings.models.modelId': '模型 ID',
+  'settings.models.modelIdRequired': '模型 ID 不能为空。',
+  'settings.models.modelIdTooLong': '模型 ID 不能超过 256 个字符。',
+  'settings.models.invalidModelId': '模型 ID 不能包含控制字符。',
+  'settings.models.modelIdNotBare':
+    '模型 ID 须为普通标识符（不能含逗号、保留字或供应方前缀）。',
+  'settings.models.modelIdSubscriptionLocked':
+    'Qwen 订阅模型的模型 ID 不可修改。',
   'settings.models.displayName': '显示名称',
   'settings.models.wireApi': '接口协议',
   'settings.models.wireApi.chatCompletions': 'Chat Completions',
@@ -1913,6 +1945,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.experimental.goalStages': 'Goal 阶段化工作流',
   'settings.description.experimental.goalStages':
     '为长周期 Goal 启用持久化的会话级阶段追踪（task_create / task_update / task_list），并在 Web Shell 工作流面板展示阶段进度、阶段结论、交付物与继续执行控制。默认关闭；可与 experimental.sessionWorkflow 共存。对新的 Web Shell 会话立即生效；运行中的会话和 CLI 需要重启。',
+  'settings.label.experimental.swarm': '启用 Swarm 蜂群协作',
+  'settings.description.experimental.swarm':
+    '启用由 Daemon 托管的 Swarm 多会话协同编排（/swarm）及 Web Shell Swarm 面板。默认关闭；修改后立即生效，无需重启。',
   'settings.label.experimental.emitToolUseSummaries': '工具使用摘要',
   'settings.description.experimental.emitToolUseSummaries':
     '每个工具批次完成后生成一个简短的 LLM 标签。已完成工具组的标签会替代通用的 Tool × N 标题；强制展开的工具组下方显示弱化的 ● <label> 行。需要配置快速模型。',
@@ -1971,16 +2006,16 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     'Daemon 侧 PR 自动修复中央调度、并发上限、合入收尾与模型路由配置（仅用户级，重启生效）。',
   'settings.label.autofixPr': 'PR 自动修复轮次默认策略',
   'settings.description.autofixPr':
-    'PR 自动修复监听的默认轮次指令、主动审计、推送上限与自动预压缩配置（仅用户级，热生效）。',
+    'PR 自动修复监视的默认轮次指令、主动审计、推送上限与自动预压缩配置（仅用户级，热生效）。',
   'settings.label.autofixPr.defaultInstructions': 'PR 自动修复默认指令',
   'settings.description.autofixPr.defaultInstructions':
-    '未显式提供指令时，/autofix-pr 监听默认注入的轮次修复指令。',
+    '未显式提供指令时，/autofix-pr 监视默认注入的轮次修复指令。',
   'settings.label.autofixPr.auditOnStart': '启动时主动自审',
   'settings.description.autofixPr.auditOnStart':
     '即使暂无外部评审或 CI 阻塞，也在首轮主动触发一次自审。',
   'settings.label.autofixPr.maxPushes': '最大自动推送次数',
   'settings.description.autofixPr.maxPushes':
-    '单次 /autofix-pr 监听允许的自动推送上限（1–100）。',
+    '单次 /autofix-pr 监视允许的自动推送上限（1–100）。',
   'settings.label.autofixPr.autoCompressBeforeRound': '轮次边界自动预压缩',
   'settings.description.autofixPr.autoCompressBeforeRound':
     '新一轮 PR 修复开始前，会话空闲且上下文达到阈值时自动触发压缩。',
@@ -2353,6 +2388,16 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.models.providerConfiguration': 'Настройки провайдера',
   'settings.models.providerWarningsTitle': 'Предупреждения настроек провайдера',
   'settings.models.editConfiguration': 'Изменить настройки',
+  'settings.models.modelId': 'ID модели',
+  'settings.models.modelIdRequired': 'ID модели не может быть пустым.',
+  'settings.models.modelIdTooLong':
+    'ID модели не может превышать 256 символов.',
+  'settings.models.invalidModelId':
+    'ID модели не может содержать управляющие символы.',
+  'settings.models.modelIdNotBare':
+    'ID модели должен быть обычным идентификатором (без запятых, зарезервированных слов и префикса провайдера).',
+  'settings.models.modelIdSubscriptionLocked':
+    'ID модели нельзя изменить для моделей подписки Qwen.',
   'settings.models.displayName': 'Отображаемое имя',
   'settings.models.wireApi': 'Протокол API',
   'settings.models.wireApi.chatCompletions': 'Chat Completions',
@@ -2712,6 +2757,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.experimental.goalStages': 'Поэтапный воркфлоу Goal',
   'settings.description.experimental.goalStages':
     'Включить сохраняемое отслеживание этапов в рамках сессии (task_create/task_update/task_list) для длительных Goal и отображать прогресс этапов, сводки, результаты и управление продолжением на панели воркфлоу Web Shell. По умолчанию выключено; совместимо с experimental.sessionWorkflow. Применяется к новым сессиям Web Shell сразу; запущенным сессиям и CLI нужен перезапуск.',
+  'settings.label.experimental.swarm': 'Включить Swarm',
+  'settings.description.experimental.swarm':
+    'Включить управляемую демоном многосессионную оркестрацию Swarm (/swarm) и панель Swarm в Web Shell. По умолчанию выключено; применяется сразу без перезапуска.',
   'settings.label.experimental.emitToolUseSummaries':
     'Сводки использования инструментов',
   'settings.description.experimental.emitToolUseSummaries':
@@ -3114,6 +3162,16 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.providerConfiguration': 'إعدادات المزوّد',
   'settings.models.providerWarningsTitle': 'تحذيرات إعدادات المزوّد',
   'settings.models.editConfiguration': 'تعديل الإعدادات',
+  'settings.models.modelId': 'معرّف النموذج',
+  'settings.models.modelIdRequired': 'لا يمكن أن يكون معرّف النموذج فارغًا.',
+  'settings.models.modelIdTooLong':
+    'لا يمكن أن يتجاوز معرّف النموذج 256 حرفًا.',
+  'settings.models.invalidModelId':
+    'لا يمكن أن يحتوي معرّف النموذج على أحرف تحكم.',
+  'settings.models.modelIdNotBare':
+    'يجب أن يكون معرّف النموذج معرّفًا عاديًا (بدون فاصلة أو كلمة محجوزة أو بادئة مزوّد).',
+  'settings.models.modelIdSubscriptionLocked':
+    'لا يمكن تغيير معرّف النموذج لنماذج اشتراك Qwen.',
   'settings.models.displayName': 'الاسم المعروض',
   'settings.models.wireApi': 'بروتوكول الواجهة',
   'settings.models.wireApi.chatCompletions': 'Chat Completions',
@@ -3462,6 +3520,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.experimental.goalStages': 'سير عمل مراحل الهدف',
   'settings.description.experimental.goalStages':
     'تفعيل تتبع المراحل الدائم على مستوى الجلسة (task_create وtask_update وtask_list) للأهداف طويلة الأمد وعرض تقدم المراحل والملخصات والمخرجات وعناصر التحكم في المتابعة داخل لوحة سير العمل في Web Shell. معطل افتراضيًا؛ يعمل جنبًا إلى جنب مع experimental.sessionWorkflow. يسري على جلسات Web Shell الجديدة فورًا؛ أما الجلسات قيد التشغيل وواجهة CLI فتحتاج إلى إعادة تشغيل.',
+  'settings.label.experimental.swarm': 'تفعيل Swarm',
+  'settings.description.experimental.swarm':
+    'تفعيل تنسيق الجلسات المتعددة Swarm المُدار عبر daemon (/swarm) ولوحة Swarm في Web Shell. معطل افتراضيًا ويسري فورًا دون إعادة تشغيل.',
   'settings.label.experimental.emitToolUseSummaries': 'ملخصات استخدام الأدوات',
   'settings.description.experimental.emitToolUseSummaries':
     'توليد وسم مختصر بالذكاء الاصطناعي بعد كل دفعة أدوات. يتطلب تهيئة نموذج سريع.',

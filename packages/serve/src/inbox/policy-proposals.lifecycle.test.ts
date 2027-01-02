@@ -251,6 +251,28 @@ function createHarness(options?: {
   };
 }
 describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scope superseding, and races', () => {
+  it('preserves a paused execution model when rolling back a policy', async () => {
+    const h = createHarness();
+    h.addEpisodes(3, dismissTurn);
+    const [proposal] = (await h.service.mine()).created;
+    h.service.decide(proposal!.id, {
+      settingsRevision: h.state.revision,
+      choice: 'accept',
+    });
+    const view = h.settingsService.current();
+    vi.spyOn(h.settingsService, 'current').mockReturnValue({
+      ...view,
+      settings: { ...view.settings, mode: 'off' },
+      unavailableModels: { mode: 'off', executionModelServiceId: 'removed' },
+    });
+    h.service.rollback(proposal!.id, { settingsRevision: view.revision });
+    expect(h.state.settings).toEqual(
+      makeSettings({
+        mode: 'off',
+        executionModelServiceId: 'removed',
+      }),
+    );
+  });
   it('supports snooze -> expiry auto-wake -> CAS accept (editedPolicy) -> rollback preserving concurrent edits', async () => {
     const h = createHarness();
     h.addEpisodes(3, dismissTurn);
@@ -999,6 +1021,43 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
     });
     expect((await multi.service.mine()).created).toHaveLength(0);
   });
+  it.each(['distinct', 'same', 'mixed', 'accepted', 'policy'])(
+    'learns developer redirects only from independent consistent feedback: %s',
+    async (scenario) => {
+      const h =
+        scenario === 'policy' ? harnessWith([makePolicy()]) : createHarness();
+      const redirect = {
+        ...rejectCi,
+        policyIds: scenario === 'policy' ? ['p-ci'] : [],
+        humanAction: 'redirect' as const,
+        selectedTargetKind: 'existing_developer' as const,
+        summary: 'private details',
+      };
+      h.addEpisodes(1, { ...redirect, caseId: 'first' });
+      h.addEpisodes(
+        1,
+        {
+          ...(scenario === 'mixed' ? rejectCi : redirect),
+          caseId: scenario === 'same' ? 'first' : 'second',
+        },
+        2000,
+      );
+      if (scenario === 'accepted')
+        h.addEpisodes(
+          1,
+          { ...rejectCi, humanAction: 'accept', outcome: 'completed' },
+          3000,
+        );
+      const [proposal] = (await h.service.mine()).created;
+      expect(proposal.kind).toBe('experience_candidate');
+      const guidance = proposal.draftExperience!.guidance;
+      expect(guidance.includes('existing developer sessions')).toBe(
+        scenario === 'distinct' || scenario === 'policy',
+      );
+      expect(guidance).not.toContain('private details');
+      expect(h.experienceStore.list()).toEqual([]);
+    },
+  );
   it('keeps adopted experience idempotent and reevaluates after new or deleted evidence', async () => {
     const h = createHarness();
     h.addEpisodes(2, { ...rejectCi, policyIds: [] });

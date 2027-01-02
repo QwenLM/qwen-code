@@ -78,7 +78,7 @@ public class JdbcWorkspaceGitHubCredentialStore implements WorkspaceGitHubCreden
 
         List<ActiveChannelRow> activeChannels = jdbc.query(
                 "SELECT channel_id, account_generation FROM ma_channel_instance"
-                        + " WHERE tenant_id = ? AND workspace_id = ? AND platform = 'github'"
+                        + " WHERE tenant_id = ? AND workspace_id = ? AND LOWER(platform) = 'github'"
                         + " AND state <> 'disconnected' ORDER BY gmt_modified DESC, channel_id ASC",
                 (rs, index) -> new ActiveChannelRow(rs.getString(1), rs.getLong(2)),
                 tenantId, workspaceId);
@@ -270,9 +270,29 @@ public class JdbcWorkspaceGitHubCredentialStore implements WorkspaceGitHubCreden
                 encrypted.getCiphertext(), keysJson);
     }
 
+    @Override
+    public WorkspaceToken workspaceToken(String tenantId, String workspaceId) {
+        EncryptedRow row = latestRow(tenantId, workspaceId, WORKSPACE_EXTENSION_ID);
+        if (row == null || row.revision() < 1) {
+            return null;
+        }
+        var values = decrypt(tenantId, workspaceId, WORKSPACE_EXTENSION_ID, row);
+        String token = trimToNull(values.get("token"));
+        String host = values.get("host");
+        if (token == null || (host != null && !"github.com".equals(host))) {
+            return null;
+        }
+        return new WorkspaceToken(validateToken(token), row.revision() + ":" + DigestUtils.sha256Hex(row.secret().getCiphertext()));
+    }
+
     private Map<String, String> readLatestValues(String tenantId, String workspaceId, String extensionId) {
+        EncryptedRow row = latestRow(tenantId, workspaceId, extensionId);
+        return row == null ? Map.of() : decrypt(tenantId, workspaceId, extensionId, row);
+    }
+
+    private EncryptedRow latestRow(String tenantId, String workspaceId, String extensionId) {
         if (secrets == null) {
-            return Map.of();
+            return null;
         }
         List<EncryptedRow> rows = jdbc.query(
                 "SELECT settings_revision, encryption_key_id, encrypted_values FROM ma_extension_settings"
@@ -284,10 +304,10 @@ public class JdbcWorkspaceGitHubCredentialStore implements WorkspaceGitHubCreden
                                 new String(rs.getBytes(2), StandardCharsets.UTF_8),
                                 rs.getString(3))),
                 tenantId, workspaceId, extensionId);
-        if (rows.isEmpty()) {
-            return Map.of();
-        }
-        EncryptedRow row = rows.getFirst();
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    private Map<String, String> decrypt(String tenantId, String workspaceId, String extensionId, EncryptedRow row) {
         byte[] plaintext = secrets.unprotect(
                 context(tenantId, workspaceId, extensionId, row.revision()), row.secret());
         try {

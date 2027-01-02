@@ -5,7 +5,8 @@
  */
 
 import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
   accessSync,
@@ -16,6 +17,17 @@ import {
   statSync,
 } from 'node:fs';
 import path from 'node:path';
+import {
+  assertExternalWorkspaceShellApprovalMode,
+  buildManagedLocalExternalShellJavaEnv,
+  MANAGED_LOCAL_EXTERNAL_SHELL_ENV_KEY,
+  MANAGED_LOCAL_EXTERNAL_SHELL_TOOL_PUBLICATION_DEFAULTS,
+} from './managed-local-external-shell.js';
+
+export {
+  assertExternalWorkspaceShellApprovalMode,
+  MANAGED_LOCAL_EXTERNAL_SHELL_TOOL_PUBLICATION_DEFAULTS,
+};
 
 export const DEFAULT_WORKER_GATEWAY_HOST = '127.0.0.1';
 export const DEFAULT_WORKER_GATEWAY_PUBLIC_PORT = 8780;
@@ -53,6 +65,7 @@ export const MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS = Object.freeze({
   minProtocolVersion: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MIN_PROTOCOL_VERSION',
   minClientVersion: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MIN_CLIENT_VERSION',
   maxPayloadBytes: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MAX_PAYLOAD_BYTES',
+  externalShell: MANAGED_LOCAL_EXTERNAL_SHELL_ENV_KEY,
 } as const);
 
 interface GatewaySpawnOptions {
@@ -64,6 +77,7 @@ interface GatewaySpawnOptions {
 
 export interface ManagedLocalWorkerGatewayInput extends GatewaySpawnOptions {
   readonly enabled?: boolean;
+  readonly externalShell?: boolean;
   readonly url?: string;
   readonly providerUrl?: string;
   readonly proxyOrigin?: string;
@@ -95,6 +109,7 @@ export interface ManagedLocalWorkerGatewayDisabledConfig {
 export interface ManagedLocalWorkerGatewayExternalConfig {
   readonly mode: 'external';
   readonly enabled: true;
+  readonly externalShell?: boolean;
   readonly publicUrl: string;
   readonly providerUrl?: string;
   readonly proxyOrigin?: string;
@@ -109,6 +124,7 @@ export interface ManagedLocalWorkerGatewaySpawnConfig
   extends GatewaySpawnOptions {
   readonly mode: 'spawn';
   readonly enabled: true;
+  readonly externalShell?: boolean;
   readonly command: string;
   readonly args: readonly string[];
   readonly publicHost: string;
@@ -149,6 +165,7 @@ export interface ManagedLocalWorkerGatewayStatus {
   readonly enabled: boolean;
   readonly mode: 'disabled' | 'external' | 'spawn';
   readonly healthy: boolean;
+  readonly externalShellEnabled?: boolean;
   readonly publicUrl?: string;
   readonly providerUrl?: string;
   readonly proxyOrigin?: string;
@@ -749,8 +766,20 @@ export function resolveManagedLocalWorkerGatewayConfig(
       env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled],
       MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled,
     );
+  const externalShell =
+    input.externalShell ??
+    parseBooleanFlag(
+      env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell],
+      MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell,
+    ) ??
+    false;
 
   if (enabled === false) {
+    if (externalShell) {
+      throw new Error(
+        `External workspace Shell (${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell}=true) requires the worker gateway to be enabled (set ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled}=true or ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.url}).`,
+      );
+    }
     return { mode: 'disabled', enabled: false };
   }
 
@@ -777,9 +806,15 @@ export function resolveManagedLocalWorkerGatewayConfig(
     const providerToken =
       readTrimmed(input.providerToken) ??
       readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerToken]);
+    if (externalShell && (!rawProviderUrl || !providerToken)) {
+      throw new Error(
+        `External workspace Shell (${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell}=true) in external worker gateway mode requires both ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerUrl} and ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerToken}.`,
+      );
+    }
     return {
       mode: 'external',
       enabled: true,
+      ...(externalShell ? { externalShell: true } : {}),
       publicUrl,
       ...(managementToken &&
       (publicUrl.startsWith('https://') ||
@@ -816,6 +851,11 @@ export function resolveManagedLocalWorkerGatewayConfig(
   }
 
   if (enabled !== true) {
+    if (externalShell) {
+      throw new Error(
+        `External workspace Shell (${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell}=true) requires the worker gateway to be enabled (set ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled}=true or ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.url}).`,
+      );
+    }
     return { mode: 'disabled', enabled: false };
   }
 
@@ -897,8 +937,13 @@ export function resolveManagedLocalWorkerGatewayConfig(
 
   const entryPath =
     readTrimmed(input.entryPath) ??
-    readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.entry]);
-  const command = readTrimmed(input.command) ?? process.execPath;
+    readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.entry]) ??
+    (input.command === undefined && input.args === undefined
+      ? resolveDefaultManagedWorkerGatewayEntry()
+      : undefined);
+  const command =
+    readTrimmed(input.command) ??
+    getJsInterpreterCommand(import.meta.url).command;
   const args =
     input.args !== undefined
       ? [...input.args]
@@ -932,6 +977,15 @@ export function resolveManagedLocalWorkerGatewayConfig(
       `Worker gateway managementToken (${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.managementToken}) is required when publicHost "${publicHost}" is not a loopback address.`,
     );
   }
+  const officialEntry = isOfficialWorkerGatewayCommand(command, args);
+  if (officialEntry) {
+    assertWorkerGatewaySqliteSupport(command);
+  }
+  const effectiveManagementToken =
+    managementToken ??
+    (officialEntry && isLoopbackGatewayBinding(publicHost, publicUrl)
+      ? `wg_mgmt_${randomBytes(24).toString('hex')}`
+      : undefined);
 
   const keys = MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS;
   const minClientVersion =
@@ -954,6 +1008,7 @@ export function resolveManagedLocalWorkerGatewayConfig(
   return {
     mode: 'spawn',
     enabled: true,
+    ...(externalShell ? { externalShell: true } : {}),
     allowAnonymousDevicePairing:
       input.allowAnonymousDevicePairing ??
       parseBooleanFlag(
@@ -984,7 +1039,9 @@ export function resolveManagedLocalWorkerGatewayConfig(
     providerUrl,
     proxyOrigin,
     providerToken,
-    ...(managementToken ? { managementToken } : {}),
+    ...(effectiveManagementToken
+      ? { managementToken: effectiveManagementToken }
+      : {}),
     managementTokenExplicit: Boolean(managementToken),
     providerId,
     dbPath,
@@ -1001,23 +1058,127 @@ export function resolveManagedLocalWorkerGatewayConfig(
   };
 }
 
+function isServeWorkspaceBundleDir(dir: string): boolean {
+  const leaf = path.basename(dir);
+  return (
+    (leaf === 'src' || leaf === 'dist') &&
+    path.basename(path.dirname(dir)) === 'serve' &&
+    path.basename(path.dirname(path.dirname(dir))) === 'packages'
+  );
+}
+
+function resolveCanonicalGatewayCandidate(
+  anchorDir: string,
+  ...relativeSegments: string[]
+): string | undefined {
+  try {
+    const realAnchor = realpathSync(anchorDir);
+    const expected = path.join(realAnchor, ...relativeSegments);
+    return realpathSync(expected) === expected && statSync(expected).isFile()
+      ? expected
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function trustedManagedWorkerGatewayEntries(): string[] {
+  // ENTRY can point to any script. Anchor trust to this installation, never cwd.
+  const dir = resolveBundleDir(import.meta.url);
+  if (isServeWorkspaceBundleDir(dir)) {
+    const repoRoot = path.resolve(dir, '../../..');
+    const candidates = [
+      resolveCanonicalGatewayCandidate(
+        repoRoot,
+        'packages',
+        'worker-gateway',
+        'dist',
+        'cli.js',
+      ),
+      resolveCanonicalGatewayCandidate(
+        repoRoot,
+        'dist',
+        'worker-gateway',
+        'cli.js',
+      ),
+    ];
+    return candidates.filter((entry): entry is string => entry !== undefined);
+  }
+  const bundled = resolveCanonicalGatewayCandidate(
+    dir,
+    'worker-gateway',
+    'cli.js',
+  );
+  return bundled ? [bundled] : [];
+}
+
+export function resolveDefaultManagedWorkerGatewayEntry(): string | undefined {
+  return trustedManagedWorkerGatewayEntries()[0];
+}
+
+function isOfficialWorkerGatewayCommand(
+  command: string,
+  args: readonly string[],
+): boolean {
+  if (
+    command !== getJsInterpreterCommand(import.meta.url).command ||
+    args.length !== 1
+  ) {
+    return false;
+  }
+  const rawArg = args[0];
+  const resolvedArg = path.resolve(rawArg);
+  const normalizedArg =
+    process.platform === 'win32' ? rawArg.replaceAll('/', '\\') : rawArg;
+  if (normalizedArg !== resolvedArg) {
+    return false;
+  }
+  try {
+    if (realpathSync(rawArg) !== resolvedArg) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  return trustedManagedWorkerGatewayEntries().includes(resolvedArg);
+}
+
+let verifiedSqliteInterpreter: string | undefined;
+
+function assertWorkerGatewaySqliteSupport(command: string): void {
+  // Startup and restart resolve the same config repeatedly. The child may use
+  // a different interpreter or run without the parent's experimental flags.
+  if (verifiedSqliteInterpreter === command) return;
+  const result = spawnSync(
+    command,
+    ['--input-type=module', '-e', "import { DatabaseSync } from 'node:sqlite'"],
+    { env: {}, stdio: 'ignore', timeout: 5_000 },
+  );
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(
+      'The bundled worker gateway requires node:sqlite. Use Node.js 22.13 or newer with SQLite enabled.',
+    );
+  }
+  verifiedSqliteInterpreter = command;
+}
+
+function isLoopbackGatewayBinding(
+  publicHost: string,
+  publicUrl: string,
+): boolean {
+  return (
+    isLoopbackGatewayHost(publicHost) &&
+    isLoopbackGatewayHost(new URL(publicUrl).hostname)
+  );
+}
+
 export function isManagedWorkerGatewayEntry(
   config: ManagedLocalWorkerGatewaySpawnConfig,
 ): boolean {
-  // ENTRY can point to any script. Anchor trust to this installation, never cwd.
-  const dir = resolveBundleDir(import.meta.url);
-  const packages =
-    path.basename(path.dirname(dir)) === 'serve' &&
-    path.basename(path.dirname(path.dirname(dir))) === 'packages'
-      ? path.resolve(dir, '../..')
-      : path.resolve(dir, '../packages');
-  const entry = path.join(packages, 'worker-gateway', 'dist', 'cli.js');
   return (
-    config.command === process.execPath &&
-    config.args.length === 1 &&
-    path.resolve(config.args[0]) === entry &&
-    realpathSync(entry) === entry &&
-    isLoopbackGatewayHost(new URL(config.publicUrl).hostname)
+    isLoopbackGatewayBinding(config.publicHost, config.publicUrl) &&
+    isOfficialWorkerGatewayCommand(config.command, config.args)
   );
 }
 
@@ -1104,6 +1265,10 @@ export function buildManagedLocalWorkerGatewayJavaEnv(
     ManagedLocalWorkerGatewayHandle,
     'enabled' | 'publicUrl' | 'providerUrl' | 'proxyOrigin' | 'config'
   >,
+  options?: {
+    readonly approvalMode?: string;
+    readonly publicationServiceBaseUrl?: string;
+  },
 ): Record<string, string> {
   if (!handle.enabled || handle.config.mode === 'disabled') {
     return {};
@@ -1113,6 +1278,20 @@ export function buildManagedLocalWorkerGatewayJavaEnv(
   const hasProviderId = Boolean(handle.config.providerId?.trim());
   const externalProviderReady =
     hasProviderEndpoint && hasProviderToken && hasProviderId;
+  let externalShellEnv: Record<string, string> = {};
+  if (handle.config.externalShell === true) {
+    if (!externalProviderReady) {
+      throw new Error(
+        `External workspace Shell (${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell}=true) requires configured external workspace files (provider URL, token, and provider ID).`,
+      );
+    }
+    externalShellEnv = buildManagedLocalExternalShellJavaEnv({
+      approvalMode: options?.approvalMode,
+      publicationServiceBaseUrl: options?.publicationServiceBaseUrl,
+      validateOrigin: validateStrictOriginUrl,
+      isLoopbackHost: isLoopbackGatewayHost,
+    });
+  }
   return {
     ...(handle.publicUrl
       ? { QWEN_MANAGED_WORKER_GATEWAY_PUBLIC_URL: handle.publicUrl }
@@ -1146,8 +1325,12 @@ export function buildManagedLocalWorkerGatewayJavaEnv(
         }
       : {}),
     ...(externalProviderReady
-      ? { QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true' }
+      ? {
+          QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true',
+          QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED: 'true',
+        }
       : {}),
+    ...externalShellEnv,
   };
 }
 
@@ -1436,6 +1619,7 @@ export async function startManagedLocalWorkerGateway(
         enabled: true,
         mode: 'external',
         healthy,
+        externalShellEnabled: config.externalShell === true,
         publicUrl: config.publicUrl,
         ...(config.providerUrl ? { providerUrl: config.providerUrl } : {}),
         ...(config.proxyOrigin ? { proxyOrigin: config.proxyOrigin } : {}),
@@ -1458,10 +1642,15 @@ export async function startManagedLocalWorkerGateway(
     config,
     options.baseEnv,
   );
+  // Keep the bundled proxy available for the launcher's shutdown drain.
+  const managed = isManagedWorkerGatewayEntry(config);
   const child = spawnImpl(config.command, [...config.args], {
     cwd: options.cwd,
     env: childEnv,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: managed && process.platform !== 'win32',
+    stdio: managed
+      ? ['ignore', 'pipe', 'pipe', 'ipc']
+      : ['ignore', 'pipe', 'pipe'],
   });
 
   let stderrTail = '';
@@ -1773,6 +1962,7 @@ export async function startManagedLocalWorkerGateway(
       enabled: true,
       mode: 'spawn',
       healthy: !exited && healthy,
+      externalShellEnabled: config.externalShell === true,
       publicUrl: config.publicUrl,
       providerUrl: config.providerUrl,
       proxyOrigin: config.proxyOrigin,

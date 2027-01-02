@@ -1432,6 +1432,36 @@ describe('SessionTranscriptReader', () => {
       ).toBe(next.timestamp);
     });
 
+    it('evicts the least recently used prompt-time scope when a 65th workspace is added', async () => {
+      const first = record('u1', null, 'first');
+      const stat = await fs.stat(await writeRecords([first]));
+      const readers = Array.from({ length: 65 }, (_, i) => {
+        const cwd = path.join(runtimeDir, `workspace-${i}`);
+        return new SessionTranscriptReader(cwd, undefined, runtimeDir);
+      });
+      const read = (reader: SessionTranscriptReader) =>
+        reader.getLastUserPromptAt(sessionId, 'active', { preferCache: true });
+      const statSpy = vi.spyOn(fs, 'stat').mockResolvedValue(stat);
+      try {
+        for (const reader of readers.slice(0, 64)) {
+          await reader.setLastUserPromptAt(sessionId, first.timestamp);
+        }
+        // Reading the first scope makes the second one least recently used.
+        statSpy.mockClear();
+        expect(await read(readers[0])).toBe(first.timestamp);
+        expect(statSpy).not.toHaveBeenCalled();
+        await readers[64].setLastUserPromptAt(sessionId, first.timestamp);
+      } finally {
+        statSpy.mockRestore();
+      }
+
+      // Only a cache miss touches the filesystem in these empty workspaces.
+      for (const reader of [readers[0], ...readers.slice(2)]) {
+        expect(await read(reader)).toBe(first.timestamp);
+      }
+      await expect(read(readers[1])).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
     it('keeps a notified question when scope eviction overlaps cold initialization', async () => {
       const first = record('u1', null, 'first');
       const next = record('u2', first.uuid, 'new question');

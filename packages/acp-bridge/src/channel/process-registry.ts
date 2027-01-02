@@ -48,9 +48,11 @@ export interface ProcessAttachmentOptions {
 }
 
 export interface TrackedChildProcess {
+  prepareShutdown?: () => Promise<unknown>;
   readonly exited: Promise<AcpChannelExitInfo | undefined>;
   readonly registryReleased: Promise<void>;
-  terminate(): Promise<void>;
+  readonly isTerminating: boolean;
+  terminate(daemonShutdown?: boolean): Promise<void>;
   killSync(): void;
 }
 
@@ -82,8 +84,20 @@ interface OwnershipSnapshot {
 export class ProcessRegistry {
   private readonly reservations = new Set<symbol>();
   private readonly children = new Set<TrackedChild>();
+  private readonly releaseListeners = new Set<
+    (tracked: TrackedChildProcess) => void
+  >();
   private draining = false;
   private shutdownPromise: Promise<void> | undefined;
+
+  onChildReleased(
+    listener: (tracked: TrackedChildProcess) => void,
+  ): () => void {
+    this.releaseListeners.add(listener);
+    return () => {
+      this.releaseListeners.delete(listener);
+    };
+  }
 
   reserve(): ProcessReservation {
     if (this.draining) {
@@ -103,6 +117,15 @@ export class ProcessRegistry {
           options?.ownsProcessTree === true,
           () => {
             this.children.delete(tracked);
+            if (this.draining) return;
+            for (const listener of [...this.releaseListeners]) {
+              if (this.draining) return;
+              try {
+                listener(tracked);
+              } catch {
+                // Best-effort lifecycle notification.
+              }
+            }
           },
         );
         this.children.add(tracked);
@@ -121,7 +144,7 @@ export class ProcessRegistry {
     if (this.shutdownPromise) return this.shutdownPromise;
     this.draining = true;
     this.shutdownPromise = Promise.allSettled(
-      [...this.children].map((child) => child.terminate()),
+      [...this.children].map((child) => child.terminate(true)),
     ).then((results) => {
       const failures = results.flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : [],
@@ -171,6 +194,7 @@ export class ProcessRegistry {
 }
 
 class TrackedChild implements TrackedChildProcess {
+  prepareShutdown?: () => Promise<unknown>;
   private resolveRegistryReleased!: () => void;
   readonly registryReleased = new Promise<void>((resolve) => {
     this.resolveRegistryReleased = resolve;
@@ -185,9 +209,15 @@ class TrackedChild implements TrackedChildProcess {
   private releasePollTimer: NodeJS.Timeout | undefined;
   private releaseStateCheckInFlight = false;
   private spawnConfirmed = false;
+  private teardownRequested = false;
   private terminatePromise: Promise<void> | undefined;
   private terminating = false;
   private terminationSettled = false;
+  private windowsForceTreeKillState:
+    | 'none'
+    | 'succeeded'
+    | 'not_found'
+    | 'failed' = 'none';
 
   constructor(
     private readonly child: ChildProcess,
@@ -216,7 +246,8 @@ class TrackedChild implements TrackedChildProcess {
     });
   }
 
-  terminate(): Promise<void> {
+  terminate(daemonShutdown = false): Promise<void> {
+    this.teardownRequested = true;
     if (this.terminatePromise) return this.terminatePromise;
     this.terminating = true;
     if (this.releasePollTimer) {
@@ -224,7 +255,7 @@ class TrackedChild implements TrackedChildProcess {
       this.releasePollTimer = undefined;
     }
     const termination = this.ownsProcessTree
-      ? this.terminateTree()
+      ? this.terminateTree(daemonShutdown)
       : this.terminateDirectChild();
     this.terminatePromise = termination.finally(() => {
       this.terminationSettled = true;
@@ -233,6 +264,10 @@ class TrackedChild implements TrackedChildProcess {
       }
     });
     return this.terminatePromise;
+  }
+
+  get isTerminating(): boolean {
+    return this.terminating || this.teardownRequested;
   }
 
   get needsProcessTreeSnapshot(): boolean {
@@ -245,6 +280,7 @@ class TrackedChild implements TrackedChildProcess {
   }
 
   killSync(processTable?: ProcessTable | null): void {
+    this.teardownRequested = true;
     if (!this.ownsProcessTree) {
       this.killDirectChildSync();
       return;
@@ -258,8 +294,25 @@ class TrackedChild implements TrackedChildProcess {
       return;
     }
     if (process.platform === 'win32') {
-      if (!firstForceKill) return;
-      if (!taskkillSync(rootPid)) this.killDirectChildSync();
+      if (
+        !firstForceKill ||
+        this.rootHasExited ||
+        this.windowsForceTreeKillState === 'succeeded'
+      ) {
+        return;
+      }
+      const outcome = taskkillSync(rootPid);
+      if (outcome === 'succeeded') {
+        this.windowsForceTreeKillState = 'succeeded';
+      } else if (outcome === 'not_found') {
+        this.killDirectChildSync();
+        this.windowsForceTreeKillState = this.rootHasExited
+          ? 'failed'
+          : 'not_found';
+      } else {
+        this.windowsForceTreeKillState = 'failed';
+        this.killDirectChildSync();
+      }
       return;
     }
     if (firstForceKill && !this.rootHasExited) {
@@ -376,8 +429,15 @@ class TrackedChild implements TrackedChildProcess {
     }
   }
 
-  private async terminateTree(): Promise<void> {
-    if (this.exitedSettled && (process.platform === 'win32' || this.released)) {
+  private async terminateTree(daemonShutdown: boolean): Promise<void> {
+    if (
+      this.exitedSettled &&
+      (process.platform === 'win32'
+        ? this.windowsForceTreeKillState !== 'failed' &&
+          (this.windowsForceTreeKillState !== 'not_found' ||
+            this.isCleanExit(this.exitInfo))
+        : this.released)
+    ) {
       return;
     }
     const rootPid = this.rootPid;
@@ -386,17 +446,44 @@ class TrackedChild implements TrackedChildProcess {
       return;
     }
     if (process.platform === 'win32') {
-      await this.terminateWindowsTree(rootPid);
+      const startedAt = Date.now();
+      await this.prepareShutdownForTree(daemonShutdown);
+      await this.terminateWindowsTree(rootPid, startedAt);
       return;
     }
-    await this.terminatePosixTree(rootPid);
+    await this.terminatePosixTree(rootPid, daemonShutdown);
   }
 
-  private async terminatePosixTree(rootPid: number): Promise<void> {
+  private async prepareShutdownForTree(daemonShutdown: boolean): Promise<void> {
+    // Descendants receive TERM first. Let the private ACP owner settle its
+    // shells before their exit callbacks can report a spurious signal failure.
+    if (
+      !daemonShutdown ||
+      !this.prepareShutdown ||
+      this.forceKillRequested ||
+      this.rootHasExited
+    ) {
+      return;
+    }
+    try {
+      await waitForPromise(
+        Promise.race([this.prepareShutdown(), this.exited]),
+        500,
+      );
+    } catch {
+      // A broken channel must never prevent process-tree cleanup.
+    }
+  }
+
+  private async terminatePosixTree(
+    rootPid: number,
+    daemonShutdown: boolean,
+  ): Promise<void> {
     const startedAt = Date.now();
     if (!this.rootHasExited) {
       await this.mergeAsynchronousSnapshot(rootPid, true);
     }
+    await this.prepareShutdownForTree(daemonShutdown);
     let escalated = this.forceKillRequested;
     let rootSignalled = this.signalKnownGroups(
       escalated ? 'SIGKILL' : 'SIGTERM',
@@ -463,15 +550,56 @@ class TrackedChild implements TrackedChildProcess {
     }
   }
 
-  private async terminateWindowsTree(rootPid: number): Promise<void> {
-    const startedAt = Date.now();
-    let treeKillError: Error | undefined;
-    try {
-      await taskkill(rootPid);
-    } catch (error) {
-      treeKillError = toError(error);
-      this.killDirectChildSync();
+  private isCleanExit(exitInfo: AcpChannelExitInfo | undefined): boolean {
+    return (
+      exitInfo !== undefined &&
+      exitInfo.exitCode === 0 &&
+      exitInfo.signalCode === null
+    );
+  }
+
+  private async terminateWindowsTree(
+    rootPid: number,
+    startedAt: number,
+  ): Promise<void> {
+    let asyncError: Error | undefined;
+    let notFound = false;
+    const initialState = this.windowsForceTreeKillState;
+    if (initialState === 'none' && !this.rootHasExited) {
+      try {
+        await taskkill(rootPid);
+        this.windowsForceTreeKillState = 'succeeded';
+      } catch (error) {
+        asyncError = toError(error);
+        notFound = isWindowsProcessNotFound(error);
+        if (
+          !this.rootHasExited &&
+          this.windowsForceTreeKillState !== 'succeeded'
+        ) {
+          this.killDirectChildSync();
+          if (this.rootHasExited) notFound = false;
+        }
+      }
     }
+
+    // killAllSync can still prove tree cleanup while we await the root exit.
+    const cleanupError = (exit?: AcpChannelExitInfo): Error | undefined => {
+      const state = this.windowsForceTreeKillState;
+      if (state === 'succeeded') return undefined;
+      if (asyncError && !notFound) return asyncError;
+      if (state === 'failed') {
+        return new Error(
+          `taskkill failed during synchronous teardown of pid=${rootPid}`,
+        );
+      }
+      if (this.isCleanExit(exit)) return undefined;
+      if (asyncError) return asyncError;
+      return new Error(
+        state === 'not_found'
+          ? `taskkill did not find pid=${rootPid} during synchronous teardown`
+          : `root pid=${rootPid} exited before taskkill`,
+      );
+    };
 
     const remainingMs = Math.max(
       1,
@@ -480,12 +608,13 @@ class TrackedChild implements TrackedChildProcess {
     const exitInfo = await waitForPromise(this.exited, remainingMs).catch(
       () => {
         const message = `ACP child pid=${rootPid} did not exit within ${EXIT_DEADLINE_MS}ms`;
-        if (treeKillError)
-          throw new Error(`${message}; ${treeKillError.message}`);
+        const cause = cleanupError();
+        if (cause) throw new Error(`${message}; ${cause.message}`);
         throw new ProcessTreeExitTimeoutError(message);
       },
     );
     this.release();
+    const treeKillError = cleanupError(exitInfo);
     if (treeKillError) {
       throw new Error(
         `ACP child pid=${rootPid} process-tree cleanup failed: ${treeKillError.message}`,
@@ -800,17 +929,26 @@ function taskkill(rootPid: number): Promise<string> {
   );
 }
 
-function taskkillSync(rootPid: number): boolean {
+function taskkillSync(rootPid: number): 'succeeded' | 'not_found' | 'failed' {
   try {
     const result = spawnSync(
       WINDOWS_TASKKILL,
       ['/f', '/t', '/pid', String(rootPid)],
       STRING_EXEC_OPTIONS,
     );
-    return !result.error && result.status === 0;
+    if (result.error || result.signal) return 'failed';
+    if (result.status === 0) return 'succeeded';
+    if (result.status === 128) return 'not_found';
+    return 'failed';
   } catch {
-    return false;
+    return 'failed';
   }
+}
+
+function isWindowsProcessNotFound(error: unknown): boolean {
+  if (error === null || typeof error !== 'object') return false;
+  const err = error as { code?: unknown; killed?: unknown };
+  return err.killed !== true && err.code === 128;
 }
 
 function runExecFile(

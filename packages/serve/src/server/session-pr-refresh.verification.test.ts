@@ -589,6 +589,100 @@ describe('session-pr-refresh verification and excerpt projection', () => {
     expect(newer?.commentsObservedAt).toBe('2026-12-13T02:20:00.000Z');
   });
 
+  it('restores same-head inbox attention under an older watch comment stamp and drops it on head mismatch', async () => {
+    const { runtime, watchDir, prPath } = await seedSession('verif-attention');
+    const sidecarAttention = {
+      headSha: HEAD_A,
+      observedAt: '2026-12-13T02:10:00.000Z',
+      validUntil: '2026-12-13T02:20:00.000Z',
+      complete: true,
+      reasons: [
+        {
+          kind: 'review' as const,
+          key: 'r1',
+          state: 'waiting' as const,
+          evidence: 'rerequested',
+        },
+      ],
+    };
+    await updateSessionPrStates(
+      prPath,
+      new Map([
+        [
+          PR_NUMBER,
+          {
+            url: PR_URL,
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-13T02:15:00.000Z',
+              commentsObservedAt: '2026-12-13T02:10:00.000Z',
+              headSha: HEAD_A,
+              checks: 'passing',
+              inboxAttention: sidecarAttention,
+            },
+          },
+        ],
+      ]),
+    );
+    githubMocks.fetchGitHubPullRequestIssues.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: new Map(),
+    });
+    const sweep = (nowIso: string) =>
+      refreshWorkspaceSessionPrStates(
+        runtime,
+        async () => ({ kind: 'ok', pullRequests: [] }),
+        {
+          prWatch: {
+            watchDir,
+            locks: new PathMutexRegistry(),
+            allowedHosts: new Set(['github.com']),
+          },
+          now: () => Date.parse(nowIso),
+        },
+      );
+    await writePrWatchState(watchDir, WATCH_IDENTITY, {
+      pr: WATCH_IDENTITY,
+      state: 'open',
+      observedAt: '2026-12-13T02:15:00.000Z',
+      detailObservedAt: '2026-12-13T02:15:00.000Z',
+      commentsObservedAt: '2026-12-13T01:05:00.000Z',
+      headSha: HEAD_A,
+      checks: 'passing',
+      inboxAttention: {
+        ...sidecarAttention,
+        observedAt: '2026-12-13T01:05:00.000Z',
+        reasons: [
+          {
+            kind: 'thread',
+            key: 't1',
+            state: 'action',
+            evidence: 'unresolved',
+          },
+        ],
+      },
+    });
+    await sweep('2026-12-13T02:16:00.000Z');
+    const restored = (await readSessionPrs(prPath))?.[0]?.activity;
+    expect(restored?.commentsObservedAt).toBe('2026-12-13T02:10:00.000Z');
+    expect(restored?.inboxAttention).toEqual(sidecarAttention);
+
+    const headB = 'b'.repeat(40);
+    await writePrWatchState(watchDir, WATCH_IDENTITY, {
+      pr: WATCH_IDENTITY,
+      state: 'open',
+      observedAt: '2026-12-13T02:20:00.000Z',
+      detailObservedAt: '2026-12-13T02:20:00.000Z',
+      commentsObservedAt: '2026-12-13T01:05:00.000Z',
+      headSha: headB,
+      checks: 'passing',
+    });
+    await sweep('2026-12-13T02:21:00.000Z');
+    const changed = (await readSessionPrs(prPath))?.[0]?.activity;
+    expect(changed?.headSha).toBe(headB);
+    expect(changed?.inboxAttention).toBeUndefined();
+  });
+
   it('drops stale comment fields the fresher sidecar never learned (older-stamp delete direction)', async () => {
     const { runtime, watchDir, prPath } = await seedSession('verif-delete');
     // Bare sidecar at a fresher comment stamp: it never learned approvedBy,

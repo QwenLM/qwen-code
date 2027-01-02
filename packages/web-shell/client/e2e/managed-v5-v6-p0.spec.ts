@@ -294,6 +294,7 @@ test.describe('Managed standalone V5/V6 P0 regressions (desktop)', () => {
         {
           actionId: 'act-q1',
           sessionId: 's-p0',
+          source: { kind: 'tool_call', id: 'fc-q1' },
           turnId: 't-active',
           functionCallId: 'fc-q1',
           kind: 'question',

@@ -49,7 +49,10 @@ final class HarnessSdkValues {
                     ? new CompletionException(error.getMessage(), cause)
                     : error instanceof ExecutionException
                             ? new ExecutionException(error.getMessage(), cause)
-                            : new HarnessFailure(error.getMessage(), cause);
+                            : error instanceof HarnessPreparationFailure
+                                    ? new HarnessPreparationFailure(cause instanceof RuntimeException runtime
+                                            ? runtime : new HarnessFailure(error.getMessage(), cause))
+                                    : new HarnessFailure(error.getMessage(), cause);
         }
         if (mapped != error) {
             mapped.setStackTrace(error.getStackTrace());

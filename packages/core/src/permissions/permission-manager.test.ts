@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { evaluatePermissionRules } from '../core/permission-helpers.js';
 import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
+import { isSubpath } from '../utils/paths.js';
 import {
   parseRule,
   parseRules,
@@ -192,7 +193,9 @@ function makeConfig(opts: PmOpts = {}): PermissionManagerConfig {
 
 /** An initialized PermissionManager over `makeConfig(opts)`. */
 function makePm(opts?: PmOpts): PermissionManager {
-  const manager = new PermissionManager(makeConfig(opts));
+  const manager = new PermissionManager(makeConfig(opts), (file) =>
+    isSubpath(path.resolve(opts?.projectRoot ?? '/project'), file),
+  );
   manager.initialize();
   return manager;
 }
@@ -1855,6 +1858,12 @@ describe('PermissionManager', () => {
       });
     });
 
+    it('asks for reads unless it is told what may be read', async () => {
+      const manager = new PermissionManager(makeConfig());
+      manager.initialize();
+      expect(await manager.isCommandAllowed('ls')).toBe('ask');
+    });
+
     it('isCommandAllowed delegates to evaluate', async () => {
       expect(await pm.isCommandAllowed('git commit')).toBe('allow');
       expect(await pm.isCommandAllowed('rm -rf /')).toBe('deny');
@@ -3089,8 +3098,8 @@ describe('buildPermissionRules', () => {
       },
     );
 
-    it('falls back to bare display name when no filePath', async () => {
-      expect(build({ toolName: 'read_file' })).toEqual(['Read']);
+    it('persists nothing when no filePath', async () => {
+      expect(build({ toolName: 'read_file' })).toEqual([]);
     });
 
     // A Windows dirPath carries no leading separator, so without the full `//`

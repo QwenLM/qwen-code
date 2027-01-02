@@ -6,8 +6,13 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor;
+import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
+import com.alibaba.qwen.code.managedagent.persistence.FaultingExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedTaskEventStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
+import com.alibaba.qwen.code.managedagent.persistence.StoreFaultGate;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -29,6 +34,9 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 import org.springframework.core.Ordered;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -103,6 +111,7 @@ class HostedTeamMemberCommandMySqlIT {
     private final Set<String> seenReports = new CopyOnWriteArraySet<>();
     private final AtomicBoolean bobLaunched = new AtomicBoolean();
     private final AtomicBoolean boardReadFired = new AtomicBoolean();
+    private volatile CountDownLatch memberGate;
     @TempDir(cleanup = CleanupMode.ON_SUCCESS)
     private Path temporary;
     private ServletWebServerApplicationContext spring;
@@ -127,6 +136,10 @@ class HostedTeamMemberCommandMySqlIT {
 
     @AfterEach
     void tearDown() throws Exception {
+        StoreFaultGate.INSTANCE.clear();
+        if (memberGate != null) {
+            memberGate.countDown();
+        }
         if (harness != null) {
             harness.destroy();
             harness.waitFor(20, TimeUnit.SECONDS);
@@ -278,6 +291,109 @@ class HostedTeamMemberCommandMySqlIT {
     }
 
     /**
+     * Stage F (#15750 / #14054): when a member's board_write hits a real MySQL
+     * store rejection on the lead's team_task commit, the transaction rolls
+     * back with zero team_task rows and zero lead session_command receipt,
+     * leaving the member's command unaccepted rather than falsely answered or
+     * rejected. Clearing the fault and restarting the Harness lets a fresh
+     * writer generation re-drive the same command and commit the task once.
+     */
+    @Test
+    @Timeout(180)
+    void memberBoardWriteStoreFailureRetriesOnceAfterRecovery()
+            throws Exception {
+        boot();
+        memberGate = new CountDownLatch(1);
+        String lead = createLead("H4EB3_CMD_STORE_FAULT");
+        // Let the lead's launch Turn finish cleanly before dana issues her
+        // board write so the store fault hits only the lead's command execute
+        // path, not the lead's in-flight launch Turn.
+        waiting().atMost(Duration.ofSeconds(60))
+                .pollInterval(Duration.ofMillis(200)).untilAsserted(() -> {
+                    assertNoModelFailure();
+                    assertNoFailedTurn(lead);
+                    assertNoFailedChild(lead);
+                    assertThat(openTurns(lead)).isEmpty();
+                    assertThat(team(lead)).isNotNull();
+                });
+        StoreFaultGate.INSTANCE.arm(StoreFaultGate.Phase.TEAM_TASK, null);
+        memberGate.countDown();
+        waiting().atMost(Duration.ofSeconds(60))
+                .pollInterval(Duration.ofMillis(200)).untilAsserted(() -> {
+                    assertNoModelFailure();
+                    assertNoFailedTurn(lead);
+                    assertNoFailedChild(lead);
+                    // Wait until the store client exhausts its retries
+                    // (initial + 3) so the rejection actually reaches
+                    // hosted-session-command-session and returns 503.
+                    assertThat(StoreFaultGate.INSTANCE.attempts())
+                            .isGreaterThanOrEqualTo(4);
+                });
+        // Dwell briefly while the fault stays armed: a swallowed store error
+        // would commit a refused receipt and settle dana's command here.
+        Thread.sleep(1_000);
+        assertThat(rows(lead, "team_task")).isEmpty();
+        assertThat(rows(lead, "session_command")).isEmpty();
+        List<JsonNode> inFlight = commandsOf(lead, "dana");
+        assertThat(inFlight).hasSize(1);
+        assertThat(inFlight.get(0).path("run").path("delivery")
+                .path("state").asText()).isEqualTo("accepting");
+
+        String dana = onlyChildOf(lead);
+        long leadGeneration = writerGeneration(lead);
+        long danaGeneration = writerGeneration(dana);
+        // Hold the relay across the Harness restart until the dead writer
+        // lease lapses so retries are not spent on writer_conflict backoff.
+        CountDownLatch releaseRelay = holdMessageRelay();
+        try {
+            StoreFaultGate.INSTANCE.clear();
+            harness.descendants().forEach(ProcessHandle::destroyForcibly);
+            harness.destroyForcibly();
+            harness.waitFor(20, TimeUnit.SECONDS);
+            startHarness();
+            waiting().atMost(Duration.ofSeconds(100))
+                    .pollInterval(Duration.ofMillis(500)).untilAsserted(() ->
+                            assertThat(writerGeneration(dana))
+                                    .isGreaterThan(danaGeneration));
+            releaseRelay.countDown();
+
+            waiting().atMost(Duration.ofSeconds(110))
+                    .pollInterval(Duration.ofSeconds(1)).untilAsserted(() -> {
+                        assertNoModelFailure();
+                        assertNoFailedTurn(lead);
+                        assertNoFailedChild(lead);
+                        assertThat(writerGeneration(lead))
+                                .isGreaterThan(leadGeneration);
+                        assertThat(seenReports).contains("dana");
+                        assertThat(childResultAccepted(lead)).isTrue();
+                        List<JsonNode> commands = commandsOf(lead, "dana");
+                        assertThat(commands).hasSize(1);
+                        assertThat(commands.get(0).path("run").path("delivery")
+                                .path("state").asText()).isEqualTo("consumed");
+                    });
+        } finally {
+            releaseRelay.countDown();
+        }
+
+        List<Map<String, Object>> board = rows(lead, "team_task");
+        assertThat(board).hasSize(1);
+        JsonNode task = body(board.get(0));
+        assertThat(task.path("number").asInt()).isEqualTo(1);
+        assertThat(task.path("subject").asText()).isEqualTo("Board fault");
+        assertThat(task.path("status").asText()).isEqualTo("pending");
+        assertThat(((Number) board.get(0).get("revision")).longValue())
+                .isEqualTo(1);
+        assertThat(rows(lead, "session_command")).hasSize(1);
+        int stalled = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_session_record"
+                        + " WHERE tenant_id = ? AND domain = 'session_command'"
+                        + " AND delivery_state IN ('planned', 'accepting')",
+                Integer.class, tenant);
+        assertThat(stalled).isZero();
+        closeAndSettle(lead);
+    }
+
+    /**
      * Holds the session message relay: a task parked on its scheduler and on
      * every thread of its pool keeps every scan, and with it every command
      * handover, from running until the latch is released.
@@ -397,6 +513,10 @@ class HostedTeamMemberCommandMySqlIT {
                 reply(exchange, leadPlan("RESTART", body));
                 return;
             }
+            if (first.contains("H4EB3_CMD_STORE_FAULT")) {
+                reply(exchange, leadPlan("STORE_FAULT", body));
+                return;
+            }
             throw new AssertionError("Unknown model request: " + first);
         } catch (Exception | AssertionError failure) {
             modelFailure.compareAndSet(null, failure);
@@ -425,7 +545,7 @@ class HostedTeamMemberCommandMySqlIT {
         long rounds = countRoleTool(body);
         seenReports.addAll(reportedIn(body));
         Set<String> reported = new LinkedHashSet<>(seenReports);
-        boolean wake = List.of("alice", "bob", "carol").stream()
+        boolean wake = List.of("alice", "bob", "carol", "dana").stream()
                 .anyMatch(reported::contains);
         if (!wake) {
             if (rounds == 0) {
@@ -433,17 +553,25 @@ class HostedTeamMemberCommandMySqlIT {
                         Map.of("team_name", "review"))), null);
             }
             if (rounds == 1) {
-                return new Step(List.of("LIFECYCLE".equals(kind)
-                        ? call("lead-alice", "agent",
-                                Map.of("description", "alice review",
-                                        "prompt",
-                                        "H4EB3_CMD_MEMBER_alice_DONE audit one",
-                                        "name", "alice"))
-                        : call("lead-carol", "agent",
-                                Map.of("description", "carol review",
-                                        "prompt",
-                                        "H4EB3_CMD_MEMBER_carol_DONE slow audit",
-                                        "name", "carol"))), null);
+                if ("LIFECYCLE".equals(kind)) {
+                    return new Step(List.of(call("lead-alice", "agent",
+                            Map.of("description", "alice review",
+                                    "prompt",
+                                    "H4EB3_CMD_MEMBER_alice_DONE audit one",
+                                    "name", "alice"))), null);
+                }
+                if ("STORE_FAULT".equals(kind)) {
+                    return new Step(List.of(call("lead-dana", "agent",
+                            Map.of("description", "dana review",
+                                    "prompt",
+                                    "H4EB3_CMD_MEMBER_dana_DONE board fault",
+                                    "name", "dana"))), null);
+                }
+                return new Step(List.of(call("lead-carol", "agent",
+                        Map.of("description", "carol review",
+                                "prompt",
+                                "H4EB3_CMD_MEMBER_carol_DONE slow audit",
+                                "name", "carol"))), null);
             }
             return new Step(List.of(), null);
         }
@@ -483,7 +611,8 @@ class HostedTeamMemberCommandMySqlIT {
      * Alice claims the task her own create minted — her create's reply is
      * read for its number, so bob's write in flight never re-homes it.
      */
-    private Step memberPlan(String name, JsonNode body) {
+    private Step memberPlan(String name, JsonNode body)
+            throws InterruptedException {
         long results = countRoleTool(body);
         switch (name) {
             case "alice" -> {
@@ -515,6 +644,19 @@ class HostedTeamMemberCommandMySqlIT {
                     return new Step(List.of(call("carol-create", "task_create",
                             Map.of("subject", "Slow audit",
                                     "description", "a slow audit"))), null);
+                }
+                return new Step(List.of(), reportFor(name));
+            }
+            case "dana" -> {
+                if (results == 0) {
+                    CountDownLatch gate = memberGate;
+                    if (gate != null && !gate.await(60, TimeUnit.SECONDS)) {
+                        throw new AssertionError("dana gate never opened");
+                    }
+                    return new Step(List.of(call("dana-create", "task_create",
+                            Map.of("subject", "Board fault",
+                                    "description", "must survive store fault"))),
+                            null);
                 }
                 return new Step(List.of(), reportFor(name));
             }
@@ -778,6 +920,7 @@ class HostedTeamMemberCommandMySqlIT {
     // ------------------------------------------------------------- the stack
 
     private void boot() throws Exception {
+        StoreFaultGate.INSTANCE.clear();
         Path cli = Path.of(System.getProperty("qwen.cli.entry",
                 "../../dist/cli.js")).toAbsolutePath();
         assertThat(cli).as("Build and bundle the CLI first").isRegularFile();
@@ -865,6 +1008,7 @@ class HostedTeamMemberCommandMySqlIT {
                         + workspace));
         spring = (ServletWebServerApplicationContext)
                 new SpringApplicationBuilder(ManagedAgentServerApplication.class)
+                        .sources(StoreFaultConfiguration.class)
                         .initializers(context -> context.getBeanFactory()
                                 .registerSingleton("h4eb3Authentication",
                                         authentication()))
@@ -901,7 +1045,8 @@ class HostedTeamMemberCommandMySqlIT {
                         + brokerPort,
                 "--managed-runtime-broker-token", TOKEN)
                 .directory(temporary.resolve("harness-decoy").toFile())
-                .redirectErrorStream(true).redirectOutput(log.toFile());
+                .redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
         Map<String, String> environment = builder.environment();
         environment.clear();
         if (System.getenv("PATH") != null) {
@@ -991,5 +1136,17 @@ class HostedTeamMemberCommandMySqlIT {
     private static ConditionFactory waiting() {
         return await().ignoreExceptionsInstanceOf(CannotAcquireLockException.class)
                 .failFast("The case's @Timeout interrupted it", () -> Thread.currentThread().isInterrupted());
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class StoreFaultConfiguration {
+        @Bean
+        @Primary
+        JdbcManagedExtensionRecordStore faultingExtensionRecordStore(
+                JdbcTemplate jdbc, AgentStateStore sessions,
+                JdbcManagedTaskEventStore taskEvents) {
+            return new FaultingExtensionRecordStore(jdbc, sessions, taskEvents,
+                    StoreFaultGate.INSTANCE);
+        }
     }
 }

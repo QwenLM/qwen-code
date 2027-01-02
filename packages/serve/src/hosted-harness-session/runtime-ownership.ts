@@ -10,10 +10,7 @@ import {
   dropPendingHostedFileHistoryTurn,
   readHostedFileHistory,
 } from '../hosted-file-history.js';
-import {
-  hostedConfigScopedOwnerId,
-  isHostedConfigScopedOwner,
-} from '../hosted-hook-session.js';
+import { isHostedConfigScopedOwner } from '../hosted-hook-session.js';
 import { isHostedDurableMcpOwner } from '../hosted-mcp-session.js';
 import {
   hasBlockingHostedCleanupDebt,
@@ -31,6 +28,7 @@ import {
   hostedRuntimeSessionId,
   HostedToolRecoveryRequiredError,
 } from '../hosted-workspace-tool-turn.js';
+import { namedStoreFailure } from './session-http.js';
 import type { HostedSession } from './session-state.js';
 import { unsettledPromptId } from './wake-recovery.js';
 
@@ -38,6 +36,7 @@ export function liftRecoveryBlock(session: HostedSession): void {
   session.blocked = false;
   session.recoveryReason = undefined;
   session.runtimeRecoveryPromptId = undefined;
+  session.unansweredPromptId = undefined;
   session.recoveryCancelPromptId = undefined;
   session.cleanupBlocked = false;
 }
@@ -64,6 +63,18 @@ export function blockRecovery(
       : undefined);
 }
 
+export function noteUnansweredStore(
+  session: HostedSession,
+  promptId: string,
+  cause: unknown,
+): void {
+  if (
+    cause instanceof HostedToolRecoveryRequiredError &&
+    namedStoreFailure(cause.cause) !== undefined
+  )
+    session.unansweredPromptId = promptId;
+}
+
 export function blockOnTurnRecovery(
   session: HostedSession,
   promptId: string,
@@ -78,6 +89,7 @@ export function blockOnTurnRecovery(
           cause.cause.code === 'runtime_reconciliation_required')))
   )
     session.runtimeRecoveryPromptId = promptId;
+  if (!session.blocked) noteUnansweredStore(session, promptId, cause);
   session.blocked = true;
 }
 
@@ -130,12 +142,8 @@ export function sessionReloadStableOwnerIds(
   return reloadStableOwnerIds({
     hooks: session.hooks,
     mcp: session.mcp,
-    configScopedOwnerIds: (session.extensions?.configRevisions ?? []).map(
-      (revision) =>
-        hostedConfigScopedOwnerId(
-          session.managed.authority.sessionHeader.sessionKey,
-          revision,
-        ),
+    configScopedOwnerIds: session.extensions?.configRevisions.map((revision) =>
+      session.extensions!.ownerId(revision),
     ),
     // The mcp-<digest> family needs the same durable source, or an apply that
     // drops both the MCP servers and the Hook catalog leaves an owner the
@@ -477,9 +485,11 @@ export function createHostedRuntimeOwnership(
     for (const id of sessionReloadStableOwnerIds(session)) {
       if (live.has(id)) continue;
       try {
-        await new HostedWorkspaceBroker(brokerOptions, sessionKey, id).release({
-          drain: true,
-        });
+        await new HostedWorkspaceBroker(
+          { ...brokerOptions, lifecycleAuthority: () => session.lifecycle },
+          sessionKey,
+          id,
+        ).release({ drain: true });
       } catch (cause) {
         // Exactly what both held-Runtime drains tolerate (R25-1/R17-1): a 404
         // means nothing remains to stop, and a Broker restarted beside the

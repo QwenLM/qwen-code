@@ -325,7 +325,6 @@ describe('HostedWorkspaceToolTurn tool_result commit batching', () => {
       acquire: () => broker.acquire(),
       mountHeld: false,
       hasMountableToolResultHooks: false,
-      hasOnlyPromptHooks: false,
       hasPendingOperations: false,
       mountWorkUnproven: () => false,
       mountHandback: () => undefined,

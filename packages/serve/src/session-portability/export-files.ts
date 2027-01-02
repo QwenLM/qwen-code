@@ -5,8 +5,10 @@
  */
 
 import { createHash } from 'node:crypto';
+import { lstatSync, realpathSync, type BigIntStats } from 'node:fs';
 import { lstat, open, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { preparePortableSession } from '@qwen-code/qwen-code-core/services/portable-session.js';
 import {
   getWebPreviewSnapshotId,
@@ -21,12 +23,99 @@ import type { PortableContext } from './bundle.js';
 import { isPortableArtifactPath } from './artifact-path.js';
 
 type History = ReturnType<typeof preparePortableSession>;
+export function fileVersion(file: string) {
+  return fileVersionFromStat(
+    lstatSync(file, { bigint: true, throwIfNoEntry: false }),
+  );
+}
+
+export function fileVersionFromStat(stat?: BigIntStats) {
+  if (!stat?.isFile() || !stat.ino || stat.birthtimeNs <= 0n) return undefined;
+  return [
+    stat.dev,
+    stat.ino,
+    stat.birthtimeNs,
+    stat.ctimeNs,
+    stat.mtimeNs,
+    stat.size,
+  ].join(':');
+}
+
+export interface TransferFile {
+  artifactId: string;
+  file: string;
+  version?: string;
+  digest: string;
+  snapshot?: Pick<
+    PersistedSessionArtifact,
+    'kind' | 'storage' | 'title' | 'url' | 'managedId' | 'metadata'
+  >;
+  snapshotDirectoryVersion?: string;
+  releaseStarted?: boolean;
+  source: 'retained' | 'released' | 'pending';
+  reason?: string;
+}
+
+function snapshotDirectoryVersion(stat?: BigIntStats) {
+  if (!stat?.isDirectory() || !stat.ino || stat.birthtimeNs <= 0n)
+    return undefined;
+  return [stat.dev, stat.ino, stat.birthtimeNs].join(':');
+}
+
+export function matchesTransferFile(file: TransferFile): boolean {
+  try {
+    return (
+      !!file.version &&
+      fileVersion(file.file) === file.version &&
+      realpathSync.native(
+        file.snapshot?.url ? fileURLToPath(file.snapshot.url) : file.file,
+      ) === file.file
+    );
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
+export function matchesSnapshotForRelease(file: TransferFile): boolean {
+  if (!file.snapshot?.url || !file.snapshotDirectoryVersion) return false;
+  const directory = path.dirname(file.file);
+  const original = fileURLToPath(file.snapshot.url);
+  try {
+    if (
+      realpathSync.native(path.dirname(path.dirname(original))) !==
+      path.dirname(directory)
+    )
+      return false;
+    const current = lstatSync(directory, {
+      bigint: true,
+      throwIfNoEntry: false,
+    });
+    if (!current) return file.releaseStarted === true;
+    if (snapshotDirectoryVersion(current) !== file.snapshotDirectoryVersion)
+      return false;
+    const content = lstatSync(file.file, {
+      bigint: true,
+      throwIfNoEntry: false,
+    });
+    return content
+      ? content.nlink === 1n && matchesTransferFile(file)
+      : file.releaseStarted === true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
 type Staged = {
   path: string;
   entry: string;
   relativePath: string;
   sizeBytes: number;
   digest: string;
+  origin: TransferFile;
 };
 
 async function stageWorkspaceFile(
@@ -45,14 +134,14 @@ async function stageWorkspaceFile(
   );
   const root = await realpath(runtime.workspaceCwd);
   if (resolved !== path.join(root, relativePath)) return 'denied';
-  const before = await lstat(resolved);
+  const before = await lstat(resolved, { bigint: true });
   if (!before.isFile()) return 'unsupported';
   if (before.size > Math.min(MAX_UPLOAD_BYTES, remaining)) return 'too_large';
   const recorded =
     artifact.metadata?.[WORKSPACE_CONTENT_SIZE_BYTES_METADATA_KEY];
   const expectedSize =
     typeof recorded === 'number' ? recorded : artifact.sizeBytes;
-  if (expectedSize !== undefined && expectedSize !== before.size)
+  if (expectedSize !== undefined && expectedSize !== Number(before.size))
     return 'changed';
   const expected = artifact.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY];
   if (typeof expected !== 'string') return 'unsupported';
@@ -63,7 +152,7 @@ async function stageWorkspaceFile(
     do {
       const part = await fs.readBytesWindow(resolved, { offset });
       if (
-        part.sizeBytes !== before.size ||
+        part.sizeBytes !== Number(before.size) ||
         (!part.buffer.length && offset < before.size)
       )
         return 'changed';
@@ -71,18 +160,27 @@ async function stageWorkspaceFile(
       await output.writeFile(part.buffer);
       offset += part.buffer.length;
     } while (offset < before.size);
-    const after = await lstat(resolved);
+    const after = await lstat(resolved, { bigint: true });
     const digest = hash.digest('hex');
     if (
       before.dev !== after.dev ||
       before.ino !== after.ino ||
-      before.ctimeMs !== after.ctimeMs ||
-      before.mtimeMs !== after.mtimeMs ||
-      after.size !== offset ||
+      before.ctimeNs !== after.ctimeNs ||
+      before.mtimeNs !== after.mtimeNs ||
+      after.size !== BigInt(offset) ||
       digest !== expected
     )
       return 'changed';
     return {
+      // Content registration alone cannot establish exclusive ownership.
+      origin: {
+        artifactId: artifact.id,
+        file: resolved,
+        digest,
+        version: fileVersionFromStat(before),
+        source: 'retained' as const,
+        reason: 'ownership_unverified',
+      },
       path: dest,
       entry: 'artifacts/workspace/' + relativePath,
       relativePath,
@@ -104,7 +202,8 @@ async function stageFile(
   const { runtime, policy } = ctx;
   const workspace = artifact.storage === 'workspace';
   if (artifact.storage === 'external_url') return 'reference';
-  if (!workspace && !getWebPreviewSnapshotId(artifact)) return 'unsupported';
+  const snapshotId = getWebPreviewSnapshotId(artifact);
+  if (!workspace && !snapshotId) return 'unsupported';
   if (!workspace && artifact.status !== 'available') return artifact.status;
   const relativePath = workspace ? artifact.workspacePath : 'index.html';
   if (
@@ -131,6 +230,22 @@ async function stageFile(
   }
   ctx.assertCurrent();
   if (!workspace) {
+    const original = path.join(
+      runtime.sessionRuntimeBaseDir,
+      'artifacts',
+      'snapshots',
+      snapshotId!,
+      'index.html',
+    );
+    // The runtime base directory can be configured through an alias.
+    const file = await realpath(original).catch(() => undefined);
+    if (!file) return 'missing';
+    const version = await lstat(file, { bigint: true })
+      .then(fileVersionFromStat)
+      .catch(() => undefined);
+    const directoryVersion = await lstat(path.dirname(file), { bigint: true })
+      .then(snapshotDirectoryVersion)
+      .catch(() => undefined);
     const html = await readArtifactSnapshot(
       artifact,
       runtime.sessionRuntimeBaseDir,
@@ -139,12 +254,32 @@ async function stageFile(
     const sizeBytes = Buffer.byteLength(html);
     if (sizeBytes > remaining) return 'too_large';
     await writeFile(dest, html, { flag: 'wx', mode: 0o600 });
+    const {
+      id: artifactId,
+      kind,
+      storage,
+      title,
+      url,
+      managedId,
+      metadata,
+    } = artifact;
+    const digest = createHash('sha256').update(html).digest('hex');
+    const origin: TransferFile = {
+      digest,
+      artifactId,
+      file,
+      version,
+      snapshotDirectoryVersion: directoryVersion,
+      source: 'pending',
+      snapshot: { kind, storage, title, url, managedId, metadata },
+    };
     return {
+      origin,
       path: dest,
       entry: 'artifacts/local/' + artifact.id + '/' + relativePath,
       relativePath,
       sizeBytes,
-      digest: createHash('sha256').update(html).digest('hex'),
+      digest,
     };
   }
   try {

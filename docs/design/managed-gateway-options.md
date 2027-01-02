@@ -6,7 +6,7 @@
 
 After #22269, `serve --managed` ignores standalone `WORKER_GATEWAY_*` variables when spawning a gateway. Keep that isolation: inheriting an old Java URL or token can change the control plane or authentication. Use `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN` for management authentication.
 
-For a spawned gateway (`QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` with an `ENTRY`), use the prefix `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_` with these suffixes:
+For a spawned gateway (`QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true`, which defaults to the bundled `worker-gateway` entry unless `ENTRY` overrides it), use the prefix `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_` with these suffixes:
 
 | Suffix                    | Value                                                                                                                                                    |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -17,7 +17,7 @@ For a spawned gateway (`QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` with an `ENTRY`)
 
 Supply the settings again on restart. Empty or absent values leave gateway defaults in effect. These options do not enable the gateway or configure an external process.
 
-For a standalone or external gateway's Java workspace registration, run it with `WORKER_GATEWAY_JAVA_API_URL`, `WORKER_GATEWAY_JAVA_OPERATOR_TOKEN` and optionally `WORKER_GATEWAY_JAVA_OPERATOR_HEADER`. When managed-local spawns the official bundled Gateway entry on loopback with a management token, it injects its loopback Java internal operator URL and runtime broker token automatically and exposes same-origin Worker management. Custom spawn entries, non-loopback or non-HTTPS management origins, and path-prefixed URLs do not receive that operator credential or same-origin management proxy. If a management token was explicitly supplied but same-origin management is disabled, managed-local keeps local service and sessions running and prints a warning without the token. Point `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL` at the external gateway's public endpoint and configure `PROVIDER_URL`, `PROVIDER_TOKEN` and `PROVIDER_ID` under the same managed prefix to match it.
+For a standalone or external gateway's Java workspace registration, run it with `WORKER_GATEWAY_JAVA_API_URL`, `WORKER_GATEWAY_JAVA_OPERATOR_TOKEN` and optionally `WORKER_GATEWAY_JAVA_OPERATOR_HEADER`. When managed-local spawns the official bundled Gateway entry on loopback, it auto-generates an ephemeral management token if `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN` is unset, injects its loopback Java internal operator URL and runtime broker token automatically, and exposes same-origin Worker management. Non-loopback `publicHost` bindings still require an explicit management token. Custom spawn entries, non-loopback or non-HTTPS management origins, and path-prefixed URLs do not receive an auto-generated token, that operator credential, or the same-origin management proxy. If a management token was explicitly supplied but same-origin management is disabled, managed-local keeps local service and sessions running and prints a warning without the token. Point `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL` at the external gateway's public endpoint and configure `PROVIDER_URL`, `PROVIDER_TOKEN` and `PROVIDER_ID` under the same managed prefix to match it.
 
 ## Implementation and acceptance
 

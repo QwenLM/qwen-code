@@ -6,6 +6,11 @@
 
 import type { DaemonSettingDescriptor } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { CommandInfo } from '../../adapters/types';
+import {
+  languageLabel,
+  WEB_SHELL_LANGUAGES,
+  type WebShellLanguage,
+} from '../../i18n';
 import type { WebShellSettingsOptions } from '../../settings';
 import type { SettingsScope } from '../../utils/navigationUrl';
 import { getCommandDisplayCategory } from '../../utils/commandDisplay';
@@ -63,6 +68,10 @@ export interface CommandPaletteContextProps {
   onSelectWorkspace?: (workspaceCwd: string | undefined) => void;
   selectedWorkspaceCwd?: string | null;
   onOpenSettings?: () => void;
+  languageAction?: {
+    label: string;
+    change: (language: WebShellLanguage) => void;
+  };
   onOpenSkills?: () => void;
   onOpenPlugins?: () => void;
   onOpenScheduledTasks?: () => void;
@@ -135,6 +144,7 @@ export interface PaletteActionItem {
   keywords: readonly string[];
   defaultPriority: number;
   disabled?: boolean;
+  navigates?: boolean;
   icon: CommandPaletteIconName;
   run: () => void;
 }
@@ -467,6 +477,7 @@ export function buildActionAndCommandPaletteItems(
       description: pt('palette.action.openTokenUsageDesc'),
       keywords: ['usage', 'tokens', 'cost', 'stats', '用量', '统计'],
       defaultPriority: 82,
+      navigates: false,
       icon: 'usage',
       run: open,
     });
@@ -481,6 +492,7 @@ export function buildActionAndCommandPaletteItems(
       description: pt('palette.action.openContextUsageDesc'),
       keywords: ['context', 'window', 'usage', 'compact', '上下文', '用量'],
       defaultPriority: 80,
+      navigates: false,
       icon: 'usage',
       run: open,
     });
@@ -610,6 +622,30 @@ export function buildActionAndCommandPaletteItems(
       icon: 'status',
       run: open,
     });
+  }
+
+  const { languageAction } = context;
+  if (languageAction) {
+    for (const language of WEB_SHELL_LANGUAGES) {
+      items.push({
+        kind: 'action',
+        id: `action:language:${language}`,
+        title: `${languageAction.label}: ${languageLabel(language)}`,
+        keywords: [
+          'language',
+          '语言',
+          '語言',
+          '言語',
+          'язык',
+          'اللغة',
+          language,
+        ],
+        defaultPriority: 10,
+        navigates: false,
+        icon: 'settings',
+        run: () => languageAction.change(language),
+      });
+    }
   }
 
   const switchableWorkspaces = workspaces.filter(

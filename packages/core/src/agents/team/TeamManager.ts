@@ -21,7 +21,7 @@ import { createDebugLogger } from '../../utils/debugLogger.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { escapeJsonTagCharacters } from '../../utils/formatters.js';
 import { escapeXml } from '../../utils/xml.js';
-import { ApprovalMode } from '../../config/config.js';
+import { ApprovalMode } from '../../config/approval-mode.js';
 import type {
   Backend,
   AgentSpawnConfig,
@@ -40,6 +40,7 @@ import type {
   AgentToolCallEvent,
   AgentToolResultEvent,
   AgentApprovalRequestEvent,
+  AgentApprovalResolvedEvent,
 } from '../runtime/agent-events.js';
 import {
   forwardApproval,
@@ -2101,7 +2102,14 @@ export class TeamManager {
       }
     };
 
+    const onApprovalResolved = (event: AgentApprovalResolvedEvent) =>
+      this.teamEventEmitter.emit(TeamEventType.TEAMMATE_APPROVAL_RESOLVED, {
+        teammateName: agentName,
+        callId: event.callId,
+      });
+
     emitter.on(AgentEventType.TOOL_WAITING_APPROVAL, onApproval);
+    emitter.on(AgentEventType.TOOL_APPROVAL_RESOLVED, onApprovalResolved);
 
     // Single cleanup keyed by agentId so onStatusChange can
     // release this agent's listeners on terminal status.
@@ -2111,6 +2119,7 @@ export class TeamManager {
       emitter.off(AgentEventType.TOOL_CALL, onToolCall);
       emitter.off(AgentEventType.TOOL_RESULT, onToolResult);
       emitter.off(AgentEventType.TOOL_WAITING_APPROVAL, onApproval);
+      emitter.off(AgentEventType.TOOL_APPROVAL_RESOLVED, onApprovalResolved);
     });
 
     // Reconcile state reached before we attached. The emitter does
@@ -2207,6 +2216,7 @@ export class TeamManager {
   ): void {
     const payload: TeammateApprovalRequestEvent = {
       teammateName: agentName,
+      callId: event.callId,
       toolName: event.name,
       // Use the raw tool args, not `confirmationDetails`. The latter
       // is the UI-rendering shape (e.g. `{type:'edit', fileName,

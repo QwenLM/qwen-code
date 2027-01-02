@@ -52,6 +52,8 @@ export interface HostedEventIngest {
   /** After a clean seal: posts the remaining tail with the end marker. */
   park(end?: 'parked' | 'handed_over'): Promise<void>;
   stop(): void;
+  /** Pushes the rest of the Turn from a Session that replaced this one. */
+  continueIn(session: HostedSession): void;
 }
 
 export function startHostedEventIngest(options: {
@@ -154,7 +156,7 @@ export function startHostedEventIngest(options: {
     promptId,
     data: {
       sessionId,
-      update: {
+      update: delta.toolUpdate ?? {
         sessionUpdate:
           delta.kind === 'thought'
             ? 'agent_thought_chunk'
@@ -288,6 +290,9 @@ export function startHostedEventIngest(options: {
           if (reason === 'journal_behind') {
             notReadySince = undefined;
             endRefusedThrough = request.throughSequence;
+            // A commit that had no answer may have landed. A blocked Turn has
+            // no later write that would find out.
+            await authority.settlePendingAppend().catch(() => undefined);
             return repeatedAtSameSequence;
           }
           if (
@@ -488,6 +493,13 @@ export function startHostedEventIngest(options: {
       }
     },
     stop,
+    continueIn(next) {
+      startHostedEventIngest({
+        ...options,
+        session: next,
+        afterSequence: cursor,
+      });
+    },
   };
 
   session.eventIngests?.get(promptId)?.stop();

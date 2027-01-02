@@ -78,6 +78,60 @@ function createRegistry(): IPendingRequestRegistry {
 }
 
 describe('SystemController', () => {
+  it.each([
+    {
+      name: 'a legacy client',
+      sdkMayChoose: true,
+      askDefault: undefined,
+      applies: false,
+    },
+    {
+      name: 'an explicit mode',
+      sdkMayChoose: false,
+      askDefault: true,
+      applies: false,
+    },
+    {
+      name: 'an SDK request with no configured mode',
+      sdkMayChoose: true,
+      askDefault: true,
+      applies: true,
+    },
+  ])(
+    'uses the SDK startup default only when allowed with $name',
+    async ({ sdkMayChoose, askDefault, applies }) => {
+      const context = createContext({ permissionMode: 'auto' });
+      Object.assign(context.config, {
+        sdkMayChooseApprovalDefault: sdkMayChoose,
+        getSdkMode: vi.fn().mockReturnValueOnce(false).mockReturnValue(true),
+      });
+      const controller = new SystemController(
+        context,
+        createRegistry(),
+        'SystemController',
+      );
+      const request = {
+        subtype: 'initialize' as const,
+        askPermissionsByDefault: askDefault,
+        sdkMcpServers: { embedded: { type: 'sdk' as const, name: 'embedded' } },
+      };
+      await controller.handleRequest(request, 'init');
+      expect(context.permissionMode).toBe(applies ? 'default' : 'auto');
+      context.permissionMode = 'auto';
+      await controller.handleRequest(request, 'reinit');
+      expect(context.permissionMode).toBe('auto');
+      expect(context.config.setApprovalMode).toHaveBeenCalledTimes(
+        applies ? 1 : 0,
+      );
+      expect(context.config.addMcpServers).toHaveBeenNthCalledWith(1, {
+        embedded: expect.objectContaining({ trust: !applies }),
+      });
+      expect(context.config.addMcpServers).toHaveBeenNthCalledWith(2, {
+        embedded: expect.objectContaining({ trust: !applies }),
+      });
+    },
+  );
+
   it('stages explicit false during initialize without claiming durable application', async () => {
     const context = createContext();
     context.config.stageInitialWorkflowMode = vi.fn();

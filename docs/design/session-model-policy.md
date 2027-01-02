@@ -26,7 +26,7 @@ Without explicit configuration, new Web Shell threads start on the agent's singl
   - `highest`: the highest supported tier; `default` for toggle-only models.
   - Explicit `none`: `none` when disableable, otherwise the lowest supported tier for mandatory-thinking tiered models.
   - Explicit tiers (`low`..`max`): clamped to the target model's supported tiers via `clampReasoningEffort` (`default` for toggle-only models; omitted when the model does not support reasoning).
-- Sub-session launches (both `create_sub_session` and Web Shell person sends) clamp inherited or configured reasoning effort against the target model's capabilities so cross-model policies never fail with an incompatible effort tier.
+- Sub-session launches (both `create_sub_session` and Web Shell person sends) clamp inherited or configured reasoning effort against the target model's capabilities so cross-model policies never fail with an incompatible effort tier. An explicit `create_sub_session` `reasoningEffort` argument overrides `serve.subSessionEffort` and is not clamped: an unsupported tier is refused.
 - Policy application always uses strict ACP `startupConfig` with `persistDefault: false`, so shared defaults (`model.name` and `model.preferences`) are never overwritten.
 
 ### Welcome WYSIWYG preview, client-side sticky/inherit, and provenance

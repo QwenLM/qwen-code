@@ -12,6 +12,8 @@ export type DaemonSessionProcessTaskLifecycleStatus =
 
 export interface DaemonSessionShellTaskStatus {
   kind: 'shell';
+  /** Older daemons do not distinguish foreground shells in task snapshots. */
+  isBackgrounded?: boolean;
   id: string;
   label: string;
   description: string;
@@ -24,6 +26,7 @@ export interface DaemonSessionShellTaskStatus {
   cwd: string;
   pid?: number;
   exitCode?: number;
+  signal?: string | number;
   error?: string;
   toolUseId?: string;
 }

@@ -72,6 +72,7 @@ export async function fetchWorkspaceGitHubPrDiscussion(
     'GET /workspaces/:workspace/github/prs/:number/discussion',
     {
       mode: 'rest',
+      conditionalGet: true,
       timeoutMs: WORKSPACE_PR_DISCUSSION_READ_TIMEOUT_MS,
       ...(options?.signal ? { signal: options.signal } : {}),
     },

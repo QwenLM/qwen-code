@@ -417,6 +417,30 @@ it('refuses inference when the child dispatch generation is unacknowledged', asy
   expect(broker.recordChildDispatch).toHaveBeenCalledTimes(1);
 });
 
+it('gives a child the settings of its Turn', async () => {
+  const turnSettings = {
+    shellEnvironment: { PROJECT_ID: 'alpha', REGION: null },
+    hostInstructionsRef: {
+      resourceId: 'host-instructions-a',
+      kind: 'managed-host-instructions',
+      schemaVersion: 1,
+      byteLength: 5,
+      digest: 'a'.repeat(64),
+    },
+    disabledSkills: ['export'],
+  };
+  const turn = createTurn();
+  Object.assign(turn, { turnSettings });
+  await executeAgent(
+    turn,
+    call({ description: 'audit', prompt: 'review', run_in_background: true }),
+  );
+  const { inputRef } = children.record('prompt:call-1')!;
+  expect(
+    decodeChildLaunchEnvelope(await session.resources.read(inputRef)),
+  ).toMatchObject(turnSettings);
+});
+
 it('launches only a named, model-bound package agent on an admitted external workspace', async () => {
   const pin = {
     extensionId: 'review',

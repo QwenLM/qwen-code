@@ -13,6 +13,7 @@ import type {
   CommandPaletteContextProps,
   CommandPaletteSettingTarget,
 } from './command-palette-items';
+import { useNavigateToPlugins } from '../../app-guarded-navigation';
 import { useCommandPaletteShortcut } from './use-command-palette-shortcut';
 
 export interface RunPaletteCommandDeps {
@@ -52,6 +53,7 @@ export function runPaletteSlashCommand(
 }
 
 export interface UseAppCommandPaletteArgs extends RunPaletteCommandDeps {
+  languageAction?: CommandPaletteContextProps['languageAction'];
   workspaceSettings: readonly DaemonSettingDescriptor[];
   settingsAvailable: boolean;
   settingsPresentation: WebShellSettingsOptions | undefined;
@@ -61,7 +63,11 @@ export interface UseAppCommandPaletteArgs extends RunPaletteCommandDeps {
   commands: readonly CommandInfo[];
   onOpenSettingTarget: (target: CommandPaletteSettingTarget) => void;
   projectFeaturesAvailable: boolean;
-  setPluginInitialTab: (tab: 'skills') => void;
+  setPluginInitialTab: (tab: 'extensions' | 'mcp' | 'skills') => void;
+  setPluginWorkspaceCwd: (workspaceCwd: string | undefined) => void;
+  setPluginNavigationRequest: (
+    update: (previous: number | undefined) => number,
+  ) => void;
   openPanel: (panel: 'plugins') => void;
   onOpenTokenUsage: (() => void) | undefined;
   onOpenContextUsage: (() => void) | undefined;
@@ -71,6 +77,7 @@ export interface UseAppCommandPaletteArgs extends RunPaletteCommandDeps {
 }
 
 export function useAppCommandPalette({
+  languageAction,
   workspaceSettings,
   settingsAvailable,
   settingsPresentation,
@@ -81,6 +88,8 @@ export function useAppCommandPalette({
   onOpenSettingTarget,
   projectFeaturesAvailable,
   setPluginInitialTab,
+  setPluginWorkspaceCwd,
+  setPluginNavigationRequest,
   openPanel,
   onOpenTokenUsage,
   onOpenContextUsage,
@@ -111,14 +120,21 @@ export function useAppCommandPalette({
     ],
   );
 
-  const openSkills = useCallback(() => {
-    setPluginInitialTab('skills');
-    closeMobileDrawer();
-    openPanel('plugins');
-  }, [closeMobileDrawer, openPanel, setPluginInitialTab]);
+  const navigateToPlugins = useNavigateToPlugins(
+    setPluginInitialTab,
+    setPluginWorkspaceCwd,
+    setPluginNavigationRequest,
+    closeMobileDrawer,
+    openPanel,
+  );
+  const openSkills = useCallback(
+    () => navigateToPlugins('skills'),
+    [navigateToPlugins],
+  );
 
   return useMemo<CommandPaletteContextProps>(
     () => ({
+      languageAction,
       workspaceSettings,
       settingsAvailable,
       projectFeaturesAvailable,
@@ -151,6 +167,7 @@ export function useAppCommandPalette({
       settingsAvailable,
       settingsPresentation,
       shortcutDisabled,
+      languageAction,
       workspaceSettings,
       workspaceSettingsWritable,
     ],

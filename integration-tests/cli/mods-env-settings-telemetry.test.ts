@@ -97,6 +97,7 @@ describe('a Mod reading the environment and settings in headless runs', () => {
       experimental: { mods: true },
       general: { enableAutoUpdate: false, vimMode: true },
       memory: E2E_MEMORY_SETTINGS_DEFAULTS,
+      privacy: { usageStatisticsEnabled: false },
       env: {
         EDITOR: 'vim',
         PROBE_TOKEN: 'settings-secret',
@@ -137,6 +138,7 @@ describe('a Mod reading the environment and settings in headless runs', () => {
       QWEN_CODE_DISABLE_CRON: '1',
       QWEN_CODE_DISABLE_UPDATE_CHECK: '1',
       QWEN_CODE_NO_RELAUNCH: '1',
+      QWEN_USAGE_STATISTICS_ENABLED: 'false',
       OPENAI_API_KEY: 'env-api-key',
       PROBE_AUTH_VALUE: 'settings-api-key',
       PROBE_MCP_VALUE: 'mcp-header-fixture',

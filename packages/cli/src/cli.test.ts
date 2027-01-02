@@ -33,6 +33,7 @@ import {
 import { AlreadyReportedError } from './utils/errors.js';
 import { cliServeHost } from './serve-host.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
+import { exitAfterStdout } from './utils/flush-stdout.js';
 import { UPDATE_COMPLETE_EXIT_CODE } from './utils/processUtils.js';
 import { TOP_LEVEL_HELP_OPTIONS } from './config/top-level-options.js';
 import { serveCommandMetadata } from '@qwen-code/serve/support/commands/serve-command-metadata.js';
@@ -70,10 +71,15 @@ const mocks = vi.hoisted(() => ({
   runSessionSendMcp: vi.fn(),
   runManagedRuntimeAttestationWorker: vi.fn(),
   runManagedRuntimeBootstrap: vi.fn(),
+  runManagedRuntimeBootstrapWorker: vi.fn(),
 }));
 
 vi.mock('@qwen-code/serve/managed-runtime-bootstrap.js', () => ({
   runManagedRuntimeBootstrap: mocks.runManagedRuntimeBootstrap,
+}));
+
+vi.mock('@qwen-code/serve/managed-runtime-ssh-worker.js', () => ({
+  runManagedRuntimeBootstrapWorker: mocks.runManagedRuntimeBootstrapWorker,
 }));
 
 vi.mock(
@@ -93,6 +99,10 @@ vi.mock('@qwen-code/serve/managed-runtime-attestation-worker.js', () => ({
 
 vi.mock('./llm.js', () => ({
   main: mocks.main,
+}));
+
+vi.mock('./utils/flush-stdout.js', () => ({
+  exitAfterStdout: vi.fn((code: number) => process.exit(code)),
 }));
 
 vi.mock('./utils/bundled-chunk-resolver.js', () => ({
@@ -1357,6 +1367,33 @@ describe('runCliEntry', () => {
           '/tmp/test-compile-cache',
         );
 
+        const checkWorkerCached = async (args: string[]) => {
+          enableSpy.mockClear();
+          process.env['NODE_COMPILE_CACHE'] = '/tmp/inherited-cache';
+          delete process.env['QWEN_CODE_PENDING_COMPILE_CACHE'];
+          const worker =
+            args[0] === 'managed-runtime-worker'
+              ? mocks.runManagedRuntimeAttestationWorker
+              : mocks.runManagedRuntimeBootstrapWorker;
+          worker.mockImplementationOnce(() => {
+            expect(enableSpy).toHaveBeenCalledTimes(1);
+          });
+          await runCliEntry(args);
+          expect(enableSpy).toHaveBeenCalledTimes(1);
+          expect(process.env['NODE_COMPILE_CACHE']).toBeUndefined();
+          expect(
+            process.env['QWEN_CODE_PENDING_COMPILE_CACHE'],
+          ).toBeUndefined();
+        };
+        await checkWorkerCached(['managed-runtime-worker']);
+        await checkWorkerCached([
+          'managed-runtime-bootstrap-worker',
+          '/tmp/runtime',
+        ]);
+        expect(mocks.runManagedRuntimeBootstrapWorker).toHaveBeenCalledWith(
+          '/tmp/runtime',
+        );
+
         // An explicit cache directory always wins over the generated one.
         enableSpy.mockClear();
         process.env['NODE_COMPILE_CACHE'] = '/tmp/explicit-cache';
@@ -1424,8 +1461,22 @@ describe('runCliEntry', () => {
     },
   );
 
-  it.each([[], ['--help'], ['--version'], ['--acp=false']])(
-    'does not install the chunk resolver for %j',
+  it.each([[], ['--acp=false']])(
+    'installs the chunk resolver once before default full CLI startup for %j',
+    async (...argv) => {
+      mocks.main.mockImplementationOnce(async () => {
+        expect(mocks.installBundledChunkResolver).toHaveBeenCalledTimes(1);
+      });
+
+      await runCliEntry(argv);
+
+      expect(mocks.installBundledChunkResolver).toHaveBeenCalledTimes(1);
+      expect(mocks.main).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([['--help'], ['--version']])(
+    'does not install the chunk resolver for lightweight fast path %j',
     async (...argv) => {
       await runCliEntry(argv);
 
@@ -2462,16 +2513,18 @@ describe('bootstrap error handling', () => {
     },
   );
 
-  it('prints FatalError messages and exits with their code', async () => {
+  it('prints FatalError messages before waiting for stdout', async () => {
     process.env['NO_COLOR'] = '1';
+    vi.mocked(exitAfterStdout).mockImplementationOnce((code) => {
+      const output = stderr.join('');
+      expect(output).toContain('fatal boom');
+      expect(output).not.toContain('\x1b[31m');
+      return process.exit(code);
+    });
 
     await expect(
       handleCriticalError(new FatalError('fatal boom', 42)),
     ).rejects.toThrow('process.exit:42');
-
-    const output = stderr.join('');
-    expect(output).toContain('fatal boom');
-    expect(output).not.toContain('\x1b[31m');
   });
 
   it('prints FatalError messages in red when color is enabled', async () => {
@@ -2490,16 +2543,20 @@ describe('bootstrap error handling', () => {
     ).rejects.toThrow('process.exit:7');
 
     expect(stderr.join('')).toBe('');
+    expect(exitAfterStdout).toHaveBeenCalledWith(7);
   });
 
-  it('prints unexpected errors with the generic critical header', async () => {
+  it('prints unexpected errors before waiting for stdout', async () => {
+    vi.mocked(exitAfterStdout).mockImplementationOnce((code) => {
+      const output = stderr.join('');
+      expect(output).toContain('An unexpected critical error occurred:');
+      expect(output).toContain('generic boom');
+      return process.exit(code);
+    });
+
     await expect(
       handleCriticalError(new Error('generic boom')),
     ).rejects.toThrow('process.exit:1');
-
-    const output = stderr.join('');
-    expect(output).toContain('An unexpected critical error occurred:');
-    expect(output).toContain('generic boom');
   });
 
   it('recognizes expected PTY race errors', () => {

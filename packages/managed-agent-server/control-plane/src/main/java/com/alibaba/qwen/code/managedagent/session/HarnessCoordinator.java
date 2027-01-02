@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Att
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessDisabledException;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HostedHarnessRecoveryDeclinedException;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.session.HarnessConflictCodes;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
@@ -72,11 +73,6 @@ public class HarnessCoordinator {
     // polls again, or a successor claims the Session.
     private static final Set<String> LEASE_BOUNDED_409_CODES =
             Set.of("managed_session_writer_conflict", "managed_session_writer_boot_lapsed");
-    // Capacity discovery and ownership handoff postpone execution; a
-    // waiting Turn has no failed execution attempt to charge.
-    private static final Set<String> POOL_OWNERSHIP_WAIT_CODES = Set.of(
-            "harness_owner_still_live", "harness_placement_changed",
-            "harness_placement_quiescing", "harness_placement_released");
     // A generation change on a bound Session is exempt from the retry
     // budget because one change is bounded by the prior generation's
     // lease. A Harness that restarts between every attempt keeps throwing
@@ -920,6 +916,13 @@ public class HarnessCoordinator {
             } catch (HostedHarnessRecoveryDeclinedException declined) {
                 throw declined;
             } catch (RuntimeException recoveryFailure) {
+                if (!recoveredCancellation && isBlockedRefusal(recoveryFailure)) {
+                    metrics.recordRecovery("takeover", "blocked");
+                    // A retry would read the same cached report, which a relay's passive load can also bring back.
+                    // Only a marked Turn loads again.
+                    return blockRecovery(claimed, leaseLost, "blocked_harness",
+                            AgentStateStore.HARNESS_RECOVERY_BLOCKED, HarnessEventIngest.BLOCKED_MESSAGE);
+                }
                 metrics.recordRecovery("takeover", "error");
                 throw recoveryFailure;
             }
@@ -1281,6 +1284,12 @@ public class HarnessCoordinator {
     private boolean prepareRuntime(SessionRecord session, TurnRecord turn,
             AtomicBoolean leaseLost) {
         if (session.workspace() == null) {
+            return true;
+        }
+        if (session.harnessBootId() != null
+                && !turn.submissionAttempted()
+                && runtimeWarmer.isEnabled()
+                && runtimeWarmer.isWarm(session.sessionId())) {
             return true;
         }
         long started = System.nanoTime();
@@ -1692,7 +1701,7 @@ public class HarnessCoordinator {
     }
 
     private boolean inputSettlementConfirmed(SessionRecord session, TurnRecord turn) {
-        HarnessConnector.RecoveryStatus status = harness.inspectRecovery(
+        HarnessConnector.RecoveryStatus status = harness.confirmRecovery(
                 session.tenantId(), session.sessionId(), turn.promptId());
         return status != null && turn.promptId().equals(status.promptId())
                 && status.inputSettled() && status.continuationReady();
@@ -2184,8 +2193,8 @@ public class HarnessCoordinator {
         if (error instanceof ManagedAgentException managed) {
             return managed.getStatus() == 503
                             && "harness_pool_unavailable".equals(managed.getCode())
-                    || managed.getStatus() == 409 && managed.getCode() != null
-                            && POOL_OWNERSHIP_WAIT_CODES.contains(managed.getCode());
+                    || managed.getStatus() == 409
+                            && HarnessConflictCodes.isPoolOwnershipWait(managed.getCode());
         }
         return error instanceof HarnessHttpFailure http && http.getStatusCode() == 409
                 && ("hosted_harness_quiescing".equals(http.getErrorCode())
@@ -2203,26 +2212,35 @@ public class HarnessCoordinator {
     // same refusal on its own claim.
     private boolean blockWorkflowRecovery(TurnRecord claimed,
             AtomicBoolean leaseLost) {
-        if (leaseLost.get()) {
-            recordDispatchState("lease_lost", null, false, false);
-            return true;
-        }
-        boolean blocked = store.markTurnRecoveryBlocked(claimed.tenantId(),
-                claimed.sessionId(), claimed.turnId(), owner,
+        return blockRecovery(claimed, leaseLost, "blocked_workflow",
                 AgentStateStore.WORKFLOW_RECOVERY_BLOCKED,
                 "The Harness generation running this workflow was lost;"
                         + " the in-process run's outcome was never"
                         + " observed.");
-        if (blocked) {
-            recordDispatchState("blocked_workflow", AgentStateStore.WORKFLOW_RECOVERY_BLOCKED, false, true);
+    }
+
+    private boolean blockRecovery(TurnRecord claimed, AtomicBoolean leaseLost, String outcome, String code,
+            String message) {
+        if (leaseLost.get()) {
+            recordDispatchState("lease_lost", null, false, false);
+            return true;
+        }
+        if (store.markTurnRecoveryBlocked(claimed.tenantId(), claimed.sessionId(), claimed.turnId(), owner, code,
+                message)) {
+            recordDispatchState(outcome, code, false, true);
         } else {
             recordDispatchState("cas_lost", null, false, false);
-            LOG.warn("Managed workflow Turn recovery-blocked mark lost to"
-                            + " a lease CAS tenant={} session={} turn={}",
-                    claimed.tenantId(), claimed.sessionId(),
-                    claimed.turnId());
+            LOG.warn("Managed Turn recovery-blocked mark lost to a lease CAS tenant={} session={} turn={} code={}",
+                    claimed.tenantId(), claimed.sessionId(), claimed.turnId(), code);
         }
         return true;
+    }
+
+    private static boolean isBlockedRefusal(RuntimeException error) {
+        return error instanceof HarnessHttpFailure http && http.getStatusCode() == 409
+                && "hosted_turn_recovery_required".equals(http.getErrorCode())
+                && ("turn_blocked".equals(http.getBodyField("reason"))
+                        || "writes_stopped".equals(http.getBodyField("reason")));
     }
 
     // #14387: a workflow Turn's work is one deterministic in-process script

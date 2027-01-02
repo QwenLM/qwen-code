@@ -43,6 +43,13 @@ import {
   runManagedWorkspaceGitHub,
 } from './managed-workspace-github.js';
 
+vi.mock('./routes/workspace-github-prs.js', () => {
+  throw new Error('Managed PR operations must not load HTTP routes');
+});
+vi.mock('./server/pr-watch-observation.js', () => {
+  throw new Error('Managed PR operations must not load PR watch observation');
+});
+
 async function writeGitRepo(
   dir: string,
   remotes: Record<string, { url?: string; ghResolved?: string }> = {
@@ -405,10 +412,11 @@ describe('managed-workspace-github', () => {
           checks: 'passing',
           reviewDecision: 'approved',
           approvedBy: ['reviewer1'],
-          approvedByTotal: 1,
-          unresolvedReviewThreads: 0,
         },
       });
+      const activity = entries[0]?.['activity'] as Record<string, unknown>;
+      expect(activity['approvedByTotal']).toBeUndefined();
+      expect(activity['unresolvedReviewThreads']).toBeUndefined();
     });
 
     it('refuses invalid auth payloads', async () => {
@@ -423,7 +431,7 @@ describe('managed-workspace-github', () => {
           },
           rootIdentity,
         ),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ code: 'managed_github_invalid_auth' });
     });
 
     it('blocks resolve when target URL host or port does not match token host without calling gh', async () => {

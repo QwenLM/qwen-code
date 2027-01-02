@@ -34,6 +34,28 @@ describe('web-shell context compaction translations', () => {
     expect(usage('1,024')).toBe('Использовано 123 из 1,024 токена');
   });
 
+  it('selects Russian token plurals for compaction results', () => {
+    const t = getTranslator('ru');
+    expect(
+      t('contextCompression.result', { from: '850', to: '421' }),
+    ).toContain('421 токен');
+    expect(t('contextCompression.result', { from: '850', to: '22' })).toContain(
+      '22 токена',
+    );
+    expect(
+      t('contextCompression.result', { from: '850', to: '~1.2M' }),
+    ).toContain('~1.2M токенов');
+  });
+
+  it('keeps the Japanese compaction unit localized', () => {
+    const result = getTranslator('ja')('contextCompression.result', {
+      from: '128k',
+      to: '100k',
+    });
+    expect(result).toContain('トークン');
+    expect(result).not.toContain('tokens');
+  });
+
   it.each(['en', 'zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const)(
     'keeps usage counts and threshold units in %s',
     (language) => {
