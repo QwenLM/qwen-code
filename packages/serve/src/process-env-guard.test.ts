@@ -494,7 +494,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_SERVER_TOKEN': 1,
         'key:QWEN_TEAM_CHAT_MODEL': 1,
         'key:QWEN_TEAM_CHAT_PORT': 1,
-        whole: 7,
+        whole: 5,
       },
     },
   ],

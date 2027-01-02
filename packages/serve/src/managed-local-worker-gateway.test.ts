@@ -57,9 +57,81 @@ describe('managed-local-worker-gateway', () => {
     }
   });
 
-  it('defaults to disabled with zero side effects when neither options nor env opt in', async () => {
+  it('keeps the resolver disabled by default while managed startup can opt into the default gateway', async () => {
     const config = resolveManagedLocalWorkerGatewayConfig({}, {});
     expect(config).toEqual({ mode: 'disabled', enabled: false });
+
+    const defaultConfig = resolveManagedLocalWorkerGatewayConfig(
+      { defaultEnabled: true },
+      {},
+    );
+    expect(
+      resolveManagedLocalWorkerGatewayConfig(
+        { defaultEnabled: true, entryPath: process.execPath },
+        {},
+      ).mode,
+    ).toBe('disabled');
+    expect(defaultConfig.mode).toBe('spawn');
+    expect(defaultConfig).toMatchObject({
+      publicPort: 0,
+      providerPort: 0,
+      proxyPort: 0,
+    });
+    if (defaultConfig.mode === 'spawn') {
+      expect(() =>
+        buildManagedLocalWorkerGatewaySpawnEnv(defaultConfig),
+      ).toThrow(/ports have not been allocated/i);
+    }
+    await expect(startManagedLocalWorkerGateway(defaultConfig)).rejects.toThrow(
+      /ports have not been allocated/i,
+    );
+    expect(
+      resolveManagedLocalWorkerGatewayConfig(
+        {
+          defaultEnabled: true,
+          defaultPorts: {
+            publicPort: 19001,
+            providerPort: 19002,
+            proxyPort: 19003,
+          },
+        },
+        { QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '8781' },
+      ),
+    ).toMatchObject({
+      publicUrl: 'http://127.0.0.1:8781',
+      providerUrl: 'http://127.0.0.1:19002',
+      proxyOrigin: 'http://127.0.0.1:19003',
+    });
+    expect(
+      resolveManagedLocalWorkerGatewayConfig(
+        { defaultEnabled: true },
+        { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'false' },
+      ),
+    ).toEqual({ mode: 'disabled', enabled: false });
+    expect(
+      resolveManagedLocalWorkerGatewayConfig(
+        { defaultEnabled: true },
+        { QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_HOST: '0.0.0.0' },
+      ),
+    ).toEqual({ mode: 'disabled', enabled: false });
+    expect(
+      resolveManagedLocalWorkerGatewayConfig(
+        {
+          defaultEnabled: true,
+          defaultPorts: {
+            publicPort: 19001,
+            providerPort: 19002,
+            proxyPort: 19003,
+          },
+        },
+        { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true' },
+      ),
+    ).toMatchObject({
+      mode: 'spawn',
+      publicPort: 8780,
+      providerPort: 8781,
+      proxyPort: 8782,
+    });
 
     const handle = await startManagedLocalWorkerGateway(config);
     expect(handle.enabled).toBe(false);
