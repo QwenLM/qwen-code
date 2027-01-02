@@ -1111,6 +1111,27 @@ describe('StandaloneSessionService', () => {
     );
   });
 
+  it('rejects title-history archive mismatch without retry and deletion-journal conflicts', async () => {
+    mockActiveStandalone();
+    const harness = createHarness();
+    await expect(
+      harness.service.getTitleHistory(sessionId, { archived: true }),
+    ).rejects.toMatchObject({
+      code: 'standalone_session_not_found',
+      retryable: false,
+    });
+
+    const journalHarness = createHarness();
+    mockActiveStandalone();
+    journalHarness.deletionJournal.hasRecord.mockResolvedValueOnce(true);
+    await expect(
+      journalHarness.service.getTitleHistory(sessionId),
+    ).rejects.toMatchObject({
+      code: 'standalone_session_conflict',
+      retryable: true,
+    });
+  });
+
   it('renames a cold standalone through the fenced lifecycle primitive', async () => {
     mockActiveStandalone();
     const harness = createHarness();

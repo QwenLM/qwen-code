@@ -59,9 +59,12 @@ import * as PromptLinks from './prompt-links.js';
 import * as ConflictPreflight from './git-conflict-preflight.js';
 import * as Compact from './session-compact.js';
 import * as Supervisor from './session-supervisor.js';
-import type {
-  DaemonSessionTitleSuggestionOptions,
-  DaemonSessionTitleSuggestionResult,
+import {
+  sessionTitleHistoryRequest,
+  type DaemonSessionTitleHistoryOptions,
+  type DaemonSessionTitleHistoryResult,
+  type DaemonSessionTitleSuggestionOptions,
+  type DaemonSessionTitleSuggestionResult,
 } from './titleSuggestionTypes.js';
 import {
   disableWorkspaceSessionPrAutoMerge as disablePrAutoMerge,
@@ -5793,6 +5796,21 @@ export class DaemonClient {
     );
   }
 
+  getSessionTitleHistory(id: string, opts?: DaemonSessionTitleHistoryOptions) {
+    return this.jsonRequest<DaemonSessionTitleHistoryResult>(
+      ...sessionTitleHistoryRequest('primary', id, opts),
+    );
+  }
+  async getStandaloneSessionTitleHistory(
+    id: string,
+    opts?: DaemonSessionTitleHistoryOptions,
+  ) {
+    await this.requireCapability(STANDALONE_SESSIONS_CAPABILITY);
+    return this.jsonRequest<DaemonSessionTitleHistoryResult>(
+      ...sessionTitleHistoryRequest('standalone', id, opts),
+    );
+  }
+
   /** @internal */
   restPostContext() {
     return {
@@ -11129,6 +11147,13 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       `/workspaces/${this.workspaceSelector}/session/${urlEncode(sessionId)}/title/suggest`,
       'POST /workspaces/:workspace/session/:id/title/suggest',
       opts,
+    );
+  }
+
+  getSessionTitleHistory(id: string, opts?: DaemonSessionTitleHistoryOptions) {
+    return this.client.workspaceJsonRequest<DaemonSessionTitleHistoryResult>(
+      this.workspaceSelector,
+      ...sessionTitleHistoryRequest('workspace', id, opts),
     );
   }
 

@@ -78,6 +78,35 @@ describe('parseSessionSearchStreamEvent', () => {
     },
   );
 
+  it('keeps known matchField values and drops unknown ones', () => {
+    expect(
+      parseSessionSearchStreamEvent('content_hit', {
+        v: 1,
+        ...hit,
+        snippet: 'former title excerpt',
+        matchField: 'title_history',
+      }),
+    ).toEqual({
+      type: 'content_hit',
+      v: 1,
+      ...hit,
+      snippet: 'former title excerpt',
+      matchField: 'title_history',
+    });
+    const unknown = parseSessionSearchStreamEvent('content_hit', {
+      v: 1,
+      ...hit,
+      snippet: 'content excerpt',
+      matchField: 'future_match_field',
+    });
+    expect(unknown).toEqual({
+      type: 'content_hit',
+      v: 1,
+      ...hit,
+      snippet: 'content excerpt',
+    });
+  });
+
   it('parses progress and rejects out-of-range counters', () => {
     expect(
       parseSessionSearchStreamEvent('progress', {

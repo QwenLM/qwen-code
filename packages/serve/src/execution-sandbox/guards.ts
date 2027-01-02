@@ -149,8 +149,9 @@ const SANDBOX_ALLOWED_GET_PATTERNS: readonly RegExp[] = [
   new RegExp(`^/session/${SEG}/attachments/${SEG}$`),
   new RegExp(`^/session/${SEG}/artifacts/${SEG}/content$`),
   new RegExp(`^/session/${SEG}/turns/${SEG}$`),
+  new RegExp(`^/session/${SEG}/title/history$`),
   new RegExp(
-    `^/workspaces/${SEG}/session/${SEG}/(?:export|archive/export|transcript|tool-calls|turn-index)$`,
+    `^/workspaces/${SEG}/session/${SEG}/(?:export|archive/export|transcript|tool-calls|turn-index|title/history)$`,
   ),
 ];
 

@@ -1752,6 +1752,60 @@ export class StandaloneSessionService {
     });
   }
 
+  async getTitleHistory(
+    rawSessionId: string,
+    options?: { archived?: boolean; signal?: AbortSignal },
+  ): Promise<{
+    sessionId: string;
+    current: {
+      displayName: string;
+      source: 'manual' | 'auto' | 'prompt';
+      updatedAt: string;
+    } | null;
+    history: Array<{
+      displayName: string;
+      source: 'manual' | 'auto' | 'prompt';
+      updatedAt: string;
+    }>;
+  }> {
+    const { sessionId } = parseRequiredSessionId(rawSessionId);
+    const runtime = await this.options.ensureRuntime();
+    return this.options.runRuntimeActivity(runtime, async () => {
+      this.options.assertRuntimeCurrent(runtime);
+      await this.options.workspace.assertExactRoot(runtime.workspaceCwd);
+      return this.options.lifecycle.runSharedMany([sessionId], async () => {
+        const durable = await this.requireTopLevelStoredStandalone(
+          runtime,
+          sessionId,
+        );
+        if (
+          options?.archived !== undefined &&
+          (durable.location === 'archived') !== options.archived
+        ) {
+          throw serviceError('standalone_session_not_found', sessionId);
+        }
+        if (await this.options.deletionJournal.hasRecord(sessionId)) {
+          throw serviceError('standalone_session_conflict', sessionId, true);
+        }
+        return await runWithWorkspaceRuntimeStorage(runtime, async () => {
+          const sessionService = createWorkspaceRuntimeSessionService(runtime);
+          const result = await sessionService.getSessionTitleHistory(
+            durable.storageSessionId,
+            {
+              archived: durable.location === 'archived',
+              ...(options?.signal ? { signal: options.signal } : {}),
+            },
+          );
+          return {
+            sessionId,
+            current: result?.current ?? null,
+            history: result?.history ?? [],
+          };
+        });
+      });
+    });
+  }
+
   async export(
     rawSessionId: string,
     format: SessionExportFormat,

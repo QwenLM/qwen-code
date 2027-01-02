@@ -748,6 +748,33 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
     );
   });
 
+  it('attributes workspace-qualified title history to the target workspace and decoded session id', () => {
+    const mw = daemonTelemetryMiddleware(() => '/workspace/secondary');
+    const res = mockRes(200);
+    const req = mockReq(
+      'GET',
+      '/workspaces/%2Ftmp%2Fws/session/session%2F1/title/history',
+    );
+
+    expect(resolveDaemonTelemetryRoute(req)).toEqual({
+      route: 'GET /workspaces/:workspace/session/:id/title/history',
+      sessionId: 'session/1',
+    });
+
+    mw(req, res, vi.fn() as unknown as NextFunction);
+    res.emit('finish');
+
+    expect(coreMocks.withDaemonRequestSpan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'GET',
+        route: 'GET /workspaces/:workspace/session/:id/title/history',
+        sessionId: 'session/1',
+        workspaceHash: 'hash:/workspace/secondary',
+      }),
+      expect.any(Function),
+    );
+  });
+
   it('attributes archived workspace exports to the target workspace and session', () => {
     const mw = daemonTelemetryMiddleware(() => '/workspace/secondary');
     const res = mockRes(200);
@@ -1449,17 +1476,17 @@ describe('legacy session telemetry route catalog', () => {
   // streaming search, title suggestion, chapter titles, turn bookmarks,
   // swarm, reports, Generated UI state and retirement routes resolve ownership
   // in the handler, preserving two pre-resolved routes.
-  it('contains 124 unique routes with the audited 122/2 attribution split', () => {
+  it('contains 125 unique routes with the audited 123/2 attribution split', () => {
     const keys = legacySessionTelemetryRoutes.map(
       ({ method, path }) => `${method} ${path}`,
     );
-    expect(keys).toHaveLength(124);
-    expect(new Set(keys).size).toBe(124);
+    expect(keys).toHaveLength(125);
+    expect(new Set(keys).size).toBe(125);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'handler_resolved',
       ),
-    ).toHaveLength(122);
+    ).toHaveLength(123);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'pre_resolved',

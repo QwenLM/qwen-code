@@ -46,6 +46,14 @@ const EXPECTED_SESSION_ROUTES: readonly RouteEntry[] = [
     'strict',
     'middleware|<anon>',
   ],
+  ['GET', '/session/:id/title/history', 1, 'none', '<anon>'],
+  [
+    'GET',
+    '/workspaces/:workspace/session/:id/title/history',
+    1,
+    'none',
+    '<anon>',
+  ],
   ['POST', '/session/:id/compact', 2, 'strict', 'middleware|<anon>'],
   [
     'POST',

@@ -28,3 +28,48 @@ export interface DaemonSessionTitleSuggestionOptions {
   signal?: AbortSignal;
   clientId?: string;
 }
+
+export type DaemonSessionTitleHistorySource = 'manual' | 'auto' | 'prompt';
+
+export interface DaemonSessionTitleHistoryEntry {
+  displayName: string;
+  source: DaemonSessionTitleHistorySource;
+  updatedAt: string;
+}
+
+export interface DaemonSessionTitleHistoryResult {
+  sessionId: string;
+  current: DaemonSessionTitleHistoryEntry | null;
+  /** Displaced titles ordered newest-first (most recently replaced first). */
+  history: DaemonSessionTitleHistoryEntry[];
+}
+
+export interface DaemonSessionTitleHistoryOptions {
+  archived?: boolean;
+  signal?: AbortSignal;
+}
+
+export function sessionTitleHistoryRequest(
+  scope: 'primary' | 'standalone' | 'workspace',
+  sessionId: string,
+  opts?: DaemonSessionTitleHistoryOptions,
+): [string, string, { mode: 'rest'; signal?: AbortSignal }] {
+  const qs =
+    opts?.archived === true
+      ? '?archived=true'
+      : opts?.archived === false
+        ? '?archived=false'
+        : '';
+  const base = scope === 'standalone' ? '/standalone/sessions' : '/session';
+  const route =
+    scope === 'standalone'
+      ? 'GET /standalone/sessions/:id/title/history'
+      : scope === 'workspace'
+        ? 'GET /workspaces/:workspace/session/:id/title/history'
+        : 'GET /session/:id/title/history';
+  return [
+    `${base}/${encodeURIComponent(sessionId)}/title/history${qs}`,
+    route,
+    { mode: 'rest', signal: opts?.signal },
+  ];
+}

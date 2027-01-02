@@ -638,6 +638,12 @@ export const legacySessionTelemetryRoutes = [
     route: 'POST /session/:id/recap',
   },
   {
+    method: 'GET',
+    path: '/session/:id/title/history',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/title/history',
+  },
+  {
     method: 'POST',
     path: '/session/:id/title/suggest',
     attribution: 'handler_resolved',
@@ -1334,6 +1340,15 @@ function computeDaemonTelemetryRoute(
     return {
       route: 'POST /workspaces/:workspace/session/:id/title/suggest',
       sessionId: decodePathSegment(workspaceTitleSuggest[1]),
+    };
+  }
+  const workspaceTitleHistory = path.match(
+    /^\/workspaces\/[^/]+\/session\/([^/]+)\/title\/history$/,
+  );
+  if (workspaceTitleHistory?.[1] && method === 'GET') {
+    return {
+      route: 'GET /workspaces/:workspace/session/:id/title/history',
+      sessionId: decodePathSegment(workspaceTitleHistory[1]),
     };
   }
   const workspaceTurnIndex = path.match(

@@ -565,6 +565,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_recap',
       'session_recap_cached',
       'session_title_suggestion',
+      'session_title_history',
       'session_mod_rows',
       'session_generation',
       'workspace_generation',

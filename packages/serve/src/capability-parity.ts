@@ -545,6 +545,10 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_title_suggestion: NO_MANAGED_EQUIVALENT(
     'no Managed session title suggestion route',
   ),
+  session_title_history: {
+    standing: 'managed',
+    evidence: 'surface:SESSION_TITLE_HISTORY',
+  },
   session_mod_rows: NO_MANAGED_EQUIVALENT('no Managed Mod row route'),
   session_generation: NO_MANAGED_EQUIVALENT(
     'no Managed stateless generation route',
@@ -1047,7 +1051,6 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'SESSION_RECOVERY_QUERY',
   'SESSION_RECOVERY_RECHECK',
   'SESSION_RUNTIME_RETRY',
-  'SESSION_TITLE_HISTORY',
   'SESSION_TURN_TIMELINE',
   'SESSION_TURN_TIMINGS',
   'SESSION_WORKTREE',

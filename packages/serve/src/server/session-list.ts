@@ -4755,7 +4755,11 @@ export async function listLiveWorkspaceSessionsForResponse(
 }
 
 export interface SearchWorkspaceSessionsResult {
-  results: Array<{ session: BridgeSessionSummary; snippet: string }>;
+  results: Array<{
+    session: BridgeSessionSummary;
+    snippet: string;
+    matchField?: 'content' | 'title_history';
+  }>;
   /**
    * The native helper hit its deadline and `results` is partial. Omitted when
    * the scan completed, so existing clients see the previous shape.
@@ -4873,7 +4877,11 @@ export async function searchWorkspaceSessionsForResponse(
       for (const hit of batch) {
         const session = bySessionId.get(hit.sessionId);
         if (!session) continue;
-        const row = { session, snippet: hit.snippet };
+        const row = {
+          session,
+          snippet: hit.snippet,
+          ...(hit.matchField ? { matchField: hit.matchField } : {}),
+        };
         results.push(row);
         await options.onHit?.(row);
       }

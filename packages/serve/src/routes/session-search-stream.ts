@@ -615,6 +615,7 @@ export function registerSessionSearchStreamRoutes(
                       workspaceCwd: cwd,
                       session: hit.session,
                       snippet: hit.snippet,
+                      ...(hit.matchField ? { matchField: hit.matchField } : {}),
                     });
                   },
                 },

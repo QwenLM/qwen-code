@@ -732,6 +732,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_recap',
   'session_recap_cached',
   'session_title_suggestion',
+  'session_title_history',
   // `POST /session/:id/mod-row` asks the session's Mods for a row.
   'session_mod_rows',
   // Side question (/btw) against the session's conversation context.
@@ -912,6 +913,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_recap' &&
       f !== 'session_recap_cached' &&
       f !== 'session_title_suggestion' &&
+      f !== 'session_title_history' &&
       f !== 'session_mod_rows' &&
       f !== 'session_generation' &&
       f !== 'workspace_generation' &&
@@ -1008,6 +1010,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'session_recap',
   'session_recap_cached',
   'session_title_suggestion',
+  'session_title_history',
   'session_mod_rows',
   'session_generation',
   'workspace_generation',

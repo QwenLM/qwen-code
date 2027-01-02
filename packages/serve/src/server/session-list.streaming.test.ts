@@ -114,6 +114,7 @@ describe('searchWorkspaceSessionsForResponse streaming hits', () => {
       sessionId: string;
       confirmedAt: number;
       session: BridgeSessionSummary;
+      matchField?: 'content' | 'title_history';
     }>;
     result: Awaited<ReturnType<typeof searchWorkspaceSessionsForResponse>>;
   }> {
@@ -121,6 +122,7 @@ describe('searchWorkspaceSessionsForResponse streaming hits', () => {
       sessionId: string;
       confirmedAt: number;
       session: BridgeSessionSummary;
+      matchField?: 'content' | 'title_history';
     }> = [];
     let confirmed = 0;
     let nextGate: Promise<void>;
@@ -158,11 +160,13 @@ describe('searchWorkspaceSessionsForResponse streaming hits', () => {
               onHit: (row: {
                 session: BridgeSessionSummary;
                 snippet: string;
+                matchField?: 'content' | 'title_history';
               }) => {
                 emitted.push({
                   sessionId: row.session.sessionId,
                   confirmedAt: confirmed,
                   session: row.session,
+                  ...(row.matchField ? { matchField: row.matchField } : {}),
                 });
                 resolveEmission();
                 resetGate();
@@ -215,6 +219,25 @@ describe('searchWorkspaceSessionsForResponse streaming hits', () => {
     expect(batch.result.results.map((row) => row.snippet)).toEqual(
       streamed.result.results.map((row) => row.snippet),
     );
+  });
+
+  it('propagates former-title matchField identically to streamed and batch rows', async () => {
+    const row = summary(0);
+    await persist(row);
+    const hits: Hits = [
+      {
+        sessionId: row.sessionId,
+        snippet: 'former title excerpt',
+        matchField: 'title_history',
+      },
+    ];
+
+    const streamed = await drive(hits, false, true);
+    const batch = await drive(hits, false, false);
+
+    expect(streamed.emitted[0]?.matchField).toBe('title_history');
+    expect(streamed.result.results[0]?.matchField).toBe('title_history');
+    expect(batch.result.results[0]?.matchField).toBe('title_history');
   });
 
   it('flushes hits the scanner confirmed before a timeout instead of discarding them', async () => {

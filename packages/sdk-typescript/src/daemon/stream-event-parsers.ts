@@ -162,6 +162,7 @@ export interface DaemonSessionSearchStreamHit {
   workspaceCwd: string;
   session: DaemonSessionSummary;
   snippet?: string;
+  matchField?: 'content' | 'title_history';
 }
 
 export interface DaemonSessionSearchStreamProgress {
@@ -213,10 +214,16 @@ function parseStreamHit(
   }
   const snippet = data['snippet'];
   if (snippet !== undefined && typeof snippet !== 'string') return undefined;
+  const rawMatchField = data['matchField'];
+  const matchField =
+    rawMatchField === 'content' || rawMatchField === 'title_history'
+      ? rawMatchField
+      : undefined;
   return {
     workspaceCwd: data['workspaceCwd'],
     session: session as unknown as DaemonSessionSummary,
     ...(snippet !== undefined ? { snippet } : {}),
+    ...(matchField !== undefined ? { matchField } : {}),
   };
 }
 
