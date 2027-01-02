@@ -1238,42 +1238,43 @@ function normalizeSessionUpdate(
     }
     case 'tool_call':
     case 'tool_call_update': {
-      // A metadata-only lifecycle frame (no status/kind/title/content) is
-      // forwarded as a name-only event: it may name an existing block by
-      // `toolCallId` and must never create one. The name is deliberately not
-      // folded into the block's human-readable `title`.
+      // A metadata-only frame (no status/kind/title/content) carrying only
+      // `_meta.toolLifecycle` and/or `_meta.autoApproval` is self-describing:
+      // it may name or annotate an existing block by `toolCallId`, and must
+      // never create one or be treated as a phase change. The name is
+      // deliberately not folded into the block's human-readable `title`.
       const meta = isRecord(update['_meta']) ? update['_meta'] : undefined;
       if (
         meta &&
-        Object.hasOwn(meta, 'toolLifecycle') &&
+        (Object.hasOwn(meta, 'toolLifecycle') ||
+          Object.hasOwn(meta, 'autoApproval')) &&
         update['status'] === undefined &&
         update['content'] === undefined &&
         update['title'] === undefined &&
-        update['kind'] === undefined
+        update['kind'] === undefined &&
+        update['rawInput'] === undefined &&
+        update['rawOutput'] === undefined &&
+        update['locations'] === undefined
       ) {
-        // Lifecycle frames are the only name carrier for a subagent's tool
-        // call, so forward the name alone: the reducer names an existing
-        // block by `toolCallId` and never creates a card from it.
-        const lifecycle = extractToolLifecycle(update);
+        const hasLifecycle = Object.hasOwn(meta, 'toolLifecycle');
+        const lifecycle = hasLifecycle
+          ? extractToolLifecycle(update)
+          : undefined;
         const lifecycleCallId =
           getString(update, 'toolCallId') ?? lifecycle?.callId;
-        const lifecycleToolName = capToolName(lifecycle?.toolName);
-        if (!lifecycleToolName || !lifecycleCallId) return [];
-        const rawParentToolCallId = extractParentToolCallId(update);
-        const parentToolCallId =
-          rawParentToolCallId && rawParentToolCallId !== lifecycleCallId
-            ? rawParentToolCallId
-            : undefined;
+        const autoApproval = parseAutoApproval(meta['autoApproval']);
+        const toolName =
+          capToolName(lifecycle?.toolName) ??
+          (hasLifecycle ? undefined : capToolName(getString(meta, 'toolName')));
+        if (!lifecycleCallId || (!toolName && !autoApproval)) return [];
         return [
           {
             ...base,
             type: 'tool.update' as const,
             toolCallId: lifecycleCallId,
-            toolName: lifecycleToolName,
-            ...(lifecycle?.subagentId
-              ? { subagentId: lifecycle.subagentId }
-              : {}),
-            ...(parentToolCallId ? { parentToolCallId } : {}),
+            ...(toolName ? { toolName } : {}),
+            ...toolAgentFields(update, lifecycleCallId, lifecycle?.subagentId),
+            ...(autoApproval ? { autoApproval } : {}),
             nameOnly: true,
           },
         ];
@@ -1490,6 +1491,140 @@ function extractAssistantUsage(
   };
 }
 
+interface AutoApprovalStage {
+  stage: 'fast' | 'thinking' | 'main';
+  model: string;
+  status: 'running' | 'completed' | 'unavailable' | 'cancelled';
+  startedAt: number;
+  durationMs?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+}
+
+export type AutoApprovalSnapshot = NonNullable<
+  ReturnType<typeof parseAutoApproval>
+>;
+
+function parseAutoApproval(value: unknown) {
+  if (!isRecord(value)) return;
+  const { id, source, result, stages, reasonCode, durationMs } = value;
+  if (
+    typeof id !== 'string' ||
+    !/^[a-f0-9-]{36}$/i.test(id) ||
+    !Array.isArray(stages) ||
+    stages.length > 2
+  )
+    return;
+  const via = (
+    [
+      'policy',
+      'allow-rule',
+      'classifier',
+      'fallback',
+      'fast-path:non-shell',
+      'fast-path:shell',
+      'blocked:destructive-command',
+    ] as const
+  ).find((v) => v === source);
+  const outcome = (
+    ['reviewing', 'approved', 'blocked', 'fallback', 'cancelled'] as const
+  ).find((v) => v === result);
+  if (!via || !outcome) return;
+  const code = (
+    [
+      'classifier_blocked',
+      'destructive_command',
+      'safety_check',
+      'ask_rule',
+      'plan_mode_floor',
+      'org_ask_ceiling',
+      'classifier_unavailable',
+      'external_write',
+      'external_read',
+      'external_directory',
+      'classifier_blocked_retry',
+      'consecutive_block',
+      'consecutive_unavailable',
+      'total_denial',
+    ] as const
+  ).find((v) => v === reasonCode);
+  const count = (n: unknown): n is number =>
+    typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+  const safe: AutoApprovalStage[] = [];
+  for (const raw of stages) {
+    if (!isRecord(raw)) return;
+    const { stage, model, status, startedAt } = raw;
+    if (
+      (stage !== 'fast' && stage !== 'thinking' && stage !== 'main') ||
+      typeof model !== 'string' ||
+      model.length > 256 ||
+      !count(startedAt) ||
+      (status !== 'running' &&
+        status !== 'completed' &&
+        status !== 'unavailable' &&
+        status !== 'cancelled')
+    )
+      return;
+    const entry: AutoApprovalStage = { stage, model, status, startedAt };
+    for (const key of [
+      'durationMs',
+      'inputTokens',
+      'outputTokens',
+      'totalTokens',
+    ] as const) {
+      const n = raw[key];
+      if (count(n)) entry[key] = n;
+    }
+    safe.push(entry);
+  }
+  return {
+    id,
+    source: via,
+    result: outcome,
+    stages: safe,
+    ...(code && { reasonCode: code }),
+    ...(count(durationMs) && { durationMs }),
+  };
+}
+
+function toolAgentFields(
+  update: Record<string, unknown>,
+  toolCallId: string,
+  lifecycleSubagentId?: string,
+) {
+  // PR-K (post-rebase): daemon stamps `parentToolCallId` + `subagentType` in
+  // `tool_call._meta` when the call was invoked inside a sub-agent
+  // delegation (see core's `SubAgentTracker.getSubagentMeta()`). Forward
+  // these into the typed UI event so the reducer can correlate sub-agent
+  // blocks under their parent for nested rendering. Both undefined for
+  // top-level (non-sub-agent) tool calls.
+  //
+  // Self-reference guard: defensively drop `parentToolCallId === toolCallId`.
+  // The daemon should never emit this, but accepting it would make the
+  // block its own parent — selectors loop, renderers cycle.
+  const rawParentToolCallId =
+    getString(update, 'parentToolCallId') ?? extractParentToolCallId(update);
+  const parentToolCallId =
+    rawParentToolCallId && rawParentToolCallId !== toolCallId
+      ? rawParentToolCallId
+      : undefined;
+  const subagentType =
+    getString(update, 'subagentType') ??
+    getString(update['_meta'], 'subagentType');
+  const subagentId =
+    getString(update, 'subagentId') ??
+    getString(update['_meta'], 'subagentId') ??
+    lifecycleSubagentId;
+  const agent = extractAgentIdentity(update);
+  return {
+    ...(parentToolCallId ? { parentToolCallId } : {}),
+    ...(subagentType ? { subagentType } : {}),
+    ...(subagentId ? { subagentId } : {}),
+    ...(agent ? { agent } : {}),
+  };
+}
+
 function normalizeToolUpdate(
   update: Record<string, unknown>,
   base: NormalizedEventBase,
@@ -1571,37 +1706,14 @@ function normalizeToolUpdate(
       ? rawOutput['subagentSessionReady']
       : metadata?.['subagentSessionReady'];
   const { provenance, serverId } = extractToolProvenance(update, toolName);
-  // PR-K (post-rebase): daemon stamps `parentToolCallId` + `subagentType` in
-  // `tool_call._meta` when the call was invoked inside a sub-agent
-  // delegation (see core's `SubAgentTracker.getSubagentMeta()`). Forward
-  // these into the typed UI event so the reducer can correlate sub-agent
-  // blocks under their parent for nested rendering. Both undefined for
-  // top-level (non-sub-agent) tool calls.
-  //
-  // Self-reference guard: defensively drop `parentToolCallId === toolCallId`.
-  // The daemon should never emit this, but accepting it would make the
-  // block its own parent — selectors loop, renderers cycle.
-  const rawParentToolCallId =
-    getString(update, 'parentToolCallId') ??
-    (metadata ? getString(metadata, 'parentToolCallId') : undefined);
-  const parentToolCallId =
-    rawParentToolCallId && rawParentToolCallId !== toolCallId
-      ? rawParentToolCallId
-      : undefined;
-  const subagentType =
-    getString(update, 'subagentType') ??
-    (metadata ? getString(metadata, 'subagentType') : undefined);
-  const subagentId =
-    getString(update, 'subagentId') ??
-    (metadata ? getString(metadata, 'subagentId') : undefined) ??
-    lifecycle?.subagentId;
-  const agent = extractAgentIdentity(update);
+  const autoApproval = parseAutoApproval(metadata?.['autoApproval']);
   const startedAt = numberField(metadata, 'startedAt');
   const durationMs = numberField(metadata, 'durationMs');
   return {
     ...base,
     type: 'tool.update',
     toolCallId,
+    ...(autoApproval && { autoApproval }),
     ...(startedAt !== undefined && startedAt >= 0 ? { startedAt } : {}),
     ...(durationMs !== undefined && durationMs >= 0 ? { durationMs } : {}),
     ...(status ? { status } : {}),
@@ -1615,10 +1727,7 @@ function normalizeToolUpdate(
     ...(locations !== undefined ? { locations } : {}),
     ...(provenance ? { provenance } : {}),
     ...(serverId ? { serverId } : {}),
-    ...(parentToolCallId ? { parentToolCallId } : {}),
-    ...(subagentType ? { subagentType } : {}),
-    ...(subagentId ? { subagentId } : {}),
-    ...(agent ? { agent } : {}),
+    ...toolAgentFields(update, toolCallId, lifecycle?.subagentId),
     ...(typeof subagentSessionReady === 'boolean'
       ? { subagentSessionReady }
       : {}),

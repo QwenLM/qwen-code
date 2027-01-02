@@ -5,6 +5,7 @@
  */
 
 import type { ShellResultDisplay } from '../shellResult.js';
+import type { AutoApprovalSnapshot } from './normalizer.js';
 export type {
   DaemonTranscriptTimingMeta,
   DaemonTranscriptToolPhaseBreakdown,
@@ -300,10 +301,11 @@ export interface DaemonUiToolUpdateEvent extends DaemonUiEventBase {
   status?: string;
   toolName?: string;
   /**
-   * Set when the event only carries a late-arriving tool name (a metadata
-   * lifecycle frame). Reducers may name an existing block by `toolCallId`
-   * (scoped to the matching main/subagent side) or park the name without
-   * creating a block. Activity and terminal renderers should ignore it.
+   * Set when the event only carries metadata (a late-arriving tool name
+   * and/or an AUTO approval snapshot). Reducers may annotate an existing
+   * block by `toolCallId` (scoped to the matching main/subagent side) or park
+   * the metadata without creating a block. Activity and terminal renderers
+   * should ignore it.
    */
   nameOnly?: boolean;
   /**
@@ -312,6 +314,7 @@ export interface DaemonUiToolUpdateEvent extends DaemonUiEventBase {
    * main-session and sub-agent tool calls.
    */
   subagentId?: string;
+  autoApproval?: AutoApprovalSnapshot;
   /** Server-measured call timing; absent in older recordings. */
   startedAt?: number;
   durationMs?: number;
@@ -1198,6 +1201,7 @@ export interface DaemonToolTranscriptBlock extends DaemonTranscriptBlockBase {
   titleIsMachine?: boolean;
   status: string;
   toolName?: string;
+  autoApproval?: AutoApprovalSnapshot;
   /** Server-measured call timing; absent in older recordings. */
   startedAt?: number;
   durationMs?: number;
@@ -1419,6 +1423,13 @@ export interface DaemonTranscriptState
    * oldest entry is evicted past `MAX_PENDING_TOOL_NAMES`. #16301
    */
   pendingToolNameByCallId: Record<string, string>;
+  /**
+   * AUTO approval snapshot keyed like `pendingToolNameByCallId` for
+   * metadata-only frames that arrive before the tool block exists. The create
+   * path consumes its entry once; the oldest entry is evicted past
+   * `MAX_PENDING_TOOL_NAMES`.
+   */
+  pendingAutoApprovalByCallId: Record<string, AutoApprovalSnapshot>;
   trimmedToolNotificationByCallId: Record<string, true>;
   permissionBlockByRequestId: Record<string, string>;
   nextOrdinal: number;

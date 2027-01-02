@@ -120,6 +120,10 @@ import type {
 } from '../unavailableModels';
 import { isAskUserPermission } from '../utils/askUserPermission';
 import { isDaemonApprovalMode } from '../utils/sessionPreparation';
+import {
+  buildAutoApprovalNoticeEvent,
+  shouldShowAutoApprovalNotice,
+} from '../utils/auto-approval-notice';
 import { isVisibleComposerModel } from '../utils/composerModels';
 import {
   modelRouteKeys,
@@ -1355,12 +1359,24 @@ export function ChatPane({
         return false;
       }
       const owner = sessionOwnerGuard.capture();
+      const wasAutoMode =
+        connectionRef.current.currentMode === 'auto' ||
+        executionMode === 'auto';
       const transition = { owner };
       modeTransitionRef.current = transition;
       setModeControlsBusy(true);
       try {
         await actions.setApprovalMode(modeId, { planMode: enabled });
         if (!owner.isCurrent()) return false;
+        if (
+          shouldShowAutoApprovalNotice(
+            wasAutoMode ? 'auto' : undefined,
+            modeId,
+            enabled,
+          )
+        ) {
+          store.dispatch([buildAutoApprovalNoticeEvent(t('mode.auto.notice'))]);
+        }
         const approval = pendingToolApprovalRef.current;
         if (
           !enabled &&
@@ -1396,9 +1412,12 @@ export function ChatPane({
       connection.loadingTranscript,
       connection.status,
       connection.sessionId,
+      executionMode,
       reportError,
       sessionOwnerGuard,
       releaseModeTransition,
+      store,
+      t,
     ],
   );
 

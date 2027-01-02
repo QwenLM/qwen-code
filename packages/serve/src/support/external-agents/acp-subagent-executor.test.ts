@@ -92,6 +92,12 @@ connection = new AgentSideConnection(() => ({
       await send({sessionUpdate:'tool_call',toolCallId:'open-1',title:'Shell',kind:'execute',status:'in_progress',rawInput:{command:'sleep'}});
       return new Promise(() => {});
     }
+    if (scenario === 'locations-only') {
+      await send({sessionUpdate:'tool_call',toolCallId:'known-1',title:'Shell',kind:'execute',status:'in_progress',rawInput:{}});
+      await send({sessionUpdate:'tool_call_update',toolCallId:'known-1',locations:[{path:'/repo/a.ts',line:1}]});
+      await send({sessionUpdate:'tool_call_update',toolCallId:'orphan-loc',locations:[{path:'/repo/a.ts',line:2}]});
+      return {stopReason:'end_turn'};
+    }
     if (scenario === 'late-after-timeout') {
       // Outlive the wall-time budget, then emit after the turn was declared
       // over (during dispose's SIGTERM grace). The widened onSessionUpdate
@@ -117,6 +123,7 @@ connection = new AgentSideConnection(() => ({
     await send({sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'thinking'}});
     await send({sessionUpdate:'agent_message_chunk',content:{type:'text',text:params.prompt.map(p=>p.text).join('|')}});
     await send({sessionUpdate:'tool_call_update',toolCallId:'lifecycle-orphan',_meta:{toolLifecycle:{v:1,phase:'started'}}});
+    await send({sessionUpdate:'tool_call_update',toolCallId:'approval-orphan',_meta:{toolName:'Bash',autoApproval:{id:'2f000000-0000-4000-8000-000000000008',source:'classifier',result:'approved',stages:[]}}});
     await send({sessionUpdate:'tool_call',toolCallId:'tool-'+prompts,title:'Shell',kind:'execute',status:'in_progress',rawInput:{}});
     await send({sessionUpdate:'tool_call_update',toolCallId:'tool-'+prompts,rawInput:{command:'printf hello'},_meta:{claudeCode:{toolName:'Bash'}},content:[{type:'content',content:{type:'text',text:'hello'}}]});
     await send({sessionUpdate:'tool_call_update',toolCallId:'tool-'+prompts,status:'completed'});
@@ -411,6 +418,32 @@ describe.skipIf(process.platform === 'win32')('real ACP subprocess', () => {
     await executor.execute(context());
     expect(JSON.parse(executor.getFinalText())).toMatchObject({ code: -32601 });
     expect(executor.getTerminateMode()).toBe(AgentTerminateMode.GOAL);
+  });
+  it('accepts locations-only updates for known calls without creating ghost tools', async () => {
+    const options = params('locations-only');
+    const toolCalls = vi.fn();
+    let observedLocations: unknown;
+    let sawOrphan = true;
+    options.eventEmitter!.on(AgentEventType.TOOL_CALL, toolCalls);
+    options.eventEmitter!.on(AgentEventType.TOOL_RESULT, () => {
+      const tools = (
+        executor as unknown as {
+          tools: Map<string, { locations?: unknown }>;
+        }
+      ).tools;
+      observedLocations = tools.get('known-1')?.locations;
+      sawOrphan = tools.has('orphan-loc');
+    });
+    const executor = await create(options);
+    await executor.execute(context());
+    expect(toolCalls.mock.calls.map(([event]) => event.callId)).toEqual([
+      'known-1',
+    ]);
+    expect(observedLocations).toEqual([{ path: '/repo/a.ts', line: 1 }]);
+    expect(sawOrphan).toBe(false);
+    expect(executor.getExecutionSummary()).toMatchObject({
+      totalToolCalls: 1,
+    });
   });
   it('sets an advertised asking mode before prompt and preserves text/thought/tool transcript events', async () => {
     const options = params();

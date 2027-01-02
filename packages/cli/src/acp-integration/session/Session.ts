@@ -152,6 +152,7 @@ import type {
   Part,
 } from '@google/genai';
 import {
+  type applyAutoModeDecision,
   createToolLifecycle,
   type Config,
   type ContentGeneratorConfig,
@@ -264,10 +265,7 @@ import {
   evaluatePlanModeShellPolicy,
   validatePlanModeShellApproval,
   validatePlanModeShellContext,
-  applyAutoModeDecision,
   decorateAutoModeFallbackConfirmation,
-  evaluateAutoMode,
-  prepareAutoModeEvaluation,
   recordAutoModeAllow,
   isApproveOutcome,
   isDenialFallbackReason,
@@ -596,6 +594,8 @@ import {
   recordDaemonSessionApprovalMode,
   recordDaemonSessionApprovalModeFromConfig,
 } from '../session-approval-mode-persistence.js';
+import { AutoApprovalReview } from '@qwen-code/qwen-code-core/permissions/auto-approval.js';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import {
   applyReasoningSelection,
   clearReasoningRequestOverrides,
@@ -609,6 +609,7 @@ import {
 } from '../model-configuration.js';
 import { emitHookArtifactsNotification } from './session-hook-artifacts.js';
 import { applyPostToolUseResult } from './post-tool-use-result.js';
+import { classifySessionAutoMode } from './session-auto-approval.js';
 import {
   buildExtensionMentionContext,
   EXTENSION_CONTEXT_BUDGET,
@@ -15535,7 +15536,27 @@ export class Session implements SessionContext {
             (policyToolName === ToolNames.SHELL ||
               policyToolName === ToolNames.MONITOR);
 
+          const newAutoReview = () => {
+            const sessionId = this.config.getSessionId?.();
+            return new AutoApprovalReview((autoApproval) => {
+              if (sessionId) {
+                uiTelemetryService.recordAutoApproval(
+                  sessionId,
+                  callId,
+                  autoApproval,
+                );
+              }
+              if (policyToolName === ToolNames.TODO_WRITE) return;
+              void this.sendUpdate({
+                sessionUpdate: 'tool_call_update',
+                toolCallId: callId,
+                _meta: { toolName, autoApproval },
+              }).catch(() => debugLogger.debug('AUTO update delivery failed'));
+            });
+          };
           if (finalPermission === 'deny') {
+            if (approvalMode === ApprovalMode.AUTO)
+              newAutoReview().policy('blocked');
             return earlyErrorResponse(
               new Error(denyMessage ?? `Tool "${toolName}" is denied.`),
               toolName,
@@ -15653,97 +15674,46 @@ export class Session implements SessionContext {
           // coreToolScheduler.ts; ACP routes through this Session path).
           // Returns 'approved' / 'blocked' / 'fallback', or the cancellation
           // result when the call was cancelled meanwhile.
-          const classifyForAutoMode = async (
+          const classifyForAutoMode = (
             params: Record<string, unknown>,
             flow: PermissionFlowResult,
             forceReview?: boolean,
-          ): Promise<
-            | {
-                response: Awaited<
-                  NonNullable<ReturnType<typeof cancelBeforeExecutionIfAborted>>
-                >;
-              }
-            | {
-                outcome: ReturnType<typeof applyAutoModeDecision>;
-                denialState: Parameters<typeof applyAutoModeDecision>[2];
-              }
-          > => {
-            const {
-              actionFingerprint,
-              fallback,
-              messages,
-              trustedUserAnswers,
-            } = prepareAutoModeEvaluation(this.config, policyToolName, params);
-            const decision = await tt.wrapAutoReview(() =>
-              evaluateAutoMode({
-                ctx: flow.pmCtx,
-                pmForcedAsk: flow.pmForcedAsk,
-                forceReview,
-                toolParams: params,
-                messages,
-                trustedUserAnswers,
-                config: this.config,
-                signal: abortSignal,
-                skipClassifierReason: fallback.fallback
-                  ? fallback.reason
-                  : undefined,
-              }),
-            );
-            const autoModeCancellation =
-              cancelBeforeExecutionIfAborted(toolName);
-            if (autoModeCancellation)
-              return { response: await autoModeCancellation };
-
-            if (isStalePlanRead(this.config, flow)) {
-              return {
-                response: await earlyErrorResponse(
-                  new Error(
-                    'Approval mode changed before confirmation. Please retry.',
-                  ),
-                  toolName,
-                  {
-                    status: 'error',
-                    errorType: ToolErrorType.EXECUTION_DENIED,
-                    executionStatus: 'not_started',
-                  },
-                ),
-              };
-            }
-            if (isPlanShellCall) {
-              const invalid = await validatePlanShellContext();
-              if (invalid) return { response: invalid };
-            }
-
-            // Concurrent calls may update denial state during classification.
-            const denialState = this.config.getAutoModeDenialState();
-            const outcome = await fireSessionPermissionDeniedForAutoMode(
-              this.config,
-              decision,
-              applyAutoModeDecision(
-                decision,
-                this.config,
-                denialState,
-                actionFingerprint,
-              ),
+          ) =>
+            classifySessionAutoMode({
+              config: this.config,
               policyToolName,
               params,
-              callId,
+              flow,
+              forceReview,
               abortSignal,
-              hookOwner,
-            );
-            const permissionDeniedHookCancellation =
-              cancelBeforeExecutionIfAborted(toolName);
-            if (permissionDeniedHookCancellation) {
-              return { response: await permissionDeniedHookCancellation };
-            }
-            if (outcome.kind === 'blocked') {
-              debugLogger.warn(
-                `Auto mode blocked (${outcome.reason}): tool=${policyToolName}, ` +
-                  formatDenialStateLog(denialState),
-              );
-            }
-            return { outcome, denialState };
-          };
+              toolName,
+              isPlanShellCall,
+              createReview: newAutoReview,
+              wrapAutoReview: (fn) => tt.wrapAutoReview(fn),
+              cancelBeforeExecution: () =>
+                cancelBeforeExecutionIfAborted(toolName),
+              validatePlanShellContext,
+              earlyErrorResponse,
+              firePermissionDenied: async (decision, outcome, denialState) => {
+                const result = await fireSessionPermissionDeniedForAutoMode(
+                  this.config,
+                  decision,
+                  outcome,
+                  policyToolName,
+                  params,
+                  callId,
+                  abortSignal,
+                  hookOwner,
+                );
+                if (outcome.kind === 'blocked') {
+                  debugLogger.warn(
+                    `Auto mode blocked (${outcome.reason}): tool=${policyToolName}, ` +
+                      formatDenialStateLog(denialState),
+                  );
+                }
+                return result;
+              },
+            });
 
           let autoModeAllowed =
             finalPermission === 'allow' &&
@@ -15752,6 +15722,7 @@ export class Session implements SessionContext {
             !planShellRequiresConfirmation;
           if (autoModeAllowed && approvalMode === ApprovalMode.AUTO) {
             recordSessionAutoModeAllow(toolParams);
+            newAutoReview().policy('approved', pmExplicitAllow);
           }
           let wasAutoModeManualFallback = false;
           let autoModeFallback: AutoModeFallbackConfirmation | undefined;
@@ -16228,6 +16199,14 @@ export class Session implements SessionContext {
                         return replacementFlowCancellation;
                       }
                       if (replacementFlow.finalPermission === 'deny') {
+                        if (
+                          getToolApprovalMode(
+                            this.config,
+                            policyToolName,
+                            replacementFlow,
+                          ) === ApprovalMode.AUTO
+                        )
+                          newAutoReview().policy('blocked');
                         return reject(
                           replacementFlow.denyMessage ??
                             `Tool "${toolName}" is denied.`,
@@ -16310,6 +16289,10 @@ export class Session implements SessionContext {
                         replacementApprovalMode === ApprovalMode.AUTO
                       ) {
                         recordSessionAutoModeAllow(replacementParams);
+                        newAutoReview().policy(
+                          'approved',
+                          replacementFlow.pmExplicitAllow,
+                        );
                         updateAutoModeFallback();
                       } else if (
                         !replacementAllowed &&

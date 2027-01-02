@@ -12,6 +12,7 @@ import type {
   DaemonUserShellStatus,
   QwenAgentMessageMeta,
 } from '@qwen-code/sdk/daemon';
+import type { AutoApprovalSnapshot } from '@qwen-code/sdk-protocol';
 import type { components } from '../components/managed/generated/managed-agent-api.js';
 
 export type { DaemonUserShellStatus };
@@ -101,6 +102,7 @@ export interface DaemonMessageToolCall {
   subTools?: DaemonMessageToolCall[];
   /** Transcript blocks folded into this tool presentation. */
   sourceBlockIds?: string[];
+  autoApproval?: AutoApprovalSnapshot;
 }
 
 export interface DaemonMessageTodoItem {

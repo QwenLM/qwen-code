@@ -46,7 +46,7 @@ import { isCollapsibleTool } from '../../utils/tool-group-summary.js';
 import { t, localizeToolDisplayName } from '../../../i18n/index.js';
 import { formatSubscriptionQuotaDisplay } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import { formatDuration, formatTokenCount } from '../../utils/formatters.js';
-import { theme } from '../../semantic-colors.js';
+import { autoApprovalColor, theme } from '../../semantic-colors.js';
 import { getInteractiveSurfaceBg } from '../../utils/surface-color.js';
 import { useSettings } from '../../contexts/SettingsContext.js';
 import type { LoadedSettings } from '../../../config/settings.js';
@@ -57,7 +57,13 @@ import {
   getCachedStringWidth,
   sanitizeMultilineForDisplay,
   toCodePoints,
+  truncateToWidth,
 } from '../../utils/textUtils.js';
+import {
+  autoApprovalDisplay,
+  autoApprovalReviewDelayMs,
+  useClampedAutoApproval,
+} from '../../opentui/auto-approval-ui.js';
 import { TOOL_DISPLAY_BY_NAME } from '../../utils/tool-display-map.js';
 import { toggleKeyHint } from './ConversationMessages.js';
 
@@ -78,7 +84,7 @@ const APPROVAL_CONTEXT_CALLS = 3;
 
 const STATIC_HEIGHT = 1;
 const RESERVED_LINE_COUNT = 5; // for tool name, status, padding etc.
-const MIN_LINES_SHOWN = 2; // show at least this many lines
+export const MIN_TOOL_RESULT_HEIGHT = 3; // two lines plus the truncation marker
 const DEFAULT_SHELL_OUTPUT_MAX_LINES = 5;
 
 // Large threshold to ensure we don't cause performance issues for very large
@@ -110,6 +116,8 @@ function sliceTextForMaxHeight(
 
   const targetMaxHeight = Math.max(Math.round(maxHeight), MINIMUM_MAX_HEIGHT);
   const visibleContentHeight = targetMaxHeight - 1;
+  // Trailing newline terminators must not consume a content row.
+  text = text.replace(/[\r\n]+$/, '');
   const visualWidth = Math.max(1, Math.floor(maxWidth));
   const visibleLines: Array<{
     text: string;
@@ -748,6 +756,8 @@ export interface ToolMessageProps extends IndividualToolCallDisplay {
    * result-output expansion; this one only ever adds the args row.
    */
   showToolCallArgs?: boolean;
+  inlineArgsLines?: number;
+  limitResultToBudget?: boolean;
   /**
    * Whether this subagent owns keyboard input for the inline approval
    * surface — when true the focus-holder banner renders and the
@@ -794,14 +804,42 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
   forceShowResult,
   fullDetail,
   showToolCallArgs,
+  inlineArgsLines,
+  limitResultToBudget,
   args,
   isFocused,
   isPending,
   executionStartTime,
   headerHovered = false,
   collapseHint,
+  autoApproval,
 }) => {
   const settings = useSettings();
+  const [autoApprovalTick, refreshAutoApproval] = React.useReducer(
+    (n: number) => n + 1,
+    0,
+  );
+  const clampAutoApproval = useClampedAutoApproval();
+  const clampedAutoApproval = clampAutoApproval(autoApproval);
+  const autoApprovalNow = Date.now();
+  const autoApprovalDue =
+    clampedAutoApproval?.result === 'reviewing' &&
+    clampedAutoApproval.stages[0]?.startedAt !== undefined
+      ? clampedAutoApproval.stages[0].startedAt + autoApprovalReviewDelayMs
+      : Infinity;
+  const autoApprovalNextDue =
+    autoApprovalDue > autoApprovalNow ? autoApprovalDue : Infinity;
+  React.useEffect(() => {
+    if (!Number.isFinite(autoApprovalNextDue)) return;
+    const timer = setTimeout(
+      refreshAutoApproval,
+      Math.max(0, autoApprovalNextDue - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [autoApprovalNextDue, autoApprovalTick]);
+  const autoApprovalRow = clampedAutoApproval
+    ? autoApprovalDisplay(clampedAutoApproval, autoApprovalNow)
+    : undefined;
   const isThisShellFocused =
     (name === SHELL_COMMAND_NAME || name === SHELL_NAME) &&
     status === ToolCallStatus.Executing &&
@@ -862,7 +900,13 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
   const availableHeight = availableTerminalHeight
     ? Math.max(
         availableTerminalHeight - STATIC_HEIGHT - RESERVED_LINE_COUNT,
-        MIN_LINES_SHOWN + 1, // enforce minimum lines shown
+        // Auto rows have already been reserved by the group. Leave one line for the header.
+        limitResultToBudget
+          ? Math.min(
+              MIN_TOOL_RESULT_HEIGHT,
+              Math.max(1, availableTerminalHeight - 1),
+            )
+          : MIN_TOOL_RESULT_HEIGHT,
       )
     : undefined;
   const inlineImageHeight =
@@ -885,7 +929,13 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
     !forceShowResult &&
     !isThisShellFocused;
   const shellCapHeight = isCappingShell
-    ? Math.min(availableHeight ?? shellOutputMaxLines, shellOutputMaxLines)
+    ? Math.min(
+        availableHeight ?? shellOutputMaxLines,
+        shellOutputMaxLines,
+        limitResultToBudget && availableTerminalHeight
+          ? Math.max(1, availableTerminalHeight - 2) // header and overflow banner
+          : shellOutputMaxLines,
+      )
     : availableHeight;
   // String path: MaxSizedBox reserves one row for its overflow banner when
   // content overflows (see MaxSizedBox.tsx visibleContentHeight = max - 1),
@@ -994,9 +1044,17 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
             // gutter is padding, not content), so that is the width the
             // line cap has to reason about.
             innerWidth > 0 ? innerWidth : undefined,
+            inlineArgsLines,
           )
         : undefined,
-    [showToolCallArgs, args, description, fullDetail, innerWidth],
+    [
+      showToolCallArgs,
+      args,
+      description,
+      fullDetail,
+      innerWidth,
+      inlineArgsLines,
+    ],
   );
 
   return (
@@ -1040,6 +1098,19 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
         <Box paddingLeft={STATUS_INDICATOR_WIDTH} width="100%">
           <Text color={theme.text.secondary} wrap="wrap">
             {inlineToolArgs}
+          </Text>
+        </Box>
+      )}
+      {autoApprovalRow && (
+        <Box paddingLeft={STATUS_INDICATOR_WIDTH} width="100%">
+          <Text
+            color={autoApprovalColor(autoApprovalRow.tone)}
+            wrap="truncate-end"
+          >
+            {truncateToWidth(
+              `${autoApprovalRow.label}${autoApprovalRow.detail ? ` · ${autoApprovalRow.detail}` : ''}`,
+              Math.max(0, innerWidth),
+            )}
           </Text>
         </Box>
       )}
@@ -1199,6 +1270,7 @@ export function formatInlineToolArgs(
   description: string,
   uncapped: boolean,
   rowWidth?: number,
+  maxLines = TOOL_ARGS_INLINE_MAX_LINES,
 ): string | undefined {
   if (!args || Object.keys(args).length === 0) {
     return undefined;
@@ -1213,7 +1285,13 @@ export function formatInlineToolArgs(
     return undefined;
   }
 
-  return formatInlineToolArgsJson(json, description, uncapped, rowWidth);
+  return formatInlineToolArgsJson(
+    json,
+    description,
+    uncapped,
+    rowWidth,
+    maxLines,
+  );
 }
 
 /**
@@ -1246,6 +1324,7 @@ export function formatInlineToolArgsJson(
   description: string,
   uncapped: boolean,
   rowWidth?: number,
+  maxLines = TOOL_ARGS_INLINE_MAX_LINES,
 ): string | undefined {
   const trimmedDescription = description.trim();
   if (trimmedDescription.startsWith('{')) {
@@ -1269,10 +1348,7 @@ export function formatInlineToolArgsJson(
   // we have; with one, `TOOL_ARGS_INLINE_MAX_LINES` rows is the real ceiling.
   const budget =
     rowWidth !== undefined && rowWidth > 0
-      ? Math.min(
-          TOOL_ARGS_INLINE_MAX_CHARS,
-          Math.floor(rowWidth) * TOOL_ARGS_INLINE_MAX_LINES,
-        )
+      ? Math.min(TOOL_ARGS_INLINE_MAX_CHARS, Math.floor(rowWidth) * maxLines)
       : TOOL_ARGS_INLINE_MAX_CHARS;
 
   // Reserve the marker's own columns inside the budget — otherwise the

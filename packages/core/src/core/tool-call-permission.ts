@@ -104,11 +104,13 @@ export async function evaluateToolCallInAutoMode(
   { pmCtx, pmForcedAsk }: PermissionFlowResult,
   signal: AbortSignal,
   hasSessionAccess: EvaluateAutoModeInput['hasSessionAccess'],
+  review?: EvaluateAutoModeInput['review'],
 ) {
   const toolParams = invocation.params as Record<string, unknown>;
   const { actionFingerprint, denialState, fallback, ...classifierCtx } =
     prepareAutoModeEvaluation(config, pmCtx.toolName, toolParams);
   const decision = await evaluateAutoMode({
+    review,
     ctx: pmCtx,
     hasSessionAccess,
     pmForcedAsk,
@@ -119,7 +121,7 @@ export async function evaluateToolCallInAutoMode(
     signal,
     skipClassifierReason: fallback.fallback ? fallback.reason : undefined,
   });
-  return { actionFingerprint, denialState, decision };
+  return { actionFingerprint, denialState, decision, review };
 }
 
 type HostInputApproval =
@@ -136,8 +138,13 @@ export async function checkHostInputApproval(options: {
   checkPermission: () => Promise<ToolCallPermission>;
   evaluateAuto: (flow: PermissionFlowResult) => Promise<{
     decision: AutoModeDecision;
+    review?: EvaluateAutoModeInput['review'];
     actionFingerprint: string;
   }>;
+  recordDirectPolicy?: (
+    result: 'approved' | 'blocked',
+    explicitAllow?: boolean,
+  ) => void;
 }): Promise<HostInputApproval> {
   const { config, invocation, signal, hasExplicitAsk } = options;
   const name = canonicalToolName(options.toolName);
@@ -149,6 +156,9 @@ export async function checkHostInputApproval(options: {
   const { flow, modDecision } = await options.checkPermission();
   if (signal.aborted) return { kind: 'aborted' };
   if (flow.finalPermission === 'deny') {
+    if (getToolApprovalMode(config, name, flow) === ApprovalMode.AUTO) {
+      options.recordDirectPolicy?.('blocked');
+    }
     return { kind: 'denied', message: flow.denyMessage };
   }
   if (
@@ -178,16 +188,26 @@ export async function checkHostInputApproval(options: {
         flow.pmExplicitAllow,
       )));
   if (signal.aborted) return { kind: 'aborted' };
+  let evaluatedAutoMode = false;
   if (reviewInAutoMode && needsDetails) {
-    const { decision, actionFingerprint } = await options.evaluateAuto(flow);
+    evaluatedAutoMode = true;
+    const {
+      decision,
+      actionFingerprint,
+      review: trace,
+    } = await options.evaluateAuto(flow);
     if (signal.aborted) return { kind: 'aborted' };
-    if (config.getApprovalModeRevision() !== modeRevision) return modeChanged;
+    if (config.getApprovalModeRevision() !== modeRevision) {
+      trace?.cancel();
+      return modeChanged;
+    }
     const review = applyAutoModeDecision(
       decision,
       config,
       config.getAutoModeDenialState(),
       actionFingerprint,
     );
+    trace?.finish(decision, review);
     if (review.kind === 'blocked') {
       return { kind: 'denied', message: review.errorMessage };
     }
@@ -220,6 +240,13 @@ export async function checkHostInputApproval(options: {
       kind: 'denied',
       message: 'Plan mode blocked the replacement because it is not read-only.',
     };
+  }
+  if (
+    !evaluatedAutoMode &&
+    flow.finalPermission === 'allow' &&
+    getToolApprovalMode(config, name, flow) === ApprovalMode.AUTO
+  ) {
+    options.recordDirectPolicy?.('approved', flow.pmExplicitAllow);
   }
   return { kind: 'allowed', details };
 }

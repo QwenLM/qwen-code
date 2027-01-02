@@ -22,6 +22,10 @@ import {
   type SubagentResolutionMetrics,
 } from './SubagentOverviewBar';
 import type { ACPToolCall, Message } from '../../adapters/types';
+import {
+  AutoApprovalDisclosure,
+  visibleToolApproval,
+} from '../messages/AutoApprovalDetails';
 import { WEB_SHELL_MAX_TRANSCRIPT_BLOCKS } from '../../constants/sessions';
 import { useAnimationFrameTranscriptSnapshot } from '../../hooks/useAnimationFrameTranscriptBlocks';
 import { useBackgroundTasks } from '../../hooks/useBackgroundTasks';
@@ -221,6 +225,7 @@ function SubagentDetailContent({
       ? 'paused'
       : metrics.status;
   const isRunning = normalizeTaskStatus(effectiveStatus) === 'running';
+  const rootApproval = visibleToolApproval(rootTool);
   const transcriptToolCount = useMemo(
     () =>
       messages.reduce(
@@ -345,6 +350,9 @@ function SubagentDetailContent({
           </TaskStatusActions>
         </div>
         {stopError && <div className={styles.stopError}>{stopError}</div>}
+        {import.meta.env.MODE !== 'transcript' && rootApproval && (
+          <AutoApprovalDisclosure snapshot={rootApproval} />
+        )}
       </div>
       <SubagentOverviewBar
         rootTool={rootTool}

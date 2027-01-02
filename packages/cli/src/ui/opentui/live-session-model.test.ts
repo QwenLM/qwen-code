@@ -49,6 +49,13 @@ const waitingTool = (id = 'tool1'): LiveToolItem => ({
   confirm: 'pending',
 });
 
+const autoApproval = (result: 'reviewing' | 'approved' | 'cancelled') => ({
+  id: 'review-1',
+  source: 'classifier' as const,
+  result,
+  stages: [],
+});
+
 describe('identified user history', () => {
   it('updates an invocation in place even after its command output', () => {
     let items = foldLiveEvent([], {
@@ -133,6 +140,36 @@ describe('foldLiveEvent segment-end (finished parity)', () => {
       text: 'second',
       streaming: true,
     });
+  });
+});
+
+describe('foldLiveEvent auto approval snapshots', () => {
+  it('replaces duplicate snapshots for the same call id and ignores unknown ids', () => {
+    const first = foldLiveEvent([runningTool('auto-1')], {
+      type: 'auto-approval',
+      id: 'auto-1',
+      snapshot: autoApproval('reviewing'),
+    });
+    const second = foldLiveEvent(first, {
+      type: 'auto-approval',
+      id: 'auto-1',
+      snapshot: autoApproval('approved'),
+    });
+    const ignored = foldLiveEvent(second, {
+      type: 'auto-approval',
+      id: 'missing',
+      snapshot: autoApproval('cancelled'),
+    });
+    expect(ignored).toHaveLength(1);
+    expect(ignored[0]).toMatchObject({
+      autoApproval: autoApproval('approved'),
+    });
+  });
+
+  it('keeps legacy tool items unchanged when no snapshot is present', () => {
+    expect(
+      foldLiveEvent([runningTool()], { type: 'info', text: 'legacy' })[0],
+    ).toEqual(runningTool());
   });
 });
 

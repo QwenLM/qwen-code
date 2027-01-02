@@ -22,6 +22,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type ErrorInfo,
@@ -86,6 +87,7 @@ import { formatInlineToolArgsJson } from '../components/messages/ToolMessage.js'
 import {
   getCachedStringWidth,
   sanitizeTerminalText,
+  truncateToWidth,
 } from '../utils/textUtils.js';
 import {
   getSystemNoticeGroup,
@@ -97,6 +99,11 @@ import { getCompressionStatusText } from '../utils/compression-text.js';
 import { ICON } from '../constants.js';
 import { formatClockTime, formatDuration } from '../utils/formatters.js';
 import { getArenaStatusLabel } from '../utils/displayUtils.js';
+import {
+  autoApprovalGroupDisplay,
+  autoApprovalReviewDelayMs,
+  useClampedAutoApproval,
+} from './auto-approval-ui.js';
 import { ToolCallStatus, type ArenaAgentCardData } from '../types.js';
 import { isHistoryItemVisibleAfterRestore } from '../types.js';
 import { t } from '../../i18n/index.js';
@@ -618,6 +625,9 @@ type ToolPresentationRow = Extract<LiveHistoryItem, { kind: 'tool' }>;
 
 type CompactToolPresentation = ToolPresentationRow & {
   compactToolSummary?: string;
+  compactApprovalCalls?: ReadonlyArray<{
+    autoApproval?: ToolPresentationRow['autoApproval'];
+  }>;
 };
 
 function projectCompactToolGroups(
@@ -680,9 +690,16 @@ function projectCompactToolGroups(
       continue;
     }
     const compactIds = new Set(compact.map((tool) => tool.callId));
-    const summaryRow = rows.find((row) => compactIds.has(row.id))!;
+    const compactRows = rows.filter((row) => compactIds.has(row.id));
+    const summaryRow = compactRows[0];
     const presentation: CompactToolPresentation = {
       ...summaryRow,
+      autoApproval:
+        compactRows.length === 1 ? summaryRow.autoApproval : undefined,
+      compactApprovalCalls:
+        compactRows.length > 1
+          ? compactRows.map(({ autoApproval }) => ({ autoApproval }))
+          : undefined,
       renderId: `${summaryRow.renderId ?? summaryRow.id}:compact-${group.id}`,
       compactToolSummary: buildToolSummary(compact, false),
     };
@@ -1662,16 +1679,60 @@ function ToolCard({
   const [clickedOpen, setClickedOpen] = useState(false);
   const [headerHovered, setHeaderHovered] = useState(false);
   const pressRef = useRef<{ x: number; y: number } | null>(null);
+  const [tick, refresh] = useReducer((n: number) => n + 1, 0);
+  const clampAutoApproval = useClampedAutoApproval();
+  const autoApprovalCalls = useMemo(
+    () =>
+      item.compactApprovalCalls
+        ? item.compactApprovalCalls.map(({ autoApproval }) => ({
+            autoApproval: clampAutoApproval(autoApproval),
+          }))
+        : item.autoApproval
+          ? [{ autoApproval: clampAutoApproval(item.autoApproval) }]
+          : [],
+    [item.autoApproval, item.compactApprovalCalls, clampAutoApproval],
+  );
+  const now = Date.now();
+  let next = Infinity;
+  for (const { autoApproval } of autoApprovalCalls) {
+    if (autoApproval?.result !== 'reviewing') continue;
+    const started = autoApproval.stages[0]?.startedAt;
+    if (started === undefined) continue;
+    const due = started + autoApprovalReviewDelayMs;
+    if (due > now) next = Math.min(next, due);
+  }
+  useEffect(() => {
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(refresh, Math.max(0, next - Date.now()));
+    return () => clearTimeout(timer);
+  }, [next, tick]);
+  const autoApproval = autoApprovalGroupDisplay(autoApprovalCalls, now);
   const status = toolStatusMeta(item);
   if (item.compactToolSummary !== undefined) {
     return (
-      <box flexDirection="row" height={1}>
-        <box width={STATUS_INDICATOR_WIDTH}>
-          <text fg={status.color}>{status.glyph}</text>
+      <box flexDirection="column" height={autoApproval ? 2 : 1}>
+        <box flexDirection="row" height={1}>
+          <box width={STATUS_INDICATOR_WIDTH}>
+            <text fg={status.color}>{status.glyph}</text>
+          </box>
+          <text fg={C.dim} flexGrow={1} wrapMode="none" {...selectionProps()}>
+            {item.compactToolSummary}
+          </text>
         </box>
-        <text fg={C.dim} flexGrow={1} wrapMode="none" {...selectionProps()}>
-          {item.compactToolSummary}
-        </text>
+        {autoApproval ? (
+          <box paddingLeft={STATUS_INDICATOR_WIDTH}>
+            <text
+              fg={C[autoApproval.tone]}
+              wrapMode="none"
+              {...selectionProps()}
+            >
+              {truncateToWidth(
+                `${autoApproval.label}${autoApproval.detail ? ` · ${autoApproval.detail}` : ''}`,
+                Math.max(0, width - STATUS_INDICATOR_WIDTH),
+              )}
+            </text>
+          </box>
+        ) : null}
       </box>
     );
   }
@@ -1829,6 +1890,16 @@ function ToolCard({
           </text>
         ) : null}
       </box>
+      {autoApproval ? (
+        <box paddingLeft={STATUS_INDICATOR_WIDTH}>
+          <text fg={C[autoApproval.tone]} wrapMode="none" {...selectionProps()}>
+            {truncateToWidth(
+              `${autoApproval.label}${autoApproval.detail ? ` · ${autoApproval.detail}` : ''}`,
+              Math.max(0, width - STATUS_INDICATOR_WIDTH),
+            )}
+          </text>
+        </box>
+      ) : null}
       {collapsed ? null : (
         <>
           {cap.hiddenRows > 0 && (

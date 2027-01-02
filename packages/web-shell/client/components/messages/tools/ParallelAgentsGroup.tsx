@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronRightIcon } from 'lucide-react';
 import type { ACPToolCall, PermissionRequest } from '../../../adapters/types';
-import { hasActiveAgents } from '../../../adapters/toolClassification';
+import {
+  hasActiveAgents,
+  isBackgroundSubAgentToolCall,
+} from '../../../adapters/toolClassification';
 import { useWebShellCustomization } from '../../../customization';
 import { useI18n } from '../../../i18n';
 import { useSubagentDetails } from '../../../subagentDetailsContext';
@@ -22,6 +25,11 @@ import {
   toolContainsCallId,
 } from '../toolFormatting';
 import { SubAgentPanel } from './SubAgentPanel';
+import {
+  AutoApprovalBadge,
+  AutoApprovalDisclosure,
+  visibleToolApproval,
+} from '../AutoApprovalDetails';
 import styles from './ParallelAgentsGroup.module.css';
 
 interface ParallelAgentsGroupProps {
@@ -161,6 +169,13 @@ export function ParallelAgentsGroup({
       )
     : undefined;
   const hasApprovalAgent = !!approvalAgent;
+  const foregroundActiveAgents = agents.filter(
+    (agent) =>
+      isActiveToolStatus(agent.status) && !isBackgroundSubAgentToolCall(agent),
+  );
+  const summaryAgent =
+    foregroundActiveAgents.length === 1 ? foregroundActiveAgents[0] : undefined;
+  const summaryAgentApproval = visibleToolApproval(summaryAgent);
   const approvalAgentRef = useRef(approvalAgent);
   approvalAgentRef.current = approvalAgent;
   const deferAutomaticCollapseRef = useRef(deferAutomaticCollapse);
@@ -425,6 +440,14 @@ export function ParallelAgentsGroup({
           <span className={styles.summaryDot}>·</span>
           {t('parallelAgents.done', { done: doneCount, total })}
         </span>
+        {import.meta.env.MODE !== 'transcript' &&
+          summaryAgentApproval &&
+          pendingApproval?.toolCallId !== summaryAgent?.callId && (
+            <AutoApprovalBadge
+              key={summaryAgentApproval.id}
+              snapshot={summaryAgentApproval}
+            />
+          )}
         <span
           className={showGroup ? styles.chevronDown : styles.chevronRight}
           aria-hidden="true"
@@ -453,6 +476,7 @@ export function ParallelAgentsGroup({
                     getSubagentDetailsUnavailableReason(agent);
                   const toolHint = getAgentCurrentToolHint(agent, t);
                   const stats = getAgentStats(agent, now);
+                  const agentApproval = visibleToolApproval(agent);
                   const activity = toolHint || stats.cancellationReason;
                   const status = getAgentDisplayStatus(agent);
                   const rowStatus =
@@ -520,6 +544,14 @@ export function ParallelAgentsGroup({
                           </span>
                         )}
                       </span>
+                      {import.meta.env.MODE !== 'transcript' &&
+                        approvalPending &&
+                        agentApproval && (
+                          <AutoApprovalBadge
+                            key={agentApproval.id}
+                            snapshot={agentApproval}
+                          />
+                        )}
                       {(stats.duration || stats.tokens) && (
                         <span className={styles.rowStats}>
                           {stats.duration && <span>{stats.duration}</span>}
@@ -582,6 +614,11 @@ export function ParallelAgentsGroup({
                           />
                         </button>
                       )}
+                      {import.meta.env.MODE !== 'transcript' &&
+                        !approvalPending &&
+                        agentApproval && (
+                          <AutoApprovalDisclosure snapshot={agentApproval} />
+                        )}
                       {!approvalPending &&
                         (!subagentDetails || documentMode) &&
                         isExpanded && (

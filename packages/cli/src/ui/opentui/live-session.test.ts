@@ -361,8 +361,10 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
                     __invocationDesc?: string;
                     __resolvedName?: string;
                   };
+                const review = (c.args as { __review?: object })?.__review;
                 return {
                   status: 'awaiting_approval',
+                  autoApproval: review ? { ...review } : undefined,
                   request: resolvedName
                     ? {
                         ...c,
@@ -378,7 +380,8 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
                         },
                       }
                     : {}),
-                  ...(desc
+                  ...(desc &&
+                  (i === 1 || !(c.args as { __late?: boolean }).__late)
                     ? { invocation: { getDescription: () => desc } }
                     : {}),
                   confirmationDetails: {
@@ -413,6 +416,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
               __hookStop?: string;
             };
             return {
+              autoApproval: (c.args as { __final?: unknown })?.__final,
               nativeAttemptsObserved: a.__modOutput !== undefined,
               request: {
                 ...c,
@@ -3898,43 +3902,67 @@ describe('livePromptEvents', () => {
     });
   });
 
-  it('pushes the real invocation description once per callId (R1-104)', async () => {
+  it('holds reviews until descriptions arrive and dedupes descriptions (R1-104)', async () => {
+    const review = {
+      id: 'r',
+      source: 'classifier',
+      result: 'reviewing',
+      stages: [],
+    };
+    const final = { ...review, result: 'approved' };
     let calls = 0;
     const sendMessageStream = vi.fn(function* (): Generator<{
       type: string;
       value?: unknown;
     }> {
-      calls += 1;
-      if (calls === 1) {
+      if (++calls === 1) {
         yield {
           type: 'tool_call_request',
           value: {
             callId: 'd1',
             name: 'run_shell_command',
-            args: { __invocationDesc: 'Running `npm test` in ./pkg' },
+            args: {
+              __invocationDesc: 'Run',
+              __late: true,
+              __review: review,
+              __final: final,
+            },
+          },
+        };
+        yield {
+          type: 'tool_call_request',
+          value: {
+            callId: 'd2',
+            name: 'run_shell_command',
+            args: {
+              __invocationDesc: 'Read',
+              __review: review,
+              __final: review,
+            },
           },
         };
         return;
       }
       yield { type: 'finished', value: {} };
     });
-    const config = createFakeConfig(sendMessageStream);
-
     const events = (await drain(
-      livePromptEvents(config, 'run'),
+      livePromptEvents(createFakeConfig(sendMessageStream), 'run'),
     )) as OpenTuiStreamEvent[];
 
-    // The fake scheduler reports the waiting call twice; the invocation
-    // description rides the stream exactly once per callId (descriptionSeen
-    // dedupe, ink mapToDisplay parity).
     const descs = events.filter((e) => e.type === 'tool-description');
     expect(descs).toEqual([
-      {
-        type: 'tool-description',
-        id: 'd1',
-        description: 'Running `npm test` in ./pkg',
-      },
+      { type: 'tool-description', id: 'd2', description: 'Read' },
+      { type: 'tool-description', id: 'd1', description: 'Run' },
     ]);
+    const approvals = events.filter((e) => e.type === 'auto-approval');
+    expect(approvals).toEqual([
+      { type: 'auto-approval', id: 'd2', snapshot: review },
+      { type: 'auto-approval', id: 'd1', snapshot: review },
+      { type: 'auto-approval', id: 'd1', snapshot: final },
+    ]);
+    expect(
+      events.indexOf(approvals.find((e) => e.id === 'd1')!),
+    ).toBeGreaterThan(events.indexOf(descs.find((e) => e.id === 'd1')!));
   });
 
   it('relabels a deferred consultation with the scheduler-resolved Advisor', async () => {

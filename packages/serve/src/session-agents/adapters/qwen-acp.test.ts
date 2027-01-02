@@ -142,12 +142,25 @@ describe('createQwenAcpAdapter', () => {
       title: 'Shell',
       status: 'in_progress',
     });
-    for (const toolCallId of ['known', 'orphan'])
-      push({
-        sessionUpdate: 'tool_call_update',
-        toolCallId,
-        _meta: { toolLifecycle: { v: 1, phase: 'ended' } },
-      });
+    for (const meta of [
+      { toolLifecycle: { v: 1, phase: 'ended' } },
+      { toolName: 'Shell', subagentSessionReady: true },
+      {
+        toolName: 'Shell',
+        autoApproval: {
+          id: '2f000000-0000-4000-8000-000000000007',
+          source: 'classifier',
+          result: 'approved',
+          stages: [],
+        },
+      },
+    ])
+      for (const toolCallId of ['known', 'orphan'])
+        push({
+          sessionUpdate: 'tool_call_update',
+          toolCallId,
+          _meta: meta,
+        });
     push({
       sessionUpdate: 'agent_message_chunk',
       content: { type: 'text', text: 'done' },
@@ -161,6 +174,85 @@ describe('createQwenAcpAdapter', () => {
         step: { id: 'known', title: 'Shell', status: 'running' },
       },
     ]);
+    turn.state = 'cancelled';
+    controller.abort();
+    await expect(result).resolves.toMatchObject({ status: 'cancelled' });
+  });
+
+  it('keeps status-less tool payload updates and skips metadata-only frames', async () => {
+    const { bridge, feed, turn } = thinkingBridge();
+    const adapter = createQwenAcpAdapter({
+      bridge: bridge as unknown as QwenAcpAdapterBridge,
+      workspaceCwd: WS,
+      agentId: AGENT_ID,
+      idleCloseMs: 60_000,
+      sessionExists: async () => true,
+    });
+    const events: AgentAdapterEvent[] = [];
+    const controller = new AbortController();
+    const result = adapter.runTurn({
+      prompt: 'run',
+      nativeSessionId: SESSION_ID,
+      cwd: WS,
+      signal: controller.signal,
+      onEvent: (event) => events.push(event),
+      awaitPermission: async () => 'yes',
+    });
+    await vi.waitFor(() => expect(turn.promptId).toBeDefined());
+    const push = (update: unknown) =>
+      feed.push({
+        type: 'session_update',
+        promptId: turn.promptId,
+        data: { update },
+      });
+    push({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'known',
+      title: 'Shell',
+      status: 'in_progress',
+    });
+    push({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'known',
+      title: 'Read config.yaml',
+    });
+    for (const partial of [
+      { rawInput: { path: 'a.ts' } },
+      { rawOutput: 'ok' },
+      { locations: [{ path: 'a.ts', line: 1 }] },
+    ]) {
+      push({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'known',
+        ...partial,
+      });
+    }
+    push({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'known',
+      _meta: {
+        toolName: 'Shell',
+        autoApproval: {
+          id: '2f000000-0000-4000-8000-000000000008',
+          source: 'classifier',
+          result: 'approved',
+          stages: [],
+        },
+      },
+    });
+    push({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'done' },
+    });
+    await vi.waitFor(() =>
+      expect(events.some((event) => event.type === 'text_delta')).toBe(true),
+    );
+    const steps = events.filter((event) => event.type === 'step');
+    expect(steps).toHaveLength(5);
+    expect(steps.at(-1)).toEqual({
+      type: 'step',
+      step: { id: 'known', title: 'Read config.yaml', status: 'running' },
+    });
     turn.state = 'cancelled';
     controller.abort();
     await expect(result).resolves.toMatchObject({ status: 'cancelled' });

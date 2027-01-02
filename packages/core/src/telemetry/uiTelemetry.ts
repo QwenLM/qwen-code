@@ -31,6 +31,13 @@ import {
   accumulateGenerationTiming,
   classifyRequestFailureKind,
 } from './request-telemetry-aggregation.js';
+import {
+  AutoApprovalStatsStore,
+  createEmptyAutoApprovalStats,
+  type AutoApprovalStats,
+  type AutoApprovalStatsRecord,
+} from './auto-approval-stats.js';
+import type { AutoApprovalSnapshot } from '../permissions/auto-approval.js';
 
 export { MAIN_SOURCE } from '../utils/subagentNameContext.js';
 
@@ -539,6 +546,9 @@ export interface UiTelemetryReplaySnapshot {
   readonly sessionLiveMetrics: SessionMetrics | undefined;
   readonly sessionRunStartTime: Date | undefined;
   readonly sessionOutputBaseline: number | undefined;
+  readonly sessionAutoApprovalRecords:
+    | readonly AutoApprovalStatsRecord[]
+    | undefined;
   readonly sessionWasClosed: boolean;
   /**
    * The session the process was on when the replay began — the one a failed
@@ -555,6 +565,9 @@ export interface UiTelemetryReplaySnapshot {
   readonly outgoingSessionLiveMetrics?: SessionMetrics | undefined;
   readonly outgoingSessionRunStartTime?: Date | undefined;
   readonly outgoingSessionOutputBaseline?: number | undefined;
+  readonly outgoingSessionAutoApprovalRecords?:
+    | readonly AutoApprovalStatsRecord[]
+    | undefined;
   readonly outgoingSessionWasClosed?: boolean;
   readonly lastPromptTokenCount: number;
   readonly lastCachedContentTokenCount: number;
@@ -568,6 +581,7 @@ export class UiTelemetryService extends EventEmitter {
   #sessionLiveMetrics: Map<string, SessionMetrics> = new Map();
   #sessionRunStartTimes: Map<string, Date> = new Map();
   #sessionOutputBaselines: Map<string, number> = new Map();
+  #sessionAutoApprovalStats: Map<string, AutoApprovalStatsStore> = new Map();
   #closedSessions: Set<string> = new Set();
   #lastPromptTokenCount = 0;
   #lastCachedContentTokenCount = 0;
@@ -660,6 +674,28 @@ export class UiTelemetryService extends EventEmitter {
    */
   getLiveMetricsForSession(sessionId: string): SessionMetrics | undefined {
     return this.#sessionLiveMetrics.get(sessionId);
+  }
+
+  recordAutoApproval(
+    sessionId: string,
+    toolCallId: string,
+    snapshot: AutoApprovalSnapshot,
+  ): boolean {
+    if (sessionId.trim().length === 0 || this.#closedSessions.has(sessionId))
+      return false;
+    const store =
+      this.#sessionAutoApprovalStats.get(sessionId) ??
+      new AutoApprovalStatsStore();
+    const recorded = store.record(toolCallId, snapshot);
+    if (recorded) this.#sessionAutoApprovalStats.set(sessionId, store);
+    return recorded;
+  }
+
+  getAutoApprovalStatsForSession(sessionId: string): AutoApprovalStats {
+    return (
+      this.#sessionAutoApprovalStats.get(sessionId)?.stats() ??
+      createEmptyAutoApprovalStats()
+    );
   }
 
   getRunStartTimeForSession(sessionId: string): Date | undefined {
@@ -817,6 +853,9 @@ export class UiTelemetryService extends EventEmitter {
     const sessionMetrics = this.#sessionMetrics.get(sessionId);
     const sessionLiveMetrics = this.#sessionLiveMetrics.get(sessionId);
     const sessionRunStartTime = this.#sessionRunStartTimes.get(sessionId);
+    const sessionAutoApprovalRecords = this.#sessionAutoApprovalStats
+      .get(sessionId)
+      ?.records();
     const outgoingSessionMetrics = outgoing
       ? this.#sessionMetrics.get(outgoing)
       : undefined;
@@ -825,6 +864,9 @@ export class UiTelemetryService extends EventEmitter {
       : undefined;
     const outgoingSessionRunStartTime = outgoing
       ? this.#sessionRunStartTimes.get(outgoing)
+      : undefined;
+    const outgoingSessionAutoApprovalRecords = outgoing
+      ? this.#sessionAutoApprovalStats.get(outgoing)?.records()
       : undefined;
     return {
       metrics: cloneSessionMetrics(this.#metrics),
@@ -842,6 +884,7 @@ export class UiTelemetryService extends EventEmitter {
         ? new Date(sessionRunStartTime)
         : undefined,
       sessionOutputBaseline: this.#sessionOutputBaselines.get(sessionId),
+      sessionAutoApprovalRecords,
       sessionWasClosed: this.#closedSessions.has(sessionId),
       outgoingSessionId: outgoing,
       outgoingSessionMetrics: outgoingSessionMetrics
@@ -856,6 +899,7 @@ export class UiTelemetryService extends EventEmitter {
       outgoingSessionOutputBaseline: outgoing
         ? this.#sessionOutputBaselines.get(outgoing)
         : undefined,
+      outgoingSessionAutoApprovalRecords,
       outgoingSessionWasClosed: outgoing
         ? this.#closedSessions.has(outgoing)
         : undefined,
@@ -885,6 +929,7 @@ export class UiTelemetryService extends EventEmitter {
       snapshot.sessionRunStartTime,
       snapshot.sessionWasClosed,
       snapshot.sessionOutputBaseline,
+      snapshot.sessionAutoApprovalRecords,
     );
     if (snapshot.outgoingSessionId) {
       this.#restoreSessionState(
@@ -894,6 +939,7 @@ export class UiTelemetryService extends EventEmitter {
         snapshot.outgoingSessionRunStartTime,
         snapshot.outgoingSessionWasClosed,
         snapshot.outgoingSessionOutputBaseline,
+        snapshot.outgoingSessionAutoApprovalRecords,
       );
     }
     this.#lastPromptTokenCount = snapshot.lastPromptTokenCount;
@@ -912,6 +958,7 @@ export class UiTelemetryService extends EventEmitter {
     runStartTime: Date | undefined,
     wasClosed: boolean | undefined,
     outputBaseline: number | undefined,
+    autoApprovalRecords: readonly AutoApprovalStatsRecord[] | undefined,
   ): void {
     if (metrics) {
       this.#sessionMetrics.set(sessionId, cloneSessionMetrics(metrics));
@@ -935,6 +982,13 @@ export class UiTelemetryService extends EventEmitter {
     } else {
       this.#sessionOutputBaselines.set(sessionId, outputBaseline);
     }
+    if (autoApprovalRecords) {
+      const store = new AutoApprovalStatsStore();
+      store.restore(autoApprovalRecords);
+      this.#sessionAutoApprovalStats.set(sessionId, store);
+    } else {
+      this.#sessionAutoApprovalStats.delete(sessionId);
+    }
     if (wasClosed) {
       this.#closedSessions.add(sessionId);
     } else {
@@ -952,6 +1006,7 @@ export class UiTelemetryService extends EventEmitter {
     this.#sessionLiveMetrics.clear();
     this.#sessionRunStartTimes.clear();
     this.#sessionOutputBaselines.clear();
+    this.#sessionAutoApprovalStats.clear();
     this.#closedSessions.clear();
     this.#lastPromptTokenCount = 0;
     this.#lastCachedContentTokenCount = 0;
@@ -966,6 +1021,7 @@ export class UiTelemetryService extends EventEmitter {
 
   resetSession(sessionId: string): void {
     this.#sessionOutputBaselines.delete(sessionId);
+    this.#sessionAutoApprovalStats.delete(sessionId);
     this.#sessionMetrics.set(sessionId, createInitialMetrics());
     this.#sessionLiveMetrics.delete(sessionId);
     this.#sessionRunStartTimes.delete(sessionId);
@@ -974,6 +1030,7 @@ export class UiTelemetryService extends EventEmitter {
 
   removeSession(sessionId: string): void {
     this.#sessionOutputBaselines.delete(sessionId);
+    this.#sessionAutoApprovalStats.delete(sessionId);
     this.#sessionMetrics.delete(sessionId);
     this.#sessionLiveMetrics.delete(sessionId);
     this.#sessionRunStartTimes.delete(sessionId);

@@ -473,9 +473,13 @@ export function createQwenAcpAdapter(
             update.toolCallId
           ) {
             if (
-              update._meta?.['toolLifecycle'] !== undefined &&
               update.status === undefined &&
-              update.content === undefined
+              update.content === undefined &&
+              update.title === undefined &&
+              update.kind === undefined &&
+              update.rawInput === undefined &&
+              update.rawOutput === undefined &&
+              update.locations === undefined
             )
               continue;
             if (update.sessionUpdate === 'tool_call') segmentText = '';
@@ -661,6 +665,10 @@ interface SessionUpdateLike {
   sessionUpdate?: string;
   content?: { type?: string; text?: string };
   title?: string | null;
+  kind?: string | null;
   toolCallId?: string;
   status?: string | null;
+  rawInput?: unknown;
+  rawOutput?: unknown;
+  locations?: unknown;
 }

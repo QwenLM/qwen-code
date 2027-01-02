@@ -767,6 +767,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
   uiTelemetryService: {
     removeSession: vi.fn(),
     getMetricsForSession: vi.fn(),
+    recordAutoApproval: vi.fn(),
   },
   MAIN_SOURCE: 'main',
   runManagedRememberByAgent: mockRunManagedRememberByAgent,

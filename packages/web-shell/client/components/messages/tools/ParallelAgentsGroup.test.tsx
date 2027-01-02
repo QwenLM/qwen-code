@@ -1283,7 +1283,17 @@ describe('ParallelAgentsGroup activity rendering', () => {
     };
     const { container } = renderManagedGroup(
       [
-        agent({ callId: 'a1', status: 'pending' }),
+        agent({
+          callId: 'a1',
+          status: 'pending',
+          autoApproval: {
+            id: 'review',
+            result: 'fallback',
+            source: 'fallback',
+            reasonCode: 'classifier_unavailable',
+            stages: [],
+          },
+        }),
         agent({ callId: 'a2', status: 'completed' }),
       ],
       { autoManageExpansion: true, pendingApproval: approval },
@@ -1307,6 +1317,13 @@ describe('ParallelAgentsGroup activity rendering', () => {
       container.querySelector('button[data-agent-status="active"]'),
     ).toBeNull();
     expect(pendingRow.tagName).toBe('DIV');
+    expect(pendingRow.textContent).toContain('Fallback');
+    expect(
+      groupSummary(container).querySelector(
+        '[data-testid="auto-approval-status"]',
+      ),
+    ).toBeNull();
+    expect(container.querySelector('details')).toBeNull();
 
     // The sibling whose approval is not pending stays fully interactive.
     const sibling = container.querySelector(
@@ -1314,6 +1331,43 @@ describe('ParallelAgentsGroup activity rendering', () => {
     ) as HTMLButtonElement;
     expect(sibling).not.toBeNull();
     expect(sibling.hasAttribute('aria-disabled')).toBe(false);
+  });
+
+  it('keeps the summary approval badge when a nested sub-tool is pending', () => {
+    const approval: PermissionRequest = {
+      id: 'approval',
+      toolCallId: 'sub-1',
+      content: [],
+      options: [],
+    };
+    const { container } = renderManagedGroup(
+      [
+        agent({
+          callId: 'a1',
+          status: 'in_progress',
+          autoApproval: {
+            id: 'review-approved',
+            source: 'classifier',
+            result: 'approved',
+            stages: [],
+          },
+          subTools: [
+            {
+              callId: 'sub-1',
+              toolName: 'Read',
+              status: 'in_progress',
+            },
+          ],
+        }),
+        agent({ callId: 'a2', status: 'completed' }),
+      ],
+      { autoManageExpansion: true, pendingApproval: approval },
+    );
+
+    const badge = groupSummary(container).querySelector(
+      '[data-testid="auto-approval-status"]',
+    );
+    expect(badge?.textContent).toContain('Approved');
   });
 
   it('hands focus to the summary when the automatic exit starts under a focused row', () => {

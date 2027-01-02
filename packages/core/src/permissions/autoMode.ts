@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Content } from '@google/genai';
+import type { AutoApprovalReview } from './auto-approval.js';
 import { formatAutoModeMessage } from './auto-mode-messages.js';
 import type { TrustedUserAnswerSnapshot } from './trusted-user-answers.js';
 import { ApprovalMode } from '../config/approval-mode.js';
@@ -700,6 +701,144 @@ export function prepareAutoModeFallback(
   return { denialState, fallback };
 }
 
+export interface ResolvedAutoModeDecision {
+  outcome: AutoModeOutcome;
+  denialState?: AutoModeDenialState;
+}
+
+/**
+ * Compute an AUTO decision outcome and its resulting denial-tracking state
+ * without mutating the config, so callers can defer committing the state until
+ * asynchronous hooks and review-current checks finish.
+ */
+export function resolveAutoModeDecision(
+  decision: AutoModeDecision,
+  denialState: AutoModeDenialState,
+  actionFingerprint?: string,
+): ResolvedAutoModeDecision {
+  switch (decision.via) {
+    case 'fast-path:non-shell':
+    case 'fast-path:shell':
+      return {
+        outcome: { kind: 'approved' },
+        denialState: recordAllow(denialState, actionFingerprint),
+      };
+    case 'blocked:destructive-command': {
+      const blockedState = recordBlock(denialState, actionFingerprint);
+      const fallback = shouldFallback(blockedState);
+      const sanitizedReason = sanitizeClassifierReason(decision.reason);
+      if (fallback.fallback) {
+        autoModeDebugLogger.warn(
+          `Auto mode: destructive-command guard escalated to manual approval (${fallback.reason}): ${sanitizedReason}`,
+        );
+        return {
+          outcome: {
+            kind: 'fallback',
+            reason: fallback.reason,
+            detail: sanitizedReason,
+            message: formatAutoModeMessage(fallback.reason, sanitizedReason),
+            requiresHumanDecision: true,
+          },
+          denialState: consumePendingManualRetry(blockedState),
+        };
+      }
+      return {
+        outcome: {
+          kind: 'blocked',
+          errorMessage: `${sanitizedReason}\n${AUTO_MODE_DESTRUCTIVE_DENIAL_GUIDANCE}`,
+          reason: 'classifier_blocked',
+        },
+        denialState: blockedState,
+      };
+    }
+    case 'classifier':
+      if (decision.shouldBlock) {
+        if (decision.unavailable) {
+          return {
+            outcome: {
+              kind: 'fallback',
+              reason: 'classifier_unavailable',
+              detail: decision.reason,
+              message: formatClassifierUnavailableFallbackMessage(decision),
+            },
+            denialState: recordUnavailable(denialState),
+          };
+        }
+        const blockedState = recordBlock(denialState, actionFingerprint);
+        const fallback = shouldFallback(blockedState);
+        if (fallback.fallback) {
+          return {
+            outcome: {
+              kind: 'fallback',
+              reason: fallback.reason,
+              detail: decision.reason,
+              message: formatAutoModeMessage(fallback.reason, decision.reason),
+            },
+            denialState: consumePendingManualRetry(blockedState),
+          };
+        }
+        return {
+          outcome: {
+            kind: 'blocked',
+            errorMessage: formatClassifierBlockMessage(decision),
+            reason: 'classifier_blocked',
+          },
+          denialState: blockedState,
+        };
+      }
+      return {
+        outcome: { kind: 'approved' },
+        denialState: recordAllow(denialState, actionFingerprint),
+      };
+    case 'fallback': {
+      const nextDenialState =
+        actionFingerprint !== undefined &&
+        denialState.pendingManualRetryFingerprint === actionFingerprint
+          ? consumePendingManualRetry(denialState)
+          : undefined;
+      if (
+        decision.reason === 'external_write' ||
+        decision.reason === 'external_read' ||
+        decision.reason === 'external_directory'
+      ) {
+        return {
+          outcome: {
+            kind: 'fallback',
+            reason: decision.reason,
+            message: formatAutoModeMessage(decision.reason),
+          },
+          denialState: nextDenialState,
+        };
+      }
+      const message =
+        decision.message ??
+        (isDenialFallbackReason(decision.reason)
+          ? formatAutoModeMessage(decision.reason)
+          : undefined);
+      return {
+        outcome: {
+          kind: 'fallback',
+          reason: decision.reason,
+          ...(decision.requiresHumanDecision
+            ? { requiresHumanDecision: true }
+            : {}),
+          ...(message ? { message } : {}),
+        },
+        denialState: nextDenialState,
+      };
+    }
+    default: {
+      const _exhaustive: never = decision;
+      // Make unexpected JS/interop values visible at runtime.
+      autoModeDebugLogger.error(
+        `Auto mode: unrecognised decision.via "${(decision as { via: string }).via}" — falling through to manual approval`,
+      );
+      void _exhaustive;
+      return { outcome: { kind: 'fallback', reason: 'safety_check' } };
+    }
+  }
+}
+
 /**
  * Apply an AUTO decision and denial-tracking update. Shared by the scheduler
  * and ACP paths; callers still handle their integration-specific responses.
@@ -710,114 +849,15 @@ export function applyAutoModeDecision(
   denialState: AutoModeDenialState,
   actionFingerprint?: string,
 ): AutoModeOutcome {
-  switch (decision.via) {
-    case 'fast-path:non-shell':
-    case 'fast-path:shell':
-      config.setAutoModeDenialState(
-        recordAllow(denialState, actionFingerprint),
-      );
-      return { kind: 'approved' };
-    case 'blocked:destructive-command': {
-      const blockedState = recordBlock(denialState, actionFingerprint);
-      const fallback = shouldFallback(blockedState);
-      const sanitizedReason = sanitizeClassifierReason(decision.reason);
-      if (fallback.fallback) {
-        config.setAutoModeDenialState(consumePendingManualRetry(blockedState));
-        autoModeDebugLogger.warn(
-          `Auto mode: destructive-command guard escalated to manual approval (${fallback.reason}): ${sanitizedReason}`,
-        );
-        return {
-          kind: 'fallback',
-          reason: fallback.reason,
-          detail: sanitizedReason,
-          message: formatAutoModeMessage(fallback.reason, sanitizedReason),
-          requiresHumanDecision: true,
-        };
-      }
-      config.setAutoModeDenialState(blockedState);
-      return {
-        kind: 'blocked',
-        errorMessage: `${sanitizedReason}\n${AUTO_MODE_DESTRUCTIVE_DENIAL_GUIDANCE}`,
-        reason: 'classifier_blocked',
-      };
-    }
-    case 'classifier':
-      if (decision.shouldBlock) {
-        if (decision.unavailable) {
-          config.setAutoModeDenialState(recordUnavailable(denialState));
-          return {
-            kind: 'fallback',
-            reason: 'classifier_unavailable',
-            detail: decision.reason,
-            message: formatClassifierUnavailableFallbackMessage(decision),
-          };
-        }
-        const blockedState = recordBlock(denialState, actionFingerprint);
-        const fallback = shouldFallback(blockedState);
-        if (fallback.fallback) {
-          config.setAutoModeDenialState(
-            consumePendingManualRetry(blockedState),
-          );
-          return {
-            kind: 'fallback',
-            reason: fallback.reason,
-            detail: decision.reason,
-            message: formatAutoModeMessage(fallback.reason, decision.reason),
-          };
-        }
-        config.setAutoModeDenialState(blockedState);
-        return {
-          kind: 'blocked',
-          errorMessage: formatClassifierBlockMessage(decision),
-          reason: 'classifier_blocked',
-        };
-      }
-      config.setAutoModeDenialState(
-        recordAllow(denialState, actionFingerprint),
-      );
-      return { kind: 'approved' };
-    case 'fallback': {
-      if (
-        actionFingerprint !== undefined &&
-        denialState.pendingManualRetryFingerprint === actionFingerprint
-      ) {
-        config.setAutoModeDenialState(consumePendingManualRetry(denialState));
-      }
-      if (
-        decision.reason === 'external_write' ||
-        decision.reason === 'external_read' ||
-        decision.reason === 'external_directory'
-      ) {
-        return {
-          kind: 'fallback',
-          reason: decision.reason,
-          message: formatAutoModeMessage(decision.reason),
-        };
-      }
-      const message =
-        decision.message ??
-        (isDenialFallbackReason(decision.reason)
-          ? formatAutoModeMessage(decision.reason)
-          : undefined);
-      return {
-        kind: 'fallback',
-        reason: decision.reason,
-        ...(decision.requiresHumanDecision
-          ? { requiresHumanDecision: true }
-          : {}),
-        ...(message ? { message } : {}),
-      };
-    }
-    default: {
-      const _exhaustive: never = decision;
-      // Make unexpected JS/interop values visible at runtime.
-      autoModeDebugLogger.error(
-        `Auto mode: unrecognised decision.via "${(decision as { via: string }).via}" — falling through to manual approval`,
-      );
-      void _exhaustive;
-      return { kind: 'fallback', reason: 'safety_check' };
-    }
+  const resolved = resolveAutoModeDecision(
+    decision,
+    denialState,
+    actionFingerprint,
+  );
+  if (resolved.denialState !== undefined) {
+    config.setAutoModeDenialState(resolved.denialState);
   }
+  return resolved.outcome;
 }
 
 export function shouldFirePermissionDeniedForAutoMode(
@@ -910,6 +950,7 @@ export function formatClassifierBlockMessage(
 }
 
 export interface EvaluateAutoModeInput {
+  review?: AutoApprovalReview;
   ctx: PermissionCheckContext;
   hasSessionAccess?: (target: string) => Promise<boolean>;
   /** True when a user-provided `permissions.ask` rule matched this call. */
@@ -1128,6 +1169,7 @@ export async function evaluateAutoMode(
   input.signal.throwIfAborted();
   const classify = () =>
     classifyAction({
+      review: input.review,
       toolName: input.ctx.toolName,
       toolParams: input.toolParams,
       messages: input.messages,

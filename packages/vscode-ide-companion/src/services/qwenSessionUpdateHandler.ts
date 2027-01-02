@@ -159,10 +159,17 @@ export class QwenSessionUpdateHandler {
       }
 
       case 'tool_call_update': {
+        if (!('toolCallId' in update)) {
+          break;
+        }
         if (
-          update._meta?.['toolLifecycle'] !== undefined &&
-          !('status' in update) &&
-          !('content' in update)
+          update.status === undefined &&
+          update.content === undefined &&
+          update.title === undefined &&
+          update.kind === undefined &&
+          update.rawInput === undefined &&
+          (update as { rawOutput?: unknown }).rawOutput === undefined &&
+          update.locations === undefined
         ) {
           break;
         }

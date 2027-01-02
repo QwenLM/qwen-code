@@ -157,16 +157,63 @@ export const RU_PART5: Record<
   'memory.status': 'Файлы памяти рабочей области и пользователя',
   'memory.unknown': 'неизвестно',
   'memory.write': 'Введите содержимое памяти',
-  'mode.auto': 'Одобрение классификатором',
-  'mode.auto.desc':
-    'Классификатор одобряет безопасные вызовы инструментов и блокирует рискованные или запрашивает подтверждение',
   'mode.auto.notice':
-    'Режим Auto включён. LLM-классификатор оценивает каждый вызов инструмента: безопасные действия одобряются автоматически, рискованные блокируются. Выход: Shift+Tab или /approval-mode default.',
+    'Режим Auto включён. Безопасные вызовы инструментов одобряются автоматически, а рискованные блокируются или отправляются на подтверждение. Чтобы выйти из Auto, выберите другой режим в меню режимов одобрения, если он доступен.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'autoApproval.title': 'Одобрение Auto',
+        'autoApproval.result.reviewing': 'Проверка',
+        'autoApproval.result.approved': 'Одобрено',
+        'autoApproval.result.blocked': 'Заблокировано',
+        'autoApproval.result.fallback': 'Передано на ручное подтверждение',
+        'autoApproval.result.cancelled': 'Отменено',
+        'autoApproval.sourceLabel': 'Источник',
+        'autoApproval.source.policy': 'Политика',
+        'autoApproval.source.allow-rule': 'Правило разрешения',
+        'autoApproval.source.classifier': 'Автоматическая проверка',
+        'autoApproval.source.fallback': 'Ручное подтверждение',
+        'autoApproval.source.fast-path:shell': 'Быстрый путь для команд',
+        'autoApproval.source.fast-path:non-shell':
+          'Быстрый путь в рабочей области',
+        'autoApproval.source.blocked:destructive-command':
+          'Защита от разрушительных команд',
+        'autoApproval.reasonLabel': 'Причина',
+        'autoApproval.reason.classifier_blocked': 'Заблокировано проверкой',
+        'autoApproval.reason.destructive_command': 'Разрушительная команда',
+        'autoApproval.reason.safety_check': 'Проверка безопасности',
+        'autoApproval.reason.ask_rule': 'Правило подтверждения',
+        'autoApproval.reason.plan_mode_floor': 'Требование режима плана',
+        'autoApproval.reason.org_ask_ceiling': 'Политика организации',
+        'autoApproval.reason.classifier_unavailable': 'Проверка недоступна',
+        'autoApproval.reason.external_write': 'Запись вне рабочей области',
+        'autoApproval.reason.external_read': 'Чтение вне рабочей области',
+        'autoApproval.reason.external_directory': 'Каталог вне рабочей области',
+        'autoApproval.reason.classifier_blocked_retry':
+          'Повтор ранее заблокированного действия',
+        'autoApproval.reason.consecutive_block':
+          'Лимит последовательных блокировок',
+        'autoApproval.reason.consecutive_unavailable':
+          'Лимит последовательных сбоев проверки',
+        'autoApproval.reason.total_denial': 'Лимит отказов за сессию',
+        'autoApproval.stage.fast': 'Быстрый этап',
+        'autoApproval.stage.thinking': 'Этап рассуждения',
+        'autoApproval.stage.main': 'Основная модель',
+        'autoApproval.stageStatus.running': 'Выполняется',
+        'autoApproval.stageStatus.completed': 'Завершено',
+        'autoApproval.stageStatus.unavailable': 'Недоступно',
+        'autoApproval.stageStatus.cancelled': 'Отменено',
+        'autoApproval.duration': 'Длительность',
+        'autoApproval.stageDuration': 'Длительность этапа',
+        'autoApproval.model': 'Модель',
+        'autoApproval.inputTokens': 'Входные токены',
+        'autoApproval.outputTokens': 'Выходные токены',
+        'autoApproval.totalTokens': 'Всего токенов',
+      }),
   'mode.footer': '(Enter — выбрать, Esc — отмена)',
   'mode.name.plan': 'plan',
   'mode.name.default': 'default',
   'mode.name.auto-edit': 'auto-edit',
-  'mode.name.auto': 'auto',
   'mode.name.yolo': 'yolo',
   'plan.toggle.on': 'Сначала составить план',
   'plan.toggle.off': (v) =>
@@ -198,12 +245,12 @@ export const RU_PART5: Record<
   'mode.label.plan': 'План',
   'mode.label.default': 'Запрашивать одобрение',
   'mode.label.auto-edit': 'Автоправка',
-  'mode.label.auto': 'Одобрение классификатором',
+  'mode.label.auto': 'Auto',
   'mode.label.yolo': 'Полный доступ',
   'mode.listLabel.plan': 'План (plan)',
   'mode.listLabel.default': 'Запрашивать одобрение (default)',
   'mode.listLabel.auto-edit': 'Автоправка (auto-edit)',
-  'mode.listLabel.auto': 'Одобрение классификатором (auto)',
+  'mode.listLabel.auto': 'Auto (auto)',
   'mode.listLabel.yolo': 'Полный доступ (yolo)',
   'mode.desc.plan': 'Только анализ, без изменения файлов и выполнения команд',
   'mode.desc.default':
@@ -211,7 +258,7 @@ export const RU_PART5: Record<
   'mode.desc.auto-edit':
     'Автоматически одобрять правки файлов и спрашивать перед командами и другими чувствительными действиями',
   'mode.desc.auto':
-    'Автоматически оценивать риск инструмента, выполнять безопасные действия и подтверждать рискованные',
+    'Безопасные вызовы инструментов одобряются автоматически, а рискованные блокируются или требуют подтверждения',
   'mode.desc.yolo':
     'Автоматически одобрять все вызовы инструментов в доверенных контекстах',
   'mode.select': 'Режим одобрения',

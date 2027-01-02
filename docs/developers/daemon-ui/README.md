@@ -67,20 +67,20 @@ store.subscribe(() => {
 
 ### Chat-stream events
 
-| Event                        | When                                                                                                              |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `user.text.delta`            | User message chunk arrives from daemon                                                                            |
-| `assistant.text.delta`       | Assistant streaming chunk                                                                                         |
-| `assistant.done`             | Prompt completion (from sendPrompt resolve)                                                                       |
-| `thought.text.delta`         | Agent reasoning chunk                                                                                             |
-| `tool.update`                | Tool call lifecycle (running / completed / cancelled), or status-less `nameOnly: true` metadata-only naming frame |
-| `shell.output`               | Shell tool stdout/stderr chunk                                                                                    |
-| `permission.request`         | Tool needs user authorization                                                                                     |
-| `permission.resolved`        | Permission decision arrived                                                                                       |
-| `model.changed`              | Session model switched                                                                                            |
-| `status` / `debug` / `error` | Status / debug / error blocks                                                                                     |
+| Event                        | When                                                                                                                                                                    |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `user.text.delta`            | User message chunk arrives from daemon                                                                                                                                  |
+| `assistant.text.delta`       | Assistant streaming chunk                                                                                                                                               |
+| `assistant.done`             | Prompt completion (from sendPrompt resolve)                                                                                                                             |
+| `thought.text.delta`         | Agent reasoning chunk                                                                                                                                                   |
+| `tool.update`                | Tool call lifecycle (running / completed / cancelled), or status-less metadata-only frame (`nameOnly: true`) triggered by `_meta.toolLifecycle` or `_meta.autoApproval` |
+| `shell.output`               | Shell tool stdout/stderr chunk                                                                                                                                          |
+| `permission.request`         | Tool needs user authorization                                                                                                                                           |
+| `permission.resolved`        | Permission decision arrived                                                                                                                                             |
+| `model.changed`              | Session model switched                                                                                                                                                  |
+| `status` / `debug` / `error` | Status / debug / error blocks                                                                                                                                           |
 
-> **Status-less `tool.update` (`nameOnly: true`)**: When the daemon emits a metadata-only `_meta.toolLifecycle` update (no `status`, `title`, `kind`, or `content`), `normalizeDaemonEvent` emits `{ type: 'tool.update', toolCallId, toolName, subagentId?, parentToolCallId?, nameOnly: true }` without a `status`. Transcript reducers use it only to name a matching block on the same main/subagent side (or park the name for a subsequent create) and must never create a block from it; activity detectors, terminal formatters, and other consumers that expect status-bearing tool updates should ignore events with `nameOnly === true`.
+> **Status-less `tool.update` (`nameOnly: true`)**: When the daemon emits a metadata-only `tool_call_update` (no `status`, `title`, `kind`, `content`, `rawInput`, `rawOutput`, or `locations`) carrying `_meta.toolLifecycle` and/or `_meta.autoApproval`, `normalizeDaemonEvent` emits `{ type: 'tool.update', toolCallId, toolName?, subagentId?, parentToolCallId?, autoApproval?, nameOnly: true }` without a `status`. The AUTO producers emit `_meta: { toolName, autoApproval }` with no lifecycle metadata. `toolName` is optional: an approval snapshot without a name still normalizes; a metadata-only frame is dropped when it carries no lifecycle call id, or carries neither a usable tool name nor a valid approval snapshot. `autoApproval` is the bounded snapshot (`id`, `source`, `result`, bounded `stages`, optional `durationMs` / `reasonCode`) with no prompt text, tool arguments, or provider errors. Transcript reducers use status-less frames only to name or annotate a matching block on the same main/subagent side (or park the metadata for a subsequent create) and must never create a block from them or treat them as phase changes; activity detectors, terminal formatters, and other consumers that expect status-bearing tool updates should ignore events with `nameOnly === true`.
 
 ### Session-meta events (PR-A)
 
@@ -316,7 +316,7 @@ it('my adapter conforms to daemon UI corpus', () => {
 ```
 
 The fixture corpus (`DAEMON_UI_CONFORMANCE_FIXTURES`) covers chat, tool
-lifecycle (including metadata-only `toolLifecycle` name-only frames), file
+lifecycle (including metadata-only `toolLifecycle` and `autoApproval` name-only frames), file
 edits, MCP, permissions, MCP budget warning, cancellation, malformed payload
 redaction, OAuth, command updates, and sub-agent nesting. (Count is derivable
 at runtime — read `DAEMON_UI_CONFORMANCE_FIXTURES.length`.)

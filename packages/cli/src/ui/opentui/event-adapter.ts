@@ -28,6 +28,7 @@ import {
 import type { GoalSnapshotLike } from '../utils/goal-card-view.js';
 import { formatSubscriptionQuotaDisplay } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import { t } from '../../i18n/index.js';
+import type { AutoApprovalSnapshot } from '@qwen-code/qwen-code-core/permissions/auto-approval.js';
 import type {
   AnsiToken,
   ChatCompressionInfo,
@@ -83,6 +84,7 @@ type OpenTuiStreamEventData =
    * of that record. Live deltas leave it unset and fold as "now". */
   | { type: 'text'; delta: string; timestamp?: number }
   | { type: 'tool-args'; id: string; args: string }
+  | { type: 'auto-approval'; id: string; snapshot: AutoApprovalSnapshot }
   /** Real invocation description (live sessions only): the scheduler's
    * tracked call carries the invocation object, so the card title is the
    * tool's own `getDescription()` (ink mapToDisplay parity) instead of a

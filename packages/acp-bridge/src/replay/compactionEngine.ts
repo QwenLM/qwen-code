@@ -246,7 +246,7 @@ const JOURNAL_GROWTH_MAX_GRANTS_PER_BREACH = 64;
  *
  * On each `turn_complete` / `turn_error`, all accumulated events for that
  * turn are folded: consecutive text/thought chunks merge into single events,
- * tool call sequences fold to final state, transient signals are dropped.
+ * tool calls fold between approval snapshots, transient signals are dropped.
  * The relative ordering of different event types is preserved.
  *
  * The result is a replay log whose size is O(conversation_turns), not
@@ -763,11 +763,14 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
       case 'tool_call':
       case 'tool_call_update': {
         const update = data?.update;
-        const meta = update?.['_meta'] as Record<string, unknown> | undefined;
         if (
-          meta?.['toolLifecycle'] !== undefined &&
           update?.['status'] === undefined &&
-          update?.['content'] === undefined
+          update?.['content'] === undefined &&
+          update?.['title'] === undefined &&
+          update?.['kind'] === undefined &&
+          update?.['rawInput'] === undefined &&
+          update?.['rawOutput'] === undefined &&
+          update?.['locations'] === undefined
         ) {
           this.slots.push({ kind: 'misc', event });
           break;
@@ -778,20 +781,30 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
           break;
         }
         const existingIdx = this.toolSlotIndex.get(toolCallId);
-        if (existingIdx !== undefined) {
+        // Folding an approval into the first slot can erase a terminal result
+        // or move a new review ahead of an older metadata-only decision.
+        const meta = update?._meta;
+        const hasApproval =
+          typeof meta === 'object' &&
+          meta !== null &&
+          Object.hasOwn(meta, 'autoApproval');
+        if (existingIdx !== undefined && !hasApproval) {
           const slot = this.slots[existingIdx] as Extract<
             CompactedSlot,
             { kind: 'tool' }
           >;
           slot.event = mergeToolCallEvent(slot.event, event);
         } else {
-          const normalizedEvent = normalizeToolCallType(event);
           this.toolSlotIndex.set(toolCallId, this.slots.length);
           this.slots.push({
             kind: 'tool',
             toolCallId,
-            event: normalizedEvent,
+            event: normalizeToolCallType(
+              event,
+              existingIdx === undefined ? 'tool_call' : 'tool_call_update',
+            ),
           });
+          if (existingIdx !== undefined) break;
           // Evict text/thought index entries for this tool's parent so
           // subsequent chunks from the same subagent create new slots,
           // preserving text segmentation around tool-call boundaries.
@@ -1409,14 +1422,17 @@ function captureSessionId(event: BridgeEvent): string | undefined {
   return typeof sessionId === 'string' ? sessionId : undefined;
 }
 
-function normalizeToolCallType(event: BridgeEvent): BridgeEvent {
+function normalizeToolCallType(
+  event: BridgeEvent,
+  sessionUpdate: 'tool_call' | 'tool_call_update',
+): BridgeEvent {
   const data = event.data as SessionUpdateData | undefined;
-  if (data?.update?.sessionUpdate === 'tool_call_update') {
+  if (data?.update && data.update.sessionUpdate !== sessionUpdate) {
     return {
       ...event,
       data: {
         ...data,
-        update: { ...data.update, sessionUpdate: 'tool_call' },
+        update: { ...data.update, sessionUpdate },
       },
     };
   }
@@ -1584,8 +1600,8 @@ function mergeToolCallEvent(
     incomingUpdate['_meta'],
   );
   if (updateMeta !== undefined) merged['_meta'] = updateMeta;
-  // Always use 'tool_call' as the compacted type
-  merged['sessionUpdate'] = 'tool_call';
+  // Only the first slot opens the tool. Later approval slots remain updates.
+  merged['sessionUpdate'] = existingUpdate.sessionUpdate;
   const mergedMeta =
     existing._meta || incoming._meta
       ? { ...(existing._meta ?? {}), ...(incoming._meta ?? {}) }

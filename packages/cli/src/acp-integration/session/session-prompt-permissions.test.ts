@@ -5,6 +5,7 @@
  */
 
 import {
+  approvalsFor,
   setupSessionTests,
   debugLoggerWarnSpy,
   chatRecord,
@@ -1997,6 +1998,9 @@ describe('Session', () => {
         expect(setup.generateJson).toHaveBeenCalledTimes(
           outcome === 'block' ? 2 : 1,
         );
+        expect(approvalsFor('plan-stale-classification').at(-1)).toMatchObject({
+          result: change === 'unchanged' ? 'blocked' : 'cancelled',
+        });
         expect(setup.execute).not.toHaveBeenCalled();
         expect(mockClient.requestPermission).not.toHaveBeenCalled();
         expect(mockConfig.setAutoModeDenialState).toHaveBeenCalledTimes(
@@ -3746,6 +3750,12 @@ describe('Session', () => {
 
       expect(permissionManager.evaluate).toHaveBeenCalled();
       expect(getHistoryTail).toHaveBeenCalled();
+      const approvals = approvalsFor('call-protected-write');
+      expect(approvals).toMatchObject([
+        { result: 'reviewing', stages: [{ stage: 'fast', status: 'running' }] },
+        { result: 'reviewing', stages: [{ status: 'completed' }] },
+        { source: 'classifier', result: 'approved' },
+      ]);
       expect(mockClient.requestPermission).not.toHaveBeenCalled();
       expect(executeSpy).toHaveBeenCalled();
     });
@@ -3950,6 +3960,11 @@ describe('Session', () => {
 
       expect(baseLlmClient.generateJson).toHaveBeenCalled();
       expect(getHistoryTail).toHaveBeenCalled();
+      const approvals = approvalsFor('call-protected-shell-write');
+      expect(approvals.at(-1)).toMatchObject({
+        source: 'classifier',
+        result: 'blocked',
+      });
       expect(mockClient.requestPermission).not.toHaveBeenCalled();
       expect(executeSpy).not.toHaveBeenCalled();
       expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(

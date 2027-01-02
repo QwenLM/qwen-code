@@ -1020,6 +1020,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // component CSS unchanged at 2,075,631, forbidden-input guard passing, and
 // third-party top inputs unchanged. Re-track with the same 713 / 1,713
 // margins.
+// Combined current main (d31941359f294, including timed-wait summaries,
+// workspace tool scoping, workspace menu catalog entry, and earlier transcript
+// growth) + PR #23336/#23337 rescue layers measures 2,203,534 injected JS
+// bytes on Linux Node 26.12.1 (component CSS 2,084,257), with the
+// forbidden-input guard passing and third-party top inputs unchanged. Re-track
+// with the same 713 / 1,713 margins.
 // PR #23156/#23157 (session artifact list plus workspace artifact library
 // filters) adds transcript-reachable file-type extension lists in
 // FileTypeIcon, empty artifact-list message stubs spread into the eager
@@ -1056,7 +1062,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,205,817 injected JS bytes on this tree against 2,203,617 above (+2,200),
 // with the forbidden-input guard passing and third-party inputs unchanged.
 // Keep the 713 / 1,713 byte margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_205_817;
+// Merging current main aa83b40b8c68e + AUTO approval lifecycle/UI layers
+// measures 2,205,312 injected JS bytes on Linux Node 26.12.1 (component CSS
+// 2,087,050), with the forbidden-input guard passing and third-party top
+// inputs unchanged. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_205_312;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

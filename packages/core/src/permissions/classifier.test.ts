@@ -28,6 +28,7 @@ import {
   type ClassifierInput,
 } from './classifier.js';
 import type { Config } from '../config/config.js';
+import { AutoApprovalReview } from './auto-approval.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
 import { content, fnCall, fnResponse } from '../test-utils/model-fixtures.js';
@@ -98,6 +99,45 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+it('isolates overlapping reviews and keeps partial counts without private text', async () => {
+  const a = new AutoApprovalReview(vi.fn());
+  const b = new AutoApprovalReview(vi.fn());
+  const controller = new AbortController();
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  runSideQueryMock
+    .mockReturnValueOnce(pending.then(() => ({ shouldBlock: false })))
+    .mockImplementationOnce(
+      (_config, options: { onResponse: AutoApprovalReview['response'] }) => {
+        options.onResponse('resolved', { promptTokenCount: 0 });
+        return { shouldBlock: true };
+      },
+    )
+    .mockRejectedValueOnce(new Error('private failure'));
+  const first = classifyAction(
+    makeInput({ review: a, signal: controller.signal }),
+  );
+  await classifyAction(
+    makeInput({ review: b, toolParams: { command: 'private command' } }),
+  );
+  controller.abort();
+  expect(a.snapshot?.result).toBe('cancelled');
+  release();
+  await expect(first).rejects.toThrow();
+  expect(a.snapshot?.stages).toMatchObject([
+    { stage: 'fast', status: 'cancelled' },
+  ]);
+  expect(a.snapshot?.id).not.toBe(b.snapshot?.id);
+  expect(b.snapshot?.stages).toMatchObject([
+    { stage: 'fast', model: 'resolved', inputTokens: 0, status: 'completed' },
+    { stage: 'thinking', status: 'unavailable' },
+  ]);
+  expect(b.snapshot?.stages[0]).not.toHaveProperty('outputTokens');
+  expect(JSON.stringify(b.snapshot)).not.toContain('private');
 });
 
 describe('classifyAction — stage 1 happy path', () => {
@@ -187,6 +227,56 @@ describe('classifyAction — stage 1 escalates to stage 2', () => {
     escalateThenAllow();
     await classifyAction(makeInput());
     expect(sideQueryOptions(1)?.purpose).toBe('permission_classifier_stage2');
+  });
+
+  it('completes the thinking stage when stage 2 returns', async () => {
+    const review = new AutoApprovalReview(vi.fn());
+    runSideQueryMock
+      .mockImplementationOnce(
+        (_config, options: { onResponse: AutoApprovalReview['response'] }) => {
+          options.onResponse('resolved', {
+            promptTokenCount: 3,
+            totalTokenCount: 3,
+          });
+          return { shouldBlock: true };
+        },
+      )
+      .mockImplementationOnce(
+        (_config, options: { onResponse: AutoApprovalReview['response'] }) => {
+          options.onResponse('qwen-max-test', {
+            promptTokenCount: 7,
+            candidatesTokenCount: 2,
+            totalTokenCount: 9,
+          });
+          return { thinking: 't', shouldBlock: false, reason: '' };
+        },
+      );
+
+    const result = await classifyAction(makeInput({ review }));
+
+    expect(result.shouldBlock).toBe(false);
+    expect(review.snapshot).toMatchObject({
+      source: 'classifier',
+      result: 'reviewing',
+    });
+    expect(review.snapshot?.stages).toMatchObject([
+      {
+        stage: 'fast',
+        model: 'resolved',
+        inputTokens: 3,
+        totalTokens: 3,
+        status: 'completed',
+      },
+      {
+        stage: 'thinking',
+        model: 'qwen-max-test',
+        inputTokens: 7,
+        outputTokens: 2,
+        totalTokens: 9,
+        status: 'completed',
+      },
+    ]);
+    review.cancel();
   });
 });
 

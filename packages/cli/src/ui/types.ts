@@ -5,6 +5,7 @@
  */
 
 import type { RestoreToolResponseBinding } from './utils/restore-tool-response.js';
+import type { AutoApprovalSnapshot } from '@qwen-code/qwen-code-core/permissions/auto-approval.js';
 import type {
   CompactionThresholds,
   CompressionStatus,
@@ -120,6 +121,7 @@ export interface IndividualToolCallDisplay {
   executionStartTime?: number;
   /** If this tool call operated on a managed-auto-memory file, indicates whether it was a read or write. */
   isMemoryOp?: 'read' | 'write';
+  autoApproval?: AutoApprovalSnapshot;
 }
 
 export interface CompressionProps {

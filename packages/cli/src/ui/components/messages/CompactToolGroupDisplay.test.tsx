@@ -5,8 +5,14 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act } from 'react';
 import { render } from 'ink-testing-library';
 import { Text } from 'ink';
+import type chalk from 'chalk';
+import { createRequire } from 'node:module';
+import { autoApprovalColor, theme } from '../../semantic-colors.js';
+import { autoApprovalDisplay } from '../../opentui/auto-approval-ui.js';
+import type { AutoApprovalSnapshot } from '@qwen-code/qwen-code-core/permissions/auto-approval.js';
 import {
   CompactToolGroupDisplay,
   buildToolSummary,
@@ -16,6 +22,10 @@ import {
 import { ToolCallStatus } from '../../types.js';
 import type { IndividualToolCallDisplay } from '../../types.js';
 
+const shimmerCalls = vi.hoisted(
+  () => [] as Array<{ text: string; active: boolean }>,
+);
+
 // ToolStatusIndicator pulls in RespondingSpinner which requires
 // StreamingContext; stub the component but keep the real constant so
 // height-estimation tests stay in sync with production.
@@ -23,6 +33,19 @@ vi.mock('../shared/ToolStatusIndicator.js', async (importOriginal) => ({
   ...(await importOriginal()),
   ToolStatusIndicator: () => <Text>•</Text>,
 }));
+
+vi.mock('../shared/ShimmerText.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../shared/ShimmerText.js')>();
+  const React = await import('react');
+  return {
+    ...actual,
+    ShimmerText: (props: Parameters<typeof actual.ShimmerText>[0]) => {
+      shimmerCalls.push({ text: props.text, active: props.active });
+      return React.createElement(actual.ShimmerText, props);
+    },
+  };
+});
 
 const NOW = 1_700_000_000_000;
 
@@ -55,6 +78,194 @@ function toolCall(
     ...overrides,
   };
 }
+
+describe('<CompactToolGroupDisplay /> — Auto', () => {
+  it('waits for the review delay before adding the Auto row', async () => {
+    vi.useFakeTimers();
+    try {
+      const calls = [
+        toolCall({
+          name: 'ReadFile',
+          status: ToolCallStatus.Pending,
+          autoApproval: {
+            id: 'review',
+            source: 'classifier',
+            result: 'reviewing',
+            stages: [
+              {
+                stage: 'fast',
+                model: 'fast-model',
+                status: 'running',
+                startedAt: Date.now(),
+              },
+            ],
+          },
+        }),
+      ];
+      const height = estimateCompactToolGroupHeight(calls, 60);
+      const { lastFrame, unmount } = render(
+        <CompactToolGroupDisplay toolCalls={calls} contentWidth={60} />,
+      );
+      await vi.advanceTimersByTimeAsync(499);
+      expect(lastFrame()).not.toContain('Auto');
+      await vi.waitFor(() =>
+        expect(lastFrame()).toContain('Auto · reviewing · fast'),
+      );
+      expect(lastFrame()?.split('\n')).toHaveLength(height);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reveals a future-dated reviewing row within one delay', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(10_000);
+      const calls = [
+        toolCall({
+          name: 'ReadFile',
+          status: ToolCallStatus.Pending,
+          autoApproval: {
+            id: 'skewed',
+            source: 'classifier',
+            result: 'reviewing',
+            stages: [
+              {
+                stage: 'fast',
+                model: 'fast-model',
+                status: 'running',
+                startedAt: 70_000,
+              },
+            ],
+          },
+        }),
+      ];
+      const { lastFrame, unmount } = render(
+        <CompactToolGroupDisplay toolCalls={calls} contentWidth={60} />,
+      );
+      await vi.advanceTimersByTimeAsync(499);
+      expect(lastFrame()).not.toContain('Auto');
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(lastFrame()).toContain('Auto · reviewing · fast');
+      expect(Date.now()).toBe(10_500);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('paints a blocked approval in the error color', async () => {
+    const inkRequire = createRequire(
+      createRequire(import.meta.url).resolve('ink'),
+    );
+    const inkChalk: typeof chalk = (await import(inkRequire.resolve('chalk')))
+      .default;
+    const previous = inkChalk.level;
+    inkChalk.level = 3;
+    try {
+      const calls = [
+        toolCall({
+          autoApproval: {
+            id: 'a',
+            source: 'policy',
+            result: 'blocked',
+            stages: [],
+          },
+        }),
+      ];
+      const { lastFrame, unmount } = render(
+        <CompactToolGroupDisplay toolCalls={calls} contentWidth={60} />,
+      );
+      expect(lastFrame()).toContain(
+        inkChalk.hex(theme.status.error)('Auto · blocked · policy'),
+      );
+      unmount();
+    } finally {
+      inkChalk.level = previous;
+    }
+  });
+
+  it.each([
+    ['green', theme.status.success],
+    ['yellow', theme.status.warning],
+    ['red', theme.status.error],
+    ['dim', theme.text.secondary],
+  ] as const)(
+    'maps the %s approval tone to its semantic colour',
+    (tone, colour) => {
+      expect(autoApprovalColor(tone)).toBe(colour);
+    },
+  );
+
+  it('gives a reviewing approval the yellow tone once its delay elapses', () => {
+    expect(
+      autoApprovalDisplay(
+        {
+          id: 'reviewing',
+          source: 'classifier',
+          result: 'reviewing',
+          stages: [
+            {
+              stage: 'fast',
+              model: 'fast-model',
+              status: 'running',
+              startedAt: 0,
+            },
+          ],
+        },
+        500,
+      ),
+    ).toMatchObject({ tone: 'yellow' });
+  });
+
+  it.each([
+    ['approved', 'green'],
+    ['fallback', 'yellow'],
+    ['blocked', 'red'],
+    ['cancelled', 'red'],
+    ['unknown', 'dim'],
+  ] as const)('gives a %s approval the %s tone', (result, tone) => {
+    expect(
+      autoApprovalDisplay({
+        id: 'tone',
+        source: 'policy',
+        result: result as unknown as AutoApprovalSnapshot['result'],
+        stages: [],
+      }),
+    ).toMatchObject({ tone });
+  });
+
+  it('counts known outcomes even when the first snapshot is missing', () => {
+    const calls = [
+      toolCall({ name: 'ReadFile' }),
+      toolCall({
+        name: 'ReadFile',
+        callId: 'b',
+        autoApproval: {
+          id: 'b',
+          source: 'classifier',
+          result: 'approved',
+          stages: [],
+        },
+      }),
+    ];
+    const { lastFrame, rerender } = render(
+      <CompactToolGroupDisplay toolCalls={calls} contentWidth={26} />,
+    );
+    expect(lastFrame()).toContain('Auto · 1/2 · 1 approved');
+    rerender(<CompactToolGroupDisplay toolCalls={calls} contentWidth={16} />);
+    expect(lastFrame()).toContain('Auto · 1/2');
+    expect(lastFrame()?.split('\n')).toHaveLength(2);
+    expect(estimateCompactToolGroupHeight(calls, 16)).toBe(2);
+    rerender(
+      <CompactToolGroupDisplay toolCalls={calls.slice(1)} contentWidth={60} />,
+    );
+    expect(lastFrame()).toContain('Auto · approved · classifier');
+  });
+});
 
 describe('<CompactToolGroupDisplay /> — shell timeout plumbing', () => {
   beforeEach(() => {
@@ -165,6 +376,45 @@ describe('<CompactToolGroupDisplay /> — shell timeout plumbing', () => {
 });
 
 describe('<CompactToolGroupDisplay /> — summary label', () => {
+  it('shimmers the active summary and renders completed summaries static', () => {
+    shimmerCalls.length = 0;
+    const active = render(
+      <CompactToolGroupDisplay
+        toolCalls={[
+          toolCall({
+            callId: 'c1',
+            name: 'ReadFile',
+            description: 'a.ts',
+            status: ToolCallStatus.Executing,
+          }),
+        ]}
+        contentWidth={80}
+      />,
+    );
+    expect(shimmerCalls).toContainEqual({
+      text: 'Reading a.ts…',
+      active: true,
+    });
+    active.unmount();
+
+    shimmerCalls.length = 0;
+    const done = render(
+      <CompactToolGroupDisplay
+        toolCalls={[
+          toolCall({
+            callId: 'c2',
+            name: 'ReadFile',
+            description: 'a.ts',
+            status: ToolCallStatus.Success,
+          }),
+        ]}
+        contentWidth={80}
+      />,
+    );
+    expect(shimmerCalls).toContainEqual({ text: 'Read a.ts', active: false });
+    done.unmount();
+  });
+
   it('renders semantic summary for collapsible tools', () => {
     const tools = [
       toolCall({ callId: 'c1', name: 'ReadFile', description: 'a.ts' }),

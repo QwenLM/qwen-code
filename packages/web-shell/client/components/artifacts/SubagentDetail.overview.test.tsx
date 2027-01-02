@@ -40,7 +40,6 @@ const {
           toolName: 'agent',
           title: 'agent: investigate',
           status: 'completed',
-          kind: 'agent',
           args: { description: 'Investigate failure' },
         },
       ],
@@ -124,7 +123,7 @@ function makeRootTool(overrides: Partial<ACPToolCall> = {}): ACPToolCall {
     callId: 'agent-1',
     toolName: 'agent',
     title: 'agent: investigate',
-    status: 'running',
+    status: 'in_progress',
     startTime: 10_000,
     args: { description: 'Investigate failure' },
     rawOutput: {
@@ -198,6 +197,8 @@ function createAvailabilityController(initial: 'available' | 'unavailable') {
 }
 
 async function renderDetail(options: {
+  autoApproval?: ACPToolCall['autoApproval'];
+  rootStatus?: ACPToolCall['status'];
   hostSessionId?: string;
   agentTasks?: DaemonSessionAgentTaskStatus[];
   onLocateToolCall?: (toolCallId: string, parentSessionId: string) => void;
@@ -224,7 +225,12 @@ async function renderDetail(options: {
             <SubagentDetail
               sessionId="parent-session"
               rootToolCallId="agent-1"
-              initialRootTool={makeRootTool()}
+              initialRootTool={makeRootTool({
+                autoApproval: options.autoApproval,
+                ...(options.rootStatus !== undefined
+                  ? { status: options.rootStatus }
+                  : {}),
+              })}
               workspaceCwd="/work/project"
             />
           </SubagentDetailHostProvider>
@@ -238,6 +244,104 @@ async function renderDetail(options: {
 }
 
 describe('SubagentDetail overview host integration', () => {
+  it('shows the root launch review independently of the child transcript', async () => {
+    workspaceClient.resolveSubagentSession.mockResolvedValue({
+      sessionId: 'subagent.cGFyZW50.task-1',
+      taskId: 'task-1',
+      status: 'running',
+      title: 'Explore',
+    });
+    const view = await renderDetail({
+      autoApproval: {
+        id: '00000000-0000-4000-8000-000000000001',
+        source: 'fallback',
+        result: 'fallback',
+        stages: [],
+      },
+    });
+    const details = view.querySelector('details')!;
+    const summary = details.querySelector('summary')!;
+    expect(summary.textContent).toBe('Auto approval');
+    expect(details.open).toBe(false);
+    act(() => summary.click());
+    expect(details.open).toBe(true);
+    expect(
+      details.querySelector('[data-testid="auto-approval-details"]')
+        ?.textContent,
+    ).toContain('Manual fallback');
+  });
+
+  it('omits a stale reviewing root approval on a finished subagent detail', async () => {
+    workspaceClient.resolveSubagentSession.mockResolvedValue({
+      sessionId: 'subagent.cGFyZW50.task-1',
+      taskId: 'task-1',
+      status: 'completed',
+      title: 'Explore',
+    });
+    vi.useFakeTimers();
+    vi.setSystemTime(2000);
+    try {
+      const view = await renderDetail({
+        rootStatus: 'completed',
+        autoApproval: {
+          id: '00000000-0000-4000-8000-000000000002',
+          source: 'classifier',
+          result: 'reviewing',
+          stages: [
+            {
+              stage: 'fast',
+              model: 'fast-model',
+              status: 'running',
+              startedAt: 0,
+            },
+          ],
+        },
+      });
+      expect(view.querySelector('details')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows a reviewing root approval on an active subagent detail after the delay', async () => {
+    workspaceClient.resolveSubagentSession.mockResolvedValue({
+      sessionId: 'subagent.cGFyZW50.task-1',
+      taskId: 'task-1',
+      status: 'running',
+      title: 'Explore',
+    });
+    vi.useFakeTimers();
+    vi.setSystemTime(2000);
+    try {
+      const view = await renderDetail({
+        autoApproval: {
+          id: '00000000-0000-4000-8000-000000000003',
+          source: 'classifier',
+          result: 'reviewing',
+          stages: [
+            {
+              stage: 'fast',
+              model: 'fast-model',
+              status: 'running',
+              startedAt: 0,
+            },
+          ],
+        },
+      });
+      const details = view.querySelector('details')!;
+      expect(details).not.toBeNull();
+      expect(details.querySelector('summary')?.textContent).toBe(
+        'Auto approval',
+      );
+      expect(
+        details.querySelector('[data-testid="auto-approval-details"]')
+          ?.textContent,
+      ).toContain('Reviewing');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('derives paused status and metrics from the host task using resolution.taskId, and hides Locate when the host session differs', async () => {
     const pausedTask = makeAgentTask();
     workspaceClient.resolveSubagentSession.mockResolvedValue({

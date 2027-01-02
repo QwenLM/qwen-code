@@ -401,11 +401,15 @@ export class UpdateMetaTracker {
     const meta = isMetaRecord(update._meta) ? update._meta : undefined;
     if (
       meta &&
-      ((Object.hasOwn(meta, 'toolLifecycle') &&
+      (((Object.hasOwn(meta, 'toolLifecycle') ||
+        Object.hasOwn(meta, 'autoApproval')) &&
         update.status === undefined &&
         update.content === undefined &&
         update.title === undefined &&
-        update.kind === undefined) ||
+        update.kind === undefined &&
+        update.rawInput === undefined &&
+        update.rawOutput === undefined &&
+        update.locations === undefined) ||
         (update.status === 'in_progress' &&
           update.kind === undefined &&
           (meta['shellProgress'] !== undefined ||
