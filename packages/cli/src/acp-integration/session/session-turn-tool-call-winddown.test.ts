@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { FinishReason } from '@google/genai';
+import { FinishReason, type Part } from '@google/genai';
 import { describe, expect, it, vi } from 'vitest';
 import * as core from '@qwen-code/qwen-code-core';
 import {
@@ -17,8 +17,12 @@ import {
   mockToolRegistry,
   session,
   setupSessionTests,
+  sharedLlmClient,
 } from './__tests__/session-test-fixture.js';
-import { pendingDaemonToolCallBudgetWarning } from './session-turn-tool-call-winddown.js';
+import {
+  attachBudgetWarning,
+  pendingDaemonToolCallBudgetWarning,
+} from './session-turn-tool-call-winddown.js';
 
 describe('Session turn tool-call budget warnings and wind-down', () => {
   setupSessionTests();
@@ -247,6 +251,76 @@ describe('Session turn tool-call budget warnings and wind-down', () => {
     });
   });
 
+  it('delivers a restore-path wind-down summary as end_turn', async () => {
+    mockConfig.getRestoreAskUserQuestion = vi.fn().mockReturnValue(true);
+    mockConfig.getMaxToolCallsPerTurn = vi.fn().mockReturnValue(1);
+    mockConfig.isMaxToolCallsPerTurnExplicit = vi.fn().mockReturnValue(true);
+    mockConfig.getLlmClient = vi
+      .fn()
+      .mockReturnValue(sharedLlmClient() as unknown);
+    const askArgs = {
+      questions: [
+        {
+          question: 'Which approach?',
+          header: 'Approach',
+          options: [
+            { label: 'A', description: 'Approach A' },
+            { label: 'B', description: 'Approach B' },
+          ],
+        },
+      ],
+    };
+    mockChat.getHistory = vi.fn().mockReturnValue([
+      { role: 'user', parts: [{ text: 'pick one' }] },
+      {
+        role: 'model',
+        parts: [
+          {
+            functionCall: {
+              id: 'restore-auq-1',
+              name: 'ask_user_question',
+              args: askArgs,
+            },
+          },
+          {
+            functionCall: {
+              id: 'restore-auq-2',
+              name: 'ask_user_question',
+              args: askArgs,
+            },
+          },
+        ],
+      },
+    ]);
+    const summary = 'Restore handoff summary with verified findings.';
+    mockChat.sendMessageStream = vi
+      .fn()
+      .mockResolvedValueOnce(stopWithText(summary));
+
+    await expect(
+      session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [],
+        _meta: { 'qwen.daemon.restoreAskUserQuestion': true },
+      } as unknown as Parameters<typeof session.prompt>[0]),
+    ).resolves.toEqual({ stopReason: 'end_turn' });
+
+    expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+    const windDownCall = vi.mocked(mockChat.sendMessageStream).mock.calls[0];
+    const windDownRequest = windDownCall?.[1] as {
+      config?: { tools?: unknown; toolConfig?: unknown };
+    };
+    expect(windDownRequest.config?.tools).toEqual([]);
+    expect(windDownRequest.config?.toolConfig).toBeUndefined();
+    const chunks = agentMessageChunks();
+    expect(chunks).toContainEqual(expect.stringContaining(summary));
+    expect(chunks).toContainEqual(
+      expect.stringContaining(
+        'per-turn tool-call limit (1 tool calls, stopped at 2)',
+      ),
+    );
+  });
+
   it('records the soft warning on the direct ACP tool-loop state', async () => {
     mockConfig.getMaxToolCallsPerTurn = vi.fn().mockReturnValue(10);
     mockConfig.isMaxToolCallsPerTurnExplicit = vi.fn().mockReturnValue(true);
@@ -276,6 +350,22 @@ describe('Session turn tool-call budget warnings and wind-down', () => {
     expect(pendingDaemonToolCallBudgetWarning(toolLoopState)).toContain(
       '8 / 10 used (2 remaining)',
     );
+    const nextMessage = attachBudgetWarning(
+      { role: 'user', parts: result.parts as Part[] },
+      toolLoopState,
+    );
+    const parts = nextMessage?.parts ?? [];
+    const lastFunctionResponse = parts.reduce(
+      (last, part, index) => ('functionResponse' in part ? index : last),
+      -1,
+    );
+    const warningIndex = parts.findIndex(
+      (part) =>
+        typeof part.text === 'string' &&
+        part.text.includes('8 / 10 used (2 remaining)'),
+    );
+    expect(warningIndex).toBeGreaterThan(lastFunctionResponse);
+    expect(pendingDaemonToolCallBudgetWarning(toolLoopState)).toBeUndefined();
     expect(
       pendingDaemonToolCallBudgetWarning({ totalToolCalls: 0 }),
     ).toBeUndefined();

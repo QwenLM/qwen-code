@@ -2793,7 +2793,7 @@ export async function runNonInteractive(
         }).then(
           (result) => {
             const settled = ended(result);
-            return gracefulWindDownStop
+            return gracefulWindDownStop && settled.reason === 'loop_detected'
               ? { ...settled, reason: 'completed' as const }
               : settled;
           },

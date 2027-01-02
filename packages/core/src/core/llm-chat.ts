@@ -8362,7 +8362,9 @@ export class LlmChat {
     if (
       stalledError &&
       streamError === null &&
-      /^<(?:tool_call|function_calls)>/.test(contentText)
+      (/^<(?:tool_call|function_calls)>/.test(contentText) ||
+        (windDown.is(stalledError) &&
+          windDown.containsXmlToolCallAttempt(contentText)))
     ) {
       throw stalledError;
     }

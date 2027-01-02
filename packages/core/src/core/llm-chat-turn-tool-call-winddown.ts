@@ -19,6 +19,12 @@ export function is(error: unknown): error is TurnToolCallWindDownError {
   return error instanceof TurnToolCallWindDownError;
 }
 
+export function containsXmlToolCallAttempt(text: string): boolean {
+  return /<(?:tool_call|function_calls)(?=[\s>])|<invoke\s+name=["']|<function=[^\s<>]+>/.test(
+    text,
+  );
+}
+
 export interface TurnToolCallWindDownState {
   readonly active: boolean;
   prepare(

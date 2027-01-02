@@ -180,6 +180,22 @@ describe('LlmChat tool-call cap wind-down request', () => {
       'XML tool attempt',
       stopResponse([{ text: '<tool_call>{"name":"read_file"}</tool_call>' }]),
     ],
+    [
+      'XML tool attempt after prose',
+      stopResponse([
+        {
+          text: 'Completed the verification pass and summarized findings. <invoke name="read_file"><parameter name="file_path">src/a.ts</parameter></invoke>',
+        },
+      ]),
+    ],
+    [
+      'wrapped XML tool attempt after prose',
+      stopResponse([
+        {
+          text: 'Completed the verification pass and summarized findings. <tool_call>{"name":"read_file"}</tool_call>',
+        },
+      ]),
+    ],
   ])(
     'rejects %s and rolls back the wind-down user turn',
     async (_name, response) => {
