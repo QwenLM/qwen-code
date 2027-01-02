@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-
 import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,10 +18,10 @@ import type {
   ManagedSessionWorktreeOptions,
 } from './managed-agent-provider';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
+import { managedModelKey } from './use-managed-creation-model';
 import * as pendingStorage from './managed-pending-storage';
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
 import { getSlashCommandCompletionResult } from '../../completions/slashCompletion';
-
 const editorMocks = vi.hoisted(() => ({
   props: undefined as
     | ComponentProps<(typeof import('../ChatEditor'))['ChatEditor']>
@@ -31,7 +30,6 @@ const editorMocks = vi.hoisted(() => ({
   setText: vi.fn(),
   getText: vi.fn(() => ''),
 }));
-
 vi.mock('../ChatEditor', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
   const { WorkspaceSelector } = await import('../WorkspaceSelector');
@@ -73,16 +71,17 @@ vi.mock('../ChatEditor', async () => {
     }),
   };
 });
-
 const workspace = {
   workspaceId: 'ws-a',
   displayName: 'A',
   state: 'active',
   canCreateSession: true,
 };
-
 describe('WorkspaceBindingCreator', () => {
   let container: HTMLDivElement;
+  const modelKey = (agentId: string, modelId: string) =>
+    managedModelKey({ agentId, modelId });
+  const agentKey = (agentId: string) => managedModelKey({ agentId });
   let root: Root;
   let createEmpty: ReturnType<typeof vi.fn>;
   let getSession: ReturnType<typeof vi.fn>;
@@ -92,11 +91,9 @@ describe('WorkspaceBindingCreator', () => {
   let onWorkspaceCreated: ReturnType<typeof vi.fn>;
   let provider: ManagedAgentProvider;
   let creationSkills: ManagedCreationSkillsSource | undefined;
-
   async function flush() {
     for (let index = 0; index < 8; index++) await Promise.resolve();
   }
-
   async function render(
     interactive = true,
     strict = false,
@@ -128,7 +125,6 @@ describe('WorkspaceBindingCreator', () => {
     });
     await act(flush);
   }
-
   async function click(label: string) {
     const button = [...document.querySelectorAll('button')].find(
       (item) => item.textContent === label,
@@ -139,7 +135,6 @@ describe('WorkspaceBindingCreator', () => {
       await flush();
     });
   }
-
   async function chooseWorkspace(label: string) {
     await act(async () => {
       container
@@ -152,7 +147,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(option).toBeDefined();
     await act(async () => option!.click());
   }
-
   async function workspaceAction(label: string) {
     await act(async () => {
       container
@@ -170,7 +164,6 @@ describe('WorkspaceBindingCreator', () => {
       await flush();
     });
   }
-
   async function expectWorkingDirectory(value: string) {
     await workspaceAction('Working directory');
     expect(
@@ -178,7 +171,6 @@ describe('WorkspaceBindingCreator', () => {
     ).toBe(value);
     await click('cancel');
   }
-
   beforeEach(() => {
     creationSkills = undefined;
     vi.clearAllMocks();
@@ -219,19 +211,16 @@ describe('WorkspaceBindingCreator', () => {
     document.body.appendChild(container);
     root = createRoot(container);
   });
-
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
     vi.useRealTimers();
   });
-
   const remoteWorkspace = {
     ...workspace,
     workspaceId: 'ws-remote',
     displayName: 'Remote project',
   };
-
   it.each([
     { handoffAgent: 'agent-b', presetAgents: ['agent-a', 'agent-b'] },
     { handoffAgent: 'agent-a', presetAgents: ['agent-b'] },
@@ -258,7 +247,7 @@ describe('WorkspaceBindingCreator', () => {
       expect(editorMocks.props?.composerScopeKey).toContain(
         ':new:handoff:original',
       );
-      expect(editorMocks.props?.currentModel).toBe(handoffAgent);
+      expect(editorMocks.props?.currentModel).toBe(agentKey(handoffAgent));
       expect(provider.workspaceBinding!.get).toHaveBeenCalledWith(
         'ws-a',
         expect.anything(),
@@ -271,7 +260,6 @@ describe('WorkspaceBindingCreator', () => {
       expect(onCreated).not.toHaveBeenCalled();
     },
   );
-
   it('keeps a lost Workspace grant behind the existing admission controls for handoff drafts', async () => {
     const createSession = directCreation();
     vi.mocked(provider.workspaceBinding!.get).mockRejectedValue(
@@ -299,7 +287,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(createSession).not.toHaveBeenCalled();
     expect(createEmpty).not.toHaveBeenCalled();
   });
-
   function enableRegistration() {
     const registration = {
       listNodes: vi.fn().mockResolvedValue({
@@ -333,7 +320,6 @@ describe('WorkspaceBindingCreator', () => {
     vi.mocked(provider.workspaceBinding.get).mockResolvedValue(remoteWorkspace);
     return registration;
   }
-
   async function typeInput(id: string, value: string) {
     await act(async () => {
       const input = document.getElementById(id) as HTMLInputElement;
@@ -344,7 +330,6 @@ describe('WorkspaceBindingCreator', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
   }
-
   async function openRegistration(direct = false) {
     if (direct)
       await act(async () => editorMocks.props!.onOpenExistingWorkspace!());
@@ -361,7 +346,6 @@ describe('WorkspaceBindingCreator', () => {
     await typeInput('managed-runtime-name', 'Remote project');
     await click('Check directory');
   }
-
   it.each([401, 403, 404])(
     'hides remote registration when node discovery returns %s',
     async (status) => {
@@ -376,7 +360,6 @@ describe('WorkspaceBindingCreator', () => {
       expect(registration.create).not.toHaveBeenCalled();
     },
   );
-
   it('keeps the registration entry hidden when disabled or no nodes are authorized', async () => {
     const registration = enableRegistration();
     registration.listNodes.mockResolvedValue({ supported: false, data: [] });
@@ -384,7 +367,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(container.textContent).not.toContain('Add Workspace');
     expect(registration.create).not.toHaveBeenCalled();
   });
-
   it('registers and selects a remote Workspace without creating a Session', async () => {
     const registration = enableRegistration();
     const createSession = directCreation();
@@ -423,7 +405,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(onSelectWorkspace).toHaveBeenCalledWith('ws-remote');
     expect(onWorkspaceCreated).toHaveBeenCalledOnce();
   });
-
   it('requires a new directory check after changing the machine path', async () => {
     const registration = enableRegistration();
     await render();
@@ -436,7 +417,6 @@ describe('WorkspaceBindingCreator', () => {
     await click('Register Workspace');
     expect(registration.create).not.toHaveBeenCalled();
   });
-
   it('does not register a directory rejected by server authorization', async () => {
     const registration = enableRegistration();
     registration.checkDirectory.mockRejectedValue(
@@ -450,7 +430,6 @@ describe('WorkspaceBindingCreator', () => {
     await click('Register Workspace');
     expect(registration.create).not.toHaveBeenCalled();
   });
-
   it('replays a lost registration response using the frozen key after a refresh', async () => {
     const registration = enableRegistration();
     registration.create.mockRejectedValueOnce(new TypeError('Lost response'));
@@ -477,7 +456,6 @@ describe('WorkspaceBindingCreator', () => {
       expect.objectContaining({ clientId: 'client-a' }),
     );
   });
-
   it('polls only the accepted operation after a lost read, including when new registrations are disabled', async () => {
     vi.useFakeTimers();
     const registration = enableRegistration();
@@ -506,7 +484,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(registration.query.mock.calls[1][0]).toBe('registration-a');
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
-
   it('keeps the original operation when completed Workspace read-back denies access', async () => {
     const registration = enableRegistration();
     vi.mocked(provider.workspaceBinding!.get).mockResolvedValue({
@@ -530,7 +507,6 @@ describe('WorkspaceBindingCreator', () => {
       expect.objectContaining({ clientId: 'client-a' }),
     );
   });
-
   // The server reconciles a blocked registration from its machine (D7-2),
   // so the dialog keeps querying it: a button while it stays open, and a
   // fresh query each time it opens, without remounting or a discarded draft.
@@ -568,7 +544,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(sessionStorage.getItem(storageKey)).toBeNull();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
-
   it('queries a blocked registration again when the dialog reopens', async () => {
     const registration = enableRegistration();
     const blocked = {
@@ -598,7 +573,6 @@ describe('WorkspaceBindingCreator', () => {
         .disabled,
     ).toBe(false);
   });
-
   it('clears only a confirmed blocked browser draft before starting another registration', async () => {
     const registration = enableRegistration();
     const blocked = {
@@ -662,7 +636,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(sessionStorage.getItem(storageKey)).toBeNull();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
-
   it('recovers the original registration under React StrictMode effect replay', async () => {
     const registration = enableRegistration();
     sessionStorage.setItem(
@@ -683,7 +656,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(editorMocks.props!.existingFolderWorkspaceSupported).toBe(true);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
-
   it('does not send a registration when its recovery record cannot be persisted', async () => {
     const registration = enableRegistration();
     await render();
@@ -703,7 +675,6 @@ describe('WorkspaceBindingCreator', () => {
       storage.mockRestore();
     }
   });
-
   function directCreation() {
     const createSession = vi.fn().mockResolvedValue({ sessionId: 'session-a' });
     provider.workspaceBinding = {
@@ -721,7 +692,6 @@ describe('WorkspaceBindingCreator', () => {
     });
     return createSession;
   }
-
   const createdWorktree: ManagedSessionWorktree = {
     id: 'worktree-a',
     sessionId: 'session-a',
@@ -733,7 +703,6 @@ describe('WorkspaceBindingCreator', () => {
     operationId: 'operation-a',
     revision: 1,
   };
-
   function worktreeCreation() {
     const createSession = directCreation();
     provider.workspaceBinding!.list = vi.fn().mockResolvedValue({
@@ -771,7 +740,6 @@ describe('WorkspaceBindingCreator', () => {
     });
     return { createSession, options };
   }
-
   async function selectWorktree() {
     await act(async () => {
       container
@@ -789,7 +757,6 @@ describe('WorkspaceBindingCreator', () => {
       await vi.advanceTimersByTimeAsync(200);
     });
   }
-
   it('puts Managed worktree selection in the shared composer instead of a top-level fieldset', async () => {
     vi.useFakeTimers();
     const { options } = worktreeCreation();
@@ -815,7 +782,6 @@ describe('WorkspaceBindingCreator', () => {
       expect.objectContaining({ clientId: 'client-a' }),
     );
   });
-
   it('refreshes the actual branch when opening the picker without selecting worktree', async () => {
     vi.useFakeTimers();
     const { options } = worktreeCreation();
@@ -843,7 +809,6 @@ describe('WorkspaceBindingCreator', () => {
     );
     expect(options.mock.calls.at(-1)?.[0]).not.toHaveProperty('baseRef');
   });
-
   it('does not block current-directory use when only worktree preparation is unsupported', async () => {
     vi.useFakeTimers();
     const { options } = worktreeCreation();
@@ -864,7 +829,6 @@ describe('WorkspaceBindingCreator', () => {
       'worktree_submodule_unsupported',
     );
   });
-
   it('ignores a previous workspace branch response after selecting another workspace', async () => {
     vi.useFakeTimers();
     const { options } = worktreeCreation();
@@ -911,7 +875,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(label).toContain('feature/b');
     expect(label).not.toContain('main');
   });
-
   it('creates a worktree from HEAD and reads back the allocated target without accessing source files', async () => {
     vi.useFakeTimers();
     const { createSession, options } = worktreeCreation();
@@ -944,7 +907,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(provider.workspaceFiles.query).not.toHaveBeenCalled();
     expect(onCreated).toHaveBeenCalledWith('session-a', 'ws-a');
   });
-
   it('keeps ordinary message attachments available before worktree preparation', async () => {
     vi.useFakeTimers();
     const { createSession } = worktreeCreation();
@@ -980,7 +942,6 @@ describe('WorkspaceBindingCreator', () => {
       expect.anything(),
     );
   });
-
   it('clears worktree isolation back to the current branch without creating a session', async () => {
     vi.useFakeTimers();
     const { createSession } = worktreeCreation();
@@ -1016,7 +977,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(createSession.mock.calls[0]![0]).not.toHaveProperty('worktree');
     expect(onCreated).toHaveBeenCalledWith('session-a', 'ws-a');
   });
-
   it('keeps the simple picker and retained-worktree manager without creation fields', async () => {
     vi.useFakeTimers();
     const { createSession } = worktreeCreation();
@@ -1049,7 +1009,6 @@ describe('WorkspaceBindingCreator', () => {
     );
     expect(createSession).not.toHaveBeenCalled();
   });
-
   it('freezes the HEAD worktree request and idempotency key across a restored creation retry', async () => {
     vi.useFakeTimers();
     const { createSession } = worktreeCreation();
@@ -1079,7 +1038,6 @@ describe('WorkspaceBindingCreator', () => {
     );
     expect(onCreated).toHaveBeenCalledWith('session-a', 'ws-a');
   });
-
   it('replays a legacy pending explicit base ref unchanged after simplifying the picker', async () => {
     const { createSession } = worktreeCreation();
     sessionStorage.setItem(
@@ -1111,7 +1069,6 @@ describe('WorkspaceBindingCreator', () => {
     );
     expect(onCreated).toHaveBeenCalledWith('session-a', 'ws-a');
   });
-
   it('keeps unsupported worktree creation blocked and does not silently use the current directory', async () => {
     vi.useFakeTimers();
     const { createSession, options } = worktreeCreation();
@@ -1142,7 +1099,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(editorMocks.props!.disabled).toBe(false);
     expect(container.textContent).not.toContain('worktree_layout_unsupported');
   });
-
   it('rejects source workspace file annotations after switching to an independent worktree', async () => {
     vi.useFakeTimers();
     const { createSession } = worktreeCreation();
@@ -1178,7 +1134,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(createSession).not.toHaveBeenCalled();
     expect(container.textContent).toContain('select the file again');
   });
-
   async function sendInitial(text: string) {
     const commit = vi.fn();
     const worktreeChip = container.querySelector<HTMLButtonElement>(
@@ -1193,7 +1148,6 @@ describe('WorkspaceBindingCreator', () => {
     });
     return commit;
   }
-
   function workspaceCreation() {
     directCreation();
     const createWorkspace = vi.fn().mockResolvedValue({
@@ -1213,7 +1167,6 @@ describe('WorkspaceBindingCreator', () => {
     };
     return createWorkspace;
   }
-
   async function selectExecution(label: string) {
     const trigger = [
       ...document.querySelectorAll<HTMLElement>('[role="combobox"]'),
@@ -1229,7 +1182,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(option).toBeDefined();
     await act(async () => option!.click());
   }
-
   it('opens workspace creation over a hidden conversation and switches to Local without creating a workspace', async () => {
     const createWorkspace = workspaceCreation();
     const onOpenLocalWorkspace = vi.fn();
@@ -1249,7 +1201,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(onCreated).not.toHaveBeenCalled();
     expect(onSelectWorkspace).not.toHaveBeenCalled();
   });
-
   it('creates a workspace from the shared dialog while the Managed conversation is hidden', async () => {
     const createWorkspace = workspaceCreation();
     const onWorkspaceCreationOpenChange = vi.fn();
@@ -1265,7 +1216,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(onWorkspaceCreationOpenChange).toHaveBeenCalledWith(false);
     expect(provider.workspaceBinding!.createSession).not.toHaveBeenCalled();
   });
-
   it('locks the execution mode for an uncertain Managed workspace operation', async () => {
     const createWorkspace = workspaceCreation().mockRejectedValue(
       new TypeError('Lost response'),
@@ -1285,13 +1235,11 @@ describe('WorkspaceBindingCreator', () => {
       ),
     ).toContain('Frozen');
   });
-
   async function openWorkspaceCreation() {
     await act(async () => {
       editorMocks.props!.onCreateScratchWorkspace!();
     });
   }
-
   async function nameWorkspace(name: string) {
     await act(async () => {
       const input = document.querySelector<HTMLInputElement>(
@@ -1304,7 +1252,6 @@ describe('WorkspaceBindingCreator', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
   }
-
   async function submitDirectory(path: string) {
     await click('Choose existing directory');
     await act(async () => {
@@ -1326,7 +1273,6 @@ describe('WorkspaceBindingCreator', () => {
       await flush();
     });
   }
-
   function approvalSelection() {
     const createSession = directCreation();
     const getSessionOptions = vi.fn().mockResolvedValue({
@@ -1352,7 +1298,6 @@ describe('WorkspaceBindingCreator', () => {
     });
     return { createSession, getSessionOptions };
   }
-
   it.each(['default', 'auto-edit', 'yolo'] as const)(
     'selects a catalog model independently of the %s approval policy',
     async (approvalMode) => {
@@ -1385,9 +1330,13 @@ describe('WorkspaceBindingCreator', () => {
         'yolo',
       ]);
       await act(async () => editorMocks.props!.onSelectMode!(approvalMode));
-      await act(async () => editorMocks.props!.onSelectModel!('model-b'));
+      await act(async () =>
+        editorMocks.props!.onSelectModel!(modelKey('qwen-code', 'model-b')),
+      );
       expect(editorMocks.props?.currentMode).toBe(approvalMode);
-      expect(editorMocks.props?.currentModel).toBe('model-b');
+      expect(editorMocks.props?.currentModel).toBe(
+        modelKey('qwen-code', 'model-b'),
+      );
       const commit = await sendInitial('Use chosen model and policy');
       expect(createSession).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1401,7 +1350,6 @@ describe('WorkspaceBindingCreator', () => {
       expect(onCreated).toHaveBeenCalledOnce();
     },
   );
-
   it('freezes the model and permission after an unknown creation across remount', async () => {
     const { createSession, getSessionOptions } = approvalSelection();
     provider.workspaceBinding = {
@@ -1442,7 +1390,6 @@ describe('WorkspaceBindingCreator', () => {
     });
     expect(onCreated).toHaveBeenCalledWith('session-a', 'ws-a');
   });
-
   it('refuses catalog creation when the host lacks the initial-model capability', async () => {
     const { createSession } = approvalSelection();
     provider.workspaceBinding = {
@@ -1453,7 +1400,6 @@ describe('WorkspaceBindingCreator', () => {
     await sendInitial('Do not silently use the default model');
     expect(createSession).not.toHaveBeenCalled();
   });
-
   it('drops a local-only approval mode when switching Workspaces', async () => {
     const { getSessionOptions } = approvalSelection();
     const other = { ...workspace, workspaceId: 'ws-b', displayName: 'B' };
@@ -1477,7 +1423,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(editorMocks.props?.availableModes).toEqual(['default', 'auto-edit']);
     expect(editorMocks.props?.currentMode).toBe('default');
   });
-
   it('loads actual policy options and selects a mode without changing model, Workspace or draft', async () => {
     const { createSession, getSessionOptions } = approvalSelection();
     await render();
@@ -1490,7 +1435,7 @@ describe('WorkspaceBindingCreator', () => {
     expect(editorMocks.props?.currentMode).toBe('default');
     expect(editorMocks.props?.modeControlsDisabled).toBe(false);
     await act(async () => editorMocks.props!.onSelectMode!('auto-edit'));
-    expect(editorMocks.props?.currentModel).toBe('agent-a');
+    expect(editorMocks.props?.currentModel).toBe(agentKey('agent-a'));
     expect(editorMocks.props?.selectedWorkspaceCwd).toBe('ws-a');
     expect(editorMocks.props?.composerScopeKey).toBe(scope);
     expect(editorMocks.clear).not.toHaveBeenCalled();
@@ -1511,7 +1456,6 @@ describe('WorkspaceBindingCreator', () => {
     );
     expect(commit).toHaveBeenCalledOnce();
   });
-
   it.each([
     JSON.stringify({ storage: 'indexeddb', pendingId: 'missing' }),
     '{',
@@ -1561,7 +1505,6 @@ describe('WorkspaceBindingCreator', () => {
       expect(createSession).toHaveBeenCalledOnce();
     },
   );
-
   it('keeps initial submissions serialized while the frozen request is being persisted', async () => {
     const { createSession } = approvalSelection();
     await render();
@@ -1593,7 +1536,6 @@ describe('WorkspaceBindingCreator', () => {
     });
     save.mockRestore();
   });
-
   it('freezes attachment-only input and Plan before asynchronous file reading', async () => {
     const { createSession, getSessionOptions } = approvalSelection();
     getSessionOptions.mockResolvedValue({
@@ -1627,13 +1569,13 @@ describe('WorkspaceBindingCreator', () => {
         ],
         commit,
       );
-      editorMocks.props!.onSelectModel!('agent-b');
+      editorMocks.props!.onSelectModel!(agentKey('agent-b'));
       editorMocks.props!.onSelectMode!('auto-edit');
       editorMocks.props!.onTogglePlan!();
       await flush();
     });
     expect(createSession).not.toHaveBeenCalled();
-    expect(editorMocks.props?.currentModel).toBe('agent-a');
+    expect(editorMocks.props?.currentModel).toBe(agentKey('agent-a'));
     expect(editorMocks.props?.planMode).toBe(true);
     await act(async () => {
       finishReading(new TextEncoder().encode('你好\nnotes').buffer);
@@ -1659,7 +1601,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(arrayBuffer).toHaveBeenCalledOnce();
     expect(commit).toHaveBeenCalledOnce();
   });
-
   it('reuses every attachment byte and the request key after an unknown creation and remount', async () => {
     const { createSession, getSessionOptions } = approvalSelection();
     getSessionOptions.mockResolvedValue({
@@ -1708,7 +1649,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(onCreated).toHaveBeenCalledWith('session-a', 'ws-a');
     expect(editorMocks.clear).toHaveBeenCalledOnce();
   });
-
   it('blocks creation until supported policy options are loaded and ignores stale Agent replies', async () => {
     const { createSession, getSessionOptions } = approvalSelection();
     let resolveA!: (options: ManagedSessionOptions) => void;
@@ -1724,7 +1664,9 @@ describe('WorkspaceBindingCreator', () => {
     expect(editorMocks.props?.disabled).toBe(true);
     await sendInitial('keep draft');
     expect(createSession).not.toHaveBeenCalled();
-    await act(async () => editorMocks.props!.onSelectModel!('agent-b'));
+    await act(async () =>
+      editorMocks.props!.onSelectModel!(agentKey('agent-b')),
+    );
     await act(async () => {
       resolveB({
         approvalMode: 'auto-edit',
@@ -1739,14 +1681,13 @@ describe('WorkspaceBindingCreator', () => {
       });
       await flush();
     });
-    expect(editorMocks.props?.currentModel).toBe('agent-b');
+    expect(editorMocks.props?.currentModel).toBe(agentKey('agent-b'));
     expect(editorMocks.props?.currentMode).toBe('auto-edit');
     expect(editorMocks.props?.availableModes).toEqual(['auto-edit']);
     expect(editorMocks.props?.modeControlsDisabled).toBe(true);
     expect(editorMocks.props?.disabled).toBe(false);
     expect(editorMocks.clear).not.toHaveBeenCalled();
   });
-
   it.each([
     { approvalMode: 'auto', availableApprovalModes: ['auto'] },
     { approvalMode: 'default', availableApprovalModes: ['default', 'plan'] },
@@ -1764,7 +1705,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(createSession).not.toHaveBeenCalled();
     expect(container.textContent).toContain('unsupported approval modes');
   });
-
   it('refreshes changed policy options after a definite rejection without resubmitting the prompt', async () => {
     const { createSession, getSessionOptions } = approvalSelection();
     createSession.mockRejectedValueOnce(
@@ -1792,7 +1732,6 @@ describe('WorkspaceBindingCreator', () => {
       ),
     ).toBeNull();
   });
-
   it('hides the selector and omits explicit policy on older servers', async () => {
     const { createSession, getSessionOptions } = approvalSelection();
     vi.mocked(provider.workspaceBinding!.list).mockResolvedValue({
@@ -1808,7 +1747,6 @@ describe('WorkspaceBindingCreator', () => {
     await sendInitial('Legacy request');
     expect(createSession.mock.calls[0][0]).not.toHaveProperty('approvalMode');
   });
-
   it('offers Skills before creating a Session when other add-menu capabilities are absent', async () => {
     const { createSession, getSessionOptions } = approvalSelection();
     getSessionOptions.mockResolvedValue({
@@ -1854,7 +1792,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(editorMocks.props?.onSkillsOpenChange).toBeUndefined();
     expect(editorMocks.props?.visibleToolbarActions).not.toContain('addMenu');
   });
-
   it.each([undefined, false, true])(
     'imports creation Skills only when supported (%s)',
     async (skillsSupported) => {
@@ -1885,7 +1822,6 @@ describe('WorkspaceBindingCreator', () => {
       else expect(createSession.mock.calls[0]![0]).not.toHaveProperty('skills');
     },
   );
-
   it('imports all enabled Skills and keeps the exact snapshot when retrying after reload', async () => {
     const { createSession, getSessionOptions } = approvalSelection();
     getSessionOptions.mockResolvedValue({
@@ -1931,7 +1867,6 @@ describe('WorkspaceBindingCreator', () => {
       first[1].idempotencyKey,
     );
   });
-
   it('does not admit stale or unavailable Skill sources', async () => {
     const { createSession, getSessionOptions } = approvalSelection();
     getSessionOptions.mockResolvedValue({
@@ -1976,7 +1911,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(createSession).not.toHaveBeenCalled();
     expect(container.textContent).toContain('source unavailable');
   });
-
   it('blocks the creation composer while the prepare phase is in flight', async () => {
     // R8-1: `createOrRead` early-returns while `busy`, so the editor must not
     // accept a prompt during the prepare window (here held at the skills
@@ -2011,7 +1945,6 @@ describe('WorkspaceBindingCreator', () => {
     });
     expect(createSession).toHaveBeenCalledOnce();
   });
-
   it('reports the creation request as processing and running', async () => {
     // R9-1: the processing signal is the creation request itself, not
     // `workspaceCreating` (which only the add-workspace flow sets).
@@ -2040,7 +1973,6 @@ describe('WorkspaceBindingCreator', () => {
         },
       },
     );
-
     await act(async () => {
       editorMocks.props!.onSubmit!('hello');
       await flush();
@@ -2049,7 +1981,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(
       document.querySelector('[data-testid="footer-running"]')?.textContent,
     ).toBe('true');
-
     // The read-back after the create response is part of the same request:
     // the latch must stay set while getSession resolves.
     let releaseRead!: (value: {
@@ -2071,7 +2002,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(
       document.querySelector('[data-testid="footer-running"]')?.textContent,
     ).toBe('true');
-
     await act(async () => {
       releaseRead({
         sessionId: 'session-a',
@@ -2082,7 +2012,6 @@ describe('WorkspaceBindingCreator', () => {
     });
     expect(onCreated).toHaveBeenCalledExactlyOnceWith('session-a', 'ws-a');
   });
-
   it('reports a read-back-only retry as processing and running', async () => {
     // R9-1: a persisted pending that already carries a session id resumes with
     // a read-back only, so the latch must cover that path too -- there is no
@@ -2128,7 +2057,6 @@ describe('WorkspaceBindingCreator', () => {
         },
       },
     );
-
     await click('Retry reading session');
     expect(createSession).not.toHaveBeenCalled();
     expect(getSession).toHaveBeenCalledTimes(1);
@@ -2136,7 +2064,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(
       document.querySelector('[data-testid="footer-running"]')?.textContent,
     ).toBe('true');
-
     await act(async () => {
       releaseRead({
         sessionId: 'session-a',
@@ -2151,7 +2078,6 @@ describe('WorkspaceBindingCreator', () => {
     ).toBe('false');
     expect(onCreated).toHaveBeenCalledExactlyOnceWith('session-a', 'ws-a');
   });
-
   it('does not report workspace creation as a running prompt', async () => {
     // R9-1 the other direction: adding a workspace is not a creation request,
     // and this screen has no queue, so it must not draw the processing state.
@@ -2175,18 +2101,15 @@ describe('WorkspaceBindingCreator', () => {
         },
       },
     );
-
     await openWorkspaceCreation();
     await nameWorkspace('Created');
     await click('Create workspace');
-
     expect(createWorkspace).toHaveBeenCalledOnce();
     expect(editorMocks.props!.placeholderText).toBe('Idle hint');
     expect(
       document.querySelector('[data-testid="footer-running"]')?.textContent,
     ).toBe('false');
   });
-
   it('freezes selected policy on lost response and restores the exact mode after refresh', async () => {
     const { createSession } = approvalSelection();
     createSession.mockRejectedValueOnce(new Error('lost response'));
@@ -2221,7 +2144,6 @@ describe('WorkspaceBindingCreator', () => {
     );
     expect(onCreated).toHaveBeenCalledWith('session-a', 'ws-a');
   });
-
   it('keeps legacy pending policy unknown and omits it on retry even with the new capability', async () => {
     const { createSession } = approvalSelection();
     sessionStorage.setItem(
@@ -2244,7 +2166,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(createSession.mock.calls[0][0]).not.toHaveProperty('approvalMode');
     expect(createSession.mock.calls[0][1].idempotencyKey).toBe('legacy-key');
   });
-
   it.each([undefined, 'session-a'])(
     'refuses explicit pending resubmission without capability but allows known Session read-back (%s)',
     async (sessionId) => {
@@ -2284,7 +2205,6 @@ describe('WorkspaceBindingCreator', () => {
       expect(createSession).not.toHaveBeenCalled();
     },
   );
-
   it('hides Managed policy controls during a Local switch while preserving the selection', async () => {
     approvalSelection();
     await render();
@@ -2296,7 +2216,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(editorMocks.props?.currentMode).toBe('auto-edit');
     expect(editorMocks.props?.visibleToolbarActions).toContain('approvalMode');
   });
-
   it('confirms creation against the immutable initial policy after a later switch', async () => {
     approvalSelection();
     getSession.mockResolvedValue({
@@ -2312,7 +2231,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(onCreated).toHaveBeenCalled();
     expect(commit).toHaveBeenCalledOnce();
   });
-
   it('does not substitute current policy when creation policy is absent', async () => {
     approvalSelection();
     getSession.mockResolvedValue({
@@ -2327,7 +2245,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(commit).not.toHaveBeenCalled();
     expect(container.textContent).toContain('could not be confirmed');
   });
-
   it('keeps explicit policy frozen when Session read-back reports another mode', async () => {
     const { createSession } = approvalSelection();
     getSession.mockResolvedValue({
@@ -2351,7 +2268,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(saved.approvalMode).toBe('default');
     expect(saved.sessionId).toBe('session-a');
   });
-
   it('sends the selected policy for an empty creation and hides its controls in Local mode', async () => {
     approvalSelection();
     provider.workspaceBinding = {
@@ -2369,7 +2285,6 @@ describe('WorkspaceBindingCreator', () => {
       expect.any(Object),
     );
   });
-
   it.each([undefined, 'registration-a'])(
     'keeps an SSH draft out of local creation when its operation is %s',
     async (operationId) => {
@@ -2396,7 +2311,6 @@ describe('WorkspaceBindingCreator', () => {
       ).toBeNull();
     },
   );
-
   it('does not consume a remote preview receipt from the local draft key', async () => {
     const createWorkspace = workspaceCreation();
     enableRegistration();
@@ -2414,7 +2328,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(createWorkspace).not.toHaveBeenCalled();
     expect(sessionStorage.getItem(key)).toBe(saved);
   });
-
   it('retains a hidden SSH operation until Managed mode becomes interactive', async () => {
     workspaceCreation();
     const registration = enableRegistration();
@@ -2440,7 +2353,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(document.getElementById('managed-new-workspace-name')).toBeNull();
     expect(sessionStorage.getItem(key)).toBe(saved);
   });
-
   it('offers empty Workspace creation only with server capability and a provider method', async () => {
     workspaceCreation();
     vi.mocked(provider.workspaceBinding!.list).mockResolvedValue({
@@ -2461,12 +2373,13 @@ describe('WorkspaceBindingCreator', () => {
     await render();
     expect(editorMocks.props?.scratchWorkspaceSupported).toBe(false);
   });
-
   it('selects the created Workspace while retaining the composer draft and model', async () => {
     const createWorkspace = workspaceCreation();
     await render();
     const composerScope = editorMocks.props?.composerScopeKey;
-    await act(async () => editorMocks.props!.onSelectModel!('agent-b'));
+    await act(async () =>
+      editorMocks.props!.onSelectModel!(agentKey('agent-b')),
+    );
     await openWorkspaceCreation();
     await nameWorkspace('  Created  ');
     await click('Create workspace');
@@ -2480,7 +2393,7 @@ describe('WorkspaceBindingCreator', () => {
     expect(editorMocks.props?.selectedWorkspaceCwd).toBe('ws-created');
     expect(onSelectWorkspace).toHaveBeenCalledWith('ws-created');
     expect(onWorkspaceCreated).toHaveBeenCalledOnce();
-    expect(editorMocks.props?.currentModel).toBe('agent-b');
+    expect(editorMocks.props?.currentModel).toBe(agentKey('agent-b'));
     expect(editorMocks.props?.composerScopeKey).toBe(composerScope);
     expect(editorMocks.clear).not.toHaveBeenCalled();
     expect(editorMocks.setText).not.toHaveBeenCalled();
@@ -2492,7 +2405,6 @@ describe('WorkspaceBindingCreator', () => {
       ),
     ).toBeNull();
   });
-
   it.each([true, false])(
     'keeps directory results visible across background renders (local import %s)',
     async (localImport) => {
@@ -2523,12 +2435,10 @@ describe('WorkspaceBindingCreator', () => {
       const list = document.querySelector('[role="listbox"]');
       expect(list?.textContent).toContain('project');
       const queries = directories.mock.calls.length;
-
       await render();
       expect(document.querySelector('[role="listbox"]')).toBe(list);
       await act(async () => vi.advanceTimersByTimeAsync(1_000));
       expect(directories).toHaveBeenCalledTimes(queries);
-
       await typeInput('add-workspace-path', '/projects/project/');
       await act(async () => vi.advanceTimersByTimeAsync(150));
       expect(directories).toHaveBeenLastCalledWith(
@@ -2539,7 +2449,6 @@ describe('WorkspaceBindingCreator', () => {
       );
     },
   );
-
   it('imports a local project without an authorized parent Workspace', async () => {
     const createWorkspace = workspaceCreation().mockResolvedValue({
       ...workspace,
@@ -2582,7 +2491,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(editorMocks.clear).not.toHaveBeenCalled();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
-
   it('retries a frozen local import after reload with the same path and key', async () => {
     const createWorkspace = workspaceCreation();
     vi.mocked(provider.workspaceBinding!.list).mockResolvedValue({
@@ -2606,7 +2514,6 @@ describe('WorkspaceBindingCreator', () => {
       expect.objectContaining({ idempotencyKey: 'frozen-local-import' }),
     );
   });
-
   it('does not retry a local import when the host no longer advertises it', async () => {
     const createWorkspace = workspaceCreation();
     sessionStorage.setItem(
@@ -2621,7 +2528,6 @@ describe('WorkspaceBindingCreator', () => {
     await click('Retry the same request');
     expect(createWorkspace).not.toHaveBeenCalled();
   });
-
   it('shows a local browsing failure from the Workspace menu', async () => {
     workspaceCreation();
     provider.workspaceBinding = {
@@ -2641,7 +2547,6 @@ describe('WorkspaceBindingCreator', () => {
       document.querySelector('[role="dialog"] [role="alert"]')?.textContent,
     ).toBe('Local browsing unavailable');
   });
-
   it('keeps an uncertain local import frozen when its confirmation dialog is closed', async () => {
     workspaceCreation();
     const directories = vi.fn();
@@ -2681,7 +2586,6 @@ describe('WorkspaceBindingCreator', () => {
       idempotencyKey: 'local-import-pending',
     });
   });
-
   it('does not refocus the opener when closing into the directory picker', async () => {
     workspaceCreation();
     const opener = document.createElement('button');
@@ -2708,7 +2612,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(focusSpy).not.toHaveBeenCalled();
     opener.remove();
   });
-
   it('selects an existing Linux project and restores its directory after reload', async () => {
     const created = {
       ...workspace,
@@ -2774,7 +2677,6 @@ describe('WorkspaceBindingCreator', () => {
     );
     await expectWorkingDirectory('project');
   });
-
   it('retries a persisted existing-directory creation without changing source or path', async () => {
     const createWorkspace = workspaceCreation().mockResolvedValue({
       ...workspace,
@@ -2807,7 +2709,6 @@ describe('WorkspaceBindingCreator', () => {
     );
     await expectWorkingDirectory('old/project');
   });
-
   it.each([false, true])(
     'allows correcting a refused directory after abandoning local confirmation (refresh %s)',
     async (refresh) => {
@@ -2870,7 +2771,6 @@ describe('WorkspaceBindingCreator', () => {
       expect(editorMocks.clear).not.toHaveBeenCalled();
     },
   );
-
   it('allows empty Workspace creation after abandoning a persisted directory selection', async () => {
     const createWorkspace = workspaceCreation();
     sessionStorage.setItem(
@@ -2895,7 +2795,6 @@ describe('WorkspaceBindingCreator', () => {
       'refused-directory',
     );
   });
-
   it('freezes an uncertain creation across close and retry without issuing another operation', async () => {
     const createWorkspace = workspaceCreation()
       .mockRejectedValueOnce(new Error('response lost'))
@@ -2928,7 +2827,6 @@ describe('WorkspaceBindingCreator', () => {
     );
     expect(editorMocks.props?.selectedWorkspaceCwd).toBe('ws-created');
   });
-
   it('resumes a persisted creation after refresh and hides its portal in Local mode', async () => {
     const createWorkspace = workspaceCreation();
     sessionStorage.setItem(
@@ -2950,7 +2848,6 @@ describe('WorkspaceBindingCreator', () => {
       expect.objectContaining({ idempotencyKey: 'saved-key' }),
     );
   });
-
   it.each(['workspace_unavailable', 'idempotency_conflict'])(
     'retains the same pending operation after a %s conflict',
     async (code) => {
@@ -2971,7 +2868,6 @@ describe('WorkspaceBindingCreator', () => {
       );
     },
   );
-
   it('uses the WebShell portal root for the creation dialog', async () => {
     workspaceCreation();
     const portal = document.createElement('div');
@@ -2999,7 +2895,6 @@ describe('WorkspaceBindingCreator', () => {
       portal.remove();
     }
   });
-
   it.each(['   ', 'control\u0001name', 'a'.repeat(129)])(
     'rejects an invalid Workspace name before sending (%j)',
     async (name) => {
@@ -3020,7 +2915,6 @@ describe('WorkspaceBindingCreator', () => {
       );
     },
   );
-
   it('serializes creation while keeping the composer blocked until read-back', async () => {
     let complete!: (value: typeof workspace) => void;
     const createWorkspace = workspaceCreation().mockReturnValue(
@@ -3044,7 +2938,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(createWorkspace).toHaveBeenCalledOnce();
     expect(editorMocks.props?.disabled).toBe(false);
   });
-
   it('allows correcting a definite initial rejection with a fresh key', async () => {
     const createWorkspace = workspaceCreation().mockRejectedValueOnce(
       new JavaManagedAgentHttpError(
@@ -3073,7 +2966,6 @@ describe('WorkspaceBindingCreator', () => {
       createWorkspace.mock.calls[0][1].idempotencyKey,
     );
   });
-
   it('does not send a creation unless the frozen request can be persisted', async () => {
     const createWorkspace = workspaceCreation();
     await render();
@@ -3094,7 +2986,6 @@ describe('WorkspaceBindingCreator', () => {
       write.mockRestore();
     }
   });
-
   it('blocks a hidden composer while keeping its Workspace selection and owner', async () => {
     directCreation();
     await render();
@@ -3113,7 +3004,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(editorMocks.props?.selectedWorkspaceCwd).toBe('ws-a');
     expect(provider.workspaceBinding?.list).toHaveBeenCalledOnce();
   });
-
   it('asks for a Workspace instead of sending a first input without one', async () => {
     const createSession = directCreation();
     provider.workspaceBinding = {
@@ -3134,7 +3024,6 @@ describe('WorkspaceBindingCreator', () => {
       'Choose a Workspace',
     );
   });
-
   it('reuses the standard welcome and native editor controls for direct initial admission', async () => {
     const createSession = directCreation();
     await render();
@@ -3169,7 +3058,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(commit).toHaveBeenCalledOnce();
     expect(onCreated).toHaveBeenCalledExactlyOnceWith('session-a', 'ws-a');
   });
-
   it('hands resolved model, workspace cwd, and approval mode to host welcome renderers on the creation screen', async () => {
     approvalSelection();
     const alpha = { ...workspace, defaultCwdRelative: 'apps/alpha' };
@@ -3210,7 +3098,6 @@ describe('WorkspaceBindingCreator', () => {
     await act(async () => editorMocks.props!.onSelectMode!('auto-edit'));
     expectWelcome('services/beta', 'auto-edit');
   });
-
   it('renders the host composer footer on the creation screen', async () => {
     directCreation();
     const CustomFooter = vi.fn(() => <div>HOST-CREATION-FOOTER</div>);
@@ -3501,10 +3388,10 @@ describe('WorkspaceBindingCreator', () => {
     await render();
     const commit = await sendInitial('Frozen input');
     await act(async () => {
-      editorMocks.props!.onSelectModel!('agent-b');
+      editorMocks.props!.onSelectModel!(agentKey('agent-b'));
       editorMocks.props!.onSelectWorkspace!('ws-other');
     });
-    expect(editorMocks.props!.currentModel).toBe('agent-a');
+    expect(editorMocks.props!.currentModel).toBe(agentKey('agent-a'));
     expect(editorMocks.props!.selectedWorkspaceCwd).toBe('ws-a');
     expect(commit).not.toHaveBeenCalled();
     await click('Retry the same request');
@@ -3623,10 +3510,10 @@ describe('WorkspaceBindingCreator', () => {
       });
       await render();
       expect(editorMocks.props!.availableModels).toEqual([
-        { id: 'agent-b', label: 'Model B' },
-        { id: 'agent-a', label: 'Model A' },
+        { id: agentKey('agent-b'), hostModelId: 'agent-b', label: 'Model B' },
+        { id: agentKey('agent-a'), hostModelId: 'agent-a', label: 'Model A' },
       ]);
-      expect(editorMocks.props!.currentModel).toBe(selectedAgent);
+      expect(editorMocks.props!.currentModel).toBe(agentKey(selectedAgent));
       await sendInitial('Read README');
       expect(createSession).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({

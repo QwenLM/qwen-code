@@ -80,9 +80,13 @@ map 的值是可重复调用的工厂。同一模型可能同时出现在多个�
 挂载创建独立视图，不能共享一个 `HTMLElement` 或组件根。挂载和更新同步返回，挂载
 视图内部可以异步取数。
 
-key 严格匹配选择器模型的原始 `id`。展示名称和解析后的供应商后缀都不是匹配依据。
-未知 key 在目录出现对应 id 前不生效。现有目录按 id 标识和去重；本次不区分目录中
-已经共用同一 id 的不同 endpoint。
+暴露给宿主的模型标识使用原始宿主模型 id：`currentModelId`、`context.model.id`
+（包括 `mountItemDetails` 与工具栏 `currentModel`）以及 `displayContentByModelId`
+的 key 均取模型的 `hostModelId`，缺省时回退到选择器 id。展示名称和解析后的供应商
+后缀都不是匹配依据。未知 key 在目录出现对应宿主模型 id 前不生效。选择状态与
+`onSelect` / `onSelectModel` 仍使用选择器的内部行 id，宿主需要自行映射回原始宿主
+id。现有目录按选择器 id 标识和去重；本次不区分目录中已经共用同一 id 的不同
+endpoint。
 
 `model.label` 是原生展示名称。`model.tooltip` 将已有不可用模型的说明作为数据传入，
 宿主可将它放入自己的浮层。`isSelected` 表示实际选中的行，与鼠标悬停或键盘焦点

@@ -84,6 +84,8 @@ export function isStandaloneModelPickerUnavailable(input: {
 export interface ComposerModelOption {
   channelKey?: string;
   id: string;
+  /** Original model id exposed to host picker customization; defaults to `id`. */
+  hostModelId?: string;
   label?: string;
   description?: string;
   reasoningPreview?: DaemonReasoningControls;
@@ -97,6 +99,7 @@ export interface ComposerModelOption {
 export type ComposerModelHint = Pick<
   ComposerModelOption,
   | 'id'
+  | 'hostModelId'
   | 'label'
   | 'channelKey'
   | 'description'
@@ -123,6 +126,7 @@ export function appendUnavailableComposerModels(
       id: model.id,
       label: model.label,
       channelKey: model.channelKey,
+      ...(model.hostModelId ? { hostModelId: model.hostModelId } : {}),
       ...(model.description ? { description: model.description } : {}),
       ...(model.reasoningPreview
         ? { reasoningPreview: model.reasoningPreview }

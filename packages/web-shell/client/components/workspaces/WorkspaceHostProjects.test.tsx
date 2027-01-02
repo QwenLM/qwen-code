@@ -5,6 +5,7 @@ import { I18nProvider } from '../../i18n';
 import { DaemonAvailability } from '../../daemon/availability.js';
 import { DaemonAvailabilityContext } from '../../daemon/availability-context.js';
 import { cleanupReact, flushReact, mountReact } from '../../test/reactHarness';
+import { guardCoveredHostSwitch } from './host-switch-guard';
 
 const state = vi.hoisted(() => ({
   baseUrl: '',
@@ -486,7 +487,10 @@ describe('WorkspaceHostHeading / OtherHostProjects', () => {
     registerHost('https://host-d.example', {
       failWith: new Error('fetch failed'),
     });
-    const container = renderWithHosts(<OtherHostProjects />);
+    const guardHostSwitch = vi.fn();
+    const container = renderWithHosts(
+      <OtherHostProjects guardHostSwitch={guardHostSwitch} />,
+    );
     await settle();
 
     const hint = container.querySelector('[data-testid="host-status"]');
@@ -496,6 +500,7 @@ describe('WorkspaceHostHeading / OtherHostProjects', () => {
     expect(row).toBeDefined();
     expect(row?.disabled).toBe(false);
     row?.click();
+    expect(guardHostSwitch).not.toHaveBeenCalled();
     expect(state.openHostedWorkspace).toHaveBeenCalledWith(
       'https://host-d.example',
       'd1',
@@ -636,15 +641,17 @@ describe('WorkspaceHostHeading / OtherHostProjects', () => {
     rememberWorkspaceHost('https://host-h.example', []);
     registerHost('https://host-h.example', { workspaces: [] });
     registerHost(PAGE_ORIGIN, { workspaces: [] });
+    const guardHostSwitch = vi.fn((action: () => void) => action());
     const container = renderWithHosts(
       <DaemonTargetProvider>
-        <OtherHostProjects />
+        <OtherHostProjects guardHostSwitch={guardHostSwitch} />
       </DaemonTargetProvider>,
     );
     await settle();
 
     expect(container.textContent).toContain('Local');
     buttonWithText(container, 'host-h.example')?.click();
+    expect(guardHostSwitch).toHaveBeenCalledOnce();
     expect(state.openHostedWorkspace).not.toHaveBeenCalled();
     expect(new URLSearchParams(window.location.search).get('daemon')).toBe(
       'https://host-h.example',
@@ -752,5 +759,20 @@ describe('WorkspaceSection storageKey', () => {
     } finally {
       window.matchMedia = originalMatchMedia;
     }
+  });
+  it('refreshes hosts outside the guard and focuses after it allows', () => {
+    const focusHost = vi.fn();
+    const refreshHosts = vi.fn();
+    let run: (() => void) | undefined;
+    const guard = vi.fn((action: () => void) => {
+      run = action;
+    });
+    guardCoveredHostSwitch(guard, focusHost, refreshHosts);
+    expect(guard).toHaveBeenCalledOnce();
+    expect(refreshHosts).toHaveBeenCalledOnce();
+    expect(focusHost).not.toHaveBeenCalled();
+    act(() => run?.());
+    expect(focusHost).toHaveBeenCalledOnce();
+    expect(refreshHosts).toHaveBeenCalledOnce();
   });
 });

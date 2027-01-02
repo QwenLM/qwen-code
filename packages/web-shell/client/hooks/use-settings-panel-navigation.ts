@@ -18,6 +18,8 @@ import {
 import type { SettingsScope, WebShellRoute } from '../utils/navigationUrl';
 import { hasManagedAppMarker } from '../utils/managed-app-marker';
 
+const runWithoutGuard = (action: () => void) => action();
+
 export function resolveSettingsCrossLinkGates({
   settingsAvailable,
   managedMode,
@@ -198,6 +200,7 @@ export function useSettingsPanelNavigation({
   navigationRef,
   openPanel,
   closeMobileDrawer,
+  guardNavigation,
   setDaemonStatusTabRequest,
 }: {
   activePanel: string | null;
@@ -209,10 +212,12 @@ export function useSettingsPanelNavigation({
     options?: WebShellSettingsRouteOptions,
   ) => boolean;
   closeMobileDrawer: () => void;
+  guardNavigation?: (action: () => void) => void;
   setDaemonStatusTabRequest: Dispatch<
     SetStateAction<{ tab: 'overview' | 'metrics'; key: number }>
   >;
 }) {
+  const runGuarded = guardNavigation ?? runWithoutGuard;
   const [settingsInitialCategory, setSettingsInitialCategory] = useState<
     string | undefined
   >(
@@ -230,6 +235,20 @@ export function useSettingsPanelNavigation({
   const [settingsFocusRequest, setSettingsFocusRequest] = useState<
     SettingsFocusRequest | undefined
   >(undefined);
+  const lastSettingsRouteRef = useRef<WebShellSettingsRouteOptions | undefined>(
+    undefined,
+  );
+  if (navigation?.route.page === 'settings') {
+    lastSettingsRouteRef.current = {
+      category: navigation.route.category,
+      scope: navigation.route.scope,
+    };
+  } else if (!lastSettingsRouteRef.current && activePanel === 'settings') {
+    lastSettingsRouteRef.current = {
+      category: settingsInitialCategory,
+      scope: settingsInitialScope,
+    };
+  }
 
   useEffect(() => {
     if (initialConnectionsSettingsCategory) {
@@ -278,6 +297,14 @@ export function useSettingsPanelNavigation({
     (next: WebShellSettingsRouteOptions) => {
       if ('category' in next) setSettingsInitialCategory(next.category);
       if ('scope' in next) setSettingsInitialScope(next.scope);
+      lastSettingsRouteRef.current = {
+        category:
+          'category' in next
+            ? next.category
+            : lastSettingsRouteRef.current?.category,
+        scope:
+          'scope' in next ? next.scope : lastSettingsRouteRef.current?.scope,
+      };
       navigationRef.current?.replaceSettingsParams(next);
     },
     [navigationRef],
@@ -340,9 +367,12 @@ export function useSettingsPanelNavigation({
     [openPanel],
   );
 
-  const handleOpenDaemonStatus = useCallback(
-    () =>
-      runGuardedAction(() => {
+  const handleOpenDaemonStatus = useCallback(() => {
+    let ran = false;
+    let result = true;
+    runGuarded(() => {
+      ran = true;
+      result = runGuardedAction(() => {
         if (!openPanel('status')) return false;
         closeMobileDrawer();
         setDaemonStatusTabRequest((prev) => ({
@@ -350,14 +380,16 @@ export function useSettingsPanelNavigation({
           key: prev.key + 1,
         }));
         return true;
-      }),
-    [closeMobileDrawer, openPanel, setDaemonStatusTabRequest],
-  );
+      });
+    });
+    return ran ? result : true;
+  }, [closeMobileDrawer, openPanel, runGuarded, setDaemonStatusTabRequest]);
 
   return {
     settingsInitialCategory,
     settingsInitialScope,
     settingsFocusRequest,
+    lastSettingsRouteRef,
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,

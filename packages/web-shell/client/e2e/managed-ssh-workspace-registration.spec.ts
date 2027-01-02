@@ -20,9 +20,18 @@ for (const width of [1280, 390]) {
       const request = route.request();
       const path = new URL(request.url()).pathname;
       const body = request.postDataJSON();
+      expect(request.headers()['x-qwen-tenant-id']).toBe('managed-ui-test');
+      if (path.endsWith('/session-options/query'))
+        return route.fulfill({
+          json: {
+            approvalMode: 'default',
+            availableApprovalModes: ['default'],
+            modelSelectionSupported: false,
+            reasoningEffortSupported: false,
+          },
+        });
       if (path.endsWith('/user-messages/query'))
         return route.fulfill({ json: { paused: false, messages: [] } });
-      expect(request.headers()['x-qwen-tenant-id']).toBe('managed-ui-test');
       if (path.endsWith('/sessions/query'))
         return route.fulfill({ json: { data: [], hasMore: false } });
       if (path.endsWith('/workspaces/query'))

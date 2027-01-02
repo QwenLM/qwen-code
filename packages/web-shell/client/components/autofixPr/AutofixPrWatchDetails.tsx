@@ -151,14 +151,14 @@ export function AutofixPrWatchDetails({
         onStop={
           canRun
             ? () =>
-                act(() =>
-                  ctx.startInSession({
+                act(async () => {
+                  await ctx.startInSession({
                     prompt: stopCommand(activeWatch),
                     sessionId: activeWatch.session,
                     workspaceCwd: cwd,
                     failureFallback: t('autofixPrWatches.stopFailed'),
-                  }),
-                )
+                  });
+                })
             : undefined
         }
         primaryAction={
@@ -182,13 +182,14 @@ export function AutofixPrWatchDetails({
                       }
                       return;
                     }
-                    await ctx.startInSession({
+                    const started = await ctx.startInSession({
                       prompt: resumeCommand(activeWatch),
                       sessionId: activeWatch.session,
                       workspaceCwd: cwd,
                       failureFallback: t('autofixPrWatches.resumeFailed'),
                       surfaceFailure: true,
                     });
+                    if (started === false) return;
                     if (prKey) ctx.markLocallyStarted?.(prKey);
                   }),
               }

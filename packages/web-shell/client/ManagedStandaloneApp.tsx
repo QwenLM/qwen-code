@@ -1,8 +1,11 @@
 import type { DaemonUpdateStatus } from '@qwen-code/sdk/daemon';
 import { CircleAlertIcon, XIcon } from 'lucide-react';
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -21,11 +24,13 @@ import { bindManagedBootProvider } from './daemon/managed-send-binding';
 import type { WorkerGatewayRequester } from './components/managed/compute-nodes/worker-gateway-client';
 import { LocalWorkersContext } from './components/managed/LocalWorkersPage';
 import { ManagedLocalOpsCard } from './components/managed/ManagedLocalOpsCard';
+import { managedModelKey } from './components/managed/use-managed-creation-model';
 import {
   ManagedGatewayContext,
   ManagedGatewayDraftContext,
   ManagedLocalOpsContext,
   ManagedLocalUpdateContext,
+  ManagedSettingsContext,
 } from './components/managed/ManagedStandaloneSidebar';
 import { DaemonAuditPanel } from './components/dialogs/DaemonAuditPanel';
 import { DaemonUpdateStatusRow } from './components/dialogs/DaemonUpdateStatusRow';
@@ -44,12 +49,27 @@ import {
   type ImageProxyConfig,
 } from './components/messages/image-proxy-auth';
 import { RootErrorFallback } from './components/RootErrorFallback';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { hasReloadSurvivableDaemonToken } from './config/daemon';
 import { StandaloneContext } from './config/standalone';
 import { FontScaleProvider } from './typography/font-scale-context';
-import { useI18n, type WebShellLanguage } from './i18n';
+import {
+  useTranslator,
+  useI18n,
+  languageDirection,
+  type WebShellLanguage,
+} from './i18n';
+import {
+  BrowserAppearanceContext,
+  useBrowserAppearance,
+} from './themes/useBrowserAppearance';
+import { paintDocument } from './themes/browser-theme';
+import { useCareMode } from './care-mode';
+import { Spinner } from './components/ui/spinner';
 import { isDesktopShell } from './utils/externalOpen';
 import { buildSessionPathname, parseSessionId } from './utils/sessionPath';
 import { hasManagedAppMarker } from './utils/managed-app-marker';
+import { LANGUAGE_STORAGE_KEY } from './utils/language-storage';
 
 export { hasManagedAppMarker };
 
@@ -397,11 +417,8 @@ export function ManagedStandaloneApp({
               typeof item.label !== 'string' ||
               !item.label.trim(),
           ) ||
-          new Set(
-            (rawPresets as ManagedModelPreset[]).map(
-              (item) => item.modelId ?? item.agentId,
-            ),
-          ).size !== rawPresets.length
+          new Set((rawPresets as ManagedModelPreset[]).map(managedModelKey))
+            .size !== rawPresets.length
         ) {
           throw new Error(
             'Managed application returned invalid model presets.',
@@ -496,6 +513,9 @@ export function ManagedStandaloneApp({
                       options={state.gatewayOptions}
                       enableDeploymentUpgrade={state.enableDeploymentUpgrade}
                       language={language}
+                      canReload={
+                        !daemonToken || hasReloadSurvivableDaemonToken()
+                      }
                       personalWorkerRequester={
                         state.localOpsAvailable ? localOpsRequest : undefined
                       }
@@ -557,14 +577,38 @@ function ManagedGatewaySurface({
   options,
   enableDeploymentUpgrade,
   language,
+  canReload,
   personalWorkerRequester,
 }: {
   options: JavaManagedAgentProviderOptions;
   enableDeploymentUpgrade?: boolean;
   language: WebShellLanguage;
+  canReload: boolean;
   personalWorkerRequester?: WorkerGatewayRequester;
 }) {
   const [selection, setSelection] = useState(gatewaySelection);
+  const [ManagedSettingsComponent, setManagedSettingsComponent] = useState(() =>
+    lazy(() => import('./components/managed/ManagedStandaloneSettings')),
+  );
+  const provider = useMemo(
+    () => createJavaManagedAgentProvider(options),
+    [options],
+  );
+  const browser = useBrowserAppearance();
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const before = url.search;
+    url.searchParams.delete('theme');
+    url.searchParams.delete('language');
+    url.searchParams.delete('lang');
+    if (url.search !== before) {
+      window.history.replaceState(window.history.state, '', url);
+    }
+  }, []);
+  const { enabled: careMode } = useCareMode();
+  const [chosenLanguage, setChosenLanguage] = useState<WebShellLanguage>();
+  const activeLanguage = chosenLanguage ?? language;
+  const t = useTranslator(activeLanguage);
   const guardedWorkspaceRef = useRef<string | null>(null);
   const requestDraft = useCallback((workspaceId?: string) => {
     const retained = guardedWorkspaceRef.current;
@@ -582,6 +626,13 @@ function ManagedGatewaySurface({
     });
     return true;
   }, []);
+  useLayoutEffect(() => {
+    paintDocument(browser.theme, browser.appearance, careMode);
+  }, [browser.theme, browser.appearance, careMode]);
+  useEffect(() => {
+    document.documentElement.lang = activeLanguage;
+    document.documentElement.dir = languageDirection(activeLanguage);
+  }, [activeLanguage]);
   useEffect(() => {
     const restore = () => {
       const next = gatewaySelection();
@@ -620,15 +671,84 @@ function ManagedGatewaySurface({
   );
   return (
     <ManagedGatewayDraftContext.Provider value={draft}>
-      <ManagedAgentWebShell
-        {...options}
-        enableDeploymentUpgrade={enableDeploymentUpgrade}
-        language={language}
-        personalWorkerRequester={personalWorkerRequester}
-        sessionId={selection.sessionId}
-        onSessionChange={navigate}
-        style={{ height: '100dvh' }}
-      />
+      <BrowserAppearanceContext.Provider value={browser}>
+        <ManagedSettingsContext.Provider
+          value={
+            <ErrorBoundary
+              label="managed-settings"
+              fallback={(_error, reset) => (
+                <div role="alert" className="space-y-2 p-4 text-sm">
+                  <p>
+                    {t(
+                      canReload
+                        ? 'managed.settingsLoadFailed'
+                        : 'managed.settingsLoadFailedRetry',
+                    )}
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      if (!canReload) {
+                        setManagedSettingsComponent(() =>
+                          lazy(
+                            () =>
+                              import(
+                                './components/managed/ManagedStandaloneSettings'
+                              ),
+                          ),
+                        );
+                        reset();
+                        return;
+                      }
+                      const url = new URL(window.location.href);
+                      if (browser.mode && browser.mode !== 'system')
+                        url.searchParams.set('theme', browser.theme);
+                      url.searchParams.set('language', activeLanguage);
+                      window.history.replaceState(
+                        window.history.state,
+                        '',
+                        url,
+                      );
+                      window.location.reload();
+                    }}
+                  >
+                    {canReload ? t('managed.refresh') : t('common.retry')}
+                  </Button>
+                </div>
+              )}
+            >
+              <Suspense fallback={<Spinner className="m-4" />}>
+                <ManagedSettingsComponent
+                  provider={provider}
+                  onLanguageChange={(next) => {
+                    setChosenLanguage(next);
+                    try {
+                      window.localStorage.setItem(LANGUAGE_STORAGE_KEY, next);
+                    } catch {
+                      // The active page still uses the chosen language without storage.
+                    }
+                  }}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          }
+        >
+          <ManagedAgentWebShell
+            {...options}
+            managedAgentProvider={provider}
+            theme={browser.theme}
+            themePresets={browser.appearance}
+            enableDeploymentUpgrade={enableDeploymentUpgrade}
+            language={activeLanguage}
+            personalWorkerRequester={personalWorkerRequester}
+            sessionId={selection.sessionId}
+            onSessionChange={navigate}
+            style={{ height: '100dvh' }}
+          />
+        </ManagedSettingsContext.Provider>
+      </BrowserAppearanceContext.Provider>
     </ManagedGatewayDraftContext.Provider>
   );
 }

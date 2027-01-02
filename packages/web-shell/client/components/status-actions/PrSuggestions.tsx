@@ -1022,6 +1022,7 @@ function computePrSuggestions({
                     workspaceCwd: session.workspaceCwd,
                     fallbackPrompt: watchableDecision.prompt,
                   });
+                  if (outcome.cancelled) return undefined;
                   if (outcome.ok) {
                     if (prKey && !outcome.alreadyInFlight) {
                       watch.markLocallyStarted?.(prKey);
@@ -1032,12 +1033,13 @@ function computePrSuggestions({
                   recordError(outcome.error ?? text.bar.watchFailed);
                   return undefined;
                 }
-                await watch.startInSession({
+                const started = await watch.startInSession({
                   prompt: watchableDecision.prompt,
                   sessionId: session.sessionId,
                   workspaceCwd: session.workspaceCwd,
                   surfaceFailure: true,
                 });
+                if (started === false) return undefined;
                 if (prKey) watch.markLocallyStarted?.(prKey);
                 onSyncEventInbox(session, target.url, attention.headSha);
                 return undefined;

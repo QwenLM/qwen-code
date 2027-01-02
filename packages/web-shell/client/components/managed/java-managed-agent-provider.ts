@@ -19,6 +19,7 @@ import { managedRequestId } from './managed-session-storage';
 import { recordExpiredDecisions } from './managed-response-guard';
 import {
   isManagedApprovalMode,
+  isManagedReasoningEffort,
   MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH,
 } from './managed-agent-provider';
 import { resolveBrowserArtifactSave } from './managed-artifact-download';
@@ -45,6 +46,8 @@ import type {
   ManagedTaskCancelOperation,
   ManagedApprovalMode,
   ManagedModelContext,
+  ManagedModelPreferencesListener,
+  ManagedModelPreferencesSnapshot,
   ManagedModelSelection,
   ManagedModelPreset,
 } from './managed-agent-provider';
@@ -451,6 +454,7 @@ export function createJavaManagedAgentProvider(
   options: JavaManagedAgentProviderOptions,
 ): ManagedAgentProvider {
   const client = new JavaManagedAgentClient(options);
+  const preferenceListeners = new Set<ManagedModelPreferencesListener>();
   const workerGateway = createWorkerGatewayClient({
     baseUrl: normalizeProviderBaseUrl(options.baseUrl),
     getHeaders: options.getHeaders,
@@ -1177,6 +1181,28 @@ export function createJavaManagedAgentProvider(
             ? { planMode: result.planMode }
             : {}),
         };
+      },
+    },
+    modelPreferences: {
+      subscribe(listener) {
+        preferenceListeners.add(listener);
+        return () => {
+          preferenceListeners.delete(listener);
+        };
+      },
+      async query(request, { signal }) {
+        return validatePreferences(
+          await client.queryModelPreferences(request, signal),
+        );
+      },
+      async update(request, { signal }) {
+        const snapshot = validatePreferences(
+          await client.updateModelPreferences(request, signal),
+        );
+        for (const listener of preferenceListeners) {
+          listener(snapshot, request.workspaceId);
+        }
+        return snapshot;
       },
     },
     modelHealth: {
@@ -2370,18 +2396,43 @@ function modelId(value: unknown): value is string {
   );
 }
 
-const REASONING_EFFORTS = new Set<string>([
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-]);
+const reasoningEffort = isManagedReasoningEffort;
 
-function reasoningEffort(
-  value: unknown,
-): value is 'low' | 'medium' | 'high' | 'xhigh' | 'max' {
-  return typeof value === 'string' && REASONING_EFFORTS.has(value);
+function validModelOptions(models: ManagedModelPreferencesSnapshot['models']) {
+  return (
+    Array.isArray(models) &&
+    models.every(
+      (item) =>
+        modelId(item?.modelId) &&
+        typeof item.label === 'string' &&
+        item.label.trim() &&
+        (item.contextWindowSize === undefined ||
+          (typeof item.contextWindowSize === 'number' &&
+            Number.isSafeInteger(item.contextWindowSize) &&
+            item.contextWindowSize >= 1)) &&
+        (item.reasoningEfforts === undefined ||
+          (Array.isArray(item.reasoningEfforts) &&
+            item.reasoningEfforts.every(reasoningEffort) &&
+            new Set(item.reasoningEfforts).size ===
+              item.reasoningEfforts.length)),
+    ) &&
+    new Set(models.map((item) => item.modelId)).size === models.length
+  );
+}
+
+function validatePreferences(snapshot: ManagedModelPreferencesSnapshot) {
+  if (
+    !validModelOptions(snapshot.models) ||
+    [snapshot.user, snapshot.workspace].some(
+      (selection) =>
+        selection !== undefined &&
+        (!modelId(selection.modelId) ||
+          (selection.reasoningEffort !== undefined &&
+            !reasoningEffort(selection.reasoningEffort))),
+    )
+  )
+    throw new Error('Invalid Managed model preferences');
+  return snapshot;
 }
 
 function modelSelection(value: unknown): ManagedModelSelection | undefined {

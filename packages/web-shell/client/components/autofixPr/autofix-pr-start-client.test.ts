@@ -619,4 +619,24 @@ describe('executeBatchWatchStarts', () => {
       ],
     });
   });
+  it('stops the batch after a cancelled outcome and counts it without failure', async () => {
+    const startOne = vi.fn(async () => ({
+      ok: false,
+      transport: 'legacy_new_session' as const,
+      cancelled: true,
+    }));
+    const summary = await executeBatchWatchStarts({
+      targets: [1, 2].map(makeTarget),
+      startOne,
+    });
+    expect(startOne).toHaveBeenCalledOnce();
+    expect(summary).toEqual({
+      total: 2,
+      started: 0,
+      queued: 0,
+      degradedCount: 0,
+      failed: [],
+      cancelled: 1,
+    });
+  });
 });

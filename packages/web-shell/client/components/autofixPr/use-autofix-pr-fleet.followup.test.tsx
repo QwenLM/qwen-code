@@ -23,6 +23,7 @@ import {
   AUTOFIX_PR_WATCHES_BACKGROUND_RELOAD_MS,
   AUTOFIX_PR_WATCHES_RELOAD_MS,
 } from '../../hooks/useAutofixPrWatches';
+import { createSettingsGuardCancelError } from '../../hooks/use-settings-leave-guard';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -211,6 +212,40 @@ describe('useAutofixPrFleet follow-up review guards', () => {
     expect(outcome).toMatchObject({ ok: false, transport: 'legacy_session' });
   });
 
+  it('treats a settings guard cancel during new-session fallback as silent cancellation', async () => {
+    const fallbackStartInNewSession = vi
+      .fn()
+      .mockRejectedValue(createSettingsGuardCancelError());
+    const startClient: AutofixPrStartClient = {
+      startWatch: vi.fn().mockResolvedValue({ ok: false, unsupported: true }),
+      getFleet: vi.fn().mockResolvedValue({ supported: false, snapshot: null }),
+      pauseFleet: vi.fn(),
+      resumeFleet: vi.fn(),
+    };
+    const hook = mountHook({
+      ...baseOptions(startClient),
+      fallbackStartInNewSession,
+    });
+    await flush();
+    let outcome!: Awaited<
+      ReturnType<AutofixPrFleetContextValue['startWatchNonPreemptive']>
+    >;
+    await act(async () => {
+      outcome = await hook.current.startWatchNonPreemptive({
+        prNumber: 602,
+        prUrl: 'https://github.com/acme/widgets/pull/602',
+        workspaceCwd: '/repo',
+        fallbackPrompt: '/autofix-pr 602',
+      });
+    });
+    expect(fallbackStartInNewSession).toHaveBeenCalledWith(
+      expect.objectContaining({ surfaceFailure: true }),
+    );
+    expect(outcome.ok).toBe(false);
+    expect(outcome.cancelled).toBe(true);
+    expect(outcome.transport).toBe('legacy_new_session');
+    expect(hook.current.lastNotice).toBeNull();
+  });
   it('clears the local queued marker when the refresh turns fleet unsupported', async () => {
     let resolveSecond!: (value: FleetFetchResult) => void;
     const getFleet = vi

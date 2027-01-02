@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanupReact, mountReact } from '../test/reactHarness';
 import {
   DaemonTargetProvider,
@@ -16,13 +16,15 @@ const BOOT_URL =
   '&fanout=http%3A%2F%2F10.0.0.2%3A4170' +
   '&context=standalone';
 
-function mountController(): { current: DaemonTargetController | undefined } {
+function mountController(guardRef?: {
+  current: ((action: () => void) => void) | null;
+}): { current: DaemonTargetController | undefined } {
   const ref: { current: DaemonTargetController | undefined } = {
     current: undefined,
   };
   function Probe() {
     ref.current = useDaemonTarget();
-    useInterceptHostLinks();
+    useInterceptHostLinks(guardRef);
     return null;
   }
   mountReact(
@@ -178,7 +180,8 @@ describe('DaemonTargetProvider (#13727)', () => {
   });
 
   it('turns a covered-host anchor click into an in-app focus of that session', () => {
-    const ref = mountController();
+    const guard = vi.fn((action: () => void) => action());
+    const ref = mountController({ current: guard });
     const anchor = document.createElement('a');
     anchor.href =
       '/session/s-123?daemon=' + encodeURIComponent('https://alpha.example');
@@ -188,6 +191,7 @@ describe('DaemonTargetProvider (#13727)', () => {
       anchor.dispatchEvent(click);
     });
     expect(click.defaultPrevented).toBe(true);
+    expect(guard).toHaveBeenCalledOnce();
     expect(ref.current?.activeOrigin).toBe('https://alpha.example');
     expect(ref.current?.pendingHandoff).toEqual({
       kind: 'open',

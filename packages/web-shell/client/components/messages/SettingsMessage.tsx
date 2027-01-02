@@ -21,6 +21,7 @@ import type {
   DaemonWorkspaceSettingsStatus,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n, type WebShellLanguage } from '../../i18n';
+import type { SettingsLeaveGuard } from '../../hooks/use-settings-leave-guard';
 import { ArrowKeyHistoryContext } from '../../WebShellContexts';
 import { useBrowserNotificationSettings } from '../../browser-turn-notifications';
 import type { UseLiveVoiceSetupResult } from '../../live/useLiveVoiceSetup';
@@ -37,6 +38,12 @@ import {
   type ModelManagementProps,
 } from './ModelManagementSection';
 import { AutofixPrSettingsCard } from './AutofixPrSettingsCard';
+import type { ManagedAgentProvider } from '../managed/managed-agent-provider';
+import {
+  ManagedModelPreferences,
+  matchesManagedDefaults,
+} from '../managed/ManagedModelPreferences';
+import { ManagedSettingsDraftContext } from '../managed/managed-settings-draft';
 import { hasAutofixPrSettingsDescriptors } from './autofix-pr-settings-model';
 import { Alert, AlertAction, AlertDescription } from '../ui/alert';
 import { Button } from '../ui/button';
@@ -102,6 +109,7 @@ const MODEL_FIELDS =
   'gap-0 **:data-[slot=field]:min-h-0 **:data-[slot=field]:gap-3 **:data-[slot=field]:px-4 **:data-[slot=field]:py-3';
 
 interface SettingsMessageProps {
+  managedProvider?: ManagedAgentProvider;
   settingsState: SettingsMessageSettingsState;
   presentation?: WebShellSettingsOptions;
   onLanguageChange: (language: WebShellLanguage, scope: Scope) => void;
@@ -160,6 +168,16 @@ interface SettingsMessageProps {
   focusRequest?: { targetId: string; nonce: number };
   /** Invoked when the user switches category or scope so URL state can sync. */
   onNavigationChange?: (next: { category?: string; scope?: Scope }) => void;
+  /** Registers the panel-close guard so App navigation can honor unsaved drafts. */
+  registerCloseGuard?: (
+    guard:
+      | ((
+          action: () => void,
+          onCancel?: () => void,
+          onDispose?: () => void,
+        ) => void)
+      | null,
+  ) => void;
   /** Opens the Daemon Status panel from the Settings -> Daemon view. */
   onOpenDaemonStatus?: () => void;
   /**
@@ -191,6 +209,7 @@ export interface SettingsMessageSettingsState {
 }
 
 export function SettingsMessage({
+  managedProvider,
   settingsState,
   presentation,
   onLanguageChange,
@@ -215,6 +234,7 @@ export function SettingsMessage({
   initialScope,
   focusRequest,
   onNavigationChange,
+  registerCloseGuard,
   onOpenDaemonStatus,
   workspaceSettingsWritable = true,
 }: SettingsMessageProps) {
@@ -256,19 +276,9 @@ export function SettingsMessage({
   );
   const [scope, setScope] = useState<Scope>(() => resolveScope(initialScope));
   const appliedInitialScopeRef = useRef<Scope | undefined>(undefined);
-  useEffect(() => {
-    if (initialScope === appliedInitialScopeRef.current) return;
-    appliedInitialScopeRef.current = initialScope;
-    if (initialScope) {
-      const resolved = resolveScope(initialScope);
-      setScope(resolved);
-      // Repair the URL when the clamp overrides the requested scope so a
-      // reload or shared link does not keep claiming the unhonored tab.
-      if (resolved !== initialScope) {
-        onNavigationChange?.({ scope: resolved });
-      }
-    }
-  }, [initialScope, resolveScope, onNavigationChange]);
+  const scopeRef = useRef<Scope>(scope);
+  scopeRef.current = scope;
+  const scopeBeforeNavigationRef = useRef<Scope | undefined>(undefined);
   const [activeCategory, setActiveCategory] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [modifiedOnly, setModifiedOnly] = useState(false);
@@ -278,6 +288,14 @@ export function SettingsMessage({
   );
   const inFlightKeysRef = useRef<Set<string>>(new Set());
   const appliedInitialCategoryRef = useRef<string | undefined>(undefined);
+  const promptedInitialCategoryRef = useRef<string | undefined>(undefined);
+  const initialCategoryRef = useRef(initialCategory);
+  initialCategoryRef.current = initialCategory;
+  const pendingCategoryGuardRef = useRef<{
+    action: () => void;
+    target: string;
+    scopeToRestore?: Scope;
+  } | null>(null);
   const categoryButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const [fieldErrors, setFieldErrors] = useState<SettingsFieldErrors>({});
   const [dismissedAlertKey, setDismissedAlertKey] = useState<string | null>(
@@ -298,7 +316,9 @@ export function SettingsMessage({
   // category shape must depend on their presence only. Depending on the nodes
   // themselves would rebuild the groups on every live-state poll tick while
   // Settings is open, re-running the selection and URL-repair effects below.
-  const hasModelManagement = Boolean(modelManagementSectionProps);
+  const hasModelManagement = Boolean(
+    modelManagementSectionProps || managedProvider?.modelPreferences,
+  );
   const hasConnections = Boolean(connections);
   const hasArchivedSessions = Boolean(archivedSessions);
   const hasWorkspaceDirectories = Boolean(workspaceDirectoriesSection);
@@ -343,6 +363,22 @@ export function SettingsMessage({
     () => buildCategories(scope),
     [buildCategories, scope],
   );
+  const [managedDraftDirty, setManagedDraftDirty] = useState(false);
+  const [managedDraftSaving, setManagedDraftSaving] = useState(false);
+  const [managedDraftReset, setManagedDraftReset] = useState(0);
+  const [managedCardMounted, setManagedCardMounted] = useState(false);
+  const discardManagedDraft = useCallback(() => {
+    setManagedDraftDirty(false);
+    setManagedDraftReset((value) => value + 1);
+  }, []);
+  const managedExtraDraft = useMemo(
+    () => ({
+      dirty: managedDraftDirty,
+      saving: managedDraftSaving,
+      discard: discardManagedDraft,
+    }),
+    [discardManagedDraft, managedDraftDirty, managedDraftSaving],
+  );
   const modelDefaults = useSettingsModelDefaults({
     enabled:
       Boolean(modelManagementSectionProps) &&
@@ -356,7 +392,27 @@ export function SettingsMessage({
     isFiltering,
     normalizedQuery,
     modifiedOnly,
+    extraDraft: managedExtraDraft,
   });
+  const managedDraftContext = useMemo(
+    () => ({
+      dirty: managedDraftDirty,
+      setDirty: setManagedDraftDirty,
+      setSaving: setManagedDraftSaving,
+      resetToken: managedDraftReset,
+      locked:
+        modelDefaults.controller.saving ||
+        modelDefaults.leaveGuard.discardDeferred,
+      guardNavigation: modelDefaults.leaveGuard.guardNavigation,
+    }),
+    [
+      managedDraftDirty,
+      managedDraftReset,
+      modelDefaults.controller.saving,
+      modelDefaults.leaveGuard.discardDeferred,
+      modelDefaults.leaveGuard.guardNavigation,
+    ],
+  );
 
   const hasConnectionsCategory = categories.some(
     (category) => category.id === 'Connections',
@@ -367,6 +423,7 @@ export function SettingsMessage({
       // A manual click consumes any pending initialCategory so async loads
       // cannot snap the selection back to the initial deep link.
       appliedInitialCategoryRef.current = initialCategory;
+      scopeBeforeNavigationRef.current = undefined;
       // A manually chosen category survives a scope switch that still offers
       // it, instead of being re-derived and re-emitted to the host.
       hasManualCategorySelectionRef.current = true;
@@ -380,7 +437,21 @@ export function SettingsMessage({
     [initialCategory, onNavigationChange],
   );
 
-  const { guardNavigation } = modelDefaults.leaveGuard;
+  const { guardNavigation, withdrawNavigation } = modelDefaults.leaveGuard;
+  const closeGuard = useMemo(() => {
+    const guard: SettingsLeaveGuard = (action, onCancel, onDispose) =>
+      guardNavigation(action, onCancel, onDispose);
+    guard.withdraw = (action) => withdrawNavigation(action);
+    return guard;
+  }, [guardNavigation, withdrawNavigation]);
+  useEffect(() => {
+    if (!registerCloseGuard) return;
+    registerCloseGuard(closeGuard);
+    return () => registerCloseGuard(null);
+  }, [closeGuard, registerCloseGuard]);
+  const modelDirtyRef = useRef(false);
+  modelDirtyRef.current =
+    modelDefaults.controller.totalDirty > 0 || managedDraftDirty;
   const selectCategory = useCallback(
     (categoryId: string) =>
       categoryId === 'Model'
@@ -390,8 +461,49 @@ export function SettingsMessage({
   );
 
   useEffect(() => {
+    if (initialScope === appliedInitialScopeRef.current) return;
+    const nextInitialScope = initialScope;
+    appliedInitialScopeRef.current = nextInitialScope;
+    if (!nextInitialScope) {
+      scopeBeforeNavigationRef.current = undefined;
+      return;
+    }
+    const resolved = resolveScope(nextInitialScope);
+    if (resolved !== scopeRef.current) {
+      if (!pendingCategoryGuardRef.current) {
+        scopeBeforeNavigationRef.current =
+          initialCategory &&
+          initialCategory !== appliedInitialCategoryRef.current
+            ? scopeRef.current
+            : undefined;
+      }
+      setScope(resolved);
+    }
+    // Repair the URL when the clamp overrides the requested scope so a
+    // reload or shared link does not keep claiming the unhonored tab.
+    if (resolved !== nextInitialScope) {
+      onNavigationChange?.({ scope: resolved });
+    }
+  }, [initialCategory, initialScope, onNavigationChange, resolveScope]);
+
+  useEffect(() => {
+    let carriedScope: Scope | undefined;
+    const pendingCategoryGuard = pendingCategoryGuardRef.current;
+    if (
+      pendingCategoryGuard &&
+      pendingCategoryGuard.target !== initialCategory
+    ) {
+      pendingCategoryGuardRef.current = null;
+      withdrawNavigation(pendingCategoryGuard.action);
+      if (promptedInitialCategoryRef.current === pendingCategoryGuard.target) {
+        promptedInitialCategoryRef.current = undefined;
+      }
+      carriedScope = pendingCategoryGuard.scopeToRestore;
+    }
     if (!initialCategory) {
       appliedInitialCategoryRef.current = undefined;
+      promptedInitialCategoryRef.current = undefined;
+      scopeBeforeNavigationRef.current = undefined;
     }
     if (categories.length === 0) return;
     if (showInitialLoading && activeCategory) return;
@@ -400,11 +512,69 @@ export function SettingsMessage({
       initialCategory !== appliedInitialCategoryRef.current &&
       categories.some((category) => category.id === initialCategory)
     ) {
-      appliedInitialCategoryRef.current = initialCategory;
-      setActiveCategory(initialCategory);
+      if (initialCategory === activeCategory) {
+        // Echo of a manual category click (already applied locally) or a deep
+        // link to the current category: there is nothing to switch or discard.
+        appliedInitialCategoryRef.current = initialCategory;
+        promptedInitialCategoryRef.current = undefined;
+        scopeBeforeNavigationRef.current = undefined;
+        return;
+      }
+      if (promptedInitialCategoryRef.current === initialCategory) return;
+      const apply = () => {
+        if (pendingCategoryGuardRef.current?.action === apply) {
+          pendingCategoryGuardRef.current = null;
+        }
+        if (initialCategoryRef.current !== initialCategory) return;
+        promptedInitialCategoryRef.current = undefined;
+        scopeBeforeNavigationRef.current = undefined;
+        appliedInitialCategoryRef.current = initialCategory;
+        setActiveCategory(initialCategory);
+      };
+      const cancelPrompt = () => {
+        const guard = pendingCategoryGuardRef.current;
+        const previousScope =
+          guard?.action === apply ? guard.scopeToRestore : undefined;
+        if (guard?.action === apply) {
+          pendingCategoryGuardRef.current = null;
+        }
+        if (initialCategoryRef.current !== initialCategory) return;
+        promptedInitialCategoryRef.current = undefined;
+        scopeBeforeNavigationRef.current = undefined;
+        onNavigationChange?.({
+          category: activeCategory,
+          ...(previousScope ? { scope: previousScope } : {}),
+        });
+      };
+      const changesScope =
+        Boolean(initialScope) && resolveScope(initialScope) !== scope;
+      if (
+        modelDirtyRef.current &&
+        !(initialCategory === 'Model' && !changesScope)
+      ) {
+        promptedInitialCategoryRef.current = initialCategory;
+        pendingCategoryGuardRef.current = {
+          action: apply,
+          target: initialCategory,
+          scopeToRestore: carriedScope ?? scopeBeforeNavigationRef.current,
+        };
+        scopeBeforeNavigationRef.current = undefined;
+        guardNavigation(apply, cancelPrompt);
+      } else {
+        apply();
+      }
       return;
     }
     if (!categories.some((category) => category.id === activeCategory)) {
+      if (
+        initialScope &&
+        initialScope !== scope &&
+        buildCategories(resolveScope(initialScope)).some(
+          (category) => category.id === activeCategory,
+        )
+      ) {
+        return;
+      }
       const preferred =
         initialCategory &&
         categories.some((category) => category.id === initialCategory)
@@ -413,9 +583,22 @@ export function SettingsMessage({
       if (preferred === initialCategory) {
         appliedInitialCategoryRef.current = initialCategory;
       }
+      scopeBeforeNavigationRef.current = undefined;
       setActiveCategory(preferred);
     }
-  }, [activeCategory, categories, initialCategory, showInitialLoading]);
+  }, [
+    activeCategory,
+    buildCategories,
+    categories,
+    guardNavigation,
+    initialCategory,
+    initialScope,
+    onNavigationChange,
+    resolveScope,
+    scope,
+    showInitialLoading,
+    withdrawNavigation,
+  ]);
 
   // A deep link this panel cannot show must not linger in the URL. This lives
   // outside the selection fallback above because the real app hydrates
@@ -426,17 +609,32 @@ export function SettingsMessage({
     if (!initialCategory || showInitialLoading) return;
     if (categories.length === 0) {
       // Nothing can be shown at all (the host excluded every item).
+      scopeBeforeNavigationRef.current = undefined;
       onNavigationChange?.({ category: undefined });
       return;
     }
     if (!activeCategory) return;
     if (categories.some((category) => category.id === initialCategory)) return;
+    if (
+      initialScope &&
+      initialScope !== scope &&
+      buildCategories(resolveScope(initialScope)).some(
+        (category) => category.id === initialCategory,
+      )
+    ) {
+      return;
+    }
+    scopeBeforeNavigationRef.current = undefined;
     onNavigationChange?.({ category: activeCategory });
   }, [
     activeCategory,
+    buildCategories,
     categories,
     initialCategory,
+    initialScope,
     onNavigationChange,
+    resolveScope,
+    scope,
     showInitialLoading,
   ]);
 
@@ -646,9 +844,11 @@ export function SettingsMessage({
   const modifiedCount = useMemo(
     () =>
       countModifiedSettings(categories, scope, workspaceSettingsWritable) +
-      modelDefaults.controller.modifiedKeys.size,
+      modelDefaults.controller.modifiedKeys.size +
+      Number(managedDraftDirty),
     [
       categories,
+      managedDraftDirty,
       modelDefaults.controller.modifiedKeys.size,
       scope,
       workspaceSettingsWritable,
@@ -737,6 +937,19 @@ export function SettingsMessage({
     activeGroup && isFiltering && showFilterToolbar,
   );
 
+  const changeSearchQuery = useCallback(
+    (next: string) => setSearchQuery(next),
+    [],
+  );
+  const changeModifiedOnly = useCallback(
+    (next: boolean) => setModifiedOnly(next),
+    [],
+  );
+  const clearFilters = useCallback(() => {
+    setSearchQuery('');
+    setModifiedOnly(false);
+  }, []);
+
   const handleScopeChange = useCallback(
     (nextScope: Scope) => {
       // Mark the user-chosen scope as applied so echoing it back through
@@ -772,6 +985,26 @@ export function SettingsMessage({
   );
 
   const handledFocusNonceRef = useRef<number | undefined>(undefined);
+  const promptedFocusNonceRef = useRef<number | undefined>(undefined);
+  const pendingFocusNonceRef = useRef<number | undefined>(undefined);
+  const pendingFocusActionRef = useRef<(() => void) | null>(null);
+  // A palette jump queues a focus action in addition to the category change.
+  // The host can replace the route while keeping the same focus nonce.
+  useEffect(() => {
+    const pending = pendingFocusActionRef.current;
+    if (pending) {
+      withdrawNavigation(pending);
+      pendingFocusActionRef.current = null;
+      if (pendingFocusNonceRef.current !== undefined) {
+        handledFocusNonceRef.current = pendingFocusNonceRef.current;
+      }
+      if (promptedFocusNonceRef.current === pendingFocusNonceRef.current) {
+        promptedFocusNonceRef.current = undefined;
+      }
+      pendingFocusNonceRef.current = undefined;
+    }
+  }, [focusRequest?.nonce, initialCategory, initialScope, withdrawNavigation]);
+  const [focusApplyToken, setFocusApplyToken] = useState(0);
   const highlightTimerRef = useRef<number | undefined>(undefined);
   const highlightedNodeRef = useRef<HTMLElement | null>(null);
   useEffect(
@@ -784,23 +1017,82 @@ export function SettingsMessage({
     [],
   );
   useEffect(() => {
-    if (!focusRequest || focusRequest.nonce === handledFocusNonceRef.current) {
+    if (
+      !focusRequest ||
+      focusRequest.nonce === handledFocusNonceRef.current ||
+      focusRequest.nonce === promptedFocusNonceRef.current
+    ) {
       return;
     }
-    setSearchQuery('');
-    setModifiedOnly(false);
-    appliedInitialCategoryRef.current = undefined;
-    appliedInitialScopeRef.current = undefined;
-    if (initialScope) {
-      setScope(resolveScope(initialScope));
+    const apply = () => {
+      promptedFocusNonceRef.current = undefined;
+      pendingFocusActionRef.current = null;
+      pendingFocusNonceRef.current = undefined;
+      scopeBeforeNavigationRef.current = undefined;
+      setSearchQuery('');
+      setModifiedOnly(false);
+      appliedInitialCategoryRef.current = undefined;
+      appliedInitialScopeRef.current = undefined;
+      if (initialScope) {
+        setScope(resolveScope(initialScope));
+      }
+      if (
+        initialCategory &&
+        categories.some((category) => category.id === initialCategory)
+      ) {
+        appliedInitialCategoryRef.current = initialCategory;
+        promptedInitialCategoryRef.current = undefined;
+        setActiveCategory(initialCategory);
+      }
+      setFocusApplyToken((value) => value + 1);
+    };
+    const changesScope =
+      Boolean(initialScope) && resolveScope(initialScope) !== scope;
+    const changesCategory =
+      Boolean(initialCategory) &&
+      initialCategory !== activeCategory &&
+      initialCategory !== 'Model' &&
+      categories.some((category) => category.id === initialCategory);
+    if (modelDirtyRef.current && (changesCategory || changesScope)) {
+      promptedFocusNonceRef.current = focusRequest.nonce;
+      const previousScope =
+        scopeBeforeNavigationRef.current ??
+        (initialScope && resolveScope(initialScope) !== scope
+          ? scope
+          : undefined);
+      const categoryGuardPending =
+        Boolean(initialCategory) &&
+        initialCategory !== appliedInitialCategoryRef.current;
+      const cancelFocus =
+        !categoryGuardPending && previousScope
+          ? () => {
+              pendingFocusActionRef.current = null;
+              pendingFocusNonceRef.current = undefined;
+              scopeBeforeNavigationRef.current = undefined;
+              setScope(previousScope);
+              onNavigationChange?.({
+                ...(initialCategory ? { category: initialCategory } : {}),
+                scope: previousScope,
+              });
+            }
+          : undefined;
+      pendingFocusActionRef.current = apply;
+      pendingFocusNonceRef.current = focusRequest.nonce;
+      guardNavigation(apply, cancelFocus);
+      return;
     }
-    if (
-      initialCategory &&
-      categories.some((category) => category.id === initialCategory)
-    ) {
-      setActiveCategory(initialCategory);
-    }
-  }, [categories, focusRequest, initialCategory, initialScope, resolveScope]);
+    apply();
+  }, [
+    activeCategory,
+    categories,
+    focusRequest,
+    guardNavigation,
+    initialCategory,
+    initialScope,
+    onNavigationChange,
+    resolveScope,
+    scope,
+  ]);
 
   const showAutofixPrCard =
     activeGroup?.id === 'Daemon' &&
@@ -817,7 +1109,11 @@ export function SettingsMessage({
   );
 
   useEffect(() => {
-    if (!focusRequest || focusRequest.nonce === handledFocusNonceRef.current) {
+    if (
+      !focusRequest ||
+      focusRequest.nonce === handledFocusNonceRef.current ||
+      focusRequest.nonce === promptedFocusNonceRef.current
+    ) {
       return;
     }
     if (showInitialLoading) return;
@@ -896,12 +1192,15 @@ export function SettingsMessage({
     activeCategory,
     advancedOpen,
     categories,
+    focusApplyToken,
     focusRequest,
     focusTargetInAdvanced,
     initialCategory,
     initialScope,
+    modifiedOnly,
     resolveScope,
     scope,
+    searchQuery,
     showAutofixPrCard,
     showInitialLoading,
   ]);
@@ -916,7 +1215,32 @@ export function SettingsMessage({
     !modifiedOnly &&
     normalizedQuery.length > 0 &&
     matchesCodexDiagnosticsQuery(normalizedQuery, t);
-  const searchResultCount = filteredTotalCount + (codexSearchMatch ? 1 : 0);
+  const managedDefaultsAvailable = Boolean(
+    managedProvider?.modelPreferences &&
+      categories.some((group) =>
+        group.items.some((item) => item.type === 'model-management'),
+      ),
+  );
+  const managedModifiedMatch =
+    managedDefaultsAvailable &&
+    modifiedOnly &&
+    managedDraftDirty &&
+    (!normalizedQuery || matchesManagedDefaults(normalizedQuery, t));
+  const managedSearchMatch =
+    managedDefaultsAvailable &&
+    !modifiedOnly &&
+    !!normalizedQuery &&
+    matchesManagedDefaults(normalizedQuery, t);
+  const managedFilterMatch = managedModifiedMatch || managedSearchMatch;
+  const searchResultCount =
+    filteredTotalCount + Number(codexSearchMatch) + Number(managedFilterMatch);
+  const managedCardVisible = Boolean(
+    managedProvider?.modelPreferences &&
+      (showFilteredResults ? managedFilterMatch : showModelManagement),
+  );
+  useEffect(() => {
+    if (managedCardVisible) setManagedCardMounted(true);
+  }, [managedCardVisible]);
   const showCodexCard =
     Boolean(codexDiagnostics) &&
     (showFilteredResults ? codexSearchMatch : showCodex);
@@ -924,7 +1248,7 @@ export function SettingsMessage({
     activeRows.length > 0 ||
     showCodex ||
     showAutofixPrCard ||
-    Boolean(showModelManagement && modelManagementSectionProps) ||
+    Boolean(showModelManagement && hasModelManagement) ||
     Boolean(showConnections && connections) ||
     Boolean(showArchivedSessions) ||
     Boolean(showWorkspaceDirectories && workspaceDirectoriesSection) ||
@@ -1033,9 +1357,9 @@ export function SettingsMessage({
           selectedLanguage={selectedLanguage}
           showFilterToolbar={showFilterToolbar}
           searchQuery={searchQuery}
-          onSearchQueryChange={setSearchQuery}
+          onSearchQueryChange={changeSearchQuery}
           modifiedOnly={modifiedOnly}
-          onToggleModifiedOnly={() => setModifiedOnly((current) => !current)}
+          onToggleModifiedOnly={() => changeModifiedOnly(!modifiedOnly)}
           modifiedCount={modifiedCount}
           presentation={presentation}
         />
@@ -1051,7 +1375,9 @@ export function SettingsMessage({
             isFiltering={isFiltering}
             scope={scope}
             workspaceSettingsWritable={workspaceSettingsWritable}
-            hasDirtyModelDefaults={modelDefaults.controller.totalDirty > 0}
+            hasDirtyModelDefaults={
+              modelDefaults.controller.totalDirty > 0 || managedDraftDirty
+            }
             onSelectCategory={selectCategory}
             categoryButtonRefs={categoryButtonRefs}
           />
@@ -1080,10 +1406,7 @@ export function SettingsMessage({
                     variant="ghost"
                     size="sm"
                     className="h-7 px-2 text-xs"
-                    onClick={() => {
-                      setSearchQuery('');
-                      setModifiedOnly(false);
-                    }}
+                    onClick={clearFilters}
                   >
                     {t('settings.search.clearFilters')}
                   </Button>
@@ -1102,9 +1425,28 @@ export function SettingsMessage({
                 </Card>
               </div>
             )}
+            {managedProvider && (managedCardVisible || managedCardMounted) && (
+              <div
+                className={
+                  managedCardVisible
+                    ? 'mx-auto w-full max-w-5xl not-empty:mb-4'
+                    : 'hidden'
+                }
+              >
+                <ManagedSettingsDraftContext.Provider
+                  value={managedDraftContext}
+                >
+                  <ManagedModelPreferences
+                    provider={managedProvider}
+                    query={normalizedQuery}
+                    hidden={!managedCardVisible}
+                  />
+                </ManagedSettingsDraftContext.Provider>
+              </div>
+            )}
             {showFilteredResults && (
               <div className="mx-auto w-full max-w-5xl space-y-4">
-                {filteredCategories.length === 0 && !codexSearchMatch ? (
+                {searchResultCount === 0 ? (
                   <Empty className="min-h-60">
                     <EmptyHeader>
                       <EmptyMedia variant="icon">
@@ -1127,10 +1469,7 @@ export function SettingsMessage({
                         type="button"
                         variant="outline"
                         size="sm"
-                        onClick={() => {
-                          setSearchQuery('');
-                          setModifiedOnly(false);
-                        }}
+                        onClick={clearFilters}
                       >
                         {t('settings.search.clearFilters')}
                       </Button>

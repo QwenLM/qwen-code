@@ -316,6 +316,14 @@ async function installFusionFleetScenario(page: Page, testInfo: TestInfo) {
         managedSessions[0];
       return respond(found);
     }
+    if (path === '/session-options/query') {
+      return respond({
+        approvalMode: 'default',
+        availableApprovalModes: ['default'],
+        modelSelectionSupported: false,
+        reasoningEffortSupported: false,
+      });
+    }
     if (path === '/workspaces/query') {
       return respond({
         data: [

@@ -6653,7 +6653,9 @@ describe('ManagedSessionsPage', () => {
     );
     expect(renderWelcomeHeader).toHaveBeenCalled();
     expect(renderWelcomeFooter).toHaveBeenCalledWith(
-      expect.objectContaining({ currentModel: 'agent-a' }),
+      expect.objectContaining({
+        currentModel: 'agent-a',
+      }),
     );
     expect(container.textContent).toContain('HOST-CREATION-WELCOME');
     expect(container.textContent).toContain('HOST-CREATION-WELCOME-FOOTER');

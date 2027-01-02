@@ -32,7 +32,12 @@ function Picker({
   routes,
 }: {
   scope?: string;
-  available?: Array<{ id: string; label: string; channelKey?: string }>;
+  available?: Array<{
+    id: string;
+    label: string;
+    channelKey?: string;
+    hostModelId?: string;
+  }>;
   routes?: ReadonlyMap<string, string>;
 }) {
   const items = useModelShortcuts(
@@ -69,6 +74,7 @@ function render(
     id: string;
     label: string;
     channelKey?: string;
+    hostModelId?: string;
   }> = models,
   routes?: ReadonlyMap<string, string>,
   language: 'zh-CN' | 'ar' = 'zh-CN',
@@ -409,6 +415,17 @@ describe('model shortcuts', () => {
       { id: 'duplicate', baseUrl: 'https://first.example/v1' },
     ]);
     expect(first.get('duplicate')).toBe(single.get('duplicate'));
+  });
+  it('labels a model without a label by its hostModelId instead of the internal key', () => {
+    render(key, [
+      {
+        id: 'model:qwen-code:secret',
+        label: '',
+        hostModelId: 'qwen-code',
+      },
+    ]);
+    expect(buttons('[data-id]')[0]?.textContent).toContain('qwen-code');
+    expect(buttons('[data-id]')[0]?.textContent).not.toContain('model:');
   });
   it('names a favorite action by the channel alias and short key', () => {
     const channelKey = 'a'.repeat(64);

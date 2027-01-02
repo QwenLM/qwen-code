@@ -1400,7 +1400,12 @@ export function AutofixPrWatchesDialog({
         }
         return;
       }
-      if (summary.total <= 0 || summary.total !== targets.length) return;
+      if (
+        summary.total <= 0 ||
+        summary.total !== targets.length ||
+        (summary.cancelled ?? 0) > 0
+      )
+        return;
       const keyFor = (value?: string) => {
         if (!value) return null;
         const normalized = normalizePrUrlKey(value);

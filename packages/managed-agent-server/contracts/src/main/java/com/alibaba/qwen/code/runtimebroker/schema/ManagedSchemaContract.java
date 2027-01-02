@@ -82,6 +82,7 @@ public final class ManagedSchemaContract {
                             Stream.of(
                                     "ma_session_deliverable",
                                     "ma_session_deliverable_turn",
+                                    "ma_model_preference",
                                     "ma_tenant_quota",
                                     "ma_usage_rollup_hourly",
                                     "ma_ops_audit_log",

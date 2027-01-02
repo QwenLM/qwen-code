@@ -253,7 +253,9 @@ export function useDaemonTargetOptional(): DaemonTargetController | undefined {
  * switch (open that session there); anything uncovered keeps the default
  * navigation, which still re-serves the shell widened for the host.
  */
-export function useInterceptHostLinks(): void {
+export function useInterceptHostLinks(guardRef?: {
+  current: ((action: () => void) => void) | null;
+}): void {
   const controller = useDaemonTargetOptional();
   useEffect(() => {
     if (!controller) return undefined;
@@ -287,16 +289,20 @@ export function useInterceptHostLinks(): void {
       const sessionId = sessionMatch?.[1]
         ? decodeURIComponent(sessionMatch[1])
         : undefined;
-      controller.focusHostWithHandoff(
-        { origin: daemon },
-        sessionId
-          ? { kind: 'open', origin: daemon, sessionId }
-          : { kind: 'create', origin: daemon },
-      );
+      const switchHost = () =>
+        controller.focusHostWithHandoff(
+          { origin: daemon },
+          sessionId
+            ? { kind: 'open', origin: daemon, sessionId }
+            : { kind: 'create', origin: daemon },
+        );
+      const guard = guardRef?.current;
+      if (guard) guard(switchHost);
+      else switchHost();
     };
     document.addEventListener('click', handler, true);
     return () => document.removeEventListener('click', handler, true);
-  }, [controller]);
+  }, [controller, guardRef]);
 }
 
 /**

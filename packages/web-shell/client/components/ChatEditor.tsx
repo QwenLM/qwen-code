@@ -346,6 +346,7 @@ interface ChatEditorProps {
   onTogglePlan?: () => void;
   sessionWorkflowEnabled?: boolean;
   currentModel?: string;
+  modelPlaceholder?: string;
   modelControlsDisabled?: boolean;
   gitBranch?: string;
   /** Service-owned Git control in the workspace row below the composer. */
@@ -1423,6 +1424,7 @@ export const ChatEditor = memo(
       planControlsDisabled = modeControlsDisabled,
       onTogglePlan,
       currentModel = '',
+      modelPlaceholder = '',
       modelControlsDisabled = false,
       gitBranch,
       gitContextControl,
@@ -1810,6 +1812,10 @@ export const ChatEditor = memo(
     const { t, language } = useI18n();
     const theme = useTheme();
     const composerId = useId();
+    const hostCurrentModel = currentModel
+      ? (availableModels.find((model) => model.id === currentModel)
+          ?.hostModelId ?? currentModel)
+      : '';
     const pickerContext = useMemo<ModelPickerContext>(
       () => ({
         composerId,
@@ -1817,7 +1823,7 @@ export const ChatEditor = memo(
         workspaceId: modelPickerScope?.workspaceId,
         workspaceCwd: modelPickerScope?.workspaceCwd,
         daemonBaseUrl: modelPickerScope?.daemonBaseUrl,
-        currentModelId: currentModel || undefined,
+        currentModelId: hostCurrentModel || undefined,
         language,
         theme,
       }),
@@ -1827,7 +1833,7 @@ export const ChatEditor = memo(
         modelPickerScope?.workspaceId,
         modelPickerScope?.workspaceCwd,
         modelPickerScope?.daemonBaseUrl,
-        currentModel,
+        hostCurrentModel,
         language,
         theme,
       ],
@@ -2882,12 +2888,16 @@ export const ChatEditor = memo(
       ? t('plan.toggle.off', { mode: modeLabel })
       : t('plan.toggle.on');
 
+    const selectedModel = currentModel
+      ? availableModels.find((model) => model.id === currentModel)
+      : undefined;
     const currentModelLabel = currentModel
-      ? (availableModels.find((model) => model.id === currentModel)?.label ??
+      ? selectedModel?.label ||
+        selectedModel?.hostModelId ||
         (currentModel.startsWith('qwen-route:')
           ? ''
-          : getModelDisplayName(currentModel)))
-      : '';
+          : getModelDisplayName(currentModel))
+      : modelPlaceholder;
     const { modelLabel, modelLabelReady } = resolveToolbarModelLabel({
       currentModelLabel: onConnectModel
         ? t('auth.connectModel')
@@ -3989,7 +3999,7 @@ export const ChatEditor = memo(
               disabled={disabled}
               isRunning={isRunning}
               currentMode={currentMode}
-              currentModel={currentModel}
+              currentModel={hostCurrentModel}
               sessionName={sessionName}
             />
           </div>
@@ -4005,7 +4015,7 @@ export const ChatEditor = memo(
                 disabled={disabled}
                 isRunning={isRunning}
                 currentMode={currentMode}
-                currentModel={currentModel}
+                currentModel={hostCurrentModel}
                 sessionName={sessionName}
               />
             </div>
@@ -4059,7 +4069,7 @@ export const ChatEditor = memo(
               disabled={disabled}
               isRunning={isRunning}
               currentMode={currentMode}
-              currentModel={currentModel}
+              currentModel={hostCurrentModel}
               sessionName={sessionName}
             />
           </div>

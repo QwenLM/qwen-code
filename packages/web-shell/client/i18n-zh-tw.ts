@@ -273,6 +273,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.conversation': '託管會話內容',
   'managed.new': '新建託管任務',
   'managed.refresh': '重新整理',
+  'managed.settingsLoadFailed': '無法載入設定。請重新整理頁面後再試。',
+  'managed.settingsLoadFailedRetry': '無法載入設定。請重試。',
+  'managed.pendingEffortUnavailable':
+    '已儲存的推理強度無法使用，已將其移除；請重試繼續。',
   'managed.empty': '暫無託管任務。',
   'managed.loading': '載入中…',
   'managed.toolDetails.inputTooLarge': '參數過大，無法顯示。',
@@ -1268,6 +1272,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'approval.goal.hint':
     '設定後將繼續執行，並在每輪結束時檢查目標進展；遇到阻塞會說明原因。',
   'approval.goal.pending': '正在提交…',
+  'approval.closeSettingsToRespond': '有審批正在等待，請關閉設定以處理。',
   'approval.goal.failed': '提交失敗，請重試。',
   'approval.execQuestion': (v) => `允許執行：'${v?.tool ?? ''}'？`,
   'approval.changeQuestion': '是否繼續？',

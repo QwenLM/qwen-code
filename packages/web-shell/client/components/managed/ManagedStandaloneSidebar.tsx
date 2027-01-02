@@ -15,12 +15,15 @@ import {
   MenuIcon,
   RefreshCwIcon,
   SearchIcon,
+  SettingsIcon,
   SquarePenIcon,
 } from 'lucide-react';
 import shellStyles from '../../App.module.css';
 import { useI18n } from '../../i18n';
 import { useTheme } from '../../themeContext';
 import { useListboxKeyboard } from '../../hooks/useListboxKeyboard';
+import { usePreserveImeEscape } from '../../hooks/usePreserveImeEscape';
+import { isImeComposingEscape } from '../overlays/overlay-stack';
 import { SidebarShell } from '../../sidebar-core/SidebarShell';
 import { SidebarHeader } from '../../sidebar-core/SidebarHeader';
 import { SidebarCollapseButton } from '../../sidebar-core/SidebarCollapseButton';
@@ -42,6 +45,14 @@ import {
   DialogTitle,
 } from '../ui/dialog';
 import { FontSizeQuickSwitcher } from '../../typography/FontSizeQuickSwitcher';
+import {
+  ModelDefaultsDiscardDialog,
+  useModelDraftLeaveGuard,
+} from '../messages/settings/ModelDraftGuard';
+import {
+  ManagedSettingsDraftContext,
+  type ManagedSettingsDraft,
+} from './managed-settings-draft';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -57,6 +68,7 @@ import {
 } from './ManagedStandaloneSearchResults';
 
 export const ManagedGatewayContext = createContext(false);
+export const ManagedSettingsContext = createContext<ReactNode>(null);
 export const ManagedGatewayDraftContext = createContext<{
   workspaceId?: string;
   guardedWorkspaceRef: RefObject<string | null>;
@@ -156,6 +168,49 @@ export function ManagedStandaloneSidebar({
   const [width, setWidth] = useState(window.innerWidth);
   const [collapsed, setCollapsed] = useState(false);
   const [localOpsOpen, setLocalOpsOpen] = useState(false);
+  const settings = useContext(ManagedSettingsContext);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  usePreserveImeEscape(settingsOpen);
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const [settingsSaving, setSettingsSaving] = useState(false);
+  const [settingsReset, setSettingsReset] = useState(0);
+  const setSettingsDraftDirty = useCallback((dirty: boolean) => {
+    setSettingsDirty(dirty);
+  }, []);
+  const setSettingsDraftSaving = useCallback((saving: boolean) => {
+    setSettingsSaving(saving);
+  }, []);
+  const discardSettingsDraft = useCallback(() => {
+    setSettingsDirty(false);
+    setSettingsReset((value) => value + 1);
+  }, []);
+  const {
+    dialogOpen: settingsDiscardOpen,
+    guardNavigation: guardSettingsNavigation,
+    cancelDiscard: cancelSettingsDiscard,
+    confirmDiscard: confirmSettingsDiscard,
+  } = useModelDraftLeaveGuard(
+    settingsDirty,
+    discardSettingsDraft,
+    settingsSaving,
+  );
+  const settingsDraft = useMemo<ManagedSettingsDraft>(
+    () => ({
+      dirty: settingsDirty,
+      setDirty: setSettingsDraftDirty,
+      setSaving: setSettingsDraftSaving,
+      resetToken: settingsReset,
+      guardNavigation: guardSettingsNavigation,
+    }),
+    [
+      guardSettingsNavigation,
+      setSettingsDraftDirty,
+      setSettingsDraftSaving,
+      settingsDirty,
+      settingsReset,
+    ],
+  );
+  const settingsButton = useRef<HTMLButtonElement>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const compact = width <= 760;
   const mobileOpen = compact && open;
@@ -456,9 +511,76 @@ export function ManagedStandaloneSidebar({
                 />
               </div>
             )}
+            {settings && (
+              <Button
+                ref={settingsButton}
+                type="button"
+                size={folded ? 'icon' : 'sm'}
+                variant="ghost"
+                className={
+                  folded
+                    ? sidebarStyles.collapseButton
+                    : 'justify-start max-md:min-h-11'
+                }
+                aria-label={t('settings.title')}
+                aria-haspopup="dialog"
+                title={t('settings.title')}
+                onClick={() => {
+                  if (mobileOpen) onOpenChange(false);
+                  setSettingsDraftDirty(false);
+                  setSettingsOpen(true);
+                }}
+              >
+                <SettingsIcon />
+                {!folded && t('settings.title')}
+              </Button>
+            )}
             {renderLocalUpdate?.({ collapsed: folded })}
           </SidebarShell>
         </div>
+        {settings && (
+          <>
+            <Dialog
+              open={settingsOpen}
+              onOpenChange={(open) => {
+                if (open) setSettingsOpen(true);
+                else guardSettingsNavigation(() => setSettingsOpen(false));
+              }}
+            >
+              <DialogContent
+                aria-describedby={undefined}
+                className="flex h-[min(88dvh,44rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(62rem,calc(100%-2rem))]"
+                onEscapeKeyDown={(event) => {
+                  if (event.defaultPrevented) return;
+                  if (isImeComposingEscape(event)) return;
+                  // Radix handles Escape in capture, before the search box can clear itself.
+                  if (
+                    event.target instanceof HTMLInputElement &&
+                    event.target.role === 'searchbox' &&
+                    event.target.value
+                  )
+                    event.preventDefault();
+                }}
+                onCloseAutoFocus={(event) => {
+                  event.preventDefault();
+                  (trigger.current ?? settingsButton.current)?.focus();
+                }}
+              >
+                <DialogTitle tabIndex={-1} className="px-4 py-3">
+                  {t('settings.title')}
+                </DialogTitle>
+                <ManagedSettingsDraftContext.Provider value={settingsDraft}>
+                  {settingsOpen && settings}
+                </ManagedSettingsDraftContext.Provider>
+              </DialogContent>
+            </Dialog>
+            <ModelDefaultsDiscardDialog
+              open={settingsDiscardOpen}
+              onCancel={cancelSettingsDiscard}
+              onConfirm={confirmSettingsDiscard}
+            />
+          </>
+        )}
         {renderLocalOps && (
           // The primitive caps width at sm:max-w-sm, so the wider dialog has to
           // override it at the same breakpoint. Keep the primitive's side gutter

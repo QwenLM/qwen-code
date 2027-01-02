@@ -498,6 +498,8 @@ export async function executeBatchWatchStarts(args: {
   let started = 0;
   let queued = 0;
   let degradedCount = 0;
+  let cancelled = 0;
+  let stopped = false;
   const failed: Array<{
     prNumber: number;
     prUrl: string;
@@ -510,6 +512,12 @@ export async function executeBatchWatchStarts(args: {
     outcome: AutofixPrStartOutcome,
   ) => {
     completed += 1;
+    if (outcome.cancelled) {
+      cancelled += 1;
+      stopped = true;
+      onProgress?.(completed, total);
+      return;
+    }
     if (outcome.ok && !outcome.alreadyInFlight) {
       started += 1;
       if (outcome.queued) queued += 1;
@@ -533,7 +541,14 @@ export async function executeBatchWatchStarts(args: {
   recordOutcome(first!, firstOutcome);
 
   if (rest.length === 0) {
-    return { total, started, queued, degradedCount, failed };
+    return {
+      total,
+      started,
+      queued,
+      degradedCount,
+      failed,
+      ...(cancelled > 0 ? { cancelled } : {}),
+    };
   }
 
   // When the first target degraded to legacy session dispatch (or lacked a
@@ -542,10 +557,18 @@ export async function executeBatchWatchStarts(args: {
   const useSequential = firstOutcome.transport !== 'rest';
   if (useSequential) {
     for (const target of rest) {
+      if (stopped) break;
       const outcome = await startOne(target);
       recordOutcome(target, outcome);
     }
-    return { total, started, queued, degradedCount, failed };
+    return {
+      total,
+      started,
+      queued,
+      degradedCount,
+      failed,
+      ...(cancelled > 0 ? { cancelled } : {}),
+    };
   }
 
   const limit = Math.max(
@@ -554,7 +577,7 @@ export async function executeBatchWatchStarts(args: {
   );
   let cursor = 0;
   const worker = async () => {
-    while (cursor < rest.length) {
+    while (cursor < rest.length && !stopped) {
       const idx = cursor++;
       const target = rest[idx]!;
       const outcome = await startOne(target);
@@ -563,5 +586,12 @@ export async function executeBatchWatchStarts(args: {
   };
   await Promise.all(Array.from({ length: limit }, () => worker()));
 
-  return { total, started, queued, degradedCount, failed };
+  return {
+    total,
+    started,
+    queued,
+    degradedCount,
+    failed,
+    ...(cancelled > 0 ? { cancelled } : {}),
+  };
 }

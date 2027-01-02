@@ -184,8 +184,8 @@ export function useModelShortcuts(
         ...originals.get(m.id),
         ...m,
         id: m.id,
-        label: getModelDisplayName(m.label || m.id),
-        searchText: `${m.label ?? ''}\n${m.id}`,
+        label: getModelDisplayName(m.label || m.hostModelId || m.id),
+        searchText: `${m.label ?? ''}\n${m.hostModelId ?? m.id}`,
         disabled: m.disabled,
         tooltip: m.tooltip,
       }),
@@ -198,6 +198,12 @@ export function useModelShortcuts(
       if (seenLabels.has(item.label)) duplicateLabels.add(item.label);
       seenLabels.add(item.label);
     }
+    const duplicateNames = new Map<string, number>();
+    for (const item of catalog) {
+      if (!duplicateLabels.has(item.label)) continue;
+      const name = item.hostModelId || item.id;
+      duplicateNames.set(name, (duplicateNames.get(name) ?? 0) + 1);
+    }
     const remaining = new Map(
       catalog.map((item) => [routes?.get(item.id) ?? digest(item.id), item]),
     );
@@ -205,10 +211,15 @@ export function useModelShortcuts(
       const item = remaining.get(id);
       if (!item || (item.disabled && section !== 'model.section')) return;
       remaining.delete(id);
+      const labelName = item.hostModelId || item.id;
       items.push({
         ...item,
         section,
-        accessibleName: duplicateLabels.has(item.label) ? item.id : undefined,
+        accessibleName: duplicateLabels.has(item.label)
+          ? (duplicateNames.get(labelName) ?? 0) > 1
+            ? item.id
+            : labelName
+          : undefined,
         toggleFavorite: item.disabled
           ? undefined
           : () => preferences.toggleFavorite(id),

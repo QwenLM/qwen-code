@@ -290,7 +290,11 @@ export function useAutofixPrSelection<
               canonicalAutofixPrSelectionKey(result.prUrl);
             if (key && attemptedKeys.has(key)) startedKeys.add(key);
           }
-        } else if (summary.total > 0 && summary.total === attemptedKeys.size) {
+        } else if (
+          summary.total > 0 &&
+          summary.total === attemptedKeys.size &&
+          !(summary.cancelled ?? 0)
+        ) {
           for (const key of attemptedKeys) {
             if (!newFailed.has(key)) startedKeys.add(key);
           }

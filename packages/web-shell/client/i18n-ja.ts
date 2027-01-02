@@ -342,6 +342,12 @@ ${v.url}`
   'managed.conversation': 'マネージド会話',
   'managed.new': '新しい管理タスク',
   'managed.refresh': '更新',
+  'managed.settingsLoadFailed':
+    '設定を読み込めませんでした。ページを再読み込みして再試行してください。',
+  'managed.settingsLoadFailedRetry':
+    '設定を読み込めませんでした。再試行してください。',
+  'managed.pendingEffortUnavailable':
+    '保存された推論強度は使用できません。削除したため、再試行して続行してください。',
   'managed.empty': '管理タスクはまだありません。',
   'managed.loading': '読み込み中…',
   'managed.toolDetails.inputTooLarge': '引数が大きすぎて表示できません。',
@@ -1307,6 +1313,8 @@ ${v.url}`
   'approval.goal.hint':
     'この目標を設定すると実行が継続され、各ターン後に進捗を確認します。ブロッカーは報告されます。',
   'approval.goal.pending': '送信中…',
+  'approval.closeSettingsToRespond':
+    '承認が待機しています。設定を閉じて応答してください。',
   'approval.goal.failed':
     '選択を送信できませんでした。もう一度お試しください。',
   'approval.execQuestion': (v) => `次の実行を許可: '${v?.tool ?? ''}'?`,

@@ -1139,6 +1139,7 @@ describe('AutofixPrActionButton', () => {
 
   it('does not call onStarted when start dispatch fails in either start mode', async () => {
     const onStarted = vi.fn();
+    const markLocallyStarted = vi.fn();
     const startInSession = vi.fn().mockRejectedValue(new Error('session busy'));
     const startInNewSession = vi
       .fn()
@@ -1146,7 +1147,7 @@ describe('AutofixPrActionButton', () => {
 
     const ctx1 = makeContext([]);
     const btn1 = renderButton(
-      { ...ctx1, startInSession },
+      { ...ctx1, startInSession, markLocallyStarted },
       { targetSession: { sessionId: 'sess-1' }, onStarted },
     );
     await act(async () => {
@@ -1156,6 +1157,13 @@ describe('AutofixPrActionButton', () => {
     expect(startInSession).toHaveBeenCalledWith(
       expect.objectContaining({ surfaceFailure: true }),
     );
+    expect(onStarted).not.toHaveBeenCalled();
+    startInSession.mockResolvedValueOnce(false);
+    await act(async () => {
+      btn1!.click();
+      await Promise.resolve();
+    });
+    expect(markLocallyStarted).not.toHaveBeenCalled();
     expect(onStarted).not.toHaveBeenCalled();
 
     act(() => root?.unmount());

@@ -167,7 +167,7 @@ it('switches from a session deep link to a draft and restores both targets on po
   await act(async () => button('Worker-E').click());
   expect(submit().dataset['submit']).toBe(worker.workspaceId);
   expect(window.location.search).not.toContain('managedSession');
-  expect(window.location.search).toContain('lang=en');
+  expect(window.location.search).not.toContain('lang=en');
   expect(window.location.hash).toBe('#fragment');
   const draft = window.location.href;
   await act(async () => button('Worker-E').click());

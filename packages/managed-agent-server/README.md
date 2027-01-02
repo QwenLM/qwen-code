@@ -1397,6 +1397,24 @@ Workspace-bound WebShell Session summaries can include `modelContext` with the a
 
 To allow Workspace Sessions, of the built-in `qwen-code` agent or a published AgentDefinition, to choose a model (and optional reasoning effort) at creation or for subsequent Turns, configure a static `qwen.managed-agent.model-catalog` list of `{modelId, label, contextWindowSize?, reasoningEfforts?}` entries or publish a tenant-scoped dynamic catalog at runtime through `GET`/`PUT`/`DELETE /internal/managed-model-catalog/v1/catalog` (internal listener, `Authorization: Bearer <runtime-broker.token>`, `X-Qwen-Tenant-Id`, optional optimistic `expectedRevision` and per-entry `allowedActorIds`). Deleting a tenant's dynamic catalog reverts that tenant to `qwen.managed-agent.model-catalog` (default empty). The Harness must advertise `model-selection/1` (`reasoning-effort/1` when a reasoning effort is selected, and `host-model-catalog/1` when dynamic catalog entries or `contextWindowSize` metadata are active). With `host-model-catalog/1`, newly published models execute through the Harness's deployment default key-based gateway without restarting the server or Harness or duplicating entries in Harness `settings.json`, while applying the catalog's `contextWindowSize` (clamped by any explicit operator limit) to pre-send auto-compaction and context usage views. `POST /api/agent/web-shell/v1/session-options/query` returns the caller-filtered `models` (when `modelSelectionSupported` is `true`), `modelSelectionSupported` and `reasoningEffortSupported`; `POST /api/agent/web-shell/v1/session-models/query` returns the caller-filtered `models` (`allowedActorIds`), `modelSelection` (current selection), `supported` and `reasoningEffortSupported`; `POST /api/agent/web-shell/v1/session-models/change` takes `sessionId`, `modelId`, optional `reasoningEffort`, `expectedRevision` and `idempotencyKey` and synchronously returns the saved selection (omitting `reasoningEffort` clears any previous override back to the model default; keeping the same `modelId` while changing `reasoningEffort` still advances `revision`). If a previously selected model is later removed or unauthorized in the active catalog, already admitted Turns finish under their frozen Turn snapshot while new Turns and manual context compressions fail closed with `409 model_unavailable` until a valid model is selected. The caller needs Workspace OPERATOR or OWNER. A running Turn or pending approval does not prevent saving a later-Turn selection; already admitted Turns keep their immutable model, window and reasoning effort snapshot. Lifecycle, recovery and unsettled context changes remain guarded. The browser treats a validated success receipt as completion, refreshes state in the background and does not require another user confirmation. Same-key retries return their original result before mutable catalog and role gates, provided the caller still has read access. They never reapply a change.
 
+New Workspace-bound Sessions created through the Web Shell resolve the
+authenticated actor's personal model default and optional reasoning effort
+when no explicit choice is made; direct create API calls are unchanged and do
+not apply stored preferences.
+`POST /api/agent/web-shell/v1/model-preferences/query` returns the actor's
+`user` default, the `workspace` override when an accessible `workspaceId` is
+supplied, and the currently supported `models` (empty when model selection is
+unsupported). `POST /api/agent/web-shell/v1/model-preferences/update` replaces
+one layer from `{selection: {modelId, reasoningEffort?}}`; omitting `selection`
+resets that layer. The actor must be able to create Sessions in a targeted
+Workspace, and selections must match the live catalog and the model's supported
+efforts. Web Shell creation resolves an explicit choice before the actor's
+Workspace override, user default and deployment defaults, never carries effort
+across models and freezes the selection for idempotent retries. Existing
+Sessions are unchanged; older Servers keep the prior creation behavior. See the
+[bilingual design](../../docs/design/managed-settings-parity.md)
+([简体中文](../../docs/design/managed-settings-parity.zh-CN.md)).
+
 Creation can instead supply a complete connection in public `model_config` or
 WebShell `modelConfig`:
 

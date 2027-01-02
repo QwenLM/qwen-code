@@ -73,6 +73,12 @@ import {
   resolveSettingsCrossLinkGates,
   useSettingsPanelNavigation,
 } from './hooks/use-settings-panel-navigation';
+import {
+  createSettingsGuardCancelError,
+  isSettingsGuardCancelError,
+  useSettingsLeaveGuard,
+  type SettingsLeaveGuard,
+} from './hooks/use-settings-leave-guard';
 import { useAppCommandPalette } from './components/sidebar/command-palette-app-wiring';
 import { useSettingsModelActions } from './hooks/use-settings-model-actions';
 import { buildSettingsModelManagementProps } from './settings/use-settings-model-management';
@@ -793,6 +799,7 @@ import {
 import { withDictationSettings } from './settings/dictation-settings';
 import { useVoiceModelPicker } from './settings/use-voice-model-picker';
 import { WorkspaceDirectoriesSection } from './components/workspaces/WorkspaceDirectoriesSection';
+import { guardCoveredHostSwitch } from './components/workspaces/host-switch-guard';
 import { CodexDiagnostics } from './components/messages/CodexDiagnostics';
 import { DesktopConversationsSection } from './components/desktop/DesktopConversationsSection';
 import {
@@ -4591,7 +4598,8 @@ export function App({
   const daemonTarget = useDaemonTargetOptional();
   // Same-origin links pointing at a connected host become in-app focus
   // switches instead of document reloads (#13727).
-  useInterceptHostLinks();
+  const hostSwitchGuardRef = useRef<SettingsLeaveGuard | null>(null);
+  useInterceptHostLinks(hostSwitchGuardRef);
   const fanoutOrigins = useFanoutOrigins();
   const { workspacesByOrigin, refreshAll: refreshAllHosts } =
     useHostFanout(fanoutOrigins);
@@ -12010,6 +12018,14 @@ export function App({
   // dependency (it changes on every pane add/remove).
   const splitSessionIdsRef = useRef<string[]>(splitSessionIds);
   const splitClassificationGenerationRef = useRef(0);
+  const withdrawSplitGuardRef = useRef<(() => void) | null>(null);
+  const rearmSplitGuardRef = useRef<(() => void) | null>(null);
+  const revertSplitGuardRef = useRef<(() => void) | null>(null);
+  const pendingNavigationSplitRearmRef = useRef<{
+    generation: number | null;
+    rearm: () => void;
+    revert?: () => void;
+  } | null>(null);
   const artifactLibraryJumpGenRef = useRef(0);
   const artifactLibraryJumpDispatchingRef = useRef<string | undefined>(
     undefined,
@@ -12047,6 +12063,15 @@ export function App({
     );
     previousSplitSessionIdsRef.current = splitSessionIds;
   }, [closeUsageTabs, splitSessionIds]);
+  const externalSplitSignature = useMemo(() => {
+    const requested = Array.from(
+      new Set((externalSplitSessionIds ?? []).filter(Boolean)),
+    ).slice(0, MAX_SPLIT_PANES);
+    return requested.join('\0');
+  }, [externalSplitSessionIds]);
+  const externalSplitSignatureRef = useRef(externalSplitSignature);
+  externalSplitSignatureRef.current = externalSplitSignature;
+  const externalSplitControlled = externalSplitSessionIds !== undefined;
   // Signature of the pane-bound usage tabs, so the sweep below re-runs when
   // restoration lands them even if no other dependency moves.
   const paneBoundUsageTabsSignature = useMemo(
@@ -12082,12 +12107,41 @@ export function App({
         ),
       );
       if (orphans.length > 0) closeUsageTabs(orphans, true);
+    } else if (activePanel === 'settings' && externalSplitSignature) {
+      // Settings may be waiting on (or have just cancelled) a controlled
+      // split request: keep its requested panes' restored usage tabs, but
+      // still sweep orphans from other sessions.
+      const requested = new Set(externalSplitSignature.split('\0'));
+      for (const id of splitSessionIds) {
+        if (id) requested.add(id);
+      }
+      const suppressed = suppressSplitRevertGuardRef.current;
+      if (suppressed) {
+        for (const id of suppressed.split('\0')) {
+          if (id) requested.add(id);
+        }
+      }
+      const orphans = Array.from(
+        new Set(
+          artifactPanelTabsRef.current.flatMap((tab) =>
+            (tab.kind === 'token_usage' || tab.kind === 'context_usage') &&
+            tab.closeWithPane &&
+            tab.sessionId !== undefined &&
+            !requested.has(tab.sessionId)
+              ? [tab.sessionId]
+              : [],
+          ),
+        ),
+      );
+      if (orphans.length > 0) closeUsageTabs(orphans, true);
     } else {
       closeUsageTabs(undefined, true);
     }
   }, [
+    activePanel,
     artifactPanelRestoring,
     closeUsageTabs,
+    externalSplitSignature,
     mainView,
     paneBoundUsageTabsSignature,
     splitSessionIds,
@@ -12222,6 +12276,21 @@ export function App({
   const navigateToMessage = useMessageNavigation(messageListRef, chatActive);
 
   const activePanelRef = useRef(activePanel);
+  const { registerCloseGuard, guardLeave, runOrBlock, runPanelChange } =
+    useSettingsLeaveGuard(activePanel);
+  hostSwitchGuardRef.current = guardLeave;
+  const runGuardedAction = useCallback(
+    (action: () => boolean, onCancel?: () => void): boolean => {
+      let ran = false;
+      let result = true;
+      guardLeave(() => {
+        ran = true;
+        result = action();
+      }, onCancel);
+      return ran ? result : true;
+    },
+    [guardLeave],
+  );
   const [agentsNav, setAgentsNav] = useState<{
     view: 'agents' | 'squads' | 'runtime' | 'new-agent';
     request: number;
@@ -12242,11 +12311,15 @@ export function App({
     if (activePanel !== 'channel-events') clearChannelLogs();
     if (activePanel !== 'channels') clearChannelsSeed();
   }, [activePanel, clearChannelLogs, clearChannelsSeed]);
-  const closePanel = useCallback(() => {
+  const closePanelNow = useCallback(() => {
     pendingCustomPanelRef.current = null;
     splitClassificationGenerationRef.current += 1;
     setActivePanel(null);
   }, []);
+  const closePanel = useCallback(
+    () => guardLeave(closePanelNow),
+    [closePanelNow, guardLeave],
+  );
   useEffect(() => {
     setModelDialogMode((mode) => (mode === 'main' ? mode : null));
     setShowFallbacksDialog(false);
@@ -12335,28 +12408,32 @@ export function App({
       panel: BuiltinActivePanel,
       settingsOptions?: WebShellSettingsRouteOptions,
     ) => {
-      if (panel !== activePanelRef.current && !canLeaveRef.current())
-        return false;
-      pendingCustomPanelRef.current = null;
-      splitClassificationGenerationRef.current += 1;
-      const currentNavigation = navigationRef.current;
-      const page = getInlinePagePanel(panel)?.urlPage;
-      if (currentNavigation && page) setMainView('chat');
-      else showChat();
-      setActivePanel(panel);
-      if (page) {
-        currentNavigation?.openPage(page, settingsOptions);
-      } else if (currentNavigation) {
-        reconcileNonUrlPanelNavigation(
-          panel,
-          currentNavigation,
-          navigationAppliedRef.current,
-          pendingCustomPanelRef,
-        );
-      }
-      return true;
+      const open = (): boolean => {
+        if (panel !== activePanelRef.current && !canLeaveRef.current())
+          return false;
+        pendingCustomPanelRef.current = null;
+        splitClassificationGenerationRef.current += 1;
+        const currentNavigation = navigationRef.current;
+        const page = getInlinePagePanel(panel)?.urlPage;
+        if (currentNavigation && page) setMainView('chat');
+        else showChat();
+        setActivePanel(panel);
+        if (page) {
+          currentNavigation?.openPage(page, settingsOptions);
+        } else if (currentNavigation) {
+          reconcileNonUrlPanelNavigation(
+            panel,
+            currentNavigation,
+            navigationAppliedRef.current,
+            pendingCustomPanelRef,
+          );
+        }
+        return true;
+      };
+      if (panel === 'settings') return open();
+      return runGuardedAction(open);
     },
-    [showChat],
+    [runGuardedAction, showChat],
   );
   const openPanelGuarded = navGuards.useGuardedPanelOpen<BuiltinActivePanel>(
     openPanel,
@@ -12373,6 +12450,7 @@ export function App({
     settingsInitialCategory,
     settingsInitialScope,
     settingsFocusRequest,
+    lastSettingsRouteRef,
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,
@@ -12386,6 +12464,7 @@ export function App({
     navigationRef,
     openPanel,
     closeMobileDrawer,
+    guardNavigation: guardLeave,
     setDaemonStatusTabRequest,
   });
   const customization = useMemo<typeof hostCustomization>(() => {
@@ -12412,19 +12491,21 @@ export function App({
   );
   const openFullPage = navGuards.useGuardedCallback(
     (view: MainView, page: WebShellPage) => {
-      if (!canLeaveRef.current()) return false;
-      splitClassificationGenerationRef.current += 1;
-      setActivePanel(null);
-      // Route through showChat so leaving the cockpit strips its ?view=cockpit
-      // deep link — the URL-sync removal branch only fires when the feature is
-      // disabled, and a stale deep link would reopen the cockpit on reload or
-      // Forward navigation instead of the view actually on screen.
-      if (!navigationRef.current) showChat();
-      setMainView(view);
-      navigationRef.current?.openPage(page);
-      return true;
+      return runGuardedAction(() => {
+        if (!canLeaveRef.current()) return false;
+        splitClassificationGenerationRef.current += 1;
+        setActivePanel(null);
+        // Route through showChat so leaving the cockpit strips its ?view=cockpit
+        // deep link — the URL-sync removal branch only fires when the feature is
+        // disabled, and a stale deep link would reopen the cockpit on reload or
+        // Forward navigation instead of the view actually on screen.
+        if (!navigationRef.current) showChat();
+        setMainView(view);
+        navigationRef.current?.openPage(page);
+        return true;
+      });
     },
-    [showChat],
+    [runGuardedAction, showChat],
   );
   const openScheduledTasks = useCallback(
     () => openFullPage('scheduledTasks', 'scheduled-tasks'),
@@ -12432,13 +12513,15 @@ export function App({
   );
   const openWorkflows = navGuards.useGuardedCallback(() => {
     if (!projectFeaturesAvailable || !workflowsEnabled) return false;
-    if (!canLeaveRef.current()) return false;
-    splitClassificationGenerationRef.current += 1;
-    setActivePanel(null);
-    showChat();
-    setMainView('workflows');
-    return true;
-  }, [projectFeaturesAvailable, showChat, workflowsEnabled]);
+    return runGuardedAction(() => {
+      if (!canLeaveRef.current()) return false;
+      splitClassificationGenerationRef.current += 1;
+      setActivePanel(null);
+      showChat();
+      setMainView('workflows');
+      return true;
+    });
+  }, [projectFeaturesAvailable, runGuardedAction, showChat, workflowsEnabled]);
   useEffect(() => {
     if (
       mainView === 'workflows' &&
@@ -12468,28 +12551,35 @@ export function App({
   }, [mainView, prWatchesAvailable, projectFeaturesAvailable, showChat]);
   const openArtifacts = navGuards.useGuardedCallback(() => {
     if (!artifactsPageAvailable) return false;
-    if (!canLeaveRef.current()) return false;
-    splitClassificationGenerationRef.current += 1;
-    setActivePanel(null);
-    if (!navigationRef.current) showChat();
-    setMainView('artifacts');
-    navigationRef.current?.openPage('artifacts');
-    return true;
-  }, [artifactsPageAvailable, showChat]);
+    return runGuardedAction(() => {
+      if (!canLeaveRef.current()) return false;
+      splitClassificationGenerationRef.current += 1;
+      setActivePanel(null);
+      if (!navigationRef.current) showChat();
+      setMainView('artifacts');
+      navigationRef.current?.openPage('artifacts');
+      return true;
+    });
+  }, [artifactsPageAvailable, runGuardedAction, showChat]);
   useEffect(() => {
     if (mainView === 'artifacts' && !artifactsPageAvailable) {
       showChat();
     }
   }, [artifactsPageAvailable, mainView, showChat]);
   const returnToChat = navGuards.useGuardedCallback(() => {
-    if (navigationRef.current && navigationRef.current.route.page !== 'chat') {
-      if (pendingCustomPanelRef.current) closePanel();
-      navigationRef.current.returnToChat();
-    } else {
-      closePanel();
-      showChat();
-    }
-  }, [closePanel, showChat]);
+    guardLeave(() => {
+      if (
+        navigationRef.current &&
+        navigationRef.current.route.page !== 'chat'
+      ) {
+        if (pendingCustomPanelRef.current) closePanelNow();
+        navigationRef.current.returnToChat();
+      } else {
+        closePanelNow();
+        showChat();
+      }
+    });
+  }, [closePanelNow, guardLeave, showChat]);
   const skillPrefillBlocked =
     managedMode ||
     composerShellMode ||
@@ -12708,6 +12798,7 @@ export function App({
     handleSidebarCollapsedChange,
   ]);
   const navigationAppliedRef = useRef<number | undefined>(undefined);
+  const withdrawRouteGuardRef = useRef<(() => void) | null>(null);
   const navigationExpectedPageRef = useRef<WebShellPage | undefined>(undefined);
   const navigationSettledRef = useRef(false);
   const pendingCustomPanelRef = useRef<{
@@ -12748,38 +12839,101 @@ export function App({
           (page === 'scheduled-tasks' &&
             projectFeaturesAvailable &&
             visibleNavigationPage === page));
-    if (navigationAppliedRef.current === navigation.revision && allowed) return;
+    const revision = navigation.revision;
+    if (navigationAppliedRef.current === revision && allowed) return;
     const nextPage = allowed && page !== 'chat' ? page : undefined;
     const targetPanel = nextPage ? getPagePanelByUrlPage(nextPage) : undefined;
     if (blockRouteLeave(targetPanel, navigationRef)) {
-      if (page === 'event-inbox')
-        navigationAppliedRef.current = navigation.revision;
+      if (page === 'event-inbox') navigationAppliedRef.current = revision;
       return;
     }
-    navigationAppliedRef.current = navigation.revision;
+    navigationAppliedRef.current = revision;
     navigationSettledRef.current = false;
+    const nextPanel = targetPanel?.mount === 'inline' ? targetPanel.id : null;
     navigationExpectedPageRef.current = nextPage;
-    splitClassificationGenerationRef.current += 1;
-    const pendingCustomPanel = pendingCustomPanelRef.current;
-    pendingCustomPanelRef.current = null;
-    setActivePanel((panel) => {
-      if (
-        page === 'chat' &&
-        pendingCustomPanel?.revision === navigation.revision &&
-        pendingCustomPanel.panel === panel
-      ) {
-        return panel;
-      }
-      return targetPanel?.mount === 'inline' ? targetPanel.id : null;
-    });
-    setMainView(targetPanel?.mount === 'main-view' ? targetPanel.id : 'chat');
-    if (nextPage === 'settings') {
-      syncFromSettingsRoute(navigation.route, navigation.revision);
+    const hasDeferredControlledSplit =
+      withdrawSplitGuardRef.current !== null ||
+      pendingNavigationSplitRearmRef.current !== null;
+    if (!hasDeferredControlledSplit) {
+      splitClassificationGenerationRef.current += 1;
     }
-    if (!allowed) navigation.reconcilePage(undefined);
+    const apply = () => {
+      if (navigationRef.current?.revision !== revision) return;
+      const pendingCustomPanel = pendingCustomPanelRef.current;
+      pendingCustomPanelRef.current = null;
+      setActivePanel((panel) => {
+        if (
+          page === 'chat' &&
+          pendingCustomPanel?.revision === revision &&
+          pendingCustomPanel.panel === panel
+        ) {
+          return panel;
+        }
+        return nextPanel;
+      });
+      setMainView(targetPanel?.mount === 'main-view' ? targetPanel.id : 'chat');
+      if (nextPage === 'settings') {
+        syncFromSettingsRoute(navigation.route, revision);
+      }
+      if (!allowed) navigation.reconcilePage(undefined);
+    };
+    // Back followed by Forward can return to Settings before the user answers.
+    // A revision check inside apply is too late: confirmation discards first.
+    withdrawRouteGuardRef.current?.();
+    if (withdrawSplitGuardRef.current) {
+      const pendingSplitGeneration =
+        pendingSplitOpenRef.current?.generation ?? null;
+      const rearm = rearmSplitGuardRef.current;
+      const revert = revertSplitGuardRef.current;
+      withdrawSplitGuardRef.current();
+      withdrawSplitGuardRef.current = null;
+      rearmSplitGuardRef.current = null;
+      revertSplitGuardRef.current = null;
+      pendingNavigationSplitRearmRef.current = rearm
+        ? {
+            generation: pendingSplitGeneration,
+            rearm,
+            revert: revert ?? undefined,
+          }
+        : null;
+    }
+    const resolvePendingSplitRearm = () => {
+      const pendingRearm = pendingNavigationSplitRearmRef.current;
+      pendingNavigationSplitRearmRef.current = null;
+      if (!pendingRearm) return;
+      if (pendingRearm.generation !== null) {
+        const pendingGeneration = pendingSplitOpenRef.current?.generation;
+        if (pendingGeneration !== pendingRearm.generation) {
+          return;
+        }
+        if (
+          splitClassificationGenerationRef.current !== pendingRearm.generation
+        ) {
+          pendingRearm.revert?.();
+          return;
+        }
+      }
+      pendingRearm.rearm();
+    };
+    withdrawRouteGuardRef.current = runPanelChange(
+      nextPanel,
+      () => {
+        pendingNavigationSplitRearmRef.current = null;
+        apply();
+      },
+      () => {
+        navigationRef.current?.openPage(
+          'settings',
+          lastSettingsRouteRef.current,
+        );
+        resolvePendingSplitRearm();
+      },
+    );
   }, [
     blockRouteLeave,
+    runPanelChange,
     navigation,
+    lastSettingsRouteRef,
     syncFromSettingsRoute,
     projectFeaturesAvailable,
     settingsAvailable,
@@ -12809,12 +12963,14 @@ export function App({
   const openSessionDrawer = navGuards.useGuardedCallback(() => {
     if (!sidebarOptions.enabled) return;
     if (!canLeaveRef.current()) return;
-    splitClassificationGenerationRef.current += 1;
-    setActivePanel(null);
-    showChat();
-    setForceMobileDrawer(true);
-    setMobileDrawerOpen(true);
-  }, [showChat, sidebarOptions.enabled]);
+    guardLeave(() => {
+      splitClassificationGenerationRef.current += 1;
+      setActivePanel(null);
+      showChat();
+      setForceMobileDrawer(true);
+      setMobileDrawerOpen(true);
+    });
+  }, [guardLeave, showChat, sidebarOptions.enabled]);
   // Memoized per-id split classification. A merged re-open during a pending
   // window must not re-fetch ids already classified (in flight or settled);
   // transient failures are dropped so a retry re-classifies them. The memo is
@@ -12905,6 +13061,9 @@ export function App({
   const settlePendingSplitOpen = useCallback((generation: number) => {
     if (pendingSplitOpenRef.current?.generation === generation) {
       pendingSplitOpenRef.current = null;
+      withdrawSplitGuardRef.current = null;
+      rearmSplitGuardRef.current = null;
+      revertSplitGuardRef.current = null;
     }
     setPendingSplitPaneIds((current) =>
       current?.generation === generation ? null : current,
@@ -12938,7 +13097,7 @@ export function App({
   // Open the in-window split view showing 2+ sessions side by side. `splitSessionIds`
   // is the live pane set — SplitView mirrors add/remove back into it via
   // onPanesChange — so it must be preserved across entries, not blindly reset.
-  const openSplitView = navGuards.useGuardedCallback(
+  const openSplitViewInternal = useCallback(
     (
       sessionIds?: readonly string[],
       explicitReturnTarget?: SplitReturnTarget,
@@ -13005,12 +13164,16 @@ export function App({
           // error: say so instead of opening a partial split silently.
           pushToast('info', t('session.splitAddFailed'));
         }
-        if (result.kept.length === 0) {
+        const kept = result.kept;
+        if (!areSessionIdsEqual(requested, kept)) {
+          onSplitSessionIdsChangeRef.current?.(kept);
+        }
+        if (kept.length === 0) {
           flushDeferredSplitPruneRef.current();
           return;
         }
         flushDeferredSplitPruneRef.current(true);
-        setSplitSessionIds(result.kept);
+        setSplitSessionIds(kept);
         setMainView('split');
       });
       return true;
@@ -13028,15 +13191,19 @@ export function App({
       projectFeaturesAvailable,
     ],
   );
-  const externalSplitSignature = useMemo(() => {
-    const requested = Array.from(
-      new Set((externalSplitSessionIds ?? []).filter(Boolean)),
-    ).slice(0, MAX_SPLIT_PANES);
-    return requested.join('\0');
-  }, [externalSplitSessionIds]);
-  const externalSplitControlled = externalSplitSessionIds !== undefined;
+  const openSplitView = navGuards.useGuardedCallback(
+    (
+      sessionIds?: readonly string[],
+      explicitReturnTarget?: SplitReturnTarget,
+    ) =>
+      runGuardedAction(() =>
+        openSplitViewInternal(sessionIds, explicitReturnTarget),
+      ),
+    [openSplitViewInternal, runGuardedAction],
+  );
   const onSplitSessionIdsChangeRef = useRef(onSplitSessionIdsChange);
   onSplitSessionIdsChangeRef.current = onSplitSessionIdsChange;
+  const suppressSplitRevertGuardRef = useRef<string | undefined>(undefined);
   // The pane list a fresh split seeds with when the user picks no explicit
   // sessions: the current session, but only in a workspace context — a
   // standalone/live session is its own pane and must not be duplicated.
@@ -13052,13 +13219,19 @@ export function App({
       if (externalSplitControlled) {
         const notify = onSplitSessionIdsChangeRef.current;
         if (!notify) return false;
-        if (!canLeaveRef.current()) return false;
-        notify(ids);
-        return true;
+        if (!ids.some(Boolean)) {
+          notify(ids);
+          return true;
+        }
+        return runGuardedAction(() => {
+          if (!canLeaveRef.current()) return false;
+          notify(ids);
+          return true;
+        });
       }
       return openSplitView(ids);
     },
-    [externalSplitControlled, openSplitView],
+    [externalSplitControlled, openSplitView, runGuardedAction],
   );
   const requestOpenSplitView = useCallback(() => {
     if (!projectFeaturesAvailable) return false;
@@ -13068,20 +13241,89 @@ export function App({
     if (!notify) return false;
     const requested =
       splitSessionIds.length > 0 ? splitSessionIds : splitSeedIds();
-    if (!requested.length) return false;
-    if (!canLeaveRef.current()) return false;
-    notify(requested);
-    return true;
+    if (requested.length === 0) return false;
+    const controlledIds = Array.from(
+      new Set((externalSplitSessionIds ?? []).filter(Boolean)),
+    ).slice(0, MAX_SPLIT_PANES);
+    const normalizedRequested = Array.from(
+      new Set(requested.filter(Boolean)),
+    ).slice(0, MAX_SPLIT_PANES);
+    if (areSessionIdsEqual(normalizedRequested, controlledIds)) {
+      const signature = externalSplitSignature;
+      let ran = false;
+      let opened = false;
+      let cancelled = false;
+      const registerEqualityGuard = (action: () => void) => {
+        let withdrawal = () => {};
+        withdrawal = guardLeave(action, () => {
+          cancelled = true;
+          if (withdrawSplitGuardRef.current === withdrawal) {
+            withdrawSplitGuardRef.current = null;
+            rearmSplitGuardRef.current = null;
+          }
+        });
+        return withdrawal;
+      };
+      const withdraw = registerEqualityGuard(() => {
+        ran = true;
+        if (!canLeaveRef.current()) return;
+        if (externalSplitSignatureRef.current !== signature) return;
+        opened = openSplitViewInternal(normalizedRequested);
+      });
+      if (!ran && withdrawSplitGuardRef.current === null) {
+        withdrawSplitGuardRef.current = withdraw;
+        const rearm = () => {
+          if (
+            cancelled ||
+            externalSplitSignatureRef.current !== signature ||
+            withdrawSplitGuardRef.current !== null
+          ) {
+            return;
+          }
+          const nextWithdraw = registerEqualityGuard(() => {
+            if (externalSplitSignatureRef.current !== signature) return;
+            openSplitViewInternal(normalizedRequested);
+          });
+          withdrawSplitGuardRef.current = nextWithdraw;
+          rearmSplitGuardRef.current = rearm;
+        };
+        rearmSplitGuardRef.current = rearm;
+      }
+      return ran ? opened : true;
+    }
+    return runGuardedAction(() => {
+      if (!canLeaveRef.current()) return false;
+      notify(requested);
+      return true;
+    });
   }, [
     externalSplitControlled,
+    externalSplitSessionIds,
+    externalSplitSignature,
+    guardLeave,
     openSplitView,
+    openSplitViewInternal,
+    runGuardedAction,
     splitSeedIds,
     splitSessionIds,
     projectFeaturesAvailable,
     workspaceContextActive,
   ]);
   useEffect(() => {
+    withdrawSplitGuardRef.current?.();
+    withdrawSplitGuardRef.current = null;
+    rearmSplitGuardRef.current = null;
+    revertSplitGuardRef.current = null;
+    pendingNavigationSplitRearmRef.current = null;
     if (!externalSplitControlled) return;
+    if (suppressSplitRevertGuardRef.current !== undefined) {
+      if (externalSplitSignature === suppressSplitRevertGuardRef.current) {
+        suppressSplitRevertGuardRef.current = undefined;
+        setSplitViewSettled(true);
+        return;
+      }
+      suppressSplitRevertGuardRef.current = undefined;
+    }
     const requested = externalSplitSignature
       ? externalSplitSignature.split('\0')
       : [];
@@ -13109,9 +13351,13 @@ export function App({
       setSplitViewSettled(true);
       return;
     }
+    const signature = externalSplitSignature;
     void sanitizeSplitSessionIds(requested).then((result) => {
-      settlePendingSplitOpen(generation);
-      if (splitClassificationGenerationRef.current !== generation) {
+      if (
+        splitClassificationGenerationRef.current !== generation ||
+        externalSplitSignatureRef.current !== signature
+      ) {
+        settlePendingSplitOpen(generation);
         if (
           splitClassificationStartGenerationRef.current !==
           splitClassificationGenerationRef.current
@@ -13120,23 +13366,101 @@ export function App({
         }
         return;
       }
-      setSplitViewSettled(true);
       if (result.transientFailures.length > 0) {
         // A named session was lost to a transient (non-404) classification
         // error: say so instead of opening a partial split silently.
         pushToast('info', t('session.splitAddFailed'));
       }
       const kept = result.kept;
-      setSplitSessionIds((previous) =>
-        areSessionIdsEqual(previous, kept) ? previous : kept,
-      );
-      if (!areSessionIdsEqual(requested, kept)) {
-        onSplitSessionIdsChangeRef.current?.(kept);
-      }
       if (kept.length > 0) {
-        setActivePanel((previous) => (previous === null ? previous : null));
-        setMainView((previous) => (previous === 'split' ? previous : 'split'));
+        const previousPaneIds = splitSessionIdsRef.current;
+        if (
+          areSessionIdsEqual(kept, previousPaneIds) &&
+          mainViewRef.current === 'split'
+        ) {
+          settlePendingSplitOpen(generation);
+          setSplitViewSettled(true);
+          if (!areSessionIdsEqual(requested, kept)) {
+            onSplitSessionIdsChangeRef.current?.(kept);
+          }
+          return;
+        }
+        const splitRequestIsCurrent = () =>
+          splitClassificationGenerationRef.current === generation &&
+          externalSplitSignatureRef.current === signature;
+        const applyControlledSplit = () => {
+          if (!splitRequestIsCurrent()) {
+            settlePendingSplitOpen(generation);
+            setSplitViewSettled(true);
+            return;
+          }
+          settlePendingSplitOpen(generation);
+          setSplitViewSettled(true);
+          setSplitSessionIds((previous) =>
+            areSessionIdsEqual(previous, kept) ? previous : kept,
+          );
+          if (!areSessionIdsEqual(requested, kept)) {
+            onSplitSessionIdsChangeRef.current?.(kept);
+          }
+          setActivePanel((previous) => (previous === null ? previous : null));
+          setMainView((previous) =>
+            previous === 'split' ? previous : 'split',
+          );
+        };
+        const revertControlledSplit = () => {
+          const currentPreviousPaneIds = splitSessionIdsRef.current;
+          settlePendingSplitOpen(generation);
+          setSplitViewSettled(true);
+          if (
+            areSessionIdsEqual(requested, currentPreviousPaneIds) ||
+            !onSplitSessionIdsChangeRef.current
+          ) {
+            return;
+          }
+          suppressSplitRevertGuardRef.current = Array.from(
+            new Set(currentPreviousPaneIds.filter(Boolean)),
+          )
+            .slice(0, MAX_SPLIT_PANES)
+            .join('\0');
+          onSplitSessionIdsChangeRef.current(currentPreviousPaneIds);
+        };
+        const cancelControlledSplit = () => {
+          if (!splitRequestIsCurrent()) {
+            settlePendingSplitOpen(generation);
+            setSplitViewSettled(true);
+            return;
+          }
+          revertControlledSplit();
+        };
+        const queueControlledSplit = () => {
+          if (
+            splitClassificationGenerationRef.current !== generation ||
+            externalSplitSignatureRef.current !== signature ||
+            pendingSplitOpenRef.current?.generation !== generation
+          ) {
+            return;
+          }
+          const withdraw = runPanelChange(
+            null,
+            applyControlledSplit,
+            cancelControlledSplit,
+          );
+          if (pendingSplitOpenRef.current?.generation === generation) {
+            withdrawSplitGuardRef.current = withdraw;
+            rearmSplitGuardRef.current = queueControlledSplit;
+            revertSplitGuardRef.current = revertControlledSplit;
+          }
+        };
+        queueControlledSplit();
       } else {
+        settlePendingSplitOpen(generation);
+        setSplitViewSettled(true);
+        setSplitSessionIds((previous) =>
+          areSessionIdsEqual(previous, kept) ? previous : kept,
+        );
+        if (!areSessionIdsEqual(requested, kept)) {
+          onSplitSessionIdsChangeRef.current?.(kept);
+        }
         setMainView((previous) => (previous === 'split' ? 'chat' : previous));
       }
     });
@@ -13147,6 +13471,7 @@ export function App({
     effectiveSessionContext,
     projectFeaturesAvailable,
     pushToast,
+    runPanelChange,
     sanitizeSplitSessionIds,
     settlePendingSplitOpen,
     t,
@@ -13582,8 +13907,15 @@ export function App({
   // approvals count — pendingToolApproval/pendingAskUserApproval already gate on
   // canActOnPendingApproval, so a non-owner in a shared session isn't yanked out
   // of Settings by someone else's prompt.
+  const approvalClosePanelRef = useRef<string | null>(null);
+  const approvalCloseWithdrawRef = useRef<(() => void) | null>(null);
   useEffect(() => {
-    if (!approvalOverlayActive) return;
+    if (!approvalOverlayActive) {
+      approvalClosePanelRef.current = null;
+      approvalCloseWithdrawRef.current?.();
+      approvalCloseWithdrawRef.current = null;
+      return;
+    }
     // The approval overlay renders in the chat footer; dismiss anything layered
     // over it so it's visible and actionable instead of trapped behind a
     // backdrop — the panel itself and any DialogShell sub-dialog opened from it
@@ -13591,7 +13923,27 @@ export function App({
     // is also a security hole: the user could pick "yolo" and silently
     // auto-approve a tool call they never saw (handleSetMode auto-approves
     // pendingApprovalRef.current).
-    if (activePanel && !preserveSkillsPanel) setActivePanel(null);
+    if (activePanel && !preserveSkillsPanel) {
+      if (approvalClosePanelRef.current !== activePanel) {
+        approvalClosePanelRef.current = activePanel;
+        approvalCloseWithdrawRef.current?.();
+        approvalCloseWithdrawRef.current = runPanelChange(
+          null,
+          () => {
+            if (!approvalOverlayActiveRef.current) return;
+            setActivePanel(null);
+          },
+          () => {
+            if (!approvalOverlayActiveRef.current) return;
+            pushToast('warning', t('approval.closeSettingsToRespond'));
+          },
+        );
+      }
+    } else {
+      approvalClosePanelRef.current = null;
+      approvalCloseWithdrawRef.current?.();
+      approvalCloseWithdrawRef.current = null;
+    }
     if (modelDialogMode) setModelDialogMode(null);
     if (showApprovalModeDialog) setShowApprovalModeDialog(false);
     // The fullscreen artifact panel hides the chat (display:none +
@@ -13621,11 +13973,14 @@ export function App({
   }, [
     approvalOverlayActive,
     activePanel,
+    runPanelChange,
     modelDialogMode,
     showApprovalModeDialog,
     mainView,
     artifactPanelFullscreen,
     preserveSkillsPanel,
+    pushToast,
+    t,
   ]);
   // Whether each approval overlay is the topmost (visible, uncovered) one. The
   // overlay components consume this as `keyboardActive`: when it flips true — on
@@ -13650,16 +14005,18 @@ export function App({
     mainView === 'chat' &&
     !artifactPanelFullscreen;
   const [showMemoryDialog, setShowMemoryDialog] = useState(false);
-  const openWorkspaceManagement = navGuards.useWorkspaceManagementNavigation({
-    openPanel,
-    navigateToPlugins,
-    channelNav,
-    setSettingsWorkspaceCwd,
-    setMemoryDialogWorkspaceCwd,
-    setShowMemoryDialog,
-    setHooksDialogWorkspaceCwd,
-    closeMobileDrawer,
-  });
+  const openWorkspaceManagementNav = navGuards.useWorkspaceManagementNavigation(
+    {
+      openPanel,
+      navigateToPlugins,
+      channelNav,
+      setSettingsWorkspaceCwd,
+      setMemoryDialogWorkspaceCwd,
+      setShowMemoryDialog,
+      setHooksDialogWorkspaceCwd,
+      closeMobileDrawer,
+    },
+  );
   const [showAuthDialog, setShowAuthDialog] = useState(false);
   const showAuthDialogRef = useRef(showAuthDialog);
   useEffect(() => {
@@ -17230,14 +17587,47 @@ export function App({
     effectiveSessionContext?.kind === 'live'
       ? (workspace.capabilities?.workspaceCwd ?? workspace.workspaceCwd)
       : getComposerWorkspaceCwd();
+  const secondarySettingsWorkspaceFor = useCallback(
+    (cwd: string | undefined) =>
+      cwd &&
+      cwd !== uiLanguageWorkspaceCwd &&
+      ordinaryWorkspaces.some((entry) => entry.cwd === cwd && entry.trusted)
+        ? cwd
+        : undefined,
+    [ordinaryWorkspaces, uiLanguageWorkspaceCwd],
+  );
   const secondarySettingsWorkspaceCwd =
-    settingsWorkspaceCwd &&
-    settingsWorkspaceCwd !== uiLanguageWorkspaceCwd &&
-    ordinaryWorkspaces.some(
-      (entry) => entry.cwd === settingsWorkspaceCwd && entry.trusted,
-    )
-      ? settingsWorkspaceCwd
-      : undefined;
+    secondarySettingsWorkspaceFor(settingsWorkspaceCwd);
+  const openWorkspaceManagement = useCallback(
+    (
+      target: Parameters<typeof openWorkspaceManagementNav>[0],
+      workspaceCwd: string,
+    ) => {
+      const leavesSettings =
+        target === 'mcp' ||
+        target === 'skills' ||
+        target === 'extensions' ||
+        target === 'channels';
+      const switchesSettingsWorkspace =
+        target === 'settings' &&
+        secondarySettingsWorkspaceFor(workspaceCwd) !==
+          secondarySettingsWorkspaceCwd;
+      if (leavesSettings || switchesSettingsWorkspace) {
+        runGuardedAction(() => {
+          openWorkspaceManagementNav(target, workspaceCwd);
+          return true;
+        });
+      } else {
+        openWorkspaceManagementNav(target, workspaceCwd);
+      }
+    },
+    [
+      openWorkspaceManagementNav,
+      runGuardedAction,
+      secondarySettingsWorkspaceCwd,
+      secondarySettingsWorkspaceFor,
+    ],
+  );
   const preferenceWorkspace = settingsWorkspaceCwd ?? uiLanguageWorkspaceCwd;
   const modelPreferencesWorkspaceCwd =
     modelPreferencesSupported &&
@@ -19180,6 +19570,58 @@ export function App({
     },
     [],
   );
+  const newSessionBlocked = useCallback(
+    (
+      intent: NewSessionIntent,
+      opts?: { allowRecoveryReset?: boolean },
+    ): boolean => {
+      if (
+        overloadPausedRef.current &&
+        !managedModeRef.current &&
+        !(opts?.allowRecoveryReset && intent.kind !== 'inherit')
+      ) {
+        pushToast(
+          'warning',
+          overloadDetailRef.current ?? t('sidebar.overloadPaused'),
+        );
+        return true;
+      }
+      if (
+        connectionRef.current.standaloneSession?.creationRecovery &&
+        !opts?.allowRecoveryReset
+      ) {
+        pushToast('warning', t('session.recoveryBlocksAction'));
+        return true;
+      }
+      if (
+        intent.kind !== 'workspace' &&
+        !lockedWorkspaceCwd &&
+        intent.kind !== 'inherit'
+      ) {
+        if (workspace.status === 'error') {
+          if (!refreshWorkspaceCapabilities) {
+            pushToast('info', t('session.capabilitiesFailed'));
+            return true;
+          }
+        } else if (!workspaceCapabilitiesReady) {
+          pushToast('info', t('common.loading'));
+          return true;
+        } else if (!workspaceCapabilitiesRef.current) {
+          pushToast('info', t('session.capabilitiesFailed'));
+          return true;
+        }
+      }
+      return false;
+    },
+    [
+      lockedWorkspaceCwd,
+      pushToast,
+      refreshWorkspaceCapabilities,
+      t,
+      workspace.status,
+      workspaceCapabilitiesReady,
+    ],
+  );
   const createNewSessionInner = useCallback(
     async (
       intent: NewSessionIntent,
@@ -19197,31 +19639,15 @@ export function App({
          */
         gitIntent?: SessionGitIntent;
         continuation?: ContinuationDraft;
-        carryManualTitle?: string;
+        carryManualTitle?: string | { displayName: string };
+        rejectOnGuardCancel?: boolean;
       },
     ) => {
-      if (
-        overloadPausedRef.current &&
-        !managedModeRef.current &&
-        !(opts?.allowRecoveryReset && intent.kind !== 'inherit')
-      ) {
-        pushToast(
-          'warning',
-          overloadDetailRef.current ?? t('sidebar.overloadPaused'),
-        );
-        return false;
-      }
-      if (
-        connectionRef.current.standaloneSession?.creationRecovery &&
-        !opts?.allowRecoveryReset
-      ) {
-        pushToast('warning', t('session.recoveryBlocksAction'));
-        return false;
-      }
-      if (!opts?.keepPanel && !canLeaveRef.current()) return false;
       setManagedHome(false);
       pendingManualTitleRef.current = opts?.carryManualTitle
-        ? { displayName: opts.carryManualTitle }
+        ? typeof opts.carryManualTitle === 'string'
+          ? { displayName: opts.carryManualTitle }
+          : opts.carryManualTitle
         : undefined;
       splitClassificationGenerationRef.current += 1;
       artifactLibraryJumpGenRef.current += 1;
@@ -19454,8 +19880,30 @@ export function App({
       workspace.status,
     ],
   );
+  const createNewSessionInnerGuarded = useCallback(
+    (...args: Parameters<typeof createNewSessionInner>) => {
+      const [intent, opts] = args;
+      if (newSessionBlocked(intent, opts)) return Promise.resolve(false);
+      if (!opts?.keepPanel && !canLeaveRef.current())
+        return Promise.resolve(false);
+      const start = () =>
+        newSessionBlocked(intent, opts)
+          ? Promise.resolve(false)
+          : createNewSessionInner(...args);
+      if (opts?.keepPanel) return start();
+      if (opts?.rejectOnGuardCancel) {
+        return runOrBlock<Promise<boolean>>(
+          start,
+          Promise.resolve(false),
+          createSettingsGuardCancelError(),
+        );
+      }
+      return runOrBlock<Promise<boolean>>(start, Promise.resolve(false));
+    },
+    [createNewSessionInner, newSessionBlocked, runOrBlock],
+  );
   const createNewSession = navGuards.useGuardedCreateSession(
-    createNewSessionInner,
+    createNewSessionInnerGuarded,
   );
   /**
    * Serializes workspace intent. An active session keeps its owner and is
@@ -19565,13 +20013,17 @@ export function App({
           );
           if (!target?.trusted) return;
         }
-        splitClassificationGenerationRef.current += 1;
         if (connectionRef.current.sessionId) {
           if (connectionRef.current.workspaceCwd === targetCwd) return;
           if (!targetCwd) return;
-          await createNewSession({ kind: 'workspace', cwd: targetCwd });
+          const changed = await createNewSession({
+            kind: 'workspace',
+            cwd: targetCwd,
+          });
+          if (changed) splitClassificationGenerationRef.current += 1;
           return;
         }
+        splitClassificationGenerationRef.current += 1;
         // The composer picker fires for its checked row too; re-selecting
         // the draft's own workspace changes nothing and must keep an armed
         // intent.
@@ -19617,10 +20069,12 @@ export function App({
           (entry) => entry.cwd === canonicalCwd,
         );
         if (added?.trusted) {
-          await switchWorkspace(
-            added.primary ? undefined : added.cwd,
-            acceptedWorkspaces,
-          );
+          const switchAction = () =>
+            switchWorkspace(
+              added.primary ? undefined : added.cwd,
+              acceptedWorkspaces,
+            );
+          await runOrBlock<Promise<void>>(switchAction, Promise.resolve());
         }
         return capabilities !== undefined;
       } catch (error) {
@@ -19628,7 +20082,7 @@ export function App({
         return false;
       }
     },
-    [refreshWorkspaceCapabilities, reportError, switchWorkspace],
+    [refreshWorkspaceCapabilities, reportError, runOrBlock, switchWorkspace],
   );
 
   /** Registers an existing directory through the shared mutation lane. */
@@ -19806,8 +20260,11 @@ export function App({
           // Multi-daemon (#13727): an already-connected host needs no
           // navigation — focus it in-app and hand the new workspace's
           // preselection to the remounted picker state.
-          daemonTarget.focusHost({ origin: targetOrigin });
-          refreshAllHosts();
+          guardCoveredHostSwitch(
+            guardLeave,
+            () => daemonTarget.focusHost({ origin: targetOrigin }),
+            refreshAllHosts,
+          );
           return;
         }
         // Navigate to the target daemon so the user lands on the new
@@ -19829,6 +20286,7 @@ export function App({
       workspace.baseUrl,
       workspaceAddSelectedLocation,
       daemonTarget,
+      guardLeave,
       refreshAllHosts,
     ],
   );
@@ -19867,10 +20325,12 @@ export function App({
           (entry) => entry.cwd === committedCwd,
         );
         if (added?.trusted) {
-          await switchWorkspace(
-            added.primary ? undefined : added.cwd,
-            acceptedWorkspaces,
-          );
+          const switchAction = () =>
+            switchWorkspace(
+              added.primary ? undefined : added.cwd,
+              acceptedWorkspaces,
+            );
+          await runOrBlock<Promise<void>>(switchAction, Promise.resolve());
         }
         committedScratchCwdRef.current = undefined;
         setScratchOutcome('clear');
@@ -19885,6 +20345,7 @@ export function App({
     setScratchOutcome,
     switchWorkspace,
     refreshWorkspaceCapabilities,
+    runOrBlock,
   ]);
 
   /**
@@ -19935,9 +20396,32 @@ export function App({
   ]);
   const handleSelectComposerWorkspace = useCallback(
     (cwd: string | undefined) => {
-      void switchWorkspace(cwd);
+      if (workspaceSwitchTokenRef.current) return;
+      const acceptedWorkspaces = workspacesRef.current;
+      if (
+        cwd &&
+        !acceptedWorkspaces.find((entry) => entry.cwd === cwd)?.trusted
+      ) {
+        return;
+      }
+      const { sameTarget } = resolveComposerWorkspaceTarget(
+        selectedWorkspaceCwdRef.current,
+        cwd,
+        acceptedWorkspaces,
+      );
+      const current = connectionRef.current;
+      const changesTarget =
+        !current.sessionId && (!sameTarget || sessionIsStandalone);
+      const switchAction = () => {
+        void switchWorkspace(cwd, acceptedWorkspaces);
+      };
+      if (!changesTarget) {
+        switchAction();
+        return;
+      }
+      guardLeave(switchAction);
     },
-    [switchWorkspace],
+    [guardLeave, sessionIsStandalone, switchWorkspace],
   );
   // A workspace picked on another connected host (#13727): focus that host
   // in-app (no document reload), carrying the target cwd and any typed draft
@@ -19949,18 +20433,25 @@ export function App({
         handleSelectComposerWorkspace(cwd);
         return;
       }
-      daemonTarget.focusHostWithHandoff(
-        { origin: hostOrigin },
-        {
-          kind: 'create',
-          origin: hostOrigin,
-          workspaceCwd: cwd,
-          draftText: composerTextRef.current.trim() || undefined,
-          suppressSessionSuggestion: suppressSessionSuggestionRef.current,
-        },
-      );
+      guardLeave(() => {
+        daemonTarget.focusHostWithHandoff(
+          { origin: hostOrigin },
+          {
+            kind: 'create',
+            origin: hostOrigin,
+            workspaceCwd: cwd,
+            draftText: composerTextRef.current.trim() || undefined,
+            suppressSessionSuggestion: suppressSessionSuggestionRef.current,
+          },
+        );
+      });
     },
-    [daemonTarget, focusedHostOrigin, handleSelectComposerWorkspace],
+    [
+      daemonTarget,
+      focusedHostOrigin,
+      guardLeave,
+      handleSelectComposerWorkspace,
+    ],
   );
   const handleSelectDaemonWorkspace = useCallback(
     (workspace: WorkspaceSelectorOption) => {
@@ -19971,23 +20462,26 @@ export function App({
           item.hostOrigin === workspace.hostOrigin,
       );
       if (!target?.trusted) return;
-      if (target.hostOrigin && target.hostOrigin !== focusedHostOrigin) {
-        if (!daemonTarget) return;
-        setManagedHome(false);
-        handleSelectHostedWorkspace(target.hostOrigin, target.cwd);
-      } else if (connectionRef.current.sessionId) {
-        void createNewSession({ kind: 'workspace', cwd: target.cwd });
-      } else {
-        setManagedHome(false);
-        void switchWorkspace(target.cwd);
-        returnToChat();
-      }
+      guardLeave(() => {
+        if (target.hostOrigin && target.hostOrigin !== focusedHostOrigin) {
+          if (!daemonTarget) return;
+          setManagedHome(false);
+          handleSelectHostedWorkspace(target.hostOrigin, target.cwd);
+        } else if (connectionRef.current.sessionId) {
+          void createNewSession({ kind: 'workspace', cwd: target.cwd });
+        } else {
+          setManagedHome(false);
+          void switchWorkspace(target.cwd);
+          returnToChat();
+        }
+      });
     },
     [
       composerWorkspaces,
       createNewSession,
       daemonTarget,
       focusedHostOrigin,
+      guardLeave,
       handleSelectHostedWorkspace,
       returnToChat,
       switchWorkspace,
@@ -19995,13 +20489,15 @@ export function App({
   );
   const handleSelectManagedWorkspace = useCallback(
     (workspaceId: string) => {
-      setManagedWorkspaceId(workspaceId);
-      setManagedSessionId(undefined);
-      setManagedHome(true);
-      closeMobileDrawer();
-      returnToChat();
+      guardLeave(() => {
+        setManagedWorkspaceId(workspaceId);
+        setManagedSessionId(undefined);
+        setManagedHome(true);
+        closeMobileDrawer();
+        returnToChat();
+      });
     },
-    [closeMobileDrawer, returnToChat],
+    [closeMobileDrawer, guardLeave, returnToChat],
   );
   const managedImport = useAppManagedWorkspaceImport({
     managedAgentProvider,
@@ -20021,22 +20517,32 @@ export function App({
       return;
     }
     const sameTarget = sessionIsStandalone;
-    if (!sameTarget) {
-      pendingManualTitleRef.current = undefined;
-      explicitWelcomeSelection.current = undefined;
-      await editorRef.current?.carryDraftToWorkspace?.('standalone');
+    const applyStandalone = async () => {
+      if (!sameTarget) {
+        pendingManualTitleRef.current = undefined;
+        explicitWelcomeSelection.current = undefined;
+        await editorRef.current?.carryDraftToWorkspace?.('standalone');
+      }
+      advanceComposerSource(!sameTarget);
+      selectedWorkspaceCwdRef.current = undefined;
+      setSelectedWorkspaceCwd(undefined);
+      setPendingSessionContext({ kind: 'standalone' });
+      if (!sameTarget) {
+        gitModeIntentRef.current = { mode: 'current' };
+        setGitModeIntent({ mode: 'current' });
+      }
+    };
+    if (sameTarget) {
+      await applyStandalone();
+      return;
     }
-    advanceComposerSource(!sameTarget);
-    selectedWorkspaceCwdRef.current = undefined;
-    setSelectedWorkspaceCwd(undefined);
-    setPendingSessionContext({ kind: 'standalone' });
-    if (!sameTarget) {
-      gitModeIntentRef.current = { mode: 'current' };
-      setGitModeIntent({ mode: 'current' });
-    }
+    guardLeave(() => {
+      void applyStandalone();
+    });
   }, [
     advanceComposerSource,
     createNewSession,
+    guardLeave,
     sessionIsStandalone,
     setPendingSessionContext,
   ]);
@@ -20601,7 +21107,7 @@ export function App({
   }, [createNewSession, onSessionIdChange]);
 
   const loadSidebarSession = useCallback(
-    async (
+    (
       sessionId: string,
       workspaceCwd?: string,
       sessionContext?: DaemonProductSessionContext,
@@ -20609,127 +21115,139 @@ export function App({
       restoredSession?: DaemonSessionClient,
       historyMode?: 'replace',
       onRestoreAccepted?: () => void,
+      guardCancelError?: unknown,
     ) => {
-      if (!canLeaveRef.current()) return;
-      // Suppress the generation bump for the jump's own load so a rejection
-      // from `loadSidebarSession` stays current in `runArtifactLibrarySessionJump`'s
-      // catch block and still clears pending state and surfaces the error.
-      if (artifactLibraryJumpDispatchingRef.current !== sessionId) {
-        artifactLibraryJumpGenRef.current += 1;
-      }
-      if (
-        pendingJumpArtifactOpenRef.current &&
-        pendingJumpArtifactOpenRef.current.sessionId !== sessionId
-      ) {
-        setPendingJumpArtifactOpen(undefined);
-      }
-      setManagedHome(false);
-      pendingManualTitleRef.current = undefined;
-      splitClassificationGenerationRef.current += 1;
-      setChannelLink(undefined);
-      const invocation = ++sessionOpenInvocationRef.current;
-      const previousPendingContext = pendingSessionContextRef.current;
-      const targetContext =
-        sessionContext ??
-        (workspaceCwd
-          ? isKnownLiveWorkspaceCwd(workspaceCwd)
-            ? ({ kind: 'live' } as const)
-            : ({ kind: 'workspace', cwd: workspaceCwd } as const)
-          : undefined);
-      const navigationWorkspaceCwd =
-        targetContext?.kind === 'workspace' ? targetContext.cwd : workspaceCwd;
-      const selectedWorkspace = workspacesRef.current.find(
-        (entry) => entry.cwd === workspaceCwd,
-      );
-      const boundRun = pendingBoundRunRef.current;
-      const targetMatchesBoundRun =
-        boundRun !== null &&
-        boundRun.sessionId === sessionId &&
-        (navigationWorkspaceCwd === undefined ||
-          boundRun.workspaceCwd === undefined ||
-          getLogicalSessionKey(sessionId, navigationWorkspaceCwd) ===
-            getLogicalSessionKey(boundRun.sessionId, boundRun.workspaceCwd));
-      if (boundRun && !targetMatchesBoundRun) {
-        boundRun.cancelledBeforeAdmission = true;
-        if (!boundRun.dispatchStarted) {
-          boundRun.reject(
-            createScheduledTaskCancellation('Bound run target was replaced'),
-          );
+      const load = async () => {
+        if (!canLeaveRef.current()) return false;
+        // Suppress the generation bump for the jump's own load so a rejection
+        // from `loadSidebarSession` stays current in `runArtifactLibrarySessionJump`'s
+        // catch block and still clears pending state and surfaces the error.
+        if (artifactLibraryJumpDispatchingRef.current !== sessionId) {
+          artifactLibraryJumpGenRef.current += 1;
         }
-      }
-      navigationRef.current?.beginSessionNavigation(
-        sessionId,
-        selectedWorkspace && !selectedWorkspace.primary
-          ? selectedWorkspace.id
-          : undefined,
-        targetContext,
-        historyMode,
-      );
-      const previousSelectedWorkspaceCwd = selectedWorkspaceCwdRef.current;
-      if (targetContext?.kind !== 'workspace') {
-        selectedWorkspaceCwdRef.current = undefined;
-        setSelectedWorkspaceCwd(undefined);
-      }
-      setPendingSessionContext(targetContext);
-      composerFocusRequestRef.current += 1;
-      setSidebarSwitchingSessionId(sessionId);
-      closeMobileDrawer();
-      // Loading another session should reveal its chat, not stay on the
-      // Settings/Status panel (no-op when the panel is closed).
-      closePanel();
-      // Explicit navigation cancels any pending shrink-fold split restore.
-      splitFoldedByShrinkRef.current = false;
-      try {
-        const loading = sessionActions.loadSession(sessionId, {
-          workspaceCwd:
-            targetContext?.kind === 'workspace'
-              ? targetContext.cwd
-              : targetContext
-                ? undefined
-                : workspaceCwd,
-          sessionContext: targetContext,
-          artifactCountHint,
-          ...(restoredSession ? { restoredSession } : {}),
-        });
-        // loadSession owns cleanup even when its promise later rejects.
-        onRestoreAccepted?.();
-        await loading;
         if (
-          sessionOpenInvocationRef.current === invocation &&
-          pendingSessionContextRef.current === targetContext
+          pendingJumpArtifactOpenRef.current &&
+          pendingJumpArtifactOpenRef.current.sessionId !== sessionId
         ) {
-          composerSourceVersionRef.current += 1;
-          setPendingSessionContext(undefined);
+          setPendingJumpArtifactOpen(undefined);
         }
-      } catch (error) {
-        if (
-          sessionOpenInvocationRef.current === invocation &&
-          pendingSessionContextRef.current === targetContext
-        ) {
-          setSidebarSwitchingSessionId(null);
+        setManagedHome(false);
+        pendingManualTitleRef.current = undefined;
+        splitClassificationGenerationRef.current += 1;
+        setChannelLink(undefined);
+        const invocation = ++sessionOpenInvocationRef.current;
+        const previousPendingContext = pendingSessionContextRef.current;
+        const targetContext =
+          sessionContext ??
+          (workspaceCwd
+            ? isKnownLiveWorkspaceCwd(workspaceCwd)
+              ? ({ kind: 'live' } as const)
+              : ({ kind: 'workspace', cwd: workspaceCwd } as const)
+            : undefined);
+        const navigationWorkspaceCwd =
+          targetContext?.kind === 'workspace'
+            ? targetContext.cwd
+            : workspaceCwd;
+        const selectedWorkspace = workspacesRef.current.find(
+          (entry) => entry.cwd === workspaceCwd,
+        );
+        const boundRun = pendingBoundRunRef.current;
+        const targetMatchesBoundRun =
+          boundRun !== null &&
+          boundRun.sessionId === sessionId &&
+          (navigationWorkspaceCwd === undefined ||
+            boundRun.workspaceCwd === undefined ||
+            getLogicalSessionKey(sessionId, navigationWorkspaceCwd) ===
+              getLogicalSessionKey(boundRun.sessionId, boundRun.workspaceCwd));
+        if (boundRun && !targetMatchesBoundRun) {
+          boundRun.cancelledBeforeAdmission = true;
+          if (!boundRun.dispatchStarted) {
+            boundRun.reject(
+              createScheduledTaskCancellation('Bound run target was replaced'),
+            );
+          }
+        }
+        navigationRef.current?.beginSessionNavigation(
+          sessionId,
+          selectedWorkspace && !selectedWorkspace.primary
+            ? selectedWorkspace.id
+            : undefined,
+          targetContext,
+          historyMode,
+        );
+        const previousSelectedWorkspaceCwd = selectedWorkspaceCwdRef.current;
+        if (targetContext?.kind !== 'workspace') {
+          selectedWorkspaceCwdRef.current = undefined;
+          setSelectedWorkspaceCwd(undefined);
+        }
+        setPendingSessionContext(targetContext);
+        composerFocusRequestRef.current += 1;
+        setSidebarSwitchingSessionId(sessionId);
+        closeMobileDrawer();
+        // Loading another session should reveal its chat, not stay on the
+        // Settings/Status panel (no-op when the panel is closed).
+        closePanel();
+        // Explicit navigation cancels any pending shrink-fold split restore.
+        splitFoldedByShrinkRef.current = false;
+        try {
+          const loading = sessionActions.loadSession(sessionId, {
+            workspaceCwd:
+              targetContext?.kind === 'workspace'
+                ? targetContext.cwd
+                : targetContext
+                  ? undefined
+                  : workspaceCwd,
+            sessionContext: targetContext,
+            artifactCountHint,
+            ...(restoredSession ? { restoredSession } : {}),
+          });
+          // loadSession owns cleanup even when its promise later rejects.
+          onRestoreAccepted?.();
+          await loading;
           if (
-            isAlreadyDispatched(error) &&
-            isRetainedWorktreeLoadError(error, sessionId)
+            sessionOpenInvocationRef.current === invocation &&
+            pendingSessionContextRef.current === targetContext
           ) {
-            // The reader owns the selection, but live callers still need the rejection.
             composerSourceVersionRef.current += 1;
             setPendingSessionContext(undefined);
-            throw error;
           }
-          navigationRef.current?.cancelSessionNavigation();
-          setPendingSessionContext(previousPendingContext);
-          if (targetContext?.kind !== 'workspace') {
-            selectedWorkspaceCwdRef.current = previousSelectedWorkspaceCwd;
-            setSelectedWorkspaceCwd(previousSelectedWorkspaceCwd);
+          return true;
+        } catch (error) {
+          if (
+            sessionOpenInvocationRef.current === invocation &&
+            pendingSessionContextRef.current === targetContext
+          ) {
+            setSidebarSwitchingSessionId(null);
+            if (
+              isAlreadyDispatched(error) &&
+              isRetainedWorktreeLoadError(error, sessionId)
+            ) {
+              // The reader owns the selection, but live callers still need the rejection.
+              composerSourceVersionRef.current += 1;
+              setPendingSessionContext(undefined);
+              throw error;
+            }
+            navigationRef.current?.cancelSessionNavigation();
+            setPendingSessionContext(previousPendingContext);
+            if (targetContext?.kind !== 'workspace') {
+              selectedWorkspaceCwdRef.current = previousSelectedWorkspaceCwd;
+              setSelectedWorkspaceCwd(previousSelectedWorkspaceCwd);
+            }
           }
+          throw error;
         }
-        throw error;
-      }
+      };
+      return runOrBlock<Promise<boolean>>(
+        load,
+        Promise.resolve(false),
+        guardCancelError,
+      );
     },
     [
       closeMobileDrawer,
       closePanel,
       isKnownLiveWorkspaceCwd,
+      runOrBlock,
       sessionActions,
       setChannelLink,
       setPendingJumpArtifactOpen,
@@ -20739,75 +21257,81 @@ export function App({
 
   const selectCurrentSidebarSession = navGuards.useGuardedCallback(() => {
     if (!canLeaveRef.current()) return;
-    setManagedHome(false);
-    closeMobileDrawer();
-    closePanel();
-    splitFoldedByShrinkRef.current = false;
-    returnToChat();
-  }, [closeMobileDrawer, closePanel, returnToChat]);
+    guardLeave(() => {
+      setManagedHome(false);
+      closeMobileDrawer();
+      closePanel();
+      splitFoldedByShrinkRef.current = false;
+      returnToChat();
+    });
+  }, [closeMobileDrawer, closePanel, guardLeave, returnToChat]);
 
   const handleSidebarBranchSession = navGuards.useGuardedCallbackAsync(
     async (ok, sessionId: string, workspaceCwd: string) => {
-      const current = connectionRef.current;
-      if (
-        workspaceContextActive &&
-        current.sessionId === sessionId &&
-        current.workspaceCwd === workspaceCwd
-      ) {
-        selectCurrentSidebarSession();
-        await branchCurrentSession({});
-        return;
-      }
-      if (overloadPausedRef.current && !managedModeRef.current) {
-        pushToast(
-          'warning',
-          overloadDetailRef.current ?? t('sidebar.overloadPaused'),
-        );
-        return;
-      }
-      const client = workspace.client;
-      const owner = sessionOwnerGuard.capture();
-      const invocation = sessionOpenInvocationRef.current;
-      const historyRevision = navigationRef.current?.historyRevision;
-      try {
-        await branchSavedSession(
-          client,
-          sessionId,
-          workspaceCwd,
-          async (branch) => {
-            sessionCatalogController.invalidateWorkspace(workspaceCwd);
-            if (
-              !appMountedRef.current ||
-              !owner.isCurrent() ||
-              connectionRef.current.sessionId !== current.sessionId ||
-              client !== workspaceClientRef.current ||
-              invocation !== sessionOpenInvocationRef.current ||
-              historyRevision !== navigationRef.current?.historyRevision
-            )
-              return;
-            if (branch.sourceWarnings?.length) {
-              pushToast('warning', branch.sourceWarnings.join(' '));
-            }
-            try {
-              await navGuards.runWithNavigationApprovalAsync(ok, async () => {
-                showChat();
-                await loadSidebarSession(branch.sessionId, workspaceCwd);
-              });
-            } catch (error) {
-              if (!isAbortError(error))
-                pushToast('error', t('branch.openFailed'));
-            }
-          },
-        );
-      } catch (error) {
-        sessionCatalogController.invalidateWorkspace(workspaceCwd);
-        throw error;
-      }
+      const run = async () => {
+        const current = connectionRef.current;
+        if (
+          workspaceContextActive &&
+          current.sessionId === sessionId &&
+          current.workspaceCwd === workspaceCwd
+        ) {
+          selectCurrentSidebarSession();
+          await branchCurrentSession({});
+          return;
+        }
+        if (overloadPausedRef.current && !managedModeRef.current) {
+          pushToast(
+            'warning',
+            overloadDetailRef.current ?? t('sidebar.overloadPaused'),
+          );
+          return;
+        }
+        const client = workspace.client;
+        const owner = sessionOwnerGuard.capture();
+        const invocation = sessionOpenInvocationRef.current;
+        const historyRevision = navigationRef.current?.historyRevision;
+        try {
+          await branchSavedSession(
+            client,
+            sessionId,
+            workspaceCwd,
+            async (branch) => {
+              sessionCatalogController.invalidateWorkspace(workspaceCwd);
+              if (
+                !appMountedRef.current ||
+                !owner.isCurrent() ||
+                connectionRef.current.sessionId !== current.sessionId ||
+                client !== workspaceClientRef.current ||
+                invocation !== sessionOpenInvocationRef.current ||
+                historyRevision !== navigationRef.current?.historyRevision
+              )
+                return;
+              if (branch.sourceWarnings?.length) {
+                pushToast('warning', branch.sourceWarnings.join(' '));
+              }
+              try {
+                await navGuards.runWithNavigationApprovalAsync(ok, async () => {
+                  showChat();
+                  await loadSidebarSession(branch.sessionId, workspaceCwd);
+                });
+              } catch (error) {
+                if (!isAbortError(error))
+                  pushToast('error', t('branch.openFailed'));
+              }
+            },
+          );
+        } catch (error) {
+          sessionCatalogController.invalidateWorkspace(workspaceCwd);
+          throw error;
+        }
+      };
+      await runOrBlock(run, undefined);
     },
     [
       branchCurrentSession,
       loadSidebarSession,
       pushToast,
+      runOrBlock,
       selectCurrentSidebarSession,
       sessionCatalogController,
       sessionOwnerGuard,
@@ -20843,11 +21367,11 @@ export function App({
         isCurrent: () => artifactLibraryJumpGenRef.current === jumpGen,
         loadSidebarSession: (id, cwd) => {
           artifactLibraryJumpDispatchingRef.current = id;
-          try {
-            return loadSidebarSession(id, cwd);
-          } finally {
-            artifactLibraryJumpDispatchingRef.current = undefined;
-          }
+          return loadSidebarSession(id, cwd).finally(() => {
+            if (artifactLibraryJumpDispatchingRef.current === id) {
+              artifactLibraryJumpDispatchingRef.current = undefined;
+            }
+          });
         },
         reportError,
       });
@@ -20907,22 +21431,24 @@ export function App({
   const handleOpenHostSession = navGuards.useGuardedCallback(
     (origin: string, sessionId: string, workspaceCwd?: string) => {
       if (!daemonTarget) return;
-      if (origin === focusedHostOrigin) {
-        showChat();
-        void loadSidebarSession(sessionId, workspaceCwd);
-        return;
-      }
-      const displayName = peekKnownSessionDisplayName(
-        getHostClient(origin),
-        sessionId,
-        workspaceCwd,
-      );
-      daemonTarget.focusHostWithHandoff(
-        { origin },
-        { kind: 'open', origin, sessionId, workspaceCwd, displayName },
-      );
+      guardLeave(() => {
+        if (origin === focusedHostOrigin) {
+          showChat();
+          void loadSidebarSession(sessionId, workspaceCwd);
+          return;
+        }
+        const displayName = peekKnownSessionDisplayName(
+          getHostClient(origin),
+          sessionId,
+          workspaceCwd,
+        );
+        daemonTarget.focusHostWithHandoff(
+          { origin },
+          { kind: 'open', origin, sessionId, workspaceCwd, displayName },
+        );
+      });
     },
-    [daemonTarget, focusedHostOrigin, loadSidebarSession, showChat],
+    [daemonTarget, focusedHostOrigin, guardLeave, loadSidebarSession, showChat],
   );
 
   // Drain the intent carried across a focused-host switch (#13727): fires
@@ -20987,6 +21513,7 @@ export function App({
       getStandaloneRecoverySessionId(
         connectionRef.current.standaloneSession?.creationRecovery,
       ) === sessionId;
+    const previousResolution = standaloneRecoveryResolution;
     setStandaloneRecoveryResolution('checking');
     try {
       for (let attempt = 0; ; attempt += 1) {
@@ -21010,9 +21537,14 @@ export function App({
             return;
           }
           setStandaloneSessionsReloadToken((value) => value + 1);
-          await loadSidebarSession(sessionId, undefined, {
+          const loaded = await loadSidebarSession(sessionId, undefined, {
             kind: 'standalone',
           });
+          if (!loaded) {
+            if (isCurrent()) {
+              setStandaloneRecoveryResolution(previousResolution);
+            }
+          }
           return;
         }
         const delay = STANDALONE_RECOVERY_POLL_DELAYS_MS[attempt];
@@ -21073,7 +21605,14 @@ export function App({
     }
     try {
       setStandaloneSessionsReloadToken((value) => value + 1);
-      await loadSidebarSession(sessionId, undefined, { kind: 'standalone' });
+      const loaded = await loadSidebarSession(sessionId, undefined, {
+        kind: 'standalone',
+      });
+      if (!loaded) {
+        if (isCurrent()) {
+          setStandaloneRecoveryResolution('archived');
+        }
+      }
     } catch (error) {
       if (!isCurrent()) return;
       setStandaloneRecoveryResolution('unknown');
@@ -21172,60 +21711,98 @@ export function App({
       restoredSession?: DaemonSessionClient,
       options?: { historyMode?: 'replace'; onRestoreAccepted?: () => void },
     ) => {
-      setManagedHome(false);
-      splitClassificationGenerationRef.current += 1;
-      // Explicit navigation cancels any pending shrink-fold split restore.
-      if (mainView === 'split' || splitFoldedByShrinkRef.current) {
-        notifyControlledSplitClose();
-        clearSplitSessions();
-      }
-      splitFoldedByShrinkRef.current = false;
-      showChat();
-      const current = connectionRef.current;
-      if (
-        explicitContext &&
-        !restoredSession &&
-        !pendingSessionContextRef.current &&
-        current.status === 'connected' &&
-        !current.loadingTranscript &&
-        !current.missingSession &&
-        !current.standaloneSession?.creationRecovery &&
-        current.sessionId === sessionId &&
-        current.sessionContext?.kind === explicitContext.kind &&
-        (explicitContext.kind !== 'workspace' ||
-          current.workspaceCwd === explicitContext.cwd)
-      ) {
-        if (mainView === 'split')
-          focusComposerAfterSplitCloseRef.current = true;
-        closePanel();
-        closeMobileDrawer();
-        resumeChatBottomFollow('auto');
-        return;
-      }
-      const currentContext =
-        pendingSessionContextRef.current ??
-        connectionRef.current.sessionContext;
-      const inheritedContext =
-        workspaceCwd === undefined && currentContext?.kind !== 'workspace'
-          ? currentContext
-          : undefined;
-      return finishOverview(
-        loadSidebarSession(
-          sessionId,
-          workspaceCwd,
-          explicitContext ?? inheritedContext,
-          undefined,
-          restoredSession,
-          options?.historyMode,
-          options?.onRestoreAccepted,
-        ),
-        options?.onRestoreAccepted,
+      const detachRestoredSession = restoredSession
+        ? () => {
+            void restoredSession.detach().catch(() => {});
+          }
+        : undefined;
+      let ran = false;
+      let opened = false;
+      let resolveDeferred = () => {};
+      const deferred = new Promise<void>((resolve) => {
+        resolveDeferred = resolve;
+      });
+      const settleDeferred = () => {
+        if (opened) return;
+        opened = true;
+        resolveDeferred();
+      };
+      const cancelOrDispose = () => {
+        if (!options?.onRestoreAccepted) detachRestoredSession?.();
+        settleDeferred();
+      };
+      let opening: Promise<void> | undefined;
+      guardLeave(
+        () => {
+          ran = true;
+          try {
+            setManagedHome(false);
+            splitClassificationGenerationRef.current += 1;
+            // Explicit navigation cancels any pending shrink-fold split restore.
+            if (mainView === 'split' || splitFoldedByShrinkRef.current) {
+              notifyControlledSplitClose();
+              clearSplitSessions();
+            }
+            splitFoldedByShrinkRef.current = false;
+            showChat();
+            const current = connectionRef.current;
+            if (
+              explicitContext &&
+              !restoredSession &&
+              !pendingSessionContextRef.current &&
+              current.status === 'connected' &&
+              !current.loadingTranscript &&
+              !current.missingSession &&
+              !current.standaloneSession?.creationRecovery &&
+              current.sessionId === sessionId &&
+              current.sessionContext?.kind === explicitContext.kind &&
+              (explicitContext.kind !== 'workspace' ||
+                current.workspaceCwd === explicitContext.cwd)
+            ) {
+              if (mainView === 'split')
+                focusComposerAfterSplitCloseRef.current = true;
+              closePanel();
+              closeMobileDrawer();
+              resumeChatBottomFollow('auto');
+              return;
+            }
+            const currentContext =
+              pendingSessionContextRef.current ??
+              connectionRef.current.sessionContext;
+            const inheritedContext =
+              workspaceCwd === undefined && currentContext?.kind !== 'workspace'
+                ? currentContext
+                : undefined;
+            opening = finishOverview(
+              loadSidebarSession(
+                sessionId,
+                workspaceCwd,
+                explicitContext ?? inheritedContext,
+                undefined,
+                restoredSession,
+                options?.historyMode,
+                options?.onRestoreAccepted,
+              ).then(() => undefined),
+              options?.onRestoreAccepted,
+            );
+          } finally {
+            if (opening) {
+              void opening.then(settleDeferred, settleDeferred);
+            } else {
+              settleDeferred();
+            }
+          }
+        },
+        cancelOrDispose,
+        cancelOrDispose,
       );
+      return ran ? opening : deferred;
     },
     [
       closeMobileDrawer,
       closePanel,
       finishOverview,
+      guardLeave,
       loadSidebarSession,
       mainView,
       notifyControlledSplitClose,
@@ -21255,15 +21832,17 @@ export function App({
   });
   const handleOpenManagedSessionFromOverview = useCallback(
     (sessionId: string, workspaceId?: string) => {
-      if (sessionId !== managedSessionId || workspaceId !== undefined) {
-        setManagedWorkspaceId(workspaceId);
-      }
-      setManagedSessionId(sessionId);
-      setManagedHome(true);
-      closeMobileDrawer();
-      returnToChat();
+      guardLeave(() => {
+        if (sessionId !== managedSessionId || workspaceId !== undefined) {
+          setManagedWorkspaceId(workspaceId);
+        }
+        setManagedSessionId(sessionId);
+        setManagedHome(true);
+        closeMobileDrawer();
+        returnToChat();
+      });
     },
-    [closeMobileDrawer, managedSessionId, returnToChat],
+    [closeMobileDrawer, guardLeave, managedSessionId, returnToChat],
   );
   openManagedSessionRef.current = managedBinding
     ? handleOpenManagedSessionFromOverview
@@ -21796,6 +22375,7 @@ export function App({
       workspaceCwd?: string,
       taskIsStale?: () => boolean,
       beforeTaskDispatch?: () => void | Promise<void>,
+      guardCancelError?: unknown,
     ): Promise<void> => {
       showChat();
       if (!sessionId) {
@@ -21874,12 +22454,29 @@ export function App({
           beforeTaskDispatch,
         };
         pendingBoundRunRef.current = pending;
-        loadSidebarSession(sessionId, workspaceCwd)
+        loadSidebarSession(
+          sessionId,
+          workspaceCwd,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          guardCancelError,
+        )
           // Fire immediately when the session was already active (no dep change
           // to trigger the effect); a no-op if the load is still settling, in
           // which case the effect picks it up.
-          .then(() => {
+          .then((loaded) => {
             if (pendingBoundRunRef.current !== pending) return;
+            if (!loaded) {
+              pending.reject(
+                createScheduledTaskCancellation(
+                  'Opening the bound session was cancelled',
+                ),
+              );
+              return;
+            }
             if (
               connectionRef.current.sessionId !== sessionId ||
               (workspaceCwd !== undefined &&
@@ -22185,23 +22782,27 @@ export function App({
           new DOMException('New session run was superseded', 'AbortError'),
         );
       }
-      let carriedManualTitleToken: { displayName: string } | undefined;
-      const createPromise = navGuards.runNavigationWithGuardAsync(() => {
-        const prevTitleBeforeCreate = pendingManualTitleRef.current;
-        const createResult = createNewSessionInner(
+      const carriedManualTitleToken = request.sessionTitle
+        ? { displayName: request.sessionTitle }
+        : undefined;
+      const createPromise = navGuards.runNavigationWithGuardAsync(() =>
+        createNewSession(
           { kind: 'workspace', cwd: targetCwd },
-          request.sessionTitle
-            ? { carryManualTitle: request.sessionTitle }
-            : undefined,
-        );
-        carriedManualTitleToken =
-          request.sessionTitle &&
-          pendingManualTitleRef.current !== prevTitleBeforeCreate
-            ? pendingManualTitleRef.current
-            : undefined;
-        return createResult;
-      });
-      const created = await createPromise;
+          {
+            ...(carriedManualTitleToken
+              ? { carryManualTitle: carriedManualTitleToken }
+              : {}),
+            rejectOnGuardCancel: true,
+          },
+        ),
+      );
+      let created: boolean;
+      try {
+        created = await createPromise;
+      } catch (error) {
+        disarmCarriedAutofixTitle(carriedManualTitleToken);
+        throw error;
+      }
       if (autofixNewSessionAttemptRef.current !== startAttempt) {
         disarmCarriedAutofixTitle(carriedManualTitleToken);
         throw new DOMException('New session run was superseded', 'AbortError');
@@ -22232,7 +22833,7 @@ export function App({
       }
     },
     [
-      createNewSessionInner,
+      createNewSession,
       disarmCarriedAutofixTitle,
       onSessionIdChange,
       resolveAutofixWorkspaceCwd,
@@ -22240,11 +22841,27 @@ export function App({
       tryFireNewSessionRun,
     ],
   );
+  const runAutofixPrPromptManually = useCallback(
+    (prompt: string, sessionId: string | null, workspaceCwd?: string) =>
+      runTaskManually(
+        prompt,
+        sessionId,
+        workspaceCwd,
+        undefined,
+        undefined,
+        createSettingsGuardCancelError(),
+      ),
+    [runTaskManually],
+  );
   const startAutofixPrFromAction = useCallback(
     async (request: AutofixPrStartSessionRequest): Promise<void> => {
       try {
         await startAutofixPrInNewSession(request);
       } catch (error) {
+        if (isSettingsGuardCancelError(error)) {
+          if (request.surfaceFailure) throw error;
+          return;
+        }
         // Match the in-session rule: only a deliberate drop is silent. An
         // "already dispatching" refusal is an AbortError too but must surface,
         // and the generic sink discards AbortErrors, so use the abort-aware sink.
@@ -22266,31 +22883,39 @@ export function App({
     [reportError, reportScheduledTaskError, startAutofixPrInNewSession, t],
   );
   const startAutofixPrInSession = useCallback(
-    async (request: AutofixPrInSessionRequest): Promise<void> => {
+    async (request: AutofixPrInSessionRequest): Promise<boolean> => {
       try {
         if (request.keepView) {
           await startDetachedAutofixPrompt(workspace.client, request);
-          return;
+          return true;
         }
         await runTaskManually(
           request.prompt,
           request.sessionId,
           request.workspaceCwd,
+          undefined,
+          undefined,
+          createSettingsGuardCancelError(),
         );
+        return true;
       } catch (error) {
+        if (isSettingsGuardCancelError(error)) {
+          return false;
+        }
         // Only a deliberate drop of this attempt is silent. A refusal of the
         // click just made — notably "already dispatching" — starts nothing and
         // must still be reported. It is an AbortError, which the generic sink
         // discards, so this needs the abort-aware one.
         if (isScheduledTaskDrop(error)) {
           if (request.surfaceFailure) throw error;
-          return;
+          return false;
         }
         reportScheduledTaskError(
           error,
           request.failureFallback ?? t('autofixPrWatches.startFailed'),
         );
         if (request.surfaceFailure) throw error;
+        return false;
       }
     },
     [reportScheduledTaskError, runTaskManually, t, workspace.client],
@@ -22509,20 +23134,23 @@ export function App({
     if (!canLeaveRef.current()) return false;
     if (!requireActiveSessionForLocalCommand()) return false;
     return !navGuards.runNavigationWithGuard(() => {
-      if (!cockpitViewRequested()) updateCockpitLocation(true);
-      setActivePanel(null);
-      closeTasksPanel();
-      setMainView('cockpit');
-      if (artifactPanelFullscreen) setArtifactPanelFullscreen(false);
-      if (useFloatingArtifactPanel) {
-        keepWorkflowDrawerClosedForCanvasRef.current = true;
-        setArtifactPanelOpen(false);
-      }
+      guardLeave(() => {
+        if (!cockpitViewRequested()) updateCockpitLocation(true);
+        setActivePanel(null);
+        closeTasksPanel();
+        setMainView('cockpit');
+        if (artifactPanelFullscreen) setArtifactPanelFullscreen(false);
+        if (useFloatingArtifactPanel) {
+          keepWorkflowDrawerClosedForCanvasRef.current = true;
+          setArtifactPanelOpen(false);
+        }
+      });
     });
   }, [
     approvalOverlayActive,
     artifactPanelFullscreen,
     closeTasksPanel,
+    guardLeave,
     requireActiveSessionForLocalCommand,
     useFloatingArtifactPanel,
     workflowSurfaceEnabled,
@@ -26078,28 +26706,42 @@ export function App({
   );
   const openCustomSidebarPanel = navGuards.useGuardedCallback(
     (id: string, controlledId?: string) => {
-      if (controlledId) prevControlledCustomItemIdRef.current = controlledId;
-      const key = toCustomSidebarPageKey(id);
-      const currentNavigation = navigationRef.current;
-      splitClassificationGenerationRef.current += 1;
-      showChat();
-      setActivePanel(key);
-      if (currentNavigation) {
-        const leavesPage = currentNavigation.route.page !== 'chat';
-        if (
-          leavesPage ||
-          navigationAppliedRef.current !== currentNavigation.revision
-        ) {
-          // Preserve only this selection while App catches up to the chat URL.
-          pendingCustomPanelRef.current = {
-            panel: key,
-            revision: currentNavigation.revision + (leavesPage ? 1 : 0),
-          };
-        }
-        if (leavesPage) currentNavigation.reconcilePage(undefined);
-      }
+      guardLeave(
+        () => {
+          if (controlledId)
+            prevControlledCustomItemIdRef.current = controlledId;
+          const key = toCustomSidebarPageKey(id);
+          const currentNavigation = navigationRef.current;
+          splitClassificationGenerationRef.current += 1;
+          showChat();
+          setActivePanel(key);
+          if (currentNavigation) {
+            const leavesPage = currentNavigation.route.page !== 'chat';
+            if (
+              leavesPage ||
+              navigationAppliedRef.current !== currentNavigation.revision
+            ) {
+              // Preserve only this selection while App catches up to the chat URL.
+              pendingCustomPanelRef.current = {
+                panel: key,
+                revision: currentNavigation.revision + (leavesPage ? 1 : 0),
+              };
+            }
+            if (leavesPage) currentNavigation.reconcilePage(undefined);
+          }
+        },
+        () => {
+          if (!controlledId) return;
+          onActiveCustomSidebarItemChange?.(activeCustomPanelId);
+        },
+      );
     },
-    [showChat],
+    [
+      activeCustomPanelId,
+      guardLeave,
+      onActiveCustomSidebarItemChange,
+      showChat,
+    ],
     (reason, _id, controlledId) => {
       if (!controlledId) return;
       prevControlledCustomItemIdRef.current = controlledId;
@@ -26111,14 +26753,21 @@ export function App({
     (item: WebShellSidebarCustomItem) => {
       if (item.disabled) return false;
       if (item.renderContent && !canLeaveRef.current()) return false;
-      closeMobileDrawer();
+      const open = () => {
+        closeMobileDrawer();
+        if (item.renderContent) {
+          openCustomSidebarPanel(item.id, undefined);
+        }
+        item.onClick?.();
+      };
       if (item.renderContent) {
-        openCustomSidebarPanel(item.id, undefined);
+        guardLeave(open);
+      } else {
+        open();
       }
-      item.onClick?.();
       return true;
     },
-    [closeMobileDrawer, openCustomSidebarPanel],
+    [closeMobileDrawer, guardLeave, openCustomSidebarPanel],
   );
   useEffect(() => {
     if (activeCustomSidebarItemId === undefined) {
@@ -27252,6 +27901,7 @@ export function App({
       : undefined,
     shortcutDisabled: modalDialogOpen || artifactPanelFullscreen,
     editorRef,
+    guardLeave,
     closePanel,
     showChat,
     closeMobileDrawer,
@@ -29211,6 +29861,7 @@ export function App({
           refreshOptions?: { includeWorkspaceScope?: boolean },
         ) => (
           <SettingsMessage
+            managedProvider={managedAgentProvider}
             settingsState={withDictationSettings(
               withPolicyPreviewRefresh(
                 panelSettingsState,
@@ -29243,6 +29894,7 @@ export function App({
             initialScope={settingsInitialScope}
             focusRequest={settingsFocusRequest}
             onNavigationChange={handleSettingsNavigationChange}
+            registerCloseGuard={registerCloseGuard}
             onOpenDaemonStatus={
               canOpenDaemonStatus ? handleOpenDaemonStatus : undefined
             }
@@ -29731,7 +30383,13 @@ export function App({
             lockedWorkspaceCwd={lockedWorkspaceCwd}
             activeSessionId={connection.sessionId}
             activeSession={currentSessionSummary}
-            canPrefillActiveSession={Boolean(mainView === 'chat' && !isDisabled && activeWorkspaceTrusted)}
+            canPrefillActiveSession={Boolean(
+              mainView === 'chat' &&
+                !isDisabled &&
+                activeWorkspaceTrusted &&
+                activePanel === null &&
+                !artifactPanelFullscreen,
+            )}
             onPrefillPrompt={handleReturnToEditor}
           >
           <UsageNavigation.Provider value={resolveUsageNavigation}>
@@ -30333,28 +30991,30 @@ export function App({
                   activePage={sidebarPage}
                   onOpenHome={() => {
                     if (!canLeaveRef.current()) return false;
-                    return navGuards.runGuardedAction(() => {
-                      // No handleSidebarCollapsedChange here in the general
-                      // case: the rail's openNavigation already restores the
-                      // column when it is actually collapsed, and writing from
-                      // inside the forced-open mobile drawer would silently
-                      // clear the desktop preference. Leaving split view in the
-                      // fold band is the one exception — the rail's
-                      // restoresColumn call is clamped by design for taps that
-                      // stay in split view, so the exit-split entry points
-                      // must restore the user's column themselves.
-                      closeMobileDrawer();
-                      closePanel();
-                      setSidebarSection('home');
-                      splitFoldedByShrinkRef.current = false;
-                      returnToChat();
-                      if (splitFoldedSidebarRef.current) {
-                        handleSidebarCollapsedChange(false, {
-                          exitFoldBand: true,
-                        });
-                      }
-                      return true;
-                    });
+                    return navGuards.runGuardedAction(() =>
+                      runGuardedAction(() => {
+                        // No handleSidebarCollapsedChange here in the general
+                        // case: the rail's openNavigation already restores the
+                        // column when it is actually collapsed, and writing from
+                        // inside the forced-open mobile drawer would silently
+                        // clear the desktop preference. Leaving split view in the
+                        // fold band is the one exception — the rail's
+                        // restoresColumn call is clamped by design for taps that
+                        // stay in split view, so the exit-split entry points
+                        // must restore the user's column themselves.
+                        closeMobileDrawer();
+                        closePanel();
+                        setSidebarSection('home');
+                        splitFoldedByShrinkRef.current = false;
+                        returnToChat();
+                        if (splitFoldedSidebarRef.current) {
+                          handleSidebarCollapsedChange(false, {
+                            exitFoldBand: true,
+                          });
+                        }
+                        return true;
+                      }),
+                    );
                   }}
                   onCollapsedChange={handleSidebarCollapsedChange}
                   onOpenSettings={() =>
@@ -30364,87 +31024,132 @@ export function App({
                   onOpenLive={
                     liveSidebarEnabled
                       ? () =>
-                          openPanelGuarded('live', () => {
-                            closeMobileDrawer();
-                            // Leaving split view for a section column restores
-                            // the rail column just like the Home entry does.
-                            if (splitFoldedSidebarRef.current) {
-                              handleSidebarCollapsedChange(false, {
-                                exitFoldBand: true,
-                              });
-                            }
-                          })
+                          navGuards.runGuardedAction(() =>
+                            runGuardedAction(() => {
+                              if (!openPanel('live')) return false;
+                              closeMobileDrawer();
+                              // Leaving split view for a section column restores
+                              // the rail column just like the Home entry does.
+                              if (splitFoldedSidebarRef.current) {
+                                handleSidebarCollapsedChange(false, {
+                                  exitFoldBand: true,
+                                });
+                              }
+                              return true;
+                            }),
+                          )
                       : undefined
                   }
                   onLiveVoiceSlotChange={setLiveVoiceSlot}
                   onOpenAgents={
                     collaborationAvailable
                       ? (view = 'agents') =>
-                          openPanelGuarded('agents', () => {
-                            setAgentsNav((current) => ({
-                              view,
-                              request: current.request + 1,
-                            }));
-                            closeMobileDrawer();
-                            setAgentsCreateScope(null);
-                          })
+                          navGuards.runGuardedAction(() =>
+                            runGuardedAction(() => {
+                              if (!openPanel('agents')) return false;
+                              setAgentsNav((current) => ({
+                                view,
+                                request: current.request + 1,
+                              }));
+                              closeMobileDrawer();
+                              setAgentsCreateScope(null);
+                              return true;
+                            }),
+                          )
                       : undefined
                   }
-                  onOpenPlugins={() => navigateToPlugins('extensions')}
+                  onOpenPlugins={() =>
+                    navGuards.runGuardedAction(() =>
+                      runGuardedAction(() => {
+                        const opened = navigateToPlugins('extensions');
+                        return opened !== false;
+                      }),
+                    )
+                  }
                   onOpenChannels={() =>
-                    openPanelGuarded('channels', () => {
-                      closeMobileDrawer();
-                      if (
-                        splitFoldedSidebarRef.current &&
-                        channelSidebarEnabled
-                      ) {
-                        handleSidebarCollapsedChange(false, {
-                          exitFoldBand: true,
-                        });
-                      }
-                    })
+                    navGuards.runGuardedAction(() =>
+                      runGuardedAction(() => {
+                        if (!openPanel('channels')) return false;
+                        closeMobileDrawer();
+                        if (
+                          splitFoldedSidebarRef.current &&
+                          channelSidebarEnabled
+                        ) {
+                          handleSidebarCollapsedChange(false, {
+                            exitFoldBand: true,
+                          });
+                        }
+                        return true;
+                      }),
+                    )
                   }
                   onOpenChannelEvents={
                     channelNavigationEnabled
                       ? () =>
-                          openPanelGuarded('channel-events', closeMobileDrawer)
+                          navGuards.runGuardedAction(() =>
+                            runGuardedAction(() => {
+                              if (!openPanel('channel-events')) return false;
+                              closeMobileDrawer();
+                              return true;
+                            }),
+                          )
                       : undefined
                   }
                   onOpenEventInbox={() =>
-                    openPanelGuarded('event-inbox', closeMobileDrawer)
+                    navGuards.runGuardedAction(() =>
+                      runGuardedAction(() => {
+                        if (!openPanel('event-inbox')) return false;
+                        closeMobileDrawer();
+                        return true;
+                      }),
+                    )
                   }
                   onOpenManagedSessions={
                     managedAgentProvider
                       ? () => {
                           if (!canLeaveRef.current()) return false;
-                          return navGuards.runGuardedAction(() => {
-                            closeMobileDrawer();
-                            closePanel();
-                            setManagedHome(true);
-                            returnToChat();
-                            return true;
-                          });
+                          return navGuards.runGuardedAction(() =>
+                            runGuardedAction(() => {
+                              closeMobileDrawer();
+                              closePanel();
+                              setManagedHome(true);
+                              returnToChat();
+                              return true;
+                            }),
+                          );
                         }
                       : undefined
                   }
                   onOpenDaemonStatus={handleOpenDaemonStatus}
                   onOpenScheduledTasks={() => {
-                    if (!openScheduledTasks()) return false;
-                    closeMobileDrawer();
+                    return runGuardedAction(() => {
+                      if (!openScheduledTasks()) return false;
+                      closeMobileDrawer();
+                      return true;
+                    });
                   }}
                   onOpenWorkflows={() => {
-                    if (!openWorkflows()) return false;
-                    closeMobileDrawer();
+                    return runGuardedAction(() => {
+                      if (!openWorkflows()) return false;
+                      closeMobileDrawer();
+                      return true;
+                    });
                   }}
                   onOpenGoals={() => {
-                    if (!openGoals()) return false;
-                    closeMobileDrawer();
+                    return runGuardedAction(() => {
+                      if (!openGoals()) return false;
+                      closeMobileDrawer();
+                      return true;
+                    });
                   }}
                   {...(artifactsPageAvailable
                     ? {
                         onOpenArtifacts: () => {
-                          if (!openArtifacts()) return false;
-                          closeMobileDrawer();
+                          return runGuardedAction(() => {
+                            if (!openArtifacts()) return false;
+                            closeMobileDrawer();
+                            return true;
+                          });
                         },
                       }
                     : {})}
@@ -30538,18 +31243,22 @@ export function App({
                     );
                   }}
                   onNewSession={(workspaceCwd) => {
+                    if (
+                      managedMode &&
+                      typeof workspaceCwd !== 'string' &&
+                      managedSessionId &&
+                      managedAgentProvider?.workspaceBinding &&
+                      managedWorkspaceId === undefined
+                    ) {
+                      return false;
+                    }
                     if (managedMode && typeof workspaceCwd !== 'string') {
-                      if (
-                        managedSessionId &&
-                        managedAgentProvider?.workspaceBinding &&
-                        managedWorkspaceId === undefined
-                      ) {
-                        return false;
-                      }
-                      setManagedSessionId(undefined);
-                      closeMobileDrawer();
-                      returnToChat();
-                      return true;
+                      return runOrBlock<boolean>(() => {
+                        setManagedSessionId(undefined);
+                        closeMobileDrawer();
+                        returnToChat();
+                        return true;
+                      }, false);
                     }
                     return createNewSession(
                       typeof workspaceCwd === 'string'
@@ -30599,25 +31308,40 @@ export function App({
                     workspaceCwd,
                     artifactCount,
                     historyMode,
-                  ) => {
-                    showChat();
-                    return loadSidebarSession(
-                      sessionId,
-                      workspaceCwd,
-                      undefined,
-                      artifactCount,
-                      undefined,
-                      historyMode,
-                    );
-                  }}
+                  ) =>
+                    runOrBlock<Promise<void>>(async () => {
+                      showChat();
+                      await loadSidebarSession(
+                        sessionId,
+                        workspaceCwd,
+                        undefined,
+                        artifactCount,
+                        undefined,
+                        historyMode,
+                      );
+                    }, Promise.resolve())
+                  }
                   onBranchSession={handleSidebarBranchSession}
                   onOpenHostSession={handleOpenHostSession}
-                  onLoadStandaloneSession={(sessionId, displayName) => {
-                    sidebarStandaloneTitleRef.current = { sessionId, displayName, client: workspace.client };
-                    rememberSessionDisplayName(workspace.client, sessionId, displayName);
-                    setMainView('chat');
-                    return loadSidebarSession(sessionId, undefined, { kind: 'standalone' });
-                  }}
+                  guardHostSwitch={guardLeave}
+                  onLoadStandaloneSession={(sessionId, displayName) =>
+                    runOrBlock<Promise<void>>(async () => {
+                      sidebarStandaloneTitleRef.current = {
+                        sessionId,
+                        displayName,
+                        client: workspace.client,
+                      };
+                      rememberSessionDisplayName(
+                        workspace.client,
+                        sessionId,
+                        displayName,
+                      );
+                      setMainView('chat');
+                      await loadSidebarSession(sessionId, undefined, {
+                        kind: 'standalone',
+                      });
+                    }, Promise.resolve())
+                  }
                   onStandaloneNotice={(message) =>
                     pushToast('info', message)
                   }
@@ -31451,7 +32175,7 @@ export function App({
                         targetNonce={prLinkTargetNonce}
                         // Stopping runs the skill in the watch's own session,
                         // as a scheduled task's manual run does.
-                        onRunPrompt={runTaskManually}
+                        onRunPrompt={runAutofixPrPromptManually}
                         onStartWatch={
                           canStartAnyAutofixWatch
                             ? startAutofixPrInNewSession
@@ -31822,10 +32546,12 @@ export function App({
                       onWorkspaceCreationOpenChange={setManagedWorkspaceCreationOpen}
                       onWorkspaceCreated={(workspaceId) => {
                         if (!managedWorkspaceCreationOpenRef.current) return;
-                        setManagedWorkspaceId(workspaceId);
-                        setManagedSessionId(undefined);
-                        setManagedHome(true);
-                        returnToChat();
+                        guardLeave(() => {
+                          setManagedWorkspaceId(workspaceId);
+                          setManagedSessionId(undefined);
+                          setManagedHome(true);
+                          returnToChat();
+                        });
                       }}
                       onOpenLocalWorkspace={
                         !lockedWorkspaceCwd &&
@@ -31847,17 +32573,19 @@ export function App({
                       } : undefined}
                       onOpenSession={handleOpenManagedSessionFromOverview}
                       onSelectSession={(id, workspaceId) => {
-                        if (
-                          id !== managedSessionId ||
-                          workspaceId !== undefined
-                        ) {
-                          setManagedWorkspaceId(workspaceId);
-                        }
-                        setManagedSessionId(id);
-                        if (managedModeRef.current) {
-                          closeMobileDrawer();
-                          returnToChat();
-                        }
+                        guardLeave(() => {
+                          if (
+                            id !== managedSessionId ||
+                            workspaceId !== undefined
+                          ) {
+                            setManagedWorkspaceId(workspaceId);
+                          }
+                          setManagedSessionId(id);
+                          if (managedModeRef.current) {
+                            closeMobileDrawer();
+                            returnToChat();
+                          }
+                        });
                       }}
                       managedAgentProvider={managedAgentProvider}
                       enableDeploymentUpgrade={enableDeploymentUpgrade}

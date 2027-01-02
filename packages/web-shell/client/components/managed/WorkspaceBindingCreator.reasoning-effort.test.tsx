@@ -187,10 +187,10 @@ describe('WorkspaceBindingCreator reasoning effort selection', () => {
 
     // Default agent preset has no catalog modelId, so reasoning controls are absent.
     expect(editorMocks.props?.reasoning).toBeUndefined();
-    expect(editorMocks.props?.availableModels).toEqual([
-      { id: 'qwen-code', label: 'Server default model' },
+    expect(editorMocks.props?.availableModels).toMatchObject([
+      { id: 'agent:qwen-code', label: 'Server default model' },
       {
-        id: 'model-a',
+        id: 'model:qwen-code:model-a',
         label: 'Model A',
         reasoningPreview: {
           enabled: true,
@@ -200,7 +200,7 @@ describe('WorkspaceBindingCreator reasoning effort selection', () => {
         },
       },
       {
-        id: 'model-b',
+        id: 'model:qwen-code:model-b',
         label: 'Model B',
         reasoningPreview: {
           enabled: true,
@@ -209,7 +209,7 @@ describe('WorkspaceBindingCreator reasoning effort selection', () => {
         },
       },
       {
-        id: 'model-c',
+        id: 'model:qwen-code:model-c',
         label: 'Model C',
         reasoningPreview: {
           enabled: true,
@@ -223,7 +223,9 @@ describe('WorkspaceBindingCreator reasoning effort selection', () => {
 
     // Select Model A and turn thinking off ("none").
     await act(async () => {
-      expect(editorMocks.props?.onSelectModel?.('model-a')).toBe(true);
+      expect(
+        editorMocks.props?.onSelectModel?.('model:qwen-code:model-a'),
+      ).toBe(true);
     });
     expect(editorMocks.props?.reasoning).toEqual({
       enabled: true,
@@ -238,7 +240,9 @@ describe('WorkspaceBindingCreator reasoning effort selection', () => {
 
     // Switch to Model B (canDisable: true) — "none" stays selected.
     await act(async () => {
-      expect(editorMocks.props?.onSelectModel?.('model-b')).toBe(true);
+      expect(
+        editorMocks.props?.onSelectModel?.('model:qwen-code:model-b'),
+      ).toBe(true);
     });
     expect(editorMocks.props?.reasoning).toEqual({
       enabled: false,
@@ -266,7 +270,7 @@ describe('WorkspaceBindingCreator reasoning effort selection', () => {
     await renderCreator(provider);
 
     await act(async () => {
-      editorMocks.props?.onSelectModel?.('model-a');
+      editorMocks.props?.onSelectModel?.('model:qwen-code:model-a');
     });
     await act(async () => {
       editorMocks.props?.onSelectReasoningEffort?.('none');
@@ -275,7 +279,7 @@ describe('WorkspaceBindingCreator reasoning effort selection', () => {
 
     // Switching to mandatory-thinking Model C clears "none".
     await act(async () => {
-      editorMocks.props?.onSelectModel?.('model-c');
+      editorMocks.props?.onSelectModel?.('model:qwen-code:model-c');
     });
     expect(editorMocks.props?.reasoning).toEqual({
       enabled: true,

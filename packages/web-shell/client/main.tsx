@@ -65,6 +65,7 @@ import {
   normalizeLanguage,
   type WebShellLanguage,
 } from './i18n';
+import { LANGUAGE_STORAGE_KEY } from './utils/language-storage';
 import { useCareMode } from './care-mode/useCareMode';
 import {
   BrowserAppearanceContext,
@@ -102,7 +103,6 @@ const UNCONFIRMED_DAEMON_TARGET =
 
 const STANDALONE_COMPOSER_TOOLBAR_ADDITIONS = ['addMenu', 'plan'] as const;
 
-const LANGUAGE_STORAGE_KEY = 'qwen-code-web-shell-language';
 const BRAND_STORAGE_KEY = 'qwen-code-web-shell-brand';
 const MACOS_TITLEBAR_CLASS = 'qwen-code-macos-titlebar';
 

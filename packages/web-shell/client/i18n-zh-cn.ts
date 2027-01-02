@@ -348,6 +348,10 @@ export const ZH: Messages = {
   'managed.conversation': '托管会话内容',
   'managed.new': '新建托管任务',
   'managed.refresh': '刷新',
+  'managed.settingsLoadFailed': '无法加载设置。请刷新页面后重试。',
+  'managed.settingsLoadFailedRetry': '无法加载设置。请重试。',
+  'managed.pendingEffortUnavailable':
+    '已保存的推理强度不可用，已将其移除；请重试继续。',
   'managed.empty': '暂无托管任务。',
   'managed.loading': '加载中…',
   'managed.toolDetails.inputTooLarge': '参数过大，无法显示。',
@@ -1399,6 +1403,7 @@ export const ZH: Messages = {
   'approval.goal.hint':
     '设置后将继续执行，并在每轮结束时检查目标进展；遇到阻塞会说明原因。',
   'approval.goal.pending': '正在提交…',
+  'approval.closeSettingsToRespond': '有审批正在等待，请关闭设置以处理。',
   'approval.goal.failed': '提交失败，请重试。',
   'approval.execQuestion': (v) => `允许执行：'${v?.tool ?? ''}'？`,
   'approval.changeQuestion': '是否继续？',

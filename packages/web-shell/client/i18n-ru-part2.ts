@@ -192,6 +192,8 @@ export const RU_PART2: Record<
   'approval.goal.hint':
     'После задания цели выполнение продолжится, а прогресс будет проверяться после каждого хода. О препятствиях сообщат.',
   'approval.goal.pending': 'Отправка…',
+  'approval.closeSettingsToRespond':
+    'Ожидается подтверждение. Закройте настройки, чтобы ответить.',
   'approval.goal.failed': 'Не удалось отправить выбор. Повторите попытку.',
   'approval.execQuestion': (v) => `Разрешить выполнение: '${v?.tool ?? ''}'?`,
   'approval.changeQuestion': 'Применить это изменение?',

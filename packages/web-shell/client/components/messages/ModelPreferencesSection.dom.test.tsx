@@ -440,6 +440,60 @@ describe('WorkspaceModelDefaultsBridge', () => {
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
     expect(onWorkspaceChange).toHaveBeenCalledExactlyOnceWith('/repo/b');
   });
+  it.each([false, true])(
+    'defers a discard during an in-flight save until the save settles (failure: %s)',
+    async (fails) => {
+      const snapshot = { workspaceWritable: true, models: [chat] };
+      const pending = Promise.withResolvers<typeof snapshot>();
+      const onWorkspaceChange = vi.fn();
+      preferencesApi.modelPreferences.mockReset().mockResolvedValue(snapshot);
+      preferencesApi.updateModelPreferences
+        .mockReset()
+        .mockReturnValueOnce(pending.promise);
+      const { container } = await renderBridge({
+        workspaceCwd: '/repo/a',
+        workspaceControl: (
+          <SettingsWorkspaceSelector
+            value="/repo/a"
+            onValueChange={onWorkspaceChange}
+            ariaLabel="Workspace selector"
+            workspaces={[
+              { id: 'ws-a', cwd: '/repo/a', trusted: true },
+              { id: 'ws-b', cwd: '/repo/b', trusted: true },
+            ]}
+            getLabel={(entry) => entry.cwd}
+          />
+        ),
+      });
+      const button = (selector: string) =>
+        container.querySelector<HTMLButtonElement>(selector)!;
+      input(
+        container.querySelector<HTMLInputElement>(
+          '[aria-label="Chat · Context window"]',
+        )!,
+        '160000',
+      );
+      await act(async () => button('button[type="submit"]').click());
+      await choose(
+        button('button[aria-label="Workspace selector"]'),
+        '/repo/b',
+      );
+      const discard = Array.from(
+        document.querySelectorAll<HTMLButtonElement>(
+          '[role="alertdialog"] button',
+        ),
+      ).find((button) => button.textContent === 'Discard changes')!;
+      await act(async () => discard.click());
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+      expect(onWorkspaceChange).not.toHaveBeenCalled();
+      await act(async () => {
+        if (fails) pending.reject(new Error('save failed'));
+        else pending.resolve(snapshot);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(onWorkspaceChange).toHaveBeenCalledExactlyOnceWith('/repo/b');
+    },
+  );
 });
 
 describe('model defaults in the settings model list', () => {

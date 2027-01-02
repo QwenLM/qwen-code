@@ -241,6 +241,12 @@ export const RU_PART1: Record<
   'managed.conversation': 'Управляемый разговор',
   'managed.new': 'Новая управляемая задача',
   'managed.refresh': 'Обновить',
+  'managed.settingsLoadFailed':
+    'Не удалось загрузить настройки. Перезагрузите страницу и повторите попытку.',
+  'managed.settingsLoadFailedRetry':
+    'Не удалось загрузить настройки. Повторите попытку.',
+  'managed.pendingEffortUnavailable':
+    'Сохранённый уровень рассуждений недоступен. Он удалён; повторите попытку.',
   'managed.empty': 'Управляемых задач пока нет.',
   'managed.loading': 'Загрузка…',
   'managed.toolDetails.inputTooLarge': 'Аргументы слишком велики для показа.',

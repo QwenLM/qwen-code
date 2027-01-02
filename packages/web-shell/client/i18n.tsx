@@ -356,6 +356,11 @@ const EN: Messages = {
   'managed.conversation': 'Managed conversation',
   'managed.new': 'New managed task',
   'managed.refresh': 'Refresh',
+  'managed.settingsLoadFailed':
+    'Could not load settings. Reload the page to try again.',
+  'managed.settingsLoadFailedRetry': 'Could not load settings. Try again.',
+  'managed.pendingEffortUnavailable':
+    'The saved reasoning effort is not available. It was removed; retry to continue.',
   'managed.empty': 'No managed tasks yet.',
   'managed.loading': 'Loading…',
   'managed.toolDetails.inputTooLarge': 'Arguments are too large to show.',
@@ -1378,6 +1383,8 @@ const EN: Messages = {
   'approval.goal.hint':
     'Setting this goal continues execution and checks progress after each turn. Blockers will be reported.',
   'approval.goal.pending': 'Submitting…',
+  'approval.closeSettingsToRespond':
+    'An approval is waiting. Close settings to respond.',
   'approval.goal.failed': 'Could not submit your choice. Please try again.',
   'approval.execQuestion': (v) => `Allow execution of: '${v?.tool ?? ''}'?`,
   'approval.changeQuestion': 'Apply this change?',

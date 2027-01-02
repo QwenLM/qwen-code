@@ -43,7 +43,7 @@ class ManagedSchemaTextNarrowingTest {
         var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(31);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(32);
         assertThat(jdbc.queryForMap(
                 "SELECT permission_rules_json, shell_environment_json FROM ma_session WHERE session_id = 's-utf8'"))
                 .containsEntry("permission_rules_json", rulesJson)
@@ -67,7 +67,7 @@ class ManagedSchemaTextNarrowingTest {
         var okFlyway = Flyway.configure().dataSource(boundaryOk).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(boundaryOk).migrate(okFlyway);
 
-        assertThat(ManagedSchema.schemaVersion(boundaryOk)).isEqualTo(31);
+        assertThat(ManagedSchema.schemaVersion(boundaryOk)).isEqualTo(32);
         assertThat(okJdbc.queryForObject(
                 "SELECT shell_environment_json FROM ma_turn WHERE turn_id = 't-ok'", String.class))
                 .isEqualTo(exact65535);
@@ -96,7 +96,7 @@ class ManagedSchemaTextNarrowingTest {
         // Catalog stays cleanly at V17 with zero failed Flyway rows and untouched data.
         assertThat(overJdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).doesNotContain("18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31");
+                String.class)).doesNotContain("18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32");
         assertThat(overJdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success = FALSE", Integer.class))
                 .isZero();
@@ -130,7 +130,7 @@ class ManagedSchemaTextNarrowingTest {
 
         assertThat(jdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).doesNotContain("18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31");
+                String.class)).doesNotContain("18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32");
     }
 
     @Test
@@ -145,7 +145,7 @@ class ManagedSchemaTextNarrowingTest {
         var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(31);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(32);
         assertThat(jdbc.queryForObject(
                 "SELECT operation FROM ma_session_journal_tx WHERE transaction_id = 'tx-b2'", String.class))
                 .isEqualTo("installActivation");
@@ -198,7 +198,7 @@ class ManagedSchemaTextNarrowingTest {
 
         assertThat(jdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).doesNotContain("19", "20", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31");
+                String.class)).doesNotContain("19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32");
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success = FALSE", Integer.class))
                 .isZero();
@@ -221,7 +221,7 @@ class ManagedSchemaTextNarrowingTest {
         var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(31);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(32);
         assertThat(jdbc.queryForObject(
                 "SELECT external_package_child_proof_json FROM ma_session WHERE session_id = 's-child-b3'",
                 String.class)).isEqualTo(exact65536Ascii);
@@ -254,7 +254,7 @@ class ManagedSchemaTextNarrowingTest {
         var okFlyway = Flyway.configure().dataSource(boundaryOk).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(boundaryOk).migrate(okFlyway);
 
-        assertThat(ManagedSchema.schemaVersion(boundaryOk)).isEqualTo(31);
+        assertThat(ManagedSchema.schemaVersion(boundaryOk)).isEqualTo(32);
         assertThat(okJdbc.queryForObject(
                 "SELECT OCTET_LENGTH(payload_json) FROM ma_operation_work WHERE work_kind = 'SESSION'",
                 Long.class)).isEqualTo(16_777_215L);
@@ -282,7 +282,7 @@ class ManagedSchemaTextNarrowingTest {
 
         assertThat(overJdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).doesNotContain("20", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31");
+                String.class)).doesNotContain("20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32");
         assertThat(overJdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success = FALSE", Integer.class))
                 .isZero();
@@ -304,7 +304,7 @@ class ManagedSchemaTextNarrowingTest {
         var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(31);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(32);
         assertThat(jdbc.queryForObject(
                 "SELECT output_ranges_json FROM ma_event_stream WHERE session_id = 's-b4'", String.class))
                 .isEqualTo("{\"c1:stdout\":[1,2]}");
@@ -376,7 +376,7 @@ class ManagedSchemaTextNarrowingTest {
 
         assertThat(textJdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).doesNotContain("22", "23", "24", "25", "26", "27", "28", "29", "30", "31");
+                String.class)).doesNotContain("22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32");
         assertThat(textJdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success = FALSE", Integer.class))
                 .isZero();
@@ -412,7 +412,7 @@ class ManagedSchemaTextNarrowingTest {
 
         assertThat(mediumJdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).doesNotContain("22", "23", "24", "25", "26", "27", "28", "29", "30", "31");
+                String.class)).doesNotContain("22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32");
         assertThat(mediumJdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success = FALSE", Integer.class))
                 .isZero();
@@ -424,12 +424,13 @@ class ManagedSchemaTextNarrowingTest {
     @Test
     void olderDistributionsRefuseNewerCatalogsOnTheValidationPath(@TempDir Path tempDir) throws Exception {
         DataSource source = h2Source();
-        migrateTo(source, "31");
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(31);
-        // V31 is marked compatible, so a V30 distribution validates this catalog instead of refusing it.
+        migrateTo(source, "32");
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(32);
+        // V31 and V32 are marked compatible, so a V30 distribution validates this catalog without
+        // refusing it; the applied history now ends at V32.
         var v30Chain = scriptsUpTo("30");
         assertThat(ManagedSchema.schemaVersion(source, v30Chain,
-                ManagedSchema.canonicalTargetTables(v30Chain))).isEqualTo(31);
+                ManagedSchema.canonicalTargetTables(v30Chain))).isEqualTo(32);
 
         for (String[] pair : new String[][] {
                 {"17", "18"}, {"18", "19"}, {"19", "20"}, {"21", "22"},

@@ -4,6 +4,10 @@ import {
 } from './managed-creation-skills';
 import { useManagedFileReferences } from './use-managed-file-references';
 import { useManagedSkills } from './use-managed-skills';
+import {
+  managedModelKey,
+  useManagedCreationModel,
+} from './use-managed-creation-model';
 import type { ComposerSubmitMetadata } from '../../hooks/useComposerCore';
 import { getComposerDraftStorageKey } from '../../hooks/composer-draft-storage';
 import {
@@ -97,8 +101,8 @@ import type {
   ManagedApprovalMode,
   ManagedModelOption,
   ManagedReasoningSelection,
-  ManagedSessionOptions,
   ManagedModelPreset,
+  ManagedSessionOptions,
   ManagedInputBlock,
   ManagedSessionSkill,
   ManagedSessionWorktreeOptions,
@@ -121,7 +125,10 @@ import {
   readManagedPending,
   saveManagedPending,
 } from './managed-pending-storage';
-import { isManagedInitialApprovalMode } from './managed-agent-provider';
+import {
+  isManagedInitialApprovalMode,
+  isUnsupportedModelPreferencesError,
+} from './managed-agent-provider';
 import { managedRequestId } from './managed-session-storage';
 import { RemoteWorkspaceRegistration } from './RemoteWorkspaceRegistration';
 import {
@@ -544,7 +551,10 @@ export function WorkspaceBindingCreator({
   >(null);
   const [optionsLoading, setOptionsLoading] = useState(false);
   const [optionsError, setOptionsError] = useState<string>();
+  const [optionsUnsupported, setOptionsUnsupported] = useState(false);
   const [optionsRevision, setOptionsRevision] = useState(0);
+  const loadSessionOptions =
+    supportsApprovalModeSelection || Boolean(provider.modelPreferences);
   const [importDialogOpen, setImportDialogOpen] = useState(false);
   const importMessages = useManagedSessionImportMessages();
   const skillsSourceRef = useRef(creationSkills);
@@ -628,10 +638,6 @@ export function WorkspaceBindingCreator({
     modelPresets.some(
       (item) => item.agentId === binding.agentId && !item.modelId,
     );
-  const reservedPresetKeys = new Set<string>([
-    ...(includeDefaultPreset ? [binding.agentId] : []),
-    ...otherAgentPresets.map((item) => item.modelId ?? item.agentId),
-  ]);
   const effectivePresets: readonly ManagedModelPreset[] =
     catalogModels !== null
       ? [
@@ -647,58 +653,40 @@ export function WorkspaceBindingCreator({
                 },
               ]
             : []),
-          ...catalogModels
-            .filter((item) => !reservedPresetKeys.has(item.modelId))
-            .map((item) => ({
-              agentId: binding.agentId,
-              modelId: item.modelId,
-              label: item.label,
-            })),
+          ...catalogModels.map((item) => ({
+            agentId: binding.agentId,
+            modelId: item.modelId,
+            label: item.label,
+          })),
           ...otherAgentPresets,
         ]
       : modelPresets;
-  const availableModels: readonly ManagedModelPreset[] =
-    effectivePresets.length > 0
-      ? effectivePresets
-      : [{ agentId: binding.agentId, label: t('managed.modelDefault') }];
-  const [selectedModel, setSelectedModel] = useState(() => {
-    const preferred: ManagedModelPreset =
-      availableModels.find((item) => item.agentId === handoff?.agentId) ??
-      (handoff?.agentId === binding.agentId
-        ? { agentId: binding.agentId, label: t('managed.modelDefault') }
-        : undefined) ??
-      availableModels.find((item) => item.agentId === binding.agentId) ??
-      availableModels[0]!;
-    return preferred.modelId ?? preferred.agentId;
-  });
-  const selectedPreset = availableModels.find(
-    (item) => (item.modelId ?? item.agentId) === selectedModel,
-  );
-  const fallbackPreset =
-    availableModels.find(
-      (item) => item.agentId === binding.agentId && !item.modelId,
-    ) ??
-    availableModels.find((item) => item.agentId === binding.agentId) ??
-    availableModels[0]!;
-  const fallbackModelValue = fallbackPreset.modelId ?? fallbackPreset.agentId;
-  useEffect(() => {
-    if (
-      !selectedPreset &&
-      !(
-        handoff?.agentId === binding.agentId &&
-        selectedModel === binding.agentId
-      )
-    ) {
-      setSelectedModel(fallbackModelValue);
-    }
-  }, [
-    selectedPreset,
-    handoff?.agentId,
-    binding.agentId,
+  const [sessionOptions, setSessionOptions] = useState<
+    (ManagedSessionOptions & { agentId: string; scope?: object }) | undefined
+  >();
+  const {
+    availableModels,
     selectedModel,
-    fallbackModelValue,
-  ]);
-  const agentId = selectedPreset?.agentId ?? binding.agentId;
+    selectedPreset,
+    setSelectedModel,
+    reasoningEffort,
+    loading: modelLoading,
+    failed: modelPreferencesFailed,
+    retryRequired: modelPreferencesRetryRequired,
+    retry: retryModelPreferences,
+  } = useManagedCreationModel(
+    sessionOptions?.agentId === binding.agentId &&
+      sessionOptions.modelSelectionSupported
+      ? provider.modelPreferences
+      : undefined,
+    interactive && !creationOnly && !pending ? selected : '',
+    effectivePresets,
+    { agentId: binding.agentId, label: t('managed.modelDefault') },
+    sessionOptions?.reasoningEffortSupported === true,
+    handoff?.agentId,
+  );
+  const agentId =
+    pending?.agentId ?? selectedPreset?.agentId ?? binding.agentId;
   const modelId = selectedPreset?.modelId;
   const [selectedReasoningEffort, setSelectedReasoningEffort] = useState<
     ManagedReasoningSelection | undefined
@@ -1521,21 +1509,20 @@ export function WorkspaceBindingCreator({
     }),
     [modeScope, binding, revision, workspaceRevision, optionsRevision],
   );
-  const [sessionOptions, setSessionOptions] = useState<
-    ManagedSessionOptions & { scope: typeof optionsScope }
-  >();
   const activeScope = useRef(optionsScope);
   activeScope.current = optionsScope;
   useEffect(() => {
     const abort = new AbortController();
-    if (!supportsApprovalModeSelection) {
+    if (!loadSessionOptions) {
       setSessionOptions(undefined);
       setOptionsError(undefined);
+      setOptionsUnsupported(false);
       setOptionsLoading(false);
       return () => abort.abort();
     }
     setOptionsLoading(true);
     setOptionsError(undefined);
+    setOptionsUnsupported(false);
     void (async () => {
       try {
         if (!binding.getSessionOptions)
@@ -1550,7 +1537,11 @@ export function WorkspaceBindingCreator({
           !isManagedInitialApprovalMode(options.approvalMode) ||
           !Array.isArray(options.availableApprovalModes) ||
           !options.availableApprovalModes.every(isManagedInitialApprovalMode) ||
-          !options.availableApprovalModes.includes(options.approvalMode) ||
+          (supportsApprovalModeSelection &&
+            (options.availableApprovalModes.length === 0 ||
+              !options.availableApprovalModes.includes(
+                options.approvalMode,
+              ))) ||
           (options.models !== undefined &&
             (!Array.isArray(options.models) ||
               options.models.some(
@@ -1558,7 +1549,11 @@ export function WorkspaceBindingCreator({
                   typeof item?.modelId !== 'string' ||
                   !item.modelId.trim() ||
                   typeof item.label !== 'string' ||
-                  !item.label.trim(),
+                  !item.label.trim() ||
+                  (item.contextWindowSize !== undefined &&
+                    (typeof item.contextWindowSize !== 'number' ||
+                      !Number.isSafeInteger(item.contextWindowSize) ||
+                      item.contextWindowSize < 1)),
               ) ||
               new Set(options.models.map((item) => item.modelId)).size !==
                 options.models.length))
@@ -1577,12 +1572,22 @@ export function WorkspaceBindingCreator({
             setCatalogModels(null);
           }
         }
-        setSessionOptions({ ...options, scope: optionsScope });
+        setSessionOptions({ ...options, agentId, scope: optionsScope });
       } catch (failure) {
         if (abort.signal.aborted) return;
+        const unsupported =
+          !supportsApprovalModeSelection &&
+          isUnsupportedModelPreferencesError(failure);
         setSessionOptions(undefined);
+        setOptionsUnsupported(unsupported);
         setOptionsError(
-          `${t('managed.approvalOptionsLoadFailed')} ${message(failure)}`,
+          unsupported
+            ? undefined
+            : `${t(
+                supportsApprovalModeSelection
+                  ? 'managed.approvalOptionsLoadFailed'
+                  : 'managed.model.optionsError',
+              )} ${message(failure)}`,
         );
       } finally {
         if (!abort.signal.aborted) setOptionsLoading(false);
@@ -1595,13 +1600,14 @@ export function WorkspaceBindingCreator({
     agentId,
     selected,
     supportsApprovalModeSelection,
+    loadSessionOptions,
     optionsScope,
     t,
   ]);
 
   useEffect(() => {
     if (
-      !supportsApprovalModeSelection ||
+      !loadSessionOptions ||
       agentId === binding.agentId ||
       !binding.getSessionOptions
     )
@@ -1643,13 +1649,7 @@ export function WorkspaceBindingCreator({
       }
     })();
     return () => abort.abort();
-  }, [
-    binding,
-    clientId,
-    agentId,
-    supportsApprovalModeSelection,
-    optionsRevision,
-  ]);
+  }, [binding, clientId, agentId, loadSessionOptions, optionsRevision]);
 
   const currentOptions =
     sessionOptions?.scope === optionsScope ? sessionOptions : undefined;
@@ -1714,11 +1714,14 @@ export function WorkspaceBindingCreator({
         ? catalogModels?.find((item) => item.modelId === pending.modelId)
         : undefined
       : selectedCatalogModel;
-  const effectiveReasoningEffort = carryManagedReasoningEffort(
-    selectedCatalogModel,
-    selectedReasoningEffort,
-    reasoningEffortSupported,
-  );
+  const effectiveReasoningEffort =
+    selectedReasoningEffort === undefined
+      ? reasoningEffort
+      : carryManagedReasoningEffort(
+          selectedCatalogModel,
+          selectedReasoningEffort,
+          reasoningEffortSupported,
+        );
   const currentReasoning = toManagedReasoningControls(
     displayedCatalogModel,
     pending ? pending.reasoningEffort : effectiveReasoningEffort,
@@ -1727,20 +1730,20 @@ export function WorkspaceBindingCreator({
   function selectModelValue(id: string): boolean {
     if (busy || encoding.current || workspaceCreating || pendingRef.current)
       return false;
-    const nextPreset = availableModels.find(
-      (item) => (item.modelId ?? item.agentId) === id,
-    );
+    const nextPreset = availableModels.find((item) => item.key === id);
     const nextCatalogModel =
       nextPreset?.modelId && currentOptions?.modelSelectionSupported === true
         ? catalogModels?.find((entry) => entry.modelId === nextPreset.modelId)
         : undefined;
     setSelectedModel(id);
     setSelectedReasoningEffort(
-      carryManagedReasoningEffort(
-        nextCatalogModel,
-        effectiveReasoningEffort,
-        reasoningEffortSupported,
-      ),
+      selectedReasoningEffort === undefined
+        ? undefined
+        : carryManagedReasoningEffort(
+            nextCatalogModel,
+            selectedReasoningEffort,
+            reasoningEffortSupported,
+          ),
     );
     return true;
   }
@@ -1767,29 +1770,107 @@ export function WorkspaceBindingCreator({
       : undefined,
   );
   const approvalReady =
-    (!supportsApprovalModeSelection ||
-      (!optionsLoading && Boolean(currentOptions))) &&
+    !modelLoading &&
+    !modelPreferencesRetryRequired &&
+    !optionsLoading &&
+    (!supportsApprovalModeSelection || Boolean(currentOptions)) &&
     (modelId === undefined ||
-      currentOptions?.modelSelectionSupported === true) &&
+      currentOptions?.modelSelectionSupported === true ||
+      optionsUnsupported) &&
     (effectiveReasoningEffort === undefined || reasoningEffortSupported);
+  const pendingModelOptionsPending = Boolean(
+    pending &&
+      !pending.sessionId &&
+      pending.modelId !== undefined &&
+      !optionsUnsupported &&
+      currentOptions?.modelSelectionSupported !== true,
+  );
+  const optionsResolved = Boolean(currentOptions) || optionsUnsupported;
+  const pendingReasoningEffortPending = Boolean(
+    pending &&
+      !pending.sessionId &&
+      pending.reasoningEffort !== undefined &&
+      optionsResolved &&
+      currentOptions?.reasoningEffortSupported !== true,
+  );
+  useEffect(() => {
+    if (
+      !pendingReasoningEffortPending ||
+      !pending ||
+      optionsLoading ||
+      optionsError
+    )
+      return;
+    const next = { ...pending };
+    delete next.reasoningEffort;
+    pendingRef.current = next;
+    setPending(next);
+    setError(t('managed.pendingEffortUnavailable'));
+    void savePending(pendingKey, next);
+  }, [
+    optionsError,
+    optionsLoading,
+    pending,
+    pendingKey,
+    pendingReasoningEffortPending,
+    t,
+  ]);
   const displayedApprovalMode = pending
     ? pending.approvalMode
     : supportsApprovalModeSelection
       ? approvalMode
       : undefined;
+  const pendingModelKey = pending ? managedModelKey(pending) : undefined;
+  const editorCurrentModel = pending
+    ? pendingModelKey &&
+      availableModels.some((item) => item.key === pendingModelKey)
+      ? pendingModelKey
+      : (pending.modelId ?? pending.agentId)
+    : selectedModel;
+  const composerFooterModel = pending
+    ? (pending.modelId ?? pending.agentId)
+    : selectedModel && (selectedPreset.modelId ?? selectedPreset.agentId);
+  const selectionModelHealthById = modelHealthById
+    ? new Map([
+        ...modelHealthById.entries(),
+        ...availableModels.flatMap((item) => {
+          if (!item.modelId) return [];
+          const health = modelHealthById.get(item.modelId);
+          return health ? [[item.key, health] as const] : [];
+        }),
+      ])
+    : undefined;
+  const modelPreferencesNotice = modelPreferencesFailed ? (
+    <div
+      role="alert"
+      className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
+    >
+      <span>{t('managed.model.optionsError')}</span>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={retryModelPreferences}
+      >
+        {t('managed.model.reload')}
+      </Button>
+    </div>
+  ) : modelPreferencesRetryRequired && !modelLoading ? (
+    <p role="alert" className="text-sm text-muted-foreground">
+      {t('settings.option.serve.newSessionModel.unavailable')}
+    </p>
+  ) : null;
   const textOnly =
     !supportsApprovalModeSelection ||
     (currentOptions !== undefined && currentOptions.inputAttachments !== true);
   const incompatibleAttachments = textOnly && hasAttachments;
   const draftBlocked = Boolean(confirmMode || incompatibleAttachments);
-  const composerFooterModel =
-    pending?.modelId ?? pending?.agentId ?? selectedModel;
   // Background list/options/@-file fetches stay soft: hard-disabling the
   // editor during them would drop keystrokes (createOrRead does not gate on
   // these flags). Only the creation request itself is "processing" work for
   // the host override map — this screen has no turn and no queue.
   const composerPreparing =
-    busy || loading || optionsLoading || fileReferences.busy;
+    busy || loading || optionsLoading || modelLoading || fileReferences.busy;
   const remoteSelected = isPersonalWorkerWorkspaceId(selected);
   const selectedWorkspaceReady = items.some(
     (item) =>
@@ -1867,7 +1948,15 @@ export function WorkspaceBindingCreator({
     if (
       attempt?.modelId !== undefined &&
       !attempt.sessionId &&
-      currentOptions?.modelSelectionSupported !== true
+      currentOptions?.modelSelectionSupported !== true &&
+      !optionsUnsupported
+    )
+      return;
+    if (
+      attempt?.reasoningEffort !== undefined &&
+      !attempt.sessionId &&
+      optionsResolved &&
+      currentOptions?.reasoningEffortSupported !== true
     )
       return;
     if (
@@ -2795,23 +2884,55 @@ export function WorkspaceBindingCreator({
         </p>
       )}
       {loading && <p role="status">{t('managed.loading')}</p>}
-      {supportsApprovalModeSelection && optionsLoading && !pending && (
-        <p role="status">{t('managed.approvalOptionsLoading')}</p>
-      )}
-      {supportsApprovalModeSelection && optionsError && !pending && (
-        <div className="flex items-center gap-2 text-sm">
+      {pendingModelOptionsPending && !optionsLoading && !optionsError && (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
           <p role="alert" className="text-destructive">
-            {optionsError}
+            {t('settings.option.serve.newSessionModel.unavailable')}
           </p>
           <Button
             variant="outline"
             disabled={!interactive || optionsLoading}
             onClick={() => setOptionsRevision((value) => value + 1)}
           >
-            {t('managed.refresh')}
+            {t('managed.model.reload')}
           </Button>
         </div>
       )}
+      {loadSessionOptions &&
+        (!pending ||
+          Boolean(provider.modelPreferences) ||
+          pendingModelOptionsPending) &&
+        optionsLoading && (
+          <p role="status">
+            {t(
+              supportsApprovalModeSelection
+                ? 'managed.approvalOptionsLoading'
+                : 'managed.model.loading',
+            )}
+          </p>
+        )}
+      {loadSessionOptions &&
+        (!pending ||
+          Boolean(provider.modelPreferences) ||
+          pendingModelOptionsPending) &&
+        optionsError && (
+          <div className="flex items-center gap-2 text-sm">
+            <p role="alert" className="text-destructive">
+              {optionsError}
+            </p>
+            <Button
+              variant="outline"
+              disabled={!interactive || optionsLoading}
+              onClick={() => setOptionsRevision((value) => value + 1)}
+            >
+              {t(
+                supportsApprovalModeSelection
+                  ? 'managed.refresh'
+                  : 'managed.model.reload',
+              )}
+            </Button>
+          </div>
+        )}
       {!pending && !loading && !optionsLoading && confirmMode && (
         <div className="flex flex-wrap items-center gap-2 pe-12 text-sm">
           <p role="alert">
@@ -2959,6 +3080,8 @@ export function WorkspaceBindingCreator({
             <Button
               disabled={
                 busy ||
+                pendingModelOptionsPending ||
+                pendingReasoningEffortPending ||
                 (!pending.sessionId &&
                   (loading ||
                     !supported ||
@@ -2979,6 +3102,7 @@ export function WorkspaceBindingCreator({
                 const initial = pending.input;
                 const text = managedInputText(initial);
                 void updatePending(undefined);
+                setError(undefined);
                 acceptedCommit.current = undefined;
                 setWorktreeMode(
                   Boolean(pending.worktree && initial.length) &&
@@ -3041,7 +3165,9 @@ export function WorkspaceBindingCreator({
               </Select>
             </>
           )}
-          {effectivePresets.length > 0 && (
+          {(effectivePresets.length > 0 ||
+            availableModels.length > 1 ||
+            !selectedModel) && (
             <>
               <label className="block text-sm" htmlFor="managed-model-select">
                 {t('managed.modelPreset')}
@@ -3054,14 +3180,11 @@ export function WorkspaceBindingCreator({
                 disabled={busy}
               >
                 <SelectTrigger id="managed-model-select" className="w-full">
-                  <SelectValue />
+                  <SelectValue placeholder={t('model.select')} />
                 </SelectTrigger>
                 <SelectContent>
                   {availableModels.map((item) => (
-                    <SelectItem
-                      key={item.modelId ?? item.agentId}
-                      value={item.modelId ?? item.agentId}
-                    >
+                    <SelectItem key={item.key} value={item.key}>
                       {item.label}
                     </SelectItem>
                   ))}
@@ -3072,6 +3195,7 @@ export function WorkspaceBindingCreator({
               </p>
             </>
           )}
+          {modelPreferencesNotice}
           <label className="block text-sm" htmlFor="managed-workspace-select">
             {t('managed.workspaceLabel')}
           </label>
@@ -3236,6 +3360,7 @@ export function WorkspaceBindingCreator({
           </div>
           <div className={shellStyles.footer}>
             {fileReferences.error && <p role="alert">{fileReferences.error}</p>}
+            {modelPreferencesNotice}
             <ChatEditor
               ref={editor}
               commands={skills.commands}
@@ -3293,9 +3418,10 @@ export function WorkspaceBindingCreator({
               contextChipPlacement="below"
               mobileControlsRow
               gitContextControl={worktreeControl}
-              currentModel={composerFooterModel}
+              currentModel={editorCurrentModel}
+              modelPlaceholder={modelLoading ? undefined : t('model.notSet')}
               modelControlsDisabled={
-                busy || workspaceCreating || Boolean(pending)
+                busy || workspaceCreating || Boolean(pending) || modelLoading
               }
               currentMode={displayedApprovalMode ?? ''}
               planMode={pending ? pending.planMode === true : planMode}
@@ -3327,8 +3453,8 @@ export function WorkspaceBindingCreator({
                   !currentOptions.planModeSupported)
               }
               onSelectMode={selectMode}
-              availableModels={availableModels.map((item) =>
-                toManagedAvailableModel(
+              availableModels={availableModels.map((item) => ({
+                ...toManagedAvailableModel(
                   item.modelId ?? item.agentId,
                   item.label,
                   item.modelId &&
@@ -3339,8 +3465,10 @@ export function WorkspaceBindingCreator({
                     : undefined,
                   reasoningEffortSupported,
                 ),
-              )}
-              modelHealthById={modelHealthById}
+                id: item.key,
+                hostModelId: item.modelId ?? item.agentId,
+              }))}
+              modelHealthById={selectionModelHealthById}
               onRefreshModelHealth={onRefreshModelHealth}
               reasoning={currentReasoning}
               onSelectReasoningEffort={
