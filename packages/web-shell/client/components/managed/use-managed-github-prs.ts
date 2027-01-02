@@ -35,6 +35,7 @@ export interface ManagedGitHubPrsWorkspace {
 export interface ManagedSessionPrActions {
   onBindPr?: (trigger?: HTMLButtonElement | null) => void;
   onRefreshPrs?: () => void;
+  onRefreshPrsAsync?: () => Promise<void>;
 }
 
 type SessionPrRequest =
@@ -265,6 +266,9 @@ export function useManagedGitHubPrs({
         },
         onRefreshPrs: session.prs?.length
           ? () => void runSessionRequest(session, { kind: 'refresh' })
+          : undefined,
+        onRefreshPrsAsync: session.prs?.length
+          ? () => runSessionRequest(session, { kind: 'refresh' })
           : undefined,
       };
     },
