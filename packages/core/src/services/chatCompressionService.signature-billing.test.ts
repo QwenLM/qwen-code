@@ -13,7 +13,8 @@ import type {
 } from '../core/baseLlmClient.js';
 import type { LlmChat } from '../core/llm-chat.js';
 import { CompressionStatus } from '../core/turn.js';
-import { modelText, userText } from '../test-utils/model-fixtures.js';
+import { content, modelText, userText } from '../test-utils/model-fixtures.js';
+import { AuthType } from '../utils/auth-type.js';
 import {
   ChatCompressionService,
   COMPACT_MAX_OUTPUT_TOKENS,
@@ -156,5 +157,71 @@ describe('chatCompressionService signature billing sizing', () => {
         .flatMap((entry) => entry.parts ?? [])
         .filter((part) => part.thoughtSignature === signature),
     ).toHaveLength(10);
+  });
+
+  it('removes summarized wire signatures from the remainder in cache-sharing fallback accounting', async () => {
+    const anthropicConfig = {
+      ...mockConfig,
+      getContentGeneratorConfig: vi.fn().mockReturnValue({
+        contextWindowSize: WINDOW,
+        model: 'test-model',
+        authType: AuthType.USE_ANTHROPIC,
+        baseUrl: 'https://proxy.example.org',
+      }),
+    } as unknown as Config;
+    const sharedRequests: Content[][] = [];
+    const generateText = vi.fn(async (opts: GenerateTextOptions) => {
+      sharedRequests.push(structuredClone(opts.contents as Content[]));
+      return {
+        text: '<state_snapshot>summary</state_snapshot>',
+        usage: { promptTokenCount: 12_000, candidatesTokenCount: 500 },
+      };
+    });
+    vi.mocked(anthropicConfig.getBaseLlmClient).mockReturnValue({
+      generateText,
+    } as unknown as BaseLlmClient);
+
+    const signature = 's'.repeat(40_000);
+    const history: Content[] = [
+      userText('original request: port the parser'),
+      modelText('older context '.repeat(10)),
+      content(
+        'model',
+        { text: 'old reasoning', thought: true, thoughtSignature: signature },
+        { text: 'visible answer' },
+      ),
+    ];
+    const visibleEstimate = estimateContentTokens(history);
+    const signatureTokens = Math.ceil(signature.length / 4);
+    const originalTokenCount = visibleEstimate + signatureTokens + 1_000;
+    const chat = {
+      getHistory: vi.fn().mockReturnValue(history),
+      getHistoryShallow: vi.fn().mockReturnValue(history),
+      peekHistory: vi.fn().mockReturnValue(history),
+      getLastPromptTokenCount: vi.fn().mockReturnValue(originalTokenCount),
+      getLastOutputTokenCount: vi.fn().mockReturnValue(0),
+      isLastPromptTokenCountEstimated: vi.fn().mockReturnValue(false),
+      getGenerationConfig: vi.fn().mockReturnValue({}),
+    } as unknown as LlmChat;
+
+    const result = await new ChatCompressionService().compress(chat, {
+      promptId: 'p',
+      force: true,
+      config: anthropicConfig,
+      consecutiveFailures: 0,
+      originalTokenCount,
+      signal: new AbortController().signal,
+    });
+
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(sharedRequests).toHaveLength(1);
+    expect(JSON.stringify(sharedRequests[0])).toContain(signature);
+    const newVisibleEstimate = estimateContentTokens(result.newHistory!);
+    expect(result.info.newTokenCount).toBeGreaterThanOrEqual(
+      newVisibleEstimate,
+    );
+    expect(result.info.newTokenCount).toBeLessThanOrEqual(
+      newVisibleEstimate + 2_000,
+    );
   });
 });
