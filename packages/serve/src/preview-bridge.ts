@@ -18,6 +18,7 @@ import { request as httpsRequest } from 'node:https';
 import type { Duplex } from 'node:stream';
 
 import { isLoopbackBind } from './loopback-binds.js';
+import { previewRequestDiagnostics } from './preview-request-diagnostics.js';
 
 export const PREVIEW_BRIDGE_CHANNEL = 'qwen-preview-bridge';
 const MAX_ACTIVE_BRIDGES = 16;
@@ -173,8 +174,43 @@ export function buildPreviewBridgeScript(
     return str.length > max ? str.slice(0, max - 1) + '\\u2026' : str;
   };
 
+  const errorHeader = (err) => {
+    const name = err.name || 'Error';
+    return err.message ? name + ': ' + err.message : name;
+  };
+
+  const normalizeStack = (err) => {
+    if (!err) return undefined;
+    const header = errorHeader(err);
+    const headerLine = header.split('\\n')[0];
+    const raw = typeof err.stack === 'string' ? err.stack : '';
+    if (!raw) return headerLine;
+    if (raw.startsWith(header)) {
+      const frames = raw.slice(header.length);
+      if (!frames) return headerLine;
+      return headerLine + (frames.startsWith('\\n') ? frames : '\\n' + frames);
+    }
+    if (raw === headerLine) return headerLine;
+    const staleHeader = /^(?:[A-Za-z_$][\\w$]*)?(?:Error|Exception)(?: \\[[^\\]]+\\])?:/;
+    const newline = raw.indexOf('\\n');
+    if (newline >= 0) {
+      const firstLine = raw.slice(0, newline);
+      const rest = raw.slice(newline);
+      const nextLine = rest.replace(/^\\r?\\n/, '').split(/\\r?\\n/, 1)[0] || '';
+      if (
+        staleHeader.test(firstLine) &&
+        /^(?:\\s+at\\s|\\S*@)/.test(nextLine)
+      ) {
+        return headerLine + rest;
+      }
+    } else if (staleHeader.test(raw)) {
+      return headerLine;
+    }
+    return headerLine + (raw.startsWith('\\n') ? raw : '\\n' + raw);
+  };
+
   const formatArg = (arg) => {
-    if (arg instanceof Error) return arg.stack || arg.message || String(arg);
+    if (arg instanceof Error) return errorHeader(arg);
     if (typeof arg === 'string') return arg;
     try { return JSON.stringify(arg); } catch { return String(arg); }
   };
@@ -195,11 +231,13 @@ export function buildPreviewBridgeScript(
       console[level] = function (...args) {
         try {
           const text = args.map(formatArg).join(' ');
-          const errArg = args.find((a) => a instanceof Error);
+          const errArg =
+            args.find((a) => a instanceof Error && a.stack) ??
+            args.find((a) => a instanceof Error);
           emitDiagnostic(
             level === 'error' ? 'console-error' : 'console-warn',
             text,
-            errArg ? errArg.stack : undefined,
+            errArg ? normalizeStack(errArg) : undefined,
           );
         } catch {}
         return orig.apply(this, args);
@@ -212,7 +250,7 @@ export function buildPreviewBridgeScript(
     emitDiagnostic(
       'runtime-error',
       event.message || (err && err.message) || 'Runtime error',
-      err && err.stack ? err.stack : undefined,
+      err && err.stack ? normalizeStack(err) : undefined,
     );
   });
 
@@ -221,7 +259,7 @@ export function buildPreviewBridgeScript(
     emitDiagnostic(
       'unhandled-rejection',
       reason instanceof Error ? reason.message : formatArg(reason),
-      reason instanceof Error ? reason.stack : undefined,
+      reason instanceof Error ? normalizeStack(reason) : undefined,
     );
   });
 
@@ -405,11 +443,14 @@ export function buildPreviewBridgeScript(
   window.addEventListener('click', onClick, true);
   window.addEventListener('keydown', onKeyDown, true);
 
+  ${previewRequestDiagnostics}
   window.addEventListener('message', (event) => {
     if (event.source !== window.parent || event.origin !== HOST_ORIGIN) return;
     const data = event.data;
     if (!data || data.channel !== CHANNEL || data.nonce !== NONCE) return;
-    if (data.type === 'set-inspect-mode') {
+    if (data.type === 'observe-requests' && event.ports?.length === 1) {
+      observeRequests(event.ports[0]);
+    } else if (data.type === 'set-inspect-mode') {
       setInspectMode(Boolean(data.payload && data.payload.enabled));
     } else if (data.type === 'check-ready') {
       post('bridge-ready', { href: window.location.href });

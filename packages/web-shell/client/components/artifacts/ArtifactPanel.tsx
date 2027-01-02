@@ -642,7 +642,7 @@ interface ArtifactPanelProps extends SubSessionStopProps {
   tableComposer?: TableComposer;
   onOpenWebPreview?: (mode?: 'new') => void;
   onWebPreviewChange?: (tabId: string, state: WebPreviewState) => void;
-  onInsertPreviewContext?: (text: string) => void;
+  onInsertPreviewContext?: (text: string, source?: 'web') => void;
   items?: readonly WebShellRightPanelItem[];
   sideTaskAvailable?: boolean;
   sideTaskLiveStateEnabled?: boolean;
@@ -1721,6 +1721,10 @@ export function ArtifactPanel({
                 }
                 onChange={(state) => onWebPreviewChange?.(tab.id, state)}
                 onInsertContext={onInsertPreviewContext}
+                onInsertDraftContext={
+                  onInsertPreviewContext &&
+                  ((text) => onInsertPreviewContext(text, 'web'))
+                }
               />
             </div>
           ))}

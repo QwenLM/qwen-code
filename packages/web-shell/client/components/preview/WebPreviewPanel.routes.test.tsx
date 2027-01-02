@@ -341,6 +341,7 @@ describe('WebPreviewPanel route recovery', () => {
         .textContent,
     ).toContain('page-B');
     expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/');
+    act(() => findButton('Warnings')!.click());
     await act(async () =>
       container!
         .querySelector<HTMLButtonElement>(
@@ -355,6 +356,9 @@ describe('WebPreviewPanel route recovery', () => {
         .textContent,
     ).not.toContain('page-B');
     expect(findButton('Console')!.textContent).not.toContain('1');
+    expect(findButton('Before refresh')).toBeUndefined();
+    expect(findButton('Current')).toBeUndefined();
+    expect(findButton('All')!.getAttribute('aria-pressed')).toBe('true');
   });
 
   it('clears route diagnostics when the original entry is submitted manually', async () => {
@@ -376,7 +380,8 @@ describe('WebPreviewPanel route recovery', () => {
       kind: 'console-error',
       message: 'settings-only-error',
     });
-    expect(findButton('Send to chat')).toBeDefined();
+    expect(container!.textContent).toContain('settings-only-error');
+    expect(findButton('Draft fix')).toBeDefined();
 
     await act(async () => {
       Object.getOwnPropertyDescriptor(
@@ -389,9 +394,12 @@ describe('WebPreviewPanel route recovery', () => {
     expect(sessions).toBe(2);
     expect(lastTargetUrl(fetchMock)).toBe(entry);
     await finishReplay(fakeBridgeWindow(), entry);
-    expect(container!.textContent).toContain('Console (0)');
+    expect(container!.textContent).toContain(
+      'No console warnings or runtime errors',
+    );
+    expect(findButton('Before refresh')).toBeUndefined();
     expect(container!.textContent).not.toContain('settings-only-error');
-    expect(findButton('Send to chat')).toBeUndefined();
+    expect(findButton('Draft fix')).toBeUndefined();
   });
 
   it('truncates forward routes after going back and reporting a new route', async () => {

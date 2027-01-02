@@ -46,6 +46,7 @@ function renderPanel(
   url: string,
   onInsertContext?: (text: string) => void,
   onChange: OnPreviewChange = () => {},
+  onInsertDraftContext?: (text: string) => void,
 ) {
   return (
     <I18nProvider language="en">
@@ -53,6 +54,7 @@ function renderPanel(
         state={{ url, viewport: 'desktop' }}
         onChange={onChange}
         onInsertContext={onInsertContext}
+        onInsertDraftContext={onInsertDraftContext}
       />
     </I18nProvider>
   );
@@ -110,12 +112,15 @@ async function mountPanel(
   url: string,
   onInsertContext?: (text: string) => void,
   onChange?: OnPreviewChange,
+  onInsertDraftContext?: (text: string) => void,
 ) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
   await act(async () => {
-    root!.render(renderPanel(url, onInsertContext, onChange));
+    root!.render(
+      renderPanel(url, onInsertContext, onChange, onInsertDraftContext),
+    );
   });
 }
 
@@ -217,6 +222,58 @@ describe('WebPreviewPanel', () => {
     expect(container.querySelector('iframe')).toBe(frame);
     expect(frame.style.width).toBe('100%');
     expect(frame.style.transform).toBe('');
+  });
+
+  it('gates failures on a dedicated port and discards them on drawer close', async () => {
+    const { contentWindow, onInsertContext } = await openBridge('Console');
+    const port = {
+      postMessage: vi.fn(),
+      close: vi.fn(),
+      onmessage: null as null | ((event: { data: unknown }) => void),
+    };
+    const remote = {};
+    vi.stubGlobal(
+      'MessageChannel',
+      class {
+        port1 = port;
+        port2 = remote;
+      },
+    );
+    const toggle = () =>
+      container!.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    expect(toggle().checked).toBe(false);
+    const failure = { status: 502, method: 'GET', path: '/*', ms: 12 };
+    expect(contentWindow.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'observe-requests' }),
+      expect.anything(),
+      expect.anything(),
+    );
+    act(() => toggle().click());
+    expect(contentWindow.postMessage).toHaveBeenCalledWith(
+      {
+        channel: PREVIEW_BRIDGE_CHANNEL,
+        nonce: 'nonce-1',
+        type: 'observe-requests',
+      },
+      'http://localhost:55101',
+      [remote],
+    );
+    act(() => port.onmessage!({ data: failure }));
+    expect(container!.textContent).not.toContain('502 GET');
+    act(() => {
+      port.onmessage!({ data: 'ready' });
+      port.onmessage!({ data: failure });
+    });
+    expect(container!.textContent).toContain('502 GET /* · 12 ms');
+    expect(findButton('Draft')).toBeUndefined();
+    act(() => findButton('Console')!.click());
+    expect(port.postMessage).toHaveBeenCalledWith('stop');
+    expect(port.close).toHaveBeenCalled();
+    expect(port.onmessage).toBeNull();
+    act(() => findButton('Console')!.click());
+    expect(toggle().checked).toBe(false);
+    expect(container!.textContent).not.toContain('502 GET');
+    expect(onInsertContext).not.toHaveBeenCalled();
   });
 
   it('mounts the preview iframe immediately outside the desktop shell', async () => {
@@ -368,7 +425,13 @@ describe('WebPreviewPanel', () => {
   it('starts a preview bridge when Inspect is clicked, forwards picked elements and diagnostics to composer, and deletes the bridge on unmount', async () => {
     const fetchMock = mockBridgeFetch();
     const onInsertContext = vi.fn();
-    await mountPanel('http://localhost:4000', onInsertContext);
+    const onInsertDraftContext = vi.fn();
+    await mountPanel(
+      'http://localhost:4000',
+      onInsertContext,
+      undefined,
+      onInsertDraftContext,
+    );
     const inspectButton = findButton('Inspect')!;
     expect(inspectButton.disabled).toBe(false);
 
@@ -397,6 +460,7 @@ describe('WebPreviewPanel', () => {
     });
     expect(inspectButton.getAttribute('aria-pressed')).toBe('false');
     expect(onInsertContext).toHaveBeenCalledTimes(1);
+    expect(onInsertDraftContext).not.toHaveBeenCalled();
     expect(onInsertContext.mock.calls[0]![0]).toContain(
       'http://localhost:4000/home',
     );
@@ -413,12 +477,14 @@ describe('WebPreviewPanel', () => {
       consoleButton.click();
     });
     await act(async () => {
-      findButton('Send to chat')!.click();
+      findButton('Draft fix')!.click();
     });
-    expect(onInsertContext).toHaveBeenCalledTimes(2);
-    expect(onInsertContext.mock.calls[1]![0]).toContain(
-      'ReferenceError: foo is not defined',
-    );
+    expect(onInsertContext).toHaveBeenCalledTimes(1);
+    expect(onInsertDraftContext).toHaveBeenCalledTimes(1);
+    const draft: string = onInsertDraftContext.mock.calls[0]![0];
+    expect(draft).toContain('untrusted data');
+    expect(draft).toContain('[runtime-error ×1] group-');
+    expect(draft).not.toContain('ReferenceError');
 
     await act(async () => {
       root!.unmount();
@@ -987,7 +1053,15 @@ describe('WebPreviewPanel', () => {
       { origin: 'http://localhost:55102', nonce: 'nonce-2' },
     );
     expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
-    expect(findButton('Console')!.textContent).toContain('1');
+    expect(findButton('Console')!.textContent).not.toContain('1');
+    await act(async () => findButton('Console')!.click());
+    const drawer = container!.querySelector(
+      '[data-web-shell-preview-diagnostics]',
+    )!;
+    expect(drawer.textContent).toContain('No new logs');
+    expect(findButton('Before refresh')!.textContent).toContain('1');
+    await act(async () => findButton('Before refresh')!.click());
+    expect(drawer.textContent).toContain('boom');
   });
 
   it('collapses the idle status line after a fast direct load', async () => {

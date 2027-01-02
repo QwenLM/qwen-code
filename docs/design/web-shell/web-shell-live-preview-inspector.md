@@ -9,7 +9,7 @@
 
 The default preview uses a script-free `srcDoc` wrapper. The same-origin policy prevents the shell from reading the embedded app's DOM or console. Inspect and Console therefore opt into an isolated loopback proxy that injects a small script into the app's HTML. This works without changes to the app, a debugging browser, or privileged access from the parent page.
 
-The bridge supports local development servers only. It does not capture network failures, automate browser actions, or send messages on the user's behalf.
+The bridge supports local development servers only. Console output is grouped by sanitized summary across capture rounds, and an opt-in request diagnostics control can record same-origin fetch HTTP 400–599 failures; see [preview diagnostics](../web-preview-diagnostics.md) and [request diagnostics](../web-preview-request-diagnostics.md). It does not automate browser actions or send messages on the user's behalf.
 
 ## Session lifecycle
 
@@ -31,7 +31,7 @@ The shell checks the sending frame, exact origin, channel, nonce and payload fie
 
 - Inspect highlights the hovered element. Clicking inserts the route, selector, tag, optional role and accessible name, bounds, text and HTML into the owning composer's editable draft. Shift keeps inspection active. Escape in the host or frame cancels it. Ignore picks outside inspection.
 - Scrub password and hidden inputs and sensitive subtrees before extracting text (200 characters) or HTML (1,500). Omit snippets if cloning fails. Map proxy navigation back to the target for external links and accept only HTTP(S).
-- Console captures warnings, errors, uncaught exceptions and unhandled rejections. Keep the latest 50 entries. Limit messages to 1,000 characters and stacks to 2,000. Send to chat inserts up to 15 recent entries with at most four stack lines each. Neither action submits the draft.
+- Console captures warnings, errors, uncaught exceptions and unhandled rejections. Limit messages to 1,000 characters and stacks to 2,000, then group repeated events into up to 50 groups per round with counts and the latest stack, masking common credentials and URL parameters before storage. The drawer exposes round and severity filters, expandable stacks and explicit repair drafts for one group or up to 15 matching groups (12,000-character cap); drafts are fail-closed structured envelopes with fixed kind, count, stable group id and at most the first sanitized stack frame location (trimmed to 120 characters) rather than page-authored message text, are marked as untrusted data, and are never submitted automatically. A separate default-off request diagnostics control observes same-origin fetch failures over a dedicated MessagePort and reports only status, method, elapsed time and masked path depth; see the linked design docs for bounds and reset behavior.
 
 ## Verification
 

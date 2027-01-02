@@ -89,6 +89,7 @@ import {
   parseWebPreviewUrl,
   type WebPreviewState,
 } from './components/preview/web-preview';
+import { insertPreviewText } from './components/preview/preview-composer';
 import {
   blankPreviewTab,
   isTabViewport,
@@ -28880,9 +28881,9 @@ export function App({
     onWebPreviewChange: updateWebPreviewTab,
     onInsertPreviewContext:
       workspaceContextActive && !dialogOpen && mainView === 'chat'
-        ? (text: string) => {
+        ? (text: string, source?: 'web') => {
             revealPanelComposer();
-            editorRef.current?.insertText(text);
+            insertPreviewText(editorRef.current, text, source);
             requestAnimationFrame(() => editorRef.current?.focus());
           }
         : undefined,
