@@ -530,6 +530,7 @@ it.skipIf(!process.env['PR_DOCKER_TEST_IMAGE']).each([16, 1])(
         { cwd: root, encoding: 'utf8' },
       ).trim();
     git('init', '--template=', '-q', '-b', 'release/1');
+    git('config', 'uploadpack.allowFilter', 'true');
     await writeFile(join(root, 'a'), 'old\n');
     git('add', 'a');
     git('commit', '-qm', 'base');

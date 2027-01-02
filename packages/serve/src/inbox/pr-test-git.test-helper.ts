@@ -16,6 +16,7 @@ export async function createGitShim(
     logEnv?: boolean;
     stripNoLazy?: boolean;
     silentNoLazy?: boolean;
+    hideFilterWarning?: boolean;
   } = {},
 ) {
   const bin = join(root, 'bin');
@@ -40,7 +41,18 @@ export async function createGitShim(
     lines.push(
       `case " $* " in *" cat-file -e "*) if [ -n "\${GIT_NO_LAZY_FETCH-}" ]; then exit 1; fi;; esac`,
     );
-  lines.push(`exec '${realGit}' "$@"`);
+  if (options.hideFilterWarning) {
+    lines.push(
+      `errfile=$(mktemp)`,
+      `'${realGit}' "$@" 2>"$errfile"`,
+      `code=$?`,
+      `grep -v 'filtering not recognized by server' "$errfile" >&2 || true`,
+      `rm -f "$errfile"`,
+      `exit $code`,
+    );
+  } else {
+    lines.push(`exec '${realGit}' "$@"`);
+  }
   await writeFile(join(bin, 'git'), `${lines.join('\n')}\n`, { mode: 0o755 });
   return bin;
 }

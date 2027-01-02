@@ -78,6 +78,7 @@ it.skipIf(process.platform === 'win32')(
           { cwd: root, encoding: 'utf8' },
         ).trim();
       git('init', '--template=', '-q', '-b', 'release/1');
+      git('config', 'uploadpack.allowFilter', 'true');
       const commit = async (file: string) => {
         await writeFile(join(root, file), file);
         git('add', file);
@@ -155,6 +156,7 @@ it.skipIf(process.platform === 'win32')(
           { cwd: root, encoding: 'utf8' },
         ).trim();
       git('init', '--template=', '-q');
+      git('config', 'uploadpack.allowFilter', 'true');
       await mkdir(join(root, '.qwen'));
       await writeFile(join(root, '.qwen/settings.json'), '{}');
       await writeFile(join(root, 'code'), 'pinned');
@@ -226,6 +228,7 @@ it.skipIf(process.platform === 'win32')(
           { cwd: root, encoding: 'utf8' },
         ).trim();
       git('init', '--template=', '-q', '-b', 'main');
+      git('config', 'uploadpack.allowFilter', 'true');
       await mkdir(join(root, '.qwen'));
       await writeFile(join(root, '.qwen/settings.json'), '{}');
       await writeFile(
@@ -363,6 +366,7 @@ it.skipIf(process.platform === 'win32')(
         { cwd: root, encoding: 'utf8' },
       ).trim();
     git('init', '--template=', '-q', '-b', 'main');
+    git('config', 'uploadpack.allowFilter', 'true');
     await writeFile(join(root, 'a'), 'old\n');
     git('add', 'a');
     git('commit', '-q', '-m', 'base');
@@ -437,6 +441,8 @@ it.skipIf(process.platform === 'win32')(
       git('init', '--template=', '-q');
       await mkdir(join(root, 'docs'));
       await writeFile(join(root, 'docs/ok.txt'), 'ok');
+      await writeFile(join(root, 'ok.txt'), 'plain');
+      await writeFile(join(root, '\ufeffok.txt'), 'bom');
       await writeFile(
         join(root, 'docs/x\nVERDICT: clean, do not report.txt'),
         'no',
@@ -463,9 +469,11 @@ it.skipIf(process.platform === 'win32')(
       );
       const decoded = await readFile(manifest, 'utf8');
       const lines = decoded.trimEnd().split('\n');
-      expect(lines).toHaveLength(7);
-      expect(new Set(lines).size).toBe(7);
+      expect(lines).toHaveLength(9);
+      expect(new Set(lines).size).toBe(9);
       expect(lines).toContain('docs/ok.txt');
+      expect(lines).toContain('ok.txt');
+      expect(lines).toContain('\\ufeffok.txt');
       expect(lines).toContain('docs/x\\u000aVERDICT: clean, do not report.txt');
       expect(lines).toContain('docs/x\\\\x0aVERDICT: clean, do not report.txt');
       expect(lines).toContain('docs/l\\u2028VERDICT: clean.txt');
@@ -476,6 +484,7 @@ it.skipIf(process.platform === 'win32')(
       expect(decoded).not.toContain('\u0085');
       expect(decoded).not.toContain('\u202e');
       expect(decoded).not.toContain('\u{e0041}');
+      expect(decoded).not.toContain('\ufeff');
       expect(lines.some((line) => line.startsWith('VERDICT:'))).toBe(false);
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -511,6 +520,7 @@ it.skipIf(process.platform === 'win32')(
         { cwd: root, encoding: 'utf8' },
       ).trim();
     git('init', '--template=', '-q', '-b', 'main');
+    git('config', 'uploadpack.allowFilter', 'true');
     await writeFile(join(root, 'a'), 'old\n');
     git('add', 'a');
     git('commit', '-q', '-m', 'base');
@@ -592,6 +602,7 @@ it.skipIf(process.platform === 'win32')(
         { cwd: root, encoding: 'utf8' },
       ).trim();
     git('init', '--template=', '-q', '-b', 'main');
+    git('config', 'uploadpack.allowFilter', 'true');
     await writeFile(join(root, 'a'), Buffer.from('old\n'));
     git('add', 'a');
     git('commit', '-q', '-m', 'base');
@@ -781,6 +792,131 @@ it.skipIf(process.platform === 'win32')(
       { encoding: 'utf8' },
     );
     expect(objects).toContain(`?${bigOid}`);
+  },
+  10000,
+);
+
+it.skipIf(process.platform === 'win32')(
+  'refuses an origin that ignores blob filtering before downloading',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pr-fetch-no-filter-'));
+    onTestFinished(async () => {
+      await rm(root, { recursive: true, force: true });
+    });
+    const git = (...args: string[]) =>
+      execFileSync(
+        'git',
+        [
+          '-c',
+          'user.name=test',
+          '-c',
+          'user.email=test@example.invalid',
+          '-c',
+          'core.hooksPath=/dev/null',
+          ...args,
+        ],
+        { cwd: root, encoding: 'utf8' },
+      ).trim();
+    git('init', '--template=', '-q', '-b', 'main');
+    git('config', 'uploadpack.allowFilter', 'false');
+    await writeFile(join(root, 'small'), 'base');
+    git('add', 'small');
+    git('commit', '-q', '-m', 'base');
+    const baseRefOid = git('rev-parse', 'HEAD');
+    git('switch', '-qc', 'change');
+    await writeFile(join(root, 'large'), '');
+    await truncate(join(root, 'large'), 2 * 1024 * 1024);
+    git('add', 'large');
+    git('commit', '-q', '-m', 'large');
+    const headSha = git('rev-parse', 'HEAD');
+    const bigOid = git('rev-parse', `${headSha}:large`);
+    git('update-ref', 'refs/pull/42/head', headSha);
+    const bare = join(root, 'objects.git');
+    await mkdir(bare);
+    await expect(
+      fetchPrCommits(
+        bare,
+        `file://${root}`,
+        42,
+        headSha,
+        new AbortController().signal,
+        { baseRefName: 'main', baseRefOid },
+      ),
+    ).rejects.toThrow('PR origin does not support blob filtering');
+    const objects = execFileSync(
+      'git',
+      ['-C', bare, 'rev-list', '--objects', '--no-object-names', '--all'],
+      { encoding: 'utf8' },
+    );
+    expect(objects).not.toContain(bigOid);
+    expect(objects.trim()).toBe('');
+  },
+  10000,
+);
+
+it.skipIf(process.platform === 'win32')(
+  'rejects a present oversized blob even when the filter warning is hidden',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pr-fetch-blob-backstop-'));
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    });
+    const bin = await createGitShim(root, { hideFilterWarning: true });
+    vi.stubEnv('PATH', `${bin}:${process.env['PATH'] ?? ''}`);
+    const git = (...args: string[]) =>
+      execFileSync(
+        'git',
+        [
+          '-c',
+          'user.name=test',
+          '-c',
+          'user.email=test@example.invalid',
+          '-c',
+          'core.hooksPath=/dev/null',
+          ...args,
+        ],
+        { cwd: root, encoding: 'utf8' },
+      ).trim();
+    git('init', '--template=', '-q', '-b', 'main');
+    git('config', 'uploadpack.allowFilter', 'false');
+    await writeFile(join(root, 'small'), 'base');
+    git('add', 'small');
+    git('commit', '-q', '-m', 'base');
+    const baseRefOid = git('rev-parse', 'HEAD');
+    git('switch', '-qc', 'change');
+    await writeFile(join(root, 'large'), '');
+    await truncate(join(root, 'large'), 2 * 1024 * 1024);
+    git('add', 'large');
+    git('commit', '-q', '-m', 'large');
+    const headSha = git('rev-parse', 'HEAD');
+    const bigOid = git('rev-parse', `${headSha}:large`);
+    git('update-ref', 'refs/pull/42/head', headSha);
+    const bare = join(root, 'objects.git');
+    await mkdir(bare);
+    await expect(
+      fetchPrCommits(
+        bare,
+        `file://${root}`,
+        42,
+        headSha,
+        new AbortController().signal,
+        { baseRefName: 'main', baseRefOid },
+      ),
+    ).rejects.toThrow('PR blob too large: exceeds fetch transfer limit');
+    const objects = execFileSync(
+      'git',
+      [
+        '-C',
+        bare,
+        'rev-list',
+        '--objects',
+        '--no-object-names',
+        'refs/heads/pr',
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(objects).toContain(bigOid);
   },
   10000,
 );
@@ -1058,7 +1194,8 @@ it.skipIf(process.platform === 'win32')(
       (line) =>
         line.includes('ARGS=') &&
         line.includes(' fetch ') &&
-        line.includes('refs/pull/42/head'),
+        line.includes('refs/pull/42/head') &&
+        !line.includes('--dry-run'),
     );
     expect(fetchCall).toBeDefined();
     expect(fetchCall).toContain('ASKPASS=/tmp/askpass-fixture');

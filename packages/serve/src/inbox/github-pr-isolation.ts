@@ -32,6 +32,8 @@ import { escapePrText } from './pr-text-escape.js';
 const execute = promisify(execFile);
 const MAX_SNAPSHOT_BYTES = 512 * 1024 * 1024;
 const MAX_DIFF_BYTES = 4 * 1024 * 1024;
+const FETCH_BLOB_LIMIT_BYTES = 1024 * 1024;
+const FILTER_UNSUPPORTED = /filtering not recognized by server/i;
 const ZERO_OID = '0'.repeat(40);
 const EXCLUDED_PATH_PARTS = new Set([
   '.qwen',
@@ -112,7 +114,9 @@ function assertSafePath(file: Buffer) {
 
 function displayPath(file: Buffer) {
   try {
-    return escapePrText(new TextDecoder('utf-8', { fatal: true }).decode(file));
+    return escapePrText(
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(file),
+    );
   } catch {
     return `\\base64:${file.toString('base64')}`;
   }
@@ -472,6 +476,8 @@ async function assertChangedBlobsBounded(
       const size = Number(match[2]);
       if (!Number.isSafeInteger(size))
         throw new Error('PR blob metadata unavailable');
+      if (size > FETCH_BLOB_LIMIT_BYTES)
+        throw new Error('PR blob too large: exceeds fetch transfer limit');
       total += size;
       if (total > MAX_SNAPSHOT_BYTES)
         throw new Error('PR blob too large: exceeds snapshot limit');
@@ -638,18 +644,55 @@ export async function fetchPrCommits(
   } catch {
     await git('remote', 'set-url', 'origin', remote);
   }
+  const filterFlag = `--filter=blob:limit=${FETCH_BLOB_LIMIT_BYTES}`;
+  const refspecs = [
+    `refs/heads/${baseRefName}:refs/heads/base`,
+    `refs/pull/${prNumber}/head:refs/heads/pr`,
+  ];
+  // A dry-run negotiates the filter capability without transferring objects, so
+  // an origin that would silently fetch unfiltered is refused before any pack
+  // download; the per-blob size check below remains the hard backstop.
+  let dryRunStderr = '';
+  try {
+    dryRunStderr = (
+      await execute(
+        'git',
+        [
+          '-c',
+          'core.hooksPath=/dev/null',
+          '-c',
+          'http.followRedirects=false',
+          'fetch',
+          '--dry-run',
+          '--no-tags',
+          '--no-recurse-submodules',
+          filterFlag,
+          '--depth=1',
+          '--',
+          'origin',
+          ...refspecs,
+        ],
+        { cwd: directory, env, signal, timeout: 120000 },
+      )
+    ).stderr;
+  } catch (error) {
+    signal.throwIfAborted();
+    dryRunStderr = (error as { stderr?: string }).stderr ?? '';
+    if (!FILTER_UNSUPPORTED.test(dryRunStderr)) throw error;
+  }
+  if (FILTER_UNSUPPORTED.test(dryRunStderr))
+    throw new Error('PR origin does not support blob filtering');
   for (const depth of [32, 128, 512, 2048]) {
     await git(
       'fetch',
       '--atomic',
       '--no-tags',
       '--no-recurse-submodules',
-      '--filter=blob:limit=1048576',
+      filterFlag,
       `--depth=${depth}`,
       '--',
       'origin',
-      `refs/heads/${baseRefName}:refs/heads/base`,
-      `refs/pull/${prNumber}/head:refs/heads/pr`,
+      ...refspecs,
     );
     const head = await git('rev-parse', 'refs/heads/pr^{commit}');
     if (head !== expectedHead)
