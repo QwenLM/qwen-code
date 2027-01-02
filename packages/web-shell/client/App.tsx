@@ -276,6 +276,10 @@ import { MessageSenderProviderHost } from './MessageSenderProviderHost';
 import { createSenderNavigationGate } from './senderNavigation';
 import { TurnCallsProvider } from './turnCallsContext';
 import {
+  useWorkspaceFileLinkHandler,
+  WorkspaceFileLinkOpenerContext,
+} from './components/messages/workspace-file-link';
+import {
   useModelConfigurations,
   useImageModelConfigurations,
 } from './hooks/useModelConfigurations';
@@ -7696,6 +7700,22 @@ export function App({
       t,
     ],
   );
+  const workspaceFileLinkHandler = useWorkspaceFileLinkHandler({
+    workspaceCwd: connection.workspaceCwd,
+    baseCwd:
+      sessionWorktree?.path ??
+      (currentSessionSummary &&
+      currentSessionSummary.sessionId === connection.sessionId
+        ? currentSessionSummary.worktree?.path
+        : undefined),
+    stat:
+      artifactWorkspaceTarget &&
+      artifactWorkspaceTarget.workspaceCwd === connection.workspaceCwd
+        ? artifactWorkspaceTarget.actions.stat
+        : undefined,
+    captureOwner: () => sessionOwnerGuard.capture(),
+    onOpenFile: openAttachmentPanel,
+  });
   const hydrateRestoredAttachmentTab = useCallback(
     async (tab: ArtifactPanelTab | undefined) => {
       if (!tab || (tab.kind !== 'image' && tab.kind !== 'file')) return;
@@ -32164,7 +32184,11 @@ export function App({
                                 onOpen={showToolCalls ? openTurnCalls : undefined}
                               >
                                 <ChatNavigationProvider>
-                                  {messageListContent}
+                                  <WorkspaceFileLinkOpenerContext.Provider
+                                    value={workspaceFileLinkHandler}
+                                  >
+                                    {messageListContent}
+                                  </WorkspaceFileLinkOpenerContext.Provider>
                                 </ChatNavigationProvider>
                               </TurnCallsProvider>
                             );
