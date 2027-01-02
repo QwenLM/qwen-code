@@ -19,49 +19,99 @@ export function destinationKey(task: ManagedTask) {
     : undefined;
 }
 
-export function useDelegationTargets(
-  provider: Pick<ManagedAgentProvider, 'listSessions'> | undefined,
+const MAX_PAGES = 3;
+const PAGE_SIZE = 50;
+
+type Catalog = Pick<ManagedAgentProvider, 'listSessions'>;
+
+async function locateTargets(
+  provider: Catalog,
   clientId: string,
-  scope: string,
+  destinations: Set<string>,
+  signal: AbortSignal,
+) {
+  const matches = new Map<string, ManagedAgentSessionSummary>();
+  const ids = new Set<string>();
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const { sessions, nextCursor } = await provider.listSessions({
+      clientId,
+      signal,
+      archiveState: 'unarchived',
+      limit: PAGE_SIZE,
+      cursor,
+    });
+    if (signal.aborted || sessions.length > PAGE_SIZE) return;
+    if (nextCursor && (!sessions.length || cursors.has(nextCursor))) return;
+    for (const row of sessions) {
+      if (ids.has(row.sessionId)) return;
+      ids.add(row.sessionId);
+      if (
+        row.lifecycleStatus === 'archived' ||
+        row.lifecycleStatus === 'deleted'
+      )
+        continue;
+      const key = JSON.stringify([row.workspace?.workspaceId, row.sessionId]);
+      if (destinations.has(key)) matches.set(key, row);
+    }
+    if (!nextCursor || matches.size === destinations.size) break;
+    cursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+  return matches;
+}
+
+export function useDelegationTargets(
+  provider: Catalog | undefined,
+  clientId: string,
+  sessionId: string,
+  catalogRevision: number | undefined,
+  destinations: ReadonlySet<string>,
 ) {
   const [revision, setRevision] = useState(0);
+  const keys = destinations.size
+    ? JSON.stringify([...destinations].sort())
+    : '';
   const owner = useMemo(
-    () => ({ provider, clientId, scope, revision }),
-    [provider, clientId, scope, revision],
+    () => ({
+      provider,
+      clientId,
+      sessionId,
+      catalogRevision,
+      keys,
+      revision,
+    }),
+    [provider, clientId, sessionId, catalogRevision, keys, revision],
   );
   const [snapshot, setSnapshot] = useState<{
     owner: typeof owner;
-    sessions: ManagedAgentSessionSummary[];
+    matches?: Map<string, ManagedAgentSessionSummary>;
   }>();
   useEffect(() => {
-    if (!provider || !scope) return;
+    if (!provider || !keys) return;
     const abort = new AbortController();
-    void provider
-      .listSessions({
-        clientId,
-        signal: abort.signal,
-        archiveState: 'unarchived',
-        limit: 50,
-      })
-      .then(({ sessions }) => {
-        if (!abort.signal.aborted) setSnapshot({ owner, sessions });
+    void locateTargets(
+      provider,
+      clientId,
+      new Set<string>(JSON.parse(keys)),
+      abort.signal,
+    )
+      .then((matches) => {
+        if (!abort.signal.aborted) setSnapshot({ owner, matches });
       })
       .catch(() => {
-        if (!abort.signal.aborted) setSnapshot({ owner, sessions: [] });
+        if (!abort.signal.aborted) setSnapshot({ owner });
       });
     return () => abort.abort();
-  }, [owner, provider, clientId, scope]);
+  }, [owner, provider, clientId, keys]);
   return {
     refresh: () => setRevision((value) => value + 1),
-    loading: !!provider && !!scope && snapshot?.owner !== owner,
+    loading: !!provider && !!keys && snapshot?.owner !== owner,
     find(task: ManagedTask) {
-      if (!destinationKey(task) || snapshot?.owner !== owner) return;
-      const matches = snapshot.sessions.filter(
-        (row) =>
-          row.sessionId === task.targetSessionId &&
-          row.workspace?.workspaceId === task.targetWorkspaceId,
-      );
-      return matches.length === 1 ? matches[0] : undefined;
+      const key = destinationKey(task);
+      if (key && snapshot?.owner === owner) return snapshot.matches?.get(key);
+      return undefined;
     },
   };
 }

@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
+import { getShadowAwareActiveElement } from '../../utils/dom';
 import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
 import {
@@ -170,15 +171,53 @@ export function ManagedTaskPanel({
   }
   const selectedTarget = task && destinationKey(task);
   if (selectedTarget) destinations.add(selectedTarget);
+  const [visible, setVisible] = useState(() => !document.hidden);
+  const pendingTargetFocus = useRef<string | null>(null);
+  useEffect(() => {
+    const changed = () => {
+      const body = bodyRef.current;
+      if (document.hidden && body) {
+        const active = getShadowAwareActiveElement(body);
+        const key = active?.getAttribute('data-delegation-target');
+        if (key && body.contains(active)) {
+          // Keep focus inside the panel while revalidation removes the button.
+          pendingTargetFocus.current = key;
+          body.focus({ preventScroll: true });
+        }
+      }
+      setVisible(!document.hidden);
+    };
+    document.addEventListener('visibilitychange', changed);
+    return () => {
+      document.removeEventListener('visibilitychange', changed);
+      pendingTargetFocus.current = null;
+    };
+  }, [clientId, sessionId, targetProvider, tasks.selectedId]);
   const targets = useDelegationTargets(
-    tasksAvailable && tasks.error === undefined ? targetProvider : undefined,
+    visible && tasksAvailable && tasks.error === undefined
+      ? targetProvider
+      : undefined,
     clientId,
-    destinations.size
-      ? JSON.stringify([sessionId, catalogRevision, [...destinations].sort()])
-      : '',
+    sessionId,
+    catalogRevision,
+    destinations,
   );
+  useLayoutEffect(() => {
+    if (!visible || targets.loading) return;
+    const key = pendingTargetFocus.current;
+    pendingTargetFocus.current = null;
+    const body = bodyRef.current;
+    if (!key || !body || getShadowAwareActiveElement(body) !== body) return;
+    const buttons = body.querySelectorAll<HTMLButtonElement>(
+      '[data-delegation-target]',
+    );
+    Array.from(buttons)
+      .find((button) => button.dataset.delegationTarget === key)
+      ?.focus({ preventScroll: true });
+  }, [visible, targets.loading]);
   const targetContext = (row: ManagedTask) => {
-    if (!destinationKey(row)) return null;
+    const key = destinationKey(row);
+    if (!key) return null;
     const summary = targets.find(row);
     if (!summary)
       return (
@@ -208,6 +247,7 @@ export function ManagedTaskPanel({
         )}
         {onOpenTarget && (
           <Button
+            data-delegation-target={key}
             variant="outline"
             size="sm"
             className="h-auto max-w-full whitespace-normal"
