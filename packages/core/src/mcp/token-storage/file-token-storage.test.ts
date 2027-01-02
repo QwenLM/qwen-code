@@ -40,7 +40,7 @@ vi.mock('node:os', () => ({
   userInfo: vi.fn(() => ({ username: 'test-user' })),
 }));
 
-/** Bearer credentials; the token carries `expiresAt` only when given. */
+/** Bearer credentials; the token carries its timestamps only when given. */
 const bearer = ({
   serverName,
   accessToken,
@@ -50,6 +50,7 @@ const bearer = ({
   serverName: string;
   accessToken: string;
   updatedAt?: number;
+  issuedAt?: number;
   expiresAt?: number;
 }): OAuthCredentials => ({
   serverName,
@@ -128,6 +129,20 @@ describe('FileTokenStorage', () => {
         serverName: 'test-server',
         accessToken: 'access-token',
         expiresAt: Date.now() + 3600000,
+      });
+      mockFile({ 'test-server': credentials });
+
+      const result = await storage.getCredentials('test-server');
+      expect(result).toEqual(credentials);
+    });
+
+    it('should return a freshly issued token that lives under 5 minutes', async () => {
+      const issuedAt = Date.now();
+      const credentials = bearer({
+        serverName: 'test-server',
+        accessToken: 'access-token',
+        issuedAt,
+        expiresAt: issuedAt + 120_000,
       });
       mockFile({ 'test-server': credentials });
 

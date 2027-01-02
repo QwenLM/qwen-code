@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isOAuthTokenExpired } from './token-expiry.js';
 import type { TokenStorage, OAuthCredentials } from './types.js';
 
 export abstract class BaseTokenStorage implements TokenStorage {
@@ -36,11 +37,7 @@ export abstract class BaseTokenStorage implements TokenStorage {
   }
 
   protected isTokenExpired(credentials: OAuthCredentials): boolean {
-    if (!credentials.token.expiresAt) {
-      return false;
-    }
-    const bufferMs = 5 * 60 * 1000;
-    return Date.now() + bufferMs >= credentials.token.expiresAt;
+    return isOAuthTokenExpired(credentials.token);
   }
 
   protected sanitizeServerName(serverName: string): string {

@@ -16,6 +16,7 @@ import type {
   TokenStorage,
 } from './token-storage/types.js';
 import { HybridTokenStorage } from './token-storage/hybrid-token-storage.js';
+import { isOAuthTokenExpired } from './token-storage/token-expiry.js';
 import {
   DEFAULT_SERVICE_NAME,
   FORCE_ENCRYPTED_FILE_ENV_VAR,
@@ -221,13 +222,7 @@ export class MCPOAuthTokenStorage implements TokenStorage {
    * @returns True if the token is expired
    */
   isTokenExpired(token: OAuthToken): boolean {
-    if (!token.expiresAt) {
-      return false; // No expiry, assume valid
-    }
-
-    // Add a 5-minute buffer to account for clock skew
-    const bufferMs = 5 * 60 * 1000;
-    return Date.now() + bufferMs >= token.expiresAt;
+    return isOAuthTokenExpired(token);
   }
 
   /**
