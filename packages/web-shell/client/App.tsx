@@ -962,6 +962,7 @@ import {
   WEB_SHELL_LANGUAGES,
   type WebShellLanguage,
 } from './i18n';
+import { sendRefusal, type SendRefusalKey } from './send-refusal-messages';
 import { CapacityRecoveryDialog } from './components/workspaces/CapacityRecoveryDialog';
 import { useCapacityRecovery } from './hooks/useCapacityRecovery';
 import { useCapacityRecoveryDraftRestore } from './hooks/use-capacity-recovery-draft-restore';
@@ -3997,6 +3998,10 @@ export function App({
         : normalizeLanguage(providedLanguage),
   );
   const t = useTranslator(selectedLanguage);
+  const refusal = useCallback(
+    (key: SendRefusalKey) => sendRefusal(selectedLanguage, key),
+    [selectedLanguage],
+  );
   const syncNotificationLanguage =
     useBrowserNotificationSettings()?.syncLanguage;
   useLayoutEffect(() => {
@@ -13122,6 +13127,7 @@ export function App({
     managedBinding ? managedAgentProvider : undefined,
     personalWorkerBridge.catalog,
     t,
+    refusal,
   );
   const sendsInFlight = useRef(new Set<string>());
   const runSendCommand = useCallback(
@@ -13140,7 +13146,7 @@ export function App({
         managed &&
         !/^managed:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(command.workspace!)
       ) {
-        pushToast('error', t('send.managedInvalid'));
+        pushToast('error', sendRefusal(selectedLanguage, 'managedInvalid'));
         return false;
       }
       const workspaceCwd =
@@ -13157,7 +13163,7 @@ export function App({
         return false;
       }
       if (managed && (managedMode || linked || command.sessionId)) {
-        pushToast('error', t('send.managedNewOnly'));
+        pushToast('error', sendRefusal(selectedLanguage, 'managedNewOnly'));
         return false;
       }
       const managedSubSessionBinding = managed ? managedBinding : undefined;
@@ -13195,7 +13201,10 @@ export function App({
           )
             return false;
           if (!allowed) {
-            pushToast('error', t('send.managedUnavailable'));
+            pushToast(
+              'error',
+              sendRefusal(selectedLanguage, 'managedUnavailable'),
+            );
             return false;
           }
         }
@@ -13276,6 +13285,7 @@ export function App({
       sendWorkspaces,
       sessionCatalogController,
       sessionOwnerGuard,
+      selectedLanguage,
       t,
       workspace.client,
     ],
@@ -24847,7 +24857,7 @@ export function App({
               return false;
             }
             if (cmd !== 'send') {
-              pushToast('error', t('send.commandCase'));
+              pushToast('error', sendRefusal(selectedLanguage, 'commandCase'));
               return false;
             }
             const parsed = parseSendCommand(text.slice(match[0].length));
