@@ -2944,6 +2944,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'webPreview.reuse': 'Reuse blank preview',
+        'webPreview.new': 'New web preview',
+        'webPreview.services.heading': 'Open a preview from this session',
+        'webPreview.services.monitor': 'Task output',
+        'webPreview.services.published': 'Published',
+        'webPreview.services.local':
+          'Localhost and 127.0.0.1 refer to this browser’s device, not a remote workspace.',
         'webPreview.inspect': 'Inspect',
         'webPreview.inspectHint':
           'Click any element in the preview to send its selector and HTML to chat',
