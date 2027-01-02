@@ -18,6 +18,7 @@ import {
   type DeviceFlowRegistry,
 } from '../auth/device-flow.js';
 import { isServeDebugMode } from '../debug-mode.js';
+import { listenerIdentityOf } from '../local-control/listener-identity.js';
 import {
   buildAuthProviderCatalog,
   parseAuthProviderInstallRequest,
@@ -38,6 +39,7 @@ interface RegisterWorkspaceAuthRoutesDeps {
   sendBridgeError: SendBridgeError;
   boundWorkspace: string;
   allowPrivateAuthBaseUrl: boolean;
+  allowDesktopLoopback: boolean;
   installAuthProvider?: (
     req: ServeAuthProviderInstallRequest,
     assertGenerationOpen?: () => void,
@@ -311,6 +313,9 @@ export function registerWorkspaceAuthRoutes(
       }
       const parsed = parseAuthProviderInstallRequest(safeBody(req), {
         allowPrivateBaseUrl: allowPrivateAuthBaseUrl,
+        allowDesktopLoopback:
+          deps.allowDesktopLoopback &&
+          listenerIdentityOf(req).kind === 'primary',
       });
       if (!parsed.ok) {
         res.status(400).json({
