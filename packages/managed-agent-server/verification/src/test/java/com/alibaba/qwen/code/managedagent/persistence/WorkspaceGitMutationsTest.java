@@ -44,9 +44,8 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
     private static final String VERSION = "c".repeat(64);
     private static final String OTHER = "d".repeat(64);
     // Golden digests of what the worker hashes: `git symbolic-ref --quiet HEAD` (refs/heads/<name>)
-    // and the literal "HEAD" when detached. Pinned independently of the host expression so a change
-    // to the host's branch encoding turns these tests red; the worker's own encoding is pinned on
-    // the TypeScript side.
+    // and the literal "HEAD" when detached. They pin the host expression only: nothing under
+    // packages/serve asserts a symbolicRef digest yet, so the producer side is pinned by D73.
     private static final String TOPIC_REF = "7cbb6a07f819d611feb8dc04249b6d7f4a3b85bcd6ae598590d08f5f0f04d6d1";
     private static final String MAIN_REF = "f921bd05e68b03740c450e565e0e6173e546193170b2dd404ddb6f153e9b5bf3";
     private static final String OTHER_REF = "9ac131b6ce602f7b3a204467d09caae8cde8c2f98c3f3f88d86aad689f8fbaa3";
@@ -537,6 +536,18 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         var detached = new HashMap<>(sameCommit);
         detached.put("symbolicRef", DETACHED_REF);
         assertThatThrownBy(() -> wire.checkPlan(new Plan(before, detached, "domain")))
+                .isInstanceOf(ManagedAgentException.class);
+        var alreadyOnRequestedBranch = new HashMap<>(before);
+        alreadyOnRequestedBranch.put("symbolicRef", branchRef("topic"));
+        assertThatThrownBy(() -> wire.checkPlan(new Plan(alreadyOnRequestedBranch, alreadyOnRequestedBranch, "domain")))
+                .isInstanceOf(ManagedAgentException.class);
+        var malformedBefore = new HashMap<>(before);
+        malformedBefore.put("index", "short");
+        assertThatThrownBy(() -> wire.checkPlan(new Plan(malformedBefore, sameCommit, "domain")))
+                .isInstanceOf(ManagedAgentException.class);
+        var incompleteBefore = new HashMap<>(before);
+        incompleteBefore.remove("refs");
+        assertThatThrownBy(() -> wire.checkPlan(new Plan(incompleteBefore, sameCommit, "domain")))
                 .isInstanceOf(ManagedAgentException.class);
         var differentCommitSameTree = new HashMap<>(sameCommit);
         differentCommitSameTree.put("head", NEXT);

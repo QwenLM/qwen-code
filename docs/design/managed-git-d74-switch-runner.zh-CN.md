@@ -130,6 +130,7 @@ D74 将 `checkPlan` 收紧为：
 
 5. **缺口 5 — S3 装配与 Worker 就绪核对清单**：
    - Worker 侧（`packages/serve`）必须先放开两处 `switchBranch` 门（`managed-workspace-git.ts:412-413`、`refs.ts:192-196`），实现严格**只读**的 `switchBranch` `gitPlan` `prepare`，并仅在该规划器既只读又精确之后才宣告 `workspaceGitSwitchPlan: 1`。
+   - D73 还必须自行固定 `symbolicRef` 的编码——`sha256("refs/heads/<name>")`，detached 时为 `sha256("HEAD")`——用字面摘要或 `packages/serve/src/contracts/` 下的共享 fixture 断言。目前 `packages/serve` 中没有任何断言校验该值，因此 Worker 侧一旦改动（短名、`rev-parse --abbrev-ref`、保留换行），所有真实计划都会在 `checkPlan` 处失败，而两侧测试仍全绿。
    - 该规划器必须精确预测 `intended`：`actual` 要求六字段全部等于 `intended`，其中包括切换后的 `index` 摘要（例如把目标树写入临时 index 再摘要）；若宿主需要独立证据证明工作树干净，`files` 也必须改为真实工作树摘要而不是常量 `hash('[]')`。
    - `ManagedLocalGitConfiguration.Scope.from` 目前对 `"switchBranch"` **没有任何** `"refs"` 联动：它唯一的 refs 闸门来自 `REF_WRITES`，而 `switchBranch` 不在其中，因此 S3 必须补上显式联动及其测试。`workspaceGitWitness` 还必须改调三参 `WorkspaceGitLocalRunner.requireCapabilities(supervisor.capabilities(), needsRefs, needsSwitch)`。
    - 每次能力探测都会新起一个沙箱 Worker（`LinuxGitSupervisor.capabilities()`），一次 `switchBranch` 请求共探测三次（refs 检查、规划前、预留前）；S3 应决定是否按请求缓存能力字节，或接受这些额外进程。

@@ -295,7 +295,9 @@ public final class WorkspaceGitLocalRunner implements WorkspaceGitMutations.Runn
     private static Map<String, Object> parse(byte[] bytes, int limit) {
         require(bytes != null && bytes.length <= limit);
         try {
-            return JSON.readValue(bytes, new TypeReference<Map<String, Object>>() { });
+            Map<String, Object> result = JSON.readValue(bytes, new TypeReference<Map<String, Object>>() { });
+            require(result != null);
+            return result;
         } catch (IOException error) {
             throw unavailable();
         }

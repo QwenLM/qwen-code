@@ -443,6 +443,9 @@ class WorkspaceGitLocalRunnerTest {
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
         assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(null, true, true))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        byte[] literalNull = "null".getBytes(StandardCharsets.UTF_8);
+        assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(literalNull, true, true))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
     }
 
     @Test
