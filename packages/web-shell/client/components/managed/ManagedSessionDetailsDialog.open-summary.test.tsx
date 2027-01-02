@@ -267,6 +267,75 @@ it('keeps the dialog when the list has more pages to load', async () => {
   }
 });
 
+it('does not close when no caller declared the lists complete', async () => {
+  vi.useFakeTimers();
+  let details: ReturnType<typeof useManagedSessionDetails> | undefined;
+  function Probe({ rows }: { rows: ManagedAgentSessionSummary[] }) {
+    // `listsComplete` is omitted on purpose: an undeclared completeness must
+    // not be read as proof that a missing row was deleted.
+    details = useManagedSessionDetails({
+      sessions: rows,
+      searchSessions: rows,
+      archivedSessions: [],
+      openSummary: STABLE_OPEN_SUMMARY,
+      activeSessionId: undefined,
+      provider: STABLE_PROVIDER,
+      clientId: 'c1',
+      workspaceLabels: STABLE_LABELS,
+      isSessionListed: (id) => rows.some((row) => row.sessionId === id),
+      getPrActions: () => ({}),
+    });
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => details?.openDetails(rows[0]!, null)}
+        >
+          open
+        </button>
+        {details.dialog}
+      </>
+    );
+  }
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <Probe rows={[summary()]} />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      container
+        .querySelector('button')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <Probe rows={[]} />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(20_000);
+      await Promise.resolve();
+    });
+    expect(
+      document.querySelector('[data-web-shell-session-details-dialog]'),
+    ).not.toBeNull();
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    vi.useRealTimers();
+  }
+});
+
 it.each(['row', 'nav', 'archive'])(
   'restores focus in the opening sidebar after trigger removal (%s)',
   async (fallback) => {

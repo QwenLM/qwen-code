@@ -235,8 +235,9 @@ export function withManagedListAttention(
 
 /**
  * Counters are suppressed at zero, so omission means "no longer true" rather
- * than "not reported"; PR links follow the same replace-or-clear rule. Shared
- * by the catalog merge and the background patch so the two paths cannot drift.
+ * than "not reported". PR links are separate: a binding never moves
+ * `updatedAt`, so a background page read before the bind cannot tell a link
+ * was added and must not clear one.
  */
 function applySummaryCounters(
   target: ManagedAgentSessionSummary,
@@ -257,9 +258,17 @@ function applySummaryCounters(
   } else {
     delete target.childSessionCount;
   }
+  return target;
+}
+
+function applySessionPrs(
+  target: ManagedAgentSessionSummary,
+  source: ManagedAgentSessionSummary,
+  clearWhenAbsent: boolean,
+): ManagedAgentSessionSummary {
   if (source.prs !== undefined) {
     target.prs = source.prs;
-  } else {
+  } else if (clearWhenAbsent) {
     delete target.prs;
   }
   return target;
@@ -277,9 +286,13 @@ function mergeSameTimestampCatalogSummary(
   if (nextSeq < prevSeq) {
     return withManagedListAttention(previous, incoming);
   }
-  const next = applySummaryCounters(
-    { ...withManagedListAttention(previous, incoming) },
+  const next = applySessionPrs(
+    applySummaryCounters(
+      { ...withManagedListAttention(previous, incoming) },
+      incoming,
+    ),
     incoming,
+    true,
   );
   if (isManagedSessionRunning(next.phase)) {
     const retryStatus = isManagedSessionRunning(incoming.phase)
@@ -336,9 +349,15 @@ export function mergeManagedBackgroundSession(
     typeof list.pendingQuestion === 'boolean'
       ? list.pendingQuestion
       : current.pendingQuestion;
-  return applySummaryCounters(
-    { ...current, pendingApproval, pendingQuestion },
+  return applySessionPrs(
+    applySummaryCounters(
+      { ...current, pendingApproval, pendingQuestion },
+      list,
+    ),
     list,
+    // A bind never moves `updatedAt`, so this page may predate one: it can add
+    // a link it carries but cannot retract one it omits.
+    false,
   );
 }
 

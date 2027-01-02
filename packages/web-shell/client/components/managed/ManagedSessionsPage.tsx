@@ -3164,8 +3164,14 @@ function ManagedSessionsContent({
     listsComplete: listsComplete && archivedListsComplete,
     isSessionListed: (id) => sidebarPages.current.has(id),
     openSummary: summary,
+    // A child session opened from the task panel is on screen with its root
+    // still selected, so the completion marker must treat the child as read.
     activeSessionId:
-      navigationActive && !workersNav.open ? sessionId : undefined,
+      navigationActive && !workersNav.open
+        ? childView && childView.root === sessionId
+          ? childView.child
+          : sessionId
+        : undefined,
     workspaceLabels: workspaceLabelMap,
     sessionsNavRef,
     getPrActions: githubPrs.sessionActions,

@@ -116,9 +116,16 @@ it('names the finished state on a compact row for assistive tech', async () => {
     const row = container.querySelector<HTMLElement>(
       '[data-managed-session-id="s1"]',
     );
+    // The title stays the accessible name's prefix, so title-anchored
+    // locators keep matching.
+    expect(row?.textContent?.startsWith('Task')).toBe(true);
     expect(row?.textContent).toContain('Finished');
-    // The slot itself stays decorative so the dot is not announced twice.
-    expect(row?.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    // The dot itself stays decorative so it is not announced separately.
+    expect(
+      row
+        ?.querySelector('[data-managed-unread-slot]')
+        ?.getAttribute('aria-hidden'),
+    ).toBe('true');
   } finally {
     act(() => root.unmount());
     container.remove();

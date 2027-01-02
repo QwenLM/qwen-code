@@ -23,7 +23,7 @@
   - 刻意不透出内部诊断列 `ma_turn.error_message`；重试标签也不再拼入公开的 `errorCode`，只显示次数（`重试中 (第 2 次)`），避免把 `upstream_503` 这类内部标识符放进本地化句子。其它界面（聊天错误横幅、fleet 卡片）仍会展示该轮次的公开 code，因此这是一条**重试标签**规则，而不是全局文案策略。
   - **计数指标零新增 SQL**：`findLatestTurns` 直接从同一行 `ma_turn` 投影 `consecutive_failures, retry_after`。当本页最新轮次中存在重试中的轮次时，整页读取一次数据库时钟（`UNIX_TIMESTAMP`），用于隐藏已过期的重试时间；该读取是页级的，绝不逐行。
 - **`WebShellSession` 增补 3 个可选字段（`@JsonInclude(NON_NULL)`）**，并在 `withRecovery`、`withAttention`、`withWorktree`、`withPrs` 与 `withSummaryMetrics` 中完整保留：
-  - `queuedMessageCount`：`ACTIVE` 会话在 `ma_user_message` 中 `state = 'queued'` 的条数（为 0 或非活跃会话时省略）。
+  - `queuedMessageCount`：`ACTIVE` 会话在 `ma_user_message` 中 `state IN ('queued', 'recovery_blocked')` 的条数——因上下文版本不匹配而暂停的队列，其提示词仍是「已准入未开始」（为 0 或非活跃会话时省略）。`claimed` 不计入：运行中的那一轮已经代表它。
   - `hasRunningBackgroundTasks`：`ACTIVE` 会话在 `ma_session_record` 中存在 `record_kind = 'DOMAIN'`、`domain IN ('child_run', 'monitor_run')`、`task_kind IN ('background_shell', 'monitor', 'child_agent', 'workflow')` 且 `task_state` 不在 `('completed', 'failed', 'cancelled', 'recovery_blocked')` 中时为 `true`（未来新增的非终态默认计入；否则或非活跃会话省略）。
   - `childSessionCount`：按 `actorId` 校验可见性的公开子会话数（`session_kind = 'PUBLIC'`、`status NOT IN ('DELETED', 'IMPORTING')`、`deleted_at IS NULL`、`retired_at IS NULL`，执行 `owner_only` 检查；为 0 时省略）。该谓词刻意对齐子会话准入规则，而非会话列表的完整 workspace 授权子句：子会话继承父会话的 workspace 绑定与 owner key，父会话可见即对同一 actor 可见；若将来出现带独立 workspace 绑定的子会话，计数会略微偏大——对一个计数徽标而言可接受，此处显式记录而不做静默近似。
 - **查询预算（每页 O(1) 常数查询）**：上述 3 项指标在 `AgentSessionQueries.findSessionSummaryMetrics` 中合并为**单条批量 `UNION ALL` SQL**（并按 `SESSION_BATCH` 分片），全部命中既有索引（`idx_ma_user_message_pending`、`uk_ma_session_record_business_key`、`idx_ma_session_parent_child_run`）。每次 `webShellSessions` 仅增加 1 次常数查询（与分页大小无关），不影响公开会话列表查询。
@@ -35,7 +35,7 @@
 
 - **保留精确轮次开始时间**：在 `ManagedAgentSessionSummary` 增加 `lastTurnStartedAt?: number`，严格来自 `activeTurn.submittedAt`（不再回退 `createdAt`），并在会话详情刷新/SSE 合并时保留更新。
 - **无固定上限的重试文案**：更新各语言 `retryStatus.compact`，当 `maxRetries === 0` 时优雅展示重试次数，不出现 `/0`。
-- **会话消失时关闭详情**的依据是服务端未筛选列表中的会话 ID。列表重新挂载时，弹窗保留快照。活跃和归档列表的所有分页加载成功后，若会话在两个列表中持续缺席 8 秒，弹窗自动关闭；只要任一列表还有未加载的分页，缺席就不构成证据，弹窗保持打开，直到读者自行关闭或某次刷新返回该行。判断只采用列表这一种证据是有意为之：终态 4xx 属于当前选中会话自己的读取，而不属于从菜单打开详情的其他会话行，把它当作证据会关掉错误的弹窗。独立侧栏没有第二个（归档）分页，缺席只能按已加载的那个筛选判断：被该筛选排除的会话（显示「活跃」时的归档行）可能在宽限期后被关闭，切换筛选后其行会重新出现。搜索结果和详情缓存补入的行均不作为判断依据。按 Escape 时，焦点回到同一侧栏的原按钮或替代会话行。若会话已缺失，焦点直接回到该侧栏的导航容器，避免延迟返回的 404 导致焦点随缓存行一同消失。
+- **会话消失时关闭详情**的依据是服务端未筛选列表中的会话 ID。列表重新挂载时，弹窗保留快照。活跃和归档列表的所有分页加载成功后，若会话在两个列表中持续缺席 8 秒，弹窗自动关闭；只要任一列表还有未加载的分页，缺席就不构成证据，弹窗保持打开，直到读者自行关闭或某次刷新返回该行。判断只采用列表这一种「缺席」证据是有意为之：终态 4xx 属于当前选中会话自己的读取，而不属于从菜单打开详情的其他会话行，把它当作缺席证据会关掉错误的弹窗。独立侧栏没有第二个（归档）分页，缺席只能按已加载的那个筛选判断：被该筛选排除的会话（显示「活跃」时的归档行）可能在宽限期后被关闭，切换筛选后其行会重新出现。搜索结果和详情缓存补入的行均不作为判断依据。按 Escape 时，焦点回到同一侧栏的原按钮或替代会话行。若会话已缺失，焦点直接回到该侧栏的导航容器，避免延迟返回的 404 导致焦点随缓存行一同消失。
 - **后台任务**仍在运行时，轮次已结束的未选中会话继续参与列表批量轮询。最后一个任务结束且会话没有其他待处理活动后，停止轮询。
 - **统一详情映射层（`managed-session-details.ts`）**：将 `ManagedAgentSessionSummary` 映射为 `SessionDetailsContentProps`，供桌面悬停弹窗、已归档悬停弹窗、桌面「详情」弹窗、触屏操作面板 4 处共用：
   - 映射 `recencyAt`/`lastUserPromptAt`（来自 `lastTurnStartedAt`）、`createdAt`、`updatedAt`、`isArchived` + `archivedAt`（复用 `updatedAt`）、`prs` + `onRefreshPr`、`isWaitingForPermission`、`isWaitingForUserQuestion`、`hasTurnError`、`retryStatus`、`pendingPromptCount`（`queuedMessageCount` 加上运行中的那一轮，与本地"已准入未完成"口径一致）、`hasRunningBackgroundTasks`、`childSessionCount` 与 `completedUnread`。

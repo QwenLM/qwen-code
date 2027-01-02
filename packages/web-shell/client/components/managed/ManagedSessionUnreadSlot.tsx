@@ -16,6 +16,7 @@ import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
 export function ManagedSessionUnreadSlot({ unread }: { unread: boolean }) {
   return (
     <span
+      data-managed-unread-slot=""
       className="inline-flex w-4 shrink-0 justify-center"
       aria-hidden="true"
     >
@@ -52,17 +53,19 @@ export function ManagedCompactSessionRow({
         onClick={onSelect}
       >
         <ManagedSessionUnreadSlot unread={unread} />
-        {/* The slot is decorative, so the finished state reaches the row's
-            accessible name through this suffix instead. */}
-        {unread && (
-          <span className="sr-only">{t('sidebar.completedUnread')}</span>
-        )}
         <span className="min-w-0">
           <span className="block truncate">{title}</span>
           <span className="block text-xs text-muted-foreground">
             {stateLabel}
           </span>
         </span>
+        {/* The slot is decorative, so the finished state reaches the row's
+            accessible name through this suffix. It trails the title so the
+            title stays the name's prefix, and a locale whose state label is
+            already this word would otherwise announce it twice. */}
+        {unread && stateLabel !== t('sidebar.completedUnread') && (
+          <span className="sr-only">{t('sidebar.completedUnread')}</span>
+        )}
       </Button>
       {actions}
     </div>
