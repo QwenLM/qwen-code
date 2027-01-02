@@ -125,6 +125,13 @@ it('projects an empty orphan target tree and switches back cleanly', async () =>
 
 it('rejects switchBranch prepare for invalid branch states, index flags, submodules and locks', async () => {
   git('branch', 'topic');
+  // The read-only refs query is never plannable.
+  await expect(
+    plan(ctx(), {
+      phase: 'prepare',
+      input: { operation: 'refs' } as unknown as Input,
+    }),
+  ).rejects.toMatchObject({ status: 400 });
   const missing: Input = {
     operation: 'switchBranch',
     name: 'nope',
@@ -596,13 +603,18 @@ it('plans and switches inside a linked worktree', async () => {
 it('excludes private workspace directories from status and ignore probes', async () => {
   mkdirSync(join(root, '.qwen-managed-worktrees/wt'), { recursive: true });
   writeFileSync(join(root, '.qwen-managed-worktrees/wt/untracked.txt'), 'wt');
+  // Ignored only by the exclude file, so the rule-change guard would see it if
+  // the private prefix were not excluded from the ignored probe.
+  writeFileSync(join(root, '.git/info/exclude'), '*.log\n');
+  writeFileSync(join(root, '.qwen-managed-worktrees/wt/cache.log'), 'log');
   mkdirSync(join(root, '.qwen-child-workspaces/c'), { recursive: true });
   writeFileSync(join(root, '.qwen-child-workspaces/c/f'), 'child');
   writeFileSync(join(root, '.qwen-managed-storage.json'), '{}');
 
   git('switch', '-qc', 'topic');
   writeFileSync(join(root, 'topic.txt'), 'topic');
-  git('add', 'topic.txt');
+  writeFileSync(join(root, '.gitignore'), '*.log\n');
+  git('add', 'topic.txt', '.gitignore');
   git('commit', '-qm', 'topic');
   git('switch', '-q', 'main');
 

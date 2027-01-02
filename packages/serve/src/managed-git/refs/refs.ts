@@ -285,12 +285,18 @@ async function worker(
     return new Promise<Buffer>((resolve, reject) => {
       const child = spawn('git', [...gitArgs, ...args], {
         ...gitOptions,
-        stdio: [input ? 'pipe' : 'ignore', 'pipe', 'ignore'],
+        stdio: ['pipe', 'pipe', 'ignore'],
       });
+      const stdout = child.stdout;
+      const stdin = child.stdin;
+      if (!stdout || !stdin) {
+        reject(Object.assign(new Error('Refs unavailable'), { status: 409 }));
+        return;
+      }
       const chunks: Buffer[] = [];
       let size = 0;
       let failed = false;
-      child.stdout.on('data', (chunk: Buffer) => {
+      stdout.on('data', (chunk: Buffer) => {
         size += chunk.length;
         if (size <= 64 * 1024 * 1024) chunks.push(chunk);
         else failed = true;
@@ -301,7 +307,7 @@ async function worker(
         else
           reject(Object.assign(new Error('Refs unavailable'), { status: 409 }));
       });
-      child.stdin?.end(input);
+      stdin.end(input);
     });
   }
 
