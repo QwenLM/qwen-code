@@ -9,12 +9,15 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  isValidExtensionWebUiPanelId,
   MAX_EXTENSION_WEB_UI_HTML_BYTES,
+  MAX_EXTENSION_WEB_UI_MARKDOWN_BYTES,
   MAX_EXTENSION_WEB_UI_PANELS,
   readExtensionWebUiDetailMarkdown,
   readExtensionWebUiPanelHtml,
   validateExtensionWebUiConfig,
 } from './extension-web-ui.js';
+import { resolveExtensionConfigLocale } from './i18n.js';
 
 describe('extension-web-ui', () => {
   let tempDir: string;
@@ -194,5 +197,178 @@ describe('extension-web-ui', () => {
         entry: 'ui/huge.html',
       }),
     ).toThrow(/exceeds maximum allowed size/i);
+  });
+
+  it('accepts root-level filenames and directories whose names begin with ".." inside extensionDir', () => {
+    fs.writeFileSync(path.join(extDir, '..notes.html'), '<p>Double dot</p>');
+    fs.writeFileSync(path.join(extDir, '..guide.md'), '# Double Dot Guide');
+    fs.mkdirSync(path.join(extDir, '..assets'), { recursive: true });
+    fs.writeFileSync(
+      path.join(extDir, '..assets', 'panel.html'),
+      '<p>Asset panel</p>',
+    );
+
+    const webUi = {
+      detailMarkdown: '..guide.md',
+      panels: [
+        {
+          id: 'root-dots',
+          title: 'Root Dots',
+          surface: 'extension-detail' as const,
+          entry: '..notes.html',
+        },
+        {
+          id: 'dir-dots',
+          title: 'Dir Dots',
+          surface: 'right-panel' as const,
+          entry: '..assets/panel.html',
+        },
+      ],
+    };
+
+    expect(() => validateExtensionWebUiConfig(webUi, extDir)).not.toThrow();
+    expect(readExtensionWebUiPanelHtml(extDir, webUi.panels[0]!)).toBe(
+      '<p>Double dot</p>',
+    );
+    expect(readExtensionWebUiPanelHtml(extDir, webUi.panels[1]!)).toBe(
+      '<p>Asset panel</p>',
+    );
+    expect(readExtensionWebUiDetailMarkdown(extDir, webUi)).toBe(
+      '# Double Dot Guide',
+    );
+  });
+
+  it('rejects dangling symlinks and nonexistent paths beneath symlinked parent directories outside extensionDir', () => {
+    fs.symlinkSync(
+      path.join(outsideDir, 'does-not-exist-yet.html'),
+      path.join(extDir, 'ui', 'dangling.html'),
+    );
+    fs.symlinkSync(outsideDir, path.join(extDir, 'linked-dir'));
+
+    expect(() =>
+      validateExtensionWebUiConfig(
+        {
+          panels: [
+            {
+              id: 'dangling',
+              title: 'Dangling',
+              surface: 'right-panel',
+              entry: 'ui/dangling.html',
+            },
+          ],
+        },
+        extDir,
+      ),
+    ).toThrow(/symlink escapes/i);
+
+    expect(() =>
+      validateExtensionWebUiConfig(
+        {
+          panels: [
+            {
+              id: 'deep-escape',
+              title: 'Deep Escape',
+              surface: 'right-panel',
+              entry: 'linked-dir/nonexistent-sub/future.html',
+            },
+          ],
+        },
+        extDir,
+      ),
+    ).toThrow(/parent symlink escapes/i);
+  });
+
+  it('accepts symlinks that stay inside extensionDir and rejects directories masquerading as HTML without leaking host paths', () => {
+    fs.mkdirSync(path.join(extDir, 'ui', 'fake.html'), { recursive: true });
+    fs.writeFileSync(path.join(extDir, 'ui', 'real.html'), '<h1>Real</h1>');
+    fs.symlinkSync(
+      path.join(extDir, 'ui', 'real.html'),
+      path.join(extDir, 'ui', 'alias.html'),
+    );
+
+    expect(
+      readExtensionWebUiPanelHtml(extDir, {
+        id: 'alias',
+        title: 'Alias',
+        surface: 'extension-detail',
+        entry: 'ui/alias.html',
+      }),
+    ).toBe('<h1>Real</h1>');
+
+    let dirError: unknown;
+    try {
+      readExtensionWebUiPanelHtml(extDir, {
+        id: 'dir-entry',
+        title: 'Dir Entry',
+        surface: 'extension-detail',
+        entry: 'ui/fake.html',
+      });
+    } catch (error) {
+      dirError = error;
+    }
+    expect(dirError).toBeInstanceOf(Error);
+    expect((dirError as Error).message).toMatch(/regular file/i);
+    expect((dirError as Error).message).not.toContain(extDir);
+  });
+
+  it('returns undefined when detailMarkdown exceeds MAX_EXTENSION_WEB_UI_MARKDOWN_BYTES', () => {
+    fs.writeFileSync(
+      path.join(extDir, 'HUGE.md'),
+      'a'.repeat(MAX_EXTENSION_WEB_UI_MARKDOWN_BYTES + 1),
+    );
+    expect(
+      readExtensionWebUiDetailMarkdown(extDir, {
+        detailMarkdown: 'HUGE.md',
+      }),
+    ).toBeUndefined();
+  });
+
+  it('validates panel ids and rejects null/array webUi title or description after locale resolution', () => {
+    expect(isValidExtensionWebUiPanelId('metrics-v1.0')).toBe(true);
+    expect(isValidExtensionWebUiPanelId('../escape')).toBe(false);
+    expect(isValidExtensionWebUiPanelId('UpperCase')).toBe(false);
+
+    const nullTitleResolved = resolveExtensionConfigLocale(
+      {
+        name: 'bad-ext',
+        version: '1.0.0',
+        webUi: {
+          panels: [
+            {
+              id: 'p1',
+              title: null as unknown as string,
+              surface: 'right-panel',
+              entry: 'ui/p1.html',
+            },
+          ],
+        },
+      },
+      'en',
+    );
+    expect(() =>
+      validateExtensionWebUiConfig(nullTitleResolved.webUi, extDir),
+    ).toThrow(/title/i);
+
+    const arrayTitleResolved = resolveExtensionConfigLocale(
+      {
+        name: 'bad-ext',
+        version: '1.0.0',
+        webUi: {
+          panels: [
+            {
+              id: 'p1',
+              title: ['Not a string'] as unknown as string,
+              description: ['Not a string'] as unknown as string,
+              surface: 'right-panel',
+              entry: 'ui/p1.html',
+            },
+          ],
+        },
+      },
+      'en',
+    );
+    expect(() =>
+      validateExtensionWebUiConfig(arrayTitleResolved.webUi, extDir),
+    ).toThrow(/title/i);
   });
 });

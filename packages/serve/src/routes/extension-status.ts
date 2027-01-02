@@ -72,14 +72,16 @@ export function toExtensionSummary(ext: Extension): ServeExtensionSummary {
 }
 
 export function toExtensionEntry(ext: Extension): ServeExtensionEntry {
-  const webUiPanels: ServeExtensionWebUiPanelSummary[] = (
-    ext.config.webUi?.panels ?? []
-  ).map((panel) => ({
-    id: panel.id,
-    title: panel.title,
-    ...(panel.description ? { description: panel.description } : {}),
-    surface: panel.surface,
-  }));
+  const webUiPanels: ServeExtensionWebUiPanelSummary[] = Array.isArray(
+    ext.config.webUi?.panels,
+  )
+    ? ext.config.webUi.panels.map((panel) => ({
+        id: panel.id,
+        title: panel.title,
+        ...(panel.description ? { description: panel.description } : {}),
+        surface: panel.surface,
+      }))
+    : [];
   const webUiDetailMarkdown = readExtensionWebUiDetailMarkdown(
     ext.path,
     ext.config.webUi,

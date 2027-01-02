@@ -26,6 +26,7 @@ import { openSyncNoFollow } from '../utils/no-follow-open.js';
 import { isPathWithin } from './agent-plugins-v1/paths.js';
 import { getExtensionContextFileNames as ctxFiles } from './context-files.js';
 import { filterExtensionMcpServers as filterMcp } from './extension-manager-helpers.js';
+import { validateExtensionWebUiConfig } from './extension-web-ui.js';
 import type { Extension, ExtensionConfig } from './extensionManager.js';
 import {
   resolveExtensionConfigLocale as resolveLoc,
@@ -532,6 +533,9 @@ function hydrateExt(raw: unknown, casRoots: readonly string[], locale: string) {
     );
     config = { ...loc, name, version: loc.version || version };
     if (st) config.skillStates = st;
+    tryOr(E.schema, 'webUi', () =>
+      validateExtensionWebUiConfig(config.webUi, cas),
+    );
   }
   let hooks: HooksMap | undefined;
   if (config.hooks && typeof config.hooks !== 'string') {

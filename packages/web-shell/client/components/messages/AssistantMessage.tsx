@@ -294,11 +294,22 @@ export const AssistantMessage = memo(function AssistantMessage({
       {agentMessage?.kind === 'agent_message' && (
         <AgentMessageDetails meta={agentMessage} />
       )}
-      <AssistantTurnFooterSlot
-        info={customFooterInfo}
-        legacyRenderer={renderAssistantTurnFooter}
-        className={styles.customFooter}
-      />
+      {import.meta.env.MODE === 'transcript' ? (
+        (() => {
+          const customFooter = customFooterInfo
+            ? renderAssistantTurnFooter?.(customFooterInfo)
+            : undefined;
+          return customFooter ? (
+            <div className={styles.customFooter}>{customFooter}</div>
+          ) : null;
+        })()
+      ) : (
+        <AssistantTurnFooterSlot
+          info={customFooterInfo}
+          legacyRenderer={renderAssistantTurnFooter}
+          className={styles.customFooter}
+        />
+      )}
       {showFooter && (
         <TooltipProvider delayDuration={300} disableHoverableContent>
           <div

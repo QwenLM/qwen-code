@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { TabsTrigger } from '../components/ui/tabs';
 import type {
   WebShellExtensionDetailSectionSlotProps,
@@ -16,6 +16,7 @@ import {
   SlotEntryBoundary,
   useKeyedSlotEntry,
   useListSlotEntries,
+  useWebShellSlotRegistry,
 } from './WebShellSlotProvider';
 
 function renderPluginManagerTabTrigger(
@@ -56,6 +57,27 @@ export function PluginManagerTabTriggersSlot({
       ))}
     </>
   );
+}
+
+export function usePluginManagerCustomTabGuard(
+  activeTab: string,
+  isBuiltinTab: boolean,
+  onMissing: () => void,
+): void {
+  const registry = useWebShellSlotRegistry();
+  const entry = useKeyedSlotEntry('plugins.tab.panel', activeTab);
+  const onMissingRef = useRef(onMissing);
+  onMissingRef.current = onMissing;
+
+  useEffect(() => {
+    if (isBuiltinTab) return;
+    // Check live registry state inside passive useEffect so ancestor
+    // WebShellSlotProvider's useLayoutEffect has already mounted declarative
+    // plugins before deciding a custom initialTab is absent.
+    if (!registry.getKeyed('plugins.tab.panel', activeTab)) {
+      onMissingRef.current();
+    }
+  }, [activeTab, entry, isBuiltinTab, registry]);
 }
 
 export function PluginManagerCustomTabPanel(

@@ -1133,7 +1133,10 @@ export function registerWorkspaceExtensionRoutes(
           });
           return;
         }
-        res.setHeader('Cache-Control', 'no-store');
+        res.set({
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
         res.status(200).json({
           extensionName: result.extensionName,
           panel: result.panel,

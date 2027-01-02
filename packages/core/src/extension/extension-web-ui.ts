@@ -6,6 +6,11 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import {
+  isUnverifiableIdentityError,
+  openSyncNoFollow,
+} from '../utils/no-follow-open.js';
+import { isPathWithin } from './agent-plugins-v1/paths.js';
 
 export type ExtensionWebUiPanelSurface = 'right-panel' | 'extension-detail';
 
@@ -32,13 +37,29 @@ const ALLOWED_SURFACES = new Set<ExtensionWebUiPanelSurface>([
   'extension-detail',
 ]);
 
+export function isValidExtensionWebUiPanelId(id: string): boolean {
+  return PANEL_ID_PATTERN.test(id);
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isWithinRoot(rootPath: string, candidatePath: string): boolean {
+function isStrictDescendant(rootPath: string, candidatePath: string): boolean {
   const rel = path.relative(rootPath, candidatePath);
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  return rel !== '' && isPathWithin(rootPath, candidatePath);
+}
+
+function tryLstatSync(targetPath: string): fs.Stats | undefined {
+  try {
+    return fs.lstatSync(targetPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return undefined;
+    }
+    throw error;
+  }
 }
 
 function assertSafeRelativePath(
@@ -95,32 +116,54 @@ export function resolveExtensionWebUiFilePath(
   );
   const resolvedRoot = path.resolve(extensionDir);
   const resolvedTarget = path.resolve(resolvedRoot, safeRelative);
-  if (!isWithinRoot(resolvedRoot, resolvedTarget)) {
+  if (!isStrictDescendant(resolvedRoot, resolvedTarget)) {
     throw new Error(
       `Invalid webUi ${fieldLabel}: "${relativePath}" escapes the extension directory`,
     );
   }
 
   const realRoot = fs.existsSync(resolvedRoot)
-    ? fs.realpathSync(resolvedRoot)
+    ? fs.realpathSync.native(resolvedRoot)
     : resolvedRoot;
-  if (fs.existsSync(resolvedTarget)) {
-    const realTarget = fs.realpathSync(resolvedTarget);
-    if (!isWithinRoot(realRoot, realTarget)) {
+  const targetLstat = tryLstatSync(resolvedTarget);
+  if (targetLstat) {
+    let realTarget: string;
+    try {
+      realTarget = fs.realpathSync.native(resolvedTarget);
+    } catch {
+      throw new Error(
+        `Invalid webUi ${fieldLabel}: "${relativePath}" symlink escapes the extension directory`,
+      );
+    }
+    if (!isStrictDescendant(realRoot, realTarget)) {
       throw new Error(
         `Invalid webUi ${fieldLabel}: "${relativePath}" symlink escapes the extension directory`,
       );
     }
     return realTarget;
   }
-  const parentDir = path.dirname(resolvedTarget);
-  if (fs.existsSync(parentDir)) {
-    const realParent = fs.realpathSync(parentDir);
-    if (realParent !== realRoot && !isWithinRoot(realRoot, realParent)) {
-      throw new Error(
-        `Invalid webUi ${fieldLabel}: "${relativePath}" parent symlink escapes the extension directory`,
-      );
+
+  let ancestor = path.dirname(resolvedTarget);
+  while (isStrictDescendant(resolvedRoot, ancestor)) {
+    if (tryLstatSync(ancestor)) {
+      let realAncestor: string;
+      try {
+        realAncestor = fs.realpathSync.native(ancestor);
+      } catch {
+        throw new Error(
+          `Invalid webUi ${fieldLabel}: "${relativePath}" parent symlink escapes the extension directory`,
+        );
+      }
+      if (!isPathWithin(realRoot, realAncestor)) {
+        throw new Error(
+          `Invalid webUi ${fieldLabel}: "${relativePath}" parent symlink escapes the extension directory`,
+        );
+      }
+      break;
     }
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) break;
+    ancestor = parent;
   }
   return resolvedTarget;
 }
@@ -203,41 +246,85 @@ export function validateExtensionWebUiConfig(
   }
 }
 
-function readBoundedUtf8File(filePath: string, maxBytes: number): string {
-  const stat = fs.statSync(filePath);
-  if (!stat.isFile()) {
-    throw new Error(`Expected a regular file at ${filePath}`);
+function readBoundedUtf8File(
+  filePath: string,
+  maxBytes: number,
+  label: string,
+): string {
+  const fd = openSyncNoFollow(filePath, { nonBlocking: true });
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new Error(`Expected a regular file for ${label}`);
+    }
+    if (stat.size > maxBytes) {
+      throw new Error(
+        `File for ${label} exceeds maximum allowed size of ${maxBytes} bytes (${stat.size} bytes)`,
+      );
+    }
+    const buffer = Buffer.allocUnsafe(maxBytes + 1);
+    let totalRead = 0;
+    while (totalRead <= maxBytes) {
+      const bytesRead = fs.readSync(
+        fd,
+        buffer,
+        totalRead,
+        buffer.length - totalRead,
+        null,
+      );
+      if (bytesRead === 0) break;
+      totalRead += bytesRead;
+    }
+    if (totalRead > maxBytes) {
+      throw new Error(
+        `File for ${label} exceeds maximum allowed size of ${maxBytes} bytes`,
+      );
+    }
+    return buffer.subarray(0, totalRead).toString('utf-8');
+  } finally {
+    fs.closeSync(fd);
   }
-  if (stat.size > maxBytes) {
-    throw new Error(
-      `File exceeds maximum allowed size of ${maxBytes} bytes (${stat.size} bytes)`,
-    );
-  }
-  const content = fs.readFileSync(filePath);
-  if (content.byteLength > maxBytes) {
-    throw new Error(
-      `File exceeds maximum allowed size of ${maxBytes} bytes (${content.byteLength} bytes)`,
-    );
-  }
-  return content.toString('utf-8');
 }
 
 export function readExtensionWebUiPanelHtml(
   extensionDir: string,
   panel: ExtensionWebUiPanelConfig,
 ): string {
+  const label = `panel "${panel.id}" entry`;
   const targetPath = resolveExtensionWebUiFilePath(
     extensionDir,
     panel.entry,
-    `panel "${panel.id}" entry`,
+    label,
     ['.html', '.htm'],
   );
-  if (!fs.existsSync(targetPath)) {
-    throw new Error(
-      `Web UI panel "${panel.id}" entry file not found: ${panel.entry}`,
+  try {
+    return readBoundedUtf8File(
+      targetPath,
+      MAX_EXTENSION_WEB_UI_HTML_BYTES,
+      label,
     );
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw new Error(
+        `Web UI panel "${panel.id}" entry file not found: ${panel.entry}`,
+      );
+    }
+    if (code === 'EISDIR') {
+      throw new Error(`Expected a regular file for ${label}`);
+    }
+    if (code === 'ELOOP') {
+      throw new Error(
+        `Invalid webUi ${label}: "${panel.entry}" symlink escapes the extension directory`,
+      );
+    }
+    if (isUnverifiableIdentityError(error)) {
+      throw new Error(
+        `Invalid webUi ${label}: unable to verify file identity safely`,
+      );
+    }
+    throw error;
   }
-  return readBoundedUtf8File(targetPath, MAX_EXTENSION_WEB_UI_HTML_BYTES);
 }
 
 export function readExtensionWebUiDetailMarkdown(
@@ -252,8 +339,11 @@ export function readExtensionWebUiDetailMarkdown(
       'detailMarkdown',
       ['.md'],
     );
-    if (!fs.existsSync(targetPath)) return undefined;
-    return readBoundedUtf8File(targetPath, MAX_EXTENSION_WEB_UI_MARKDOWN_BYTES);
+    return readBoundedUtf8File(
+      targetPath,
+      MAX_EXTENSION_WEB_UI_MARKDOWN_BYTES,
+      'detailMarkdown',
+    );
   } catch {
     return undefined;
   }

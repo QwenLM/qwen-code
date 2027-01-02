@@ -58,9 +58,10 @@ export function useToolHeaderExtraSlotMatcher(): (
 
 export function useAnyToolMatchesHeaderExtraSlot(
   tools: readonly ACPToolCall[],
-  resolveInfo: (tool: ACPToolCall) => ToolHeaderExtraRenderInfo,
+  resolveInfo?: (tool: ACPToolCall) => ToolHeaderExtraRenderInfo,
 ): boolean {
   const matches = useToolHeaderExtraSlotMatcher();
+  if (!resolveInfo) return false;
   return tools.some((tool) => matches(resolveInfo(tool)));
 }
 

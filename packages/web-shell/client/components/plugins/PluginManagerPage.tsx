@@ -29,6 +29,7 @@ import { useI18n } from '../../i18n';
 import {
   PluginManagerCustomTabPanel,
   PluginManagerTabTriggersSlot,
+  usePluginManagerCustomTabGuard,
 } from '../../plugins/PluginManagerSlots';
 import { workspaceLabel } from '../../utils/workspace';
 import type { EmbeddedManagerPage } from './manager-page';
@@ -101,9 +102,19 @@ export function PluginManagerPage({
   const [activeTab, setActiveTab] = useState<PluginTab>(initialTab);
   const [detailOpen, setDetailOpen] = useState(false);
   const [pageRevision, setPageRevision] = useState(0);
+  const isBuiltinTab =
+    activeTab === 'extensions' ||
+    activeTab === 'mcp' ||
+    activeTab === 'skills' ||
+    activeTab === 'agents';
   const skillsWorkspace = splitSkillsRuntimeAvailable
     ? selectedWorkspaceCwd
     : workspace.workspaceCwd;
+
+  usePluginManagerCustomTabGuard(activeTab, isBuiltinTab, () => {
+    setActiveTab('extensions');
+    setDetailOpen(false);
+  });
 
   useEffect(() => {
     if (navigationRequest === undefined) return;

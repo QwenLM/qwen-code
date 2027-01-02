@@ -66,53 +66,101 @@ export function ExtensionWebUiSandbox({
   const readOnly = useContext(McpAppReadOnlyContext);
   const baseUrl = sandboxBaseUrl ?? contextBaseUrl;
 
-  const [loadedHtml, setLoadedHtml] = useState<string | undefined>(
-    preloadedHtml,
+  const panelKey = `${extensionName}:${panel.id}`;
+  const [loaded, setLoaded] = useState<{ key: string; html: string } | null>(
+    preloadedHtml !== undefined ? { key: panelKey, html: preloadedHtml } : null,
   );
   const [loading, setLoading] = useState(
-    preloadedHtml === undefined && Boolean(loadPanelHtml),
+    preloadedHtml === undefined && Boolean(loadPanelHtml) && Boolean(baseUrl),
   );
-  const [error, setError] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
   const [retrySeq, setRetrySeq] = useState(0);
   const loadPanelHtmlRef = useRef(loadPanelHtml);
   loadPanelHtmlRef.current = loadPanelHtml;
+  const tRef = useRef(t);
+  tRef.current = t;
   const hasLoader = Boolean(loadPanelHtml);
+  const loadedHtml =
+    preloadedHtml !== undefined
+      ? preloadedHtml
+      : loaded?.key === panelKey
+        ? loaded.html
+        : undefined;
+  const error = errorState?.key === panelKey ? errorState.message : null;
 
   useEffect(() => {
+    if (readOnly || import.meta.env.MODE === 'transcript') return;
     if (preloadedHtml !== undefined) {
-      setLoadedHtml(preloadedHtml);
+      setLoaded({ key: panelKey, html: preloadedHtml });
       setLoading(false);
-      setError(null);
+      setErrorState(null);
+      return;
+    }
+    if (!baseUrl) {
+      setLoaded(null);
+      setLoading(false);
+      setErrorState(null);
       return;
     }
     const loader = loadPanelHtmlRef.current;
     if (!hasLoader || !loader) {
-      setLoadedHtml(undefined);
+      setLoaded(null);
       setLoading(false);
+      setErrorState(null);
       return;
     }
     let cancelled = false;
+    setLoaded(null);
     setLoading(true);
-    setError(null);
+    setErrorState(null);
     void loader(panel.id).then(
       (result) => {
         if (cancelled) return;
-        setLoadedHtml(result.html);
+        setLoaded({ key: panelKey, html: result.html });
         setLoading(false);
       },
       (err: unknown) => {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : t('error.unknown'));
+        setErrorState({
+          key: panelKey,
+          message:
+            err instanceof Error && err.message
+              ? err.message
+              : tRef.current('error.unknown'),
+        });
         setLoading(false);
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [extensionName, hasLoader, panel.id, preloadedHtml, retrySeq, t]);
+  }, [
+    baseUrl,
+    hasLoader,
+    panel.id,
+    panelKey,
+    preloadedHtml,
+    readOnly,
+    retrySeq,
+  ]);
 
   if (readOnly || import.meta.env.MODE === 'transcript') {
     return null;
+  }
+
+  const fallbackText = panel.description
+    ? `${panel.title}\n${panel.description}`
+    : panel.title;
+
+  if (!baseUrl) {
+    return (
+      <Alert data-testid="extension-webui-unavailable">
+        <AlertDescription>{fallbackText}</AlertDescription>
+      </Alert>
+    );
   }
 
   if (loading) {
@@ -146,13 +194,9 @@ export function ExtensionWebUiSandbox({
     );
   }
 
-  if (!loadedHtml || !baseUrl) {
+  if (!loadedHtml) {
     return null;
   }
-
-  const fallbackText = panel.description
-    ? `${panel.title}\n${panel.description}`
-    : panel.title;
 
   return (
     <div
@@ -163,6 +207,9 @@ export function ExtensionWebUiSandbox({
         key={`${extensionName}:${panel.id}:${retrySeq}`}
         baseUrl={baseUrl}
         host="local"
+        serverName={extensionName}
+        iframeTitle={`${extensionName}: ${panel.title}`}
+        readyOnResourceSent
         resource={{
           html: loadedHtml,
           toolArguments: {},
@@ -205,12 +252,17 @@ export function ExtensionDetailWebUiSection({
   ) => Promise<DaemonExtensionWebUiPanelContent>;
 }) {
   const { t } = useI18n();
-  const [openPanelId, setOpenPanelId] = useState<string | null>(null);
+  const [openPanel, setOpenPanel] = useState<{
+    extensionName: string;
+    panelId: string;
+  } | null>(null);
   const markdown = details?.webUiDetailMarkdown;
   const panels = details?.webUiPanels ?? [];
 
   useEffect(() => {
-    setOpenPanelId(null);
+    setOpenPanel((current) =>
+      current && current.extensionName === extensionName ? current : null,
+    );
   }, [extensionName]);
 
   if (!markdown && panels.length === 0) return null;
@@ -231,7 +283,9 @@ export function ExtensionDetailWebUiSection({
           </CardHeader>
           <CardContent className="space-y-3">
             {panels.map((panel) => {
-              const isExpanded = openPanelId === panel.id;
+              const isExpanded =
+                openPanel?.extensionName === extensionName &&
+                openPanel?.panelId === panel.id;
               return (
                 <div
                   key={panel.id}
@@ -258,11 +312,15 @@ export function ExtensionDetailWebUiSection({
                         variant="outline"
                         size="sm"
                         onClick={() =>
-                          setOpenPanelId(isExpanded ? null : panel.id)
+                          setOpenPanel(
+                            isExpanded
+                              ? null
+                              : { extensionName, panelId: panel.id },
+                          )
                         }
                       >
                         {isExpanded
-                          ? t('common.close')
+                          ? t('dialog.close')
                           : t('turnOutputs.preview')}
                       </Button>
                     ) : null}

@@ -132,14 +132,23 @@ export function resolveExtensionConfigLocale(
                 ) {
                   return panel as unknown as ExtensionWebUiPanelConfig;
                 }
-                const resolvedDesc = resolveLocalizableString(
-                  panel.description,
-                  locale,
-                );
+                const isValidLocalizableInput = (
+                  value: unknown,
+                ): value is LocalizableString =>
+                  typeof value === 'string' ||
+                  (typeof value === 'object' &&
+                    value !== null &&
+                    !Array.isArray(value));
+                const resolvedTitle = isValidLocalizableInput(panel.title)
+                  ? resolveLocalizableString(panel.title, locale)
+                  : undefined;
+                const resolvedDesc = isValidLocalizableInput(panel.description)
+                  ? resolveLocalizableString(panel.description, locale)
+                  : undefined;
                 return {
                   ...panel,
                   title:
-                    resolveLocalizableString(panel.title, locale) ??
+                    resolvedTitle ??
                     (typeof panel.title === 'string' ? panel.title : ''),
                   ...(resolvedDesc !== undefined
                     ? { description: resolvedDesc }

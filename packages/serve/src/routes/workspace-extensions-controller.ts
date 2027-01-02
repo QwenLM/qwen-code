@@ -15,7 +15,10 @@ import type {
   ExtensionSetting,
 } from '@qwen-code/qwen-code-core';
 import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
-import { readExtensionWebUiPanelHtml } from '@qwen-code/qwen-code-core/extension/extension-web-ui.js';
+import {
+  isValidExtensionWebUiPanelId,
+  readExtensionWebUiPanelHtml,
+} from '@qwen-code/qwen-code-core/extension/extension-web-ui.js';
 import { withExtensionTurnDrainWait } from '@qwen-code/qwen-code-core/extension/extension-store.js';
 import {
   parseBooleanEnvFlag,
@@ -1423,15 +1426,18 @@ export function createExtensionsController(
         error: 'Extension not found',
       };
     }
-    const panel = extension.config.webUi?.panels?.find(
-      (candidate) => candidate.id === panelId,
-    );
+    const panels = Array.isArray(extension.config.webUi?.panels)
+      ? extension.config.webUi.panels
+      : [];
+    const panel = isValidExtensionWebUiPanelId(panelId)
+      ? panels.find((candidate) => candidate.id === panelId)
+      : undefined;
     if (!panel) {
       return {
         ok: false,
         status: 404,
         code: 'web_ui_panel_not_found',
-        error: `Web UI panel "${panelId}" not found on extension "${extension.name}"`,
+        error: `Web UI panel "${panelId.slice(0, 64)}" not found on extension "${extension.name}"`,
       };
     }
     try {

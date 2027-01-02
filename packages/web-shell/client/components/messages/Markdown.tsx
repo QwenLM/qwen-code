@@ -985,7 +985,7 @@ function MarkdownFencedCode({
     return fallback;
   };
 
-  if (fenceSlotEntry && language) {
+  if (import.meta.env.MODE !== 'transcript' && fenceSlotEntry && language) {
     return (
       <MarkdownFenceSlotRenderer
         entry={fenceSlotEntry}

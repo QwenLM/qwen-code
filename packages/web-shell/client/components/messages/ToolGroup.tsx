@@ -1012,31 +1012,36 @@ function DefaultToolHeaderExtra({
 function ToolHeaderExtra({ info }: { info: ToolHeaderExtraRenderInfo }) {
   const { renderToolHeaderExtra } = useWebShellCustomization();
   const isTimedWait = Boolean(getTimedWait(info.tool));
+  const defaultExtra = (
+    <DefaultToolHeaderExtra
+      description={info.description}
+      machine={
+        isTimedWait
+          ? false
+          : isMachineToolDescription(
+              info.tool,
+              info.description,
+              info.workspaceCwd,
+            )
+      }
+      elapsed={
+        info.kind === 'agent' ||
+        isActiveToolStatus(info.tool.status) ||
+        isTimedWait
+          ? info.elapsed
+          : ''
+      }
+    />
+  );
+  if (import.meta.env.MODE === 'transcript') {
+    const customExtra = renderToolHeaderExtra?.(info);
+    return customExtra ? <>{customExtra}</> : defaultExtra;
+  }
   return (
     <ToolHeaderExtraSlot
       info={info}
       legacyRenderer={renderToolHeaderExtra}
-      renderDefault={() => (
-        <DefaultToolHeaderExtra
-          description={info.description}
-          machine={
-            isTimedWait
-              ? false
-              : isMachineToolDescription(
-                  info.tool,
-                  info.description,
-                  info.workspaceCwd,
-                )
-          }
-          elapsed={
-            info.kind === 'agent' ||
-            isActiveToolStatus(info.tool.status) ||
-            isTimedWait
-              ? info.elapsed
-              : ''
-          }
-        />
-      )}
+      renderDefault={() => defaultExtra}
     />
   );
 }
@@ -2165,6 +2170,7 @@ export const ToolLine = memo(function ToolLine({
     workspaceCwd,
   };
   const matchesToolHeaderExtraSlot =
+    import.meta.env.MODE !== 'transcript' &&
     matchesToolHeaderExtraSlotFn(toolHeaderExtraInfo);
 
   const defaultRow = (
@@ -2258,11 +2264,13 @@ export const ToolLine = memo(function ToolLine({
             </span>
           )}
           <ToolHeaderExtra info={toolHeaderExtraInfo} />
-          <ToolAnnotationSlot
-            tool={tool}
-            kind={toolHeaderExtraInfo.kind}
-            workspaceCwd={workspaceCwd}
-          />
+          {import.meta.env.MODE !== 'transcript' && (
+            <ToolAnnotationSlot
+              tool={tool}
+              kind={toolHeaderExtraInfo.kind}
+              workspaceCwd={workspaceCwd}
+            />
+          )}
           {import.meta.env.MODE !== 'transcript' && bgShell && (
             <BackgroundShellSummaryBadge tool={tool} />
           )}
@@ -2483,7 +2491,9 @@ export const ToolLine = memo(function ToolLine({
     </div>
   );
 
-  if (!toolViewEntry) return defaultRow;
+  if (import.meta.env.MODE === 'transcript' || !toolViewEntry) {
+    return defaultRow;
+  }
   return (
     <ToolViewSlotRenderer
       entry={toolViewEntry}
@@ -2667,14 +2677,16 @@ export const ToolGroup = memo(function ToolGroup({
   const { renderToolHeaderExtra } = useWebShellCustomization();
   const hasToolHeaderExtraSlot = useAnyToolMatchesHeaderExtraSlot(
     tools,
-    (tool) => ({
-      kind: getToolHeaderKind(tool),
-      tool,
-      displayName: localizeToolDisplayName(tool.toolName, t),
-      description: '',
-      elapsed: '',
-      workspaceCwd,
-    }),
+    import.meta.env.MODE === 'transcript'
+      ? undefined
+      : (tool) => ({
+          kind: getToolHeaderKind(tool),
+          tool,
+          displayName: localizeToolDisplayName(tool.toolName, t),
+          description: '',
+          elapsed: '',
+          workspaceCwd,
+        }),
   );
   const commands =
     import.meta.env.MODE !== 'transcript' &&

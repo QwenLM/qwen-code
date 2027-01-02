@@ -7,6 +7,7 @@
 
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { AppBridge } from '@modelcontextprotocol/ext-apps/app-bridge';
 import type {
   DaemonExtensionDetails,
   DaemonExtensionSummary,
@@ -26,6 +27,7 @@ import { McpAppHostContext } from '../mcpAppHostContext';
 import {
   createExtensionWebUiPlugin,
   ExtensionDetailWebUiSection,
+  ExtensionWebUiSandbox,
 } from './ExtensionWebUiSandbox';
 import {
   ExtensionDetailSectionsSlot,
@@ -197,13 +199,14 @@ describe('Web Shell Slice 4 plugin slots and sandboxed extension Web UI', () => 
     expect(sandboxHost).not.toBeNull();
     const iframe = sandboxHost?.querySelector('iframe');
     expect(iframe).not.toBeNull();
+    expect(iframe?.getAttribute('title')).toBe('acme: Status Widget');
     expect(iframe?.getAttribute('src')).toContain('/mcp-app-sandbox');
     expect(iframe?.getAttribute('src')).toContain('connectDomains');
 
-    // Re-rendering with a fresh inline loader closure must not re-fetch HTML.
+    // Re-rendering with a fresh inline loader closure and a different locale must not re-fetch HTML.
     await act(async () => {
       root.render(
-        <I18nProvider language="en">
+        <I18nProvider language="zh-CN">
           <McpAppHostContext.Provider value="http://127.0.0.1:4170">
             <WebShellCustomizationProvider value={{}}>
               <ExtensionDetailWebUiSection
@@ -219,6 +222,212 @@ describe('Web Shell Slice 4 plugin slots and sandboxed extension Web UI', () => 
       await Promise.resolve();
     });
     expect(loadPanelHtml).toHaveBeenCalledTimes(1);
+
+    // Switching to another extension that declares the same panel id must not
+    // auto-open or spuriously fetch that extension's panel.
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <McpAppHostContext.Provider value="http://127.0.0.1:4170">
+            <WebShellCustomizationProvider value={{}}>
+              <ExtensionDetailWebUiSection
+                extensionName="beta"
+                details={details}
+                workspaceCwd="/repo"
+                loadPanelHtml={loadPanelHtml}
+              />
+            </WebShellCustomizationProvider>
+          </McpAppHostContext.Provider>
+        </I18nProvider>,
+      );
+      await Promise.resolve();
+    });
+    expect(loadPanelHtml).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector('[data-extension-webui-sandbox="beta:status"]'),
+    ).toBeNull();
+  });
+
+  it('reveals static HTML extension panels immediately on sandbox-proxy-ready without timing out on MCP ui/initialize', async () => {
+    vi.useFakeTimers();
+    const connectSpy = vi
+      .spyOn(AppBridge.prototype, 'connect')
+      .mockResolvedValue(undefined);
+    const sendReadySpy = vi
+      .spyOn(AppBridge.prototype, 'sendSandboxResourceReady')
+      .mockResolvedValue(undefined);
+    const closeSpy = vi
+      .spyOn(AppBridge.prototype, 'close')
+      .mockResolvedValue(undefined);
+    try {
+      const panel: DaemonExtensionWebUiPanelSummary = {
+        id: 'static',
+        title: 'Static Card',
+        surface: 'extension-detail',
+      };
+
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <McpAppHostContext.Provider value="http://127.0.0.1:4170">
+              <ExtensionWebUiSandbox
+                extensionName="acme"
+                panel={panel}
+                html="<!doctype html><html><body><h1>Plain Static HTML</h1></body></html>"
+              />
+            </McpAppHostContext.Provider>
+          </I18nProvider>,
+        );
+        await Promise.resolve();
+      });
+
+      const iframe = container.querySelector('iframe');
+      expect(iframe).not.toBeNull();
+      expect(iframe?.style.visibility).toBe('hidden');
+      const capturedBridge = connectSpy.mock.contexts[0] as
+        | AppBridge
+        | undefined;
+      expect(capturedBridge?.onsandboxready).toEqual(expect.any(Function));
+
+      await act(async () => {
+        capturedBridge?.onsandboxready?.({});
+        await Promise.resolve();
+      });
+
+      expect(sendReadySpy).toHaveBeenCalledWith({
+        html: '<!doctype html><html><body><h1>Plain Static HTML</h1></body></html>',
+        csp: {
+          connectDomains: [],
+          resourceDomains: [],
+          frameDomains: [],
+          baseUriDomains: [],
+        },
+      });
+      expect(iframe?.style.visibility).not.toBe('hidden');
+      expect(iframe?.style.display).not.toBe('none');
+
+      // Advancing past the 30s MCP App ui/initialize timeout must NOT hide or
+      // fail a declarative static HTML panel.
+      await act(async () => {
+        vi.advanceTimersByTime(31_000);
+        await Promise.resolve();
+      });
+      expect(iframe?.style.visibility).not.toBe('hidden');
+      expect(iframe?.style.display).not.toBe('none');
+    } finally {
+      connectSpy.mockRestore();
+      sendReadySpy.mockRestore();
+      closeSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('renders a graceful unavailable fallback without fetching when McpAppHostContext is absent', async () => {
+    const loadPanelHtml = vi.fn();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ExtensionWebUiSandbox
+            extensionName="acme"
+            panel={{
+              id: 'status',
+              title: 'Status Widget',
+              description: 'Sandbox unavailable fallback',
+              surface: 'extension-detail',
+            }}
+            loadPanelHtml={loadPanelHtml}
+          />
+        </I18nProvider>,
+      );
+      await Promise.resolve();
+    });
+
+    expect(loadPanelHtml).not.toHaveBeenCalled();
+    expect(
+      container.querySelector('[data-testid="extension-webui-unavailable"]')
+        ?.textContent,
+    ).toContain('Sandbox unavailable fallback');
+  });
+
+  it('clears stale panel errors immediately when switching panels', async () => {
+    let resolveSecond:
+      | ((value: {
+          extensionName: string;
+          panel: DaemonExtensionWebUiPanelSummary;
+          html: string;
+        }) => void)
+      | undefined;
+    const loadPanelHtml = vi.fn(async (panelId: string) => {
+      if (panelId === 'broken') {
+        throw new Error('broken panel payload');
+      }
+      return await new Promise<{
+        extensionName: string;
+        panel: DaemonExtensionWebUiPanelSummary;
+        html: string;
+      }>((resolve) => {
+        resolveSecond = resolve;
+      });
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <McpAppHostContext.Provider value="http://127.0.0.1:4170">
+            <ExtensionWebUiSandbox
+              extensionName="acme"
+              panel={{
+                id: 'broken',
+                title: 'Broken',
+                surface: 'extension-detail',
+              }}
+              loadPanelHtml={loadPanelHtml}
+            />
+          </McpAppHostContext.Provider>
+        </I18nProvider>,
+      );
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-testid="extension-webui-error"]')
+        ?.textContent,
+    ).toContain('broken panel payload');
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <McpAppHostContext.Provider value="http://127.0.0.1:4170">
+            <ExtensionWebUiSandbox
+              extensionName="acme"
+              panel={{
+                id: 'healthy',
+                title: 'Healthy',
+                surface: 'extension-detail',
+              }}
+              loadPanelHtml={loadPanelHtml}
+            />
+          </McpAppHostContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-testid="extension-webui-error"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="extension-webui-loading"]'),
+    ).not.toBeNull();
+
+    await act(async () => {
+      resolveSecond?.({
+        extensionName: 'acme',
+        panel: { id: 'healthy', title: 'Healthy', surface: 'extension-detail' },
+        html: '<h1>Healthy</h1>',
+      });
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-extension-webui-sandbox="acme:healthy"]'),
+    ).not.toBeNull();
   });
 
   it('bridges extension right-panel webUi panels onto right-panel.tab and right-panel.menu.item', async () => {
