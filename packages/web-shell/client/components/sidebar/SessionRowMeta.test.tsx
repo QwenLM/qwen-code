@@ -575,6 +575,74 @@ describe('SessionRowMeta compact PR row measurement', () => {
     );
   });
 
+  it('keeps measuring the surviving row and releases shared observers on last unmount', async () => {
+    const FakeResizeObserver = installFakeResizeObserver();
+    const rects = mockCompactRowRects(() => 300);
+    const observe = vi.spyOn(MutationObserver.prototype, 'observe');
+    const rows = ['first', 'second'].map((title) => (
+      <div key={title} style={{ flexBasis: '100%' }}>
+        <span data-web-shell-session-title>{title}</span>
+        <SessionRowMeta {...prMeasureProps()} />
+      </div>
+    ));
+    act(() => root.render(rows));
+    await Promise.resolve();
+
+    const [removed, survivor] = Array.from(container.children);
+    expect(rects.mock.contexts).toContain(removed);
+    expect(rects.mock.contexts).toContain(survivor);
+    expect(FakeResizeObserver.instances).toHaveLength(1);
+    const [resize] = FakeResizeObserver.instances;
+    const disconnectResize = vi.spyOn(resize, 'disconnect');
+    expect(resize.targets.has(removed)).toBe(true);
+    expect(resize.targets.has(survivor)).toBe(true);
+    const directions = observe.mock.contexts.filter((_, i) => {
+      const [target, options] = observe.mock.calls[i];
+      return (
+        target === document.documentElement &&
+        options?.attributeFilter?.includes('dir')
+      );
+    });
+    expect(directions).toHaveLength(1);
+    const disconnectDirection = vi.spyOn(
+      directions[0] as MutationObserver,
+      'disconnect',
+    );
+
+    act(() => root.render(rows.slice(1)));
+    expect(disconnectResize).not.toHaveBeenCalled();
+    expect(disconnectDirection).not.toHaveBeenCalled();
+    expect(resize.targets.has(survivor)).toBe(true);
+    expect([...resize.targets].every((el) => survivor.contains(el))).toBe(true);
+    rects.mockClear();
+    resize.emit();
+    await Promise.resolve();
+    expect(rects.mock.contexts).toContain(survivor);
+    expect(rects.mock.contexts).not.toContain(removed);
+
+    rects.mockClear();
+    container.dir = 'rtl';
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(rects.mock.contexts).toContain(survivor);
+
+    rects.mockClear();
+    const queue = vi.spyOn(globalThis, 'queueMicrotask');
+    resize.emit();
+    expect(queue).toHaveBeenCalledOnce();
+    act(() => root.render(null));
+    expect(resize.targets.size).toBe(0);
+    expect(disconnectResize).toHaveBeenCalledOnce();
+    expect(disconnectDirection).toHaveBeenCalledOnce();
+    await Promise.resolve();
+    expect(rects).not.toHaveBeenCalled();
+
+    container.dir = 'ltr';
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(rects).not.toHaveBeenCalled();
+  });
+
   it('re-measures only for dir writes on its ancestors', async () => {
     installFakeResizeObserver();
     const rectSpy = mockCompactRowRects(() => 300);
