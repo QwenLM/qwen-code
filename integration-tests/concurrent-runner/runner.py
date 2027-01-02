@@ -9,10 +9,12 @@ the Qwen CLI in parallel with status tracking and output capture.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -30,6 +32,20 @@ from rich.panel import Panel
 from rich.progress import Progress, TaskID
 import aiofiles
 import aiofiles.os
+
+
+def project_directory_name(worktree_dir: Path) -> str:
+    """Match boundProjectIdentifier in packages/core/src/utils/paths.ts."""
+    root = str(worktree_dir.resolve())
+    normalized = root.lower() if os.name == "nt" else root
+    # The JavaScript sanitizer replaces each UTF-16 code unit separately.
+    units = re.sub(r"[\U00010000-\U0010ffff]", "--", normalized)
+    project_id = re.sub(r"[^a-zA-Z0-9]", "-", units)
+    max_length = 255
+    if len(project_id) <= max_length:
+        return project_id
+    suffix = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
+    return f"{project_id[:max_length - len(suffix) - 1]}-{suffix}"
 
 
 class RunStatus(Enum):
@@ -273,10 +289,7 @@ class GitWorktreeManager:
         Returns:
             Tuple of (output_path, session_id, rendered_html_path) or None if not found.
         """
-        import re
-
-        # Compute projectId by sanitizing the worktree path (same as storage.ts)
-        project_id = re.sub(r'[^a-zA-Z0-9]', '-', str(worktree_dir))
+        project_id = project_directory_name(worktree_dir)
 
         # Build the chats directory path
         qwen_dir = Path.home() / ".qwen"
