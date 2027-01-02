@@ -1005,7 +1005,7 @@ async function readStashCount(commonDir: string, git: Git) {
       const end = log.indexOf(10, start);
       const line = log.toString('latin1', start, end);
       const entry =
-        /^([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]+) [^\0\t]*> \d+ [+-]\d{4}(?:\t|$)/.exec(
+        /^([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]+) [^\0>]*> \d+ [+-]\d{4}(?:\t|$)/.exec(
           line,
         );
       if (
