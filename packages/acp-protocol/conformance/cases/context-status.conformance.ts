@@ -11,6 +11,7 @@ import { expect } from 'vitest';
 import {
   ACP_PREFLIGHT_KINDS,
   DEFAULT_CONTEXT_MESSAGES_LIMIT,
+  MAX_CONTEXT_MESSAGES_LIMIT,
 } from '../../src/child/families/context-status.js';
 import {
   SERVE_CONTROL_EXT_METHODS,
@@ -158,6 +159,13 @@ conformance.daemonToChildRequest(
       compressedPrefixCount: NUMBER,
       entries: expect.any(Array),
     });
+    expect(
+      await read({
+        limit: MAX_CONTEXT_MESSAGES_LIMIT + 1,
+        sort: 'tokens_desc',
+        filter: 'tool',
+      }),
+    ).toMatchObject({ limit: MAX_CONTEXT_MESSAGES_LIMIT, offset: 0 });
     await expect(read({ limit: '10' })).rejects.toMatchObject(INVALID_PARAMS);
     await expect(read({ sort: 'bad' })).rejects.toMatchObject(INVALID_PARAMS);
     await expect(read({ filter: 'bad' })).rejects.toMatchObject(INVALID_PARAMS);

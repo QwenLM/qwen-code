@@ -12,6 +12,7 @@ vi.mock('../routes/daemon-update.js', () => ({
 }));
 
 import { getServeHost, setServeHost } from '../host.js';
+import { currentServeFeaturesForRunQwenServe } from '../run-qwen-serve.js';
 import { createServeFeatures } from './serve-features.js';
 
 // Only the invalidation path is exercised here, so the capability inputs the
@@ -49,6 +50,25 @@ const makeRuntimeFeatures = (executionSandboxEnabled = false) =>
     env: {},
   });
 
+const makeBootstrapFeatures = (executionSandboxEnabled = false) =>
+  currentServeFeaturesForRunQwenServe(
+    { hostname: '127.0.0.1', port: 0, mode: 'http-bridge' },
+    false,
+    false,
+    false,
+    false,
+    false,
+    {},
+    {
+      localPathOpenAvailable: false,
+      localTerminalOpenAvailable: false,
+      nativeDirectoryPickerAvailable: false,
+      worktreeArtifactReleaseAvailable: false,
+    },
+    false,
+    executionSandboxEnabled ? { executionSandboxEnabled: true } : {},
+  );
+
 describe('serve features cache invalidation', () => {
   it('invalidates the daemon update settings cache', () => {
     features().invalidateServeFeaturesCache();
@@ -78,6 +98,18 @@ describe('serve features cache invalidation', () => {
         const sandboxed = makeRuntimeFeatures(true).currentServeFeatures();
         expect(sandboxed).not.toContain('session_context_usage_content');
         expect(sandboxed).not.toContain('session_context_usage_messages');
+        const bootstrap = makeBootstrapFeatures();
+        expect(bootstrap.includes('session_context_usage_content')).toBe(item);
+        expect(bootstrap.includes('session_context_usage_messages')).toBe(
+          messages,
+        );
+        const sandboxedBootstrap = makeBootstrapFeatures(true);
+        expect(sandboxedBootstrap).not.toContain(
+          'session_context_usage_content',
+        );
+        expect(sandboxedBootstrap).not.toContain(
+          'session_context_usage_messages',
+        );
       } finally {
         setServeHost(host);
       }
