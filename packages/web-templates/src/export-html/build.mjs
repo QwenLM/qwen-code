@@ -1051,7 +1051,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,203,617 injected JS bytes against 2,203,435 on main alone (+182), with
 // 2,082,381 component CSS bytes. The forbidden-input guard passes and the
 // top third-party inputs are unchanged. Keep the 713 / 1,713 byte margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_203_617;
+// The transcript grew past the previous cap without a web-templates change:
+// the Build unit-test tree lane (Linux, Node 22.x) measures 2,205,817 injected
+// JS bytes on this head and the identical 2,205,817 on main 60818e9 (run
+// 53293656431), 487 above the previous 2,205,330 ceiling; a local macOS
+// Node 22.23.2 build measures 2,205,108, the usual install/Node spread this
+// file already tracks. The forbidden-input guard passes and the third-party
+// input mix is unchanged. Re-track to the lane figure so the warning sits 713
+// above it and the ceiling 1,713 above it.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_205_817;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
