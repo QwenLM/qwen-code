@@ -795,6 +795,27 @@ export async function runManagedLocalServe(
   const preflightDirInvalid = Boolean(
     inspectManagedLocalDataDirectoryPreflight(dataDirectoryForPreflight),
   );
+  // Restoring the persisted profile before the preflight keeps the implied
+  // default off for this directory and re-applies the admission rules that a
+  // restart from an environment without the variable would otherwise skip.
+  const preflightState = preflightDirInvalid
+    ? undefined
+    : await readManagedLocalStateFile(dataDirectoryForPreflight);
+  const persistedProfile = preflightState?.securityProfile;
+  if (profile === undefined && persistedProfile === 'trusted-local') {
+    const literalLoopback =
+      validated.hostname === '127.0.0.1' ||
+      validated.hostname === '::1' ||
+      validated.hostname === '[::1]';
+    if (!literalLoopback || channelsRequested) {
+      throw new Error(
+        'trusted-local requires a literal loopback front door without Channels.',
+      );
+    }
+    profile = 'trusted-local';
+    expectedLoopbackAddress =
+      validated.hostname === '[::1]' ? '::1' : validated.hostname;
+  }
   const workerGatewayPreflight = resolveManagedLocalWorkerGatewayConfig(
     {
       dataDirectory: dataDirectoryForPreflight,
@@ -813,20 +834,17 @@ export async function runManagedLocalServe(
       workerGatewayPreflight.providerPort > 0 ||
       workerGatewayPreflight.proxyPort > 0)
   ) {
-    const persistedState = await readManagedLocalStateFile(
-      dataDirectoryForPreflight,
-    );
     const reservedPorts = new Map<number, string>([
       [options.port, 'Managed local public port'],
     ]);
-    if (persistedState) {
+    if (preflightState) {
       reservedPorts.set(
-        persistedState.javaPort,
+        preflightState.javaPort,
         'Managed local Java control plane port',
       );
-      if (channelsRequested && persistedState.internalPort !== undefined) {
+      if (channelsRequested && preflightState.internalPort !== undefined) {
         reservedPorts.set(
-          persistedState.internalPort,
+          preflightState.internalPort,
           'Managed local channel internal port',
         );
       }
@@ -890,10 +908,18 @@ export async function runManagedLocalServe(
       : {}),
   });
   const { state, directory } = local;
-  // A restart from an environment without the variable must keep the profile
-  // the data directory was created under; otherwise the default-on gateway
-  // would silently reappear in a posture that forbids it.
+  // The preflight restore covers the normal path; this covers a state file that
+  // was written by a concurrent instance between preflight and open.
   if (profile === undefined && state.securityProfile === 'trusted-local') {
+    const literalLoopback =
+      validated.hostname === '127.0.0.1' ||
+      validated.hostname === '::1' ||
+      validated.hostname === '[::1]';
+    if (!literalLoopback || channelsRequested) {
+      throw new Error(
+        'trusted-local requires a literal loopback front door without Channels.',
+      );
+    }
     profile = 'trusted-local';
     expectedLoopbackAddress =
       validated.hostname === '[::1]' ? '::1' : validated.hostname;

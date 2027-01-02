@@ -1310,14 +1310,24 @@ export async function validateManagedLocalRestartDatabase(
       record.hostname,
       managedLocal.team,
     );
+    // A restart from an environment without the variable must keep the
+    // posture the data directory was created under.
+    const effectiveProfile =
+      profile ??
+      (persistedState?.securityProfile === 'trusted-local'
+        ? 'trusted-local'
+        : undefined);
     const workerGatewayConfig = resolveManagedLocalWorkerGatewayConfig(
       {
         dataDirectory: gatewayDataDirectory,
-        defaultEnabled: profile === undefined,
+        defaultEnabled: effectiveProfile === undefined,
       },
       plan.env,
       childCwd,
     );
+    if (effectiveProfile && workerGatewayConfig.mode !== 'disabled') {
+      throw new Error('trusted-local does not support Worker Gateway.');
+    }
     if (workerGatewayConfig.mode === 'spawn') {
       const reservedPorts = new Map<number, string>([
         [record.port, 'daemon port'],

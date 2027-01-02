@@ -490,6 +490,30 @@ describe('runManagedLocalServe front-door parity', () => {
     },
   );
 
+  it.each(['0.0.0.0', '192.0.2.1'])(
+    'keeps a persisted trusted-local posture when the environment omits the profile (%s)',
+    async (hostname) => {
+      const directory = await realpath(
+        await mkdtemp(path.join(os.tmpdir(), 'managed-persisted-profile-')),
+      );
+      try {
+        const actualState = await vi.importActual<
+          typeof import('./managed-local-state.js')
+        >('./managed-local-state.js');
+        const seeded = await actualState.openManagedLocalState(directory, {
+          securityProfile: 'trusted-local',
+        });
+        await seeded.release();
+        await expect(
+          runManagedLocalServe({ port: 0, hostname, dataDirectory: directory }),
+        ).rejects.toThrow(/literal loopback/u);
+        expect(mocks.openState).not.toHaveBeenCalled();
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('rejects Worker Gateway under trusted-local before resetting or opening state', async () => {
     vi.stubEnv('QWEN_MANAGED_AGENT_SECURITY_PROFILE', 'trusted-local');
     stubWorkerGatewayEnv({

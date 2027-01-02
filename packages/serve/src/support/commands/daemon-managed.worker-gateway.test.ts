@@ -968,6 +968,33 @@ describe('daemon-managed worker-gateway wiring', () => {
         ).rejects.toThrow(/conflicts with Java control plane port/);
       }
     });
+
+    it('rejects an explicit gateway for a directory created under persisted trusted-local', async () => {
+      const directory = await mkdtemp(
+        path.join(os.tmpdir(), 'daemon-restart-persisted-profile-'),
+      );
+      tempDirs.push(directory);
+      const opened = await openManagedLocalState(directory, {
+        securityProfile: 'trusted-local',
+      });
+      await opened.release();
+      const record: DaemonDiscoveryRecord = {
+        ...makeManagedRecord(),
+        managedLocal: { enabled: true, dataDirectory: directory },
+      };
+      const plan = buildManagedLocalRestartPlan(
+        record,
+        {},
+        process.execPath,
+        ['cli.js'],
+        { QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'http://127.0.0.1:8780' },
+      );
+      expect('error' in plan).toBe(false);
+      if ('error' in plan) return;
+      await expect(
+        validateManagedLocalRestartDatabase(record, plan),
+      ).rejects.toThrow(/^trusted-local does not support Worker Gateway\.$/);
+    });
   });
 
   describe('ops detail workerGateway schema and display', () => {
