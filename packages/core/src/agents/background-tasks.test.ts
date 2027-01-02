@@ -1649,6 +1649,28 @@ describe('BackgroundTaskRegistry', () => {
       expect(registry.get('paused-1')?.status).toBe('paused');
     });
 
+    it('keeps a paused entry recoverable after abortAll({ notify: false })', () => {
+      // Signing out aborts every task with no notification and no reset. A
+      // paused entry is owed no notification and must stay recoverable.
+      reg('paused-1', {
+        description: 'paused',
+        status: 'paused',
+        startTime: 1,
+      });
+      registry.abortAll({ notify: false, persistedStatus: 'cancelled' });
+      // Push terminal entries past the cap to force an eviction choice.
+      fillDone(MAX_RETAINED_TERMINAL_AGENTS + 1);
+      expect(registry.get('paused-1')?.status).toBe('paused');
+    });
+
+    it('stamps a foreground entry finished by abortAll({ notify: false })', () => {
+      // A foreground entry's cancel() returns before its own stamp, so the
+      // abort is the only place it is marked finished for the retention cap.
+      reg('fg-abort', { startTime: 1, isBackgrounded: false });
+      registry.abortAll({ notify: false, persistedStatus: 'cancelled' });
+      expect(registry.get('fg-abort')?.notified).toBe(true);
+    });
+
     it('never evicts cancelled-but-not-yet-notified entries', () => {
       // cancel() defers the terminal notification to the natural handler /
       // grace timer; pruning would break the SDK contract that every register
