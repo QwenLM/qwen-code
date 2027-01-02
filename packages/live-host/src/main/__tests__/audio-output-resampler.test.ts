@@ -51,6 +51,16 @@ describe('Live Host streaming output resampler', () => {
     });
   }
 
+  it('keeps an interior impulse centered across a chunk boundary', () => {
+    const input = new Float32Array(129);
+    input[64] = 1;
+    const output = convert(input, 48_000, 64);
+    assert.ok(output[128] > 0.93 && output[128] < 0.95);
+    for (let i = 1; i <= 36; i += 1) {
+      assert.equal(output[128 - i], output[128 + i]);
+    }
+  });
+
   it('passes native-rate PCM through without filtering', () => {
     const input = Float32Array.of(-1, 0.25, 0.9999, 0, -0.125);
     assert.deepEqual(convert(input, 24_000, 1), input);

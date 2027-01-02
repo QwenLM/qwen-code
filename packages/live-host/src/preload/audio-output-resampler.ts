@@ -57,12 +57,20 @@ export class StreamingOutputResampler {
       const phase = Math.round((position - center) * FILTER_PHASES);
       const kernel = this.kernel(phase);
       let value = 0;
-      for (let tap = 0; tap < kernel.length; tap += 1) {
-        const inputIndex = Math.max(
-          0,
-          Math.min(this.inputLength - 1, center + tap - this.radius),
-        );
-        value += this.pending[inputIndex - this.pendingStart] * kernel[tap];
+      // Only windows crossing a stream boundary need edge padding.
+      const start = center - this.radius - this.pendingStart;
+      if (start >= 0 && start + kernel.length <= this.pending.length) {
+        for (let tap = 0; tap < kernel.length; tap += 1) {
+          value += this.pending[start + tap] * kernel[tap];
+        }
+      } else {
+        for (let tap = 0; tap < kernel.length; tap += 1) {
+          const inputIndex = Math.max(
+            0,
+            Math.min(this.inputLength - 1, center + tap - this.radius),
+          );
+          value += this.pending[inputIndex - this.pendingStart] * kernel[tap];
+        }
       }
       output[index] = value;
       this.outputLength += 1;
