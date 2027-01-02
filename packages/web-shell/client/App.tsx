@@ -459,6 +459,7 @@ import {
   ChatContextHeader,
   buildArtifactsHeaderEntry,
 } from './components/ChatContextHeader';
+import { canOfferOverviewStackRetarget } from './components/overview/retarget-eligibility';
 import {
   renderSessionPrHeaderStatus,
   useHeaderPrSession,
@@ -29516,6 +29517,23 @@ export function App({
       case 'sessions':
         return (
           <SessionOverviewPanel
+            onSendStackRetarget={
+              canOfferOverviewStackRetarget({
+                sendAvailable: sendCommandAvailable,
+                managedMode,
+                sessionWriteBlocked,
+                sidebarSwitchingSession: Boolean(sidebarSwitchingSessionId),
+                missingSessionState: missingSession,
+                connectionStatus: connection.status,
+                runtimeStopped: Boolean(connection.runtimeStopped),
+                goalBlocked: isGoalGateBlocked(),
+                lockedWorkspaceTrusted:
+                  !lockedWorkspaceCapability ||
+                  lockedWorkspaceCapability.trusted === true,
+              })
+                ? sendStackSync
+                : undefined
+            }
             onOpenSession={handleOpenSessionFromOverview}
             onOpenSessionInPanel={openSubSessionInPanel}
             // Split view cannot exist below the breakpoint; the
