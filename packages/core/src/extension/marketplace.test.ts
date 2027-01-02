@@ -9,6 +9,7 @@ import {
   parseInstallSource,
   loadMarketplaceConfigFromSource,
 } from './marketplace.js';
+import { GitHubWebUrlError } from './github.js';
 import * as fs from 'node:fs/promises';
 import * as http from 'node:http';
 import * as https from 'node:https';
@@ -166,6 +167,75 @@ describe('parseInstallSource', () => {
         type: 'git',
         pluginName: 'my-plugin',
       }));
+
+    it('rejects GitHub folder URLs with actionable guidance', async () => {
+      statMissing();
+      await expect(
+        parseInstallSource(
+          'https://github.com/owner/repo/tree/main/plugins/my-plugin',
+        ),
+      ).rejects.toThrow(
+        'Use the repository-root URL (https://github.com/owner/repo or owner/repo), use owner/repo:plugin-name for repositories with .claude-plugin/marketplace.json, or clone the repository locally and install from its local path.',
+      );
+    });
+
+    it('rejects http://github.com web folder URLs with GitHubWebUrlError', async () => {
+      statMissing();
+      await expect(
+        parseInstallSource('http://github.com/owner/repo/tree/main/path'),
+      ).rejects.toBeInstanceOf(GitHubWebUrlError);
+    });
+
+    it('still parses non-GitHub hosts with /tree/ paths as git sources', async () => {
+      statMissing();
+      await expect(
+        parseInstallSource(
+          'https://gitlab.example.com/owner/repo/tree/main/plugins/x',
+        ),
+      ).resolves.toEqual(
+        expect.objectContaining({
+          source: 'https://gitlab.example.com/owner/repo/tree/main/plugins/x',
+          type: 'git',
+        }),
+      );
+    });
+
+    it.each([
+      'https://github.com/owner/repo/blob/main/path',
+      'https://github.com/owner/repo/commit/main/path',
+      'https://github.com/owner/repo/pull/main/path',
+      'https://github.com/owner/repo/pulls/main/path',
+      'https://github.com/owner/repo/commits/main',
+      'https://github.com/owner/repo/issues/1',
+      'https://github.com/owner/repo/releases/tag/v1.0.0',
+      'https://github.com/owner/repo/blame/main/README.md',
+      'https://www.github.com/owner/repo/tree/main/x',
+    ])(
+      'rejects GitHub non-root web URLs as direct clone sources (%s)',
+      async (url) => {
+        statMissing();
+        await expect(parseInstallSource(url)).rejects.toBeInstanceOf(
+          GitHubWebUrlError,
+        );
+      },
+    );
+
+    it('should parse a GitHub repository-root .git URL as a git source', () =>
+      expectParsed('https://github.com/owner/repo.git', {
+        source: 'https://github.com/owner/repo.git',
+        type: 'git',
+      }));
+
+    it.each([
+      'https://github.com/owner/repo/archive/refs/heads/main.zip',
+      'https://github.com/owner/repo/releases/download/v1.0.0/plugin.zip',
+      'https://github.com/owner/repo/blob/main/ext.zip?raw=true',
+    ])(
+      'keeps GitHub archive-shaped URLs as archive-url installs (%s)',
+      async (url) => {
+        await expectParsed(url, { source: url, type: 'archive-url' });
+      },
+    );
 
     it('should not treat port number as plugin name', () =>
       expectParsed('https://example.com:8080/repo', {

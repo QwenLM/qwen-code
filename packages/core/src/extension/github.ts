@@ -133,6 +133,41 @@ export function isSupportedArchiveUrl(source: string): boolean {
   );
 }
 
+export class GitHubWebUrlError extends Error {}
+
+const GITHUB_HOSTNAMES = new Set(['github.com', 'www.github.com']);
+const GITHUB_REPOSITORY_ROOT_PATH = /^\/[^/]+\/[^/]+\/?$/;
+
+export function assertGitHubCloneSourceIsRepositoryRoot(source: string): void {
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(source);
+  } catch {
+    return;
+  }
+
+  const hostname = parsedUrl.hostname.toLowerCase().replace(/\.$/, '');
+  if (
+    (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') ||
+    !GITHUB_HOSTNAMES.has(hostname)
+  ) {
+    return;
+  }
+
+  // Fail closed: only `/owner/repo[.git][/]` is a repository root that
+  // `git clone` can serve; every other path on a GitHub host is a web view.
+  if (GITHUB_REPOSITORY_ROOT_PATH.test(parsedUrl.pathname)) {
+    return;
+  }
+
+  throw new GitHubWebUrlError(
+    `GitHub folder and web URLs are not supported for direct clone. ` +
+      `Use the repository-root URL (https://github.com/owner/repo or owner/repo), ` +
+      `use owner/repo:plugin-name for repositories with .claude-plugin/marketplace.json, ` +
+      `or clone the repository locally and install from its local path.`,
+  );
+}
+
 function createRedactedErrorCause(error: unknown, message: string): Error {
   if (!(error instanceof Error)) {
     return new Error(message);
@@ -249,6 +284,7 @@ export async function cloneFromGit(
   credential?: GitCredential,
   hideSource = false,
 ): Promise<string> {
+  assertGitHubCloneSourceIsRepositoryRoot(installMetadata.source);
   const redactedSource = hideSource
     ? 'credentialed HTTPS Git source'
     : redactUrlCredentials(installMetadata.source);

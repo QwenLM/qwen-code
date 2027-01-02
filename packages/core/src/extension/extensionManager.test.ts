@@ -3718,6 +3718,14 @@ describe('extension tests', () => {
         manager.addSource('http://127.0.0.1:1/plugin.zip'),
       ).rejects.toThrow(/Archive URLs must use https:\/\/ \(got /);
 
+      await expect(
+        manager.addSource(
+          'https://github.com/owner/repo/tree/main/plugins/example',
+        ),
+      ).rejects.toThrow(
+        /GitHub folder and web URLs are not supported for direct clone/,
+      );
+
       // Non-archive probe failures must keep the marketplace-specific
       // guidance rather than surfacing the raw install-source error.
       await expect(manager.addSource('invalid package name')).rejects.toThrow(

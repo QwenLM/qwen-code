@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LOADER_ALLOWED_ENVIRONMENT_KEYS } from '../utils/load-simple-git.js';
 import {
   checkForExtensionUpdate,
+  GitHubWebUrlError,
   cloneFromGit,
   downloadFromArchiveUrl,
   downloadFromGitHubRelease,
@@ -373,6 +374,20 @@ describe('git extension helpers', () => {
       expect(mockGit.fetch).toHaveBeenCalledWith(myRepo, 'my-ref');
       expect(mockGit.checkout).toHaveBeenCalledWith('FETCH_HEAD');
       expect(commit).toBe('local-hash');
+    });
+
+    it('rejects GitHub web subpaths before attempting a clone', async () => {
+      await expect(
+        cloneFromGit(
+          {
+            source: 'https://github.com/owner/repo/tree/main/plugins/example',
+            type: 'git',
+          },
+          '/dest',
+        ),
+      ).rejects.toBeInstanceOf(GitHubWebUrlError);
+
+      expect(mockGit.clone).not.toHaveBeenCalled();
     });
 
     it.each([

@@ -12,6 +12,7 @@ import * as path from 'node:path';
 import type { ClientRequest, IncomingMessage } from 'node:http';
 import { stat } from 'node:fs/promises';
 import {
+  assertGitHubCloneSourceIsRepositoryRoot,
   isArchiveShapedUrl,
   isSupportedArchiveUrl,
   parseGitHubRepoForReleases,
@@ -499,6 +500,7 @@ export async function parseInstallSource(
           `in .zip or .tar.gz and install from that local path.`,
       );
     }
+    assertGitHubCloneSourceIsRepositoryRoot(repo);
     installMetadata = {
       source: repoSource,
       type: 'git',
