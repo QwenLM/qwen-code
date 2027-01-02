@@ -52,8 +52,9 @@ const SEARCH_HISTORY_LIMIT = 32;
 const SHELL_FAILURE_CYCLE_LIMIT = 8;
 const SHELL_FAILURE_HISTORY_LIMIT =
   SHELL_FAILURE_CYCLE_LIMIT + WARNING_ROUNDS + 2 * RECOVERY_ROUNDS;
+// The continuation hint is prose. Only the line range and divider matter.
 const READ_WINDOW =
-  /^Showing lines (\d+)-(\d+) of (at least )?(\d+) total lines\.\n\n---\n\n/;
+  /^Showing lines (\d+)-(\d+) of (at least )?(\d+) total lines\.(?: [^\r\n]+)?\n\n---\n\n/;
 // Both renderers append their notice after their own `---` rule, so only one
 // opening on that rule marks a partial result. A matched line can quote that
 // text, and grep's `...` mid-line cut already carries a truncated flag.

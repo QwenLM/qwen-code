@@ -1067,6 +1067,13 @@ export interface ProcessedFileReadResult {
   originalLineCountExact?: boolean; // False when a large range read stopped before EOF
   isTruncated?: boolean; // Indicates if displayed content was truncated
   nextLineOffset?: number;
+  /**
+   * End of a character-limited page for direct reads. Code Mode uses the
+   * range cursor above, which is unavailable on byte-capped reads.
+   */
+  textPageEnd?:
+    | { kind: 'reread'; offset: number; partialSource: boolean }
+    | { kind: 'complete'; contentLength: number };
   linesShown?: [number, number]; // For text files [startLine, endLine] (1-based for display)
   /**
    * The Stats taken at the start of the read pipeline, before the
@@ -1726,6 +1733,7 @@ export async function processSingleFileContent(
         // Apply character limit truncation
         let llmContent = '';
         let contentLengthTruncated = false;
+        let textPageEnd: ProcessedFileReadResult['textPageEnd'];
         let linesIncluded = 0;
 
         if (Number.isFinite(configCharLimit)) {
@@ -1746,9 +1754,31 @@ export async function processSingleFileContent(
                 configCharLimit - currentLength - sep,
                 10,
               );
-              formattedLines.push(
-                line.substring(0, remaining) + '... [truncated]',
-              );
+              const preview = line.substring(0, remaining);
+              // The byte cap can fall much later than the visible page.
+              // Only the last line of the source range may itself be partial.
+              const partialSource =
+                _meta?.truncatedByBytes === true &&
+                linesIncluded === selectedLines.length;
+              if (preview.length === line.length && !partialSource) {
+                // The minimum preview included this line in full. The page
+                // still hit its cap, but the line needs no truncation marker.
+                textPageEnd = {
+                  kind: 'complete',
+                  contentLength: projectedLength,
+                };
+              } else if (
+                preview.length < line.length &&
+                linesIncluded > 1 &&
+                line.length <= configCharLimit
+              ) {
+                textPageEnd = {
+                  kind: 'reread',
+                  offset: startLine + linesIncluded - 1,
+                  partialSource,
+                };
+              }
+              formattedLines.push(preview + '... [truncated]');
               contentLengthTruncated = true;
               break;
             }
@@ -1809,6 +1839,7 @@ export async function processSingleFileContent(
           originalLineCount,
           originalLineCountExact,
           linesShown: [startLine + 1, actualEndLine],
+          ...(textPageEnd && { textPageEnd }),
           ...(!_meta?.truncatedByBytes &&
             nextLineOffset > startLine &&
             (contentLengthTruncated ||

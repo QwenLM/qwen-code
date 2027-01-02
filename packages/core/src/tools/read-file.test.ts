@@ -17,7 +17,10 @@ import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
 import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import { FileReadCache } from '../services/fileReadCache.js';
-import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
+import {
+  runWithCodeModeFields,
+  runWithToolCallSource,
+} from '../code-mode/tool-call-runtime.js';
 import { StandardFileSystemService } from '../services/fileSystemService.js';
 import type {
   FileReadRequest,
@@ -1406,6 +1409,24 @@ describe('ReadFileTool', () => {
       },
     );
 
+    it('continues from a clipped line without losing its tail in a direct read', async () => {
+      const clipped = 'b'.repeat(40) + '_TAIL_MARK';
+      const file_path = await put(
+        'clipped.txt',
+        ['skip', 'a'.repeat(2480), clipped, 'next line'].join('\n'),
+      );
+      const first = await read({ file_path, offset: 1, limit: 3 });
+      expect(first.llmContent).not.toContain('_TAIL_MARK');
+      const header = String(first.llmContent).split('\n')[0];
+      expect(header).toContain('Line 3 is truncated');
+      const offset = Number(header.match(/offset=(\d+)/)?.[1]);
+      expect(offset).toBe(2);
+
+      const next = await read({ file_path, offset, limit: 3 });
+      expect(next.llmContent).toContain(`${clipped}\nnext line`);
+      expect(next.llmContent).not.toContain('offset=');
+    });
+
     it('should handle text file with lines exceeding maximum length', async () => {
       const longLine = 'a'.repeat(5000);
       const filePath = await put(
@@ -1418,6 +1439,13 @@ describe('ReadFileTool', () => {
       expect(result.codeModeData).toMatchObject({
         fields: { startLine: 1, endLine: 2, nextOffset: 1 },
       });
+      expect(result.llmContent).not.toContain('offset=');
+      const fieldsOnly = await runWithCodeModeFields(() => read(filePath));
+      expect(fieldsOnly.llmContent).toEqual(result.llmContent);
+      expect(fieldsOnly.codeModeData).toEqual(result.codeModeData);
+      const page = { file_path: filePath, offset: 1, limit: 1 };
+      const oversized = await read(page);
+      expect(oversized.llmContent).not.toContain('offset=');
       const next = await runWithToolCallSource({ kind: 'code_mode' }, () =>
         read({ file_path: filePath, offset: 1 }),
       );
@@ -1895,6 +1923,7 @@ describe('ReadFileTool', () => {
       expect(result.llmContent).toContain(
         'Showing lines 6-8 of 20 total lines',
       );
+      expect(result.llmContent).not.toContain('offset=');
       expect(result.llmContent).toContain('Line 6');
       expect(result.llmContent).toContain('Line 7');
       expect(result.llmContent).toContain('Line 8');
