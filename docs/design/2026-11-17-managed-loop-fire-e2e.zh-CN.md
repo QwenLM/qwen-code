@@ -84,10 +84,10 @@ Spring jar、hosted harness、内嵌 runtime broker 与假 OpenAI 服务器；
    非子串）。
 3. runner 不再发送任何输入，读 `GET /v1/agent-automations/{id}/runs`，直到
    某条 occurrence 应答 `trigger: "scheduled"`、`outcome: "fired"`、
-   `state: "completed"`。harness 驱动的 wake 回合不进入公共回合事件流——
-   该流由控制面的派发回合管线写入——因此 run 镜像是其公共生命周期：
-   `state: "completed"` 从 wake 回合自身的已提交结果结算，证明该回合跑过
-   且完成。
+   `state: "completed"`。run 镜像从 wake 回合自身的已提交结果结算，证明该
+   回合跑过且完成。之后，该回合的回复在公共事件流中恰好出现一次，使用
+   `wake_` 开头的 Turn ID，并带有 `source: "automation"`
+   （[唤醒 Turn 的回复](2027-01-01-managed-wake-turn-replies.zh-CN.md)）。
 4. fire 的 prompt 必须已到达模型：某个流式 round 的客户端输入**携带**
    automation 框架（假模型按 `Scheduled automation:` 子串匹配；读取器返回
    保留下来的整条消息）。「客户端输入」指最新的这样一条 user 消息：其各
@@ -101,8 +101,8 @@ Spring jar、hosted harness、内嵌 runtime broker 与假 OpenAI 服务器；
    completed 的 run 证明标记应答跑过。
 5. 守卫把两个见证绑到同一次 occurrence（决策 D3），臂断言负例：任何
    create 回合的 round 都不携带 automation 框架。
-6. 清理：`/loop clear` 客户端回合（从 create 光标排队——wake 回合没有增加
-   公共事件）驱动 `cron_delete` 指向铸造 id；delete 结果必须陈述退役，该
+6. 清理：`/loop clear` 客户端回合（从 create 光标排队——等待它结束时会跳过
+   wake 回合）驱动 `cron_delete` 指向铸造 id；delete 结果必须陈述退役，该
    客户端回合必须以恰好一个 `turn.completed` 结算。存活的每分钟 schedule
    不得在臂结束后残留。
 
@@ -155,9 +155,8 @@ E2E` 步骤，同 `failover_prerequisites` 门控，`timeout-minutes: 10`；job
   守卫要求账本 `occurrence_key` 逐字出现在该回合框架内、框架的
   `Automation ID` 等于铸造 id、两侧 trigger 均为 `scheduled`。负例（任何
   create round 都无框架）证明 fire 回合是新的。wake 回合的终态由 run 镜像的
-  `completed` 状态见证，该状态从回合自身的已提交结果结算：harness 驱动的
-  wake 回合不进入公共回合事件流（该流由控制面的派发回合管线写入），因此
-  runs 路由是其生命周期的公共面。
+  `completed` 状态见证，该状态从回合自身的已提交结果结算。wake 回合只有在
+  有回复时才出现在公共事件流中，因此 runs 路由仍是其生命周期的公共面。
 - **D4 — 本臂不带 caller skills。** files/4 准入无条件注入变体，替换路径已
   在 skill 臂有双向见证。省略 caller skills 让本臂最小，避免重复该见证。
 - **D5 — 清理腿是模型回合。** `/loop clear` 驱动真实 `cron_delete`，结果必须
@@ -196,8 +195,8 @@ E2E` 步骤，同 `failover_prerequisites` 门控，`timeout-minutes: 10`；job
   点名铸造的 `asch_` id；任何 create round 都不携带 automation 框架。
 - create 之后测试客户端不再发送输入，runs 列表应答一条 `trigger: "scheduled"`、
   `outcome: "fired"`、`state: "completed"` 的 occurrence——run 镜像从 wake
-  回合自身的已提交结果结算，证明 harness 驱动的回合跑过且完成（它不进入
-  公共回合事件流）。
+  回合自身的已提交结果结算，证明 harness 驱动的回合跑过且完成。它的回复在
+  公共事件流中出现一次，使用 `wake_` 开头的 Turn ID。
 - 某个流式 round 的客户端输入携带含铸造 id、`Trigger: scheduled`、
   occurrence key 与 prompt 标记的框架；账本行的 `occurrence_key` 逐字出现
   在该框架内。
