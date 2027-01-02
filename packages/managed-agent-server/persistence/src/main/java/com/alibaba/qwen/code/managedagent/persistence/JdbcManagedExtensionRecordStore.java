@@ -146,6 +146,7 @@ public class JdbcManagedExtensionRecordStore
     void setObjectStore(ToolPublicationObjectStore objects) { this.objects = objects; }
 
     JdbcJournalPacks journalPacks() { return packs; }
+    AgentStateStore sessions() { return sessions; }
 
     @Autowired
     public JdbcManagedExtensionRecordStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
@@ -165,8 +166,7 @@ public class JdbcManagedExtensionRecordStore
     }
 
     /** A store that journals its own task events beside the table. */
-    public JdbcManagedExtensionRecordStore(JdbcTemplate jdbc,
-            AgentStateStore sessions) {
+    public JdbcManagedExtensionRecordStore(JdbcTemplate jdbc, AgentStateStore sessions) {
         this(jdbc, sessions, new JdbcManagedTaskEventStore(jdbc));
     }
 

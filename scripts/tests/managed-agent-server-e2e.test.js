@@ -4699,15 +4699,19 @@ describe('managed-agent-server e2e runner', () => {
     // minute-boundary budget.
     expect(source).toMatch(/text: `\/loop 1m \$\{loopFirePrompt\}`/);
     expect(source).toMatch(/const fireScheduleId = \/asch_\[0-9a-f\]\{32\}\//);
-    // The wake is witnessed on the runs route, not the public turn event
-    // stream: a harness-driven wake turn does not ride that stream, and the
-    // run mirror's completed state settles from the turn's own committed
-    // result. The poll carries the minute-boundary budget.
+    // The wake is witnessed on the runs route: the run mirror's completed state
+    // settles from the turn's own committed result. The poll carries the
+    // minute-boundary budget.
     expect(source).toMatch(/await waitUntil\(\s*'Scheduled fire ledger row',/);
     expect(source).toMatch(/150_000,\s*harness,\s*\);/);
+    // The wake turn's reply is public, and the wait for a client turn's
+    // terminal passes over such turns.
+    expect(source).toMatch(/\['turn\.started', 'automation'\]/);
+    expect(source).toMatch(
+      /if \(event\.turn_id\?\.startsWith\('wake_'\)\) continue;/,
+    );
     // The client turns (create, clear) settle as exactly one turn.completed
-    // each; the clear leg queues from the create cursor because the wake turn
-    // added no public events.
+    // each.
     expect(source).toMatch(
       /\['create', fireCreated\],\s*\['clear', fireCleared\],/,
     );

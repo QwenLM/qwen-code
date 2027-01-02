@@ -221,6 +221,27 @@ describe('ManagedSessionsPage background session polling visibility gating', () 
     };
   }
 
+  it('polls only the list until a completed turn loses its last background task', async () => {
+    const done = makeSummary('s2', { phase: 'completed' });
+    const fixture = renderBackgroundPollFixture(
+      { ...done, hasRunningBackgroundTasks: true },
+      () => done,
+    );
+    await fixture.mount();
+    const list = vi.mocked(fixture.provider.listSessions);
+    expect(list).toHaveBeenCalledOnce();
+    list.mockResolvedValue({ sessions: [makeSummary('s1'), done] });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3100);
+    });
+    expect(list).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9000);
+    });
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(fixture.backgroundCalls()).toBe(0);
+  });
+
   it('skips re-rendering when a background poll returns an equal updatedAt with identical fields', async () => {
     const initial = makeSummary('s2', {
       title: 'Background Task',
