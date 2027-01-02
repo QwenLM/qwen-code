@@ -133,6 +133,29 @@ it('offers analysis and retry only for reliable partial failures', () => {
   ).toEqual([]);
   expect(
     kinds([
+      completed,
+      {
+        ...failed,
+        id: 'stale-failed',
+        sessionId: 'child-stale-failed',
+        startTime: now - statusLifetime - 200,
+        endTime: now - statusLifetime - 1,
+      },
+    ]),
+  ).toEqual([]);
+  expect(
+    kinds([
+      completed,
+      {
+        ...failed,
+        id: 'unfinished-failed',
+        sessionId: 'child-unfinished-failed',
+        endTime: undefined,
+      },
+    ]),
+  ).toEqual([]);
+  expect(
+    kinds([
       {
         ...completed,
         startTime: now - statusLifetime - 101,

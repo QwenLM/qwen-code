@@ -328,10 +328,13 @@ export function buildSubSessionFleetEntries(
     const isLive = bucket === 'running' || bucket === 'waiting';
     const live = isLive && taskWorkspaceCwd ? summary : undefined;
     const turn = parseTimestampMs(live?.recencyAt);
+    const updatedAt = parseTimestampMs(summary?.updatedAt);
+    const recencyAt = parseTimestampMs(summary?.recencyAt);
     const recoveredAt =
       bucket === 'completed' && task.status !== 'completed'
-        ? (parseTimestampMs(summary?.updatedAt) ??
-          parseTimestampMs(summary?.recencyAt))
+        ? updatedAt !== undefined && recencyAt !== undefined
+          ? Math.max(updatedAt, recencyAt)
+          : (updatedAt ?? recencyAt)
         : undefined;
     const gitBranch =
       summary?.worktree?.branch ||

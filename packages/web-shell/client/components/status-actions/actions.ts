@@ -215,6 +215,8 @@ export function statusActions(
         const end = task.endTime ?? 0;
         if (!task.lostContact && fresh(end) && end >= task.startTime) {
           recordFailure(task, end);
+        } else {
+          settled = false;
         }
         continue;
       }

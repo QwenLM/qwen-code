@@ -724,6 +724,13 @@ describe('sub-session-fleet-model', () => {
         startTime: failedAt - 10_000,
         endTime: failedAt,
       }),
+      makeTask('stale-updated-at', {
+        sessionId: 'sess-stale-updated-at',
+        label: 'Stale UpdatedAt',
+        status: 'failed',
+        startTime: failedAt - 10_000,
+        endTime: failedAt,
+      }),
     ];
 
     const catalogSummaries = new Map<string, DaemonSessionSummary>([
@@ -870,6 +877,17 @@ describe('sub-session-fleet-model', () => {
           updatedAt: new Date(failedAt + 5_000).toISOString(),
         },
       ],
+      [
+        subSessionSummaryKey('sess-stale-updated-at', '/work/qwen-code'),
+        {
+          sessionId: 'sess-stale-updated-at',
+          workspaceCwd: '/work/qwen-code',
+          hasActivePrompt: false,
+          hasTurnError: false,
+          recencyAt: new Date(failedAt + 2_000).toISOString(),
+          updatedAt: new Date(failedAt - 5_000).toISOString(),
+        },
+      ],
     ]);
 
     const entries = buildSubSessionFleetEntries(tasks, {
@@ -918,5 +936,9 @@ describe('sub-session-fleet-model', () => {
     });
     // A stale turnError payload blocks recovery while hasTurnError is unset.
     expect(byId.get('turn-error-guard')?.bucket).toBe('failed');
+    expect(byId.get('stale-updated-at')).toMatchObject({
+      bucket: 'completed',
+      lastTurnAt: failedAt + 2_000,
+    });
   });
 });

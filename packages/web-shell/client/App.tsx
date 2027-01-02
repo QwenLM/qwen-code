@@ -29599,6 +29599,7 @@ export function App({
             onSessionsDeleted={handleSessionsDeletedCleanup}
             includeOtherWorkspaces={!lockedWorkspaceCwd}
             workspaceCwd={lockedWorkspaceCwd}
+            catalogSummaries={subSessions.fleet.catalogSummaries}
             manageLiveState={false}
             onLiveStateWorkspaceCwdsChange={
               reportOverviewLiveStateWorkspaceCwds

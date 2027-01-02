@@ -151,8 +151,9 @@ Web Shell surfaces leave two blind spots:
 
 #### Pure Model (`sub-session-fleet-model.ts`)
 
-- Collapses repeated dispatches targeting the same `(daemonLink, workspaceCwd, sessionId)`
-  into one row per sub-session (preferring the newest `running` dispatch and preserving
+- Collapses repeated dispatches targeting the same
+  `(daemonLink, managedWorkspaceId, workspaceCwd, sessionId)` into one row per
+  sub-session (preferring the newest `running` dispatch and preserving
   any active `waitingForInput`, otherwise taking the newest settled dispatch by
   `endTime ?? startTime`), inheriting an earlier non-placeholder task label from the
   same group when the selected follow-up carries a short-id placeholder, so earlier

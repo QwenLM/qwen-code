@@ -124,8 +124,9 @@
 
 #### 纯聚合模型（`sub-session-fleet-model.ts`）
 
-- 按目标子会话 `(daemonLink, workspaceCwd, sessionId)` 折叠同一子会话的多次派发
-  记录（存在 `running` 时取最新 `running` 并聚合任意在途 `waitingForInput`，否则按
+- 按目标子会话 `(daemonLink, managedWorkspaceId, workspaceCwd, sessionId)` 折叠同一
+  子会话的多次派发记录（存在 `running` 时取最新 `running` 并聚合任意在途
+  `waitingForInput`，否则按
   `endTime ?? startTime` 取最新终态）；若选中记录仅带短 ID 占位名，则沿用同组更早
   的非占位任务标签，使子会话恢复运行或完成后自动覆盖早期失败记录。
 - 将每条折叠后的 `DaemonSessionSubSessionTaskStatus` 归类为

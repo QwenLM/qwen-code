@@ -313,6 +313,34 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
     expect(ref.current!.props.acknowledgedSubSessions?.has(failed)).toBe(true);
   });
 
+  it('hides a collapsed acknowledged failure without resurfacing earlier attempts', async () => {
+    const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
+    const Probe = makeProbe(ref);
+    const older = {
+      ...localTask,
+      id: 'sub-older',
+      status: 'failed' as const,
+      startTime: 1,
+      endTime: 100,
+    };
+    const latest = {
+      ...localTask,
+      id: 'sub-latest',
+      status: 'failed' as const,
+      startTime: 2,
+      endTime: 200,
+    };
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: [older, latest],
+    });
+    await act(async () => root!.render(<Probe />));
+    act(() => ref.current!.fleet.onAcknowledge!([latest]));
+    expect(ref.current!.acknowledgedTasks?.has(latest)).toBe(true);
+    expect(ref.current!.fleet.subSessions).toEqual([]);
+    expect(ref.current!.props.subSessions).toEqual([older, latest]);
+  });
+
   it('withholds the overview entry until a snapshot for this session succeeds', async () => {
     const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
     const Probe = makeProbe(ref);

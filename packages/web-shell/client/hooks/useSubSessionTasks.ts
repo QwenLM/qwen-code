@@ -23,9 +23,11 @@ import { useWebShellPortalRoot } from '../portalRoot';
 import { requestToast } from '../components/ToastHost';
 import { getSessionCatalogStore } from '../session-catalog/session-catalog-store';
 import {
+  buildSubSessionFleetEntries,
   isSubSessionIssueBucket,
   resolveSubSessionTaskBucket,
   subSessionSummaryKey,
+  subSessionTaskTargetKey,
 } from '../components/panels/sub-session-fleet-model';
 import {
   getManagedSubSessionWorkspaceId,
@@ -558,20 +560,35 @@ export function useEnvironmentSubSessions(deps: {
     [persistEnvironmentPanelOpen, setEnvironmentPanelOpen],
   );
 
-  const fleetSubSessions = useMemo(
-    () =>
-      tasks.filter(
-        (task) =>
-          !acknowledged.has(task) ||
-          !isSubSessionIssueBucket(
-            resolveSubSessionTaskBucket(task, {
-              baseWorkspaceCwd: workspaceCwd,
-              catalogSummaries,
-            }),
-          ),
-      ),
-    [acknowledged, catalogSummaries, tasks, workspaceCwd],
-  );
+  const fleetSubSessions = useMemo(() => {
+    const entries = buildSubSessionFleetEntries(tasks, {
+      baseWorkspaceCwd: workspaceCwd,
+      catalogSummaries,
+    });
+    const hiddenGroupKeys = new Set(
+      entries
+        .filter(
+          (entry) =>
+            acknowledged.has(entry.task) &&
+            isSubSessionIssueBucket(entry.bucket),
+        )
+        .map((entry) => subSessionTaskTargetKey(entry.task, workspaceCwd)),
+    );
+    return tasks.filter((task) => {
+      if (hiddenGroupKeys.has(subSessionTaskTargetKey(task, workspaceCwd))) {
+        return false;
+      }
+      return (
+        !acknowledged.has(task) ||
+        !isSubSessionIssueBucket(
+          resolveSubSessionTaskBucket(task, {
+            baseWorkspaceCwd: workspaceCwd,
+            catalogSummaries,
+          }),
+        )
+      );
+    });
+  }, [acknowledged, catalogSummaries, tasks, workspaceCwd]);
 
   return useMemo(
     () => ({
