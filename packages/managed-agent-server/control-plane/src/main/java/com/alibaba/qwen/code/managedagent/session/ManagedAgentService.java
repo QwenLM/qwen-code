@@ -2650,6 +2650,9 @@ public class ManagedAgentService implements UserMessagePolicy {
                 }
             }
         }
+        long retryClockNow = latestTurn != null && isRetryingTurn(latestTurn)
+                ? store.databaseNow()
+                : Long.MIN_VALUE;
         return new WebShellSession(
                 session.sessionId(),
                 session.title(),
@@ -2657,7 +2660,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                 session.status().toLowerCase(Locale.ROOT),
                 session.createdAt(),
                 session.updatedAt(),
-                latestTurn == null ? null : webShellTurn(latestTurn),
+                latestTurn == null ? null : webShellTurn(latestTurn, retryClockNow),
                 environment,
                 session.lastSequence(),
                 webShellWorkspace(session, worktree, nonLocalFilePreviews, maySubmit),
@@ -2844,23 +2847,29 @@ public class ManagedAgentService implements UserMessagePolicy {
                 visibleErrorCode(turn));
     }
 
-    private static WebShellTurn webShellTurn(TurnSummary turn) {
+    private static boolean isRetryingTurn(TurnSummary turn) {
         boolean active = "RUNNING".equals(turn.status()) || "ACCEPTED".equals(turn.status());
         boolean recoveryBlocked = active
                 && (AgentStateStore.HARNESS_RECOVERY_BLOCKED.equals(turn.errorCode())
                         || AgentStateStore.RUNTIME_RECOVERY_BLOCKED.equals(turn.errorCode())
                         || AgentStateStore.WORKFLOW_RECOVERY_BLOCKED.equals(turn.errorCode()));
         boolean actionParked = AgentStateStore.HARNESS_ACTION_PARKED.equals(turn.errorCode());
+        return active && !recoveryBlocked && !actionParked
+                && turn.consecutiveFailures() > 0;
+    }
+
+    private static WebShellTurn webShellTurn(TurnSummary turn, long retryClockNow) {
+        boolean active = "RUNNING".equals(turn.status()) || "ACCEPTED".equals(turn.status());
         String status = AgentStateStore.HARNESS_RECOVERY_BLOCKED.equals(turn.errorCode()) && active
                 ? "recovery_blocked"
                 : turn.status().toLowerCase(Locale.ROOT);
-        boolean retrying = active && !recoveryBlocked && !actionParked
-                && turn.consecutiveFailures() > 0;
+        boolean retrying = isRetryingTurn(turn);
         Integer retryCount = retrying ? turn.consecutiveFailures() : null;
         // retry_after is the earliest retry time and survives a claim, so a
-        // retry already in flight must not surface a time in the past.
+        // retry already in flight must not surface a time in the past. The
+        // column is written with the database clock, so it is compared with it.
         Long retryAfter = retrying && turn.retryAfter() != null
-                && turn.retryAfter() > System.currentTimeMillis()
+                && turn.retryAfter() > retryClockNow
                         ? turn.retryAfter()
                         : null;
         return new WebShellTurn(turn.turnId(), turn.sessionId(), status, turn.createdAt(),

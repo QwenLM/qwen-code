@@ -2183,13 +2183,11 @@ function toManagedRetryStatus(
     typeof turn.retryAfter === 'number' && Number.isFinite(turn.retryAfter)
       ? turn.retryAfter
       : 0;
-  const errorMessage = turn.errorCode?.trim() || undefined;
   return {
     attempt,
     maxRetries: 0,
     delayMs: 0,
     retryAt,
-    ...(errorMessage ? { errorMessage } : {}),
   };
 }
 

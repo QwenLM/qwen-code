@@ -190,7 +190,6 @@ describe('managed session details parity', () => {
       maxRetries: 0,
       delayMs: 0,
       retryAt: 1_766_221_230_000,
-      errorMessage: 'upstream_503',
     });
     expect(retrying.queuedMessageCount).toBe(3);
     expect(retrying.hasRunningBackgroundTasks).toBe(true);
@@ -578,7 +577,6 @@ describe('managed session details parity', () => {
         maxRetries: 0,
         delayMs: 0,
         retryAt: Date.now() + 5000,
-        errorMessage: 'upstream_503',
       },
     });
 
@@ -640,7 +638,9 @@ describe('managed session details parity', () => {
     expect(popover).not.toBeNull();
     expect(popover?.textContent).toContain('Latest turn started');
     expect(popover?.textContent).toContain('3 pending prompts');
-    expect(popover?.textContent).toContain('Retrying (#2 · upstream_503)');
+    expect(popover?.textContent).toContain('Retrying (#2)');
+    // The raw diagnostic code must not leak into user-facing copy.
+    expect(popover?.textContent).not.toContain('upstream_503');
     expect(popover?.textContent).not.toContain('2/0');
     expect(popover?.textContent).toContain('Background tasks running');
     const childrenNode = popover?.querySelector(

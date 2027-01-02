@@ -19,8 +19,8 @@
 
 - **`WebShellTurn` 增补 2 个可选字段（`@JsonInclude(NON_NULL)`）**：
   - `retryCount`：仅当轮次处于活跃态（`ACCEPTED` / `RUNNING`）、非恢复阻塞、非 Action 驻留（`HARNESS_ACTION_PARKED`）且 `consecutiveFailures > 0` 时返回当前连续重试次数（使用 `consecutiveFailures` 而非累计 `retryCount`，避免恢复后正常流式执行的轮次误报重试）。
-  - `retryAfter`：处于重试退避时的下次重试时间戳（epoch ms）。一旦该时刻已过就不再输出（已被领取的重试在其 `retry_after` 到期后仍会保留该列，直到 Harness 受理该轮次）；Action 驻留轮次不透出内部 `wakeUntil`。
-  - 刻意不透出内部诊断列 `ma_turn.error_message`，客户端仅消费已有的安全公开 `errorCode`。
+  - `retryAfter`：处于重试退避时的下次重试时间戳（epoch ms）。一旦该时刻已过就不再输出；比较的两侧都取数据库时钟（`UNIX_TIMESTAMP`），因为该列本身由数据库写入。已被领取的重试在其 `retry_after` 到期后仍会保留该列，直到 Harness 受理该轮次；Action 驻留轮次不透出内部 `wakeUntil`。
+  - 刻意不透出内部诊断列 `ma_turn.error_message`；安全公开的 `errorCode` 也不进入用户文案——重试标签只显示次数（`重试中 (第 2 次)`），避免把 `upstream_503` 这类内部标识符拼进本地化句子。
   - **零新增 SQL**：`findLatestTurns` 直接从同一行 `ma_turn` 投影 `consecutive_failures, retry_after`。
 - **`WebShellSession` 增补 3 个可选字段（`@JsonInclude(NON_NULL)`）**，并在 `withRecovery`、`withAttention`、`withWorktree`、`withPrs` 与 `withSummaryMetrics` 中完整保留：
   - `queuedMessageCount`：`ACTIVE` 会话在 `ma_user_message` 中 `state = 'queued'` 的条数（为 0 或非活跃会话时省略）。

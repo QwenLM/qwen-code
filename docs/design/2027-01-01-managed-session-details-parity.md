@@ -19,8 +19,8 @@ No database schema migrations are added. Archived timestamps reuse `updatedAt` w
 
 - **`WebShellTurn`** adds two optional nullable fields (`@JsonInclude(NON_NULL)`):
   - `retryCount`: positive current retry attempt (`consecutiveFailures`) when the turn is active (`ACCEPTED` / `RUNNING`), not recovery-blocked, and not action-parked (`HARNESS_ACTION_PARKED`). Using `consecutiveFailures` rather than cumulative `retryCount` ensures recovered turns that resumed streaming do not falsely display as retrying.
-  - `retryAfter`: epoch ms next retry time while actively retrying, omitted once that moment has passed (a claimed retry keeps its elapsed `retry_after` until the harness accepts the turn) and never emitted for action-parked turns whose internal `retry_after` stores `wakeUntil`.
-  - Raw diagnostic `ma_turn.error_message` is intentionally not projected; clients rely on the existing bounded public `errorCode`.
+  - `retryAfter`: epoch ms next retry time while actively retrying, omitted once that moment has passed. Both sides of that comparison come from the database clock (`UNIX_TIMESTAMP`), because the column itself is written with it; a claimed retry keeps its elapsed `retry_after` until the harness accepts the turn, and action-parked turns (whose internal `retry_after` stores `wakeUntil`) never emit it.
+  - Raw diagnostic `ma_turn.error_message` is intentionally not projected, and the bounded public `errorCode` stays out of user-facing copy: the retry label names the attempt only (`Retrying (#2)`), so an internal identifier such as `upstream_503` is never rendered into a localized sentence.
   - Zero extra SQL queries: `findLatestTurns` reads `consecutive_failures, retry_after` directly from `ma_turn`.
 - **`WebShellSession`** adds three optional nullable fields (`@JsonInclude(NON_NULL)`), preserved by `withRecovery`, `withAttention`, `withWorktree`, `withPrs`, and `withSummaryMetrics`:
   - `queuedMessageCount`: count of `ma_user_message` rows with `state = 'queued'` for `ACTIVE` sessions (omitted when 0 or non-active).
