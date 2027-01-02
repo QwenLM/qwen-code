@@ -18,10 +18,19 @@ import { extractToolFilePaths } from '@qwen-code/qwen-code-core/core/coreToolSch
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
+import {
+  InvalidWorkspaceRelativePathError,
+  normalizeWorkspaceRelativePath,
+} from './managed-workspace-binding.js';
 import { readHostedInstructions } from './hosted-agent-definition.js';
 import { HOSTED_TOOL_RESULT_SCHEME } from './hosted-tool-result-reference.js';
 
 const MAX_LAYER_BYTES = 64 * 1024;
+const RULES_DIRECTORY = '.qwen/rules/';
+const MAX_RULE_FILES = 128;
+const MAX_RULE_FILE_BYTES = 64 * 1024;
+const MAX_RULE_TOTAL_BYTES = 512 * 1024;
+const MAX_RULE_NAME_BYTES = 255;
 const NOT_SHOWN = 'Rules not shown because of the context limit: ';
 const TOO_SLOW = 'Rules not used because checking them takes too long: ';
 /** The first try is short, so that slow rules leave time for all the others. */
@@ -84,17 +93,48 @@ async function checkRules<R, T>(
   return results;
 }
 
+function isValidRuleName(name: string): boolean {
+  if (
+    !name.startsWith(RULES_DIRECTORY) ||
+    !name.endsWith('.md') ||
+    Buffer.byteLength(name) > MAX_RULE_NAME_BYTES
+  )
+    return false;
+  try {
+    return name === normalizeWorkspaceRelativePath(name);
+  } catch (cause) {
+    if (cause instanceof InvalidWorkspaceRelativePathError) return false;
+    throw cause;
+  }
+}
+
 export function parseHostedRules(
   text: string,
+  options?: { readonly strictLimits?: boolean },
 ): Array<{ name: string; text: string }> {
   const files = (JSON.parse(text) as { files?: unknown } | null)?.files;
-  if (
-    !Array.isArray(files) ||
-    files.some(
-      (file) => typeof file?.name !== 'string' || typeof file.text !== 'string',
-    )
-  )
+  if (!Array.isArray(files) || files.length > MAX_RULE_FILES)
     throw new Error('Stored Workspace rules are invalid.');
+  const seen = new Set<string>();
+  let totalBytes = 0;
+  for (const file of files) {
+    if (
+      typeof file?.name !== 'string' ||
+      typeof file.text !== 'string' ||
+      !isValidRuleName(file.name) ||
+      seen.has(file.name) ||
+      file.text.includes('\0') ||
+      !file.text.isWellFormed()
+    )
+      throw new Error('Stored Workspace rules are invalid.');
+    seen.add(file.name);
+    if (options?.strictLimits) {
+      const length = Buffer.byteLength(file.text);
+      totalBytes += length;
+      if (length > MAX_RULE_FILE_BYTES || totalBytes > MAX_RULE_TOTAL_BYTES)
+        throw new Error('Stored Workspace rules exceed size limits.');
+    }
+  }
   return files;
 }
 
@@ -113,20 +153,52 @@ export function parseHostedRulesState(record: unknown): string[] {
 /** The bytes of a text and of the separator after it. */
 const bytesOf = (text: string) => Buffer.byteLength(text) + 2;
 
+/** Builds `prefix + names` bounded strictly to `maxBytes`. */
+function boundedNotice(
+  prefix: string,
+  names: readonly string[],
+  maxBytes: number,
+): string | undefined {
+  const prefixBytes = Buffer.byteLength(prefix);
+  if (maxBytes < prefixBytes || names.length === 0) return undefined;
+  const full = prefix + names.join(', ');
+  if (Buffer.byteLength(full) <= maxBytes) return full;
+  const kept: string[] = [];
+  let used = prefixBytes;
+  for (let index = 0; index < names.length; index++) {
+    const remainingAfter = names.length - index - 1;
+    const suffix = remainingAfter > 0 ? ` (+${remainingAfter} more)` : '';
+    const part = (kept.length > 0 ? ', ' : '') + names[index];
+    if (used + Buffer.byteLength(part) + Buffer.byteLength(suffix) > maxBytes) {
+      const dropped = names.length - kept.length;
+      const tail =
+        kept.length > 0 ? ` (+${dropped} more)` : `(+${dropped} more)`;
+      if (used + Buffer.byteLength(tail) <= maxBytes) {
+        return prefix + kept.join(', ') + tail;
+      }
+      return kept.length > 0 ? prefix + kept.join(', ') : prefix.trimEnd();
+    }
+    kept.push(names[index]);
+    used += Buffer.byteLength(part);
+  }
+  return prefix + kept.join(', ');
+}
+
 /**
  * The rules in order, without the ones that no longer fit into the layer. Each
- * of `names` keeps its room in the lines that name rules until its rule is
- * shown, so the layer stays within the limit whichever rules they name.
+ * rule in this call keeps room for its own name in the notice until shown, and
+ * the notice itself is clamped so the layer never exceeds `MAX_LAYER_BYTES`.
  */
 function rulesSection(
   rules: readonly RuleFile[],
-  names: readonly string[],
+  reservedBytes: number,
 ): string[] {
   const shown: string[] = [];
   const left: string[] = [];
-  let bytes = [NOT_SHOWN, TOO_SLOW, ...names]
-    .map(bytesOf)
-    .reduce((sum, length) => sum + length);
+  let bytes =
+    reservedBytes +
+    bytesOf(NOT_SHOWN) +
+    rules.reduce((sum, rule) => sum + bytesOf(rule.filePath), 0);
   for (const rule of rules) {
     const text = formatRules([rule], '');
     const length = bytesOf(text) - bytesOf(rule.filePath);
@@ -137,7 +209,15 @@ function rulesSection(
       shown.push(text);
     }
   }
-  return left.length ? [...shown, NOT_SHOWN + left.join(', ')] : shown;
+  if (!left.length) return shown;
+  const shownBytes = shown.reduce(
+    (sum, part, index) => sum + Buffer.byteLength(part) + (index > 0 ? 2 : 0),
+    0,
+  );
+  const remaining =
+    MAX_LAYER_BYTES - reservedBytes - shownBytes - (shown.length > 0 ? 2 : 0);
+  const notice = boundedNotice(NOT_SHOWN, left, remaining);
+  return notice ? [...shown, notice] : shown;
 }
 
 /** The project paths that the successful calls of one batch named. */
@@ -171,7 +251,7 @@ function touchedPaths(
 export class HostedWorkspaceRules {
   private constructor(
     private readonly session: ManagedSession,
-    private readonly baselineSection: readonly string[],
+    private readonly baselineRules: readonly RuleFile[],
     private readonly conditional: Map<string, ConditionalRule>,
     private readonly tooSlow: string[],
     private activeNames: readonly string[],
@@ -208,10 +288,9 @@ export class HostedWorkspaceRules {
         });
       else if (result.rule) baseline.push(result.rule);
     }
-    const names = files.map(({ name }) => name);
     return new HostedWorkspaceRules(
       session,
-      rulesSection(baseline, names),
+      baseline,
       conditional,
       tooSlow,
       active,
@@ -219,10 +298,13 @@ export class HostedWorkspaceRules {
   }
 
   get baseline(): string {
-    return [
-      ...this.baselineSection,
-      ...(this.tooSlow.length ? [TOO_SLOW + this.tooSlow.join(', ')] : []),
-    ].join('\n\n');
+    const slowNotice = this.tooSlow.length
+      ? boundedNotice(TOO_SLOW, this.tooSlow, MAX_LAYER_BYTES)
+      : undefined;
+    const reserved = slowNotice ? bytesOf(slowNotice) : bytesOf(TOO_SLOW);
+    const parts = rulesSection(this.baselineRules, reserved);
+    if (slowNotice) parts.push(slowNotice);
+    return parts.join('\n\n');
   }
 
   get active(): string {
@@ -231,7 +313,7 @@ export class HostedWorkspaceRules {
         const rule = this.conditional.get(name)?.rule;
         return rule ? [rule] : [];
       }),
-      [...this.conditional.keys()],
+      0,
     ).join('\n\n');
   }
 
