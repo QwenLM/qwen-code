@@ -5,7 +5,11 @@
  */
 
 import { vi, describe, it, expect, beforeEach } from 'vitest';
+import { parseArguments } from '../../config/parse-arguments.js';
+import { exitAfterStdout } from '../../utils/flush-stdout.js';
 import { handleList, SESSION_COL, TIME_COL, TITLE_COL } from './list.js';
+
+vi.mock('../../utils/flush-stdout.js', () => ({ exitAfterStdout: vi.fn() }));
 
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
@@ -137,6 +141,25 @@ describe('sessions list command', () => {
     const titleStart = SESSION_COL + 1 + TIME_COL + 1;
     const titleCol = dataLine!.slice(titleStart, titleStart + TITLE_COL);
     expect(titleCol.trim()).toBe('');
+  });
+
+  it('flushes stdout before exiting sessions list --json', async () => {
+    mockListSessions.mockResolvedValue({
+      items: [sampleSession],
+      hasMore: false,
+    });
+    const argv = process.argv;
+    try {
+      process.argv = ['node', 'qwen', 'sessions', 'list', '--json'];
+      await parseArguments();
+      expect(mockWriteStdoutLine).toHaveBeenCalledBefore(
+        vi.mocked(exitAfterStdout),
+      );
+      expect(exitAfterStdout).toHaveBeenCalledWith(0);
+      expect(process.exit).not.toHaveBeenCalled();
+    } finally {
+      process.argv = argv;
+    }
   });
 
   it('should output JSON Lines format when --json is set', async () => {

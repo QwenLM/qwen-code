@@ -12,6 +12,9 @@ const listLiveSessions = vi.fn();
 const listAgentViewSessionStates = vi.fn();
 const ignoreBrokenPipe = vi.fn();
 
+vi.mock('./common.js', () => ({ initSessionService: vi.fn() }));
+vi.mock('../../utils/flush-stdout.js', () => ({ exitAfterStdout: vi.fn() }));
+
 vi.mock('@qwen-code/qwen-code-core/services/session-registry.js', () => ({
   listLiveSessions: (...args: unknown[]) => listLiveSessions(...args),
   // Stated rather than imported: this suite mocks the whole package to
@@ -31,15 +34,20 @@ vi.mock('../../agent-view/supervisor-store.js', () => ({
 
 const stdout: string[] = [];
 const stderr: string[] = [];
+const mockWriteStdoutLine = vi.hoisted(() =>
+  vi.fn((line: string) => stdout.push(line)),
+);
 
 vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   ignoreBrokenPipe,
-  writeStdoutLine: (line: string) => stdout.push(line),
+  writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: (line: string) => stderr.push(line),
 }));
 
 const { psCommand, formatAge, NAME_COL, KIND_COL, PID_COL, AGE_COL } =
   await import('./ps.js');
+const { parseArguments } = await import('../../config/parse-arguments.js');
+const { exitAfterStdout } = await import('../../utils/flush-stdout.js');
 
 function record(
   over: Partial<SessionRegistryRecord> = {},
@@ -76,6 +84,7 @@ async function run(argv: Record<string, unknown>): Promise<void> {
 
 beforeEach(() => {
   stdout.length = 0;
+  mockWriteStdoutLine.mockClear();
   stderr.length = 0;
   listLiveSessions.mockReset();
   listAgentViewSessionStates.mockReset();
@@ -110,6 +119,26 @@ describe('formatAge', () => {
 });
 
 describe('qwen sessions ps', () => {
+  it('flushes ps JSON before a nonzero exit', async () => {
+    vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    listLiveSessions.mockResolvedValue([record()]);
+    const argv = process.argv;
+    const exitCode = process.exitCode;
+    try {
+      process.argv = ['node', 'qwen', 'sessions', 'ps', '--json'];
+      process.exitCode = 7;
+      await parseArguments();
+      expect(mockWriteStdoutLine).toHaveBeenCalledBefore(
+        vi.mocked(exitAfterStdout),
+      );
+      expect(exitAfterStdout).toHaveBeenCalledWith(7);
+      expect(process.exit).not.toHaveBeenCalled();
+    } finally {
+      process.argv = argv;
+      process.exitCode = exitCode;
+    }
+  });
+
   it('prints a table of live sessions', async () => {
     listLiveSessions.mockResolvedValue([record()]);
     await run({ json: false });
