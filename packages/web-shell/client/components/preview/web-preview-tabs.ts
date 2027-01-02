@@ -141,9 +141,13 @@ export function restoreArtifactPanelTabs({
   splitSessionIds: readonly string[];
 }): ArtifactPanelTab[] {
   const merged = candidateTabs.filter((tab) => {
-    if (closedTabIds.has(tab.id)) return false;
-    // Another tab's async restore may have captured this preview before close.
-    if (tab.kind === 'web_preview' && !currentById.has(tab.id)) return false;
+    // A tab reopened after a close supersedes the pending restore snapshot.
+    if (
+      !currentById.has(tab.id) &&
+      (closedTabIds.has(tab.id) || tab.kind === 'web_preview')
+    ) {
+      return false;
+    }
     if (
       tab.kind === 'side_task' &&
       tab.sessionId &&

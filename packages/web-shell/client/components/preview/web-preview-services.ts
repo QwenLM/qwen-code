@@ -20,6 +20,8 @@ const startupLine =
   /^\s*(?:[-➜*┃]\s*)?((?:[a-z][a-z0-9'’.-]*:?[ \t]+){0,3}[a-z][a-z0-9'’.-]*:?)[ \t]+(https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d{1,5}\/?)[ \t]*$/i;
 const startupCue =
   /^(?:local|loopback|listen(?:ing)?|running|available|accepting|serving|start(?:ed|ing)?|ready)$/i;
+const failureCue =
+  /^(?:no|not|never|cannot|unable|fail(?:ed|ure)?|error|unavailable|stop(?:ped|ping)?|.*n['’]t)$/i;
 
 function startupAddress(line: string): string | undefined {
   const match = startupLine.exec(line);
@@ -28,6 +30,7 @@ function startupAddress(line: string): string | undefined {
     .trim()
     .split(/[ \t]+/)
     .map((word) => word.replace(/:$/, ''));
+  if (words.some((word) => failureCue.test(word))) return undefined;
   if (!words.some((word) => startupCue.test(word))) return undefined;
   return match[2];
 }

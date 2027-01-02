@@ -313,7 +313,7 @@ describe('web preview App integration', () => {
     view.unmount();
   });
 
-  it('does not resurrect a non-preview tab closed while restored tabs await', async () => {
+  it.each([false, true])('close during restore, reopen=%s', async (reopen) => {
     const tasks =
       deferred<Awaited<ReturnType<typeof mockSessionActions.getTasks>>>();
     mockSessionActions.getTasks.mockReturnValue(tasks.promise);
@@ -345,26 +345,31 @@ describe('web preview App integration', () => {
     await flush();
     await flush();
     expect(mockSessionActions.getTasks).toHaveBeenCalled();
-    expect(testState.latestArtifactPanelProps).not.toBeNull();
-    await act(async () => {
-      testState.latestArtifactPanelProps!.onOpenArtifact!('foo');
-    });
-    await flush();
+    expect(testState.latestArtifactPanelProps?.restoring).toBe(true);
+    const open = () =>
+      act(async () => {
+        testState.latestArtifactPanelProps!.onOpenArtifact!('foo');
+      });
+    await open();
     await act(async () => {
       testState.latestArtifactPanelProps!.onCloseTab!('artifact:foo');
     });
     await flush();
+    if (reopen) await open();
+    const artifactTabs = () =>
+      view.container.querySelectorAll('button[aria-label="Close Artifact"]');
+    expect(artifactTabs()).toHaveLength(reopen ? 1 : 0);
     await act(async () => {
       tasks.resolve({ v: 1, sessionId: 'session-1', now: 1, tasks: [] });
       await tasks.promise;
     });
     await flush();
-    expect(storedPanelState()?.tabs?.map((tab) => tab['id'])).not.toContain(
-      'artifact:foo',
-    );
     expect(
-      view.container.querySelector('button[aria-label="Close Artifact"]'),
-    ).toBeNull();
+      (storedPanelState()?.tabs ?? []).filter(
+        (tab) => tab['id'] === 'artifact:foo',
+      ),
+    ).toHaveLength(reopen ? 1 : 0);
+    expect(artifactTabs()).toHaveLength(reopen ? 1 : 0);
     view.unmount();
   });
 
