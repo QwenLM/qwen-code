@@ -20,7 +20,7 @@ import {
 import type { FileReadCache } from './fileReadCache.js';
 import type { Config } from '../config/config.js';
 import type { Content } from '@google/genai';
-import { MICROCOMPACT_CLEARED_MESSAGE } from './microcompaction/microcompact.js';
+import { isClearedToolResultPlaceholder } from './microcompaction/microcompact.js';
 import { MemoryDiagnosticsDumper } from './memoryDiagnosticsDumper.js';
 import { MemoryMetricType } from '../telemetry/metrics.js';
 import { content, fnCall, fnResponse } from '../test-utils/model-fixtures.js';
@@ -1195,11 +1195,10 @@ describe('MemoryPressureMonitor', () => {
       // microcompactHistory blanks old tool responses with a cleared message
       // rather than removing entries — verify some were blanked.
       const blankedResponses = compacted.filter((entry) =>
-        entry.parts?.some(
-          (p) =>
-            p.functionResponse?.response?.['output'] ===
-            MICROCOMPACT_CLEARED_MESSAGE,
-        ),
+        entry.parts?.some((p) => {
+          const out = p.functionResponse?.response?.['output'];
+          return typeof out === 'string' && isClearedToolResultPlaceholder(out);
+        }),
       );
       expect(blankedResponses.length).toBeGreaterThan(0);
       for (const entry of blankedResponses) {

@@ -391,7 +391,7 @@ the last characters`;
     ).toBe('durable testing guidance');
     expect(
       result.history[3]!.parts![0]!.functionResponse!.response!['output'],
-    ).toBe(MICROCOMPACT_CLEARED_MESSAGE);
+    ).toBe('[Old tool result content cleared: read_file example.ts]');
     expect(result.meta!.toolsCleared).toBe(1);
     expect(result.meta!.evictedReadPaths).toEqual([ordinaryPath]);
   });
@@ -2524,7 +2524,9 @@ describe('microcompactHistory evictedReadPaths (issue #4239)', () => {
     expect(result.history[1]).not.toBe(history[1]);
     expect(result.history[1].parts?.[0]?.functionResponse).toMatchObject({
       id: 'c0',
-      response: { output: MICROCOMPACT_CLEARED_MESSAGE },
+      response: {
+        output: '[Old tool result content cleared: read_file old.ts]',
+      },
     });
     expect(result.meta).toBeDefined();
     expect(result.meta!.toolsCleared).toBe(1);
@@ -2691,7 +2693,7 @@ describe('microcompactHistory evictedReadPaths (issue #4239)', () => {
     expect(result.meta!.toolsCleared).toBe(2);
     expect(
       result.history[3]!.parts![0]!.functionResponse!.response!['output'],
-    ).toBe(MICROCOMPACT_CLEARED_MESSAGE);
+    ).toBe('[Old tool result content cleared: read_file big.ts]');
     expect(result.meta!.evictedReadPaths).toEqual(['/proj/big.ts']);
     expect(result.meta!.unresolvedEvictedReads).toBe(0);
   });

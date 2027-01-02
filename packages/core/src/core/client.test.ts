@@ -6791,7 +6791,7 @@ describe('Gemini Client (client.ts)', () => {
       const compacted = setHistory.mock.calls[0]![0] as Content[];
       expect(
         compacted[1]!.parts![0]!.functionResponse!.response!['output'],
-      ).toBe('[Old tool result content cleared]');
+      ).toBe('[Old tool result content cleared: read_file 0.ts]');
       expect(clear).not.toHaveBeenCalled();
       // Three reads are blanked while clearing down to the 250K watermark.
       expect(markReadEvictedFromHistory).toHaveBeenCalledTimes(3);

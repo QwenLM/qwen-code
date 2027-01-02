@@ -806,7 +806,7 @@ describeDaemon('qwen serve — microcompaction after restart', () => {
       const warm = modelToolResults(warmPrompt);
       expect(warm.map(({ id }) => id)).toEqual(['call_old', 'call_recent']);
       expect(JSON.stringify(warm[0]?.content)).toContain(
-        '[Old tool result content cleared]',
+        '[Old tool result content cleared: read_file older.txt]',
       );
       expect(JSON.stringify(warm[0]?.content)).not.toContain(oldText);
       expect(JSON.stringify(warm[1]?.content)).toContain(recentText);

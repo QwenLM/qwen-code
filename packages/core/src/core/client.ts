@@ -50,7 +50,7 @@ import {
   hasDeferredToolBridge,
   isDeferredToolBridgeAvailable,
 } from '../tools/tool-search.js';
-import { createUserContent, type ProviderCompletion } from './genai-compat.js';
+import type { ProviderCompletion } from './genai-compat.js';
 import type { Span } from '@opentelemetry/api';
 import process from 'node:process';
 
@@ -61,18 +61,13 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { cleanupOldToolResults } from '../utils/toolResultCleanup.js';
 import { Storage } from '../config/storage.js';
 import { recordStartupEvent } from '../utils/startupEventSink.js';
+import { collectResidentMemoryBodies } from '../services/microcompaction/microcompact.js';
 import {
-  collectResidentMemoryBodies,
-  formatMicrocompactionLog,
-  microcompactHistory,
-  type MicrocompactOptions,
-} from '../services/microcompaction/microcompact.js';
-import {
-  applyMicrocompactionResult,
   disarmFileReadCacheAfterEviction,
   pruneModelToolResult,
   type ModelPruneOutcome,
 } from './microcompaction-apply.js';
+import { CompactionRereadGuardRegistry } from './compaction-reread-guard.js';
 import { buildLegacyRelevantAutoMemoryPrompt } from '../memory/recall.js';
 import { isBelowCompactionWarn } from '../services/chatCompressionService.js';
 import { slimCompactionInput } from '../services/compactionInputSlimming.js';
@@ -162,7 +157,6 @@ import {
   renderAutoMemoryFocusedSubtree,
   toAutoMemoryRef,
 } from '../memory/tree.js';
-import { isManagedMemoryPath } from '../memory/paths.js';
 import { isProjectSkillPath } from '../skills/skill-paths.js';
 import { resolveProjectSkillsAnchorRoot } from '../skills/skill-manager.js';
 import {
@@ -830,6 +824,7 @@ export class LlmClient {
   >();
 
   private readonly toolCallCaps = new Map<string, TurnToolCallCap>();
+  private readonly compactionRereadGuards = new CompactionRereadGuardRegistry();
   // Prompt ids claimed by background interactions: concurrent `/btw` side
   // queries, Notification and Teammate sends. The CLI advances the prompt
   // counter for each, so their ids are unique (R6-1/R7-1 root fix). Their
@@ -1054,6 +1049,7 @@ export class LlmClient {
     }
     this.interactionStartTypes.clear();
     this.toolCallCaps.clear();
+    this.compactionRereadGuards.clear();
 
     // Check if we're resuming from a previous session
     if (restoreRuntime) {
@@ -2424,6 +2420,7 @@ export class LlmClient {
     this.recentCompletedToolNames = [];
     this.interactionStartTypes.clear();
     this.toolCallCaps.clear();
+    this.compactionRereadGuards.clear();
     // startChat() rewrites the chat to its initial state. Any prior
     // read_file tool results the FileReadCache still tracks are no
     // longer in history, so a follow-up Read would serve a placeholder
@@ -3929,53 +3926,6 @@ export class LlmClient {
     }
   }
 
-  private async microcompactHistoryBeforeSend(
-    lastCompletionTimestamp: number | null,
-    opts?: MicrocompactOptions,
-  ): Promise<boolean> {
-    try {
-      const projectRoot = this.config.getProjectRoot();
-      const targetDir = this.config.getTargetDir?.() ?? projectRoot;
-      const owner = this.config.getProjectMemoryOwner?.();
-      // Microcompaction replaces the entries it clears and keeps the rest.
-      const history = [...this.peekHistory()];
-      const mcResult = microcompactHistory(
-        history,
-        lastCompletionTimestamp,
-        this.config.getClearContextOnIdle(),
-        {
-          ...opts,
-          preserveReadFileResult: (filePath) =>
-            isManagedMemoryPath(filePath, projectRoot, targetDir, owner),
-        },
-      );
-      if (!mcResult.meta) {
-        return false;
-      }
-
-      const m = mcResult.meta;
-      const changed = m.tokensSaved > 0;
-      if (changed) {
-        await applyMicrocompactionResult(
-          this.config,
-          this.getChat(),
-          history,
-          mcResult.history,
-          m,
-          'microcompaction',
-          true,
-        );
-      }
-      debugLogger.info(formatMicrocompactionLog(m));
-      return changed;
-    } catch (err) {
-      debugLogger.error(
-        `[MICROCOMPACTION] microcompactHistory failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
-      return false;
-    }
-  }
-
   /**
    * Model-initiated single-call microcompaction; the reclamation sequence it
    * shares with automatic microcompaction lives in microcompaction-apply.ts.
@@ -5101,6 +5051,10 @@ export class LlmClient {
       toolCallCap.reset(prompt_id);
       this.toolCallCaps.set(prompt_id, toolCallCap);
     }
+    const compactionRereadGuard = this.compactionRereadGuards.beginTurn(
+      prompt_id,
+      startsInteraction,
+    );
     try {
       if (messageType === SendMessageType.Goal) {
         if (!hasUserTurnRecord) {
@@ -5188,9 +5142,14 @@ export class LlmClient {
         // idle-based and cumulative-size cleanup. ToolResult and Retry are
         // excluded here; ToolResult runs a size-only checkpoint after its
         // pending content is assembled.
-        const compacted = await this.microcompactHistoryBeforeSend(
-          this.lastApiCompletionTimestamp,
-        );
+        const compacted = await this.compactionRereadGuards.runBeforeSend({
+          config: this.config,
+          chat: this.getChat(),
+          history: this.peekHistory(),
+          lastCompletionTimestamp: this.lastApiCompletionTimestamp,
+          modelOverride: options?.modelOverride,
+          guard: compactionRereadGuard,
+        });
         if (messageType === SendMessageType.UserQuery || compacted) {
           this.lastHookMicrocompactionTimestamp = Date.now();
         }
@@ -5198,7 +5157,16 @@ export class LlmClient {
         this.lastHookMicrocompactionTimestamp ??=
           this.lastApiCompletionTimestamp ?? Date.now();
         const checkpoint = this.lastHookMicrocompactionTimestamp;
-        if (await this.microcompactHistoryBeforeSend(checkpoint)) {
+        if (
+          await this.compactionRereadGuards.runBeforeSend({
+            config: this.config,
+            chat: this.getChat(),
+            history: this.peekHistory(),
+            lastCompletionTimestamp: checkpoint,
+            modelOverride: options?.modelOverride,
+            guard: compactionRereadGuard,
+          })
+        ) {
           this.lastHookMicrocompactionTimestamp = Date.now();
         }
       }
@@ -5854,9 +5822,14 @@ export class LlmClient {
             activeTodoReminder,
           );
         }
-        await this.microcompactHistoryBeforeSend(null, {
-          sizeOnly: true,
-          pendingContent: createUserContent(requestToSend),
+        await this.compactionRereadGuards.runToolResultCheckpoint({
+          config: this.config,
+          chat: this.getChat(),
+          peekHistory: () => this.peekHistory(),
+          requestToSend,
+          promptId: prompt_id,
+          guard: compactionRereadGuard,
+          modelOverride: options?.modelOverride,
         });
         // Memory recall is consumed only after microcompaction has settled
         // history, so the committed delivery reflects the post-eviction
@@ -6129,6 +6102,7 @@ export class LlmClient {
             if (
               event.value?.compressionStatus === CompressionStatus.COMPRESSED
             ) {
+              this.compactionRereadGuards.delete(prompt_id);
               this.config.resetWorkflowModeContext();
             }
             this.resetManagedAutoMemoryAfterCompression();
@@ -6809,6 +6783,11 @@ export class LlmClient {
       ) {
         this.clearToolCallCap(prompt_id);
       }
+      this.compactionRereadGuards.finishTurn(
+        prompt_id,
+        compactionRereadGuard,
+        !normalCompletion || !hasToolCalls || signal.aborted,
+      );
       await fastStart.finishFirstTurnYield(
         this.config,
         options?.isConcurrentSideQuery,
@@ -7055,6 +7034,7 @@ export class LlmClient {
       // Reads re-emit bytes the model can no longer see in history.
       debugLogger.debug('[FILE_READ_CACHE] clear after tryCompressChat');
       this.config.getFileReadCache().clear();
+      this.compactionRereadGuards.clear();
       this.getChat().setLastPromptTokenCount(
         info.newTokenCount,
         info.newTokenCountIsEstimated ?? true,
@@ -7107,6 +7087,7 @@ export class LlmClient {
     this.config
       .getMemoryManager()
       .invalidatePendingExtract(this.config.getSessionId());
+    this.compactionRereadGuards.clear();
     this.forceFullIdeContext = true;
 
     return info;

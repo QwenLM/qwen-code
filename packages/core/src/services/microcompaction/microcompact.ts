@@ -8,7 +8,7 @@ import type { Content, Part } from '@google/genai';
 import { createHash } from 'node:crypto';
 
 import type { ClearContextOnIdleSettings } from '../../config/config.js';
-import { DEFAULT_TOOL_RESULTS_TOTAL_CHARS_THRESHOLD } from '../../config/clearContextDefaults.js';
+import { resolveDefaultToolResultsTotalCharsThreshold } from '../../config/clearContextDefaults.js';
 import { sanitizeMimeForPlaceholder } from '../compactionInputSlimming.js';
 import { isSystemReminderContent } from '../../core/environmentContext.js';
 import { ToolNames, canonicalToolName } from '../../tools/tool-names.js';
@@ -20,13 +20,24 @@ import {
 import { getApiHistoryPromptId } from '../../utils/api-history-metadata.js';
 
 export const MICROCOMPACT_CLEARED_MESSAGE = '[Old tool result content cleared]';
+export const MICROCOMPACT_CLEARED_PREFIX = '[Old tool result content cleared:';
 export const MICROCOMPACT_CLEARED_IMAGE_PREFIX = '[Old inline media cleared:';
 export const MICROCOMPACT_PRUNED_PREFIX = '[Pruned]';
 export const MAX_PRUNED_SUMMARY_CHARS = 300;
+const MAX_CLEARED_PLACEHOLDER_DETAIL_CHARS = 160;
+const MAX_CLEARED_FILE_NAME_CHARS = 80;
+const MAX_CLEARED_RANGE_LABEL_CHARS = 48;
 
 const PRUNED_TOOL_RESULT_RE = new RegExp(
   `^${MICROCOMPACT_PRUNED_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} [^\\r\\n]+$`,
 );
+
+const CLEARED_TOOL_RESULT_PLACEHOLDER_RE = new RegExp(
+  `^${MICROCOMPACT_CLEARED_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} [^\\]\\r\\n\\t]+\\]$`,
+);
+
+const READ_FILE_LINES_HEADER_RE =
+  /^Showing lines (\d+)-(\d+) of (?:at least )?\d+ total lines\./;
 
 function sliceUtf16Safe(text: string, maxUnits: number): string {
   if (text.length <= maxUnits) return text;
@@ -38,6 +49,134 @@ function sliceUtf16Safe(text: string, maxUnits: number): string {
     }
   }
   return text.slice(0, end);
+}
+
+function sliceUtf16TailSafe(text: string, maxUnits: number): string {
+  if (text.length <= maxUnits) return text;
+  let start = text.length - maxUnits;
+  if (start < text.length) {
+    const firstUnit = text.charCodeAt(start);
+    if (firstUnit >= 0xdc00 && firstUnit <= 0xdfff) {
+      start += 1;
+    }
+  }
+  return text.slice(start);
+}
+
+export function isClearedToolResultPlaceholder(text: string): boolean {
+  if (text === MICROCOMPACT_CLEARED_MESSAGE) {
+    return true;
+  }
+  if (
+    text.length >
+      MICROCOMPACT_CLEARED_PREFIX.length +
+        1 +
+        MAX_CLEARED_PLACEHOLDER_DETAIL_CHARS +
+        1 ||
+    !CLEARED_TOOL_RESULT_PLACEHOLDER_RE.test(text)
+  ) {
+    return false;
+  }
+  const detail = text.slice(MICROCOMPACT_CLEARED_PREFIX.length + 1, -1);
+  return detail.trim().length > 0;
+}
+
+function sanitizePlaceholderToken(raw: string): string {
+  return raw
+    .replace(/[\r\n\t[\]]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractClearedFileDisplayName(filePath: string): string | undefined {
+  const trimmed = filePath.trim().replace(/[\\/]+$/, '');
+  const segments = trimmed.split(/[\\/]/).filter((s) => s.length > 0);
+  const rawName = segments.at(-1) ?? trimmed;
+  const cleaned = sanitizePlaceholderToken(rawName);
+  if (!cleaned) return undefined;
+  if (cleaned.length <= MAX_CLEARED_FILE_NAME_CHARS) {
+    return cleaned;
+  }
+  return `…${sliceUtf16TailSafe(cleaned, MAX_CLEARED_FILE_NAME_CHARS - 1).trimStart()}`;
+}
+
+function extractReadFileRangeLabel(
+  output: unknown,
+  args?: Record<string, unknown>,
+): string | undefined {
+  if (typeof output === 'string') {
+    const match = READ_FILE_LINES_HEADER_RE.exec(output);
+    if (match) {
+      return `lines ${match[1]}-${match[2]}`;
+    }
+  }
+  if (!args) return undefined;
+  const pages = args['pages'];
+  if (typeof pages === 'string') {
+    const cleanedPages = sanitizePlaceholderToken(pages.replace(/[()]+/g, ' '));
+    if (cleanedPages) {
+      const bounded =
+        cleanedPages.length > MAX_CLEARED_RANGE_LABEL_CHARS - 6
+          ? `${sliceUtf16Safe(cleanedPages, MAX_CLEARED_RANGE_LABEL_CHARS - 7).trimEnd()}…`
+          : cleanedPages;
+      return `pages ${bounded}`;
+    }
+  }
+  const offset = args['offset'];
+  const limit = args['limit'];
+  const validOffset =
+    typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0
+      ? offset
+      : undefined;
+  const validLimit =
+    typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0
+      ? limit
+      : undefined;
+  if (validOffset !== undefined && validLimit !== undefined) {
+    return `lines ${validOffset + 1}-${validOffset + validLimit}`;
+  }
+  if (validOffset !== undefined) {
+    return `from line ${validOffset + 1}`;
+  }
+  if (validLimit !== undefined) {
+    return `lines 1-${validLimit}`;
+  }
+  return undefined;
+}
+
+function formatClearedReadFilePlaceholder(
+  part: Part,
+  callIdentityById: ToolCallIdentityById,
+): string | undefined {
+  const id = part.functionResponse?.id;
+  if (!id) return undefined;
+  const identities = callIdentityById.get(id);
+  if (!identities || identities.length === 0) return undefined;
+  if (!identities.every((identity) => identity.name === ToolNames.READ_FILE)) {
+    return undefined;
+  }
+  const paths = new Set<string>();
+  for (const identity of identities) {
+    const filePath = identity.args['file_path'];
+    if (typeof filePath !== 'string' || filePath.trim().length === 0) {
+      return undefined;
+    }
+    paths.add(filePath);
+  }
+  if (paths.size !== 1) return undefined;
+  const [onlyPath] = paths;
+  const displayName = extractClearedFileDisplayName(onlyPath!);
+  if (!displayName) return undefined;
+
+  const rangeLabel = extractReadFileRangeLabel(
+    part.functionResponse?.response?.['output'],
+    identities.length === 1 ? identities[0]!.args : undefined,
+  );
+  const detail = rangeLabel
+    ? `${ToolNames.READ_FILE} ${displayName} (${rangeLabel})`
+    : `${ToolNames.READ_FILE} ${displayName}`;
+  const candidate = `${MICROCOMPACT_CLEARED_PREFIX} ${detail}]`;
+  return isClearedToolResultPlaceholder(candidate) ? candidate : undefined;
 }
 
 export function formatPrunedToolResultSummary(summary: string): string {
@@ -533,8 +672,9 @@ function estimateNestedMediaTokens(part: Part): number {
 function isAlreadyCleared(part: Part): boolean {
   const output = part.functionResponse?.response?.['output'];
   return (
-    output === MICROCOMPACT_CLEARED_MESSAGE ||
-    (typeof output === 'string' && isPrunedToolResultPlaceholder(output))
+    typeof output === 'string' &&
+    (isClearedToolResultPlaceholder(output) ||
+      isPrunedToolResultPlaceholder(output))
   );
 }
 
@@ -676,7 +816,8 @@ export function replayMicrocompactionEdits(
     }
     const replacementText =
       typeof edit.replacementText === 'string' &&
-      isPrunedToolResultPlaceholder(edit.replacementText)
+      (isPrunedToolResultPlaceholder(edit.replacementText) ||
+        isClearedToolResultPlaceholder(edit.replacementText))
         ? edit.replacementText
         : undefined;
     occurrences.set(edit.occurrence, {
@@ -777,6 +918,7 @@ function normalizePendingContent(
 
 function getToolResultsTotalCharsThreshold(
   settings: ClearContextOnIdleSettings,
+  contextWindowTokens?: number,
 ): number {
   if (settings.toolResultsTotalCharsThreshold !== undefined) {
     return settings.toolResultsTotalCharsThreshold;
@@ -784,7 +926,7 @@ function getToolResultsTotalCharsThreshold(
   if ((settings.toolResultsThresholdMinutes ?? 0) < 0) {
     return -1;
   }
-  return DEFAULT_TOOL_RESULTS_TOTAL_CHARS_THRESHOLD;
+  return resolveDefaultToolResultsTotalCharsThreshold(contextWindowTokens);
 }
 
 function buildKeepRefs(refs: PartRef[], keepRecent: number): Set<string> {
@@ -910,8 +1052,12 @@ function planSizeBasedClearing(
   keepRecent: number,
   pendingContent: Content | Content[] | undefined,
   preserveReadFileResult?: PreserveReadFileResult,
+  contextWindowTokens?: number,
 ): SizeClearPlan | null {
-  const threshold = getToolResultsTotalCharsThreshold(settings);
+  const threshold = getToolResultsTotalCharsThreshold(
+    settings,
+    contextWindowTokens,
+  );
   if (!Number.isFinite(threshold) || threshold < 0) {
     return null;
   }
@@ -1058,6 +1204,12 @@ export interface MicrocompactOptions {
   preserveReadFileResult?: PreserveReadFileResult;
   /** Model-initiated single-call prune targeting one `functionResponse.id`. */
   modelPrune?: ModelPruneTarget;
+  /**
+   * Active model's effective context window in tokens. Scales the default
+   * cumulative tool-result char threshold when the user has not explicitly
+   * configured `toolResultsTotalCharsThreshold`.
+   */
+  contextWindowTokens?: number;
 }
 
 export interface MicrocompactMeta {
@@ -1425,6 +1577,7 @@ export function microcompactHistory(
       keepRecent,
       pending,
       opts?.preserveReadFileResult,
+      opts?.contextWindowTokens,
     );
     if (!sizePlan) {
       return { history };
@@ -1508,11 +1661,16 @@ export function microcompactHistory(
             return clearPart(part, 'nested-media');
           }
           const replacement =
-            triggerReason === 'model' ? modelReplacementText : undefined;
+            triggerReason === 'model'
+              ? modelReplacementText
+              : toolName === ToolNames.READ_FILE
+                ? formatClearedReadFilePlaceholder(part, callIdentityById)
+                : undefined;
           const beforeTokens = estimatePartTokens(part);
-          tokensSaved += replacement
-            ? beforeTokens - Math.ceil(replacement.length / 4)
-            : beforeTokens;
+          tokensSaved +=
+            triggerReason === 'model' && replacement
+              ? beforeTokens - Math.ceil(replacement.length / 4)
+              : beforeTokens;
           toolsCleared++;
           touched = true;
           // Record the blanked file's path so the caller disarms its
