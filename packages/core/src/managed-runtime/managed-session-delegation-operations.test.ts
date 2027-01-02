@@ -90,6 +90,105 @@ describe('delegation launch envelope', () => {
     ).toThrow(ManagedSessionRecordError);
   });
 
+  it('round-trips stacked worktree baseSessionId and dependsOnSessionIds and rejects invalid shapes', () => {
+    const stacked = {
+      ...envelope,
+      isolation: 'worktree' as const,
+      baseSessionId: 'session-a',
+      dependsOnSessionIds: ['session-b', 'session-a'],
+    };
+    const bytes = encodeDelegationLaunchEnvelope(stacked);
+    expect(JSON.parse(bytes.toString())).toEqual({
+      schemaVersion,
+      sourcePromptId: 'turn-1',
+      targetWorkspaceId: 'workspace-2',
+      worktree: {
+        isolation: 'worktree',
+        prompt: 'audit the module',
+        baseSessionId: 'session-a',
+        dependsOnSessionIds: ['session-b', 'session-a'],
+      },
+    });
+    expect(decodeDelegationLaunchEnvelope(bytes)).toEqual(stacked);
+    const depsOnly = {
+      ...envelope,
+      isolation: 'worktree' as const,
+      dependsOnSessionIds: ['session-a', 'session-a'],
+    };
+    expect(
+      decodeDelegationLaunchEnvelope(encodeDelegationLaunchEnvelope(depsOnly)),
+    ).toEqual(depsOnly);
+    const sixteen = Array.from({ length: 16 }, (_, i) => `session-${i}`);
+    expect(
+      decodeDelegationLaunchEnvelope(
+        encodeDelegationLaunchEnvelope({
+          ...envelope,
+          isolation: 'worktree',
+          baseSessionId: 'session-0',
+          dependsOnSessionIds: sixteen,
+        }),
+      ).dependsOnSessionIds,
+    ).toEqual(sixteen);
+    for (const invalid of [
+      { ...envelope, baseSessionId: 'session-a' },
+      { ...envelope, dependsOnSessionIds: ['session-a'] },
+      { ...envelope, isolation: 'worktree' as const, baseSessionId: '' },
+      { ...envelope, isolation: 'worktree' as const, baseSessionId: ' a' },
+      { ...envelope, isolation: 'worktree' as const, baseSessionId: 'a\nb' },
+      {
+        ...envelope,
+        isolation: 'worktree' as const,
+        baseSessionId: 'x'.repeat(257),
+      },
+      {
+        ...envelope,
+        isolation: 'worktree' as const,
+        dependsOnSessionIds: [],
+      },
+      {
+        ...envelope,
+        isolation: 'worktree' as const,
+        dependsOnSessionIds: Array.from({ length: 17 }, () => 'session-a'),
+      },
+      {
+        ...envelope,
+        isolation: 'worktree' as const,
+        baseSessionId: 'session-extra',
+        dependsOnSessionIds: sixteen,
+      },
+    ]) {
+      expect(() => encodeDelegationLaunchEnvelope(invalid)).toThrow(
+        ManagedSessionRecordError,
+      );
+    }
+    for (const worktree of [
+      { isolation: 'worktree', prompt: 'x', baseRef: 'main' },
+      { isolation: 'worktree', prompt: 'x', baseSessionId: null },
+      { isolation: 'worktree', prompt: 'x', dependsOnSessionIds: null },
+      { isolation: 'worktree', prompt: 'x', dependsOnSessionIds: [] },
+      { isolation: 'worktree', prompt: 'x', dependsOnSessionIds: 'session-a' },
+      {
+        isolation: 'worktree',
+        prompt: 'x',
+        baseSessionId: 'session-extra',
+        dependsOnSessionIds: sixteen,
+      },
+    ]) {
+      expect(() =>
+        decodeDelegationLaunchEnvelope(
+          Buffer.from(
+            JSON.stringify({
+              schemaVersion,
+              sourcePromptId: 'turn-1',
+              targetWorkspaceId: 'workspace-2',
+              worktree,
+            }),
+          ),
+        ),
+      ).toThrow('Invalid delegation launch envelope.');
+    }
+  });
+
   it('round-trips with and without a name', () => {
     for (const name of [null, 'Audit']) {
       expect(
