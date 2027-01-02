@@ -420,6 +420,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'لا توجد مساحة عمل مُدارة مطابقة يمكن بدء جلسة فيها.',
   'send.managedInvalid':
     'استخدم محدد managed:<workspaceId> صالحًا بأحرف صغيرة.',
+  'send.lowercaseCommand':
+    'استخدم /send بأحرف صغيرة لإرسال المُدار أو المرتبط.',
   'managed.workspaceEmpty': 'لا تتوفر مساحات عمل قابلة للقراءة.',
   'managed.newWorkspaceTitle': 'مساحة عمل جديدة',
   'managed.modelFixed':

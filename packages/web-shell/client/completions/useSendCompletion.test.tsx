@@ -132,6 +132,12 @@ it('ignores obsolete reads and selections across caller and same-key provider ch
   const prefix = '/send --workspace ';
   const type = async (text: string) =>
     act(async () => api.trackSendCompletionTarget(text));
+  const settle = async () => {
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  };
   try {
     await render('a');
     await type('/send --daemon link --workspace ');
@@ -149,12 +155,14 @@ it('ignores obsolete reads and selections across caller and same-key provider ch
     await act(async () => resolve(page));
     expect(api.sendArgumentCompleter?.(prefix)).toBeNull();
     await type(prefix);
+    await settle();
     const item = api.sendArgumentCompleter?.(prefix + 'paris')?.items[0];
     expect(item?.apply).toBe(prefix + 'managed:' + personal.workspaceId + ' ');
     expect(item?.label).toContain('node-42');
     expect(item?.beforeApply?.()).toBe(true);
     await type(item!.apply);
     await type(prefix);
+    await settle();
     const second = api.sendArgumentCompleter?.(prefix + 'managed:docs')
       ?.items[0];
     expect(second?.beforeApply?.()).toBe(true);

@@ -910,7 +910,6 @@ import { buildSessionTasksQuery } from './daemon/session/in-flight-dedup';
 import { managedSendBinding } from './daemon/managed-send-binding';
 import {
   getSendWorkspace,
-  isReservedSendOptions,
   parseSendCommand,
   shouldRefuseManagedDraft,
   resolveSendWorkspace,
@@ -13327,8 +13326,11 @@ export function App({
           },
           connection.clientId,
         );
-        if (managed && (!isCurrentSend() || !owner.isCurrent())) return true;
+        // The daemon accepted the launch, so clear the draft it came from
+        // even when the caller moved; the stored draft belongs to the
+        // original session and would otherwise be resubmitted.
         commitAccepted?.();
+        if (managed && (!isCurrentSend() || !owner.isCurrent())) return true;
         if (!linked && !managed) {
           sessionCatalogController.sessionCreated(
             result.workspaceCwd ?? callerCwd,
@@ -13340,7 +13342,10 @@ export function App({
         }
         return true;
       } catch (error) {
-        if (managed && (!isCurrentSend() || !owner.isCurrent())) return false;
+        if (managed && (!isCurrentSend() || !owner.isCurrent())) {
+          pushToast('error', extractErrorDetail(error));
+          return false;
+        }
         if (appMountedRef.current && isSystemOverloadedError(error)) {
           const message = extractErrorDetail(error);
           setOverloadRefusal({
@@ -27506,6 +27511,10 @@ export function App({
     },
     t('environment.subSessions'),
   );
+  const overviewTasks = useMemo(
+    () => subSessions.tasks.filter((task) => !isManagedSubSessionTask(task)),
+    [subSessions.tasks],
+  );
   const composerSubSessionFleet = useMemo(
     () => ({
       ...subSessions.fleet,
@@ -27516,16 +27525,15 @@ export function App({
         environmentPanelItems.includes('subSessions')
           ? subSessions.fleet.onOpenPanel
           : undefined,
-      onOpenOverview: subSessions.hasTaskSnapshot
-        ? parentOverview.open
-        : undefined,
+      onOpenOverview:
+        overviewTasks.length > 0 ? parentOverview.open : undefined,
     }),
     [
       environmentPanelItems,
       environmentPanelReachable,
+      overviewTasks,
       parentOverview.open,
       subSessions.fleet,
-      subSessions.hasTaskSnapshot,
     ],
   );
   useEffect(() => {
@@ -28958,7 +28966,7 @@ export function App({
     teamPanelMessages: toolActivityMessages,
     onOpenTeamMemberSession: openSessionPanel,
     subSessionsOverview: {
-      tasks: subSessions.tasks.filter((task) => !isManagedSubSessionTask(task)),
+      tasks: overviewTasks,
       refresh: () => setSubSessionTasksRefresh((n) => n + 1),
       workspaceCwd: lockedWorkspaceCwd,
       managedMode,

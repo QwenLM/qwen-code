@@ -3191,8 +3191,15 @@ export function useComposerCore(
         to: lineFrom + relativeResult.to,
       };
       closeAtMenu();
+      const previous = slashMenuRef.current;
+      const previousId = previous?.items[previous.selectedIndex]?.id;
+      const preservedIndex =
+        previousId === undefined
+          ? -1
+          : result.items.findIndex((item) => item.id === previousId);
       const currentIndex =
-        preferredIndex ?? slashMenuRef.current?.selectedIndex ?? 0;
+        preferredIndex ??
+        (preservedIndex >= 0 ? preservedIndex : (previous?.selectedIndex ?? 0));
       const selectedIndex = Math.max(
         0,
         Math.min(currentIndex, result.items.length - 1),
@@ -3366,12 +3373,6 @@ export function useComposerCore(
   // New argument data (a workspace's sessions arrived): recompute the menu
   // for a command being typed.
   useEffect(() => {
-    if (
-      slashMenuRef.current?.items.some(
-        (item) => item.beforeApply || item.disabled,
-      )
-    )
-      setSlashMenu(null);
     if (!slashArgumentCompleter) return;
     const view = viewRef.current;
     if (!view) {

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import type { Page, TestInfo } from './test';
 import {
   DEFAULT_DAEMON_CAPABILITIES_FEATURES,
@@ -17,6 +18,7 @@ export async function installManagedSend(
   page: Page,
   info: TestInfo,
   mode: 'current' | 'other' | 'legacy',
+  options: { workspaces?: DaemonWorkspaceCapability[] } = {},
 ) {
   const scenario = createWebShellDaemonScenario({
     capabilities: {
@@ -26,6 +28,7 @@ export async function installManagedSend(
         ...(mode === 'legacy' ? [] : ['session_sub_session_send_managed']),
       ],
       ...(mode === 'legacy' ? {} : { managedSubSessionBinding: mode }),
+      ...(options.workspaces ? { workspaces: options.workspaces } : {}),
     },
     events: [
       userTextEvent('Prepare release notes.', { id: 1 }),

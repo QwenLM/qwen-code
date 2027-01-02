@@ -376,6 +376,21 @@ describe('sub-session-fleet-model', () => {
     expect(entry.waitingForApproval).toBe(true);
   });
 
+  it('disables inline cancel for a running Managed launch and names its workspace', () => {
+    const managed = makeTask('managed-1', {
+      status: 'running',
+      managedWorkspaceId: 'w1',
+      managedWorkspaceDisplayName: 'Editorial',
+      workspaceCwd: 'managed:w1',
+    });
+    const entries = buildSubSessionFleetEntries([managed], {
+      baseWorkspaceCwd: '/work/qwen-code',
+    });
+    const entry = entries.find((e) => e.task.id === 'managed-1');
+    expect(entry?.canCancel).toBe(false);
+    expect(entry?.location).toBe('Editorial · managed:w1');
+  });
+
   it('disables inline cancel for remote daemonLink launches and omits banner when all settled or < 2', () => {
     const remoteRunning = makeTask('remote-1', {
       daemonLink: 'devbox-1',

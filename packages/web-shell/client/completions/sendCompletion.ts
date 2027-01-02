@@ -142,21 +142,21 @@ export function createSendArgumentCompleter(
       pending = option;
     }
 
-    if (
-      unquote(typed).trim().startsWith('managed:') ||
-      used.get('--workspace')?.startsWith('managed:')
-    ) {
+    const managedTyped =
+      /^managed:/i.test(unquote(typed).trim()) ||
+      /^managed:/i.test(used.get('--workspace') ?? '');
+    if (managedTyped && pending !== '--workspace') {
       return null;
     }
 
     let choices: readonly SendCompletionChoice[] | undefined;
     if (pending && (pending === '--daemon' || used.has('--daemon')))
       return null;
-    if (/^managed:/i.test(used.get('--workspace') ?? '')) return null;
     const offerManaged = pending === '--workspace' && used.size === 0;
     if (pending === '--workspace') {
-      choices =
-        offerManaged && sources.managed
+      choices = managedTyped
+        ? (sources.managed ?? [])
+        : offerManaged && sources.managed
           ? [...sources.workspaces, ...sources.managed]
           : sources.workspaces;
     } else if (pending === '--session-id') {
@@ -198,7 +198,7 @@ export function createSendArgumentCompleter(
         apply: `${prefix}${pending ? quoteIfNeeded(choice.value) : choice.value} `,
       }),
     );
-    if (offerManaged && sources.managedStatus)
+    if (offerManaged && !typed && sources.managedStatus)
       items.push({
         id: 'managed-status',
         label: sources.managedStatus,
