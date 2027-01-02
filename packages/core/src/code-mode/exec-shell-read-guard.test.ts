@@ -26,7 +26,10 @@ import type { ShellResultDisplay } from '../utils/shell-result.js';
 import { ToolErrorType } from '../tools/tool-error.js';
 
 function makeShellMock(
-  executeImpl: (params: Record<string, unknown>, callNum: number) => ToolResult,
+  executeImpl: (
+    params: Record<string, unknown>,
+    callNum: number,
+  ) => ToolResult | Promise<ToolResult>,
 ): MockTool {
   let serial = 0;
   const tool = new MockTool({
@@ -360,6 +363,40 @@ describe('code mode exec shell read stall guard', () => {
       ).toBeUndefined();
     } finally {
       disposeHook();
+    }
+  });
+
+  it('propagates merged nested shell execution duration without discounting JS waits', async () => {
+    const delayMs = 35;
+    const slowShell = makeShellMock(async (_params, pid) => {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return completedShellResult('ready', pid);
+    });
+    const { runExec, dispose } = setupScheduler(slowShell);
+    try {
+      // Two concurrent nested shell reads should merge rather than double-count.
+      const parallel = await runExec(
+        "{ const [a, b] = await Promise.all([tools.run_shell_command({ command: 'cat a.txt' }), tools.run_shell_command({ command: 'cat b.txt' })]); text(a.output + b.output); }",
+      );
+      const parallelProv = getToolOutputProvenance(
+        parallel.completed.response.responseParts[0]!,
+      );
+      expect(parallelProv?.shellReadKey).toBeDefined();
+      expect(parallelProv?.shellReadDurationMs).toBeGreaterThanOrEqual(20);
+      expect(parallelProv?.shellReadDurationMs).toBeLessThan(delayMs * 1.9);
+
+      // An explicit JS pause outside shell execution is not included in shellReadDurationMs.
+      const withPause = await runExec(
+        "{ const a = await tools.run_shell_command({ command: 'cat a.txt' }); await new Promise((r) => setTimeout(r, 90)); text(a.output); }",
+      );
+      const pauseProv = getToolOutputProvenance(
+        withPause.completed.response.responseParts[0]!,
+      );
+      expect(pauseProv?.shellReadKey).toBeDefined();
+      expect(pauseProv?.shellReadDurationMs).toBeGreaterThanOrEqual(20);
+      expect(pauseProv?.shellReadDurationMs).toBeLessThan(85);
+    } finally {
+      dispose();
     }
   });
 });

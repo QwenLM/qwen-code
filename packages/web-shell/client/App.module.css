@@ -1518,6 +1518,14 @@
   color: var(--foreground);
 }
 
+/* Keep in-session retry actions tappable on touch devices. */
+@media (hover: none) and (pointer: coarse) {
+  .composerActionTipButton {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 .emptyWelcomeFooter {
   padding: 12px 0 0;
 }

@@ -2718,7 +2718,31 @@ describe('task activity key', () => {
       expect(
         restored.container.querySelector('[role="tab"]')?.textContent,
       ).toContain(artifact.title);
-      if (kind !== 'workspace') {
+      if (kind === 'workspace') {
+        const frames = () =>
+          restored.container.querySelectorAll(
+            'iframe[title="Web preview frame"]',
+          );
+        const original = frames()[0];
+        expect(original).toBeDefined();
+        for (const sourceSessionId of ['session-1', 'session-2']) {
+          await act(async () => {
+            testState.latestMessageListProps!.onTurnOutputOpen!({
+              kind: 'artifact',
+              id: 'artifact:updated',
+              artifactId: 'updated',
+              title: 'Updated',
+              artifact: { ...artifact, id: 'updated', title: 'Updated' },
+              sourceSessionId,
+              turnId: 'turn-2',
+            });
+          });
+          expect(frames()).toHaveLength(
+            sourceSessionId === 'session-1' ? 1 : 2,
+          );
+          expect(frames()[0]).toBe(original);
+        }
+      } else {
         expect(restored.container.textContent).toContain(
           'This workspace may have been removed or the link is no longer valid.',
         );

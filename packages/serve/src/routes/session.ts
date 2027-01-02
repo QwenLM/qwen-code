@@ -473,6 +473,7 @@ import {
 } from './session/catalog-reads.js';
 
 interface RegisterSessionRoutesDeps {
+  managedSubSessionBinding?: string;
   resolveHistory?: ResolveHistory;
   boundWorkspace: string;
   bridge: AcpSessionBridge;
@@ -5149,7 +5150,11 @@ export function registerSessionRoutes(
           });
           return;
         }
-        const destination = parseSubSessionWorkspace(body, res);
+        const destination = parseSubSessionWorkspace(
+          body,
+          res,
+          deps.managedSubSessionBinding,
+        );
         if (destination === null) return;
         const targetSessionId = body['targetSessionId'];
         if (
@@ -6683,12 +6688,15 @@ export function registerSessionRoutes(
           action !== 'rerun' &&
           action !== 'delete-history' &&
           action !== 'run-saved' &&
+          action !== 'preview-run' &&
+          action !== 'save-run' &&
           action !== 'run-saved-with-budget' &&
+          action !== 'save-copy' &&
           action !== 'run-script'
         ) {
           res.status(400).json({
             error:
-              '`action` must be "pause", "resume", "retry", "rerun", "delete-history", "run-saved", "run-saved-with-budget", or "run-script"',
+              '`action` must be "pause", "resume", "retry", "rerun", "delete-history", "preview-run", "save-run", "run-saved", "run-saved-with-budget", "save-copy", or "run-script"',
           });
           return;
         }

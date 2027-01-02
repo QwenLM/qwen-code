@@ -11,17 +11,19 @@ import {
   useMemo,
   useRef,
   useState,
+  type Dispatch,
   type DragEvent,
   type HTMLAttributes,
+  type SetStateAction,
 } from 'react';
 import { valuesEqual } from './use-managed-user-messages';
-import { isManagedSessionRunning } from './managed-agent-provider';
-import type {
-  ManagedAgentProvider,
-  ManagedAgentSessionSummary,
-  ManagedAgentWorkspace,
-  ManagedSessionSearchMatch,
-  ManagedSessionSearchResult,
+import {
+  isManagedSessionRunning,
+  type ManagedAgentProvider,
+  type ManagedAgentSessionSummary,
+  type ManagedAgentWorkspace,
+  type ManagedSessionSearchMatch,
+  type ManagedSessionSearchResult,
 } from './managed-agent-provider';
 import {
   hasWorkerWorkspaceContext,
@@ -231,6 +233,73 @@ export function withManagedListAttention(
     : { ...detail, pendingApproval, pendingQuestion };
 }
 
+/**
+ * Counters are suppressed at zero, so omission means "no longer true" rather
+ * than "not reported"; PR links follow the same replace-or-clear rule. Shared
+ * by the catalog merge and the background patch so the two paths cannot drift.
+ */
+function applySummaryCounters(
+  target: ManagedAgentSessionSummary,
+  source: ManagedAgentSessionSummary,
+): ManagedAgentSessionSummary {
+  if (source.queuedMessageCount !== undefined) {
+    target.queuedMessageCount = source.queuedMessageCount;
+  } else {
+    delete target.queuedMessageCount;
+  }
+  if (source.hasRunningBackgroundTasks !== undefined) {
+    target.hasRunningBackgroundTasks = source.hasRunningBackgroundTasks;
+  } else {
+    delete target.hasRunningBackgroundTasks;
+  }
+  if (source.childSessionCount !== undefined) {
+    target.childSessionCount = source.childSessionCount;
+  } else {
+    delete target.childSessionCount;
+  }
+  if (source.prs !== undefined) {
+    target.prs = source.prs;
+  } else {
+    delete target.prs;
+  }
+  return target;
+}
+
+function mergeSameTimestampCatalogSummary(
+  previous: ManagedAgentSessionSummary,
+  incoming: ManagedAgentSessionSummary,
+): ManagedAgentSessionSummary {
+  const prevSeq = previous.lastSequence ?? 0;
+  const nextSeq = incoming.lastSequence ?? 0;
+  if (nextSeq > prevSeq) {
+    return incoming;
+  }
+  if (nextSeq < prevSeq) {
+    return withManagedListAttention(previous, incoming);
+  }
+  const next = applySummaryCounters(
+    { ...withManagedListAttention(previous, incoming) },
+    incoming,
+  );
+  if (isManagedSessionRunning(next.phase)) {
+    const retryStatus = isManagedSessionRunning(incoming.phase)
+      ? incoming.retryStatus
+      : next.retryStatus;
+    if (retryStatus !== undefined) next.retryStatus = retryStatus;
+    else delete next.retryStatus;
+  } else {
+    delete next.retryStatus;
+  }
+  if (
+    incoming.lastTurnStartedAt !== undefined &&
+    (next.lastTurnStartedAt === undefined ||
+      incoming.lastTurnStartedAt > next.lastTurnStartedAt)
+  ) {
+    next.lastTurnStartedAt = incoming.lastTurnStartedAt;
+  }
+  return next;
+}
+
 function isCurrentBackgroundRead(
   row: ManagedAgentSessionSummary,
   read: ManagedAgentSessionSummary,
@@ -248,7 +317,7 @@ function isCurrentBackgroundRead(
   );
 }
 
-function mergeManagedBackgroundSession(
+export function mergeManagedBackgroundSession(
   row: ManagedAgentSessionSummary,
   detail: ManagedAgentSessionSummary | undefined,
   list: ManagedAgentSessionSummary | undefined,
@@ -267,10 +336,10 @@ function mergeManagedBackgroundSession(
     typeof list.pendingQuestion === 'boolean'
       ? list.pendingQuestion
       : current.pendingQuestion;
-  return current.pendingApproval === pendingApproval &&
-    current.pendingQuestion === pendingQuestion
-    ? current
-    : { ...current, pendingApproval, pendingQuestion };
+  return applySummaryCounters(
+    { ...current, pendingApproval, pendingQuestion },
+    list,
+  );
 }
 
 export interface ManagedSidebarPage {
@@ -328,6 +397,7 @@ export function useManagedBackgroundPoll({
       if (
         row.pendingApproval ||
         row.pendingQuestion ||
+        row.hasRunningBackgroundTasks ||
         isManagedSessionRunning(row.phase)
       )
         targets.set(row.sessionId, row);
@@ -606,11 +676,19 @@ export function replaceManagedSessionCatalog(
   const known = new Map(current.map((session) => [session.sessionId, session]));
   return page.map((session) => {
     const previous = known.get(session.sessionId);
-    return previous &&
-      previous.updatedAt >= session.updatedAt &&
-      previous.workspace?.workspaceId === session.workspace?.workspaceId
-      ? withManagedListAttention(previous, session)
-      : session;
+    if (
+      !previous ||
+      previous.workspace?.workspaceId !== session.workspace?.workspaceId
+    ) {
+      return session;
+    }
+    if (previous.updatedAt > session.updatedAt) {
+      return withManagedListAttention(previous, session);
+    }
+    if (previous.updatedAt === session.updatedAt) {
+      return mergeSameTimestampCatalogSummary(previous, session);
+    }
+    return session;
   });
 }
 
@@ -685,9 +763,85 @@ export function syncManagedSessionSummary(
 ): ManagedAgentSessionSummary[] {
   const previous = rows.find((row) => row.sessionId === summary.sessionId);
   if (!previous) return allowAppend ? [...rows, summary] : rows;
-  const next = withManagedListAttention(summary, previous);
+  // The session detail polls far less often than the list, so an older read
+  // of the same workspace must not roll the row back to its own counters and
+  // PR state. A session that moved keeps the incoming row.
+  const sameWorkspace =
+    previous.workspace?.workspaceId === summary.workspace?.workspaceId;
+  const base =
+    !sameWorkspace || isCurrentBackgroundRead(previous, summary)
+      ? summary
+      : previous;
+  const next = withManagedListAttention(base, previous);
   if (valuesEqual(previous, next)) return rows;
   return rows.map((row) => (row === previous ? next : row));
+}
+
+export function useSyncManagedDetailSummary({
+  summary,
+  sessionUnavailable,
+  listsComplete,
+  sessionId,
+  // Not read below: a list poll can drop counters the detail read still holds,
+  // so a new `sessions` array must re-apply the summary.
+  sessions,
+  lifecycle,
+  archiveState,
+  searching,
+  pages,
+  setSessions,
+  setUnfilteredSessions,
+}: {
+  summary: ManagedAgentSessionSummary | undefined;
+  sessionUnavailable: boolean | undefined;
+  listsComplete: boolean;
+  sessionId: string | undefined;
+  sessions: readonly ManagedAgentSessionSummary[];
+  lifecycle: boolean;
+  archiveState: 'unarchived' | 'archived';
+  searching: boolean;
+  pages: ReadonlyMap<string, ManagedSidebarPage>;
+  setSessions: Dispatch<SetStateAction<ManagedAgentSessionSummary[]>>;
+  setUnfilteredSessions: Dispatch<SetStateAction<ManagedAgentSessionSummary[]>>;
+}) {
+  const pagesRef = useRef(pages);
+  pagesRef.current = pages;
+  useEffect(() => {
+    if (
+      !summary ||
+      summary.sessionId !== sessionId ||
+      (lifecycle &&
+        (summary.lifecycleStatus === 'archived') !==
+          (archiveState === 'archived'))
+    )
+      return;
+    if (sessionUnavailable) {
+      if (listsComplete && !pagesRef.current.has(summary.sessionId)) {
+        const withoutStaleRow = (rows: ManagedAgentSessionSummary[]) =>
+          rows.some((row) => row.sessionId === summary.sessionId)
+            ? rows.filter((row) => row.sessionId !== summary.sessionId)
+            : rows;
+        setSessions(withoutStaleRow);
+        setUnfilteredSessions(withoutStaleRow);
+      }
+      return;
+    }
+    setSessions((rows) => syncManagedSessionSummary(rows, summary, !searching));
+    setUnfilteredSessions((rows) =>
+      syncManagedSessionSummary(rows, summary, true),
+    );
+  }, [
+    summary,
+    sessionUnavailable,
+    listsComplete,
+    sessionId,
+    sessions,
+    lifecycle,
+    archiveState,
+    searching,
+    setSessions,
+    setUnfilteredSessions,
+  ]);
 }
 
 export interface ManagedSidebarHostReorder {

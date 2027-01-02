@@ -17,7 +17,10 @@ import {
   makePersonalWorkspace,
   makeWorkerNode,
 } from './personal-worker-test-fixtures';
-import type { WorkerGatewayRequester } from './worker-gateway-client';
+import type {
+  WorkerGatewayNode,
+  WorkerGatewayRequester,
+} from './worker-gateway-client';
 
 const workspace = makePersonalWorkspace();
 const noLimits = { maxSessions: undefined, maxTurns: undefined };
@@ -251,6 +254,37 @@ describe('PersonalWorkerCatalogProvider initial transient /nodes recovery', () =
     await dispatchVisibility();
     await tick(0);
     expect(calls).toEqual(afterRefresh);
+  });
+
+  it('keeps the foreground node update when a workspace binds before the empty retry renders', async () => {
+    let node: WorkerGatewayNode | undefined;
+    const request: WorkerGatewayRequester = async (path) => {
+      if (!path.includes('/nodes')) return jsonResponse({ workspaces: [] });
+      return node ? jsonResponse({ nodes: [node] }) : jsonResponse({}, 503);
+    };
+    render(
+      <PersonalWorkerCatalogProvider enabled request={request}>
+        <Probe />
+      </PersonalWorkerCatalogProvider>,
+    );
+    await tick(0);
+
+    // Keep the retry, binding and visibility event in one React batch.
+    await act(async () => {
+      node = makeWorkerNode({ online: false, onlineState: 'OFFLINE' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      node = makeWorkerNode();
+      catalog.notifyWorkspaceBound(workspace);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(0);
+      node = undefined;
+    });
+
+    // The failed refresh should preserve the foreground probe's result.
+    expect(catalog.getWorkspaceMeta(workspace.workspaceId)).toMatchObject({
+      nodeState: 'UNKNOWN',
+      lastKnownNodeState: 'ONLINE',
+    });
   });
 
   it('renews the node retry budget after a failed manual refresh exhausts it', async () => {

@@ -270,9 +270,10 @@ describe('UserShellMessage', () => {
         actions={{ clientId: 'client-a', onCancelCommand }}
       />,
     );
-    const spinner = container.querySelector('[role="status"]');
+    const spinner = container.querySelector('[data-running-ring]');
+    expect(spinner?.getAttribute('role')).toBe('status');
     expect(spinner?.getAttribute('aria-label')).toBe('Running');
-    expect(spinner?.querySelector('circle[stroke-opacity]')).toBeTruthy();
+    expect(spinner?.getAttribute('data-slot')).toBe('spinner');
     expect(spinner?.classList.contains('motion-reduce:animate-none')).toBe(
       true,
     );

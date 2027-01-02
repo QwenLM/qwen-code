@@ -141,6 +141,7 @@ import {
   MAX_CONCURRENT_MONITORS,
   MonitorRegistry,
 } from '../services/monitorRegistry.js';
+import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
 import type {
   ToolCallConfirmationDetails,
   ToolExecuteConfirmationDetails,
@@ -209,6 +210,10 @@ describe('MonitorTool', () => {
       getTargetDir: vi.fn().mockReturnValue('/test/dir'),
       getShellExecutionSandbox: vi.fn().mockReturnValue(undefined),
       getMonitorRegistry: vi.fn().mockReturnValue(monitorRegistry),
+      getBackgroundShellRegistry: vi
+        .fn()
+        .mockReturnValue(new BackgroundShellRegistry()),
+      getJsonSchema: vi.fn(),
       getPermissionManager: vi.fn().mockReturnValue(undefined),
       getWorkspaceContext: vi.fn().mockReturnValue({
         isPathWithinWorkspace: mockIsPathWithinWorkspace,
@@ -1262,12 +1267,13 @@ describe('MonitorTool', () => {
     // without running pending setTimeout tasks (idle timer, SIGKILL fallback).
     const withNoisyMonitor = async (
       body: (callback: ReturnType<typeof vi.fn>) => void,
+      idleTimeoutMs?: number,
     ) => {
       vi.useFakeTimers();
       try {
         vi.setSystemTime(0);
         const callback = listen();
-        await run('noisy-cmd');
+        await run('noisy-cmd', { idle_timeout_ms: idleTimeoutMs });
         body(callback);
       } finally {
         monitorRegistry.abortAll({ notify: false });
@@ -1298,6 +1304,53 @@ describe('MonitorTool', () => {
         vi.setSystemTime(2000); // another token refills
         stdout('l9\n');
         expect(callback).toHaveBeenCalledTimes(7);
+      }));
+
+    it('tells the model about dropped lines while the monitor still runs', () =>
+      withNoisyMonitor((callback) => {
+        const notices = () =>
+          callback.mock.calls
+            .map(([displayText]) => displayText as string)
+            .filter((text) => text.includes('dropped'));
+        stdout('l1\nl2\nl3\nl4\nl5\nl6\nl7\n');
+        vi.advanceTimersByTime(4999);
+        expect(notices()).toEqual([]);
+        vi.advanceTimersByTime(1);
+        expect(notices()).toEqual([expect.stringContaining('dropped 2 ')]);
+        vi.advanceTimersByTime(60_000);
+        expect(notices()).toHaveLength(1);
+
+        stdout('b1\nb2\nb3\nb4\nb5\nb6\n');
+        vi.advanceTimersByTime(5000);
+        expect(notices()).toEqual([
+          expect.stringContaining('dropped 2 '),
+          expect.stringContaining('dropped 1 '),
+        ]);
+      }));
+
+    it('keeps the idle timeout when reporting dropped lines', () =>
+      withNoisyMonitor((callback) => {
+        stdout('l1\nl2\nl3\nl4\nl5\nl6\n');
+        const monitor = monitorRegistry.getRunning()[0]!;
+
+        vi.advanceTimersByTime(5000);
+        expect(callback.mock.lastCall![0]).toContain('dropped 1 ');
+        expect(monitor.eventCount).toBe(6);
+
+        vi.advanceTimersByTime(999);
+        expect(monitor.status).toBe('running');
+        vi.advanceTimersByTime(1);
+        expect(monitor.status).toBe('completed');
+        expect(monitor.error).toBe('Idle timeout');
+      }, 6000));
+
+    it('leaves dropped lines to the final notice once the monitor has ended', () =>
+      withNoisyMonitor((callback) => {
+        stdout('l1\nl2\nl3\nl4\nl5\nl6\n');
+        monitorRegistry.complete(monitorRegistry.getRunning()[0]!.monitorId, 0);
+        vi.advanceTimersByTime(5000);
+        expect(callback).toHaveBeenCalledTimes(6);
+        expect(callback.mock.lastCall![0]).toContain('1 lines dropped');
       }));
 
     it('caps refilled tokens at the burst size after a long idle period', () =>

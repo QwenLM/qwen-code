@@ -86,6 +86,7 @@ interface CreateServeFeaturesDeps {
   isPrimaryWorkspaceTrusted?: () => boolean;
   turnExtensionStoreLeaseAvailable?: () => boolean;
   sessionRetireIfIdleAvailable?: () => boolean;
+  managedSubSessionBinding?: string;
   executionSandboxEnabled?: boolean;
   sessionTransferDisabled?: boolean;
   env?: Readonly<Record<string, string | undefined>>;
@@ -169,6 +170,7 @@ export function createServeFeatures(
         executionSandboxEnabled: sandboxed,
         sessionTransferDisabled: deps.sessionTransferDisabled,
         sessionRetireIfIdleAvailable: deps.sessionRetireIfIdleAvailable?.(),
+        managedSubSessionBinding: deps.managedSubSessionBinding,
         hostedHarness: opts.profile === 'hosted-harness',
         requireAuth: opts.requireAuth === true,
         turnExtensionStoreLeaseAvailable:

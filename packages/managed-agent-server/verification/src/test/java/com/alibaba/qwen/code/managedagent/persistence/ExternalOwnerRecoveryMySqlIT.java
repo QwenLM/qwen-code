@@ -168,6 +168,21 @@ class ExternalOwnerRecoveryMySqlIT {
             assertThat(bindings.findById(readyFence.getBindingId()).getState())
                     .isEqualTo(RuntimeBindingRecord.State.RELEASED);
 
+            // A stop that lost its Worker: refused while it makes progress, recovered afterwards.
+            RuntimeBindingRecord draining = createReadyBinding(bindings, tenant, sessionFence, wsId);
+            RuntimeBindingRecord stop = bindings.claimOperation(draining.getBindingId(), "close", Duration.ofSeconds(30));
+            stop = bindings.compareAndSet(stop, stop.withDrainRequested(true, Instant.now())
+                    .withState(RuntimeBindingRecord.State.DRAINING, stop.getLease(), Instant.now()));
+            assertThat(declarer.hasStalledExternalBinding(tenant, sessionFence, wsId, wsId)).isFalse();
+            assertThatThrownBy(() -> declarer.declareOwnerConfirmedLoss(tenant, sessionFence, wsId, wsId, "op-stop-1"))
+                    .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                            busy -> assertThat(busy.getCode()).isEqualTo("runtime_broker_busy"));
+            bindings.releaseOperation(draining.getBindingId(), "close", stop.getOperationGeneration());
+            assertThat(declarer.hasStalledExternalBinding(tenant, sessionFence, wsId, wsId)).isTrue();
+            assertThat(declarer.declareOwnerConfirmedLoss(tenant, sessionFence, wsId, wsId, "op-stop-2")).hasSize(1);
+            assertThat(bindings.findById(draining.getBindingId()).getState())
+                    .isEqualTo(RuntimeBindingRecord.State.RELEASED);
+
             // 2. 8-thread concurrent confirm-reattach on real MySQL 8.4 (same storage re-provisioned,
             //    with live ma_runtime_session + ma_storage_owner exclusive holder to exercise full cleanup):
             //    zero 500s, single binding transition, durable loss_evidence_json + ma_operation.

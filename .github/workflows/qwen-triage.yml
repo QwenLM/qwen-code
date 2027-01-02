@@ -1048,15 +1048,20 @@ jobs:
         id: 'ensure_qwen'
         env:
           # Pinned exact dual-engine prerelease (not a mutable dist-tag) for
-          # high-volume triage dogfooding. Defaults to the 1.x (`next`) engine;
-          # set repo variable QWEN_TRIAGE_ENGINE=legacy to roll back immediately
-          # without a PR.
-          QWEN_CLI_VERSION: '1.0.0-beta.1'
+          # high-volume triage dogfooding. Override via repo variable
+          # QWEN_NEXT_CLI_VERSION without a PR. Defaults to the 1.x (`next`)
+          # engine; set repo variable QWEN_TRIAGE_ENGINE=legacy to roll back
+          # immediately without a PR.
+          QWEN_CLI_VERSION: "${{ vars.QWEN_NEXT_CLI_VERSION || '1.0.0-beta.2' }}"
           EVENT_NAME: '${{ github.event_name }}'
           DISPATCH_ENGINE: "${{ github.event.inputs.triage_engine || 'default' }}"
           REPO_ENGINE: "${{ vars.QWEN_TRIAGE_ENGINE || 'next' }}"
         run: |-
           set -euo pipefail
+          if [[ ! "${QWEN_CLI_VERSION}" =~ ^1\.[0-9]+\.[0-9]+-(beta|next|rc)\.[0-9]+$ ]]; then
+            echo "::error::QWEN_CLI_VERSION must be an exact 1.x prerelease version (e.g. 1.0.0-beta.2), got ${QWEN_CLI_VERSION}."
+            exit 1
+          fi
           if [[ "${EVENT_NAME}" == 'workflow_dispatch' && "${DISPATCH_ENGINE}" != 'default' ]]; then
             qwen_engine="${DISPATCH_ENGINE}"
           else
@@ -1655,6 +1660,23 @@ jobs:
           node -e '
             const crypto = require("node:crypto");
             const fs = require("node:fs");
+            const sanitizeMsg = (s) =>
+              s
+                .replace(/[\x00-\x1f\x7f]+/g, " ")
+                .replace(/%/g, "pct")
+                .replace(/::/g, ": :")
+                .trim()
+                .slice(0, 200);
+            const isValidToken = (s) =>
+              typeof s === "string" && /^[a-z0-9_.-]{1,64}$/i.test(s);
+            const NON_API_CODES = new Set([
+              "hook_blocked",
+              "user_input_not_persisted",
+              "max_turns",
+              "aborted_streaming",
+            ]);
+            const API_ERROR_RE =
+              /\[API Error:|API error|HTTP\s+[45]\d\d|\b(?:429|500|502|503|504)\b|rate[ _-]?limit|concurrency[ _-]?limit|quota|overloaded|model inference|upstream|ECONNRESET|ETIMEDOUT|fetch failed|connection error/i;
             let summary = "";
             let terminalReason = "";
             let errorMessage = "";
@@ -1665,20 +1687,43 @@ jobs:
                   const frame = JSON.parse(line);
                   if (frame.type !== "result") continue;
                   summary = typeof frame.result === "string" ? frame.result : "";
-                  terminalReason =
-                    typeof frame.terminal_reason === "string" &&
-                    /^[a-z0-9_.-]{1,64}$/i.test(frame.terminal_reason)
-                      ? frame.terminal_reason
-                      : "";
-                  errorMessage =
-                    typeof frame.error?.message === "string"
+                  const rawMsg =
+                    typeof frame.error?.message === "string" && frame.error.message.trim()
                       ? frame.error.message
-                          .replace(/[\x00-\x1f\x7f]+/g, " ")
-                          .replace(/%/g, "pct")
-                          .replace(/::/g, ": :")
-                          .trim()
-                          .slice(0, 200)
+                      : Array.isArray(frame.errors)
+                        ? frame.errors.find((e) => typeof e === "string" && e.trim()) ?? ""
+                        : "";
+                  const rawCode =
+                    typeof frame.error_code === "string" || typeof frame.error_code === "number"
+                      ? String(frame.error_code).trim()
                       : "";
+                  const safeCode = isValidToken(rawCode) ? rawCode : "";
+                  if (isValidToken(frame.terminal_reason)) {
+                    terminalReason = frame.terminal_reason;
+                  } else if (frame.is_error === true) {
+                    if (frame.subtype === "error_max_turns") {
+                      terminalReason = "max_turns";
+                    } else if (safeCode && NON_API_CODES.has(safeCode.toLowerCase())) {
+                      terminalReason = safeCode;
+                    } else if (
+                      API_ERROR_RE.test(rawMsg) ||
+                      API_ERROR_RE.test(safeCode) ||
+                      safeCode
+                    ) {
+                      terminalReason = "api_error";
+                    } else if (isValidToken(frame.subtype)) {
+                      terminalReason = frame.subtype;
+                    } else {
+                      terminalReason = "error_during_execution";
+                    }
+                  } else {
+                    terminalReason = "";
+                  }
+                  const combinedMsg =
+                    rawMsg && safeCode && !rawMsg.toLowerCase().includes(safeCode.toLowerCase())
+                      ? `[${safeCode}] ${rawMsg}`
+                      : rawMsg || (frame.is_error === true ? safeCode : "");
+                  errorMessage = combinedMsg ? sanitizeMsg(combinedMsg) : "";
                 } catch {}
               }
             } catch {}
@@ -3709,13 +3754,18 @@ jobs:
         env:
           WEB_SHELL: '${{ steps.pr.outputs.web_shell }}'
           # Pinned exact dual-engine prerelease (not a mutable dist-tag) for
-          # high-volume /verify dogfooding. Defaults to the 1.x (`next`)
+          # high-volume /verify dogfooding. Override via repo variable
+          # QWEN_NEXT_CLI_VERSION without a PR. Defaults to the 1.x (`next`)
           # engine; set repo variable QWEN_VERIFY_ENGINE=legacy to roll back
           # immediately without a PR.
-          QWEN_CLI_VERSION: '1.0.0-beta.1'
+          QWEN_CLI_VERSION: "${{ vars.QWEN_NEXT_CLI_VERSION || '1.0.0-beta.2' }}"
           REPO_ENGINE: "${{ vars.QWEN_VERIFY_ENGINE || 'next' }}"
         run: |-
           set -euo pipefail
+          if [[ ! "${QWEN_CLI_VERSION}" =~ ^1\.[0-9]+\.[0-9]+-(beta|next|rc)\.[0-9]+$ ]]; then
+            echo "::error::QWEN_CLI_VERSION must be an exact 1.x prerelease version (e.g. 1.0.0-beta.2), got ${QWEN_CLI_VERSION}."
+            exit 1
+          fi
           qwen_engine="${REPO_ENGINE}"
           if [[ "${qwen_engine}" != 'next' && "${qwen_engine}" != 'legacy' ]]; then
             echo "::error::qwen_engine must be 'next' or 'legacy', got ${qwen_engine}."
