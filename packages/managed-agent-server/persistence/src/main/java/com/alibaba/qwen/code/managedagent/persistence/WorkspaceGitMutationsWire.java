@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.Locator
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import org.apache.commons.codec.digest.DigestUtils;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -120,10 +121,17 @@ final class WorkspaceGitMutationsWire {
     }
 
     void checkPlan(WorkspaceGitMutations.Plan plan) {
-        require(text(plan.isolationId()).matches("[A-Za-z0-9_.:-]{1,256}")
-                && input.get("expectedHead").equals(plan.before().get("head")));
+        require(plan != null && plan.before() != null && plan.intended() != null
+                && text(plan.isolationId()).matches("[A-Za-z0-9_.:-]{1,256}"));
+        checkActual(plan.before());
+        checkActual(plan.intended());
+        require(input.get("expectedHead").equals(plan.before().get("head")));
         if ("switchBranch".equals(operation)) {
-            require(!plan.before().get("symbolicRef").equals(plan.intended().get("symbolicRef")));
+            require(!plan.before().get("symbolicRef").equals(plan.intended().get("symbolicRef"))
+                    && DigestUtils.sha256Hex("refs/heads/" + input.get("name")).equals(plan.intended().get("symbolicRef"))
+                    && plan.before().get("refs").equals(plan.intended().get("refs"))
+                    && plan.before().get("config").equals(plan.intended().get("config"))
+                    && plan.before().get("files").equals(plan.intended().get("files")));
             return;
         }
         Set<String> mutable = switch (operation) {
@@ -139,7 +147,7 @@ final class WorkspaceGitMutationsWire {
     }
 
     static void checkActual(Map<String, Object> actual) {
-        require(actual.size() == 6 && text(actual.get("head")).matches(OID));
+        require(actual != null && actual.size() == 6 && text(actual.get("head")).matches(OID));
         for (String field : List.of("symbolicRef", "index", "files", "refs", "config")) {
             require(text(actual.get(field)).matches(HASH));
         }
@@ -147,7 +155,8 @@ final class WorkspaceGitMutationsWire {
 
     @SuppressWarnings("unchecked")
     static Map<String, Object> response(String operation, Map<String, Object> reply) {
-        require(reply.size() == 2 && operation.equals(reply.get("operation")) && reply.get("data") instanceof Map<?, ?>);
+        require(reply != null && reply.size() == 2 && operation.equals(reply.get("operation"))
+                && reply.get("data") instanceof Map<?, ?>);
         var data = (Map<String, Object>) reply.get("data");
         require(Integer.valueOf(1).equals(data.get("v")) && text(data.get("head")).matches(OID));
         switch (operation) {

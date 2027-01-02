@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitAccess.Target;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitJournal.Entry;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitMutations.Execution;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -61,11 +62,15 @@ class WorkspaceGitLocalRunnerTest {
     }
 
     private Entry entry(boolean dispatched) {
+        return entry(dispatched, "commit");
+    }
+
+    private Entry entry(boolean dispatched, String operation) {
         var facts = new HashMap<String, Object>(Map.of("executionId", start.executionId(), "hostId", "host", "bootId", "boot"));
         if (dispatched) {
             facts.put("isolationId", "unit");
         }
-        return new Entry("tenant", "actor", "operation", 1, "running", Map.of("evidence", facts), "commit");
+        return new Entry("tenant", "actor", "operation", 1, "running", Map.of("evidence", facts), operation);
     }
 
     @Test
@@ -396,6 +401,184 @@ class WorkspaceGitLocalRunnerTest {
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
         verify(domain, never()).dispatch(any());
         local.end(startLocal);
+    }
+
+    @Test
+    void refWritesExcludesSwitchBranchAndSwitchCapabilitiesFailClosed() throws Exception {
+        assertThat(WorkspaceGitLocalRunner.REF_WRITES).containsExactly("createBranch", "addRemote", "setRemote", "removeRemote");
+        var full = Map.<String, Object>of("workspaceGitIndex", 1, "workspaceGitPlan", 1,
+                "workspaceGitRefs", 1, "workspaceGitRefsPlan", 1, "workspaceGitSwitchPlan", 1);
+        byte[] fullBytes = JSON.writeValueAsBytes(Map.of("protocolVersion", 1, "capabilities", full));
+        WorkspaceGitLocalRunner.requireCapabilities(fullBytes, false);
+        WorkspaceGitLocalRunner.requireCapabilities(fullBytes, true);
+        WorkspaceGitLocalRunner.requireCapabilities(fullBytes, true, true);
+        WorkspaceGitLocalRunner.requireCapabilities(fullBytes, false, true);
+        for (String required : full.keySet()) {
+            var missing = new HashMap<>(full);
+            missing.remove(required);
+            byte[] bytes = JSON.writeValueAsBytes(Map.of("protocolVersion", 1, "capabilities", missing));
+            assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(bytes, true, true))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+            if (required.contains("Refs")) {
+                assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(bytes, false, true))
+                        .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+            }
+            if ("workspaceGitSwitchPlan".equals(required)) {
+                WorkspaceGitLocalRunner.requireCapabilities(bytes, true);
+                assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(bytes, false, true))
+                        .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+            }
+        }
+        for (Object invalid : List.of(0, 2, "1", true)) {
+            var bad = new HashMap<>(full);
+            bad.put("workspaceGitSwitchPlan", invalid);
+            byte[] bytes = JSON.writeValueAsBytes(Map.of("protocolVersion", 1, "capabilities", bad));
+            assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(bytes, true, true))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        }
+        byte[] duplicate = ("{\"protocolVersion\":1,\"capabilities\":{\"workspaceGitIndex\":1,\"workspaceGitPlan\":1,"
+                + "\"workspaceGitRefs\":1,\"workspaceGitRefsPlan\":1,\"workspaceGitSwitchPlan\":0,\"workspaceGitSwitchPlan\":1}}")
+                .getBytes(StandardCharsets.UTF_8);
+        assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(duplicate, true, true))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(null, true, true))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        byte[] literalNull = "null".getBytes(StandardCharsets.UTF_8);
+        assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(literalNull, true, true))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        byte[] wrongVersion = JSON.writeValueAsBytes(Map.of("protocolVersion", 2, "capabilities", full));
+        assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(wrongVersion, true, true))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        byte[] topLevelArray = "[]".getBytes(StandardCharsets.UTF_8);
+        assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(topLevelArray, true, true))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        var zeroIndex = new HashMap<>(full);
+        zeroIndex.put("workspaceGitIndex", 0);
+        byte[] zeroIndexBytes = JSON.writeValueAsBytes(Map.of("protocolVersion", 1, "capabilities", zeroIndex));
+        assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(zeroIndexBytes, true, true))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        byte[] trailing = (new String(JSON.writeValueAsBytes(Map.of("protocolVersion", 1, "capabilities", full)),
+                StandardCharsets.UTF_8) + "{}").getBytes(StandardCharsets.UTF_8);
+        assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(trailing, true, true))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+    }
+
+    @Test
+    void oldRefsWorkerCannotPrepareOrReserveSwitchBranch() throws Exception {
+        byte[] refsOnly = JSON.writeValueAsBytes(Map.of("protocolVersion", 1, "capabilities", Map.of(
+                "workspaceGitIndex", 1, "workspaceGitPlan", 1, "workspaceGitRefs", 1, "workspaceGitRefsPlan", 1)));
+        byte[] withSwitch = JSON.writeValueAsBytes(Map.of("protocolVersion", 1, "capabilities", Map.of(
+                "workspaceGitIndex", 1, "workspaceGitPlan", 1, "workspaceGitRefs", 1, "workspaceGitRefsPlan", 1,
+                "workspaceGitSwitchPlan", 1)));
+        var input = Map.<String, Object>of("operation", "switchBranch", "name", "topic",
+                "expectedHead", HEAD, "refsVersion", HASH);
+        when(supervisor.capabilities()).thenReturn(refsOnly);
+        begin();
+        assertThatThrownBy(() -> runner.prepare(start, ROOT, input))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        verify(supervisor, never()).read(any(), any());
+        verify(supervisor, never()).reserve(any());
+        runner.cancel(start);
+        var proof = runner.proof(start);
+        assertThat(proof.get("kind")).isEqualTo("notDispatched");
+        assertThat(witness.verify(entry(false, "switchBranch"), proof)).isTrue();
+        runner.end(start);
+
+        var before = Map.of("head", HEAD, "refs", HASH, "index", HASH, "files", HASH, "symbolicRef", HASH, "config", HASH);
+        var intended = new HashMap<>(before);
+        intended.put("symbolicRef", "c".repeat(64));
+        when(supervisor.capabilities()).thenReturn(withSwitch, refsOnly);
+        when(supervisor.read(eq(ROOT), any())).thenReturn(reply("gitPlan", "prepare",
+                Map.of("v", 1, "before", before, "intended", Map.copyOf(intended))));
+        begin();
+        assertThatThrownBy(() -> runner.prepare(start, ROOT, input))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        verify(supervisor, times(1)).read(eq(ROOT), any());
+        verify(supervisor, never()).reserve(any());
+        runner.cancel(start);
+        assertThat(witness.verify(entry(false, "switchBranch"), runner.proof(start))).isTrue();
+        runner.end(start);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sameCommit", "differentCommitAndTree", "cancelBeforeDispatch"})
+    void switchBranchUsesSharedPlanDispatchesThroughGitRefsAndSupportsCancel(String mode) throws Exception {
+        when(supervisor.capabilities()).thenReturn(JSON.writeValueAsBytes(Map.of("protocolVersion", 1, "capabilities", Map.of(
+                "workspaceGitIndex", 1, "workspaceGitPlan", 1, "workspaceGitRefs", 1, "workspaceGitRefsPlan", 1,
+                "workspaceGitSwitchPlan", 1))));
+        var input = Map.<String, Object>of("operation", "switchBranch", "name", "topic",
+                "expectedHead", HEAD, "refsVersion", HASH);
+        var before = Map.<String, Object>of("head", HEAD, "refs", HASH, "index", HASH, "files", HASH,
+                "symbolicRef", HASH, "config", HASH);
+        var intended = new HashMap<>(before);
+        intended.put("symbolicRef", "c".repeat(64));
+        if (mode.equals("differentCommitAndTree")) {
+            intended.put("head", "d".repeat(40));
+            intended.put("index", "e".repeat(64));
+        }
+        String expectedHead = (String) intended.get("head");
+        when(supervisor.read(eq(ROOT), any())).thenAnswer(call -> {
+            byte[] bytes = call.getArgument(1);
+            var plan = JSON.readTree(bytes).path("gitPlan");
+            assertThat(plan.size()).isEqualTo(3);
+            assertThat(plan.path("protocolVersion").asInt()).isOne();
+            assertThat(plan.has("commitTime")).isFalse();
+            assertThat(plan.path("input")).isEqualTo(JSON.valueToTree(input));
+            String phase = plan.path("phase").asText();
+            return reply("gitPlan", phase, phase.equals("prepare")
+                    ? Map.of("v", 1, "before", before, "intended", Map.copyOf(intended))
+                    : Map.of("v", 1, "actual", Map.copyOf(intended)));
+        });
+        when(domain.dispatch(any())).thenAnswer(call -> {
+            byte[] bytes = call.getArgument(0);
+            var tree = JSON.readTree(bytes);
+            assertThat(tree.has("gitRefs")).isTrue();
+            assertThat(tree.has("gitIndex")).isFalse();
+            var refs = tree.path("gitRefs");
+            assertThat(refs.path("operation").asText()).isEqualTo("switchBranch");
+            assertThat(refs.path("name").asText()).isEqualTo("topic");
+            assertThat(refs.path("expectedHead").asText()).isEqualTo(HEAD);
+            assertThat(refs.path("refsVersion").asText()).isEqualTo(HASH);
+            return reply("gitRefs", "switchBranch", Map.of("v", 1, "head", expectedHead));
+        });
+        begin();
+        var plan = runner.prepare(start, ROOT, input);
+        if (mode.equals("cancelBeforeDispatch")) {
+            runner.cancel(start);
+            var proof = runner.proof(start);
+            assertThat(proof.get("kind")).isEqualTo("notDispatched");
+            assertThat(witness.verify(entry(false, "switchBranch"), proof)).isTrue();
+            assertThatThrownBy(() -> runner.run(write, ROOT, input)).isInstanceOf(ManagedAgentException.class);
+            runner.end(start);
+            verify(domain, never()).dispatch(any());
+            verify(domain).close();
+            return;
+        }
+        var completion = runner.run(write, ROOT, input);
+        assertThat(completion.rejected()).isFalse();
+        assertThat(completion.reply()).isEqualTo(Map.of("operation", "switchBranch",
+                "data", Map.of("v", 1, "head", expectedHead)));
+        when(domain.sealed()).thenReturn(true);
+        assertThat(witness.verify(entry(true, "switchBranch"), runner.proof(write))).isTrue();
+        assertThat(runner.actual(write, ROOT, input)).isEqualTo(plan.intended());
+        runner.end(start);
+        verify(domain).close();
+    }
+
+    @Test
+    void inspectRejectsSwitchBranchAndRunnerRejectsLinkedWorktreeTarget() {
+        assertThatThrownBy(() -> runner.inspect(TARGET, Map.of("operation", "switchBranch")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        var linkedBinding = new ContextBinding("tenant", "workspace-1", 1, "created-" + "a".repeat(64),
+                ".qwen-managed-worktrees/" + "b".repeat(32), "config-1", 1);
+        var linkedTarget = new Target(linkedBinding, ROOT, PHYSICAL, PHYSICAL, PHYSICAL, HASH);
+        assertThatThrownBy(() -> runner.inspect(linkedTarget, Map.of("operation", "refs")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        assertThatThrownBy(() -> runner.begin("operation", 1, runner.host(), linkedTarget))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        verify(supervisor, never()).capabilities();
+        verify(supervisor, never()).read(any(), any());
+        verify(supervisor, never()).reserve(any());
     }
 
     private byte[] reply(String key, String operation, Map<String, Object> data) throws Exception {

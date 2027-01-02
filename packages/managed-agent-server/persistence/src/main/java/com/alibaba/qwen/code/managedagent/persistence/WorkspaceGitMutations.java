@@ -25,7 +25,8 @@ public final class WorkspaceGitMutations {
 
     /**
      * Trusted LOCAL adapter. Require matching worker capabilities on the selected worker, including reads:
-     * workspaceGitIndex:1 and workspaceGitPlan (index), workspaceGitRefs:1 and workspaceGitRefsPlan (refs).
+     * workspaceGitIndex:1 and workspaceGitPlan (index), workspaceGitRefs:1 and workspaceGitRefsPlan (refs),
+     * and workspaceGitSwitchPlan:1 (switchBranch).
      * Only input goes on the wire; bind root and cancellation out of band. Never retry.
      * inspect and run return the inner {operation, data} envelope without protocolVersion or outer worker keys;
      * inspect turns a worker workspace_git_unsupported error into ManagedAgentException(409, "workspace_git_unsupported").
@@ -185,16 +186,19 @@ public final class WorkspaceGitMutations {
         String actor = current.actor();
         Runnable recheck = () -> access.recheckHeld(tenant, actor, wire.locator, wire.operation,
                 target.target(), start.operationId(), start.generation(), fenceId);
+        Plan rejected = null;
         Plan plan;
         try {
             recheck.run();
             wire.checkVersion(inspect(target, wire.family));
             plan = runner.prepare(start, target.root(), wire.input);
+            rejected = plan;
             wire.checkPlan(plan);
             current = journal.move(current, "running", Map.of("before", plan.before(), "intended", plan.intended()), NO_EFFECT);
+            rejected = null;
             recheck.run();
         } catch (RuntimeException rejection) {
-            return reject(current, start, target, fenceId);
+            return reject(current, start, target, fenceId, rejected);
         }
         var execution = new Execution(start.operationId(), start.generation(), start.executionId(), start.host(), plan.isolationId());
         current = journal.move(current, "running", Map.of("isolationId", execution.isolationId()), NO_EFFECT);
@@ -222,7 +226,7 @@ public final class WorkspaceGitMutations {
         return settle(current, fenceId, target, success ? "succeeded" : "failed", observations);
     }
 
-    private Entry reject(Entry current, Execution start, Target target, String fenceId) {
+    private Entry reject(Entry current, Execution start, Target target, String fenceId, Plan planned) {
         Map<String, Object> proof;
         try {
             runner.cancel(start);
@@ -231,7 +235,27 @@ public final class WorkspaceGitMutations {
             journal.move(current, "blocked", Map.of(), NO_EFFECT);
             throw conflict();
         }
-        return settle(current, fenceId, target, "failed", Map.of("proof", proof));
+        var evidence = new HashMap<String, Object>();
+        evidence.put("proof", proof);
+        // Reuse the rejected plan as diagnostics only when the journal can store it: the settle below runs
+        // inside the fence-release transaction, so an unstorable snapshot would roll back the release.
+        if (planned != null && storable(planned.before()) && storable(planned.intended())) {
+            evidence.put("rejectedBefore", planned.before());
+            evidence.put("rejectedIntended", planned.intended());
+        }
+        return settle(current, fenceId, target, "failed", evidence);
+    }
+
+    private static boolean storable(Map<String, Object> snapshot) {
+        if (snapshot == null) {
+            return false;
+        }
+        try {
+            WorkspaceGitMutationsWire.checkActual(snapshot);
+            return true;
+        } catch (RuntimeException invalid) {
+            return false;
+        }
     }
 
     private Map<String, Object> verified(Entry entry, Execution execution, String kind) {
