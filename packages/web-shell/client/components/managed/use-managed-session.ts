@@ -94,6 +94,11 @@ function liveSummaryFields(
     lifecycleOperation: summary.lifecycleOperation,
     activeTurnId: summary.activeTurnId,
     admittedAt: summary.admittedAt,
+    lastTurnStartedAt: summary.lastTurnStartedAt,
+    retryStatus: summary.retryStatus,
+    queuedMessageCount: summary.queuedMessageCount,
+    hasRunningBackgroundTasks: summary.hasRunningBackgroundTasks,
+    childSessionCount: summary.childSessionCount,
     updatedAt: summary.updatedAt,
     phase: summary.phase,
     runtimeReady: summary.runtimeReady,
@@ -297,6 +302,35 @@ interface ManagedSessionState {
   // exception is a genuinely new stream frame, whose live delivery
   // refutes the transcript leg's record too.
   signals?: Partial<Record<SignalLeg, SignalEntry>>;
+}
+
+/**
+ * A read that lost the ordering race still knows the session identity, but its
+ * counters and retry state can predate what the list already applied.
+ */
+export function carrySummaryMetricsOnStaleRead<
+  T extends Pick<
+    ManagedAgentSessionSummary,
+    | 'retryStatus'
+    | 'queuedMessageCount'
+    | 'hasRunningBackgroundTasks'
+    | 'childSessionCount'
+    | 'lastTurnStartedAt'
+  >,
+>(retained: T, previous: T): T {
+  return {
+    ...retained,
+    retryStatus: previous.retryStatus,
+    queuedMessageCount: previous.queuedMessageCount,
+    hasRunningBackgroundTasks: previous.hasRunningBackgroundTasks,
+    childSessionCount: previous.childSessionCount,
+    lastTurnStartedAt:
+      previous.lastTurnStartedAt !== undefined &&
+      (retained.lastTurnStartedAt === undefined ||
+        previous.lastTurnStartedAt > retained.lastTurnStartedAt)
+        ? previous.lastTurnStartedAt
+        : retained.lastTurnStartedAt,
+  };
 }
 
 export function useManagedSession(
@@ -616,11 +650,18 @@ export function useManagedSession(
                 recovery: previous.recovery,
                 capabilities: previous.capabilities,
                 admittedAt: previous.admittedAt,
+                lastTurnStartedAt: previous.lastTurnStartedAt,
+                retryStatus: previous.retryStatus,
+                queuedMessageCount: previous.queuedMessageCount,
+                hasRunningBackgroundTasks: previous.hasRunningBackgroundTasks,
+                childSessionCount: previous.childSessionCount,
                 runtimeReady: previous.runtimeReady,
                 runtimeState: previous.runtimeState,
                 failure: previous.failure,
               };
               keptPreviousOrder = true;
+            } else {
+              summary = carrySummaryMetricsOnStaleRead(retained, previous);
             }
           } else {
             turnConflict = false;

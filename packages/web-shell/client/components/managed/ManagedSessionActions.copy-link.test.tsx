@@ -157,6 +157,26 @@ it.each([
   expect(managedSelectionFromUrl()).toEqual({ open: true, sessionId: id });
 });
 
+it('uses the navigation base path even if the URL looks like a nested deployment', async () => {
+  history.replaceState(null, '', '/app/jobs?managed=1');
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText },
+  });
+  await render();
+  await copy();
+  expect(writeText).toHaveBeenCalledWith(
+    `${location.origin}/app?managed=1&managedSession=local`,
+  );
+});
+
+it('hides the copy action on daemon-bound routes', async () => {
+  history.replaceState(null, '', '/app?daemon=remote');
+  await render({ gateway: true });
+  expect(host.querySelector('button[aria-haspopup]')).toBeNull();
+});
+
 it('does not offer links outside a local Managed sidebar with route ownership', async () => {
   for (const options of [
     { standalone: false },

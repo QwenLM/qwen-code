@@ -2562,6 +2562,9 @@ describe('DaemonSessionProvider', () => {
     });
 
     expect(connection?.models).toBeUndefined();
+    expect(connection?.standaloneSession).toEqual({
+      optionsError: 'options unavailable',
+    });
     expect(sdkMocks.getStandaloneSessionOptions).toHaveBeenCalledOnce();
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining('standalone session options failed'),

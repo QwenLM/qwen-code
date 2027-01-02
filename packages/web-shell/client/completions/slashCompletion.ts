@@ -36,6 +36,8 @@ export interface SlashCommandCompletionItem {
   section?: string;
   type?: 'command-info' | 'skill';
   autoSubmit?: boolean;
+  beforeApply?: () => boolean;
+  disabled?: boolean;
 }
 
 export interface SlashCommandCompletionResult {

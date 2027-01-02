@@ -11,10 +11,88 @@ import {
   type ModelStreamRequest,
   type ModelTransport,
 } from '@qwen-code/core';
+import type { SettingsService } from '@qwen-code/resource';
+import type { LegacyGenerationOverrides } from '../legacy-providers.js';
+import { QwenSettingsService } from '../settings-preparation.js';
 import {
   containsXmlToolCalls,
   recoverXmlToolCalls,
 } from './xml-tool-call-fallback.js';
+
+export type LegacyGenerationOverridesResolver = (
+  providerId: string,
+  modelKey: string,
+) => LegacyGenerationOverrides | undefined;
+
+const PROTECTED_WIRE_FIELDS = new Set([
+  'model',
+  'messages',
+  'stream',
+  'stream_options',
+  'tools',
+  'tool_choice',
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function applyRecordLayer(
+  merged: Record<string, unknown>,
+  layer: Readonly<Record<string, unknown>>,
+): void {
+  const hasMaxCompletion = layer['max_completion_tokens'] !== undefined;
+  const hasMaxTokens = layer['max_tokens'] !== undefined;
+  if (hasMaxCompletion && !hasMaxTokens) {
+    delete merged['max_tokens'];
+  } else if (hasMaxTokens && !hasMaxCompletion) {
+    delete merged['max_completion_tokens'];
+  }
+  for (const [key, value] of Object.entries(layer)) {
+    if (value === undefined || PROTECTED_WIRE_FIELDS.has(key)) continue;
+    merged[key] = value;
+  }
+}
+
+export function applyLegacyBodyOverrides<T extends object>(
+  req: T,
+  overrides: LegacyGenerationOverrides,
+): T {
+  const merged: Record<string, unknown> = {
+    ...(req as Record<string, unknown>),
+  };
+
+  if (overrides.samplingParams) {
+    applyRecordLayer(merged, overrides.samplingParams);
+  }
+  if (overrides.extraBody) {
+    applyRecordLayer(merged, overrides.extraBody);
+  }
+
+  return merged as T;
+}
+
+function wrapClientWithBodyOverrides(
+  client: CustomClient,
+  overrides: LegacyGenerationOverrides,
+): CustomClient {
+  const originalStream = client.api.inference.chatCompletions.stream.bind(
+    client.api.inference.chatCompletions,
+  );
+  return {
+    ...client,
+    api: {
+      ...client.api,
+      inference: {
+        ...client.api.inference,
+        chatCompletions: {
+          ...client.api.inference.chatCompletions,
+          stream: (req, options) =>
+            originalStream(applyLegacyBodyOverrides(req, overrides), options),
+        },
+      },
+    },
+  };
+}
 
 const XML_OPEN_MARKERS = [
   '<tool_call',
@@ -47,14 +125,28 @@ function scanPotentialXmlTag(text: string): TagScanResult {
 }
 
 export class QwenChatCompletionsTransport extends ChatCompletionsTransport {
+  constructor(
+    private readonly resolveOverrides?: LegacyGenerationOverridesResolver,
+  ) {
+    super();
+  }
+
   override async *stream(
     client: CustomClient,
     request: ModelStreamRequest,
   ): AsyncGenerator<ModelStreamEvent> {
+    const overrides = this.resolveOverrides?.(
+      request.resolution.model.source,
+      request.resolution.model.key,
+    );
+    const effectiveClient = overrides
+      ? wrapClientWithBodyOverrides(client, overrides)
+      : client;
+
     const hasDeclaredTools = (request.prompt.tools?.length ?? 0) > 0;
     const toolCallsPermitted = request.prompt.toolChoice !== 'none';
     if (!hasDeclaredTools || !toolCallsPermitted) {
-      yield* super.stream(client, request);
+      yield* super.stream(effectiveClient, request);
       return;
     }
 
@@ -132,7 +224,7 @@ export class QwenChatCompletionsTransport extends ChatCompletionsTransport {
     };
 
     try {
-      for await (const event of super.stream(client, request)) {
+      for await (const event of super.stream(effectiveClient, request)) {
         if (event.type === 'message_start') {
           yield event;
           continue;
@@ -277,10 +369,16 @@ export class QwenChatCompletionsTransport extends ChatCompletionsTransport {
 
 export function withQwenModelTransports(
   transports: readonly ModelTransport[],
+  settingsService?: SettingsService,
 ): readonly ModelTransport[] {
+  const resolver: LegacyGenerationOverridesResolver | undefined =
+    settingsService instanceof QwenSettingsService
+      ? (providerId, modelKey) =>
+          settingsService.resolveLegacyGenerationOverrides(providerId, modelKey)
+      : undefined;
   return transports.map((transport) =>
     transport instanceof ChatCompletionsTransport
-      ? new QwenChatCompletionsTransport()
+      ? new QwenChatCompletionsTransport(resolver)
       : transport,
   );
 }

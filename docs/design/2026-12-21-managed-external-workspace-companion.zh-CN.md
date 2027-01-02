@@ -64,8 +64,8 @@
   - WebShell：`POST /api/agent/web-shell/v1/session-recovery/confirm-reattach`（请求体 `{ "sessionId", "idempotencyKey", "reason", "requestId" }`）
   - `SessionRecoveryActions` 仅在满足双重门禁且存在可恢复外部 binding 时输出可选字段 `confirmReattach: true`。
 - 本地托管启动器随外部工作区伴生模式启用部署开关，存储仍须显式开启自助恢复。确认弹窗说明恢复也会清理同一私有存储上其他会话的空闲绑定。
-- 首次请求固定同一租户、工作区和存储下的绑定 ID 与代次。每次尝试先取得所有剩余目标的操作租约，再改变状态。若其中某个绑定正被其他操作持有（例如仍在进行的排空），代理会在设置任何围栏前返回 `503 runtime_broker_busy`。否则，代理逐个将就绪绑定从 `READY` 原子切换到 `RECOVERY_BLOCKED`，在写入证据或释放存储前检查整组目标的未落定工具调用。执行冲突会返回 `409 external_owner_recovery_active_execution` 并保留围栏。
-- 处于 `CLOSING` 或 `DELETING` 的会话同样可以确认；没有操作持有的 `DRAINING` 绑定按就绪绑定的方式恢复。关闭流程会先将绑定标记为 `DRAINING` 再停止 Worker，因此 Worker 已丢失时，若不允许确认，关闭操作和该存储上后续的所有会话都会被阻塞。服务端不会自行推断丢失：仅凭找不到 Worker 并不能证明其写入方已停止。确认后关闭操作可以完成；若关闭操作已失败，则可以重试。
+- 首次请求固定同一租户、工作区和存储下的绑定 ID 与代次。每次尝试先取得所有剩余目标的操作租约，再改变状态。若其中某个绑定正被其他操作持有（例如仍在进行的排空），代理会在设置任何围栏前返回 `503 runtime_broker_busy`。若提供方说原来的 Worker 仍在运行，代理同样在设置围栏前返回 `409 external_owner_recovery_worker_running`（[设计](2027-01-01-managed-external-close-after-worker-restart.zh-CN.md)）。否则，代理逐个将就绪绑定从 `READY` 原子切换到 `RECOVERY_BLOCKED`，在写入证据或释放存储前检查整组目标的未落定工具调用。执行冲突会返回 `409 external_owner_recovery_active_execution` 并保留围栏。
+- 处于 `CLOSING` 或 `DELETING` 的会话同样可以确认；没有操作持有的 `DRAINING` 绑定按就绪绑定的方式恢复。关闭流程会先将绑定标记为 `DRAINING` 再停止 Worker，因此 Worker 已丢失时，若不允许确认，关闭操作和该存储上后续的所有会话都会被阻塞。服务端不会自行推断丢失：仅凭找不到 Worker 并不能证明其写入方已停止。恢复查询只在这类会话自己的绑定已经停滞后才提供该操作，因此正常关闭时不会显示。确认后关闭操作可以完成；若关闭操作已失败，则可以重试。
 - 代理为每个绑定记录 `JOURNAL_LOST` 和 `WRITERS_STOPPED`。新证据 ID 的摘要包含操作 ID、绑定 ID 和代次。代理逐个释放持有者并退槽。重试只处理已固定的目标，能识别已退役的绑定，包括使用旧版证据 ID 的绑定。
 - **零 DDL 持久化审计与幂等**：`JdbcExternalOwnerRecoveryRepository` 将已完成操作写入既有 `ma_operation` 表（`operation_kind = 'WORKSPACE_RECOVERY'`、`scope_kind = 'SESSION'`、`target_kind = 'EXTERNAL_OWNER_REATTACH'`、`state = 'COMPLETED'`），原生兼容 H2 与 MySQL 8.4。
 

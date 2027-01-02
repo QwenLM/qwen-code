@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.preflight;
 
+import com.alibaba.qwen.code.managedagent.adapters.extensions.ManagedExtensionArchiveStore;
 import com.alibaba.qwen.code.managedagent.config.BrokerSecurity;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.config.ManagedDataSourceDefaults;
@@ -452,6 +453,12 @@ public final class ManagedAgentPreflight {
     static Check startupValidationCheck(ManagedAgentProperties properties) {
         try {
             properties.validateForPreflight();
+            if (StringUtils.isNotBlank(properties.getExtensions().getPlatformPackagesFile())
+                    && !new ManagedExtensionArchiveStore(properties).configured()) {
+                throw new IllegalStateException("Platform packages need"
+                        + " qwen.managed-agent.extensions.enabled and"
+                        + " qwen.managed-agent.extensions.artifact-directory");
+            }
             return new Check("validation", Status.PASS,
                     "startup properties accepted", null);
         } catch (RuntimeException error) {
