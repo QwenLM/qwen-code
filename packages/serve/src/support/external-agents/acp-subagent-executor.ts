@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { executionLaunch } from '@qwen-code/qwen-code-core/utils/execution-launcher.js';
 import { isMetadataOnlyToolFrame } from '../metadata-only-tool-frame.js';
 import { spawn } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
@@ -389,7 +390,8 @@ class AcpSubagentExecutor implements SubagentExecutor {
         'External ACP max_time_minutes must be positive, finite, and within the Node timer range.',
       );
     }
-    const child = spawn(params.spec.command, params.spec.args ?? [], {
+    const launch = executionLaunch(params.spec.command, params.spec.args ?? []);
+    const child = spawn(launch.command, launch.args, {
       cwd: params.runtimeContext.getTargetDir(),
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',

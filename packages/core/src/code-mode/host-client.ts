@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { executionLaunch } from '../utils/execution-launcher.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -96,7 +97,8 @@ function childEnvironment(): NodeJS.ProcessEnv {
 
 function spawnHost(): ChildProcessWithoutNullStreams {
   const command = hostCommand();
-  return spawn(command.command, command.args, {
+  const launch = executionLaunch(command.command, command.args);
+  return spawn(launch.command, launch.args, {
     stdio: ['pipe', 'pipe', 'pipe'],
     env: childEnvironment(),
   });

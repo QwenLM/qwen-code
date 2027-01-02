@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { executionLaunch } from '../utils/execution-launcher.js';
 import {
   Client,
   SdkHttpError,
@@ -3762,8 +3763,7 @@ export async function createTransport(
     };
 
     const transport = new StdioClientTransport({
-      command: mcpServerConfig.command,
-      args: mcpServerConfig.args || [],
+      ...executionLaunch(mcpServerConfig.command, mcpServerConfig.args ?? []),
       env: env as Record<string, string>,
       cwd: mcpServerConfig.cwd,
       stderr: 'pipe',

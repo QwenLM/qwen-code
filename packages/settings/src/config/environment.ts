@@ -22,6 +22,7 @@ import {
   keepsEmptyHomeEnvValue,
   PRIVATE_RELAUNCH_ENV_PROVENANCE,
   PROJECT_ENV_HARDCODED_EXCLUSIONS,
+  reportRejectedLauncher,
   reportRejectedLoaderKeys,
   resetLoaderKeyRejectionReportingForTesting,
 } from './shared-env-keys.js';
@@ -853,6 +854,7 @@ function reportRejectedSettingsEnv(
       `qwen: ${source} cannot set QWEN_AGENT_EXECUTION_BACKEND; ignored. Export it in the launch environment instead.`,
     );
   }
+  reportRejectedLauncher(source, env);
   // The publishing coordinates are excluded at every settings scope: the
   // merged map carries a workspace entry indistinguishably from an operator
   // one, and only the operator may choose where evidence is published. Say so
