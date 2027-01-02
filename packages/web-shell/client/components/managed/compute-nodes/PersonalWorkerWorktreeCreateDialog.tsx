@@ -261,6 +261,8 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
   const availableExistingBranches = (inspectResult?.branches ?? []).filter(
     (branch) => branch !== inspectResult?.currentBranch,
   );
+  const existingBranchConflict =
+    !existingBranch && (inspectResult?.branches ?? []).includes(activeBranch);
   const trimmedBaseRef = baseRef.trim();
   const trimmedDisplayName = displayName.trim();
 
@@ -319,6 +321,7 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
       isValidWorktreeBranchName(activeBranch) &&
       !baseRefSyntaxInvalid &&
       !displayNameInvalid &&
+      !existingBranchConflict &&
       (!existingBranch || selectedExistingBranch.length > 0),
   );
 
@@ -763,9 +766,15 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
                         value={branchName}
                         disabled={submitting}
                         placeholder={copy.worktreeBranchPlaceholder}
-                        aria-invalid={branchSyntaxInvalid || undefined}
+                        aria-invalid={
+                          branchSyntaxInvalid || existingBranchConflict
+                            ? true
+                            : undefined
+                        }
                         aria-describedby={
-                          branchSyntaxInvalid ? branchErrorId : undefined
+                          branchSyntaxInvalid || existingBranchConflict
+                            ? branchErrorId
+                            : undefined
                         }
                         onChange={(event) => {
                           resetIdempotency();
@@ -773,13 +782,15 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
                           setSubmitError(null);
                         }}
                       />
-                      {branchSyntaxInvalid && (
+                      {(branchSyntaxInvalid || existingBranchConflict) && (
                         <p
                           id={branchErrorId}
                           role="alert"
                           className="text-xs text-destructive"
                         >
-                          {copy.worktreeInvalidBranchName}
+                          {branchSyntaxInvalid
+                            ? copy.worktreeInvalidBranchName
+                            : copy.worktreeBranchConflict}
                         </p>
                       )}
                     </div>

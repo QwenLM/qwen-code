@@ -363,6 +363,37 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
     expect(buttonByText('Create worktree')!.disabled).toBe(true);
   });
 
+  it('blocks reusing an existing branch as a new branch before the Worker can delete it', async () => {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerWorktreeCreateDialog
+            open
+            workspaceId="pw_0123456789abcdef"
+            label="qwen-code"
+            inspectWorktree={vi.fn().mockResolvedValue(makeInspect())}
+            createWorktree={vi.fn()}
+            onCreated={vi.fn()}
+            onOpenChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    const branchInput = dialog().querySelector<HTMLInputElement>(
+      'input[placeholder="e.g. feat/my-task"]',
+    )!;
+    await act(async () => setInputValue(branchInput, 'release/0.35'));
+    expect(dialog().textContent).toContain(
+      'That branch already exists or is already checked out in another worktree.',
+    );
+    expect(buttonByText('Create worktree')!.disabled).toBe(true);
+
+    await act(async () => setInputValue(branchInput, 'feat/new'));
+    expect(buttonByText('Create worktree')!.disabled).toBe(false);
+  });
+
   it('localizes the display-name branch placeholder', async () => {
     await act(async () => {
       root.render(
