@@ -8,6 +8,7 @@ import { ManagedSheetContext } from './ManagedStandaloneSidebar';
 import { useI18n } from '../../i18n';
 import { isCoarsePointerDevice } from '../../hooks/useIsTouchComposer';
 import { SessionDetailsTooltip } from '../sidebar/SessionDetailsTooltip';
+import type { SessionTitleHistoryLoader } from '../sidebar/sessionTitleHistory';
 import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
 import { SessionRow, SessionTitle } from '../../sidebar-core/SessionRow';
 import { SessionActionsSlot } from '../../sidebar-core/SessionActions';
@@ -32,6 +33,8 @@ export function ManagedSessionNavigationRow({
   completedUnread = false,
   onRefreshPrs,
   onSelect,
+  onLoadTitleHistory,
+  onOpenTitleHistory,
   actions,
 }: {
   session: ManagedAgentSessionSummary;
@@ -40,6 +43,8 @@ export function ManagedSessionNavigationRow({
   completedUnread?: boolean;
   onRefreshPrs?: () => Promise<void> | void;
   onSelect: () => void;
+  onLoadTitleHistory?: SessionTitleHistoryLoader;
+  onOpenTitleHistory?: () => void;
   actions?: ReactNode;
 }) {
   const { t } = useI18n();
@@ -91,6 +96,8 @@ export function ManagedSessionNavigationRow({
       statusLabel={detailsModel.statusLabel}
       childSessionCount={detailsModel.childSessionCount}
       onRefreshPr={detailsModel.onRefreshPr}
+      onLoadTitleHistory={onLoadTitleHistory}
+      onOpenTitleHistory={onOpenTitleHistory}
       details={
         session.worktree && (
           <ManagedWorktreeStatus worktree={session.worktree} />

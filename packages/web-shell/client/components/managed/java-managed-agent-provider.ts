@@ -734,6 +734,26 @@ export function createJavaManagedAgentProvider(
       }
       return { displayName: result.title };
     },
+    async getSessionTitleHistory(sessionId, options) {
+      const response = await client.getSessionTitleHistory(
+        sessionId,
+        options?.signal,
+      );
+      const mapEntry = (entry: {
+        displayName: string;
+        source: 'prompt' | 'auto' | 'manual';
+        updatedAt?: string | null;
+      }) => ({
+        displayName: entry.displayName,
+        source: entry.source,
+        updatedAt: entry.updatedAt ?? null,
+      });
+      return {
+        sessionId: response.sessionId,
+        current: response.current ? mapEntry(response.current) : null,
+        history: (response.history ?? []).map(mapEntry),
+      };
+    },
     skills: {
       list: (sessionId, request) =>
         client.getSessionSkills(sessionId, request.signal),

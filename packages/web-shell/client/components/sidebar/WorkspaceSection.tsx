@@ -1039,17 +1039,24 @@ export function WorkspaceSection({
     session: DaemonSessionSummary,
     tree?: SessionTreeRenderOptions,
     taskLabel?: string,
-  ) =>
-    renderSession(session, {
+  ) => {
+    const contentHit = searchQuery.trim()
+      ? contentSearchHits.get(session.sessionId)
+      : undefined;
+    const searchSnippet = contentHit
+      ? contentHit.matchField === 'title_history'
+        ? `${t('sidebar.searchFormerTitlePrefix')}${contentHit.snippet}`
+        : contentHit.snippet
+      : undefined;
+    return renderSession(session, {
       stackPageSessions,
       // Explicit options override renderSessionRow's guarded default, so
       // gate the lookup on an active query the same way.
-      searchSnippet: searchQuery.trim()
-        ? contentSearchHits.get(session.sessionId)?.snippet
-        : undefined,
+      searchSnippet,
       ...(tree ? { tree } : {}),
       ...(taskLabel ? { taskLabel } : {}),
     });
+  };
   const visibleSessions = useMemo(() => {
     if (!excludePinned) return searchedSessions;
     // A pinned content-search hit the loaded catalog doesn't carry must

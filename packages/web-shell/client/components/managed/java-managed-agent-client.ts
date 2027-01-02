@@ -389,6 +389,13 @@ export class JavaManagedAgentClient {
     );
   }
 
+  getSessionTitleHistory(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionTitleHistoryResponse']> {
+    return this.post('/sessions/title-history', { sessionId }, signal);
+  }
+
   bindSessionPr(
     request: {
       sessionId: string;

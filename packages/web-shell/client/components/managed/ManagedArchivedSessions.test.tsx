@@ -924,6 +924,13 @@ it('uses searchSessions for archived content hits, highlights exact and fallback
           session: summary('arch-title', { title: 'cirrus-veil-7 title only' }),
           match: { field: 'title' },
         },
+        {
+          session: summary('arch-former', { title: 'Former Match' }),
+          match: {
+            field: 'title_history',
+            snippet: 'old cirrus-veil-7 former title',
+          },
+        },
       ],
       truncated: true,
     })
@@ -962,7 +969,7 @@ it('uses searchSessions for archived content hits, highlights exact and fallback
   const snippets = [
     ...container.querySelectorAll('[data-managed-search-snippet]'),
   ];
-  expect(snippets).toHaveLength(2);
+  expect(snippets).toHaveLength(3);
   expect(snippets[0]?.textContent).toBe(
     `…${snippet.slice(secondStart - 12, secondStart)}cirrus-veil-7${snippet.slice(secondEnd)}`,
   );
@@ -972,10 +979,13 @@ it('uses searchSessions for archived content hits, highlights exact and fallback
     `…${fallbackSnippet.slice(surrogateSafeStart, fallbackStart)}CIRRUS-VEIL-7${fallbackSnippet.slice(fallbackStart + 13)}`,
   );
   expect(snippets[1]?.querySelector('mark')?.textContent).toBe('CIRRUS-VEIL-7');
+  expect(snippets[2]?.textContent).toContain('old cirrus-veil-7 former title');
+  expect(snippets[2]?.textContent).toContain('title:');
+  expect(snippets[2]?.querySelector('mark')?.textContent).toBe('cirrus-veil-7');
   expect(onStatusChange).toHaveBeenLastCalledWith(
     expect.objectContaining({
-      count: 4,
-      matchedCount: 3,
+      count: 5,
+      matchedCount: 4,
       loading: false,
       error: false,
     }),

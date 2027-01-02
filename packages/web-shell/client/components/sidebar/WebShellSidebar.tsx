@@ -465,6 +465,10 @@ import {
 } from './SessionActionSheet';
 import { SessionRenameDialog } from '../dialogs/SessionRenameDialog';
 import {
+  invalidateSessionTitleHistoryCache,
+  useSidebarSessionTitleHistoryLoader,
+} from './sessionTitleHistory';
+import {
   deriveStatus,
   gitStatusPhrases,
   hasComputedTreeSummary,
@@ -4715,6 +4719,7 @@ export function WebShellSidebar({
               ? result.displayName
               : nextName;
           renameArchivedExtraSession(sessionIdentity, effectiveName);
+          invalidateSessionTitleHistoryCache(sessionId);
           if (workspaceCwd) {
             if (onSessionRenameConfirmed) {
               onSessionRenameConfirmed(workspaceCwd, sessionId, effectiveName);
@@ -4761,6 +4766,11 @@ export function WebShellSidebar({
     workspace.capabilities,
     getSessionWorkspaceCwd,
   );
+  const loadTitleHistory = useSidebarSessionTitleHistoryLoader(
+    workspace.client,
+    workspace.capabilities,
+    getSessionWorkspaceCwd,
+  );
   const saveRename = useCallback(
     (displayName: string) => {
       const nextName = displayName.trim();
@@ -4798,6 +4808,7 @@ export function WebShellSidebar({
       if (!canRenameSession(session)) return;
       const identity = getIdentityForSession(session);
       if (busySessionIdsRef.current.has(identity)) return;
+      setDetailsDialogTarget(null);
       setRenameDialogTarget({
         session,
         value: getSessionLabel(session, t('sidebar.untitledSession')),
@@ -7205,6 +7216,8 @@ export function WebShellSidebar({
       const detailsReadOnly =
         Boolean(standalone) ||
         resolveSessionWorkspaceScope(session).kind === 'untrusted';
+      const actions = buildSessionActions(session, standalone, options);
+      const showRename = actions.some((item) => item.id === 'rename');
       const withDetails = (row: ReactElement) => (
         <Fragment key={sessionIdentity}>
           {sessionActionItems.has('details') ? (
@@ -7238,6 +7251,12 @@ export function WebShellSidebar({
                 standalone: Boolean(standalone),
               })}
               onOpenPrConsole={prConsoleOpener(session)}
+              onLoadTitleHistory={loadTitleHistory(session)}
+              onOpenTitleHistory={
+                showRename && !standalone
+                  ? () => openRenameDialog(session)
+                  : undefined
+              }
               readOnly={detailsReadOnly}
               // The starting spinner outranks the run dots, not the
               // actionable approval/question cues.
@@ -7536,8 +7555,6 @@ export function WebShellSidebar({
         ),
         liveStarting,
       });
-      const actions = buildSessionActions(session, standalone, options);
-      const showRename = actions.some((item) => item.id === 'rename');
       const backgroundIconOnly =
         mobileOpen && bgTagVariant === 'background-only';
       const trailingTag =
@@ -7984,6 +8001,7 @@ export function WebShellSidebar({
     },
     [
       buildSessionActions,
+      loadTitleHistory,
       sessionDragProps,
       editingRecent,
       selectionMode,
@@ -8036,6 +8054,7 @@ export function WebShellSidebar({
       isUltraNarrowHost,
       actionSheetTarget?.identity,
       livePresence,
+      openRenameDialog,
       startRename,
       effectiveArchivedSort,
       detailed,
@@ -9991,6 +10010,15 @@ export function WebShellSidebar({
                 onRefreshPr={detailsDialogModel.onRefreshPr}
                 prActions={detailsDialogModel.prActions}
                 onOpenPrConsole={prConsoleOpener(detailsDialogModel.session)}
+                onLoadTitleHistory={loadTitleHistory(
+                  detailsDialogModel.session,
+                )}
+                onOpenTitleHistory={
+                  !detailsDialogModel.readOnly &&
+                  canRenameSession(detailsDialogModel.session)
+                    ? () => openRenameDialog(detailsDialogModel.session)
+                    : undefined
+                }
                 variant="sheet"
                 resetSignal
                 onActionTriggered={() => setDetailsDialogTarget(null)}
@@ -10016,6 +10044,8 @@ export function WebShellSidebar({
             }}
             onClose={() => setRenameDialogTarget(null)}
             onSuggestTitle={suggestTitle(renameDialogTarget.session)}
+            onLoadTitleHistory={loadTitleHistory(renameDialogTarget.session)}
+            titleHistoryCacheKey={`${getSessionWorkspaceCwd(renameDialogTarget.session) ?? ''}:${renameDialogTarget.session.sessionId}:${renameDialogTarget.session.displayName ?? ''}`}
           />
         )}
         {deleteCandidate && (

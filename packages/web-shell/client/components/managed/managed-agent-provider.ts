@@ -1447,6 +1447,10 @@ export interface ManagedAgentProvider {
     displayName: string,
     options: ManagedAgentCommandOptions,
   ): Promise<{ displayName: string }>;
+  getSessionTitleHistory?(
+    sessionId: string,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<ManagedSessionTitleHistoryResult>;
   getTranscript(
     sessionId: string,
     options: ManagedAgentRequestOptions & {
@@ -1504,6 +1508,20 @@ export interface ManagedSessionSearchMatch {
   readonly matchStart?: number;
   readonly matchEnd?: number;
   readonly role?: 'user' | 'assistant';
+}
+
+export type ManagedSessionTitleHistorySource = 'prompt' | 'auto' | 'manual';
+
+export interface ManagedSessionTitleHistoryEntry {
+  readonly displayName: string;
+  readonly source: ManagedSessionTitleHistorySource;
+  readonly updatedAt: string | null;
+}
+
+export interface ManagedSessionTitleHistoryResult {
+  readonly sessionId: string;
+  readonly current: ManagedSessionTitleHistoryEntry | null;
+  readonly history: readonly ManagedSessionTitleHistoryEntry[];
 }
 
 export interface ManagedSessionSearchHit {

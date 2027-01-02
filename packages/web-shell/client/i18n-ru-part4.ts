@@ -22,6 +22,13 @@ export const RU_PART4: Record<
     'Не удалось загрузить сессии. Нажмите, чтобы повторить.',
   'sidebar.renameFailed': 'Не удалось переименовать сессию',
   'sidebar.renameAiSuggest': 'Сгенерировать название с ИИ',
+  'sidebar.titleHistory': 'История названий',
+  'sidebar.titleHistorySourcePrompt': 'Исходный запрос',
+  'sidebar.titleHistorySourceAuto': 'Авто',
+  'sidebar.titleHistorySourceManual': 'Вручную',
+  'sidebar.titleHistoryOriginalPrompt': 'Исходный запрос',
+  'sidebar.titleHistoryFormerTitle': 'Прежнее название',
+  'sidebar.searchFormerTitlePrefix': 'Прежнее название: ',
   'sidebar.renameAiSuggesting': 'Генерация названия…',
   'sidebar.renameAiSuggestEmpty':
     'Недостаточно сообщений для генерации названия',

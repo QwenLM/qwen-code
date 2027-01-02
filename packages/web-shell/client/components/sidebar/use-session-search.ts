@@ -17,6 +17,7 @@ export interface SessionSearchEntry {
   session: DaemonSessionSummary;
   workspaceCwd?: string;
   snippet?: string;
+  matchField?: 'content' | 'title_history';
 }
 
 export type SessionSearchScope = 'all' | 'current';
@@ -224,6 +225,7 @@ export function useSessionSearch({
         ...previous,
         ...entry,
         snippet: entry.snippet ?? previous?.snippet,
+        matchField: entry.matchField ?? previous?.matchField,
       });
     };
     publish(Boolean(client));
@@ -461,6 +463,9 @@ export function useSessionSearch({
                 ...(event.snippet !== undefined
                   ? { snippet: event.snippet }
                   : {}),
+                ...(event.matchField !== undefined
+                  ? { matchField: event.matchField }
+                  : {}),
               });
               break;
             case 'progress':
@@ -574,6 +579,7 @@ export function useSessionSearch({
       session,
       workspaceCwd: cwd,
       snippet: merged.get(id)?.snippet,
+      matchField: merged.get(id)?.matchField,
     });
   }
   const needle = normalizedQuery.toLowerCase();

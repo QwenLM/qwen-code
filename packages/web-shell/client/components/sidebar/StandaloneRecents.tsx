@@ -43,6 +43,10 @@ import { useI18n } from '../../i18n';
 import { isAbortError } from '../../utils/errorDetail';
 import { DialogShell } from '../dialogs/DialogShell';
 import { SessionRenameDialog } from '../dialogs/SessionRenameDialog';
+import {
+  invalidateSessionTitleHistoryCache,
+  isSessionTitleHistorySupported,
+} from './sessionTitleHistory';
 import { isSessionTitleSuggestionSupported } from './sessionTitleSuggestion';
 import { Button } from '../ui/button';
 import {
@@ -1147,12 +1151,23 @@ export function StandaloneRecents({
                   )
               : undefined
           }
+          onLoadTitleHistory={
+            isSessionTitleHistorySupported(workspace.capabilities)
+              ? (signal) =>
+                  workspace.client.getStandaloneSessionTitleHistory(
+                    renameCandidate.sessionId,
+                    { signal },
+                  )
+              : undefined
+          }
+          titleHistoryCacheKey={`standalone:${renameCandidate.sessionId}:${renameCandidate.displayName ?? ''}`}
           onSubmit={(displayName) => {
             void run(renameCandidate.sessionId, async () => {
               await workspace.client.renameStandaloneSession(
                 renameCandidate.sessionId,
                 displayName,
               );
+              invalidateSessionTitleHistoryCache(renameCandidate.sessionId);
               setSessions((current) =>
                 current.map((session) =>
                   session.sessionId === renameCandidate.sessionId

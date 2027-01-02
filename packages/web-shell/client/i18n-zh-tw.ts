@@ -3305,6 +3305,17 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.loadFailed': '會話載入失敗，點選重試。',
   'sidebar.renameFailed': '重新命名會話失敗',
   'sidebar.renameAiSuggest': 'AI 產生標題',
+  ...(import.meta.env.MODE !== 'transcript'
+    ? {
+        'sidebar.titleHistory': '歷史標題',
+        'sidebar.titleHistorySourcePrompt': '初始提問',
+        'sidebar.titleHistorySourceAuto': '自動',
+        'sidebar.titleHistorySourceManual': '手動',
+        'sidebar.titleHistoryOriginalPrompt': '初始提問',
+        'sidebar.titleHistoryFormerTitle': '曾用名',
+        'sidebar.searchFormerTitlePrefix': '曾用名：',
+      }
+    : {}),
   'sidebar.renameAiSuggesting': '正在產生標題…',
   'sidebar.renameAiSuggestEmpty': '對話內容不足，無法產生標題',
   'sidebar.renameAiSuggestTooLarge': '對話內容過大，無法產生標題',

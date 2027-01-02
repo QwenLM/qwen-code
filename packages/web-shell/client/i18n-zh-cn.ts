@@ -3430,6 +3430,13 @@ export const ZH: Messages = {
   ...(typeof __QWEN_HTML_EXPORT__ === 'undefined'
     ? {
         'sidebar.renameAiSuggest': 'AI 生成标题',
+        'sidebar.titleHistory': '历史标题',
+        'sidebar.titleHistorySourcePrompt': '初始提问',
+        'sidebar.titleHistorySourceAuto': '自动',
+        'sidebar.titleHistorySourceManual': '手动',
+        'sidebar.titleHistoryOriginalPrompt': '初始提问',
+        'sidebar.titleHistoryFormerTitle': '曾用名',
+        'sidebar.searchFormerTitlePrefix': '曾用名：',
         'sidebar.renameAiSuggesting': '正在生成标题…',
         'sidebar.renameAiSuggestEmpty': '对话内容不足，无法生成标题',
         'sidebar.renameAiSuggestTooLarge': '对话内容过大，无法生成标题',

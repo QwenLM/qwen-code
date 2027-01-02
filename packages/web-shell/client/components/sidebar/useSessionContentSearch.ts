@@ -10,6 +10,7 @@ import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 export interface SessionContentSearchHit {
   session: DaemonSessionSummary;
   snippet: string;
+  matchField?: 'content' | 'title_history';
 }
 
 const EMPTY_HITS: ReadonlyMap<string, SessionContentSearchHit> = new Map();

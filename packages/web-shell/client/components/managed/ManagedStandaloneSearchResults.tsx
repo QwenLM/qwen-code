@@ -341,6 +341,9 @@ export function ManagedStandaloneSearchResults({
                     className="mt-1 truncate text-xs text-muted-foreground"
                     data-managed-search-snippet
                   >
+                    {item.matchField === 'title_history' && (
+                      <span>{t('sidebar.searchFormerTitlePrefix')}</span>
+                    )}
                     <ManagedHighlightText
                       text={item.snippet}
                       matchStart={item.matchStart}
