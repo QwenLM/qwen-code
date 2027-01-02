@@ -4285,6 +4285,7 @@ describe('AgentTool', () => {
           expect.any(String),
           'fork result',
           expect.anything(),
+          expect.objectContaining({ transcriptFailed: expect.any(Boolean) }),
         );
         expect(mockStartSubagentSpan).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -5660,6 +5661,7 @@ describe('AgentTool', () => {
         expect.any(String),
         stored,
         expect.any(Object),
+        expect.objectContaining({ transcriptFailed: expect.any(Boolean) }),
       );
     });
 

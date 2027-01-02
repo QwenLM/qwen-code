@@ -16,7 +16,10 @@ import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from '../tools.js';
 import { ToolNames, ToolDisplayNames } from '../tool-names.js';
-import { buildTranscriptMarker } from './transcript-marker.js';
+import {
+  AGENT_TOOL_MAX_OUTPUT_CHARS,
+  buildTranscriptMarker,
+} from './transcript-marker.js';
 import {
   buildInheritedForkExecutionToolNames,
   EXCLUDED_TOOLS_FOR_SUBAGENTS,
@@ -728,9 +731,6 @@ export function stampBackgroundPromptPolicy(
 // the cold-start copy cannot drift away from the tested, assembled one.
 const AGENT_DESCRIPTION_FIRST_LINE =
   'Delegate substantial independent tasks, parallel checks or reviews to specialized agents; use for broad codebase research needing more than 3 searches.';
-
-/** AgentTool's own char budget; the scheduler truncates past it tail-first. */
-const AGENT_TOOL_MAX_OUTPUT_CHARS = 32_000;
 
 /** Why a watch's background fix agent is never continued or resumed. */
 const BACKGROUND_FIX_CONTINUATION_BLOCKED =
@@ -4195,7 +4195,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             returnDisplay: this.currentDisplay!,
           };
         }
-        const { cleanup: cleanupJsonl } = attachJsonlTranscriptWriter(
+        const jsonlWriter = attachJsonlTranscriptWriter(
           bgEventEmitter,
           jsonlPath,
           transcriptAttachOptions,
@@ -4402,7 +4402,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           cleanupTimeoutTracking();
           cleanupApprovalBridge?.();
           cleanupOwnedMonitorNotifications();
-          cleanupJsonl?.();
+          jsonlWriter.cleanup();
           void agentConfig
             .getToolRegistry()
             .stop()
@@ -4590,6 +4590,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
                   hookOpts.agentId,
                   finalText + wtSuffix + externalSuffix,
                   completionStats,
+                  { transcriptFailed: jsonlWriter.failed },
                 );
               } else if (
                 terminateMode === AgentTerminateMode.CANCELLED ||
@@ -4604,6 +4605,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
                   hookOpts.agentId,
                   finalText + wtSuffix + externalSuffix,
                   completionStats,
+                  { transcriptFailed: jsonlWriter.failed },
                 );
                 persistBackgroundCancellation(
                   metaPath,
@@ -4680,6 +4682,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
                 hookOpts.agentId,
                 errorMsg,
                 completionStats,
+                { error: true },
               );
               persistBackgroundCancellation(
                 metaPath,
