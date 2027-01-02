@@ -665,7 +665,7 @@ describe('qwen-issue-followup-bot.yml: agent settings', () => {
     assert.ok(install, 'the pinned CLI install step must exist');
     assert.match(
       String(install.env?.QWEN_CLI_VERSION),
-      /^\d+\.\d+\.\d+(?:-(?:beta|next|rc)\.\d+)?$/,
+      /^\$\{\{\s*vars\.QWEN_NEXT_CLI_VERSION\s*\|\|\s*'1\.\d+\.\d+-(?:beta|next|rc)\.\d+'\s*\}\}$/,
       'the install must pin an exact CLI version, not a dist-tag',
     );
     assert.ok(
