@@ -5,7 +5,6 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
-import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 @Component
@@ -29,9 +28,6 @@ public final class ExternalTextReferences {
         policy.authorizeUserMessages(tenant, actor, session);
         var file = files.read(tenant, actor, locator, path, revision, true);
         policy.authorizeUserMessages(tenant, actor, session);
-        if (!StandardCharsets.UTF_8.newEncoder().canEncode(file.text())) {
-            throw WorkspaceFileStore.unavailable();
-        }
         if (!digest.equals(file.sha256())) {
             throw WorkspaceFileStore.changed();
         }
@@ -43,8 +39,9 @@ public final class ExternalTextReferences {
             throw WorkspaceFileStore.unavailable();
         }
         policy.authorizeUserMessages(tenant, actor, session);
-        var target = WorkspaceFilePreview.resolve(files, tenant, actor, new WorkspaceFileStore.Locator(session, null, null));
-        if (target.registration() == null || !snapshot.file.scopeRevision().equals(target.scope().revision())) {
+        var target = WorkspaceFilePreview.requireExternal(
+                WorkspaceFilePreview.resolve(files, tenant, actor, new WorkspaceFileStore.Locator(session, null, null)));
+        if (!snapshot.file.scopeRevision().equals(target.scope().revision())) {
             throw WorkspaceFileStore.changed();
         }
         return snapshot;

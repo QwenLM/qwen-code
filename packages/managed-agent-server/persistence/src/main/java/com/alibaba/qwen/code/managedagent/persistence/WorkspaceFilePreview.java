@@ -59,6 +59,13 @@ record WorkspaceFilePreview(WorkspaceFileStore.Scope scope, RegisteredExternalSt
         return WorkspaceToolProfiles.isExternal(profile) || WorkspaceToolProfiles.isPublicShell(profile);
     }
 
+    static WorkspaceFilePreview requireExternal(WorkspaceFilePreview target) {
+        if (target.registration() == null) {
+            throw WorkspaceFileStore.unavailable();
+        }
+        return target;
+    }
+
     static boolean relative(String path) {
         return WorkspaceFileStore.validPath(path) && !path.matches("^[a-zA-Z]:.*");
     }

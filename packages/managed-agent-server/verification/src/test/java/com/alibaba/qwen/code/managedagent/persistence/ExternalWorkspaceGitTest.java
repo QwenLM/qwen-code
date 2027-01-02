@@ -47,6 +47,7 @@ class ExternalWorkspaceGitTest {
     private ManagedAgentProperties properties;
     private WorkspaceFileStore files;
     private ExternalWorkspaceGit externalGit;
+    private com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService ssh;
 
     @BeforeEach
     void setUp() {
@@ -68,7 +69,7 @@ class ExternalWorkspaceGitTest {
         ReflectionTestUtils.setField(registry, "externalRegistrations", registrations);
         ReflectionTestUtils.setField(registry, "externalFilesActivation", (java.util.function.BooleanSupplier) () -> true);
 
-        var ssh = mock(com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService.class);
+        ssh = mock(com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService.class);
         files = new WorkspaceFileStore(registry, new WorkspaceStorageGuard(jdbc, manager, properties, path ->
                 new com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader.Identity(
                         path.toString(), "test-host", "1", "2", "2026-12-31T00:00:00Z")),
@@ -312,6 +313,33 @@ class ExternalWorkspaceGitTest {
         assertManagedError(resolve, 403, "session_operation_forbidden");
         assertManagedError(() -> resolver.retry("tenant", "actor", "sess-1", snapshot), 403, "session_operation_forbidden");
         assertThat(calls).hasValue(2);
+    }
+
+    @Test
+    void refusesNonExternalStorageAndRetryReportsTheSameUnavailable() {
+        var reference = reference("ok");
+        var calls = new AtomicInteger();
+        files.configureExternalFiles((binding, storage, request) -> {
+            calls.incrementAndGet();
+            return textFrame("ok", "text/plain");
+        });
+        var resolver = new ExternalTextReferences(files, mock(UserMessagePolicy.class));
+        var snapshot = resolver.resolve("tenant", "actor", "sess-1", reference);
+        assertThat(calls).hasValue(1);
+        jdbc.update("UPDATE ma_storage SET storage_kind = 'LOCAL' WHERE tenant_id = 'tenant' AND storage_id = 'pw_ws'");
+        assertManagedError(() -> resolver.resolve("tenant", "actor", "sess-1", reference), 409, "workspace_file_unavailable");
+        assertManagedError(() -> resolver.retry("tenant", "actor", "sess-1", snapshot), 409, "workspace_file_unavailable");
+        assertThat(calls).hasValue(1);
+        verify(ssh, never()).files(any(), any(), any());
+    }
+
+    @Test
+    void storeRefusesTextThatCannotRoundTripUtf8() {
+        var locator = privateSession();
+        String revision = files.readScope("tenant", "actor", locator).revision();
+        files.configureExternalFiles((binding, storage, request) -> textFrame("\ud800", "text/plain"));
+        assertManagedError(() -> files.read("tenant", "actor", locator, "dir/a.txt", revision, true),
+                409, "workspace_file_unavailable");
     }
 
     private static Map<String, Object> validStatus() {

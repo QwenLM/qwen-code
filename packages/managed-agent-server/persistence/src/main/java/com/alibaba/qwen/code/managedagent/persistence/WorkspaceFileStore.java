@@ -204,6 +204,9 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         }
         try {
             String text = (String) file.get("text");
+            if (!StandardCharsets.UTF_8.newEncoder().canEncode(text)) {
+                throw unavailable();
+            }
             byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
             if (bytes.length == 0 || bytes.length > 24576 || text.indexOf('\0') >= 0
                     || result.external() && !Long.valueOf(bytes.length).equals(BrokerValues.exactLong(file.get("byteLength")))
@@ -544,8 +547,8 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     private Exchange exchange(String tenant, String actor, Locator locator, String expectedRevision, Map<String, Object> files,
             boolean externalOnly) {
         var target = WorkspaceFilePreview.resolve(this, tenant, actor, locator);
-        if (externalOnly && target.registration() == null) {
-            throw unavailable();
+        if (externalOnly) {
+            WorkspaceFilePreview.requireExternal(target);
         }
         Scope before = target.scope();
         if (expectedRevision != null && !expectedRevision.equals(before.revision())) {
