@@ -703,4 +703,24 @@ describe('adaptLegacySettingsText', () => {
       adaptLegacySettingsText(undefined, { envAuth: true, env: {} }),
     ).toBeUndefined();
   });
+
+  it('normalizes specifier-qualified tools.core entries to base tool names in memory (#23692)', () => {
+    const raw = JSON.stringify({
+      tools: {
+        core: ['Write', 'Bash(gh issue view)', 'Bash(gh label list)'],
+      },
+      permissions: {
+        allow: ['Bash(gh issue view)'],
+      },
+    });
+    const adapted = JSON.parse(
+      adaptLegacySettingsText(raw, { scope: 'project' })!,
+    );
+    expect(adapted.tools.core).toEqual(['Write', 'Bash']);
+    // Specifiers in permissions.allow remain intact.
+    expect(adapted.permissions.allow).toEqual(['Bash(gh issue view)']);
+
+    const bare = JSON.stringify({ tools: { core: ['Write', 'Bash'] } });
+    expect(adaptLegacySettingsText(bare, { scope: 'project' })).toBe(bare);
+  });
 });

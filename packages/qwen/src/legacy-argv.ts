@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describeLegacyToolName } from './legacy-tool-names.js';
+import {
+  describeLegacyToolName,
+  splitToolRules,
+  stripCoreToolSpecifier,
+} from './legacy-tool-names.js';
 
 // A range, not `latest`, so it keeps naming the 0.x line once this CLI takes
 // over the package name.
@@ -190,24 +194,6 @@ function invalidChoice(
   };
 }
 
-function splitToolRules(value: string): string[] {
-  const rules: string[] = [];
-  let depth = 0;
-  let current = '';
-  for (const char of value) {
-    if (char === '(') depth++;
-    else if (char === ')') depth = Math.max(0, depth - 1);
-    if (depth === 0 && (char === ',' || /\s/.test(char))) {
-      if (current) rules.push(current);
-      current = '';
-    } else {
-      current += char;
-    }
-  }
-  if (current) rules.push(current);
-  return rules;
-}
-
 function rejectLegacyToolNames(
   flag: string,
   values: readonly string[],
@@ -350,13 +336,20 @@ export function translateLegacyArgv(argv: readonly string[]): LegacyArgvResult {
         // `=` keeps the variadic --tools from swallowing the prompt. An empty
         // value stays one flag so `--core-tools ""` still means no tools.
         const rules = values.flatMap(splitToolRules);
-        for (const rule of rules.length > 0 ? rules : ['']) {
-          const expanded =
-            flag === '--exclude-tools'
-              ? EXCLUDE_CATEGORIES.get(rule)
-              : undefined;
-          for (const name of expanded ?? [rule]) {
+        if (flag === '--core-tools') {
+          const seen = new Set<string>();
+          for (const rule of rules.length > 0 ? rules : ['']) {
+            const name = stripCoreToolSpecifier(rule);
+            if (seen.has(name)) continue;
+            seen.add(name);
             out.push(`${target}=${name}`);
+          }
+        } else {
+          for (const rule of rules.length > 0 ? rules : ['']) {
+            const expanded = EXCLUDE_CATEGORIES.get(rule);
+            for (const name of expanded ?? [rule]) {
+              out.push(`${target}=${name}`);
+            }
           }
         }
         continue;
@@ -399,7 +392,18 @@ export function translateLegacyArgv(argv: readonly string[]): LegacyArgvResult {
         }
         const rejected = rejectLegacyToolNames(flag, values);
         if (rejected) return rejected;
-        out.push(...argv.slice(start, i + 1));
+        if (flag === '--tools' && values.some((entry) => entry.includes('('))) {
+          const rules = values.flatMap(splitToolRules);
+          const seen = new Set<string>();
+          for (const rule of rules.length > 0 ? rules : ['']) {
+            const name = stripCoreToolSpecifier(rule);
+            if (seen.has(name)) continue;
+            seen.add(name);
+            out.push(`--tools=${name}`);
+          }
+        } else {
+          out.push(...argv.slice(start, i + 1));
+        }
         continue;
       }
       default: {
