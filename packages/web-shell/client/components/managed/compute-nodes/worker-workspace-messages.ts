@@ -113,6 +113,7 @@ export interface WorkerWorkspaceMessages {
   readonly worktreeInvalidBranchName: string;
   readonly worktreeInvalidBaseRef: string;
   readonly worktreeNoExistingBranches: string;
+  readonly worktreeBranchWord: string;
   readonly worktreeCreateSubmit: string;
   readonly worktreeCreating: string;
   readonly worktreeCreateFailed: string;
@@ -269,7 +270,7 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   worktreeParentOutsideRootsTitle: 'Parent directory is outside allowed roots',
   worktreeParentNotEligibleTitle: 'Parent directory cannot host a worktree',
   worktreeParentNotEligibleBody:
-    'The parent directory is inside a Git repository or the worktree namespace. Worktrees must be created outside any repository. Add an allowed root outside the repository and retry.',
+    'The parent directory is inside a Git repository or the worktree namespace. Worktrees must be created outside any repository. Add a directory outside the repository to this Worker\'s allowed roots (for example, "qwen worker roots add /srv/worktrees") and recheck.',
   worktreeParentOutsideRootsBody: (parentDir) =>
     parentDir
       ? `Worktrees are created outside the main repository to avoid polluting Git status. Add ${parentDir} to this worker's allowed roots and retry:`
@@ -278,7 +279,8 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   worktreeCommandCopied: 'Command copied',
   worktreeInvalidBranchName: 'Enter a valid Git branch name.',
   worktreeInvalidBaseRef: 'Enter a valid Git base ref.',
-  worktreeNoExistingBranches: 'No local branches found to check out.',
+  worktreeNoExistingBranches: 'No other local branches found to check out.',
+  worktreeBranchWord: 'branch',
   worktreeCreateSubmit: 'Create worktree',
   worktreeCreating: 'Creating worktree…',
   worktreeCreateFailed: 'Failed to create worktree.',
@@ -482,7 +484,7 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   worktreeParentOutsideRootsTitle: '父目录不在允许的根目录范围内',
   worktreeParentNotEligibleTitle: '父目录不能承载 Worktree',
   worktreeParentNotEligibleBody:
-    '该父目录位于某个 Git 仓库内或 Worktree 命名空间内。Worktree 必须创建在任何仓库之外。请添加仓库之外的允许根目录后重试。',
+    '该父目录位于某个 Git 仓库内或 Worktree 命名空间内。Worktree 必须创建在任何仓库之外。请在远程 Worker 上添加一个仓库之外的允许根目录（例如 “qwen worker roots add /srv/worktrees”），然后重新检查。',
   worktreeParentOutsideRootsBody: (parentDir) =>
     parentDir
       ? `为避免污染主仓 Git 状态，Worktree 需创建在主仓目录之外。请在远程 Worker 上将父目录 ${parentDir} 加入允许根目录后重试：`
@@ -491,7 +493,8 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   worktreeCommandCopied: '命令已复制',
   worktreeInvalidBranchName: '请输入有效的 Git 分支名。',
   worktreeInvalidBaseRef: '请输入有效的 Git 基准引用。',
-  worktreeNoExistingBranches: '未找到可检出的本地分支。',
+  worktreeNoExistingBranches: '未找到其他可检出的本地分支。',
+  worktreeBranchWord: '分支',
   worktreeCreateSubmit: '创建 Worktree',
   worktreeCreating: '正在创建 Worktree…',
   worktreeCreateFailed: '创建 Worktree 失败。',
@@ -686,7 +689,7 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   worktreeParentOutsideRootsTitle: '上層目錄不在允許的根目錄範圍內',
   worktreeParentNotEligibleTitle: '上層目錄無法承載 Worktree',
   worktreeParentNotEligibleBody:
-    '此上層目錄位於某個 Git 儲存庫內或 Worktree 命名空間內。Worktree 必須建立於任何儲存庫之外。請加入儲存庫之外的允許根目錄後重試。',
+    '此上層目錄位於某個 Git 儲存庫內或 Worktree 命名空間內。Worktree 必須建立於任何儲存庫之外。請在遠端 Worker 上加入一個儲存庫之外的允許根目錄（例如「qwen worker roots add /srv/worktrees」），然後重新檢查。',
   worktreeParentOutsideRootsBody: (parentDir) =>
     parentDir
       ? `為避免污染主儲存庫 Git 狀態，Worktree 需建立在主儲存庫目錄之外。請在遠端 Worker 上將上層目錄 ${parentDir} 加入允許根目錄後重試：`
@@ -695,7 +698,8 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   worktreeCommandCopied: '指令已複製',
   worktreeInvalidBranchName: '請輸入有效的 Git 分支名稱。',
   worktreeInvalidBaseRef: '請輸入有效的 Git 基準參照。',
-  worktreeNoExistingBranches: '找不到可檢出的本機分支。',
+  worktreeNoExistingBranches: '找不到其他可檢出的本機分支。',
+  worktreeBranchWord: '分支',
   worktreeCreateSubmit: '建立 Worktree',
   worktreeCreating: '正在建立 Worktree…',
   worktreeCreateFailed: '建立 Worktree 失敗。',
@@ -894,7 +898,7 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
   worktreeParentNotEligibleTitle:
     '親ディレクトリにワークツリーを作成できません',
   worktreeParentNotEligibleBody:
-    '親ディレクトリが Git リポジトリまたはワークツリー名前空間の内側にあります。ワークツリーはリポジトリの外側に作成する必要があります。リポジトリ外の許可ルートを追加して再試行してください。',
+    '親ディレクトリが Git リポジトリまたはワークツリー名前空間の内側にあります。ワークツリーはリポジトリの外側に作成する必要があります。リポジトリ外のディレクトリを許可ルートに追加し（例: "qwen worker roots add /srv/worktrees"）、再確認してください。',
   worktreeParentOutsideRootsBody: (parentDir) =>
     parentDir
       ? `メインリポジトリの Git 状態を汚さないため、ワークツリーはリポジトリ外に作成されます。リモート Worker で親ディレクトリ ${parentDir} を許可ルートに追加して再試行してください:`
@@ -904,7 +908,8 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
   worktreeInvalidBranchName: '有効な Git ブランチ名を入力してください。',
   worktreeInvalidBaseRef: '有効な Git ベース ref を入力してください。',
   worktreeNoExistingBranches:
-    'チェックアウト可能なローカルブランチが見つかりません。',
+    '他にチェックアウトできるローカルブランチがありません。',
+  worktreeBranchWord: 'ブランチ',
   worktreeCreateSubmit: 'ワークツリーを作成',
   worktreeCreating: 'ワークツリーを作成中…',
   worktreeCreateFailed: 'ワークツリーの作成に失敗しました。',
@@ -1116,7 +1121,7 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
   worktreeParentNotEligibleTitle:
     'Родительский каталог не может содержать worktree',
   worktreeParentNotEligibleBody:
-    'Родительский каталог находится внутри репозитория Git или пространства имён worktree. Worktree нужно создавать вне любого репозитория. Добавьте разрешённый корень вне репозитория и повторите попытку.',
+    'Родительский каталог находится внутри репозитория Git или пространства имён worktree. Worktree нужно создавать вне любого репозитория. Добавьте каталог вне репозитория в разрешённые корни Worker (например, "qwen worker roots add /srv/worktrees") и повторите проверку.',
   worktreeParentOutsideRootsBody: (parentDir) =>
     parentDir
       ? `Worktree создаются вне основного репозитория, чтобы не засорять его статус Git. Добавьте ${parentDir} в разрешённые корни Worker и повторите попытку:`
@@ -1125,7 +1130,9 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
   worktreeCommandCopied: 'Команда скопирована',
   worktreeInvalidBranchName: 'Введите корректное имя ветки Git.',
   worktreeInvalidBaseRef: 'Введите корректную базовую ссылку Git.',
-  worktreeNoExistingBranches: 'Не найдено локальных веток для переключения.',
+  worktreeNoExistingBranches:
+    'Не найдено других локальных веток для переключения.',
+  worktreeBranchWord: 'ветка',
   worktreeCreateSubmit: 'Создать worktree',
   worktreeCreating: 'Создание worktree…',
   worktreeCreateFailed: 'Не удалось создать worktree.',
@@ -1334,7 +1341,7 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   worktreeParentOutsideRootsTitle: 'المجلد الأب خارج الجذور المسموح بها',
   worktreeParentNotEligibleTitle: 'لا يمكن إنشاء شجرة العمل في المجلد الأب',
   worktreeParentNotEligibleBody:
-    'يقع المجلد الأب داخل مستودع Git أو داخل نطاق أشجار العمل. يجب إنشاء أشجار العمل خارج أي مستودع. أضف جذرًا مسموحًا به خارج المستودع ثم أعد المحاولة.',
+    'يقع المجلد الأب داخل مستودع Git أو داخل نطاق أشجار العمل. يجب إنشاء أشجار العمل خارج أي مستودع. أضف مجلدًا خارج المستودع إلى الجذور المسموح بها على Worker (مثل "qwen worker roots add /srv/worktrees") ثم أعد الفحص.',
   worktreeParentOutsideRootsBody: (parentDir) =>
     parentDir
       ? `يُنشأ worktree خارج المستودع الرئيسي لتجنّب تلويث حالة Git. أضف \u2066${parentDir}\u2069 إلى الجذور المسموح بها على Worker ثم أعد المحاولة:`
@@ -1344,6 +1351,7 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   worktreeInvalidBranchName: 'أدخل اسم فرع Git صالحًا.',
   worktreeInvalidBaseRef: 'أدخل مرجع Git أساسيًا صالحًا.',
   worktreeNoExistingBranches: 'لم يُعثر على فروع محلية أخرى للاختيار.',
+  worktreeBranchWord: 'فرع',
   worktreeCreateSubmit: 'إنشاء worktree',
   worktreeCreating: 'جارٍ إنشاء worktree…',
   worktreeCreateFailed: 'فشل إنشاء worktree.',
@@ -1470,7 +1478,6 @@ export function getWorkerWorkspaceMessages(
 export function worktreeFailureMessage(
   copy: WorkerWorkspaceMessages,
   code: string | undefined,
-  message: string | undefined,
   fallback: string,
 ): string {
   switch (code) {
@@ -1485,7 +1492,7 @@ export function worktreeFailureMessage(
     case 'worktree_operation_in_progress':
       return copy.worktreeOperationInProgress;
     default:
-      return copy.worktreeBlockerMessage(code ?? '', message || fallback);
+      return copy.worktreeBlockerMessage(code ?? '', fallback);
   }
 }
 

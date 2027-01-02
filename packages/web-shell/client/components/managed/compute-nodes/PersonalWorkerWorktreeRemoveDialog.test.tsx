@@ -740,6 +740,8 @@ describe('PersonalWorkerWorktreeRemoveDialog', () => {
       'The remote worktree directory is already gone',
     );
     expect(dialog().textContent).not.toContain('Scan incomplete');
+    expect(dialog().textContent).not.toContain('Detached HEAD');
+    expect(dialog().textContent).not.toContain('0 modified files');
     expect(checkboxByLabel('Also delete local branch')).toBeUndefined();
 
     await act(async () => {
@@ -752,6 +754,83 @@ describe('PersonalWorkerWorktreeRemoveDialog', () => {
     });
     expect(onPartialFailureClose).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('shows fresh conflict counts and scan state even after an alreadyRemoved preflight', async () => {
+    const preflightRemoveWorktree = vi
+      .fn()
+      .mockResolvedValue(
+        makePreflight({ alreadyRemoved: true, scanComplete: false }),
+      );
+    const removeWorktree = vi.fn().mockRejectedValue(
+      new WorkerGatewayClientError(409, 'worktree_dirty', 'dirty', {
+        scanComplete: false,
+        dirtyCount: 2,
+        untrackedCount: 0,
+        unpushedCount: 0,
+        ignoredCount: 3,
+        blockers: [
+          { code: 'worktree_dirty', overridable: true, message: 'dirty' },
+        ],
+      }),
+    );
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerWorktreeRemoveDialog
+            open
+            workspaceId="pw_fedcba9876543210"
+            label="qwen-code (feat/dw5)"
+            preflightRemoveWorktree={preflightRemoveWorktree}
+            removeWorktree={removeWorktree}
+            onRemoved={vi.fn()}
+            onOpenChange={vi.fn()}
+          />
+        </I18nProvider>,
+      ),
+    );
+    await flushMicrotasks();
+    await act(async () => {
+      buttonByText('Delete worktree & unbind')!.click();
+    });
+    await flushMicrotasks();
+
+    expect(dialog().textContent).toContain('Scan incomplete');
+    expect(dialog().textContent).toContain('2 modified files');
+    expect(dialog().textContent).toContain('3 ignored files');
+    expect(dialog().textContent).not.toContain('Detached HEAD');
+  });
+
+  it('reports a client-side timeout as a timeout, not as unknown scan evidence', async () => {
+    const preflightRemoveWorktree = vi.fn().mockResolvedValue(makePreflight());
+    const removeWorktree = vi
+      .fn()
+      .mockRejectedValue(
+        new DOMException('Worktree request timed out', 'TimeoutError'),
+      );
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerWorktreeRemoveDialog
+            open
+            workspaceId="pw_fedcba9876543210"
+            label="qwen-code (feat/dw5)"
+            preflightRemoveWorktree={preflightRemoveWorktree}
+            removeWorktree={removeWorktree}
+            onRemoved={vi.fn()}
+            onOpenChange={vi.fn()}
+          />
+        </I18nProvider>,
+      ),
+    );
+    await flushMicrotasks();
+    await act(async () => {
+      buttonByText('Delete worktree & unbind')!.click();
+    });
+    await flushMicrotasks();
+
+    expect(dialog().textContent).toContain('The Worker request timed out');
+    expect(dialog().textContent).not.toContain('Scan completeness unknown');
   });
 
   it('shows Worker upgrade notice and disables submit on 501 worktree_unsupported', async () => {

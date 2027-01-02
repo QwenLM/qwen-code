@@ -101,7 +101,6 @@ function formatCreateError(
       return worktreeFailureMessage(
         copy,
         failure.code,
-        failure.message,
         copy.worktreeCreateFailed,
       );
   }
@@ -244,7 +243,6 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
             ? worktreeFailureMessage(
                 copyRef.current,
                 failure.code,
-                failure.message,
                 copyRef.current.worktreeInspectFailed,
               )
             : copyRef.current.worktreeInspectFailed,
@@ -307,7 +305,7 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
 
   const defaultDisplayNamePlaceholder = activeBranch
     ? `${label} (${activeBranch})`
-    : `${label} (branch)`;
+    : `${label} (${copy.worktreeBranchWord})`;
 
   const canSubmit = Boolean(
     !workspaceBound &&
@@ -357,6 +355,10 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
       onOpenChange(false);
     } catch (failure: unknown) {
       if (controller.signal.aborted) return;
+      if ((failure as { name?: string })?.name === 'TimeoutError') {
+        setSubmitError(copy.worktreeRequestTimedOut);
+        return;
+      }
       if (!isWorkerGatewayClientError(failure)) {
         setSubmitError(copy.worktreeCreateFailed);
         return;

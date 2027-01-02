@@ -238,7 +238,7 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
 
     expect(dialog().querySelector('select')).toBeNull();
     expect(dialog().textContent).toContain(
-      'No local branches found to check out.',
+      'No other local branches found to check out.',
     );
     expect(buttonByText('Create worktree')!.disabled).toBe(true);
   });
@@ -351,6 +351,9 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
       'Parent directory cannot host a worktree',
     );
     expect(dialog().textContent).toContain('inside a Git repository');
+    expect(dialog().textContent).toContain(
+      'qwen worker roots add /srv/worktrees',
+    );
     expect(dialog().querySelector('pre')).toBeNull();
     expect(
       Array.from(dialog().querySelectorAll('button')).some((button) =>
@@ -358,6 +361,31 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
       ),
     ).toBe(false);
     expect(buttonByText('Create worktree')!.disabled).toBe(true);
+  });
+
+  it('localizes the display-name branch placeholder', async () => {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="zh-CN">
+          <PersonalWorkerWorktreeCreateDialog
+            open
+            workspaceId="pw_0123456789abcdef"
+            label="qwen-code"
+            inspectWorktree={vi.fn().mockResolvedValue(makeInspect())}
+            createWorktree={vi.fn()}
+            onCreated={vi.fn()}
+            onOpenChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    const placeholder = Array.from(
+      dialog().querySelectorAll<HTMLInputElement>('input'),
+    ).map((input) => input.placeholder);
+    expect(placeholder).toContain('qwen-code (分支)');
+    expect(placeholder).not.toContain('qwen-code (branch)');
   });
 
   it('shows D1 CLI guidance and disables submit on HTTP 409 worktree_parent_outside_allowed_roots from create', async () => {
@@ -516,7 +544,7 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
     {
       code: 'worktree_registration_failed',
       details: {},
-      expected: 'Registration error',
+      expected: 'Failed to create worktree.',
       bound: false,
     },
   ])(

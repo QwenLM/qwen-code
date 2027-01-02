@@ -102,6 +102,7 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
   const [forceDeleteBranch, setForceDeleteBranch] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitTimedOut, setSubmitTimedOut] = useState(false);
   const [unboundId, setUnboundId] = useState<string>();
   const workspaceUnbound = unboundId === workspaceId;
   const [conflict, setConflict] =
@@ -177,6 +178,7 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
     setExpectedBranch(undefined);
     setForceDeleteBranch(false);
     setSubmitError(null);
+    setSubmitTimedOut(false);
     setConflict(undefined);
     setCompletedResult(null);
 
@@ -209,7 +211,6 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
             ? worktreeFailureMessage(
                 copyRef.current,
                 failure.code,
-                failure.message,
                 copyRef.current.removeWorktreePreflightFailed,
               )
             : copyRef.current.removeWorktreePreflightFailed,
@@ -306,6 +307,7 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
     if (!canSubmit || !preflight) return;
     setSubmitting(true);
     setSubmitError(null);
+    setSubmitTimedOut(false);
     const controller = new AbortController();
     submitControllerRef.current = controller;
     try {
@@ -353,6 +355,15 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
       onOpenChange(false);
     } catch (failure: unknown) {
       if (controller.signal.aborted) return;
+      if ((failure as { name?: string })?.name === 'TimeoutError') {
+        setSubmitTimedOut(true);
+        setConflict({});
+        setForceRemove(false);
+        setExpectedBranch(undefined);
+        setForceDeleteBranch(false);
+        setSubmitError(copy.worktreeRequestTimedOut);
+        return;
+      }
       const error = isWorkerGatewayClientError(failure) ? failure : undefined;
       const details = extractWorktreeErrorDetails(error?.details);
       if (details.workspaceUnbound === true) setUnboundId(workspaceId);
@@ -370,7 +381,6 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
               : worktreeFailureMessage(
                   copy,
                   error?.code,
-                  error?.message,
                   copy.removeWorktreeFailed,
                 ),
       );
@@ -475,46 +485,50 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
           </Alert>
         ) : preflight ? (
           <div className="grid gap-3.5">
-            <div className="grid gap-1.5 rounded-lg border bg-muted/40 px-3 py-2 text-xs">
-              <div className="font-medium text-foreground">{label}</div>
-              {displayRoot && (
-                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            {!preflight.alreadyRemoved && (
+              <div className="grid gap-1.5 rounded-lg border bg-muted/40 px-3 py-2 text-xs">
+                <div className="font-medium text-foreground">{label}</div>
+                {displayRoot && (
+                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                    <span className="text-muted-foreground">
+                      {copy.removeWorktreePathLabel}
+                    </span>
+                    <span
+                      dir="ltr"
+                      className="font-mono text-foreground [overflow-wrap:anywhere] select-text"
+                    >
+                      {displayRoot}
+                    </span>
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                   <span className="text-muted-foreground">
-                    {copy.removeWorktreePathLabel}
+                    {copy.removeWorktreeBranchLabel}
                   </span>
-                  <span
-                    dir="ltr"
-                    className="font-mono text-foreground [overflow-wrap:anywhere] select-text"
-                  >
-                    {displayRoot}
+                  <span className="inline-flex items-center gap-1 font-mono text-foreground">
+                    <GitBranchIcon
+                      size={12}
+                      className="shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <bdi>{preflight.branch ?? t('git.detached')}</bdi>
                   </span>
                 </div>
-              )}
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span className="text-muted-foreground">
-                  {copy.removeWorktreeBranchLabel}
-                </span>
-                <span className="inline-flex items-center gap-1 font-mono text-foreground">
-                  <GitBranchIcon
-                    size={12}
-                    className="shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <bdi>{preflight.branch ?? t('git.detached')}</bdi>
-                </span>
               </div>
-            </div>
+            )}
 
-            <div className="grid gap-1 text-sm tabular-nums">
-              <p>{countsSummary}</p>
-              {scan?.scanComplete !== true && !preflight?.alreadyRemoved && (
-                <p className="font-medium text-destructive">
-                  {scan?.scanComplete === false
-                    ? copy.removeWorktreeScanIncomplete
-                    : copy.removeWorktreeScanUnknown}
-                </p>
-              )}
-            </div>
+            {(!preflight.alreadyRemoved || conflict) && (
+              <div className="grid gap-1 text-sm tabular-nums">
+                <p>{countsSummary}</p>
+                {scan?.scanComplete !== true && !submitTimedOut && (
+                  <p className="font-medium text-destructive">
+                    {scan?.scanComplete === false
+                      ? copy.removeWorktreeScanIncomplete
+                      : copy.removeWorktreeScanUnknown}
+                  </p>
+                )}
+              </div>
+            )}
 
             {!conflict && submitError && (
               <Alert variant="destructive">

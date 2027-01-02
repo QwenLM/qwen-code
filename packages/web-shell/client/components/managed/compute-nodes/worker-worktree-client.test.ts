@@ -343,14 +343,12 @@ describe('worker-worktree-client & gateway worktree API', () => {
       ])
         expect(text.length).toBeGreaterThan(0);
       expect(
-        worktreeFailureMessage(msg, 'personal_worker_offline', 'offline', 'F'),
-      ).not.toBe('offline');
+        worktreeFailureMessage(msg, 'personal_worker_offline', 'F'),
+      ).not.toBe('F');
       expect(
-        worktreeFailureMessage(msg, 'worker_gateway_timeout', 'timeout', 'F'),
-      ).not.toBe('timeout');
-      expect(
-        worktreeFailureMessage(msg, 'unknown_code', 'server text', 'F'),
-      ).toBe('server text');
+        worktreeFailureMessage(msg, 'worker_gateway_timeout', 'F'),
+      ).not.toBe('F');
+      expect(worktreeFailureMessage(msg, 'unknown_code', 'F')).toBe('F');
       const counts = msg.removeWorktreeCountsSummary(2, 1, 3, 4);
       for (const n of ['1', '2', '3', '4']) expect(counts).toContain(n);
       expect(msg.removeWorktreeScanIncomplete).not.toBe(
