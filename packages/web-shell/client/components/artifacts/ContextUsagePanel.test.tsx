@@ -66,6 +66,7 @@ function deferred() {
 function renderPanel(
   getContextUsage?: ReturnType<typeof vi.fn>,
   controls?: ContextUsageControls,
+  extraProps: Partial<ComponentProps<typeof ContextUsagePanel>> = {},
 ) {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -78,6 +79,7 @@ function renderPanel(
     sessionActions = actions,
     sessionId = 's-1',
     nextControls = controls,
+    nextExtraProps = extraProps,
   ) => {
     act(() =>
       root.render(
@@ -86,6 +88,7 @@ function renderPanel(
             sessionActions={sessionActions}
             sessionId={sessionId}
             controls={nextControls}
+            {...nextExtraProps}
           />
         </I18nProvider>,
       ),
@@ -985,5 +988,39 @@ describe('ContextUsagePanel', () => {
       status.usage.instructionFiles![0],
       '/workspace',
     );
+  });
+
+  it('gates Inspect on a matching session in daemon mode and never in neutral source mode', async () => {
+    const onInspectContextItem = vi.fn();
+    const hasInspect = (container: HTMLElement) =>
+      Array.from(container.querySelectorAll('button')).some(
+        (button) => button.textContent === 'Inspect',
+      );
+
+    const matching = renderPanel(
+      vi.fn().mockResolvedValue(fixture('s-1')),
+      undefined,
+      { onInspectContextItem },
+    );
+    await act(async () => {});
+    expect(hasInspect(matching.container)).toBe(true);
+
+    const foreign = renderPanel(
+      vi.fn().mockResolvedValue(fixture('s-2')),
+      undefined,
+      { onInspectContextItem },
+    );
+    await act(async () => {});
+    expect(hasInspect(foreign.container)).toBe(false);
+
+    const source = {
+      read: async () => ({ sessionId: 's-1', usage: fixture('s-1').usage }),
+    };
+    const neutral = renderPanel(undefined, undefined, {
+      onInspectContextItem,
+      source,
+    });
+    await act(async () => {});
+    expect(hasInspect(neutral.container)).toBe(false);
   });
 });

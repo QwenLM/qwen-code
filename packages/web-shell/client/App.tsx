@@ -1024,7 +1024,10 @@ import {
   useGoalStagesProjection,
   useGoalStagesWorkflow,
 } from './components/workflow/use-goal-stages';
-import { useContextPreviewTabs } from './components/artifacts/useContextPreviewTabs';
+import {
+  bindSecondaryContextUsageActions,
+  useContextPreviewTabs,
+} from './components/artifacts/useContextPreviewTabs';
 import { createContextUsageMessageData } from './components/messages/ContextUsageMessage';
 import {
   createStatsMessageData,
@@ -8972,22 +8975,11 @@ export function App({
                               getStats: () =>
                                 workspace.client.sessionStats(sessionId),
                             }
-                          : {
-                              ...sessionActions,
-                              getContextUsageItem:
-                                sessionActions.getContextUsageItem
-                                  ? (opts) =>
-                                      workspace.client.sessionContextUsageItem(
-                                        sessionId,
-                                        opts,
-                                      )
-                                  : undefined,
-                              getContextUsage: (opts) =>
-                                workspace.client.sessionContextUsage(
-                                  sessionId,
-                                  opts,
-                                ),
-                            },
+                          : bindSecondaryContextUsageActions(
+                              sessionActions,
+                              sessionId,
+                              workspace.client,
+                            ),
                   };
                 }
                 case 'workflow':

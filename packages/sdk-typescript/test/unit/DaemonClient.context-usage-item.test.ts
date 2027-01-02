@@ -67,8 +67,10 @@ describe('session context inspection', () => {
     expect(init?.cache).toBe('no-store');
     await expect(session.contextUsageItem(options)).rejects.toMatchObject({
       status: 404,
+      message: expect.stringContaining('GET /session/:id/context-usage/item'),
     });
     expect(fetch.mock.calls.filter(([input]) => input === url)).toHaveLength(2);
+    expect(String(fetch.mock.calls.at(-1)?.[0])).toBe(url);
   });
 
   it('does not send an item request to an older daemon', async () => {

@@ -43,7 +43,6 @@ export interface DaemonSessionContextUsageItemStatus {
     itemKey: string;
     part?: string;
     title: string;
-    subtitle?: string;
     format: 'markdown' | 'json' | 'text';
     content: string;
     estimatedTokens: number;
@@ -51,6 +50,5 @@ export interface DaemonSessionContextUsageItemStatus {
     totalBytes: number;
     truncated: boolean;
     note?: string;
-    absolutePath?: string;
   };
 }

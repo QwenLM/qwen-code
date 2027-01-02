@@ -5890,7 +5890,7 @@ describe('task activity key', () => {
     expect(secondary).not.toHaveBeenCalled();
     secondary.mockRejectedValueOnce(new Error('temporary'));
     await click('Inspect');
-    expect(document.body.textContent).toContain('Refresh the context panel');
+    expect(document.body.textContent).toContain('Item unavailable');
     await click('Pane context usage');
     await click('Inspect');
     expect(document.body.textContent).toContain('private-pane-value');

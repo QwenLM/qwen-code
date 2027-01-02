@@ -99,6 +99,7 @@ const child: ChildUnderTest = {
       [TURN_SKILL_LEASE_METHOD]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionModelUsage]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionShellHistory]: NOT_YET,
+      // Also omits optional startupContextItems / skillToolDefinitionTokens fields.
       [SERVE_STATUS_EXT_METHODS.sessionContextUsageItem]: NOT_YET,
       [SERVE_STATUS_EXT_METHODS.sessionLspStatus]: NOT_YET,
       [SERVE_STATUS_EXT_METHODS.workspacePreflight]: NOT_YET,

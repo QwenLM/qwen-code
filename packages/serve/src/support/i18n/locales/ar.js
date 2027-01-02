@@ -2655,6 +2655,26 @@ export default {
   Skills: 'المهارات',
   Messages: 'الرسائل',
   'Startup context': 'سياق البدء',
+  'MCP server instructions': 'تعليمات خادم MCP',
+  'Agent roster': 'قائمة الوكلاء',
+  Environment: 'البيئة',
+  'Git snapshot': 'لقطة Git',
+  'Deferred tools': 'الأدوات المؤجلة',
+  Other: 'أخرى',
+  'Base system prompt': 'موجه النظام الأساسي',
+  'Media guidance': 'إرشادات الوسائط',
+  'Appended system prompt': 'موجه النظام المضاف',
+  'Instruction files and auto memory are shown and counted separately.':
+    'تُعرض ملفات التعليمات والذاكرة التلقائية وتُحتسب بشكل منفصل.',
+  'Auto-memory instructions': 'تعليمات الذاكرة التلقائية',
+  'Pending catalog update (next turn)':
+    'تحديث الكتالوج المعلق (الجولة التالية)',
+  'Pending catalog snapshot (next turn)':
+    'لقطة الكتالوج المعلقة (الجولة التالية)',
+  'Memory catalog update': 'تحديث كتالوج الذاكرة',
+  'Memory catalog snapshot': 'لقطة كتالوج الذاكرة',
+  'Skill listing': 'قائمة المهارات',
+  'Loaded body (~{{tokens}} tokens)': 'النص المحمّل (~{{tokens}} رمز)',
   Unattributed: 'غير منسوب',
   'Cached prefix': 'البادئة المخزنة',
   'Run /context detail for per-item breakdown.':

@@ -1291,18 +1291,25 @@ describe('acpRouteTable – query param coercion', () => {
   });
 
   it.each([
-    'maxbytes=1024',
-    'maxBytes=',
-    'maxBytes=1e5',
-    'maxBytes=1&maxBytes=2',
-  ])('rejects malformed context item query %s before ACP dispatch', (query) => {
-    expect(() =>
-      extract(
+    ['maxbytes=1024', { maxbytes: '1024' }],
+    ['maxBytes=', { maxBytes: '' }],
+    ['maxBytes=1e5', { maxBytes: '1e5' }],
+    ['maxBytes=1&maxBytes=2', { maxBytes: [1, '2'] }],
+  ])(
+    'forwards malformed context item query %s for daemon validation',
+    (query, expected) => {
+      const { method, params } = extract(
         `/session/s1/context-usage/item?category=systemPrompt&${query}`,
         'GET',
-      ),
-    ).toThrow('Invalid context item parameters');
-  });
+      );
+      expect(method).toBe('_qwen/session/context_usage_item');
+      expect(params).toMatchObject({
+        sessionId: 's1',
+        category: 'systemPrompt',
+        ...expected,
+      });
+    },
+  );
 
   it('GET context-usage coerces detail to the boolean true', () => {
     const { method, params } = extract(

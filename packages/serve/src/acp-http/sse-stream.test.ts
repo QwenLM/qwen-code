@@ -26,20 +26,24 @@ function mockRes(
   };
   const m = ee as unknown as {
     chunks: string[];
+    headers: Record<string, string>;
     ended: boolean;
     writableEnded: boolean;
     status: () => unknown;
-    setHeader: () => void;
+    setHeader: (name: string, value: string) => void;
     flushHeaders: () => void;
     write: (c: string, callback?: WriteCallback) => boolean;
     end: () => void;
     req: EventEmitter;
   };
   m.chunks = [];
+  m.headers = {};
   m.ended = false;
   m.writableEnded = false;
   m.status = () => ee;
-  m.setHeader = () => {};
+  m.setHeader = (name: string, value: string) => {
+    m.headers[name.toLowerCase()] = value;
+  };
   m.flushHeaders = () => {};
   m.req = new EventEmitter();
   m.write = (chunk: string, callback?: WriteCallback) => {
@@ -60,6 +64,18 @@ function mockRes(
 
 describe('SseStream', () => {
   afterEach(() => vi.useRealTimers());
+
+  it('sets a no-store Cache-Control header when the SSE stream opens', () => {
+    const res = mockRes();
+    const stream = new SseStream(res);
+    stream.open();
+    expect(
+      (res as unknown as { headers: Record<string, string> }).headers[
+        'cache-control'
+      ],
+    ).toBe('no-store, no-cache, no-transform');
+    stream.close();
+  });
 
   it('open() writes the retry hint; send() writes a data: frame', async () => {
     const res = mockRes();

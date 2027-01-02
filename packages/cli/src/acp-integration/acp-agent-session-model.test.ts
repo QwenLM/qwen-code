@@ -6,6 +6,7 @@
 
 import {
   mockConnectionState,
+  mockDebugLogger,
   mockListSavedWorkflows,
   mockListWorkflowSnapshots,
   mockClaimInterruptedWorkflowRuns,
@@ -36,6 +37,7 @@ vi.mock('../ui/commands/context-inspector.js', () => ({
 
 describe('QwenAgent MCP SSE/HTTP support', () => {
   it('validates context item reads and keeps private failures out of ACP', async () => {
+    mockDebugLogger.warn.mockClear();
     const sessionId = 'session-item';
     const config = await setupSessionMocks(sessionId);
     const { agent, agentPromise } = await bootAcpAgent();
@@ -69,6 +71,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       });
       await expect(agent.extMethod(method, params)).rejects.toThrow(
         'Context item read failed',
+      );
+      expect(mockDebugLogger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('private body'),
       );
       read.mockResolvedValueOnce({
         category: 'skills',

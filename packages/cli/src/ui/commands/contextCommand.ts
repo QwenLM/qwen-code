@@ -291,14 +291,23 @@ function measureTailSkillListings(
 }
 
 type StartupKind = ContextStartupDetail['kind'];
-const startupLabels: Record<StartupKind, string> = {
-  mcp_instructions: 'MCP server instructions',
-  agent_roster: 'Agent roster',
-  environment: 'Environment',
-  git_snapshot: 'Git snapshot',
-  deferred_tools: 'Deferred tools',
-  other: 'Other',
-};
+function startupLabel(kind: StartupKind): string {
+  switch (kind) {
+    case 'mcp_instructions':
+      return t('MCP server instructions');
+    case 'agent_roster':
+      return t('Agent roster');
+    case 'environment':
+      return t('Environment');
+    case 'git_snapshot':
+      return t('Git snapshot');
+    case 'deferred_tools':
+      return t('Deferred tools');
+    case 'other':
+    default:
+      return t('Other');
+  }
+}
 
 function startupKind(text: string): StartupKind {
   const body = text.replace(/^<system-reminder>\s*/, '');
@@ -361,7 +370,7 @@ function measureStartupPrelude(
           detail: {
             kind,
             key: `${kind}:${ordinal}`,
-            label: startupLabels[kind],
+            label: startupLabel(kind),
             tokens,
           },
         });

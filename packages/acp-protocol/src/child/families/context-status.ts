@@ -292,7 +292,6 @@ export interface ServeSessionContextUsageItemStatus {
     itemKey: string;
     part?: string;
     title: string;
-    subtitle?: string;
     format: 'markdown' | 'json' | 'text';
     content: string;
     estimatedTokens: number;
@@ -300,7 +299,6 @@ export interface ServeSessionContextUsageItemStatus {
     totalBytes: number;
     truncated: boolean;
     note?: string;
-    absolutePath?: string;
   };
 }
 

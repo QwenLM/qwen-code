@@ -19,6 +19,32 @@ import {
 } from './ContextItemPreview';
 import type { TranscriptContextInspector } from './contextUsageView';
 
+type ReadUsage = NonNullable<DaemonSessionActions['getContextUsage']>;
+type ReadItem = NonNullable<DaemonSessionActions['getContextUsageItem']>;
+
+export function bindSecondaryContextUsageActions(
+  sessionActions: DaemonSessionActions,
+  sessionId: string,
+  client: {
+    sessionContextUsage(
+      sessionId: string,
+      opts?: Parameters<ReadUsage>[0],
+    ): ReturnType<ReadUsage>;
+    sessionContextUsageItem(
+      sessionId: string,
+      opts: Parameters<ReadItem>[0],
+    ): ReturnType<ReadItem>;
+  },
+): DaemonSessionActions {
+  return {
+    ...sessionActions,
+    getContextUsageItem: sessionActions.getContextUsageItem
+      ? (opts) => client.sessionContextUsageItem(sessionId, opts)
+      : undefined,
+    getContextUsage: (opts) => client.sessionContextUsage(sessionId, opts),
+  };
+}
+
 export function useTranscriptContextInspector(
   sessionId: string | null | undefined,
   read: DaemonSessionActions['getContextUsageItem'],

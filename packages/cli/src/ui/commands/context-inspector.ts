@@ -5,6 +5,7 @@
  */
 
 import type { Config } from '@qwen-code/qwen-code-core';
+import { t } from '../../i18n/index.js';
 import { resolveContextSnapshot } from './contextCommand.js';
 
 type Category =
@@ -25,7 +26,6 @@ interface Preview {
   content: string;
   note?: string;
   part?: string;
-  absolutePath?: string;
 }
 
 const MAX_BYTES = 256 * 1024;
@@ -85,9 +85,9 @@ async function preview(
         ? rawContent
         : mediaGuidance || appendPrompt || sessionStart
           ? [
-              section('Base system prompt', base),
-              section('Media guidance', mediaGuidance),
-              section('Appended system prompt', appendPrompt),
+              section(t('Base system prompt'), base),
+              section(t('Media guidance'), mediaGuidance),
+              section(t('Appended system prompt'), appendPrompt),
               section('SessionStart', sessionStart),
             ]
               .filter(Boolean)
@@ -96,11 +96,13 @@ async function preview(
       return {
         category,
         itemKey,
-        title: 'System prompt',
+        title: t('System prompt'),
         format: 'markdown',
         content,
         estimatedTokens: tokens,
-        note: 'Instruction files and auto memory are shown and counted separately.',
+        note: t(
+          'Instruction files and auto memory are shown and counted separately.',
+        ),
       };
     }
     case 'instructionFiles': {
@@ -115,7 +117,6 @@ async function preview(
         format: 'markdown',
         content: file.content,
         estimatedTokens: file.detail.tokens,
-        absolutePath: file.detail.absolutePath,
       };
     }
     case 'memoryFiles': {
@@ -123,15 +124,16 @@ async function preview(
       const { policy, catalog, tokens } = resolved.autoMemory;
       if (!tokens) return undefined;
       const content = [
-        section('Auto-memory instructions', policy),
+        section(t('Auto-memory instructions'), policy),
         ...catalog.map(({ text, update, pending }) => {
-          const kind = update ? 'update' : 'snapshot';
-          return section(
-            pending
-              ? `Pending catalog ${kind} (next turn)`
-              : `Memory catalog ${kind}`,
-            text,
-          );
+          const heading = pending
+            ? update
+              ? t('Pending catalog update (next turn)')
+              : t('Pending catalog snapshot (next turn)')
+            : update
+              ? t('Memory catalog update')
+              : t('Memory catalog snapshot');
+          return section(heading, text);
         }),
       ]
         .filter(Boolean)
@@ -139,7 +141,7 @@ async function preview(
       return {
         category,
         itemKey,
-        title: 'Auto memory',
+        title: t('Auto memory'),
         format: 'markdown',
         content,
         estimatedTokens: tokens,
@@ -217,8 +219,13 @@ async function preview(
         };
       }
       const content = [
-        section('Skill listing', listing?.content),
-        section(`Loaded body (~${bodyTokens} tokens)`, body),
+        section(t('Skill listing'), listing?.content),
+        section(
+          t('Loaded body (~{{tokens}} tokens)', {
+            tokens: String(bodyTokens),
+          }),
+          body,
+        ),
       ]
         .filter(Boolean)
         .join('\n\n');
