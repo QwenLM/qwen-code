@@ -5697,7 +5697,7 @@ export class SessionService {
   async assertSessionMoveSupported(
     sessionId: string,
     target: SessionService,
-    options: { allowWorktree?: boolean } = {},
+    options: { allowWorktree?: boolean; grouped?: boolean } = {},
   ): Promise<void> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       throw new SessionMoveError(sessionId, 'not_found');
@@ -5724,7 +5724,7 @@ export class SessionService {
     sessionId: string,
     target: SessionService,
     location: NonNullable<SessionLocation>,
-    options: { allowWorktree?: boolean } = {},
+    options: { allowWorktree?: boolean; grouped?: boolean } = {},
   ): Promise<void> {
     if (location !== 'active') {
       throw new SessionMoveError(sessionId, 'archived');
@@ -5735,12 +5735,16 @@ export class SessionService {
     ) {
       throw new SessionMoveError(sessionId, 'worktree');
     }
-    if (
-      isManagedExecutionTranscriptSync(
-        this.getSessionFilePath(sessionId, 'active'),
-      )
-    ) {
+    const legacyPath = this.getSessionFilePath(sessionId, 'active');
+    if (isManagedExecutionTranscriptSync(legacyPath)) {
       throw new SessionMoveError(sessionId, 'managed');
+    }
+    if (
+      options.grouped &&
+      harnessSvc.isRegularTranscriptFileSync(legacyPath) &&
+      (await this.hasActiveHarnessTranscript(sessionId))
+    ) {
+      throw new SessionMoveError(sessionId, 'converted_legacy');
     }
     if (
       (await this.readCreationMetadataInternal(sessionId, ['active'], false))
@@ -5826,7 +5830,8 @@ export class SessionService {
       }
     };
     try {
-      for (const sessionId of [...new Set(sessionIds)].sort()) {
+      const sortedSessionIds = [...new Set(sessionIds)].sort();
+      for (const sessionId of sortedSessionIds) {
         if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
           throw new SessionMoveError(sessionId, 'not_found');
         }
@@ -5845,7 +5850,10 @@ export class SessionService {
           sessionId,
           target,
           snapshot.location,
-          { allowWorktree: relocation !== undefined },
+          {
+            allowWorktree: relocation !== undefined,
+            grouped: sortedSessionIds.length > 1,
+          },
         );
         if (
           relocation !== undefined &&

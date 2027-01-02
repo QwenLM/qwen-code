@@ -1792,6 +1792,7 @@ export async function moveDaemonSession(params: {
     });
     await source.assertSessionMoveSupported(stored, target, {
       allowWorktree: worktreePlan.kind !== 'none',
+      grouped: sessionIds.length > 1,
     });
     await assertNoAttachments(id, stored);
   }

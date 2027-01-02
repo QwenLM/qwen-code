@@ -32,6 +32,7 @@ export type SessionMoveRefusal =
   | 'worktree'
   | 'worktree_conflict'
   | 'worktree_occupied'
+  | 'converted_legacy'
   | 'managed'
   | 'channel'
   | 'artifact_snapshot'

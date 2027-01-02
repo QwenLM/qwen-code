@@ -555,7 +555,7 @@ describe('qwen serve with a session that 0.x recorded', () => {
     expect((await load(restarted.url, id)).status).toBe(404);
   });
 
-  it('deletes both copies of a restored legacy child when deleting its parent', async () => {
+  it('keeps a restored child on move refusal and deletes it with its parent', async () => {
     const sandbox = await newSandbox();
     const fake = await startFakeModel([]);
     onTestFinished(() => fake.close());
@@ -583,8 +583,8 @@ describe('qwen serve with a session that 0.x recorded', () => {
 
     const first = await startServe(sandbox);
     expect((await load(first.url, id)).status).toBe(200);
-    const childFiles = () =>
-      findFilesBySuffix(path.join(sandbox.home, '.qwen'), `${id}.jsonl`);
+    const projectsDir = path.join(sandbox.home, '.qwen', 'projects');
+    const childFiles = () => findFilesBySuffix(projectsDir, `${id}.jsonl`);
     expect(childFiles()).toHaveLength(2);
 
     const exited = new Promise((resolve) => first.child.once('exit', resolve));
@@ -592,6 +592,37 @@ describe('qwen serve with a session that 0.x recorded', () => {
     await exited;
 
     const restarted = await startServe(sandbox);
+    const targetCwd = path.join(sandbox.root, 'target');
+    mkdirSync(targetCwd);
+    const registered = await until('workspace registration', async () => {
+      const response = await request(`${restarted.url}/workspaces`, 'POST', {
+        cwd: targetCwd,
+      });
+      return response.status === 503 ? undefined : response;
+    });
+    expect(registered.status).toBe(201);
+
+    const groupFiles = () =>
+      [
+        ...findFilesBySuffix(projectsDir, `${parentSessionId}.jsonl`),
+        ...childFiles(),
+      ]
+        .sort()
+        .map((file) => [file, readFileSync(file)]);
+    const beforeMove = groupFiles();
+    const moved = await request(
+      `${restarted.url}/session/${parentSessionId}/move`,
+      'POST',
+      { targetCwd },
+    );
+    expect(moved.status).toBe(409);
+    expect(await moved.json()).toMatchObject({
+      code: 'session_move_unsupported',
+      reason: 'converted_legacy',
+      sessionId: id,
+    });
+    expect(groupFiles()).toEqual(beforeMove);
+
     const deleted = await request(`${restarted.url}/sessions/delete`, 'POST', {
       sessionIds: [parentSessionId],
       includeChildren: true,
