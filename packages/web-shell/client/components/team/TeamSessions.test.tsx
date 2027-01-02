@@ -364,13 +364,23 @@ it('keeps the private session and draft when a model is revoked', async () => {
     'Hello',
   );
   reply({ saved: true });
-  reply({ items: [] });
+  reply({
+    items: [
+      {
+        itemId: 'u',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Hello' }],
+      },
+      {
+        itemId: 'a',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Saved reply' }],
+      },
+    ],
+  });
   fireEvent.click(screen.getByText('Send'));
-  await waitFor(() =>
-    expect(screen.getByLabelText<HTMLTextAreaElement>('Message').value).toBe(
-      '',
-    ),
-  );
+  await screen.findByText('Saved reply');
+  expect(screen.getByLabelText<HTMLTextAreaElement>('Message').value).toBe('');
   expect(JSON.parse(String(request.mock.calls[3]?.[1]?.body))).toMatchObject({
     modelId: 'b',
     text: 'Hello',

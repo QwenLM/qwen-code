@@ -21,6 +21,13 @@ import type { z } from 'zod';
 
 const MAX_BYTES = 8 * 1024 * 1024;
 
+export function privateMode(
+  mode: number,
+  platform: NodeJS.Platform = process.platform,
+) {
+  return platform === 'win32' || (mode & 0o077) === 0;
+}
+
 // The launcher owns the directory lock for the entire synchronous read-modify-write.
 export function openTeamJson<T>(
   directory: string,
@@ -62,7 +69,7 @@ export function openTeamJson<T>(
           stat.nlink !== 1 ||
           stat.ino !== entry.ino ||
           stat.dev !== entry.dev ||
-          (stat.mode & 0o077) !== 0 ||
+          !privateMode(stat.mode) ||
           stat.size > MAX_BYTES
         )
           throw new Error();

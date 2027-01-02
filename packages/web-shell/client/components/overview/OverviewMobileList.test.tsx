@@ -517,6 +517,66 @@ describe('OverviewMobileList component', () => {
     ).toBeNull();
   });
 
+  it('shows a decorative running ring only on the active mobile row', () => {
+    const active = makeCard('active', {
+      status: 'running',
+      hasActivePrompt: true,
+    });
+    const idle = makeCard('idle', { status: 'idle' });
+    mount(
+      <MobileListHarness
+        data={[makeDisplayRow(active), makeDisplayRow(idle)]}
+      />,
+    );
+    const [runningRow, idleRow] = mobileRows();
+    const cue = q(runningRow!, '[data-web-shell-session-status-cue="running"]');
+    expect(cue?.getAttribute('title')).toBe('Running');
+    const ring = cue?.querySelector('[data-running-ring]');
+    expect(ring?.getAttribute('aria-hidden')).toBe('true');
+    expect(ring?.classList.contains('motion-reduce:animate-none')).toBe(true);
+    expect(q(idleRow!, '[data-web-shell-session-status-cue]')).toBeNull();
+  });
+
+  it('keeps the mobile cue and status in sync across retry and approval', () => {
+    const retryStatus = {
+      attempt: 3,
+      maxRetries: 10,
+      delayMs: 60_000,
+      retryAt: 1_800_000_000_000,
+      statusCode: 503,
+    };
+    const render = (state: Partial<SessionCard>) => {
+      const card = makeCard('active', { hasActivePrompt: true, ...state });
+      mount(<MobileListHarness data={[makeDisplayRow(card)]} />);
+      const row = mobileRows()[0]!;
+      return {
+        cue: q(row, '[data-web-shell-session-status-cue]')!,
+        pill: q(row, '[data-web-shell-overview-mobile-status]')!,
+      };
+    };
+    const { cue, pill } = render({ status: 'running', retryStatus });
+    expect(cue.getAttribute('data-web-shell-session-status-cue')).toBe(
+      'retrying',
+    );
+    expect(cue.title).toBe('Retrying (3/10 · 503)');
+    expect(cue.querySelector('span[aria-hidden="true"]')).toBeTruthy();
+    expect(cue.querySelector('svg')).toBeNull();
+    expect(pill.getAttribute('data-web-shell-session-status')).toBe('retrying');
+    expect(pill.getAttribute('data-web-shell-overview-mobile-status')).toBe(
+      'retrying',
+    );
+    expect(pill.textContent).toBe('Retrying');
+    expect(pill.title).toBe('Retrying (3/10 · 503)');
+
+    const approval = render({ status: 'needsApproval', retryStatus });
+    expect(approval.cue.title).toBe('Needs approval');
+    expect(approval.pill.textContent).toBe('Needs approval');
+
+    const resumed = render({ status: 'running' });
+    expect(resumed.cue.querySelector('[data-running-ring]')).toBeTruthy();
+    expect(resumed.pill.textContent).toBe('Running');
+  });
+
   it('renders Row 3 on demand for non-idle status, queued, background, PR summary, child aggregate, worktree restore, and model select-group', () => {
     const onOpenSession = vi.fn();
     const onToggleGroupExpanded = vi.fn();

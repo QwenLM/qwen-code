@@ -347,9 +347,9 @@ it.each(['READER', 'NONE'])(
   async (role) => {
     let seen = false;
     let aborted = false;
-    const server = createServer((req, res) => {
+    const server = createServer((_req, res) => {
       seen = true;
-      req.on('close', () => {
+      res.on('close', () => {
         if (!res.writableEnded) aborted = true;
       });
     });
@@ -389,10 +389,9 @@ it.each(['READER', 'NONE'])(
     );
     expect(aborted).toBe(false);
     await post('members/set', admin, { ...grant, role }).expect(200);
-    expect(await running).toMatchObject({
-      status: 403,
-      body: { error: 'chat_forbidden' },
-    });
+    const revoked = await running;
+    expect(revoked.status).toBe(409);
+    expect(revoked.body).toEqual({ error: 'session_not_chattable' });
     await api.get('/team/auth/me').auth(alice, { type: 'bearer' }).expect(200);
     await vi.waitFor(() => expect(aborted).toBe(true));
   },
@@ -401,9 +400,9 @@ it.each(['READER', 'NONE'])(
 it('aborts a pending chat and closes its upstream connection on router logout', async () => {
   let seen = false;
   let aborted = false;
-  const server = createServer((req, res) => {
+  const server = createServer((_req, res) => {
     seen = true;
-    req.on('close', () => {
+    res.on('close', () => {
       if (!res.writableEnded) aborted = true;
     });
   });
@@ -449,7 +448,7 @@ it('aborts a pending chat and closes its upstream connection on router logout', 
     body: { error: 'invalid_credentials' },
   });
   await vi.waitFor(() => expect(aborted).toBe(true));
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledOnce();
 });
 
 it('enforces the 32KB chat body parser only on accepted chat route spellings', async () => {

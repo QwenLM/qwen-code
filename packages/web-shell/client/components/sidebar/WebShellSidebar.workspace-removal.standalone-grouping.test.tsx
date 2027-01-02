@@ -250,17 +250,32 @@ describe('WebShellSidebar standalone grouping', () => {
           pageSize: 50,
         });
         expect(
-          container.querySelector(
-            recentExpanded
-              ? '[data-testid="recent-sessions"]'
-              : '[data-testid="standalone-active-group"]',
-          )?.textContent,
+          container.querySelector('[data-testid="standalone-active-group"]')
+            ?.textContent,
         ).toContain('Recovered conversation');
+        expect(
+          container.querySelector('[data-testid="recent-sessions"]'),
+        ).toBeNull();
         expect(
           container.querySelector('[data-testid="standalone-archived-group"]')
             ?.textContent ?? '',
         ).not.toContain('Recovered conversation');
       });
+      if (recentExpanded) {
+        const group = container.querySelector(
+          '[data-testid="standalone-active-group"]',
+        )!;
+        await act(async () =>
+          click(
+            group.querySelector<HTMLButtonElement>('button[aria-expanded]')!,
+          ),
+        );
+        expect(group.textContent).not.toContain('Recovered conversation');
+        expect(
+          container.querySelector('[data-testid="recent-sessions"]')
+            ?.textContent,
+        ).toContain('Recovered conversation');
+      }
     },
   );
 
@@ -403,8 +418,13 @@ describe('WebShellSidebar standalone grouping', () => {
     let row: HTMLDivElement | undefined;
     await vi.waitFor(() => {
       row = Array.from(
-        container.querySelectorAll<HTMLDivElement>('[role="button"]'),
+        container.querySelectorAll<HTMLDivElement>(
+          '[data-testid="standalone-active-group"] [role="button"]',
+        ),
       ).find((entry) => entry.textContent?.includes('Standalone active chat'));
+      expect(
+        container.querySelector('[data-testid="recent-sessions"]'),
+      ).toBeNull();
       expect(row).toBeDefined();
       expect(row!.tabIndex).toBe(0);
       expect(row!.getAttribute('aria-current')).toBe('page');
@@ -510,6 +530,9 @@ describe('WebShellSidebar standalone grouping', () => {
     expect(group).not.toBeNull();
     expect(group!.closest('[class*="workspaceList"]')).toBeNull();
     expect(group!.closest('[hidden]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="recent-sessions"]'),
+    ).toBeNull();
     expect(listStandaloneSessionsPage).toHaveBeenCalledWith({
       archiveState: 'active',
       pageSize: 50,

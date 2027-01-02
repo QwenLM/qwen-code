@@ -89,6 +89,26 @@ it('does not mark a terminal unavailable when its runtime fails, and retries aft
     'common.failedToLoad',
   );
 
+  const reload = vi.fn();
+  const originalLocation = window.location;
+  Object.defineProperty(window, 'location', {
+    configurable: true,
+    value: { ...originalLocation, reload },
+  });
+  try {
+    const retry = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'common.retry',
+    );
+    expect(retry).toBeDefined();
+    act(() => retry!.click());
+    expect(reload).toHaveBeenCalledOnce();
+  } finally {
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: originalLocation,
+    });
+  }
+
   act(() => root!.render(null));
   vi.doMock('./terminal-runtime', () => ({ styles: '' }));
   await act(async () => {

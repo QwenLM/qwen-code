@@ -29,6 +29,7 @@ import { READ_ALOUD_MESSAGES_JA } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_JA } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_JA } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA } from './components/artifacts/workspace-artifact-library-messages.js';
+import { ARTIFACT_LIST_MESSAGES_JA } from './components/artifacts/artifact-list-messages.js';
 import { CONTEXT_COMPRESSION_UX_MESSAGES_JA } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_JA } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_JA } from './components/sidebar/archived-sessions-messages.js';
@@ -376,6 +377,8 @@ ${v.url}`
   'managed.queue.blocked': '配信の復旧が必要',
   'managed.queue.imagesIdleOnly':
     '画像を送信する前に現在のターンの完了を待ってください。',
+  'managed.queue.attachmentsIdleOnly':
+    '添付ファイルを送信する前に現在のターンの完了を待ってください。',
   'managed.acp.attachments.imageUnsupported':
     'このセッションでは画像の添付はサポートされていません。',
   'managed.acp.attachments.fileUnsupported':
@@ -2887,6 +2890,7 @@ ${v.url}`
     'コードレビューの成果物は、読み取り可能なワークスペース内のファイルである必要があります。',
   'sideTask.title': 'サイドタスク',
   'sideTask.description': 'サイドタスクを表示または作成',
+  'sideTask.listLoadFailed': 'アクティブなサイドタスクを読み込めませんでした',
   'sideTask.new': '新規',
   'sideTask.create': '新しいサイドタスク',
   'sideTask.archiveCompleted': 'アーカイブが完了しました',
@@ -2947,6 +2951,31 @@ ${v.url}`
   'terminal.tabs.confirm':
     '次のターミナルを終了して閉じますか？実行中のコマンドが停止する場合があります。続行するにはパネルを折りたたんでください。',
   'terminal.tabs.duplicateTitle': '同じ名前のターミナルが既に存在します。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'terminal.surface.connecting': '接続中…',
+        'terminal.surface.reconnecting': '再接続中…',
+        'terminal.surface.restoring': '復元中…',
+        'terminal.surface.connected': '接続済み',
+        'terminal.surface.failed': 'ターミナルエラー',
+        'terminal.surface.restart': '再起動',
+        'terminal.surface.cwd': '起動ディレクトリ',
+        'terminal.surface.copyPath': '起動ディレクトリをコピー',
+        'terminal.surface.search': 'ターミナルを検索',
+        'terminal.surface.previous': '前の一致',
+        'terminal.surface.next': '次の一致',
+        'terminal.surface.case': '大文字と小文字を区別',
+        'terminal.surface.regex': '正規表現',
+        'terminal.surface.invalid': '無効な正規表現',
+        'terminal.surface.clear': '画面をクリア',
+        'terminal.surface.copy': '選択範囲をコピー',
+        'terminal.surface.paste': '貼り付け',
+        'terminal.surface.preview':
+          '複数行でコマンドが実行される可能性があります。貼り付けますか？',
+        'terminal.surface.clipboard': 'クリップボードを使用できません',
+        'terminal.surface.copied': 'コピーしました',
+      }),
   'terminal.open': 'ターミナルを開く',
   'terminal.notice.exited': (v) =>
     `プロセスが終了しました。終了コード ${v?.exitCode ?? '?'}`,
@@ -3155,6 +3184,13 @@ ${v.url}`
   'sidebar.filterAll': 'すべて',
   'sidebar.restoreDefaults': 'デフォルトに戻す',
   'sidebar.recentSessions': '最近',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.viewBy': '表示方法',
+        'sidebar.recentlyVisited': '最近開いたセッション',
+        'sidebar.recentActivity': '最近のアクティビティ',
+      }),
   'sidebar.standalonePinUnavailable':
     'ワークスペースなしのセッションのピン留めはまだサポートされていません。',
   'sidebar.workspaceSelectLabel': 'ワークスペース',
@@ -6567,6 +6603,7 @@ ${v?.facts ?? ''}`,
   ...WORKSPACE_REGISTRATION_MESSAGES_JA,
   ...ARTIFACT_LIBRARY_MESSAGES_JA,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA,
+  ...ARTIFACT_LIST_MESSAGES_JA,
   ...CONTEXT_COMPRESSION_UX_MESSAGES_JA,
   ...MANAGED_DELIVERABLES_MESSAGES_JA,
   ...MANAGED_MCP_MESSAGES_JA,

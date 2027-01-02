@@ -23,6 +23,8 @@ export { signedManagedHeaders } from './managed-local-signed-headers.js';
 
 export interface ManagedLocalOpsRuntimeInfo {
   cliVersion?: string;
+  hostCliVersion?: string;
+  resolveHostCliVersion?: () => string | undefined;
   javaVersion?: string;
   javaSource?: 'bundled' | 'system';
   serverSha256Prefix?: string;
@@ -372,7 +374,7 @@ export function parseManagedLocalJavaUrl(javaUrl: string): URL {
 
 export function mountManagedLocalWeb(
   app: Application,
-  options: ManagedLocalWebOptions,
+  options: ManagedLocalWebOptions & { managedSubSessionBinding?: string },
   observeTicket?: (
     request: IncomingMessage,
     response: IncomingMessage,
@@ -387,6 +389,7 @@ export function mountManagedLocalWeb(
       productScope: options.productScope,
       agentId: options.agentId,
       enableWorkspaceBinding: true,
+      managedSubSessionBinding: options.managedSubSessionBinding,
       modelPresets: options.modelPresets,
       ...(options.managedOnly ? { managedOnly: true } : {}),
       ...(localOpsAvailable

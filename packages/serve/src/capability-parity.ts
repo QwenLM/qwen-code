@@ -129,6 +129,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_sub_session_send_daemon: NO_MANAGED_EQUIVALENT(
     'no Managed sends to linked daemons',
   ),
+  session_sub_session_send_managed: NO_MANAGED_EQUIVALENT(
+    'only a daemon parent delegates through its same-instance bridge',
+  ),
   session_prompt: { standing: 'managed', evidence: 'surface:TURN_SUBMIT' },
   session_references: LEGACY_ONLY('references local persisted sessions'),
   session_retire_if_idle: NO_MANAGED_EQUIVALENT(
@@ -492,6 +495,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_github_pr_actions: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR maintainer actions route',
   ),
+  workspace_github_pr_retarget: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR retarget route',
+  ),
   workspace_github_pr_discussion: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR discussion route',
   ),
@@ -754,6 +760,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_pr_merge: NO_MANAGED_EQUIVALENT(
     'Managed sessions do not expose daemon-local pull request merge or auto-merge actions',
   ),
+  session_pr_retarget: NO_MANAGED_EQUIVALENT(
+    'Managed sessions do not expose daemon-local pull request base-branch retarget actions',
+  ),
   session_pr_unbind: {
     standing: 'managed',
     evidence: 'surface:SESSION_PR_UNBIND',
@@ -991,11 +1000,13 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
  * `SESSION_RECOVERY_QUERY` reads a Session's recovery state and
  * `SESSION_RECOVERY_RECHECK` re-runs its recovery checks.
  * Personal MemoryStore create/list differs from Workspace memory-file CRUD.
- * Workspace and user instructions are stored records pinned per Session, not
- * the daemon's QWEN.md files.
+ * Workspace and user instructions and Workspace rules are stored records pinned
+ * per Session, not the daemon's QWEN.md and rule files.
  * The `STATUS_*` labels expose the tenant-scoped Managed Service Status
  * surface (summary, sessions, incidents, channel-delivery retry, usage, and
  * performance) rather than the single-host daemon status document.
+ * `SESSION_IMPORT_*` covers cloud-native staged OSS JSONL Session import
+ * (distinct from the local daemon's workspace `.tar.gz` bundle import routes).
  */
 export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'CLIENT_FILES_REGISTER',
@@ -1025,6 +1036,9 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'SESSION_DISABLED_SKILLS_REPLACE',
   'SESSION_ENVIRONMENT_GET',
   'SESSION_ENVIRONMENT_REPLACE',
+  'SESSION_IMPORT_CANCEL',
+  'SESSION_IMPORT_CREATE',
+  'SESSION_IMPORT_GET',
   'SESSION_INSTRUCTIONS_GET',
   'SESSION_INSTRUCTIONS_REPLACE',
   'SESSION_PR_BIND',
@@ -1059,6 +1073,8 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'WORKSPACE_INSTRUCTIONS_SET',
   'WORKSPACE_REMOVED_QUERY',
   'WORKSPACE_RESTORE',
+  'WORKSPACE_RULES_GET',
+  'WORKSPACE_RULES_IMPORT',
 ];
 
 /**

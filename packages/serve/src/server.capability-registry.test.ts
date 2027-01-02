@@ -106,6 +106,8 @@ describe('createServeApp', () => {
           feature === 'session_message_deletion' ||
           feature === 'session_pr_actions' ||
           feature === 'session_pr_merge' ||
+          feature === 'session_pr_retarget' ||
+          feature === 'workspace_github_pr_retarget' ||
           feature === 'scheduled_task_webhooks'
         ) {
           expect(predicate({ hostedHarness: true })).toBe(false);
@@ -127,6 +129,15 @@ describe('createServeApp', () => {
             getAdvertisedServeFeatures(undefined, { hostedHarness: true }),
           ).toContain(feature);
           expect(getAdvertisedServeFeatures(undefined, {})).not.toContain(
+            feature,
+          );
+          continue;
+        }
+        if (feature === 'session_sub_session_send_managed') {
+          const bound = { managedSubSessionBinding: 'instance' };
+          expect(predicate({})).toBe(false);
+          expect(predicate({ ...bound, hostedHarness: true })).toBe(false);
+          expect(getAdvertisedServeFeatures(undefined, bound)).toContain(
             feature,
           );
           continue;

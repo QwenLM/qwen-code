@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { z } from 'zod';
-import { openTeamJson } from './managed-team-json.js';
+import { openTeamJson, privateMode } from './managed-team-json.js';
 
 let directory: string;
 let file: string;
@@ -71,6 +71,13 @@ it.each([
   expect(() => store.write({ value: 'replacement' })).toThrow(
     /^invalid_input$/u,
   );
+});
+
+it('treats Windows mode bits as private while enforcing POSIX modes', () => {
+  expect(privateMode(0o666, 'win32')).toBe(true);
+  expect(privateMode(0o600, 'linux')).toBe(true);
+  expect(privateMode(0o666, 'linux')).toBe(false);
+  expect(privateMode(0o640, 'darwin')).toBe(false);
 });
 
 it('rejects traversal, unsafe permissions and oversized files', () => {

@@ -335,10 +335,9 @@ it('aborts context reads on matching workspace revocation only', async () => {
   expect(signal?.aborted).toBe(true);
   pending.resolve(Response.json(history));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(await running).toMatchObject({
-    status: 403,
-    body: { error: 'chat_forbidden' },
-  });
+  const revoked = await running;
+  expect(revoked.status).toBe(409);
+  expect(revoked.body).toEqual({ error: 'session_not_chattable' });
   expect(model).not.toHaveBeenCalled();
 });
 
@@ -482,6 +481,28 @@ it('keeps the 502 contract when diagnostics cannot write to stderr', async () =>
     throw new Error('EPIPE');
   });
   await post('chat', input).expect(502, { error: 'chat_failed' });
+});
+
+it('maps upstream control-plane 401s to a generic 502 without invalidating the member session', async () => {
+  const { post, fetch, model, stderr } = setup();
+  fetch.mockResolvedValueOnce(
+    Response.json({ detail: 'private' }, { status: 401 }),
+  );
+  await post('chat', { ...scope, text: 'secret prompt' }).expect(502, {
+    error: 'chat_failed',
+  });
+  expect(model).not.toHaveBeenCalled();
+  fetch
+    .mockResolvedValueOnce(Response.json(history))
+    .mockResolvedValueOnce(new Response('private', { status: 401 }));
+  await post('chat', { ...scope, text: 'secret prompt' }).expect(502, {
+    error: 'chat_failed',
+  });
+  const logs = stderr.mock.calls.map(([line]) => String(line)).join('\n');
+  expect(logs).toContain('stage=context upstream_status=401');
+  expect(logs).toContain('stage=commit upstream_status=401');
+  expect(logs).not.toContain('secret prompt');
+  expect(logs).not.toContain('private');
 });
 
 it('fails closed on invalid history, backend conflicts, model errors and invalid receipts', async () => {

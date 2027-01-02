@@ -45,9 +45,9 @@ it('aborts the upstream model request when a grant is revoked mid-flight', async
   let closed = false;
   const local = express();
   local.use(express.json());
-  local.post('/v1/chat/completions', (req, res) => {
+  local.post('/v1/chat/completions', (_req, res) => {
     seen = true;
-    req.on('close', () => {
+    res.on('close', () => {
       if (!res.writableEnded) closed = true;
     });
   });

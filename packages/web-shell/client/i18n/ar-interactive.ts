@@ -277,6 +277,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.queue.claimed': 'جارٍ التحضير للتسليم',
   'managed.queue.blocked': 'يتطلب التسليم استردادًا',
   'managed.queue.imagesIdleOnly': 'انتظر انتهاء الدور الحالي قبل إرسال الصور.',
+  'managed.queue.attachmentsIdleOnly':
+    'انتظر انتهاء الدور الحالي قبل إرسال المرفقات.',
   'managed.acp.attachments.imageUnsupported':
     'مرفقات الصور غير مدعومة في هذه الجلسة.',
   'managed.acp.attachments.fileUnsupported':
@@ -1021,6 +1023,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'artifact.field.turn': 'الدور',
   'artifact.field.revision': 'الإصدار',
   'artifact.field.content': 'المحتوى',
+  'artifact.field.updated': 'آخر تحديث',
+  'artifact.value.status.changed': 'تم التعديل',
+  'artifact.value.status.missing': 'مفقود',
   'common.na': 'غير متاح',
   'common.auto': 'تلقائي',
   'common.runtime': 'بيئة التشغيل',
@@ -2222,6 +2227,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'يجب أن تكون عناصر مراجعة الشيفرة ملفات قابلة للقراءة في مساحة العمل.',
   'sideTask.title': 'مهمة جانبية',
   'sideTask.description': 'عرض المهام الجانبية أو إنشاؤها',
+  'sideTask.listLoadFailed': 'تعذّر تحميل المهام الجانبية النشطة',
   'sideTask.new': 'جديد',
   'sideTask.create': 'مهمة جانبية جديدة',
   'sideTask.archiveCompleted': 'أرشفة المكتملة',
@@ -2274,6 +2280,27 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'terminal.tabs.confirm':
     'هل تريد إنهاء هذه الطرفيات وإغلاقها؟ قد تتوقف الأوامر الجارية. لإبقائها قيد التشغيل، اطوِ اللوحة بدلاً من ذلك.',
   'terminal.tabs.duplicateTitle': 'توجد طرفية بهذا الاسم بالفعل.',
+  'terminal.surface.connecting': 'جارٍ الاتصال…',
+  'terminal.surface.reconnecting': 'جارٍ إعادة الاتصال…',
+  'terminal.surface.restoring': 'جارٍ الاستعادة…',
+  'terminal.surface.connected': 'متصل',
+  'terminal.surface.failed': 'فشلت الطرفية',
+  'terminal.surface.restart': 'إعادة التشغيل',
+  'terminal.surface.cwd': 'مجلد البدء',
+  'terminal.surface.copyPath': 'نسخ مجلد البدء',
+  'terminal.surface.search': 'البحث في الطرفية',
+  'terminal.surface.previous': 'التطابق السابق',
+  'terminal.surface.next': 'التطابق التالي',
+  'terminal.surface.case': 'مطابقة حالة الأحرف',
+  'terminal.surface.regex': 'تعبير نمطي',
+  'terminal.surface.invalid': 'تعبير غير صالح',
+  'terminal.surface.clear': 'مسح الشاشة',
+  'terminal.surface.copy': 'نسخ التحديد',
+  'terminal.surface.paste': 'لصق',
+  'terminal.surface.preview':
+    'قد يؤدي لصق عدة أسطر إلى تنفيذ أوامر. هل تريد اللصق؟',
+  'terminal.surface.clipboard': 'الحافظة غير متاحة',
+  'terminal.surface.copied': 'تم النسخ',
   'terminal.open': 'فتح طرفية',
   'terminal.notice.exited': (v) =>
     `انتهت العملية برمز الخروج ${v?.['exitCode'] ?? '?'}`,
@@ -2452,6 +2479,14 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.filterAll': 'الكل',
   'sidebar.restoreDefaults': 'استعادة الافتراضيات',
   'sidebar.recentSessions': 'الأخيرة',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.viewBy': 'العرض حسب',
+        'sidebar.groupWorkspace': 'مساحة العمل',
+        'sidebar.recentlyVisited': 'تمت زيارتها مؤخرًا',
+        'sidebar.recentActivity': 'النشاط الأخير',
+      }),
   'sidebar.standalonePinUnavailable':
     'تثبيت الجلسات التي بلا مساحة عمل غير مدعوم بعد.',
   'sidebar.workspaceSelectLabel': 'مساحة العمل',

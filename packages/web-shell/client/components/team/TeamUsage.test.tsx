@@ -91,10 +91,43 @@ it('treats malformed usage responses as load failures', async () => {
     request.mockResolvedValueOnce(Response.json({ month, budgets: [] })),
   );
   render(panel());
-  await screen.findByRole('alert');
-  expect(screen.getByRole('status').textContent).not.toContain(
-    'Could not load usage',
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toBe('Could not load usage. Refresh to retry.');
+  expect(screen.queryByText('No requests this month.')).toBeNull();
+});
+
+it('reports unauthorized budget saves and keeps the draft', async () => {
+  vi.stubGlobal(
+    'fetch',
+    request.mockImplementation(async (url, init) => {
+      if (init?.method === 'PUT') return new Response(null, { status: 401 });
+      return Response.json(url === '/team/users' ? { users } : usage);
+    }),
   );
+  render(panel(true));
+  const input = await screen.findByLabelText(/Monthly tokens/);
+  fireEvent.change(input, { target: { value: '42' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(unauthorized).toHaveBeenCalledTimes(1));
+  expect(input).toHaveProperty('value', '42');
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('reports failed budget saves without clearing the draft', async () => {
+  vi.stubGlobal(
+    'fetch',
+    request.mockImplementation(async (url, init) => {
+      if (init?.method === 'PUT') return new Response(null, { status: 500 });
+      return Response.json(url === '/team/users' ? { users } : usage);
+    }),
+  );
+  render(panel(true));
+  const input = await screen.findByLabelText(/Monthly tokens/);
+  fireEvent.change(input, { target: { value: '42' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toBe('Could not update budget. Try again.');
+  expect(input).toHaveProperty('value', '42');
 });
 
 it('shows known zero tokens alongside unknown replies', async () => {
@@ -226,16 +259,21 @@ it('refreshes the selected month manually and on events, ignoring stale response
 });
 
 it('clears previous identity data and reports active unauthorized responses', async () => {
+  let loads = 0;
   vi.stubGlobal(
     'fetch',
-    request
-      .mockResolvedValueOnce(Response.json(usage))
-      .mockResolvedValueOnce(Response.json({ users }))
-      .mockResolvedValueOnce(new Response(null, { status: 401 })),
+    request.mockImplementation(async (url) => {
+      if (url === '/team/users') return Response.json({ users });
+      loads++;
+      return loads === 1
+        ? Response.json(usage)
+        : new Response(null, { status: 401 });
+    }),
   );
   const view = render(panel(true));
   await screen.findByRole('heading', { name: 'Alice' });
-  view.rerender(panel(false, 'next'));
+  view.rerender(panel(true, 'next'));
   expect(screen.queryByText('Alice')).toBeNull();
+  expect(screen.getByRole('heading', { name: 'Team usage' })).toBeTruthy();
   await waitFor(() => expect(unauthorized).toHaveBeenCalledTimes(1));
 });

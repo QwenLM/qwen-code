@@ -46,6 +46,9 @@ export interface DaemonSessionSubSessionTaskStatus {
   daemonLink?: string;
   workspaceId?: string;
   workspaceGeneration?: string;
+  managedWorkspaceId?: string;
+  managedWorkspaceDisplayName?: string;
+  managedTurnId?: string;
   /**
    * Contact with the target was lost (linked daemon, local event stream, or a
    * first-turn observation timeout/incomplete stream/subscription failure), so
