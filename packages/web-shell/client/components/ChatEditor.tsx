@@ -1241,6 +1241,7 @@ function SlashCommandPanel({
                         type="button"
                         role="option"
                         aria-selected={index === menu.selectedIndex}
+                        aria-disabled={item.disabled || undefined}
                         disabled={item.disabled}
                         data-managed-target={item.beforeApply ? '' : undefined}
                         data-has-description={item.detail ? '' : undefined}
