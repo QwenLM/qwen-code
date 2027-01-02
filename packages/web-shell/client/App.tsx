@@ -13325,7 +13325,10 @@ export function App({
           )
             return false;
           if (!allowed) {
-            pushToast('error', sendRefusal(selectedLanguage, 'managedUnavailable'));
+            pushToast(
+              'error',
+              sendRefusal(selectedLanguage, 'managedUnavailable'),
+            );
             return false;
           }
         }
