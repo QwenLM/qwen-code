@@ -44,6 +44,7 @@ import {
 import { PlanExecutionView } from './PlanExecutionView';
 import type { OpenSubagentDetails } from '../../subagentDetailsContext';
 import { WorkflowExecutionView } from './WorkflowExecutionView';
+import { canCaptureWorkflow, WorkflowCapture } from './WorkflowCapture';
 import { WorkflowRecoveryAction } from './WorkflowRecoveryAction';
 import {
   localizeAgentTypeName,
@@ -1488,10 +1489,13 @@ function TaskDetail({
 
   const promptLines =
     task.kind === 'agent' && task.prompt ? task.prompt.split('\n') : [];
+  const canCapture =
+    task.kind === 'workflow' && canCaptureWorkflow(task, sessionId, connection);
   const actionControls =
     !documentMode &&
     sessionCurrent &&
     ((canCancel && onCancel) ||
+      (canCapture && onWorkflowAction) ||
       restartWithheld ||
       ((canPause || canResume || canRetry || canRerun) && onWorkflowAction)) ? (
       <div className={styles.actionBar} data-plan-interactive>
@@ -1536,6 +1540,14 @@ function TaskDetail({
             {canResume && recovery('resume')}
             {canRetry && recovery('retry')}
             {canRerun && recovery('rerun')}
+            {canCapture && onWorkflowAction && (
+              <WorkflowCapture
+                key={JSON.stringify([sessionId, task.id, task.startTime])}
+                sessionId={sessionId}
+                runId={task.id}
+                busy={busy}
+              />
+            )}
             {canCancel && onCancel && (
               <button
                 type="button"

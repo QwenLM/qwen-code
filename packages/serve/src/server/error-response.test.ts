@@ -317,6 +317,37 @@ describe('startup errors across bundle boundaries', () => {
 });
 
 describe('workflow parameter errors', () => {
+  it('maps request-shaped client_id_required to 403 with only a warning', () => {
+    const source = RequestError.invalidParams(
+      { errorKind: 'client_id_required' },
+      'A session-bound client id is required',
+    );
+    const { response, status, json } = responseMock();
+    const daemonLog = {
+      warn: vi.fn(),
+      error: vi.fn(),
+    } as unknown as DaemonLogger;
+
+    sendBridgeError(
+      response,
+      source,
+      {
+        route: 'POST /session/:id/tasks/:taskId/workflow-action',
+        sessionId: 'session-1',
+      },
+      daemonLog,
+    );
+
+    expect(status).toHaveBeenCalledWith(403);
+    expect(json).toHaveBeenCalledWith({
+      error: source.message,
+      code: 'client_id_required',
+      errorKind: 'client_id_required',
+    });
+    expect(daemonLog.warn).toHaveBeenCalled();
+    expect(daemonLog.error).not.toHaveBeenCalled();
+  });
+
   it.each(['request', 'wire'] as const)(
     'preserves parameter details from a %s error',
     (transport) => {
