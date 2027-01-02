@@ -10,13 +10,13 @@ the three SIGKILL points on a run's revisions, all on the packaged stack.
 This slice covers the cells that live in Spring, where the scanner and its
 lease run:
 
-| Case                           | Injection                                                                                                                                                                                                                                                                          | Expected                                                                                                                                                                                                                                                                                                                                                                                  |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `spring-kill-before-answer`    | The occurrence is `firing`, the Harness has committed the run, and the fixture holds the answer before Spring settles it; SIGKILL the Spring child. Restart it.                                                                                                                    | The re-driven fire reuses the committed `arun_` identity: one committed `automation_run` and one accepted input, with the occurrence `fired` exactly once. The kill drops the Harness Session, so the wake turn may be aborted and its Turn count is not asserted.                                                                                                                        |
-| `spring-kill-before-watermark` | The answer landed (revision 2 committed) and the fixture parks `advanceWatermark`; SIGKILL the Spring child, then restart.                                                                                                                                                         | No second fire for the same slot. The watermark catches up and the ledger holds one run chain. The wake turn may be aborted by the kill, so its model Turn is not asserted here.                                                                                                                                                                                                          |
-| `two-scanner-race`             | Two Spring children on one MySQL and tenant, with one due slot, both ticked.                                                                                                                                                                                                       | The ledger deduplicates: one occurrence, one committed `automation_run`, one model Turn.                                                                                                                                                                                                                                                                                                  |
-| `stale-lease-takeover`         | Scanner A claims the schedule lease (4 s test lease) and parks inside the fixture's `HoldStore.recordOccurrence`; after the lease expires on MySQL's clock, scanner B claims a higher fence and also parks before `recordOccurrence`; scanner A is released first, then scanner B. | Scanner A's stale `recordOccurrence`, `advanceWatermark`, and `release` writes are all fenced by `(lease_owner, fence)`: zero occurrences, scanner B's lease and NULL watermark remain intact, and zero Harness/model calls occur before scanner B releases. Scanner B then records, fires, settles, advances the watermark, and releases cleanly once under its higher fence (`#15750`). |
-| `parked-tool-harness-kill`     | The wake turn is parked on a Runtime `run_shell_command` tool call; SIGKILL the Harness child.                                                                                                                                                                                     | Delivered in slice 1 (`HostedAutomationFaultGatesIT.fg11cParkedToolHarnessKillNeverReplaysOnMySql`, `#15750`), which already wires the durable local-process Runtime Broker and tool-call model stub.                                                                                                                                                                                     |
+| Case                           | Injection                                                                                                                                                       | Expected                                                                                                                                                                                                                                                           |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `spring-kill-before-answer`    | The occurrence is `firing`, the Harness has committed the run, and the fixture holds the answer before Spring settles it; SIGKILL the Spring child. Restart it. | The re-driven fire reuses the committed `arun_` identity: one committed `automation_run` and one accepted input, with the occurrence `fired` exactly once. The kill drops the Harness Session, so the wake turn may be aborted and its Turn count is not asserted. |
+| `spring-kill-before-watermark` | Hold `advanceWatermark` after the `firing` decision is durable and before any run commits. Kill Spring and restart it.                                          | The watermark advances. Exactly one run commits and one input is accepted for the slot.                                                                                                                                                                            |
+| `two-scanner-race`             | Two Spring children on one MySQL and tenant, with one due slot, both ticked.                                                                                    | The ledger deduplicates: one occurrence, one committed `automation_run`, one model Turn.                                                                                                                                                                           |
+| `stale-lease-takeover`         | Park A before its insert. When its 4 s lease expires on the MySQL clock, park B after takeover. Release A and wait for its release attempt before unblocking B. | A inserts no occurrence, leaves B’s lease and the null watermark intact, and makes no model call. B records the decision and advances the watermark, then delivers once under a fresh lease and releases it (`#15750`).                                            |
+| `parked-tool-harness-kill`     | The wake turn is parked on a Runtime `run_shell_command` tool call; SIGKILL the Harness child.                                                                  | Delivered in slice 1 (`HostedAutomationFaultGatesIT.fg11cParkedToolHarnessKillNeverReplaysOnMySql`, `#15750`), which already wires the durable local-process Runtime Broker and tool-call model stub.                                                              |
 
 The live-run reconcile case ("a wake turn is live past its first transcript
 write, drive `reconcile_run` through an overlap-`skip` slot, the run stays
@@ -32,10 +32,9 @@ wake turn settled must settle from the journal's `turn.settled`, never as
 `failed`/`outcome_unknown`, even when the settling process died before
 writing revision 3.
 
-In addition to deduplication, `stale-lease-takeover` (`#15750`) directly
-stages a lease expiry and takeover between two live Spring children so the
-store's `(lease_owner, fence)` fencing predicates on `recordOccurrence`,
-`advanceWatermark`, and `release` are exercised end-to-end on real MySQL.
+`stale-lease-takeover` (`#15750`) stages expiry and takeover between two
+Spring children. When MySQL rejects A’s stale insert, the scanner skips
+the watermark update. A’s subsequent release leaves B’s lease intact.
 
 ## Fixture
 
@@ -60,13 +59,12 @@ This slice reuses that shape with an automation fixture main, and adds:
   parks on a latch. A schedule-row lock cannot express this window: the
   settle's `HELD` proof reads the same row, so an outside lock blocks the
   occurrence write too and the crash point never arrives.
-- **A record-occurrence hold.** For `stale-lease-takeover` (`#15750`),
-  `HoldStore` also parks `recordOccurrence` on a one-shot latch controlled by
-  `/control/arm-record`, `/control/record-reached`, and
-  `/control/release-record`, and the fixture accepts optional `FG11C_LEASE`,
-  `FG11C_SCAN_DELAY`, and `FG11C_LATE_TOLERANCE` overrides while using a
-  virtual-thread executor on the control server so a parked `/control/scan`
-  never blocks release or status queries.
+- **A record-occurrence hold.** `/control/arm-record` parks the next insert
+  on a one-shot latch. `/control/release-record` unblocks it. `/control/scan`
+  returns after submission. `/control/record-status` exposes `reached` when
+  the writer reaches the latch and `finished` after its release call returns.
+  The fixture accepts `FG11C_LEASE`, `FG11C_SCAN_DELAY`, and
+  `FG11C_LATE_TOLERANCE` overrides.
 - **Two children.** `two-scanner-race` and `stale-lease-takeover` start two fixture JVMs against the
   same MySQL and tenant, both pointed at the same Harness. Only the first
   binds an internal listener; the second runs with that listener off and

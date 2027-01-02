@@ -9,8 +9,6 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalChangeResult;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelChangeResult;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionOptions;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
@@ -63,7 +61,6 @@ final class AgentSessionPolicies {
     private final String agentRevision;
     private final List<String> definitionToolProfiles;
     private final List<String> definitionModels;
-    private final ManagedModelCatalogStore modelCatalog;
     private final JdbcManagedAgentDefinitionStore definitions;
     private final JdbcManagedSessionSkills creationSkills;
     private final boolean workspaceFilesEnabled;
@@ -83,7 +80,6 @@ final class AgentSessionPolicies {
             String agentRevision,
             List<String> definitionToolProfiles,
             List<String> definitionModels,
-            ManagedModelCatalogStore modelCatalog,
             JdbcManagedAgentDefinitionStore definitions,
             JdbcManagedSessionSkills creationSkills,
             boolean workspaceFilesEnabled,
@@ -102,7 +98,6 @@ final class AgentSessionPolicies {
         this.agentRevision = agentRevision;
         this.definitionToolProfiles = definitionToolProfiles;
         this.definitionModels = definitionModels;
-        this.modelCatalog = modelCatalog;
         this.definitions = definitions;
         this.creationSkills = creationSkills;
         this.workspaceFilesEnabled = workspaceFilesEnabled;
@@ -474,80 +469,10 @@ final class AgentSessionPolicies {
                 || (operations != null && operations > 0);
     }
 
-    WebShellModelChangeResult changeSessionModel(String tenantId, String actorId,
-            String sessionId, String key, String digest, String modelId, long expectedRevision,
-            boolean supported, String reasoningEffort, boolean reasoningEffortSupported,
-            boolean hostModelCatalogSupported) {
-        SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
-        ManagedWorkspaceRegistry.requireSessionVisibility(
-                session, actorId, workspaces);
-        if (session.workspace() == null) {
-            throw new ManagedAgentException(400, "unsupported_feature",
-                    "Model selection requires a Workspace Session");
-        }
-        WorkspaceAccess access = workspaces.accessOf(tenantId, actorId, session.workspace().getWorkspaceId());
-        if (!access.canRead()) {
-            throw new ManagedAgentException(404, "session_not_found", "The Session was not found");
-        }
-        String scope = ManagedSchemaKeys
-                .key("SET_MODEL", sessionId, actorId);
-        var namespace = ManagedSchemaContract.ReceiptNamespace.SESSION_COMMAND;
-        var scopeKind = ManagedSchemaContract.ReceiptScope.ACTOR;
-        ManagedReceipts.Receipt replay = ManagedReceipts.find(jdbc, namespace, tenantId,
-                scopeKind, scope, key, false);
-        if (replay != null) {
-            if (!digest.equals(replay.requestDigest())
-                    || !sessionId.equals(replay.sessionId())
-                    || !"SET_MODEL".equals(replay.operation())
-                    || !Arrays.equals(actorId.getBytes(StandardCharsets.UTF_8),
-                            replay.actorKey())) {
-                throw new ManagedAgentException(409, "idempotency_conflict",
-                        "The idempotency key was reused with different content");
-            }
-            return new WebShellModelChangeResult(sessionId,
-                    ManagedSessionModelConfigs.selectionFromMap(storeRows.readMap(replay.resultJson())), true);
-        }
-        if (!access.atLeast(WorkspaceAccess.OPERATOR)) {
-            throw new ManagedAgentException(403, "session_operation_forbidden",
-                    "Only a Workspace operator may change the model");
-        }
-        if (session.modelConfigDigest() != null) {
-            throw new ManagedAgentException(409, "model_config_immutable", "This Session has an immutable model configuration.");
-        }
-        var selected = modelCatalog.resolveCatalogChange(tenantId, actorId, workspaceFilesEnabled,
-                supported, modelId, reasoningEffort, reasoningEffortSupported, hostModelCatalogSupported);
-        // 模型选择只影响后续受理，已受理回合继续使用自己的不可变模型快照。
-        requirePolicyChange(session, true);
-        long current = jdbc.queryForObject("SELECT model_revision FROM ma_session WHERE tenant_id = ?"
-                + " AND session_id = ?", Long.class, tenantId, sessionId);
-        if (current != expectedRevision || current >= 9_007_199_254_740_991L) {
-            throw new ManagedAgentException(409, "model_selection_conflict", "The model revision changed");
-        }
-        long revision = current + 1;
-        long now = clock.millis();
-        jdbc.update("UPDATE ma_session SET model_id = ?, model_revision = ?, reasoning_effort = ?,"
-                + " model_context_window = ?, model_reasoning_efforts = ?, is_host_catalog_model = ?, gmt_modified = ?,"
-                + " version = version + 1 WHERE tenant_id = ? AND session_id = ? AND model_revision = ?",
-                modelId, revision, reasoningEffort, selected.option().contextWindowSize(),
-                selected.encodedReasoningEfforts(), selected.hostCatalog() ? 1 : 0, now, tenantId, sessionId, current);
-        ManagedReceipts.insert(jdbc, namespace, tenantId, scopeKind, scope, key, digest,
-                "SET_MODEL", actorId.getBytes(StandardCharsets.UTF_8), sessionId, null,
-                "COMPLETED", session.status(), true, now);
-        Map<String, Object> payload = ManagedSessionModelConfigs.selectionPayload(modelId, revision, reasoningEffort);
-        jdbc.update("UPDATE ma_request_receipt SET result_json = ? WHERE receipt_key = ?",
-                storeRows.writeJson(payload),
-                ManagedSchemaKeys.receiptKey(namespace, tenantId, scopeKind, scope, key));
-        ManagedModelDiagnosticProjection.clearLegacyModelContext(jdbc, tenantId, sessionId);
-        ManagedModelDiagnosticProjection.invalidateModelContext(jdbc, tenantId, sessionId);
-        eventJournal.appendEvent(tenantId, sessionId, null, "session.model.changed", payload, false, null, now);
-        return new WebShellModelChangeResult(sessionId,
-                new WebShellModelSelection(modelId, revision, reasoningEffort), false);
-    }
-
     WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId,
             String sessionId, String key, String digest, String mode, long expectedRevision,
             boolean supported, boolean agentDefinitionSupported, Boolean requestedPlanMode, boolean planModeSupported,
-            boolean liveSupported, Map<String, List<String>> requestedRules, boolean rulesSupported, boolean autoSupported) {
+            boolean liveSupported, Map<String, List<String>> requestedRules, boolean rulesSupported, boolean autoSupported, boolean externalShellFullApprovalSupported) {
         SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
         ManagedWorkspaceRegistry.requireSessionVisibility(
                 session, actorId, workspaces);
@@ -599,10 +524,9 @@ final class AgentSessionPolicies {
                 || WorkspaceToolProfiles.isPublicShell(session.toolProfile()) && !workspaceShellEnabled) {
             throw new ManagedAgentException(409, "unsupported_feature", "Approval selection is unavailable");
         }
-        List<String> available = WorkspaceToolProfiles.selectableApprovalModes(session.toolProfile(), autoSupported);
+        List<String> available = WorkspaceToolProfiles.selectableApprovalModes(session.toolProfile(), autoSupported, externalShellFullApprovalSupported);
         if (mode == null || !available.contains(mode)) {
-            throw WorkspaceToolProfiles.unsupportedApprovalMode(
-                    "The approval mode is unavailable for this tool profile.", available);
+            throw WorkspaceToolProfiles.unsupportedApprovalMode("The approval mode is unavailable for this tool profile.", available);
         }
         var currentPolicy = jdbc.queryForMap("SELECT approval_revision, permission_rules_json, is_plan_enabled FROM ma_session WHERE tenant_id=? AND session_id=?",
                 tenantId, sessionId);

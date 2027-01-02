@@ -117,6 +117,16 @@ import type {
   DaemonSessionSwarmMember,
   DaemonSessionSwarmPlan,
   DaemonSessionSwarmSummary,
+  DaemonSessionSwarmBoardMessageType,
+  DaemonSessionSwarmReasoningEffort,
+  DaemonSessionSwarmWorkflowRunStatus,
+  DaemonSessionSwarmWorkflowRunUsage,
+  DaemonSessionSwarmUsageLedger,
+  DaemonSessionSwarmDreamStatus,
+  DaemonSessionSwarmDreamResult,
+  DaemonSessionSwarmActivateBudget,
+  DaemonSessionSwarmKvCacheWarmingConfig,
+  DaemonSessionSwarmDreamConsolidationConfig,
   DaemonSwarmUpdatedData,
   DaemonSwarmUpdatedEvent,
   DaemonUiSessionSwarmUpdatedEvent,
@@ -451,6 +461,16 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expectTypeOf<DaemonSessionSwarmMember>().not.toBeNever();
     expectTypeOf<DaemonSessionSwarmPlan>().not.toBeNever();
     expectTypeOf<DaemonSessionSwarmSummary>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmBoardMessageType>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmReasoningEffort>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmWorkflowRunStatus>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmWorkflowRunUsage>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmUsageLedger>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmDreamStatus>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmDreamResult>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmActivateBudget>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmKvCacheWarmingConfig>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmDreamConsolidationConfig>().not.toBeNever();
     expectTypeOf<DaemonSwarmUpdatedData>().not.toBeNever();
     expectTypeOf<DaemonUiSessionSwarmUpdatedEvent>().not.toBeNever();
     // F2 (#4175 commit 6 review fix — claude-opus-4-7 W121): pin
@@ -1506,6 +1526,19 @@ it('exports model route health types from the published root entry', () => {
   expectTypeOf<DaemonModelRouteHealthStatus>().not.toBeNever();
   expectTypeOf<DaemonProviderModelHealthInput>().not.toBeNever();
   expectTypeOf<DaemonProviderModelHealthPushResponse>().not.toBeNever();
+});
+
+it('exports unique PR retarget capability constants from the root and daemon entries', () => {
+  expect(Public.SESSION_PR_RETARGET_CAPABILITY).toBe('session_pr_retarget');
+  expect(DaemonPublic.SESSION_PR_RETARGET_CAPABILITY).toBe(
+    'session_pr_retarget',
+  );
+  expect(Public.WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY).toBe(
+    'workspace_github_pr_retarget',
+  );
+  expect(DaemonPublic.WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY).toBe(
+    'workspace_github_pr_retarget',
+  );
 });
 
 it('exports workspace PR discussion contracts from the root and daemon entries', () => {

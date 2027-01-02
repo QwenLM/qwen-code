@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkerEnvironmentRouting;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ExecutionReconciliation;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
@@ -62,14 +63,23 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
     private final RuntimeBrokerService service;
     private final byte[] authorization;
     private final ExecutorService executor;
+    /** Optional Worker observation must not spend the request pool's threads. */
+    private final ExecutorService environmentExecutor;
     private final ChildResultRelayStore childRelays;
     private final ManagedTracer tracer;
     private final ConcurrentHashMap<BrokerHttpExchange, TracedExchange> activeExchanges =
             new ConcurrentHashMap<>();
 
+    private final WorkerEnvironmentRouting environments;
+
     RuntimeBrokerHttpProtocol(String token, RuntimeBrokerService service,
-            ChildResultRelayStore childRelays,
-            ManagedTracer tracer) {
+            ChildResultRelayStore childRelays, ManagedTracer tracer) {
+        this(token, service, childRelays, tracer, null);
+    }
+
+    RuntimeBrokerHttpProtocol(String token, RuntimeBrokerService service,
+            ChildResultRelayStore childRelays, ManagedTracer tracer, WorkerEnvironmentRouting environments) {
+        this.environments = environments;
         if (service == null) {
             throw new IllegalArgumentException("service is required");
         }
@@ -81,6 +91,10 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
         this.executor = new ThreadPoolExecutor(MAXIMUM_HTTP_THREADS, MAXIMUM_HTTP_THREADS,
                 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(MAXIMUM_QUEUED_REQUESTS),
                 Thread.ofPlatform().daemon().name("runtime-broker-http-", 0).factory(),
+                new ThreadPoolExecutor.AbortPolicy());
+        this.environmentExecutor = new ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(16),
+                Thread.ofPlatform().daemon().name("runtime-broker-env-", 0).factory(),
                 new ThreadPoolExecutor.AbortPolicy());
     }
 
@@ -133,6 +147,7 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
     @Override
     public void close() {
         executor.shutdownNow();
+        environmentExecutor.shutdownNow();
         for (TracedExchange traced : activeExchanges.values()) {
             unavailable(traced);
         }
@@ -191,11 +206,12 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                             "writerGeneration must be a positive integer", false);
                 }
                 complete(exchange, service.listStagedDeliveries(
-                        harnessSessionId, writerId, genNumber.longValue(), lifecycleAuthority(exchange)), entries -> {
+                        harnessSessionId, writerId, genNumber.longValue(), lifecycleAuthority(exchange)), staged -> {
                             Map<String, Object> response = new LinkedHashMap<>();
                             response.put("protocolVersion", 1);
                             response.put("harnessSessionId", harnessSessionId);
-                            response.put("entries", entries);
+                            response.put("entries", staged.entries());
+                            response.put("givenUp", staged.givenUp());
                             return response;
                         });
                 return;
@@ -291,8 +307,11 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                                     "workspaceGeneration", scope.getWorkspaceGeneration(),
                                     "isolationClass", scope.getIsolationClass(), "capabilityDigest", scope.getCapabilityDigest())));
                     if (value.workspaceContext() != null) {
-                        result.put("workspaceContext", Map.of("cwdRelative", value.workspaceContext().cwdRelative(), "contextRevision", value.workspaceContext().contextRevision()));
+                        var context = value.workspaceContext();
+                        result.put("workspaceContext", Map.of("cwdRelative", context.cwdRelative(),
+                                "contextRevision", context.contextRevision(), "projectRelative", context.projectRelative()));
                     }
+                    result.put("grepSupported", value.grepSupported());
                     return result;
                 });
                 return;
@@ -339,15 +358,33 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                 String requestId = JsonCodec.requiredString(body, "requestId", "warm request");
                 String sessionId = JsonCodec.requiredString(body, "harnessSessionId", "warm request");
                 enrichSpan(exchange, sessionId, null, null, requestId, null, null, null);
-                complete(exchange, service.warm(sessionId, lifecycleAuthority(exchange)), record -> Map.of(
-                        "protocolVersion", 1, "harnessSessionId", sessionId, "ready", true,
-                        "scope", Map.of("tenantId", record.getRequest().getScope().getTenantId(),
-                                "workspaceId", record.getRequest().getScope().getWorkspaceId(),
-                                "workspaceGeneration", record.getRequest().getScope().getWorkspaceGeneration(),
-                                "isolationClass", record.getRequest().getScope().getIsolationClass(),
-                                "capabilityDigest", record.getRequest().getScope().getCapabilityDigest()),
-                        "runtime", Map.of("bindingId", record.getBindingId(), "generation", Long.toString(record.getGeneration()),
-                                "provisionerKind", record.getRequest().getProvisionerKind())));
+                complete(exchange, service.warm(sessionId, lifecycleAuthority(exchange)).thenCompose(record -> {
+                    var scope = record.getRequest().getScope();
+                    Map<String, Object> reply = new LinkedHashMap<>();
+                    reply.put("protocolVersion", 1);
+                    reply.put("harnessSessionId", sessionId);
+                    reply.put("ready", true);
+                    reply.put("scope", Map.of("tenantId", scope.getTenantId(), "workspaceId", scope.getWorkspaceId(),
+                            "workspaceGeneration", scope.getWorkspaceGeneration(), "isolationClass", scope.getIsolationClass(),
+                            "capabilityDigest", scope.getCapabilityDigest()));
+                    reply.put("runtime", Map.of("bindingId", record.getBindingId(), "generation", Long.toString(record.getGeneration()),
+                            "provisionerKind", record.getRequest().getProvisionerKind()));
+                    if (environments == null) {
+                        return CompletableFuture.completedFuture(reply);
+                    }
+                    try {
+                        return CompletableFuture.supplyAsync(() -> environments.warmed(sessionId, record),
+                                environmentExecutor)
+                                .handle((labels, error) -> {
+                                    if (error == null && !labels.isEmpty()) {
+                                        reply.put("workerEnvironment", labels);
+                                    }
+                                    return reply;
+                                });
+                    } catch (RejectedExecutionException overloaded) {
+                        return CompletableFuture.completedFuture(reply);
+                    }
+                }), Function.identity());
                 return;
             }
             if ("POST".equals(exchange.getRequestMethod()) && "/runtimes:authorize-lifecycle".equals(relative)) {
@@ -468,6 +505,9 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                     "provisionerKind", service.runtimeProvisionerKind(record)));
             if (service.mcpParkable(record)) {
                 response.put("mcpParkable", true);
+            }
+            if (service.admitsBackgroundWork(record)) {
+                response.put("backgroundWork", true);
             }
             return response;
         });
@@ -1067,7 +1107,7 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
         status.put("progressGap", gap);
         status.put("progress", List.of());
         if (record.isSettled()) {
-            status.put("result", record.getResult());
+            status.put("result", record.resultForWire());
         }
         return status;
     }

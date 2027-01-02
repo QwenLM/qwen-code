@@ -5,6 +5,7 @@
  */
 
 import os from 'node:os';
+import type { WorkspaceResourceResult } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 
 // cpuUsage() and memoryUsage() can throw in restricted containers.
 function read<T>(sample: () => T): T | undefined {
@@ -16,10 +17,9 @@ function read<T>(sample: () => T): T | undefined {
 }
 
 /** CPU is averaged over the window since the previous successful poll. */
-export function createWorkspaceResourceHandler(): () => Record<
-  string,
-  unknown
-> {
+export function createWorkspaceResourceHandler(): (params?: {
+  cwd: string;
+}) => WorkspaceResourceResult {
   const cores = os.availableParallelism();
   let previous = read(() => process.cpuUsage());
   let previousAt = Date.now();

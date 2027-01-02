@@ -1401,6 +1401,35 @@ describe('EmbeddedApp host wiring', () => {
     }
   });
 
+  it('uses a paperclip icon and Attach file label for the toolbar file picker', async () => {
+    await renderApp();
+    type RenderToolbar = (args: { disabled: boolean }) => ReactNode;
+    const renderToolbar = callback<RenderToolbar>(
+      mocks.embeddedProps.current as CapturedProps,
+      'renderComposerToolbarStart',
+    );
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const root = createRoot(el);
+    try {
+      await act(async () => root.render(renderToolbar({ disabled: false })));
+      const btn = el.querySelector('button');
+      expect(btn?.getAttribute('aria-label')).toBe('Attach file');
+      expect(btn?.getAttribute('title')).toBe('Attach file');
+      expect(btn?.querySelector('.lucide-paperclip')).not.toBeNull();
+      expect(btn?.querySelector('.lucide-plus')).toBeNull();
+      mocks.vscode.postMessage.mockClear();
+      await act(async () => btn?.click());
+      expect(mocks.vscode.postMessage).toHaveBeenCalledWith({
+        type: 'attachFile',
+        data: {},
+      });
+    } finally {
+      act(() => root.unmount());
+      el.remove();
+    }
+  });
+
   it('treats a workspace-relative mention annotation as already included', async () => {
     await renderApp();
 

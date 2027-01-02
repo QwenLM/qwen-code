@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   AlertCircleIcon,
   ArrowLeftIcon,
@@ -27,7 +34,9 @@ import type {
   DaemonGitHubPullRequest,
   DaemonGitHubPullRequestFile,
   DaemonGitHubPullRequestFiles,
+  DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import { PrDiffLinks } from './PrDiffLinks';
 import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { timeAgo } from '../../utils/timeAgo';
@@ -117,18 +126,22 @@ export interface PrDecisionConsoleRenderArgs {
   workspaceCwd: string;
   repo?: string;
   now: number;
-  onDecisionMutated?: () => void;
+  stackSessions?: readonly DaemonSessionSummary[];
+  onDecisionMutated?: (diffChanged?: boolean) => void;
   onDecisionLoaded: (decision: DaemonGitHubPrDecision | null) => void;
 }
 
 export interface GitHubPrDetailViewProps {
   pr: DaemonGitHubPullRequest;
+  stackSessions?: readonly DaemonSessionSummary[];
+  listedPrs?: readonly DaemonGitHubPullRequest[];
+  listedPrsComplete?: boolean;
   workspaceCwd: string;
   repo?: string;
   now: number;
   onBack: () => void;
   onActionTriggered?: () => void;
-  onDecisionMutated?: () => void;
+  onDecisionMutated?: (diffChanged?: boolean) => void;
   /** Extension slot reserved for follow-up PR mutation actions (e.g. #20346). */
   extraActions?: ReactNode;
   /** Extension slot reserved for follow-up detail panels (e.g. #20282). */
@@ -137,6 +150,9 @@ export interface GitHubPrDetailViewProps {
 
 export function GitHubPrDetailViewContent({
   pr,
+  stackSessions,
+  listedPrs,
+  listedPrsComplete,
   workspaceCwd,
   repo,
   now,
@@ -172,6 +188,13 @@ export function GitHubPrDetailViewContent({
   const [filterQuery, setFilterQuery] = useState('');
   const [liveDecision, setLiveDecision] =
     useState<DaemonGitHubPrDecision | null>(null);
+  const handleDecisionMutated = useCallback(
+    (diffChanged = false) => {
+      onDecisionMutated?.(diffChanged);
+      if (diffChanged) setReloadNonce((n) => n + 1);
+    },
+    [onDecisionMutated],
+  );
 
   useEffect(() => {
     backButtonRef.current?.focus();
@@ -426,13 +449,27 @@ export function GitHubPrDetailViewContent({
         </span>
       </div>
 
+      <PrDiffLinks
+        pr={pr}
+        repo={repo}
+        workspaceCwd={workspaceCwd}
+        sessions={readOnly ? undefined : stackSessions}
+        listedPrs={listedPrs}
+        listedPrsComplete={listedPrsComplete}
+        decision={liveDecision}
+        filesHead={
+          filesState.kind === 'ready' ? filesState.data.headSha : undefined
+        }
+      />
+
       {decisionSupported &&
         renderDecisionConsole?.({
           pr,
           workspaceCwd,
           repo,
           now,
-          onDecisionMutated,
+          stackSessions: readOnly ? undefined : stackSessions,
+          onDecisionMutated: handleDecisionMutated,
           onDecisionLoaded: setLiveDecision,
         })}
 

@@ -140,7 +140,7 @@ describe('Status line preview layout', () => {
     (_name, layout) => {
       const ui = renderSurface(layout, { constrainHeight: false });
       expect(ui.lastFrame()).toContain('Configure Status Line');
-      expect(ui.lastFrame()).toContain('Type to search');
+      expect(ui.lastFrame()).toContain('Search status items');
       expect(ui.lastFrame()).toContain('InputPrompt');
       expect(ui.lastFrame()).toContain('STATUS-FOOTER');
       ui.unmount();

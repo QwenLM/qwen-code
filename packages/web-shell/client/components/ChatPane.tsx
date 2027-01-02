@@ -586,6 +586,11 @@ export function ChatPane({
     supportsTasks && connection.status === 'connected',
     0,
     workflowsEnabled,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    sessionSummary?.hasRunningBackgroundTasks === true,
   );
   const transcriptHistory = useTranscriptHistory();
   const store = useTranscriptStore();

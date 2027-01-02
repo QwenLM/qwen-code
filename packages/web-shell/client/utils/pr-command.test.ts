@@ -18,6 +18,7 @@ import {
   BARE_PR_NUMBER_PATTERN,
   canRunDirectPrCommand,
   canonicalPrUrl,
+  canonicalDependencyBindingUrl,
   canonicalSessionPrBindingUrl,
   canonicalSessionPrUrl,
   dispatchDirectPrCommand,
@@ -246,6 +247,23 @@ describe('parsePrCommandInput & canonicalPrUrl & canonicalSessionPrUrl', () => {
     }
   });
 
+  it('folds www.github.com only for GitHub binding identity', () => {
+    expect(canonicalSessionPrUrl('https://www.github.com/o/r/pull/42/')).toBe(
+      'https://www.github.com/o/r/pull/42',
+    );
+    expect(
+      canonicalSessionPrBindingUrl('https://www.github.com/o/r/pull/42/files'),
+    ).toBe('https://github.com/o/r/pull/42');
+    expect(
+      canonicalSessionPrBindingUrl('https://www.ghe.example/o/r/pull/42'),
+    ).toBe('https://www.ghe.example/o/r/pull/42');
+  });
+
+  it('guards non-string inputs in canonicalizers', () => {
+    expect(canonicalSessionPrUrl(null as never)).toBe('');
+    expect(canonicalDependencyBindingUrl(null as never)).toBeUndefined();
+  });
+
   it.each([
     '0',
     '0123',
@@ -269,6 +287,7 @@ describe('parsePrCommandInput & canonicalPrUrl & canonicalSessionPrUrl', () => {
 
 function createHarness(opts?: {
   prs?: DaemonSessionPrInfo[];
+  fallbackPrs?: DaemonSessionPrInfo[];
   worktreePath?: string;
   statusError?: Error;
   features?: string[];
@@ -307,6 +326,17 @@ function createHarness(opts?: {
     workspaceGitHubPullRequests,
     updateSessionMetadata,
   }));
+  const listWorkspaceSessionsPage = opts?.fallbackPrs
+    ? vi
+        .fn()
+        .mockResolvedValueOnce({
+          sessions: [{ sessionId: 'other-session', prs: [] }],
+          nextCursor: 'cursor-2',
+        })
+        .mockResolvedValueOnce({
+          sessions: [{ sessionId: 'sess-1', prs: opts.fallbackPrs }],
+        })
+    : undefined;
   const legacyUpdateSessionMetadata = vi.fn(
     async (
       sessionId: string,
@@ -329,6 +359,7 @@ function createHarness(opts?: {
     sessionStatus,
     workspaceByCwd,
     updateSessionMetadata: legacyUpdateSessionMetadata,
+    ...(listWorkspaceSessionsPage ? { listWorkspaceSessionsPage } : {}),
   } as unknown as DaemonClient;
   const capabilities = makeCapabilities(
     opts?.features ?? [
@@ -383,7 +414,7 @@ describe('executeDirectPrCommand', () => {
       t,
     });
     expect(res.message).toBe(
-      'Bound PRs: #10 (open), #20 (merged), #30 https://github.com/o/r/pull/30 → https://github.com/other/r/pull/10\nUsage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+      'Bound PRs: #10 (open), #20 (merged), #30 https://github.com/o/r/pull/30 → https://github.com/other/r/pull/10\nUsage: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
     );
     expect(h.sessionStatus).toHaveBeenCalledWith('sess-1', 'cli-1');
     expect(h.workspaceByCwd).not.toHaveBeenCalled();
@@ -401,7 +432,7 @@ describe('executeDirectPrCommand', () => {
       t,
     });
     expect(resEmpty.message).toBe(
-      'No PRs bound to this session.\nUsage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+      'No PRs bound to this session.\nUsage: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
     );
 
     const broken = createHarness({ statusError: new Error('disk fail') });
@@ -414,7 +445,7 @@ describe('executeDirectPrCommand', () => {
       t,
     });
     expect(resErr.message).toBe(
-      'Could not read the PR bindings for this session.\nUsage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+      'Could not read the PR bindings for this session.\nUsage: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
     );
 
     const corrupt = createHarness();
@@ -431,7 +462,7 @@ describe('executeDirectPrCommand', () => {
       t,
     });
     expect(resCorrupt.message).toBe(
-      'Could not read the PR bindings for this session.\nUsage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+      'Could not read the PR bindings for this session.\nUsage: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
     );
 
     // Explicit `/pr <number | url>` recovers a corrupt sidecar (matching CLI
@@ -556,7 +587,7 @@ describe('executeDirectPrCommand', () => {
       t,
     });
     expect(res.message).toBe(
-      'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+      'Invalid PR reference. Usage: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
     );
     expect(h.sessionStatus).not.toHaveBeenCalled();
     expect(h.workspaceByCwd).not.toHaveBeenCalled();
@@ -692,6 +723,41 @@ describe('executeDirectPrCommand', () => {
     });
     expect(otherRepo.message).toBe(
       'Bound PR #42 to this session: https://github.com/other/repo/pull/42',
+    );
+  });
+
+  it('reuses a stored www URL when live status is unavailable', async () => {
+    const stored = 'https://www.github.com/qwenlm/qwen-code/pull/42';
+    const h = createHarness({
+      statusError: new Error('offline'),
+      fallbackPrs: [{ number: 42, url: stored, state: 'open' }],
+    });
+    h.workspaceGitHubResolvePullRequest.mockResolvedValueOnce({
+      v: 1,
+      workspaceCwd: '/work/repo',
+      status: 'pr',
+      number: 42,
+      url: 'https://github.com/QwenLM/qwen-code/pull/42',
+      state: 'open',
+    });
+
+    const res = await executeDirectPrCommand({
+      rawArgs: '42',
+      sessionId: 'sess-1',
+      workspaceCwd: '/work/repo',
+      client: h.client,
+      capabilities: h.capabilities,
+      t,
+    });
+    expect(res.message).toBe(
+      'PR #42 is already bound to this session: https://github.com/QwenLM/qwen-code/pull/42',
+    );
+    expect(h.updateSessionMetadata).toHaveBeenCalledWith(
+      'sess-1',
+      {
+        pr: expect.objectContaining({ number: 42, url: stored }),
+      },
+      undefined,
     );
   });
 

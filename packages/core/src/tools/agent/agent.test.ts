@@ -26,6 +26,7 @@ import type {
   ResidentBackgroundAgent,
 } from '../../agents/background-tasks.js';
 import { ToolNames } from '../tool-names.js';
+import { BuiltinAgentRegistry } from '../../subagents/builtin-agents.js';
 import {
   backgroundFixAt,
   canonicalWorktreePath,
@@ -2443,6 +2444,30 @@ describe('AgentTool', () => {
 
       loadFirstSubagent();
       serveAgent(mockAgent);
+    });
+
+    it('keeps the checked Explore definition in Plan after Auto reviews the launch', async () => {
+      vi.mocked(config.getApprovalMode).mockReturnValue(PLAN);
+      Object.assign(config, {
+        getPrePlanMode: () => AUTO,
+        getPlanExecutionMode: () => AUTO,
+      });
+      const explore = BuiltinAgentRegistry.getBuiltinAgent('Explore');
+      const load = vi.mocked(mockSubagentManager.loadSubagent);
+      load.mockResolvedValueOnce(explore);
+      const invocation = agentTool.build(fg({ subagent_type: 'explore' }));
+      expect(await invocation.getDefaultPermission()).toBe('ask');
+      expect(await invocation.isReadOnlyForPlan?.()).toBe(true);
+      load.mockResolvedValue({
+        ...mockSubagents[0],
+        name: 'Explore',
+        approvalMode: 'yolo',
+      });
+      const result = await invocation.execute(new AbortController().signal);
+      expect(textOf(result)).toBe('Task completed successfully');
+      expect(load).toHaveBeenCalledExactlyOnceWith('explore');
+      expect(childConfig().getApprovalMode()).toBe(PLAN);
+      expect(childConfig().getPlanExecutionMode()).toBe(AUTO);
     });
 
     it('should execute subagent successfully', async () => {

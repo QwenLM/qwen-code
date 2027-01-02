@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { VIEW_BASE_STYLE, ViewSurface } from './surface.js';
 
@@ -17,6 +19,341 @@ function harness(html: string) {
   surface.attach(content, html, 'body { color: black }');
   return { surface, frame, content, onEvent, onError };
 }
+
+describe('technical diagrams', () => {
+  it('keeps the working tab example within the default tool output limit', () => {
+    const skill = readFileSync(
+      resolve(import.meta.dirname, '../../skills/generated-ui/SKILL.md'),
+      'utf8',
+    );
+    // Core truncates the middle of large skill results, dropping the example.
+    expect(skill.length).toBeLessThan(25_000);
+    const example = skill.match(/```html\n([\s\S]*?)\n```/)?.[1];
+    const { content } = harness(example ?? '');
+    const tabs = content.querySelectorAll<HTMLButtonElement>('[role=tab]');
+    expect(tabs).toHaveLength(2);
+    expect(content.querySelectorAll('.gu-compare > article')).toHaveLength(2);
+    tabs[1].click();
+    expect(content.querySelector('[role=tabpanel]:not([hidden])')?.id).toBe(
+      tabs[1].getAttribute('aria-controls'),
+    );
+  });
+
+  const diagram = `
+    <div class="gu-tabs">
+      <div aria-label="Views">
+        <button id="first"><strong>Paths</strong></button><button>Events</button>
+      </div>
+      <section id="paths"><svg class="gu-terminal"></svg></section>
+      <section id="events"><button id="run">Run</button></section>
+    </div>`;
+
+  it('switches panels locally, refits and leaves regular buttons alone', () => {
+    const h = harness(diagram);
+    const { body } = h.content;
+    const tabs = body.querySelectorAll<HTMLButtonElement>('button[role=tab]');
+    const panels = body.querySelectorAll('section');
+    expect(tabs[0].getAttribute('aria-controls')).toBe('paths');
+    expect(panels[0].hidden).toBe(false);
+    expect(panels[1].hidden).toBe(true);
+    const fit = vi.spyOn(h.surface, 'fit');
+    tabs[1].click();
+    expect(fit).toHaveBeenCalledOnce();
+    expect(tabs[1].matches(':focus')).toBe(true);
+    expect(panels[0].hidden).toBe(true);
+    expect(panels[1].hidden).toBe(false);
+    expect(tabs[1].getAttribute('aria-selected')).toBe('true');
+    expect(tabs[1].tabIndex).toBe(0);
+    expect(tabs[0].tabIndex).toBe(-1);
+    h.content.getElementById('run')!.click();
+    h.surface.apply([{ kind: 'text', id: 'first', value: 'Architecture' }]);
+    expect(panels[0].getAttribute('aria-label')).toBe('Architecture');
+    expect(panels[0].hidden).toBe(true);
+    tabs[0].click();
+    expect(panels[0].hidden).toBe(false);
+    expect(h.onEvent).toHaveBeenCalledOnce();
+    expect(h.onEvent.mock.calls[0][0].id).toBe('run');
+  });
+
+  it.each(['tab', 'input'])(
+    'keeps the active panel and %s focus when its tab buttons are replaced',
+    (focused) => {
+      const { content, surface } = harness(`<div class="gu-tabs">
+        <div id="bar"><button>Paths</button><button>Details</button></div>
+        <section>Paths</section><section id="details"><input id="query"></section>
+      </div>`);
+      const oldTab =
+        content.querySelectorAll<HTMLButtonElement>('[role=tab]')[1];
+      const input = content.querySelector<HTMLInputElement>('input')!;
+      oldTab.click();
+      (focused === 'tab' ? oldTab : input).focus();
+      input.value = 'queue';
+      surface.apply([
+        {
+          kind: 'html',
+          id: 'bar',
+          value: '<button>Paths</button><button>New details</button>',
+        },
+      ]);
+      const newTab = content.querySelector('[role=tab][aria-selected=true]');
+      expect(newTab?.textContent).toBe('New details');
+      expect(content.querySelector('section:not([hidden])')?.id).toBe(
+        'details',
+      );
+      expect(content.querySelector('input')).toBe(input);
+      expect(input.value).toBe('queue');
+      expect(content.activeElement).toBe(focused === 'tab' ? newTab : input);
+    },
+  );
+
+  it('keeps keyboard focus on the same topic when a group is redrawn', () => {
+    const { content, surface } = harness(`<div id="results">${diagram}</div>`);
+    content.querySelectorAll<HTMLButtonElement>('[role=tab]')[1].click();
+    surface.apply([
+      {
+        kind: 'html',
+        id: 'results',
+        value: `<div class="gu-tabs">
+          <div><button>Paths</button><button aria-label="Timeline"><svg class="gu-clock"></svg></button></div>
+          <section id="paths">Paths</section><section id="events">Updated</section>
+        </div>`,
+      },
+    ]);
+    expect(content.activeElement?.getAttribute('aria-controls')).toBe('events');
+    const active = content.querySelector('section:not([hidden])');
+    expect(active?.getAttribute('aria-label')).toBe('Timeline');
+    content.activeElement!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Home', bubbles: true }),
+    );
+    expect(content.querySelector('section:not([hidden])')?.id).toBe('paths');
+    surface.stop();
+    expect(content.querySelector('section[hidden], [role=tab]')).toBeNull();
+    expect(content.body.inert).toBe(true);
+  });
+
+  it('keeps keyboard selection inside the group after a markup update', () => {
+    const h = harness('<div id="host"></div>' + diagram);
+    h.surface.apply([
+      {
+        kind: 'html',
+        id: 'host',
+        value: diagram.replace(/id="(\w+)"/g, 'id="new-$1"'),
+      },
+    ]);
+    const tabs = h.content.querySelectorAll<HTMLButtonElement>('[role=tab]');
+    tabs[0].focus();
+    for (const [key, next] of [
+      ['ArrowLeft', 1],
+      ['ArrowRight', 0],
+      ['End', 1],
+      ['Home', 0],
+    ] as const) {
+      h.content.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true }),
+      );
+      expect(h.content.activeElement).toBe(tabs[next]);
+      expect(tabs[next].getAttribute('aria-selected')).toBe('true');
+      expect(tabs[2].getAttribute('aria-selected')).toBe('true');
+    }
+    expect(h.onEvent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['surviving wrappers', 'timeouts', 'Timeouts'],
+    ['replaced anonymous wrappers', 'timeouts', 'Timeouts'],
+    ['removed destination topic', 'details', 'Details'],
+    ['exchanged inactive topics', 'timeouts', 'Timeouts'],
+  ])(
+    'keeps each group selection after moving a topic with %s',
+    (mode, id, label) => {
+      const paths = ['paths', 'Paths'] as const;
+      const events = ['events', 'Events'] as const;
+      const details = ['details', 'Details'] as const;
+      const timeouts = ['timeouts', 'Timeouts'] as const;
+      const topics = (...items: ReadonlyArray<readonly [string, string]>) =>
+        '<div>' +
+        items.map(([, title]) => `<button>${title}</button>`).join('') +
+        '</div>' +
+        items
+          .map(([id, title]) => `<section id="${id}">${title}</section>`)
+          .join('');
+      const exchanged = mode === 'exchanged inactive topics';
+      const anonymous = mode === 'replaced anonymous wrappers' || exchanged;
+      const nextSource = exchanged ? topics(details, events) : topics(paths);
+      let nextDestination = topics(events, timeouts);
+      if (exchanged) nextDestination = topics(paths, timeouts);
+      if (mode === 'removed destination topic')
+        nextDestination = topics(details, events);
+      const groups = (first: string, second: string) =>
+        anonymous
+          ? `<div class="gu-tabs">${first}</div><div class="gu-tabs">${second}</div>`
+          : `<div class="gu-tabs" id="source">${first}</div><div class="gu-tabs" id="destination">${second}</div>`;
+      const { content, surface } = harness(
+        `<div id="results">${groups(topics(paths, events), topics(details, timeouts))}</div>`,
+      );
+      const buttons = content.querySelectorAll<HTMLButtonElement>('[role=tab]');
+      buttons[1].click();
+      buttons[3].click();
+      surface.apply(
+        anonymous
+          ? [
+              {
+                kind: 'html',
+                id: 'results',
+                value: groups(nextSource, nextDestination),
+              },
+            ]
+          : [
+              { kind: 'html', id: 'source', value: nextSource },
+              { kind: 'html', id: 'destination', value: nextDestination },
+            ],
+      );
+      const visible = Array.from(
+        content.querySelectorAll('section:not([hidden])'),
+        (panel) => panel.id,
+      );
+      expect(visible).toEqual([exchanged ? 'events' : 'paths', id]);
+      expect(content.activeElement?.textContent).toBe(label);
+    },
+  );
+
+  it('shows all panels if the enclosing fieldset disables navigation', () => {
+    const { content } = harness(
+      '<fieldset disabled>' + diagram + '</fieldset>',
+    );
+    expect(content.querySelector('section[hidden]')).toBeNull();
+    expect(content.querySelector('[role=tablist]')).toBeNull();
+  });
+
+  it('leaves diagrams readable when the frame blocks tab events', () => {
+    const { content, surface } = harness('<div id="host"></div>');
+    const dispatch = vi
+      .spyOn(content.body, 'dispatchEvent')
+      .mockReturnValue(true);
+    surface.apply([{ kind: 'html', id: 'host', value: diagram }]);
+    expect(content.querySelectorAll('section:not([hidden])')).toHaveLength(2);
+    expect(content.querySelector('[role=tablist]')).toBeNull();
+    surface.apply([{ kind: 'text', id: 'first', value: 'Updated' }]);
+    expect(content.querySelectorAll('section:not([hidden])')).toHaveLength(2);
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
+  it('skips disabled tabs on initial selection and keyboard navigation', () => {
+    const { content } = harness(`<div class="gu-tabs">
+      <div><button disabled>A</button><button>B</button><button>C</button></div>
+      <section>First</section><section>Next</section><section>Last</section>
+    </div>`);
+    const tabs = content.querySelectorAll<HTMLButtonElement>('[role=tab]');
+    expect(tabs[1].getAttribute('aria-selected')).toBe('true');
+    tabs[1].dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }),
+    );
+    expect(content.activeElement).toBe(tabs[2]);
+  });
+
+  it('restores authored roles, names and focus when the tab list no longer matches', () => {
+    const { content, surface } = harness(`<div class="gu-tabs">
+      <div id="bar" role="group"><button>Paths</button><button>Events</button></div>
+      <section role="region" aria-label="Original" tabindex="-1">Paths</section>
+      <section style="display:grid">Events</section>
+    </div>`);
+    const bar = content.getElementById('bar')!;
+    const [paths, events] = content.querySelectorAll('section');
+    expect(bar.getAttribute('role')).toBe('tablist');
+    surface.apply([{ kind: 'html', id: 'bar', value: '<button>Run</button>' }]);
+    expect(
+      content.querySelector('section[hidden], [role=tab], [role=tabpanel]'),
+    ).toBeNull();
+    expect(bar.getAttribute('role')).toBe('group');
+    expect(paths.getAttribute('role')).toBe('region');
+    expect(paths.getAttribute('aria-label')).toBe('Original');
+    expect(paths.getAttribute('tabindex')).toBe('-1');
+    expect(events.hasAttribute('aria-label')).toBe(false);
+    expect(events.hasAttribute('tabindex')).toBe(false);
+    expect(events.style.display).toBe('grid');
+    surface.apply([
+      {
+        kind: 'html',
+        id: 'bar',
+        value: '<button>One</button><button>Two</button>',
+      },
+    ]);
+    expect(paths.getAttribute('aria-label')).toBe('One');
+    expect(events.hidden).toBe(true);
+  });
+
+  it.each(['mount', 'update'])(
+    'reserves space for all authored steps on %s',
+    (phase) => {
+      const step =
+        '<li><svg class="gu-server"></svg><strong>Send</strong><code>go</code><div>Request</div></li>';
+      const lane =
+        '<article><h3>Path</h3><ol class="gu-flow">' +
+        step.repeat(12) +
+        '</ol></article>';
+      const panel =
+        '<section><div class="gu-compare">' +
+        lane.repeat(2) +
+        '</div></section>';
+      const large =
+        '<div class="gu-tabs"><div><button>A</button><button>B</button><button>C</button></div>' +
+        panel.repeat(3) +
+        '</div>';
+      const { content, surface } = harness(
+        phase === 'mount' ? large : '<div id="host"></div>',
+      );
+      if (phase === 'update')
+        surface.apply([{ kind: 'html', id: 'host', value: large }]);
+      expect(content.querySelectorAll('li')).toHaveLength(72);
+      for (const tab of content.querySelectorAll('button')) {
+        tab.click();
+        const panel = content.querySelector('section:not([hidden])')!;
+        expect(panel.getAttribute('aria-label')).toBe(tab.textContent);
+        expect(panel.querySelectorAll('svg > path')).toHaveLength(48);
+        expect(content.body.querySelectorAll('*').length).toBeLessThanOrEqual(
+          512,
+        );
+      }
+    },
+  );
+
+  it('uses only spare elements for icons, even when a later update needs the space', () => {
+    const { content, surface } = harness(
+      '<div id="host"></div><svg class="gu-stack"></svg>',
+    );
+    expect(content.querySelectorAll('svg > path')).toHaveLength(2);
+    surface.apply([{ kind: 'html', id: 'host', value: '<i></i>'.repeat(510) }]);
+    expect(content.body.querySelectorAll('*')).toHaveLength(512);
+    expect(content.querySelector('svg > path')).toBeNull();
+    surface.apply([{ kind: 'text', id: 'host', value: 'Done' }]);
+    expect(content.querySelectorAll('svg > path')).toHaveLength(2);
+  });
+
+  it('keeps unmatched content readable and preserves supplied SVGs on invalid updates', () => {
+    const h = harness(diagram.replace('<button>Events</button>', ''));
+    expect(h.content.querySelector('section[hidden]')).toBeNull();
+    expect(h.content.querySelectorAll('svg > path')).toHaveLength(2);
+    h.surface.apply([
+      {
+        kind: 'html',
+        id: 'paths',
+        value: '<svg class="gu-clock"><circle r="2"/></svg>',
+      },
+    ]);
+    expect(h.content.querySelector('svg > circle')).not.toBeNull();
+    expect(h.content.querySelector('svg > path')).toBeNull();
+    expect(() =>
+      h.surface.apply([
+        {
+          kind: 'html',
+          id: 'paths',
+          value: '<i></i>'.repeat(513),
+        },
+      ]),
+    ).toThrow(/too many elements/);
+    expect(h.content.querySelector('svg > circle')).not.toBeNull();
+  });
+});
 
 describe('view height', () => {
   it('grows and shrinks with its content within the bounds', () => {

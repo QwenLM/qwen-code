@@ -1864,6 +1864,71 @@ class RuntimeBrokerServiceTest {
                 "policyRevision", "policy", "invocationId", "invocation");
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "read_file, before, SETTLED, 1",
+        "read_file, denied, SETTLED, 1",
+        "glob, before, SETTLED, 1",
+        "write_file, before, DISPATCHING, 1",
+        "read_file, committed, EXECUTING, 1",
+        "read_file, cancelled, DISPATCHING, 1",
+        "read_file, expired, DISPATCHING, 1",
+        "read_file, takeover, DISPATCHING, 2"
+    })
+    void failedAuthorizationOnlySettlesAnUncommittedClaim(String tool, String fault,
+            ToolExecutionRecord.State state, long expectedGeneration) {
+        try (Fixture fixture = new Fixture(WORKSPACE_SCOPE)) {
+            var bindings = new DelegatingBindingRepository(fixture.bindingRepository) {
+                @Override
+                public ToolExecutionRecord authorizeDispatch(RuntimeSessionRepository sessions,
+                        ToolExecutionRepository executions, ToolExecutionRecord claim, String owner, long generation) {
+                    String id = claim.getExecutionCallId();
+                    switch (fault) {
+                        case "committed" -> assertNotNull(super.authorizeDispatch(sessions, executions, claim, owner, generation));
+                        case "cancelled" -> assertNotNull(executions.requestCancel(id, claim.getVersion()));
+                        case "expired", "takeover" -> {
+                            expire(fixture.dataSource, "ma_tool_execution", "dispatch_lease_until", "execution_call_id", id);
+                            if ("takeover".equals(fault)) {
+                                assertNotNull(executions.claimDispatch(id, "broker-b", Duration.ofMinutes(1)));
+                            }
+                        }
+                        case "denied" -> throw new RuntimeBrokerException(409, "runtime_admission_closed", "closed", false);
+                        case "before" -> { }
+                        default -> throw new AssertionError(fault);
+                    }
+                    throw new IllegalStateException("injected authorization failure");
+                }
+            };
+            try (var broker = new RuntimeBrokerService(fixture.resolver, fixture.provisioner, fixture.transport,
+                    bindings, fixture.sessionRepository, fixture.executionRepository, "broker",
+                    Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+                join(broker.acquire("harness", "runtime", "bootstrap"));
+                String input = switch (tool) {
+                    case "glob" -> "{\"pattern\":\"*.txt\"}";
+                    case "write_file" -> "{\"file_path\":\"test.txt\",\"content\":\"test\"}";
+                    default -> "{\"file_path\":\"test.txt\"}";
+                };
+                String payload = "{\"toolName\":\"" + tool + "\",\"input\":" + input + "}";
+                String digest = "sha256:" + DigestUtils.sha256Hex(payload.getBytes(StandardCharsets.UTF_8));
+                String id = join(broker.prepareExecution("harness", "runtime", "key",
+                        reference("runtime", digest))).getExecutionCallId();
+                String code = "denied".equals(fault) ? "runtime_admission_closed" : "runtime_execution_dispatch_failed";
+                assertEquals(code, failure(
+                        broker.startExecution("harness", "runtime", id, payload)).getCode());
+                var record = join(broker.getExecution("harness", "runtime", id));
+                assertEquals(state, record.getState());
+                assertEquals(expectedGeneration, record.getDispatchGeneration());
+                assertEquals("cancelled".equals(fault), record.isCancelRequested());
+                assertEquals("committed".equals(fault) ? 1L : null, record.getAuthorizedDispatchGeneration());
+                assertEquals(state == ToolExecutionRecord.State.SETTLED ? "not_started" : null, record.getExecutionStatus());
+                if (state == ToolExecutionRecord.State.SETTLED) {
+                    assertEquals(code, ((Map<?, ?>) record.getResult().get("error")).get("type"));
+                }
+                assertEquals(0, fixture.transport.executeCalls.get());
+            }
+        }
+    }
+
     @Test
     void dispatcherThatLosesItsClaimDoesNotExecute() {
         MutableClock clock = new MutableClock(START);
@@ -7115,6 +7180,136 @@ class RuntimeBrokerServiceTest {
             assertEquals("runtime_provision_failed", failure(fixture.service.warm("harness")).getCode());
             assertEquals(RuntimeBindingRecord.State.LOST,
                     fixture.bindingRepository.findById(ready.getBindingId()).getState());
+        }
+    }
+
+    @Test
+    void confirmFreshnessSkipsRedundantConfirmsUntilExpiryUsabilityLossOrClockRewind() {
+        MutableClock clock = new MutableClock(START);
+        try (Fixture fixture = new Fixture(WORKSPACE_SCOPE, clock, Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+            fixture.provisioner.retryFailedConfirm = true;
+            fixture.service.configureConfirmFreshness(Duration.ofSeconds(30));
+
+            RuntimeBindingRecord ready = join(fixture.service.warm("harness"));
+            assertEquals(0, fixture.provisioner.confirmCalls.get());
+            // Non-durable provision does not record attestation freshness until confirm succeeds.
+            assertFalse(fixture.service.isWarm("harness"));
+            assertFalse(fixture.service.isBindingWarm(ready));
+            assertFalse(fixture.service.isBindingWarm(null));
+
+            RuntimeBindingRecord confirmed = join(fixture.service.warm("harness"));
+            assertEquals(1, fixture.provisioner.confirmCalls.get());
+            assertTrue(fixture.service.isWarm("harness"));
+            assertTrue(fixture.service.isBindingWarm(confirmed));
+
+            clock.advance(Duration.ofSeconds(29));
+            assertTrue(fixture.service.isWarm("harness"));
+            assertTrue(fixture.service.isBindingWarm(confirmed));
+            join(fixture.service.warm("harness"));
+            join(fixture.service.acquire("harness", "runtime", "bootstrap"));
+            assertEquals(1, fixture.provisioner.confirmCalls.get());
+
+            clock.advance(Duration.ofSeconds(1));
+            assertFalse(fixture.service.isWarm("harness"));
+            assertFalse(fixture.service.isBindingWarm(confirmed));
+            fixture.provisioner.confirmResult = CompletableFuture.failedFuture(
+                    new RuntimeBrokerException(503, "runtime_provision_failed", "Temporary outage", true));
+            assertEquals("runtime_provision_failed", failure(fixture.service.warm("harness")).getCode());
+            assertEquals(2, fixture.provisioner.confirmCalls.get());
+            assertFalse(fixture.service.isWarm("harness"));
+
+            fixture.provisioner.confirmResult = CompletableFuture.completedFuture(null);
+            join(fixture.service.warm("harness"));
+            assertEquals(3, fixture.provisioner.confirmCalls.get());
+            assertTrue(fixture.service.isWarm("harness"));
+
+            clock.advance(Duration.ofSeconds(-1));
+            assertFalse(fixture.service.isWarm("harness"));
+            join(fixture.service.warm("harness"));
+            assertEquals(4, fixture.provisioner.confirmCalls.get());
+            assertTrue(fixture.service.isWarm("harness"));
+
+            fixture.provisioner.usable = false;
+            assertFalse(fixture.service.isWarm("harness"));
+            fixture.provisioner.confirmResult = CompletableFuture.failedFuture(
+                    new RuntimeBrokerException(503, "runtime_provision_failed", "Process gone", true));
+            assertEquals("runtime_provision_failed", failure(fixture.service.warm("harness")).getCode());
+            assertEquals(5, fixture.provisioner.confirmCalls.get());
+            assertEquals(RuntimeBindingRecord.State.LOST,
+                    fixture.bindingRepository.findById(ready.getBindingId()).getState());
+            assertFalse(fixture.service.isWarm("harness"));
+        }
+    }
+
+    @Test
+    void confirmFreshnessMarksDurableBindingsWarmAfterAttestationAndRespectsDrain() {
+        MutableClock clock = new MutableClock(START);
+        AtomicInteger confirms = new AtomicInteger();
+        var source = newDataSource("durable-confirm-fresh");
+        var bindingRepo = new JdbcRuntimeBindingRepository(source,
+                new AesGcmSecretProtector("test", new byte[32]));
+        var sessions = new JdbcRuntimeSessionRepository(source);
+        var executions = new JdbcToolExecutionRepository(source);
+        RuntimeProvisioner durable = new RuntimeProvisioner() {
+            @Override
+            public String kind() {
+                return "test-supervisor";
+            }
+
+            @Override
+            public CompletionStage<RuntimeResourceHandle> ensureResource(
+                    RuntimeProvisionRequest request, RuntimeProvisionSeed seed, RuntimeResourceHandle known) {
+                return CompletableFuture.completedFuture(
+                        new RuntimeResourceHandle("test-supervisor", 1, Map.of("id", "res-1")));
+            }
+
+            @Override
+            public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request) {
+                throw new AssertionError("Seeded provision required");
+            }
+
+            @Override
+            public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+                return CompletableFuture.completedFuture(new RuntimeLease(seed.getProvisionalRuntimeId(),
+                        URI.create("http://127.0.0.1:21001"), seed.getToken(), seed.getLeaseId(), seed.getEpoch()));
+            }
+
+            @Override
+            public CompletionStage<Void> confirm(RuntimeProvisionRequest request, RuntimeLease lease) {
+                confirms.incrementAndGet();
+                return CompletableFuture.completedFuture(null);
+            }
+        };
+        try (var service = new RuntimeBrokerService(
+                ignored -> CompletableFuture.completedFuture(WORKSPACE_SCOPE),
+                durable, new FakeTransport(), bindingRepo, sessions, executions, "broker",
+                Duration.ofMinutes(1), Duration.ofMinutes(1), clock, () -> "exec-durable-fresh")) {
+            service.configureConfirmFreshness(Duration.ofSeconds(30));
+
+            RuntimeBindingRecord ready = join(service.warm("harness"));
+            assertEquals(0, confirms.get());
+            assertTrue(service.isWarm("harness"));
+            assertTrue(service.isBindingWarm(ready));
+
+            join(service.warm("harness"));
+            assertEquals(0, confirms.get());
+
+            clock.advance(Duration.ofSeconds(31));
+            assertFalse(service.isWarm("harness"));
+            assertFalse(service.isBindingWarm(ready));
+            RuntimeBindingRecord reconfirmed = join(service.warm("harness"));
+            assertEquals(1, confirms.get());
+            assertTrue(service.isWarm("harness"));
+            assertTrue(service.isBindingWarm(reconfirmed));
+
+            RuntimeBindingRecord claimed = bindingRepo.claimOperation(
+                    ready.getBindingId(), "drain-test", Duration.ofMinutes(1));
+            assertNotNull(claimed);
+            RuntimeBindingRecord drained = bindingRepo.compareAndSet(
+                    claimed, claimed.withDrainRequested(true, clock.instant()));
+            assertNotNull(drained);
+            assertFalse(service.isWarm("harness"));
+            assertFalse(service.isBindingWarm(drained));
         }
     }
 

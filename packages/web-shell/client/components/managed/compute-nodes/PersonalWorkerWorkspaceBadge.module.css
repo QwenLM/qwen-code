@@ -1,0 +1,104 @@
+.headerBadge {
+  justify-content: flex-start;
+}
+
+.headerServerIcon,
+.headerDot {
+  flex-shrink: 0;
+}
+
+.headerHost {
+  min-width: 0;
+  /* Yield space before the status suffix while sharing tight room so host never collapses to zero. */
+  flex-shrink: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.headerStatusIcon {
+  display: none;
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.headerStatusText,
+.headerStatusTextNonBusy {
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container (max-width: 40rem) {
+  .headerBadge {
+    gap: 2px;
+    /* Fixed flex-basis keeps phase/host shrink shares independent of label lengths; badge still shrinks inside .location. */
+    flex-basis: 16rem;
+    padding-inline: 4px;
+  }
+
+  .headerBadgeBusy {
+    font-size: var(--web-shell-text-2xs);
+  }
+
+  .headerServerIcon,
+  .headerDot {
+    display: none;
+  }
+
+  .headerStatusIcon {
+    display: block;
+  }
+
+  .headerStatusTextNonBusy {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border-width: 0;
+  }
+}
+
+.inlineStatusBadge {
+  min-width: 0;
+}
+
+.inlineStatusHost {
+  flex: 1 1 0px;
+}
+
+.inlineStatusIcon {
+  display: none;
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.inlineStatusText {
+  flex-shrink: 0;
+}
+
+@container (max-width: 16rem) {
+  .inlineStatusIcon {
+    display: block;
+  }
+
+  .inlineStatusTextNonBusy {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border-width: 0;
+  }
+}

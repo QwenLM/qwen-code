@@ -6,6 +6,7 @@
 
 import type * as agents from '@qwen-code/acp-protocol/child/families/agents.js';
 import type * as artifacts from '@qwen-code/acp-protocol/child/families/artifacts.js';
+import type * as channel from '@qwen-code/acp-protocol/child/families/channel.js';
 import type * as contextStatus from '@qwen-code/acp-protocol/child/families/context-status.js';
 import type * as extensions from '@qwen-code/acp-protocol/child/families/extensions.js';
 import type * as generation from '@qwen-code/acp-protocol/child/families/generation.js';
@@ -19,6 +20,7 @@ import type * as sources from '@qwen-code/acp-protocol/child/families/sources.js
 import type * as subSessions from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
 import type * as tasks from '@qwen-code/acp-protocol/child/families/tasks.js';
 import type * as turnControl from '@qwen-code/acp-protocol/child/families/turn-control.js';
+import type * as ui from '@qwen-code/acp-protocol/child/families/ui.js';
 import type { AgentTrace } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
 import type {
   SessionExternalRecordRequest,
@@ -49,6 +51,12 @@ import type {
   TurnResultErrorPayload,
   TurnResultRecordPayload,
 } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import type { CronTaskDelivery } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import type {
+  GeneratedUiStateError,
+  GeneratedUiStateSnapshot,
+  GeneratedUiStateWriteResult,
+} from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
 import type {
   SessionArtifactEventRecordPayload,
   SessionArtifactSnapshotRecordPayload,
@@ -205,6 +213,15 @@ it('describes what core puts on the wire as the protocol does', () => {
   expectTypeOf<Pick<ImportItem, keyof ImportItem>>().toEqualTypeOf<
     memory.MemoryImportPlanResult['items'][number]
   >();
+
+  expectTypeOf<GeneratedUiStateSnapshot>().toEqualTypeOf<ui.GeneratedUiStateSnapshot>();
+  expectTypeOf<GeneratedUiStateWriteResult>().toEqualTypeOf<ui.GeneratedUiStateWriteResult>();
+  expectTypeOf<GeneratedUiStateError['code']>().toEqualTypeOf<
+    ui.GeneratedUiStateFailure['stateError']['code']
+  >();
+  expectTypeOf<
+    CronTaskDelivery['target']
+  >().toEqualTypeOf<channel.ChannelDeliveryTarget>();
 
   // The comparison notices a field that one of the two lacks.
   expectTypeOf<

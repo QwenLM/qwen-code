@@ -15,6 +15,7 @@ import {
 } from '../capabilities.js';
 import { isBrowserAutomationMcpAvailable } from '../cdp-mcp-command.js';
 import { invalidateDaemonUpdateSettingsCache } from '../routes/daemon-update.js';
+import { isWorktreeArtifactReleaseSupported } from '../worktree-artifact-release-platform.js';
 import type { ServeOptions } from '../types.js';
 
 // Keep in sync with acp-bridge bridge.ts and SDK DaemonClient.ts.
@@ -75,6 +76,7 @@ interface CreateServeFeaturesDeps {
   workspaceRuntimeRemovalAvailable?: boolean;
   workspaceDirectoriesAvailable?: boolean;
   nativeDirectoryPickerAvailable?: boolean;
+  worktreeArtifactReleaseAvailable?: boolean;
   workspaceRuntimeAvailable: () => boolean;
   workspaceRuntimeStopAvailable?: () => boolean;
   localPathOpenAvailable?: boolean;
@@ -130,6 +132,7 @@ export function createServeFeatures(
     workspaceRuntimeRemovalAvailable,
     workspaceDirectoriesAvailable,
     nativeDirectoryPickerAvailable,
+    worktreeArtifactReleaseAvailable,
     workspaceRuntimeAvailable,
     workspaceRuntimeStopAvailable,
     localPathOpenAvailable,
@@ -205,6 +208,9 @@ export function createServeFeatures(
         workspaceRuntimeRemovalAvailable,
         workspaceDirectoriesAvailable,
         nativeDirectoryPickerAvailable,
+        worktreeArtifactReleaseAvailable:
+          worktreeArtifactReleaseAvailable ??
+          isWorktreeArtifactReleaseSupported(),
         workspaceRuntimeAvailable: workspaceRuntimeAvailable(),
         workspaceRuntimeStopAvailable:
           workspaceRuntimeStopAvailable?.() === true,

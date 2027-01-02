@@ -1,7 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.fastjson2.JSON;
-import com.alibaba.fastjson2.JSONWriter;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
@@ -9,14 +8,15 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeRequestKeys;
 import com.alibaba.qwen.code.runtimebroker.RuntimeStageStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
-import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.persistence.BackgroundRunRows;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.springframework.jdbc.datasource.DataSourceUtils;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -25,7 +25,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 import javax.sql.DataSource;
 
 import java.nio.charset.StandardCharsets;
-import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -102,23 +101,27 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
 
     @Override
     public List<PullableRun> findPullableRuns() {
+        String background = "SELECT b.tenant_id, b.workspace_id, e.harness_session_id, e.runtime_session_id,"
+                + " e.binding_id, e.runtime_generation, e.execution_call_id, e.traceparent, e.tracestate"
+                + " FROM ma_tool_execution e"
+                + " JOIN ma_runtime_binding b ON b.binding_id = e.binding_id"
+                + " AND b.runtime_generation = e.runtime_generation"
+                + " WHERE e.execution_state = 'PREPARED' AND b.binding_state = 'READY'"
+                // The suffix predicate must spend the LIMIT budget on
+                // background runs only: filtering in the row mapper
+                // let 256 foreground PREPARED rows starve every
+                // background run sorting past the cutoff.
+                // Exclude terminal holds (terminal-attach:*:process):
+                // terminals have no shell-publisher outbox and would
+                // otherwise poll as missing every cooldown tick.
+                + " AND e.execution_call_id LIKE '%:process'"
+                + " AND e.execution_call_id NOT LIKE 'terminal-attach:%'"
+                + " AND b.provisioner_kind ";
+        // A run on an external worker ends only when its last entry is pulled,
+        // so one that the LIMIT always cut off would keep its Session open.
         return jdbc.query(
-                "SELECT b.tenant_id, b.workspace_id, e.harness_session_id, e.runtime_session_id,"
-                        + " e.binding_id, e.runtime_generation, e.execution_call_id, e.traceparent, e.tracestate"
-                        + " FROM ma_tool_execution e"
-                        + " JOIN ma_runtime_binding b ON b.binding_id = e.binding_id"
-                        + " AND b.runtime_generation = e.runtime_generation"
-                        + " WHERE e.execution_state = 'PREPARED' AND b.binding_state = 'READY'"
-                        // The suffix predicate must spend the LIMIT budget on
-                        // background runs only: filtering in the row mapper
-                        // let 256 foreground PREPARED rows starve every
-                        // background run sorting past the cutoff.
-                        // Exclude terminal holds (terminal-attach:*:process):
-                        // terminals have no shell-publisher outbox and would
-                        // otherwise poll as missing every cooldown tick.
-                        + " AND e.execution_call_id LIKE '%:process'"
-                        + " AND e.execution_call_id NOT LIKE 'terminal-attach:%'"
-                        + " ORDER BY e.binding_id, e.execution_call_id LIMIT 256",
+                background + "= ? UNION ALL (" + background
+                        + "<> ? ORDER BY e.binding_id, e.execution_call_id LIMIT 256)",
                 (rs, index) -> {
                     String rawCallId = utf8(rs, "execution_call_id");
                     if (!rawCallId.endsWith(PROCESS_SUFFIX)) {
@@ -134,7 +137,8 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                             rs.getLong("runtime_generation"),
                             invocationId,
                             TraceContext.parse(rs.getString("traceparent"), rs.getString("tracestate")));
-                }).stream().filter(item -> item != null).toList();
+                }, RuntimeProviderKinds.EXTERNAL_WORKSPACE, RuntimeProviderKinds.EXTERNAL_WORKSPACE)
+                .stream().filter(item -> item != null).toList();
     }
 
     @Override
@@ -324,7 +328,7 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                 // Delivery envelopes are closed key sets: a required null
                 // (capture.captureReason on a complete capture) must survive
                 // the round trip, or the drain replay refuses the entry.
-                String entryJson = JSON.toJSONString(stripped, JSONWriter.Feature.WriteNulls);
+                String entryJson = RuntimeStageStore.encodeEntryJson(stripped);
 
                 boolean inserted = insertStageRow(
                         callHash,
@@ -381,6 +385,20 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
             }
             return new StageOutcome(true, stagedThrough, terminalSettled, batchWakeWorthy, hardCapReached);
         });
+    }
+
+    @Override
+    public boolean giveUpRun(PullerClaim claim, String executionCallId, String evidenceId) {
+        return Boolean.TRUE.equals(transactions.execute(status -> verifyPullerClaim(claim, databaseNowMillis())
+                && Boolean.TRUE.equals(jdbc.execute((ConnectionCallback<Boolean>) connection ->
+                        BackgroundRunRows.giveUp(connection, claim.bindingId(), claim.runtimeGeneration(),
+                                executionCallId, evidenceId)))));
+    }
+
+    @Override
+    public List<String> listGivenUpRuns(String tenantId, String harnessSessionId) {
+        return jdbc.execute((ConnectionCallback<List<String>>) connection ->
+                BackgroundRunRows.findGivenUp(connection, tenantId, harnessSessionId));
     }
 
     @Override
@@ -722,38 +740,10 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
     }
 
     private void settleProcessInTx(String executionCallId, Map<String, Object> terminalEntry) {
-        // A close requires this status to equal the Worker's output manifest, so a requested stop is
-        // recorded by how the process exited. That it was requested is kept in the task record.
-        Object rawStatus = terminalEntry.get("executionStatus");
-        Object evidence = terminalEntry.get("evidence");
-        String executionStatus;
-        if ("cancelled".equals(rawStatus)) {
-            executionStatus = "cancelled";
-        } else if ("not_started".equals(rawStatus)) {
-            executionStatus = "not_started";
-        } else if (evidence instanceof Map<?, ?> ev && ev.containsKey("exitCode")) {
-            Object exitCode = ev.get("exitCode");
-            boolean zeroExit = exitCode instanceof Number num && num.intValue() == 0;
-            executionStatus = zeroExit && !"error".equals(rawStatus) ? "success" : "error";
-        } else {
-            executionStatus = "success".equals(rawStatus) ? "success" : "error";
-        }
-        Map<String, Object> settledResult = new LinkedHashMap<>();
-        settledResult.put("state", "not_started".equals(executionStatus) ? "not_started" : "exited");
-        settledResult.put("evidence", evidence);
-        settledResult.put("executionStatus", executionStatus);
-
-        Connection connection = DataSourceUtils.getConnection(dataSource);
-        try {
-            JdbcToolExecutionRepository.settleBackgroundProcessOnConnection(
-                    connection,
-                    executionCallId + PROCESS_SUFFIX,
-                    settledResult);
-        } catch (SQLException error) {
-            throw new IllegalStateException("Failed to settle staged background process row", error);
-        } finally {
-            DataSourceUtils.releaseConnection(connection, dataSource);
-        }
+        jdbc.execute((ConnectionCallback<Void>) connection -> {
+            BackgroundRunRows.settle(connection, executionCallId, terminalEntry);
+            return null;
+        });
     }
 
     private long databaseNowMillis() {

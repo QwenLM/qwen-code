@@ -98,8 +98,8 @@ import {
 import {
   HookCommandIsolationUnavailableError,
   type HookCommandIsolationUnavailableReason,
+  type ChildRunStarter,
   type ManagedChildRunProcess,
-  type ManagedChildRunSupervisor,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
 import { ManagedBackgroundShellRegistry } from './managed-background-shell-registry.js';
 import { ManagedMonitorRegistry } from './managed-monitor-registry.js';
@@ -117,6 +117,7 @@ const ReadFileTool: { readonly Name: string } = { Name: ToolNames.READ_FILE };
 const WriteFileTool: { readonly Name: string } = { Name: ToolNames.WRITE_FILE };
 const EditTool: { readonly Name: string } = { Name: ToolNames.EDIT };
 const GlobTool: { readonly Name: string } = { Name: ToolNames.GLOB };
+const GrepTool: { readonly Name: string } = { Name: ToolNames.GREP };
 const WebFetchTool: { readonly Name: string } = { Name: ToolNames.WEB_FETCH };
 const ShellTool: { readonly Name: string } = { Name: ToolNames.SHELL };
 const TodoWriteTool: { readonly Name: string } = { Name: ToolNames.TODO_WRITE };
@@ -346,6 +347,7 @@ const ADMITTED_TOOL_NAMES: ReadonlySet<string> = new Set([
   EditTool.Name,
   ShellTool.Name,
   GlobTool.Name,
+  GrepTool.Name,
   // `todo_write` is declared by `files/3` and `shell/1`. It writes no
   // Workspace file: the task list is the Worker's own bookkeeping.
   TodoWriteTool.Name,
@@ -932,6 +934,20 @@ export class ManagedToolExecutor {
     }
   }
 
+  async resolveSessionDirectory(
+    sessionId: string,
+  ): Promise<string | undefined> {
+    if (!this.isAdmissionOpen || this.closedSessions.has(sessionId)) {
+      return undefined;
+    }
+    const context = await this.options.directoryForSession?.(sessionId);
+    return this.isAdmissionOpen &&
+      !this.closedSessions.has(sessionId) &&
+      context?.isActive?.()
+      ? context.directory
+      : undefined;
+  }
+
   async admitsProjectSkillPath(
     sessionId: string,
     realPath: string,
@@ -1184,7 +1200,7 @@ export class ManagedToolExecutor {
       realPath: string | readonly string[],
       ownDirectory: string,
     ) => Promise<boolean>,
-    private readonly backgroundSupervisor?: ManagedChildRunSupervisor,
+    private readonly backgroundSupervisor?: ChildRunStarter,
     backgroundRegistry?: ManagedBackgroundShellRegistry,
     monitorRegistry?: ManagedMonitorRegistry,
     private readonly options: {
@@ -1204,6 +1220,10 @@ export class ManagedToolExecutor {
         | null
         | undefined
       >;
+      readonly siblingSessionDirsFor?: (
+        sessionId: string,
+        ownDirectory: string,
+      ) => Promise<readonly string[] | undefined>;
       readonly onClose?: () => void;
     } = {},
   ) {
@@ -3274,7 +3294,11 @@ export class ManagedToolExecutor {
       hasAny(this.entries.values(), (entry) =>
         entry.version === 3
           ? entry.state !== 'settled' ||
-            (!entry.capturePublisher?.retiresOnDrainProof &&
+            (!(
+              isDetachedStart(entry.v3Result)
+                ? this.capturePublisher
+                : entry.capturePublisher
+            )?.retiresOnDrainProof &&
               entry.acknowledgement?.deliveryStatus !==
                 expectedV3AckDeliveryStatus(entry.v3Result))
           : entry.state !== 'acknowledged',
@@ -3586,6 +3610,7 @@ export class ManagedToolExecutor {
         // it, and glob's own pattern/output containment below covers every path
         // it does consume.
         entry.toolName !== GlobTool.Name &&
+        entry.toolName !== GrepTool.Name &&
         typeof params['file_path'] === 'string'
       ) {
         // Only a relative input needs resolving, and `path.resolve` hands an
@@ -3745,6 +3770,48 @@ export class ManagedToolExecutor {
         if (globBuildError !== undefined) throw globBuildError;
         params['path'] = resolved;
       }
+      let grepGuard:
+        | {
+            verify: (result: ToolResult) => Promise<ToolResult>;
+          }
+        | undefined;
+      if (entry.toolName === GrepTool.Name) {
+        if (tools.directory === undefined)
+          throw new ManagedToolUnavailableError(
+            'Managed context directory is unavailable.',
+          );
+        const { prepareManagedGrep } = await import(
+          './managed-runtime-grep-guard.js'
+        );
+        const prepared = await prepareManagedGrep(
+          tool,
+          params,
+          {
+            signal: entry.controller.signal,
+            sessionId: entry.reference.sessionId,
+            root: tools.directory,
+            ownsAnotherSessionDir: this.ownsAnotherSessionDir,
+            siblingSessionDirsFor: this.options.siblingSessionDirsFor,
+            realpathDeepestExisting,
+            relativizeText: relativizeGlobText,
+          },
+          (action) =>
+            runWithManagedToolContext(
+              sessionId,
+              promptId,
+              toolCallId,
+              action,
+              tools.projectDir,
+              tools.sessionModel,
+            ),
+        );
+        if (!prepared)
+          throw new ManagedToolUnavailableError(
+            'Managed context directory is unavailable.',
+          );
+        fileInvocation = prepared.invocation;
+        grepGuard = prepared;
+      }
       if (
         entry.toolName === ShellTool.Name &&
         typeof params['directory'] === 'string' &&
@@ -3855,7 +3922,9 @@ export class ManagedToolExecutor {
       };
       const registeredHistory =
         tools.extensionAssets === true &&
-        [ReadFileTool.Name, GlobTool.Name].includes(entry.toolName)
+        [ReadFileTool.Name, GlobTool.Name, GrepTool.Name].includes(
+          entry.toolName,
+        )
           ? undefined
           : this.fileHistories.get(entry.reference.sessionId);
       const history = tools.fileHistory ?? registeredHistory;
@@ -4027,6 +4096,7 @@ export class ManagedToolExecutor {
         }
         result = relativizeGlobResult(result, root);
       }
+      if (grepGuard) result = await grepGuard.verify(result);
       // #15076: core turns a `todo_write` filesystem failure into a
       // success-shaped result whose text embeds the absolute runtime path,
       // which sits outside the Workspace the glob rewrite anchors on. Scrub
@@ -4126,6 +4196,7 @@ export class ManagedToolExecutor {
           // `todo_write` that throws carries the same runtime-root text.
           message:
             (entry.toolName === GlobTool.Name ||
+              entry.toolName === GrepTool.Name ||
               entry.toolName === RecordArtifactTool.Name) &&
             tools.directory !== undefined
               ? relativizeGlobText(
@@ -4703,14 +4774,20 @@ function sanitizeManagedToolArtifacts(
 function expectedV3AckDeliveryStatus(
   result: ToolResultEnvelope | undefined,
 ): ToolResultAcknowledgement['deliveryStatus'] {
-  // Detached launch handles (background Shell and Monitor watch) own no
-  // capture publication of their own and are acknowledged with `blocked`
-  // (#23170). Every other v3 call still requires `committed`.
-  return result?.executionStatus === 'success' &&
+  return isDetachedStart(result) ? 'blocked' : 'committed';
+}
+
+/**
+ * Detached launch handles (background Shell and Monitor watch) own no
+ * capture publication of their own and are acknowledged with `blocked`
+ * (#23170). Every other v3 call still requires `committed`.
+ */
+function isDetachedStart(result: ToolResultEnvelope | undefined): boolean {
+  return (
+    result?.executionStatus === 'success' &&
     result.capture?.captureStatus === 'detached' &&
     result.capture.manifest === null
-    ? 'blocked'
-    : 'committed';
+  );
 }
 
 function toPayload(

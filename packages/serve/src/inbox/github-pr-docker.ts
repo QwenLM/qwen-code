@@ -11,8 +11,13 @@ import { promisify } from 'node:util';
 import type { AcpChannel, ChannelFactory } from '@qwen-code/acp-bridge/channel';
 import {
   DAEMON_ACP_NDJSON_LIMITS,
+  NdJsonUnexpectedEofError,
   ndJsonStream,
 } from '@qwen-code/acp-bridge/ndJsonStream';
+import { validateDaemonInboundMessage } from '@qwen-code/acp-bridge/spawnChannel';
+import { isFileSourcedEnvKey } from '@qwen-code/settings/config/environment.js';
+import { trustedProcessEnv } from '../support/utils/container-policy.js';
+import { escapePrText } from './pr-text-escape.js';
 
 const docker = promisify(execFile);
 
@@ -156,26 +161,52 @@ export function dockerPrChannel(
     const createSignal = startupSignal
       ? AbortSignal.any([signal, startupSignal])
       : signal;
+    const clientEnv = trustedProcessEnv(process.env, isFileSourcedEnvKey);
     const { stdout } = await docker(
       'docker',
       dockerPrArgs(options, uid, gid, cwd),
-      { signal: createSignal, timeout: 60_000 },
+      { signal: createSignal, timeout: 60_000, env: clientEnv },
     );
     const id = stdout.trim();
     if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid PR container ID');
     let cleanup: Promise<void> | undefined;
-    const kill = () =>
-      (cleanup ??= docker('docker', ['rm', '-f', id], { timeout: 30000 }).then(
+    let teardownStarted = false;
+    const kill = () => {
+      teardownStarted = true;
+      return (cleanup ??= docker('docker', ['rm', '-f', id], {
+        timeout: 30000,
+        env: clientEnv,
+      }).then(
         () => {},
+        (error) => {
+          cleanup = undefined;
+          throw error;
+        },
       ));
+    };
     const abort = () => {
+      teardownStarted = true;
       void kill().catch(() => {});
+    };
+    let reportTransportFailure: ((error: unknown) => void) | undefined;
+    let transportFailureReported = false;
+    const transportFailed = new Promise<unknown>((resolve) => {
+      reportTransportFailure = resolve;
+    });
+    const failTransport = (error: unknown) => {
+      if (teardownStarted && error instanceof NdJsonUnexpectedEofError) return;
+      if (transportFailureReported) return;
+      transportFailureReported = true;
+      reportTransportFailure?.(error);
+      reportTransportFailure = undefined;
+      abort();
     };
     try {
       signal.throwIfAborted();
       startupSignal?.throwIfAborted();
       const child = spawn('docker', ['start', '-ai', id], {
         stdio: ['pipe', 'pipe', 'pipe'],
+        env: clientEnv,
       });
       let stderrTail = Buffer.alloc(0);
       child.stderr?.on('data', (chunk: Buffer) => {
@@ -195,7 +226,7 @@ export function dockerPrChannel(
         signal.removeEventListener('abort', abort);
         startupSignal?.removeEventListener('abort', abort);
         abort();
-        const tail = stderrTail.toString('utf8').trimEnd();
+        const tail = escapePrText(stderrTail.toString('utf8').trimEnd());
         if (tail) {
           const status = result
             ? `exit ${result.exitCode ?? 'unknown'}${result.signalCode ? `, signal ${result.signalCode}` : ''}`
@@ -209,16 +240,21 @@ export function dockerPrChannel(
         stream: ndJsonStream(
           Writable.toWeb(child.stdin),
           Readable.toWeb(child.stdout) as unknown as ReadableStream<Uint8Array>,
-          undefined,
+          { onTransportError: failTransport },
           DAEMON_ACP_NDJSON_LIMITS,
+          validateDaemonInboundMessage,
+          true,
         ),
         exited,
+        transportFailed,
         kill,
         killSync() {
+          teardownStarted = true;
           try {
             execFileSync('docker', ['rm', '-f', id], {
               stdio: 'ignore',
               timeout: 5000,
+              env: clientEnv,
             });
           } catch {
             // The container may already have exited.

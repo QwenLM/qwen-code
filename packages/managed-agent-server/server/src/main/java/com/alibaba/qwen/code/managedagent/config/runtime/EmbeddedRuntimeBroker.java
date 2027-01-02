@@ -24,6 +24,7 @@ import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.ManagedRuntimeCoordinator;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.RuntimeRecoveryCoordinator;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.SessionListPlacement;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkerEnvironmentRouting;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeProvisioner;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeTransport;
@@ -86,7 +87,7 @@ import java.util.concurrent.Executors;
 
 public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacement,
         com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceRecoveryGateway,
-        AutoCloseable {
+        WorkerEnvironmentRouting.Source, AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(
             EmbeddedRuntimeBroker.class);
     public static final Duration LEASE = Duration.ofSeconds(30);
@@ -111,6 +112,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacemen
     private final ExternalShellPublicationProducer externalShellProducer;
     private final JdbcTemplate jdbc;
     private final JdbcRuntimeStageStore stageStore;
+    private final WorkerEnvironmentCache workerEnvironmentCache;
 
     public EmbeddedRuntimeBroker(SessionQueryStore store,
             ManagedAgentProperties properties,
@@ -421,6 +423,12 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacemen
                     transport, bindingRepository, sessionRepository,
                     executionRepository, brokerOwnerId, LEASE,
                     LEASE, verifier, v3ResultWindow);
+            this.service.configureConfirmFreshness(RuntimeBrokerService.DEFAULT_CONFIRM_FRESHNESS);
+            this.workerEnvironmentCache = new WorkerEnvironmentCache(
+                    this.service::isBindingWarm,
+                    this.extensionTransport::observeWorkerEnvironment,
+                    RuntimeBrokerService.DEFAULT_CONFIRM_FRESHNESS,
+                    Clock.systemUTC());
             this.ownerLossDeclaration = ownerRecoveryHolderReleaser != null
                     ? new RuntimeOwnerLossDeclaration(
                             bindingRepository, sessionRepository, executionRepository,
@@ -458,6 +466,11 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacemen
     }
 
     @Override
+    public Map<String, String> observe(RuntimeBindingRecord binding) {
+        return workerEnvironmentCache.observe(binding);
+    }
+
+    @Override
     public boolean isEnabled() {
         return coordinator.isEnabled();
     }
@@ -492,6 +505,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacemen
 
     @Override
     public void invalidateConfirmedDigests(String leaseId) {
+        workerEnvironmentCache.invalidateLease(leaseId);
         coordinator.invalidateConfirmedDigests(leaseId);
     }
 
@@ -522,6 +536,11 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacemen
     @Override
     public CompletionStage<Void> warm(String sessionId) {
         return coordinator.warm(sessionId);
+    }
+
+    @Override
+    public boolean isWarm(String sessionId) {
+        return coordinator.isWarm(sessionId);
     }
 
     @Override
@@ -748,6 +767,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacemen
         // calls, so it is torn down only after that, never underneath an
         // invocation that is still running.
         service.close();
+        workerEnvironmentCache.clear();
         if (externalShellProducer != null) {
             externalShellProducer.close();
         }

@@ -11,12 +11,14 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTask;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTaskEvent;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTaskPage;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.ChildTaskDetails;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskPage;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskRow;
 import com.alibaba.qwen.code.managedagent.repository.ManagedTaskEventStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedTaskEventStore.CursorPositions;
 import com.alibaba.qwen.code.managedagent.repository.ManagedTaskEventStore.EventPage;
 import com.alibaba.qwen.code.managedagent.repository.ManagedTaskEventStore.TaskEvent;
+import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -37,13 +39,16 @@ public class ManagedTaskService {
     private final ManagedAgentService sessions;
     private final ManagedExtensionRecordStore records;
     private final ManagedTaskEventStore events;
+    private final SessionDelegationStore delegations;
 
     public ManagedTaskService(ManagedAgentService sessions,
             ManagedExtensionRecordStore records,
-            ManagedTaskEventStore events) {
+            ManagedTaskEventStore events,
+            SessionDelegationStore delegations) {
         this.sessions = sessions;
         this.records = records;
         this.events = events;
+        this.delegations = delegations;
     }
 
     public PublicList<PublicTask> listPublicTasks(String tenantId,
@@ -226,7 +231,7 @@ public class ManagedTaskService {
                 task.taskId());
         var child = records.childTaskDetails(tenantId, sessionId, task);
         return new PublicTask(task.taskId(), "agent.task", sessionId,
-                task.kind(), view.state(), view.definitionRevision(),
+                task.kind(), state(tenantId, view, child), view.definitionRevision(),
                 view.runtimeState(), view.createdAt(), view.startedAt(),
                 view.settledAt(), outputCursor(tenantId, sessionId, task.taskId(), positions),
                 positions.artifactRefs(),
@@ -242,13 +247,21 @@ public class ManagedTaskService {
                 task.taskId());
         var child = records.childTaskDetails(tenantId, sessionId, task);
         return new WebShellTask(task.taskId(), sessionId, task.kind(),
-                view.state(), view.definitionRevision(), view.runtimeState(),
+                state(tenantId, view, child), view.definitionRevision(), view.runtimeState(),
                 view.createdAt(), view.startedAt(), view.settledAt(),
                 outputCursor(tenantId, sessionId, task.taskId(), positions),
                 positions.artifactRefs(),
                 actions(task, view, sessionActive),
                 child.sessionId(), child.stopRequested(), child.approvalMode(),
                 child.targetWorkspaceId(), child.targetSessionId(), child.targetTurnId());
+    }
+
+    // The Action is on the target Session, so the delegating Session's journal
+    // never learns of it: a running delegation is found waiting when it is read.
+    private String state(String tenantId, TaskProjection view, ChildTaskDetails child) {
+        return child.targetTurnId() != null && "running".equals(view.state())
+                && delegations.awaitsAnswer(tenantId, child.targetSessionId(), child.targetTurnId())
+                ? "waiting" : view.state();
     }
 
     /** The task's own actions, and none in a Session that is not active:

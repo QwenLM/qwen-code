@@ -133,10 +133,11 @@ it('offers glob under the unified Shell, file-search and read profiles', async (
     ).map((tool) => tool.name);
   const file = ['read_file', 'write_file', 'edit', 'web_fetch'];
   const shellTools = [...file, 'run_shell_command'];
-  await expect(advertised()).resolves.toEqual(file);
+  await expect(advertised()).resolves.toEqual([...file, 'get_worker_info']);
   await expect(advertised('hosted-workspace-files/1')).resolves.toEqual([
     ...file,
     'glob',
+    'get_worker_info',
   ]);
   await expect(
     advertised('hosted-workspace-external-files/1'),
@@ -145,14 +146,16 @@ it('offers glob under the unified Shell, file-search and read profiles', async (
     ...shellTools,
     'glob',
     'todo_write',
+    'get_worker_info',
   ]);
   await expect(advertised('hosted-workspace-files/2')).resolves.toEqual([
     ...file,
     'glob',
+    'get_worker_info',
   ]);
   await expect(
     advertised('hosted-workspace-team-lead/1', true),
-  ).resolves.toEqual(shellTools);
+  ).resolves.toEqual([...shellTools, 'get_worker_info']);
   // #13753 I3: the read profile declares its two read tools, whatever
   // lane the Session has.
   await expect(advertised('hosted-workspace-read/1')).resolves.toEqual([
@@ -163,6 +166,50 @@ it('offers glob under the unified Shell, file-search and read profiles', async (
     'read_file',
     'glob',
   ]);
+});
+
+it.each([
+  'hosted-workspace-external-files/1',
+  'hosted-workspace-external-shell/1',
+  'hosted-workspace-files/4',
+  'hosted-workspace-shell/4',
+])('keeps grep_search closed despite glob on %s', async (profile) => {
+  turn = new HostedWorkspaceToolTurn(
+    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+    session,
+    harness,
+    'prompt',
+    commit,
+    messageFitsInline,
+    profile === 'hosted-workspace-external-shell/1'
+      ? { owner: {} as HttpToolPublicationOwner, captureBytes: 4096 }
+      : profile === 'hosted-workspace-shell/4'
+        ? { resources: session.resources, assertWritable: async () => {} }
+        : undefined,
+    undefined,
+    undefined,
+    { profile },
+  );
+  const signal = new AbortController().signal;
+  const names = (await turn.declarations(signal)).map((tool) => tool.name);
+  expect(names).toContain('glob');
+  expect(names).not.toContain('grep_search');
+  const name = 'grep_search';
+  const args = { pattern: 'needle' };
+  const call = { ...calls[0], name, args };
+  await expect(
+    turn.execute(
+      [call],
+      [{ functionCall: { id: call.callId, name, args } }],
+      'model',
+      signal,
+    ),
+  ).rejects.toThrow('Hosted Workspace profile refused a tool call.');
+  expect(broker.acquire).not.toHaveBeenCalled();
+  expect(broker.prepare).not.toHaveBeenCalled();
+  expect(broker.execute).not.toHaveBeenCalled();
+  expect(broker.prepareV3).not.toHaveBeenCalled();
+  expect(broker.executeV3).not.toHaveBeenCalled();
 });
 
 it('admits the skill catalog on the external files lane as turn content', async () => {

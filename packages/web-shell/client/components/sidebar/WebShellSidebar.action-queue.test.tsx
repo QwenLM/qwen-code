@@ -126,10 +126,18 @@ async function render(
 function queue() {
   return host.querySelector('section[aria-label="Needs me"]')!;
 }
+function todoButton() {
+  return host.querySelector<HTMLButtonElement>(
+    '[data-web-shell-session-action-queue] button:nth-of-type(2)',
+  )!;
+}
 async function click(label: string) {
-  const target = [...host.querySelectorAll('button')].find(
-    (button) => button.textContent === label,
-  );
+  const target =
+    label === 'Needs me'
+      ? todoButton()
+      : [...host.querySelectorAll('button')].find(
+          (button) => button.textContent === label,
+        );
   expect(target).toBeDefined();
   await act(async () => target!.click());
 }
@@ -186,17 +194,91 @@ it('scans authorized pages on demand, retains partial results and routes a child
     '/tmp/project',
   ]);
   expect(queue().textContent).toContain('Only loaded');
+  expect(todoButton().getAttribute('aria-description')).toBe('1+');
   expect(queue().querySelectorAll('li')).toHaveLength(1);
-  expect(queue().textContent).toContain('Human input needed · CI failed');
+  expect(queue().textContent).toContain('Approval · CI failed');
   offline = false;
   await click('Retry');
   expect(queue().textContent).not.toContain('Only loaded');
+  expect(todoButton().getAttribute('aria-description')).toBe('1');
   await act(async () =>
     queue().querySelector<HTMLButtonElement>('li button')!.click(),
   );
   expect(mocks.loadSession).toHaveBeenCalledWith('child', '/b');
   await click('All');
   expect(queue()).toBeNull();
+});
+
+it('counts loaded actions once, replaces the hint with the scan and drops superseded continuation', async () => {
+  const saved = mocks.active;
+  const interrupted = makeSidebarSession('same', {
+    needsContinuation: true,
+    prs: [
+      {
+        url: 'https://github.com/a/b/pull/1',
+        number: 1,
+        state: 'open',
+        activity: {
+          headSha: 'a'.repeat(40),
+          observedAt: '2026-10-01',
+          checks: 'failing',
+        },
+      },
+    ],
+  });
+  const stale = makeSidebarSession('gone', { isWaitingForPermission: true });
+  mocks.active = {
+    ...saved,
+    sessions: [interrupted, stale],
+    data: [interrupted, stale],
+  };
+  list.mockImplementation(async (cwd: string) => ({
+    sessions:
+      cwd === '/b'
+        ? [
+            makeSidebarSession('same', {
+              workspaceCwd: cwd,
+              isWaitingForUserQuestion: true,
+            }),
+          ]
+        : [interrupted],
+  }));
+  try {
+    await mount();
+    expect(list).not.toHaveBeenCalled();
+    expect(todoButton().getAttribute('aria-description')).toBe('2+');
+    await click('Needs me');
+    expect(todoButton().getAttribute('aria-description')).toBe('2');
+    expect(queue().querySelectorAll('li')).toHaveLength(2);
+    expect(queue().textContent).not.toContain('gone');
+    expect(queue().textContent).toContain('Continue · CI failed');
+    expect(queue().textContent).toContain('Input');
+    const { getSessionCatalogStore } = await import(
+      '../../session-catalog/session-catalog-store'
+    );
+    const store = getSessionCatalogStore(
+      mocks.workspace
+        .client as unknown as import('@qwen-code/sdk/daemon').DaemonClient,
+    );
+    act(() => {
+      store.applyLiveState('/tmp/project', [
+        {
+          sessionId: 'same',
+          clientCount: 1,
+          hasActivePrompt: false,
+          isWaitingForPermission: false,
+          isWaitingForUserQuestion: false,
+          updatedAt: '2026-01-02',
+        },
+      ]);
+    });
+    expect(queue().textContent).not.toContain('Continue');
+    expect(queue().textContent).toContain('CI failed');
+    expect(list).toHaveBeenCalledTimes(2);
+    act(() => store.markWorkspaceLiveStateUnavailable('/tmp/project'));
+  } finally {
+    mocks.active = saved;
+  }
 });
 
 it.each([false, true])(
@@ -275,10 +357,25 @@ it.each([false, true])(
         await tick({ hasActivePrompt: true, [reason]: true });
         expect(queue().textContent).toContain('Secondary');
         expect(queue().textContent).not.toContain('Primary');
-        expect(queue().textContent).toContain('Human input needed');
+        expect(queue().textContent).toContain(
+          reason === 'isWaitingForPermission' ? 'Approval' : 'Input',
+        );
         await tick();
         expect(queue().textContent).toContain(fallback);
+        expect(queue().textContent).not.toContain('Approval');
+        expect(queue().textContent).not.toContain('Input');
       }
+      await tick({
+        hasActivePrompt: true,
+        isWaitingForPermission: true,
+        isWaitingForUserQuestion: true,
+      });
+      expect(queue().textContent).toContain('Secondary');
+      expect(queue().textContent).toContain('Approval · Input');
+      await tick();
+      expect(queue().textContent).toContain(fallback);
+      expect(queue().textContent).not.toContain('Approval');
+      expect(queue().textContent).not.toContain('Input');
       await tick({ hasTurnError: true });
       expect(queue().textContent).toContain('Secondary');
       expect(queue().textContent).not.toContain('Primary');
@@ -347,7 +444,7 @@ it('refreshes only standalone rows when a standalone turn ends in Needs me', asy
   mocks.connection.sessionId = 'solo';
   try {
     await mount(props);
-    expect(queue().textContent).toContain('Human input needed');
+    expect(queue().textContent).toContain('Approval');
     streamingState = 'idle';
     await render(props);
     expect(standalone).toHaveBeenCalledTimes(2);

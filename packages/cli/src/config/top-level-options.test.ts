@@ -24,11 +24,26 @@ describe('shared option definitions stay in sync with core', () => {
   });
 
   it('uses core approval-mode descriptions in the --approval-mode help', () => {
-    const expected = `Set the approval mode: ${APPROVAL_MODES.map(
+    const expected = APPROVAL_MODES.map(
       (mode) => `${mode} (${APPROVAL_MODE_INFO[mode].description})`,
-    ).join(', ')}`;
+    ).join(', ');
 
-    expect(DEFAULT_COMMAND_OPTIONS['approval-mode'].description).toBe(expected);
+    expect(DEFAULT_COMMAND_OPTIONS['approval-mode'].description).toContain(
+      expected,
+    );
+  });
+
+  it('explains the default modes of qwen and qwen -p', () => {
+    const { description } = DEFAULT_COMMAND_OPTIONS['approval-mode'];
+    expect(description).toContain(
+      'In trusted folders, qwen defaults to auto and qwen -p to default, unless configured otherwise',
+    );
+    expect(description).toContain(
+      'read local files outside the workspace without asking',
+    );
+    expect(description).toContain(
+      'In default, qwen -p declines calls that need confirmation',
+    );
   });
 
   it('includes every core AuthType in the --auth-type choices in display order', () => {

@@ -62,7 +62,7 @@ it('authenticates original bytes before channel webhooks or JSON parsing', async
   cold.use(app);
   const send = (body: string) =>
     request(cold)
-      .post('/channels/github/webhooks/pull_request')
+      .post(githubPrWebhookPath)
       .set('Host', `127.0.0.1:${baseOpts.port}`)
       .type('json')
       .set('X-GitHub-Event', 'pull_request')
@@ -114,7 +114,7 @@ it('shares the pre-auth mutation limiter on the PR webhook route', async () => {
   });
   const send = () =>
     request(app)
-      .post('/channels/github/webhooks/pull_request')
+      .post(githubPrWebhookPath)
       .set('Host', `127.0.0.1:${baseOpts.port}`)
       .set('Content-Type', 'application/json')
       .set('X-GitHub-Event', 'pull_request')
@@ -158,7 +158,7 @@ it('shares the pre-auth token bucket between the PR route and generic channel we
     },
   });
   await request(app)
-    .post('/channels/github/webhooks/pull_request')
+    .post(githubPrWebhookPath)
     .set('Host', `127.0.0.1:${baseOpts.port}`)
     .set('Content-Type', 'application/json')
     .set('X-GitHub-Event', 'pull_request')
@@ -205,7 +205,7 @@ it('throttles unsigned PR webhook floods before authentication', async () => {
   });
   const send = () =>
     request(app)
-      .post('/channels/github/webhooks/pull_request')
+      .post(githubPrWebhookPath)
       .set('Host', `127.0.0.1:${baseOpts.port}`)
       .set('Content-Type', 'application/json')
       .set('X-GitHub-Event', 'pull_request')

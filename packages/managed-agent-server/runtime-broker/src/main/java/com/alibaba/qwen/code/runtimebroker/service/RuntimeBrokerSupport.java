@@ -14,19 +14,26 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
+import com.alibaba.qwen.code.runtimebroker.RuntimePublicationGrant;
 import com.alibaba.qwen.code.runtimebroker.RuntimeRecoveryEvidence;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeToolMeasurements;
 import com.alibaba.qwen.code.runtimebroker.StoreFailureException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
+import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.ProviderRuntimeProtocol;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalShellPublication;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -41,6 +48,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 final class RuntimeBrokerSupport {
@@ -460,6 +469,121 @@ final class RuntimeBrokerSupport {
             }
         }
         return true;
+    }
+
+    static CompletionStage<ToolExecutionRecord> discardUnusedChannel(ExternalShellPublication shell,
+            SessionContext context, ToolExecutionRecord record, ToolExecutionRecord current,
+            RuntimePublicationGrant grant, Object channel) {
+        ToolExecutionRecord result = current == null ? record : current;
+        if (RuntimeExecutionExternalShell.unusedChannel(current)
+                && channel instanceof String && shell != null) {
+            return RuntimeExecutionExternalShell.discardRecord(
+                    shell, context, record, result, grant);
+        }
+        return CompletableFuture.completedFuture(result);
+    }
+
+    static ToolExecutionRecord settleClosedPrepared(ToolExecutionRepository executionRepository,
+            Clock clock, RuntimeExecutionState executionState, String executionId) {
+        ToolExecutionRecord latest = executionRepository.findByExecutionCallId(executionId);
+        if (latest != null && latest.getState() == ToolExecutionRecord.State.PREPARED) {
+            ToolExecutionRecord settled = executionRepository.settlePrepared(
+                    latest, skippedDispatch(latest), clock.instant());
+            latest = settled != null ? settled
+                    : executionRepository.findByExecutionCallId(executionId);
+        }
+        if (latest != null) {
+            executionState.settleUnstartedBackgroundSiblings(executionId, latest.getResult());
+        }
+        return latest;
+    }
+
+    static void markUnknown(AtomicBoolean closed, RuntimeExecutionState executionState,
+            SessionContext context, ToolExecutionRecord executing) {
+        if (!closed.get() || !RuntimeExecutionExternalShell.lane(context, executing)) {
+            executionState.markUnknown(executing);
+        }
+    }
+
+    static boolean ownsCurrentDispatch(ToolExecutionRepository executionRepository,
+            String brokerOwnerId, Duration dispatchLeaseDuration, ToolExecutionRecord executing) {
+        // Only the repository clock can fence a lapsed EXECUTING claim, even without a competing Broker.
+        ToolExecutionRecord current = executionRepository.claimDispatch(
+                executing.getExecutionCallId(), brokerOwnerId, dispatchLeaseDuration);
+        return current != null && current.getState() == ToolExecutionRecord.State.EXECUTING
+                && current.sameIdentity(executing) && current.sameAuthorization(executing)
+                && ownsDispatch(current, executing);
+    }
+
+    static Object dispatchGate(boolean closed, boolean pendingChannel, BooleanSupplier owned) {
+        if (closed) {
+            return Boolean.FALSE;
+        }
+        if (!pendingChannel) {
+            return Boolean.TRUE;
+        }
+        try {
+            return owned.getAsBoolean();
+        } catch (RuntimeBrokerException failure) {
+            if (!failure.isRetryable()) {
+                throw failure;
+            }
+            return failure;
+        } catch (StoreFailureException failure) {
+            return failure;
+        }
+    }
+
+    static CompletionStage<Map<String, Object>> invokeRaw(RuntimeTransport transport,
+            SessionContext context, ToolExecutionRecord executing, Map<String, Object> payload,
+            RuntimePublicationGrant grant, AtomicLong rpcStartNanos) {
+        long rpcStart = System.nanoTime();
+        rpcStartNanos.set(rpcStart);
+        boolean measured = RuntimeToolMeasurements.selected(executing.getReference());
+        var reference = measured || grant == null && payload != null
+                ? dispatchReference(executing) : executing.getReference();
+        var capture = grant == null ? null : capture(grant);
+        Supplier<CompletionStage<Map<String, Object>>> send = measured
+                ? () -> transport.executeV4(context.lease(), context.session(), reference, payload, capture)
+                : grant != null
+                ? () -> transport.executeV3(context.lease(), context.session(), reference, payload, capture)
+                : payload == null
+                ? () -> transport.execute(context.lease(), context.session(), reference)
+                : () -> transport.execute(context.lease(), context.session(), reference, payload);
+        // Keep transport failures inside the stage: only the local check proves no handoff.
+        return safeStage(send);
+    }
+
+    static boolean nonRetryableToolV3(Throwable error) {
+        return error != null && unwrap(error) instanceof RuntimeBrokerException failure
+                && !failure.isRetryable();
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> capture(RuntimePublicationGrant grant) {
+        Map<String, Object> binding = grant.binding();
+        Map<String, Object> key = (Map<String, Object>) binding.get("sessionKey");
+        return Map.of("tenantId", key.get("tenantId"), "sessionId", key.get("sessionId"),
+                "turnId", binding.get("turnId"), "executionCallId", binding.get("executionCallId"),
+                "bindingGeneration", binding.get("bindingGeneration"),
+                "capturePolicy", "complete_required");
+    }
+
+    static ToolExecutionRecord claimDispatchForPayload(ToolExecutionRepository executionRepository,
+            String brokerOwnerId, Duration dispatchLeaseDuration, SessionContext context,
+            ToolExecutionRecord prepared, VerifiedDispatchPayload payload) {
+        if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest())
+                || !HarnessOwnership.sharesRuntimeSessions(context.binding().getRequest())) {
+            return executionRepository.claimDispatch(
+                    prepared.getExecutionCallId(), brokerOwnerId, dispatchLeaseDuration);
+        }
+        return executionRepository.claimValidatedDispatch(
+                prepared.getExecutionCallId(), brokerOwnerId, dispatchLeaseDuration, payload);
+    }
+
+    static boolean ownsDispatch(ToolExecutionRecord current, ToolExecutionRecord claimed) {
+        return claimed.getDispatchGeneration() == current.getDispatchGeneration()
+                && claimed.getDispatchOwner().equals(current.getDispatchOwner());
     }
 
     static Map<String, Object> dispatchReference(ToolExecutionRecord record) {

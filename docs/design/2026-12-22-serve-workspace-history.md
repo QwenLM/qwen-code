@@ -86,7 +86,8 @@ writer checks competing claims and colliding or nested daemon discovery entries
 in both the daemon discovery directory and `<runtimeBaseDir>/daemon`.
 It ignores and cleans up an abandoned claim only for a confirmed absent or
 zombie PID on the same host and, on Linux, the same boot and PID namespace. Unknown claims block
-maintenance regardless of age. The CLI and TUI entry points stay unchanged.
+maintenance regardless of age. CLI and TUI commands stay unchanged. The CLI
+publishes the same owner claim for recording sessions as described in H4.
 
 Also require a writer lease on the actual source with Core's local dead
 owner recovery and no takeover of a sealed lease. Use
@@ -96,7 +97,7 @@ lease. Stream the original JSONL once under the lease and require a completed
 assistant text reply with no pending tool call. Uncertain sessions stay
 read-only. Revalidate trust, registration, absence, owners, identity and
 sidecars before rename. Refuse conflicting copies even with conflict
-resolution requested. Managed sessions and worktree evidence block writes.
+resolution requested. Managed sessions and worktree-owned sessions block writes.
 An empty schedule or tasks owned exclusively by other sessions allow maintenance.
 Block a task or run tied to the target, unresolved ownership, malformed data
 and concurrent task updates. Move unambiguous legacy sidecars with uppercase
@@ -114,6 +115,85 @@ unexpected errors. Report confirmed moves alongside maintenance errors and
 invalidate both lists even on failure. A draining daemon returns HTTP 503
 with `daemon_draining` and stops the batch. This assumes cooperating processes on one local
 filesystem. Stop older clients without admission markers before writing.
+
+## H3 · Harness history reads
+
+Use the runtime root already bound to the missing workspace. Check both
+the legacy chats directory and Core's Harness project directory, including
+their archives. Never search another config home. Resolve the Harness bucket
+independently because its spelling can differ for long paths and on Windows.
+Core reads the transcript identity even when metadata precedes the first
+message. Require the stored session ID and workspace ownership before
+including the session in a result.
+
+For two copies with identical ID spelling and state, require the same
+verified owner and prefer Harness for replay. Matching worktree copies
+remain readable. A foreign copy, ambiguous spelling or conflicting state
+cannot authorize a read. Check the selected layout and file identities
+again before returning replay or details. For resource reads, check each
+copy's link count, size, change time and archive generation, including the
+legacy copy that supplies the artifact snapshot. Read each generation beside
+its active file even when the transcript is archived. A verified Harness-only session has no
+legacy artifact snapshot and returns an empty library even when the workspace
+is running and the session is unloaded. Track changes to both layouts in
+the artifact cache.
+
+## H4 · Harness archive and restore
+
+Apply H2 to the actual Harness source. The TUI and headless CLI claim the
+resolved startup workspace until the recording session takes over.
+Multi-session hosts leave their launch directory free. Each persistent
+session claims its own project root in the Harness config home before its
+writer opens. Release that claim on disposal after the writer closes or
+at process exit. Switching TUI projects replaces the session, while a worktree
+visit keeps the original transcript home. The CLI writes the existing owner marker
+without loading Serve or legacy Core. Keep the plain path claim if resolving
+the physical path fails. Stop older writers without claims
+first. Keep legacy sidecars in the corresponding chats directory.
+
+For a verified same-state pair, keep one lease keyed by session ID on
+the preferred Harness file. Check both files for managed execution.
+When migration leaves the legacy copy ending in a prompt or tool result,
+require its UUID and message kind on the completed active Harness branch.
+For a legacy assistant tool call, match its message UUID and all call IDs.
+If resume skipped that interrupted message, require the converter's message
+ID and a later prompt on the completed branch.
+An unmatched pending tail still blocks the move. Record the legacy file's identity,
+size, modification and change times before checking completion. Reject
+changes to either file or the set of sources before the move. Report a
+disappearing legacy copy as a transcript change. Hand the
+pair to Core once under its two archive locks. Core may append a title
+to the preferred file during restore. Verify that both original files
+reached their respective destinations before reporting success.
+
+The two histories can differ after resume. Never merge their content
+or resolve a split active/archived pair automatically. Core attempts
+rollback on a failed rename. A crash or failed rollback can still split
+the pair, which requires online maintenance. Verify with a resumed legacy
+fixture, concurrent writes, rename failures and repeated archive/restore.
+
+Stream the original entries under the lease. Resolve the active branch
+before checking calls and replies. Group parallel results by assistant
+within one turn, separating retries after a rewind. A checkpoint following
+an attachment or ordinary system message can name that record or the latest
+conversation message. A completed turn with a new checkpoint supersedes a
+historical rewind. Reject a trailing rewind or an invalid leaf. A compact
+summary and its prefix carry the previous turn's completion state. Follow
+a retained tail even when written before its summary.
+Require an assistant text reply ending in `end_turn`, `max_tokens` or
+`refusal` with no unresolved tool calls. Allow same-directory forks and
+completed worktree visits. Ignore explicit empty checkpoints before the
+first message. Sidechain messages neither complete a main turn nor clear
+its pending tool calls. A worktree relocation must match the following
+worktree state and its original workspace. A validated `pendingExit`
+returns the runtime to that workspace. Compare paths case-insensitively
+on Windows, as in the workspace ownership check. Refuse malformed JSON
+or content blocks, uncertain records, open
+worktrees and unrelated relocation. Preserve Core's
+duplicate-title handling. Verify with native and forked CLI conversations
+including a tool call, a restart after the
+checkout disappears, archive, denied replay and restore. Without a title
+collision the restored bytes must match and the checkout must stay absent.
 
 ## Verification and decisions
 

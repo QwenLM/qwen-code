@@ -373,7 +373,11 @@ function todoSnapshotsOf(message: Message): TodoSnapshot[] {
           key: tool.callId,
           todos,
           stats: extractTodoStats(tool),
-          timestamp: tool.endTime ?? tool.startTime ?? message.timestamp,
+          timestamp:
+            tool.snapshotTime ??
+            tool.endTime ??
+            tool.startTime ??
+            message.timestamp,
         });
       }
     }

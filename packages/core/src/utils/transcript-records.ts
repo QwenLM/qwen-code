@@ -31,6 +31,7 @@ export interface TranscriptRecordInput {
   readonly uuid: string;
   readonly parentUuid: string | null;
   readonly sessionId: string;
+  readonly promptId?: string;
   readonly daemonPromptId?: string;
   readonly timestamp?: string;
   readonly type: TranscriptRecordType;
@@ -184,6 +185,16 @@ export const KNOWN_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function hasManualSkillActivation(
+  payload: unknown,
+): payload is { skillActivation: { trigger: 'manual'; source?: unknown } } {
+  return (
+    isObjectRecord(payload) &&
+    isObjectRecord(payload['skillActivation']) &&
+    payload['skillActivation']['trigger'] === 'manual'
+  );
 }
 
 export function stripGeneratedAttachmentTokens(
@@ -602,6 +613,10 @@ export function validateTranscriptRecord(
     uuid,
     parentUuid,
     sessionId,
+    promptId:
+      typeof value['promptId'] === 'string' && value['promptId'].trim()
+        ? value['promptId']
+        : undefined,
     daemonPromptId:
       typeof value['daemonPromptId'] === 'string' &&
       value['daemonPromptId'].trim().length > 0

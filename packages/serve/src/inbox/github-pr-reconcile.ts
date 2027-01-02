@@ -20,8 +20,8 @@ interface Dependencies {
     identity: PrWatchIdentity,
   ) => Promise<Pick<PrWatchObservation, 'state' | 'headSha'> | undefined>;
   observe: (event: GitHubPrObservation) => Promise<void>;
-  onMerged?: (event: GitHubPrObservation) => Promise<void>;
   isClosed?: (repository: string, prNumber: number) => boolean;
+  onMerged?: (event: GitHubPrObservation) => Promise<void>;
   revivable?: (
     repository: string,
     prNumber: number,
@@ -35,10 +35,26 @@ const snapshot = z.object({
 });
 
 interface Admission {
+  order: number;
   state: z.infer<typeof snapshot>['state'];
   kind: GitHubPrObservation['kind'];
   sha: string;
   done: Promise<void>;
+}
+
+interface PrEntry {
+  pending: Map<number, Admission>;
+  accepted: Admission | undefined;
+}
+
+function latestAdmission(entry: PrEntry | undefined): Admission | undefined {
+  let latest = entry?.accepted;
+  if (entry) {
+    for (const admission of entry.pending.values()) {
+      if (!latest || admission.order > latest.order) latest = admission;
+    }
+  }
+  return latest;
 }
 
 function remember<T>(cache: Map<string, T>, key: string, value: T) {
@@ -51,25 +67,26 @@ export function createGitHubPrReconciler({
   repositories,
   read,
   observe,
-  onMerged = observe,
   isClosed,
+  onMerged,
   revivable,
 }: Dependencies) {
   const allowed = new Set<string>();
   for (const repository of repositories) {
-    const key = repositoryKey.parse(repository);
+    const key = repositoryKey.parse(repository.replace(/^www\./i, ''));
     if (allowed.has(key)) throw new Error('Ambiguous GitHub PR repository');
     allowed.add(key);
   }
   const deliveries = new Map<string, Promise<void>>();
-  const last = new Map<string, Admission>();
+  const last = new Map<string, PrEntry>();
+  let nextOrder = 0;
   const reads = new Map<
     string,
     {
       started: number;
       completed: number;
       active: number;
-      rejected: { sequence: number; headSha: string } | undefined;
+      openHead: { sequence: number; headSha: string } | undefined;
     }
   >();
 
@@ -83,7 +100,7 @@ export function createGitHubPrReconciler({
       started: 0,
       completed: 0,
       active: 0,
-      rejected: undefined,
+      openHead: undefined,
     };
     reads.set(key, cursor);
     const sequence = ++cursor.started;
@@ -98,36 +115,81 @@ export function createGitHubPrReconciler({
         }),
       );
       const closed = current.state !== 'open';
-      const previous = last.get(key);
-      // A rejected webhook still fences other heads, but cannot admit its own snapshot.
+      const resident = last.get(key);
+      if (resident) remember(last, key, resident);
+      const previous = latestAdmission(resident);
+      const { openHead } = cursor;
       if (
         sequence < cursor.completed ||
-        (cursor.rejected &&
-          sequence < cursor.rejected.sequence &&
-          (closed || cursor.rejected.headSha !== current.headSha))
+        (openHead &&
+          sequence < openHead.sequence &&
+          (closed || openHead.headSha !== current.headSha))
       )
         return previous?.done;
-      if (
+      const staleHook =
         !closed &&
         hook &&
-        (hook.kind === 'pr_closed' || current.headSha !== hook.headSha)
-      ) {
-        if (!cursor.rejected || sequence > cursor.rejected.sequence)
-          cursor.rejected = { sequence, headSha: current.headSha };
-        return;
-      }
-      cursor.completed = sequence;
+        (hook.kind === 'pr_closed' || current.headSha !== hook.headSha);
+      const sameSnapshot =
+        previous?.state === current.state && previous.sha === current.headSha;
       const wasClosed =
         isClosed?.(repository, prNumber) ?? previous?.state === 'closed';
+      const reopened =
+        !closed && (hook?.kind === 'pr_reopened' || (!hook && wasClosed));
+      const confirmsReopen =
+        !hook && sameSnapshot && previous.kind === 'pr_reopened';
+      // These reads confirm the open head without consuming a matching push.
+      if (staleHook || reopened || confirmsReopen) {
+        if (!openHead || sequence > openHead.sequence) {
+          if (openHead && openHead.headSha !== current.headSha)
+            cursor.completed = Math.max(cursor.completed, openHead.sequence);
+          cursor.openHead = { sequence, headSha: current.headSha };
+        }
+        if (staleHook) return;
+      } else {
+        cursor.completed = sequence;
+      }
+      if (previous?.state === 'merged') return previous.done;
+      if (previous?.state === 'closed') {
+        if (current.state === 'closed') return previous.done;
+        const entry = last.get(key);
+        if (
+          current.state === 'merged' &&
+          previous === entry?.accepted &&
+          previous.state === 'closed'
+        ) {
+          const event: GitHubPrObservation = {
+            repository,
+            prNumber,
+            kind: 'pr_closed',
+            headSha: current.headSha,
+            deliveryId: hook?.deliveryId ?? `poll:${randomUUID()}`,
+          };
+          const done = onMerged ? onMerged(event) : Promise.resolve();
+          entry.accepted = {
+            order: ++nextOrder,
+            state: 'merged',
+            kind: 'pr_closed',
+            sha: current.headSha,
+            done,
+          };
+          try {
+            await done;
+          } catch (error) {
+            if (last.get(key)?.accepted?.done === done)
+              last.get(key)!.accepted = previous;
+            throw error;
+          }
+          return previous.done;
+        }
+      }
       const revive =
         !closed &&
-        previous?.state === current.state &&
-        previous.sha === current.headSha &&
+        sameSnapshot &&
         (revivable?.(repository, prNumber, current.headSha) ?? false);
       if (
         !(wasClosed && !closed) &&
-        previous?.state === current.state &&
-        previous.sha === current.headSha &&
+        sameSnapshot &&
         !(previous.kind === 'pr_reopened' && hook?.kind === 'pr_push') &&
         !revive
       ) {
@@ -136,25 +198,46 @@ export function createGitHubPrReconciler({
       const event: GitHubPrObservation = {
         repository,
         prNumber,
-        kind: closed
-          ? 'pr_closed'
-          : (!hook && wasClosed) || hook?.kind === 'pr_reopened'
-            ? 'pr_reopened'
-            : 'pr_push',
+        kind: closed ? 'pr_closed' : reopened ? 'pr_reopened' : 'pr_push',
         headSha: current.headSha,
         deliveryId: hook?.deliveryId ?? `poll:${randomUUID()}`,
       };
-      const admission = {
+      const admission: Admission = {
+        order: ++nextOrder,
         state: current.state,
         kind: event.kind,
         sha: current.headSha,
-        done: current.state === 'merged' ? onMerged(event) : observe(event),
+        done:
+          current.state === 'merged' && onMerged
+            ? onMerged(event)
+            : observe(event),
       };
-      remember(last, key, admission);
+      const entry = last.get(key) ?? {
+        pending: new Map<number, Admission>(),
+        accepted: undefined,
+      };
+      entry.pending.set(admission.order, admission);
+      remember(last, key, entry);
       try {
         await admission.done;
+        const currentEntry = last.get(key);
+        if (currentEntry?.pending.delete(admission.order)) {
+          if (
+            !currentEntry.accepted ||
+            admission.order > currentEntry.accepted.order
+          ) {
+            currentEntry.accepted = admission;
+          }
+        }
       } catch (error) {
-        if (last.get(key) === admission) last.delete(key);
+        const currentEntry = last.get(key);
+        if (
+          currentEntry?.pending.delete(admission.order) &&
+          currentEntry.pending.size === 0 &&
+          !currentEntry.accepted
+        ) {
+          last.delete(key);
+        }
         throw error;
       }
     } finally {
@@ -164,7 +247,9 @@ export function createGitHubPrReconciler({
 
   return {
     async poll({ host, repo, number }: PrWatchIdentity) {
-      const key = repositoryKey.safeParse(`${host}/${repo}`);
+      const key = repositoryKey.safeParse(
+        `${host.replace(/^www\./i, '')}/${repo}`,
+      );
       if (
         !key.success ||
         !allowed.has(key.data) ||

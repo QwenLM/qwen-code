@@ -39,7 +39,7 @@ export const MANAGED_CSI_ACK_ROUTE = Object.freeze({
 
 const EXTERNAL_PUBLICATION_PREFIX = '/internal/managed-runtime/v2/publication:';
 export const EXTERNAL_PUBLICATION_ROUTES = Object.freeze(
-  ['begin', 'read', 'renew', 'ack', 'stop-drained'].map((key) =>
+  ['begin', 'read', 'renew', 'ack', 'discard', 'stop-drained'].map((key) =>
     Object.freeze({
       key,
       method: 'POST',

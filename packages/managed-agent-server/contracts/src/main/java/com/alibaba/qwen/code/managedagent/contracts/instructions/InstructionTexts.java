@@ -26,6 +26,7 @@ public final class InstructionTexts {
     public static final List<String> FILE_NAMES = List.of("QWEN.md", "AGENTS.md");
     public static final String WORKSPACE_KIND = "managed-workspace-instructions";
     public static final String USER_KIND = "managed-user-instructions";
+    public static final String HOST_KIND = "managed-host-instructions";
     private static final String TRUNCATED = "\n[Truncated: the instructions exceed the Hosted context limit.]";
     private static final Set<String> SKIPPED_SEGMENTS = Set.of(".git", "node_modules", ".qwen-child-workspaces");
     private static final ObjectMapper JSON = new ObjectMapper();

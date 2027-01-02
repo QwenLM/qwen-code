@@ -46,37 +46,48 @@ type Run = Omit<
 
 const REVIEW_KEYS = ['headSha', 'baseSha', 'verdict', 'summary', 'findings'];
 
+function isReviewReport(value: unknown) {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    REVIEW_KEYS.every((key) => key in value)
+  );
+}
+
 function containsReviewReport(text: string): boolean {
-  let start = -1;
-  let depth = 0;
-  let quoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    if (quoted) {
-      if (char === '\\') i++;
-      else if (char === '"') quoted = false;
-    } else if (char === '"') {
-      if (depth > 0) quoted = true;
-    } else if (char === '{') {
-      if (depth === 0) start = i;
-      depth++;
-    } else if (char === '}' && depth > 0) {
-      depth--;
-      if (depth === 0) {
+  let budget = text.length * 32 + 1024;
+  for (
+    let start = text.indexOf('{');
+    start !== -1;
+    start = text.indexOf('{', start + 1)
+  ) {
+    let next = start + 1;
+    while (next < text.length && /[ \t\r\n]/.test(text[next]!)) next++;
+    if (text[next] !== '"') continue;
+    let depth = 0;
+    let quoted = false;
+    let escaped = false;
+    for (let i = start; i < text.length; i++) {
+      if (--budget < 0) throw new Error('Invalid review envelope');
+      const char = text[i];
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (char === '\\') escaped = true;
+        else if (char === '"') quoted = false;
+      } else if (char === '"') {
+        quoted = true;
+      } else if (char === '{') {
+        depth++;
+      } else if (char === '}' && --depth === 0) {
         try {
-          const parsed: unknown = JSON.parse(text.slice(start, i + 1));
-          if (
-            parsed !== null &&
-            typeof parsed === 'object' &&
-            !Array.isArray(parsed) &&
-            REVIEW_KEYS.every((key) => key in parsed)
-          ) {
+          if (isReviewReport(JSON.parse(text.slice(start, i + 1)))) {
             return true;
           }
         } catch {
-          // Not JSON; keep scanning for a later report.
+          // Not valid JSON.
         }
-        start = -1;
+        break;
       }
     }
   }
@@ -84,21 +95,36 @@ function containsReviewReport(text: string): boolean {
 }
 
 function parseReview(report: string): unknown {
-  if (report.trimStart().startsWith('{')) return JSON.parse(report);
-
-  // Message chunks can join introductory prose directly to the opening fence.
-  const trimmed = report.trimEnd();
-  const open = trimmed.indexOf('```');
-  if (open === -1 || containsReviewReport(trimmed.slice(0, open))) {
-    throw new Error('Invalid review envelope');
+  if (report.trimStart().startsWith('{')) {
+    try {
+      return JSON.parse(report.trimStart());
+    } catch {
+      // Leading prose may start with a brace placeholder before a fence.
+    }
   }
-  const fenced = trimmed.slice(open + 3);
-  const info = /^[ \t]*json[ \t]*\r?\n/i.exec(fenced);
-  if (!info) throw new Error('Invalid JSON fence');
-  const content = fenced.slice(info[0].length);
-  const close = /\r?\n[ \t]*```$/.exec(content);
+
+  const trimmed = report.trimEnd();
+  const close = /\r?\n[ \t]*```$/.exec(trimmed);
   if (!close) throw new Error('Invalid JSON fence');
-  return JSON.parse(content.slice(0, close.index));
+  const bodyEnd = close.index;
+  const fence = /```[ \t]*json[ \t]*\r?\n/gi;
+  let match: RegExpExecArray | null;
+  while ((match = fence.exec(trimmed))) {
+    if (match.index >= bodyEnd) break;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(
+        trimmed.slice(match.index + match[0].length, bodyEnd),
+      );
+    } catch {
+      continue;
+    }
+    if (containsReviewReport(trimmed.slice(0, match.index))) {
+      throw new Error('Invalid review envelope');
+    }
+    return parsed;
+  }
+  throw new Error('Invalid JSON fence');
 }
 
 export function checkReview(run: Run, report: string, patch: string) {
@@ -210,7 +236,10 @@ function validateReview(run: Run, report: string, patch: string) {
       if (!hunk) throw new Error('Invalid hunk');
       line = Number(hunk[1]);
       remaining = Number(hunk[2] ?? 1);
-    } else if (remaining && (row.startsWith('+') || row.startsWith(' '))) {
+    } else if (
+      remaining &&
+      (row.startsWith('+') || row.startsWith(' ') || row === '')
+    ) {
       if (row.startsWith('+')) lines?.delete(line);
       line++;
       remaining--;

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -796,17 +796,19 @@ export type SessionPrDependencyRefusal =
   | 'not-bound'
   | 'not-delivery'
   | 'ambiguous'
+  | 'conflict'
   | 'self'
   | 'invalid';
 
 export type SessionPrDependencyResult =
-  | { status: 'ok'; pr: SessionPr }
+  | { status: 'ok'; pr: SessionPr; unchanged?: true }
   | { status: SessionPrDependencyRefusal };
 
 export function setSessionPrDependency(
   filePath: string,
   deliveryUrl: string,
   upstreamUrl: string | null,
+  { ifEmpty = false }: { ifEmpty?: boolean } = {},
 ): Promise<SessionPrDependencyResult> {
   return enqueuePrMutation(filePath, async () => {
     const deliveryRef = parseDependencyRef(deliveryUrl);
@@ -837,6 +839,34 @@ export function setSessionPrDependency(
     const delivery = matches[0];
     if (!delivery) return { status: 'not-bound' };
     if (!isDelivery(delivery)) return { status: 'not-delivery' };
+    if (ifEmpty) {
+      if (!upstreamRef) return { status: 'malformed' };
+      // A sanitized read may have dropped an invalid dependency, not an empty one.
+      const droppedDependency = read.droppedSnapshots?.some(
+        (snapshot) =>
+          snapshot.number === delivery.number &&
+          canonicalDependencyBindingUrl(snapshot.url) ===
+            canonicalDeliveryUrl &&
+          snapshot.fields.some(
+            (field) =>
+              field === 'dependsOnPrs' || field === 'dependsOnPrsUpdatedAt',
+          ),
+      );
+      const normalizedDelivery = canonicalDependencyBindingUrl(delivery.url);
+      if (
+        droppedDependency ||
+        !normalizedDelivery ||
+        dependencyNumber(normalizedDelivery) !== delivery.number
+      )
+        return { status: 'unreadable' };
+      const existing = delivery.dependsOnPrs?.[0];
+      if (existing) {
+        return canonicalSessionPrUrl(existing.url) ===
+          canonicalSessionPrUrl(upstreamRef.url)
+          ? { status: 'ok', pr: delivery, unchanged: true }
+          : { status: 'conflict' };
+      }
+    }
     if (upstreamRef) {
       if (dependencyNumber(delivery.url) !== deliveryRef.number)
         delivery.url = deliveryRef.url;
@@ -1581,20 +1611,44 @@ export async function withSessionPrSidecarLock<T>(
 // predecessor must not block later mutations.
 const mutationQueue = new Map<string, Promise<unknown>>();
 
+function resolveSessionPrLockPathSync(filePath: string): string {
+  const base = path.basename(filePath);
+  const missing: string[] = [];
+  let dir = path.dirname(filePath);
+  for (;;) {
+    try {
+      return path.join(realpathSync(dir), ...missing.reverse(), base);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') throw error;
+      const parent = path.dirname(dir);
+      if (parent === dir) return path.resolve(filePath);
+      missing.push(path.basename(dir));
+      dir = parent;
+    }
+  }
+}
+
 function enqueuePrMutation<T>(
   filePath: string,
   run: () => Promise<T>,
 ): Promise<T> {
-  const previous = mutationQueue.get(filePath) ?? Promise.resolve();
+  let key: string;
+  try {
+    key = resolveSessionPrLockPathSync(filePath);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  const previous = mutationQueue.get(key) ?? Promise.resolve();
   const next = previous
     .catch(() => undefined)
     .then(() => withSessionPrSidecarLock(filePath, run));
-  mutationQueue.set(filePath, next);
+  mutationQueue.set(key, next);
   // The cleanup chain must absorb `next`'s rejection too — a derived
   // finally/catch promise would otherwise reject unhandled whenever the
   // queued write fails, even though every caller awaits `next` itself.
   const cleanup = (): void => {
-    if (mutationQueue.get(filePath) === next) mutationQueue.delete(filePath);
+    if (mutationQueue.get(key) === next) mutationQueue.delete(key);
   };
   void next.then(cleanup, cleanup);
   return next;
@@ -2022,7 +2076,7 @@ export function updateSessionPrStates(
 
 /**
  * Moves a sidecar across archive states under the cross-process lock
- * covering BOTH endpoints, and serialized on both in-process queues. The
+ * covering BOTH endpoints, queued on the first path in lock order. The
  * live shell binder runs in the session child process and may hold a
  * pending mutation on either path; a move whose read/write/unlink
  * interleaved with it would clobber the write and drop the binding.
@@ -2041,43 +2095,73 @@ export function moveSessionPrSidecar(
   // An absent source has nothing to move: skip both locks — archive/restore
   // runs a move for EVERY session, and most never bound a PR.
   if (!existsSync(sourcePath)) return Promise.resolve();
-  // Lock order is path-sorted so an opposite-direction move of the same
-  // pair can never deadlock the file locks. The queue entry serializes with
-  // same-process mutations of the first endpoint and runs under its lock
-  // (enqueuePrMutation wraps the mutation in it); the second endpoint's
-  // lock is acquired inside, which is also where same-process mutations of
-  // THAT path serialize — on the file lock itself. The source is
-  // re-checked under the locks: only a still-present file moves.
-  const [first, second] =
-    sourcePath <= destinationPath
-      ? [sourcePath, destinationPath]
-      : [destinationPath, sourcePath];
-  return enqueuePrMutation(first, () =>
-    withSessionPrSidecarLock(second, async () => {
-      if (!existsSync(sourcePath)) return;
-      await fs.mkdir(path.dirname(destinationPath), { recursive: true });
-      if (!existsSync(destinationPath)) {
-        assertCanMutate?.();
-        await fs.rename(sourcePath, destinationPath);
-        return;
-      }
-      const merged = mergeSessionPrLists(
-        (await readSessionPrs(destinationPath)) ?? [],
-        (await readSessionPrs(sourcePath)) ?? [],
-      );
-      if (merged.length > 0) {
-        if (assertCanMutate) {
-          await writeSessionPrs(destinationPath, merged, {
-            assertCanCommit: assertCanMutate,
-          });
-        } else {
-          await writeSessionPrs(destinationPath, merged);
-        }
-      }
+  let sourceLockPath: string;
+  let destinationLockPath: string;
+  try {
+    sourceLockPath = resolveSessionPrLockPathSync(sourcePath);
+    destinationLockPath = resolveSessionPrLockPathSync(destinationPath);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  if (sourceLockPath === destinationLockPath) return Promise.resolve();
+  return withSessionPrSidecarLocks(sourcePath, destinationPath, async () => {
+    if (!existsSync(sourcePath)) return;
+    await fs.mkdir(path.dirname(destinationPath), { recursive: true });
+    if (!existsSync(destinationPath)) {
       assertCanMutate?.();
-      await fs.unlink(sourcePath);
-    }),
-  );
+      await fs.rename(sourcePath, destinationPath);
+      return;
+    }
+    const merged = mergeSessionPrLists(
+      (await readSessionPrs(destinationPath)) ?? [],
+      (await readSessionPrs(sourcePath)) ?? [],
+    );
+    if (merged.length > 0) {
+      if (assertCanMutate) {
+        await writeSessionPrs(destinationPath, merged, {
+          assertCanCommit: assertCanMutate,
+        });
+      } else {
+        await writeSessionPrs(destinationPath, merged);
+      }
+    }
+    assertCanMutate?.();
+    await fs.unlink(sourcePath);
+  });
+}
+
+export async function resolveSessionPrLockPath(
+  filePath: string,
+): Promise<string> {
+  return resolveSessionPrLockPathSync(filePath);
+}
+
+export function withSessionPrSidecarLockQueued(
+  filePath: string,
+  run: () => Promise<void>,
+): Promise<void> {
+  return enqueuePrMutation(filePath, run);
+}
+
+export function withSessionPrSidecarLocks(
+  a: string,
+  b: string,
+  run: () => Promise<void>,
+): Promise<void> {
+  // Archive, restore and deletion must acquire the pair in the same order.
+  let aPath: string;
+  let bPath: string;
+  try {
+    aPath = resolveSessionPrLockPathSync(a);
+    bPath = resolveSessionPrLockPathSync(b);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  if (aPath === bPath) {
+    return enqueuePrMutation(a, run);
+  }
+  const [first, second] = aPath <= bPath ? [a, b] : [b, a];
+  return enqueuePrMutation(first, () => withSessionPrSidecarLock(second, run));
 }
 
 export interface SessionPrUnbindTarget {

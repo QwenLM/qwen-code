@@ -34,6 +34,13 @@ import {
 } from './hosted-user-question.js';
 
 import { isHostedMemoryTool } from './hosted-memory-session.js';
+import {
+  HOSTED_DELEGATION_LIST_TOOL,
+  HOSTED_DELEGATION_TOOL,
+  HOSTED_DELEGATION_WAIT_TOOL,
+  validDelegationWait,
+} from './hosted-session-delegation.js';
+import { isLocalInfoTool } from './hosted-worker-info.js';
 import { hostedRuntimeSessionId } from './hosted-workspace-broker.js';
 import {
   isHostedActivationHookOwner,
@@ -65,6 +72,9 @@ function isHostedMcpModelToolName(name: unknown): boolean {
 }
 
 const NATIVE_TOOLS = new Set([
+  'get_worker_info',
+  HOSTED_DELEGATION_LIST_TOOL.name,
+  HOSTED_DELEGATION_WAIT_TOOL.name,
   'read_file',
   'write_file',
   'edit',
@@ -392,6 +402,7 @@ export async function readHostedApprovalContinuation(
         (plan.commandStep && item.call.name === 'skill') ||
         publicPlanExit ||
         (publicChildren && item.call.name === 'agent') ||
+        item.call.name === HOSTED_DELEGATION_TOOL.name ||
         item.call.name === 'run_shell_command'
       ) ||
       item.call.prompt_id !== promptId ||
@@ -455,6 +466,11 @@ export async function readHostedApprovalContinuation(
       !payload.input ||
       typeof payload.input !== 'object' ||
       Array.isArray(payload.input) ||
+      (isLocalInfoTool(item.call.name) &&
+        (!isDeepStrictEqual(payload.input, item.call.args) ||
+          (item.call.name === HOSTED_DELEGATION_WAIT_TOOL.name
+            ? !validDelegationWait(payload.input)
+            : !isDeepStrictEqual(payload.input, {})))) ||
       (mcpCall &&
         (payload.input['kind'] !== 'mcp-invoke' ||
           payload.input['operationId'] !== item.runtimeCallId)) ||

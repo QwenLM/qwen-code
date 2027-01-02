@@ -6,7 +6,7 @@
 
 The scheduler and Docker lease exist independently. `createGitHubPrExecutor` runs only `review` in a fresh private session, never `verify-pr`, host execution or publication. Require a unique repository mapping, trusted active workspace generation, matching origin, pinned head and confirmed Flash model. Record the session before dispatch and recheck policy across asynchronous steps.
 
-A policy revision can replace the generation wrapper during restart. Dispatch, receipt ownership and evidence reads must keep checking live authorization but pin the generation ID, open guard, runtime and bridge, not wrapper identity. Bound the review turn and session close with finite deadlines so stalled agents cannot hold the lease.
+A policy revision can replace the generation wrapper during restart. Dispatch, receipt ownership and evidence reads must keep checking live authorization but pin the generation ID, open guard, runtime and bridge, not wrapper identity. Bound the review turn, failed-spawn teardown, cancellation wait and session close with finite deadlines so stalled agents cannot hold the lease. Read the configured origin URL directly so `url.<base>.insteadOf` rewrites cannot pass the origin gate.
 
 ## Evidence and acceptance
 

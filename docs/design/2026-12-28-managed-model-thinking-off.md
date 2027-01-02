@@ -2,7 +2,7 @@
 
 [English](2026-12-28-managed-model-thinking-off.md) | [简体中文](2026-12-28-managed-model-thinking-off.zh-CN.md)
 
-Status: in progress. The Harness side (sections 4 to 7) is implemented; the server side is not. Issue: [#22945](https://github.com/QwenLM/qwen-code/issues/22945), part 2. Extends [per-session reasoning effort](2026-12-22-managed-session-reasoning-effort.md).
+Status: implemented. [#23224](https://github.com/QwenLM/qwen-code/pull/23224) added the Harness side (sections 4 to 7). [Direct model selection](2026-12-29-managed-direct-model-selection.md) added the storage of section 3, sending the declaration, the copy to child Sessions and the readback of `"none"`. The change that sets this status added declarations in the catalog and `"none"` in requests (sections 1 and 2). Issue: [#22945](https://github.com/QwenLM/qwen-code/issues/22945), part 2. Extends [per-session reasoning effort](2026-12-22-managed-session-reasoning-effort.md).
 
 ## Problem and current state
 
@@ -83,14 +83,14 @@ In a test of "off" with 14 model names per profile, core sent the field in the t
 
 ### 3. Persistence
 
-One migration, with the next free number when it is merged (open pull request #22383 already claims V18):
+Migration V26, which direct model selection added:
 
 - add a nullable `model_reasoning VARCHAR(512)` to `ma_session` and `ma_turn`. It holds the canonical JSON of the declaration, frozen like `model_reasoning_efforts`;
-- replace `ck_ma_session_reasoning_effort` and `ck_ma_turn_reasoning_effort` so that they accept `none`.
+- replace `ck_ma_session_reasoning_effort` and `ck_ma_turn_reasoning_effort` so that they accept `none` when the row has a declaration.
 
 It is not marked `compat_`: an older writer would drop the declaration of a new Turn, and an older reader refuses `"none"`.
 
-New work re-reads the catalog as it does today. If the entry no longer allows the stored `"none"`, admission fails with `409 model_unavailable`. Admitted Turns keep their snapshot.
+New work re-reads the catalog as it does today, and the declaration of the entry replaces the stored one, also when the entry has none. If the entry no longer allows the stored `"none"`, admission fails with `409 model_unavailable`. Admitted Turns keep their snapshot. A manual compression of a child Session follows the same rule: the declaration that the child inherited describes the model of its parent, which may not be the model of the child.
 
 ### 4. Harness protocol
 
@@ -151,7 +151,7 @@ Efforts already work this way: [#23158](https://github.com/QwenLM/qwen-code/pull
 ## Constraints and risks
 
 - **The declaration is the host's statement about its gateway.** Managed Agent can check that the declared field is sent, not that the gateway obeys it. Hosts should test each entry once, with thinking on and off.
-- **The migration blocks writes.** MySQL 8.4 adds a `CHECK` constraint by copying the table, and `ma_session` and `ma_turn` cannot be written meanwhile. V10 had the same cost. All changes to one table go into one `ALTER TABLE`, so that it is copied once, and the release notes tell operators of large installations to plan a maintenance window.
+- **The migration blocks writes.** MySQL 8.4 adds a `CHECK` constraint by copying the table, and `ma_session` and `ma_turn` cannot be written meanwhile. V10 had the same cost. Only the statement that adds the constraint copies a table, so each table is copied once. The migration uses one statement per action, because H2 rejects an `ALTER TABLE` with several. The release notes tell operators of large installations to plan a maintenance window.
 - **The server can accept a `"none"` that the Harness refuses.** This happens when only the Harness knows that a model always thinks. The Turn then fails with `reasoning_effort_unsupported` and sends nothing. The host fixes it with `canDisable: false`.
 - **Other models in the same Turn.** The promise covers the selected model. A fallback model, or another model named by an agent definition, gets the "off" state, but core decides from the Harness settings how to send it, as it does today. For some models and protocols it sends nothing.
 - **Agents that name another model need the parent's model in the Harness settings.** The Harness cannot look up a second model for a Turn whose own model exists only in the host catalog. This limit is older than this design and does not depend on the declaration.
@@ -173,8 +173,8 @@ The implementation is complete when:
 6. **Child Sessions.** A child of a Turn with `"none"`, with a tier and without an effort runs, both when it inherits the model and when its agent definition names another one. The captured request of a child that inherits the model with `"none"` carries the "off" field of the profile, and the child fails after one request when the gateway demands thinking.
 7. **Compatibility.** An older Harness never receives a declaration or `"none"`. Requests and digests without the new fields are byte-identical to today.
 8. **Real process.** With the real server and Harness, `"none"` stays in effect after a Harness restart and in context compression, and a later change to a tier turns thinking on again.
-9. **Migration.** It runs exactly one `ALTER TABLE` per table, checked on MySQL 8.4, and the release notes describe the maintenance window.
+9. **Migration.** It copies each table exactly once, checked on MySQL 8.4, and the release notes describe the maintenance window.
 
 ## Open questions
 
-- **Is Chat Completions enough for the first version?** That depends on the models and the gateway field that the requester of #22945 uses. If one of them needs another protocol, core has to learn an explicit "off" for it first.
+None. The requester of #22945 confirmed that Chat Completions and the six profiles are enough for the first version.

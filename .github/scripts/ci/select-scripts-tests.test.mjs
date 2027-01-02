@@ -35,6 +35,7 @@ describe('select-scripts-tests', () => {
       'scripts/tests/workspaces.test.js',
       'scripts/tests/ci-platform-lanes.test.js',
       'scripts/tests/bench-transcript-index.test.js',
+      'scripts/tests/worker-preflight.test.js',
     ]) {
       assert.equal(isCiMetaScriptTest(meta), true, meta);
     }

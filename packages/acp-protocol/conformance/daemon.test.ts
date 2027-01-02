@@ -176,7 +176,7 @@ const orderedChild = String.raw`
   });
 `;
 
-it('knows which messages came before an answer', async () => {
+it('keeps wire order and received messages until reset', async () => {
   const method = CHILD_NOTIFICATIONS.sessionGenerationEvent;
   const sandbox = await createSandbox();
   onTestFinished(() => sandbox.cleanup());
@@ -207,4 +207,14 @@ it('knows which messages came before an answer', async () => {
   const after = await daemon.nextMessage('notification', method);
   expect(before.sequence).toBeLessThan(daemon.sequenceOf(answer));
   expect(after.sequence).toBeGreaterThan(daemon.sequenceOf(answer));
+
+  const nextNotification = () => daemon.nextNotification(method, undefined, 0);
+  expect(daemon.hasReceived('notification', method)).toBe(true);
+  await expect(nextNotification()).rejects.toMatchObject({
+    received: [before, after],
+  });
+
+  await daemon.reset();
+  expect(daemon.hasReceived('notification', method)).toBe(false);
+  await expect(nextNotification()).rejects.toMatchObject({ received: [] });
 });

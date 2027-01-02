@@ -56,10 +56,7 @@ import {
 import { resolveMcpSelection } from './mcpSelection.js';
 import { resolveProjectMcpServers } from './projectMcpServers.js';
 import type { LoadedSettings } from './settings.js';
-import {
-  type MergedSettings,
-  saveModelChange,
-} from './settings.js';
+import { saveModelChange } from './settings.js';
 import { resolveAdditionalDirectories } from '../utils/resolvePath.js';
 import { isWorkspaceTrusted } from './trustedFolders.js';
 import {
@@ -887,8 +884,6 @@ export async function loadCliConfig(
     extraExcludes.push(ASK_USER_TOOL_NAME);
   }
 
-  const excludeTools = mergeExcludeTools(settings, extraExcludes);
-
   // 主模型求解归口在 MainModelAnchor：此处只透传 `--model` 入参，settings 档与
   // 兜底档由锚点在初始化时按优先级求解。
   const resolvedModel = argv.model ?? '';
@@ -1169,7 +1164,8 @@ export async function loadCliConfig(
     deleteToolEnabled:
       options.startupMode === 'sdk' &&
       parseToolListFromCLI(argv.tools ?? []).includes(DELETE_TOOL_NAME),
-    excludeTools,
+    excludeTools: settings.tools.exclude,
+    extraExcludes,
     mcpServerCommand,
     mcpServers,
     ...mcpSelection,
@@ -1398,15 +1394,4 @@ function hasExplicitMcpLazyLoadSetting(
     loadedSettings.local,
     loadedSettings.flag,
   ].some((source) => source.settings.mcp?.lazyLoad !== undefined);
-}
-
-function mergeExcludeTools(
-  settings: MergedSettings,
-  extraExcludes: string[] = [],
-): string[] {
-  const allExcludeTools = new Set([
-    ...(settings.tools.exclude || []),
-    ...extraExcludes,
-  ]);
-  return Array.from(allExcludeTools);
 }

@@ -12,7 +12,22 @@ import {
   MAX_SERVE_CLEANUP_INTERVAL_HOURS,
 } from './serve-cleanup-defaults.js';
 
-export type GitHubPrTaskAction = {
+export const CANONICAL_GITHUB_PR_REPOSITORY =
+  /^(?!www\.)(?!.*\.git$)[a-z0-9._-]+\/[a-z0-9._-]+\/[a-z0-9._-]+$/;
+
+function validateRepositoryMap(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined;
+  }
+  for (const key of Object.keys(value)) {
+    if (!CANONICAL_GITHUB_PR_REPOSITORY.test(key)) {
+      return 'Repository keys must use canonical host/owner/repository format';
+    }
+  }
+  return undefined;
+}
+
+export type GitHubPrTaskActionSettings = {
   enabled?: boolean;
   modelServiceId?: string;
 };
@@ -22,8 +37,8 @@ export type GitHubPrTasksSettings = {
   maxConcurrentTasks?: number;
   queuePolicy?: 'latest-head-wins';
   actions?: {
-    review?: GitHubPrTaskAction;
-    'verify-pr'?: GitHubPrTaskAction;
+    review?: GitHubPrTaskActionSettings;
+    'verify-pr'?: GitHubPrTaskActionSettings;
   };
   repositories?: Record<string, string>;
 };
@@ -35,48 +50,8 @@ export const SERVE_GITHUB_PR_TASKS_SETTINGS = {
   requiresRestart: true,
   default: {} as Partial<GitHubPrTasksSettings>,
   description:
-    'Operator-only GitHub pull request task processing configuration. Disabled by default; maps repositories to daemon workspaces and bounds review and verify-pr task concurrency.',
+    'Operator-only GitHub pull request task processing configuration. Disabled by default; maps repositories to daemon workspaces and bounds review and verify-pr task concurrency. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable PR task processing or map repositories to workspaces.',
   showInDialog: false,
-  jsonSchemaOverride: {
-    type: 'object',
-    properties: {
-      enabled: { type: 'boolean', default: false },
-      maxConcurrentTasks: {
-        type: 'integer',
-        minimum: 1,
-        maximum: 16,
-        default: 1,
-      },
-      queuePolicy: {
-        type: 'string',
-        enum: ['latest-head-wins'],
-        default: 'latest-head-wins',
-      },
-      actions: {
-        type: 'object',
-        properties: {
-          review: {
-            type: 'object',
-            properties: {
-              enabled: { type: 'boolean', default: false },
-              modelServiceId: { type: 'string', minLength: 1 },
-            },
-          },
-          'verify-pr': {
-            type: 'object',
-            properties: {
-              enabled: { type: 'boolean', default: false },
-              modelServiceId: { type: 'string', minLength: 1 },
-            },
-          },
-        },
-      },
-      repositories: {
-        type: 'object',
-        additionalProperties: { type: 'string', minLength: 1 },
-      },
-    },
-  },
   properties: {
     enabled: {
       type: 'boolean',
@@ -185,10 +160,12 @@ export const SERVE_GITHUB_PR_TASKS_SETTINGS = {
       default: {} as Record<string, string>,
       jsonSchemaOverride: {
         type: 'object',
+        propertyNames: { pattern: CANONICAL_GITHUB_PR_REPOSITORY.source },
         additionalProperties: { type: 'string', minLength: 1 },
       },
       description:
-        'Maps each GitHub repository (host/owner/repository, for example github.com/owner/repository) to its served workspaceId.',
+        'Maps each GitHub repository name (host/owner/repository, for example github.com/qwenlm/qwen-code) to its served workspaceId.',
+      validate: validateRepositoryMap,
       showInDialog: false,
     },
   },

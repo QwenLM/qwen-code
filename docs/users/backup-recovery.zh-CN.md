@@ -83,6 +83,48 @@ qwen backup create --to "$target" "${opts[@]}" --managed-data-dir /srv/managed
 
 这份独立的 `managed` 快照包含 `database/managed.mv.db`、私有 `state.json`、`storage-meta.json` 和备份清单。不包含普通数据、工作区内容或 MySQL。导入的项目和其他文件系统状态需另行保存；MySQL 请使用数据库原生备份工具，并保留配套的 Managed 目录。为 `backups/` 下的临时私有数据库副本预留空间。不要用系统生成的 `portable-*` 命名方式存放自己的副本，后续导出可能清理遗留副本。
 
+## 选择只读检查方式
+
+查询单个仓库时，沿用[准备仓库](#准备仓库)中的 `target` 和 `opts`：传入 `--from`、`--repository-id` 和 `--key-file`，仅 OSS 还需传入 `--oss-region` 和 `--oss-credentials-file`。在 POSIX 上，密钥文件不能给组或其他用户授予任何权限。使用 OSS 或 `status --backup-config` 时，还必须通过上文所述的 POSIX 属主和各级父目录检查。
+
+只读查询 OSS 时，给 STS 凭据授予列举仓库前缀下 `snapshots/`、读取 `repository.json` 和清单的权限。只有 `doctor` 还需读取 `objects/` 下被引用的数据块。这些查询均不需要写入、删除或 `GetBucketVersioning` 权限。
+
+**清单可读不代表快照可恢复。** `status`、`list`、`list --stats` 和 `prune --dry-run` 只认证可见清单，不读取数据块，无法发现数据块缺失或未发布的对象。列举也不是原子操作。
+
+**最近一次备份是什么时候？** 用 `status` 查询单个仓库：
+
+```bash
+qwen backup status --from "$target" "${opts[@]}"
+```
+
+也可以在 POSIX 上用[私有调度配置](#定时备份普通数据)替代**全部**仓库参数，配置可包含目录目标、OSS 目标或两者：
+
+```bash
+qwen backup status --backup-config /srv/private/schedule.json
+```
+
+JSON 报告标明 `"verification": "manifests-only"`。请按配置顺序逐项对应 `targets`，报告不含名称或目标 ID。`snapshotCount` 只统计通过认证的清单。`latest` 给出最新一份的 `snapshotId`、`createdAt` 和 `ageSeconds`。比较的是创建时间而非完成时间，手动快照和 Managed 快照也算在内。结果不反映守护进程运行状态、下次执行时间或历史失败记录。
+
+- **退出 0**：直接查询时为 `available`（不设时限），或配置中的所有目标均为 `fresh`。距最新快照创建超过 `intervalMinutes` 分钟才为 `stale`。`ageSeconds` 虽向下取整，判断仍精确到毫秒。
+- **退出 1，有报告**：任一目标为 `stale`、`empty`（无快照）、`incomplete`（跳过部分清单，或时间戳在未来，后一种情况显示 `"ageSeconds": null`）或 `unavailable`（例如密钥错误或不可读、OSS 凭据无效或过期、存储出错或清单全部不可读；在 `--backup-config` 模式下，单个目标的失败如 `intervalMinutes` 无效仍各自隔离为 `unavailable`）。`unavailable` 不含计数或错误详情，后续目标仍会检查。
+- **退出 1，无报告**：直接查询时检查是否缺少、为空或重复传入 `--key-file`（密钥文件本身的内容在打开目标时检查），缺少、为空或重复传入 `--oss-credentials-file`（其文件内容同理），传入缺失或无效 `--from`（路径或 URI 形式）、`--repository-id` 或 `--oss-region`，或共享数据根目录检查失败。不要将仓库/OSS 参数与 `--backup-config` 混用，也不要对目录 `--from` 传入 OSS 参数。出现 `Cannot load private --backup-config` 时，请检查私有调度配置文件和共用的数据根目录。
+
+**该恢复哪份快照？** [用 `list`](#恢复到新目录) 比较 `snapshotId`、`createdAt`、`sources` 和 `fileCount`。数组不按日期排序。退出 0 既可能返回空数组 `[]`，也可能只返回部分结果并在 stderr 告警。只有取回清单后解码或校验失败才能跳过。若全部清单都被跳过、已列出的清单消失、存储或分页出错，`list` 退出 1。
+
+**快照大小如何变化？**
+
+```bash
+qwen backup list --stats --from "$target" "${opts[@]}"
+```
+
+报告标明 `"dataBlocksVerified": false`，`snapshots` 按 `createdAt` 从早到晚排序（按 UTC 毫秒），同一毫秒内按小写十六进制 `snapshotId` 的码位升序排列（与区域设置无关）。每行增加 `logicalBytes`（明文文件大小之和）和 `growthBytes`（本次减去上次，可为负，首行为 `null`）。`totalLogicalBytes` 在每份快照中重复计算相同内容。**不要用这些数值估算磁盘占用或 OSS 费用。**
+
+完整报告退出 0，空仓库也一样（`snapshotCount` 和 `totalLogicalBytes` 均为零）。与普通 `list` 不同，哪怕只有一份清单无效，统计也会退出 1，不返回部分报告。已列出的清单缺失、读取或列举失败、总数超过 `Number.MAX_SAFE_INTEGER` 时也一样。
+
+**保留规则会淘汰哪些快照？** 运行 `qwen backup prune --dry-run [--keep-last N] [--keep-daily N] [--keep-weekly N] [--keep-monthly N] --from "$target" "${opts[@]}"`，必须显式传入一次 `--dry-run`（没有 `--apply`），且至少指定一项保留参数。每个已传入的保留参数必须只出现一次，且为规范的十进制正安全整数（`1` 到 `Number.MAX_SAFE_INTEGER`）。`--keep-last N` 保留最近 `N` 份快照（含边界并列及各来源最新快照）；`--keep-daily`、`--keep-weekly`、`--keep-monthly` 分别按 UTC 日（`YYYY-MM-DD`）、UTC ISO-8601 周（`YYYY-Www`，周一至周日）和 UTC 月（`YYYY-MM`）分桶，每桶保留最近 `N` 个有快照桶的最新时刻及其并列快照。报告包含 `"dryRun": true`、已启用的策略字段（`keepLast` / `keepDaily` / `keepWeekly` / `keepMonthly`）、`kept` 和 `candidates`（各含 `snapshotId` 与 `logicalBytes`）、`"dataBlocksVerified": false` 及警告。`kept` 与 `candidates` 均按 `createdAt` 最新在前排序，同毫秒并列按 `snapshotId` 码位降序。命令不会删除或写入任何内容，也不读取数据块。若某快照时间戳晚于预览开始时刻（例如枚举期间刚发布），警告末尾会追加时钟偏差提示（给出受影响总数，最多列出前 10 个快照 ID）。`kept` 的数量可能超过 `N`：已启用规则取并集，且每个来源（`global`、`user-memory`、`project-memory`、`sessions`、`managed`）最新的快照（含并列）以及最新一份纯普通数据快照（不含会话、不含 Managed）也会被保留。`candidates` **不是**可安全删除的清单，`logicalBytes` 也不代表可释放空间或 OSS 计费。分页失败、已列出的清单缺失或无效、来源未知或时间异常时，退出 1 且不返回部分报告。在 OSS 上，存储错误只显示通用阶段失败信息，而本地预览策略错误（创建时间或来源异常）还会显示受影响的 `snapshotId`。
+
+**数据块是否完好？** [运行 `doctor`](#只校验仓库而不恢复) 校验可见快照及其数据块。在 Linux 上可加 `--restore-parent DIR` 检查中断的恢复暂存。只有 `"ok": true` 才退出 0；退出 1 也可能是仓库为空、发现残留、扫描起点被拒或检查未完成。即使校验通过，也无法发现历史缺失，不能替代恢复演练。
+
 ## 恢复到新目录
 
 在可信恢复主机上重新指定原仓库和密钥。若设置损坏导致无法列举或恢复，请将 `QWEN_RUNTIME_DIR` 显式设为运行时目录的绝对路径。同时检查标准输出和标准错误：
@@ -117,7 +159,9 @@ qwen backup restore 22222222222222222222222222222222 --from "$target" "${opts[@]
 qwen backup doctor --from "$target" "${opts[@]}"
 ```
 
-它把仓库暴露的每个快照（包括清单不可读、被 `list` 跳过的那些）所引用的每一块数据，按恢复校验流程完整读一遍，且不写任何东西：不修复、不删除、不落盘恢复。退出 0 且 `"ok": true` 表示所有快照都端到端通过认证。退出 1 有多种成因，其中与快照有关的那一类由 `integrity` 说明；`failedSnapshotIds` 只在确有快照失败时列出损坏的快照——空仓库与仅有残留发现时它是空数组，列举提前停止时它只含停止前已看过且确实失败的那些。空仓库、清单不可读、摘要不符或列举不完整，绝不会报告健康。`verified` 是通过认证的快照数；`applicationRestart` 始终是 `"not-checked"`，所以校验不能证明应用能启动，通过认证的快照仍可能含当前 `restore` 拒绝的条目，历史缺失也无法被发现。`scope` 随每次报告一同输出，说明本次运行覆盖与未覆盖什么。不可用的 `--restore-parent` 同样退出 1，但只给消息、完全没有报告——见下文。
+`doctor` 先检查每份列出的清单，再按恢复校验流程逐块读取其引用的数据。遇到 `list` 会跳过的不可读清单时，对应快照直接判为失败，无法检查它的数据块。整个过程不修复、不删除、不恢复文件。
+
+退出 0 且 `"ok": true` 表示所有可见快照都端到端通过认证。退出 1 且有报告时，先看 `integrity`：`empty` 表示无快照，`failed` 表示至少一份快照校验失败，`incomplete` 表示列举提前停止。`failedSnapshotIds` 只列出实际检查过且校验失败的快照，空仓库或仅因残留导致失败时为空数组。即使 `integrity: "verified"`，发现残留、扫描被拒或未完成也会退出 1。`verified` 是通过认证的快照数；`applicationRestart` 始终是 `"not-checked"`，所以校验不能证明应用能启动，通过认证的快照仍可能含当前 `restore` 拒绝的条目，历史缺失也无法被发现。`scope` 随每次报告一同输出，说明本次运行覆盖与未覆盖什么。不可用的 `--restore-parent` 同样退出 1，但只给消息、完全没有报告——见下文。
 
 再加 `--restore-parent DIR`——承载恢复目标的目录，也就是 `--to` 或 `--managed-data-dir` 的父目录——可同时报告**该目录下**中断的恢复暂存。恢复目标不可能位于仓库之内，所以仓库那一侧只报告发布残留。该父目录必须已存在且是规范目录：相对路径、含 `..`、不存在或不是目录、或是符号链接，都会在读取任何东西之前被拒绝，只给消息、不产生报告——与密钥错误或运行时根未配置（`QWEN_RUNTIME_DIR`，见上文 `list` 一节）形态相同，请读 stderr。文件系统根与你家目录本身则在报告之内被拒绝：`restoreResidue: "unsafe"`，附一行 stderr，退出 1。
 
@@ -125,9 +169,13 @@ qwen backup doctor --from "$target" "${opts[@]}"
 
 计数只是线索，可能来自仍在进行的操作，绝不等于可安全删除；孤立计数是下限，空的、混合的或含硬链接的残留目录不会被报告。请把计数与 0 比较而不是用 `>`，因为快照列举提前停止时 `orphanCandidates` 会变成字符串 `"unknown"`，而 `"unknown" > 0` 为假。
 
-## 定时备份普通数据到目录
+<a id="定时备份普通数据到目录"></a>
 
-默认不调度。在可信的单用户 POSIX 主机上私密保存 `/srv/private/schedule.json`。下例使用已初始化的目录仓库。若目标是已初始化的 OSS 仓库，请使用该仓库的 `repositoryId` 和 `keyFile`，将 `type` 设为 `"oss"`，并将 `directory` 替换为 `bucket`、`region`、`prefix` 和 `credentialsFile`。Managed 数据库需手动备份。仅对获准保存对话的目标将 `includeSessions` 设为 `true`。
+## 定时备份普通数据
+
+定时备份默认关闭。下例每天备份到[指定目录](#指定目录)，每小时备份到 [OSS](#通过-cli-使用阿里云-oss)。如果只需一个目标，请从 `targets` 中删除不用的条目。每个目标都必须指向已初始化的仓库。请填写对应仓库的存储位置、`repositoryId` 和 `keyFile`。
+
+在可信的单用户 POSIX 主机上，将调度配置保存为私有文件 `/srv/private/schedule.json`。仅对获准保存对话的目标将 `includeSessions` 设为 `true`。Managed 数据库需手动备份。
 
 ```json
 {
@@ -141,10 +189,27 @@ qwen backup doctor --from "$target" "${opts[@]}"
       "keyFile": "/srv/private/disk.key",
       "intervalMinutes": 1440,
       "includeSessions": false
+    },
+    {
+      "id": "cloud",
+      "name": "Hourly OSS",
+      "type": "oss",
+      "bucket": "example-backup",
+      "region": "cn-hangzhou",
+      "prefix": "archive",
+      "credentialsFile": "/srv/private/sts.json",
+      "repositoryId": "fedcba9876543210fedcba9876543210",
+      "keyFile": "/srv/private/oss.key",
+      "intervalMinutes": 60,
+      "includeSessions": false
     }
   ]
 }
 ```
+
+- 对于 `oss://example-backup/archive`，`prefix` 只填 `archive`。前缀须为 1–906 个 ASCII 字节，以 `/` 分隔，每段非空且匹配 `[a-zA-Z0-9_-][a-zA-Z0-9_.-]*`。守护进程仅在启动时读取调度配置。前缀无效、内联凭据或指定 `endpoint` 字段都会导致整份调度配置无法启用。仅支持默认公网 HTTPS 端点，不跟随重定向。
+- 在 STS 凭据到期前通过外部流程续期，替换 `credentialsFile` 指向的私有 JSON 文件并保持原权限。每次 OSS 任务都会重读该文件，无需重启。保留各仓库原有的恢复密钥，不要随 STS 凭据一起轮换。
+- 启动后，各目标失败时会在各自的下一个周期独立重试。STS 过期导致的 `Backup target cloud: Backup failed` 不会阻止 `disk` 运行。请检查凭据有效期、前缀权限和 `GetBucketVersioning` 权限。桶必须从未启用过版本控制。
 
 从独立工作区以默认 profile 和回环地址绑定启动非沙箱的本地[守护进程](./qwen-serve.zh-CN.md)，在启动时显式传入[配置参数](./qwen-serve-config.zh-CN.md)：
 
@@ -154,7 +219,9 @@ qwen serve --hostname 127.0.0.1 --backup-config /srv/private/schedule.json
 
 调度要求 `--profile default`（默认值），不能与 `--join`、`--local-control`、`--managed-only`、`--managed-web-config`、`--agent-host-server`、`--experimental-managed-runtime-worker`、`--experimental-managed-runtime-url` 或非回环 `--hostname` 同时使用，也不支持任何环境变量回退。该参数在**任何重启后都不会保留**：`qwen daemon restart` 会将其恢复为默认值，更新触发的自重启也会通过 `stripBackupConfigArgs` 有意从新进程参数中剔除 `--backup-config`。每次重启或升级后都要带 `--backup-config` 重新启动 `qwen serve`，并用 `qwen backup list` 确认出现新时间戳；缺少该参数时调度会静默停止。
 
-使用唯一 `id`（1–64 个 ASCII 字母、数字、`_` 或 `-`）、非空白 `name`（1–80 个字母、数字、空格、`_` 或 `-`），`intervalMinutes` 为 1 到 35791 的整数。就绪后等待一个完整周期才首次运行。同一目标繁忙时跳过当次触发。如需立即备份，请先手动创建快照，周期过后再用 `list` 确认出现新时间戳。
+使用唯一 `id`（1–64 个 ASCII 字母、数字、`_` 或 `-`）、非空白 `name`（1–80 个字母、数字、空格、`_` 或 `-`），`intervalMinutes` 为 1 到 35791 的整数。守护进程就绪后，每个目标都要等满一个调度周期才首次备份。若上一次备份仍在运行，守护进程会跳过该目标本次调度。如需立即备份，请先手动创建快照。
+
+各目标首次运行后，参照上文为对应仓库设置 `target` 和 `opts`，其中 `repositoryId` 使用 `init` 返回的值。执行 `qwen backup list --from "$target" "${opts[@]}"`，检查是否出现带有新时间戳的快照。
 
 ### 处理告警
 

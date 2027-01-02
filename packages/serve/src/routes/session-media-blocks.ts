@@ -71,7 +71,15 @@ export function parseMediaContentBlock(block: unknown): MediaBlockParseResult {
     valid: true,
     block: inline
       ? ({ type, data, mimeType } as BridgePromptContentBlock)
-      : ({ type, attachmentId, mimeType, size } as BridgePromptContentBlock),
+      : ({
+          type,
+          attachmentId,
+          mimeType,
+          size,
+          ...(type === 'resource' && record['pathOnly'] === true
+            ? { pathOnly: true }
+            : {}),
+        } as BridgePromptContentBlock),
   };
 }
 

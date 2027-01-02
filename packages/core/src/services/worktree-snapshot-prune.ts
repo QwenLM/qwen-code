@@ -230,6 +230,7 @@ export async function removeWorktreeSidecarsAndSnapshots(
   options?: {
     syncSidecarUnlink?: boolean;
     assertCleanupOwned?: () => void;
+    deferPrune?: (prune: () => Promise<number>) => void;
   },
 ): Promise<void> {
   for (const sidecar of sidecarPaths) {
@@ -278,17 +279,20 @@ export async function removeWorktreeSidecarsAndSnapshots(
         options?.assertCleanupOwned?.();
       }
     }
-    await removeWorktreeSnapshotsForSession(
-      path.dirname(sidecar),
-      sessionId,
-      present ? undefined : snapshotIndex,
-      {
-        ...(options?.syncSidecarUnlink ? { syncUnlink: true } : {}),
-        ...(options?.assertCleanupOwned
-          ? { assertCleanupOwned: options.assertCleanupOwned }
-          : {}),
-      },
-    );
+    const prune = () =>
+      removeWorktreeSnapshotsForSession(
+        path.dirname(sidecar),
+        sessionId,
+        present ? undefined : snapshotIndex,
+        {
+          ...(options?.syncSidecarUnlink ? { syncUnlink: true } : {}),
+          ...(options?.assertCleanupOwned
+            ? { assertCleanupOwned: options.assertCleanupOwned }
+            : {}),
+        },
+      );
+    if (options?.deferPrune) options.deferPrune(prune);
+    else await prune();
   }
 }
 

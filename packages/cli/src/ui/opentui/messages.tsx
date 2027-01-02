@@ -438,8 +438,8 @@ export function userMessageMeta(): { glyph: string; color: string } {
 }
 
 export function assistantMessageMeta(): { glyph: string; color: string } {
-  // AssistantMessage → ICON.DIAMOND prefix, theme.text.accent.
-  return { glyph: ICON.DIAMOND, color: C.accent };
+  // Assistant responses use vertical whitespace rather than a decorative glyph.
+  return { glyph: '', color: C.text };
 }
 
 /** ink ConversationMessages: under this a committed thought reads "briefly". */

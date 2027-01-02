@@ -56,29 +56,17 @@ vi.mock('./managed-local-models.js', () => ({
 vi.mock('./managed-local-gateway.js', () => ({
   startManagedLocalGateway: vi.fn(),
 }));
-vi.mock('./run-qwen-serve.js', async () => {
-  const fs = await import('node:fs');
-  const nodePath = await import('node:path');
-  return {
-    prewarmServeRuntimeModules: vi.fn(),
-    runQwenServe: mocks.startWeb,
-    validateAndCanonicalizeWorkspaceInput: (raw: string) => {
-      if (!nodePath.isAbsolute(raw)) {
-        throw new Error(`Invalid --workspace "${raw}": must be absolute.`);
-      }
-      if (!fs.existsSync(raw)) {
-        throw new Error(`Invalid --workspace "${raw}": does not exist.`);
-      }
-      return raw;
-    },
-  };
-});
+vi.mock('./run-qwen-serve.js', () => ({
+  prewarmServeRuntimeModules: vi.fn(),
+  runQwenServe: mocks.startWeb,
+}));
 vi.mock('./web-shell-resolver.js', () => ({
   resolveWebShellDir: () => '/package/web-shell',
 }));
 vi.mock('./support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLine: mocks.stderr,
+  writeStderrLineSafe: mocks.stderr,
 }));
 
 interface FakeChild extends ChildProcess {

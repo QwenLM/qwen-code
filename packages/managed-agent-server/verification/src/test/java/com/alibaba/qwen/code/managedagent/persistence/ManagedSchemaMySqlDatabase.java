@@ -66,8 +66,13 @@ public final class ManagedSchemaMySqlDatabase implements BeforeEachCallback, Aft
             var source = dataSource(shared);
             var jdbc = new JdbcTemplate(source);
             var cleanup = new TransactionTemplate(new DataSourceTransactionManager(source));
-            cleanup.executeWithoutResult(ignored -> jdbc.batchUpdate(ManagedSchemaContract.TABLES.stream()
-                    .map(table -> "DELETE FROM `" + shared + "`.`" + table + "`").toArray(String[]::new)));
+            cleanup.executeWithoutResult(ignored -> {
+                jdbc.batchUpdate(ManagedSchemaContract.TABLES.stream()
+                        .filter(table -> !"ma_clone_gate".equals(table))
+                        .map(table -> "DELETE FROM `" + shared + "`.`" + table + "`").toArray(String[]::new));
+                jdbc.update("UPDATE `" + shared + "`.`ma_clone_gate`"
+                        + " SET generation=0, approved_digest=NULL WHERE domain_id=1");
+            });
             current = source;
         } else {
             boolean reuse = perTest == null;

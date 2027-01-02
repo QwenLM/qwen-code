@@ -1,10 +1,11 @@
-import { expect, test } from './utils/test';
+import { expect, test, type Locator } from './utils/test';
 import { TOUCH_COMPOSER_QUERY } from '../hooks/useIsTouchComposer';
 import {
   createSessionListDensityScenario,
   LONG_SESSION_TITLE,
 } from './utils/sessionListDensityFixture';
 import { createWebShellDaemonScenario } from './utils/mockDaemon';
+import { openRecentActivity } from './utils/sidebar';
 import {
   gotoSession,
   installScenario,
@@ -73,7 +74,7 @@ test('sidebar session drag appends a reference and waits for explicit send', asy
   );
   await gotoSession(page, scenario, daemon, 'dark');
   const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
-  const recent = page.getByTestId('recent-sessions');
+  const recent = await openRecentActivity(page);
   await editor.fill('Continue from');
   await recent.getByText(displayName).dragTo(editor);
   await expect(editor).toHaveText('Continue from');
@@ -178,6 +179,203 @@ function createDetailedBackgroundScenario() {
     sessions: [parent, child],
   });
 }
+
+function createCompactBackgroundPrScenario() {
+  const scenario = createDetailedBackgroundScenario();
+  const session = scenario.sessions[0]!;
+  scenario.sessions = [session];
+  session.displayName = LONG_SESSION_TITLE;
+  session.prs = [
+    {
+      number: 23377,
+      url: 'https://github.com/QwenLM/qwen-code/pull/23377',
+      state: 'open',
+      activity: {
+        observedAt: new Date().toISOString(),
+        checks: 'failing',
+        failingChecks: ['CI'],
+        reviewDecision: 'changes_requested',
+      },
+    },
+  ];
+  return scenario;
+}
+
+async function expectBackgroundPrSpacing(
+  container: Locator,
+  direction: 'ltr' | 'rtl',
+  extra: number,
+) {
+  const badge = container.locator(
+    '[data-web-shell-session-background-tag] + [data-web-shell-pr-badge]',
+  );
+  const signals = badge.locator('[data-web-shell-pr-attention]');
+  await expect(signals).toBeVisible();
+  await expect(signals).toHaveCSS('padding-inline-start', `${3 + extra}px`);
+  await expect
+    .poll(() =>
+      badge.evaluate((el, dir) => {
+        const tag = el.previousElementSibling!.getBoundingClientRect();
+        const pr = el.getBoundingClientRect();
+        return dir === 'ltr' ? pr.left - tag.right : tag.left - pr.right;
+      }, direction),
+    )
+    .toBeCloseTo((direction === 'ltr' ? 4 : 8) + extra);
+}
+
+test('compact background row separates the PR and its signals only when space permits', async ({
+  page,
+}, testInfo) => {
+  const scenario = createCompactBackgroundPrScenario();
+  scenario.sessions.push({
+    sessionId: 'pr-only',
+    workspaceCwd: scenario.workspaceCwd,
+    displayName: 'PR only',
+    prs: scenario.sessions[0]!.prs,
+  });
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await gotoSession(page, scenario, daemon, 'dark');
+  const sidebar = page.getByRole('complementary', {
+    name: 'Workspace sidebar',
+  });
+  const prOnly = sidebar
+    .locator('[role="button"]')
+    .filter({ hasText: 'PR only' })
+    .locator('[data-web-shell-pr-badge]');
+  for (const direction of ['ltr', 'rtl'] as const) {
+    await sidebar.evaluate((el, dir) => el.setAttribute('dir', dir), direction);
+    for (const [width, extra] of [
+      [360, 2],
+      [321, 1],
+      [320, 0],
+      [260, 0],
+    ] as const) {
+      await sidebar.evaluate((el, px) => {
+        el.style.setProperty('--web-shell-sidebar-width', `${px}px`);
+      }, width);
+      await expect(sidebar).toHaveCSS('width', `${width}px`);
+      await expectBackgroundPrSpacing(sidebar, direction, extra);
+      await expect(prOnly).toHaveCSS(
+        'margin-inline-start',
+        direction === 'ltr' ? '2px' : '6px',
+      );
+      await expect(prOnly.locator('[data-web-shell-pr-attention]')).toHaveCSS(
+        'padding-inline-start',
+        '3px',
+      );
+    }
+  }
+});
+
+test('compact PR rows keep the title and menu inside the sidebar @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createCompactBackgroundPrScenario();
+  scenario.sessions.push({
+    ...scenario.sessions[0]!,
+    sessionId: 'background-only',
+    displayName: 'Background only',
+    prs: [],
+  });
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await gotoSession(page, scenario, daemon, 'dark');
+  const sidebar = page.getByRole('complementary', {
+    name: 'Workspace sidebar',
+  });
+  const titles = sidebar.locator('[data-web-shell-session-title]');
+  const title = titles.filter({ hasText: LONG_SESSION_TITLE });
+  const control = titles.filter({ hasText: 'Background only' }).locator('..');
+  const row = title.locator('..');
+  const cluster = row.locator('[class*="compactPrMarkers"]');
+  const more = row.getByRole('button', { name: 'More actions' });
+  const pr = row.locator('[data-web-shell-pr-badge]');
+  await page.evaluate(() => document.fonts.ready);
+  const modes = [
+    [260, 'wrapped'],
+    [300, 'wrapped'],
+    [360, 'inline'],
+    [420, 'inline'],
+  ] as const;
+  for (const direction of ['ltr', 'rtl'] as const) {
+    await sidebar.evaluate((el, dir) => el.setAttribute('dir', dir), direction);
+    for (const [width, expectedMode] of modes) {
+      await page.mouse.move(0, 0);
+      await sidebar.evaluate((el, px) => {
+        el.style.setProperty('--web-shell-sidebar-width', `${px}px`);
+      }, width);
+      await expect(sidebar).toHaveCSS('width', `${width}px`);
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          }),
+      );
+      await expect(control).toHaveCSS('height', '34px');
+      await expect(cluster).toHaveAttribute(
+        'data-compact-pr-mode',
+        expectedMode,
+      );
+      if (expectedMode === 'wrapped') {
+        const clusterBox = await cluster.boundingBox();
+        const titleBox = await title.boundingBox();
+        expect(clusterBox).toBeTruthy();
+        expect(titleBox).toBeTruthy();
+        expect(clusterBox!.y).toBeGreaterThan(
+          titleBox!.y + titleBox!.height - 1,
+        );
+        expect((await row.boundingBox())!.height).toBeGreaterThan(34);
+      } else {
+        await expect(row).toHaveCSS('height', '34px');
+      }
+      for (const hover of [false, true]) {
+        if (hover) await title.hover();
+        expect((await title.boundingBox())!.width).toBeGreaterThanOrEqual(48);
+        expect(
+          await row.evaluate((el) => el.scrollWidth - el.clientWidth),
+        ).toBe(0);
+        if (expectedMode === 'inline') {
+          await expect(row).toHaveCSS('height', '34px');
+        }
+      }
+      await expect(row.locator('div[class*="sessionActions"]')).toHaveCSS(
+        'opacity',
+        '1',
+      );
+      await more.click({ trial: true });
+      await pr.click({ trial: true });
+    }
+  }
+});
+
+test('collapsed session switcher preserves compact background PR spacing', async ({
+  page,
+}, testInfo) => {
+  await installScenario(
+    page,
+    createCompactBackgroundPrScenario(),
+    resolveBaseURL(testInfo),
+  );
+  await page.goto('/e2e/navigation-rail-harness.html?single&light');
+  await page.getByRole('button', { name: 'Collapse', exact: true }).click();
+  await page.locator('[data-web-shell-collapsed-session-trigger]').hover();
+  const switcher = page.locator('[data-web-shell-collapsed-session-switcher]');
+  await expect(switcher).toHaveCSS('width', '300px');
+  for (const direction of ['ltr', 'rtl'] as const) {
+    await switcher.evaluate(
+      (el, dir) => el.setAttribute('dir', dir),
+      direction,
+    );
+    await expectBackgroundPrSpacing(switcher, direction, 0);
+  }
+});
 
 async function expectDetailedBackgroundRowLayout(
   page: import('@playwright/test').Page,

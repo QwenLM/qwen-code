@@ -125,6 +125,8 @@ If a request that needs the Worker of a shared (workspace-isolated) external bin
 
 Without this step, a running Turn learns of the loss only when some other Session uses the Workspace.
 
+The Broker also asks at the start of a Turn. A follow-up Turn accepts a confirmation of the last 30 seconds and does not check the Worker again ([#23371](2026-11-16-managed-workspace-provisioning-retry.md#hot-turn-amendment-23371)), but the container can be deleted in this time. So the provider still gets this one question, and the Turn waits for the answer for at most 2 seconds. After a termination, the Turn starts on a new container. No answer, or any other answer, changes nothing.
+
 ### What the user sees
 
 - **Nothing was running:** the next message works. It takes longer by the start of the container.
@@ -144,6 +146,7 @@ Without this step, a running Turn learns of the loss only when some other Sessio
 - State inside the container is lost: background processes, files outside the Workspace, and the undo of earlier file changes. File-history records written before this change carry no `runtimeBindingId` and are treated fail-closed as same-container (refused) until a Turn records the binding.
 - A change of packages that the loss cut off after its commit stays in recovery, and the Session with it. The time for this is short.
 - If the provider cannot confirm the termination, the Workspace stays blocked, as today.
+- A container that is deleted after a Turn has started is noticed only when this Turn needs it. The Turn can then fail.
 
 ## Results
 

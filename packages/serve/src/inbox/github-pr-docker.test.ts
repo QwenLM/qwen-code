@@ -6,9 +6,18 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import {
+  NdJsonInvalidMessageError,
+  NdJsonUnexpectedEofError,
+} from '@qwen-code/acp-bridge/ndJsonStream';
+import {
+  applyInheritedEnvProvenanceFromEnv,
+  resetEnvironmentTrackingForTesting,
+} from '@qwen-code/settings/config/environment.js';
+import { PRIVATE_RELAUNCH_ENV_PROVENANCE } from '@qwen-code/settings/utils/env-provenance.js';
 import { expect, it, vi, onTestFinished } from 'vitest';
 import { dockerPrArgs, dockerPrChannel } from './github-pr-docker.js';
 import { dockerPrIsolation } from './github-pr-isolation.js';
@@ -89,7 +98,7 @@ it.skipIf(
       join(bin, 'docker'),
       `#!/bin/sh
 if [ "$1" = create ]; then printf '%s\\n' '${id}'; exit 0; fi
-if [ "$1" = start ]; then printf '%s\\n' 'container stderr detail' >&2; exit 2; fi
+if [ "$1" = start ]; then printf '%b' '\\033[31mFORGED\\033[0m\\n2026-12-31T00:00:00Z forged review line\\n' >&2; exit 2; fi
 if [ "$1" = rm ]; then exit 0; fi
 exit 1
 `,
@@ -117,7 +126,11 @@ exit 1
     await vi.waitFor(() => expect(stderr).toHaveBeenCalled());
     const output = stderr.mock.calls.map(([chunk]) => String(chunk)).join('');
     expect(output).toContain('qwen serve: PR container');
-    expect(output).toContain('container stderr detail');
+    expect(output).toContain('FORGED');
+    expect(output).toContain('\\u001b');
+    expect(output).toContain('\\u000a');
+    expect(output).not.toContain('\x1b');
+    expect(output.split('\n').filter(Boolean)).toHaveLength(1);
     await channel.kill().catch(() => {});
   },
   15000,
@@ -167,6 +180,323 @@ exit 0
       clearTimeout(timer);
     }
     expect(performance.now() - started).toBeLessThan(2000);
+  },
+  10000,
+);
+
+it.skipIf(
+  process.platform === 'win32' || !process.getuid?.() || process.getuid() === 0,
+)(
+  'scrubs file-sourced Docker client environment keys by provenance',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pr-docker-env-'));
+    onTestFinished(async () => {
+      resetEnvironmentTrackingForTesting();
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    });
+    const bin = join(root, 'bin');
+    await mkdir(bin);
+    const id = 'a'.repeat(64);
+    const envLog = join(root, 'docker-env.log');
+    const argvLog = join(root, 'docker-argv.log');
+    await writeFile(
+      join(bin, 'docker'),
+      `#!/bin/sh
+printf '%s\\n' "\${DOCKER_HOST-<unset>}" >> '${envLog}'
+if [ "$1" = create ]; then printf '%s\\n' "$*" >> '${argvLog}'; printf '%s\\n' '${id}'; exit 0; fi
+if [ "$1" = start ]; then exec sleep 0.2; fi
+if [ "$1" = rm ]; then exit 0; fi
+exit 0
+`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv('PATH', `${bin}:${process.env['PATH'] ?? ''}`);
+    const snapshot = join(root, 'snapshot');
+    const trusted = join(root, 'trusted');
+    const proxy = join(root, 'relay');
+    for (const path of [snapshot, trusted, proxy]) await mkdir(path);
+    const options = {
+      image: `sha256:${'b'.repeat(64)}`,
+      model: 'flash',
+      workspaceCwd: '/work',
+      bundleDir: root,
+      snapshotDir: snapshot,
+      trustedDir: trusted,
+      proxyDir: proxy,
+      signal: new AbortController().signal,
+    };
+    applyInheritedEnvProvenanceFromEnv({
+      [PRIVATE_RELAUNCH_ENV_PROVENANCE]: JSON.stringify({
+        dotEnv: ['DOCKER_HOST'],
+        settingsEnv: [],
+        workspace: [],
+      }),
+    });
+    vi.stubEnv('DOCKER_HOST', 'tcp://repo-chosen.invalid:2375');
+    const fileChannel = await dockerPrChannel(options)('/work', undefined);
+    await fileChannel.exited;
+    await fileChannel.kill();
+    const createArgs = (await readFile(argvLog, 'utf8')).trim();
+    expect(createArgs).toContain('--pull=never');
+    expect(createArgs).toContain('--network=none');
+    expect(createArgs).toContain('--read-only');
+    expect(createArgs).toContain('--cap-drop=ALL');
+    const scrubbed = (await readFile(envLog, 'utf8')).trim().split('\n');
+    expect(scrubbed.length).toBeGreaterThanOrEqual(3);
+    expect(scrubbed.every((line) => line === '<unset>')).toBe(true);
+
+    resetEnvironmentTrackingForTesting();
+    vi.stubEnv('DOCKER_HOST', 'tcp://operator-chosen.invalid:2375');
+    await writeFile(envLog, '');
+    const operatorChannel = await dockerPrChannel(options)('/work', undefined);
+    await operatorChannel.exited;
+    await operatorChannel.kill();
+    const observedOperator = (await readFile(envLog, 'utf8'))
+      .trim()
+      .split('\n');
+    expect(observedOperator.length).toBeGreaterThanOrEqual(3);
+    expect(
+      observedOperator.every(
+        (line) => line === 'tcp://operator-chosen.invalid:2375',
+      ),
+    ).toBe(true);
+  },
+  15000,
+);
+
+it.skipIf(
+  process.platform === 'win32' || !process.getuid?.() || process.getuid() === 0,
+)(
+  'retries container removal after a rejected kill',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pr-docker-retry-'));
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    });
+    const bin = join(root, 'bin');
+    await mkdir(bin);
+    const id = 'a'.repeat(64);
+    const countFile = join(root, 'rm-count');
+    await writeFile(
+      join(bin, 'docker'),
+      `#!/bin/sh
+if [ "$1" = create ]; then printf '%s\\n' '${id}'; exit 0; fi
+if [ "$1" = start ]; then exec sleep 0.3; fi
+if [ "$1" = rm ]; then
+  count=0
+  [ -f '${countFile}' ] && count=$(cat '${countFile}')
+  count=$((count + 1))
+  printf '%s\\n' "$count" > '${countFile}'
+  [ "$count" -eq 1 ] && exit 1
+  exit 0
+fi
+exit 0
+`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv('PATH', `${bin}:${process.env['PATH'] ?? ''}`);
+    const snapshot = join(root, 'snapshot');
+    const trusted = join(root, 'trusted');
+    const proxy = join(root, 'relay');
+    for (const path of [snapshot, trusted, proxy]) await mkdir(path);
+    const channel = await dockerPrChannel({
+      image: `sha256:${'b'.repeat(64)}`,
+      model: 'flash',
+      workspaceCwd: '/work',
+      bundleDir: root,
+      snapshotDir: snapshot,
+      trustedDir: trusted,
+      proxyDir: proxy,
+      signal: new AbortController().signal,
+    })('/work', undefined);
+    await expect(channel.kill()).rejects.toThrow();
+    await expect(channel.kill()).resolves.toBeUndefined();
+    expect(
+      Number((await readFile(countFile, 'utf8')).trim()),
+    ).toBeGreaterThanOrEqual(2);
+    await channel.exited;
+  },
+  10000,
+);
+
+it.skipIf(
+  process.platform === 'win32' || !process.getuid?.() || process.getuid() === 0,
+)(
+  'rejects invalid inbound NDJSON parameters',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pr-docker-invalid-'));
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    });
+    const bin = join(root, 'bin');
+    await mkdir(bin);
+    const id = 'a'.repeat(64);
+    await writeFile(
+      join(bin, 'docker'),
+      `#!/bin/sh
+if [ "$1" = create ]; then printf '%s\\n' '${id}'; exit 0; fi
+if [ "$1" = start ]; then
+  printf '%s\\n' '{"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{"garbage":true}}'
+  exec sleep 0.3
+fi
+if [ "$1" = rm ]; then exit 0; fi
+exit 0
+`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv('PATH', `${bin}:${process.env['PATH'] ?? ''}`);
+    const snapshot = join(root, 'snapshot');
+    const trusted = join(root, 'trusted');
+    const proxy = join(root, 'relay');
+    for (const path of [snapshot, trusted, proxy]) await mkdir(path);
+    const channel = await dockerPrChannel({
+      image: `sha256:${'b'.repeat(64)}`,
+      model: 'flash',
+      workspaceCwd: '/work',
+      bundleDir: root,
+      snapshotDir: snapshot,
+      trustedDir: trusted,
+      proxyDir: proxy,
+      signal: new AbortController().signal,
+    })('/work', undefined);
+    const reader = channel.stream.readable.getReader();
+    await expect(reader.read()).resolves.toMatchObject({ done: true });
+    await expect(channel.transportFailed).resolves.toBeInstanceOf(
+      NdJsonInvalidMessageError,
+    );
+    await channel.exited;
+    await channel.kill();
+  },
+  10000,
+);
+
+it.skipIf(
+  process.platform === 'win32' || !process.getuid?.() || process.getuid() === 0,
+)(
+  'treats a clean container EOF as a transport failure and removes the container',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pr-docker-eof-'));
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    });
+    const bin = join(root, 'bin');
+    await mkdir(bin);
+    const id = 'a'.repeat(64);
+    const stopFile = join(root, 'stop');
+    const rmLog = join(root, 'rm.log');
+    await writeFile(
+      join(bin, 'docker'),
+      `#!/bin/sh
+if [ "$1" = create ]; then printf '%s\\n' '${id}'; exit 0; fi
+if [ "$1" = start ]; then
+  exec 1>&-
+  i=0
+  while [ ! -f '${stopFile}' ] && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.02; done
+  exit 0
+fi
+if [ "$1" = rm ]; then printf 'rm\\n' >> '${rmLog}'; : > '${stopFile}'; exit 0; fi
+exit 0
+`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv('PATH', `${bin}:${process.env['PATH'] ?? ''}`);
+    const snapshot = join(root, 'snapshot');
+    const trusted = join(root, 'trusted');
+    const proxy = join(root, 'relay');
+    for (const path of [snapshot, trusted, proxy]) await mkdir(path);
+    const channel = await dockerPrChannel({
+      image: `sha256:${'b'.repeat(64)}`,
+      model: 'flash',
+      workspaceCwd: '/work',
+      bundleDir: root,
+      snapshotDir: snapshot,
+      trustedDir: trusted,
+      proxyDir: proxy,
+      signal: new AbortController().signal,
+    })('/work', undefined);
+    try {
+      const reader = channel.stream.readable.getReader();
+      await expect(reader.read()).resolves.toMatchObject({ done: true });
+      await expect(channel.transportFailed).resolves.toBeInstanceOf(
+        NdJsonUnexpectedEofError,
+      );
+      await vi.waitFor(
+        async () => {
+          await expect(readFile(rmLog, 'utf8')).resolves.toContain('rm');
+        },
+        { timeout: 300, interval: 20 },
+      );
+    } finally {
+      await channel.kill().catch(() => {});
+      await channel.exited;
+    }
+  },
+  10000,
+);
+
+it.skipIf(
+  process.platform === 'win32' || !process.getuid?.() || process.getuid() === 0,
+)(
+  'does not report a transport failure for an orderly teardown',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pr-docker-teardown-'));
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    });
+    const bin = join(root, 'bin');
+    await mkdir(bin);
+    const id = 'a'.repeat(64);
+    const stopFile = join(root, 'stop');
+    await writeFile(
+      join(bin, 'docker'),
+      `#!/bin/sh
+if [ "$1" = create ]; then printf '%s\\n' '${id}'; exit 0; fi
+if [ "$1" = start ]; then
+  printf '%s\\n' '{"jsonrpc":"2.0","id":1,"method":"x"}'
+  i=0
+  while [ ! -f '${stopFile}' ] && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.02; done
+  exit 0
+fi
+if [ "$1" = rm ]; then : > '${stopFile}'; exit 0; fi
+exit 0
+`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv('PATH', `${bin}:${process.env['PATH'] ?? ''}`);
+    const snapshot = join(root, 'snapshot');
+    const trusted = join(root, 'trusted');
+    const proxy = join(root, 'relay');
+    for (const path of [snapshot, trusted, proxy]) await mkdir(path);
+    const channel = await dockerPrChannel({
+      image: `sha256:${'b'.repeat(64)}`,
+      model: 'flash',
+      workspaceCwd: '/work',
+      bundleDir: root,
+      snapshotDir: snapshot,
+      trustedDir: trusted,
+      proxyDir: proxy,
+      signal: new AbortController().signal,
+    })('/work', undefined);
+    try {
+      const reader = channel.stream.readable.getReader();
+      await expect(reader.read()).resolves.toMatchObject({ done: false });
+      await channel.kill();
+      await expect(channel.exited).resolves.toMatchObject({ exitCode: 0 });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const resolved = await Promise.race([
+        channel.transportFailed!.then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 50)),
+      ]);
+      expect(resolved).toBe(false);
+    } finally {
+      await channel.kill().catch(() => {});
+      await channel.exited;
+    }
   },
   10000,
 );

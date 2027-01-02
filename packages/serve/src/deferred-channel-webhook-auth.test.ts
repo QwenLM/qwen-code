@@ -19,7 +19,7 @@ import {
 import { disposeRateLimiters } from './rate-limit.js';
 import type { ServeOptions } from './types.js';
 
-const PR_WEBHOOK_PATH = '/channels/github/webhooks/pull_request';
+const PR_WEBHOOK_PATH = '/inbox/github/webhooks/pull_request';
 
 vi.mock('./inbox/github-pr-service.js', () => ({
   startGitHubPrService: vi.fn(),
@@ -229,10 +229,7 @@ describe('deferred-channel-webhook-auth', () => {
     );
     const failed = createMockResponse();
     await expect(
-      auth(
-        createMockRequest('/channels/github/webhooks/pull_request'),
-        failed.res,
-      ),
+      auth(createMockRequest(PR_WEBHOOK_PATH), failed.res),
     ).resolves.toBe(false);
     expect(checkRate).toHaveBeenCalledWith(
       'webhook:preauth:127.0.0.1',
@@ -384,10 +381,7 @@ describe('deferred-channel-webhook-auth', () => {
       );
       const failed = createMockResponse();
       await expect(
-        auth(
-          createMockRequest('/channels/github/webhooks/pull_request'),
-          failed.res,
-        ),
+        auth(createMockRequest(PR_WEBHOOK_PATH), failed.res),
       ).resolves.toBe(false);
       expect(failed.status).toHaveBeenCalledWith(401);
       expect(daemonLog.warn).toHaveBeenCalledWith(

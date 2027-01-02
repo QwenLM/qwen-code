@@ -7,6 +7,8 @@
 import {
   subprocessTimeoutMs,
   workflow,
+  issueWorkflow,
+  allAutofixWorkflows,
   fixedRulingShape,
   designDoc,
   releaseStepScript,
@@ -22,6 +24,8 @@ import {
   reviewScanJob,
   commandSteps,
   issueAutofixJob,
+  issueAssessJob,
+  issueDevelopJob,
   buildCliJob,
   reviewAddressJob,
   publishPrStep,
@@ -1897,9 +1901,9 @@ describe('qwen-autofix workflow', () => {
     // round; a NEW echo site is NOT auto-detected — it must be added to
     // this census deliberately, using the canonical two-expression sed
     // (both single-syntax spellings are banned below).
-    expect(workflow.match(bothSyntaxes) ?? []).toHaveLength(7);
+    expect(allAutofixWorkflows.match(bothSyntaxes) ?? []).toHaveLength(7);
     // The issue lane's gate echoes the agent's failure notes.
-    expect(issueAutofixJob).toMatch(
+    expect(issueDevelopJob).toMatch(
       /sed -e 's\/::\/;;\/g' -e 's\/##\\\[\/##［\/g' "\$\{WORKDIR\}\/failure\.md"/,
     );
     // The PR lane's gate echoes failure/handoff/no-action from the sibling
@@ -1933,6 +1937,7 @@ describe('qwen-autofix workflow', () => {
     // none of the banned substrings).
     for (const src of [
       workflow,
+      issueWorkflow,
       reviewVerificationRunner,
       upsertDeferredScript,
       pushAndReportScript,
@@ -4158,16 +4163,16 @@ describe('qwen-autofix workflow', () => {
   });
 
   it('keeps forced issue routing bounded to open issues', () => {
-    expect(workflow).toContain(
+    expect(findCandidateIssuesStep).toContain(
       '--json number,title,body,labels,createdAt,url,state',
     );
-    expect(workflow).toContain(
+    expect(findCandidateIssuesStep).toContain(
       'Forced issue #${FORCED_ISSUE} is not open; skipping.',
     );
-    expect(workflow).toContain(
+    expect(findCandidateIssuesStep).toContain(
       'elif [[ "$(jq -r \'.state // ""\' "${forced_issue_json}")" != \'OPEN\' ]]; then',
     );
-    expect(workflow).toContain(
+    expect(findCandidateIssuesStep).toContain(
       'workflow_dispatch is a maintainer-initiated escape hatch',
     );
     expect(routeStep).toContain('sanitize_number()');
@@ -4176,25 +4181,28 @@ describe('qwen-autofix workflow', () => {
     expect(routeStep).toContain('ROUTE_PR="$(sanitize_number');
     expect(routeStep).toContain('Rejected non-numeric routing input');
     expect(routeStep).toContain('routing values single-line numeric');
-    expect(workflow).toContain(
-      "FORCED_ISSUE: '${{ needs.route.outputs.issue_number || github.event.issue.number }}'",
+    expect(issueAutofixJob).toContain(
+      "forced_issue: '${{ needs.route.outputs.issue_number || github.event.issue.number }}'",
+    );
+    expect(findCandidateIssuesStep).toContain(
+      "FORCED_ISSUE: '${{ inputs.forced_issue }}'",
     );
     expect(workflow).toContain(
       "FORCED_PR: '${{ needs.route.outputs.pr_number }}'",
     );
-    expect(workflow).not.toContain(
+    expect(allAutofixWorkflows).not.toContain(
       "FORCED_ISSUE: '${{ needs.route.outputs.issue_number || inputs.issue_number",
     );
     expect(workflow).not.toContain(
       "FORCED_PR: '${{ needs.route.outputs.pr_number || inputs.pr_number }}'",
     );
-    expect(workflow).toContain(
+    expect(findCandidateIssuesStep).toContain(
       'elif [[ "${EVENT_NAME}" != \'workflow_dispatch\' ]] && ! jq -e --arg ready "${READY_FOR_AGENT_LABEL}"',
     );
-    expect(workflow).toContain(
+    expect(findCandidateIssuesStep).toContain(
       'elif [[ "${EVENT_NAME}" != \'workflow_dispatch\' ]] && ! jq -e --arg approved "${AUTOFIX_APPROVED_LABEL}"',
     );
-    expect(workflow).toContain(
+    expect(findCandidateIssuesStep).toContain(
       'is missing ${AUTOFIX_APPROVED_LABEL}; skipping.',
     );
   });
@@ -4310,9 +4318,9 @@ describe('qwen-autofix workflow', () => {
     expect(publishPrStep.length).toBeGreaterThan(0);
     expect(pushAndReportStep.length).toBeGreaterThan(0);
     expect(withdrawClaimStep.length).toBeGreaterThan(0);
-    expect(workflow.indexOf("- name: 'Check bot credentials'")).toBeLessThan(
-      workflow.indexOf("- name: 'Set up Node.js'"),
-    );
+    expect(
+      issueWorkflow.indexOf("- name: 'Check bot credentials'"),
+    ).toBeLessThan(issueWorkflow.indexOf("- name: 'Set up Node.js'"));
     expect(checkBotCredentialsStep).toContain(
       'GH_TOKEN="${GITHUB_TOKEN}" gh api user --jq \'.login\'',
     );
@@ -4331,9 +4339,8 @@ describe('qwen-autofix workflow', () => {
     expect(publishPrStep).toContain(
       'Failed to verify CI_DEV_BOT_PAT identity with gh api user',
     );
-    expect(publishPrStep).toContain(
-      'git config --local --unset-all http.https://github.com/.extraheader || true',
-    );
+    expect(publishPrStep).toContain('git init --bare "${PUSH_DIR}"');
+    expect(publishPrStep).toContain('export GIT_CONFIG_SYSTEM=/dev/null');
     expect(pushAndReportStep).toContain(
       'GH_TOKEN="${GITHUB_TOKEN}" gh api user --jq \'.login\'',
     );
@@ -4637,7 +4644,7 @@ describe('qwen-autofix workflow', () => {
   });
 
   it('isolates agent jobs from builds with hosted fallback', () => {
-    const workflowAndSkill = `${workflow}\n${readAutofixSkill()}`;
+    const workflowAndSkill = `${allAutofixWorkflows}\n${readAutofixSkill()}`;
 
     // Agent execution uses the dedicated pool while the trusted-base build
     // remains on the general ECS pool. Both retain the hosted fallback for
@@ -4647,52 +4654,41 @@ describe('qwen-autofix workflow', () => {
       "runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' && github.event_name != ''pull_request_review'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''[\"OWNER\",\"MEMBER\",\"COLLABORATOR\"]''), github.event.pull_request.author_association))) && fromJSON(''[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]'') || fromJSON(''[\"ubuntu-latest\"]'') }}'";
     const agentRunsOn = ecsRunsOn.replace('ecs-qwen', 'ecs-autofix');
     expect(buildCliJob).toContain(ecsRunsOn);
-    for (const agentJob of [issueAutofixJob, reviewAddressJob]) {
+    for (const agentJob of [
+      issueAssessJob,
+      issueDevelopJob,
+      reviewAddressJob,
+    ]) {
       const runsOn = agentJob.match(/runs-on: .*/)?.[0] ?? '';
       expect(runsOn).toBe(agentRunsOn);
       expect(runsOn).not.toContain('ecs-qwen');
     }
     // The widened runner-environment guard is what lets ECS-routed runs pass
-    // 'Check runner environment' at all — pin the accepted set in both jobs
-    // that carry it (build-cli has no such step): reverting either to the
-    // hosted-only pattern kills every ECS-routed run at that step while the
-    // rest of this suite stays green.
+    // 'Check runner environment' at all — pin the accepted set in all agent
+    // jobs that carry it (build-cli has no such step).
     expect(
-      workflow.match(
+      allAutofixWorkflows.match(
         /case "\$\{RUNNER_ENVIRONMENT\}" in\n\s+github-hosted\|self-hosted\) ;;/g,
       ),
-    ).toHaveLength(2);
-    expect(workflow).not.toContain(
+    ).toHaveLength(3);
+    expect(allAutofixWorkflows).not.toContain(
       '["self-hosted", "linux", "x64", "autofix"]',
     );
-    // What this line guarded is the STEP the dedicated-runner design added —
-    // a `command -v node` check gated on `runner.environment == 'self-hosted'`
-    // that duplicated setup-node and was removed in #6261. That step is
-    // pinned out by name on the next line, so guarding the bare expression as
-    // a substring only forbids the `runner` context by accident: this same
-    // test requires `RUNNER_ENVIRONMENT: '${{ runner.environment }}'` below,
-    // and the npm-cache choice reads the same fact. Guard the shape that was
-    // actually reverted — an `if:` that tests that fact — in every spelling:
-    // single-line or block scalar, wrapped `${{ }}`, extra conjuncts, either
-    // operand order, arbitrary spacing.
-    expect(workflow).not.toMatch(
+    expect(allAutofixWorkflows).not.toMatch(
       /if:\s*(?:\|-\s*)?\$\{\{[^}]*(?:runner\.environment\s*==\s*'self-hosted'|'self-hosted'\s*==\s*runner\.environment)/,
     );
-    expect(workflow).not.toContain('Use pre-installed Node.js (self-hosted)');
-    expect(workflow).not.toContain('AUTOFIX_ECS_RUNNER_DISABLED');
-    expect(workflow).toContain(
+    expect(allAutofixWorkflows).not.toContain(
+      'Use pre-installed Node.js (self-hosted)',
+    );
+    expect(allAutofixWorkflows).not.toContain('AUTOFIX_ECS_RUNNER_DISABLED');
+    expect(allAutofixWorkflows).toContain(
       "RUNNER_ENVIRONMENT: '${{ runner.environment }}'",
     );
-    // The widened environment gate doubles as the fail-fast capability
-    // preflight in both agent jobs: their agent runs inside the docker
-    // sandbox, and without the check a missing daemon surfaces only at
-    // 'Resolve sandbox image' — after npm ci/build. tmux likewise fails
-    // fast (and self-installs only via passwordless sudo) before npm ci.
     const envCheckSteps =
-      workflow.match(
+      allAutofixWorkflows.match(
         /- name: 'Check runner environment'[\s\S]*?(?=\n[ ]{6}- name: ')/g,
       ) ?? [];
-    expect(envCheckSteps).toHaveLength(2);
+    expect(envCheckSteps).toHaveLength(3);
     for (const step of envCheckSteps) {
       expect(step).toContain('ecs-qwen-*|ecs-agent-*) ;;');
       expect(step).toContain('not an approved agent pool member');
@@ -4703,9 +4699,10 @@ describe('qwen-autofix workflow', () => {
       expect(step).toContain('exit 1');
     }
     const installTmuxSteps =
-      workflow.match(/- name: 'Install tmux'[\s\S]*?(?=\n[ ]{6}- name: ')/g) ??
-      [];
-    expect(installTmuxSteps).toHaveLength(2);
+      allAutofixWorkflows.match(
+        /- name: 'Install tmux'[\s\S]*?(?=\n[ ]{6}- name: '|\n {6}# )/g,
+      ) ?? [];
+    expect(installTmuxSteps).toHaveLength(3);
     for (const step of installTmuxSteps) {
       expect(step).toContain('sudo -n apt-get install');
       expect(step).not.toContain('sudo apt-get');
@@ -4795,9 +4792,9 @@ describe('qwen-autofix workflow', () => {
       // deliberate update of that requirement.
       expect(job).not.toContain('actions/checkout');
     }
-    // issue-autofix, build-cli, and review-address each stage the qwen shim
-    // against the workspace bundle.
-    expect(prepareQwenCliSteps).toHaveLength(3);
+    // issue assess, issue develop, build-cli, and review-address each stage the
+    // qwen shim against the workspace bundle.
+    expect(prepareQwenCliSteps).toHaveLength(4);
     for (const step of prepareQwenCliSteps) {
       expect(step).toContain(
         'qwen_version="$(node -p "require(\'./package.json\').version")"',
@@ -4848,7 +4845,7 @@ describe('qwen-autofix workflow', () => {
     expect(workflow).not.toContain('"sandbox": false');
     expect(workflow).not.toContain('"sandbox": true');
     expect(workflow).not.toContain('QwenLM/qwen-code-action@');
-    expect(resolveSandboxImageSteps).toHaveLength(2);
+    expect(resolveSandboxImageSteps).toHaveLength(3);
     for (const step of resolveSandboxImageSteps) {
       expect(step).toContain('node .github/scripts/resolve-sandbox-image.mjs');
       expect(step).toContain(
@@ -4865,9 +4862,9 @@ describe('qwen-autofix workflow', () => {
   });
 
   it('retries dependency installation before building', () => {
-    // issue-autofix and build-cli build from sources; review-address restores
-    // the shared bundle instead (see 'builds the review CLI bundle once...').
-    expect(installAndBuildSteps).toHaveLength(2);
+    // issue assess, issue develop, and build-cli build from sources;
+    // review-address restores the shared bundle instead.
+    expect(installAndBuildSteps).toHaveLength(3);
     for (const step of installAndBuildSteps) {
       expect(step).toContain('for attempt in 1 2 3; do');
       expect(step).toContain(
@@ -4880,9 +4877,9 @@ describe('qwen-autofix workflow', () => {
   });
 
   it('keeps the Node setup recipe identical across the autofix jobs', () => {
-    // The three setup steps are lockstep copies; a partial recipe edit (a
-    // Node bump applied to two of the three jobs) must not ship green.
-    expect(nodeSetupSteps).toHaveLength(3);
+    // The four setup steps are lockstep copies; a partial recipe edit (a
+    // Node bump applied to only a subset) must not ship green.
+    expect(nodeSetupSteps).toHaveLength(4);
     for (const step of nodeSetupSteps) {
       // Unconditional: any `if:` skips setup-node on one of the pools and
       // leaves that job on whatever Node its image happens to ship, while

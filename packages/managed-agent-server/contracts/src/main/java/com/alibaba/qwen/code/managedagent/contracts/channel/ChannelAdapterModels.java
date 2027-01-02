@@ -25,7 +25,7 @@ public final class ChannelAdapterModels {
             @NotBlank @Pattern(regexp = "[a-z][a-z0-9-]{0,63}") String adapter,
             @NotBlank @Pattern(regexp = "allowlist|open|disabled")
                     String senderPolicy,
-            @NotNull @Size(max = 1024) List<@NotBlank String> allowedSenders,
+            @NotNull @Size(max = 1024) List<@NotBlank @Size(max = 256) String> allowedSenders,
             @NotBlank @Pattern(regexp = "followup|steer") String dispatchMode) {
     }
 

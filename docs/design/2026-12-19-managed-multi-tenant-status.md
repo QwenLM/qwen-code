@@ -174,6 +174,7 @@ All routes reside under `/internal/managed-ops/v1/*`, so `PublicSurface.internal
 | `GET /internal/managed-ops/v1/harness/fleet`                | `ma_harness_boot` leases, `ma_harness_contract` convergence, `ma_harness_request` queue depth          | Read-only                     |
 | `POST /internal/managed-ops/v1/harness/{instanceId}:drain`  | Mark Harness instance draining / undrained (`{ draining: boolean, reason, idempotencyKey }`)           | Mutating + `ma_ops_audit_log` |
 | `GET /internal/managed-ops/v1/recovery/inbox`               | Paginated `RECOVERY_BLOCKED`/`LOST`/`OPERATOR_RECOVERY` bindings, fenced storages, cleanup retries     | Read-only                     |
+| `GET /internal/managed-ops/v1/runtime/work`                 | What still runs on one Worker (`?provisionRequestId=`), asked before a platform deletes its container  | Read-only                     |
 | `GET /internal/managed-ops/v1/tenants/top`                  | Top-N tenant leaderboard (`?sortBy=turns\|runtimes\|streams\|storage\|retries&limit=20`)               | Read-only                     |
 | `POST /internal/managed-ops/v1/tenants/{tenantId}/throttle` | Apply or lift temporary tenant admission cap (`{ maxActiveTurns, expiresAt, reason, idempotencyKey }`) | Mutating + `ma_ops_audit_log` |
 | `GET /internal/managed-ops/v1/queues/summary`               | `ma_operation`, `ma_schedule`, `ma_delivery`, and journal lag aggregates                               | Read-only                     |

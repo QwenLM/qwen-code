@@ -4,9 +4,12 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   dedupeAttachmentName,
   extractFileTransfer,
+  extractPastedImageDataUrl,
+  MAX_IMAGE_ATTACHMENT_DATA_BYTES,
   normalizeImageMediaType,
   normalizeTextMediaType,
   readImageTransfer,
+  readPastedImageDataUrl,
   readFileTransfer,
   sanitizeAttachmentName,
 } from './imageIngestion';
@@ -28,6 +31,61 @@ function transfer({
 }
 
 describe('image ingestion', () => {
+  it('only recognizes a single complete image data URL', () => {
+    const url = 'data:image/png;base64,YWJj';
+    expect(
+      extractPastedImageDataUrl('  ' + url + '\n', transfer({}))?.imageDataUrl,
+    ).toEqual({ mediaType: 'image/png', data: 'YWJj' });
+    for (const text of [
+      'caption ' + url,
+      url + '\ncaption',
+      'data:text/plain;base64,YWJj',
+      'data:image/png,abc',
+    ]) {
+      expect(extractPastedImageDataUrl(text, transfer({}))).toBeUndefined();
+    }
+  });
+
+  it.each([
+    ['image/svg+xml', 'PHN2Zy8+'],
+    ['image/png', 'not_base64!'],
+    ['image/jpeg', 'iVBORw0KGgoAAAANSUhEUg=='],
+    ['image/png', 'iVBORw0KGgoAAAANbad!'],
+  ])(
+    'rejects invalid data for %s before image decoding',
+    async (mediaType, data) => {
+      const decode = vi.fn();
+      vi.stubGlobal('createImageBitmap', decode);
+      try {
+        expect(await readPastedImageDataUrl({ mediaType, data })).toEqual({
+          accepted: [],
+          rejected: [{ reason: 'read-failed' }],
+        });
+        expect(decode).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it('checks the decoded byte limit before decoding the body', async () => {
+    const data = 'A'.repeat(
+      4 * Math.ceil((MAX_IMAGE_ATTACHMENT_DATA_BYTES + 1) / 3),
+    );
+    const decode = vi.spyOn(globalThis, 'atob');
+    try {
+      expect(
+        await readPastedImageDataUrl({ mediaType: 'image/png', data }),
+      ).toEqual({
+        accepted: [],
+        rejected: [{ reason: 'too-large' }],
+      });
+      expect(decode).not.toHaveBeenCalled();
+    } finally {
+      decode.mockRestore();
+    }
+  });
+
   it.each([
     ['image/png', 'photo.bin', 'image/png'],
     ['IMAGE/JPEG', 'photo.bin', 'image/jpeg'],

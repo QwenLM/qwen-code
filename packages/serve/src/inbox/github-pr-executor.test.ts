@@ -28,7 +28,13 @@ vi.mock('node:child_process', async (importOriginal) => ({
     done: (error: null, result: { stdout: string }) => void,
   ) => {
     expect(file).toBe('git');
-    expect(args).toEqual(['remote', 'get-url', '--all', 'origin']);
+    expect(args).toEqual([
+      'config',
+      '--local',
+      '-z',
+      '--get-all',
+      'remote.origin.url',
+    ]);
     expect(options.cwd).toBe('/secondary');
     expect(options.env).toMatchObject({ TEST_WORKSPACE: 'secondary' });
     expect(options.env['GIT_DIR']).toBeUndefined();
@@ -49,12 +55,15 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function fixture(action: 'review' | 'verify-pr' = 'review') {
+function fixture(
+  action: 'review' | 'verify-pr' = 'review',
+  repositoryName = repository,
+) {
   const task = {
     ...normalizeGitHubPrTask({
       kind: 'pr_push',
       deliveryId: 'untrusted --publish',
-      repository,
+      repository: repositoryName,
       headSha,
       prNumber: 42,
       action,
@@ -200,7 +209,7 @@ function fixture(action: 'review' | 'verify-pr' = 'review') {
     settings: {
       enabled: true,
       actions: { [action]: { enabled: true, modelServiceId } },
-      repositories: { 'GitHub.com/Team/Repo': 'secondary' },
+      repositories: { [repositoryName]: 'secondary' },
     },
     isEnabledFlash: vi.fn(() => true),
     prepareIsolation,
@@ -265,7 +274,7 @@ describe('GitHub PR fresh session executor', () => {
     await expect(run()).rejects.toMatchObject({ code: 'model_unavailable' });
   });
   beforeEach(() => {
-    git.mockReset().mockReturnValue('git@github.com:Team/Repo.git\n');
+    git.mockReset().mockReturnValue('git@github.com:Team/Repo.git\0');
   });
 
   it('rejects a lease backed by the workspace host bridge', async () => {
@@ -460,40 +469,102 @@ describe('GitHub PR fresh session executor', () => {
   });
 
   it.each([
+    'https://github.com/team/repo',
+    'https://github.com/team/repo/',
+    'https://github.com/team/repo.git',
+    'HTTPS://GitHub.com/Team/Repo/',
+    'https://github.com./team/repo',
+    'https://github.com:443/team/repo',
+    'ssh://git@github.com/team/repo',
+    'ssh://git@github.com:22/team/repo.git',
+    'SSH://GIT@GITHUB.COM:22/Team/Repo.git',
+    'git@github.com:team/repo',
+    'git@github.com:/team/repo.git',
+  ])('accepts configured origin %s', async (url) => {
+    git.mockReturnValue(`${url}\0`);
+    const { run, prepareIsolation } = fixture();
+    await run();
+    expect(prepareIsolation).toHaveBeenCalledOnce();
+  });
+
+  it('accepts an equivalent Aone origin host', async () => {
+    git.mockReturnValue('git@gitlab.alibaba-inc.com:team/repo.git\0');
+    const { run, prepareIsolation } = fixture(
+      'review',
+      'code.alibaba-inc.com/team/repo',
+    );
+    await run();
+    expect(prepareIsolation).toHaveBeenCalledOnce();
+  });
+
+  it.each([
     'https://other.com/team/repo',
     'https://github.com/team/repo/sub',
     'https://github.com/team/repo\nhttps://github.com/team/other',
+    'http://github.com/team/repo',
+    'https://github.com/team/repo?x=1',
     'github.com/team/repo.git',
     'https://secret@github.com/team/repo.git',
+    'ssh://secret@github.com/team/repo.git',
+    'ssh://git:secret@github.com/team/repo.git',
+    'git@secret@github.com:team/repo',
   ])('rejects mismatched or ambiguous origin %s', async (url) => {
-    git.mockReturnValue(`${url}\n`);
+    git.mockReturnValue(`${url}\0`);
     const { run, prepareIsolation } = fixture();
     await expect(run()).rejects.toThrow('PR workspace origin mismatch');
     expect(prepareIsolation).not.toHaveBeenCalled();
   });
 
-  it.each(['fallback', 'wrong model', 'missing confirmation', 'reused'])(
-    'does not hand off a %s session',
-    async (reason) => {
-      const { child, run, onSession, bridge, lease } = fixture();
-      if (reason === 'fallback') child.modelApplied = false;
-      if (reason === 'wrong model')
-        child.startupConfigApplied.modelServiceId = 'default';
-      if (reason === 'missing confirmation')
-        Reflect.deleteProperty(child, 'startupConfigApplied');
-      if (reason === 'reused') child.attached = true;
-      await expect(run()).rejects.toThrow();
-      expect(onSession).not.toHaveBeenCalled();
-      expect(bridge.sendPrompt).not.toHaveBeenCalled();
-      expect(bridge.closeSession).toHaveBeenCalledTimes(
-        reason === 'reused' ? 0 : 1,
+  it('rejects multiple configured origin URLs even when each matches', async () => {
+    git.mockReturnValue(
+      'git@github.com:team/repo\0ssh://git@github.com/team/repo\0',
+    );
+    const { run, prepareIsolation } = fixture();
+    await expect(run()).rejects.toThrow('PR workspace origin mismatch');
+    expect(prepareIsolation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'fallback',
+    'wrong model',
+    'missing confirmation',
+    'reused',
+    'wrong session id',
+    'wrong child workspace',
+  ])('does not hand off a %s session', async (reason) => {
+    const { child, run, onSession, bridge, lease } = fixture();
+    if (reason === 'fallback') child.modelApplied = false;
+    if (reason === 'wrong model')
+      child.startupConfigApplied.modelServiceId = 'default';
+    if (reason === 'missing confirmation')
+      Reflect.deleteProperty(child, 'startupConfigApplied');
+    if (reason === 'reused') child.attached = true;
+    if (reason === 'wrong child workspace') child.workspaceCwd = '/other';
+    if (reason === 'wrong session id') {
+      const spawn = bridge.spawnOrAttach.getMockImplementation()!;
+      bridge.spawnOrAttach.mockImplementation(async (req) => ({
+        ...(await spawn(req)),
+        sessionId: 'other',
+      }));
+    }
+    await expect(run()).rejects.toThrow();
+    expect(onSession).not.toHaveBeenCalled();
+    expect(bridge.sendPrompt).not.toHaveBeenCalled();
+    expect(bridge.closeSession).toHaveBeenCalledTimes(
+      reason === 'reused' ? 0 : 1,
+    );
+    if (reason === 'wrong session id') {
+      expect(bridge.closeSession).toHaveBeenCalledWith(
+        'other',
+        undefined,
+        expect.anything(),
       );
-      expect(bridge.detachClient).toHaveBeenCalledTimes(
-        reason === 'reused' ? 1 : 0,
-      );
-      expect(lease.dispose).toHaveBeenCalledOnce();
-    },
-  );
+    }
+    expect(bridge.detachClient).toHaveBeenCalledTimes(
+      reason === 'reused' ? 1 : 0,
+    );
+    expect(lease.dispose).toHaveBeenCalledOnce();
+  });
 
   it('continues dispatch after a policy revision on the same generation', async () => {
     const { run, entry, onSession, bridge, lease } = fixture();
@@ -515,6 +586,8 @@ describe('GitHub PR fresh session executor', () => {
     'bridge',
     'origin',
     'model',
+    'status session',
+    'status workspace',
     'isolation',
   ])('rechecks after onSession: %s', async (reason) => {
     const { run, entry, onSession, bridge, control, lease } = fixture();
@@ -534,13 +607,29 @@ describe('GitHub PR fresh session executor', () => {
       if (reason === 'bridge')
         entry.current.runtime.bridge = { ...entry.current.runtime.bridge };
       if (reason === 'origin')
-        git.mockReturnValue('https://github.com/other/repo\n');
+        git.mockReturnValue('https://github.com/other/repo\0');
       if (reason === 'model')
         bridge.getConfirmedSessionContextStatus.mockImplementation(
           async (sessionId) => ({
             sessionId,
             workspaceCwd,
             state: { models: { currentModelId: 'default' } },
+          }),
+        );
+      if (reason === 'status session')
+        bridge.getConfirmedSessionContextStatus.mockImplementation(
+          async () => ({
+            sessionId: 'other',
+            workspaceCwd,
+            state: { models: { currentModelId: modelServiceId } },
+          }),
+        );
+      if (reason === 'status workspace')
+        bridge.getConfirmedSessionContextStatus.mockImplementation(
+          async (sessionId) => ({
+            sessionId,
+            workspaceCwd: '/other',
+            state: { models: { currentModelId: modelServiceId } },
           }),
         );
       if (reason === 'isolation') lease.isCurrent.mockReturnValue(false);
@@ -620,6 +709,113 @@ describe('GitHub PR fresh session executor', () => {
     expect(lease.dispose).not.toHaveBeenCalled();
     stopped.resolve(true);
     await expect(result).rejects.toThrow('startup failed');
+    expect(lease.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('bounds failed-spawn teardown wait and disposes the lease', async () => {
+    vi.useFakeTimers();
+    try {
+      const { run, bridge, lease } = fixture();
+      const never = new Promise<boolean>(() => {});
+      bridge.spawnOrAttach.mockImplementation(async (req) => {
+        req.onFailedSpawnTeardown?.(never);
+        throw new Error('startup failed');
+      });
+      const result = run();
+      const outcome = result.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lease.dispose).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(lease.dispose).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await outcome) as Error).toHaveProperty(
+        'message',
+        'PR spawn teardown unconfirmed',
+      );
+      expect(lease.dispose).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects unconfirmed failed-spawn teardown and closes pending session', async () => {
+    const { run, bridge, lease } = fixture();
+    bridge.hasSessionOrPendingRegistration.mockReturnValue(true);
+    bridge.spawnOrAttach.mockImplementation(async (req) => {
+      req.onFailedSpawnTeardown?.(Promise.resolve(false));
+      throw new Error('startup failed');
+    });
+    await expect(run()).rejects.toThrow('PR spawn teardown unconfirmed');
+    const id = bridge.spawnOrAttach.mock.calls[0]![0].sessionId;
+    expect(bridge.closeSession).toHaveBeenCalledWith(id, undefined, {
+      requireAgentClose: true,
+      agentCloseTimeoutMs: expect.any(Number),
+    });
+    expect(lease.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('treats rejected failed-spawn teardown as unconfirmed and cleans up', async () => {
+    const { run, bridge, lease } = fixture();
+    bridge.hasSessionOrPendingRegistration.mockReturnValue(true);
+    bridge.spawnOrAttach.mockImplementation(async (req) => {
+      req.onFailedSpawnTeardown?.(Promise.reject(new Error('teardown failed')));
+      throw new Error('startup failed');
+    });
+    await expect(run()).rejects.toThrow('PR spawn teardown unconfirmed');
+    const id = bridge.spawnOrAttach.mock.calls[0]![0].sessionId;
+    expect(bridge.closeSession).toHaveBeenCalledWith(id, undefined, {
+      requireAgentClose: true,
+      agentCloseTimeoutMs: expect.any(Number),
+    });
+    expect(lease.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('bounds cancellation wait and still disposes the lease', async () => {
+    const { run, bridge, control, lease, onSession } = fixture();
+    const turn = deferred<{ stopReason: string }>();
+    bridge.sendPrompt.mockReturnValue(turn.promise);
+    bridge.cancelSession.mockReturnValue(new Promise<void>(() => {}));
+    const result = run();
+    await vi.waitFor(() => expect(bridge.sendPrompt).toHaveBeenCalledOnce());
+    vi.useFakeTimers();
+    try {
+      const outcome = result.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      control.abort();
+      expect(bridge.cancelSession).toHaveBeenCalledWith(
+        onSession.mock.calls[0]![0],
+      );
+      turn.resolve({ stopReason: 'end_turn' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(bridge.closeSession).not.toHaveBeenCalled();
+      expect(lease.dispose).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect((await outcome) as Error).toHaveProperty('name', 'AbortError');
+      expect(bridge.closeSession).toHaveBeenCalledOnce();
+      expect(lease.dispose).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('detaches abort cancellation once cleanup starts', async () => {
+    const { run, lease, bridge, control } = fixture();
+    lease.confirmCompletion.mockRejectedValue(
+      new PrTaskFailure('invalid_report'),
+    );
+    const close = deferred<boolean>();
+    bridge.closeSession.mockReturnValue(close.promise);
+    const result = run();
+    await vi.waitFor(() => expect(bridge.closeSession).toHaveBeenCalledOnce());
+    control.abort();
+    expect(bridge.cancelSession).not.toHaveBeenCalled();
+    close.resolve(true);
+    await expect(result).rejects.toMatchObject({ code: 'invalid_report' });
     expect(lease.dispose).toHaveBeenCalledOnce();
   });
 

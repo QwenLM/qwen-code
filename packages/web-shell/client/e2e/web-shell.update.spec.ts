@@ -15,10 +15,7 @@ async function expectUpdateInMore(page: Page) {
     .toBeGreaterThan(48);
   const settings = { name: '设置', exact: true };
   const rail = page.locator('[data-web-shell-navigation-rail]');
-  await expect(rail.getByRole('button', settings)).toHaveCount(1);
-  await expect(
-    rail.locator('[data-web-shell-settings-shortcut]'),
-  ).toBeVisible();
+  await expect(rail.getByRole('button', settings)).toHaveCount(0);
   await expect(more.getByRole('button', settings)).toBeVisible();
 }
 

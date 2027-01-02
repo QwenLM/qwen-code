@@ -1050,6 +1050,14 @@ const labels: Record<string, [string, string, string, string, string, string]> =
       'تأكيد وتطبيق',
       '確認して適用',
     ],
+    manageDraftDirty: [
+      'Save or discard the settings draft before applying a proposal.',
+      '请先保存或放弃设置草稿，再应用提案。',
+      '請先儲存或捨棄設定草稿，再套用提案。',
+      'Сохраните или отмените черновик настроек, прежде чем применять предложение.',
+      'احفظ مسودة الإعدادات أو تجاهلها قبل تطبيق المقترح.',
+      '提案を適用する前に、設定の下書きを保存または破棄してください。',
+    ],
     manageApplied: [
       'Change applied.',
       '变更已应用。',

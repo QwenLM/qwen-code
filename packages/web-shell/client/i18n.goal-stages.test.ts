@@ -10,6 +10,7 @@ describe('goalStages workflow catalog parity', () => {
       'workflow.goal.pause',
       'workflow.goal.resume',
       'workflow.goal.confirmContinue',
+      'workflow.goal.dismissConfirmation',
       'workflow.goal.pendingAction',
       'workflow.goal.stageSummary',
       'workflow.goal.stageDeliverables',

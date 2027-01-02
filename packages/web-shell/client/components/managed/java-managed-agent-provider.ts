@@ -495,7 +495,7 @@ export function createJavaManagedAgentProvider(
     request: {
       agentId: string;
       modelId?: string;
-      reasoningEffort?: import('./managed-agent-provider').ManagedReasoningEffort;
+      reasoningEffort?: import('./managed-agent-provider').ManagedReasoningSelection;
       memoryStoreId?: string;
       workspaceId: string;
       cwdRelative: string;
@@ -1222,7 +1222,12 @@ export function createJavaManagedAgentProvider(
                     (effort) => !reasoningEffort(effort),
                   ) ||
                   new Set(item.reasoningEfforts).size !==
-                    item.reasoningEfforts.length)),
+                    item.reasoningEfforts.length)) ||
+              (item.reasoning !== undefined &&
+                (typeof item.reasoning?.canDisable !== 'boolean' ||
+                  typeof item.reasoning.toggleOnly !== 'boolean' ||
+                  (item.reasoning.defaultEffort !== undefined &&
+                    !reasoningEffort(item.reasoning.defaultEffort)))),
           ) ||
           new Set(result.models.map((item) => item.modelId)).size !==
             result.models.length
@@ -1235,11 +1240,18 @@ export function createJavaManagedAgentProvider(
             : {}),
           modelSelection: selection,
           models: result.models.map(
-            ({ modelId, label, contextWindowSize, reasoningEfforts }) => ({
+            ({
+              modelId,
+              label,
+              contextWindowSize,
+              reasoningEfforts,
+              reasoning,
+            }) => ({
               modelId,
               label,
               ...(contextWindowSize !== undefined ? { contextWindowSize } : {}),
               ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+              ...(reasoning !== undefined ? { reasoning } : {}),
             }),
           ),
         };
@@ -1589,6 +1601,9 @@ export function createJavaManagedAgentProvider(
                   page.capabilities?.workspaceDirectorySelection === true,
                 canImportLocalDirectory:
                   page.capabilities?.localDirectoryImport === true,
+                ...(page.capabilities?.workspaceRestore === true
+                  ? { canRestoreWorkspace: true }
+                  : {}),
                 supportsApprovalModeSelection:
                   page.capabilities?.approvalModeSelection === true,
                 ...(page.capabilities?.githubPrListCache === 1
@@ -1603,10 +1618,30 @@ export function createJavaManagedAgentProvider(
                   : {}),
                 artifactLibrary:
                   page.capabilities?.workspaceArtifactLibrary === true,
+                workspaceOrder: page.capabilities?.workspaceOrder === true,
               };
             },
             async get(workspaceId, request) {
               return client.getWorkspace(workspaceId, request.signal);
+            },
+            listRemovedWorkspaces: (request, options) =>
+              client.listRemovedWorkspaces(request, options.signal),
+            restoreWorkspace: (request, options) =>
+              client.restoreWorkspace(request, options.signal),
+            renameWorkspace: (workspaceId, displayName) =>
+              client.renameWorkspace(workspaceId, displayName),
+            removeWorkspace: (workspaceId) =>
+              client.removeWorkspace(workspaceId),
+            async getOrder(request) {
+              const result = await client.getWorkspaceOrder(request.signal);
+              return result.workspaceIds;
+            },
+            async setOrder(workspaceIds, request) {
+              const result = await client.setWorkspaceOrder(
+                workspaceIds,
+                request.signal,
+              );
+              return result.workspaceIds;
             },
             createWorkspace: (request, command) =>
               client.createWorkspace(
@@ -1616,7 +1651,11 @@ export function createJavaManagedAgentProvider(
             directories: (request, command) =>
               client.workspaceDirectories(request, command.signal),
             getSessionOptions: (agentId, request) =>
-              client.getSessionOptions(agentId, request.signal),
+              client.getSessionOptions(
+                agentId,
+                request.signal,
+                request.workspaceId,
+              ),
             createEmpty: (
               {
                 agentId,
@@ -1676,6 +1715,37 @@ export function createJavaManagedAgentProvider(
           },
         }
       : {}),
+    sessionImports: {
+      create: (request, command) =>
+        client.createSessionImport(
+          {
+            ...request,
+            idempotencyKey: command.idempotencyKey,
+            requestId: managedRequestId(),
+          },
+          command.signal,
+        ),
+      refreshUploadUrls: (request, options) =>
+        client.refreshSessionImportUploadUrls(
+          { ...request, requestId: managedRequestId() },
+          options.signal,
+        ),
+      start: (request, options) =>
+        client.startSessionImport(
+          { ...request, requestId: managedRequestId() },
+          options.signal,
+        ),
+      get: (importId, options) =>
+        client.getSessionImport(
+          { importId, requestId: managedRequestId() },
+          options.signal,
+        ),
+      cancel: (importId, options) =>
+        client.cancelSessionImport(
+          { importId, requestId: managedRequestId() },
+          options.signal,
+        ),
+    },
     ...(options.discoverWorkspaceGit === true
       ? {
           gitDiscovery: {
@@ -1961,9 +2031,13 @@ export function createJavaManagedAgentProvider(
       }
     },
     async getSession(sessionId, request) {
-      return toSessionSummary(
-        await client.getSession(sessionId, request.signal),
-      );
+      const session = await client.getSession(sessionId, request.signal);
+      const summary = toSessionSummary(session);
+      const workerEnvironment = session.environment?.workerEnvironment;
+      if (workerEnvironment) {
+        summary.workerEnvironment = workerEnvironment;
+      }
+      return summary;
     },
     async getTranscript(sessionId, request) {
       const transcript = await client.getTranscript(
@@ -2260,21 +2334,22 @@ function reasoningEffort(
 function modelSelection(value: unknown): ManagedModelSelection | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const data = value as Record<string, unknown>;
+  const effort = data['reasoningEffort'];
   if (
     !Number.isSafeInteger(data['revision']) ||
     Number(data['revision']) < 0 ||
     (data['modelId'] !== undefined && !modelId(data['modelId'])) ||
     (Number(data['revision']) > 0 && data['modelId'] === undefined) ||
-    (data['reasoningEffort'] !== undefined &&
-      (!reasoningEffort(data['reasoningEffort']) ||
+    (effort !== undefined &&
+      ((effort !== 'none' && !reasoningEffort(effort)) ||
         data['modelId'] === undefined))
   )
     return undefined;
   return {
     revision: Number(data['revision']),
     ...(modelId(data['modelId']) ? { modelId: data['modelId'] } : {}),
-    ...(reasoningEffort(data['reasoningEffort'])
-      ? { reasoningEffort: data['reasoningEffort'] }
+    ...(effort === 'none' || reasoningEffort(effort)
+      ? { reasoningEffort: effort }
       : {}),
   };
 }

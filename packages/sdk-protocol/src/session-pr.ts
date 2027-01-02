@@ -16,6 +16,7 @@ import type {
   DaemonSessionPrMergeDefaultCommitMessages,
   DaemonSessionPrMergeInfo,
   DaemonSessionPrMergeMethod,
+  DaemonSessionPrRetargetInfo,
   DaemonSessionPrVerification,
   DaemonSessionPrVerificationReason,
   DaemonSessionPrVerificationStatus,
@@ -776,5 +777,41 @@ export function isDaemonSessionPrMergeInfo(
         !hasControlCharacter(v['viewerLogin']))) &&
     (v['defaultCommitMessages'] === undefined ||
       isDaemonSessionPrMergeDefaultCommitMessages(v['defaultCommitMessages']))
+  );
+}
+
+/** Runtime guard for the live retarget-info response body from the daemon. */
+export function isDaemonSessionPrRetargetInfo(
+  value: unknown,
+): value is DaemonSessionPrRetargetInfo {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const v = value as Record<string, unknown>;
+  const state = v['state'];
+  const branches = v['branches'];
+  return (
+    (state === 'open' || state === 'merged' || state === 'closed') &&
+    Array.isArray(branches) &&
+    branches.length <= 100 &&
+    branches.every(isRefName) &&
+    (v['isCrossRepository'] === undefined ||
+      typeof v['isCrossRepository'] === 'boolean') &&
+    (v['title'] === undefined ||
+      (typeof v['title'] === 'string' &&
+        v['title'].length <= 512 &&
+        !hasControlCharacter(v['title']))) &&
+    (v['headRefName'] === undefined || isRefName(v['headRefName'])) &&
+    (v['baseRefName'] === undefined || isRefName(v['baseRefName'])) &&
+    (v['defaultBranch'] === undefined || isRefName(v['defaultBranch'])) &&
+    (v['branchesTruncated'] === undefined ||
+      typeof v['branchesTruncated'] === 'boolean') &&
+    (v['viewerLogin'] === undefined ||
+      (typeof v['viewerLogin'] === 'string' &&
+        v['viewerLogin'].length > 0 &&
+        v['viewerLogin'].length <= 100 &&
+        !hasControlCharacter(v['viewerLogin']))) &&
+    (v['viewerCanUpdate'] === undefined ||
+      typeof v['viewerCanUpdate'] === 'boolean')
   );
 }

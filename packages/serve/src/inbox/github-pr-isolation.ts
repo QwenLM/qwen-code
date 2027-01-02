@@ -16,17 +16,23 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { createAcpSessionBridge } from '@qwen-code/acp-bridge/bridge';
-import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
+import {
+  gitEnv,
+  gitRemoteEnv,
+} from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import { dockerPrChannel } from './github-pr-docker.js';
 import type { GitHubPrEventPayload } from './events.js';
 import { listenPrFlash } from './github-pr-flash.js';
+import { escapePrText } from './pr-text-escape.js';
 
 const execute = promisify(execFile);
 const MAX_SNAPSHOT_BYTES = 512 * 1024 * 1024;
 const MAX_DIFF_BYTES = 4 * 1024 * 1024;
+const ZERO_OID = '0'.repeat(40);
 const EXCLUDED_PATH_PARTS = new Set([
   '.qwen',
   '.claude',
@@ -34,6 +40,7 @@ const EXCLUDED_PATH_PARTS = new Set([
   '.env',
   'AGENTS.md',
   'QWEN.md',
+  '.mcp.json',
 ]);
 type Request = Readonly<
   Pick<
@@ -105,9 +112,9 @@ function assertSafePath(file: Buffer) {
 
 function displayPath(file: Buffer) {
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(file);
+    return escapePrText(new TextDecoder('utf-8', { fatal: true }).decode(file));
   } catch {
-    return `base64:${file.toString('base64')}`;
+    return `\\base64:${file.toString('base64')}`;
   }
 }
 
@@ -262,7 +269,7 @@ async function diffPaths(
     ],
     {
       cwd,
-      env: gitEnv(),
+      env: { ...gitEnv(), GIT_NO_LAZY_FETCH: '1' },
       signal,
       encoding: 'buffer',
       maxBuffer: 32 * 1024 * 1024,
@@ -283,6 +290,10 @@ export async function diffPatch(
     [
       '-c',
       'core.quotePath=false',
+      '-c',
+      'diff.interHunkContext=0',
+      '-c',
+      'diff.suppressBlankEmpty=false',
       'diff',
       '--no-ext-diff',
       '--no-textconv',
@@ -295,7 +306,11 @@ export async function diffPatch(
       head,
       '--',
     ],
-    { cwd, env: gitEnv(), stdio: ['ignore', 'pipe', 'pipe'] },
+    {
+      cwd,
+      env: { ...gitEnv(), GIT_NO_LAZY_FETCH: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
   );
   if (!child.stdout || !child.stderr) throw new Error('Cannot start git diff');
   let stderr = '';
@@ -336,7 +351,7 @@ export async function diffPatch(
         `git diff failed${stderr.trim() ? `: ${stderr.trim()}` : ''}`,
       );
     signal.throwIfAborted();
-    return Buffer.concat(chunks).toString('utf8');
+    return Buffer.concat(chunks);
   } catch (error) {
     stop();
     await exit;
@@ -345,6 +360,230 @@ export async function diffPatch(
   } finally {
     signal.removeEventListener('abort', onAbort);
     stop();
+  }
+}
+
+async function assertChangedBlobsBounded(
+  cwd: string,
+  base: string,
+  head: string,
+  signal: AbortSignal,
+  env: NodeJS.ProcessEnv,
+) {
+  const rawDiff = await execute(
+    'git',
+    [
+      '--no-replace-objects',
+      'diff',
+      '--raw',
+      '--no-abbrev',
+      '-z',
+      '--no-renames',
+      '--no-ext-diff',
+      '--no-textconv',
+      base,
+      head,
+      '--',
+    ],
+    {
+      cwd,
+      env,
+      signal,
+      encoding: 'buffer',
+      maxBuffer: 16 * 1024 * 1024,
+    },
+  );
+  const records = splitNull(Buffer.from(rawDiff.stdout));
+  const present: string[] = [];
+  for (let index = 0; index < records.length; index += 2) {
+    if (index + 1 >= records.length)
+      throw new Error('Invalid PR diff metadata');
+    const match =
+      /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]{40}) ([0-9a-f]{40}) [A-Z]\d*$/.exec(
+        records[index]!.toString('ascii'),
+      );
+    if (!match) throw new Error('Invalid PR diff metadata');
+    const [, oldMode, newMode, oldOid, newOid] = match;
+    for (const [mode, oid] of [
+      [oldMode, oldOid],
+      [newMode, newOid],
+    ] as const) {
+      if (
+        (mode === '100644' || mode === '100755' || mode === '120000') &&
+        oid !== ZERO_OID
+      )
+        present.push(oid);
+    }
+  }
+  if (!present.length) return;
+  signal.throwIfAborted();
+  const child = spawn(
+    'git',
+    ['--no-replace-objects', 'cat-file', '--batch-check'],
+    { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] },
+  );
+  if (!child.stdin || !child.stdout || !child.stderr)
+    throw new Error('Cannot inspect PR blobs');
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (chunk: string) => {
+    stderr = (stderr + chunk).slice(-4096);
+  });
+  let closed = false;
+  const exit = new Promise<number | null>((resolve) => {
+    child.once('error', () => {
+      closed = true;
+      resolve(null);
+    });
+    child.once('close', (code) => {
+      closed = true;
+      resolve(code);
+    });
+  });
+  const stop = () => {
+    if (!closed && child.exitCode === null) child.kill('SIGKILL');
+  };
+  const onAbort = () => stop();
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    if (signal.aborted) stop();
+    child.stdin.on('error', () => {});
+    child.stdin.end(present.join('\n') + '\n');
+    const chunks: Buffer[] = [];
+    for await (const chunk of child.stdout) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const code = await exit;
+    if (code !== 0) {
+      if (
+        /could not fetch .* from promisor remote|could not get object info|promisor remote/i.test(
+          stderr,
+        )
+      )
+        throw new Error('PR blob too large: exceeds fetch transfer limit');
+      throw new Error(
+        `PR blob metadata unavailable${stderr.trim() ? `: ${stderr.trim()}` : ''}`,
+      );
+    }
+    const lines = Buffer.concat(chunks).toString('ascii').trimEnd().split('\n');
+    if (lines.length !== present.length)
+      throw new Error('PR blob metadata unavailable');
+    let total = 0;
+    for (let index = 0; index < present.length; index++) {
+      if (lines[index] === `${present[index]} missing`)
+        throw new Error('PR blob too large: exceeds fetch transfer limit');
+      const match = /^([0-9a-f]{40}) blob ([0-9]+)$/.exec(lines[index]!);
+      if (!match || match[1] !== present[index])
+        throw new Error('PR blob metadata unavailable');
+      const size = Number(match[2]);
+      if (!Number.isSafeInteger(size))
+        throw new Error('PR blob metadata unavailable');
+      total += size;
+      if (total > MAX_SNAPSHOT_BYTES)
+        throw new Error('PR blob too large: exceeds snapshot limit');
+    }
+    signal.throwIfAborted();
+  } catch (error) {
+    stop();
+    await exit;
+    signal.throwIfAborted();
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    stop();
+  }
+}
+
+async function probeNoLazyFetchSupport(
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal,
+) {
+  const root = await mkdtemp(join(tmpdir(), 'pr-git-probe-'));
+  const probeEnv = {
+    ...env,
+    GIT_ALLOW_PROTOCOL: 'file',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
+  };
+  try {
+    const source = join(root, 'source');
+    const target = join(root, 'target');
+    await mkdir(source);
+    await mkdir(target);
+    const probeGit = async (
+      cwd: string,
+      args: string[],
+      gitEnv: NodeJS.ProcessEnv = probeEnv,
+    ) =>
+      (
+        await execute(
+          'git',
+          [
+            '-c',
+            'core.hooksPath=/dev/null',
+            '-c',
+            'protocol.file.allow=always',
+            '-c',
+            'commit.gpgsign=false',
+            ...args,
+          ],
+          { cwd, env: gitEnv, signal, timeout: 30000 },
+        )
+      ).stdout.trim();
+    await probeGit(source, ['init', '--template=', '-q', '-b', 'main']);
+    await probeGit(source, ['config', 'uploadpack.allowFilter', 'true']);
+    await writeFile(join(source, 'probe.bin'), '0123456789abcdef');
+    await probeGit(source, [
+      '-c',
+      'user.name=probe',
+      '-c',
+      'user.email=probe@example.invalid',
+      'add',
+      'probe.bin',
+    ]);
+    await probeGit(source, [
+      '-c',
+      'user.name=probe',
+      '-c',
+      'user.email=probe@example.invalid',
+      'commit',
+      '-q',
+      '-m',
+      'probe',
+    ]);
+    const [headOid, blobOid] = (
+      await probeGit(source, ['rev-parse', 'HEAD', 'HEAD:probe.bin'])
+    ).split('\n');
+    await probeGit(target, ['init', '--bare', '--template=', '.']);
+    await probeGit(target, [
+      'remote',
+      'add',
+      'origin',
+      pathToFileURL(source).href,
+    ]);
+    await probeGit(target, [
+      'fetch',
+      '-q',
+      '--no-tags',
+      '--filter=blob:limit=8',
+      '--depth=1',
+      'origin',
+      `${headOid}:refs/heads/probe`,
+    ]);
+    const catFileArgs = ['--no-replace-objects', 'cat-file', '-e', blobOid!];
+    try {
+      await probeGit(target, catFileArgs);
+      return { supported: false as const };
+    } catch {
+      signal.throwIfAborted();
+      const controlEnv: NodeJS.ProcessEnv = { ...probeEnv };
+      delete controlEnv['GIT_NO_LAZY_FETCH'];
+      await probeGit(target, catFileArgs, controlEnv);
+      signal.throwIfAborted();
+      return { supported: true as const };
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 }
 
@@ -363,7 +602,11 @@ export async function fetchPrCommits(
   )
     throw new Error('Invalid PR revision');
   const { baseRefName, baseRefOid } = prTarget.parse(target);
-  const env = { ...gitEnv(), GIT_TERMINAL_PROMPT: '0' };
+  const env = {
+    ...gitRemoteEnv(),
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_NO_LAZY_FETCH: '1',
+  };
   const git = async (...args: string[]) =>
     (
       await execute(
@@ -378,16 +621,39 @@ export async function fetchPrCommits(
         { cwd: directory, env, signal, timeout: 120000 },
       )
     ).stdout.trim();
+  let probe: { supported: boolean };
+  try {
+    probe = await probeNoLazyFetchSupport(env, signal);
+  } catch (error) {
+    signal.throwIfAborted();
+    const version = await git('--version').catch(() => 'unavailable');
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `PR isolation could not verify GIT_NO_LAZY_FETCH support (found ${version}): ${detail}`,
+    );
+  }
+  if (!probe.supported) {
+    const version = await git('--version').catch(() => 'unavailable');
+    throw new Error(
+      `PR isolation requires a git that honors GIT_NO_LAZY_FETCH (found ${version})`,
+    );
+  }
   await git('init', '--bare', '--template=', '.');
+  try {
+    await git('remote', 'add', 'origin', remote);
+  } catch {
+    await git('remote', 'set-url', 'origin', remote);
+  }
   for (const depth of [32, 128, 512, 2048]) {
     await git(
       'fetch',
       '--atomic',
       '--no-tags',
       '--no-recurse-submodules',
+      '--filter=blob:limit=1048576',
       `--depth=${depth}`,
       '--',
-      remote,
+      'origin',
       `refs/heads/${baseRefName}:refs/heads/base`,
       `refs/pull/${prNumber}/head:refs/heads/pr`,
     );
@@ -405,14 +671,19 @@ export async function fetchPrCommits(
       },
     );
     if (commitOid.safeParse(base).success) {
-      if (!shallow) return { head, base };
+      if (!shallow) {
+        await assertChangedBlobsBounded(directory, base, head, signal, env);
+        return { head, base };
+      }
       // Any truncated path outside the candidate's ancestry can hide a better base.
       const boundary = new Set(
         (await readFile(join(directory, 'shallow'), 'utf8')).trim().split('\n'),
       );
       const outside = await git('rev-list', baseRefOid, head, '--not', base);
-      if (!outside.split('\n').some((oid) => boundary.has(oid)))
+      if (!outside.split('\n').some((oid) => boundary.has(oid))) {
+        await assertChangedBlobsBounded(directory, base, head, signal, env);
         return { head, base };
+      }
     }
     if (!shallow) break;
   }
@@ -587,8 +858,11 @@ export function dockerPrIsolation(options: {
         const trustedDir = join(root, 'trusted');
         await mkdir(trustedDir);
         const changedPaths = await diffPaths(objects, base, head, signal);
-        const patch = await diffPatch(objects, base, head, signal);
-        if (!patch.trim()) throw new Error('No review diff');
+        const patchBytes = await diffPatch(objects, base, head, signal);
+        if (!patchBytes.length) throw new Error('No review diff');
+        const patch = patchBytes.toString('utf8');
+        if (/^Binary files .* differ$/m.test(patch))
+          throw new Error('Binary PR diff is unsupported');
         await materializePrHead(
           objects,
           head,
@@ -597,8 +871,10 @@ export function dockerPrIsolation(options: {
           changedPaths,
           join(trustedDir, 'tree.txt'),
         );
-        const patchSha256 = createHash('sha256').update(patch).digest('hex');
-        await writeFile(join(trustedDir, 'review.diff'), patch, {
+        const patchSha256 = createHash('sha256')
+          .update(patchBytes)
+          .digest('hex');
+        await writeFile(join(trustedDir, 'review.diff'), patchBytes, {
           mode: 0o400,
         });
         signal.throwIfAborted();

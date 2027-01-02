@@ -1222,5 +1222,522 @@ cp '${fixtureDir}'/"$file" "$out"
         `${ghPrefix}/${archiveName}`,
       ]);
     });
+
+    it('auto-resolves the latest published bun-aot-preview-v* tag across pages when --tag is omitted and preserves --rollback', () => {
+      const root = makeRoot();
+      const home = path.join(root, 'home');
+      const installDir = path.join(root, 'aot-auto-latest-dir');
+      const fixtureDir = path.join(root, 'release-fixtures');
+      mkdirSync(fixtureDir, { recursive: true });
+
+      const archiveName = `qwen-code-${hostTarget}-bun-aot-preview.tar.gz`;
+      const otherTarget =
+        hostTarget === 'linux-x64' ? 'linux-arm64' : 'linux-x64';
+      const otherArchiveName = `qwen-code-${otherTarget}-bun-aot-preview.tar.gz`;
+
+      // Seed an existing 0.32.0 install first so we verify --rollback after auto-resolve upgrade.
+      const prevArchive = buildArchive(root, 'prev-0320', {
+        version: '0.32.0',
+      });
+      const seedRes = runInstaller(
+        [
+          '--archive',
+          prevArchive,
+          '--sha256',
+          hash(readFileSync(prevArchive)),
+          '--dir',
+          installDir,
+        ],
+        { HOME: home },
+      );
+      expect(seedRes.status, seedRes.stderr).toBe(0);
+
+      const latestArchive = buildArchive(root, 'latest-0350', {
+        version: '0.35.0',
+      });
+      const latestSha = hash(readFileSync(latestArchive));
+      writeFileSync(
+        path.join(fixtureDir, archiveName),
+        readFileSync(latestArchive),
+      );
+      put(
+        path.join(fixtureDir, 'SHA256SUMS'),
+        `${latestSha}  ${archiveName}\n`,
+      );
+
+      const page1 = [
+        // Draft release with higher version must be skipped.
+        {
+          tag_name: 'bun-aot-preview-v0.99.0',
+          draft: true,
+          assets: [
+            { name: archiveName, state: 'uploaded' },
+            { name: 'SHA256SUMS', state: 'uploaded' },
+          ],
+        },
+        // Non-AOT v* release must be ignored even if it has spoofed JSON inside body.
+        {
+          tag_name: 'v1.0.0',
+          draft: false,
+          body:
+            'fake: {"tag_name":"bun-aot-preview-v9.9.9","draft":false,"assets":[{"name":"' +
+            archiveName +
+            '","state":"uploaded"},{"name":"SHA256SUMS","state":"uploaded"}]}',
+          assets: [
+            { name: archiveName, state: 'uploaded' },
+            { name: 'SHA256SUMS', state: 'uploaded' },
+          ],
+        },
+        // Asset still in "starter" state (not uploaded) and nested uploader named SHA256SUMS must be ignored.
+        {
+          tag_name: 'bun-aot-preview-v0.36.0',
+          draft: false,
+          assets: [
+            {
+              name: archiveName,
+              state: 'starter',
+              uploader: { name: 'SHA256SUMS', state: 'uploaded' },
+            },
+            { name: 'SHA256SUMS', state: 'uploaded' },
+          ],
+        },
+        // Missing host archive (only another platform).
+        {
+          tag_name: 'bun-aot-preview-v0.35.1',
+          draft: false,
+          assets: [
+            { name: otherArchiveName, state: 'uploaded' },
+            { name: 'SHA256SUMS', state: 'uploaded' },
+          ],
+        },
+        // Valid prerelease and base release on page 1.
+        {
+          tag_name: 'bun-aot-preview-v0.35.0-preview.1',
+          draft: false,
+          assets: [
+            { name: archiveName, state: 'uploaded' },
+            { name: 'SHA256SUMS', state: 'uploaded' },
+          ],
+        },
+        {
+          tag_name: 'bun-aot-preview-v0.35.0',
+          draft: false,
+          assets: [
+            { name: archiveName, state: 'uploaded' },
+            { name: 'SHA256SUMS', state: 'uploaded' },
+          ],
+        },
+      ];
+      // Page 2 has revisions -r2 and -r10 (numeric comparison must pick -r10 over -r2)
+      // plus malformed/reserved tags that must be ignored.
+      const page2 = [
+        {
+          tag_name: 'bun-aot-preview-v0.35.0-r2',
+          draft: false,
+          assets: [
+            { name: archiveName, state: 'uploaded' },
+            { name: 'SHA256SUMS', state: 'uploaded' },
+          ],
+        },
+        {
+          assets: [
+            { state: 'uploaded', name: 'SHA256SUMS' },
+            { name: archiveName },
+          ],
+          draft: false,
+          tag_name: 'bun-aot-preview-v0.35.0-r10',
+        },
+        {
+          tag_name: 'bun-aot-preview-v0.99.0-r0',
+          draft: false,
+          assets: [
+            { name: archiveName, state: 'uploaded' },
+            { name: 'SHA256SUMS', state: 'uploaded' },
+          ],
+        },
+      ];
+      writeFileSync(path.join(fixtureDir, 'page1.json'), JSON.stringify(page1));
+      writeFileSync(path.join(fixtureDir, 'page2.json'), JSON.stringify(page2));
+
+      const fakeBin = path.join(root, 'fake-curl-bin');
+      const curlCallLog = path.join(fixtureDir, 'curl-calls.log');
+      put(
+        path.join(fakeBin, 'curl'),
+        `#!/usr/bin/env sh
+set -eu
+out=""
+hdr=""
+url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -D) hdr="$2"; shift 2 ;;
+    -H|--proto|--max-redirs|--connect-timeout|--max-time) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+printf '%s\\n' "$url" >> '${curlCallLog}'
+case "$url" in
+  "https://api.github.com/repos/QwenLM/qwen-code/releases?per_page=100")
+    if [ -n "$hdr" ]; then
+      printf 'HTTP/2 200\\r\\nlink: <https://api.github.com/repositories/985660889/releases?per_page=100&page=2>; rel="next", <https://api.github.com/repositories/985660889/releases?per_page=100&page=2>; rel="last"\\r\\n\\r\\n' > "$hdr"
+    fi
+    cp '${fixtureDir}/page1.json' "$out"
+    ;;
+  "https://api.github.com/repositories/985660889/releases?per_page=100&page=2")
+    if [ -n "$hdr" ]; then
+      printf 'HTTP/2 200\\r\\n\\r\\n' > "$hdr"
+    fi
+    cp '${fixtureDir}/page2.json' "$out"
+    ;;
+  *)
+    file=$(basename "$url")
+    cp '${fixtureDir}'/"$file" "$out"
+    ;;
+esac
+`,
+        true,
+      );
+
+      const env = { HOME: home, PATH: `${fakeBin}:${process.env.PATH}` };
+      const res = runInstaller(['--dir', installDir], env);
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.stdout).toContain('resolved: bun-aot-preview-v0.35.0-r10');
+      expect(res.stdout).toContain('version 0.35.0');
+      expect(
+        execFileSync(
+          path.join(installDir, 'qwen-code/bin/qwen'),
+          ['--version'],
+          { encoding: 'utf8' },
+        ).trim(),
+      ).toBe('0.35.0');
+
+      const calls = readFileSync(curlCallLog, 'utf8')
+        .split('\n')
+        .filter(Boolean);
+      expect(calls).toEqual([
+        'https://api.github.com/repos/QwenLM/qwen-code/releases?per_page=100',
+        'https://api.github.com/repositories/985660889/releases?per_page=100&page=2',
+        `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/releases/qwen-code/bun-aot-preview-v0.35.0-r10/SHA256SUMS`,
+        `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/releases/qwen-code/bun-aot-preview-v0.35.0-r10/${archiveName}`,
+      ]);
+
+      // Rollback must restore the pre-upgrade 0.32.0 build cleanly.
+      const rb = runInstaller(['--rollback', '--dir', installDir], env);
+      expect(rb.status, rb.stderr).toBe(0);
+      expect(
+        execFileSync(
+          path.join(installDir, 'qwen-code/bin/qwen'),
+          ['--version'],
+          { encoding: 'utf8' },
+        ).trim(),
+      ).toBe('0.32.0');
+    });
+
+    it('rejects empty --tag, untrusted pagination links, API errors, and unsupported hosts before auto-resolving', () => {
+      const root = makeRoot();
+      const home = path.join(root, 'home');
+      const installDir = path.join(root, 'aot-auto-errors-dir');
+      const fixtureDir = path.join(root, 'release-fixtures');
+      mkdirSync(fixtureDir, { recursive: true });
+
+      const archiveName = `qwen-code-${hostTarget}-bun-aot-preview.tar.gz`;
+      const archive = buildArchive(root, 'auto-err', { version: '0.35.0' });
+      const archiveSha = hash(readFileSync(archive));
+      writeFileSync(path.join(fixtureDir, archiveName), readFileSync(archive));
+      put(
+        path.join(fixtureDir, 'SHA256SUMS'),
+        `${archiveSha}  ${archiveName}\n`,
+      );
+      writeFileSync(
+        path.join(fixtureDir, 'one-valid.json'),
+        JSON.stringify([
+          {
+            tag_name: 'bun-aot-preview-v0.35.0',
+            draft: false,
+            assets: [
+              { name: archiveName, state: 'uploaded' },
+              { name: 'SHA256SUMS', state: 'uploaded' },
+            ],
+          },
+        ]),
+      );
+      writeFileSync(path.join(fixtureDir, 'empty.json'), '[]');
+      writeFileSync(
+        path.join(fixtureDir, 'rate-limit.json'),
+        JSON.stringify({ message: 'API rate limit exceeded' }),
+      );
+
+      const fakeBin = path.join(root, 'fake-curl-bin');
+      const curlCallLog = path.join(fixtureDir, 'curl-calls.log');
+      put(
+        path.join(fakeBin, 'curl'),
+        `#!/usr/bin/env sh
+set -eu
+out=""
+hdr=""
+url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -D) hdr="$2"; shift 2 ;;
+    -H|--proto|--max-redirs|--connect-timeout|--max-time) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+printf '%s\\n' "$url" >> '${curlCallLog}'
+case "\${FAKE_API_MODE:-ok}:$url" in
+  http-fail:https://api.github.com/*)
+    exit 22
+    ;;
+  non-array:https://api.github.com/*)
+    cp '${fixtureDir}/rate-limit.json' "$out"
+    ;;
+  empty:https://api.github.com/*)
+    cp '${fixtureDir}/empty.json' "$out"
+    ;;
+  evil-next:https://api.github.com/*)
+    if [ -n "$hdr" ]; then
+      printf 'HTTP/2 200\\r\\nlink: <https://evil.example/repos/QwenLM/qwen-code/releases?page=2>; rel="next"\\r\\n\\r\\n' > "$hdr"
+    fi
+    cp '${fixtureDir}/one-valid.json' "$out"
+    ;;
+  cap-pages:https://api.github.com/*)
+    if [ -n "$hdr" ]; then
+      printf 'HTTP/2 200\\r\\nlink: <https://api.github.com/repos/QwenLM/qwen-code/releases?per_page=100&page=next>; rel="next"\\r\\n\\r\\n' > "$hdr"
+    fi
+    cp '${fixtureDir}/empty.json' "$out"
+    ;;
+  *)
+    file=$(basename "$url")
+    cp '${fixtureDir}'/"$file" "$out"
+    ;;
+esac
+`,
+        true,
+      );
+      const readCalls = () =>
+        existsSync(curlCallLog)
+          ? readFileSync(curlCallLog, 'utf8').split('\n').filter(Boolean)
+          : [];
+
+      // 1) Explicit empty --tag "" must fail closed without touching the network.
+      const emptyTag = runInstaller(['--tag', '', '--dir', installDir], {
+        HOME: home,
+        PATH: `${fakeBin}:${process.env.PATH}`,
+      });
+      expect(emptyTag.status).not.toBe(0);
+      expect(emptyTag.stderr).toContain('--tag requires a value');
+      expect(readCalls()).toEqual([]);
+
+      // 2) Unsupported host without --tag must fail before any API request.
+      const badHostBin = path.join(root, 'bad-host-bin');
+      put(
+        path.join(badHostBin, 'uname'),
+        `#!/usr/bin/env sh
+if [ "$1" = "-s" ]; then echo FreeBSD; else echo x86_64; fi
+`,
+        true,
+      );
+      const badHost = runInstaller(['--dir', installDir], {
+        HOME: home,
+        PATH: `${badHostBin}:${fakeBin}:${process.env.PATH}`,
+      });
+      expect(badHost.status).not.toBe(0);
+      expect(badHost.stderr).toContain('unsupported platform');
+      expect(readCalls()).toEqual([]);
+
+      // 3) API HTTP failure fails closed and guides the user to --tag.
+      const httpFail = runInstaller(['--dir', installDir], {
+        HOME: home,
+        PATH: `${fakeBin}:${process.env.PATH}`,
+        FAKE_API_MODE: 'http-fail',
+      });
+      expect(httpFail.status).not.toBe(0);
+      expect(httpFail.stderr).toContain('--tag');
+
+      // 4) Non-array JSON response fails closed cleanly.
+      const nonArray = runInstaller(['--dir', installDir], {
+        HOME: home,
+        PATH: `${fakeBin}:${process.env.PATH}`,
+        FAKE_API_MODE: 'non-array',
+      });
+      expect(nonArray.status).not.toBe(0);
+      expect(nonArray.stderr).toContain('invalid GitHub releases response');
+
+      // 5) No matching published release fails closed.
+      const emptyRes = runInstaller(['--dir', installDir], {
+        HOME: home,
+        PATH: `${fakeBin}:${process.env.PATH}`,
+        FAKE_API_MODE: 'empty',
+      });
+      expect(emptyRes.status).not.toBe(0);
+      expect(emptyRes.stderr).toContain('no published Bun AOT preview release');
+
+      // 6) Untrusted Link rel="next" origin is ignored and never contacted.
+      writeFileSync(curlCallLog, '');
+      const evilNext = runInstaller(['--dir', installDir], {
+        HOME: home,
+        PATH: `${fakeBin}:${process.env.PATH}`,
+        FAKE_API_MODE: 'evil-next',
+      });
+      expect(evilNext.status, evilNext.stderr).toBe(0);
+      expect(
+        readCalls().some((u) => u.includes('evil.example')),
+        'untrusted pagination host must never be contacted',
+      ).toBe(false);
+
+      // 7) Pagination stops at 3 pages even if Link rel="next" keeps pointing to api.github.com.
+      writeFileSync(curlCallLog, '');
+      const capped = runInstaller(['--dir', installDir], {
+        HOME: home,
+        PATH: `${fakeBin}:${process.env.PATH}`,
+        FAKE_API_MODE: 'cap-pages',
+      });
+      expect(capped.status).not.toBe(0);
+      expect(readCalls()).toHaveLength(3);
+      expect(capped.stderr).toContain('checked 3 GitHub Releases page(s)');
+    });
+
+    it('auto-resolves across pages using wget -S headers when curl is unavailable', () => {
+      const root = makeRoot();
+      const home = path.join(root, 'home');
+      const installDir = path.join(root, 'aot-wget-dir');
+      const fixtureDir = path.join(root, 'release-fixtures');
+      mkdirSync(fixtureDir, { recursive: true });
+
+      const archiveName = `qwen-code-${hostTarget}-bun-aot-preview.tar.gz`;
+      const archive = buildArchive(root, 'wget-0350', { version: '0.35.0' });
+      const archiveSha = hash(readFileSync(archive));
+      writeFileSync(path.join(fixtureDir, archiveName), readFileSync(archive));
+      put(
+        path.join(fixtureDir, 'SHA256SUMS'),
+        `${archiveSha}  ${archiveName}\n`,
+      );
+      writeFileSync(
+        path.join(fixtureDir, 'page1.json'),
+        JSON.stringify([
+          {
+            tag_name: 'bun-aot-preview-v0.32.0',
+            draft: false,
+            assets: [
+              { name: archiveName, state: 'uploaded' },
+              { name: 'SHA256SUMS', state: 'uploaded' },
+            ],
+          },
+        ]),
+      );
+      writeFileSync(
+        path.join(fixtureDir, 'page2.json'),
+        JSON.stringify([
+          {
+            tag_name: 'bun-aot-preview-v0.35.0',
+            draft: false,
+            assets: [
+              { name: archiveName, state: 'uploaded' },
+              { name: 'SHA256SUMS', state: 'uploaded' },
+            ],
+          },
+        ]),
+      );
+
+      // Build a minimal PATH without curl so the installer exercises wget.
+      const wgetBin = path.join(root, 'wget-only-bin');
+      mkdirSync(wgetBin, { recursive: true });
+      for (const tool of [
+        'sh',
+        'uname',
+        'getconf',
+        'ldd',
+        'grep',
+        'awk',
+        'tr',
+        'cut',
+        'mktemp',
+        'mkdir',
+        'rmdir',
+        'mv',
+        'rm',
+        'cat',
+        'tar',
+        'gzip',
+        'env',
+        'timeout',
+        'sha256sum',
+        'shasum',
+        'basename',
+        'cp',
+      ]) {
+        const found = spawnSync('sh', ['-c', `command -v ${tool}`], {
+          encoding: 'utf8',
+        });
+        if (found.status === 0 && found.stdout.trim()) {
+          symlinkSync(found.stdout.trim(), path.join(wgetBin, tool));
+        }
+      }
+      const wgetCallLog = path.join(fixtureDir, 'wget-calls.log');
+      put(
+        path.join(wgetBin, 'wget'),
+        `#!/usr/bin/env sh
+set -eu
+out=""
+server_resp=0
+url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -O) out="$2"; shift 2 ;;
+    -S) server_resp=1; shift ;;
+    --timeout=*|--max-redirect=*|--header=*) shift ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+printf '%s\\n' "$url" >> '${wgetCallLog}'
+case "$url" in
+  "https://api.github.com/repos/QwenLM/qwen-code/releases?per_page=100")
+    if [ "$server_resp" -eq 1 ]; then
+      printf '  HTTP/1.1 301 Moved Permanently\\n  Link: <https://api.github.com/repositories/1/releases?page=99>; rel="next"\\n  HTTP/1.1 200 OK\\n  Link: <https://api.github.com/repositories/985660889/releases?per_page=100&page=2>; rel="next"\\n' >&2
+    fi
+    cp '${fixtureDir}/page1.json' "$out"
+    ;;
+  "https://api.github.com/repositories/985660889/releases?per_page=100&page=2")
+    if [ "$server_resp" -eq 1 ]; then
+      printf '  HTTP/1.1 200 OK\\n' >&2
+    fi
+    cp '${fixtureDir}/page2.json' "$out"
+    ;;
+  *)
+    file=$(basename "$url")
+    cp '${fixtureDir}'/"$file" "$out"
+    ;;
+esac
+`,
+        true,
+      );
+
+      const res = runInstaller(['--dir', installDir], {
+        HOME: home,
+        PATH: wgetBin,
+      });
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.stdout).toContain('resolved: bun-aot-preview-v0.35.0');
+      expect(
+        execFileSync(
+          path.join(installDir, 'qwen-code/bin/qwen'),
+          ['--version'],
+          { encoding: 'utf8' },
+        ).trim(),
+      ).toBe('0.35.0');
+      expect(
+        readFileSync(wgetCallLog, 'utf8').split('\n').filter(Boolean),
+      ).toEqual([
+        'https://api.github.com/repos/QwenLM/qwen-code/releases?per_page=100',
+        'https://api.github.com/repositories/985660889/releases?per_page=100&page=2',
+        `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/releases/qwen-code/bun-aot-preview-v0.35.0/SHA256SUMS`,
+        `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/releases/qwen-code/bun-aot-preview-v0.35.0/${archiveName}`,
+      ]);
+    });
   },
 );

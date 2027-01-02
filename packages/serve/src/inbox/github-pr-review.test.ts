@@ -36,6 +36,8 @@ const fence = (body: string) => `\`\`\`json\n${body}\n\`\`\``;
 it('checks raw or uniquely fenced JSON and hashes the original report', () => {
   for (const report of [
     raw,
+    `\uFEFF${raw}`,
+    `\u00A0${raw}`,
     JSON.stringify({ ...review, summary: 'mentions ```json' }),
     fence(raw),
     fence(JSON.stringify({ ...review, summary: 'mentions ```json' })),
@@ -48,6 +50,10 @@ it('checks raw or uniquely fenced JSON and hashes the original report', () => {
     `Checked \`a\`.${fence(clean)}`,
     `Checked \`{x}\`.${fence(clean)}`,
     `Note {"path":"a"}.\n${fence(clean)}`,
+    `{path, line, message} narration\n${fence(clean)}`,
+    `{"path":"a"} narration\n${fence(clean)}`,
+    `Checking the diff:\n\`\`\`ts\nconst x = 1;\n\`\`\`\n${fence(clean)}`,
+    `Preamble:\n\`\`\`json\n{"path":"a"}\n\`\`\`\n${fence(clean)}`,
     fence(clean).replace('json', ' json'),
     `Result:\r\n${fence(raw).replaceAll('\n', '\r\n')}\r\n`,
   ]) {
@@ -88,6 +94,27 @@ it('only accepts actual added lines, not context, deletions or header-like conte
   }
 });
 
+it('counts suppressed blank context rows inside hunks', () => {
+  const diff =
+    'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,6 +1,6 @@\n-old1\n+new1\n\n\n\n\n-old6\n+new6';
+  expect(() => checkReview(run, raw, diff)).toThrow('invalid_report');
+  const report = JSON.stringify({
+    ...review,
+    findings: [{ ...finding, line: 6 }],
+  });
+  expect(checkReview(run, report, diff).checked).toBe(true);
+  expect(() =>
+    checkReview(
+      run,
+      JSON.stringify({
+        ...review,
+        findings: [{ ...finding, line: 3 }],
+      }),
+      diff,
+    ),
+  ).toThrow('invalid_report');
+});
+
 it('does not switch files on an added line resembling a file header', () => {
   const diff =
     'diff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -0,0 +1 @@\n+++ b/a\n@@ -2,0 +3 @@\n+new';
@@ -100,6 +127,10 @@ it('rejects multiple, conflicting, unlabelled or incomplete results', () => {
     fence(raw) + fence(raw),
     fence(clean) + fence(raw),
     `First: ${raw}\n${fence(clean)}`,
+    `${raw}\n${fence(clean)}`,
+    `Notes: { draft ${raw}\n${fence(clean)}`,
+    `Notes: {" draft ${raw}\n${fence(clean)}`,
+    `Notes: ${raw} {\n${fence(clean)}`,
     fence(clean) + raw,
     fence(raw + clean),
     fence(raw).replace('json', ''),

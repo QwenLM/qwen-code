@@ -5,6 +5,7 @@
  */
 
 import { ConfigSource, HookRunner, type Config } from '@qwen-code/core';
+import { verifySkillHookForDispatch } from './daemon-skill-hook-trust.js';
 import {
   evaluateProjectHooksRuntimeStateSync,
   getProjectHooksRuntimeState,
@@ -66,6 +67,22 @@ export class DaemonHookRunner extends HookRunner {
       }
       if (state === 'approved') {
         return this.exempt.executeHook(...args);
+      }
+    }
+    if (!entry) {
+      const skillCheck = verifySkillHookForDispatch(
+        this.session,
+        String(eventName),
+        hookConfig,
+      );
+      if (!skillCheck.allowed) {
+        return Promise.resolve({
+          hookConfig,
+          eventName,
+          success: false,
+          error: new Error(skillCheck.reason),
+          duration: 0,
+        });
       }
     }
     return this.isExempt(hookConfig, entry?.source)

@@ -608,6 +608,30 @@ export const legacySessionTelemetryRoutes = [
     route: 'POST /session/:id/config-option',
   },
   {
+    method: 'GET',
+    path: '/session/:id/report',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/report',
+  },
+  {
+    method: 'PUT',
+    path: '/session/:id/report',
+    attribution: 'handler_resolved',
+    route: 'PUT /session/:id/report',
+  },
+  {
+    method: 'DELETE',
+    path: '/session/:id/report',
+    attribution: 'handler_resolved',
+    route: 'DELETE /session/:id/report',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/report/preview',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/report/preview',
+  },
+  {
     method: 'POST',
     path: '/session/:id/recap',
     attribution: 'handler_resolved',

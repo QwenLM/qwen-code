@@ -24,6 +24,10 @@ import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../workspace-registry.js';
+import {
+  hostsEquivalent,
+  parseRemoteUrl,
+} from '../support/commands/review/lib/remote-match.js';
 import { normalizeGitHubPrTask, normalizeRepositoryName } from './events.js';
 import { headSha as revision, repositoryKey } from './github-pr-ingress.js';
 import type { dockerPrIsolation } from './github-pr-isolation.js';
@@ -31,6 +35,25 @@ import type { GitHubPrRunTask } from './github-pr-scheduler.js';
 
 const REVIEW_TURN_DEADLINE_MS = 10 * 60_000;
 const SESSION_CLOSE_TIMEOUT_MS = 60_000;
+const SPAWN_TEARDOWN_TIMEOUT_MS = 60_000;
+
+async function settleWithin<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  fallback: T,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 export interface GitHubPrExecutorDeps {
   workspaceRegistry: Pick<WorkspaceRegistry, 'getEntryByWorkspaceId'>;
@@ -40,6 +63,38 @@ export interface GitHubPrExecutorDeps {
    * sandboxed tools, no publication and no model changes/fallback for the entire
    * lease. Prompt instructions and a worktree alone are not isolation. */
   prepareIsolation?: ReturnType<typeof dockerPrIsolation>['prepareIsolation'];
+}
+
+function matchesConfiguredOrigin(raw: string, repository: string) {
+  const target = parseRemoteUrl(`https://${repository}`);
+  if (!target) return false;
+  let identity: ReturnType<typeof parseRemoteUrl>;
+  if (raw.includes('://')) {
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      return false;
+    }
+    if (parsed.search || parsed.hash) return false;
+    if (parsed.protocol === 'https:') {
+      if (parsed.username || parsed.password) return false;
+    } else if (parsed.protocol === 'ssh:') {
+      if (parsed.username.toLowerCase() !== 'git' || parsed.password)
+        return false;
+    } else {
+      return false;
+    }
+    identity = parseRemoteUrl(raw);
+  } else {
+    if (!/^git@[^:@/\s]+:/i.test(raw)) return false;
+    identity = parseRemoteUrl(raw);
+  }
+  return (
+    identity !== null &&
+    hostsEquivalent(identity.host, target.host) &&
+    identity.groupPath === target.groupPath
+  );
 }
 
 async function checkOrigin(
@@ -53,7 +108,7 @@ async function checkOrigin(
   }
   const { stdout } = await promisify(execFile)(
     'git',
-    ['remote', 'get-url', '--all', 'origin'],
+    ['config', '--local', '-z', '--get-all', 'remote.origin.url'],
     {
       cwd: runtime.workspaceCwd,
       env: gitEnv(effectiveEnv),
@@ -65,14 +120,11 @@ async function checkOrigin(
     signal.throwIfAborted();
     throw new Error('Cannot confirm PR workspace origin');
   });
-  const remote = stdout.toLowerCase().replace(/(?:\.git)?\/?\r?\n$/, '');
-  if (
-    ![
-      `https://${repository}`,
-      `ssh://git@${repository}`,
-      `git@${repository.replace('/', ':')}`,
-    ].includes(remote)
-  ) {
+  const configured = stdout.split('\0').filter((url) => url.length > 0);
+  if (configured.length !== 1) {
+    throw new Error('PR workspace origin mismatch');
+  }
+  if (!matchesConfiguredOrigin(configured[0]!, repository)) {
     throw new Error('PR workspace origin mismatch');
   }
 }
@@ -198,6 +250,16 @@ export function createGitHubPrExecutor(deps: GitHubPrExecutorDeps) {
           let owned: string | undefined;
           let cancellation: Promise<void> | undefined;
           let teardown: Promise<boolean> | undefined;
+          let teardownOutcome: Promise<boolean> | undefined;
+          const settleTeardown = () => {
+            if (!teardown) return Promise.resolve(true);
+            teardownOutcome ??= settleWithin(
+              teardown,
+              SPAWN_TEARDOWN_TIMEOUT_MS,
+              false,
+            );
+            return teardownOutcome;
+          };
           const cancel = () => {
             const id = owned ?? sessionId;
             if (!owned && !bridge.hasSessionOrPendingRegistration(id)) return;
@@ -327,8 +389,9 @@ export function createGitHubPrExecutor(deps: GitHubPrExecutorDeps) {
               }
               checkPolicy();
             } catch (cause) {
+              signal.removeEventListener('abort', cancel);
               primaryFailed = true;
-              const stopped = teardown ? await teardown : true;
+              const stopped = await settleTeardown();
               if (
                 !owned &&
                 cause instanceof BridgeTimeoutError &&
@@ -354,9 +417,16 @@ export function createGitHubPrExecutor(deps: GitHubPrExecutorDeps) {
                 primaryError = cause;
               }
             }
+            signal.removeEventListener('abort', cancel);
             try {
-              await cancellation;
-              const stopped = teardown ? await teardown : true;
+              if (cancellation) {
+                await settleWithin(
+                  cancellation,
+                  SESSION_CLOSE_TIMEOUT_MS,
+                  undefined,
+                );
+              }
+              const stopped = await settleTeardown();
               if (
                 owned ||
                 (!stopped && bridge.hasSessionOrPendingRegistration(sessionId))
@@ -373,7 +443,6 @@ export function createGitHubPrExecutor(deps: GitHubPrExecutorDeps) {
               }
             }
           } finally {
-            signal.removeEventListener('abort', cancel);
             try {
               await lease.dispose();
             } catch (error) {

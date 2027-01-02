@@ -13,15 +13,18 @@ for every mixed clipboard would regress that behavior.
 
 ## Decision
 
-Prefer the image only when a paste targets the editor, the composer is enabled,
-attachments are enabled, shell mode is off, the draft does not start with `/` or
-`!` after leading whitespace, and the clipboard contains exactly
-one image file candidate, no other file candidates or rejected items, and
-plain text consisting of one HTTP(S) URL after trimming surrounding whitespace.
-Use the existing attachment queue and consume the event. All other mixed
-text/file pastes retain text priority, including multiline PPT text. Apply the
-same rule to desktop, collapsed touch, and expanded touch editors. Other text
-controls on the composer surface keep their own paste behavior.
+Apply these rules to desktop, collapsed touch and expanded touch editors when
+the composer and attachments are enabled, shell mode is off, and the trimmed
+draft does not start with `/` or `!`. Other text controls keep their paste behavior.
+
+- If the entire trimmed text is an HTTP(S) URL or a Base64 image data URL
+  and the clipboard contains exactly one image file with no other files or
+  rejected items, use that file once.
+- With no file, a standalone `data:image/...;base64,...` paste enters the
+  existing image queue before the large-text check. This keeps Base64 out of
+  both the draft and text attachments. A replacement selection still accepts
+  the data URL as text.
+- Keep text priority for mixed prose and images, including multiline PPT text.
 
 Use the existing file-payload predicate for both paste and drop ownership. When
 a paste without plain text advertises files but exposes no candidates or rejected
@@ -32,15 +35,19 @@ unchanged.
 
 ## Constraints and risks
 
-The URL rule is a heuristic: a literal URL copied from an office document with
-one bitmap will also prefer the image. Clipboard shapes alone cannot reliably
-identify the user's intent. Captions, non-HTTP(S) URIs, multiple images, and
-unavailable images retain text priority. No clipboard permission, asynchronous
-clipboard API, daemon change, or dependency is introduced.
+The clipboard cannot distinguish a literal image URL copied from a document
+from an image intended as an attachment. Keep multiple files and captions on
+the existing text path. For a standalone data URL, limit the decoded size to
+8 MiB before decoding. Require a supported raster type (PNG, JPEG, GIF, BMP
+or WebP), a matching file signature and successful browser decoding. Show the
+existing size or read error on failure. No new clipboard permission, daemon
+change or dependency is needed.
 
 ## Validation and acceptance
 
 - URL plus one image attaches the image without inserting its URL.
+- A short or long standalone image data URL sends the original bytes as one
+  image. Invalid and oversized images produce a notice and leave the draft intact.
 - PPT text plus a bitmap remains editable text without an image attachment.
 - Image-only paste works; a plain URL without an image remains text.
 - Disabled attachments, shell mode, command drafts, and other text controls retain

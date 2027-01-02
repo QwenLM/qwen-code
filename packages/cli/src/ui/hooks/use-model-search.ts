@@ -14,7 +14,7 @@ import {
   removeLastGrapheme,
 } from './useSessionSearchInput.js';
 
-export function useModelSearch() {
+export function useModelSearch(placeholder?: string) {
   const [searchQuery, liveQuery, setQuery] = useStateAndRef<string | null>(
     null,
   );
@@ -28,6 +28,10 @@ export function useModelSearch() {
       ),
     [query],
   );
+
+  const enterSearch = useCallback(() => {
+    if (liveQuery.current === null) setQuery('');
+  }, [liveQuery, setQuery]);
 
   function exitSearch() {
     if (liveQuery.current === null) return false;
@@ -59,8 +63,8 @@ export function useModelSearch() {
 
   function hint(count: number) {
     return searching
-      ? `${t('Search:')} ${searchQuery}▌ (${count})`
-      : `${t('Search:')} /`;
+      ? `/ ${searchQuery}▌ (${count})`
+      : `/ ${placeholder ?? t('Search models…')}`;
   }
 
   const footer = searching
@@ -71,6 +75,7 @@ export function useModelSearch() {
     searching,
     matches,
     handleKey,
+    enterSearch,
     exitSearch,
     ignoreListKey,
     hint,

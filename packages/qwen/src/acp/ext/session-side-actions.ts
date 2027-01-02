@@ -6,13 +6,27 @@
 
 import { createHash } from 'node:crypto';
 import { RequestError } from '@agentclientprotocol/sdk';
+import type { SessionForkAgentResult } from '@qwen-code/acp-protocol/child/families/agents.js';
+import type {
+  BridgeSessionRecapResult,
+  BtwGenerationEvent,
+  GenerationOutcome,
+} from '@qwen-code/acp-protocol/child/families/generation.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import type { Message, SideQuestionHistoryEntry } from '@qwen-code/core';
+import {
+  asWireRecord,
+  type ProtocolHandler,
+  type ProtocolHandlerEntry,
+} from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 
-export type SessionSideActionsExtHandler = (
-  params: Record<string, unknown>,
-) => Promise<Record<string, unknown>>;
+export type SessionSideActionsMethod =
+  | typeof SERVE_CONTROL_EXT_METHODS.sessionBtw
+  | typeof SERVE_CONTROL_EXT_METHODS.sessionGenerationStart
+  | typeof SERVE_CONTROL_EXT_METHODS.sessionGenerationCancel
+  | typeof SERVE_CONTROL_EXT_METHODS.sessionRecap
+  | typeof SERVE_CONTROL_EXT_METHODS.sessionForkAgent;
 
 export const BTW_MAX_INPUT_LENGTH = 4096;
 export const BTW_CHILD_TIMEOUT_MS = 55_000;
@@ -48,11 +62,7 @@ const RECAP_OPEN_TAG = '<recap>';
 const RECAP_TAG_RE = /<recap>([\s\S]*?)<\/recap>/i;
 const SYSTEM_REMINDER_RE = /<system-reminder>[\s\S]*?<\/system-reminder>/gi;
 
-export type BtwGenerationStreamEvent =
-  | { type: 'started'; model: string; modelSource: 'main' }
-  | { type: 'thinking' }
-  | { type: 'reset' }
-  | { type: 'delta'; seq: number; text: string };
+export type BtwGenerationStreamEvent = BtwGenerationEvent;
 
 export interface BtwSideQuestionResult {
   readonly response: string | null;
@@ -72,12 +82,7 @@ export interface RecapDialogMessage {
   readonly content: string;
 }
 
-export type RecapOutcome =
-  | 'success'
-  | 'insufficient_context'
-  | 'model_unavailable'
-  | 'generation_failed'
-  | 'cancelled';
+export type RecapOutcome = NonNullable<BridgeSessionRecapResult['outcome']>;
 
 export interface RecapResult {
   readonly recap: string | null;
@@ -138,7 +143,17 @@ export interface SessionSideActionsHost {
 }
 
 export interface SessionSideActionsController {
-  handlers(): Array<[string, SessionSideActionsExtHandler]>;
+  handlers(): readonly [
+    ProtocolHandlerEntry<typeof SERVE_CONTROL_EXT_METHODS.sessionBtw>,
+    ProtocolHandlerEntry<
+      typeof SERVE_CONTROL_EXT_METHODS.sessionGenerationStart
+    >,
+    ProtocolHandlerEntry<
+      typeof SERVE_CONTROL_EXT_METHODS.sessionGenerationCancel
+    >,
+    ProtocolHandlerEntry<typeof SERVE_CONTROL_EXT_METHODS.sessionRecap>,
+    ProtocolHandlerEntry<typeof SERVE_CONTROL_EXT_METHODS.sessionForkAgent>,
+  ];
   clearBtwHistory(sessionId: string): void;
   cleanupSession(sessionId: string): void;
   dispose(): void;
@@ -219,9 +234,12 @@ export function createSessionSideActionsController(
     }
   };
 
-  const handleSessionBtw: SessionSideActionsExtHandler = async (params) => {
-    const sessionId = requireLiveSessionId(params, host);
-    const rawQuestion = params['question'];
+  const handleSessionBtw: ProtocolHandler<
+    typeof SERVE_CONTROL_EXT_METHODS.sessionBtw
+  > = async (params) => {
+    const raw = asWireRecord(params);
+    const sessionId = requireLiveSessionId(raw, host);
+    const rawQuestion = raw['question'];
     if (
       typeof rawQuestion !== 'string' ||
       rawQuestion.trim().length === 0 ||
@@ -257,18 +275,21 @@ export function createSessionSideActionsController(
     };
   };
 
-  const handleSessionGenerationStart: SessionSideActionsExtHandler = async (
+  const handleSessionGenerationStart: ProtocolHandler<
+    typeof SERVE_CONTROL_EXT_METHODS.sessionGenerationStart
+  > = async (
     params,
-  ) => {
-    const purpose = params['purpose'];
+  ): Promise<{ sessionId: string; requestId: string } & GenerationOutcome> => {
+    const raw = asWireRecord(params);
+    const purpose = raw['purpose'];
     if (purpose !== 'btw') {
       throw RequestError.methodNotFound(
         SERVE_CONTROL_EXT_METHODS.sessionGenerationStart,
       );
     }
-    const sessionId = requireLiveSessionId(params, host);
-    const requestId = params['requestId'];
-    const rawPrompt = params['prompt'];
+    const sessionId = requireLiveSessionId(raw, host);
+    const requestId = raw['requestId'];
+    const rawPrompt = raw['prompt'];
     if (
       typeof requestId !== 'string' ||
       requestId.length === 0 ||
@@ -428,11 +449,12 @@ export function createSessionSideActionsController(
     }
   };
 
-  const handleSessionGenerationCancel: SessionSideActionsExtHandler = async (
-    params,
-  ) => {
-    const rawSessionId = params['sessionId'];
-    const requestId = params['requestId'];
+  const handleSessionGenerationCancel: ProtocolHandler<
+    typeof SERVE_CONTROL_EXT_METHODS.sessionGenerationCancel
+  > = async (params) => {
+    const raw = asWireRecord(params);
+    const rawSessionId = raw['sessionId'];
+    const requestId = raw['requestId'];
     if (
       typeof rawSessionId !== 'string' ||
       rawSessionId.trim().length === 0 ||
@@ -455,9 +477,12 @@ export function createSessionSideActionsController(
     return { sessionId, requestId, cancelled };
   };
 
-  const handleSessionRecap: SessionSideActionsExtHandler = async (params) => {
-    const sessionId = requireLiveSessionId(params, host);
-    const automatic = params['trigger'] === 'automatic';
+  const handleSessionRecap: ProtocolHandler<
+    typeof SERVE_CONTROL_EXT_METHODS.sessionRecap
+  > = async (params): Promise<BridgeSessionRecapResult> => {
+    const raw = asWireRecord(params);
+    const sessionId = requireLiveSessionId(raw, host);
+    const automatic = raw['trigger'] === 'automatic';
     const result = await generateRecapForSession(sessionId, automatic);
     return { sessionId, ...result };
   };
@@ -621,11 +646,12 @@ export function createSessionSideActionsController(
     }
   };
 
-  const handleSessionForkAgent: SessionSideActionsExtHandler = async (
-    params,
-  ) => {
-    const sessionId = requireLiveSessionId(params, host);
-    const rawDirective = params['directive'];
+  const handleSessionForkAgent: ProtocolHandler<
+    typeof SERVE_CONTROL_EXT_METHODS.sessionForkAgent
+  > = async (params): Promise<SessionForkAgentResult> => {
+    const raw = asWireRecord(params);
+    const sessionId = requireLiveSessionId(raw, host);
+    const rawDirective = raw['directive'];
     const directive =
       typeof rawDirective === 'string' ? rawDirective.trim() : '';
     if (!directive) {
@@ -681,19 +707,20 @@ export function createSessionSideActionsController(
   };
 
   return {
-    handlers: () => [
-      [SERVE_CONTROL_EXT_METHODS.sessionBtw, handleSessionBtw],
+    handlers: () =>
       [
-        SERVE_CONTROL_EXT_METHODS.sessionGenerationStart,
-        handleSessionGenerationStart,
-      ],
-      [
-        SERVE_CONTROL_EXT_METHODS.sessionGenerationCancel,
-        handleSessionGenerationCancel,
-      ],
-      [SERVE_CONTROL_EXT_METHODS.sessionRecap, handleSessionRecap],
-      [SERVE_CONTROL_EXT_METHODS.sessionForkAgent, handleSessionForkAgent],
-    ],
+        [SERVE_CONTROL_EXT_METHODS.sessionBtw, handleSessionBtw],
+        [
+          SERVE_CONTROL_EXT_METHODS.sessionGenerationStart,
+          handleSessionGenerationStart,
+        ],
+        [
+          SERVE_CONTROL_EXT_METHODS.sessionGenerationCancel,
+          handleSessionGenerationCancel,
+        ],
+        [SERVE_CONTROL_EXT_METHODS.sessionRecap, handleSessionRecap],
+        [SERVE_CONTROL_EXT_METHODS.sessionForkAgent, handleSessionForkAgent],
+      ] as const,
     clearBtwHistory: (sessionId) => {
       btwHistories.delete(normalizeSessionId(sessionId));
     },

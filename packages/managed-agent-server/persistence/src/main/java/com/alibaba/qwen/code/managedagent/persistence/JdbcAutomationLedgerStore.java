@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtension
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
+import com.alibaba.qwen.code.managedagent.repository.AutomationShards;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
@@ -44,8 +45,7 @@ import java.util.Set;
  * record or settle a decision.
  */
 @Repository
-public class JdbcAutomationLedgerStore
-        implements AutomationLedgerStore {
+public class JdbcAutomationLedgerStore implements AutomationLedgerStore {
     /** The mirror's terminal task states, as the projection maps them. */
     private static final Set<String> TERMINAL_MIRROR_STATES = Set.of(
             "completed", "failed", "cancelled");
@@ -172,6 +172,7 @@ public class JdbcAutomationLedgerStore
                         null,
                         null,
                         null,
+                        null,
                         0,
                         now,
                         now,
@@ -190,18 +191,18 @@ public class JdbcAutomationLedgerStore
                             + " definition_revision, definition_digest, goal,"
                             + " cron, timezone, session_mode, overlap, catch_up,"
                             + " catch_up_limit, is_enabled, state, blocked_reason,"
-                            + " armed_at, watermark_slot, lease_owner,"
+                            + " armed_at, next_fire_at, watermark_slot, lease_owner,"
                             + " lease_until, fence, gmt_create, gmt_modified,"
-                            + " gate)"
+                            + " gate, shard_id)"
                             + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-                            + " ?, ?, ?, NULL, ?, NULL, NULL, NULL, 0, ?, ?, ?)",
+                            + " ?, ?, ?, NULL, ?, NULL, NULL, NULL, NULL, 0, ?, ?, ?, ?)",
                     next.tenantId(), next.scheduleId(), next.sessionId(),
                     next.workspaceId(), next.actorId(), next.recordRevision(),
                     next.definitionRevision(), next.definitionDigest(),
                     next.goal(), next.cron(), next.timezone(),
                     next.sessionMode(), next.overlap(), next.catchUp(),
                     next.catchUpLimit(), next.enabled(), next.state(), now,
-                    now, now, next.gate());
+                    now, now, next.gate(), AutomationShards.shardFor(next.scheduleId()));
             return;
         }
         ScheduleRow current = existing.get();
@@ -214,8 +215,12 @@ public class JdbcAutomationLedgerStore
         if (current.recordRevision() >= next.recordRevision()) {
             return;
         }
-        long armedAt = next.enabled() && !current.enabled() ? now
-                : current.armedAt();
+        boolean scheduleChanged = !Objects.equals(current.cron(), next.cron())
+                || !Objects.equals(current.timezone(), next.timezone());
+        long armedAt = (next.enabled() && !current.enabled()) || scheduleChanged
+                ? now : current.armedAt();
+        Long nextFireAt = next.enabled() && STATE_LIVE.equals(next.state())
+                && !scheduleChanged ? current.nextFireAt() : null;
         // A changed or cleared gate starts its status over: the summary
         // described another command.
         boolean gateChanged = !Objects.equals(current.gate(), next.gate());
@@ -225,7 +230,7 @@ public class JdbcAutomationLedgerStore
                         + " timezone = ?, session_mode = ?, overlap = ?,"
                         + " catch_up = ?, catch_up_limit = ?, is_enabled = ?,"
                         + " state = ?, blocked_reason = NULL, armed_at = ?,"
-                        + " gmt_modified = ?, gate = ?, gate_last_outcome = ?,"
+                        + " next_fire_at = ?, gmt_modified = ?, gate = ?, gate_last_outcome = ?,"
                         + " gate_last_at = ?, gate_quiet_since_delivery = ?,"
                         + " gate_failures = ?, gate_last_error = ?"
                         + " WHERE tenant_id = ? AND schedule_id = ?"
@@ -234,7 +239,7 @@ public class JdbcAutomationLedgerStore
                 next.definitionDigest(), next.goal(), next.cron(),
                 next.timezone(), next.sessionMode(), next.overlap(),
                 next.catchUp(), next.catchUpLimit(), next.enabled(),
-                next.state(), armedAt, now, next.gate(),
+                next.state(), armedAt, nextFireAt, now, next.gate(),
                 gateChanged ? null : current.gateLastOutcome(),
                 gateChanged ? null : current.gateLastAt(),
                 gateChanged ? 0 : current.gateQuietSinceDelivery(),
@@ -284,13 +289,11 @@ public class JdbcAutomationLedgerStore
      * The tenant's definitions in Workspaces the actor may read, newest first: the page is cut
      * after the grant, so no cursor names a definition the caller cannot see.
      */
-    public SchedulePage listReadableSchedules(String tenantId, String actorId,
-            ScheduleCursor cursor, int limit) {
+    public SchedulePage listReadableSchedules(String tenantId, String actorId, ScheduleCursor cursor, int limit) {
         return AutomationScheduleQueries.listReadable(jdbc, AutomationLedgerRows.SCHEDULE, tenantId, actorId, cursor, limit);
     }
 
-    public SchedulePage listSessionSchedules(String tenantId, String sessionId,
-            ScheduleCursor cursor, int limit) {
+    public SchedulePage listSessionSchedules(String tenantId, String sessionId, ScheduleCursor cursor, int limit) {
         return AutomationScheduleQueries.listSession(jdbc, AutomationLedgerRows.SCHEDULE, tenantId, sessionId, cursor, limit);
     }
 
@@ -305,44 +308,32 @@ public class JdbcAutomationLedgerStore
         return AutomationScheduleQueries.findArmed(jdbc, AutomationLedgerRows.SCHEDULE, STATE_LIVE, limit);
     }
 
-    /**
-     * Definitions in any state that hold a claim due for re-drive and whose lease is free or
-     * expired: a disabled or retired definition's lost answer is still obtained.
-     */
-    public List<ScheduleRow> findFiringSchedules(long now, int limit) {
-        return jdbc.query("SELECT " + ManagedSchemaProjection.SCHEDULE.columns("s") + " FROM ma_schedule s"
-                        + " WHERE (s.lease_until IS NULL OR s.lease_until < " + ManagedSchemaTime.SQL_NOW + ")"
-                        + " AND EXISTS (SELECT 1 FROM"
-                        + " ma_schedule_occurrence o"
-                        + " WHERE o.tenant_id = s.tenant_id"
-                        + " AND o.schedule_id = s.schedule_id"
-                        + " AND o.outcome = ? AND o.next_retry_at <= ?)"
-                        + " ORDER BY s.gmt_modified, s.schedule_id LIMIT ?",
-                AutomationLedgerRows.SCHEDULE, OUTCOME_FIRING, now, limit);
+    public AutomationShards schedulerShards(String owner) {
+        return AutomationScheduleQueries.schedulerShards(jdbc, owner);
     }
 
-    /**
-     * Claims one definition for a scanner: the lease must be free or expired, and the fence moves
-     * so the scanner it was taken from can prove nothing about the row any more. Answers the fence
-     * held, or -1.
-     */
-    public long claim(String tenantId, String scheduleId, String owner,
-            long leaseMillis, long now) {
-        int claimed = jdbc.update("UPDATE ma_schedule"
-                        + " SET lease_owner = ?, lease_until = LEAST(" + ManagedSchemaTime.SQL_NOW
-                        + " + ?, " + Long.MAX_VALUE + "),"
-                        + " fence = fence + 1, gmt_modified = ?"
-                        + " WHERE tenant_id = ? AND schedule_id = ?"
-                        + " AND (lease_until IS NULL OR lease_until < " + ManagedSchemaTime.SQL_NOW + ")",
-                owner, leaseMillis, now, tenantId, scheduleId);
-        if (claimed != 1) {
-            return -1;
-        }
-        return jdbc.query("SELECT fence FROM ma_schedule"
-                        + " WHERE tenant_id = ? AND schedule_id = ?"
-                        + " AND lease_owner = ?",
-                (result, row) -> result.getLong("fence"), tenantId, scheduleId,
-                owner).stream().findFirst().orElse(-1L);
+    public void renewScheduler(String owner, long leaseMillis) {
+        AutomationScheduleQueries.renewScheduler(jdbc, owner, leaseMillis);
+    }
+
+    public List<ScheduleRow> findArmed(long now, int limit, Set<String> excludedKeys,
+            Set<String> saturatedTenants, boolean initializeFirst, DueCursor after, AutomationShards shards) {
+        return AutomationScheduleQueries.findArmed(jdbc, AutomationLedgerRows.SCHEDULE,
+                STATE_LIVE, now, limit, excludedKeys, saturatedTenants, initializeFirst, after, shards);
+    }
+
+    @Override
+    public DeliveryBacklog deliveryBacklog(long now, long capacity, AutomationShards shards) {
+        return AutomationScheduleQueries.deliveryBacklog(jdbc, now, capacity, shards);
+    }
+
+    public List<ScheduleRow> findFiringSchedules(long now, int limit, AutomationShards shards) {
+        return AutomationScheduleQueries.findFiringSchedules(jdbc, now, limit, shards);
+    }
+
+    /** Claims one definition for a scanner. */
+    public long claim(String tenantId, String scheduleId, String owner, long leaseMillis, long now) {
+        return AutomationScheduleQueries.claim(jdbc, tenantId, scheduleId, owner, leaseMillis, now);
     }
 
     public void release(String tenantId, String scheduleId, String owner,
@@ -368,18 +359,32 @@ public class JdbcAutomationLedgerStore
                 slot, now, tenantId, scheduleId, owner, fence, slot) == 1;
     }
 
-    public void block(String tenantId, String scheduleId, String owner,
-            long fence, String reason, long now) {
-        jdbc.update("UPDATE ma_schedule"
-                        + " SET blocked_reason = ?, gmt_modified = ?"
+    @Override
+    public boolean advanceWatermark(String tenantId, String scheduleId,
+            String owner, long fence, long revision, long slot, long nextFireAt, long now) {
+        return jdbc.update("UPDATE ma_schedule"
+                        + " SET watermark_slot = ?, next_fire_at = ?, gmt_modified = ?"
                         + " WHERE tenant_id = ? AND schedule_id = ?"
-                        + " AND lease_owner = ? AND fence = ?",
+                        + " AND lease_owner = ? AND fence = ? AND definition_revision = ?"
+                        + " AND state = ? AND is_enabled = TRUE AND blocked_reason IS NULL"
+                        + " AND (watermark_slot IS NULL OR watermark_slot <= ?)",
+                slot, nextFireAt, now, tenantId, scheduleId, owner, fence, revision,
+                STATE_LIVE, slot) == 1;
+    }
+
+    @Override
+    public void block(String tenantId, String scheduleId, String owner,
+            long fence, long revision, String reason, long now) {
+        jdbc.update("UPDATE ma_schedule"
+                        + " SET blocked_reason = ?, next_fire_at = NULL, gmt_modified = ?"
+                        + " WHERE tenant_id = ? AND schedule_id = ? AND state = ? AND is_enabled = TRUE"
+                        + " AND lease_owner = ? AND fence = ? AND definition_revision = ?",
                 StringUtils.truncate(Objects.requireNonNull(reason), 1024), now,
-                tenantId, scheduleId, owner, fence);
+                tenantId, scheduleId, STATE_LIVE, owner, fence, revision);
     }
 
     public void retire(String tenantId, String scheduleId, long now) {
-        jdbc.update("UPDATE ma_schedule SET state = ?,"
+        jdbc.update("UPDATE ma_schedule SET state = ?, next_fire_at = NULL,"
                         + " gmt_modified = ?"
                         + " WHERE tenant_id = ? AND schedule_id = ?",
                 STATE_RETIRED, now, tenantId, scheduleId);
@@ -391,8 +396,8 @@ public class JdbcAutomationLedgerStore
      * Records one occurrence decision under the writer's lease unless one exists: the row is
      * selected from the definition row the owner holds, so a writer whose lease another claim has
      * taken inserts nothing, and the unique business key keeps the first decision of a slot. Answers the row
-     * now held — the one written, or the earlier decision — or empty when another claim has taken
-     * the lease and no decision exists.
+     * now held, or empty if no decision exists and the lease, revision or scheduled admission
+     * checks refused the insert.
      */
     public Optional<OccurrenceRow> recordOccurrence(OccurrenceRow row,
             String owner) {
@@ -403,15 +408,18 @@ public class JdbcAutomationLedgerStore
             jdbc.update("INSERT IGNORE INTO ma_schedule_occurrence"
                             + " (tenant_id, schedule_id, occurrence_key, run_id, session_id, slot, trigger_kind,"
                             + " outcome, reason, definition_revision, fence, attempts, next_retry_at, last_error,"
-                            + " gmt_create, gmt_modified, is_run_terminal, traceparent, tracestate)"
+                            + " gmt_create, gmt_modified, is_run_terminal, traceparent, tracestate, shard_id)"
                             + " SELECT s.tenant_id, s.schedule_id, ?, ?, ?, ?, ?, ?, ?, ?, s.fence, 0, 0, NULL,"
-                            + " ?, ?, ?, ?, ? FROM ma_schedule s WHERE s.tenant_id = ? AND s.schedule_id = ?"
-                            + " AND s.lease_owner = ? AND s.fence = ?",
+                            + " ?, ?, ?, ?, ?, s.shard_id FROM ma_schedule s WHERE s.tenant_id = ? AND s.schedule_id = ?"
+                            + " AND s.lease_owner = ? AND s.fence = ?"
+                            + " AND (? = 'manual' OR (s.definition_revision = ? AND (? <> 'firing' OR"
+                            + " (s.state = 'live' AND s.is_enabled = TRUE AND s.blocked_reason IS NULL))))",
                     row.occurrenceKey(), row.runId(), row.sessionId(), row.slot(),
                     row.trigger(), row.outcome(), row.reason(),
                     row.definitionRevision(), row.createdAt(), row.updatedAt(), terminal ? 1 : 0,
                     trace == null ? null : trace.traceparent(), trace == null ? null : trace.tracestate(),
-                    row.tenantId(), row.scheduleId(), owner, row.fence());
+                    row.tenantId(), row.scheduleId(), owner, row.fence(), row.trigger(),
+                    row.definitionRevision(), row.outcome());
             return jdbc.query(AutomationLedgerRows.OCCURRENCE_SELECT + " AND o.occurrence_key = ? FOR UPDATE",
                     AutomationLedgerRows.OCCURRENCE, row.tenantId(), row.scheduleId(), row.occurrenceKey())
                     .stream().findFirst();

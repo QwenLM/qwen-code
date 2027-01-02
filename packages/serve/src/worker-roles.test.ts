@@ -9,10 +9,15 @@ import { resolveWorkerRole } from './worker-roles.js';
 
 const mocks = vi.hoisted(() => ({
   runManagedRuntimeAttestationWorker: vi.fn(async () => {}),
+  runSeedExtensionCacheCli: vi.fn(async () => {}),
 }));
 
 vi.mock('./managed-runtime-attestation-worker.js', () => ({
   runManagedRuntimeAttestationWorker: mocks.runManagedRuntimeAttestationWorker,
+}));
+
+vi.mock('./managed-extension-cache-seed.js', () => ({
+  runSeedExtensionCacheCli: mocks.runSeedExtensionCacheCli,
 }));
 
 describe('resolveWorkerRole', () => {
@@ -22,6 +27,16 @@ describe('resolveWorkerRole', () => {
     [['managed-runtime-bootstrap', '--workspace-file-upload']],
     [['managed-runtime-bootstrap-worker', '/runtime']],
     [['--workspace-recovery-worker']],
+    [['managed-runtime-worker', 'seed-extension-cache']],
+    [
+      [
+        'managed-runtime-worker',
+        'seed-extension-cache',
+        '--cache-dir',
+        '/cache',
+        '--stdin',
+      ],
+    ],
   ])('runs %j before the startup of the entry point', (argv) => {
     expect(resolveWorkerRole(argv)?.skipsStartup).toBe(true);
   });
@@ -94,5 +109,23 @@ describe('resolveWorkerRole', () => {
       standby: true,
       passthroughEnv: ['CARGO_HOME'],
     });
+  });
+
+  it('forwards seed-extension-cache arguments to the seed CLI', async () => {
+    mocks.runSeedExtensionCacheCli.mockClear();
+    await resolveWorkerRole([
+      'managed-runtime-worker',
+      'seed-extension-cache',
+      '--cache-dir',
+      '/var/cache/ext',
+      '--manifest',
+      '/tmp/seed.json',
+    ])!.run();
+    expect(mocks.runSeedExtensionCacheCli).toHaveBeenCalledWith([
+      '--cache-dir',
+      '/var/cache/ext',
+      '--manifest',
+      '/tmp/seed.json',
+    ]);
   });
 });

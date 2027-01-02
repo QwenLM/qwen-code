@@ -19,6 +19,7 @@ import {
   MAX_CLOSED,
   MAX_TASKS,
   saveGitHubPrLedger,
+  sweepGitHubPrTempFiles,
 } from './github-pr-store.js';
 
 export const MAX_RECHECK_ATTEMPTS = 5;
@@ -83,6 +84,7 @@ export class GitHubPrScheduler {
     const limit = options.maxConcurrentTasks;
     if (!Number.isInteger(limit) || limit < 1 || limit > 16)
       throw new Error('Invalid maxConcurrentTasks');
+    await sweepGitHubPrTempFiles(options.file);
     const ledger = await loadGitHubPrLedger(options.file);
     const scheduler = new GitHubPrScheduler({ ...options }, ledger);
     for (const task of ledger.tasks) {
@@ -100,7 +102,7 @@ export class GitHubPrScheduler {
       if (task.state === 'cancel_requested' || closed || task.previousOpen) {
         task.state = 'canceled';
         task.reason ??= closed?.reason ?? 'restarted';
-      } else if (seen.has(task.taskKey)) {
+      } else if (task.reason === 'new_head' || seen.has(task.taskKey)) {
         task.state = 'superseded';
         task.reason = 'new_head';
       } else {
@@ -185,7 +187,6 @@ export class GitHubPrScheduler {
     const same = tasks.filter(
       (t) => t.taskKey === task.taskKey && !t.previousOpen,
     );
-    const duplicate = same.some((t) => t.payload.headSha === headSha);
     const blocked = confirmedOpen
       ? !marker &&
         same.find(
@@ -207,6 +208,28 @@ export class GitHubPrScheduler {
       this.pump();
       return;
     }
+    if (confirmedOpen) {
+      for (const old of same) {
+        if (old.payload.headSha === headSha) continue;
+        if (old.state === 'queued') old.state = 'superseded';
+        else if (old.state === 'blocked' && old.reason === 'guard') {
+          old.state = 'superseded';
+          old.reason = 'new_head';
+        } else if (old.state === 'running') old.reason = 'new_head';
+      }
+    }
+    const duplicate = same.some(
+      (t) =>
+        t.payload.headSha === headSha &&
+        t.state !== 'blocked' &&
+        t.state !== 'failed' &&
+        !(
+          confirmedOpen &&
+          !t.dispatched &&
+          (t.state === 'superseded' ||
+            (t.state === 'running' && t.reason === 'new_head'))
+        ),
+    );
     if (reopening || (!duplicate && !marker)) {
       const pending = same.find((t) => t.state === 'queued');
       if (tasks.length === MAX_TASKS) {
@@ -265,12 +288,17 @@ export class GitHubPrScheduler {
         await this.persist();
         return;
       }
-      existing.reason = reason;
-    } else {
+      closed.splice(closed.indexOf(existing), 1);
       closed.push({ key, reason });
-      if (closed.length > MAX_CLOSED) closed.shift();
+    } else {
+      if (closed.length >= MAX_CLOSED) {
+        const index = closed.findIndex((entry) => entry.reason === 'closed');
+        const [evicted] = closed.splice(index < 0 ? 0 : index, 1);
+        if (evicted) this.markPreviousOpen(evicted.key);
+      }
+      closed.push({ key, reason });
     }
-    const abort = new Set<AbortController>();
+    this.markPreviousOpen(key);
     for (const task of tasks) {
       if (!matches(task, key)) continue;
       if (task.state === 'blocked' && task.reason === 'guard') {
@@ -283,11 +311,11 @@ export class GitHubPrScheduler {
       task.state = task.state === 'queued' ? 'canceled' : 'cancel_requested';
       task.reason = reason;
       this.clearRetry(task.taskId);
-      const controller = this.workers.get(task.taskKey);
-      if (controller) abort.add(controller);
     }
     const saved = this.persist();
-    for (const controller of abort) controller.abort();
+    for (const [taskKey, controller] of this.workers) {
+      if (taskKey.startsWith(`${key}:`)) controller.abort();
+    }
     await saved;
   }
 
@@ -303,10 +331,14 @@ export class GitHubPrScheduler {
     );
     if (index < 0) return false;
     this.ledger.closed.splice(index, 1);
+    this.markPreviousOpen(key);
+    return true;
+  }
+
+  private markPreviousOpen(key: string) {
     for (const task of this.ledger.tasks) {
       if (matches(task, key)) task.previousOpen = true;
     }
-    return true;
   }
 
   dispose(): Promise<void> {
@@ -433,9 +465,14 @@ export class GitHubPrScheduler {
     let failed = false;
     let failureCode: GitHubPrRecord['failureCode'];
     if (this.isCurrent(taskId)) {
+      task.dispatched = true;
+      // Queue the write without yielding before run or extending ownership
+      // after it returns. A write failure stops the scheduler in persist().
+      void this.persist().catch(() => undefined);
       try {
         await this.options.run(input, signal, async (sessionId) => {
-          if (!this.isCurrent(taskId)) return;
+          if (!this.isCurrent(taskId))
+            throw new Error('Task no longer current');
           if (!sessionId.trim() || sessionId.length > 512)
             throw new Error('Invalid session ID');
           task.sessionId = sessionId;

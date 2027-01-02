@@ -165,11 +165,14 @@ function getPermissionContent(
       const fallback = getRecord(meta?.['autoModeFallback']);
       const reason = getString(fallback, 'reason');
       const detail = getString(fallback, 'detail');
+      const inPlan = fallback?.['inPlan'] === true;
       return [
         {
           type: 'text',
           text,
-          ...(reason && { autoModeFallback: { reason, detail } }),
+          ...(reason && {
+            autoModeFallback: { reason, detail, ...(inPlan && { inPlan }) },
+          }),
         },
       ];
     });

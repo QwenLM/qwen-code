@@ -10,7 +10,10 @@ import {
   MANAGED_SKILL_BODY_MAX_BYTES,
   parseManagedSkillAllowedTools,
 } from '@qwen-code/qwen-code-core/extension/managed-skill-content.js';
-import { validateSkillName } from '@qwen-code/qwen-code-core/skills/types.js';
+import {
+  skillRestrictionNames,
+  validateSkillName,
+} from '@qwen-code/qwen-code-core/skills/types.js';
 import { renderAvailableSkillsBlock } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
 import type { ManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-storage.js';
 import {
@@ -243,12 +246,19 @@ export async function readHostedSkills(
   );
 }
 
+/** An Extension prefixes its names, and an Extension name has no colon. */
+function authoredExtensionName(name: string): string {
+  return name.slice(name.indexOf(':') + 1);
+}
+
 export class HostedSkillCatalog {
-  private readonly skills: readonly HostedSkill[];
+  private skills: readonly HostedSkill[];
+  /** The names that `without` took out of this catalog. */
+  private disabled: ReadonlySet<string> = new Set();
 
   constructor(
     skills: readonly HostedSkill[],
-    private readonly commands: readonly HostedCommand[] = [],
+    private commands: readonly HostedCommand[] = [],
   ) {
     this.skills = parseHostedSkills(skills);
     const names = new Set(this.skills.map((skill) => skill.name));
@@ -266,6 +276,47 @@ export class HostedSkillCatalog {
 
   entries(): readonly HostedSkill[] {
     return this.skills;
+  }
+
+  /** The catalog of a Turn for which the host disabled the named Skills. */
+  without(names: readonly string[] | undefined): HostedSkillCatalog {
+    if (!names?.length) return this;
+    const restricted = new Set(
+      names.flatMap((name) => skillRestrictionNames({ name })),
+    );
+    const isDisabled = (entry: { name: string }, extension: boolean) =>
+      skillRestrictionNames({
+        name: entry.name,
+        ...(extension
+          ? { authoredName: authoredExtensionName(entry.name) }
+          : {}),
+      }).some((name) => restricted.has(name));
+    const skillDisabled = (skill: HostedSkill) =>
+      isDisabled(skill, skill.asset_directory !== undefined);
+    const commandDisabled = (command: HostedCommand) =>
+      isDisabled(command, true);
+    // The entries are validated already, and their bodies can be large.
+    const catalog = new HostedSkillCatalog([]);
+    catalog.skills = this.skills.filter((skill) => !skillDisabled(skill));
+    catalog.commands = this.commands.filter(
+      (command) => !commandDisabled(command),
+    );
+    catalog.disabled = new Set(
+      [
+        ...this.skills.filter(skillDisabled),
+        ...this.commands.filter(commandDisabled),
+      ].map((entry) => entry.name),
+    );
+    return catalog;
+  }
+
+  isDisabled(name: string): boolean {
+    return this.disabled.has(name);
+  }
+
+  /** Whether the `skill` tool can be missing only because of `without`. */
+  hasDisabled(): boolean {
+    return this.disabled.size > 0;
   }
 
   skill(args: unknown): HostedSkill | undefined {
@@ -372,6 +423,8 @@ export class HostedSkillCatalog {
       return origin === 'model' && !command.modelInvocable
         ? 'This command may only be invoked by the user.'
         : undefined;
+    if (this.disabled.has(values['skill']))
+      return `Skill ${JSON.stringify(values['skill'])} is disabled for this Turn.`;
     if (!this.skills.some((skill) => skill.name === values['skill']))
       return `Skill ${JSON.stringify(values['skill'])} is not published for this Session.`;
     const skill = this.skills.find((entry) => entry.name === values['skill'])!;
