@@ -50,13 +50,16 @@ Open the Web Shell's DevTools from the running window with `Cmd+Option+I` (macOS
 
 ### Environment variables
 
-| Variable                       | Purpose                                                             |
-| ------------------------------ | ------------------------------------------------------------------- |
-| `QWEN_DESKTOP_WORKSPACE`       | Override the initial workspace path                                 |
-| `QWEN_DEFAULT_WORKSPACE_DIR`   | Relocate the first-launch default workspace directory               |
-| `QWEN_DESKTOP_DISABLE_UPDATES` | Set to `1` to disable the startup update check and prompt           |
-| `QWEN_DESKTOP_SKIP_BUILD`      | Set to `1` to skip the CLI/Web Shell rebuild during `build:runtime` |
-| `QWEN_CODE_ROOT`               | Point to a local qwen-code checkout for the runtime bundle          |
+| Variable                       | Purpose                                                                                                                                                                                                                   |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `QWEN_DESKTOP_WORKSPACE`       | Override the initial workspace path                                                                                                                                                                                       |
+| `QWEN_DEFAULT_WORKSPACE_DIR`   | Relocate the first-launch default workspace directory                                                                                                                                                                     |
+| `QWEN_DESKTOP_DISABLE_UPDATES` | Set to `1` to disable the startup update check and prompt                                                                                                                                                                 |
+| `QWEN_DESKTOP_SKIP_BUILD`      | Set to `1` to skip the CLI/Web Shell rebuild during `build:runtime`                                                                                                                                                       |
+| `QWEN_CODE_ROOT`               | Point to a local qwen-code checkout for the runtime bundle                                                                                                                                                                |
+| `QWEN_DESKTOP_OFFLINE`         | Set to `1` to take the Node.js runtime and the pinned `@lydell/node-pty` tarballs from a prepared cache instead of the network (sandboxed builds); requires `QWEN_DESKTOP_NODE_CACHE_DIR` and `QWEN_DESKTOP_PTY_TARBALLS` |
+| `QWEN_DESKTOP_NODE_CACHE_DIR`  | Directory of the prepared Node.js runtime cache (`<dir>/v<version>/`); a networked run refreshes it, an offline run requires it to be set explicitly                                                                      |
+| `QWEN_DESKTOP_PTY_TARBALLS`    | With `QWEN_DESKTOP_OFFLINE=1`: the pinned `@lydell/node-pty` tarballs as absolute paths, separated by `path.delimiter` (`:` on POSIX, `;` on Windows), named `@scope__name-version.tgz` in any order                      |
 
 ### Rust tests
 
