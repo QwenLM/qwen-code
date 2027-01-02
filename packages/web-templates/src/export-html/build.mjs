@@ -1051,7 +1051,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,203,617 injected JS bytes against 2,203,435 on main alone (+182), with
 // 2,082,381 component CSS bytes. The forbidden-input guard passes and the
 // top third-party inputs are unchanged. Keep the 713 / 1,713 byte margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_203_617;
+// Merging main 0f108ff88f16 (#23788, compact chat events and active model)
+// measures 2,205,817 injected renderer JS bytes on Linux Node 22.23.4; main
+// 7c28ec09668c already measured 2,205,676 on the Linux CI lane, 346 above the
+// previous 2,205,330 ceiling after the Node 22 lane shift. The forbidden-input
+// guard passes and third-party inputs are unchanged. Re-track with the same
+// 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_205_817;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
