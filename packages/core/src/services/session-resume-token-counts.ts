@@ -22,13 +22,15 @@ export class ResumeTokenCountsAccumulator {
   add(record: ChatRecord): void {
     if (record.type === 'assistant') {
       const usage = record.usageMetadata;
-      const candidate = usage?.promptTokenCount ?? usage?.totalTokenCount;
+      const candidate = usage?.promptTokenCount;
       if (candidate) {
         this.value = {
           promptTokenCount: candidate,
           outputTokenCount: getUsageOutputTokenCountForPromptEstimate(usage),
           isEstimated: false,
         };
+      } else if ((usage?.totalTokenCount ?? 0) > 0) {
+        this.value = undefined;
       }
       return;
     }
@@ -55,7 +57,9 @@ export class ResumeTokenCountsAccumulator {
 export function isResumeTokenCountsCandidate(record: ChatRecord): boolean {
   if (record.type === 'assistant') {
     const usage = record.usageMetadata;
-    return Boolean(usage?.promptTokenCount ?? usage?.totalTokenCount);
+    return Boolean(
+      usage?.promptTokenCount || (usage?.totalTokenCount ?? 0) > 0,
+    );
   }
   if (record.type !== 'system' || record.subtype !== 'chat_compression') {
     return false;

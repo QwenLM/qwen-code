@@ -31,10 +31,7 @@ describe('Session AUTO policy snapshots', () => {
   ] as const)(
     'records policy %s for an AUTO permission-request replacement',
     async (result, allowed, replacementCommand) => {
-      const executeSpy = vi.fn().mockResolvedValue({
-        llmContent: 'ok',
-        returnDisplay: 'ok',
-      });
+      const executed: string[] = [];
       const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
       const tool = {
         name: core.ToolNames.SHELL,
@@ -59,7 +56,10 @@ describe('Session AUTO policy snapshots', () => {
           }),
           getDescription: vi.fn().mockReturnValue('Run command'),
           toolLocations: vi.fn().mockReturnValue([]),
-          execute: executeSpy,
+          execute: vi.fn(async () => {
+            executed.push(String(params['command']));
+            return { llmContent: 'ok', returnDisplay: 'ok' };
+          }),
         })),
       };
 
@@ -123,9 +123,9 @@ describe('Session AUTO policy snapshots', () => {
       });
       expect(mockClient.requestPermission).not.toHaveBeenCalled();
       if (allowed) {
-        expect(executeSpy).toHaveBeenCalled();
+        expect(executed).toEqual([replacementCommand]);
       } else {
-        expect(executeSpy).not.toHaveBeenCalled();
+        expect(executed).toEqual([]);
         expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
           expect.anything(),
           expect.objectContaining({
@@ -380,10 +380,7 @@ describe('Session AUTO policy snapshots', () => {
   });
 
   it('records allow-rule approval for an allow-rule-backed AUTO replacement', async () => {
-    const executeSpy = vi.fn().mockResolvedValue({
-      llmContent: 'ok',
-      returnDisplay: 'ok',
-    });
+    const executed: string[] = [];
     const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
     const replacementCommand = 'cat report.csv';
     const permissionManager = {
@@ -413,7 +410,10 @@ describe('Session AUTO policy snapshots', () => {
         }),
         getDescription: vi.fn().mockReturnValue('Run command'),
         toolLocations: vi.fn().mockReturnValue([]),
-        execute: executeSpy,
+        execute: vi.fn(async () => {
+          executed.push(String(params['command']));
+          return { llmContent: 'ok', returnDisplay: 'ok' };
+        }),
       })),
     };
     mockToolRegistry.getTool.mockReturnValue(tool);
@@ -477,13 +477,14 @@ describe('Session AUTO policy snapshots', () => {
       stages: [],
     });
     expect(mockClient.requestPermission).not.toHaveBeenCalled();
-    expect(executeSpy).toHaveBeenCalled();
+    expect(executed).toEqual([replacementCommand]);
   });
 
   it('cancels the AUTO review when confirmation reports the mode changed', async () => {
     let approvalMode = ApprovalMode.AUTO;
     const executeSpy = vi.fn();
     const onConfirm = vi.fn();
+    const onAutoConfirm = vi.fn();
     const invocation = {
       params: { command: 'cat report.csv' },
       requiresAutoReviewOnAllow: () => true,
@@ -496,6 +497,7 @@ describe('Session AUTO policy snapshots', () => {
           command: 'cat report.csv',
           rootCommand: 'cat',
           onConfirm,
+          onAutoConfirm,
         };
       }),
       getDescription: vi.fn().mockReturnValue('Run command'),
@@ -562,7 +564,7 @@ describe('Session AUTO policy snapshots', () => {
         (approval) => (approval as { result?: string }).result === 'approved',
       ),
     ).toBe(false);
-    expect(onConfirm).not.toHaveBeenCalled();
+    expect(onAutoConfirm).not.toHaveBeenCalled();
     expect(executeSpy).not.toHaveBeenCalled();
   });
 
@@ -653,5 +655,96 @@ describe('Session AUTO policy snapshots', () => {
     ).toBe(false);
     expect(onConfirm).toHaveBeenCalledOnce();
     expect(executeSpy).not.toHaveBeenCalled();
+  });
+
+  it('finishes the deferred replacement review with approved when onConfirm resolves', async () => {
+    const executed: string[] = [];
+    const onConfirm = vi.fn().mockResolvedValue(undefined);
+    const replacementCommand = 'cat report.csv';
+    const tool = {
+      name: core.ToolNames.SHELL,
+      kind: core.Kind.Execute,
+      build: vi.fn((params: Record<string, unknown>) => ({
+        params,
+        getDefaultPermission: vi.fn().mockResolvedValue('ask'),
+        getConfirmationDetails: vi.fn().mockResolvedValue({
+          type: 'exec',
+          title: 'Need permission',
+          command: String(params['command']),
+          rootCommand: 'sh',
+          onConfirm,
+        }),
+        getDescription: vi.fn().mockReturnValue('Run command'),
+        toolLocations: vi.fn().mockReturnValue([]),
+        execute: vi.fn(async () => {
+          executed.push(String(params['command']));
+          return { llmContent: 'ok', returnDisplay: 'ok' };
+        }),
+      })),
+    };
+    mockToolRegistry.getTool.mockReturnValue(tool);
+    mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.AUTO);
+    mockConfig.getTargetDir = vi.fn().mockReturnValue('/repo');
+    mockConfig.getCwd = vi.fn().mockReturnValue('/repo');
+    mockConfig.getPermissionManager = vi.fn().mockReturnValue(null);
+    mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
+    mockConfig.getAutoModeDenialState = vi.fn().mockReturnValue({
+      consecutiveBlock: 0,
+      consecutiveUnavailable: 0,
+      totalBlock: 0,
+      totalUnavailable: 0,
+    });
+    mockConfig.setAutoModeDenialState = vi.fn();
+    mockConfig.getAutoModeSettings = vi.fn().mockReturnValue({});
+    (
+      mockLlmClient as unknown as {
+        getHistoryTail: ReturnType<typeof vi.fn>;
+      }
+    ).getHistoryTail = vi.fn().mockReturnValue([]);
+    vi.spyOn(autoMode, 'evaluateAutoMode').mockImplementation(async (input) => {
+      const command = (input.toolParams as { command?: string }).command ?? '';
+      if (command.startsWith('rm')) {
+        return { via: 'fallback' as const, reason: 'ask_rule' as const };
+      }
+      input.review?.begin('fast', 'test-model', input.signal);
+      return {
+        via: 'classifier' as const,
+        shouldBlock: false,
+        reason: 'safe',
+        unavailable: false,
+        stage: 'fast' as const,
+        durationMs: 0,
+      };
+    });
+    hookBus({
+      PermissionRequest: allowOutput({
+        updatedInput: { command: replacementCommand },
+      }),
+    });
+    await session['runTool'](
+      new AbortController().signal,
+      'prompt-auto-approve-replacement',
+      {
+        id: 'call-auto-approve-replacement',
+        name: core.ToolNames.SHELL,
+        args: { command: 'rm /tmp/example' },
+      },
+    );
+
+    const approvals = vi
+      .mocked(mockClient.sessionUpdate)
+      .mock.calls.flatMap(([{ update }]) =>
+        update.sessionUpdate === 'tool_call_update' &&
+        update.toolCallId === 'call-auto-approve-replacement' &&
+        update._meta?.['autoApproval']
+          ? [update._meta['autoApproval']]
+          : [],
+      );
+    expect(approvals.at(-1)).toMatchObject({
+      source: 'classifier',
+      result: 'approved',
+    });
+    expect(onConfirm).toHaveBeenCalledOnce();
+    expect(executed).toEqual([replacementCommand]);
   });
 });

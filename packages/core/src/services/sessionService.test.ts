@@ -3795,10 +3795,10 @@ describe('SessionService', () => {
 
     it.each([
       [
-        'should return latest assistant usage without scanning further back',
+        'should not derive prompt counts from total-only placeholder usage',
         { totalTokenCount: 450 },
-        450,
-        { promptTokenCount: 450, outputTokenCount: 0, isEstimated: false },
+        undefined,
+        undefined,
       ],
       [
         'should prefer promptTokenCount over totalTokenCount when both are present',

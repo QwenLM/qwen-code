@@ -202,8 +202,50 @@ describe('checkHostInputApproval AUTO review lifecycle', () => {
     expect(onAutoPolicy).toHaveBeenCalledWith('blocked');
   });
 
+  it('does not report policy decisions outside AUTO mode', async () => {
+    for (const scenario of [
+      {
+        flowOverride: { finalPermission: 'allow' as const },
+        expectedKind: 'allowed' as const,
+      },
+      {
+        flowOverride: {
+          finalPermission: 'deny' as const,
+          denyMessage: 'Denied by policy',
+        },
+        expectedKind: 'denied' as const,
+      },
+    ]) {
+      const { config, invocation } = setup(() => 0);
+      vi.mocked(config.getApprovalMode).mockReturnValue(ApprovalMode.DEFAULT);
+      const onAutoPolicy = vi.fn();
+      const result = await checkHostInputApproval({
+        config,
+        toolName: ToolNames.READ_FILE,
+        invocation,
+        signal: new AbortController().signal,
+        hasExplicitAsk: false,
+        onAutoPolicy,
+        checkPermission: async () => ({
+          flow: {
+            ...flow,
+            ...scenario.flowOverride,
+            pmCtx: { toolName: ToolNames.READ_FILE },
+          },
+        }),
+        evaluateAuto: vi.fn(),
+      });
+
+      expect(result.kind).toBe(scenario.expectedKind);
+      expect(onAutoPolicy).not.toHaveBeenCalled();
+    }
+  });
+
   it('does not report policy approval when AUTO review already owns the decision', async () => {
     const { config, invocation } = setup(() => 0);
+    (
+      invocation as { requiresAutoReviewOnAllow?: () => boolean }
+    ).requiresAutoReviewOnAllow = () => true;
     const onAutoPolicy = vi.fn();
     const trace = { finish: vi.fn(), cancel: vi.fn() };
     const result = await checkHostInputApproval({
@@ -211,7 +253,7 @@ describe('checkHostInputApproval AUTO review lifecycle', () => {
       toolName: ToolNames.SHELL,
       invocation,
       signal: new AbortController().signal,
-      hasExplicitAsk: true,
+      hasExplicitAsk: false,
       onAutoPolicy,
       checkPermission: async () => ({
         flow: { ...flow, finalPermission: 'allow' as const },
@@ -258,6 +300,33 @@ describe('checkHostInputApproval AUTO review lifecycle', () => {
     });
     expect(trace.cancel).toHaveBeenCalledOnce();
     expect(trace.finish).not.toHaveBeenCalled();
+  });
+
+  it('cancels without applying auto state when the signal aborts while evaluateAuto resolves', async () => {
+    const controller = new AbortController();
+    const { config, invocation } = setup(() => 0);
+    const trace = { finish: vi.fn(), cancel: vi.fn() };
+    const result = await checkHostInputApproval({
+      config,
+      toolName: ToolNames.SHELL,
+      invocation,
+      signal: controller.signal,
+      hasExplicitAsk: false,
+      checkPermission: async () => ({ flow }),
+      evaluateAuto: async () => {
+        controller.abort();
+        return {
+          decision: { via: 'fast-path:shell' },
+          review: trace as unknown as AutoApprovalReview,
+          actionFingerprint: 'fingerprint',
+        };
+      },
+    });
+
+    expect(result).toEqual({ kind: 'aborted' });
+    expect(trace.cancel).toHaveBeenCalledOnce();
+    expect(trace.finish).not.toHaveBeenCalled();
+    expect(config.setAutoModeDenialState).not.toHaveBeenCalled();
   });
 
   it('cancels instead of finishing when the signal aborts during confirmation details', async () => {

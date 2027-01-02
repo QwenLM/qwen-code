@@ -37,7 +37,7 @@ describe('ToolMessage autoApproval (Ink parity)', () => {
         resultDisplay: undefined,
         status: ToolCallStatus.Pending,
         confirmationDetails: undefined,
-        contentWidth: 80,
+        contentWidth: 160,
       };
 
       const { lastFrame, rerender, unmount } = renderToolMessage({
@@ -210,6 +210,42 @@ describe('ToolMessage autoApproval (Ink parity)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('bounds a long Auto approval row to one truncated line', () => {
+    const { lastFrame, unmount } = renderToolMessage({
+      callId: 'call-bounded',
+      name: 'Shell',
+      description: 'npm test',
+      resultDisplay: undefined,
+      status: ToolCallStatus.Success,
+      confirmationDetails: undefined,
+      contentWidth: 80,
+      autoApproval: {
+        id: 'bounded-review',
+        source: 'classifier',
+        result: 'approved',
+        durationMs: 420,
+        stages: [
+          {
+            stage: 'fast',
+            model: 'fast-model',
+            status: 'completed',
+            startedAt: 1000,
+            durationMs: 400,
+            inputTokens: 12,
+            outputTokens: 0,
+          },
+        ],
+      },
+    });
+    const frame = lastFrame() ?? '';
+    const autoLines = frame
+      .split('\n')
+      .filter((line) => line.includes('Auto · approved'));
+    expect(autoLines).toHaveLength(1);
+    expect(autoLines[0]).toMatch(/…$/);
+    unmount();
   });
 
   it('omits Auto row for legacy calls without autoApproval', () => {

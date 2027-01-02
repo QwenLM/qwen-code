@@ -192,6 +192,7 @@ describe('ToolGroupMessage height budget under ui.showToolCallArgs', () => {
             false,
           ).lastFrame() ?? '';
         expect(frame).toBe(withoutAutoFrame);
+        expect(frameLines(frame)).toBe(19);
         return;
       }
       expect(frame).toContain('Auto · 7/7 · 7 approved');
@@ -242,6 +243,7 @@ describe('ToolGroupMessage height budget under ui.showToolCallArgs', () => {
     expect(frame).toContain('gamma');
     expect(frame).not.toContain('Auto · approved');
     expect(frame).not.toContain('lines hidden');
+    expect(frameLines(frame)).toBe(4);
     unmount();
   });
 
