@@ -56,6 +56,7 @@ import {
   type SessionArchiveCoordinator,
 } from '../../server/session-archive.js';
 import type { SendBridgeError } from '../../server/error-response.js';
+import { setDaemonTelemetryWorkspace } from '../../server/telemetry.js';
 import type { LoadAdmissionSnapshot } from '../../load-admission.js';
 import type { DaemonLogger } from '../../daemon-logger.js';
 import type { ParsedSessionRestoreFields } from '../restore-request-fields.js';
@@ -1115,9 +1116,13 @@ export function registerSessionWorktreeOwnershipRoutes(
   app.post('/session/:id/worktree-restore', mutate(), worktreeRestoreHandler);
   app.get('/session/:id/worktree-restore/progress', (req, res) => {
     res.set('Cache-Control', 'no-store');
-    const sample = progress.read(req);
-    if (sample) res.json(sample);
-    else res.status(204).end();
+    const observed = progress.read(req);
+    if (observed) {
+      setDaemonTelemetryWorkspace(res, observed.workspaceCwd);
+      res.json(observed.sample);
+    } else {
+      res.status(204).end();
+    }
   });
 
   // "Create branch here" (Codex parity): turn a detached managed worktree

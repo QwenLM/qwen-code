@@ -41,7 +41,10 @@ function operationKey(req: Request, cwd: unknown, operationId: unknown) {
 }
 
 export function createRestoreProgressRegistry(registry: WorkspaceRegistry) {
-  const active = new Map<string, () => RestoreProgress | undefined>();
+  const active = new Map<
+    string,
+    () => { sample: RestoreProgress; workspaceCwd: string } | undefined
+  >();
   return {
     start(
       req: Request,
@@ -64,7 +67,7 @@ export function createRestoreProgressRegistry(registry: WorkspaceRegistry) {
         const owner = registry.resolveLiveSessionOwner(sessionId);
         return owner.kind === 'not_found' ||
           (owner.kind === 'found' && owner.runtime === runtime)
-          ? latest
+          ? { sample: latest, workspaceCwd: runtime.workspaceCwd }
           : undefined;
       });
       return {

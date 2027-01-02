@@ -253,7 +253,9 @@ export function RetainedWorktreeBanner({
           </span>
           {progress?.stage === 'extracting' &&
             progress.percent !== undefined && (
-              <bdi className="shrink-0 tabular-nums">{progress.percent}%</bdi>
+              <bdi className="shrink-0 tabular-nums" aria-hidden="true">
+                {progress.percent}%
+              </bdi>
             )}
           {showRetry && (
             <button

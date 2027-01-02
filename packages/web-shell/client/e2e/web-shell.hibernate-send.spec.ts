@@ -207,6 +207,10 @@ for (const outcome of [
     if (outcome === 'success') {
       await expect(banner).toContainText(/Extracting snapshot…\s*42%/);
       await expect(live).toHaveText('Extracting snapshot…');
+      await expect(banner.locator('bdi')).toHaveAttribute(
+        'aria-hidden',
+        'true',
+      );
       stage = 'verifying';
       await expect(banner).toHaveText('Verifying restored files…');
       await expect(live).toHaveText('Verifying restored files…');

@@ -400,6 +400,10 @@ it.each(['workspace', 'session'])(
       loadingTranscript: true,
     });
     expect(s.result.current?.busy).toBe(true);
+    expect(s.result.current?.progress).toBeUndefined();
+    act(() => {
+      vi.advanceTimersByTime(800);
+    });
     expect(s.result.current?.progress).toEqual({ stage: 'preparing' });
     s.rerender(s.connection);
     expect(s.result.current?.busy).toBe(true);
@@ -409,6 +413,48 @@ it.each(['workspace', 'session'])(
     expect(s.restored.detach).toHaveBeenCalledOnce();
   },
 );
+
+it('does not show a generic flash when a revisit finishes within 800ms', async () => {
+  vi.useFakeTimers();
+  const s = fixture();
+  let finish!: () => void;
+  s.actions.restoreWorktreeSession.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve(s.restored);
+      }),
+  );
+  act(() => {
+    void s.result.current!.restore();
+  });
+  const report = s.actions.restoreWorktreeSession.mock.calls[0][1].onProgress;
+  act(() => {
+    vi.advanceTimersByTime(800);
+    report({ stage: 'extracting', percent: 24 });
+  });
+  s.rerender({
+    ...s.connection,
+    sessionId: 'b',
+    retainedWorktree: undefined,
+    sessionContext: { kind: 'workspace', cwd: '/secondary' },
+  });
+  s.rerender({
+    ...s.connection,
+    status: 'connecting',
+    retainedWorktree: undefined,
+    loadingTranscript: true,
+  });
+  expect(s.result.current?.busy).toBe(true);
+  expect(s.result.current?.progress).toBeUndefined();
+  act(() => {
+    vi.advanceTimersByTime(799);
+  });
+  expect(s.result.current?.progress).toBeUndefined();
+  await act(async () => finish());
+  expect(s.result.current?.busy ?? false).toBe(false);
+  expect(s.result.current?.progress).toBeUndefined();
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 it('does not act on stale state or a missing capability', async () => {
   const { result, actions, connection, rerender } = fixture();

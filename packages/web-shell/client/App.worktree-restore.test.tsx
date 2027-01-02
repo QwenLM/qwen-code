@@ -278,6 +278,15 @@ describe('App — retained worktree restore', () => {
         'true',
       );
       expect(banner?.querySelector('button')).toBeNull();
+      const started = actions.restoreWorktreeSession.mock.calls[1]![1];
+      act(() => {
+        started.onProgress?.({ stage: 'extracting', percent: 42 });
+      });
+      expect(live()?.textContent).toBe('正在解压快照…');
+      expect(banner?.querySelector('bdi')?.textContent).toBe('42%');
+      expect(banner?.querySelector('bdi')?.getAttribute('aria-hidden')).toBe(
+        'true',
+      );
       await act(async () => {
         rejectRestore(new Error('restore failed'));
         await Promise.resolve();

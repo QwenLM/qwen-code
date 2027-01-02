@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type {
   DaemonClient,
   DaemonSessionClient,
@@ -152,10 +152,29 @@ export function useRetainedWorktree(
   const restoreTarget = target;
   const activeTarget =
     restoreTarget ?? openFailure?.target ?? returning?.target;
+  const activeKey = activeTarget
+    ? JSON.stringify([activeTarget.workspaceCwd, activeTarget.sessionId])
+    : undefined;
+  const activeAttempt = activeKey ? busy.get(activeKey) : undefined;
+  const genericKey =
+    activeTarget &&
+    activeAttempt &&
+    !(activeAttempt.target === activeTarget && activeAttempt.visit())
+      ? activeKey
+      : undefined;
+  const [readyGeneric, setReadyGeneric] = useState<string>();
+  useEffect(() => {
+    if (!genericKey) {
+      setReadyGeneric(undefined);
+      return;
+    }
+    const timer = setTimeout(() => setReadyGeneric(genericKey), 800);
+    return () => clearTimeout(timer);
+  }, [genericKey]);
   if (!activeTarget) return undefined;
   const { sessionId: targetSessionId, workspaceCwd: targetWorkspaceCwd } =
     activeTarget;
-  const key = JSON.stringify([targetWorkspaceCwd, targetSessionId]);
+  const key = activeKey!;
   const unavailable =
     summary !== undefined &&
     summary.sessionId === targetSessionId &&
@@ -299,17 +318,19 @@ export function useRetainedWorktree(
       void restore(args);
     return false;
   };
-  const attempt = busy.get(key);
-  const progress: WorktreeRestoreProgress | undefined = !attempt?.sample
-    ? undefined
-    : attempt.target === activeTarget && attempt.visit()
-      ? attempt.sample
-      : { stage: 'preparing' };
+  const progress: WorktreeRestoreProgress | undefined =
+    activeAttempt?.sample &&
+    activeAttempt.target === activeTarget &&
+    activeAttempt.visit()
+      ? activeAttempt.sample
+      : genericKey && readyGeneric === genericKey
+        ? { stage: 'preparing' }
+        : undefined;
   return {
     restore: () => restore(),
     send,
     canRestore,
-    busy: Boolean(attempt),
+    busy: Boolean(activeAttempt),
     progress,
     manualOnly: attempted.current === activeTarget,
     failureKind:

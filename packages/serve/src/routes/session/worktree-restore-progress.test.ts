@@ -40,7 +40,10 @@ it('isolates simultaneous observations and fails closed when ownership changes',
   first.update({ stage: 'extracting', percent: 45 });
   second.update({ stage: 'loading' });
   expect(progress.start(a, a.query, runtime, 'same')).toBeUndefined();
-  expect(progress.read(a)).toEqual({ stage: 'extracting', percent: 45 });
+  expect(progress.read(a)).toEqual({
+    sample: { stage: 'extracting', percent: 45 },
+    workspaceCwd: runtime.workspaceCwd,
+  });
   resolveWorkspaceCwd.mockReturnValueOnce({ ...runtime });
   expect(progress.read(a)).toBeUndefined();
   resolveLiveSessionOwner.mockReturnValueOnce({
@@ -53,7 +56,10 @@ it('isolates simultaneous observations and fails closed when ownership changes',
   });
   expect(progress.read(a)).toBeUndefined();
   first.clear();
-  expect(progress.read(b)).toEqual({ stage: 'loading' });
+  expect(progress.read(b)).toEqual({
+    sample: { stage: 'loading' },
+    workspaceCwd: runtime.workspaceCwd,
+  });
   second.clear();
   expect(progress.read(b)).toBeUndefined();
 });
