@@ -4,12 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { boundWorkflowPath } from '../release-script-utils.js';
 
 const script = join(
@@ -18,11 +25,16 @@ const script = join(
   'check-flyway-migrations.js',
 );
 let root;
+let baseRef;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'check-flyway-migrations-'));
+  baseRef = '';
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(root, { recursive: true, force: true });
+});
 
 function writeFiles(baseDir, relDir, files) {
   for (const file of files) {
@@ -69,9 +81,39 @@ function module(
 
 function check(...args) {
   const result = spawnSync(process.execPath, [script, ...args], {
+    cwd: root,
     encoding: 'utf8',
+    env: { ...process.env, FLYWAY_BASE_REF: baseRef },
   });
   return { status: result.status, output: result.stdout + result.stderr };
+}
+
+function snapshot() {
+  const gitConfig = join(root, 'fixture-gitconfig');
+  writeFileSync(gitConfig, '');
+  const git = (...args) =>
+    execFileSync('git', args, {
+      cwd: root,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: gitConfig,
+      },
+    }).trim();
+  git('init', '-q');
+  git('add', '.');
+  git(
+    '-c',
+    'user.name=Flyway test',
+    '-c',
+    'user.email=flyway@example.invalid',
+    'commit',
+    '-q',
+    '-m',
+    'Published migrations',
+  );
+  baseRef = git('rev-parse', 'HEAD');
 }
 
 function errorLinesOf(output) {
@@ -95,6 +137,250 @@ const newlineNamesWork = (() => {
 })();
 
 describe('check-flyway-migrations', () => {
+  it('reports that ordering was not checked when the baseline is unset', () => {
+    const dir = module('server', { sql: ['V1__core.sql'] });
+    const result = check(dir);
+    expect(result.status).toBe(0);
+    expect(result.output).toContain(
+      'ordering not checked: FLYWAY_BASE_REF is unset',
+    );
+    expect(result.output).toContain('all versions unique');
+  });
+
+  it.each(['workflow_dispatch', 'push'])(
+    'reports skipped ordering on %s',
+    (event) => {
+      vi.stubEnv('GITHUB_EVENT_NAME', event);
+      const dir = module('server', { sql: ['V58__new.sql'] });
+      const result = check(dir);
+
+      expect(result.status).toBe(0);
+      expect(result.output).toContain('all versions unique');
+      expect(
+        result.output.includes(
+          '::warning::Flyway migration ordering was not checked: workflow_dispatch has no PR or merge-queue baseline. This run checks migration placement and version uniqueness only.',
+        ),
+      ).toBe(event === 'workflow_dispatch');
+    },
+  );
+
+  it('enforces an explicit baseline on workflow_dispatch without warning about skipped ordering', () => {
+    vi.stubEnv('GITHUB_EVENT_NAME', 'workflow_dispatch');
+    module('broker', { persistenceSql: ['V64__published.sql'] });
+    snapshot();
+    module('server', { sql: ['V58__new.sql'] });
+
+    const result = check('server', 'broker');
+
+    expect(result.status).toBe(1);
+    expect(result.output).toContain('V58 is not above V64');
+    expect(result.output).not.toContain('::warning::');
+  });
+
+  it.each([
+    ['64', '58', 1],
+    ['64', '65', 0],
+    ['9', '10', 0],
+    ['10_2', '10_1', 1],
+    ['10_2', '10_10', 0],
+    ['10_2', '10_2_1', 0],
+    ['9007199254740992', '9007199254740993', 0],
+  ])(
+    'ordering against published V%s checks newly added V%s',
+    (published, added, status) => {
+      module('server', { sql: ['V1__historical.sql'] });
+      module('broker', { persistenceSql: [`V${published}__published.sql`] });
+      snapshot();
+      module('server', { sql: [`V${added}__new.sql`] });
+      const result = check('server', 'broker');
+      expect(result.status).toBe(status);
+      if (status === 1) {
+        expect(result.output).toContain('is not above');
+        expect(result.output).not.toMatch(/^server:.*all versions unique$/m);
+      } else {
+        expect(result.output).toContain('all versions unique');
+      }
+    },
+  );
+
+  it.each([
+    ['src/main/resources/db/managed-schema', 'server'],
+    ['src/main/resources/db/managed-schema', 'broker'],
+    ['persistence/src/main/resources/db/managed-schema', 'server'],
+  ])(
+    'ordering permits an unchanged migration from %s moved into an archive in %s',
+    (location, destinationModule) => {
+      const filename = 'V64__published.sql';
+      const original = join(root, 'server', location, filename);
+      mkdirSync(dirname(original), { recursive: true });
+      writeFileSync(original, 'published migration\n');
+      snapshot();
+      const moved = join(
+        root,
+        destinationModule,
+        location,
+        'archive',
+        filename,
+      );
+      mkdirSync(dirname(moved), { recursive: true });
+      renameSync(original, moved);
+
+      const result = check('server', destinationModule);
+      expect(result.status, result.output).toBe(0);
+      expect(result.output).toContain('1 migrations, all versions unique');
+      expect(result.output).not.toContain('ordering not checked');
+    },
+  );
+
+  it.each(['content', 'description', 'copy'])(
+    'ordering rejects a relocation that changes the migration %s',
+    (change) => {
+      const dir = module('server', { sql: ['V64__published.sql'] });
+      const original = join(
+        dir,
+        'src/main/resources/db/managed-schema/V64__published.sql',
+      );
+      writeFileSync(original, 'published migration\n');
+      snapshot();
+      const filename =
+        change === 'description'
+          ? 'V64__replacement.sql'
+          : 'V64__published.sql';
+      const moved = join(
+        dir,
+        'src/main/resources/db/managed-schema/archive',
+        filename,
+      );
+      mkdirSync(dirname(moved), { recursive: true });
+      writeFileSync(
+        moved,
+        change === 'content'
+          ? 'replacement migration\n'
+          : 'published migration\n',
+      );
+      if (change !== 'copy') unlinkSync(original);
+
+      const result = check('server');
+      expect(result.status, result.output).toBe(1);
+      expect(result.output).toContain(
+        change === 'copy'
+          ? 'migrations claim version 64'
+          : 'V64 is not above V64',
+      );
+    },
+  );
+
+  it('ordering rejects reusing a normalized published version even after its file is deleted', () => {
+    const broker = module('broker', {
+      persistenceSql: ['V10_2__published.sql'],
+    });
+    snapshot();
+    unlinkSync(
+      join(
+        broker,
+        'persistence/src/main/resources/db/managed-schema/V10_2__published.sql',
+      ),
+    );
+    module('server', { sql: ['V010.02.0__replacement.sql'] });
+    const result = check('server', 'broker');
+    expect(result.status).toBe(1);
+    expect(result.output).toContain('V10.2 is not above V10.2');
+    expect(result.output).not.toContain('migrations claim version');
+  });
+
+  it('excludes retired migration roots from the published maximum', () => {
+    const dir = module('server', {
+      sql: ['V64__published.sql'],
+      retiredSql: ['V99__legacy.sql'],
+      retiredJava: ['V100__legacy.java'],
+    });
+    snapshot();
+    unlinkSync(join(dir, 'src/main/resources/db/migration/V99__legacy.sql'));
+    unlinkSync(join(dir, 'src/main/java/db/migration/V100__legacy.java'));
+    module('server', { sql: ['V65__new.sql'] });
+    const result = check('server');
+    expect(result.status, result.output).toBe(0);
+    expect(result.output).toContain('2 migrations, all versions unique');
+    expect(result.output).not.toContain('ordering not checked');
+  });
+
+  it('ordering rejects an unreadable baseline instead of checking uniqueness alone', () => {
+    module('server', { sql: ['V1__core.sql'] });
+    snapshot();
+    baseRef = 'missing-base-ref';
+    const result = check('server');
+    expect(result.status).toBe(1);
+    expect(result.output).toContain('could not read migration baseline');
+  });
+
+  it('keeps global ordering independent of a managed-schema reset override', () => {
+    const schema = 'persistence/src/main/resources/db/managed-schema';
+    const base = join(root, 'base', schema);
+    const head = join(root, 'server', schema);
+    for (const dir of [base, head]) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'V1__managed_schema.sql'), 'original');
+      writeFileSync(join(dir, 'V7__shipped.sql'), '');
+    }
+    snapshot();
+    writeFileSync(join(head, 'V1__managed_schema.sql'), 'reset');
+    unlinkSync(join(head, 'V7__shipped.sql'));
+    expect(check('server').status).toBe(0);
+
+    writeFileSync(join(head, 'V2__replacement.sql'), '');
+    const override = spawnSync(process.execPath, [
+      join(dirname(script), 'check-immutable-managed-schema.js'),
+      '--allow-breaking-reset',
+      base,
+      head,
+    ]);
+    expect(override.status).toBe(0);
+    const result = check('server');
+    expect(result.status).toBe(1);
+    expect(result.output).toContain('V2 is not above V7');
+  });
+
+  it('ordering allows the first migration when the baseline contains none', () => {
+    module('server', { sql: ['README.md'] });
+    snapshot();
+    module('server', { persistenceSql: ['V1__first.sql'] });
+    const result = check('server');
+    expect(result.status).toBe(0);
+    expect(result.output).toContain(
+      `ordering not checked: baseline ${baseRef} has no migrations under server`,
+    );
+    expect(result.output).toContain('1 migrations, all versions unique');
+  });
+
+  it('ordering rejects a baseline with no files under the requested modules', () => {
+    writeFileSync(join(root, 'README.md'), '');
+    snapshot();
+    module('server', { sql: ['V1__first.sql'] });
+    module('broker', { persistenceSql: ['V2__first.sql'] });
+    const result = check('server', 'broker');
+    expect(result.status).toBe(1);
+    expect(result.output).toContain('has no files under');
+    expect(result.output).toContain('server');
+    expect(result.output).toContain('broker');
+    expect(result.output).not.toContain('all versions unique');
+  });
+
+  it('ordering fixtures ignore ambient Git signing configuration', () => {
+    const gitConfig = join(root, 'ambient-gitconfig');
+    writeFileSync(
+      gitConfig,
+      '[commit]\n  gpgsign = true\n[gpg]\n  program = missing-flyway-test-signer\n',
+    );
+    vi.stubEnv('GIT_CONFIG_GLOBAL', gitConfig);
+    module('server', { sql: ['V1__historical.sql'] });
+    module('broker', { persistenceSql: ['V64__published.sql'] });
+    snapshot();
+    module('server', { sql: ['V58__new.sql'] });
+    const result = check('server', 'broker');
+    expect(result.status).toBe(1);
+    expect(result.output).toContain('V58 is not above V64 (newest on base)');
+  });
+
   it('passes when every version is claimed once in db/managed-schema', () => {
     const dir = module('server', {
       sql: ['V1__core.sql', 'V2__store.sql', 'V16__evidence.sql'],
@@ -380,23 +666,26 @@ describe('check-flyway-migrations', () => {
     expect(result.output).not.toContain('db/migration');
   });
 
-  it('emits no raw pattern phrase from a hostile migration name', () => {
-    // The ::error:: data channel is runner-decoded where the consumer
-    // parses, so nothing outside a migration path's real alphabet may
-    // survive into it: the suppression phrase in this filename must reach
-    // the log only as inert %XX text, while the real collision is still
-    // reported.
-    const dir = module('server', {
-      sql: [
-        'V16__legit.sql',
-        'V16__x : 2 migrations claim version 99: forged.sql',
-      ],
-    });
-    const result = check(dir);
-    expect(result.status).toBe(1);
-    expect(result.output).toContain('2 migrations claim version 16');
-    expect(result.output).not.toContain('claim version 99');
-  });
+  it.skipIf(!newlineNamesWork)(
+    'emits no raw pattern phrase from a hostile migration name',
+    () => {
+      // The ::error:: data channel is runner-decoded where the consumer
+      // parses, so nothing outside a migration path's real alphabet may
+      // survive into it: the suppression phrase in this filename must reach
+      // the log only as inert %XX text, while the real collision is still
+      // reported.
+      const dir = module('server', {
+        sql: [
+          'V16__legit.sql',
+          'V16__x : 2 migrations claim version 99: forged.sql',
+        ],
+      });
+      const result = check(dir);
+      expect(result.status).toBe(1);
+      expect(result.output).toContain('2 migrations claim version 16');
+      expect(result.output).not.toContain('claim version 99');
+    },
+  );
 
   it('counts a module once when it is passed twice', () => {
     // A repeated argument must not fabricate a collision of a file with
@@ -452,6 +741,37 @@ describe('check-flyway-migrations', () => {
       ).toBe(true);
     },
   );
+
+  it.skipIf(!newlineNamesWork).each([
+    [
+      'raw newline',
+      'V15__x\n::error::forged.sql',
+      'V15__x%250A%253A%253Aerror%253A%253Aforged.sql',
+    ],
+    [
+      'percent-encoded newline',
+      'V15__x%0A::error::forged.sql',
+      'V15__x%25250A%253A%253Aerror%253A%253Aforged.sql',
+    ],
+  ])('escapes an out-of-order filename containing a %s', (_, file, encoded) => {
+    module('server', { sql: ['V16__legit.sql'] });
+    snapshot();
+    module('server', { sql: [file] });
+    const result = check('server');
+    expect(result.status).toBe(1);
+    expect(result.output).toContain('V15 is not above V16 (newest on base)');
+    expect(result.output).toContain(encoded);
+    expect(result.output).not.toContain('all versions unique');
+    const decoded = result.output
+      .replace(/%0D/g, '\r')
+      .replace(/%0A/g, '\n')
+      .replace(/%25/g, '%');
+    for (const output of [result.output, decoded]) {
+      expect(
+        output.split('\n').some((line) => line.startsWith('::error::forged')),
+      ).toBe(false);
+    }
+  });
 
   it('reports a three-way collision once, naming every claimant', () => {
     // One version claimed in three modules of one invocation is ONE

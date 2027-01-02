@@ -380,22 +380,45 @@ on `main`. The O2 publication migrations follow as V18 and V19. An open pull
 request that takes V17 or a later version must renumber past it; a gap left
 instead would make Flyway refuse to start a database that already applied the
 later version. Upgrade tests apply the ordered sequence before service
-startup. Uniqueness across the single runtime scan path
-`classpath:db/managed-schema`, present either at the module root or under the
-`persistence/` submodule, is enforced without a database by
-`scripts/check-flyway-migrations.js`, which runs in the SDK Java workflow on
-every pull request and push (#12940). That check sees a pull request against
-the `main` of the moment it ran, so every push to `main` that changes a
-migration, and a schedule every 30 minutes, re-check the open pull requests
-against `main` and set the
-`Flyway migration version uniqueness (latest main)` status on each one that
-adds a migration: failure when a version it adds is taken in its merge result
-with `main`, or when it adds a migration outside that location, which Flyway
-ignores at runtime, and success otherwise, naming the other open pull requests
-that claim the same version. A pull request whose file list cannot be read in
-full gets error instead, unless the files read already fail. A head that
-already carries the status is re-evaluated even after it stops adding a
-migration, so a stale failure is cleared (#13742).
+startup. Qwen Code CI runs `scripts/check-flyway-migrations.js` without a
+database on pull requests, pushes to `main` and manual runs (#12940).
+Flyway loads SQL migrations from `classpath:db/managed-schema` at the
+module root or under `persistence/`. Versions must be unique across all
+scanned Maven modules. The check rejects migration files outside that
+location, including the retired SQL and Java `db/migration` directories.
+Those files do not count toward the published maximum.
+
+On pull requests, `FLYWAY_BASE_REF` identifies the target branch snapshot.
+Every new version must exceed the highest version in that snapshot. The
+checkout check allows a move within the active locations if the original
+path disappears and the filename and Git-normalized contents stay the same.
+The merge queue uses the event's pinned `merge_group.base_sha` even on a
+shallow checkout. This path remains untested in a live queue while the
+queue is disabled. Without a baseline, pushes and manual runs still check
+placement and uniqueness. Manual runs warn that ordering was skipped.
+
+A later merge can make a previously valid version too low. Every push to
+`main` that changes a migration and a schedule every 30 minutes trigger a
+recheck of open pull requests against the latest `main`. The
+`Flyway migration version uniqueness (latest main)` status fails for a
+misplaced migration, a version collision in the merge result or a new
+version at or below the highest version on `main`. A successful status
+names other open pull requests claiming the same version. An incomplete
+file list yields an error unless the available files already prove a
+failure. The recheck also updates heads that already have a status, so
+removing a migration clears a stale failure (#13742).
+
+The `breaking-managed-schema-reset` label overrides only the separate PR
+immutability check for `db/managed-schema`. It allows a maintainer to reset
+the schema at the existing `V1__managed_schema.sql` path and remove later
+migrations. A changed V1 still needs a matching runtime checksum pin
+(`ManagedSchema.FROZEN_V1_SHA256`) and the reset requires release notes.
+The PR, merge queue and latest-main checks still enforce placement,
+uniqueness and ordering across all scanned modules.
+For example, if the base reaches V7, adding a replacement V2 under a new
+filename in the reset PR still fails. Either use V8 or higher in that PR,
+or merge the reset first and number subsequent migrations above the highest
+version remaining on `main`.
 
 ## 5. Tests
 
