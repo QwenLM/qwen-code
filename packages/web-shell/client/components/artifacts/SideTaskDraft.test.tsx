@@ -785,7 +785,7 @@ it('leaves the payload in the original child editor when switching during model 
   run();
   expect(options.submit).not.toHaveBeenCalled();
   expect(editor.clearText).not.toHaveBeenCalled();
-  expect(options.actions.setModel).toHaveBeenCalledOnce();
+  expect(options.actions.setModel).toHaveBeenCalledTimes(2);
 });
 
 it('restores the child editor instead of silently sending with a disallowed mode', async () => {

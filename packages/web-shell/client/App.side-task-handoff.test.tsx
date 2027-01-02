@@ -774,6 +774,20 @@ it('retains manual pending data when allocation finishes on B and A is restored'
   expect(mockWorkspace.client.createSideTaskSession).toHaveBeenCalledOnce();
 });
 
+it('retains a bound restore payload across parent switches', async () => {
+  const { current, finish, switchTo, pending, draft } = await start();
+  await finish();
+  draft.pending = undefined;
+  draft.restore = pending;
+  await switchTo('session-2');
+  await switchTo('session-1');
+  expect(current()).toMatchObject({
+    sessionId: 'child',
+    parentSessionId: 'session-1',
+    draft: { restore: pending },
+  });
+});
+
 it.each(['allocating', 'waiting'])(
   'retains manual tab on close while %s',
   async (phase) => {

@@ -22,6 +22,11 @@ const {
     displayName: undefined as string | undefined,
     loadingTranscript: false,
     catchingUp: false,
+    workflowModeStatus: undefined as string | undefined,
+    workflowMode: undefined as { available?: boolean } | undefined,
+    workflowModePending: undefined as boolean | undefined,
+    currentMode: undefined as string | undefined,
+    planExecutionMode: undefined as string | undefined,
   },
   providerProps: {
     current: undefined as Record<string, unknown> | undefined,
@@ -126,6 +131,11 @@ afterEach(() => {
   connection.displayName = undefined;
   connection.loadingTranscript = false;
   connection.catchingUp = false;
+  connection.workflowModeStatus = undefined;
+  connection.workflowMode = undefined;
+  connection.workflowModePending = undefined;
+  connection.currentMode = undefined;
+  connection.planExecutionMode = undefined;
   providerProps.current = undefined;
   latestChatPaneProps.current = undefined;
   transcript.blocks = [];
@@ -342,6 +352,137 @@ it('clears an unused restore once the child has user interaction', async () => {
     renderSideTask({ draft });
   });
   expect(draft.restore).toBeUndefined();
+});
+
+it('hands a ready restore draft to ChatPane', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.status = 'connected';
+  const draft: NonNullable<ComponentProps<typeof SideTaskPanel>['draft']> = {
+    restore: {
+      sessionId: 'side-session-1',
+      text: 'Ready restore',
+      choices: {},
+      images: undefined,
+      files: undefined,
+      metadata: undefined,
+    },
+  };
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  expect(latestChatPaneProps.current?.['sideTaskDraft']).toBe(draft);
+});
+
+it('waits for child workflow config before handing a restore draft to ChatPane', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.status = 'connected';
+  const draft: NonNullable<ComponentProps<typeof SideTaskPanel>['draft']> = {
+    restore: {
+      sessionId: 'side-session-1',
+      text: 'Workflow restore',
+      choices: { workflow: true },
+      images: undefined,
+      files: undefined,
+      metadata: undefined,
+    },
+  };
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  expect(latestChatPaneProps.current).toBeUndefined();
+  connection.workflowModeStatus = 'ready';
+  connection.workflowMode = { available: true };
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  expect(latestChatPaneProps.current?.['sideTaskDraft']).toBe(draft);
+});
+
+it('offers Edit for an unavailable restore workflow and clears restore', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.status = 'connected';
+  connection.workflowModeStatus = 'ready';
+  connection.workflowMode = { available: false };
+  const draft: NonNullable<ComponentProps<typeof SideTaskPanel>['draft']> = {
+    restore: {
+      sessionId: 'side-session-1',
+      text: 'Unavailable workflow restore',
+      choices: { workflow: true },
+      images: undefined,
+      files: undefined,
+      metadata: undefined,
+    },
+  };
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  const edit = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Edit message',
+  );
+  expect(edit).toBeTruthy();
+  await act(async () => {
+    edit!.click();
+  });
+  expect(draft.restore).toBeUndefined();
+  expect(draft.pending).toMatchObject({
+    editOnly: true,
+    text: 'Unavailable workflow restore',
+  });
+  expect(latestChatPaneProps.current?.['sideTaskDraft']).toBe(draft);
+});
+
+it('treats a user_shell block as existing user interaction', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.status = 'connected';
+  transcript.blocks = [{ kind: 'user_shell', text: 'echo ran' }];
+  const draft: NonNullable<ComponentProps<typeof SideTaskPanel>['draft']> = {
+    choices: { plan: true },
+  };
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  expect(latestChatPaneProps.current?.['sideTaskDraft']).toBeUndefined();
+});
+
+it('registers a draft listener and renders notification-driven recovery', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.status = 'connected';
+  const draft: NonNullable<ComponentProps<typeof SideTaskPanel>['draft']> = {};
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  expect(draft.listeners?.size).toBe(1);
+  const listener = [...(draft.listeners ?? [])][0];
+  connection.sessionId = undefined;
+  connection.status = 'error';
+  draft.restore = {
+    sessionId: 'side-session-1',
+    text: 'Notified restore',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  act(() => listener());
+  expect(container.textContent).toContain('Notified restore');
+  act(() => root!.unmount());
+  expect(draft.listeners?.size).toBe(0);
+  root = null;
 });
 
 it.each([false, true])(

@@ -522,6 +522,20 @@ function SideTaskSession({
   const pending = draft?.pending;
   const restore = draft?.restore;
   const recoverable = pending ?? restore;
+  const { workflow, mode, plan } = recoverable?.choices ?? {};
+  const workflowReady =
+    workflow === undefined ||
+    (connection.workflowModeStatus === 'ready' &&
+      connection.workflowMode &&
+      (!workflow || connection.workflowMode.available));
+  const modeReady =
+    (mode === undefined && plan === undefined) ||
+    (connection.currentMode &&
+      (connection.currentMode !== 'plan' || connection.planExecutionMode));
+  const syncing =
+    connection.workflowModeStatus === 'syncing' ||
+    connection.workflowModePending;
+  const choicesReady = !syncing && workflowReady && modeReady;
   const [editing, setEditing] = useState(Boolean(pending?.editOnly));
   const [, forceDraftUpdate] = useReducer((value: number) => value + 1, 0);
   const [recoverBlocked, setRecoverBlocked] = useState(false);
@@ -593,42 +607,37 @@ function SideTaskSession({
       </div>
     );
   }
-  if (pending && !editing) {
+  if (
+    (pending || restore) &&
+    !editing &&
+    (!restoredEmptySession || !choicesReady)
+  ) {
     // Transcript replay can finish before the child's authoritative config read.
-    const { workflow, mode, plan } = pending.choices;
-    const workflowReady =
-      workflow === undefined ||
-      (connection.workflowModeStatus === 'ready' &&
-        connection.workflowMode &&
-        (!workflow || connection.workflowMode.available));
-    const modeReady =
-      (mode === undefined && plan === undefined) ||
-      (connection.currentMode &&
-        (connection.currentMode !== 'plan' || connection.planExecutionMode));
-    const syncing =
-      connection.workflowModeStatus === 'syncing' ||
-      connection.workflowModePending;
-    if (!restoredEmptySession || syncing || !workflowReady || !modeReady) {
-      const waiting = !transcriptSettled || (restoredEmptySession && syncing);
-      return (
-        <div
-          className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground"
-          role="status"
-        >
-          {waiting ? <Spinner /> : <span>{t('sideTask.promptFailed')}</span>}
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => {
+    const waiting = !transcriptSettled || (restoredEmptySession && syncing);
+    return (
+      <div
+        className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground"
+        role="status"
+      >
+        {waiting ? <Spinner /> : <span>{t('sideTask.promptFailed')}</span>}
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => {
+            if (pending) {
               pending.editOnly = true;
-              setEditing(true);
-            }}
-          >
-            {t('userMessage.edit')}
-          </Button>
-        </div>
-      );
-    }
+            } else if (restore && draft) {
+              draft.restore = undefined;
+              draft.restoreOwner = undefined;
+              draft.pending = { ...restore, editOnly: true };
+            }
+            setEditing(true);
+          }}
+        >
+          {t('userMessage.edit')}
+        </Button>
+      </div>
+    );
   }
   return (
     <ChatPane
@@ -639,10 +648,12 @@ function SideTaskSession({
       embedded
       sideTaskDraft={
         restore
-          ? connection.status === 'connected' && restoredEmptySession
+          ? connection.status === 'connected' &&
+            restoredEmptySession &&
+            choicesReady
             ? draft
             : undefined
-          : restoredEmptySession || editing
+          : restoredEmptySession || editing || draft?.preparing
             ? draft
             : undefined
       }

@@ -39,6 +39,15 @@ export interface SideTaskPendingPayload {
   files: Parameters<Submit>[2];
   metadata: Parameters<Submit>[4];
 }
+function hasChoiceSelection(choices: Choices): boolean {
+  return Boolean(
+    choices.model ||
+      choices.effort ||
+      choices.workflow !== undefined ||
+      choices.mode ||
+      choices.plan !== undefined,
+  );
+}
 export interface SideTaskDraftState {
   focus?: () => void;
   discard?: () => void;
@@ -47,6 +56,7 @@ export interface SideTaskDraftState {
   createError?: unknown;
   reportedError?: unknown;
   preparing?: boolean;
+  preparingOwner?: object;
   childUnavailable?: boolean;
   recovered?: SideTaskPendingPayload;
   pending?: SideTaskPendingPayload;
@@ -93,7 +103,10 @@ export function useSideTaskFirstSubmit(options: {
       queueMicrotask(() => {
         if (mounted.current) return;
         if (restore.draft.restore !== restore.pending) return;
-        restore.draft.preparing = false;
+        if (restore.draft.preparingOwner === token) {
+          restore.draft.preparing = false;
+          restore.draft.preparingOwner = undefined;
+        }
         for (const listener of restore.draft.listeners ?? []) listener();
       });
     };
@@ -103,6 +116,35 @@ export function useSideTaskFirstSubmit(options: {
     const pending = draft?.pending;
     if (!draft || !editorRef.current) return;
     const editor = editorRef.current;
+    const current = () =>
+      mounted.current &&
+      latest.current.draft === draft &&
+      latest.current.sessionId === sessionId &&
+      !latest.current.blocked;
+    const applyChoices = async (choices: Choices): Promise<boolean> => {
+      if (!current()) return false;
+      if (choices.model) await actions.setModel(choices.model);
+      if (!current()) return false;
+      if (choices.effort)
+        await actions.setReasoningEffort(choices.effort, {
+          persistModelPreference: false,
+        });
+      if (!current()) return false;
+      if (choices.workflow !== undefined)
+        await actions.setWorkflowMode(choices.workflow);
+      if (!current()) return false;
+      if (choices.mode || choices.plan !== undefined) {
+        const { allowedModes, setMode, executionMode, planMode } =
+          latest.current;
+        const mode = choices.mode ?? executionMode;
+        if (
+          !allowedModes.includes(mode) ||
+          !(await setMode(mode, choices.plan ?? planMode))
+        )
+          throw new Error(t('sideTask.promptFailed'));
+      }
+      return current();
+    };
     const restorePayload = (payload: SideTaskPendingPayload) => {
       const shellCommand = payload.metadata?.shellMode
         ? payload.text.startsWith('!')
@@ -122,7 +164,7 @@ export function useSideTaskFirstSubmit(options: {
       if (payload.metadata?.inputAnnotations)
         editor.restoreInputAnnotations?.(payload.metadata.inputAnnotations);
     };
-    if (draft.restore) {
+    if (draft.restore && !options.blocked) {
       const restore = draft.restore;
       const sameInstance = draft.restoreOwner === instanceToken.current;
       draft.restore = undefined;
@@ -143,9 +185,12 @@ export function useSideTaskFirstSubmit(options: {
           currentText.length > 0 ||
           currentImages.length > 0 ||
           currentFiles.length > 0;
+        let payloadApplied = false;
         if (!hasContent) {
           restorePayload(restore);
+          payloadApplied = true;
         } else if (currentText === renderedText) {
+          payloadApplied = true;
           if (
             shellCommand !== undefined &&
             !editor.isShellMode() &&
@@ -197,6 +242,54 @@ export function useSideTaskFirstSubmit(options: {
             editor.restoreInputAnnotations?.(annotations);
           }
         }
+        if (
+          payloadApplied &&
+          restore.choices &&
+          hasChoiceSelection(restore.choices)
+        ) {
+          const choices = restore.choices;
+          const token = instanceToken.current;
+          draft.preparing = true;
+          draft.preparingOwner = token;
+          restoreRef.current = { draft, pending: restore };
+          setPreparing(true);
+          const finish = () => {
+            if (!mounted.current) return;
+            restoreRef.current = undefined;
+            if (draft.preparingOwner === token) {
+              draft.preparing = false;
+              draft.preparingOwner = undefined;
+            }
+            setPreparing(false);
+          };
+          const suspend = () => {
+            if (!mounted.current) return;
+            restoreRef.current = undefined;
+            if (draft.preparingOwner === token) {
+              draft.preparing = false;
+              draft.preparingOwner = undefined;
+            }
+            draft.restore = restore;
+            draft.restoreOwner = undefined;
+            setPreparing(false);
+            for (const listener of draft.listeners ?? []) listener();
+          };
+          void applyChoices(choices).then(
+            (completed) => {
+              if (!mounted.current) return;
+              if (!completed) {
+                suspend();
+                return;
+              }
+              finish();
+            },
+            (error) => {
+              if (current())
+                options.reportError(error, t('sideTask.promptFailed'));
+              finish();
+            },
+          );
+        }
       }
     }
     if (
@@ -209,14 +302,10 @@ export function useSideTaskFirstSubmit(options: {
     draft.pending = undefined;
     restoreRef.current = pending.editOnly ? undefined : { draft, pending };
     const { choices, text, images, files, metadata } = pending;
-    const current = () =>
-      mounted.current &&
-      latest.current.draft === draft &&
-      latest.current.sessionId === sessionId &&
-      !latest.current.blocked;
     restorePayload(pending);
     if (pending.editOnly) return;
     draft.preparing = true;
+    draft.preparingOwner = instanceToken.current;
     const snapshot = <T>(items: readonly T[] | undefined) => [...(items ?? [])];
     const initialImages = snapshot(editor.getImages?.() ?? images);
     const initialFiles = snapshot(editor.getFiles?.() ?? files);
@@ -288,7 +377,9 @@ export function useSideTaskFirstSubmit(options: {
         options.reportError(error, t('sideTask.promptFailed'));
       })
       .finally(() => {
+        if (draft.preparingOwner !== instanceToken.current) return;
         draft.preparing = false;
+        draft.preparingOwner = undefined;
         if (mounted.current) restoreRef.current = undefined;
         setPreparing(false);
       });

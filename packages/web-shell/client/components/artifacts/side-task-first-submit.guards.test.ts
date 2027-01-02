@@ -67,7 +67,10 @@ function handoff() {
       currentImages = [];
       currentFiles = [];
     }),
-    clearText: vi.fn(),
+    clearText: vi.fn(() => {
+      renderedText = '';
+      renderedQuotes = [];
+    }),
     clearAttachments: vi.fn(() => {
       currentImages = [];
       currentFiles = [];
@@ -219,7 +222,9 @@ it.each([
 it('restores an unmounted preparation handoff without resending', async () => {
   const { options, run, editor } = handoff();
   const setting = Promise.withResolvers<void>();
-  options.actions.setModel.mockReturnValue(setting.promise);
+  options.actions.setModel
+    .mockReturnValueOnce(setting.promise)
+    .mockResolvedValue(undefined);
   options.draft.pending!.text = 'echo first';
   options.draft.pending!.images = undefined;
   options.draft.pending!.files = undefined;
@@ -246,6 +251,7 @@ it('restores an unmounted preparation handoff without resending', async () => {
   let second: ReturnType<typeof run>;
   await act(async () => {
     second = run();
+    for (let index = 0; index < 4; index++) await Promise.resolve();
   });
   expect(editor.editShellCommand).toHaveBeenNthCalledWith(2, 'echo first', {
     focus: false,
@@ -262,7 +268,7 @@ it('restores an unmounted preparation handoff without resending', async () => {
   });
   expect(editor.editShellCommand).toHaveBeenCalledTimes(2);
   expect(options.submit).not.toHaveBeenCalled();
-  expect(options.actions.setModel).toHaveBeenCalledOnce();
+  expect(options.actions.setModel).toHaveBeenCalledTimes(2);
   await act(async () => {
     setting.resolve();
     await Promise.resolve();
@@ -341,6 +347,7 @@ it('preserves input typed while a restored draft waits to reconnect', async () =
   expect(editor.getText()).toBe('typed while disconnected');
   expect(editor.setText).toHaveBeenCalledTimes(setTextCalls);
   expect(options.draft.restore).toBeUndefined();
+  expect(options.actions.setModel).toHaveBeenCalledOnce();
   expect(options.submit).not.toHaveBeenCalled();
   await act(async () => {
     setting.resolve();
@@ -386,6 +393,342 @@ it('adjusts restored annotations for a reply-quote body', async () => {
   expect(editor.restoreInputAnnotations).toHaveBeenLastCalledWith([
     expect.objectContaining({ start: 0, end: 8, text: 'question' }),
   ]);
+  await act(async () => {
+    setting.resolve();
+    await Promise.resolve();
+  });
+});
+
+it('reapplies stored choices on restore without submitting', async () => {
+  const { options, run } = handoff();
+  const setting = Promise.withResolvers<void>();
+  options.actions.setModel
+    .mockReturnValueOnce(setting.promise)
+    .mockResolvedValue(undefined);
+  options.draft.pending!.images = undefined;
+  options.draft.pending!.files = undefined;
+  options.draft.pending!.choices = {
+    model: 'model',
+    effort: 'high' as never,
+    workflow: true,
+    mode: 'auto',
+    plan: true,
+  };
+  let first: ReturnType<typeof run>;
+  await act(async () => {
+    first = run();
+  });
+  first!.unmount();
+  const modelCalls = options.actions.setModel.mock.calls.length;
+  await act(async () => {
+    run();
+    for (let index = 0; index < 6; index++) await Promise.resolve();
+  });
+  expect(options.actions.setModel).toHaveBeenCalledTimes(modelCalls + 1);
+  expect(options.actions.setReasoningEffort).toHaveBeenLastCalledWith('high', {
+    persistModelPreference: false,
+  });
+  expect(options.actions.setWorkflowMode).toHaveBeenLastCalledWith(true);
+  expect(options.setMode).toHaveBeenLastCalledWith('auto', true);
+  expect(options.submit).not.toHaveBeenCalled();
+  await act(async () => {
+    setting.resolve();
+    await Promise.resolve();
+  });
+});
+
+it('preserves restore choices when unmounted while reapplying them', async () => {
+  const { options, run } = handoff();
+  const firstGate = Promise.withResolvers<void>();
+  const secondGate = Promise.withResolvers<void>();
+  options.actions.setModel
+    .mockReturnValueOnce(firstGate.promise)
+    .mockReturnValueOnce(secondGate.promise)
+    .mockResolvedValue(undefined);
+  options.draft.pending!.images = undefined;
+  options.draft.pending!.files = undefined;
+  options.draft.pending!.choices = {
+    model: 'model',
+    effort: 'high' as never,
+    workflow: true,
+    mode: 'auto',
+    plan: true,
+  };
+  let first: ReturnType<typeof run>;
+  await act(async () => {
+    first = run();
+  });
+  first!.unmount();
+  let second: ReturnType<typeof run>;
+  await act(async () => {
+    second = run();
+  });
+  expect(options.actions.setModel).toHaveBeenCalledTimes(2);
+  second!.unmount();
+  expect(options.draft.restore).toMatchObject({
+    choices: expect.objectContaining({ model: 'model' }),
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(options.draft.preparing).toBe(false);
+  await act(async () => {
+    run();
+    for (let index = 0; index < 6; index++) await Promise.resolve();
+  });
+  expect(options.actions.setModel).toHaveBeenCalledTimes(3);
+  expect(options.actions.setReasoningEffort).toHaveBeenLastCalledWith('high', {
+    persistModelPreference: false,
+  });
+  expect(options.actions.setWorkflowMode).toHaveBeenLastCalledWith(true);
+  expect(options.setMode).toHaveBeenLastCalledWith('auto', true);
+  expect(options.submit).not.toHaveBeenCalled();
+  await act(async () => {
+    secondGate.resolve();
+    firstGate.resolve();
+    await Promise.resolve();
+  });
+});
+
+it('does not let an old prepare clear a new restore preparation', async () => {
+  const { options, run } = handoff();
+  const firstGate = Promise.withResolvers<void>();
+  const secondGate = Promise.withResolvers<void>();
+  options.actions.setModel
+    .mockReturnValueOnce(firstGate.promise)
+    .mockReturnValueOnce(secondGate.promise)
+    .mockResolvedValue(undefined);
+  options.draft.pending!.images = undefined;
+  options.draft.pending!.files = undefined;
+  options.draft.pending!.choices = { model: 'model' };
+  let first: ReturnType<typeof run>;
+  await act(async () => {
+    first = run();
+  });
+  first!.unmount();
+  let second: ReturnType<typeof run>;
+  await act(async () => {
+    second = run();
+  });
+  expect(options.draft.preparing).toBe(true);
+  expect(getBlockedSideTaskCloseMessage(options.draft, false)).toBe(
+    'sideTask.closeBlocked',
+  );
+  await act(async () => {
+    firstGate.resolve();
+    await Promise.resolve();
+  });
+  expect(options.draft.preparing).toBe(true);
+  expect(getBlockedSideTaskCloseMessage(options.draft, false)).toBe(
+    'sideTask.closeBlocked',
+  );
+  await act(async () => {
+    secondGate.resolve();
+    for (let index = 0; index < 4; index++) await Promise.resolve();
+  });
+  expect(options.draft.preparing).toBe(false);
+  expect(options.submit).not.toHaveBeenCalled();
+});
+
+it('keeps restore pending while blocked and applies it after unblocking', async () => {
+  const { options, run, editor } = handoff();
+  const payload = {
+    sessionId: 'child',
+    text: 'blocked restore',
+    choices: { model: 'model' },
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  options.draft = { restore: payload };
+  options.blocked = true;
+  let view: ReturnType<typeof run>;
+  await act(async () => {
+    view = run();
+  });
+  expect(options.draft.restore).toBe(payload);
+  expect(editor.setText).not.toHaveBeenCalled();
+  expect(options.actions.setModel).not.toHaveBeenCalled();
+  options.blocked = false;
+  await act(async () => {
+    view!.rerender();
+    for (let index = 0; index < 4; index++) await Promise.resolve();
+  });
+  expect(options.draft.restore).toBeUndefined();
+  expect(editor.getText()).toBe('blocked restore');
+  expect(options.actions.setModel).toHaveBeenCalledWith('model');
+});
+
+it('reports a restore mode refusal without submitting', async () => {
+  const { options, run } = handoff();
+  const setting = Promise.withResolvers<void>();
+  options.actions.setModel
+    .mockReturnValueOnce(setting.promise)
+    .mockResolvedValue(undefined);
+  options.draft.pending!.images = undefined;
+  options.draft.pending!.files = undefined;
+  options.draft.pending!.choices = { model: 'model', mode: 'auto' };
+  let first: ReturnType<typeof run>;
+  await act(async () => {
+    first = run();
+  });
+  first!.unmount();
+  options.setMode.mockResolvedValueOnce(false);
+  await act(async () => {
+    run();
+    for (let index = 0; index < 6; index++) await Promise.resolve();
+  });
+  expect(options.reportError).toHaveBeenCalledWith(
+    expect.any(Error),
+    'sideTask.promptFailed',
+  );
+  expect(options.draft.preparing).toBe(false);
+  expect(options.submit).not.toHaveBeenCalled();
+  await act(async () => {
+    setting.resolve();
+    await Promise.resolve();
+  });
+});
+
+it('reports a restore choice failure without submitting', async () => {
+  const { options, run } = handoff();
+  const setting = Promise.withResolvers<void>();
+  options.actions.setModel
+    .mockReturnValueOnce(setting.promise)
+    .mockRejectedValueOnce(new Error('restore model failed'))
+    .mockResolvedValue(undefined);
+  options.draft.pending!.images = undefined;
+  options.draft.pending!.files = undefined;
+  options.draft.pending!.choices = { model: 'model' };
+  let first: ReturnType<typeof run>;
+  await act(async () => {
+    first = run();
+  });
+  first!.unmount();
+  await act(async () => {
+    run();
+    for (let index = 0; index < 4; index++) await Promise.resolve();
+  });
+  expect(options.reportError).toHaveBeenCalledWith(
+    expect.any(Error),
+    'sideTask.promptFailed',
+  );
+  expect(options.draft.preparing).toBe(false);
+  expect(options.submit).not.toHaveBeenCalled();
+  await act(async () => {
+    setting.resolve();
+    await Promise.resolve();
+  });
+});
+
+it('repopulates a fresh empty editor from restore', async () => {
+  const { options, run, editor } = handoff();
+  const setting = Promise.withResolvers<void>();
+  options.actions.setModel.mockReturnValueOnce(setting.promise);
+  const annotations = [
+    { start: 0, end: 1, text: 'q', reference: { id: 'r1' } },
+  ] as never;
+  options.draft.pending!.metadata = { inputAnnotations: annotations };
+  let first: ReturnType<typeof run>;
+  await act(async () => {
+    first = run();
+  });
+  first!.unmount();
+  editor.clearText();
+  editor.clearAttachments();
+  editor.restoreInputAnnotations.mockClear();
+  const setTextCalls = editor.setText.mock.calls.length;
+  await act(async () => {
+    run();
+  });
+  expect(editor.getText()).toBe('question');
+  expect(editor.getImages?.()).toEqual(images);
+  expect(editor.getFiles?.()).toEqual(files);
+  expect(editor.setText).toHaveBeenCalledTimes(setTextCalls + 1);
+  expect(editor.restoreInputAnnotations).toHaveBeenLastCalledWith(annotations);
+  await act(async () => {
+    setting.resolve();
+    await Promise.resolve();
+  });
+});
+
+type GuardEditor = ReturnType<typeof handoff>['editor'];
+it.each([
+  ['attachments', (editor: GuardEditor) => editor.restoreImages([images[0]])],
+  [
+    'composer tags',
+    (editor: GuardEditor) =>
+      editor.getTags.mockReturnValue([
+        { id: 'file:@a', kind: 'file', value: 'a', serialized: '@a' },
+      ]),
+  ],
+  [
+    'reply quotes',
+    (editor: GuardEditor) =>
+      editor.getReplyQuotes.mockReturnValue([
+        { messageId: 'q1', text: 'quoted' },
+      ]),
+  ],
+])(
+  'does not re-enter shell mode while %s are present',
+  async (_label, addContent) => {
+    const { options, run, editor } = handoff();
+    const setting = Promise.withResolvers<void>();
+    options.actions.setModel
+      .mockReturnValueOnce(setting.promise)
+      .mockResolvedValue(undefined);
+    options.draft.pending!.text = 'echo first';
+    options.draft.pending!.images = undefined;
+    options.draft.pending!.files = undefined;
+    options.draft.pending!.metadata = {
+      shellMode: true,
+      inputAnnotations: [],
+    };
+    let first: ReturnType<typeof run>;
+    await act(async () => {
+      first = run();
+    });
+    expect(editor.editShellCommand).toHaveBeenCalledTimes(1);
+    first!.unmount();
+    addContent(editor);
+    await act(async () => {
+      run();
+      await Promise.resolve();
+    });
+    expect(editor.editShellCommand).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      setting.resolve();
+      await Promise.resolve();
+    });
+  },
+);
+
+it('strips a leading ! when re-entering shell mode on restore', async () => {
+  const { options, run, editor } = handoff();
+  const setting = Promise.withResolvers<void>();
+  options.actions.setModel
+    .mockReturnValueOnce(setting.promise)
+    .mockResolvedValue(undefined);
+  options.draft.pending!.text = '!echo first';
+  options.draft.pending!.images = undefined;
+  options.draft.pending!.files = undefined;
+  options.draft.pending!.metadata = {
+    shellMode: true,
+    inputAnnotations: [],
+  };
+  let first: ReturnType<typeof run>;
+  await act(async () => {
+    first = run();
+  });
+  first!.unmount();
+  await act(async () => {
+    run();
+    await Promise.resolve();
+  });
+  expect(editor.editShellCommand).toHaveBeenNthCalledWith(2, 'echo first', {
+    focus: false,
+    suppressHistory: true,
+  });
   await act(async () => {
     setting.resolve();
     await Promise.resolve();
