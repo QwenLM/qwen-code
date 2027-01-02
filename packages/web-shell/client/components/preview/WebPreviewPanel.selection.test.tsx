@@ -381,7 +381,13 @@ describe('WebPreviewPanel selection review', () => {
     );
     expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
     expect(findButton('Inspect')!.disabled).toBe(true);
-    expect(findButton('Add to draft')!.disabled).toBe(true);
+    const addButton = findButton('Add to draft')!;
+    expect(addButton.disabled).toBe(true);
+    const describedBy = addButton.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.textContent).toContain(
+      'Preview elements cannot be added to this draft right now.',
+    );
   });
 
   it('restores focus to the next remove button and then Inspect after removing picks', async () => {

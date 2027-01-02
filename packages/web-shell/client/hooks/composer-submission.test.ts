@@ -37,6 +37,15 @@ it('normalizes leading whitespace and shell capability in the preview command gu
   ).toBe(false);
 });
 
+it('preserves preview-format prose when no snapshot evidence exists', () => {
+  const prose =
+    'Bug report: the composer keeps this block as plain text.\n\n[Web Preview Element]\n- URL: http://localhost:4000/\n- Selector: `#save`\n- Element: <button> · bounds=1,2 80x32\n\nWhy is it stripped?';
+  expect(withoutRestoredSnapshots(prose, [], [])).toBe(prose);
+  const cssPlan =
+    'Here is the CSS plan:\n- Selector: .btn\n- Element: button\nplease confirm';
+  expect(withoutRestoredSnapshots(cssPlan, [], [])).toBe(cssPlan);
+});
+
 it('keeps the question after a restored preview', () => {
   const tag = previewTag();
   const preview = tag.serialized!;

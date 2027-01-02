@@ -51,14 +51,66 @@ it.each([
 ])(
   'strips the formatted preview block without losing the trailing question (%s)',
   (_name, textPreview, outerHtmlSnippet) => {
-    const text = `${previewBlock({ textPreview, outerHtmlSnippet })}\nwhy does this fail?`;
-    const stripped = stripPreviewSelectionBlocks(text);
+    const block = previewBlock({ textPreview, outerHtmlSnippet });
+    const text = `${block}\nwhy does this fail?`;
+    const stripped = stripPreviewSelectionBlocks(text, [block]);
     expect(stripped).toBe('why does this fail?');
     expect(stripped).not.toContain('[Web Preview Element]');
     expect(stripped).not.toContain('```');
     expect(stripped).not.toContain('<div>');
   },
 );
+
+it('leaves unannotated preview-like prose, bullet lists, and indentation intact', () => {
+  const prose =
+    'Bug report: the composer keeps this block as plain text.\n\n[Web Preview Element]\n- URL: http://localhost:4000/\n- Selector: `#save`\n- Element: <button> · bounds=1,2 80x32\n\nWhy is it stripped?';
+  expect(stripPreviewSelectionBlocks(prose)).toBe(prose);
+
+  const cssPlan =
+    'Here is the CSS plan:\n- Selector: .btn\n- Element: button\nplease confirm';
+  expect(stripPreviewSelectionBlocks(cssPlan)).toBe(cssPlan);
+
+  const header =
+    'Debug this snippet:\n[nav]\n- Selector: .active\n- Element: a\nwhy does it not highlight?';
+  expect(stripPreviewSelectionBlocks(header)).toBe(header);
+
+  const block = previewBlock({});
+  expect(
+    stripPreviewSelectionBlocks(`${block}\n    indented code line\nplain`, [
+      block,
+    ]),
+  ).toBe('    indented code line\nplain');
+});
+
+it('sizes the selector code delimiter to the longest backtick run', () => {
+  const block = formatPickedElementForComposer(
+    {
+      url: 'http://localhost:4000/',
+      selector: '#a`b',
+      tagName: 'button',
+      role: 'button',
+      accessibleName: 'Save',
+      textPreview: 'Save',
+      outerHtmlSnippet: '<button id="save">Save</button>',
+      bounds: { x: 1, y: 2, width: 80, height: 32 },
+    },
+    'http://localhost:4000/',
+  );
+  const line = block
+    .split('\n')
+    .find((candidate) => candidate.startsWith('- Selector: '));
+  expect(line).toBeDefined();
+  const rest = line!.slice('- Selector: '.length);
+  const open = /^`+/.exec(rest)?.[0] ?? '';
+  const close = /`+$/.exec(rest)?.[0] ?? '';
+  expect(open).toBe(close);
+  const inner = rest.slice(open.length, rest.length - close.length);
+  const longestInternalRun = Math.max(
+    0,
+    ...Array.from(inner.matchAll(/`+/g), (match) => match[0].length),
+  );
+  expect(open.length).toBeGreaterThan(longestInternalRun);
+});
 
 it('keeps same-selector preview tags from different routes at the composer boundary', () => {
   const createTag = (url: string, id: string): WebShellComposerTag => ({

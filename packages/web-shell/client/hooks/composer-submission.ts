@@ -874,6 +874,7 @@ export function withoutRestoredSnapshots(
   // A literal copy of an intact reference in the question stays user text.
   return stripPreviewSelectionBlocks(
     stripPreviewSpans(remaining, removed, knownPreviews),
+    knownPreviews,
   );
 }
 

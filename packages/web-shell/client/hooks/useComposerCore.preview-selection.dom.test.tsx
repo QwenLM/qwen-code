@@ -332,6 +332,46 @@ it('blocks a preview snapshot in shell mode when the marker line itself is edite
   ).toBe(true);
 });
 
+it('blocks a shell submission when the marker survives but the Element line is deleted', async () => {
+  const { onSubmit, notices } = await mount({ shellModeEnabled: true });
+  const block =
+    '[Web Preview Element]\n- URL: http://localhost:4000/\n- Selector: `#save`\n- Element: <button> · bounds=1,2 80x32';
+  const text = `${block}\n\nMake it green`;
+  act(() => {
+    latest.setText(text);
+    latest.handle.restoreInputAnnotations?.([restoredPreviewBlock(block)]);
+  });
+  act(() => latest.setText(text.replace(/\n- Element:[^\n]*/, '')));
+  act(() => latest.setShellMode(true));
+  act(() => latest.submitText());
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(
+    notices.some(({ message }) =>
+      message.includes('Preview elements require a regular message draft'),
+    ),
+  ).toBe(true);
+});
+
+it('drops the restored annotation when its block is deleted and allows the shell submission', async () => {
+  const { onSubmit, notices } = await mount({ shellModeEnabled: true });
+  const block =
+    '[Web Preview Element]\n- URL: http://localhost:4000/\n- Selector: `#save`\n- Element: <button> · bounds=1,2 80x32';
+  act(() => {
+    latest.setText(`${block}\n\nMake it green`);
+    latest.handle.restoreInputAnnotations?.([restoredPreviewBlock(block)]);
+  });
+  act(() => latest.setText('Make it green'));
+  act(() => latest.setShellMode(true));
+  act(() => latest.submitText());
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  expect(onSubmit.mock.calls[0]![0]).toContain('Make it green');
+  expect(
+    notices.some(({ message }) =>
+      message.includes('Preview elements require a regular message draft'),
+    ),
+  ).toBe(false);
+});
+
 it('preserves quoted preview-format prose in prompt history without selection evidence', async () => {
   const { onSubmit } = await mount();
   const text =

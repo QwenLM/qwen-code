@@ -113,6 +113,10 @@ function isOptionalText(value: unknown): value is string | undefined {
   return value === undefined || isText(value);
 }
 
+function isTagName(value: string): boolean {
+  return /^[a-zA-Z][\w:.-]*$/.test(value);
+}
+
 function isNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
@@ -175,6 +179,7 @@ function parseBridgePayload(
         !isText(url) ||
         !isText(selector) ||
         !isText(tagName) ||
+        !isTagName(tagName) ||
         !isText(textPreview) ||
         !isText(outerHtmlSnippet) ||
         !isOptionalText(role) ||
@@ -253,10 +258,19 @@ export function formatPickedElementForComposer(
   displayUrl?: string,
 ): string {
   const lines: string[] = ['[Web Preview Element]'];
-  lines.push(`- URL: ${displayUrl || el.url}`);
+  const url = (displayUrl || el.url)
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n');
+  lines.push(`- URL: ${url}`);
   const selector = el.selector.replace(/\r/g, '\\r').replace(/\n/g, '\\n');
-  lines.push(`- Selector: \`${selector}\``);
-  const meta: string[] = [`<${el.tagName}>`];
+  const longestSelectorRun = Math.max(
+    0,
+    ...Array.from(selector.matchAll(/`+/g), (match) => match[0].length),
+  );
+  const selectorDelimiter = '`'.repeat(Math.max(1, longestSelectorRun + 1));
+  lines.push(`- Selector: ${selectorDelimiter}${selector}${selectorDelimiter}`);
+  const tagName = isTagName(el.tagName) ? el.tagName : 'element';
+  const meta: string[] = [`<${tagName}>`];
   if (el.role) meta.push(`role=${JSON.stringify(el.role)}`);
   if (el.accessibleName) {
     meta.push(`name=${JSON.stringify(el.accessibleName)}`);

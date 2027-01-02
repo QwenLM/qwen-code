@@ -578,6 +578,15 @@ export function WebPreviewPanel({
     0,
   );
   const activeDisplayUrl = (bridgeEnabled && currentRouteHref) || urlHref || '';
+  const selectionError = addBlock
+    ? addBlock.reason === 'draft-full'
+      ? t('webPreview.draftFull')
+      : addBlock.reason === 'command'
+        ? t('webPreview.commandBlocked')
+        : t('webPreview.addBlocked')
+    : !onAddSelection
+      ? t('webPreview.addBlocked')
+      : undefined;
 
   return (
     <section
@@ -821,15 +830,7 @@ export function WebPreviewPanel({
             }
             setSelection(next);
           }}
-          error={
-            !addBlock
-              ? undefined
-              : addBlock.reason === 'draft-full'
-                ? t('webPreview.draftFull')
-                : addBlock.reason === 'command'
-                  ? t('webPreview.commandBlocked')
-                  : t('webPreview.addBlocked')
-          }
+          error={selectionError}
           errorKey={addBlock?.attempt}
           onAdd={
             onAddSelection &&

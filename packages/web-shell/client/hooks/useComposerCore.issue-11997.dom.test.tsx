@@ -159,5 +159,10 @@ describe('useComposerCore issue #11997 label-only chip right padding', () => {
       ['src/utils/foo.ts', 'ltr'],
       ['#cta-btn', 'ltr'],
     ]);
+    const previewLabel = textBoxes().find(
+      (box) => box.textContent === '<button> Submit',
+    );
+    expect(previewLabel).toBeDefined();
+    expect(previewLabel?.dir).toBe('auto');
   });
 });

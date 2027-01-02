@@ -119,61 +119,38 @@ export function hasPreviewSource(
   return hasPreviewEvidence(tags, annotations) || hasPreviewSelectionText(text);
 }
 
-export function stripPreviewSelectionBlocks(text: string): string {
-  if (!hasPreviewSelectionText(text)) return text;
+export function stripPreviewSelectionBlocks(
+  text: string,
+  known: readonly string[] = [],
+): string {
+  const blocks = known
+    .filter((value) => value.startsWith(PREVIEW_SELECTION_MARKER))
+    .map((value) =>
+      value.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n'),
+    );
+  if (blocks.length === 0) return text;
   const lines = text.split('\n');
   const out: string[] = [];
   let removedAny = false;
   let index = 0;
   while (index < lines.length) {
-    const line = lines[index]!;
-    const trimmed = line.trim();
-    let blockStart = -1;
-    let metadataEnd: number | null = null;
-    if (trimmed === PREVIEW_SELECTION_MARKER) {
-      metadataEnd = parsePreviewMetadata(lines, index + 1);
-      if (metadataEnd !== null) blockStart = index;
-    } else if (isPreviewMetadataLine(line)) {
-      metadataEnd = parsePreviewMetadata(lines, index);
-      if (metadataEnd !== null) {
-        const previousTrim = index > 0 ? lines[index - 1]!.trim() : '';
-        if (
-          index > 0 &&
-          (/^\[.*\]$/.test(previousTrim) ||
-            previousTrim.includes('Web Preview'))
-        ) {
-          blockStart = index - 1;
-          if (out.length > 0 && out[out.length - 1] === lines[index - 1]) {
-            out.pop();
-          }
-        } else {
-          blockStart = index;
-        }
-      }
-    }
-    if (blockStart === -1 || metadataEnd === null) {
-      out.push(line);
+    const matched = blocks.find((block) =>
+      block.every((line, offset) => lines[index + offset] === line),
+    );
+    if (!matched) {
+      out.push(lines[index]!);
       index += 1;
       continue;
     }
-    let end = metadataEnd;
-    if (end < lines.length) {
-      const fenceMatch = /^(`{3,})html$/.exec(lines[end]!.trim());
-      if (fenceMatch) {
-        const fence = fenceMatch[1]!;
-        let close = end + 1;
-        while (close < lines.length && lines[close]!.trim() !== fence) {
-          close += 1;
-        }
-        if (close < lines.length) end = close + 1;
-      }
-    }
     removedAny = true;
-    index = end;
-    while (index < lines.length && lines[index]!.trim() === '') index += 1;
-    while (out.length > 0 && out[out.length - 1]!.trim() === '') out.pop();
+    index += matched.length;
+    while (index < lines.length && lines[index] === '') index += 1;
+    if (out.length > 0 && out[out.length - 1] === '') out.pop();
   }
-  return removedAny ? out.join('\n').trim() : text;
+  if (!removedAny) return text;
+  while (out.length > 0 && out[0] === '') out.shift();
+  while (out.length > 0 && out[out.length - 1] === '') out.pop();
+  return out.join('\n');
 }
 
 export function withoutPreviewTags(

@@ -165,9 +165,9 @@ import {
   hoistInlineDraftReferences,
   getComposerTagDisplay,
   getComposerTagIconUrl,
-  getComposerTagLabel,
   getComposerTagSerialized,
   getComposerTagValue,
+  getComposerTagViewModel,
   isBuiltinComposerTagIconUrl,
   isPreviewableFileComposerTag,
   parseUserMessageContentSafely,
@@ -512,10 +512,10 @@ class ComposerTagWidget extends WidgetType {
         chip.title = getComposerTagValue(this.tag);
       }
     }
-    const rawTagLabel = getComposerTagLabel(this.tag);
-    const tagValue = getComposerTagValue(this.tag);
-    const tagLabel = this.tag.kind ? '' : rawTagLabel;
-    const iconUrl = this.tag.iconUrl ?? getComposerTagIconUrl(this.tag.kind);
+    const viewModel = getComposerTagViewModel(this.tag);
+    const tagValue = viewModel.tagValue;
+    const tagLabel = viewModel.tagLabel;
+    const iconUrl = this.tag.iconUrl ?? viewModel.iconUrl;
     const safeIconUrl =
       iconUrl &&
       (isBuiltinComposerTagIconUrl(iconUrl) || isSafeImageSrc(iconUrl))
