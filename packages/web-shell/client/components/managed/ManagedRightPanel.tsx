@@ -277,6 +277,7 @@ export function ManagedRightPanel({
   useEffect(() => {
     const prev = prevCanDockRef.current;
     prevCanDockRef.current = canDock;
+    if (canDock) mountedAsDrawerRef.current = false;
     if (!prev && canDock) {
       panelLayout.setFullscreen(false);
     }
@@ -868,7 +869,10 @@ export function ManagedRightPanel({
             : RIGHT_PANEL_DRAWER_WIDTH_CLASSES
         }
         onCloseAutoFocus={(event) => {
-          if (!closingRef.current && !unmountedRef.current) return;
+          if (!closingRef.current && !unmountedRef.current) {
+            event.preventDefault();
+            return;
+          }
           closingRef.current = false;
           if (!restoreFocus) return;
           event.preventDefault();
