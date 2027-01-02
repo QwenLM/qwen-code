@@ -7,7 +7,12 @@
 import type { AppPlugin } from '@qwen-code/cli';
 import type { AcpServer, AcpServerParams } from '@qwen-code/cli/acp';
 import { AcpAppFramework } from '@qwen-code/cli/framework';
-import type { PluginManager, PluginManagerHost } from '@qwen-code/core';
+import type {
+  ModelProvider,
+  PluginManager,
+  PluginManagerHost,
+} from '@qwen-code/core';
+import { withEnvOpenAIProviders } from '../framework-factory.js';
 import { createQwenPluginManager } from '../legacy-extensions-plugin-manager.js';
 import { withHistoryOwners } from '../legacy-transcript/history-owner.js';
 import {
@@ -56,6 +61,14 @@ export class QwenAcpAppFramework extends AcpAppFramework {
               createHookRunner: (config) => new DaemonHookRunner(config),
             },
       ),
+    );
+  }
+
+  protected override createModelProviders(): readonly ModelProvider[] {
+    return withEnvOpenAIProviders(
+      super.createModelProviders(),
+      this.settingsService,
+      this.modelTransportManager!.get(),
     );
   }
 

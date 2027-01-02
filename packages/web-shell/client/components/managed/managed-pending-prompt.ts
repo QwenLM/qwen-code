@@ -72,6 +72,7 @@ export function managedSnapshots(
 
 export interface PendingPrompt {
   idempotencyKey: string;
+  outcomeUnknown?: boolean;
   assetReference?: boolean;
   snapshots?: ManagedSnapshot[];
   text: string;
@@ -166,6 +167,8 @@ export function readPending(
     if (
       typeof pending['idempotencyKey'] !== 'string' ||
       typeof pending['text'] !== 'string' ||
+      (pending['outcomeUnknown'] !== undefined &&
+        typeof pending['outcomeUnknown'] !== 'boolean') ||
       (pending['queued'] !== undefined &&
         typeof pending['queued'] !== 'boolean') ||
       (pending['input'] !== undefined && !isManagedInput(pending['input']))

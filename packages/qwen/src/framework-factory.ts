@@ -5,15 +5,44 @@
  */
 
 import type { AppPlugin, CliFrameworkFactory } from '@qwen-code/cli';
-import type { PluginManager, PluginManagerHost } from '@qwen-code/core';
+import {
+  createCustomModelProviders,
+  type ModelProvider,
+  type ModelTransportManager,
+  type PluginManager,
+  type PluginManagerHost,
+  type ProxyInstance,
+} from '@qwen-code/core';
+import type { SettingsService } from '@qwen-code/resource';
 import { createQwenPluginManager } from './legacy-extensions-plugin-manager.js';
 import { withHistoryOwners } from './legacy-transcript/history-owner.js';
+import { QwenSettingsService } from './settings-preparation.js';
 
-function withQwenPluginManager<
-  T extends { createPluginManager(host: PluginManagerHost): PluginManager },
->(framework: T): T {
-  framework.createPluginManager = createQwenPluginManager;
-  return framework;
+export function withEnvOpenAIProviders(
+  providers: readonly ModelProvider[],
+  settingsService: SettingsService,
+  transportManager: ModelTransportManager,
+  proxyInstance?: ProxyInstance,
+): readonly ModelProvider[] {
+  if (
+    !(settingsService instanceof QwenSettingsService) ||
+    providers.some((provider) => provider.providerId === 'openai')
+  ) {
+    return providers;
+  }
+  const envProvider = settingsService.resolveEnvOpenAIProvider();
+  if (!envProvider) return providers;
+  return [
+    ...providers,
+    ...createCustomModelProviders(
+      { openai: envProvider },
+      transportManager,
+      settingsService,
+      'user',
+      undefined,
+      proxyInstance,
+    ),
+  ];
 }
 
 export const createQwenFramework: CliFrameworkFactory = async (
@@ -39,6 +68,13 @@ export const createQwenFramework: CliFrameworkFactory = async (
         protected override createAppPlugins(): readonly AppPlugin[] {
           return [...super.createAppPlugins(), new LegacyResumeAppPlugin()];
         }
+        protected override createModelProviders(): readonly ModelProvider[] {
+          return withEnvOpenAIProviders(
+            super.createModelProviders(),
+            this.settingsService,
+            this.modelTransportManager!.get(),
+          );
+        }
 
         override createPluginManager(host: PluginManagerHost): PluginManager {
           return createQwenPluginManager(host);
@@ -52,26 +88,89 @@ export const createQwenFramework: CliFrameworkFactory = async (
       );
       return new QwenAcpAppFramework(signal, settings, input);
     }
-    case 'sdk':
-      return withQwenPluginManager(
-        new frameworkModule.SdkAppFramework(signal, settings, input),
-      );
-    case 'headless':
-      return withQwenPluginManager(
-        new frameworkModule.HeadlessAppFramework(signal, settings, input),
-      );
-    case 'daemon':
-      return withQwenPluginManager(
-        new frameworkModule.DaemonAppFramework(signal, settings, input),
-      );
-    case 'remoteWorker':
-      return withQwenPluginManager(
-        new frameworkModule.RemoteWorkerAppFramework(signal, settings, input),
-      );
-    case 'command':
-      return withQwenPluginManager(
-        new frameworkModule.CommandAppFramework(signal, settings, input),
-      );
+    case 'sdk': {
+      class QwenSdkAppFramework extends frameworkModule.SdkAppFramework {
+        protected override createModelProviders(): readonly ModelProvider[] {
+          return withEnvOpenAIProviders(
+            super.createModelProviders(),
+            this.settingsService,
+            this.modelTransportManager!.get(),
+          );
+        }
+
+        override createPluginManager(host: PluginManagerHost): PluginManager {
+          return createQwenPluginManager(host);
+        }
+      }
+      return new QwenSdkAppFramework(signal, settings, input);
+    }
+    case 'headless': {
+      class QwenHeadlessAppFramework extends frameworkModule.HeadlessAppFramework {
+        protected override createModelProviders(): readonly ModelProvider[] {
+          return withEnvOpenAIProviders(
+            super.createModelProviders(),
+            this.settingsService,
+            this.modelTransportManager!.get(),
+          );
+        }
+
+        override createPluginManager(host: PluginManagerHost): PluginManager {
+          return createQwenPluginManager(host);
+        }
+      }
+      return new QwenHeadlessAppFramework(signal, settings, input);
+    }
+    case 'daemon': {
+      class QwenDaemonAppFramework extends frameworkModule.DaemonAppFramework {
+        protected override createModelProviders(
+          modelScene?: string,
+        ): readonly ModelProvider[] {
+          return withEnvOpenAIProviders(
+            super.createModelProviders(modelScene),
+            this.settingsService,
+            this.modelTransportManager!.get(),
+            this.proxyInstance!.get(),
+          );
+        }
+
+        override createPluginManager(host: PluginManagerHost): PluginManager {
+          return createQwenPluginManager(host);
+        }
+      }
+      return new QwenDaemonAppFramework(signal, settings, input);
+    }
+    case 'remoteWorker': {
+      class QwenRemoteWorkerAppFramework extends frameworkModule.RemoteWorkerAppFramework {
+        protected override createModelProviders(): readonly ModelProvider[] {
+          return withEnvOpenAIProviders(
+            super.createModelProviders(),
+            this.settingsService,
+            this.modelTransportManager!.get(),
+          );
+        }
+
+        override createPluginManager(host: PluginManagerHost): PluginManager {
+          return createQwenPluginManager(host);
+        }
+      }
+      return new QwenRemoteWorkerAppFramework(signal, settings, input);
+    }
+    case 'command': {
+      class QwenCommandAppFramework extends frameworkModule.CommandAppFramework {
+        protected override createModelProviders(): readonly ModelProvider[] {
+          return withEnvOpenAIProviders(
+            super.createModelProviders(),
+            this.settingsService,
+            this.modelTransportManager!.get(),
+          );
+        }
+
+        override createPluginManager(host: PluginManagerHost): PluginManager {
+          return createQwenPluginManager(host);
+        }
+      }
+      return new QwenCommandAppFramework(signal, settings, input);
+    }
     default:
       throw new Error(`Unsupported framework entry: ${String(mode)}`);
   }
