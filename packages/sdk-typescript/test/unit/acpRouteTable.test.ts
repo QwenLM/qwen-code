@@ -1356,19 +1356,25 @@ describe('acpRouteTable – query param coercion', () => {
   });
 
   it.each([
-    'unknown=1',
-    'offset=',
-    'offset=-1',
-    'offset=1e2',
-    'limit=abc',
-    'limit=10&limit=20',
-    'filter=all&filter=tool',
+    ['unknown=1', { unknown: '1' }],
+    ['offset=', { offset: '' }],
+    ['offset=-1', { offset: '-1' }],
+    ['offset=1e2', { offset: '1e2' }],
+    ['limit=abc', { limit: 'abc' }],
+    ['limit=10&limit=20', { limit: [10, '20'] }],
+    ['filter=all&filter=tool', { filter: ['all', 'tool'] }],
   ])(
-    'rejects malformed context messages query %s before ACP dispatch',
-    (query) => {
-      expect(() =>
-        extract(`/session/s1/context-usage/messages?${query}`, 'GET'),
-      ).toThrow('Invalid context messages parameters');
+    'forwards malformed context messages query %s for daemon validation',
+    (query, expected) => {
+      const { method, params } = extract(
+        `/session/s1/context-usage/messages?${query}`,
+        'GET',
+      );
+      expect(method).toBe('_qwen/session/context_usage_messages');
+      expect(params).toMatchObject({
+        sessionId: 's1',
+        ...expected,
+      });
     },
   );
 
