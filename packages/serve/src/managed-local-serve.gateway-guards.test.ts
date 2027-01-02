@@ -148,6 +148,7 @@ function installServeMocks(
     close: vi.fn(async () => {}),
     onClose: vi.fn(),
   });
+  let gatewayChild: ChildProcess | undefined;
   mocks.spawn.mockImplementation((_command, _args, options) => {
     const env = (options as { env?: NodeJS.ProcessEnv } | undefined)?.env;
     const stdout = new PassThrough();
@@ -164,6 +165,7 @@ function installServeMocks(
       }),
     }) as unknown as ChildProcess;
     if (env?.['WORKER_GATEWAY_PUBLIC_PORT']) {
+      gatewayChild = child;
       setImmediate(() => {
         stdout.write(
           `[worker-gateway] listening public=http://127.0.0.1:${env['WORKER_GATEWAY_PUBLIC_PORT']} provider=http://127.0.0.1:${env['WORKER_GATEWAY_PROVIDER_PORT']} proxy=http://127.0.0.1:${env['WORKER_GATEWAY_PROXY_PORT']}\n`,
@@ -208,7 +210,12 @@ function installServeMocks(
       return new Response('ok', { status: 200 });
     }),
   );
-  return { syncBundledGateway };
+  function exitGateway() {
+    if (!gatewayChild) throw new Error('Expected a spawned gateway');
+    Object.assign(gatewayChild, { exitCode: 1 });
+    gatewayChild.emit('exit', 1, null);
+  }
+  return { syncBundledGateway, exitGateway };
 }
 
 describe('runManagedLocalServe bundled worker-gateway guards', () => {
@@ -303,6 +310,24 @@ describe('runManagedLocalServe bundled worker-gateway guards', () => {
         dataDirectory: path.join(filePath, 'child'),
       }),
     ).rejects.toThrow(/Managed data directory must be a directory\./);
+  });
+
+  it('reserves the requested front-door port during implicit gateway allocation', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'mls-guard-port-'));
+    tempDirs.push(dir);
+    installServeMocks(dir);
+    const handle = await runManagedLocalServe({
+      port: 4170,
+      dataDirectory: dir,
+    });
+    await handle.close();
+    expect(mocks.openState).toHaveBeenCalledWith(
+      dir,
+      expect.objectContaining({
+        frontDoorPort: 4170,
+        gatewayPorts: { publicPort: 0, providerPort: 0, proxyPort: 0 },
+      }),
+    );
   });
 
   it('skips personalWorker.resume and logs a warning when syncBundledGateway rejects', async () => {
@@ -419,21 +444,10 @@ describe('runManagedLocalServe bundled worker-gateway guards', () => {
   it('withholds workerManagement and skips pairing sync when the bundled gateway dies during startup', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'mls-guard-dead-gw-'));
     tempDirs.push(dir);
-    let gatewayChild: ChildProcess | undefined;
-    const { syncBundledGateway } = installServeMocks(dir);
-    const baseSpawn = mocks.spawn.getMockImplementation()!;
-    mocks.spawn.mockImplementation((command, args, options) => {
-      const child = baseSpawn(command, args, options) as ChildProcess;
-      const env = (options as { env?: NodeJS.ProcessEnv } | undefined)?.env;
-      if (env?.['WORKER_GATEWAY_PUBLIC_PORT']) {
-        gatewayChild = child;
-      }
-      return child;
-    });
+    const { syncBundledGateway, exitGateway } = installServeMocks(dir);
     setServeHost({
       getVersion: async () => {
-        Object.assign(gatewayChild!, { exitCode: 1 });
-        gatewayChild!.emit('exit', 1, null);
+        exitGateway();
         return '0.36.0';
       },
       getDefaultSandboxImage: async () => undefined,
@@ -452,7 +466,30 @@ describe('runManagedLocalServe bundled worker-gateway guards', () => {
     ).toBeUndefined();
   });
 
-  it('refuses /v1/personal-workers/* without calling fetch once workerManagement.isAlive flips false', async () => {
+  it('stops Workers on both loopback addresses when an IPv6 wildcard gateway exits', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'mls-guard-ipv6-'));
+    tempDirs.push(dir);
+    clearGatewayEnv({
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_HOST: '::0',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN:
+        'test-management-token',
+    });
+    const { exitGateway } = installServeMocks(dir);
+    const stop = vi
+      .spyOn(ManagedLocalPersonalWorker.prototype, 'stopIfPairedTo')
+      .mockResolvedValue();
+    const handle = await runManagedLocalServe({ port: 0, dataDirectory: dir });
+    try {
+      exitGateway();
+      expect(stop).toHaveBeenCalledWith('http://127.0.0.1:8780');
+      expect(stop).toHaveBeenCalledWith('http://[::1]:8780');
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('refuses management requests when the gateway dies before or during fetch', async () => {
     let alive = false;
     const fetchSpy = vi.fn();
     vi.stubGlobal('fetch', fetchSpy);
@@ -490,5 +527,16 @@ describe('runManagedLocalServe bundled worker-gateway guards', () => {
     const okRes = await request(app).get('/v1/personal-workers/nodes');
     expect(okRes.status).toBe(200);
     expect(fetchSpy).toHaveBeenCalledOnce();
+
+    const late = Response.json({ nodes: [] });
+    fetchSpy.mockImplementationOnce(async () => {
+      alive = false;
+      return late;
+    });
+    const unavailable = await request(app).get('/v1/personal-workers/nodes');
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.body).toEqual(res.body);
+    expect(late.bodyUsed).toBe(true);
   });
 });

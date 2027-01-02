@@ -313,6 +313,23 @@ describe.skipIf(process.platform === 'win32')(
       }
     });
 
+    it.each([
+      'http://127.0.0.2:9000',
+      'https://127.0.0.1:9000',
+      'http://gateway.example.test:9000',
+    ])('skips ownership lookup for an unrelated pairing at %s', async (url) => {
+      const local = await openManagedLocalState(directory);
+      try {
+        await seedWorker(url);
+        const ownsPairing = vi.fn(async () => true);
+        await local.syncBundledGateway(origin(8780), worker, ownsPairing);
+        expect(ownsPairing).not.toHaveBeenCalled();
+        expect((await worker.status()).serverUrl).toBe(url);
+      } finally {
+        await local.release();
+      }
+    });
+
     it('does not adopt an unrecorded loopback pairing without an ownership lookup', async () => {
       const local = await openManagedLocalState(directory);
       try {
