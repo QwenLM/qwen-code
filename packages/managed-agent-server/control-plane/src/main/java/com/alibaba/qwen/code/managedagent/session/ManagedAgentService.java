@@ -54,6 +54,8 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionPr;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionSearchHit;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionSearchMatch;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionSearchResponse;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionTitleHistoryEntry;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionTitleHistoryResponse;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTranscript;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTurn;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellWorkspace;
@@ -1930,6 +1932,28 @@ public class ManagedAgentService implements UserMessagePolicy {
     public WebShellSession getWebShellSessionMetadata(String tenantId, String actorId,
             String sessionId) {
         return webShellSession(requireReadableSession(tenantId, actorId, sessionId), actorId);
+    }
+
+    public WebShellSessionTitleHistoryResponse getWebShellSessionTitleHistory(
+            String tenantId, String actorId, String sessionId) {
+        SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
+        var history = store.getSessionTitleHistory(tenantId, session.sessionId())
+                .orElseThrow(() -> new ManagedAgentException(
+                        404, "session_not_found", "Session was not found."));
+        WebShellSessionTitleHistoryEntry current = history.current() == null
+                ? null
+                : new WebShellSessionTitleHistoryEntry(
+                        history.current().displayName(),
+                        history.current().source(),
+                        history.current().updatedAt());
+        List<WebShellSessionTitleHistoryEntry> entries = history.history().stream()
+                .map(entry -> new WebShellSessionTitleHistoryEntry(
+                        entry.displayName(),
+                        entry.source(),
+                        entry.updatedAt()))
+                .toList();
+        return new WebShellSessionTitleHistoryResponse(
+                history.sessionId(), current, entries);
     }
 
     public PublicList<PublicSession> listPublicSessions(String tenantId,

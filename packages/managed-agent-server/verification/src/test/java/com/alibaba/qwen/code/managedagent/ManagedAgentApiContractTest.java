@@ -366,6 +366,10 @@ class ManagedAgentApiContractTest {
                             List.of("WebShellSessionSearchHit")),
                     entry(ApiModels.WebShellSessionSearchResponse.class,
                             List.of("WebShellSessionSearchResponse")),
+                    entry(ApiModels.WebShellSessionTitleHistoryEntry.class,
+                            List.of("WebShellSessionTitleHistoryEntry")),
+                    entry(ApiModels.WebShellSessionTitleHistoryResponse.class,
+                            List.of("WebShellSessionTitleHistoryResponse")),
                     entry(WebShellSessionRequest.class,
                             List.of("WebShellSessionRequest")),
                     entry(ApiModels.WebShellTerminalTicketRequest.class,
@@ -1624,6 +1628,15 @@ class ManagedAgentApiContractTest {
                 renameBody.replace("renamed web", " "));
         exchange(drift, "webShellRenameSession", 404,
                 post(WEB_SHELL + "/sessions/rename").header(TENANT, otherTenant), renameBody);
+        String historyBody = """
+                {"sessionId":"%s"}
+                """.formatted(webSessionId);
+        JsonNode history = json(exchange(drift, "webShellGetSessionTitleHistory", 200,
+                post(WEB_SHELL + "/sessions/title-history").header(TENANT, tenant), historyBody));
+        assertThat(history.path("sessionId").asText()).isEqualTo(webSessionId);
+        assertThat(history.path("current").path("displayName").asText()).isEqualTo("renamed web");
+        exchange(drift, "webShellGetSessionTitleHistory", 404,
+                post(WEB_SHELL + "/sessions/title-history").header(TENANT, otherTenant), historyBody);
         // The widened metadata contract: a body with keys beyond clientId
         // is both served (202) and schema-valid. exchange() validates
         // sub-300 request bodies, so re-tightening WebShellMetadata to

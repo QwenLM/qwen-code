@@ -160,7 +160,7 @@ final class AgentStoreRows {
      */
     static final String SESSION_LIST_SELECT_FROM =
             "SELECT ma_session.tenant_id, ma_session.session_id, ma_session.agent_id,"
-                    + " ma_session.agent_revision, ma_session.title, ma_session.status,"
+                    + " ma_session.agent_revision, ma_session.title, ma_session.opening_prompt, ma_session.status,"
                     + " ma_session.harness_boot_id, ma_session.harness_event_epoch, ma_session.harness_last_event_id,"
                     + " ma_session.gmt_create, ma_session.gmt_modified, ma_session.deleted_at, ma_session.version,"
                     + " ma_session.approval_mode, ma_session.tool_profile, ma_session.agent_definition_digest,"

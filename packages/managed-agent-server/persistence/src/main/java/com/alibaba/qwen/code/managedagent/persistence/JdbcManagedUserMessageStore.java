@@ -306,10 +306,12 @@ public class JdbcManagedUserMessageStore
                 List<Map<String, Object>> input = input(locked.toolProfile(), command.input());
                 requireCapacity(tenant, session);
                 long sequence = insertMessage(tenant, actor, session, locked, "umsg_" + UUID.randomUUID(), "queued", encode(input));
-                jdbc.update("UPDATE ma_session SET preview = ?, preview_revision = ?, gmt_modified = "
+                String preview = previewOf(input);
+                jdbc.update("UPDATE ma_session SET preview = ?, preview_revision = ?,"
+                                + " opening_prompt = COALESCE(opening_prompt, ?), gmt_modified = "
                                 + ManagedSchemaTime.SQL_NOW
                                 + " WHERE tenant_id = ? AND session_id = ? AND preview_revision < ?",
-                        previewOf(input), sequence, tenant, session, sequence);
+                        preview, sequence, preview, tenant, session, sequence);
                 bumpQueueRevision(tenant, session);
                 SideQueryConversation.mainInputAccepted(jdbc, tenant, session);
             }
@@ -602,12 +604,7 @@ public class JdbcManagedUserMessageStore
     }
 
     private static String previewOf(List<Map<String, Object>> input) {
-        for (Map<String, Object> block : input) {
-            if (block.get("text") instanceof String value && !value.isBlank()) {
-                return value.length() <= 1024 ? value : value.substring(0, 1024);
-            }
-        }
-        return null;
+        return AgentSessionTitleHistory.promptFromInput(input);
     }
 
     private List<Map<String, Object>> input(String profile, List<InputBlock> blocks) {

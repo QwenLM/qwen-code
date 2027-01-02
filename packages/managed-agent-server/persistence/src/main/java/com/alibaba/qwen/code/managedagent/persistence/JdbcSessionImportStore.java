@@ -273,24 +273,30 @@ public class JdbcSessionImportStore implements SessionImportStore {
         if (binding != null) {
             WorkspaceMigrationAdmission.requireOpen(jdbc, tenantId, binding.getStorageId());
         }
+        String initialTitle = truncateTitle(spec.title());
+        boolean hasInitialTitle = initialTitle != null && !initialTitle.isBlank();
         try {
             jdbc.update(
                     "INSERT INTO ma_session (tenant_id, session_id, agent_id, agent_revision,"
-                            + " agent_definition_digest, title, status, gmt_create, gmt_modified,"
+                            + " agent_definition_digest, title, title_source, title_updated_at,"
+                            + " opening_prompt, status, gmt_create, gmt_modified,"
                             + " workspace_id, workspace_generation, workspace_storage_id, cwd_relative,"
                             + " context_config_ref, context_revision, workspace_config_ref,"
                             + " workspace_policy_ref, tool_profile, creator_actor_key, owner_actor_key,"
                             + " owner_only, approval_mode, model_id, model_revision,"
                             + " model_config_digest, model_config_key_id, model_config_ciphertext,"
                             + " reasoning_effort, is_model_config_reasoning)"
-                            + " VALUES (?, ?, ?, ?, ?, ?, 'IMPORTING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-                            + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'IMPORTING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+                            + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     tenantId,
                     spec.sessionId(),
                     spec.agentId(),
                     spec.agentRevision(),
                     spec.agentDefinitionDigest(),
-                    truncateTitle(spec.title()),
+                    initialTitle,
+                    hasInitialTitle ? "manual" : null,
+                    hasInitialTitle ? now : null,
+                    null,
                     now,
                     now,
                     binding == null ? null : binding.getWorkspaceId(),
@@ -541,13 +547,11 @@ public class JdbcSessionImportStore implements SessionImportStore {
             finalTitle = truncateTitle(command.resolvedTitle());
         }
         String preview = resultNode.path("lastPreview").asText(null);
+        String openingPrompt = resultNode.path("openingPreview").asText(null);
 
-        // Keep preview_revision at 0 so the first post-import user message (sequence 1) refreshes preview.
-        jdbc.update(
-                "UPDATE ma_session SET status = 'ACTIVE', title = ?, preview = ?, preview_revision = 0,"
-                        + " gmt_modified = ?, version = version + 1"
-                        + " WHERE tenant_id = ? AND session_id = ? AND status = 'IMPORTING'",
-                finalTitle, preview, now, tenantId, current.sessionId());
+        AgentSessionTitleHistory.recordAndApplyImportCompletion(
+                jdbc, tenantId, current.sessionId(), finalTitle, command.resolvedTitleSource(),
+                preview, openingPrompt, now);
 
         resultNode.put("phase", Phase.COMPLETED.name());
         resultNode.put("processedBytes", command.totalBytes());

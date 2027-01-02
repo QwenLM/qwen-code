@@ -26,6 +26,7 @@ export interface ManagedStandaloneSearchItem {
   readonly workspaceLabel?: string;
   readonly running: boolean;
   readonly snippet?: string;
+  readonly matchField?: 'title' | 'title_history' | 'content';
   readonly matchStart?: number;
   readonly matchEnd?: number;
   readonly matchRole?: 'user' | 'assistant';
@@ -60,7 +61,10 @@ export function computeManagedStandaloneSearchItems({
   const snippetFor = (sessionId: string) => {
     if (!trimmed) return undefined;
     const match = searchMatches?.get(sessionId);
-    return match?.field === 'content' && match.snippet ? match : undefined;
+    return (match?.field === 'content' || match?.field === 'title_history') &&
+      match.snippet
+      ? match
+      : undefined;
   };
   const matchesQuery = (session: ManagedAgentSessionSummary) => {
     const wsId = session.workspace?.workspaceId;
@@ -135,6 +139,7 @@ export function computeManagedStandaloneSearchItems({
       ...(contentMatch?.snippet
         ? {
             snippet: contentMatch.snippet,
+            matchField: contentMatch.field,
             ...(contentMatch.matchStart !== undefined
               ? { matchStart: contentMatch.matchStart }
               : {}),

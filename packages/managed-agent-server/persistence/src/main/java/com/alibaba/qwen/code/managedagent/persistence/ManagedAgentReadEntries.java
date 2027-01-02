@@ -182,6 +182,11 @@ class ManagedAgentReadEntries {
         return sessionQueries.findLatestLifecycleOperations(tenantId, sessionIds);
     }
 
+    public Optional<com.alibaba.qwen.code.managedagent.contracts.session.SessionTitleHistory>
+            getSessionTitleHistory(String tenantId, String sessionId) {
+        return sessionContentSearch.getSessionTitleHistory(tenantId, sessionId);
+    }
+
     public Optional<TurnRecord> findTurn(String tenantId, String sessionId, String turnId) {
         return sessionQueries.findTurn(tenantId, sessionId, turnId);
     }

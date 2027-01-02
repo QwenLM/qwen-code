@@ -75,14 +75,14 @@ class ManagedSessionSearchBudgetTest {
         JdbcTemplate observing = observingOn("LOCATE(LOWER(?), LOWER(", searchTimeouts);
 
         // The private-workspace scan starts with 4s of the 5s budget left, the title
-        // statement with 3s, the content statement with 2s, so each is bounded by
-        // what remains, not by a flat 5s.
+        // statement with 3s, the title-history statement with 2s, and the content
+        // statement with 1s, so each is bounded by what remains, not by a flat 5s.
         SessionSearchResult result = search(observing,
-                scriptedClock(0L, 1_000L, 2_000L, 3_000L))
+                scriptedClock(0L, 1_000L, 2_000L, 3_000L, 4_000L))
                 .searchSessions(tenant, "alice", QUERY, "all", null, 20);
 
         assertThat(result.hits()).hasSize(1);
-        assertThat(searchTimeouts).containsExactly(3, 2);
+        assertThat(searchTimeouts).containsExactly(3, 2, 1);
     }
 
     @Test
@@ -168,6 +168,14 @@ class ManagedSessionSearchBudgetTest {
         assertThat(titleTimedOut.hits()).isEmpty();
         assertThat(titleTimedOut.truncated()).isTrue();
 
+        // A title-history timeout keeps the title hits and flags the page.
+        SessionSearchResult historyTimedOut = search(
+                failingOn("FROM ma_session_title_history h"), fixedClock())
+                .searchSessions(tenant, "alice", QUERY, "all", null, 20);
+        assertThat(historyTimedOut.hits()).extracting(hit -> hit.session().sessionId())
+                .containsExactly(titleMatch);
+        assertThat(historyTimedOut.truncated()).isTrue();
+
         // A content timeout keeps the title hits and flags the page.
         SessionSearchResult contentTimedOut = search(
                 failingOn("FROM ma_message m"), fixedClock())
@@ -183,6 +191,36 @@ class ManagedSessionSearchBudgetTest {
         assertThat(hydrationTimedOut.hits()).extracting(hit -> hit.session().sessionId())
                 .containsExactly(titleMatch);
         assertThat(hydrationTimedOut.truncated()).isTrue();
+    }
+
+    @Test
+    void stopsTitleHistoryLookupsOnceTheDeadlineIsExhausted() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String sessionId = seedSession(tenant, "Current title", "Unrelated body.");
+        jdbc.update("INSERT INTO ma_session_title_history"
+                        + " (tenant_id, session_id, ordinal, title, title_source, recorded_at)"
+                        + " VALUES (?, ?, 1, ?, 'manual', 10)",
+                tenant, sessionId, "Old title carries " + QUERY);
+        AtomicInteger formerTitleQueries = new AtomicInteger();
+        JdbcTemplate observing = new ManagedSchemaJdbcTemplate(
+                Objects.requireNonNull(jdbc.getDataSource())) {
+            @Override
+            public <T> T query(PreparedStatementCreator creator, PreparedStatementSetter setter,
+                    ResultSetExtractor<T> extractor) {
+                String sql = creator instanceof SqlProvider provider ? provider.getSql() : "";
+                if (sql != null && sql.contains("SELECT title FROM ma_session_title_history WHERE")) {
+                    formerTitleQueries.incrementAndGet();
+                }
+                return super.query(creator, setter, extractor);
+            }
+        };
+
+        SessionSearchResult result = search(observing,
+                scriptedClock(0L, 1_000L, 2_000L, 3_000L, 5_000L))
+                .searchSessions(tenant, "alice", QUERY, "all", null, 20);
+
+        assertThat(formerTitleQueries).hasValue(0);
+        assertThat(result.truncated()).isTrue();
     }
 
     @Test

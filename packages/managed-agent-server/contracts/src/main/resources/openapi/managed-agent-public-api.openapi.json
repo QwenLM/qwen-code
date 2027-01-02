@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.202.0",
+    "version": "1.203.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [{ "url": "/" }],
@@ -2476,6 +2476,44 @@
         }
       }
     },
+    "/api/agent/web-shell/v1/sessions/title-history": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellGetSessionTitleHistory",
+        "x-qwen-implementation-status": "implemented",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellSessionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Current title and bounded newest-first displaced title history for the Session.",
+            "headers": {
+              "X-Request-Id": { "$ref": "#/components/headers/RequestId" }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellSessionTitleHistoryResponse"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
     "/api/agent/web-shell/v1/sessions/search": {
       "post": {
         "tags": ["WebShell"],
@@ -2493,7 +2531,7 @@
         },
         "responses": {
           "200": {
-            "description": "Authorized WebShell sessions matching the query by title or message content.",
+            "description": "Authorized WebShell sessions matching the query by title, former/displaced title history, or message content.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21191,30 +21229,75 @@
           "match": { "$ref": "#/components/schemas/WebShellSessionSearchMatch" }
         }
       },
+      "WebShellSessionTitleHistoryEntry": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["displayName", "source", "updatedAt"],
+        "properties": {
+          "displayName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "source": {
+            "type": "string",
+            "enum": ["prompt", "auto", "manual"]
+          },
+          "updatedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          }
+        }
+      },
+      "WebShellSessionTitleHistoryResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId", "history"],
+        "properties": {
+          "sessionId": { "type": "string" },
+          "current": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WebShellSessionTitleHistoryEntry"
+              },
+              { "type": "null" }
+            ]
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebShellSessionTitleHistoryEntry"
+            }
+          }
+        }
+      },
       "WebShellSessionSearchMatch": {
         "type": "object",
         "additionalProperties": false,
         "required": ["field"],
         "properties": {
-          "field": { "type": "string", "enum": ["title", "content"] },
+          "field": {
+            "type": "string",
+            "enum": ["title", "title_history", "content"]
+          },
           "snippet": {
             "type": ["string", "null"],
-            "description": "Plain-text excerpt around the content match, or null for title matches."
+            "description": "Plain-text excerpt around the content or former-title match, or null for current-title matches."
           },
           "matchStart": {
             "type": ["integer", "null"],
             "minimum": 0,
-            "description": "Inclusive UTF-16 char offset of the match start within snippet, or null for title matches."
+            "description": "Inclusive UTF-16 char offset of the match start within snippet, or null for current-title matches."
           },
           "matchEnd": {
             "type": ["integer", "null"],
             "minimum": 0,
-            "description": "Exclusive UTF-16 char offset of the match end within snippet, or null for title matches."
+            "description": "Exclusive UTF-16 char offset of the match end within snippet, or null for current-title matches."
           },
           "role": {
             "type": ["string", "null"],
             "enum": ["user", "assistant", null],
-            "description": "Message role for content matches, or null for title matches."
+            "description": "Message role for content matches, or null for current-title and former-title matches."
           }
         }
       },
@@ -21227,7 +21310,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
-            "description": "Case-insensitive literal search query matched against session titles and user/assistant message text."
+            "description": "Case-insensitive literal search query matched against session titles, former/displaced title history, and user/assistant message text."
           },
           "archiveState": {
             "type": ["string", "null"],

@@ -1499,7 +1499,7 @@ export interface ManagedAgentProvider {
 }
 
 export interface ManagedSessionSearchMatch {
-  readonly field: 'title' | 'content';
+  readonly field: 'title' | 'title_history' | 'content';
   readonly snippet?: string;
   readonly matchStart?: number;
   readonly matchEnd?: number;
