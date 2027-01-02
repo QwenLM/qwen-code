@@ -246,10 +246,8 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
     harness.peekSessionSummary.mockReturnValue({
       sessionId: 'child-local',
       workspaceCwd: '/work/qwen-code',
-      hasActivePrompt: false,
+      hasActivePrompt: true,
       hasTurnError: false,
-      recencyAt: new Date(200).toISOString(),
-      updatedAt: new Date(200).toISOString(),
     });
     await act(async () => root!.render(<Probe />));
     act(() => ref.current!.fleet.onAcknowledge!([failed]));
@@ -345,6 +343,8 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
           sessionId: 'child-local',
           workspaceCwd: '/work/qwen-code',
           branch: { name: 'feat/fleet' },
+          turnError: { message: 'boom' },
+          backgroundTurn: { turnId: 't1', taskId: 'k1', kind: 'agent' },
         };
       }
       if (sessionId === 'child-remote') {
@@ -396,6 +396,28 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
     expect(
       harness.subscriptions.map((subscription) => subscription.cwd),
     ).toEqual(['/work/qwen-code']);
+
+    // Fresh object identities with equal error/background turn payloads keep
+    // the summary map identity stable.
+    const beforeEquivalentRefresh =
+      ref.current!.props.subSessionCatalogSummaries;
+    harness.peekSessionSummary.mockImplementation((sessionId) =>
+      sessionId === 'child-local'
+        ? {
+            sessionId: 'child-local',
+            workspaceCwd: '/work/qwen-code',
+            branch: { name: 'feat/fleet' },
+            turnError: { message: 'boom' },
+            backgroundTurn: { turnId: 't1', taskId: 'k1', kind: 'agent' },
+          }
+        : undefined,
+    );
+    await act(async () => {
+      harness.subscriptions[0]!.listener();
+    });
+    expect(ref.current!.props.subSessionCatalogSummaries).toBe(
+      beforeEquivalentRefresh,
+    );
 
     // A catalog page update refreshes summaries in place without re-subscribing.
     harness.peekSessionSummary.mockImplementation((sessionId) =>
@@ -1178,6 +1200,13 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
             sessionId: 'child-local',
             clientCount: 0,
             hasActivePrompt: false,
+            activeWorkState: 'active' as const,
+            hasRunningBackgroundTasks: true,
+            backgroundTurn: {
+              turnId: 't1',
+              taskId: 'k1',
+              kind: 'monitor' as const,
+            },
             isWaitingForPermission: false,
             isWaitingForUserQuestion: false,
             hasTurnError: false,
@@ -1187,6 +1216,8 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
             sessionId: 'child-offpage',
             clientCount: 1,
             hasActivePrompt: true,
+            activeWorkState: 'background' as const,
+            hasRunningBackgroundTasks: false,
             isWaitingForPermission: false,
             isWaitingForUserQuestion: false,
             hasTurnError: false,
@@ -1213,6 +1244,9 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
     ).toMatchObject({
       hasActivePrompt: false,
       hasTurnError: false,
+      activeWorkState: 'active',
+      hasRunningBackgroundTasks: true,
+      backgroundTurn: { turnId: 't1', taskId: 'k1', kind: 'monitor' },
       updatedAt: '2027-01-02T02:35:00.000Z',
     });
     expect(
@@ -1220,11 +1254,68 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
     ).toMatchObject({
       hasActivePrompt: true,
       hasTurnError: false,
+      activeWorkState: 'background',
+      hasRunningBackgroundTasks: false,
       updatedAt: '2027-01-02T02:36:00.000Z',
     });
     expect(
       summaries.get(subSessionSummaryKey('child-offpage', '/work/qwen-code'))
         ?.recencyAt,
     ).toBeUndefined();
+
+    const beforeActiveFlip = summaries;
+    harness.peekSessionSummary.mockImplementation((sessionId) =>
+      sessionId === 'child-local'
+        ? {
+            sessionId: 'child-local',
+            workspaceCwd: '/work/qwen-code',
+            hasActivePrompt: true,
+            updatedAt: '2027-01-02T02:35:00.000Z',
+          }
+        : undefined,
+    );
+    await act(async () => {
+      harness.subscriptions[0]!.listener();
+    });
+    expect(ref.current!.props.subSessionCatalogSummaries).not.toBe(
+      beforeActiveFlip,
+    );
+    expect(
+      ref.current!.props.subSessionCatalogSummaries.get(
+        subSessionSummaryKey('child-local', '/work/qwen-code'),
+      )?.hasActivePrompt,
+    ).toBe(true);
+  });
+
+  it('keeps newer cached summary timestamps over older live timestamps', async () => {
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: [localTask],
+    });
+    harness.peekSessionSummary.mockReturnValue({
+      sessionId: 'child-local',
+      workspaceCwd: '/work/qwen-code',
+      updatedAt: '2027-01-02T02:20:00.000Z',
+      recencyAt: '2027-01-02T02:20:00.000Z',
+    });
+    harness.getLiveSession.mockReturnValue({
+      sessionId: 'child-local',
+      clientCount: 0,
+      hasActivePrompt: false,
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: false,
+      updatedAt: '2027-01-02T01:00:00.000Z',
+      recencyAt: '2027-01-02T01:00:00.000Z',
+    });
+    const ref: {
+      current?: ReturnType<typeof useEnvironmentSubSessions>;
+    } = {};
+    const Probe = makeProbe(ref);
+    await act(async () => root!.render(<Probe />));
+    const summary = ref.current!.props.subSessionCatalogSummaries.get(
+      subSessionSummaryKey('child-local', '/work/qwen-code'),
+    );
+    expect(summary?.updatedAt).toBe('2027-01-02T02:20:00.000Z');
+    expect(summary?.recencyAt).toBe('2027-01-02T02:20:00.000Z');
   });
 });

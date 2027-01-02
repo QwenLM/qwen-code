@@ -93,7 +93,7 @@ export function subSessionSummaryKey(
   return `${workspaceCwd ?? ''}\0${sessionId}`;
 }
 
-function subSessionTargetKey(
+export function subSessionTaskTargetKey(
   task: Pick<
     DaemonSessionSubSessionTaskStatus,
     'daemonLink' | 'workspaceCwd' | 'sessionId'
@@ -176,7 +176,7 @@ function collapseSubSessionTasks(
 ): CollapsedSubSessionTask[] {
   const grouped = new Map<string, DaemonSessionSubSessionTaskStatus[]>();
   for (const task of tasks) {
-    const key = subSessionTargetKey(task, baseWorkspaceCwd);
+    const key = subSessionTaskTargetKey(task, baseWorkspaceCwd);
     const list = grouped.get(key);
     if (list) list.push(task);
     else grouped.set(key, [task]);

@@ -49,6 +49,10 @@ function isoOrUndefined(value: string | undefined): string | undefined {
   return Number.isFinite(Date.parse(value)) ? value : undefined;
 }
 
+function sameOptionalJson(left: unknown, right: unknown): boolean {
+  return left === right || JSON.stringify(left) === JSON.stringify(right);
+}
+
 function sameFleetSummary(
   left: DaemonSessionSummary,
   right: DaemonSessionSummary,
@@ -65,9 +69,9 @@ function sameFleetSummary(
       left.isWaitingForPermission === right.isWaitingForPermission &&
       left.isWaitingForUserQuestion === right.isWaitingForUserQuestion &&
       left.hasTurnError === right.hasTurnError &&
-      left.turnError === right.turnError &&
+      sameOptionalJson(left.turnError, right.turnError) &&
       left.pendingPromptCount === right.pendingPromptCount &&
-      left.backgroundTurn === right.backgroundTurn &&
+      sameOptionalJson(left.backgroundTurn, right.backgroundTurn) &&
       left.worktree?.branch === right.worktree?.branch &&
       left.worktree?.slug === right.worktree?.slug &&
       left.branch?.name === right.branch?.name &&
@@ -405,7 +409,6 @@ export function useEnvironmentSubSessions(deps: {
         resolved = {
           sessionId: task.sessionId,
           workspaceCwd: cwd,
-          clientCount: live.clientCount,
           hasActivePrompt: live.hasActivePrompt,
           ...(live.activeWorkState !== undefined
             ? { activeWorkState: live.activeWorkState }

@@ -130,10 +130,26 @@ it('rejects unreadable, inactive, mismatched and expired snapshots', () => {
 it('requires reliable completion of every task for synthesis', () => {
   expect(kinds({ ...owner, tasks: [task] })).toEqual(['draft']);
   for (const invalid of [
-    { ...task, status: 'running' as const },
-    { ...task, status: 'cancelled' as const },
-    { ...task, endTime: undefined },
-    { ...task, status: 'failed' as const, lostContact: true },
+    {
+      ...task,
+      id: 'invalid',
+      sessionId: 'child-invalid',
+      status: 'running' as const,
+    },
+    {
+      ...task,
+      id: 'invalid',
+      sessionId: 'child-invalid',
+      status: 'cancelled' as const,
+    },
+    { ...task, id: 'invalid', sessionId: 'child-invalid', endTime: undefined },
+    {
+      ...task,
+      id: 'invalid',
+      sessionId: 'child-invalid',
+      status: 'failed' as const,
+      lostContact: true,
+    },
   ]) {
     expect(kinds({ ...owner, tasks: [invalid, task] })).toEqual([]);
   }
@@ -239,7 +255,90 @@ it('drops the failed status action once a sub-session recovers via a later dispa
         ],
       ]),
     }),
+  ).toEqual([]);
+  expect(
+    kinds({
+      ...owner,
+      tasks: [lostContactFailure, completedSibling],
+      catalogSummaries: new Map([
+        [
+          subSessionSummaryKey('lost', '/repo'),
+          {
+            sessionId: 'lost',
+            workspaceCwd: '/repo',
+            hasActivePrompt: false,
+            hasTurnError: false,
+            recencyAt: new Date(now - 2_500).toISOString(),
+          },
+        ],
+      ]),
+    }),
   ).toEqual(['draft']);
+
+  // A completed sub-session does not draft while a resumed sibling is running.
+  expect(
+    kinds({
+      ...owner,
+      tasks: [earlierFailure, completedSibling],
+      catalogSummaries: new Map([
+        [
+          subSessionSummaryKey('child', '/repo'),
+          {
+            sessionId: 'child',
+            workspaceCwd: '/repo',
+            hasActivePrompt: true,
+            hasTurnError: false,
+          },
+        ],
+      ]),
+    }),
+  ).toEqual([]);
+
+  // Two completed dispatches to one sub-session count once and avoid integration.
+  const firstDone = {
+    ...task,
+    id: 'child:p1',
+    startTime: now - 5_000,
+    endTime: now - 2_000,
+  };
+  const secondDone = {
+    ...task,
+    id: 'child:p2',
+    startTime: now - 1_500,
+    endTime: now - 1_000,
+  };
+  const collapsedDraft = statusActions(
+    { ...owner, tasks: [firstDone, secondDone] },
+    now,
+  ).find((action) => action.kind === 'draft');
+  expect(collapsedDraft?.completedTasks).toEqual(['child']);
+  expect(kinds({ ...owner, tasks: [firstDone, secondDone] })).toEqual([
+    'draft',
+  ]);
+
+  // Superseded interrupted dispatches no longer block a completed follow-up.
+  expect(
+    kinds({
+      ...owner,
+      tasks: [{ ...firstDone, status: 'interrupted' }, secondDone],
+    }),
+  ).toEqual(['draft']);
+
+  // A newer lost-contact dispatch does not hide an earlier reliable failure.
+  expect(
+    kinds({
+      ...owner,
+      tasks: [
+        { ...firstDone, status: 'failed', label: 'Failed' },
+        {
+          ...secondDone,
+          status: 'failed',
+          lostContact: true,
+          label: 'Lost',
+        },
+      ],
+    }),
+  ).toEqual(['failed']);
 });
 
 it.each(WEB_SHELL_LANGUAGES)(

@@ -72,7 +72,12 @@ it('offers summary and integration for multiple completed subtasks', () => {
 
 it('excludes remote tasks at the same path and distinguishes duplicate labels', () => {
   const local = task({ label: 'Docs' });
-  const failed = task({ id: 'two', label: ' Docs ', status: 'failed' });
+  const failed = task({
+    id: 'two',
+    sessionId: 'child-two',
+    label: ' Docs ',
+    status: 'failed',
+  });
   expect(kinds([local, { ...failed, daemonLink: 'remote' }])).toEqual(
     kinds([local]),
   );
@@ -82,7 +87,11 @@ it('excludes remote tasks at the same path and distinguishes duplicate labels', 
     completedTasks: ['Docs (one)'],
     failedTasks: ['Docs (two)'],
   });
-  const literal = task({ id: 'three', label: 'Docs (two)' });
+  const literal = task({
+    id: 'three',
+    sessionId: 'child-three',
+    label: 'Docs (two)',
+  });
   expect(
     kinds([local, failed, literal]).find(({ kind }) => kind === 'retry'),
   ).toMatchObject({

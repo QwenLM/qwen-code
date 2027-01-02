@@ -29009,6 +29009,7 @@ export function App({
       tasks: subSessions.tasks,
       refresh: () => setSubSessionTasksRefresh((n) => n + 1),
       workspaceCwd: lockedWorkspaceCwd,
+      catalogSummaries: subSessions.fleet.catalogSummaries,
       managedMode,
       onOpenSession: handleOpenSessionFromOverview,
       onOpenSessionInPanel: openSubSessionInPanel,

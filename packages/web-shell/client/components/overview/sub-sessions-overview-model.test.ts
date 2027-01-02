@@ -5,7 +5,11 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type { DaemonSessionSubSessionTaskStatus } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionSubSessionTaskStatus,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+import { subSessionSummaryKey } from '../panels/sub-session-fleet-model';
 import type { SessionCard } from './overview-model';
 import {
   buildSubSessionFollowUpRequest,
@@ -686,6 +690,99 @@ describe('sub-sessions-overview-model rows, isolation and grouping', () => {
     expect(lostRow.task.kind).toBe('unknown');
     expect(lostRow.task.unknownReason).toBe('contact-lost');
     expect(matchesSubSessionFilter(lostRow, 'error')).toBe(true);
+  });
+
+  it('reconciles failed and lost-contact overview rows with live recovery summaries', () => {
+    const parent = makeCard({ sessionId: 'p1', workspaceCwd: '/ws/a' });
+    const child = makeCard({
+      sessionId: 'child',
+      workspaceCwd: '/ws/a',
+      parentSessionId: 'p1',
+    });
+    const cards = [parent, child];
+    const plan = collectSubSessionTaskLookupPlan(cards, EMPTY_SET);
+    const snapshots = new Map<string, SubSessionParentTaskSnapshot>([
+      [
+        `${'/ws/a'}\0p1`,
+        readySnapshot([
+          makeTask({
+            sessionId: 'child',
+            workspaceCwd: '/ws/a',
+            status: 'failed',
+            startTime: 1000,
+            endTime: 2000,
+          }),
+        ]),
+      ],
+    ]);
+    const summaryFor = (
+      extra: Partial<DaemonSessionSummary>,
+    ): ReadonlyMap<string, DaemonSessionSummary> =>
+      new Map([
+        [
+          subSessionSummaryKey('child', '/ws/a'),
+          {
+            sessionId: 'child',
+            workspaceCwd: '/ws/a',
+            ...extra,
+          },
+        ],
+      ]);
+    const rowWith = (summaries: ReadonlyMap<string, DaemonSessionSummary>) =>
+      buildSubSessionRows({
+        cards,
+        excludedWorkspaceCwds: EMPTY_SET,
+        snapshots,
+        unsupported: false,
+        plan,
+        catalogSummaries: summaries,
+      }).find((row) => row.sessionId === 'child')!;
+
+    const recoveredCompleted = rowWith(
+      summaryFor({
+        hasActivePrompt: false,
+        hasTurnError: false,
+        recencyAt: new Date(3000).toISOString(),
+      }),
+    );
+    expect(recoveredCompleted.task.kind).toBe('completed');
+    expect(matchesSubSessionFilter(recoveredCompleted, 'error')).toBe(false);
+
+    const recoveredRunning = rowWith(
+      summaryFor({ hasActivePrompt: true, hasTurnError: false }),
+    );
+    expect(recoveredRunning.task.kind).toBe('running');
+    expect(matchesSubSessionFilter(recoveredRunning, 'error')).toBe(false);
+
+    const lostSnapshot = new Map<string, SubSessionParentTaskSnapshot>([
+      [
+        `${'/ws/a'}\0p1`,
+        readySnapshot([
+          makeTask({
+            sessionId: 'child',
+            workspaceCwd: '/ws/a',
+            status: 'failed',
+            lostContact: true,
+            startTime: 1000,
+            endTime: 2000,
+          }),
+        ]),
+      ],
+    ]);
+    const recoveredLost = buildSubSessionRows({
+      cards,
+      excludedWorkspaceCwds: EMPTY_SET,
+      snapshots: lostSnapshot,
+      unsupported: false,
+      plan,
+      catalogSummaries: summaryFor({
+        hasActivePrompt: false,
+        hasTurnError: false,
+        recencyAt: new Date(3000).toISOString(),
+      }),
+    }).find((row) => row.sessionId === 'child')!;
+    expect(recoveredLost.task.kind).toBe('completed');
+    expect(matchesSubSessionFilter(recoveredLost, 'error')).toBe(false);
   });
 
   it('keeps interrupted distinct and preserves degraded tracking on running tasks', () => {

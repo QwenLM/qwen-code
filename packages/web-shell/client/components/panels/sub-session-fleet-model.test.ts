@@ -482,6 +482,8 @@ describe('sub-session-fleet-model', () => {
       ['466424f8-3333', 'failed'],
       ['0a8ba4af-1111', 'completed'],
     ]);
+    expect(entries[0]?.task.id).toBe('f1861688-2222:p3');
+    expect(entries[1]?.task.id).toBe('466424f8-3333:p1');
     expect(entries.map((e) => e.displayLabel)).toEqual([
       'Inbox x Watch S8',
       'Inbox x Watch S9',
@@ -512,6 +514,87 @@ describe('sub-session-fleet-model', () => {
       failed: 0,
       shouldShowFleetChip: false,
     });
+  });
+
+  it('selects running dispatches over later settled work and falls back descriptive labels', () => {
+    const entries = buildSubSessionFleetEntries(
+      [
+        makeTask('run-old', {
+          sessionId: 'sess-a',
+          label: 'Group A',
+          status: 'running',
+          startTime: 1000,
+        }),
+        makeTask('run-new', {
+          sessionId: 'sess-a',
+          label: 'Group A',
+          status: 'running',
+          startTime: 2000,
+        }),
+        makeTask('done-later', {
+          sessionId: 'sess-a',
+          label: 'Group A',
+          status: 'completed',
+          startTime: 3000,
+          endTime: 9000,
+        }),
+        makeTask('sess-b-done', {
+          sessionId: 'sess-b',
+          label: 'First B',
+          status: 'completed',
+          startTime: 1000,
+          endTime: 8000,
+        }),
+        makeTask('sess-b-run', {
+          sessionId: 'sess-b',
+          label: 'Second B',
+          status: 'running',
+          startTime: 2000,
+        }),
+        makeTask('sess-c-1', {
+          sessionId: 'abcd1234-c',
+          label: 'Oldest Name',
+          status: 'completed',
+          startTime: 1000,
+          endTime: 2000,
+        }),
+        makeTask('sess-c-2', {
+          sessionId: 'abcd1234-c',
+          label: 'Newer Name',
+          status: 'completed',
+          startTime: 3000,
+          endTime: 4000,
+        }),
+        makeTask('sess-c-3', {
+          sessionId: 'abcd1234-c',
+          label: 'abcd1234',
+          status: 'completed',
+          startTime: 5000,
+          endTime: 6000,
+        }),
+        makeTask('blank-1', {
+          sessionId: 'blank-session-id',
+          label: '   ',
+          status: 'completed',
+          startTime: 1000,
+          endTime: 2000,
+        }),
+      ],
+      { baseWorkspaceCwd: '/work/qwen-code' },
+    );
+    const bySession = new Map(
+      entries.map((entry) => [entry.task.sessionId, entry]),
+    );
+    expect(bySession.get('sess-a')).toMatchObject({
+      bucket: 'running',
+      task: { id: 'run-new' },
+    });
+    expect(bySession.get('sess-b')).toMatchObject({
+      bucket: 'running',
+      task: { id: 'sess-b-run' },
+    });
+    expect(bySession.get('abcd1234-c')?.displayLabel).toBe('Newer Name');
+    expect(bySession.get('blank-session-id')?.displayLabel).toBe('blank-se');
   });
 
   it('reconciles stale issue buckets with live local catalog summaries while preserving failure guardrails', () => {
@@ -596,6 +679,20 @@ describe('sub-session-fleet-model', () => {
         startTime: failedAt - 10_000,
         endTime: failedAt,
       }),
+      makeTask('question-recovery', {
+        sessionId: 'sess-question',
+        label: 'Waiting Question',
+        status: 'failed',
+        startTime: failedAt - 10_000,
+        endTime: failedAt,
+      }),
+      makeTask('turn-error-guard', {
+        sessionId: 'sess-turn-error-guard',
+        label: 'Turn Error Guard',
+        status: 'failed',
+        startTime: failedAt - 10_000,
+        endTime: failedAt,
+      }),
     ];
 
     const catalogSummaries = new Map<string, DaemonSessionSummary>([
@@ -606,7 +703,9 @@ describe('sub-session-fleet-model', () => {
           workspaceCwd: '/work/qwen-code',
           displayName: 'Resumed Needs Input',
           isWaitingForPermission: true,
+          hasTurnError: false,
           recencyAt: new Date(failedAt + 2_000).toISOString(),
+          updatedAt: new Date(failedAt + 5_000).toISOString(),
         },
       ],
       [
@@ -618,6 +717,7 @@ describe('sub-session-fleet-model', () => {
           hasActivePrompt: true,
           hasTurnError: false,
           recencyAt: new Date(failedAt + 2_000).toISOString(),
+          updatedAt: new Date(failedAt + 5_000).toISOString(),
         },
       ],
       [
@@ -714,6 +814,29 @@ describe('sub-session-fleet-model', () => {
           hasActivePrompt: false,
           pendingPromptCount: 1,
           hasTurnError: false,
+          recencyAt: new Date(failedAt + 2_000).toISOString(),
+        },
+      ],
+      [
+        subSessionSummaryKey('sess-question', '/work/qwen-code'),
+        {
+          sessionId: 'sess-question',
+          workspaceCwd: '/work/qwen-code',
+          isWaitingForUserQuestion: true,
+          hasTurnError: false,
+          recencyAt: new Date(failedAt + 2_000).toISOString(),
+          updatedAt: new Date(failedAt + 5_000).toISOString(),
+        },
+      ],
+      [
+        subSessionSummaryKey('sess-turn-error-guard', '/work/qwen-code'),
+        {
+          sessionId: 'sess-turn-error-guard',
+          workspaceCwd: '/work/qwen-code',
+          hasActivePrompt: true,
+          turnError: { message: 'previous turn failed' },
+          recencyAt: new Date(failedAt + 2_000).toISOString(),
+          updatedAt: new Date(failedAt + 5_000).toISOString(),
         },
       ],
     ]);
@@ -757,5 +880,12 @@ describe('sub-session-fleet-model', () => {
       bucket: 'running',
       canCancel: true,
     });
+    expect(byId.get('question-recovery')).toMatchObject({
+      bucket: 'waiting',
+      waitingForAnswer: true,
+      waitingForApproval: false,
+    });
+    // A stale turnError payload blocks recovery while hasTurnError is unset.
+    expect(byId.get('turn-error-guard')?.bucket).toBe('failed');
   });
 });

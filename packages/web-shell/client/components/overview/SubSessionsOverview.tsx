@@ -15,6 +15,7 @@ import {
 } from 'react';
 import type {
   DaemonSessionSubSessionTaskStatus,
+  DaemonSessionSummary,
   SendToSubSessionRequest,
 } from '@qwen-code/sdk/daemon';
 import {
@@ -119,6 +120,7 @@ export interface SubSessionsOverviewProps {
   workspaceOptions: readonly { cwd: string; label: string }[];
   searchQuery: string;
   workspaceCwd?: string;
+  catalogSummaries?: ReadonlyMap<string, DaemonSessionSummary>;
   catalogLoading?: boolean;
   catalogError?: string;
   catalogUnsettledWorkspaces?: readonly string[];
@@ -268,6 +270,7 @@ export function SubSessionsOverview({
   workspaceOptions,
   searchQuery,
   workspaceCwd,
+  catalogSummaries,
   catalogLoading = false,
   catalogError,
   catalogUnsettledWorkspaces,
@@ -381,12 +384,14 @@ export function SubSessionsOverview({
       snapshots,
       unsupported,
       plan,
+      catalogSummaries,
     });
     return parentKey
       ? all.filter((row) => row.task.task && row.parent.key === parentKey)
       : all;
   }, [
     cards,
+    catalogSummaries,
     excludedWorkspaceCwds,
     parentKey,
     plan,
@@ -401,6 +406,7 @@ export function SubSessionsOverview({
       snapshots,
       unsupported,
       plan,
+      catalogSummaries,
     });
     const scoped = parentKey
       ? all.filter((row) => row.task.task && row.parent.key === parentKey)
@@ -414,7 +420,15 @@ export function SubSessionsOverview({
     }
     lastKnownRowWorkspacesRef.current = known;
     return new Set(known.keys());
-  }, [cards, excludedWorkspaceCwds, parentKey, plan, snapshots, unsupported]);
+  }, [
+    cards,
+    catalogSummaries,
+    excludedWorkspaceCwds,
+    parentKey,
+    plan,
+    snapshots,
+    unsupported,
+  ]);
   const searchedRows = useMemo(
     () => filterSubSessionRowsBySearch(rows, searchQuery),
     [rows, searchQuery],

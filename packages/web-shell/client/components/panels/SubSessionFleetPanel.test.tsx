@@ -302,6 +302,11 @@ describe('SubSessionFleetPanel', () => {
     )!;
     expect(row.textContent).toContain('reconnecting to task stream');
     expect(row.textContent).not.toContain('Needs your answer');
+    expect(
+      row
+        .querySelector('[data-tracking-status]')
+        ?.getAttribute('data-tracking-status'),
+    ).toBe('lost-contact');
   });
 
   it('renders aggregate progress bar, status filters, branch/PR signals, and inline stop controls', () => {
@@ -709,6 +714,14 @@ describe('SubSessionFleetPanel', () => {
       sessionId: 'sess-resumed',
       label: 'Resumed Worker',
       status: 'failed',
+      trackingStatus: 'no-progress',
+      startTime: failedAt - 5_000,
+      endTime: failedAt,
+    });
+    const waitingTask = makeTask('recovered-wait', {
+      sessionId: 'sess-wait',
+      label: 'Waiting Worker',
+      status: 'failed',
       startTime: failedAt - 5_000,
       endTime: failedAt,
     });
@@ -734,13 +747,25 @@ describe('SubSessionFleetPanel', () => {
           recencyAt: new Date(failedAt + 4_000).toISOString(),
         },
       ],
+      [
+        subSessionSummaryKey('sess-wait', '/work/qwen-code'),
+        {
+          sessionId: 'sess-wait',
+          workspaceCwd: '/work/qwen-code',
+          hasActivePrompt: false,
+          hasTurnError: false,
+          isWaitingForPermission: true,
+          recencyAt: new Date(failedAt + 5_000).toISOString(),
+          updatedAt: new Date(failedAt + 5_000).toISOString(),
+        },
+      ],
     ]);
 
     act(() => {
       root.render(
         <I18nProvider language="en">
           <SubSessionFleetPanel
-            subSessions={[recoveredTask, resumedTask]}
+            subSessions={[recoveredTask, resumedTask, waitingTask]}
             acknowledged={new Set([resumedTask])}
             baseWorkspaceCwd="/work/qwen-code"
             catalogSummaries={catalogSummaries}
@@ -764,15 +789,21 @@ describe('SubSessionFleetPanel', () => {
       el.getAttribute('data-tracking-status'),
     ]);
     expect(statuses).toEqual([
+      ['waiting', null],
       ['running', null],
       ['completed', null],
     ]);
+    expect(container.textContent).toContain('Waiting Worker');
+    expect(container.textContent).toContain('Waiting for approval');
+    expect(container.textContent).toContain('Latest turn started');
     expect(container.textContent).toContain('Resumed Worker');
     expect(container.textContent).toContain('Recovered Worker');
+    expect(container.textContent).not.toContain('no progress yet');
     const times = Array.from(container.querySelectorAll('time')).map((el) =>
       el.getAttribute('dateTime'),
     );
     expect(times).toEqual([
+      new Date(failedAt + 5_000).toISOString(),
       new Date(failedAt + 4_000).toISOString(),
       new Date(failedAt + 3_000).toISOString(),
     ]);
