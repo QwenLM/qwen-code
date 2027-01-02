@@ -17,7 +17,7 @@ export interface PreviewSources {
 }
 
 const startupLine =
-  /^\s*(?:[-➜*┃]\s*)?(?:Local:?|Loopback:|Listening on|Listening at:|Running on|Server running at|Starting development server at|Available on:)\s+(https?:\/\/(?:localhost|127\.0\.0\.1):\d{1,5}\/?)[ \t]*$/i;
+  /^\s*(?:[-➜*┃]\s*)?(?:[a-z][a-z0-9'’.-]*:?[ \t]+){0,3}[a-z][a-z0-9'’.-]*:?[ \t]+(https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d{1,5}\/?)[ \t]*$/i;
 
 export function webPreviewServices(
   { tasks, artifacts }: PreviewSources,
@@ -31,7 +31,9 @@ export function webPreviewServices(
   function add(input: string, source: 'monitor' | 'published') {
     if (/[?#]/.test(input)) return;
     const url = parseWebPreviewUrl(input, shellUrl, daemonUrl);
-    if (url && !services.has(url.href)) services.set(url.href, { url, source });
+    if (!url) return;
+    if (url.hostname === '0.0.0.0') url.hostname = 'localhost';
+    if (!services.has(url.href)) services.set(url.href, { url, source });
   }
   for (const task of tasks) {
     if (
