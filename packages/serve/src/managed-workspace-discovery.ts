@@ -155,15 +155,15 @@ async function countContext(base: Directory, check: () => void) {
     check();
     if ((await optionalStat(path.join(base.dir, name)))?.isFile()) count++;
   }
-  await descend(base, QWEN_DIR, async (config) => {
-    check();
-    if (
-      (await optionalStat(path.join(config.dir, 'QWEN.local.md')))?.isFile()
-    ) {
-      await config.verify();
-      count++;
-    }
-  });
+  if (await optionalStat(path.join(base.dir, '.git'))) {
+    await descend(base, QWEN_DIR, async (config) => {
+      check();
+      if (
+        (await optionalStat(path.join(config.dir, 'QWEN.local.md')))?.isFile()
+      )
+        count++;
+    });
+  }
   return count;
 }
 

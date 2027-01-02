@@ -141,6 +141,7 @@ describe('LOCAL workspace discovery', () => {
   );
 
   it('counts the local context slot alongside the root files', async () => {
+    await write('.git/HEAD');
     await write('.qwen/QWEN.local.md');
     expect(await discover()).toEqual({ ...empty, contextFiles: 1 });
     await write('QWEN.md');
@@ -148,9 +149,15 @@ describe('LOCAL workspace discovery', () => {
     expect(await discover()).toEqual({ ...empty, contextFiles: 3 });
   });
 
+  it('ignores the local slot outside a project root', async () => {
+    await write('.qwen/QWEN.local.md');
+    expect(await discover()).toEqual(empty);
+  });
+
   it('refuses the local context slot through a symlinked config directory', async () => {
     const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-outside-'));
     try {
+      await write('.git/HEAD');
       await fs.writeFile(path.join(outside, 'QWEN.local.md'), 'outside');
       await fs.symlink(outside, path.join(cwd, '.qwen'), 'dir');
       expect(await discover()).toEqual(empty);
