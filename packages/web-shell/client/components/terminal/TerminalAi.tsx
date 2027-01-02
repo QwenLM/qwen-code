@@ -62,45 +62,59 @@ const SHELL_PROMPT_PATTERNS: Record<ShellKind | 'fish', RegExp> = {
   cmd: /^[A-Za-z]:(?:[^>|&;"'\r\n ]| [^ />|&;"'\r\n-])*>/,
 };
 
-const SCRIPT_COMMAND_EXTENSION = /\.(?:exe|com|bat|cmd|ps1|sh)$/i;
-const KNOWN_CMDLET =
-  /^(?:Get|Set|New|Remove|Start|Stop|Test|Invoke|Restart|Add|Clear|Copy|Move|Rename|Select|Sort|Where|ForEach|Format|Out|Write|Read|Import|Export)-/;
+export interface ResolvedTerminalCommand {
+  command: string;
+  stageable: boolean;
+}
 
-function stripCommandPrompt(
+function resolveCommandPrompt(
   trimmed: string,
   shell: ShellKind | 'fish',
-): string {
+): ResolvedTerminalCommand {
   const match = SHELL_PROMPT_PATTERNS[shell].exec(trimmed);
-  if (!match) return trimmed;
+  if (!match) return { command: trimmed, stageable: true };
   const restRaw = trimmed.slice(match[0].length);
-  const rest = restRaw.replace(/^[ \t]+/, '');
-  if (
-    (shell === 'cmd' || shell === 'powershell') &&
-    rest &&
-    !/^[ \t]/.test(restRaw)
-  ) {
-    const firstToken = rest.split(/[ \t]/, 1)[0]!;
-    const promptPath = match[0].slice(0, -1).replace(/^PS[ \t]+/i, '');
-    const lastSegment = promptPath.split('\\').pop() ?? promptPath;
-    if (SCRIPT_COMMAND_EXTENSION.test(firstToken)) return rest;
-    if (SCRIPT_COMMAND_EXTENSION.test(lastSegment)) return trimmed;
-    if (firstToken.includes('.')) return trimmed;
-    const depth = promptPath.split('\\').length - 1;
-    if (
-      depth > 1 &&
-      !/[ \t.]/.test(lastSegment) &&
-      !KNOWN_CMDLET.test(firstToken)
-    )
-      return trimmed;
+  if (!restRaw) return { command: '', stageable: true };
+  if (/^[ \t]/.test(restRaw)) {
+    return {
+      command: restRaw.replace(/^[ \t]+/, ''),
+      stageable: true,
+    };
   }
-  return rest;
+  if (shell === 'bash' || shell === 'fish') {
+    return { command: restRaw, stageable: true };
+  }
+  const tokens = restRaw.split(/[ \t]+/);
+  if (tokens.length === 1) {
+    return { command: trimmed, stageable: false };
+  }
+  const firstToken = tokens[0]!;
+  const secondToken = tokens[1]!;
+  const promptPath = match[0].slice(0, -1).replace(/^PS[ \t]+/i, '');
+  const lastSegment = promptPath.split('\\').pop() ?? promptPath;
+  if (
+    firstToken.includes('.') ||
+    lastSegment.includes('.') ||
+    /[<>|&]/.test(restRaw) ||
+    /^[/-]/.test(secondToken)
+  ) {
+    return { command: trimmed, stageable: false };
+  }
+  return { command: restRaw, stageable: true };
+}
+
+export function resolveTerminalCommand(
+  text: string,
+  shell: ShellKind | 'fish',
+): ResolvedTerminalCommand {
+  return resolveCommandPrompt(text.trim(), shell);
 }
 
 export function normalizeTerminalCommand(
   text: string,
   shell: ShellKind | 'fish',
 ): string {
-  return stripCommandPrompt(text.trim(), shell);
+  return resolveTerminalCommand(text, shell).command;
 }
 
 const TERMINAL_KEY_CODES: Record<string, number> = {

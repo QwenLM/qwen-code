@@ -20,6 +20,7 @@ import {
   TerminalPreview,
   isSafeTerminalCommand,
   normalizeTerminalCommand,
+  resolveTerminalCommand,
   terminalAiComposer,
   useTerminalAi,
 } from './TerminalAi';
@@ -954,14 +955,16 @@ it('strips a leading shell prompt before staging a fenced command', () => {
     '> build.log',
   );
   expect(normalizeTerminalCommand('C:\\repo>npm test', 'cmd')).toBe('npm test');
-  expect(normalizeTerminalCommand('C:\\repo>dir', 'cmd')).toBe('dir');
-  expect(normalizeTerminalCommand('C:\\repo>build.cmd', 'cmd')).toBe(
-    'build.cmd',
-  );
-  expect(normalizeTerminalCommand('C:\\Users\\john.doe>dir /b', 'cmd')).toBe(
+  expect(
+    normalizeTerminalCommand('C:\\Users\\me\\project>git status', 'cmd'),
+  ).toBe('git status');
+  expect(
+    normalizeTerminalCommand('PS C:\\repo\\sub>npm test', 'powershell'),
+  ).toBe('npm test');
+  expect(normalizeTerminalCommand('C:\\Users\\john.doe> dir /b', 'cmd')).toBe(
     'dir /b',
   );
-  expect(normalizeTerminalCommand('C:\\Users\\John Doe>dir', 'cmd')).toBe(
+  expect(normalizeTerminalCommand('C:\\Users\\John Doe> dir', 'cmd')).toBe(
     'dir',
   );
   expect(normalizeTerminalCommand('$ npm ci\nnpm test', 'bash')).toBe(
@@ -1052,6 +1055,58 @@ it('keeps commands that only resemble prompts for their fence language', () => {
   expect(
     stageFirstFence('```cmd\nC:\\repo\\build.bat >nul\n```'),
   ).toHaveBeenCalledWith('C:\\repo\\build.bat >nul', undefined);
+});
+it('fails closed for ambiguous cmd and PowerShell prompts', () => {
+  expect(
+    normalizeTerminalCommand('C:\\Users\\me\\project>git status', 'cmd'),
+  ).toBe('git status');
+  expect(
+    normalizeTerminalCommand('PS C:\\repo\\sub>npm test', 'powershell'),
+  ).toBe('npm test');
+  expect(resolveTerminalCommand('C:\\repo\\make>out', 'cmd')).toEqual({
+    command: 'C:\\repo\\make>out',
+    stageable: false,
+  });
+  expect(resolveTerminalCommand('C:\\Users\\me>dir', 'cmd')).toEqual({
+    command: 'C:\\Users\\me>dir',
+    stageable: false,
+  });
+  expect(resolveTerminalCommand('C:\\repo\\sub>dir /b', 'cmd')).toEqual({
+    command: 'C:\\repo\\sub>dir /b',
+    stageable: false,
+  });
+  expect(
+    resolveTerminalCommand('PS C:\\repo\\sub>dir /b', 'powershell'),
+  ).toEqual({
+    command: 'PS C:\\repo\\sub>dir /b',
+    stageable: false,
+  });
+  render(
+    <TerminalTargets.Provider value={{ tabs: [], stage: vi.fn() }}>
+      <I18nProvider language="en">
+        <Markdown
+          content={[
+            '```cmd',
+            'C:\\repo\\make>out',
+            '```',
+            '',
+            '```cmd',
+            'C:\\Users\\me>dir',
+            '```',
+            '',
+            '```cmd',
+            'C:\\repo\\sub>dir /b',
+            '```',
+            '',
+            '```powershell',
+            'PS C:\\repo\\sub>dir /b',
+            '```',
+          ].join('\n')}
+        />
+      </I18nProvider>
+    </TerminalTargets.Provider>,
+  );
+  expect(host.textContent).not.toContain('To terminal');
 });
 it('hides the trigger for prompt-only shell fences', () => {
   expect(normalizeTerminalCommand('$ ', 'bash')).toBe('');
