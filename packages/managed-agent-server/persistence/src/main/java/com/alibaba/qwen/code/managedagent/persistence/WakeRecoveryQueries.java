@@ -86,11 +86,12 @@ final class WakeRecoveryQueries {
     private static List<TimedCandidate> findTier(JdbcTemplate jdbc, String defaultWorkspace, int limit,
             boolean hinted, Set<String> excludedKeys, Set<String> saturatedTenants,
             WakeCursor after, List<SuspectBoot> boots) {
+        int fetchLimit = limit + extraSqlExcludedKeys(excludedKeys);
         Map<String, TimedCandidate> merged = new LinkedHashMap<>();
-        collectBranch(merged, queryBranch(jdbc, defaultWorkspace, limit, hinted,
+        collectBranch(merged, queryBranch(jdbc, defaultWorkspace, fetchLimit, hinted,
                 " AND h.state = 'SEALED' AND h.wake_retry_at <= " + ManagedSchemaTime.SQL_NOW,
                 List.of(), excludedKeys, saturatedTenants, after));
-        collectBranch(merged, queryBranch(jdbc, defaultWorkspace, limit, hinted,
+        collectBranch(merged, queryBranch(jdbc, defaultWorkspace, fetchLimit, hinted,
                 " AND h.state = 'ACTIVE' AND (h.writer_lease_until IS NULL OR h.writer_lease_until <= "
                         + ManagedSchemaTime.SQL_NOW + ") AND h.wake_retry_at <= " + ManagedSchemaTime.SQL_NOW,
                 List.of(), excludedKeys, saturatedTenants, after));
@@ -115,16 +116,35 @@ final class WakeRecoveryQueries {
                     branchArgs.add(boot.leaseUntil());
                 }
                 condition.append(')').append(bootLapsedPredicate);
-                collectBranch(merged, queryBranch(jdbc, defaultWorkspace, limit, hinted,
+                collectBranch(merged, queryBranch(jdbc, defaultWorkspace, fetchLimit, hinted,
                         condition.toString(), branchArgs, excludedKeys, saturatedTenants, after));
             }
         }
-        if (merged.size() <= 1) {
-            return new ArrayList<>(merged.values());
+        List<TimedCandidate> filtered = new ArrayList<>(merged.size());
+        for (TimedCandidate row : merged.values()) {
+            if (!excludedKeys.contains(sessionKey(row.candidate()))) {
+                filtered.add(row);
+            }
         }
-        List<TimedCandidate> sorted = new ArrayList<>(merged.values());
-        sorted.sort(TIMED_ORDER);
-        return sorted.size() <= limit ? sorted : sorted.subList(0, limit);
+        if (filtered.size() <= 1) {
+            return filtered;
+        }
+        filtered.sort(TIMED_ORDER);
+        return filtered.size() <= limit ? filtered : filtered.subList(0, limit);
+    }
+
+    private static int extraSqlExcludedKeys(Set<String> excludedKeys) {
+        if (excludedKeys.size() <= MAX_SQL_EXCLUDED_KEYS) {
+            return 0;
+        }
+        int validKeys = 0;
+        for (String key : excludedKeys) {
+            int separator = key.indexOf('\0');
+            if (separator > 0 && separator < key.length() - 1) {
+                validKeys++;
+            }
+        }
+        return Math.max(0, validKeys - MAX_SQL_EXCLUDED_KEYS);
     }
 
     private static List<TimedCandidate> queryBranch(JdbcTemplate jdbc, String defaultWorkspace, int limit,

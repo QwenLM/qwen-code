@@ -807,6 +807,42 @@ class WakeRecoveryScalingTest {
                 Integer.class)).isZero();
     }
 
+    @Test
+    void queuedInFlightBeyondSqlExclusionLimitDoesNotStarveScanPages() {
+        for (boolean distinctTenants : new boolean[] {false, true}) {
+            DataSource source = initializedSource();
+            JdbcTemplate jdbc = new ManagedSchemaJdbcTemplate(source);
+            long now = dbNow(jdbc);
+            for (int i = 0; i < 300; i++) {
+                String tenant = distinctTenants ? String.format("tenant-%03d", i) : "tenant-a";
+                String sid = String.format("bulk-%03d", i);
+                insertSession(jdbc, tenant, sid, "ACTIVE", null);
+                insertHead(jdbc, tenant, sid, "SEALED", null, null, null, true, 1, now - 5_000L, 1L);
+            }
+            var store = new JdbcWakeRecoveryStore(jdbc);
+            HarnessConnector harness = mock(HarnessConnector.class);
+            when(harness.isAvailable()).thenReturn(true);
+            var properties = new ManagedAgentProperties();
+            properties.getSessionStore().setWorkspaceId(WS);
+            properties.getWakeRecovery().setThreads(2);
+            properties.getWakeRecovery().setQueueCapacity(256);
+            properties.getWakeRecovery().setPageSize(16);
+            properties.getWakeRecovery().setPagesPerScan(4);
+            List<Runnable> queued = new ArrayList<>();
+            var recovery = new WakeRecovery(store, harness, mock(JdbcChildResultRelayStore.class),
+                    properties, task -> queued.add(task), 0);
+            List<Integer> counts = new ArrayList<>();
+            for (int scan = 0; scan < 8; scan++) {
+                recovery.scan();
+                counts.add(queued.size());
+            }
+            assertThat(counts).containsExactlyElementsOf(
+                    distinctTenants
+                            ? List.of(64, 128, 192, 256, 258, 258, 258, 258)
+                            : List.of(50, 114, 178, 242, 258, 258, 258, 258));
+        }
+    }
+
     private static final class BootCountingJdbcTemplate extends ManagedSchemaJdbcTemplate {
         private final AtomicInteger bootQueries = new AtomicInteger();
 
