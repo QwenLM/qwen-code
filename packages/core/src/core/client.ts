@@ -270,6 +270,10 @@ import {
   type TrustedUserAnswerQuestion,
   type TrustedUserAnswerSnapshot,
 } from '../permissions/trusted-user-answers.js';
+import {
+  EMPTY_EARLIER_USER_INTENT,
+  type EarlierUserIntentSnapshot,
+} from '../permissions/classifier-transcript.js';
 
 // Hook types and utilities
 import {
@@ -1343,6 +1347,14 @@ export class LlmClient {
 
   getHistoryTail(count: number, curated: boolean = false): Content[] {
     return this.getChat().getHistoryTail(count, curated);
+  }
+
+  getEarlierUserIntent(recentWindowSize?: number): EarlierUserIntentSnapshot {
+    if (!this.isInitialized()) return EMPTY_EARLIER_USER_INTENT;
+    return (
+      this.getChat().getEarlierUserIntent?.(recentWindowSize) ??
+      EMPTY_EARLIER_USER_INTENT
+    );
   }
 
   recordTrustedUserAnswers(

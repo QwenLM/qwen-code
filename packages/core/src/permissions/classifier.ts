@@ -31,7 +31,10 @@ import {
   STAGE2_SUFFIX,
   MAIN_MODEL_SUFFIX,
 } from './classifier-prompts/system-prompt.js';
-import { buildClassifierContents } from './classifier-transcript.js';
+import {
+  buildClassifierContents,
+  type EarlierUserIntentSnapshot,
+} from './classifier-transcript.js';
 import type { TrustedUserAnswerSnapshot } from './trusted-user-answers.js';
 
 // Tag-scoped logger so an operator debugging "every AUTO call gets
@@ -71,6 +74,8 @@ export interface ClassifierInput {
   messages: readonly Content[];
   /** Genuine answers accepted by this session's built-in question host. */
   trustedUserAnswers?: TrustedUserAnswerSnapshot;
+  /** Bounded, sanitized original user intent from before the recent history window. */
+  earlierUserIntent?: EarlierUserIntentSnapshot;
   config: Config;
   signal: AbortSignal;
 }
@@ -168,6 +173,7 @@ export async function classifyAction(
       input.config.getToolRegistry(),
       { toolName: input.toolName, toolParams: input.toolParams },
       input.trustedUserAnswers,
+      input.earlierUserIntent,
     );
     baseSystemPrompt = buildClassifierSystemPrompt(input.config);
   } catch (err) {

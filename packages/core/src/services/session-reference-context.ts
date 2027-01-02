@@ -41,6 +41,20 @@ export function registerReadSessionAuthorization(
   authorizations.set(tool, authorize);
 }
 
+export function isSessionReferencesPartText(text: string): boolean {
+  const lines = text.trim().split('\n');
+  if (lines.length !== 4) return false;
+  const [open, instruction, idsJson, close] = lines;
+  return (
+    open === REFERENCE_OPEN &&
+    close === REFERENCE_CLOSE &&
+    instruction !== undefined &&
+    referenceInstructions.has(instruction) &&
+    idsJson !== undefined &&
+    parseReferenceIds(idsJson) !== undefined
+  );
+}
+
 export function renderSessionReferences(
   references: ReadonlyArray<{ session_id: string }>,
   codeModeOnly: boolean,

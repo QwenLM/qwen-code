@@ -31,12 +31,15 @@ export interface TrustedUserAnswerRecord {
 
 export type TrustedUserAnswerSnapshot = readonly TrustedUserAnswerRecord[];
 
+export const CLARIFICATION_OMITTED_PLACEHOLDER =
+  '[Clarification omitted. Do not infer permission.]';
+
 // Selected labels are model-authored. Neither they nor the call ID can
 // authorize an action. The wire format escapes '<' inside its JSON body.
 export function redactAsyncUserReplies(text: string): string {
   return text.replace(
     /<ask_user_reply>[^<]*<\/ask_user_reply>/g,
-    '[Clarification omitted. Do not infer permission.]',
+    CLARIFICATION_OMITTED_PLACEHOLDER,
   );
 }
 

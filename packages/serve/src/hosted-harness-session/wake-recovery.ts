@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  MAX_EARLIER_USER_INTENT_MESSAGES,
+  MAX_TRANSCRIPT_MESSAGES,
+} from '@qwen-code/qwen-code-core/permissions/classifier-transcript.js';
 import { AUTOMATION_INPUT_SOURCE } from '@qwen-code/qwen-code-core/managed-runtime/managed-automation-operations.js';
 import { CHANNEL_INPUT_SOURCE } from '@qwen-code/qwen-code-core/managed-runtime/managed-channel-operations.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
@@ -64,56 +68,93 @@ import type { HostedSession } from './session-state.js';
  */
 export const HOSTED_WAKE_PASS_WAIT_MS = 10_000;
 
+const HOSTED_CLASSIFIER_USER_TEXT_LIMIT =
+  MAX_TRANSCRIPT_MESSAGES + MAX_EARLIER_USER_INTENT_MESSAGES;
+
+export interface HostedClassifierUserTextMap
+  extends ReadonlyMap<string, string> {
+  readonly historyTruncated: boolean;
+}
+
 export async function readHostedClassifierUserText(
   session: HostedSession,
-): Promise<ReadonlyMap<string, string>> {
+): Promise<HostedClassifierUserTextMap> {
   const { authority } = session.managed;
-  const userInputs = authority
+  const allInputs = authority
     .eventOutline(authority.committedSequence)
     .filter((event) => event.kind === 'input.accepted')
     .filter(
       ({ payload }) =>
         payload.source === 'hosted-harness' ||
         payload.source === LOOP_INPUT_SOURCE,
-    )
-    .slice(-40);
-  const sequences = new Set(userInputs.map((event) => event.sequence));
-  const accepted = authority
+    );
+  const windowInputs = allInputs.slice(-HOSTED_CLASSIFIER_USER_TEXT_LIMIT);
+  const historyTruncated = allInputs.length > windowInputs.length;
+  const windowSequences = new Set(windowInputs.map((event) => event.sequence));
+  const extraInputs: ManagedSessionEventOutline[] = [];
+  if (historyTruncated) {
+    const firstAccepted = allInputs[0];
+    if (firstAccepted && !windowSequences.has(firstAccepted.sequence)) {
+      extraInputs.push(firstAccepted);
+    }
+    const firstGenuine = allInputs.find(
+      (event) => event.payload.source === 'hosted-harness',
+    );
+    if (
+      firstGenuine &&
+      !windowSequences.has(firstGenuine.sequence) &&
+      !extraInputs.some((event) => event.sequence === firstGenuine.sequence)
+    ) {
+      extraInputs.push(firstGenuine);
+    }
+  }
+  const windowEvents = authority
     .eventsInSequenceRange(
-      userInputs[0]?.sequence ?? Infinity,
+      windowInputs[0]?.sequence ?? Infinity,
       authority.committedSequence,
     )
-    .filter((event) => sequences.has(event.sequence));
-  return new Map(
-    await Promise.all(
-      accepted.map(async (event) => {
-        const promptId = String(event.payload['inputId']);
-        if (event.payload['source'] === LOOP_INPUT_SOURCE) {
-          // A loop continuation's prompt lives in its input envelope, not the
-          // hosted-harness parts format readHostedInput parses. Carry it so a
-          // fired tick's successor arm is vetted against its own prompt.
-          let text = '';
-          try {
-            const ref = assertManagedSessionDurableRef(
-              event.payload['contentRef'],
-              'loop wakeup input',
-            );
-            const body = JSON.parse(
-              (await session.managed.resources.read(ref)).toString('utf8'),
-            ) as { text?: unknown };
-            if (typeof body.text === 'string') text = body.text;
-          } catch {
-            text = '';
-          }
-          return [promptId, text] as const;
-        }
-        return [
-          promptId,
-          (await readAcceptedHostedInput(session.managed, event, '')).text,
-        ] as const;
-      }),
-    ),
+    .filter((event) => windowSequences.has(event.sequence));
+  const extraEvents = extraInputs.flatMap((input) =>
+    authority
+      .eventsInSequenceRange(input.sequence, input.sequence)
+      .filter((event) => event.sequence === input.sequence)
+      .slice(0, 1),
   );
+  const accepted = [...extraEvents, ...windowEvents];
+  const entries = await Promise.all(
+    accepted.map(async (event) => {
+      const promptId = String(event.payload['inputId']);
+      if (event.payload['source'] === LOOP_INPUT_SOURCE) {
+        // A loop continuation's prompt lives in its input envelope, not the
+        // hosted-harness parts format readHostedInput parses. Carry it so a
+        // fired tick's successor arm is vetted against its own prompt.
+        let text = '';
+        try {
+          const ref = assertManagedSessionDurableRef(
+            event.payload['contentRef'],
+            'loop wakeup input',
+          );
+          const body = JSON.parse(
+            (await session.managed.resources.read(ref)).toString('utf8'),
+          ) as { text?: unknown };
+          if (typeof body.text === 'string') text = body.text;
+        } catch {
+          text = '';
+        }
+        return [promptId, text] as const;
+      }
+      return [
+        promptId,
+        (await readAcceptedHostedInput(session.managed, event, '')).text,
+      ] as const;
+    }),
+  );
+  const userText = new Map<string, string>(entries);
+  Object.defineProperty(userText, 'historyTruncated', {
+    value: historyTruncated,
+    enumerable: false,
+  });
+  return userText as unknown as HostedClassifierUserTextMap;
 }
 
 export function hasAcceptedInput(
