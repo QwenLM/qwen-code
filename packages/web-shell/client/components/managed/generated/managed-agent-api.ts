@@ -6400,120 +6400,48 @@ export interface components {
             email: string;
         };
         WebShellWorkspaceGitMutateRequest: {
-            /** @enum {string} */
-            operation: "stage" | "unstage";
             requestId: string;
             target: string;
             expectedHead: string;
+        } & (({
+            sessionId: string;
+        } | {
+            workspaceId: string;
+            /** @description Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected. */
+            cwdRelative: string;
+        }) & ({
+            /** @enum {string} */
+            operation: "stage" | "unstage";
             previewId: string;
             files: {
                 /** @description Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request on non-canonical or reserved path segments, backslashes, drive prefixes, or control, bidi or U+FFFD characters. */
                 path: string;
                 version: string;
             }[];
-            sessionId: string;
-        } | {
-            /** @enum {string} */
-            operation: "stage" | "unstage";
-            requestId: string;
-            target: string;
-            expectedHead: string;
-            previewId: string;
-            files: {
-                /** @description Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request on non-canonical or reserved path segments, backslashes, drive prefixes, or control, bidi or U+FFFD characters. */
-                path: string;
-                version: string;
-            }[];
-            workspaceId: string;
-            /** @description Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected. */
-            cwdRelative: string;
         } | {
             /** @enum {string} */
             operation: "commit";
-            requestId: string;
-            target: string;
-            expectedHead: string;
             previewId: string;
             identity: components["schemas"]["WebShellWorkspaceGitIdentity"];
             /** @description Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request if the message contains only whitespace or U+FEFF characters. */
             message: string;
-            sessionId: string;
-        } | {
-            /** @enum {string} */
-            operation: "commit";
-            requestId: string;
-            target: string;
-            expectedHead: string;
-            previewId: string;
-            identity: components["schemas"]["WebShellWorkspaceGitIdentity"];
-            /** @description Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request if the message contains only whitespace or U+FEFF characters. */
-            message: string;
-            workspaceId: string;
-            /** @description Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected. */
-            cwdRelative: string;
         } | {
             /** @enum {string} */
             operation: "createBranch" | "switchBranch";
-            requestId: string;
-            target: string;
-            expectedHead: string;
             refsVersion: string;
             name: string;
-            sessionId: string;
-        } | {
-            /** @enum {string} */
-            operation: "createBranch" | "switchBranch";
-            requestId: string;
-            target: string;
-            expectedHead: string;
-            refsVersion: string;
-            name: string;
-            workspaceId: string;
-            /** @description Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected. */
-            cwdRelative: string;
         } | {
             /** @enum {string} */
             operation: "removeRemote";
-            requestId: string;
-            target: string;
-            expectedHead: string;
             refsVersion: string;
             name: string;
-            sessionId: string;
-        } | {
-            /** @enum {string} */
-            operation: "removeRemote";
-            requestId: string;
-            target: string;
-            expectedHead: string;
-            refsVersion: string;
-            name: string;
-            workspaceId: string;
-            /** @description Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected. */
-            cwdRelative: string;
         } | {
             /** @enum {string} */
             operation: "addRemote" | "setRemote";
-            requestId: string;
-            target: string;
-            expectedHead: string;
             refsVersion: string;
             name: string;
             url: string;
-            sessionId: string;
-        } | {
-            /** @enum {string} */
-            operation: "addRemote" | "setRemote";
-            requestId: string;
-            target: string;
-            expectedHead: string;
-            refsVersion: string;
-            name: string;
-            url: string;
-            workspaceId: string;
-            /** @description Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected. */
-            cwdRelative: string;
-        };
+        }));
         WebShellWorkspaceGitMutateResponse: {
             /** @enum {string} */
             operation: "stage" | "unstage" | "commit" | "createBranch" | "switchBranch" | "removeRemote" | "addRemote" | "setRemote";

@@ -19,6 +19,11 @@ import {
 import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import {
+  checkContractLayout,
+  formatContractLayoutError,
+} from './check-contract-layout.js';
+import { CONTRACT_DOCUMENT } from './contract-version-utils.js';
 import { getLintScope } from './lint-scope.js';
 
 const ACTIONLINT_VERSION = '1.7.12';
@@ -646,23 +651,42 @@ async function main() {
       scope.full
         ? runYamllint()
         : runChangedFiles('yamllint', ['--format', 'github'], scope.yamllint),
-    prettier: () =>
-      scope.full
-        ? runPrettier()
-        : runChangedFiles(
-            'prettier',
-            [
-              '--experimental-cli',
-              '--check',
-              '--ignore-unknown',
-              '--parallel-workers',
-              String(PRETTIER_WORKERS),
-            ],
-            scope.prettier,
-          ),
+    prettier: async () => {
+      if (scope.full) {
+        runPrettier();
+      } else {
+        runChangedFiles(
+          'prettier',
+          [
+            '--experimental-cli',
+            '--check',
+            '--ignore-unknown',
+            '--parallel-workers',
+            String(PRETTIER_WORKERS),
+          ],
+          scope.prettier,
+        );
+      }
+      if (
+        scope.full ||
+        scope.prettier.some(
+          (file) => file.replaceAll('\\', '/') === CONTRACT_DOCUMENT,
+        )
+      ) {
+        const contractPath = join(process.cwd(), CONTRACT_DOCUMENT);
+        if (existsSync(contractPath)) {
+          console.log('\nChecking OpenAPI 80-column layout...');
+          const result = await checkContractLayout(contractPath);
+          if (!result.ok) {
+            console.error(formatContractLayoutError(result));
+            process.exit(1);
+          }
+        }
+      }
+    },
   };
   for (const [name, run] of Object.entries(lanes)) {
-    if (args.length === 0 || args.includes(`--${name}`)) run();
+    if (args.length === 0 || args.includes(`--${name}`)) await run();
   }
   if (args.length === 0) console.log('\nAll linting checks passed!');
 }
