@@ -188,8 +188,7 @@ describe('ManagedSessionsPage composer queue and permission rules consolidation'
       (btn) => btn.textContent === 'Continue sending',
     );
     expect(resumeBtn).toBeDefined();
-    expect(resumeBtn?.dataset.variant).toBe('secondary');
-    expect(resumeBtn?.dataset.size).toBe('xs');
+    expect(resumeBtn?.className).toContain('queuedPromptAction');
     expect(resumeBtn?.parentElement).not.toBe(queue);
 
     await act(async () => {

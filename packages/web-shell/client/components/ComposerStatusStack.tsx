@@ -26,7 +26,10 @@ export function ComposerStatusStack({
   compression,
 }: ComposerStatusStackProps) {
   const hasQueued =
-    queued.prompts.length > 0 || (queued.shellCommands?.length ?? 0) > 0;
+    queued.prompts.length > 0 ||
+    (queued.shellCommands?.length ?? 0) > 0 ||
+    Boolean(queued.banner) ||
+    Boolean(queued.error);
   const hasGoal = hasVisibleGoal(goal?.snapshot.goal);
   const hasPrPrecompress = Boolean(prPrecompress);
   return (
