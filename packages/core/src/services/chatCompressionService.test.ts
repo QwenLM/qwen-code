@@ -43,6 +43,10 @@ import {
 } from '../hooks/types.js';
 import * as sideQueryModule from '../utils/sideQuery.js';
 import { isAuxiliaryRequestTiming } from '../utils/auxiliary-request-context.js';
+import {
+  InMemoryImagePayloadStore,
+  replaceImagePayloadsInPlace,
+} from './image-payload-references.js';
 import * as postCompactModule from './postCompactAttachments.js';
 import { buildCompactionTranscriptHint } from './compaction-transcript-hint.js';
 import * as slimmingModule from './compactionInputSlimming.js';
@@ -3190,6 +3194,69 @@ describe('ChatCompressionService.compress — single-turn Node REPL image regres
       screenshot(data),
     ]),
   ];
+
+  const restoredScreenshots = (result: CompressResult) =>
+    result.newHistory!.flatMap((c) =>
+      (c.parts ?? []).flatMap((p) => (p.inlineData ? [p.inlineData.data] : [])),
+    );
+
+  it.each([19, 20, 21])(
+    'restores the last three screenshots across eviction at %i images',
+    async (count) => {
+      const data = Array.from({ length: count }, (_, i) => String(i + 1));
+      const history = screenshotSession('Compare screenshots.', data);
+      const store = new InMemoryImagePayloadStore();
+      // At the threshold the current tool result is protected. Later
+      // screenshots stay inline until the next replacement pass.
+      if (count >= 20) {
+        const prefix = history.slice(0, history.length - 2 * (count - 20));
+        replaceImagePayloadsInPlace(prefix, store, prefix.at(-1));
+      }
+      const chat = fakeChat(history);
+      chat.getImagePayload = (id) => store.get(id);
+      spySideQuery('Summary.', usage(170_000, 500));
+      const result = await compressWith(chat, fakeConfig(), {
+        trigger: 'manual',
+      });
+      expectCompressed(result);
+      // The last screenshot remains in the original tool response.
+      expect(restoredScreenshots(result)).toEqual(data.slice(-3, -1));
+      expect(result.newHistory!.at(-1)).toEqual(history.at(-1));
+    },
+  );
+
+  it.each([
+    { repetitiveToolCalls: false, expected: ['17', '18', '20'] },
+    { repetitiveToolCalls: true, expected: ['18', '19', '20'] },
+  ])(
+    'excludes a pending screenshot only when it will be replayed (repetitiveToolCalls: $repetitiveToolCalls)',
+    async ({ repetitiveToolCalls, expected }) => {
+      const history = screenshotSession(
+        'Compare screenshots.',
+        Array.from({ length: 20 }, (_, i) => String(i + 1)),
+      );
+      const store = new InMemoryImagePayloadStore();
+      replaceImagePayloadsInPlace(history, store, history.at(-1));
+      history.push(
+        content(
+          'model',
+          fnCall('mcp__node-repl__node_repl', { app: 'Safari' }),
+        ),
+      );
+      const chat = fakeChat(history);
+      chat.getImagePayload = (id) => store.get(id);
+      spySideQuery('Summary.', usage(170_000, 500));
+      const result = await compressWith(chat, fakeConfig(), {
+        trigger: 'auto',
+        pendingUserMessage: screenshot('19'),
+        repetitiveToolCalls,
+      });
+      expectCompressed(result);
+      // Ordinary sends append the pending image after these three attachments.
+      // Recovery from repeated tool calls sends a text continuation instead.
+      expect(restoredScreenshots(result)).toEqual(expected);
+    },
+  );
 
   it.each([false, true])(
     'counts restored images once with positive usage (pending call: %s)',

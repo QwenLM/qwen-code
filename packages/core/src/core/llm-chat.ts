@@ -189,6 +189,7 @@ import {
 } from '../services/compactionInputSlimming.js';
 import {
   InMemoryImagePayloadStore,
+  type StoredImagePayload,
   buildReattachParts,
   countAllInlineImages,
   hasImagePayloadReferences,
@@ -2945,6 +2946,10 @@ export class LlmChat {
     return this.lastCachedContentTokenCount;
   }
 
+  getImagePayload(id: string): Readonly<StoredImagePayload> | undefined {
+    return this.imagePayloadStore.get(id);
+  }
+
   /**
    * Builds request contents for the content generator without deep-cloning the
    * whole chat history. This is an internal hot path: long sessions can make a
@@ -3240,6 +3245,15 @@ export class LlmChat {
         options?.stalledTools || options?.repetitiveToolCalls,
       sourceHistory: excludeTrailing
         ? extractCuratedHistory(this.curatedBaseHistory().slice(0, -1))
+        : undefined,
+      // Only the preserved input is known before building the summary.
+      // The fallback continuation for a model-ending summary is text-only.
+      retryUserMessage: options?.repetitiveToolCalls
+        ? rr.resolveRepetitiveCompactionTrailingUser(
+            [],
+            options,
+            excludeTrailing,
+          )
         : undefined,
       prepareRetry: options?.repetitiveToolCalls
         ? (summary) => {

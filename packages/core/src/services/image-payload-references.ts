@@ -286,7 +286,7 @@ function transformPart(
   return part;
 }
 
-function collectInlineImageIds(contents: Content[]): Set<string> {
+export function collectInlineImageIds(contents: Content[]): Set<string> {
   const ids = new Set<string>();
   for (const part of inlineImageParts(contents)) {
     ids.add(imagePartToStoredPayload(part).id);
@@ -370,6 +370,23 @@ function imagePartToStoredPayload(part: Part): StoredImagePayload {
     bytes: approxBase64Bytes(data),
     displayName: part.inlineData?.displayName,
   };
+}
+
+export type ImagePayloadLookup = (
+  id: string,
+) => Readonly<StoredImagePayload> | undefined;
+
+/** Only a complete eviction marker represents a historical image, not a mention in prose. */
+export function imageForRestoration(part: Part, lookup?: ImagePayloadLookup) {
+  if (part.inlineData?.mimeType?.startsWith('image/') && part.inlineData.data) {
+    return { id: imagePartToStoredPayload(part).id, part };
+  }
+  const text = part.text;
+  if (!lookup || !text?.startsWith('[Image #')) return undefined;
+  const id = text.matchAll(IMAGE_REFERENCE_PATTERN).next().value?.[1];
+  const stored = id && lookup(id);
+  if (!stored || text !== imageReferenceText(stored)) return undefined;
+  return { id: stored.id, part: storedImageToPart(stored) };
 }
 
 function imageReferenceText(stored: StoredImagePayload): string {
