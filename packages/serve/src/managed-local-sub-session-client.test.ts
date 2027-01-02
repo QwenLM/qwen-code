@@ -103,6 +103,28 @@ describe('managed-local-sub-session client & helpers', () => {
     expect(kCreate).not.toBe(kTurn);
   });
 
+  it('fails fast without fetching when workerManagement reports the gateway dead', async () => {
+    const fetchMock = vi.fn();
+    const client = createManagedLocalSubSessionClient({
+      ...baseOpts(fetchMock as unknown as typeof globalThis.fetch),
+      workerManagement: {
+        publicUrl: 'http://127.0.0.1:18780',
+        managementToken: MANAGEMENT_TOKEN,
+        tenantId: 'tenant-local',
+        actorId: 'actor-local',
+        isAlive: () => false,
+      },
+    });
+
+    await expect(
+      client.checkPersonalWorkerAvailability('pw_aaaaaaaaaaaaaaaa'),
+    ).rejects.toMatchObject({
+      code: 'worker_gateway_unavailable',
+      status: 503,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('rejects non-loopback Java URLs and invalid worker gateway URLs', () => {
     expect(() =>
       createManagedLocalSubSessionClient({

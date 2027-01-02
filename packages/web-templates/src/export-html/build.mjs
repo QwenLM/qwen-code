@@ -1051,12 +1051,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,203,617 injected JS bytes against 2,203,435 on main alone (+182), with
 // 2,082,381 component CSS bytes. The forbidden-input guard passes and the
 // top third-party inputs are unchanged. Keep the 713 / 1,713 byte margins.
-// Merging origin/main 7c28ec09668 (stack layer/handoff wiring and related Web
-// Shell updates) with the stacked-PR retarget hardening measures 2,205,746
-// injected JS bytes on Node 22.23.4 x64 with 2,085,696 component CSS bytes;
-// the forbidden-input guard passes and the third-party input mix is unchanged.
-// Re-track with the same 713 / 1,713 byte margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_205_746;
+// The Managed Local worker-gateway unavailable copy adds four localized keys
+// (EN/ZH-CN/ZH-TW plus the mapping) to the transcript-inlined catalogs:
+// 2,205,817 injected JS bytes on this tree against 2,203,617 above (+2,200),
+// with the forbidden-input guard passing and third-party inputs unchanged.
+// The stacked-PR retarget hardening stays on the transcript stub and adds no
+// injected JS bytes. Keep the 713 / 1,713 byte margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_205_817;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

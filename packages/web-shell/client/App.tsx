@@ -470,6 +470,7 @@ import {
   buildArtifactsHeaderEntry,
 } from './components/ChatContextHeader';
 import { canOfferOverviewStackRetarget } from './components/overview/retarget-eligibility';
+import { ChatModelLabel } from './components/ChatModelLabel';
 import {
   renderSessionPrHeaderStatus,
   useHeaderPrSession,
@@ -966,6 +967,7 @@ import {
   WEB_SHELL_LANGUAGES,
   type WebShellLanguage,
 } from './i18n';
+import { sendRefusal, type SendRefusalKey } from './send-refusal-messages';
 import { CapacityRecoveryDialog } from './components/workspaces/CapacityRecoveryDialog';
 import { useCapacityRecovery } from './hooks/useCapacityRecovery';
 import { useCapacityRecoveryDraftRestore } from './hooks/use-capacity-recovery-draft-restore';
@@ -4045,6 +4047,10 @@ export function App({
         : normalizeLanguage(providedLanguage),
   );
   const t = useTranslator(selectedLanguage);
+  const refusal = useCallback(
+    (key: SendRefusalKey) => sendRefusal(selectedLanguage, key),
+    [selectedLanguage],
+  );
   const syncNotificationLanguage =
     useBrowserNotificationSettings()?.syncLanguage;
   useLayoutEffect(() => {
@@ -10821,8 +10827,9 @@ export function App({
     localStreamingStartedAtRef.current = Date.now();
   }
   previousStreamingStateRef.current = streamingState;
+  // The status row can remount during a quiet interval in an active prompt.
   const needsFallbackTurnStartedAt =
-    streamingState !== 'idle' &&
+    (streamingState !== 'idle' || sessionHasActivePrompt) &&
     !(
       connection.localPrompt &&
       connection.localPrompt.sessionId === connection.sessionId
@@ -10854,7 +10861,7 @@ export function App({
       return connection.localPrompt.startedAt;
     }
     if (connection.backgroundTurn) return connection.backgroundTurn.startedAt;
-    if (streamingState === 'idle') return undefined;
+    if (streamingState === 'idle') return fallbackTurnStartedAt;
     return fallbackTurnStartedAt ?? localStreamingStartedAtRef.current;
   }, [
     fallbackTurnStartedAt,
@@ -13248,6 +13255,7 @@ export function App({
     managedBinding ? managedAgentProvider : undefined,
     personalWorkerBridge.catalog,
     t,
+    refusal,
   );
   const sendsInFlight = useRef(new Set<string>());
   const runSendCommand = useCallback(
@@ -13266,7 +13274,7 @@ export function App({
         managed &&
         !/^managed:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(command.workspace!)
       ) {
-        pushToast('error', t('send.managedInvalid'));
+        pushToast('error', sendRefusal(selectedLanguage, 'managedInvalid'));
         return false;
       }
       const workspaceCwd =
@@ -13283,7 +13291,7 @@ export function App({
         return false;
       }
       if (managed && (managedMode || linked || command.sessionId)) {
-        pushToast('error', t('send.managedNewOnly'));
+        pushToast('error', sendRefusal(selectedLanguage, 'managedNewOnly'));
         return false;
       }
       const managedSubSessionBinding = managed ? managedBinding : undefined;
@@ -13321,7 +13329,10 @@ export function App({
           )
             return false;
           if (!allowed) {
-            pushToast('error', t('send.managedUnavailable'));
+            pushToast(
+              'error',
+              sendRefusal(selectedLanguage, 'managedUnavailable'),
+            );
             return false;
           }
         }
@@ -13414,6 +13425,7 @@ export function App({
       sendWorkspaces,
       sessionCatalogController,
       sessionOwnerGuard,
+      selectedLanguage,
       t,
       workspace.client,
     ],
@@ -24509,6 +24521,8 @@ export function App({
                   sessionId: connectionRef.current.sessionId,
                   sessionContextKind: effectiveSessionContext?.kind,
                   models: connectionRef.current.models,
+                  optionsError:
+                    connectionRef.current.standaloneSession?.optionsError,
                 })
               ) {
                 pushToast('info', t('model.unavailable'));
@@ -24948,7 +24962,7 @@ export function App({
               return false;
             }
             if (cmd !== 'send') {
-              pushToast('error', t('send.commandCase'));
+              pushToast('error', sendRefusal(selectedLanguage, 'commandCase'));
               return false;
             }
             const parsed = parseSendCommand(text.slice(match[0].length));
@@ -28026,6 +28040,7 @@ export function App({
       sessionId: connection.sessionId,
       sessionContextKind: effectiveSessionContext?.kind,
       models: connection.models,
+      optionsError: effectiveStandaloneSession?.optionsError,
     });
     return filterBackendToolbarActions(
       configured,
@@ -28040,6 +28055,7 @@ export function App({
     connection.contextWindow,
     connection.models,
     connection.sessionId,
+    effectiveStandaloneSession?.optionsError,
     environmentGitReplacementEnabled,
     effectiveSessionContext?.kind,
     isChatEmptyState,
@@ -30898,6 +30914,11 @@ export function App({
                     </div>
                   ) : (
                     <ChatContextHeader
+                      model={
+                        !managedMode && mainView === 'chat' && !activePanel && connection.sessionId ? (
+                          <ChatModelLabel modelId={connection.currentModel} models={connection.models} />
+                        ) : undefined
+                      }
                       location={
                         workspaceHostsEnabled && mainView === 'chat' ? (
                           <WorkspaceLocation
