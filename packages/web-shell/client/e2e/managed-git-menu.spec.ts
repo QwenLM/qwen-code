@@ -68,7 +68,10 @@ test.describe('narrow Managed workspace details', () => {
     );
     await page.goto('/e2e/fixtures/sidebar-parity-managed.html?git');
     await page.addStyleTag({ content: '#host-nav-slot { padding-top: 50vh }' });
-    await page.locator('[data-managed-workspace="one"] button').first().focus();
+    const header = page
+      .locator('[data-managed-workspace="one"] button')
+      .first();
+    await header.focus();
 
     const card = page.getByRole('dialog', { name: 'Project' });
     const git = card.locator('[data-web-shell-workspace-git]');
@@ -76,11 +79,20 @@ test.describe('narrow Managed workspace details', () => {
     await expect(rules).toHaveText('Rule files1');
     await expect(git).toBeInViewport({ ratio: 1 });
     await expect(card).toBeInViewport({ ratio: 1 });
-    await card.hover();
-    await page.mouse.wheel(0, 300);
+    await expect(card).toBeFocused();
+    await page.keyboard.press('End');
     await expect(rules).toBeInViewport({ ratio: 1 });
+    await card.hover();
     await page.mouse.wheel(0, -300);
     await expect(git).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Tab');
+    await expect(git).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(header).toBeFocused();
+    // Focus restoration must outlast the 300 ms delay without reopening.
+    await page.waitForTimeout(500);
+    await expect(card).toHaveCount(0);
+    await expect(header).toBeFocused();
   });
 
   test('@smoke dismissing the menu does not open details, but header focus does', async ({

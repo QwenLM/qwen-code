@@ -717,10 +717,19 @@ describe('WorkspaceDetailsTooltip menu suppression', () => {
         .dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
         );
-      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(400);
     });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.activeElement).toBe(trigger());
+
+    await act(async () => {
+      trigger().blur();
+      trigger().focus();
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(document.activeElement).toBe(
+      document.querySelector('[role="dialog"]'),
+    );
   });
 
   it('closes and cancels hover without stealing focus, then restores hover and focus opening', async () => {

@@ -301,6 +301,20 @@ export function WorkspaceDetailsTooltip({
       setOpen(true);
     }, 300);
   };
+  const restoreAnchorFocus = useCallback(() => {
+    const anchor = anchorRef.current;
+    const target = anchor?.matches('button,[tabindex]')
+      ? anchor
+      : anchor?.querySelector<HTMLElement>('button,[tabindex]');
+    if (!target) return;
+    // Restoring focus must not start another 300 ms keyboard open.
+    target.dataset.webShellSuppressTooltipFocus = '1';
+    try {
+      target.focus({ preventScroll: true });
+    } finally {
+      delete target.dataset.webShellSuppressTooltipFocus;
+    }
+  }, []);
   const close = useCallback(
     (restoreFocus = true) => {
       window.clearTimeout(openTimerRef.current);
@@ -315,16 +329,15 @@ export function WorkspaceDetailsTooltip({
       const focusInsideLayers =
         active instanceof HTMLElement &&
         (contentRef.current?.contains(active) === true ||
-          active.closest('[data-slot="popover-content"]') !== null);
+          (pickerOpenRef.current &&
+            active.closest('[data-slot="popover-content"]') !== null));
       pickerOpenRef.current = false;
       rowHoverRef.current = false;
       setPickerOpen(false);
       setOpen(false);
-      if (focusInsideLayers && restoreFocus) {
-        anchorRef.current?.querySelector<HTMLElement>('button')?.focus();
-      }
+      if (focusInsideLayers && restoreFocus) restoreAnchorFocus();
     },
-    [cancelClose],
+    [cancelClose, restoreAnchorFocus],
   );
 
   useEffect(() => {
@@ -351,10 +364,13 @@ export function WorkspaceDetailsTooltip({
   // cancels a pending close, stranding the details after View Changes, Commit
   // or a checkout.
   const handlePickerOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen && !rowHoverRef.current) {
+      close(!hoverSuppressed);
+      return;
+    }
     pickerOpenRef.current = nextOpen;
     setPickerOpen(nextOpen);
     if (nextOpen) cancelClose();
-    else if (!rowHoverRef.current) close(!hoverSuppressed);
   };
   // The picker unmounts with `branch` or `gitActions` going away, which Radix
   // reports to no one: a controlled `open` has no unmount callback. The row
@@ -370,14 +386,6 @@ export function WorkspaceDetailsTooltip({
   }, [pickerAvailable]);
   // The content is portaled, so "focus stayed inside" spans two trees: the
   // anchor (header row) and the popover content.
-  const anchorFocusTarget = (): HTMLElement | null => {
-    const anchor = anchorRef.current;
-    if (!(anchor instanceof HTMLElement)) return null;
-    return anchor.matches('button,[tabindex]')
-      ? anchor
-      : anchor.querySelector<HTMLElement>('button,[tabindex]');
-  };
-
   const containsFocusTarget = (node: EventTarget | null): boolean =>
     node instanceof Node &&
     (anchorRef.current?.contains(node) === true ||
@@ -486,8 +494,7 @@ export function WorkspaceDetailsTooltip({
           // Commit the unmount before handing focus back, so Radix's own
           // restore cannot drop it on <body>.
           flushSync(() => close(false));
-          const target = anchorFocusTarget();
-          if (target) window.setTimeout(() => target.focus(), 0);
+          window.setTimeout(restoreAnchorFocus, 0);
         }}
         // Belt-and-braces for the nested picker. Radix already keeps a press
         // inside a React descendant off this layer's own outside path, so this
