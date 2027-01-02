@@ -28,7 +28,10 @@ const writeRequest: PermissionRequest = {
   ],
 };
 
-function render(request: PermissionRequest) {
+function render(
+  request: PermissionRequest,
+  variant: 'inline' | 'floating' = 'inline',
+) {
   const container = document.body.appendChild(document.createElement('div'));
   const root = createRoot(container);
   onTestFinished(() => {
@@ -40,6 +43,7 @@ function render(request: PermissionRequest) {
       <I18nProvider language="en">
         <ToolApproval
           request={request}
+          variant={variant}
           onConfirm={vi.fn()}
           keyboardActive={false}
           workspaceCwd="/workspace"
@@ -66,6 +70,20 @@ it.each([writePath, 'src/note.md'])(
     ).toContain(writePath);
   },
 );
+
+it('keeps the full write destination outside the floating diff scroll region', () => {
+  const dialog = render(
+    { ...writeRequest, title: 'Writing to src/note.md' },
+    'floating',
+  );
+  const description = dialog
+    .getAttribute('aria-describedby')!
+    .split(' ')
+    .map((id) => document.getElementById(id))
+    .find((element) => element?.textContent === writePath);
+  expect(description?.closest('[data-plan-interactive]')).toBeNull();
+  expect(dialog.textContent?.split(writePath)).toHaveLength(2);
+});
 
 it('keeps the full outside path and warning alongside the write diff', () => {
   const path = '/outside/note.md';

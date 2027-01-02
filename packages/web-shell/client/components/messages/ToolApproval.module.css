@@ -40,6 +40,7 @@
    buttons out of it. */
 .floating > .header,
 .floating > .desc,
+.floating > .writePath,
 .floating > .footer {
   flex-shrink: 0;
 }
@@ -156,7 +157,8 @@
   overflow-wrap: anywhere;
 }
 
-.desc {
+.desc,
+.writePath {
   margin-top: 4px;
   color: var(--muted-foreground);
   font-size: var(
@@ -166,6 +168,13 @@
   font-weight: 400;
   line-height: 1.5;
   min-width: 0;
+}
+
+.writePath {
+  overflow-wrap: anywhere;
+}
+
+.desc {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: normal;
