@@ -163,6 +163,9 @@ export interface HostedSession {
   recoveryReason?: string;
   /** Original prompt parked by a Broker that has yet to adopt its Runtime. */
   runtimeRecoveryPromptId?: string;
+  /** Prompt parked in a tool round that the Store gave no answer to. Only the
+   * journal tells what was saved, so a recheck opens the Session again. */
+  unansweredPromptId?: string;
   /** The Turn a recovery last took up, with its `turnProgress` at that time. */
   takenUp?: {
     promptId: string;

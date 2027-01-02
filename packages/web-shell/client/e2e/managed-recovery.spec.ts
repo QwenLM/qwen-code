@@ -52,6 +52,7 @@ async function installRecovery(
     reasonCode?: string;
     failedTurn?: { code: string; summaryCode?: string };
     omitFailedEvent?: boolean;
+    closing?: boolean;
     sessionCount?: number;
     rejectSessionEnded?: boolean;
     onSummaryGet?: (route: Route) => Promise<boolean> | boolean;
@@ -134,6 +135,22 @@ async function installRecovery(
         continueInNewSession: false,
         confirmReattach: true,
       },
+    };
+  }
+  if (options.closing) {
+    summary.status = 'closing';
+    summary.capabilities = { ...summary.capabilities!, sessionClose: true };
+    summary.recovery = {
+      ...summary.recovery!,
+      state: 'operator_required',
+      reasonCode: 'session_not_active',
+      nextTurnAllowed: false,
+    };
+    summary.lifecycleOperation = {
+      operationId: 'close-original',
+      type: 'close',
+      status: 'failed',
+      failureCode: 'workspace_close_identity_unverified',
     };
   }
   const operation = {
@@ -278,10 +295,10 @@ async function installRecovery(
         });
       }
       summary.recovery = {
-        state: 'ready',
-        reasonCode: 'ready',
+        ...(options.closing
+          ? summary.recovery!
+          : { state: 'ready', reasonCode: 'ready', nextTurnAllowed: true }),
         turnId: 't2',
-        nextTurnAllowed: true,
         actions: {
           recheck: false,
           cancel: false,
@@ -971,6 +988,26 @@ test('unresolved turn conflict blocks sending even when the message queue is ava
   expect(
     scenario.writes.some((write) => write.path.endsWith('/turns/submit')),
   ).toBe(false);
+  expect(scenario.errors).toEqual([]);
+});
+
+test('confirms a device restart while the session is closing and keeps close retry reachable @smoke', async ({
+  page,
+}) => {
+  const scenario = await installRecovery(page, false, {
+    reattach: true,
+    closing: true,
+  });
+  const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
+  await trigger.click();
+  await page.locator('[data-web-shell-external-reattach-confirm]').click();
+  await expect(
+    page.locator('[data-web-shell-external-reattach-success]'),
+  ).toContainText('this Session can finish closing');
+  await expect(trigger).toHaveCount(0);
+  await expect(
+    page.getByRole('button', { name: 'Retry operation' }).first(),
+  ).toBeEnabled();
   expect(scenario.errors).toEqual([]);
 });
 

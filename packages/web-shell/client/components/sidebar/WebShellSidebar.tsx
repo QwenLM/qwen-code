@@ -7762,13 +7762,15 @@ export function WebShellSidebar({
                 className={styles.sessionTreeToggle}
                 dotClassName={styles.sessionTreeCountBadgeDot}
               />
-              {trailingTag && (
-                <SessionBackgroundTag
-                  variant={trailingTag}
-                  iconOnly={Boolean(mobileOpen)}
-                />
-              )}
               <SessionRowMeta
+                backgroundTag={
+                  trailingTag && (
+                    <SessionBackgroundTag
+                      variant={trailingTag}
+                      iconOnly={Boolean(mobileOpen)}
+                    />
+                  )
+                }
                 details={details}
                 useActionSheet={useActionSheet}
                 reserveActionsWidth={reserveActionsWidth}

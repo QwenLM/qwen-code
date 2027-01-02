@@ -97,6 +97,8 @@ export const MANAGED_RECOVERY_MESSAGES_EN = {
     'Device restart confirmed. Your next action will attach a new Worker.',
   'managed.recovery.externalReattach.successAlreadyClear':
     'No active external binding remained to clear. Your next action will attach a new Worker.',
+  'managed.recovery.externalReattach.successClosing':
+    'Device restart confirmed. The Workspace has been released, and this Session can finish closing.',
   'managed.recovery.externalReattach.error.activeExecution':
     'An active or unsettled execution still exists. The server fenced the old binding and refused silent replay—wait for or resolve the active execution instead of retrying.',
   'managed.recovery.externalReattach.error.unavailable':
@@ -223,6 +225,8 @@ export const MANAGED_RECOVERY_MESSAGES_JA: Record<
     'デバイスの再起動を確認しました。次の操作で新しい Worker に接続します。',
   'managed.recovery.externalReattach.successAlreadyClear':
     '解除すべきアクティブな外部バインディングはありませんでした。次の操作で新しい Worker が接続されます。',
+  'managed.recovery.externalReattach.successClosing':
+    'デバイスの再起動を確認しました。ワークスペースは解放され、このセッションは終了処理を完了できます。',
   'managed.recovery.externalReattach.error.activeExecution':
     '実行中または未確定の実行が残っています。サーバーは古いバインディングを隔離し、暗黙の再実行を拒否しました。再試行せず、その実行の完了または解決を待ってください。',
   'managed.recovery.externalReattach.error.unavailable':
@@ -339,6 +343,8 @@ export const MANAGED_RECOVERY_MESSAGES_ZH: Record<
     '已确认设备重启，下次操作将自动挂载新的 Worker。',
   'managed.recovery.externalReattach.successAlreadyClear':
     '当前已无残留的外部绑定需要清除，下次操作将直接挂载新的 Worker。',
+  'managed.recovery.externalReattach.successClosing':
+    '已确认设备重启，工作区已释放，此会话可以完成关闭。',
   'managed.recovery.externalReattach.error.activeExecution':
     '当前存在活跃或未落定的执行，服务端已围栏旧绑定并拒绝静默重放。请先处理或等待该执行落定，不要盲目重试。',
   'managed.recovery.externalReattach.error.unavailable':
@@ -456,6 +462,8 @@ const MANAGED_RECOVERY_MESSAGES_ZH_TW: Record<
     '已確認裝置重新啟動，下次操作將自動掛載新的 Worker。',
   'managed.recovery.externalReattach.successAlreadyClear':
     '目前已經沒有殘留的外部綁定需要清除，下次操作將直接掛載新的 Worker。',
+  'managed.recovery.externalReattach.successClosing':
+    '已確認裝置重新啟動，工作區已釋放，此工作階段可以完成關閉。',
   'managed.recovery.externalReattach.error.activeExecution':
     '目前存在活躍或未落定的執行，服務端已圍欄舊綁定並拒絕靜默重放。請先處理或等待該執行落定，不要盲目重試。',
   'managed.recovery.externalReattach.error.unavailable':
@@ -586,6 +594,8 @@ export const MANAGED_RECOVERY_MESSAGES_RU: Record<
     'Перезапуск устройства подтверждён. При следующем действии подключится новый Worker.',
   'managed.recovery.externalReattach.successAlreadyClear':
     'Активных внешних привязок для очистки не осталось. Следующая операция подключит новый Worker.',
+  'managed.recovery.externalReattach.successClosing':
+    'Перезапуск устройства подтверждён. Рабочая область освобождена, и эта сессия может завершить закрытие.',
   'managed.recovery.externalReattach.error.activeExecution':
     'Обнаружено активное или неподтверждённое выполнение. Сервер изолировал старую привязку и отклонил скрытый повтор — дождитесь завершения или обработайте его, не повторяя запрос вслепую.',
   'managed.recovery.externalReattach.error.unavailable':
@@ -710,6 +720,8 @@ export const MANAGED_RECOVERY_MESSAGES_AR: Record<
     'تم تأكيد إعادة تشغيل الجهاز. سيتصل الإجراء التالي بعملية Worker جديدة.',
   'managed.recovery.externalReattach.successAlreadyClear':
     'لم يبقَ أي ارتباط خارجي نشط لمسحه. سيقوم الإجراء التالي بربط Worker جديد.',
+  'managed.recovery.externalReattach.successClosing':
+    'تم تأكيد إعادة تشغيل الجهاز. تم تحرير مساحة العمل، ويمكن لهذه الجلسة إكمال الإغلاق.',
   'managed.recovery.externalReattach.error.activeExecution':
     'لا يزال هناك تنفيذ نشط أو غير محسوم. عزل الخادم الارتباط القديم ورفض الإعادة الصامتة — انتظر حسم التنفيذ أو عالجه بدلاً من إعادة المحاولة.',
   'managed.recovery.externalReattach.error.unavailable':
