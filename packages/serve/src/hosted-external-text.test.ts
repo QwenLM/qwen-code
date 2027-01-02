@@ -117,6 +117,22 @@ it('closes the target key set and rejects non-string paths before take', async (
       take,
     ),
   ).rejects.toThrow('blocked');
+  for (const modelSelection of [
+    { modelId: 'test-model', revision: 1, contextWindowSize: -1 },
+    { modelId: 'test-model', revision: 1, reasoningEffort: 'bogus-tier' },
+    { modelId: 'test-model', revision: 1, reasoningEfforts: ['low', 'low'] },
+    { modelId: 'test-model', revision: 1, hostCatalog: 'yes' },
+  ]) {
+    await expect(
+      runHostedExternalText(
+        { ...d.target, modelSelection },
+        '.',
+        signal,
+        'fresh',
+        take,
+      ),
+    ).rejects.toThrow('blocked');
+  }
   expect(take).not.toHaveBeenCalled();
 });
 
