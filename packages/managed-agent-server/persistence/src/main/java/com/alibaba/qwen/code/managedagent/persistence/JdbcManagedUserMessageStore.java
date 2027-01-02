@@ -209,6 +209,7 @@ public class JdbcManagedUserMessageStore
         boolean notifySendNow = false;
         switch (command.action()) {
             case "submit" -> {
+                WorkspaceMigrationAdmission.requireOpenForAdmission(jdbc, tenant, locked.storageId());
                 requireWorktreeReady(tenant, session, verifiedRevision);
                 ManagedModelCatalogStore.requireModelGrant(locked.modelGrantActor(), actor);
                 List<Map<String, Object>> input = input(locked.toolProfile(), command.input());
@@ -528,14 +529,15 @@ public class JdbcManagedUserMessageStore
         return status.getFirst();
     }
 
-    private record LockedSession(String status, Long contextRevision, String toolProfile, String modelGrantActor) { }
+    private record LockedSession(String status, Long contextRevision, String toolProfile, String modelGrantActor,
+            String storageId) { }
 
     // A queue command reads the locked row's other columns with the lock: only the lock holder can change them.
     private LockedSession lockSessionRow(String tenant, String session) {
-        var rows = jdbc.query("SELECT status, context_revision, tool_profile, model_grant_actor_key FROM ma_session"
-                        + " WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
+        var rows = jdbc.query("SELECT status, context_revision, tool_profile, model_grant_actor_key, workspace_storage_id"
+                        + " FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
                 (row, index) -> new LockedSession(row.getString(1), row.getObject(2, Long.class), row.getString(3),
-                        row.getString(4)),
+                        row.getString(4), row.getString(5)),
                 tenant, session);
         if (rows.isEmpty() || "IMPORTING".equals(rows.getFirst().status())) {
             throw new ManagedAgentException(404, "session_not_found", "Session not found.");

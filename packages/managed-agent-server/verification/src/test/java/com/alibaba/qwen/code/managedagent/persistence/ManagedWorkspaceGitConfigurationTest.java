@@ -124,6 +124,27 @@ class ManagedWorkspaceGitConfigurationTest extends WorkspaceFileStoreFixture {
     }
 
     @Test
+    void explicitSubdirectoryGrantCannotEnableSwitchOutsideTheDefaultCheckout() throws Exception {
+        var root = guard.verifiedRoot(files.scope("tenant", "actor", workspace, ".").binding());
+        git(root.resolve("src"), "init", "-b", "main");
+        git(root.resolve("src"), "commit", "--allow-empty", "-m", "base");
+        var locator = new Locator(null, workspace, "src");
+        when(supervisor.exclusive(any(), anyString())).thenReturn(true);
+        when(supervisor.authorizedIndexVersion(any(), anyString(), eq("actor"), eq(locator), anyString())).thenReturn(1);
+        try (var context = context("none")) {
+            assertThat(context.getBean(WorkspaceGitCapabilities.class).workspace("tenant", "actor", workspace, "src"))
+                    .contains("refs", "createBranch").doesNotContain("switchBranch");
+            var request = Map.<String, Object>of("workspaceId", workspace, "cwdRelative", "src",
+                    "operation", "switchBranch", "target", "a".repeat(64), "requestId", "switch-subdirectory",
+                    "name", "topic", "expectedHead", "b".repeat(40), "refsVersion", "c".repeat(64));
+            assertThatThrownBy(() -> context.getBean(WorkspaceGitCommands.class).handle("tenant", "actor", request))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            error -> assertThat(error.getCode()).isEqualTo("workspace_git_unsupported"));
+            verifyNoInteractions(runner);
+        }
+    }
+
+    @Test
     void scopesHintsAndRechecksDirectRequests() throws Exception {
         var root = guard.verifiedRoot(files.scope("tenant", "actor", workspace, ".").binding());
         git(root, "init", "-b", "main");

@@ -5,7 +5,7 @@
 ## Status
 
 - Phase: Phase 3 — Local Checkout `switchBranch` Wiring (Slice D76)
-- Baseline: Slice D74 (`5207d142dbee1bc899bbbcf5eff52fe0320234fa`; the branch later merged the parent's `main` update at `4b110aa969b`, which raised the OpenAPI spec to `1.198.0`)
+- The baseline is D74 (`6c1cd0ec24d`) with OpenAPI `1.199.0`.
 - Default state: **disabled by default** (explicit operator opt-in required; never exposed on session worktrees)
 
 ## Background and Motivation
@@ -26,7 +26,7 @@ Slice D74 established the plan-verification invariants (`refs`/`config`/`files` 
 - Enable a dedicated, offline-only writable `/checkout` sandbox mode in `LinuxGitSupervisor` strictly for `gitRefs` + `operation == "switchBranch"` write dispatch, while keeping read-only `gitPlan` (`prepare`/`actual`) on `--ro-bind /checkout`.
 - Enforce the clean between-turn policy in `WorkspaceGitFence`: block unsettled session states while allowing idle `ACTIVE` sessions.
 - Run a lightweight pre-admission idle check before `WorkspaceGitMutations.handle` writes a `pending` journal row, while preserving authoritative `requireIdle` inside `ma_storage_owner FOR UPDATE` in `WorkspaceGitFence.acquire` to prevent TOCTOU races.
-- Allow explicit opt-in of `switchBranch` in `git-index-operations` (requiring both `preview` and `refs`, disabled by default), gate witness creation on `workspaceGitSwitchPlan: 1` when `switchBranch` is opted in, expose `switchBranch` only in workspace capability projection (never in session projection), and sync OpenAPI `WebShellGitOperations` (`1.198.1`) and generated Web Shell types.
+- Allow explicit opt-in of `switchBranch` in `git-index-operations` (requiring both `preview` and `refs`, disabled by default), gate witness creation on `workspaceGitSwitchPlan: 1` when `switchBranch` is opted in, expose `switchBranch` only in workspace capability projection (never in session projection), and sync OpenAPI `WebShellGitOperations` (`1.200.0`) and generated Web Shell types.
 
 ### Non-Goals
 
@@ -61,7 +61,9 @@ Slice D74 established the plan-verification invariants (`refs`/`config`/`files` 
   - `ma_turn.status = 'RECOVERY_BLOCKED'` (alongside `ACCEPTED`, `RUNNING`, `CANCELLING`; production parks a turn as `RUNNING` with a `*_recovery_blocked` error code, so this status is a defensive extra);
   - `ma_user_message.state IN ('queued', 'claimed', 'recovery_blocked')`;
   - `ma_session_record` with `record_kind = 'ACTION' AND state = 'requested'` whose `options_json.expiresAt` is missing, unparseable, non-integral, or `> DB now` (`ManagedSchemaTime.SQL_NOW`) — fail-closed on malformed JSON, allowing expired actions (`expiresAt <= DB now`) and settled actions;
+  - A session operation in `ma_operation` that has yet to reach `COMPLETED` or `FAILED`, including `CLOSE` without a command receipt.
   - `ma_request_receipt` with `namespace = 'SESSION_COMMAND' AND state = 'PENDING'`.
+- A new workspace message takes the shared storage owner lock in the enqueue transaction after checking for replay. A Git holder makes submission return `workspace_busy`. When submission commits first, Git sees the queued message under the lock and refuses the switch. Replaying an existing receipt does not enqueue another message.
 - **Idle `ACTIVE` sessions allowed**: Sessions in `ACTIVE` state with only settled turns (`COMPLETED`/`FAILED`/`CANCELLED`), settled user messages (`consumed`/`withdrawn`), expired or settled actions, settled `SESSION_COMMAND` receipts, and no live runtime sessions/tool executions pass cleanly.
 - **Lightweight pre-admission check (`WorkspaceGitFence.checkIdle` + `WorkspaceGitMutations.handle`)**:
   - `WorkspaceGitMutations.handle` invokes `fence.checkIdle(target.binding(), target.physicalId())` on write mutations right before setting `beforeAdmission = false` and calling `journal.admit(...)` (never on read-only `preview`/`refs`).
@@ -79,11 +81,12 @@ Slice D74 established the plan-verification invariants (`refs`/`config`/`files` 
 - **`WorkspaceGitService`**:
   - Maintain a deterministic canonical order in `OPERATIONS` matching OpenAPI `WebShellGitOperations`, derived from `ALLOWED_OPERATION_ORDER`.
   - Expose `"switchBranch"` only from `workspace(...)` when explicitly granted alongside `preview` and `refs`; `session(...)` remains unconditionally empty and `handle(...)` rejects `sessionId` requests.
+  - Both capability projection and direct requests require the resolved checkout to be the created LOCAL workspace’s default root `.`. Even an explicit grant for a subdirectory repository cannot enable branch switching there.
 - **`ManagedLocalGitConfiguration`**:
   - `Scope.from(...)` permits `"switchBranch"` in `git-index-operations` only when both `"preview"` and `"refs"` are present (disabled by default; network operations remain rejected).
   - `workspaceGitWitness` (via package-private `createWitness(Scope, LocalGitSupervisor)`) invokes D74's three-argument `WorkspaceGitLocalRunner.requireCapabilities(capabilities, needsRefs, needsSwitch)`, so `workspaceGitSwitchPlan: 1` is required if and only if `switchBranch` is opted in.
 - **OpenAPI & Web Shell generated types**:
-  - Update `WebShellGitOperations` in `managed-agent-public-api.openapi.json` to include `"switchBranch"` and bump `info.version` from `1.198.0` to `1.198.1` (the parent branch's `main` merge had already advanced the spec from `1.197.0` to `1.198.0`; file size remains `< 1 MiB`, `managed-surface.txt` paths unchanged).
+  - Add `"switchBranch"` to `WebShellGitOperations` in `managed-agent-public-api.openapi.json` and bump `info.version` from `1.199.0` to `1.200.0`. The file remains under 1 MiB and `managed-surface.txt` paths are unchanged.
   - Sync the matching single union line for `WebShellGitOperations` in `packages/web-shell/client/components/managed/generated/managed-agent-api.ts`.
   - Narrow the session-scoped `WebShellWorkspaceGitMutateRequest` variant to `["createBranch"]` and keep `["createBranch", "switchBranch"]` only on the workspace variant.
 
@@ -93,6 +96,7 @@ Slice D74 established the plan-verification invariants (`refs`/`config`/`files` 
 - Original 9 Git operations never receive writable `/checkout` access; read-only `gitPlan` (`prepare`/`actual`) always runs under `--ro-bind /checkout`.
 - Session worktrees and session capability projections never expose or execute `switchBranch`.
 - Runtime dependency: the worker from D73 (#23730) advertises `workspaceGitSwitchPlan: 1`; until that lands, opting in fails closed by disabling the local Git witness (all LOCAL Git operations, not only `switchBranch`).
+- Deploy the #23730 worker with its path depth check before enabling switching. Preparation must reject target paths with 128 or more components including the filename, leaving the original branch intact and releasing the storage owner. Paths with 127 components remain eligible. Keep the post-write Java tree check.
 - Idle switching assumes the deployment releases runtime sessions between turns; a deployment that keeps a runtime session alive across turns reports `workspace_busy` for the whole `ACTIVE` session lifetime.
 - Harness-minted `expiresAt` values and the fence's database clock must stay synchronized; a large skew can make an unexpired action look expired.
 - Symlink targets: the D73 worker (`#23730`) rejects `switchBranch` targets whose tree contains tracked symlinks (`120000`) during `gitPlan` `prepare`, after the storage-owner fence is taken but before any `isolationId` is journaled or any writable `/checkout` bind starts; the rejection releases the fence and leaves no `blocked` row. If a symlink still appears after `run` (bypass or worker regression), `WorkspaceGitAccess.checkTree` fails closed: the request returns `409 workspace_git_conflict`, the journal stays `blocked`, and `ma_storage_owner.holder_id` stays held until manual reconciliation; `checkTree` is never relaxed.

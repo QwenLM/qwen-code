@@ -60,6 +60,10 @@ final class WorkspaceGitService implements WorkspaceGitCommands, WorkspaceGitCap
     }
 
     private boolean authorized(ContextBinding binding, String physical, String actor, Locator locator, String operation) {
+        // Only created LOCAL roots are eligible, and their default cwd is the storage root.
+        if ("switchBranch".equals(operation) && !".".equals(binding.getCwdRelative())) {
+            return false;
+        }
         boolean write = WorkspaceGitLocalRunner.usesRefs(operation);
         if (write || "refs".equals(operation)) {
             if (locator.sessionId() != null || supervisor.authorizedIndexVersion(binding, physical, actor, locator, "refs") != 1) {

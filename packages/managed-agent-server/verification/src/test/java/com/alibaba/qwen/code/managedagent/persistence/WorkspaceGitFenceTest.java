@@ -5,10 +5,16 @@ import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.adapters.workspace.ChildWorktreeGit;
 import com.alibaba.qwen.code.managedagent.adapters.workspace.LocalWorktreeFiles;
 import com.alibaba.qwen.code.managedagent.adapters.workspace.SessionWorktreeGit;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
+import com.alibaba.qwen.code.managedagent.model.RequestDigests;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
+import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Command;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan;
+import com.alibaba.qwen.code.managedagent.session.ManagedUserMessagePolicy;
 import com.alibaba.qwen.code.runtimebroker.DelegatingBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -65,6 +71,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class WorkspaceGitFenceTest {
     private static final String OP = "a".repeat(32);
@@ -133,6 +141,44 @@ class WorkspaceGitFenceTest {
     private void busy(Runnable action) {
         assertThatThrownBy(action::run).isInstanceOfSatisfying(RuntimeBrokerException.class,
                 error -> assertThat(error.getCode()).isEqualTo("workspace_busy"));
+    }
+
+    @Test
+    void queueSubmissionAndGitAcquisitionExcludeEachOtherButAllowReplay() {
+        var harness = mock(HarnessConnector.class);
+        when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
+        when(harness.supportsUserMessageQueue()).thenReturn(true);
+        var digests = new RequestDigests();
+        var policy = new ManagedUserMessagePolicy(store, digests, harness, fixture.registry);
+        var messages = VerificationFixtures.configure(new JdbcManagedUserMessageStore(jdbc, new ObjectMapper(), digests, policy));
+        var submit = new Command("submit", null, null, List.of(new InputBlock("text", "review current branch")));
+        String held = acquire();
+        busy(() -> messages.command("tenant", "actor", session, "queue", submit));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_user_message", Integer.class)).isZero();
+        release(held);
+
+        var accepted = messages.command("tenant", "actor", session, "queue", submit);
+        var message = accepted.messages().getFirst();
+        assertThat(message.state()).isEqualTo("queued");
+        busy(this::acquire);
+        messages.command("tenant", "actor", session, "withdraw", new Command("withdraw", message.id(), message.revision(), null));
+        String next = acquire();
+        assertThat(messages.command("tenant", "actor", session, "queue", submit)).isEqualTo(accepted);
+        release(next);
+    }
+
+    @Test
+    void pendingCloseWithoutCommandReceiptBlocksGitUntilSettlement() {
+        tx.executeWithoutResult(status -> store.beginWorkspaceLifecycle("tenant", session, OperationKind.CLOSE,
+                "actor", "a".repeat(64), "close", "digest", true, 2));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt WHERE namespace = 'SESSION_COMMAND'"
+                + " AND state = 'PENDING'", Integer.class)).isZero();
+        busy(() -> fence.checkIdle(binding, physical));
+        busy(this::acquire);
+        assertThat(jdbc.update("UPDATE ma_operation SET state = 'COMPLETED' WHERE operation_kind = 'CLOSE'"
+                + " AND state = 'PENDING'")).isOne();
+        fence.checkIdle(binding, physical);
+        release(acquire());
     }
 
     @Test

@@ -154,6 +154,10 @@ public final class WorkspaceGitFence {
                 }
             }
         }
+        refuse("SELECT 1 FROM ma_operation o JOIN ma_session s ON o.tenant_id = s.tenant_id"
+                + " AND o.session_id = s.session_id WHERE s.tenant_id = ? AND s.workspace_storage_id = ?"
+                + " AND o.scope_kind = 'SESSION' AND o.operation_kind IN " + AgentStoreRows.SESSION_OPERATION_KINDS
+                + " AND o.state NOT IN ('COMPLETED', 'FAILED')", tenant, storage);
         refuse("SELECT 1 FROM ma_request_receipt c JOIN ma_session s ON c.tenant_id = s.tenant_id"
                 + " AND c.session_id = s.session_id WHERE s.tenant_id = ? AND s.workspace_storage_id = ?"
                 + " AND s.status NOT IN ('CLOSED', 'ARCHIVED', 'DELETED')"
