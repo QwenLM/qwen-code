@@ -487,10 +487,13 @@ async function worker(
     let body = -1;
     let left = 0;
     let cr = false;
+    let nul = false;
+    let inBody = 0;
     let index = 0;
     let scanned = 0;
     let overflow = false;
     let valid = true;
+    // Git treats a blob as binary when the first 8 KiB hold a NUL byte.
     const finish = (riskyNow: boolean) => {
       if (index < paths.length && (riskyNow || overflow))
         risky.add(paths[index]!);
@@ -498,6 +501,8 @@ async function worker(
       body = -1;
       left = 0;
       cr = false;
+      nul = false;
+      inBody = 0;
     };
     stdout.on('error', () => {
       valid = false;
@@ -528,12 +533,19 @@ async function worker(
         }
         const take = Math.min(pending.length, left);
         if (take > 0) {
-          if (!cr && pending.subarray(0, take).includes(0x0d)) cr = true;
+          const segment = pending.subarray(0, take);
+          if (!cr && segment.includes(0x0d)) cr = true;
+          if (!nul && inBody < 8000) {
+            const head = segment.subarray(0, Math.max(0, 8000 - inBody));
+            if (head.includes(0x00)) nul = true;
+          }
+          inBody += take;
           pending = pending.subarray(take);
           left -= take;
         }
         if (left > 0) return;
-        finish(cr);
+        // A CR in a binary blob is ordinary content, not a line ending.
+        finish(cr && !nul);
       }
     });
     child.on('error', () => {
@@ -583,14 +595,14 @@ async function worker(
       )
         risky.add(path);
     }
-    // Conversions only flip bytes for text-ish blobs; binary ones are skipped
-    // even when core.autocrlf would otherwise apply.
+    // Conversions only flip bytes for text-ish blobs; when core.autocrlf could
+    // apply to anything, every changed blob is screened and the batch scan
+    // itself sorts out the binary ones.
     const forced =
       autocrlf === 'true' || autocrlf === 'input' || eol === 'crlf';
     const scanned: string[] = [];
     for (const path of paths) {
-      if (binary.has(path)) continue;
-      if (!forced && !textish.has(path)) continue;
+      if (!forced && (binary.has(path) || !textish.has(path))) continue;
       // `cat-file --batch` is line oriented, so an embedded newline has to be
       // probed through argv instead of the batch scan.
       if (path.includes('\n')) risky.add(path);
@@ -831,7 +843,7 @@ async function worker(
           !/^include(if)?\./.test(key) &&
           key !== 'extensions.worktreeconfig' &&
           (input.operation === 'refs' ||
-            !/^(url\.|filter\.|credential\.|submodule\.|core\.(worktree|attributesfile|excludesfile|sparsecheckout|fsmonitor|hookspath)|extensions\.partialclone)/.test(
+            !/^(url\.|filter\.|credential\.|submodule\.|core\.(worktree|attributesfile|excludesfile|sparsecheckout|fsmonitor|hookspath|ignorestat)|extensions\.partialclone)/.test(
               key,
             )),
       );

@@ -992,3 +992,34 @@ it('treats windows alias spellings as private path segments', () => {
   for (const name of ['.gitattributes.', '.gitignore ', 'notes.txt'])
     expect(isPrivatePathSegment(name, 'win32')).toBe(false);
 });
+
+it('refuses core.ignorestat where status evidence would go blind', async () => {
+  git('branch', 'topic');
+  git('config', 'core.ignorestat', 'true');
+  const input: Input = {
+    operation: 'switchBranch',
+    name: 'topic',
+    ...(await guard()),
+  };
+  await expect(plan(ctx(), { phase: 'prepare', input })).rejects.toMatchObject({
+    status: 409,
+  });
+  await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
+  expect(git('branch', '--show-current')).toBe('main');
+});
+
+it('does not count binary blobs against the conversion budget', async () => {
+  writeFileSync(join(root, '.gitattributes'), '* text=auto eol=lf\n');
+  git('add', '.gitattributes');
+  git('commit', '-qm', 'attributes');
+  git('switch', '-qc', 'binaries');
+  for (let i = 0; i < 70; i++)
+    writeFileSync(join(root, `b${i}.bin`), Buffer.from(`\0\r\n${i}\r\n`));
+  git('add', '-A');
+  git('commit', '-qm', 'binaries');
+  git('switch', '-q', 'main');
+
+  await prepareAndSwitch('binaries');
+  expect(readFileSync(join(root, 'b69.bin')).length).toBeGreaterThan(0);
+  expect(git('status', '--porcelain=v1')).toBe('');
+});
