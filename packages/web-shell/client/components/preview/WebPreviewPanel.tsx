@@ -120,11 +120,13 @@ export function WebPreviewPanel({
   previewSources,
   onChange,
   onInsertContext,
+  onInsertDraftContext,
 }: {
   state: WebPreviewState;
   previewSources?: PreviewSources;
   onChange: (state: WebPreviewState) => void;
   onInsertContext?: (text: string) => void;
+  onInsertDraftContext?: (text: string) => void;
 }) {
   const { t } = useI18n();
   const { baseUrl, token } = useWorkspace();
@@ -663,7 +665,7 @@ export function WebPreviewPanel({
             setDiagnosticRound('current');
             setDiagnosticFilter('all');
           }}
-          onInsertContext={onInsertContext}
+          onInsertContext={onInsertDraftContext ?? onInsertContext}
         />
       ) : null}
       {url ? (

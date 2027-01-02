@@ -110,11 +110,21 @@ it('normalizes bare Firefox/WebKit error stacks before reporting diagnostics', (
   handlers.get('error')!({ error: firefox, message: 'Uncaught Error: A' });
   handlers.get('unhandledrejection')!({ reason: webkit });
 
+  const stale = new Error('old');
+  stale.stack = 'Error: old\n    at load (http://localhost:3000/app.js:10:5)';
+  stale.message = 'new';
+  consoleObj.error(stale);
+  const empty = new Error('A');
+  empty.stack = '';
+  const framed = new Error('B');
+  framed.stack = 'Error: B\n    at b (http://localhost:3000/app.js:11:5)';
+  consoleObj.error('save failed', empty, framed);
+
   const events = parent.postMessage.mock.calls
     .map((call) => call[0] as { type: string; payload: unknown })
     .filter((message) => message.type === 'diagnostic-event')
     .map((message) => message.payload as { message: string; stack?: string });
-  expect(events).toHaveLength(8);
+  expect(events).toHaveLength(10);
   expect(events[0]!.message).toContain('Error: A');
   expect(events[0]!.stack).toContain('Error: A\n@moz-nullprincipal');
   expect(events[1]!.message).toContain('Error: B');
@@ -136,6 +146,15 @@ it('normalizes bare Firefox/WebKit error stacks before reporting diagnostics', (
   );
   expect(events[6]!.stack).toContain('Error: A\n@moz-nullprincipal');
   expect(events[7]!.stack).toContain('Error: B\nrender@');
+  expect(events[8]!.message).toBe('Error: new');
+  expect(events[8]!.stack).toBe(
+    'Error: new\n    at load (http://localhost:3000/app.js:10:5)',
+  );
+  expect(events[8]!.stack!.match(/^Error\b/gm)).toHaveLength(1);
+  expect(events[9]!.message).toContain('Error: A');
+  expect(events[9]!.stack).toContain(
+    'Error: B\n    at b (http://localhost:3000/app.js:11:5)',
+  );
 });
 
 it('requires host opt-in and reports only masked direct HTTP failures', async () => {
@@ -289,6 +308,19 @@ it('masks path depth by non-empty segments for trailing slashes and root', async
   expect(
     port.postMessage.mock.calls.slice(1).map(([line]) => line.path),
   ).toEqual(['/*/*', '/*', '/*', '/*'.repeat(6)]);
+});
+
+it('skips inherited method properties instead of coercing them to GET', async () => {
+  const { page, port, original, enable } = fixture();
+  enable();
+  await page.fetch('/x', Object.create({ method: 'POST' }));
+  expect(original).toHaveBeenCalledTimes(1);
+  expect(port.postMessage.mock.calls).toEqual([['ready']]);
+  await page.fetch('/x', { method: undefined });
+  expect(port.postMessage.mock.calls).toEqual([
+    ['ready'],
+    [{ status: 503, method: 'GET', path: '/*/*', ms: expect.any(Number) }],
+  ]);
 });
 
 it('normalizes standard fetch methods before reporting', async () => {

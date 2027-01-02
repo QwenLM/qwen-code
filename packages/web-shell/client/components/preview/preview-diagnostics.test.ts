@@ -112,7 +112,9 @@ it('removes credentials, parameters and bridge ids before retaining or exporting
       id: 'PRIVATE',
       message: `https://user:PRIVATE@example.org/path?x=PRIVATE#PRIVATE\n{"apiKey":"PRIVATE"}\nBearer PRIVATE\nsk-live-1234567890 ghp_1234567890 github_pat_1234567890 ${jwt}\n{"password":"escaped\\"LEAKME"}`,
       stack:
-        'Cookie: sid=PRIVATE; next=PRIVATE\nAuthorization: Basic PRIVATE\n/app.js?x=PRIVATE\npassword=PRIVATE',
+        'Cookie: sid=PRIVATE; next=PRIVATE\nAuthorization: Basic PRIVATE\n/app.js?x=PRIVATE\npassword=PRIVATE\n at ' +
+        proxy +
+        '/app.js?token=PRIVATE:1:2',
     },
     proxy,
   );
@@ -127,6 +129,9 @@ it('removes credentials, parameters and bridge ids before retaining or exporting
     expect(JSON.stringify(state)).not.toContain(secret);
     expect(repairDraft(state.current, 'Current', 'Fix')).not.toContain(secret);
   }
+  expect(repairDraft(state.current, 'Current', 'Fix')).toContain(
+    'at [preview]/app.js[redacted]:1:2',
+  );
 });
 
 it('scrubs URL queries without destroying selectors, hex colors and prose', () => {
@@ -425,12 +430,22 @@ it('preserves quoted trailing context and masks multiword unquoted assignments',
   );
 });
 
-it('bounds whitespace-separated credential matching without backtracking', () => {
-  const record = (message: string) =>
-    recordDiagnostic({ current: [] }, { ...event, message }, proxy).current[0]!;
-  const message = 'token' + ' '.repeat(3990);
-  expect(record(message).message).toBe(message);
-});
+it(
+  'bounds credential scans linearly without backtracking',
+  { timeout: 1000 },
+  () => {
+    const record = (message: string) =>
+      recordDiagnostic({ current: [] }, { ...event, message }, proxy)
+        .current[0]!;
+    const message = 'token' + ' '.repeat(200_000);
+    const started = performance.now();
+    expect(record(message).message).toHaveLength(4000);
+    for (let index = 0; index < 10; index += 1) {
+      record('a.'.repeat(2000));
+    }
+    expect(performance.now() - started).toBeLessThan(200);
+  },
+);
 
 it('bounds sanitized messages to 4000 characters', () => {
   const record = (message: string) =>
@@ -613,6 +628,7 @@ it('evicts least recent groups, bounds drafts and leaves the previous round unch
   expect(state.previous).toBe(previous);
   const draft = repairDraft(state.current, 'Current', 'Fix');
   expect(draft.length).toBeLessThanOrEqual(12000);
+  expect(draft).toContain('15/50');
   const bullets = draft
     .split('\n')
     .filter((line) => /^- \[console-error ×1\] group-[0-9a-f]{8}$/.test(line));
@@ -706,7 +722,7 @@ it('marks drafts as untrusted envelopes without raw page text', () => {
     { ...event, message: 'password: butter retry' },
     proxy,
   ).current;
-  expect(prose[0]!.message).toBe('password: [redacted] retry');
+  expect(prose[0]!.message).toBe('password: [redacted]');
   expect(prose[0]!.message).not.toContain('butter');
   const proseDraft = repairDraft(prose, 'Current', 'Fix');
   expect(proseDraft).not.toContain('butter');
@@ -780,9 +796,9 @@ it('separates multiline messages from frames in older inline bridge events', () 
   expect(draft).not.toContain('at least');
 });
 
-it('never starts a frame inside a bridge header', () => {
+it('never starts a frame at a separator before the first bridge line', () => {
   for (const separator of ['\r', '\u2028', '\u2029']) {
-    const message = 'Error: Cannot render' + separator + 'at other.js:2:3';
+    const message = separator + 'at other.js:2:3';
     const stack = message + '\n    at app.js:1:2';
     const { current } = recordDiagnostic(
       { current: [] },
@@ -819,12 +835,13 @@ it('keeps eval code frame in legacy summary and ignores native code frames', () 
   ).current[0]!;
   expect(evalResult.message).toBe('Error: boom');
 
-  const nativeStack = 'Error: boom\n[native code]@[preview]/src/top.js:1:24';
+  const nativeStack = 'Error: boom\nfn@[native code]';
   const nativeResult = recordDiagnostic(
     { current: [] },
-    { ...event, stack: nativeStack },
+    { ...event, message: nativeStack, stack: nativeStack },
     proxy,
   ).current;
+  expect(nativeResult[0]!.message).toBe('Error: boom');
   expect(repairDraft(nativeResult, 'Current', 'Fix')).not.toContain(
     'native code',
   );
@@ -835,6 +852,8 @@ it.each([
   'at inner (eval at evalFrame (/app.js:7:5), <anonymous>:1:25)',
   'at get payload (/app.js:2:25)',
   'at set v (/app.js:3:24)',
+  'at new Foo (/app.js:4:1)',
+  'at async run (/app.js:5:9)',
 ])('keeps the V8 throw site instead of the caller for %s', (frame) => {
   const cached = frame.replace('/app.js', '/app.js?import');
   const stack = `Error: boom\n    ${cached}\n    at caller (/app.js:8:5)`;

@@ -99,8 +99,16 @@ it('masks long numeric credential values while keeping short config values', () 
 });
 
 it('keeps Cookie labels and distinct CJK prose readable', () => {
-  expect(record('Cookie: expired').message).toBe('Cookie: [redacted]');
+  expect(record('Cookie: expired').message).toBe('Cookie: expired');
+  expect(record('Cookie: EXPIRED').message).toBe('Cookie: EXPIRED');
   expect(record('set-cookie: a=1; b=2').message).toBe('set-cookie: [redacted]');
+  for (const message of [
+    'Cookie header-x expired',
+    'Cookie quota 4096 exceeded',
+    'Cookie Header Expired',
+  ]) {
+    expect(record(message).message).toBe(message);
+  }
   let state: DiagnosticRounds = { current: [] };
   for (const message of ['Cookie 已被禁用', 'Cookie 已过期']) {
     state = recordDiagnostic(state, { ...event, message }, proxy);
@@ -110,4 +118,122 @@ it('keeps Cookie labels and distinct CJK prose readable', () => {
     'Cookie 已被禁用',
   ]);
   expect(state.current[0]!.key).not.toBe(state.current[1]!.key);
+});
+
+it('closes credential leaks, benign prose mangling, and quadratic scans', () => {
+  const probe = (message: string) =>
+    recordDiagnostic(
+      { current: [] },
+      {
+        ...event,
+        message,
+        stack: `Error: ${message}\n at /src/9f8e7d6c5b4a.js:1:2`,
+      },
+      proxy,
+    ).current[0]!;
+  for (const [message, secrets] of [
+    ['API key: AIzaSyDEXAMPLE1234567890', ['AIzaSyDEXAMPLE1234567890']],
+    ['password:\nhunter2', ['hunter2']],
+    ['password: Active', ['Active']],
+    ['session id 9f8e7d6c5b4a not found', ['9f8e7d6c5b4a']],
+    ['session id: 9f8e7d6c5b4a', ['9f8e7d6c5b4a']],
+    ['GET /reset/0123456789abcdef.min.js failed', ['0123456789abcdef']],
+    ['GET https://api.example.com/reset/9f8e7d6c5b4a?x=1', ['9f8e7d6c5b4a']],
+    ['/src/9f8e7d6c5b4a.js:1:2', ['9f8e7d6c5b4a']],
+    ['Bearer token: abc123def456', ['abc123def456']],
+    ['Cookies: sid=abc123; other=def', ['abc123', 'def']],
+    ['password: correct horse battery staple', ['horse', 'battery', 'staple']],
+    ['token is invalid: SAMPLE42ABCD', ['SAMPLE42ABCD']],
+    ['session token abc12345', ['abc12345']],
+    ['token contains SAMPLE42ABCD', ['SAMPLE42ABCD']],
+  ] as const) {
+    const group = probe(message);
+    expect(group.message).not.toMatch(/9f8e7d6c5b4a/);
+    expect(group.stack).not.toContain('9f8e7d6c5b4a');
+    for (const secret of secrets) {
+      expect(group.message).not.toContain(secret);
+      expect(group.stack).not.toContain(secret);
+    }
+  }
+  expect(record('password must be at least 8 characters').message).toBe(
+    'password must be at least 8 characters',
+  );
+  expect(record('{"url":"/a?x=1","status":500}').message).toBe(
+    '{"url":"/a[redacted]","status":500}',
+  );
+  expect(record('GET /session-manager/x failed').message).toBe(
+    'GET /session-manager/x failed',
+  );
+  expect(record('GET /token-manager/x failed').key).not.toBe(
+    record('GET /session-manager/x failed').key,
+  );
+  expect(record('run@app.js:10:5').message).toBe('run@app.js:10:5');
+  expect(record('authorization expired, please retry').message).toBe(
+    'authorization expired, please retry',
+  );
+  expect(record('at session.ts:3').message).toBe('at session.ts:3');
+  expect(record('session token expired').message).toBe('session token expired');
+  expect(record('password policy changed').message).toBe(
+    'password policy changed',
+  );
+  expect(record('sessionId=started').message).toBe('sessionId=[redacted]');
+});
+
+it('keeps joined-header guard, sensitive-frame draft, and Authorization coverage', () => {
+  expect(
+    record('request failed Cookie header is invalid; sid=opensesame').message,
+  ).toBe('request failed Cookie [redacted]');
+  expect(record('Authorization: Custom mySecretValue').message).toBe(
+    'Authorization: [redacted]',
+  );
+  expect(
+    record('request failed Authorization: Digest 9f8e7d6c5b4a').message,
+  ).toBe('request failed Authorization: Digest [redacted]');
+  const stack = `Error: boom\n at ${proxy}/app.js?token=PRIVATE:1:2`;
+  const draft = repairDraft([record('Error: boom', stack)], 'Current', 'Fix');
+  expect(draft).toContain('at [preview]/app.js[redacted]:1:2');
+  expect(draft).not.toContain('PRIVATE');
+});
+
+it('keeps inline arguments before an error header and strips frames after Exception headers', () => {
+  expect(
+    record(
+      'at foo (/x.js:1:2)\nError: boom\n at /x.js:2:2',
+      'Error: boom\n at /x.js:2:2',
+    ).message,
+  ).toBe('at foo (/x.js:1:2)\nError: boom');
+
+  const exceptionMessage =
+    'failed: DOMException: bad\n at f (/a.js:1:2) DOMException: other\n at g (/b.js:2:3)\n at h (/c.js:3:4)';
+  const exceptionStack = 'DOMException: other\n at g (/b.js:2:3)';
+  const exception = record(exceptionMessage, exceptionStack);
+  expect(exception.message).toContain('DOMException: bad');
+  expect(exception.message).toContain('DOMException: other');
+  expect(exception.message).not.toContain('at g');
+  expect(exception.message).not.toContain('at h');
+});
+
+it('drops V8 Promise.all index frames consistently across groups', () => {
+  const stack = (index: number) =>
+    `log Error: fetch failed\n at async Promise.all (index ${index})\n at run (/app.js:1:1)`;
+  const first = record(stack(0), stack(0));
+  const second = record(stack(1), stack(1));
+  expect(first.message).not.toContain('Promise.all');
+  expect(first.key).toBe(second.key);
+});
+
+it('clamps repair drafts to 12000 characters', () => {
+  const frameGroups = Array.from({ length: 15 }, (_, index) => {
+    const group = record(
+      `failure-${index}`,
+      `Error: boom\n at ${'x'.repeat(1500)}.js:1:2`,
+    );
+    return group;
+  });
+  expect(repairDraft(frameGroups, 'Current', 'Fix').length).toBeLessThanOrEqual(
+    12000,
+  );
+  expect(repairDraft(frameGroups, 'Current', 'Fix')).toContain('15/15');
+  const huge = repairDraft(frameGroups, 'Current', 'R'.repeat(20000));
+  expect(huge).toHaveLength(12000);
 });

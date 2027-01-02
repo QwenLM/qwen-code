@@ -6,14 +6,10 @@
 
 import { describe, expect, it } from 'vitest';
 import {
-  MAX_PREVIEW_DIAGNOSTICS,
   PREVIEW_BRIDGE_CHANNEL,
-  appendPreviewDiagnostic,
-  formatDiagnosticsForComposer,
   formatPickedElementForComposer,
   isLoopbackPreviewUrl,
   parsePreviewBridgeMessage,
-  type PreviewDiagnosticEvent,
 } from './preview-bridge';
 
 describe('preview-bridge helpers', () => {
@@ -116,24 +112,7 @@ describe('preview-bridge helpers', () => {
     ).toBeUndefined();
   });
 
-  it('caps the diagnostics ring buffer at MAX_PREVIEW_DIAGNOSTICS', () => {
-    let list: PreviewDiagnosticEvent[] = [];
-    for (let i = 0; i < MAX_PREVIEW_DIAGNOSTICS + 10; i += 1) {
-      list = appendPreviewDiagnostic(list, {
-        id: `d-${i}`,
-        kind: 'console-error',
-        message: `err ${i}`,
-      });
-    }
-    expect(list).toHaveLength(MAX_PREVIEW_DIAGNOSTICS);
-    expect(list[0]?.id).toBe('d-10');
-    expect(list.at(-1)?.id).toBe(`d-${MAX_PREVIEW_DIAGNOSTICS + 9}`);
-    const text = formatDiagnosticsForComposer(list, 'http://localhost/');
-    expect(text).toContain('latest 15 of 50');
-    expect(text.match(/\[console-error\]/g)).toHaveLength(15);
-  });
-
-  it('formats picked elements and diagnostics cleanly for the composer', () => {
+  it('formats picked elements cleanly for the composer', () => {
     const picked = formatPickedElementForComposer(
       {
         url: 'http://localhost:54321/settings',
@@ -151,20 +130,5 @@ describe('preview-bridge helpers', () => {
     expect(picked).toContain('http://localhost:3000/settings');
     expect(picked).toContain('`#save-btn`');
     expect(picked).toContain('<button id="save-btn">Save</button>');
-
-    const diag = formatDiagnosticsForComposer(
-      [
-        {
-          id: 'd-1',
-          kind: 'runtime-error',
-          message: 'TypeError: cannot read properties of undefined',
-          stack: 'TypeError\n  at App.tsx:42',
-        },
-      ],
-      'http://localhost:3000/',
-    );
-    expect(diag).toContain('[Web Preview Console Diagnostics (1)]');
-    expect(diag).toContain('[runtime-error] TypeError');
-    expect(diag).toContain('App.tsx:42');
   });
 });

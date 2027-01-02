@@ -185,11 +185,28 @@ export function buildPreviewBridgeScript(
     const headerLine = header.split('\\n')[0];
     const raw = typeof err.stack === 'string' ? err.stack : '';
     if (!raw) return headerLine;
-    let frames = raw;
-    if (raw.startsWith(header)) frames = raw.slice(header.length);
-    else if (raw === headerLine) frames = '';
-    if (!frames) return headerLine;
-    return headerLine + (frames.startsWith('\\n') ? frames : '\\n' + frames);
+    if (raw.startsWith(header)) {
+      const frames = raw.slice(header.length);
+      if (!frames) return headerLine;
+      return headerLine + (frames.startsWith('\\n') ? frames : '\\n' + frames);
+    }
+    if (raw === headerLine) return headerLine;
+    const staleHeader = /^(?:[A-Za-z_$][\\w$]*)?(?:Error|Exception)(?: \\[[^\\]]+\\])?:/;
+    const newline = raw.indexOf('\\n');
+    if (newline >= 0) {
+      const firstLine = raw.slice(0, newline);
+      const rest = raw.slice(newline);
+      const nextLine = rest.replace(/^\\r?\\n/, '').split(/\\r?\\n/, 1)[0] || '';
+      if (
+        staleHeader.test(firstLine) &&
+        /^(?:\\s+at\\s|\\S*@)/.test(nextLine)
+      ) {
+        return headerLine + rest;
+      }
+    } else if (staleHeader.test(raw)) {
+      return headerLine;
+    }
+    return headerLine + (raw.startsWith('\\n') ? raw : '\\n' + raw);
   };
 
   const formatArg = (arg) => {
@@ -214,7 +231,9 @@ export function buildPreviewBridgeScript(
       console[level] = function (...args) {
         try {
           const text = args.map(formatArg).join(' ');
-          const errArg = args.find((a) => a instanceof Error);
+          const errArg =
+            args.find((a) => a instanceof Error && a.stack) ??
+            args.find((a) => a instanceof Error);
           emitDiagnostic(
             level === 'error' ? 'console-error' : 'console-warn',
             text,
