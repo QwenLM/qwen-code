@@ -4905,6 +4905,8 @@ describe('DaemonSessionProvider', () => {
     function Harness() {
       connection = useDaemonConnection();
       actions = useDaemonActions();
+      if (capabilityOverride === 'clear')
+        expect(actions?.getContextUsageMessages).toBeUndefined();
       refreshCapabilities = useOptionalDaemonWorkspace()?.refreshCapabilities;
       return null;
     }
@@ -4939,7 +4941,7 @@ describe('DaemonSessionProvider', () => {
     await act(flushPromises);
     sdkMocks.capabilities.mockResolvedValueOnce({
       workspaceCwd: '/mock-workspace',
-      features: ['workspace_runtime_removal'],
+      features: ['workspace_runtime_removal', 'session_context_usage_messages'],
     });
     await act(() => refreshCapabilities?.());
     expect(connection?.capabilities?.features).toContain(
@@ -4949,6 +4951,7 @@ describe('DaemonSessionProvider', () => {
     renderTree();
     await act(flushPromises);
     expect(connection?.capabilities).toBeUndefined();
+    expect(actions?.getContextUsageMessages).toBeUndefined();
     capabilityOverride = {
       workspaceCwd: '/mock-workspace',
       features: ['session_context_usage_messages'],
