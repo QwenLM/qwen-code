@@ -532,6 +532,27 @@ describe('context message projection hardening', () => {
     expect(Math.abs(entryEstimated - expected) / expected).toBeLessThan(0.05);
   });
 
+  it('prices structurally omitted regions so node-capped estimates stay key-order independent', () => {
+    const countText = estimateContextTextTokens;
+    const rows = Array.from({ length: 300_000 }, () => 0);
+    const big = 'x'.repeat(2 * 1024 * 1024);
+    const expected = countText(JSON.stringify({ rows, big }));
+    const rowsFirst = estimateSafeJsonTokens({ rows, big }, countText);
+    const bigFirst = estimateSafeJsonTokens({ big, rows }, countText);
+    expect(Math.abs(rowsFirst - expected) / expected).toBeLessThan(0.05);
+    expect(Math.abs(bigFirst - expected) / expected).toBeLessThan(0.05);
+    expect(Math.abs(rowsFirst - bigFirst) / expected).toBeLessThan(0.001);
+
+    const leaf = 'y'.repeat(1024 * 1024);
+    let deep: unknown = leaf;
+    for (let i = 0; i < 40; i++) deep = { a: deep };
+    const expectedDeep = countText(JSON.stringify(deep));
+    const estimatedDeep = estimateSafeJsonTokens(deep, countText);
+    expect(Math.abs(estimatedDeep - expectedDeep) / expectedDeep).toBeLessThan(
+      0.05,
+    );
+  });
+
   it('detects media after a 20 000-node array ahead of inlineData within the bounded detection budget', async () => {
     const items = Array.from({ length: 20_000 }, (_, index) => index);
     const config = fixture([

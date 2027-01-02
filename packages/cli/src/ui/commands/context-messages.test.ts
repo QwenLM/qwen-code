@@ -484,6 +484,7 @@ it('recursively redacts nested media and thought signatures inside functionRespo
   expect(detail?.content).toContain('[media: application/pdf');
   expect(detail?.content).toContain('(signature omitted)');
   expect(detail?.content).toContain('visible');
+  expect(detail?.content).toContain('(omitted part)');
   expect(detail?.content).not.toContain('RESPONSE_BASE64_SECRET');
   expect(detail?.content).not.toContain('RESPONSE_SIG_SECRET');
   expect(detail?.content).not.toContain('file:///secret.pdf');

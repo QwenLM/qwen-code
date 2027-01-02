@@ -395,27 +395,19 @@ function measureStartupPrelude(
   return { skillListing, startupContextTokens, items };
 }
 
-/**
- * Estimate of a tool response. Only the text-bearing envelope is serialized:
- * qwen-code attaches media to `functionResponse.parts` (an extension to the
- * `@google/genai` schema; see `coreToolScheduler.createFunctionResponsePart`),
- * and `JSON.stringify`ing the whole part would bill that raw base64 as ASCII
- * text, greatly inflating the conversation estimate. Nested
- * media is charged through the same resolution-aware estimator core uses
- * for the carrier (`estimatePartChars` in `compactionInputSlimming`).
- */
 const MAX_SAFE_JSON_CHARS = 4 * 1024 * 1024;
 
 function safeJsonStringifyWithMeta(
   value: unknown,
   space?: number,
+  measureOmitted = false,
 ): { text: string; omittedChars: number } {
   const budget: GuardedJsonBudget = {
     remaining: MAX_SAFE_JSON_NODES,
     chars: MAX_SAFE_JSON_CHARS,
   };
   try {
-    const prepared = walkGuardedJson(value, { budget });
+    const prepared = walkGuardedJson(value, { budget, measureOmitted });
     return {
       text: JSON.stringify(prepared, null, space) ?? 'null',
       omittedChars: budget.omittedChars ?? 0,
@@ -434,7 +426,7 @@ export function estimateSafeJsonTokens(
   countText: CountText,
   space?: number,
 ): number {
-  const { text, omittedChars } = safeJsonStringifyWithMeta(value, space);
+  const { text, omittedChars } = safeJsonStringifyWithMeta(value, space, true);
   const measured = countText(text);
   if (omittedChars <= 0 || measured <= 0 || text.length === 0) {
     return measured;
@@ -486,6 +478,15 @@ export function safeMediaPartForEstimate(part: Part): Part {
   return { ...thoughtSignature };
 }
 
+/**
+ * Estimate of a tool response. Only the text-bearing envelope is serialized:
+ * qwen-code attaches media to `functionResponse.parts` (an extension to the
+ * `@google/genai` schema; see `coreToolScheduler.createFunctionResponsePart`),
+ * and `JSON.stringify`ing the whole part would bill that raw base64 as ASCII
+ * text, greatly inflating the conversation estimate. Nested
+ * media is charged through the same resolution-aware estimator core uses
+ * for the carrier (`estimatePartChars` in `compactionInputSlimming`).
+ */
 export function estimateFunctionResponseTokens(
   part: Part,
   imageTokenEstimate: number,
