@@ -86,6 +86,7 @@ final class WakeRecoveryQueries {
     private static List<TimedCandidate> findTier(JdbcTemplate jdbc, String defaultWorkspace, int limit,
             boolean hinted, Set<String> excludedKeys, Set<String> saturatedTenants,
             WakeCursor after, List<SuspectBoot> boots) {
+        // SQL excludes only the first 64 keys; over-fetch by the rest so in-memory filtering still fills a page.
         int fetchLimit = limit + extraSqlExcludedKeys(excludedKeys);
         Map<String, TimedCandidate> merged = new LinkedHashMap<>();
         collectBranch(merged, queryBranch(jdbc, defaultWorkspace, fetchLimit, hinted,
