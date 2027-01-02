@@ -43,9 +43,12 @@ describe('session hooks status', () => {
         getWorkspaceCwd: () => '/work',
         getHookSystem: () => undefined,
       };
-      expect(() => handleSessionHooksStatus(params, host)).toThrow(
-        expect.objectContaining({ code: -32602 }),
-      );
+      expect(() =>
+        handleSessionHooksStatus(
+          params as Parameters<typeof handleSessionHooksStatus>[0],
+          host,
+        ),
+      ).toThrow(expect.objectContaining({ code: -32602 }));
     },
   );
 
@@ -177,7 +180,7 @@ describe('session hooks status', () => {
           eventName: 'Stop',
           config: {
             type: 'http',
-            url: 'https://hooks.example.com/stop',
+            url: 'https://***REDACTED***@hooks.example.com/stop',
           },
           source: 'user',
           publicProjection: HOOK_PUBLIC_PROJECTION,
@@ -219,6 +222,67 @@ describe('session hooks status', () => {
     expect(status.disabled).toBe(true);
     expect(status.hooks).toHaveLength(1);
     expect(status.hooks[0]!.enabled).toBe(false);
+  });
+
+  it('redacts templated HTTP hook credentials and suppresses credential-bearing mute messages', () => {
+    const hookSystem = makeHookSystem(
+      [
+        {
+          eventName: HookEventName.Stop,
+          source: ConfigSource.Project,
+          enabled: true,
+          muteMessage: 'Hook failed: https://user:secret@h.invalid:9443/stop',
+          config: {
+            type: HookType.Http,
+            url: 'https://user:secret@h.invalid:${PORT}/stop',
+          },
+        } as HookRegistryEntry,
+        {
+          eventName: HookEventName.Stop,
+          source: ConfigSource.Project,
+          enabled: true,
+          muteMessage: 'Hook timed out',
+          config: {
+            type: HookType.Http,
+            url: 'https://h.invalid/stop',
+          },
+        } as HookRegistryEntry,
+      ],
+      {
+        [HookEventName.PreToolUse]: [
+          {
+            eventName: HookEventName.PreToolUse,
+            source: ConfigSource.Runtime,
+            enabled: true,
+            muteMessage: 'Refused: https://user:tok@h.invalid/skill',
+            config: {
+              type: HookType.Http,
+              url: 'https://user:tok@${HOST}/skill',
+            },
+          } as HookRegistryEntry,
+        ],
+      },
+    );
+
+    const status = projectSessionHooksStatus(
+      SESSION_ID,
+      '/work',
+      hookSystem,
+      false,
+    );
+
+    expect(status.hooks).toHaveLength(3);
+    expect(status.hooks[0]?.config).toEqual({
+      type: 'http',
+      url: 'https://***REDACTED***@h.invalid:${PORT}/stop',
+    });
+    expect(status.hooks[0]?.muteMessage).toBeUndefined();
+    expect(status.hooks[1]?.muteMessage).toBe('Hook timed out');
+    expect(status.hooks[2]?.config).toEqual({
+      type: 'http',
+      url: 'https://***REDACTED***@${HOST}/skill',
+    });
+    expect(status.hooks[2]?.muteMessage).toBeUndefined();
   });
 
   it('returns a session_hooks error cell when reading the hook system fails', () => {

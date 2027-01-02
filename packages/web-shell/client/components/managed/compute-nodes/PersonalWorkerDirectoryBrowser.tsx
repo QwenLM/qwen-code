@@ -6,6 +6,7 @@
 
 import * as React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { WorkerDirectorySpace } from './PersonalWorkerResources';
 import { Button } from '../../ui/button';
 import { Input } from '../../ui/input';
 import { Label } from '../../ui/label';
@@ -177,6 +178,12 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
     [],
   );
   const [truncated, setTruncated] = useState(false);
+  const [space, setSpace] = useState<{
+    nodeId: string;
+    path: string;
+    bytes: number;
+    sampledAt: number;
+  }>();
 
   const [probeBusy, setProbeBusy] = useState(false);
   const [probeState, setProbeState] = useState<{
@@ -217,6 +224,7 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
     browseSeqRef.current += 1;
     browseAbortRef.current?.abort();
     browseAbortRef.current = null;
+    setSpace(undefined);
     updateBrowseBusy(false);
   }, [updateBrowseBusy]);
 
@@ -255,6 +263,7 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
       const controller = new AbortController();
       browseAbortRef.current = controller;
       updateBrowseBusy(true);
+      setSpace(undefined);
       setBrowseError(null);
       try {
         const result = await client.listDirectory(
@@ -298,8 +307,16 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
         setDirectories(result.directories);
         setTruncated(result.truncated);
         setBrowseUnsupported(false);
-        if (syncSelection && selectionSeq === selectionSeqRef.current) {
-          onPathChangeRef.current(canonical);
+        if (selectionSeq === selectionSeqRef.current) {
+          if (result.diskFreeBytes !== undefined) {
+            setSpace({
+              nodeId: requestNodeId,
+              path: (syncSelection ? canonical : cleanPath).trim(),
+              bytes: result.diskFreeBytes,
+              sampledAt: Date.now(),
+            });
+          }
+          if (syncSelection) onPathChangeRef.current(canonical);
         }
       } catch (failure) {
         if (
@@ -451,6 +468,7 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
     const controller = new AbortController();
     probeAbortRef.current = controller;
     setProbeBusy(true);
+    setSpace(undefined);
     onBrowsingChangeRef.current?.(true);
     setProbeState(null);
     try {
@@ -473,6 +491,14 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
         return;
       }
       const canonicalPath = result.canonicalPath!.trim();
+      if (result.diskFreeBytes !== undefined) {
+        setSpace({
+          nodeId: requestNodeId,
+          path: canonicalPath,
+          bytes: result.diskFreeBytes,
+          sampledAt: Date.now(),
+        });
+      }
       onProbeErrorChange();
       setProbeState({
         nodeId: requestNodeId,
@@ -523,7 +549,7 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
       className="min-w-0 space-y-3"
       data-testid="personal-worker-directory-browser"
     >
-      {!nodeReady && (
+      {!nodeReady && node.onlineState !== 'UNKNOWN' && (
         <p
           role="alert"
           className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
@@ -573,6 +599,18 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
             {probeBusy ? copy.workspaceProbing : copy.workspaceProbe}
           </Button>
         </div>
+        {nodeReady && (
+          <WorkerDirectorySpace
+            node={node}
+            measurement={
+              space?.nodeId === node.nodeId &&
+              space.path === cleanPath &&
+              !probeError
+                ? space
+                : undefined
+            }
+          />
+        )}
         {nodeReady && browseUnsupported && (
           <p
             id="managed-worker-path-hint"

@@ -49,8 +49,8 @@ describe('settingsTabLabel', () => {
     expect([...SETTINGS_TAB_ORDER]).toEqual(['settings', 'status', 'stats']);
   });
 
-  it('keeps the original list window height', () => {
-    expect(SETTINGS_LIST_MAX_ITEMS).toBe(8);
+  it('uses the expanded 18-row list window cap', () => {
+    expect(SETTINGS_LIST_MAX_ITEMS).toBe(18);
   });
 });
 

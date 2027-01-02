@@ -14,6 +14,93 @@ class WorkspaceProfileLifecycleMySqlIT extends WorkspaceProfileLifecycleTest {
     static final ManagedSchemaMySqlDatabase DATABASE = ManagedSchemaMySqlDatabase.serverDefaults();
 
     @org.junit.jupiter.api.Test
+    void enqueueAlreadyWaitingOnTheSessionCannotLandAfterCompletion() throws Exception {
+        var f = fixture();
+        var close = admit(f, WorkspaceToolProfiles.SHELL, StoreModels.OperationKind.CLOSE);
+        f.transactions.executeWithoutResult(ignored -> f.lifecycle.recoverEffects(close));
+        var placements = new JdbcHarnessPlacementStore(f.jdbc);
+        placements.recordDemand("tenant", f.session);
+        var candidate = placements.findClaimCandidates(1).getFirst();
+        var claim = f.transactions.execute(ignored -> placements.claimForLifecycle(candidate.placement(),
+                candidate.lifecycle(), "pod", "boot"));
+        var requests = new JdbcHarnessRequestStore(f.jdbc);
+        var exchange = new com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange(
+                "POST", "/session/" + f.session + "/detach", java.util.Map.of(), null);
+        try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            var waiting = f.transactions.execute(ignored -> {
+                f.jdbc.queryForObject("SELECT harness_placement_epoch FROM ma_session"
+                        + " WHERE tenant_id = 'tenant' AND session_id = ? FOR UPDATE", Long.class, f.session);
+                var result = executor.submit(() -> {
+                    try {
+                        f.transactions.executeWithoutResult(tx -> requests.enqueue(claim.placement(), "late", exchange, 60_000));
+                        return requests.find("tenant", "late").state().name();
+                    } catch (com.alibaba.qwen.code.managedagent.exception.ManagedAgentException conflict) {
+                        return conflict.getCode();
+                    }
+                });
+                org.awaitility.Awaitility.await().pollInSameThread().atMost(java.time.Duration.ofSeconds(5)).until(() ->
+                        f.jdbc.queryForObject("SELECT COUNT(*) FROM performance_schema.data_lock_waits w"
+                                + " JOIN performance_schema.data_locks l ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID"
+                                + " WHERE w.BLOCKING_THREAD_ID = PS_CURRENT_THREAD_ID() AND l.OBJECT_SCHEMA = DATABASE()"
+                                + " AND l.OBJECT_NAME = 'ma_session' AND l.LOCK_STATUS = 'WAITING'", Integer.class) > 0);
+                org.assertj.core.api.Assertions.assertThat(f.store.completeOperation("tenant", f.session,
+                        close.operationId(), close.leaseOwner(), close.claimGeneration(), true)).isTrue();
+                return result;
+            });
+            org.assertj.core.api.Assertions.assertThat(waiting.get(10, java.util.concurrent.TimeUnit.SECONDS))
+                    .as("enqueue observed waiting on ma_session before CLOSE committed").isEqualTo("harness_placement_released");
+            org.assertj.core.api.Assertions.assertThat(JdbcHarnessPlacementStore.now(f.jdbc)).isLessThan(claim.reservedUntil());
+            org.assertj.core.api.Assertions.assertThat(f.jdbc.queryForObject("SELECT harness_claim_reserved_until FROM ma_session"
+                    + " WHERE tenant_id = 'tenant' AND session_id = ?", Long.class, f.session)).isZero();
+            org.assertj.core.api.Assertions.assertThat(f.jdbc.queryForObject("SELECT COUNT(*) FROM ma_harness_request"
+                    + " WHERE tenant_id = 'tenant' AND session_id = ?", Integer.class, f.session)).isZero();
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void enqueueAlreadyWaitingOnTheSessionCannotLandAfterAbandon() throws Exception {
+        var f = fixture();
+        var close = admit(f, WorkspaceToolProfiles.SHELL, StoreModels.OperationKind.CLOSE);
+        f.transactions.executeWithoutResult(ignored -> f.lifecycle.recoverEffects(close));
+        var placements = new JdbcHarnessPlacementStore(f.jdbc);
+        placements.recordDemand("tenant", f.session);
+        var candidate = placements.findClaimCandidates(1).getFirst();
+        var claim = f.transactions.execute(ignored -> placements.claimForLifecycle(candidate.placement(),
+                candidate.lifecycle(), "pod", "boot"));
+        var requests = new JdbcHarnessRequestStore(f.jdbc);
+        var exchange = new com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange(
+                "POST", "/session/" + f.session + "/detach", java.util.Map.of(), null);
+        try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            var waiting = f.transactions.execute(ignored -> {
+                f.jdbc.queryForObject("SELECT harness_placement_epoch FROM ma_session"
+                        + " WHERE tenant_id = 'tenant' AND session_id = ? FOR UPDATE", Long.class, f.session);
+                var result = executor.submit(() -> {
+                    try {
+                        f.transactions.executeWithoutResult(tx -> requests.enqueue(claim.placement(), "late", exchange, 60_000));
+                        return requests.find("tenant", "late").state().name();
+                    } catch (com.alibaba.qwen.code.managedagent.exception.ManagedAgentException conflict) {
+                        return conflict.getCode();
+                    }
+                });
+                org.awaitility.Awaitility.await().pollInSameThread().atMost(java.time.Duration.ofSeconds(5)).until(() ->
+                        f.jdbc.queryForObject("SELECT COUNT(*) FROM performance_schema.data_lock_waits w"
+                                + " JOIN performance_schema.data_locks l ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID"
+                                + " WHERE w.BLOCKING_THREAD_ID = PS_CURRENT_THREAD_ID() AND l.OBJECT_SCHEMA = DATABASE()"
+                                + " AND l.OBJECT_NAME = 'ma_session' AND l.LOCK_STATUS = 'WAITING'", Integer.class) > 0);
+                org.assertj.core.api.Assertions.assertThat(placements.abandonClaim(
+                        "tenant", f.session, "pod", "boot", claim.placement().epoch())).isTrue();
+                return result;
+            });
+            org.assertj.core.api.Assertions.assertThat(waiting.get(10, java.util.concurrent.TimeUnit.SECONDS))
+                    .as("enqueue observed waiting on ma_session before abandon committed").isEqualTo("harness_placement_released");
+            org.assertj.core.api.Assertions.assertThat(f.jdbc.queryForObject("SELECT harness_claim_reserved_until FROM ma_session"
+                    + " WHERE tenant_id = 'tenant' AND session_id = ?", Long.class, f.session)).isZero();
+            org.assertj.core.api.Assertions.assertThat(f.jdbc.queryForObject("SELECT COUNT(*) FROM ma_harness_request"
+                    + " WHERE tenant_id = 'tenant' AND session_id = ?", Integer.class, f.session)).isZero();
+        }
+    }
+
+    @org.junit.jupiter.api.Test
     void twoServersRaceForDrainingClaimAndOnlyOneCanRecover() throws Exception {
         var f = fixture();
         var first = admit(f, WorkspaceToolProfiles.SHELL, StoreModels.OperationKind.CLOSE);

@@ -523,7 +523,7 @@ describe('session attachment chunk client', () => {
     expect(cleanup.init.signal?.aborted).toBe(false);
   });
 
-  it('rejects invalid acknowledgements and file limits without silent success', async () => {
+  it('rejects invalid acknowledgements without silent success', async () => {
     for (const suffix of ['/chunks?offset=0', '/complete']) {
       const { upload, calls } = setup(({ url }) =>
         url.endsWith(suffix)
@@ -535,16 +535,33 @@ describe('session attachment chunk client', () => {
       );
       expect(calls.at(-1)!.init.method).toBe('DELETE');
     }
-    const { client, calls } = setup();
+  });
+
+  it('allows 50 MiB files only with chunks and keeps images at 8 MiB', async () => {
+    const size = 50 * 1024 * 1024;
+    const file = new Blob(Array<Blob>(100).fill(large.slice(0, CHUNK)));
+    const { client, calls } = setup(({ url }) =>
+      url.endsWith('/complete') ? json({ ...reference, size }) : undefined,
+    );
+    const upload = (data: Blob, target = client) =>
+      target.uploadSessionAttachment('s', data, 'file.bin', reference.mimeType);
+    await expect(upload(new Blob([file, 'x']))).rejects.toThrow('50 MiB');
     await expect(
       client.uploadSessionAttachment(
         's',
-        new Blob([new Uint8Array(8 * 1024 * 1024 + 1)]),
-        'x.bin',
-        'application/octet-stream',
+        file.slice(0, 8 * 1024 * 1024 + 1),
+        'x.png',
+        'image/png',
       ),
-    ).rejects.toBeInstanceOf(RangeError);
+    ).rejects.toThrow('8 MiB');
     expect(calls).toHaveLength(0);
+    await expect(upload(file)).resolves.toMatchObject({ size });
+    expect(calls.filter(({ url }) => url.includes('/chunks?'))).toHaveLength(
+      100,
+    );
+    const legacy = setup(() => json({ features: [] }));
+    await expect(upload(file, legacy.client)).rejects.toThrow('chunked');
+    expect(legacy.calls).toHaveLength(1);
   });
 
   it.each([

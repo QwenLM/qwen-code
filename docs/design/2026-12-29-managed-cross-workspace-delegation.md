@@ -2,12 +2,13 @@
 
 [English](2026-12-29-managed-cross-workspace-delegation.md) | [简体中文](2026-12-29-managed-cross-workspace-delegation.zh-CN.md)
 
-Status: Proposed design (Date: 2026-12-29). Issue: [#22906](https://github.com/QwenLM/qwen-code/issues/22906).
-Baseline: `main` at `5cfafb5fa2e5`. Nothing in this document is implemented yet.
+Status: Slices 1 and 2 implemented and covered by the fault tests of Slice 3, off by default (Date: 2026-12-31). Issue: [#22906](https://github.com/QwenLM/qwen-code/issues/22906).
+Baseline of the problem statement: `main` at `5cfafb5fa2e5`.
 
-This document specifies Slice 1, delegation into a new Session, in full. It
-describes Slice 2, follow-ups to an existing Session, only as a direction.
-Throughout, **A** is the Workspace and Session that delegate, and **B** is the
+[Originating Turn policy](2027-01-01-a1-delegation-policy.md) supersedes the original locking, authorization and notification rules in §§4.4–4.6 and 4.10. Creation locks the source before receipt lookup; follow-ups lock both Sessions in stable order. Both recheck grants and the originating Turn's policy in the transaction, tracing notifications to that Turn.
+
+This document specifies Slice 1, delegation into a new Session, and Slice 2,
+follow-ups to an existing Session (§4.10). Throughout, **A** is the Workspace and Session that delegate, and **B** is the
 destination.
 
 ## Problem and Current State
@@ -55,10 +56,16 @@ children to a later slice. The daemon behavior to match is described in
   reconnects never start a second Turn or deliver a result twice.
 - The `agent` tool keeps its current behavior.
 
+### Goals of Slice 2
+
+- A Session in A sends a further prompt to a Session that already exists in B, by
+  its ID. It may be one that a delegation created or one that a person created.
+- The prompt runs as one new Turn with that Session's context. No follow-up ever
+  creates a Session.
+- Everything Slice 1 promises for its one Turn holds for this one too.
+
 ### Non-Goals
 
-- Model-driven follow-ups to an existing Session (Slice 2). A person with access
-  to B can open the new Session and continue it from Slice 1 on.
 - Delegating from a Session that was itself created by a delegation.
 - Personal (`owner_only`) Sessions as the source.
 - Delegating from a Turn that a loop, a monitor or another wake started. The wake
@@ -66,6 +73,8 @@ children to a later slice. The daemon behavior to match is described in
 - Worktree or snapshot isolation across Workspaces, `@agent` binding (#17419),
   and linked daemons (#20137, #21471).
 - Showing B's pending Actions in A's Action list.
+- Follow-ups inside A's own Workspace, listing the Sessions of B for the model, and
+  changing B's Session (its mode, model, title or Skills) from a follow-up.
 
 ### Coverage of the Issue
 
@@ -212,16 +221,30 @@ from A's committed record, not from the request.
    (§4.5) and the approval mode (§4.6).
 5. It calls the standard Workspace creation with the acting person as creator, the
    built-in `qwen-code` Agent (a Workspace has no Agent of its own), the
-   destination Workspace at its root, `name`, `prompt`, the effective approval
-   mode, and an idempotency key derived from A's Session ID and `childRunId`. B's
-   default Skill pins, platform packages, model and instructions are resolved as
-   for any new Session.
+   destination Workspace at its default project directory, `name`, `prompt`, the
+   effective approval mode, and an idempotency key derived from A's Session ID and
+   `childRunId`. B's default Skill pins, platform packages, model and instructions
+   are resolved as for any new Session.
 6. The creation transaction also checks the second person's access and inserts the
    ledger row. Both happen after the transaction's first Workspace lock, which
    keeps the InnoDB read-view rule that `insertWorkspaceSessionCommand` documents.
 7. The endpoint returns the target Session ID and Turn ID. The Harness commits
    them to A's record. `sent` returns to the model with the Task ID and the target
    IDs, and `first-turn` starts to wait.
+
+**Project directory (D9, 2026-12-31).** For a new Session only, use
+`defaultCwdRelative` from the acting person's authorized summary of B. With
+[local import](2026-10-21-managed-local-directory-import.md) or
+[directory selection](2026-10-16-managed-workspace-directory-selection.md), the
+storage root can be `projects` while the selected project is `projects/L`. Start
+in `L`, not `.`. A root selection stays `.`. This is a working directory, not a
+new access boundary. The tool accepts no path. Ordinary Session creation still
+uses `.` when the directory is omitted or explicitly `.`.
+
+The creation digest still covers the selected directory. Step 3 returns the
+committed Session and Turn IDs even for an older delegation created at `.`;
+concurrent dispatches use the winning row (§4.4). Neither replay nor a follow-up
+(§4.10) changes the existing Session's directory.
 
 Nothing else moves from A to B. In particular A's Agent definition, model,
 permission rules, Session Skills and
@@ -343,7 +366,7 @@ ledger rows. It claims existing rows with the claim columns the child relay uses
 
 | A's record                                               | Ledger row     | Action                                                                  |
 | -------------------------------------------------------- | -------------- | ----------------------------------------------------------------------- |
-| Not dispatched, over 60 s old                            | None           | Run the dispatch of §4.3 again.                                         |
+| Not dispatched, over 15 s old                            | None           | Run the dispatch of §4.3 again.                                         |
 | Not dispatched, over 10 min old, or a stop was requested | None           | Insert a row without a target.                                          |
 | Not terminal                                             | Without target | Settle A's record as refused or cancelled.                              |
 | `dispatch_started`                                       | `watching`     | Commit the target IDs to A.                                             |
@@ -353,11 +376,20 @@ ledger rows. It claims existing rows with the claim columns the child relay uses
 No claim is needed before a row exists, because the unique key makes a repeated
 dispatch harmless. The two durations are proposed constants.
 
+A scan takes the 50 rows with a target that have been due the longest. Every look puts
+the next look at that row off, so delegations that run for a long time do not keep the
+relay from newer ones.
+
 When the target Turn completes, the relay checks access once more. The owner of A's
 Session and the acting person must both still be able to read B. `READER` is enough
 here, because such a person can open the result in B. If either cannot, no text from
 B reaches A, and the delegation ends as `target_failed` with a message that says only
 that the result is not available.
+
+This check runs right before the copy and is not part of the transaction that
+commits the acceptance. If access is withdrawn between the two, the result still
+arrives, as it would have a moment earlier. A retried copy checks again. Once
+the copy is in A, only the acceptance is retried, without another check.
 
 Otherwise the relay copies the Turn's newest assistant message and a receipt into
 A. For `sent`, one journal transaction commits the acceptance and the notification
@@ -377,7 +409,16 @@ waiting Turn takes no Turn slot
 assumed chains of one level. Here A can wait for B while B waits for its own child
 agent, which is still finite, because a delegated Session cannot delegate. The wait
 survives a Harness restart in the same way as the wait for a foreground child, and
-A's Turn deadline bounds it.
+A's Turn deadline bounds it. A load that has to start the approved call again answers
+once that call waits: the relay can deliver the result only to a loaded Session.
+
+An External Workspace has one holder at a time, and a Session keeps its mount while
+it waits. Two Sessions that wait for work in each other's External Workspaces would
+therefore never finish. On such a Workspace, a `first-turn` call is refused while A
+holds the mount or the same tool round needs it, and the answer advises `sent`.
+Every call of that round other than an agent, a workflow or another delegation
+counts as needing the mount, as it does for a waiting agent or workflow. This
+also refuses a round that could have waited, for example one with a message.
 
 ### 4.8 Cancel and Close
 
@@ -411,17 +452,107 @@ needs its own branch for delegations.
 - The Action stays on B's Session. Only people with access to B see and answer it.
 - The Web Shell shows the new kind and links to the target Session.
 
+### 4.10 Follow-Ups to an Existing Session (Slice 2)
+
+A follow-up is a delegation whose target is one new Turn in a Session that B already
+has. The approval in A, the record, the ledger, the acting people, the relay, the
+result, cancel, close and the Task view work as described above. This section lists
+only what differs.
+
+**Tool.** `create_sub_session` gets an optional `sessionId`. `workspace` stays
+required and must name the Workspace of that Session. `name` cannot be combined with
+`sessionId`. `first-turn` waits for the Turn that this prompt starts.
+
+The model has to learn the ID first. The answer of a `sent` call and the
+notification of its result name the Session. The result of a completed `first-turn`
+call ends with one more line that names the Session and its Workspace. A call that
+started nothing says just that, because for a follow-up it is a Turn that was not
+started.
+
+**Record and envelope.** The record does not change. Its rule that `targetSessionId`
+and `targetTurnId` are set together, exactly once the target exists, stays true: a
+follow-up names both when its Turn has been admitted. The Session that the call asked
+for goes into the launch envelope, which then has the keys `schemaVersion`,
+`sourcePromptId`, `targetWorkspaceId` and `followUp: { targetSessionId, prompt }`,
+without `name` and `prompt`. The envelope of a new Session keeps its form. A server
+that does not know follow-ups finds no `prompt` and fails. With an additional key next
+to `prompt` it would create a new Session instead, which must never happen.
+
+**Which Sessions qualify.** The access check of §4.5 comes first and is unchanged:
+both people need `OPERATOR` or `OWNER` on B. After it, the Session must
+
+- belong to the tenant and to the named Workspace, and be an `ACTIVE` public Session;
+- have no parent Session, because child Sessions accept only their delegated input;
+- not be `owner_only`, even if both people are its owner, because its context must
+  not reach the other readers of A.
+
+Anything else is refused as `delegation_session_unavailable`, with one text for all
+cases, so a private Session looks like one that does not exist. The ordinary checks of
+a new Turn, such as the model, the worktree and the rights of the Session's creator,
+apply as well, and their refusals are recorded like those of a new Session.
+
+**Approval mode.** The Session has its own mode, and a follow-up never changes it. With
+A's mode and that mode as the two inputs of the matrix in §4.6, the follow-up is
+allowed only if the result is the Session's mode. A Session in `default` therefore
+cannot follow up one in `yolo`. Plan mode in B makes the Turn narrower and is no reason
+to refuse. As in Slice 1, people with access to B can change the mode while the Turn
+runs.
+
+**Admission.** The dispatch endpoint admits the Turn through `insertTurnCommand`, with
+the acting person as submitter and an idempotency key derived from A's Session ID and
+`childRunId`. The same transaction inserts the ledger row, so the two rules of §4.4
+hold: the Turn and its row commit together, and an early cancel that took the key first
+rolls the Turn back. The transaction locks B's Session row and no row of A's Session. As
+for every other Turn, access is checked right before the transaction and not again
+inside it.
+
+The ledger row uses `target_kind = 'DELEGATED_TURN'`, the Turn ID as `target_id`, and
+the Session ID in `result_json`. A separate kind is needed because `DELEGATED_SESSION`
+means that a delegation created the Session, which would take away the right to
+delegate from a Session that a person created.
+
+**Recursion.** A followed-up Session may itself be allowed to delegate, so the rule
+"a delegated Session cannot delegate" is not enough. A call from a Turn that is the
+target of a ledger row is refused. `idx_ma_operation_target` serves the lookup by Turn
+ID. Turns that this Turn wakes later are refused already, because nobody can be named
+for them (§4.5). A chain of waiting delegations therefore stays one level deep.
+
+**A busy Session.** `turn_active`, `user_message_queue_pending` and
+`session_context_busy` are not refusals. The endpoint answers them as "no answer yet",
+and no row is written. This is the existing path for an unknown outcome: the record
+stays at `dispatch_started`, `sent` returns the Task ID and says that the start is not
+confirmed, `first-turn` keeps waiting, and the relay repeats the dispatch.
+
+- The relay takes over once the record is 15 s old. A dispatch that runs twice is
+  harmless, and the most common busy Session is one that is only finishing the Turn
+  whose result A has just received.
+- The scans take turns through the records without a target. Each scan takes the next
+  50, and a new round starts at least 5 s after the one before. Many waiting follow-ups
+  can slow a round down, but they cannot keep another delegation from its turn.
+- After 10 minutes, the existing limit, the relay gives up and the delegation ends as
+  `target_refused`.
+- The prompt is never put into B's user message queue, which would inject it into
+  someone else's running Turn. Turns and messages of people in B go first, and waiting
+  follow-ups have no order among themselves.
+- A stop or a close of A during the wait ends the delegation without a Turn, as in §4.8.
+
+Two Sessions whose Turns wait for each other's Session block each other only until
+this limit. Refusing a busy Session at once would be simpler. But every call needs its own
+approval, and a follow-up right after a result would fail at random.
+
 ## Alternatives Considered
 
-| Alternative                                        | Why not                                                                                                                 |
-| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| Extend the `agent` tool and `child_agent`          | Every child rule (copy the binding, close after the result, one Turn) would need an exception.                          |
-| A new ledger table with a queue per target Session | A new Session is never busy, so Slice 1 has nothing to queue. An unmarked migration would also block a server rollback. |
-| Let the relay create B in the background           | `sent` could not return the target IDs, and refusals would arrive as a later notification.                              |
-| A preflight call before the approval               | It adds a second place for the same checks, whose answer can be out of date at dispatch.                                |
-| Delegation depth as a column on `ma_turn`          | Wake Turns have no `ma_turn` row. Whether a delegation created the Session is enough and is already recorded.           |
-| Lock the approval mode of a single Turn            | Needed only when a delegation runs in a Session that has its own mode, which Slice 1 never does.                        |
-| Write B's waiting state into A's journal           | It would load A's Session on a Harness only to change a label.                                                          |
+| Alternative                                        | Why not                                                                                                                       |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Extend the `agent` tool and `child_agent`          | Every child rule (copy the binding, close after the result, one Turn) would need an exception.                                |
+| A new ledger table with a queue per target Session | A new Session is never busy, and a follow-up can wait in A (§4.10). An unmarked migration would also block a server rollback. |
+| Let the relay create B in the background           | `sent` could not return the target IDs, and refusals would arrive as a later notification.                                    |
+| A preflight call before the approval               | It adds a second place for the same checks, whose answer can be out of date at dispatch.                                      |
+| Delegation depth as a column on `ma_turn`          | Wake Turns have no `ma_turn` row. Whether a delegation created the Session is enough and is already recorded.                 |
+| Lock the approval mode of a single Turn            | It would need a mode on the Turn and in the Harness that live approval updates cannot widen. A follow-up is refused instead.  |
+| Refuse a follow-up to a busy Session               | Every retry would need a new approval, and a follow-up right after a result would fail at random.                             |
+| A new record key for the requested Session         | The record would need a new rule in both languages for what the envelope already carries.                                     |
+| Write B's waiting state into A's journal           | It would load A's Session on a Harness only to change a label.                                                                |
 
 ## Constraints and Risks
 
@@ -439,6 +570,22 @@ needs its own branch for delegations.
   still finish. An older Harness cannot parse the new record kind, so it cannot
   open a Session that holds one. Rolling the Harness back therefore strands those
   Sessions until it is upgraded again.
+- **Upgrade order for follow-ups.** Upgrade every Java server before any Harness, and
+  roll back in the opposite order. A Harness offers `sessionId` as soon as it is
+  upgraded. A server that is too old fails such a call and creates nothing. A Harness
+  that is too old cannot read the envelope of a follow-up, so it cannot deliver its
+  result until it is upgraded.
+- **A follow-up reads the Session's history.** Its answer can repeat anything said in
+  that Session before, and everyone who can read A can read the answer. Both people
+  could read it in B themselves, and private Sessions are excluded.
+- **Waiting follow-ups cost queries.** After its first 15 s, each one runs the dispatch
+  checks once per round, for up to 10 minutes. One attempt on a busy Session takes 38
+  SQL statements (measured on MySQL 8.4), so each server replica sends at most about 8
+  per second for one waiting follow-up. A scan takes at most 50 records, and a Session
+  has at most 4 open.
+- **A late refusal is silent.** A `sent` follow-up that is refused after waiting sends no
+  notification, like every other refused or failed `sent` delegation. The Task shows
+  it.
 - **One more scan.** The relay adds one indexed query per scan interval and server
   replica, like the child relay's.
 - **Automation is limited.** A Turn started by a wake, such as a loop or a monitor,
@@ -454,32 +601,8 @@ needs its own branch for delegations.
 | 1a. Contracts             | The record kind, the registries of §4.2 except the enabled list, and the Task fields, in both languages | Shared fixtures pass in TypeScript and Java; nothing creates the new kind yet          |
 | 1b. Control plane         | The dispatch endpoint, the ledger row, the relay, cancel and the close branch                           | Items 2 to 4 of the validation plan pass on H2 and MySQL                               |
 | 1c. Harness and Web Shell | The enabled kind, the tool, approval, the wait, the notification and the Task link                      | A real-process run from A to B in both modes; the setting stays off by default         |
-| 2. Follow-ups             | See the next section                                                                                    | A short design update reviewed before the code                                         |
+| 2. Follow-ups             | §4.10                                                                                                   | Items 8 to 10 of the validation plan pass                                              |
 | 3. Hardening              | Fault injection at every step between two commits, and a full end-to-end run                            | The setting can be on by default                                                       |
-
-## Direction for Follow-Ups (Slice 2)
-
-Slice 2 adds `sessionId` to the tool. These points are the current direction, not a
-specification:
-
-- The follow-up is an ordinary Turn in the existing Session, admitted through
-  `insertTurnCommand`, with the ledger row in the same transaction.
-- `turn_active`, `user_message_queue_pending` and `session_context_busy` mean
-  "retry later". The delegation waits in A, and the relay repeats the dispatch. The
-  prompt is never put into B's user message queue, which would inject it into
-  someone else's running Turn.
-- The record needs no new key: a follow-up opens with `targetSessionId` already set.
-- The access check of §4.5 stays, and B's Session must also be visible to both
-  people. A Session that is closed, missing or in another Workspace is refused and
-  never replaced.
-- **Refuse, never narrow.** An existing Session has its own approval mode. A
-  follow-up is refused when the effective mode of §4.6 differs from that mode, so no
-  Turn ever needs a mode of its own. As in Slice 1, people with access to B can still
-  change the Session's mode while the Turn runs, and the Turn follows it.
-- Recursion has to be decided for a Turn, not only for a Session: a follow-up may
-  target a Session that is itself allowed to delegate.
-- If a queue or a new column turns out to be necessary, the migration belongs to
-  this slice.
 
 ## Validation Plan
 
@@ -501,16 +624,34 @@ specification:
    another Turn in B's Workspace untouched and B's Session `ACTIVE`. With a limit
    of one Turn slot, a `first-turn` delegation on one Harness completes.
 6. **Faults.** In Slice 1, lose the endpoint's answer, and restart Java and each
-   Harness during the run. In Slice 3, stop at every step between two commits.
+   Harness during the run. In Slice 3, stop at every step between two commits, for a
+   new and an existing Session, and kill the Harness or restart Java there.
 7. **Unchanged paths.** The existing `agent`, workflow and close suites pass without
    changes to their assertions.
+8. **Follow-up admission (H2 and MySQL).** Each condition of §4.10 fails in turn, all
+   unavailable Sessions produce the same refusal, and no case creates a Session. The
+   approval matrix is tested cell by cell. Dispatch against early cancel and dispatch
+   against dispatch leave exactly one row, and a Turn only if that row names it.
+9. **Busy and recursion.** Each of the three busy codes leaves no row, the relay starts
+   the Turn once the Session is free, and gives up after the limit. It also starts one
+   whose Session is free when more older ones wait than a scan takes. A stop during the
+   wait starts nothing. A followed-up Turn cannot delegate, while the next Turn that a
+   person starts in the same Session can. The relay keeps the row when its last attempt
+   cannot read the target Turn.
+10. **Follow-up end to end with real processes.** A follows up a Session that it
+    delegated to and one that a person created in B, in both modes. The second Turn
+    answers from the context of the first. The number of Sessions in B does not change.
+11. **Project directory.** Dispatch to a root Workspace and an imported `projects/L`.
+    Expect `.` and `L` respectively, and no creation without access. Replay both new
+    and legacy delegations without adding a Turn. A follow-up to the legacy Session
+    leaves its directory at `.`.
 
 ## Acceptance Criteria
 
 Slice 1 is complete when all of these hold with the setting on:
 
-- A delegation from A runs in B under B's directory, instructions, Skills and tools,
-  and A's binding is unchanged.
+- A new delegation from A runs in B's default project directory with B's
+  instructions, Skills and tools, and A's binding is unchanged.
 - `first-turn` returns the result of the Turn it started. `sent` returns at once
   with the Task ID and the target IDs, and its result later wakes A exactly once.
 - If the owner of A's Session or the submitter of the Turn lacks access to B, the call
@@ -525,11 +666,29 @@ Slice 1 is complete when all of these hold with the setting on:
 - With the setting off, no Session is offered the tool and existing behavior is
   unchanged.
 
+Slice 2 is complete when these hold as well:
+
+- A follow-up by Session ID runs as one Turn in that Session with its context, both for a
+  Session that a delegation created and for one that a person created. It never creates
+  a Session, and the Session keeps its owner, creator, title and approval mode.
+- A completed call in either mode tells the model the ID it needs for a follow-up.
+- A Session that is missing, closed, private, a child or in another Workspace gets one
+  common refusal, and nothing is started.
+- A follow-up never runs in a Session whose approval mode is wider than A's allows.
+- A follow-up to a busy Session starts after the running work, or ends as refused
+  after the limit. It never joins a Turn that someone else started.
+- Cancelling a follow-up leaves every other Turn and message of that Session untouched.
+- A Turn that a delegation started cannot delegate.
+
 ## Deferred Work
 
-No question is open for Slice 1. Two extensions wait for a concrete need:
+These extensions wait for a concrete need:
 
 - **Delegation from wakes.** Loops and monitors could delegate as the person who set
   them up. That person would have to be recorded on the wake first.
-- **Narrowing a single Turn.** Slice 2 refuses instead. Narrowing would need a mode on
-  the Turn and in the Harness that live approval updates cannot widen.
+- **Narrowing a single Turn.** Slice 2 refuses instead (§4.10).
+- **Telling A about a failed `sent` delegation.** The daemon does this. Here a failure
+  has no result to accept, so it would need its own notification record.
+- **Showing A's reply to a `sent` result.** Turns that a wake starts are not part of the
+  public event stream, for loops and background agents as well, so the Web Shell does
+  not show the reply. It shows the finished Task and the target Session.

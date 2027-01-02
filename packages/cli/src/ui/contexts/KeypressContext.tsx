@@ -150,6 +150,10 @@ const KeypressContext = createContext<KeypressContextValue | undefined>(
 );
 const debugLogger = createDebugLogger('KEYPRESS');
 
+export function useOptionalKeypressContext() {
+  return useContext(KeypressContext);
+}
+
 export function useKeypressContext() {
   const context = useContext(KeypressContext);
   if (!context) {

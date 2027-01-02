@@ -31,6 +31,7 @@ import type {
   WorkspaceMcpResult,
   WorkspaceMcpToolsResult,
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
+import type { ScheduledDeliveryStage } from '@qwen-code/acp-protocol/child/families/channel.js';
 import type { WorkspaceProvidersResult } from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import type { WorkspaceSkillsResult } from '@qwen-code/acp-protocol/child/families/skills.js';
 import type { ServeWorkflowActionInput } from '@qwen-code/acp-protocol/child/families/tasks.js';
@@ -251,22 +252,9 @@ export const WEB_SHELL_MOD_ROW_SITES: readonly string[] = [
   'Thinking',
 ];
 
-/**
- * A session's answer for one row: no hook hears its site, so the client asks
- * no more of the session; its hooks did not answer in time or the session
- * moved on, so it may ask again; or their answer, with `props` to draw only
- * where they rewrote the row.
- */
-export type BridgeModRowAnswer =
-  | { status: 'unhooked' }
-  | { status: 'unanswered' }
-  | { status: 'answered'; props?: Record<string, unknown> };
+export type { BridgeModRowAnswer } from '@qwen-code/acp-protocol/child/families/ui.js';
 
-/**
- * Which of a scheduled run's two messages a delivery is. A run whose work
- * settles within its first turn sends one message and names no stage.
- */
-export type ScheduledDeliveryStage = 'interim' | 'final';
+export type { ScheduledDeliveryStage };
 
 export function scheduledDeliveryId(
   taskId: string,
@@ -365,6 +353,27 @@ export interface ServeSessionSupportedCommandsStatus
   unavailable?: true;
 }
 
+// Older children accept run-saved but silently ignore an attached budget.
+export function workflowBudgetError(
+  action: string,
+  budget: unknown,
+): string | undefined {
+  if (action !== 'run-saved-with-budget') {
+    return budget === undefined
+      ? undefined
+      : 'A budget requires run-saved-with-budget';
+  }
+  if (
+    !budget ||
+    typeof budget !== 'object' ||
+    Array.isArray(budget) ||
+    !Object.keys(budget).length
+  ) {
+    return 'Expected a non-empty workflow budget';
+  }
+  return undefined;
+}
+
 /**
  * The start input a workflow-action request carries, or `undefined` when it
  * carries none — in which case the request reaching the session runtime is
@@ -378,6 +387,9 @@ export function readServeWorkflowActionInput(
   body: Record<string, unknown>,
 ): ServeWorkflowActionInput | undefined {
   const input: ServeWorkflowActionInput = {};
+  if (Object.hasOwn(body, 'budget')) {
+    input.budget = body['budget'] as ServeWorkflowActionInput['budget'];
+  }
   // `args` is any JSON value, `null` included, so presence decides.
   if (Object.hasOwn(body, 'args')) input.args = body['args'];
   if (Object.hasOwn(body, 'sourceRef')) {

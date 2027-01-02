@@ -79,6 +79,11 @@ export interface ManagedFleetTaskPreview {
   readonly kind: ManagedTask['kind'];
   readonly state: string;
   readonly childSessionId?: string;
+  /** Where a Workspace delegation runs; opening it needs access there. */
+  readonly target?: {
+    readonly sessionId: string;
+    readonly workspaceId: string;
+  };
   readonly stopRequested?: boolean;
   readonly updatedAt: number;
 }
@@ -91,6 +96,7 @@ export interface ManagedFleetTaskBreakdown {
   readonly backgroundShells: number;
   readonly monitors: number;
   readonly workflows: number;
+  readonly delegations: number;
   readonly automationRuns: number;
   readonly channelDeliveries: number;
   readonly other: number;
@@ -202,6 +208,7 @@ export const EMPTY_MANAGED_TASK_BREAKDOWN: ManagedFleetTaskBreakdown = {
   backgroundShells: 0,
   monitors: 0,
   workflows: 0,
+  delegations: 0,
   automationRuns: 0,
   channelDeliveries: 0,
   other: 0,
@@ -341,6 +348,7 @@ export function summarizeManagedTasks(
   let activeBackgroundShells = 0;
   let activeMonitors = 0;
   let activeWorkflows = 0;
+  let activeDelegations = 0;
   let activeAutomationRuns = 0;
   let activeChannelDeliveries = 0;
   let activeOther = 0;
@@ -369,6 +377,9 @@ export function summarizeManagedTasks(
         case 'workflow':
           activeWorkflows += 1;
           break;
+        case 'session_delegation':
+          activeDelegations += 1;
+          break;
         case 'automation_run':
           activeAutomationRuns += 1;
           break;
@@ -385,6 +396,14 @@ export function summarizeManagedTasks(
       kind: task.kind,
       state: normalizedState,
       childSessionId: task.childSessionId,
+      ...(task.targetSessionId && task.targetWorkspaceId
+        ? {
+            target: {
+              sessionId: task.targetSessionId,
+              workspaceId: task.targetWorkspaceId,
+            },
+          }
+        : {}),
       stopRequested: task.stopRequested,
       updatedAt: task.settledAt ?? task.startedAt ?? task.createdAt,
     });
@@ -397,6 +416,7 @@ export function summarizeManagedTasks(
     activeBackgroundShells +
     activeMonitors +
     activeWorkflows +
+    activeDelegations +
     activeAutomationRuns +
     activeChannelDeliveries +
     activeOther;
@@ -418,6 +438,7 @@ export function summarizeManagedTasks(
     backgroundShells: activeBackgroundShells,
     monitors: activeMonitors,
     workflows: activeWorkflows,
+    delegations: activeDelegations,
     automationRuns: activeAutomationRuns,
     channelDeliveries: activeChannelDeliveries,
     other: activeOther,

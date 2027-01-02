@@ -12,6 +12,7 @@ import type { ResultOptions } from './io/BaseJsonOutputAdapter.js';
 import { JsonOutputAdapter } from './io/JsonOutputAdapter.js';
 import { StreamJsonOutputAdapter } from './io/StreamJsonOutputAdapter.js';
 import { subscribeToHeadlessChatRecordingFailures } from './chat-recording-failure.js';
+import { OneShotShells } from './one-shot-shells.js';
 import type { CLIMessage, CLISystemMessage } from './types.js';
 
 /** The id of the turn after `promptId`, in the `<session>########<turn>` form. */
@@ -54,24 +55,27 @@ export async function runWithSessionStartMessage(
       ? new StreamJsonOutputAdapter(config, config.getIncludePartialMessages())
       : new EarlierTurnOutputAdapter(config);
   const reported = new Map<string, Set<string>>();
+  const oneShotShells = new OneShotShells(config.getBackgroundShellRegistry());
   const unsubscribe = subscribeToHeadlessChatRecordingFailures(config, adapter);
-  let exitCode: number;
   try {
-    exitCode = await run(config, settings, message, promptId, {
+    const exitCode = await run(config, settings, message, promptId, {
       adapter,
+      promptFollows: true,
+      oneShotShells,
       modDiagnostics: { reported },
+    }).finally(unsubscribe);
+    if (exitCode !== 0) return exitCode;
+    return await run(config, settings, input, nextPromptId(promptId), {
+      oneShotShells,
+      modDiagnostics: {
+        reported,
+        earlierLogs:
+          adapter instanceof EarlierTurnOutputAdapter
+            ? adapter.modLogs
+            : undefined,
+      },
     });
   } finally {
-    unsubscribe();
+    oneShotShells.close();
   }
-  if (exitCode !== 0) return exitCode;
-  return run(config, settings, input, nextPromptId(promptId), {
-    modDiagnostics: {
-      reported,
-      earlierLogs:
-        adapter instanceof EarlierTurnOutputAdapter
-          ? adapter.modLogs
-          : undefined,
-    },
-  });
 }

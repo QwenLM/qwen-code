@@ -16,7 +16,7 @@ import { writeStderrLine } from './support/utils/stdioHelpers.js';
  *  - gated on `--open` and the UI actually being mounted
  *    (`webShellMounted`); bare `--open` remains a no-op when
  *    `shouldLaunchBrowser()` is false, while `--open-with-auth` prints a
- *    manual URL instead;
+ *    manual URL unless it contains a sensitive token;
  *  - wildcard bind hosts (`0.0.0.0` / `[::]`) are rewritten to loopback so the
  *    URL is client-addressable;
  *  - the token rides in the URL fragment (`#token=`), which is never sent to
@@ -30,6 +30,7 @@ export async function maybeOpenWebShellBrowser(
     url: string;
     webShellMounted: boolean;
     resolvedToken?: string;
+    sensitiveUrl?: boolean;
     runtimeReady?: Promise<void>;
   },
   open: boolean,
@@ -38,6 +39,12 @@ export async function maybeOpenWebShellBrowser(
   if (!open || !handle.webShellMounted) return;
   const shouldLaunch = shouldLaunchBrowser();
   if (!shouldLaunch && !manualFallbackWhenIneligible) return;
+  if (!shouldLaunch && handle.sensitiveUrl) {
+    writeStderrLine(
+      'Browser launch is unavailable. The sign-in URL is hidden.',
+    );
+    return;
+  }
   try {
     await handle.runtimeReady;
   } catch (runtimeErr) {
@@ -71,8 +78,16 @@ export async function maybeOpenWebShellBrowser(
           '(visible via `ps` / /proc); on a multi-user host open the URL manually instead.',
       );
     }
-    await openBrowserSecurely(target.toString());
+    if (handle.sensitiveUrl) {
+      await openBrowserSecurely(target.toString(), { sensitiveUrl: true });
+    } else {
+      await openBrowserSecurely(target.toString());
+    }
   } catch (browserErr) {
+    if (handle.sensitiveUrl) {
+      writeStderrLine('Failed to open the browser. The sign-in URL is hidden.');
+      return;
+    }
     const manualUrl =
       manualFallbackWhenIneligible && target
         ? `. Please open this URL manually: ${target.toString()}`

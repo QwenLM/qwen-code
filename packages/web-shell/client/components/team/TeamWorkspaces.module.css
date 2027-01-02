@@ -1,0 +1,44 @@
+.panel {
+  min-width: 0;
+  padding: 1rem;
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+  color: var(--foreground);
+}
+
+.panel ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row,
+.row form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.row {
+  justify-content: space-between;
+  padding-block: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.row select {
+  max-width: 100%;
+  min-height: 2.5rem;
+  padding-inline: 0.5rem;
+  color: var(--foreground);
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+}
+
+.row select:focus-visible,
+.row button[aria-pressed='true'] {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}

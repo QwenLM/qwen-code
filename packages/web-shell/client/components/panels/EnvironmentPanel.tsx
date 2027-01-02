@@ -19,7 +19,6 @@ import {
   FileDiffIcon,
   FolderClosedIcon,
   GitBranchIcon,
-  LoaderCircleIcon,
   PauseIcon,
   PlayIcon,
   RefreshCwIcon,
@@ -55,6 +54,7 @@ import {
 import { BranchPickerPopover } from '../BranchPickerPopover';
 import { artifactDisplayName } from '../artifacts/artifactUtils';
 import { FileTypeIcon } from '../FileTypeIcon';
+import { RunningRingIcon } from '../ui/running-ring';
 import { Skeleton } from '../ui/skeleton';
 import styles from './EnvironmentPanel.module.css';
 import taskStyles from './EnvironmentPanel.tasks.module.css';
@@ -103,6 +103,7 @@ interface EnvironmentPanelProps {
   onOpenAgent?: (task: DaemonSessionAgentTaskStatus) => void;
   onOpenAgentWorkflow?: () => void;
   onOpenSubSession?: (task: DaemonSessionSubSessionTaskStatus) => void;
+  onOpenSubSessionsOverview?: (trigger: HTMLButtonElement) => void;
   onCancelSubSession?: (
     task: DaemonSessionSubSessionTaskStatus,
   ) => Promise<void> | void;
@@ -186,7 +187,7 @@ export function isTaskInProgress(
 function taskStatusIcon(status: DaemonSessionTaskWithWorkflowStatus['status']) {
   if (status === 'completed') return <CircleCheckIcon />;
   if (isTaskInProgress(status)) {
-    return <LoaderCircleIcon className={styles.statusRunning} />;
+    return <RunningRingIcon />;
   }
   if (status === 'failed') return <CircleXIcon />;
   if (status === 'cancelled') return <CircleStopIcon />;
@@ -249,6 +250,7 @@ export function EnvironmentPanel({
   onOpenAgent,
   onOpenAgentWorkflow,
   onOpenSubSession,
+  onOpenSubSessionsOverview,
   onCancelSubSession,
   onOpenTask,
   onOpenScheduledTask,
@@ -784,17 +786,31 @@ export function EnvironmentPanel({
 
       {items.includes('subSessions') && subSessions.length > 0 && (
         <section className={styles.section}>
-          <button
-            type="button"
-            className={styles.sectionHeader}
-            aria-expanded={subSessionsExpanded}
-            onClick={() => setSubSessionsExpanded((expanded) => !expanded)}
-          >
-            <span>{t('environment.subSessions')}</span>
-            {!subSessionsExpanded && (
-              <ChevronRightIcon className="rtl:-scale-x-100" />
+          <div className={styles.sectionHeaderRow}>
+            <button
+              type="button"
+              className={styles.sectionHeader}
+              aria-expanded={subSessionsExpanded}
+              onClick={() => setSubSessionsExpanded((expanded) => !expanded)}
+            >
+              <span>{t('environment.subSessions')}</span>
+              {!subSessionsExpanded && (
+                <ChevronRightIcon className="rtl:-scale-x-100" />
+              )}
+            </button>
+            {onOpenSubSessionsOverview && (
+              <button
+                type="button"
+                className={styles.sectionHeaderAction}
+                data-testid="environment-sub-sessions-open-overview"
+                onClick={(event) =>
+                  onOpenSubSessionsOverview(event.currentTarget)
+                }
+              >
+                {t('sessionsOverview.title')}
+              </button>
             )}
-          </button>
+          </div>
           {subSessionsExpanded && (
             <SubSessionFleetPanel
               subSessions={subSessions}

@@ -31,7 +31,7 @@ import {
   WorkerWorkspaceBindDialog,
 } from './WorkerWorkspaceBindDialog';
 import {
-  formatPersonalWorkerBadgeText,
+  formatPersonalWorkerBadgeParts,
   formatPersonalWorkerTooltip,
 } from './personal-worker-workspace-meta';
 import type { WorkerGatewayNode } from './worker-gateway-client';
@@ -153,7 +153,7 @@ export function useAppPersonalWorkerBridge({
       workspaces.map((item) => {
         const workerMeta = catalog.getWorkspaceMeta(item.workspaceId);
         if (workerMeta) {
-          const badgeText = formatPersonalWorkerBadgeText(
+          const { host, status } = formatPersonalWorkerBadgeParts(
             workerMeta,
             workerCopy,
           );
@@ -167,7 +167,7 @@ export function useAppPersonalWorkerBridge({
             key: item.workspaceId,
             disabled: !item.canCreateSession,
             title: tooltipText,
-            searchText: `${item.displayName} ${badgeText} ${workerMeta.canonicalRoot ?? ''}`,
+            searchText: `${item.displayName} ${host}${status?.suffix ?? ''} ${workerMeta.canonicalRoot ?? ''}`,
             onSelect: () => onSelectManagedWorkspace(item.workspaceId),
             label: (
               <span
@@ -177,8 +177,12 @@ export function useAppPersonalWorkerBridge({
               >
                 <RemoteWorkerFolderIcon surface="popover" />
                 <span className="min-w-0 truncate">{item.displayName}</span>
-                <WorkspaceExecutionPill remote className="ms-auto">
-                  {badgeText}
+                <WorkspaceExecutionPill
+                  remote
+                  status={status}
+                  className="ms-auto"
+                >
+                  {host}
                 </WorkspaceExecutionPill>
               </span>
             ),
@@ -289,6 +293,7 @@ export function AppPersonalWorkerBindDialog({
         if (!open) bridge.closeBindDialog();
       }}
       node={bridge.pendingBindWorkerNode}
+      catalogNodes={bridge.catalog.nodes}
       client={bridge.catalog.client}
       managedBinding={
         bridge.managedAgentProvider?.workspaceBinding

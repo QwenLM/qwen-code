@@ -420,6 +420,16 @@ describe('managed-local pure gateway self-update routes', () => {
   });
 
   it('surfaces manualOnlyInstructions when configured (e.g. colocated bundle)', async () => {
+    const managedDir = path.join(rootDir, 'managed-bundle');
+    await mkdir(managedDir, { recursive: true });
+    await writeFile(
+      path.join(managedDir, 'manifest.json'),
+      JSON.stringify({ managedLocal: true }),
+    );
+    mocks.installation.mockResolvedValueOnce({
+      isStandalone: true,
+      standaloneDir: managedDir,
+    });
     gateway = await startManagedLocalGateway({
       ...baseGatewayOptions(),
       restartForUpdate: vi.fn(async () => {}),

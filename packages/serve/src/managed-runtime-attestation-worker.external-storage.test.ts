@@ -4,11 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import type { ManagedContextBoot } from './managed-context-envelope.js';
@@ -40,6 +40,7 @@ const tempDirs: string[] = [];
 const sockets: WebSocket[] = [];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const ws of sockets.splice(0)) {
     try {
       ws.terminate();
@@ -128,33 +129,37 @@ async function installAndActivate(
   boot: ManagedContextBoot,
   headers: Record<string, string>,
   sessionId: string,
-): Promise<void> {
+  cwdRelative = '.',
+) {
   const binding = {
     tenantId: boot.tenantId,
     workspaceId: boot.workspaceId,
     workspaceGeneration: boot.workspaceGeneration,
     storageId: boot.storageId,
-    cwdRelative: '.',
+    cwdRelative,
     contextRevision: '1',
     contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
   };
   const contextDigest = computeManagedContextDigest(binding);
-  expect(
-    (
-      await postJson(
-        `${baseUrl}/internal/managed-runtime/v3/context`,
-        headers,
-        {
-          protocolVersion: 3,
-          managedContext: 'managed-context/1',
-          operationId: `op-${sessionId}`,
-          sessionId,
-          binding,
-          contextDigest,
-        },
-      )
-    ).status,
-  ).toBe(200);
+  const installed = await postJson(
+    `${baseUrl}/internal/managed-runtime/v3/context`,
+    { ...headers, 'X-Qwen-Managed-Worker-Environment': '1' },
+    {
+      protocolVersion: 3,
+      managedContext: 'managed-context/1',
+      operationId: `op-${sessionId}`,
+      sessionId,
+      binding,
+      contextDigest,
+    },
+  );
+  expect(installed.status).toBe(200);
+  const { workerEnvironment } = await installed.json();
+  expect(workerEnvironment).toMatchObject({
+    platform: process.platform,
+    arch: process.arch,
+    executionEnvironment: 'external',
+  });
   expect(
     (
       await postJson(`${baseUrl}${WORKSPACE_ACTIVATION_ROUTE.path}`, headers, {
@@ -167,6 +172,7 @@ async function installAndActivate(
       })
     ).status,
   ).toBe(200);
+  return workerEnvironment;
 }
 
 async function openTerminalWs(
@@ -212,6 +218,26 @@ async function openTerminalWs(
     });
   });
   return ws;
+}
+
+async function expectTerminalOutput(
+  ws: WebSocket,
+  command: string,
+  expected: string,
+): Promise<void> {
+  let output = '';
+  const onMessage = (data: WebSocket.RawData) => {
+    output += data.toString();
+  };
+  ws.on('message', onMessage);
+  try {
+    ws.send(`${command}\r`);
+    await vi.waitFor(() => expect(output).toContain(expected), {
+      timeout: 10_000,
+    });
+  } finally {
+    ws.off('message', onMessage);
+  }
 }
 
 describe('Personal worker route allowlists and disableShell route plan', () => {
@@ -321,7 +347,13 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
 
     // Install context, activate session, execute write_file, ack, then stop-drained.
     const sessionId = 'sess-ext-1';
-    await installAndActivate(workerA.ready.url, bootA, headers, sessionId);
+    const environment = await installAndActivate(
+      workerA.ready.url,
+      bootA,
+      headers,
+      sessionId,
+    );
+    expect(environment.shell).toMatch(/^(bash|cmd|powershell|pwsh)$/);
 
     const writeInput = { file_path: 'hello.txt', content: 'from-external' };
     const writeRef = {
@@ -379,6 +411,7 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
   it.skipIf(process.platform === 'win32')(
     'admits interactive terminal WS for EXTERNAL_SHELL and DEVELOPER digests, and refuses non-terminal digest or disableShell',
     async () => {
+      vi.stubEnv('SHELL', undefined);
       const ws = await createWorkspaceDir();
 
       // 1. EXTERNAL_SHELL_CAPABILITY_DIGEST admits interactive terminal WS.
@@ -394,28 +427,25 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
         { externalStorage: makeExternalStorage() },
       );
       handles.push(extWorker);
+      await fs.mkdir(path.join(ws, 'project'));
+      await installAndActivate(
+        extWorker.ready.url,
+        extBoot,
+        authHeaders(extBoot),
+        `terminal-${createHash('sha256').update('sess-ext-term:term-ext-1').digest('hex')}`,
+        'project',
+      );
       const extWs = await openTerminalWs(
         extWorker.ready.url,
         extBoot,
         'term-ext-1',
         'sess-ext-term',
       );
-      const echoed = new Promise<string>((resolve, reject) => {
-        let buf = '';
-        const timer = setTimeout(
-          () => reject(new Error('pty timeout')),
-          10_000,
-        );
-        extWs.on('message', (data) => {
-          buf += data.toString();
-          if (buf.includes('ext-pty-marker')) {
-            clearTimeout(timer);
-            resolve(buf);
-          }
-        });
-      });
-      extWs.send('echo ext-pty-marker\r');
-      expect(await echoed).toContain('ext-pty-marker');
+      await expectTerminalOutput(
+        extWs,
+        `printf 'ext-pty-marker=%s;\\n' "$(pwd -P)"`,
+        `ext-pty-marker=${ws}/project;`,
+      );
       extWs.close();
 
       // 2. DEVELOPER_CAPABILITY_DIGEST admits interactive terminal WS.
@@ -437,6 +467,12 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
         { externalStorage: makeExternalStorage() },
       );
       handles.push(devWorker);
+      await installAndActivate(
+        devWorker.ready.url,
+        devBoot,
+        authHeaders(devBoot),
+        `terminal-${createHash('sha256').update('sess-dev-term:term-dev-1').digest('hex')}`,
+      );
       const devWs = await openTerminalWs(
         devWorker.ready.url,
         devBoot,
@@ -587,7 +623,13 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
     handles.push(worker);
     const headers = authHeaders(boot);
     const sessionId = 'sess-noshell';
-    await installAndActivate(worker.ready.url, boot, headers, sessionId);
+    const environment = await installAndActivate(
+      worker.ready.url,
+      boot,
+      headers,
+      sessionId,
+    );
+    expect(environment).not.toHaveProperty('shell');
 
     const exec = (
       callId: string,
@@ -634,4 +676,83 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
     ).not.toBe(200);
     await expect(fs.stat(gateMarker)).rejects.toThrow();
   });
+
+  it('refuses stop-drained with 409 managed_runtime_busy while a PTY terminal is active without interrupting it, and succeeds after the terminal closes', async () => {
+    vi.stubEnv('SHELL', undefined);
+    const ws = await createWorkspaceDir();
+    const storage = makeExternalStorage({ physicalKey: 'pk-pty-busy' });
+    const boot = makeBoot(ws, {
+      capabilityDigest: EXTERNAL_SHELL_CAPABILITY_DIGEST,
+    });
+    const worker = await startManagedRuntimeAttestationWorker(
+      boot,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { externalStorage: storage },
+    );
+    handles.push(worker);
+
+    const pubHeaders = {
+      ...authHeaders(boot),
+      'x-qwen-managed-storage-revision': String(storage.registrationRevision),
+      'x-qwen-managed-runtime-incarnation': boot.runtimeIncarnation,
+    };
+    const stopUrl = `${worker.ready.url}/internal/managed-runtime/v2/publication:stop-drained`;
+
+    await installAndActivate(
+      worker.ready.url,
+      boot,
+      authHeaders(boot),
+      `terminal-${createHash('sha256').update('sess-busy-1:term-busy-1').digest('hex')}`,
+      '.',
+    );
+    const termWs = await openTerminalWs(
+      worker.ready.url,
+      boot,
+      'term-busy-1',
+      'sess-busy-1',
+    );
+    // Only the original shell can expand the marker after the refused stop.
+    const windows = process.platform === 'win32';
+    const marker = windows ? '%QWEN_DRAIN_MARKER%' : '$QWEN_DRAIN_MARKER';
+    termWs.send(`${windows ? 'set' : 'export'} QWEN_DRAIN_MARKER=pty\r`);
+    await expectTerminalOutput(termWs, `echo ${marker}-before`, 'pty-before');
+
+    // stop-drained must refuse with 409 managed_runtime_busy while the PTY is live.
+    const busyRes = await postJson(stopUrl, pubHeaders, {
+      protocolVersion: 2,
+      channel: 'all',
+    });
+    expect(busyRes.status).toBe(409);
+    expect(await busyRes.json()).toMatchObject({
+      code: 'managed_runtime_busy',
+    });
+
+    await expectTerminalOutput(termWs, `echo ${marker}-after`, 'pty-after');
+
+    // Release the terminal explicitly and wait for the worker to terminate the PTY.
+    const closed = new Promise<void>((resolve) =>
+      termWs.once('close', () => resolve()),
+    );
+    termWs.send(`\x00${JSON.stringify({ type: 'release' })}`);
+    await closed;
+
+    // Now stop-drained succeeds and seals future terminal admission.
+    const drainedRes = await postJson(stopUrl, pubHeaders, {
+      protocolVersion: 2,
+      channel: 'all',
+    });
+    expect(drainedRes.status).toBe(200);
+    expect(await drainedRes.json()).toMatchObject({
+      protocolVersion: 2,
+      state: 'drained',
+      receipts: [],
+    });
+
+    await expect(
+      openTerminalWs(worker.ready.url, boot, 'term-after-drain', 'sess-busy-1'),
+    ).rejects.toMatchObject({ status: 503 });
+  }, 30_000);
 });

@@ -33,7 +33,10 @@ import {
   type ModRenderInput,
   type ModRenderSite,
 } from '@qwen-code/qwen-code-core/mods/render-tree.js';
-import type { ModToolCall } from '@qwen-code/qwen-code-core/mods/tool-events.js';
+import type {
+  ModToolCall,
+  ModToolRunner,
+} from '@qwen-code/qwen-code-core/mods/tool-events.js';
 import {
   MOD_END_TIMEOUT_MS,
   MOD_MAX_BYTES,
@@ -805,6 +808,11 @@ export class ModSession implements ICommandLoader {
     return this.runtime?.hasToolHooks === true;
   }
 
+  /** Whether a loaded Mod may hear the tool's calls. */
+  hearsTool(name: string): boolean {
+    return this.runtime?.hearsTool(name) === true;
+  }
+
   /**
    * Reports the band's input. A change of its key renders, after a change of
    * width or of `maxRows` has settled; a change of height alone does not.
@@ -1113,7 +1121,7 @@ export class ModSession implements ICommandLoader {
 
   toolCall(onRepeat: () => void): ModToolCall | undefined {
     if (!this.hasToolHooks) return undefined;
-    return (input, next, signal) => {
+    const run: ModToolRunner = (input, next, signal) => {
       const generation = this.toolGeneration;
       const sessionId = this.sessionId;
       const active = AbortSignal.any([
@@ -1166,6 +1174,9 @@ export class ModSession implements ICommandLoader {
       this.toolQueue = task.catch(() => {});
       return task;
     };
+    return Object.assign(run, {
+      hears: (tool: string) => this.hearsTool(tool),
+    });
   }
 
   // `$.prompt.submit` lands here once the hooks let the prompt through.

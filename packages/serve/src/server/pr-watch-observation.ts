@@ -50,6 +50,7 @@ import { lifecyclePrKey } from '../routes/pr-link-lifecycle.js';
 import { derivePrAttention } from '../inbox/pr-attention.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
+import { normalizeWatchHost } from './pr-watch-host.js';
 import {
   claimPrWatchOwnership,
   deletePrWatchStateFile,
@@ -1330,10 +1331,7 @@ export function planPrWatchRead(
   return { detail, comments };
 }
 
-/** Normalise a host for the allowed-host comparison: lowercase, no `www.`. */
-export function normalizeWatchHost(host: string): string {
-  return host.toLowerCase().replace(/^www\./, '');
-}
+export { normalizeWatchHost };
 
 /**
  * The watch identity of a binding URL, normalised exactly as `pullRequestKey`

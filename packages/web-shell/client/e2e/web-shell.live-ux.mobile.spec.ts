@@ -245,8 +245,7 @@ test('S1+S3: mobile + menu puts Open Live Voice above the fold, compacts media i
   expect(layout.tiles.map((t) => t.text)).toEqual([
     'Photos',
     'Take photo',
-    'Attach files',
-    'Upload to workspace',
+    'Add file',
   ]);
   expect(layout.distinctTileRows).toBe(2);
   for (const tile of layout.tiles) {

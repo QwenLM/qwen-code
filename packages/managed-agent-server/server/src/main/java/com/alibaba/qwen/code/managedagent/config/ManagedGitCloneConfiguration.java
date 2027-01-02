@@ -36,18 +36,28 @@ public class ManagedGitCloneConfiguration {
     @Nullable
     Grant workspaceGitCloneGrant(ManagedAgentSettings settings, @Nullable CloneEgress egress,
             @Nullable CloneCapacity capacity) {
-        var broker = settings.getRuntimeBroker();
-        if (egress == null || capacity == null || !"Linux".equals(System.getProperty("os.name"))
-                || !broker.isEnabled() || !"local-process".equals(broker.getProvisioner())) {
+        if (!(egress instanceof CloneAuthorization authorization) || capacity != authorization) {
             return null;
         }
+        boolean ready = false;
         try {
+            var broker = settings.getRuntimeBroker();
+            if (!"Linux".equals(System.getProperty("os.name")) || !broker.isEnabled()
+                    || !"local-process".equals(broker.getProvisioner())) {
+                return null;
+            }
             var selected = new RuntimeProviderRegistry().require(broker.getProvisioner());
-            return selected instanceof LocalGitCloneSupervisor.Factory factory
-                    ? grant(settings, egress, capacity, factory) : null;
+            var candidate = selected instanceof LocalGitCloneSupervisor.Factory factory
+                    ? grant(settings, authorization, authorization, factory) : null;
+            ready = candidate != null && authorization.matches(candidate.supervisor());
+            return ready ? candidate : null;
         } catch (IOException | RuntimeException | AssertionError | LinkageError unavailable) {
             LOG.warn("Clone grant disabled by configuration or isolation validation", unavailable);
             return null;
+        } finally {
+            if (!ready) {
+                authorization.close();
+            }
         }
     }
 
@@ -82,9 +92,20 @@ public class ManagedGitCloneConfiguration {
 
     @Bean
     @Nullable
+    WorkspaceGitCloneChannel workspaceGitCloneChannel(@Nullable Grant grant, @Nullable WorkspaceCreationStore creation,
+            @Nullable CloneAuthorization authorization) {
+        if (grant != null && creation != null && creation.enabled() && grant.allows(grant.tenant(), grant.actor())) {
+            return new WorkspaceGitCloneChannel(grant.supervisor(), grant.version());
+        }
+        if (authorization != null) {
+            authorization.close();
+        }
+        return null;
+    }
+
+    @Nullable
     WorkspaceGitCloneChannel workspaceGitCloneChannel(@Nullable Grant grant, @Nullable WorkspaceCreationStore creation) {
-        return grant != null && creation != null && creation.enabled() && grant.allows(grant.tenant(), grant.actor())
-                ? new WorkspaceGitCloneChannel(grant.supervisor(), grant.version()) : null;
+        return workspaceGitCloneChannel(grant, creation, null);
     }
 
     @Bean

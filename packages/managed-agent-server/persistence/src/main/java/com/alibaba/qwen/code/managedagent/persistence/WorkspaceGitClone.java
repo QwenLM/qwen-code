@@ -244,7 +244,7 @@ public final class WorkspaceGitClone {
         }
     }
 
-    private record Reservation(String tenant, String actor, String name, String url, String registrationId, String parentId) {
+    record Reservation(String tenant, String actor, String name, String url, String registrationId, String parentId) {
         String key() {
             return "git-clone:" + registrationId;
         }
@@ -267,7 +267,7 @@ public final class WorkspaceGitClone {
         }
     }
 
-    private static Reservation reservation(Entry job) {
+    static Reservation reservation(Entry job) {
         var data = intent(job);
         var value = new Reservation(job.tenant(), job.actor(), WorkspaceCreationStore.workspaceName(text(data, "name")),
                 safeUrl(text(data, "url")), text(data, "registrationId"), text(data, "parentId"));

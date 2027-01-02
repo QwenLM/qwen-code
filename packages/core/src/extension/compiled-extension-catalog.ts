@@ -39,6 +39,7 @@ import {
 import {
   cloneExtensionForSnapshot as cloneExt,
   getExtensionMutationEpoch as getEpoch,
+  inspectWorkspaceScopedExtensionStore as inspectStore,
   statExtensionWatchPath as statWatch,
   type ExtensionManagerCacheSnapshot as CacheSnap,
 } from './workspace-extension-cache.js';
@@ -495,21 +496,6 @@ function validMft(p: Rec): void {
   if (s !== undefined && !isRecArr(s)) fail(E.schema, 'settings');
   if (!opt(cf) && !isStrArr(cf)) fail(E.schema, 'ctx');
 }
-function watchStore(file: string, key?: string): string | undefined {
-  try {
-    const { text, stamp } = readFd(file, 65536, false);
-    const raw = parseObj(text, 'store');
-    const empty = (v: unknown) => isRec(v) && !Object.keys(v).length;
-    const extras =
-      key !== 'extensions' ||
-      (['versionedExtensions', 'legacyProjectionRemainder'] as const).every(
-        (k) => raw[k] === undefined || empty(raw[k]),
-      );
-    return empty(key ? raw[key] : raw) && extras ? `f:${stamp}` : undefined;
-  } catch (e) {
-    return isMiss((e as { cause?: unknown })?.cause) ? 'missing' : undefined;
-  }
-}
 function hydrateExt(raw: unknown, casRoots: readonly string[], locale: string) {
   if (!isRec(raw)) fail(E.schema, 'extension');
   const name = reqRe(raw['name'], NAME_RE);
@@ -733,9 +719,14 @@ export class SharedCompiledExtensionCatalog {
     const qDir = Storage.getGlobalQwenDir();
     const enF = path.join(cfgDir, 'extension-enablement.json');
     const stF = path.resolve(qDir, 'extension-store', 'state.json');
-    const [enW, stW] = [watchStore(enF), watchStore(stF, 'extensions')];
-    if (!enW || !stW) return null;
-    watched.push([enF, enW], [stF, stW]);
+    const store = inspectStore({
+      statePath: stF,
+      enablementPath: enF,
+      workspaceDir: wsDir,
+      pinnedLowerNames: new Set(matched.map((e) => e.name.toLowerCase())),
+    });
+    if (!store) return null;
+    watched.push([enF, store.enablementStamp], [stF, store.stateStamp]);
     const mft = trusted ? wsMftPath(wsDir) : null;
     if (mft && statWatch(mft) !== 'missing') return null;
     if (mft) watched.push([mft, 'missing']);

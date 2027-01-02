@@ -11351,6 +11351,7 @@ describe('CoreToolScheduler Plan shell routing', () => {
 
   type PlanShellOptions = {
     tools: MockTool[];
+    outsideWorkspace?: boolean;
     executionMode?: ApprovalMode;
     setDenialState?: ReturnType<typeof vi.fn>;
     mode?: () => ApprovalMode;
@@ -11421,7 +11422,9 @@ describe('CoreToolScheduler Plan shell routing', () => {
           },
           getAutoModeSettings: () => ({}),
           getCwd: () => '/tmp',
-          getWorkspaceContext: () => ({ isPathWithinWorkspace: () => true }),
+          getWorkspaceContext: () => ({
+            isPathWithinWorkspace: () => !options.outsideWorkspace,
+          }),
           getModel: () => 'test-model',
         },
       ),
@@ -11556,6 +11559,33 @@ describe('CoreToolScheduler Plan shell routing', () => {
 
     expect(execute).toHaveBeenCalledOnce();
     expect(getConfirmationDetails).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [ToolNames.READ_FILE, { file_path: '/other/report.csv' }, false],
+    [ToolNames.WEB_SEARCH, { query: 'docs' }, false],
+    [ToolNames.WEB_SEARCH, { query: 'docs' }, true],
+  ] as const)('Plan Auto %s %j stale=%s', async (name, args, stale) => {
+    let revision = 1;
+    runSideQueryMock.mockReset().mockImplementationOnce(async () => {
+      if (stale) revision++;
+      return { shouldBlock: false };
+    });
+    const execute = vi.fn().mockResolvedValue(textResult('ok'));
+    const { completed } = await runPlanShell(
+      {
+        tools: [shellTool({ name, permission: 'ask', execute })],
+        executionMode: ApprovalMode.AUTO,
+        revision: () => revision,
+        outsideWorkspace: true,
+      },
+      toolRequest('plan-read', name, args, 'prompt-read'),
+    );
+    expect(runSideQueryMock).toHaveBeenCalledTimes('query' in args ? 1 : 0);
+    expect(execute).toHaveBeenCalledTimes(stale ? 0 : 1);
+    expect(completed[0].status).toBe(stale ? 'error' : 'success');
+    if (stale)
+      expect(JSON.stringify(completed[0])).toContain('Approval mode changed');
   });
 
   it.each([ToolNames.SHELL, ToolNames.MONITOR])(

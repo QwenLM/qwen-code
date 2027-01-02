@@ -75,6 +75,7 @@ function historyOf(link: Link): StackConflictActivity[] {
 function mergePartialLinks(
   previous: readonly Link[],
   incoming: readonly RawLink[],
+  preserveBindings = true,
 ): Link[] {
   const merged = new Map<string, Link>();
   for (const link of incoming) {
@@ -86,6 +87,7 @@ function mergePartialLinks(
     });
   }
   for (const link of previous) {
+    if (!preserveBindings && link.kind !== 'verify') continue;
     const key = rawLinkKey(link);
     const fresh = merged.get(key);
     if (!fresh) {
@@ -117,6 +119,10 @@ function mergePartialLinks(
   return [...merged.values()];
 }
 
+function linksArePartial(snapshot: RawSnapshot): boolean {
+  return snapshot.bindingsPartial === true || snapshot.linksPartial === true;
+}
+
 function buildSnapshot(
   snapshot: RawSnapshot,
   cwd: string,
@@ -136,8 +142,15 @@ function buildSnapshot(
   return {
     ...snapshot,
     links:
-      snapshot.bindingsPartial === true && previous
-        ? mergePartialLinks(previous.links, snapshot.links)
+      linksArePartial(snapshot) && previous
+        ? mergePartialLinks(
+            previous.links,
+            snapshot.links,
+            !(
+              snapshot.linksPartial === true &&
+              snapshot.bindingsPartial === false
+            ),
+          )
         : links,
     cwd,
   };
@@ -222,7 +235,7 @@ export function usePrGroups(
           loading.delete(id);
           if (snapshot) {
             snapshots.set(id, buildSnapshot(snapshot, cwd, snapshots.get(id)));
-            if (snapshot.bindingsPartial === true) {
+            if (linksArePartial(snapshot)) {
               failed.add(id);
             } else {
               failed.delete(id);

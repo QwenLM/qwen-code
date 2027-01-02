@@ -112,4 +112,22 @@ describe('DaemonToolGuardPlugin', () => {
     });
     expect(send).not.toHaveBeenCalled();
   });
+
+  it('denies without calling the daemon when tool_use_id is missing', async () => {
+    const { hook, send } = setup(async () => ({ allowed: true }));
+    const result = await runWithCwdContext(
+      { cwd: '/work/sub', originalCwd: '/work/sub' },
+      () =>
+        hook.action({
+          hook_event_name: 'PreToolUse',
+          session_id: 'session-1',
+          transcript_path: '/t.jsonl',
+          cwd: '/work',
+          tool_name: 'Bash',
+          tool_input: { command: 'git status' },
+        }),
+    );
+    expect(result).toMatchObject({ decision: 'deny' });
+    expect(send).not.toHaveBeenCalled();
+  });
 });

@@ -116,7 +116,7 @@ function parseEphemeralStorage(value: unknown): ManagedExternalStorage {
   return Object.freeze(storage) as unknown as ManagedExternalStorage;
 }
 
-async function privateDirectory(directory: string): Promise<void> {
+export async function privateDirectory(directory: string): Promise<void> {
   const stat = await lstat(directory);
   if (
     !stat.isDirectory() ||

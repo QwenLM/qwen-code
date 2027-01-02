@@ -25,6 +25,8 @@ export default {
     'El mode automàtic no ha pogut classificar diverses accions consecutives. Reviseu aquesta acció manualment.',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     'El mode automàtic no ha pogut classificar aquesta acció{{detail}}. Reviseu-la manualment. Per continuar sense el classificador, es recomana canviar al mode predeterminat.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    'El mode automàtic no ha pogut classificar aquesta acció{{detail}}. Reviseu-la manualment.',
   'Media upload failed. No video generation request was sent.':
     'No s’ha pogut pujar el fitxer multimèdia. No s’ha enviat cap sol·licitud de generació de vídeo.',
   'Video submission timed out.':
@@ -1250,12 +1252,12 @@ export default {
     'Cap entrada de memòria automàtica gestionada coincideix: {{query}}',
   'Bind a GitHub pull request to this session':
     'Vincula una pull request de GitHub a aquesta sessió',
-  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    'Ús: /pr [número | url | ~número | unbind <número | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Ús: /pr [número | url | ~número | unbind <número | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': 'Cap PR vinculat a aquesta sessió.',
   'Bound PRs: {{list}}': 'PR vinculats: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    'Referència de PR no vàlida. Ús: /pr [número | url | ~número | unbind <número | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Referència de PR no vàlida. Ús: /pr [número | url | ~número | unbind <número | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'No s’ha pogut resoldre el PR #{{number}} mitjançant gh. Indiqueu l’URL complet del PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -3175,6 +3177,8 @@ export default {
     'Diverses vinculacions coincideixen amb la PR #{{number}}; no es pot triar una dependència.',
   'Failed to update PR dependency: {{message}}':
     'No s’ha pogut actualitzar la dependència PR: {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'Conflicte de dependència de PR. Actualitzeu la llista amb /pr abans de tornar-ho a provar.',
   'Failed to update PR dependency.':
     'No s’ha pogut actualitzar la dependència PR.',
 };

@@ -21,9 +21,11 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -62,13 +64,16 @@ final class LocalPhysicalWorkerPool {
     private final ReentrantLock lock = new ReentrantLock();
     private final ConcurrentLinkedQueue<ActiveWorker> workers = new ConcurrentLinkedQueue<>();
     private final Map<RuntimeProvisionSeed, ActiveWorker> placements = new HashMap<>();
+    private final Set<RuntimeProvisionSeed> failedPlacements = new HashSet<>();
     private final ConcurrentMap<RuntimeProvisionSeed, SeedLock> seedLocks = new ConcurrentHashMap<>();
     private final List<byte[]> recoveryKeys;
+    private final Integer maxIdle;
     private CompletableFuture<ActiveWorker> pendingSpawn;
     private volatile boolean closed;
 
     LocalPhysicalWorkerPool(Supplier<ProcessBuilder> processFactory,
-            Path workingDirectory, boolean durable, ExecutorService readers, List<byte[]> recoveryKeys) {
+            Path workingDirectory, boolean durable, ExecutorService readers, List<byte[]> recoveryKeys, Integer maxIdle) {
+        this.maxIdle = maxIdle;
         this.recoveryKeys = recoveryKeys;
         this.processFactory = processFactory;
         this.workingDirectory = workingDirectory;
@@ -121,7 +126,8 @@ final class LocalPhysicalWorkerPool {
         ActiveWorker prior;
         lock.lock();
         try {
-            prior = placements.get(seed);
+            // A failed placement write never sent a register RPC, so a refusal can release its retry.
+            prior = failedPlacements.contains(seed) ? null : placements.get(seed);
         } finally {
             lock.unlock();
         }
@@ -131,6 +137,15 @@ final class LocalPhysicalWorkerPool {
             ActiveWorker worker = reserve(seed, recorder);
             lastWorker = worker;
             try {
+                if (maxIdle != null) {
+                    lock.lock();
+                    try {
+                        worker.registrationGeneration++;
+                        worker.emptyConfirmed = false;
+                    } finally {
+                        lock.unlock();
+                    }
+                }
                 postRegister(worker, bootDocument, seed);
                 return worker;
             } catch (PoolSlotFullException full) {
@@ -172,6 +187,7 @@ final class LocalPhysicalWorkerPool {
     private ActiveWorker reserve(RuntimeProvisionSeed seed, PlacementRecorder recorder) {
         while (true) {
             ActiveWorker existing = null;
+            boolean needsRecording = false;
             CompletableFuture<ActiveWorker> leaderSpawn = null;
             CompletableFuture<ActiveWorker> waitForSpawn = null;
             lock.lock();
@@ -181,24 +197,28 @@ final class LocalPhysicalWorkerPool {
                 }
                 ActiveWorker placed = placements.get(seed);
                 if (placed != null && placed.isAlive()) {
-                    return placed;
-                }
-                workers.removeIf(candidate -> !candidate.isAlive());
-                placements.values().removeIf(candidate -> !candidate.isAlive());
-                for (ActiveWorker candidate : workers) {
-                    if (candidate.hasCapacity()) {
-                        placements.put(seed, candidate);
-                        candidate.reservedSlots++;
-                        existing = candidate;
-                        break;
+                    existing = placed;
+                    needsRecording = failedPlacements.remove(seed);
+                } else {
+                    workers.removeIf(candidate -> !candidate.isAlive());
+                    placements.values().removeIf(candidate -> !candidate.isAlive());
+                    failedPlacements.retainAll(placements.keySet());
+                    for (ActiveWorker candidate : workers) {
+                        if (candidate.hasCapacity()) {
+                            placements.put(seed, candidate);
+                            candidate.reservedSlots++;
+                            existing = candidate;
+                            needsRecording = true;
+                            break;
+                        }
                     }
-                }
-                if (existing == null) {
-                    if (pendingSpawn != null) {
-                        waitForSpawn = pendingSpawn;
-                    } else {
-                        leaderSpawn = new CompletableFuture<>();
-                        pendingSpawn = leaderSpawn;
+                    if (existing == null) {
+                        if (pendingSpawn != null) {
+                            waitForSpawn = pendingSpawn;
+                        } else {
+                            leaderSpawn = new CompletableFuture<>();
+                            pendingSpawn = leaderSpawn;
+                        }
                     }
                 }
             } finally {
@@ -206,7 +226,7 @@ final class LocalPhysicalWorkerPool {
             }
 
             if (existing != null) {
-                return recordPlacement(seed, existing, recorder);
+                return needsRecording ? recordPlacement(seed, existing, recorder) : existing;
             }
             if (waitForSpawn != null) {
                 try {
@@ -219,7 +239,7 @@ final class LocalPhysicalWorkerPool {
 
             ActiveWorker spawned = null;
             boolean published = false;
-            boolean newlyPlaced = false;
+            boolean excess = false;
             try {
                 spawned = spawnWorker();
                 lock.lock();
@@ -235,14 +255,19 @@ final class LocalPhysicalWorkerPool {
                     ActiveWorker placed = placements.get(seed);
                     if (placed != null && placed.isAlive()) {
                         existing = placed;
+                        needsRecording = failedPlacements.remove(seed);
+                        excess = removeExcessIdle(spawned);
                     } else {
                         placements.put(seed, spawned);
                         spawned.reservedSlots++;
                         existing = spawned;
-                        newlyPlaced = true;
+                        needsRecording = true;
                     }
                 } finally {
                     lock.unlock();
+                }
+                if (excess) {
+                    spawned.process.destroy();
                 }
                 leaderSpawn.complete(spawned);
             } catch (RuntimeException | Error error) {
@@ -260,7 +285,7 @@ final class LocalPhysicalWorkerPool {
                 leaderSpawn.completeExceptionally(error);
                 throw error;
             }
-            return newlyPlaced ? recordPlacement(seed, existing, recorder) : existing;
+            return needsRecording ? recordPlacement(seed, existing, recorder) : existing;
         }
     }
 
@@ -270,25 +295,91 @@ final class LocalPhysicalWorkerPool {
             recorder.save(worker);
             return worker;
         } catch (IOException error) {
+            // Only a completed failure is reclaimable. A save in flight may still publish a lease.
+            boolean retain;
+            lock.lock();
+            try {
+                retain = durable && maxIdle != null && !closed && placements.get(seed) == worker;
+                if (retain) {
+                    failedPlacements.add(seed);
+                }
+            } finally {
+                lock.unlock();
+            }
+            if (!retain) {
+                forget(seed, worker, false);
+            }
+            throw provisionFailed("Managed Runtime pool placement could not be recorded.",
+                    new PlacementWriteException(error));
+        }
+    }
+
+    boolean isPlacementWriteFailure(RuntimeBrokerException failure) {
+        return durable && maxIdle != null && failure.getCause() instanceof PlacementWriteException;
+    }
+
+    void forgetUnstartedPlacement(RuntimeProvisionSeed seed) {
+        ActiveWorker worker;
+        lock.lock();
+        try {
+            worker = placements.get(seed);
+        } finally {
+            lock.unlock();
+        }
+        if (worker != null) {
             forget(seed, worker, false);
-            throw provisionFailed("Managed Runtime pool placement could not be recorded.", error);
+        }
+    }
+
+    void finishRetirement(RuntimeProvisionSeed seed, LocalRuntimeStore.Registration registration) {
+        if (maxIdle == null) {
+            return;
+        }
+        ActiveWorker worker;
+        lock.lock();
+        try {
+            worker = placements.get(seed);
+        } finally {
+            lock.unlock();
+        }
+        if (worker != null && worker.matches(registration.pid(), registration.started(), registration.endpoint())) {
+            forget(seed, worker, false);
         }
     }
 
     private void forget(RuntimeProvisionSeed seed, ActiveWorker worker, boolean refused) {
         lock.lock();
         try {
-            if (placements.remove(seed, worker)) {
-                worker.reservedSlots--;
-                worker.refused = refused;
-                if ((refused || closed) && worker.reservedSlots == 0) {
-                    workers.remove(worker);
-                    worker.process.destroy();
-                }
+            if (!placements.remove(seed, worker)) {
+                return;
+            }
+            failedPlacements.remove(seed);
+            worker.refused = refused;
+            if (--worker.reservedSlots != 0) {
+                return;
+            }
+            if (refused || closed) {
+                workers.remove(worker);
+            } else if (!removeExcessIdle(worker)) {
+                return;
             }
         } finally {
             lock.unlock();
         }
+        worker.process.destroy();
+    }
+
+    private boolean removeExcessIdle(ActiveWorker worker) {
+        if (maxIdle == null || !worker.idle()) {
+            return false;
+        }
+        int idle = 0;
+        for (ActiveWorker candidate : workers) {
+            if (candidate.idle() && ++idle > maxIdle) {
+                return workers.remove(worker);
+            }
+        }
+        return false;
     }
 
     private static boolean sleepQuietly(long millis) {
@@ -302,40 +393,77 @@ final class LocalPhysicalWorkerPool {
     }
 
     void trimIdleWorker(URI endpoint) {
+        trimIdleWorker(endpoint, null);
+    }
+
+    void trimIdleWorker(URI endpoint, LocalRuntimeStore.Registration registration) {
+        ActiveWorker removed = null;
         lock.lock();
         try {
             for (ActiveWorker worker : workers) {
-                if (worker.reservedSlots == 0 && worker.url().equals(endpoint) && workers.remove(worker)) {
-                    worker.process.destroy();
-                    return;
+                if (worker.reservedSlots == 0 && worker.url().equals(endpoint)
+                        && (registration == null || worker.matches(
+                                registration.pid(), registration.started(), endpoint))
+                        && (maxIdle == null || worker.idle()) && workers.remove(worker)) {
+                    removed = worker;
+                    break;
                 }
             }
         } finally {
             lock.unlock();
         }
+        if (removed != null) {
+            removed.process.destroy();
+        }
     }
 
     void unregisterContext(RuntimeLease lease, RuntimeProvisionSeed seed) {
-        unregisterContext(lease.getEndpoint(), seed);
+        unregisterContext(lease.getEndpoint(), seed, null);
     }
 
-    void unregisterContext(URI endpoint, RuntimeProvisionSeed seed) {
+    void unregisterContext(URI endpoint, RuntimeProvisionSeed seed, LocalRuntimeStore.Registration registration) {
         // A retry may follow a successful unregister whose RETIRED write failed.
-        ActiveWorker worker = workers.stream().filter(candidate -> candidate.url().equals(endpoint))
-                .findFirst().orElse(null);
-        if (worker == null) {
-            throw stopUnconfirmed(null);
+        ActiveWorker worker;
+        long generation;
+        lock.lock();
+        try {
+            worker = workers.stream().filter(candidate -> candidate.url().equals(endpoint)
+                    && (registration == null || candidate.matches(registration.pid(), registration.started(), endpoint)))
+                    .findFirst().orElseThrow(() -> stopUnconfirmed(null));
+            if (maxIdle != null && placements.get(seed) != worker) {
+                // A REGISTERED rename can survive a failed directory sync before the register RPC.
+                if (registration == null || placements.putIfAbsent(seed, worker) != null) {
+                    throw stopUnconfirmed(null);
+                }
+                worker.reservedSlots++;
+            }
+            generation = worker.registrationGeneration;
+        } finally {
+            lock.unlock();
         }
         try {
             if (worker.isAlive()) {
-                confirmUnregister(postControl(worker, UNREGISTER_PATH, unregisterPayload(seed)), seed);
+                int remaining = confirmUnregister(postControl(worker, UNREGISTER_PATH, unregisterPayload(seed)), seed);
+                if (maxIdle != null && remaining == 0) {
+                    lock.lock();
+                    try {
+                        // Sibling unregister replies can arrive out of order, but a new registration invalidates zero.
+                        if (generation == worker.registrationGeneration) {
+                            worker.emptyConfirmed = true;
+                        }
+                    } finally {
+                        lock.unlock();
+                    }
+                }
             }
         } catch (IOException error) {
             if (worker.isAlive()) {
                 throw stopUnconfirmed(error);
             }
         }
-        forget(seed, worker, false);
+        if (!durable || maxIdle == null) {
+            forget(seed, worker, false);
+        }
     }
 
     static void retireDetached(LocalRuntimeStore.Registration registration,
@@ -357,7 +485,7 @@ final class LocalPhysicalWorkerPool {
         throw stopUnconfirmed(null);
     }
 
-    private static void confirmUnregister(ControlResponse response, RuntimeProvisionSeed seed) {
+    private static int confirmUnregister(ControlResponse response, RuntimeProvisionSeed seed) {
         if (response.status() != 200) {
             throw stopUnconfirmed(null);
         }
@@ -372,6 +500,7 @@ final class LocalPhysicalWorkerPool {
                 || remaining == null || remaining < 0 || remaining > MAX_SLOTS_PER_WORKER) {
             throw stopUnconfirmed(null);
         }
+        return remaining.intValue();
     }
 
     private static RuntimeBrokerException stopUnconfirmed(Throwable cause) {
@@ -391,7 +520,7 @@ final class LocalPhysicalWorkerPool {
 
     void unregisterContextBestEffort(URI endpoint, RuntimeProvisionSeed seed) {
         try {
-            unregisterContext(endpoint, seed);
+            unregisterContext(endpoint, seed, null);
         } catch (RuntimeException ignored) {
             // Retain an uncertain placement so the next retry cannot switch workers.
         }
@@ -414,6 +543,10 @@ final class LocalPhysicalWorkerPool {
             closed = true;
             inFlight = pendingSpawn;
             pendingSpawn = null;
+            for (RuntimeProvisionSeed seed : failedPlacements) {
+                placements.remove(seed).reservedSlots--;
+            }
+            failedPlacements.clear();
             processes = workers.stream()
                     .filter(ActiveWorker::isAlive)
                     .filter(worker -> !durable || worker.reservedSlots == 0)
@@ -724,6 +857,12 @@ final class LocalPhysicalWorkerPool {
 
     private record ControlResponse(int status, byte[] body) {}
 
+    private static final class PlacementWriteException extends IOException {
+        PlacementWriteException(IOException cause) {
+            super(cause);
+        }
+    }
+
     private static final class PoolSlotFullException extends RuntimeException {
     }
 
@@ -743,6 +882,12 @@ final class LocalPhysicalWorkerPool {
         final String token;
         int reservedSlots;
         boolean refused;
+        long registrationGeneration;
+        boolean emptyConfirmed = true;
+
+        boolean idle() {
+            return reservedSlots == 0 && emptyConfirmed && isAlive();
+        }
 
         ActiveWorker(Process process, long pid, String started, URI url,
                 String physicalWorkerId, String physicalWorkerIncarnation, String token) {

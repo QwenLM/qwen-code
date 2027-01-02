@@ -30,8 +30,20 @@ export type ServeUpdateCheckResult =
   | { status: 'skipped'; reason: string; currentVersion?: string }
   | { status: 'error'; error: unknown; currentVersion?: string };
 
+export interface ServeManagedRuntimeTarget {
+  runtimeVersion: string;
+  serverSha256?: string;
+}
+
 export interface ServeStagedUpdate {
-  activate(): Promise<unknown>;
+  activate(
+    beforeActivate?: () => Promise<{ rollback?(): void } | undefined>,
+  ): Promise<unknown>;
+  installedIdentity?: { dev: number; ino: number; birthtimeMs: number };
+  rollbackActivation?(): void;
+  recoveryStamp?: string;
+  npmPin?: string;
+  managedRuntimeTarget?: ServeManagedRuntimeTarget;
   cleanup(): void | Promise<void>;
 }
 
@@ -55,7 +67,13 @@ export interface ServeManagedNpmPruneResult {
   incompleteReason?: string;
 }
 
+export interface ServeManagedRecoveryLauncher {
+  file: string;
+  args: string[];
+}
+
 export interface ServeSelfUpdateHost {
+  recoverManagedUpdate?(handoff: string): Promise<ServeManagedRecoveryLauncher>;
   checkForUpdatesDetailed(): Promise<ServeUpdateCheckResult>;
   describeUpdateCheckFailure(error: unknown): string | Promise<string>;
   getInstallationInfo(
@@ -69,11 +87,15 @@ export interface ServeSelfUpdateHost {
   prepareStandaloneUpdate(
     standaloneDir: string,
     latestVersion: string,
-    options?: { releaseTag?: string },
+    options?: {
+      releaseTag?: string;
+      managedRuntime?: 'installed' | 'explicit';
+    },
   ): Promise<ServeStagedUpdate>;
   stageManagedNpmUpdate(
     latestVersion: string,
     launcher: string,
+    managedRuntime?: 'installed' | 'explicit',
   ): Promise<ServeStagedUpdate>;
   /**
    * Holds the running managed npm version against pruning by another process.

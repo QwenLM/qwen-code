@@ -9,10 +9,8 @@ import { type ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/m
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
 import type { HostedApprovalWaiters } from './hosted-tool-approval.js';
-import {
-  bindHostedShellEnvironment,
-  parseHostedShellEnvironment,
-} from './hosted-shell-environment.js';
+import { bindHostedShellEnvironment } from './hosted-shell-environment.js';
+import { parseHostedTurnSettings } from './hosted-turn-settings.js';
 import {
   calls,
   parts,
@@ -133,7 +131,7 @@ it('binds a value to Shell and Monitor inputs only', () => {
       undefined,
     ),
   ).toThrow('not a tool argument');
-  expect(parseHostedShellEnvironment({})).toBeUndefined();
+  expect(parseHostedTurnSettings({ shellEnvironment: {} })).toEqual({});
 });
 
 it('leaves a call that starts no Shell unchanged', async () => {

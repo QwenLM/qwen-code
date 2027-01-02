@@ -156,7 +156,7 @@ export function startHostedEventIngest(options: {
     promptId,
     data: {
       sessionId,
-      update: {
+      update: delta.toolUpdate ?? {
         sessionUpdate:
           delta.kind === 'thought'
             ? 'agent_thought_chunk'
@@ -290,6 +290,9 @@ export function startHostedEventIngest(options: {
           if (reason === 'journal_behind') {
             notReadySince = undefined;
             endRefusedThrough = request.throughSequence;
+            // A commit that had no answer may have landed. A blocked Turn has
+            // no later write that would find out.
+            await authority.settlePendingAppend().catch(() => undefined);
             return repeatedAtSameSequence;
           }
           if (

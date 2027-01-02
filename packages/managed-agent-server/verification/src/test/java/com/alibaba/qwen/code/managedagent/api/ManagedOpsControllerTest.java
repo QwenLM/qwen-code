@@ -94,6 +94,7 @@ class ManagedOpsControllerTest {
                 "ma_harness_boot",
                 "ma_hosted_cleanup_retry",
                 "ma_storage_owner",
+                "ma_tool_execution",
                 "ma_runtime_binding",
                 "ma_acp_connection",
                 "ma_output_capture",
@@ -109,7 +110,7 @@ class ManagedOpsControllerTest {
     }
 
     @Test
-    void allSevenEndpointsRejectNonLoopbackMissingTokenAndWrongTokenWith403() throws Exception {
+    void allEndpointsRejectNonLoopbackMissingTokenAndWrongTokenWith403() throws Exception {
         List<MockHttpServletRequestBuilder> requests = List.of(
                 get(BASE + "/cluster/summary"),
                 get(BASE + "/harness/fleet"),
@@ -121,6 +122,7 @@ class ManagedOpsControllerTest {
                 post(BASE + "/tenants/tenant-a/throttle")
                         .contentType("application/json")
                         .content("{\"maxActiveTurns\":5,\"reason\":\"noisy\",\"idempotencyKey\":\"k2\"}"),
+                get(BASE + "/runtime/work?provisionRequestId=rb-1:1"),
                 get(BASE + "/queues/summary"));
 
         for (MockHttpServletRequestBuilder template : requests) {
@@ -144,8 +146,10 @@ class ManagedOpsControllerTest {
     }
 
     @Test
-    void allSevenEndpointsCarryHardenedNoStoreHeaders() throws Exception {
+    void allEndpointsCarryHardenedNoStoreHeaders() throws Exception {
         long expiresAt = System.currentTimeMillis() + 300_000L;
+        insertRuntimeBinding("rb-1", "tenant-a", "ws-a", "external-workspace", "READY", false, 1L);
+        jdbc.update("UPDATE ma_runtime_binding SET provision_request_id = 'rb-1:1'");
         List<MockHttpServletRequestBuilder> requests = List.of(
                 operatorGet(BASE + "/cluster/summary"),
                 operatorGet(BASE + "/harness/fleet"),
@@ -156,6 +160,7 @@ class ManagedOpsControllerTest {
                 operatorPost(BASE + "/tenants/tenant-a/throttle")
                         .content("{\"maxActiveTurns\":2,\"expiresAt\":" + expiresAt
                                 + ",\"reason\":\"check\",\"idempotencyKey\":\"hdr-throttle\"}"),
+                operatorGet(BASE + "/runtime/work?provisionRequestId=rb-1:1"),
                 operatorGet(BASE + "/queues/summary"));
 
         for (MockHttpServletRequestBuilder request : requests) {
@@ -330,6 +335,39 @@ class ManagedOpsControllerTest {
         assertThat(p2.path("bindings")).hasSize(1);
         assertThat(p2.path("bindings").get(0).path("bindingId").asText()).isEqualTo("bind-c");
         assertThat(p2.path("nextCursor").isNull()).isTrue();
+    }
+
+    @Test
+    void runtimeWorkCountsWhatStillRunsOnOneWorker() throws Exception {
+        for (String id : List.of("rb-1", "rb-2")) {
+            insertRuntimeBinding(id, "tenant-a", "ws-a", "external-workspace", "READY", false, 1L);
+            jdbc.update("UPDATE ma_runtime_binding SET provision_request_id = ? WHERE binding_id = ?", id + ":1", id);
+        }
+        insertExecution("rb-1", 1, "s1-running", "EXECUTING");
+        insertExecution("rb-1", 1, "s2-unknown", "UNKNOWN");
+        insertExecution("rb-1", 1, "s1-done", "SETTLED");
+        insertExecution("rb-1", 1, "s1-done:process", "PREPARED");
+        insertExecution("rb-1", 1, "s2-lost:process", "ABANDONED");
+        insertExecution("rb-1", 2, "later", "EXECUTING");
+
+        mvc.perform(operatorGet(BASE + "/runtime/work?provisionRequestId=rb-1:1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.provisionRequestId").value("rb-1:1"))
+                .andExpect(jsonPath("$.runningToolCalls").value(2))
+                .andExpect(jsonPath("$.backgroundRuns").value(1));
+        mvc.perform(operatorGet(BASE + "/runtime/work?provisionRequestId=rb-2:1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.runningToolCalls").value(0))
+                .andExpect(jsonPath("$.backgroundRuns").value(0));
+        // An unknown Worker is not an idle one.
+        for (String unknown : List.of("rb-1:2", "rb-1", "rb-3:1")) {
+            mvc.perform(operatorGet(BASE + "/runtime/work?provisionRequestId=" + unknown))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.error.code").value("runtime_not_found"));
+        }
+        mvc.perform(operatorGet(BASE + "/runtime/work"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("invalid_request"));
     }
 
     @Test
@@ -597,6 +635,15 @@ class ManagedOpsControllerTest {
                 state,
                 drainRequested ? 1 : 0,
                 now);
+    }
+
+    private void insertExecution(String bindingId, long generation, String callId, String state) {
+        jdbc.update("INSERT INTO ma_tool_execution (execution_call_id, idempotency_key, binding_id,"
+                        + " runtime_generation, harness_session_id, runtime_session_id, turn_id, tool_call_id,"
+                        + " request_digest, reference_json, execution_state, last_sequence, is_cancel_requested,"
+                        + " dispatch_generation, record_version)"
+                        + " VALUES (?, ?, ?, ?, 'session', 'runtime', ?, 'call', 'digest', '{}', ?, 0, 0, 0, 0)",
+                callId, callId, bindingId, generation, "turn".getBytes(StandardCharsets.UTF_8), state);
     }
 
     private void insertAcpConnection(String tenantId, String connKey, long expiresAt) {

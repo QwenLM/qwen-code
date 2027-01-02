@@ -53,6 +53,7 @@ final class AgentSessionAdmissions {
     private final boolean workspaceFilesEnabled;
     private final boolean workspaceShellEnabled;
     private final boolean privateRootEnabled;
+    private final boolean privateWorkspaceSessions;
     private final boolean workspaceChildAgentsEnabled;
     private final boolean managedExtensionExecutionEnabled;
     private final List<? extends ManagedAgentSettings.RuntimeBroker.WorkspaceMount> workspaceMounts;
@@ -64,8 +65,7 @@ final class AgentSessionAdmissions {
             AgentSessionPolicies sessionPolicies,
             AgentStoreRows storeRows,
             ManagedExtensionRecordReader configRecords,
-            JdbcTemplate jdbc,
-            Clock clock,
+            JdbcTemplate jdbc, Clock clock,
             String approvalMode,
             JdbcManagedWorkspaceRegistry workspaces,
             String agentRevision,
@@ -74,12 +74,11 @@ final class AgentSessionAdmissions {
             JdbcManagedSessionSkills creationSkills,
             JdbcSessionWorktreeStore sessionWorktrees,
             ExtensionPackages extensionPackages,
-            boolean workspaceFilesEnabled,
-            boolean workspaceShellEnabled,
-            boolean workspaceChildAgentsEnabled,
-            boolean managedExtensionExecutionEnabled,
+            boolean workspaceFilesEnabled, boolean workspaceShellEnabled,
+            boolean workspaceChildAgentsEnabled, boolean managedExtensionExecutionEnabled,
             List<? extends ManagedAgentSettings.RuntimeBroker.WorkspaceMount> workspaceMounts,
-            WorkspaceCreationRoots createdRoots, ManagedSessionModelConfigs modelConfigs, boolean privateRootEnabled) {
+            WorkspaceCreationRoots createdRoots, ManagedSessionModelConfigs modelConfigs, boolean privateRootEnabled,
+            boolean privateWorkspaceSessions) {
         this.eventJournal = eventJournal;
         this.sessionCommands = sessionCommands;
         this.sessionPolicies = sessionPolicies;
@@ -99,6 +98,7 @@ final class AgentSessionAdmissions {
         this.workspaceFilesEnabled = workspaceFilesEnabled;
         this.workspaceShellEnabled = workspaceShellEnabled;
         this.privateRootEnabled = privateRootEnabled;
+        this.privateWorkspaceSessions = privateWorkspaceSessions;
         this.workspaceChildAgentsEnabled = workspaceChildAgentsEnabled;
         this.managedExtensionExecutionEnabled = managedExtensionExecutionEnabled;
         this.workspaceMounts = workspaceMounts;
@@ -159,7 +159,7 @@ final class AgentSessionAdmissions {
                     false);
             Admission admission = insertSession(tenantId, operation, idempotencyKey,
                     requestDigest, agentId, title, input, payloadDigest,
-                    null, actorId, pin, false, null, null, null, askUserQuestionEnabled);
+                    null, actorId, actorId != null, pin, false, null, null, askUserQuestionEnabled);
             ManagedMemoryStore.bind(jdbc, tenantId, actorId, admission.sessionId(), memoryStoreId);
             if (modelConfig != null) {
                 modelConfigs.save(tenantId, admission.sessionId(), modelConfig);
@@ -199,7 +199,7 @@ final class AgentSessionAdmissions {
         return privateRootEnabled && !external && !sshWorkspace;
     }
 
-    Admission insertWorkspaceSessionCommand(SessionCreationCommand command) {
+    Admission insertWorkspaceSessionCommand(SessionCreationCommand command, JdbcLocalDelivery localDelivery) {
         String tenantId = command.tenantId();
         String actorId = command.actorId();
         String idempotencyKey = command.idempotencyKey();
@@ -231,8 +231,8 @@ final class AgentSessionAdmissions {
         // the lock order with default switches (see design
         // 2026-11-04-managed-session-admission-tenant-guard).
         workspaces.lockSelectionForCreation(tenantId, selection);
-        List<ChildSessionAdmissions.WorkspaceCommand> existing = childSessionAdmissions.findWorkspaceCommand(tenantId,
-                actorId, idempotencyKey);
+        JdbcSessionDelegationStore.lockCreationSourceIfDelegated(jdbc, tenantId, command.delegation());
+        var existing = childSessionAdmissions.findWorkspaceCommand(tenantId, actorId, idempotencyKey);
         if (!existing.isEmpty()) {
             return replayWorkspaceCommand(tenantId, actorId,
                     requestDigest, existing.getFirst(), false);
@@ -241,6 +241,11 @@ final class AgentSessionAdmissions {
         AgentSessionPolicies.AgentPin resolvedPin = sessionPolicies.resolveAgentPin(tenantId, agentId, requestedRevision, true);
         requireCreationScope(tenantId, idempotencyKey, true);
         ResolvedBinding workspace = workspaces.resolveForCreation(tenantId, actorId, selection);
+        if (command.delegation() != null) {
+            command.delegation().otherPeople().forEach(person -> workspaces.resolveForCreation(tenantId, person, selection));
+            JdbcSessionDelegationStore.requireSource(jdbc, tenantId, command.delegation(), actorId,
+                    resolvedPin.approvalMode(), worktree, localDelivery);
+        }
         boolean external = workspaces.isExternal(workspace.binding());
         AgentSessionPolicies.AgentPin pin = ExternalWorkspaceSessionPolicies.creationPin(external, workspaces, workspace.binding(), resolvedPin, command);
         boolean planMode = Boolean.TRUE.equals(requestedPlanMode);
@@ -311,7 +316,7 @@ final class AgentSessionAdmissions {
         ResolvedBinding target = worktree == null ? workspace : worktree.target(workspace);
         Admission admission = insertSession(tenantId, "CREATE_SESSION", idempotencyKey,
                 requestDigest, agentId, title, input, payloadDigest,
-                target, actorId, pin, planMode, selectedModel, command.reasoningEffort(), command.sessionId(),
+                target, actorId, privateWorkspaceSessions, pin, planMode, selectedModel, command.sessionId(),
                 command.askUserQuestionEnabled());
         ManagedMemoryStore.bind(jdbc, tenantId, actorId, admission.sessionId(), command.memoryStoreId());
         if (modelConfig != null) {
@@ -339,6 +344,7 @@ final class AgentSessionAdmissions {
         if (extensionPins != null) {
             creationSkills.saveInitialSelection(tenantId, admission.sessionId(), extensionPins);
         }
+        JdbcSessionDelegationStore.recordCreationIfDelegated(jdbc, tenantId, command.delegation(), actorId, admission);
         return admission;
     }
 
@@ -379,9 +385,9 @@ final class AgentSessionAdmissions {
             throw AgentSessionPolicies.workspaceExecutionUnavailable();
         }
         return insertSession(tenantId, "CREATE_SESSION", idempotencyKey, requestDigest,
-                "qwen-code", title, List.of(), null, workspace, actorId,
+                "qwen-code", title, List.of(), null, workspace, actorId, false,
                 new AgentSessionPolicies.AgentPin(agentRevision, null, approvalMode, WorkspaceToolProfiles.INTERNAL_TEAM_LEAD, false, false, List.of()),
-                false, null, null, null, true);
+                false, null, null, true);
     }
 
     Optional<Admission> findWorkspaceCreateReplay(String tenantId,
@@ -500,8 +506,8 @@ final class AgentSessionAdmissions {
 
     Admission insertSession(String tenantId, String operation, String idempotencyKey,
             String requestDigest, String agentId, String title, List<Map<String, Object>> input,
-            String payloadDigest, ResolvedBinding resolved, String actorId, AgentSessionPolicies.AgentPin pin,
-            boolean planMode, ManagedModelCatalogStore.ResolvedSelection selectedModel, String reasoningEffort,
+            String payloadDigest, ResolvedBinding resolved, String actorId, boolean ownerOnly, AgentSessionPolicies.AgentPin pin,
+            boolean planMode, ManagedModelCatalogStore.ResolvedSelection selectedModel,
             String requestedSessionId, boolean askUserQuestionEnabled) {
         ContextBinding workspace = resolved == null ? null : resolved.binding();
         long now = clock.millis();
@@ -515,7 +521,7 @@ final class AgentSessionAdmissions {
         String turnId = input.isEmpty() ? null : AgentStoreRows.publicId("turn");
         String promptId = input.isEmpty() ? null : UUID.randomUUID().toString();
         byte[] actorKey = actorId == null ? null : ManagedWorkspaceRegistry.actorKey(tenantId, actorId);
-        String modelId = selectedModel == null ? null : selectedModel.option().modelId();
+        StoreModels.TurnModelSelection model = selectedModel == null ? null : selectedModel.model();
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, agent_revision,"
                         + " agent_definition_digest, title, status, gmt_create, gmt_modified, workspace_id,"
                         + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref,"
@@ -523,8 +529,8 @@ final class AgentSessionAdmissions {
                         + " creator_actor_key, owner_actor_key, owner_only, approval_mode, is_plan_enabled,"
                         + " selected_approval_mode, approval_revision, model_id, model_revision, reasoning_effort,"
                         + " is_ask_user_question_enabled, model_context_window, model_reasoning_efforts,"
-                        + " is_host_catalog_model) VALUES"
-                        + " (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        + " is_host_catalog_model, model_reasoning, model_grant_actor_key) VALUES"
+                        + " (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 tenantId, sessionId, agentId, pin.revision(), pin.digest(), title, now, now,
                 workspace == null ? null : workspace.getWorkspaceId(),
                 workspace == null ? null : workspace.getWorkspaceGeneration(),
@@ -535,29 +541,29 @@ final class AgentSessionAdmissions {
                 resolved == null ? null : resolved.configRef(),
                 resolved == null ? null : resolved.policyRef(),
                 workspace == null ? null : pin.toolProfile(),
-                actorId, actorId, workspace == null && actorId != null,
+                actorId, actorId, ownerOnly,
                 workspace != null || pin.digest() != null ? pin.approvalMode() : "yolo",
-                planMode, planMode ? pin.approvalMode() : null, planMode ? 1 : 0, modelId, modelId == null ? 0 : 1,
-                reasoningEffort, askUserQuestionEnabled,
-                selectedModel == null ? null : selectedModel.option().contextWindowSize(),
-                selectedModel == null ? null : selectedModel.encodedReasoningEfforts(),
-                selectedModel != null && selectedModel.hostCatalog() ? 1 : 0);
+                planMode, planMode ? pin.approvalMode() : null, planMode ? 1 : 0,
+                model == null ? null : model.modelId(), model == null ? 0 : model.revision(),
+                model == null ? null : model.reasoningEffort(), askUserQuestionEnabled,
+                model == null ? null : model.contextWindowSize(),
+                model == null ? null : ManagedModelCatalogStore.encodeReasoningEfforts(model.reasoningEfforts()),
+                model != null && model.hostCatalog() ? 1 : 0,
+                model == null ? null : ManagedModelCatalogStore.encodeReasoning(model.reasoning()),
+                selectedModel == null ? null : selectedModel.grantActor());
         jdbc.update("INSERT INTO ma_event_stream"
                         + " (tenant_id, session_id, stream_kind, stream_id,"
                         + " covered_sequence, gmt_modified) VALUES"
                         + " (?, ?, 'SESSION', '', 0, ?)",
                 tenantId, sessionId, now);
         if (turnId != null) {
-            sessionCommands.insertTurn(tenantId, sessionId, turnId, promptId, input,
-                    payloadDigest, now);
+            sessionCommands.insertTurn(tenantId, sessionId, turnId, promptId, input, payloadDigest, now);
             SideQueryConversation.mainInputAccepted(jdbc, tenantId, sessionId);
         }
         if (resolved == null) {
-            sessionCommands.insertCommand(tenantId, operation, idempotencyKey, requestDigest,
-                    sessionId, turnId, now);
+            sessionCommands.insertCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, turnId, now);
         } else {
-            ManagedReceipts.insertCreation(jdbc, tenantId, actorKey,
-                    idempotencyKey, requestDigest, sessionId, turnId, now);
+            ManagedReceipts.insertCreation(jdbc, tenantId, actorKey, idempotencyKey, requestDigest, sessionId, turnId, now);
         }
         eventJournal.appendEvent(tenantId, sessionId, null, "session.created",
                 Map.of("sessionId", sessionId), false, null, now);

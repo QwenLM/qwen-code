@@ -1039,14 +1039,18 @@ export function registerSessionPrBindingsRoutes(
       }
       const links = [...verify.links];
       let incomplete = partial || verify.partial;
+      let bindingsPartial = partial;
       for (const { sessionId, prs } of bindings) {
         for (const pr of prs) {
           const link = safePrLink(sessionId, pr);
           if (link) links.push(link);
-          else incomplete = true;
+          else {
+            incomplete = true;
+            bindingsPartial = true;
+          }
         }
       }
-      res.json({ links, partial: incomplete });
+      res.json({ links, partial: incomplete, bindingsPartial });
     } catch (err) {
       deps.sendBridgeError(res, err, {
         route: 'GET /workspaces/:workspace/pr-links',

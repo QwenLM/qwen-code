@@ -36,7 +36,8 @@ import { SubAgentPanel } from './tools/SubAgentPanel';
 import { ParallelAgentsGroup } from './tools/ParallelAgentsGroup';
 import { DiffView } from './tools/DiffView';
 import { buildUnifiedDiff } from '../../utils/unifiedDiff';
-import { Spinner } from '../ui/spinner';
+import { Clock } from 'lucide-react';
+import { RunningRingIcon } from '../ui/running-ring';
 import { LiveCommandSummary, liveCommands } from './LiveCommandSummary';
 import { ShellToolOutput } from './tools/ShellToolOutput';
 import {
@@ -69,6 +70,7 @@ import { ThinkingDoneIcon, ThinkingTranslateButton } from './AssistantMessage';
 import {
   formatDurationMs,
   formatElapsed,
+  formatFinishedElapsed,
   localizeToolDisplayName,
   StatusIcon,
   truncateText,
@@ -80,6 +82,8 @@ import {
   EXPANDED_TOOL_PAYLOAD_LENGTH,
   formatJsonPayload,
   formatMcpToolSummary,
+  formatTimedWaitDuration,
+  formatTimedWaitElapsed,
   formatTokenCount,
   MAX_TOOL_PAYLOAD_LENGTH,
   sanitizeControlChars,
@@ -92,6 +96,8 @@ import {
   getAgentType,
   getTaskExecutionRecord,
   getShellToolSemanticDescription,
+  getTimedWait,
+  getWaitReason,
   getExecSource,
   getToolDescription,
   isMachineToolDescription,
@@ -586,6 +592,42 @@ function toolResultText(tool: ACPToolCall, includeExtractText = true): string {
   return includeExtractText ? (extractText(tool) ?? '') : '';
 }
 
+function planSubSessionResult(
+  tool: ACPToolCall,
+  t: ReturnType<typeof useI18n>['t'],
+  summary = false,
+): string | undefined {
+  if (
+    tool.toolName !== 'exit_plan_mode' ||
+    tool.status !== 'completed' ||
+    tool.wasCancelled
+  ) {
+    return;
+  }
+  const raw = tool.rawOutput as Record<string, unknown> | undefined;
+  // Replayed calls can carry just the text, without the plan_summary object.
+  const text =
+    toolResultText(tool) ||
+    (raw?.type === 'plan_summary' && typeof raw.message === 'string'
+      ? raw.message
+      : '');
+  const started =
+    /^Implementation started in \[sub-session ([\w-]+)\]\((qwen-(?:remote-)?session:\/\/[^)]+)\)\. This session remains in plan mode\.$/.exec(
+      text,
+    );
+  if (started) {
+    return t('plan.result.started', { id: started[1], href: started[2] });
+  }
+  const unconfirmed =
+    /^Could not confirm the sub-session launch: (.*) Remaining in plan mode\. Check for a running sub-session before requesting approval again\.$/s.exec(
+      text,
+    );
+  if (unconfirmed) {
+    const message = t('plan.result.unconfirmed', { reason: unconfirmed[1] });
+    return summary ? truncateText(message.split('\n')[0], 80) : message;
+  }
+}
+
 function cancelledOutputText(rawOutput: unknown): string {
   if (typeof rawOutput === 'string') return rawOutput;
   if (
@@ -628,12 +670,13 @@ function GenericToolDetails({
   );
   const resultText = useMemo(
     () =>
+      planSubSessionResult(tool, t) ||
       toolResultText(tool, !tool.wasCancelled) ||
       (tool.wasCancelled
         ? cancelledOutputText(tool.rawOutput)
         : stringifyValue(tool.rawOutput)) ||
       '',
-    [tool],
+    [tool, t],
   );
   const renderMode = useTranscriptRenderMode();
   const sessionId = useContext(McpAppSessionContext);
@@ -713,7 +756,7 @@ function GenericToolDetails({
           )}
         </section>
       )}
-      {canExpand && (
+      {typeof __QWEN_HTML_EXPORT__ === 'undefined' && canExpand && (
         <button
           type="button"
           className={styles.payloadMore}
@@ -962,16 +1005,23 @@ function ToolHeaderExtra({ info }: { info: ToolHeaderExtraRenderInfo }) {
   const { renderToolHeaderExtra } = useWebShellCustomization();
   const customExtra = renderToolHeaderExtra?.(info);
   if (customExtra) return <>{customExtra}</>;
+  const isTimedWait = Boolean(getTimedWait(info.tool));
   return (
     <DefaultToolHeaderExtra
       description={info.description}
-      machine={isMachineToolDescription(
-        info.tool,
-        info.description,
-        info.workspaceCwd,
-      )}
+      machine={
+        isTimedWait
+          ? false
+          : isMachineToolDescription(
+              info.tool,
+              info.description,
+              info.workspaceCwd,
+            )
+      }
       elapsed={
-        info.kind === 'agent' || isActiveToolStatus(info.tool.status)
+        info.kind === 'agent' ||
+        isActiveToolStatus(info.tool.status) ||
+        isTimedWait
           ? info.elapsed
           : ''
       }
@@ -1087,6 +1137,29 @@ function getSingleToolSummaryInfo(
       hideDisplayName: true,
     };
   }
+  const timedWait = getTimedWait(tool);
+  if (timedWait) {
+    const rawWaitReason = getWaitReason(tool);
+    const waitReason = rawWaitReason
+      ? sanitizeControlChars(rawWaitReason)
+      : undefined;
+    const elapsed = isActiveToolStatus(tool.status)
+      ? ''
+      : formatTimedWaitElapsed(tool);
+    return {
+      kind: getToolHeaderKind(tool),
+      tool,
+      displayName: t('shell.wait.title'),
+      description: waitReason
+        ? truncateText(waitReason, 120)
+        : elapsed
+          ? ''
+          : formatTimedWaitDuration(timedWait.seconds),
+      elapsed,
+      workspaceCwd,
+      hideDisplayName: Boolean(waitReason),
+    };
+  }
   const autofixText =
     import.meta.env.MODE === 'transcript'
       ? undefined
@@ -1180,6 +1253,7 @@ export type ToolSummaryKind =
   | 'ranAgents'
   | 'updatedTodos'
   | 'askedQuestions'
+  | 'waited'
   | 'otherTools';
 
 export interface ToolSummaryEntry {
@@ -1220,6 +1294,7 @@ export function collectCompletedToolSummaryEntries(
   let searched = 0;
   let todos = 0;
   let askedQuestions = 0;
+  let waited = 0;
   let other = 0;
   let agentCalls = 0;
 
@@ -1228,7 +1303,11 @@ export function collectCompletedToolSummaryEntries(
     if (compact && isSubAgentToolCall(tool)) {
       agentCalls++;
     } else if (isShellToolName(name)) {
-      commands++;
+      if (getTimedWait(tool)) {
+        waited++;
+      } else {
+        commands++;
+      }
     } else if (
       name === 'edit' ||
       name === 'editfile' ||
@@ -1276,6 +1355,7 @@ export function collectCompletedToolSummaryEntries(
   push('ranAgents', agentCalls);
   push('updatedTodos', todos);
   push('askedQuestions', askedQuestions);
+  push('waited', waited);
   push('otherTools', other);
   return entries;
 }
@@ -1474,6 +1554,15 @@ function AgentIcon() {
 }
 
 export function ToolSummaryIcon({ tool }: { tool: ACPToolCall }) {
+  if (getTimedWait(tool)) {
+    return (
+      <Clock
+        className={styles.chatSummaryToolIcon}
+        size={14}
+        aria-hidden="true"
+      />
+    );
+  }
   const kind = getToolHeaderKind(tool);
   if (kind === 'agent') return <AgentIcon />;
   if (kind === 'ask') return <AskUserIcon />;
@@ -1515,6 +1604,7 @@ function areToolLinePropsEqual(
     a.subagentSessionReady === b.subagentSessionReady &&
     a.startTime === b.startTime &&
     a.endTime === b.endTime &&
+    a.durationMs === b.durationMs &&
     a.subContent === b.subContent &&
     a.rawOutput === b.rawOutput &&
     a.toolResult === b.toolResult &&
@@ -1544,7 +1634,10 @@ function areSubToolsEqual(
       a.toolName !== b.toolName ||
       a.status !== b.status ||
       a.subagentSessionReady !== b.subagentSessionReady ||
+      a.startTime !== b.startTime ||
       a.endTime !== b.endTime ||
+      a.durationMs !== b.durationMs ||
+      a.subToolTimestamp !== b.subToolTimestamp ||
       a.rawOutput !== b.rawOutput ||
       a.content !== b.content ||
       a.toolResult !== b.toolResult ||
@@ -1722,9 +1815,10 @@ export const ToolLine = memo(function ToolLine({
         isEditToolName(approval.toolName ?? '')),
   );
   const isRunningTool = isActiveToolStatus(tool.status);
+  const timedWait = getTimedWait(tool);
   const showsLiveElapsed =
     isRunningTool &&
-    !isShellToolName(tool.toolName) &&
+    (!isShellToolName(tool.toolName) || (Boolean(timedWait) && !hideHeader)) &&
     !isWebFetchToolName(tool.toolName) &&
     !waitingForApproval;
   const now = useSharedNow(showsLiveElapsed);
@@ -1911,6 +2005,7 @@ export const ToolLine = memo(function ToolLine({
       : undefined;
   const baseResult =
     quotaDisplay ??
+    planSubSessionResult(tool, t, !expanded) ??
     (transcriptRenderMode === 'document' && expanded
       ? (extractText(tool) ?? getToolResultSummary(tool))
       : getToolResultSummary(tool));
@@ -1928,24 +2023,38 @@ export const ToolLine = memo(function ToolLine({
         .filter(Boolean)
         .join(' · ')
     : '';
+  const rawTimedWaitReason = timedWait ? getWaitReason(tool) : undefined;
+  const timedWaitReason = rawTimedWaitReason
+    ? sanitizeControlChars(rawTimedWaitReason)
+    : undefined;
+  const displayName = timedWait
+    ? t('shell.wait.title')
+    : localizeToolDisplayName(tool.toolName, t);
+  const elapsed =
+    waitingForApproval ||
+    isWebFetchToolName(tool.toolName) ||
+    (summaryShell && (!timedWait || hideHeader))
+      ? ''
+      : isRunningTool
+        ? formatElapsed(tool.startTime, now)
+        : timedWait
+          ? formatTimedWaitElapsed(tool)
+          : formatFinishedElapsed(tool);
   const description = autofixDescription
     ? truncateText(autofixDescription, 160)
-    : summaryShell
-      ? getToolSummaryDescription(tool, workspaceCwd)
-      : fullDescription;
+    : timedWait
+      ? (timedWaitReason ??
+        (elapsed ? '' : formatTimedWaitDuration(timedWait.seconds)))
+      : summaryShell
+        ? getToolSummaryDescription(tool, workspaceCwd)
+        : fullDescription;
   const mcpSummary = formatMcpToolSummary(tool, t);
   const omitAutoMcpDetail = isAutoGeneratedMcpTitle(tool.toolName, tool.title);
   const summaryDescription = mcpSummary ? mcpSummary.text : description;
-  const displayName = localizeToolDisplayName(tool.toolName, t);
-  const elapsed =
-    waitingForApproval ||
-    isShellToolName(tool.toolName) ||
-    isWebFetchToolName(tool.toolName)
-      ? ''
-      : formatElapsed(tool.startTime, isRunningTool ? now : tool.endTime);
 
   const name = tool.toolName.toLowerCase();
   const opensMonitorDetails =
+    import.meta.env.MODE !== 'transcript' &&
     name === 'monitor' &&
     monitorDetailsAvailable &&
     !monitorDetailsUnavailable &&
@@ -1988,7 +2097,9 @@ export const ToolLine = memo(function ToolLine({
   const descExpandable =
     !isTodo && !mcpSummary && isDescriptionExpandable(description);
   const expandable = !isForcedExpanded && !locksPendingEditApproval;
-  const interactive = opensMonitorDetails || expandable;
+  const interactive =
+    typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+    (opensMonitorDetails || expandable);
   const toggleExpanded = () => {
     userToggledRef.current = true;
     setExpanded((value) => !value);
@@ -2031,15 +2142,18 @@ export const ToolLine = memo(function ToolLine({
 
   return (
     <div className={styles.line} data-transcript-tool-call-id={tool.callId}>
-      {!hideHeader && summaryOnly && transcriptRenderMode === 'interactive' && (
-        <TrajectoryLink
-          target={{
-            callId: tool.toolCallId?.trim() || tool.callId,
-            records: tool.sourceRecordIds ?? sourceRecordIds,
-          }}
-          className={styles.trajectoryLink}
-        />
-      )}
+      {typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+        !hideHeader &&
+        summaryOnly &&
+        transcriptRenderMode === 'interactive' && (
+          <TrajectoryLink
+            target={{
+              callId: tool.toolCallId?.trim() || tool.callId,
+              records: tool.sourceRecordIds ?? sourceRecordIds,
+            }}
+            className={styles.trajectoryLink}
+          />
+        )}
       {hideHeader && isRunningTool && elapsed && (
         <div className={styles.lineMain}>
           <ToolHeaderExtra
@@ -2488,6 +2602,9 @@ const ThoughtLine = memo(function ThoughtLine({
   );
 });
 
+// HTML exports always use document mode; let esbuild prune interactive actions.
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
 export const ToolGroup = memo(function ToolGroup({
   tools,
   sourceRecordIds,
@@ -2566,12 +2683,12 @@ export const ToolGroup = memo(function ToolGroup({
   const opensSubagentDetails = Boolean(
     !compactSummary && singleSubagent && subagentDetails,
   );
-  const opensMonitorDetails = Boolean(
+  const opensMonitorDetails =
+    import.meta.env.MODE !== 'transcript' &&
     !compactSummary &&
-      singleMonitor &&
-      monitorDetailsAvailable &&
-      !monitorDetailsUnavailable,
-  );
+    !!singleMonitor &&
+    monitorDetailsAvailable &&
+    !monitorDetailsUnavailable;
   const opensToolDetails = opensSubagentDetails || opensMonitorDetails;
   const unavailableReason =
     !compactSummary && singleSubagent
@@ -2696,15 +2813,18 @@ export const ToolGroup = memo(function ToolGroup({
       <div
         className={`${styles.groupWrap}${compactShellHistory ? ` ${shellHistoryCompactContainerClass}` : ''}${isLocateFlashing ? ` ${flashStyles.flash}` : ''}`}
       >
-        {singleTool && !compactToolLines && !documentMode && (
-          <TrajectoryLink
-            target={{
-              callId: singleTool.toolCallId?.trim() || singleTool.callId,
-              records: singleTool.sourceRecordIds ?? sourceRecordIds,
-            }}
-            className={styles.trajectoryLink}
-          />
-        )}
+        {typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+          singleTool &&
+          !compactToolLines &&
+          !documentMode && (
+            <TrajectoryLink
+              target={{
+                callId: singleTool.toolCallId?.trim() || singleTool.callId,
+                records: singleTool.sourceRecordIds ?? sourceRecordIds,
+              }}
+              className={styles.trajectoryLink}
+            />
+          )}
         <button
           ref={setRevealTarget}
           type="button"
@@ -2713,7 +2833,12 @@ export const ToolGroup = memo(function ToolGroup({
           tabIndex={documentMode ? -1 : undefined}
           className={styles.chatSummary}
           onClick={() => {
-            if (documentMode || unavailableReason) return;
+            if (
+              typeof __QWEN_HTML_EXPORT__ !== 'undefined' ||
+              documentMode ||
+              unavailableReason
+            )
+              return;
             if (opensSubagentDetails && singleSubagent && subagentDetails) {
               subagentDetails.onOpen(singleSubagent);
               return;
@@ -2747,10 +2872,19 @@ export const ToolGroup = memo(function ToolGroup({
           >
             {streamingThought ? (
               <ThinkingDoneIcon />
+            ) : commands?.every(({ seconds }) => seconds !== undefined) ? (
+              <Clock size={14} />
             ) : commands ? (
-              <Spinner className="size-[14px] motion-reduce:animate-none" />
+              <RunningRingIcon label={t('spinner.label')} />
             ) : summaryIconTool ? (
               <ToolSummaryIcon tool={summaryIconTool} />
+            ) : tools.length > 0 &&
+              tools.every((tool) => Boolean(getTimedWait(tool))) ? (
+              <Clock
+                className={styles.chatSummaryToolIcon}
+                size={14}
+                aria-hidden="true"
+              />
             ) : (
               <ToolGroupIcon />
             )}
@@ -2775,7 +2909,7 @@ export const ToolGroup = memo(function ToolGroup({
             {streamingThought ? (
               t('thinking.running')
             ) : commands ? (
-              <LiveCommandSummary tools={commands} />
+              <LiveCommandSummary commands={commands} />
             ) : singleTool ? (
               <SingleToolSummary
                 tool={singleTool}

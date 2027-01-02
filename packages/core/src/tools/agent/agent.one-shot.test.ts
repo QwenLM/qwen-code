@@ -7,9 +7,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { TeamManager } from '../../agents/team/TeamManager.js';
 import type { Config } from '../../config/config.js';
+import { BuiltinAgentRegistry } from '../../subagents/builtin-agents.js';
 import type { SubagentManager } from '../../subagents/subagent-manager.js';
 import type { SubagentConfig } from '../../subagents/types.js';
 import { partToString } from '../../utils/partUtils.js';
+import { ToolNames } from '../tool-names.js';
 import { AgentTool, type AgentParams } from './agent.js';
 
 const definition: SubagentConfig = {
@@ -131,6 +133,64 @@ describe('AgentTool launch approvals with somebody to answer', () => {
       undefined,
       definition,
     );
+  });
+});
+
+describe('AgentTool read-only delegation in Plan', () => {
+  const explore = BuiltinAgentRegistry.getBuiltinAgent('Explore')!;
+
+  it.each<[string, Partial<SubagentConfig>, Partial<AgentParams>?]>([
+    ['a project shadow', { level: 'project' }],
+    ['a custom session agent', { level: 'session' }],
+    ['an unmarked definition', { isBuiltin: false }],
+    ['a different built-in', { name: 'general-purpose' }],
+    ['an overridden mode', { approvalMode: 'auto-edit' }],
+    ['inherited tools', { tools: [] }],
+    ['unrestricted tools', { tools: ['*'] }],
+    ['a write tool', { tools: [ToolNames.WRITE_FILE] }],
+    ['an external executor', { executor }],
+    ['a container', { executionBackend: 'container' }],
+    ['hooks', { hooks: { Stop: [] } }],
+    ['MCP servers', { mcpServers: { db: {} } }],
+    ['a new worktree', {}, { isolation: 'worktree' }],
+    ['an existing worktree', {}, { working_dir: 'review' }],
+    ['a named teammate', {}, { name: 'searcher' }],
+    ['a fork', {}, { subagent_type: 'fork' }],
+  ])('keeps %s under Plan approval', async (_name, extra, params) => {
+    const { build, loadSubagent } = await setup();
+    loadSubagent.mockResolvedValue({ ...explore, ...extra });
+    const invocation = build({ subagent_type: 'Explore', ...params });
+    expect(await invocation.isReadOnlyForPlan?.()).toBe(false);
+  });
+
+  it('checks the session execution backend', async () => {
+    const { build, loadSubagent } = await setup({
+      getAgentExecutionBackend: () => 'container',
+      getExecutionEnvironmentFactory: () => vi.fn(),
+    });
+    loadSubagent.mockResolvedValue(explore);
+    const invocation = build({ subagent_type: 'Explore' });
+    expect(await invocation.isReadOnlyForPlan?.()).toBe(false);
+  });
+
+  it('keeps a failed backend check in Plan', async () => {
+    const backend = vi.fn<Config['getAgentExecutionBackend']>();
+    const { build, loadSubagent } = await setup({
+      getAgentExecutionBackend: backend,
+    });
+    loadSubagent.mockResolvedValue(explore);
+    const invocation = build({ subagent_type: 'Explore' });
+    backend.mockImplementation(() => {
+      throw new Error('unavailable backend');
+    });
+    expect(await invocation.isReadOnlyForPlan?.()).toBe(false);
+  });
+
+  it('does not fall through to the built-in when lookup fails', async () => {
+    const { build, loadSubagent } = await setup();
+    loadSubagent.mockRejectedValue(new Error('invalid definition'));
+    const invocation = build({ subagent_type: 'Explore' });
+    expect(await invocation.isReadOnlyForPlan?.()).toBe(false);
   });
 });
 

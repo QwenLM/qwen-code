@@ -32,6 +32,16 @@ export {
 
 export type WorkspaceSkillScope = 'workspace' | 'global';
 
+export const SKILL_SOURCE_METADATA_FILE = '.qwen-skill-source.json';
+const MAX_SKILL_SOURCE_METADATA_BYTES = 4096;
+
+export interface WorkspaceSkillSourceMetadata {
+  type: 'github';
+  url: string;
+  installedAt: string;
+  refreshedAt?: string;
+}
+
 export type WorkspaceSkillInstallSource =
   | { type: 'github'; url: string }
   | { type: 'folder'; path: string }
@@ -161,7 +171,7 @@ export function validateWorkspaceSkillName(name: string): string {
   return normalized;
 }
 
-function rejectInstallArtifactSkillName(name: string): void {
+export function rejectInstallArtifactSkillName(name: string): void {
   if (
     /^\..*\.(backup|installing)-[A-Za-z0-9-]+$/.test(name) ||
     /\.(backup|installing)-\d+-\d+$/.test(name)
@@ -637,7 +647,7 @@ type GitHubSkillPlan =
       directory: string;
     };
 
-function resolveGitHubSkill(sourceUrl: string): GitHubSkillPlan {
+export function resolveGitHubSkill(sourceUrl: string): GitHubSkillPlan {
   let url: URL;
   try {
     url = new URL(sourceUrl);
@@ -646,6 +656,18 @@ function resolveGitHubSkill(sourceUrl: string): GitHubSkillPlan {
   }
   if (url.protocol !== 'https:')
     skillError('invalid_skill_source', 'GitHub URL must use HTTPS');
+  if (url.username || url.password) {
+    skillError(
+      'invalid_skill_source',
+      'GitHub Skill URLs must not include credentials',
+    );
+  }
+  if (url.search || url.hash) {
+    skillError(
+      'invalid_skill_source',
+      'GitHub Skill URLs must not include query parameters or fragments',
+    );
+  }
   if (url.hostname === 'raw.githubusercontent.com') {
     if (!url.pathname.endsWith('/SKILL.md')) {
       skillError('invalid_skill_source', 'GitHub URL must point to SKILL.md');
@@ -1254,7 +1276,61 @@ async function removeInstallArtifacts(
   }
 }
 
-async function ensureDirectoryWithoutSymlinks(
+export async function readSkillSourceMetadata(
+  skillDir: string,
+): Promise<WorkspaceSkillSourceMetadata | undefined> {
+  const metadataPath = path.join(skillDir, SKILL_SOURCE_METADATA_FILE);
+  let stats: Awaited<ReturnType<typeof fs.lstat>>;
+  try {
+    stats = await fs.lstat(metadataPath);
+  } catch {
+    return undefined;
+  }
+  if (
+    stats.isSymbolicLink() ||
+    !stats.isFile() ||
+    stats.nlink !== 1 ||
+    stats.size > MAX_SKILL_SOURCE_METADATA_BYTES
+  ) {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await fs.readFile(metadataPath, 'utf8'));
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return undefined;
+  }
+  const record = parsed as Record<string, unknown>;
+  if (
+    record['type'] !== 'github' ||
+    typeof record['url'] !== 'string' ||
+    typeof record['installedAt'] !== 'string' ||
+    !record['installedAt'].trim()
+  ) {
+    return undefined;
+  }
+  try {
+    resolveGitHubSkill(record['url']);
+  } catch {
+    return undefined;
+  }
+  const canonicalUrl = new URL(record['url']).toString();
+  const refreshedAt =
+    typeof record['refreshedAt'] === 'string' && record['refreshedAt'].trim()
+      ? record['refreshedAt']
+      : undefined;
+  return {
+    type: 'github',
+    url: canonicalUrl,
+    installedAt: record['installedAt'],
+    ...(refreshedAt ? { refreshedAt } : {}),
+  };
+}
+
+export async function ensureDirectoryWithoutSymlinks(
   directory: string,
   assertGenerationOpen?: () => void,
 ): Promise<void> {
@@ -1366,6 +1442,37 @@ export async function installWorkspaceSkill(
       skillError(
         'skill_name_mismatch',
         `Skill name "${parsed.name}" does not match requested name "${skillName}"`,
+      );
+    }
+    const stagedMetadataPath = path.join(staging, SKILL_SOURCE_METADATA_FILE);
+    await fs
+      .rm(stagedMetadataPath, { recursive: true, force: true })
+      .catch(() => undefined);
+    if (request.source.type === 'github') {
+      const canonicalUrl = new URL(request.source.url).toString();
+      const previousMetadata = existing
+        ? await readSkillSourceMetadata(destination)
+        : undefined;
+      const now = new Date().toISOString();
+      const nextMetadata: WorkspaceSkillSourceMetadata =
+        previousMetadata && previousMetadata.url === canonicalUrl
+          ? {
+              type: 'github',
+              url: canonicalUrl,
+              installedAt: previousMetadata.installedAt,
+              refreshedAt: now,
+            }
+          : {
+              type: 'github',
+              url: canonicalUrl,
+              installedAt: now,
+            };
+      await stageWrite(() =>
+        fs.writeFile(
+          stagedMetadataPath,
+          `${JSON.stringify(nextMetadata, null, 2)}\n`,
+          'utf8',
+        ),
       );
     }
     options.signal?.throwIfAborted();

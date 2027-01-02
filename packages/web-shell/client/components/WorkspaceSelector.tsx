@@ -26,6 +26,7 @@ import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
 import { usePreserveImeEscape } from '../hooks/usePreserveImeEscape';
 import { cn } from '../lib/utils';
 import { getShadowAwareActiveElement } from '../utils/dom';
+import type { PersonalWorkerBadgeStatus } from './managed/compute-nodes/personal-worker-workspace-meta';
 import { WorkspaceExecutionPill } from './managed/compute-nodes/PersonalWorkerWorkspaceBadge';
 import { Button } from './ui/button';
 import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from './ui/drawer';
@@ -62,6 +63,7 @@ export interface WorkspaceSelectorOption {
   hostOrigin?: string;
   /** Optional execution-location pill (e.g. remote worker node name or "This machine"). */
   executionBadge?: string;
+  executionStatus?: PersonalWorkerBadgeStatus;
   /** Marks a remote Personal Worker workspace with a remote folder badge icon. */
   remoteWorker?: boolean;
   /** Optional rich hover tooltip overriding raw cwd (e.g. remote node + canonical path). */
@@ -310,12 +312,14 @@ export function WorkspaceSelector({
     : (selected?.label ?? t('sidebar.workspaceSelectLabel'));
   const selectedRemoteWorker =
     !selectedStandalone && Boolean(selected?.remoteWorker);
-  const selectedExecutionBadge = !selectedStandalone
-    ? selected?.executionBadge
-    : undefined;
   const triggerTooltip = !selectedStandalone
     ? (selected?.tooltip ?? triggerLabel)
     : triggerLabel;
+  const selectLabel = t('sidebar.workspaceSelectLabel');
+  const triggerAriaLabel =
+    selectedRemoteWorker && selected?.executionBadge
+      ? `${selectLabel}, ${triggerLabel}, ${selected.executionBadge}${selected.executionStatus?.suffix ?? ''}`
+      : selectLabel;
 
   const renderTriggerIcon = () => {
     if (selectedStandalone) {
@@ -340,17 +344,17 @@ export function WorkspaceSelector({
   };
 
   const renderExecutionBadge = (
-    badge: string,
-    isRemote: boolean,
-    testId?: string,
+    workspace: WorkspaceSelectorOption,
     isTrigger = false,
   ) => (
     <WorkspaceExecutionPill
-      remote={isRemote}
+      remote={workspace.remoteWorker}
+      status={workspace.executionStatus}
+      compact={isTrigger}
       data-slot={isTrigger ? 'execution-badge' : undefined}
-      data-testid={testId}
+      data-testid={isTrigger ? 'workspace-selector-trigger-badge' : undefined}
     >
-      {badge}
+      {workspace.executionBadge}
     </WorkspaceExecutionPill>
   );
 
@@ -401,7 +405,7 @@ export function WorkspaceSelector({
               ? workspace.hostOrigin
               : '';
           return matchesQuery(
-            `${workspace.label}\n${workspace.cwd}\n${remoteHost}\n${workspace.executionBadge ?? ''}\n${workspace.tooltip ?? ''}`,
+            `${workspace.label}\n${workspace.cwd}\n${remoteHost}\n${workspace.executionBadge ?? ''}${workspace.executionStatus?.suffix ?? ''}\n${workspace.tooltip ?? ''}`,
           );
         }),
       }))
@@ -449,7 +453,7 @@ export function WorkspaceSelector({
                   type="button"
                   className={className}
                   data-web-shell-context-picker-trigger
-                  aria-label={t('sidebar.workspaceSelectLabel')}
+                  aria-label={triggerAriaLabel}
                   disabled={disabled || busy}
                   {...triggerTouchDownGuard}
                   onPointerEnter={() => {
@@ -469,13 +473,9 @@ export function WorkspaceSelector({
                 >
                   {renderTriggerIcon()}
                   <span data-slot="select-value">{triggerLabel}</span>
-                  {selectedExecutionBadge &&
-                    renderExecutionBadge(
-                      selectedExecutionBadge,
-                      selectedRemoteWorker,
-                      'workspace-selector-trigger-badge',
-                      true,
-                    )}
+                  {!selectedStandalone &&
+                    selected?.executionBadge &&
+                    renderExecutionBadge(selected, true)}
                 </button>
               </DrawerTrigger>
             </TooltipTrigger>
@@ -747,10 +747,7 @@ export function WorkspaceSelector({
                                 {workspace.label}
                               </span>
                               {workspace.executionBadge &&
-                                renderExecutionBadge(
-                                  workspace.executionBadge,
-                                  Boolean(workspace.remoteWorker),
-                                )}
+                                renderExecutionBadge(workspace)}
                             </span>
                             {!workspace.trusted ? (
                               <span
@@ -961,7 +958,8 @@ export function WorkspaceSelector({
                 ref={triggerRef}
                 type="button"
                 className={className}
-                aria-label={t('sidebar.workspaceSelectLabel')}
+                data-web-shell-context-picker-trigger
+                aria-label={triggerAriaLabel}
                 {...triggerTouchDownGuard}
                 onPointerEnter={() => {
                   if (!menuOpenRef.current) {
@@ -980,13 +978,9 @@ export function WorkspaceSelector({
               >
                 {renderTriggerIcon()}
                 <span data-slot="select-value">{triggerLabel}</span>
-                {selectedExecutionBadge &&
-                  renderExecutionBadge(
-                    selectedExecutionBadge,
-                    selectedRemoteWorker,
-                    'workspace-selector-trigger-badge',
-                    true,
-                  )}
+                {!selectedStandalone &&
+                  selected?.executionBadge &&
+                  renderExecutionBadge(selected, true)}
               </button>
             </DropdownMenuTrigger>
           </TooltipTrigger>
@@ -1078,10 +1072,7 @@ export function WorkspaceSelector({
                         </span>
                       </span>
                       {workspace.executionBadge &&
-                        renderExecutionBadge(
-                          workspace.executionBadge,
-                          Boolean(workspace.remoteWorker),
-                        )}
+                        renderExecutionBadge(workspace)}
                       {remoteHost && !workspace.executionBadge && (
                         <span className="max-w-[45%] truncate text-xs text-muted-foreground">
                           {new URL(remoteHost).host}

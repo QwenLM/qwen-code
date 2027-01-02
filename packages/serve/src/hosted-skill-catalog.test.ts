@@ -228,3 +228,72 @@ it('accepts the complete 42-Skill catalog with a bounded large body', () => {
     skills[0]!.body,
   );
 });
+
+const extensionSkill = {
+  name: 'data-tools:export',
+  description: 'Export a report.',
+  body: 'EXTENSION_BODY',
+  asset_directory: 'extension://data-tools/skills/export/',
+};
+const loop = { name: 'loop', description: 'Repeat a task.', body: 'LOOP_BODY' };
+const command = {
+  name: 'data-tools:sync',
+  description: 'Sync the data.',
+  extensionId: 'data-tools',
+  prompt: 'SYNC_PROMPT',
+  modelInvocable: true,
+};
+
+it.each([
+  ['code-review', ['code-review']],
+  [' Code-Review ', ['code-review']],
+  ['DATA-TOOLS:EXPORT', ['data-tools:export']],
+  // An Extension owns the part before the colon, so the bare name matches too.
+  ['export', ['data-tools:export']],
+  ['sync', ['data-tools:sync']],
+  ['loop', ['loop']],
+  // Only an Extension Skill has a second spelling.
+  ['direct', []],
+  ['data-tools', []],
+  ['not-installed', []],
+])('disables what %j names', (name, disabled) => {
+  const catalog = new HostedSkillCatalog(
+    [skill, { ...skill, name: 'team:direct' }, extensionSkill, loop],
+    [command],
+  );
+  const filtered = catalog.without([name]);
+  const names = [
+    'code-review',
+    'team:direct',
+    'data-tools:export',
+    'loop',
+    'data-tools:sync',
+  ];
+  expect(names.filter((entry) => filtered.isDisabled(entry))).toEqual(disabled);
+  const left = names.filter((entry) => !disabled.includes(entry));
+  expect(filtered.declaration()).toMatchObject({
+    parametersJsonSchema: { properties: { skill: { enum: left } } },
+  });
+  for (const entry of names) {
+    const gone = disabled.includes(entry);
+    expect(filtered.instructions()!.includes(`${entry}`)).toBe(!gone);
+    expect(filtered.invocations(`/${entry} now`)).toEqual(gone ? [] : [entry]);
+    expect(filtered.validationError({ skill: entry })).toBe(
+      gone ? `Skill "${entry}" is disabled for this Turn.` : undefined,
+    );
+  }
+});
+
+it('leaves the Session catalog alone and offers no tool when nothing is left', () => {
+  const catalog = new HostedSkillCatalog([skill], [command]);
+  expect(catalog.without(undefined)).toBe(catalog);
+  expect(catalog.without([])).toBe(catalog);
+  expect(catalog.hasDisabled()).toBe(false);
+  const none = catalog.without(['code-review', 'sync']);
+  expect(none.declaration()).toBeUndefined();
+  expect(none.instructions()).toBeUndefined();
+  expect(none.hasDisabled()).toBe(true);
+  expect(none.validationError({ skill: 'other' })).toContain('not published');
+  expect(catalog.declaration()).toBeDefined();
+  expect(catalog.isDisabled('code-review')).toBe(false);
+});

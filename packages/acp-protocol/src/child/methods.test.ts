@@ -15,12 +15,12 @@ import type {
 import * as methods from './methods.js';
 
 // The names on the wire, by sender and kind. They are spelled out here so that
-// a changed or misplaced constant fails a test. The TYPED lists are the keys of
-// the maps in `contract.ts`; a family that gets types moves its names there.
-const TYPED_DAEMON_TO_CHILD_REQUESTS = [
+// a changed or misplaced constant fails a test.
+const DAEMON_TO_CHILD_REQUESTS = [
   '_qwencode/skip_retry_delay',
   'craft/cancelPendingPrompt',
   'craft/midTurnSendNow',
+  'qwen/control/channel/prepare_shutdown',
   'qwen/control/compiled-index/reload',
   'qwen/control/session/approval_mode',
   'qwen/control/session/artifacts/persist',
@@ -40,14 +40,18 @@ const TYPED_DAEMON_TO_CHILD_REQUESTS = [
   'qwen/control/session/goal/control',
   'qwen/control/session/goal/get',
   'qwen/control/session/language',
+  'qwen/control/session/live-conversation',
+  'qwen/control/session/live-transcript',
   'qwen/control/session/managed-conversation-binding/commit',
   'qwen/control/session/managed-conversation-binding/release',
   'qwen/control/session/mcp/runtime-add',
   'qwen/control/session/mcp/runtime-remove',
   'qwen/control/session/messages_delete',
+  'qwen/control/session/mod_row',
   'qwen/control/session/model-usage',
   'qwen/control/session/parent',
   'qwen/control/session/recap',
+  'qwen/control/session/recovered-shells-delivered',
   'qwen/control/session/restrictedTurn',
   'qwen/control/session/rewind',
   'qwen/control/session/shell_history',
@@ -87,6 +91,8 @@ const TYPED_DAEMON_TO_CHILD_REQUESTS = [
   'qwen/control/workspace/session-workflow',
   'qwen/control/workspace/skills/refresh',
   'qwen/permissions/setRules',
+  'qwen/session/generated-ui/state/get',
+  'qwen/session/generated-ui/state/set',
   'qwen/session/loadUpdates',
   'qwen/session/mcp-app/call',
   'qwen/session/mcp-app/cancel',
@@ -124,23 +130,29 @@ const TYPED_DAEMON_TO_CHILD_REQUESTS = [
   'qwen/status/workspace/tools',
 ] as const;
 
-const TYPED_CHILD_TO_DAEMON_REQUESTS = [
+const CHILD_TO_DAEMON_REQUESTS = [
   '_qwencode/publish_video_artifact',
   '_qwencode/start_turn',
   'craft/drainMidTurnQueue',
   'craft/waitForGoalHandoff',
   'qwen/control/autofix-watch/update',
   'qwen/control/cancel-sub-session-query',
+  'qwen/control/channel-delivery',
   'qwen/control/client_mcp/message',
   'qwen/control/create-sub-session',
+  'qwen/control/external_tool_guard/prepare',
+  'qwen/control/live/capture-screen-context',
+  'qwen/control/live/speak-to-user',
+  'qwen/control/live/task-tool',
   'qwen/control/query-sub-sessions',
+  'qwen/control/resolve-session-access',
   'qwen/control/resolve-sub-session-workspace',
   'qwen/control/scheduled-task/create-current',
   'qwen/control/session-reference',
   'qwen/control/workflow/ancestor-trust',
 ] as const;
 
-const TYPED_CHILD_TO_DAEMON_NOTIFICATIONS = [
+const CHILD_TO_DAEMON_NOTIFICATIONS = [
   '_qwencode/end_turn',
   '_qwencode/start_turn',
   'qwen/notify/channel/active-work',
@@ -149,10 +161,14 @@ const TYPED_CHILD_TO_DAEMON_NOTIFICATIONS = [
   'qwen/notify/session/generation/event',
   'qwen/notify/session/goal-changed',
   'qwen/notify/session/last-user-prompt',
+  'qwen/notify/session/llm-request-dispatched',
   'qwen/notify/session/mcp-budget-event',
   'qwen/notify/session/mcp-changed',
+  'qwen/notify/session/mod-log',
   'qwen/notify/session/mode-update',
   'qwen/notify/session/model-update',
+  'qwen/notify/session/permission-cancelled',
+  'qwen/notify/session/pr-binding',
   'qwen/notify/session/prompt-suggestion',
   'qwen/notify/session/recency',
   'qwen/notify/session/recording-degraded',
@@ -161,35 +177,6 @@ const TYPED_CHILD_TO_DAEMON_NOTIFICATIONS = [
   'qwen/notify/session/terminal-sequence',
   'qwen/notify/session/title-update',
   'qwen/notify/workspace/generation/event',
-] as const;
-
-const DAEMON_TO_CHILD_REQUESTS = [
-  ...TYPED_DAEMON_TO_CHILD_REQUESTS,
-  'qwen/control/channel/prepare_shutdown',
-  'qwen/control/session/live-conversation',
-  'qwen/control/session/live-transcript',
-  'qwen/control/session/mod_row',
-  'qwen/control/session/recovered-shells-delivered',
-  'qwen/session/generated-ui/state/get',
-  'qwen/session/generated-ui/state/set',
-] as const;
-
-const CHILD_TO_DAEMON_REQUESTS = [
-  ...TYPED_CHILD_TO_DAEMON_REQUESTS,
-  'qwen/control/channel-delivery',
-  'qwen/control/external_tool_guard/prepare',
-  'qwen/control/live/capture-screen-context',
-  'qwen/control/live/speak-to-user',
-  'qwen/control/live/task-tool',
-  'qwen/control/resolve-session-access',
-] as const;
-
-const CHILD_TO_DAEMON_NOTIFICATIONS = [
-  ...TYPED_CHILD_TO_DAEMON_NOTIFICATIONS,
-  'qwen/notify/session/llm-request-dispatched',
-  'qwen/notify/session/mod-log',
-  'qwen/notify/session/permission-cancelled',
-  'qwen/notify/session/pr-binding',
 ] as const;
 
 const defined = Object.values(methods).flatMap((value) =>
@@ -223,10 +210,10 @@ it('uses only start_turn in more than one way', () => {
   ]);
 });
 
-it('types exactly the methods listed as typed', () => {
-  type Requests = (typeof TYPED_DAEMON_TO_CHILD_REQUESTS)[number];
-  type RequestsToDaemon = (typeof TYPED_CHILD_TO_DAEMON_REQUESTS)[number];
-  type Notifications = (typeof TYPED_CHILD_TO_DAEMON_NOTIFICATIONS)[number];
+it('gives every method its types', () => {
+  type Requests = (typeof DAEMON_TO_CHILD_REQUESTS)[number];
+  type RequestsToDaemon = (typeof CHILD_TO_DAEMON_REQUESTS)[number];
+  type Notifications = (typeof CHILD_TO_DAEMON_NOTIFICATIONS)[number];
   expectTypeOf<keyof DaemonToChildRequests>().toEqualTypeOf<Requests>();
   expectTypeOf<keyof ChildToDaemonRequests>().toEqualTypeOf<RequestsToDaemon>();
   expectTypeOf<

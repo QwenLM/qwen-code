@@ -38,6 +38,7 @@ import type {
 } from './git/changes/SessionChanges';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
 import type {
+  ManagedAgentSessionSummary,
   ManagedWorkspaceFileQueryRequest,
   ManagedWorkspaceFileReadRequest,
   ManagedWorkspaceFileSaveRequest,
@@ -92,6 +93,7 @@ export interface JavaAgentEnvironment {
   environmentId?: string;
   state?: string;
   errorCode?: string;
+  workerEnvironment?: ManagedAgentSessionSummary['workerEnvironment'] | null;
 }
 
 export type JavaAgentSession = Omit<
@@ -223,6 +225,7 @@ export class JavaManagedAgentHttpError extends Error {
     readonly serverMessage: string | undefined,
     readonly requestId?: string,
     readonly traceId?: string,
+    readonly removedWorkspaceId?: string,
   ) {
     super(serverMessage || `Managed Agent request failed (${status})`);
     this.name = 'JavaManagedAgentHttpError';
@@ -365,6 +368,23 @@ export class JavaManagedAgentClient {
     return this.post<JavaAgentWorkspace>(
       '/workspaces/get',
       { workspaceId },
+      signal,
+    );
+  }
+
+  getWorkspaceOrder(
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellWorkspaceOrder']> {
+    return this.post('/workspaces/order/query', {}, signal);
+  }
+
+  setWorkspaceOrder(
+    workspaceIds: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellWorkspaceOrder']> {
+    return this.post(
+      '/workspaces/order/set',
+      { workspaceIds: [...workspaceIds] },
       signal,
     );
   }
@@ -738,6 +758,52 @@ export class JavaManagedAgentClient {
     );
   }
 
+  listRemovedWorkspaces(
+    request: Schemas['WebShellWorkspaceRemovedQueryRequest'],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellWorkspaceRemovedQueryResult']>(
+      '/workspaces/removed/query',
+      request,
+      signal,
+    );
+  }
+
+  async restoreWorkspace(
+    request: Schemas['WebShellWorkspaceRestoreRequest'],
+    signal?: AbortSignal,
+  ) {
+    const item = await this.post<Schemas['WebShellWorkspace']>(
+      '/workspaces/restore',
+      request,
+      signal,
+    );
+    if (item.workspaceId !== request.workspaceId || item.state !== 'active')
+      throw new Error('Workspace restoration not confirmed');
+    return item;
+  }
+
+  async renameWorkspace(workspaceId: string, displayName: string) {
+    const result = await this.post<Schemas['WebShellWorkspaceActionResult']>(
+      '/workspaces/rename',
+      {
+        workspaceId,
+        displayName,
+      },
+    );
+    if (result.ok !== true) throw new Error('Workspace rename not confirmed');
+  }
+
+  async removeWorkspace(workspaceId: string) {
+    const result = await this.post<Schemas['WebShellWorkspaceActionResult']>(
+      '/workspaces/remove',
+      {
+        workspaceId,
+      },
+    );
+    if (result.ok !== true) throw new Error('Workspace removal not confirmed');
+  }
+
   createWorkspace(
     request: Schemas['WebShellWorkspaceCreateRequest'],
     signal?: AbortSignal,
@@ -816,8 +882,13 @@ export class JavaManagedAgentClient {
   getSessionOptions(
     agentId: string,
     signal?: AbortSignal,
+    workspaceId?: string,
   ): Promise<Schemas['WebShellSessionOptions']> {
-    return this.post('/session-options/query', { agentId }, signal);
+    return this.post(
+      '/session-options/query',
+      { agentId, workspaceId },
+      signal,
+    );
   }
 
   lifecycleCommand(
@@ -848,6 +919,41 @@ export class JavaManagedAgentClient {
       request,
       signal,
     );
+  }
+
+  createSessionImport(
+    request: Schemas['WebShellSessionImportCreateRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImport']> {
+    return this.post('/session-imports/create', request, signal);
+  }
+
+  refreshSessionImportUploadUrls(
+    request: Schemas['WebShellSessionImportUploadUrlsRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImportUploadPlan']> {
+    return this.post('/session-imports/upload-urls', request, signal);
+  }
+
+  startSessionImport(
+    request: Schemas['WebShellSessionImportStartRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImport']> {
+    return this.post('/session-imports/start', request, signal);
+  }
+
+  getSessionImport(
+    request: Schemas['WebShellSessionImportRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImport']> {
+    return this.post('/session-imports/get', request, signal);
+  }
+
+  cancelSessionImport(
+    request: Schemas['WebShellSessionImportRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionImport']> {
+    return this.post('/session-imports/cancel', request, signal);
   }
 
   getTranscript(
@@ -2207,6 +2313,7 @@ async function toHttpError(
   let message: string | undefined;
   let requestId = response.headers.get('x-request-id')?.trim() || undefined;
   let traceId = response.headers.get('x-trace-id')?.trim() || undefined;
+  let removedWorkspaceId: string | undefined;
   try {
     const payload: unknown = await response.json();
     if (typeof payload === 'object' && payload !== null) {
@@ -2215,6 +2322,8 @@ async function toHttpError(
         const fields = error as Record<string, unknown>;
         if (typeof fields['code'] === 'string') code = fields['code'];
         if (typeof fields['message'] === 'string') message = fields['message'];
+        if (typeof fields['removedWorkspaceId'] === 'string')
+          removedWorkspaceId = fields['removedWorkspaceId'];
         if (typeof fields['request_id'] === 'string')
           requestId = fields['request_id'].trim() || undefined;
         if (typeof fields['trace_id'] === 'string')
@@ -2230,6 +2339,7 @@ async function toHttpError(
     message,
     requestId,
     traceId,
+    removedWorkspaceId,
   );
 }
 

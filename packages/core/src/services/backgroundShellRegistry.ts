@@ -22,6 +22,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import type { TaskBase, TaskRegistration } from '../agents/tasks/types.js';
+import type { FORCE_STOP_SHELL } from './shellExecutionService.js';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getInvocationContext } from '../utils/invocation-context.js';
@@ -587,6 +588,8 @@ export type BackgroundShellStatusChangeCallback = (entry?: ShellTask) => void;
 export class BackgroundShellRegistry {
   private readonly entries = new Map<string, ShellTask>();
   private readonly pendingExitSettlers = new WeakMap<ShellTask, () => void>();
+  /** The run that owns the shells waits for them before it ends. */
+  waitsForExit = false;
 
   private registerCallback: BackgroundShellRegisterCallback | undefined;
   private notificationCallback: BackgroundShellNotificationCallback | undefined;
@@ -1011,6 +1014,7 @@ export class BackgroundShellRegistry {
   requestCancel(
     shellId: string,
     interruptedBy?: ShellTask['interruptedBy'],
+    abortReason?: typeof FORCE_STOP_SHELL,
   ): void {
     const entry = this.entries.get(shellId);
     if (!entry || entry.status !== 'running') return;
@@ -1024,7 +1028,7 @@ export class BackgroundShellRegistry {
       // The recovery notice replaces the generic cancellation notification.
       entry.notified = true;
     }
-    entry.abortController.abort();
+    entry.abortController.abort(abortReason);
   }
 
   /**

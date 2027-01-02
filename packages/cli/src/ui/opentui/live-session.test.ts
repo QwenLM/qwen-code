@@ -1866,6 +1866,32 @@ describe('livePromptEvents', () => {
     expect(secondOptions).toEqual({ type: SendMessageType.ToolResult });
   });
 
+  it('forwards a resolved skill invocation on the first live send only', async () => {
+    const sendMessageStream = oneToolBatchStream({
+      callId: 'skill-t1',
+      name: 'test_tool',
+      args: {},
+    });
+    const config = createFakeConfig(sendMessageStream);
+    const skillInvocation = {
+      displayText: '/probe sample',
+      skillActivation: { trigger: 'manual', source: 'project' },
+    } as const;
+
+    await drain(
+      livePromptEvents(config, 'expanded payload', undefined, {
+        skillInvocation,
+      }),
+    );
+
+    expect(sendMessageStream).toHaveBeenCalledTimes(2);
+    const [first, second] = sendMessageStream.mock.calls.map(
+      (call) => (call as unknown[])[3],
+    );
+    expect(first).toMatchObject({ skillInvocation });
+    expect(second).not.toHaveProperty('skillInvocation');
+  });
+
   it("rides the Mods' prompt context on the first send only", async () => {
     const sendMessageStream = oneToolBatchStream({
       callId: 'ctx-tool',

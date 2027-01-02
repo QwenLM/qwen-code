@@ -28,7 +28,6 @@ function createHandlers(overrides: Partial<VscodeDirectHost> = {}) {
   const setSessionTitle = vi.fn(async () => {});
   const renameSession = vi.fn(async () => ({}));
   const rewindSession = vi.fn(async () => ({
-    success: true,
     targetTurnIndex: 0,
     filesChanged: ['src/a.ts'],
     filesFailed: [],

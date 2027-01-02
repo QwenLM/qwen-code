@@ -526,6 +526,21 @@ class HarnessWorkPollTest {
     }
 
     @Test
+    void aReplyBodyMustFitItsColumn() {
+        when(requests.reply(eq("t"), eq("request-1"), eq("boot-b"), any())).thenReturn(true);
+        assertThatThrownBy(() -> work.reply("test-token", "request-1",
+                new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 200, Map.of(), new byte[0xFFFFFF + 1])))
+                .isInstanceOf(ManagedAgentException.class).extracting("status", "code")
+                .containsExactly(400, "harness_request_reply_invalid");
+        verifyNoInteractions(requests);
+        verify(harness, never()).requestAnswered(any(), any());
+
+        work.reply("test-token", "request-1",
+                new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 200, Map.of(), new byte[0xFFFFFF]));
+        verify(harness).requestAnswered("t", "request-1");
+    }
+
+    @Test
     void aRefusedClaimIsAbandonedOnlyWithTheHarnessTokenAndForTheReportingProcess() {
         var refusal = new HarnessWorkPoll.ClaimRefusal("t", "s", 3, "pod-b", "boot-b");
         for (Runnable refused : List.<Runnable>of(
@@ -542,6 +557,29 @@ class HarnessWorkPollTest {
         when(placements.abandonClaim("t", "s", "pod-b", "boot-b", 3)).thenReturn(true);
         work.abandon("test-token", refusal);
         verify(placements, times(2)).abandonClaim("t", "s", "pod-b", "boot-b", 3);
+    }
+
+    @Test
+    void lifecycleReoffersOccupySlotsUntilAReservationLeaves() throws Exception {
+        var held = new ArrayList<Claim>();
+        for (int i = 0; i < 8; i++) {
+            held.add(new Claim(claim("held-" + i, 1).placement(), 99, false));
+        }
+        var next = placement("ninth", 1);
+        var lifecycle = new LifecycleClaim("close", "CLOSE", 1, "worker", 2);
+        when(placements.findReservedClaims("pod-b", "boot-b", 100)).thenReturn(held);
+        when(placements.findClaimCandidates(100)).thenReturn(List.of(new Candidate(next, false, lifecycle)));
+        when(placements.claimForLifecycle(next, lifecycle, "pod-b", "boot-b"))
+                .thenReturn(new Claim(claim("ninth", 2).placement(), 99, false));
+
+        var full = work.poll("test-token", poll(8, 0)).get(5, TimeUnit.SECONDS);
+        assertThat(full.claims()).hasSize(8).extracting(HarnessWorkPoll.ClaimOffer::sessionId).doesNotContain("ninth");
+        verify(placements, never()).findClaimCandidates(anyInt());
+
+        held.removeFirst();
+        var available = work.poll("test-token", poll(8, 0)).get(5, TimeUnit.SECONDS);
+        assertThat(available.claims()).hasSize(8).extracting(HarnessWorkPoll.ClaimOffer::sessionId).contains("ninth");
+        verify(placements).claimForLifecycle(next, lifecycle, "pod-b", "boot-b");
     }
 
     @Test

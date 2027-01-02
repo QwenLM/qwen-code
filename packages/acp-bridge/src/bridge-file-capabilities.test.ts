@@ -5,6 +5,9 @@
  */
 
 import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeBridge, makeChannel, WS_A, WS_B } from './internal/testUtils.js';
 import { SESSION_EXECUTION_ENGINE_META_KEY } from './bridgeOptions.js';
@@ -45,34 +48,55 @@ describe('ACP bridge file capabilities', () => {
       readTextFile: true,
       writeTextFile: true,
     });
+    expect(
+      handle.agent.initializeCalls[0]!.clientCapabilities!._meta?.[
+        META_KEYS.videoArtifacts
+      ],
+    ).toBe(true);
   });
 
   it('keeps private child files off the host even for unsolicited requests', async () => {
-    const handle = makeChannel();
-    const fileSystem = { readText: vi.fn(), writeText: vi.fn() };
-    bridge = makeBridge({
-      channelFactory: async () => handle.channel,
-      privateTranscript: true,
-      delegateReadTextFileToClient: true,
-      stageLargeSameHostWrites: true,
-      fileSystem,
-    });
-    const { sessionId } = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-    const capabilities = handle.agent.initializeCalls[0]!.clientCapabilities!;
-    expect(capabilities.fs).toEqual({
-      readTextFile: false,
-      writeTextFile: false,
-    });
-    expect(
-      capabilities._meta?.[SAME_HOST_STAGING_CAPABILITY_META_KEY],
-    ).toBeUndefined();
-    const params = { sessionId, path: '/work/a' };
-    await expect(handle.agentConnection.readTextFile(params)).rejects.toThrow();
-    await expect(
-      handle.agentConnection.writeTextFile({ ...params, content: 'x' }),
-    ).rejects.toThrow();
-    expect(fileSystem.readText).not.toHaveBeenCalled();
-    expect(fileSystem.writeText).not.toHaveBeenCalled();
+    const hostDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-private-host-'),
+    );
+    const hostFile = path.join(hostDir, 'secret.txt');
+    await fs.writeFile(hostFile, 'host secret');
+    try {
+      const handle = makeChannel();
+      const fileSystem = { readText: vi.fn(), writeText: vi.fn() };
+      bridge = makeBridge({
+        channelFactory: async () => handle.channel,
+        privateTranscript: true,
+        delegateReadTextFileToClient: true,
+        stageLargeSameHostWrites: true,
+        fileSystem,
+      });
+      const { sessionId } = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const capabilities = handle.agent.initializeCalls[0]!.clientCapabilities!;
+      expect(capabilities.fs).toEqual({
+        readTextFile: false,
+        writeTextFile: false,
+      });
+      expect(
+        capabilities._meta?.[SAME_HOST_STAGING_CAPABILITY_META_KEY],
+      ).toBeUndefined();
+      expect(capabilities._meta?.[META_KEYS.videoArtifacts]).toBeUndefined();
+      const params = { sessionId, path: hostFile };
+      const denied = {
+        data: { details: 'Host filesystem is unavailable to private children' },
+      };
+      await expect(
+        handle.agentConnection.readTextFile(params),
+      ).rejects.toMatchObject(denied);
+      await expect(
+        handle.agentConnection.writeTextFile({ ...params, content: 'x' }),
+      ).rejects.toMatchObject(denied);
+      expect(await fs.readFile(hostFile, 'utf8')).toBe('host secret');
+      expect(fileSystem.readText).not.toHaveBeenCalled();
+      expect(fileSystem.writeText).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(hostDir, { recursive: true, force: true });
+    }
   });
 
   it('can keep text reads in a same-host ACP child', async () => {
@@ -401,6 +425,82 @@ describe('ACP bridge file capabilities', () => {
     expect(
       handle.agent.loadSessionCalls[0]?._meta?.[LOAD_REPLAY_PAGE_SIZE_META_KEY],
     ).toBe(10);
+  });
+
+  it('keeps private workflow history requests and results on the child', async () => {
+    const sessionId = '22222222-3333-4444-8555-666666666667';
+    const extCalls: Array<{ method: string; params: Record<string, unknown> }> =
+      [];
+    const liveWorkflow: ServeSessionWorkflowTaskStatus = {
+      id: 'wf-live',
+      kind: 'workflow',
+      label: 'live',
+      status: 'running',
+      startTime: 500,
+      runtimeMs: 10,
+      description: 'live run',
+      workflowName: 'live',
+      isBackgrounded: false,
+      currentPhase: null,
+      phaseVisits: [],
+      dispatches: [],
+      agentsDispatched: 0,
+      agentsCompleted: 0,
+      tokensSpent: 0,
+      tokenBudgetTotal: null,
+      recentLogs: [],
+      pendingApprovalCount: 0,
+    };
+    const childHistorical: ServeSessionWorkflowTaskStatus = {
+      ...liveWorkflow,
+      id: 'wf-child-history',
+      status: 'completed',
+      startTime: 100,
+      isHistorical: true,
+    };
+    const handle = makeChannel({
+      newSessionImpl: () => ({ sessionId }),
+      extMethodImpl: (method, params) => {
+        extCalls.push({ method, params });
+        if (method === SERVE_STATUS_EXT_METHODS.sessionTasks) {
+          return {
+            v: 1,
+            sessionId,
+            now: 2000,
+            workflowHistoryAnchor: 'workspace',
+            deletedWorkflowRunIds: ['wf-child-history'],
+            tasks: [childHistorical, liveWorkflow],
+          };
+        }
+        return {};
+      },
+    });
+    const readLocalWorkflowHistory = vi
+      .fn()
+      .mockResolvedValue([{ ...childHistorical, id: 'wf-host-history' }]);
+    bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      privateTranscript: true,
+      readLocalWorkflowHistory,
+    });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+    const tasks = await bridge.getSessionTasksStatus!(session.sessionId, {
+      includeWorkflows: true,
+    });
+    expect(readLocalWorkflowHistory).not.toHaveBeenCalled();
+    expect(extCalls).toEqual([
+      {
+        method: SERVE_STATUS_EXT_METHODS.sessionTasks,
+        params: { sessionId, includeWorkflows: true },
+      },
+    ]);
+    expect(tasks.tasks.map((task) => task.id)).toEqual([
+      'wf-child-history',
+      'wf-live',
+    ]);
+    expect('workflowHistoryAnchor' in tasks).toBe(false);
+    expect('deletedWorkflowRunIds' in tasks).toBe(false);
   });
 
   it('samples the session entry after the in-flight tasks round trip', async () => {

@@ -25,6 +25,8 @@ export default {
     '자동 모드에서 여러 작업을 연속으로 분류하지 못했습니다. 이 작업을 직접 검토하세요.',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     '자동 모드에서 이 작업을 분류하지 못했습니다{{detail}}. 직접 검토하세요. 분류기 없이 계속하려면 기본 모드로 전환하는 것이 좋습니다.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    '자동 모드에서 이 작업을 분류하지 못했습니다{{detail}}. 직접 검토하세요.',
   'Media upload failed. No video generation request was sent.':
     '미디어 업로드에 실패했습니다. 동영상 생성 요청을 보내지 않았습니다.',
   'Video submission timed out.': '동영상 제출 시간이 초과되었습니다.',
@@ -1556,12 +1558,12 @@ export default {
   'No managed auto-memory entries matched: {{query}}':
     '일치하는 관리 자동 메모리 항목이 없습니다: {{query}}',
   'Bind a GitHub pull request to this session': '이 세션에 GitHub PR 연결',
-  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    '사용법: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '사용법: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': '이 세션에 연결된 PR이 없습니다.',
   'Bound PRs: {{list}}': '연결된 PR: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    '잘못된 PR 참조입니다. 사용법: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '잘못된 PR 참조입니다. 사용법: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'gh를 통해 PR #{{number}}을(를) 확인할 수 없습니다. 대신 전체 PR URL을 전달하세요.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -3117,5 +3119,7 @@ export default {
     'PR #{{number}}에 여러 바인딩이 일치하여 종속 대상으로 선택할 수 없습니다.',
   'Failed to update PR dependency: {{message}}':
     'PR 종속성 업데이트 실패: {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'PR 종속성이 충돌합니다. /pr 명령으로 새로 고친 후 다시 시도하세요.',
   'Failed to update PR dependency.': 'PR 종속성 업데이트 실패.',
 };

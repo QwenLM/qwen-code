@@ -234,9 +234,8 @@ public final class ManagedGitHubPrPreview {
             }
             if (previewCacheActive) {
                 ticket = cache.captureEpoch(tenant, actor, workspace);
-                if (initialGeneration != null) {
-                    ticket = cache.withCredentialGeneration(ticket, initialGeneration);
-                }
+                // A stale read can finish after rotation with no time left for a cleanup re-read.
+                ticket = cache.bindCredentialGeneration(ticket, initialGeneration, initialTokenSeq);
                 tryHotHit = preferCache
                         && cache.hasFreshCandidate(tenant, actor, workspace, selection.cwdRelative(), now);
             }

@@ -1,3 +1,7 @@
+> **部分被后续设计取代：** 外部前台 Shell 的会话级分类器 `auto` 与完全访问（`yolo`）后续通过
+> `external-shell-approval-selection/1` Harness 能力开放；部署默认值仍保持询问式。
+> 见[外部 Shell 审批模式](2026-12-31-managed-external-shell-approval-modes.zh-CN.md)。
+
 # Managed-Local 外部工作区 Shell 显式开启与有效能力展示
 
 [English](./managed-local-external-workspace-shell.md) | [简体中文](./managed-local-external-workspace-shell.zh-CN.md)
@@ -27,7 +31,7 @@
 ## 非目标
 
 - 修改 Personal Worker CLI/Agent 协议（`packages/cli/src/worker/**`）或削弱本地 `--no-shell` 策略。
-- 默认开启外部工作区 Shell，或允许外部工作区使用 `yolo` 审批模式。
+- 默认开启外部工作区 Shell。（会话级 `auto` 与 `yolo` 后续经 `external-shell-approval-selection/1` 能力开启；见[外部 Shell 审批模式](2026-12-31-managed-external-shell-approval-modes.zh-CN.md)。）
 - 在 `managed-local` 中开放 OSS 对象存储，或为 `hosted-workspace-external-shell/1` 开启后台 Shell / Monitor。
 
 ## 架构与核心决策
@@ -87,7 +91,7 @@
 - 默认保持**关闭**（`externalShell = false`），既有部署不会隐式获得远程 Shell。
 - 升级前请备份数据库，并同时升级所有读取该库的服务。即使未开启 Shell，能力同步也会在 `registration_json` 中写入旧版无法识别的字段。仅回退服务版本可能导致这些工作区不可用。
 - 能力同步与绑定的硬失败**不以 Shell 开关为前提**。managed-local spawn 网关始终持有回环 Java operator 凭据，因此即使未开启 Shell，每次绑定都会校准 `foregroundShellSupported`。当能力写入返回非 404 错误时，绑定返回 `502 capability_sync_failed` 而非静默成功：持久化标志是准入的权威依据，若静默留下过期标志，日后开启开关时可能错误放行 Shell。该失败可通过重新绑定或下一次心跳重试，404 则被容忍以便 Serve 补建注册。仅文件部署按设计共享这条 fail-closed 绑定路径。
-- `serve`、`daemon-managed` 与 Java `ManagedAgentProperties` 三处共同拒绝 `yolo` 审批模式，保证每条外部前台 Shell 命令都经过 `default` 或 `auto-edit` 审批。
+- `serve`、`daemon-managed` 与 Java `ManagedAgentProperties` 三处共同拒绝把 `yolo` 作为**部署默认值**。会话级 `auto` 与 `yolo` 后续在 Harness 声明 `external-shell-approval-selection/1` 后开放；见[外部 Shell 审批模式](2026-12-31-managed-external-shell-approval-modes.zh-CN.md)（[English](2026-12-31-managed-external-shell-approval-modes.md)）。
 - 本地工具发布对象存储限定在 `<dataDirectory>/tool-publications`，执行严格键路径防穿越、原子创建不覆盖及回环发布 URL 校验；`managed-local` 仍禁止开启 OSS 对象存储。
 - 无法确认 `workerGateway.externalShellEnabled` 的旧版或外部网关按未知（`null`）处理，不误报已启用 Shell。
 

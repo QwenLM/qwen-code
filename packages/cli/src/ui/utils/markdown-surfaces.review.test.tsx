@@ -81,13 +81,13 @@ it.each([1, 3])(
       />
     );
     const view = renderWithProviders(tree(true));
-    expect(view.lastFrame()).toContain('\x1b[48;2;28;28;28m');
+    expect(view.lastFrame()).toContain('\x1b[48;2;24;24;28m');
     expect(view.lastFrame()).not.toContain('BRANCH_LAST');
     expect(view.lastFrame()).toContain(
       height === 1 ? 'code is being written' : 'BRANCH_LINE_1',
     );
     view.rerender(withProviders(tree(false)));
-    expect(view.lastFrame()).toContain('\x1b[48;2;28;28;28m');
+    expect(view.lastFrame()).toContain('\x1b[48;2;24;24;28m');
     expect(view.lastFrame()).toContain('BRANCH_LAST');
     view.unmount();
   },
@@ -109,17 +109,17 @@ it('paints the real public pending pre-slice and then the complete committed blo
   const view = renderWithProviders(tree(true));
   expect(view.lastFrame()).toContain('PUBLIC_LINE_0');
   expect(view.lastFrame()).not.toContain('PUBLIC_LINE_29');
-  expect(view.lastFrame()).toContain('\x1b[48;2;28;28;28m');
+  expect(view.lastFrame()).toContain('\x1b[48;2;24;24;28m');
   view.rerender(withProviders(tree(false)));
   expect(view.lastFrame()).toContain('PUBLIC_LINE_29');
-  expect(view.lastFrame()).toContain('\x1b[48;2;28;28;28m');
+  expect(view.lastFrame()).toContain('\x1b[48;2;24;24;28m');
   view.unmount();
 });
 
 it('PR17541 R1-11 paints the configured user-message surface', async () => {
   await useTerminal('Qwen Dark', 'dark');
   const view = renderWithProviders(<UserMessage text="SURFACE_USER_WITNESS" />);
-  expect(view.lastFrame()).toContain('\x1b[48;2;36;36;36m');
+  expect(view.lastFrame()).toContain('\x1b[48;2;36;36;40m');
   view.unmount();
 });
 
@@ -132,16 +132,16 @@ it.each([
     await useTerminal('Qwen Light', background);
     const view = renderWithProviders(<UserMessage text={text} />);
     expect(view.lastFrame()).toContain(text);
-    expect(view.lastFrame()).not.toContain('\x1b[48;2;236;236;240m');
-    expect(view.lastFrame()).not.toContain('\x1b[38;2;52;52;60m');
+    expect(view.lastFrame()).not.toContain('\x1b[48;2;239;239;242m');
+    expect(view.lastFrame()).not.toContain('\x1b[38;2;24;24;27m');
     view.unmount();
   },
 );
 
 it.each([
-  ['Qwen Light', 'dark', '52;52;60'],
-  ['Qwen Dark', 'light', '225;225;225'],
-  ['Qwen Light', undefined, '52;52;60'],
+  ['Qwen Light', 'dark', '24;24;27'],
+  ['Qwen Dark', 'light', '236;236;239'],
+  ['Qwen Light', undefined, '24;24;27'],
 ] as const)(
   'keeps pending and committed code readable with %s on %s',
   async (name, background, wrongFg) => {
@@ -208,5 +208,5 @@ it('does not reapply the base text color to shell variables after a timeout', as
     />,
   );
   expect(view.lastFrame()).toContain('echo\x1b[39m $HOME');
-  expect(view.lastFrame()).not.toContain('\x1b[38;2;52;52;60m');
+  expect(view.lastFrame()).not.toContain('\x1b[38;2;24;24;27m');
 });

@@ -9,6 +9,46 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const SEMVER_VERSION =
+  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/u;
+
+export function isValidRuntimeVersion(value) {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > 128 ||
+    !SEMVER_VERSION.test(value)
+  ) {
+    return false;
+  }
+  const dashIndex = value.indexOf('-');
+  const core = dashIndex === -1 ? value : value.slice(0, dashIndex);
+  for (const part of core.split('.')) {
+    if (Number(part) > Number.MAX_SAFE_INTEGER) return false;
+  }
+  return true;
+}
+
+export function makeDirectoriesOwnerWritableSync(root) {
+  let info;
+  try {
+    info = fs.lstatSync(root);
+  } catch {
+    return;
+  }
+  if (!info.isDirectory() || info.isSymbolicLink()) return;
+  if ((info.mode & 0o700) !== 0o700) {
+    try {
+      fs.chmodSync(root, info.mode | 0o700);
+    } catch {
+      // Leave directories we cannot chmod untouched.
+    }
+  }
+  for (const entry of fs.readdirSync(root)) {
+    makeDirectoriesOwnerWritableSync(path.join(root, entry));
+  }
+}
+
 const DEFAULT_PROTOCOL_VERSION = 1;
 const BUNDLED_RUNTIME_MANIFEST_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -40,7 +80,7 @@ function readBundledRuntimeDefaults() {
   if (
     rawRuntimeVersion !== null &&
     rawRuntimeVersion !== undefined &&
-    (typeof rawRuntimeVersion !== 'string' || !rawRuntimeVersion.trim())
+    !isValidRuntimeVersion(rawRuntimeVersion)
   ) {
     throw new Error(
       `Invalid runtimeVersion in ${BUNDLED_RUNTIME_MANIFEST_PATH}.`,
@@ -72,6 +112,11 @@ export function copyManagedLocalRuntime({
   const defaults = readBundledRuntimeDefaults();
   const effectiveRuntimeVersion =
     runtimeVersion ?? defaults.runtimeVersion ?? version;
+  if (!isValidRuntimeVersion(effectiveRuntimeVersion)) {
+    throw new Error(
+      `Invalid Managed runtime version: ${String(effectiveRuntimeVersion)}.`,
+    );
+  }
   const effectiveProtocolVersion = protocolVersion ?? defaults.protocolVersion;
   const expected = TARGETS.get(target);
   if (!expected || runtime !== 'node') {
@@ -119,13 +164,15 @@ export function copyManagedLocalRuntime({
   fs.mkdirSync(destination, { recursive: true });
   fs.copyFileSync(serverJar, path.join(destination, 'server.jar'));
   if (jreHome) {
-    fs.cpSync(jreHome, path.join(destination, 'jre'), {
+    const jreDestination = path.join(destination, 'jre');
+    fs.cpSync(jreHome, jreDestination, {
       recursive: true,
       dereference: true,
       // Node's native recursive copy can preserve links despite dereference.
       // A filter selects the JavaScript traversal that follows them.
       filter: () => true,
     });
+    makeDirectoriesOwnerWritableSync(jreDestination);
   }
   const manifest = {
     schemaVersion: 1,

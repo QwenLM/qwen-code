@@ -89,6 +89,19 @@ function watches(
 }
 
 describe('buildSessionActionQueue', () => {
+  it('keeps continuation with a turn error, deferring both to active waits', () => {
+    const interrupted = {
+      ...session(),
+      needsContinuation: true,
+      hasTurnError: true,
+    };
+    expect(build([interrupted])).toMatchObject([
+      { state: 'actionable', reasons: ['continuation', 'turnError'] },
+    ]);
+    expect(
+      build([{ ...interrupted, isWaitingForUserQuestion: true }]),
+    ).toMatchObject([{ state: 'actionable', reasons: ['question'] }]);
+  });
   it('keeps independent reasons and does not treat running or a fix role as evidence', () => {
     const row = session(
       pr(

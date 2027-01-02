@@ -30,6 +30,11 @@ const subprocessTimeoutMs = Number(
 );
 
 const workflow = readFileSync('.github/workflows/qwen-autofix.yml', 'utf8');
+const issueWorkflow = readFileSync(
+  '.github/workflows/qwen-autofix-issue.yml',
+  'utf8',
+);
+const allAutofixWorkflows = `${issueWorkflow}\n${workflow}`;
 // The review bot's fixed-ruling NOTE shape, defined ONCE at the workflow
 // level and handed to every jq site as `--arg frf` (#9940 review, rounds
 // 28-29); the runners below pass it exactly as the workflow does.
@@ -89,9 +94,29 @@ const autofixContractsScript = readFileSync(autofixContractsScriptPath, 'utf8');
 const loopOwnedLanesJson =
   workflow.match(/^ {2}LOOP_OWNED_LANES: '(.+)'$/m)?.[1] ?? '[]';
 const autofixRunnerScriptPath = '.qwen/skills/autofix/scripts/run-agent.mjs';
+const issueScanJob =
+  issueWorkflow.match(
+    /\n {2}scan:[\s\S]*?(?=\n {2}# ---|\n {2}[a-z][a-z0-9-]*:\n)/,
+  )?.[0] ?? '';
+const issueAssessJob =
+  issueWorkflow.match(
+    /\n {2}assess:[\s\S]*?(?=\n {2}# ---|\n {2}[a-z][a-z0-9-]*:\n)/,
+  )?.[0] ?? '';
+const issueClaimJob =
+  issueWorkflow.match(
+    /\n {2}claim:[\s\S]*?(?=\n {2}# ---|\n {2}[a-z][a-z0-9-]*:\n)/,
+  )?.[0] ?? '';
+const issueDevelopJob =
+  issueWorkflow.match(
+    /\n {2}develop:[\s\S]*?(?=\n {2}# ---|\n {2}[a-z][a-z0-9-]*:\n)/,
+  )?.[0] ?? '';
+const issuePublishJob =
+  issueWorkflow.match(
+    /\n {2}publish:[\s\S]*?(?=\n {2}[a-z][a-z0-9-]*:\n|$)/,
+  )?.[0] ?? '';
 const checkBotCredentialsStep =
-  workflow.match(
-    /- name: 'Check bot credentials'[\s\S]*?(?=\n[ ]{6}- name: 'Set up Node.js')/,
+  issueScanJob.match(
+    /- name: 'Check bot credentials'[\s\S]*?(?=\n[ ]{6}- name: 'Find candidate issues')/,
   )?.[0] ?? '';
 const routeStep =
   workflow.match(
@@ -137,17 +162,18 @@ const sanitizeStepOf = (job) =>
   job.match(
     /- name: 'Sanitize workspace git config'[\s\S]*?(?=\n[ ]{6}- name: ')/,
   )?.[0] ?? '';
-// All three heavy jobs inline the SAME sanitize step (it must precede the
+// All four heavy jobs inline the SAME sanitize step (it must precede the
 // checkout it protects, so it cannot be a shared action). The byte-identical
-// pin below makes the hardening assertions cover every copy, not one of three.
+// pin below makes the hardening assertions cover every copy.
 const sanitizeSteps = [
-  sanitizeStepOf(issueAutofixJob),
+  sanitizeStepOf(issueAssessJob),
+  sanitizeStepOf(issueDevelopJob),
   sanitizeStepOf(buildCliJob),
   sanitizeStepOf(reviewAddressJob),
 ];
 const sanitizeStep = sanitizeSteps[0];
 const publishPrStep =
-  workflow.match(
+  issuePublishJob.match(
     /- name: 'Publish PR'[\s\S]*?(?=\n[ ]{6}- name: 'Withdraw claim on failure')/,
   )?.[0] ?? '';
 // The step's body lives in a sibling script (the workflow file was at 90% of
@@ -162,16 +188,17 @@ const pushAndReportStepYaml =
   )?.[0] ?? '';
 const pushAndReportStep = `${pushAndReportStepYaml}\n${pushAndReportScript}`;
 // Census assertions below count sites across the whole pipeline. The push
-// step's body is a sibling script now, so counting `workflow` alone would let
-// an extraction silently drop a site from the count it is meant to pin.
-const workflowWithScripts = `${workflow}\n${pushAndReportScript}`;
+// step's body is a sibling script now, and the issue lane lives in
+// qwen-autofix-issue.yml, so counting `workflow` alone would let an extraction
+// silently drop a site from the count it is meant to pin.
+const workflowWithScripts = `${workflow}\n${issueWorkflow}\n${pushAndReportScript}`;
 const prepareStep =
   workflow.match(
     /- name: 'Prepare branch and feedback'[\s\S]*?(?=\n[ ]{6}- name: 'Post autofix status comment')/,
   )?.[0] ?? '';
 const reportDryRunFailureSteps =
-  workflow.match(
-    /- name: 'Report dry-run \/ failure'[\s\S]*?(?=\n[ ]{6}- name: '|$)/g,
+  allAutofixWorkflows.match(
+    /- name: 'Report dry-run \/ failure'[\s\S]*?(?=\n[ ]{6}- name: '|\n {6}# |$)/g,
   ) ?? [];
 const issueAutofixReportStep =
   reportDryRunFailureSteps.find((step) => step.includes('pr-title.txt')) ?? '';
@@ -180,35 +207,33 @@ const reviewAddressReportStep =
     step.includes('address-summary.md'),
   ) ?? '';
 const withdrawClaimStep =
-  workflow.match(
-    /- name: 'Withdraw claim on failure'[\s\S]*?(?=\n[ ]{2}# ==========)/,
+  issuePublishJob.match(
+    /- name: 'Withdraw claim on failure'[\s\S]*?(?=\n[ ]{6}- name: 'Clean up autofix workdir'|$)/,
   )?.[0] ?? '';
 const showRunArtifactsStep =
-  workflow.match(
+  issueDevelopJob.match(
     /- name: 'Show run artifacts'[\s\S]*?(?=\n[ ]{6}- name: 'Upload run artifacts')/,
   )?.[0] ?? '';
 const prepareQwenCliSteps =
-  workflow.match(
-    /- name: 'Prepare Qwen Code CLI'[\s\S]*?(?=\n[ ]{6}- name: ')/g,
+  allAutofixWorkflows.match(
+    /- name: 'Prepare Qwen Code CLI'[\s\S]*?(?=\n[ ]{6}- name: '|\n {6}# )/g,
   ) ?? [];
 const assessCandidatesStep =
-  workflow.match(
-    /- name: 'Assess candidates'[\s\S]*?(?=\n[ ]{6}- name: 'Read decision')/,
+  issueAssessJob.match(
+    /- name: 'Assess candidates'[\s\S]*?(?=\n[ ]{6}- name: 'Upload assessment decision')/,
   )?.[0] ?? '';
 const findCandidateIssuesStep =
-  workflow.match(
-    /- name: 'Find candidate issues'[\s\S]*?(?=\n[ ]{6}- name: 'Resolve sandbox image')/,
+  issueScanJob.match(
+    /- name: 'Find candidate issues'[\s\S]*?(?=\n[ ]{6}- name: 'Fast-track decision')/,
   )?.[0] ?? '';
 const readDecisionStep =
-  workflow.match(
+  issueClaimJob.match(
     /- name: 'Read decision'[\s\S]*?(?=\n[ ]{6}- name: 'Claim issue')/,
   )?.[0] ?? '';
 const claimIssueStep =
-  workflow.match(
-    /- name: 'Claim issue'[\s\S]*?(?=\n[ ]{6}- name: 'Develop fix')/,
-  )?.[0] ?? '';
+  issueClaimJob.match(/- name: 'Claim issue'[\s\S]*$/)?.[0] ?? '';
 const developFixStep =
-  workflow.match(
+  issueDevelopJob.match(
     /- name: 'Develop fix'[\s\S]*?(?=\n[ ]{6}- name: 'Verification gate')/,
   )?.[0] ?? '';
 const triageAndAddressStep =
@@ -244,12 +269,13 @@ const finalizeStatusCommentStep =
     /- name: 'Finalize autofix status comment'[\s\S]*?(?=\n[ ]{6}- name: '|$)/,
   )?.[0] ?? '';
 const resetAutofixWorkspaceSteps =
-  workflow.match(
-    /- name: 'Reset autofix workspace'[\s\S]*?(?=\n[ ]{6}- name: ')/g,
+  allAutofixWorkflows.match(
+    /- name: 'Reset autofix workspace'[\s\S]*?(?=\n[ ]{6}- name: '|\n {6}# )/g,
   ) ?? [];
 const verificationGateSteps =
-  workflow.match(/- name: 'Verification gate'[\s\S]*?(?=\n[ ]{6}- name: ')/g) ??
-  [];
+  allAutofixWorkflows.match(
+    /- name: 'Verification gate'[\s\S]*?(?=\n[ ]{6}- name: ')/g,
+  ) ?? [];
 const verificationGateBodies = [
   verificationGateSteps[0] ?? '',
   reviewVerificationRunner,
@@ -264,16 +290,17 @@ const quotedCriticalWitness = (label = '') =>
     '```',
   ].join('\n');
 const resolveSandboxImageSteps =
-  workflow.match(
+  allAutofixWorkflows.match(
     /- name: 'Resolve sandbox image'[\s\S]*?(?=\n[ ]{6}- name: ')/g,
   ) ?? [];
 const installAndBuildSteps =
-  workflow.match(
+  allAutofixWorkflows.match(
     /- name: 'Install dependencies and build'[\s\S]*?(?=\n[ ]{6}- name: ')/g,
   ) ?? [];
 const nodeSetupSteps =
-  workflow.match(/- name: 'Set up Node.js'[\s\S]*?(?=\n[ ]{6}- name: ')/g) ??
-  [];
+  allAutofixWorkflows.match(
+    /- name: 'Set up Node.js'[\s\S]*?(?=\n[ ]{6}- name: ')/g,
+  ) ?? [];
 
 // The gate script's bite check reads NUL-separated diff lists through
 // `mapfile -d ''`, a bash >= 4.4 builtin: on a host whose `bash` is older
@@ -495,6 +522,8 @@ const freightHelper = () => {
 export {
   subprocessTimeoutMs,
   workflow,
+  issueWorkflow,
+  allAutofixWorkflows,
   fixedRulingShape,
   designDoc,
   ciWorkflow,
@@ -521,6 +550,11 @@ export {
   commandStepNames,
   commandSteps,
   issueAutofixJob,
+  issueScanJob,
+  issueAssessJob,
+  issueClaimJob,
+  issueDevelopJob,
+  issuePublishJob,
   buildCliJob,
   reviewAddressJob,
   sanitizeStepOf,

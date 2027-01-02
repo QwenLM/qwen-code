@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.daemon;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -178,6 +179,69 @@ class HostedHarnessModelCatalogTest {
                 assertTrue(error.getMessage().contains("host model catalog"));
             }
         }
+    }
+
+    @Test
+    void reasoningDeclarationTravelsWithItsSelectionAndNeedsItsOwnCapability() {
+        AtomicReference<String> sentPrompt = new AtomicReference<>();
+        server.createContext("/session/" + SESSION_ID + "/prompt", exchange -> {
+            sentPrompt.set(readBody(exchange));
+            sendJson(exchange, 202, "{\"promptId\":\"" + PROMPT_ID
+                    + "\",\"lastEventId\":0,\"eventEpoch\":\"" + EVENT_EPOCH + "\"}", true);
+        });
+        AtomicReference<String> sentCompress = new AtomicReference<>();
+        server.createContext("/session/" + SESSION_ID + "/context/compress", exchange -> {
+            sentCompress.set(readBody(exchange));
+            sendJson(exchange, 202, "{\"operationId\":\"op_cat\",\"status\":\"running\"}", true);
+        });
+        Map<String, Object> tiered = Map.of("profile", "openai-effort",
+                "efforts", List.of("low", "high"), "defaultEffort", "low");
+        Map<String, Object> compression = Map.of("operationId", "op_cat", "expectedCompactionRevision", 0,
+                "modelSelection", Map.of("modelId", "m", "revision", 1, "hostCatalog", true, "reasoning", tiered));
+        try (HostedHarnessClient client = newClient()) {
+            HarnessSessionRef session = client.createSession(
+                    CreateHarnessSession.builder().harnessSessionId(SESSION_ID).build());
+            SubmitHarnessTurn off = reasoningTurn(session, "none", tiered);
+            DaemonException unavailable = assertThrows(DaemonException.class, () -> client.submitTurn(off));
+            assertTrue(unavailable.getMessage().contains("model reasoning"));
+            assertTrue(assertThrows(DaemonProtocolException.class, () -> client.compressContext(session, compression))
+                    .getMessage().contains("model reasoning"));
+            assertNull(sentPrompt.get());
+            assertNull(sentCompress.get());
+        }
+        capabilitiesBody.set(capabilitiesJson(List.of("model-selection/1", "context-compression/1",
+                "reasoning-effort/1", "host-model-catalog/1", "model-reasoning/1")));
+        try (HostedHarnessClient client = newClient()) {
+            HarnessSessionRef session = client.createSession(
+                    CreateHarnessSession.builder().harnessSessionId(SESSION_ID).build());
+            client.submitTurn(reasoningTurn(session, "none", tiered));
+            assertTrue(sentPrompt.get().contains("\"reasoningEffort\":\"none\""));
+            assertTrue(sentPrompt.get().contains("\"profile\":\"openai-effort\""));
+            // The declaration is part of the prompt's identity.
+            assertThrows(DaemonException.class, () -> client.submitTurn(reasoningTurn(session, "none",
+                    Map.of("profile", "dashscope-thinking"))));
+            client.compressContext(session, compression);
+            assertTrue(sentCompress.get().contains("\"profile\":\"openai-effort\""));
+
+            assertEquals("high", reasoningTurn(session, "high", tiered).getModelSelection().get("reasoningEffort"));
+            for (Map<String, Object> reasoning : List.of(
+                    Map.<String, Object>of("profile", "dashscope-thinking"),
+                    Map.<String, Object>of("profile", "openai-effort", "efforts", List.of("low"),
+                            "defaultEffort", "low", "canDisable", false))) {
+                assertThrows(IllegalArgumentException.class, () -> reasoningTurn(session, "high", reasoning));
+            }
+            assertThrows(IllegalArgumentException.class, () -> reasoningTurn(session, "none",
+                    Map.of("profile", "dashscope-thinking", "canDisable", false)));
+            assertThrows(IllegalArgumentException.class, () -> reasoningTurn(session, "none", null));
+        }
+    }
+
+    private static SubmitHarnessTurn reasoningTurn(HarnessSessionRef session, String effort,
+            Map<String, Object> reasoning) {
+        Map<String, Object> block = Map.of("type", "text", "text", "hello");
+        return SubmitHarnessTurn.builder().session(session).promptId(PROMPT_ID).addContent(block)
+                .payloadDigest(SubmitHarnessTurn.computePayloadDigest(List.of(block)))
+                .modelSelection("m", 1, effort, null, null, true, reasoning).build();
     }
 
     private HostedHarnessClient newClient() {

@@ -19,6 +19,11 @@ import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import type { DaemonLogger } from '../../daemon-logger.js';
 import type { PrimedTranscriptTailUuid } from '../../prompt-terminal-ledger.js';
 import {
+  acpMethodNotFoundPayload,
+  errorMessage,
+  isAcpMethodNotFoundError,
+} from '../../server/acp-method-not-found.js';
+import {
   getWorktreeInitialCwdRejectionKind,
   sendWorktreeInitialCwdRejectionResponse,
   type WorktreeLogTarget,
@@ -329,9 +334,13 @@ export async function finalizeAfterSpawn(
   } catch (cdErr) {
     daemonLog?.warn('initial workingDir cd failed, rolling back', {
       sessionId: session.sessionId,
-      error: cdErr instanceof Error ? cdErr.message : String(cdErr),
+      error: errorMessage(cdErr),
     });
     await rollbackOnFailure().catch(() => {});
+    if (isAcpMethodNotFoundError(cdErr)) {
+      res.status(501).json(acpMethodNotFoundPayload(cdErr));
+      return false;
+    }
     if (!sendInitialWorkingDirRejectionResponse(res, cdErr, daemonLog)) {
       res.status(500).json({
         error: 'Failed to relocate session into working directory',

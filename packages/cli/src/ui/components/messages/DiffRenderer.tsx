@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type React from 'react';
+import React from 'react';
 import { Box, Text, useIsScreenReaderEnabled } from 'ink';
 import crypto from 'node:crypto';
 import { colorizeCode, colorizeLine } from '../../utils/CodeColorizer.js';
@@ -92,7 +92,7 @@ interface DiffRendererProps {
 
 const DEFAULT_TAB_WIDTH = 4; // Spaces per tab for normalization
 
-export const DiffRenderer: React.FC<DiffRendererProps> = ({
+const DiffRendererInner: React.FC<DiffRendererProps> = ({
   diffContent,
   filename,
   tabWidth = DEFAULT_TAB_WIDTH,
@@ -208,11 +208,15 @@ const renderDiffContent = (
 
   const showLineNumbers = settings?.merged.ui?.showLineNumbers ?? true;
 
-  const maxLineNumber = Math.max(
-    0,
-    ...displayableLines.map((l) => l.oldLine ?? 0),
-    ...displayableLines.map((l) => l.newLine ?? 0),
-  );
+  let maxLineNumber = 0;
+  for (const line of displayableLines) {
+    if (line.oldLine !== undefined && line.oldLine > maxLineNumber) {
+      maxLineNumber = line.oldLine;
+    }
+    if (line.newLine !== undefined && line.newLine > maxLineNumber) {
+      maxLineNumber = line.newLine;
+    }
+  }
   const gutterWidth = Math.max(1, maxLineNumber.toString().length);
 
   const fileExtension = filename?.split('.').pop() || null;
@@ -357,23 +361,60 @@ const renderDiffContent = (
   );
 };
 
-const getLanguageFromExtension = (extension: string): string | null => {
-  const languageMap: { [key: string]: string } = {
-    js: 'javascript',
-    ts: 'typescript',
-    py: 'python',
-    json: 'json',
-    css: 'css',
-    html: 'html',
-    sh: 'bash',
-    md: 'markdown',
-    yaml: 'yaml',
-    yml: 'yaml',
-    txt: 'plaintext',
-    java: 'java',
-    c: 'c',
-    cpp: 'cpp',
-    rb: 'ruby',
-  };
-  return languageMap[extension] || null; // Return null if extension not found
+export const DiffRenderer = React.memo(DiffRendererInner);
+
+const EXTENSION_LANGUAGE_MAP: Readonly<Record<string, string>> = {
+  js: 'javascript',
+  mjs: 'javascript',
+  cjs: 'javascript',
+  jsx: 'javascript',
+  ts: 'typescript',
+  mts: 'typescript',
+  cts: 'typescript',
+  tsx: 'typescript',
+  py: 'python',
+  json: 'json',
+  jsonc: 'json',
+  css: 'css',
+  scss: 'scss',
+  less: 'less',
+  html: 'html',
+  htm: 'html',
+  xml: 'xml',
+  svg: 'xml',
+  vue: 'xml',
+  svelte: 'xml',
+  sh: 'bash',
+  bash: 'bash',
+  zsh: 'bash',
+  md: 'markdown',
+  mdx: 'markdown',
+  yaml: 'yaml',
+  yml: 'yaml',
+  toml: 'ini',
+  ini: 'ini',
+  txt: 'plaintext',
+  java: 'java',
+  kt: 'kotlin',
+  kts: 'kotlin',
+  swift: 'swift',
+  go: 'go',
+  rs: 'rust',
+  c: 'c',
+  h: 'c',
+  cpp: 'cpp',
+  cc: 'cpp',
+  cxx: 'cpp',
+  hpp: 'cpp',
+  cs: 'csharp',
+  rb: 'ruby',
+  php: 'php',
+  sql: 'sql',
+  lua: 'lua',
+  r: 'r',
+  graphql: 'graphql',
+  gql: 'graphql',
 };
+
+const getLanguageFromExtension = (extension: string): string | null =>
+  EXTENSION_LANGUAGE_MAP[extension.toLowerCase()] ?? null;

@@ -56,6 +56,100 @@ const {
 );
 
 describe('WebShellSidebar session source switch', () => {
+  it('checks the provider cwd, not a trusted primary or sibling', async () => {
+    enableChannelOrganization();
+    const [primary, sibling, denied] = capabilities.workspaces;
+    workspace.capabilities = {
+      ...workspace.capabilities!,
+      workspaceCwd: denied.cwd,
+    };
+    renderSidebar();
+    await switchSessionSource('Channels');
+    expect(useChannels).toHaveBeenLastCalledWith(
+      expect.objectContaining({ autoLoad: false, enabled: false }),
+    );
+    renderSidebar({ workspaces: [primary, sibling] });
+    expect(useChannels).toHaveBeenLastCalledWith(
+      expect.objectContaining({ autoLoad: false, enabled: false }),
+    );
+  });
+
+  it('stops polling and hides groups when the provider is revoked or removed', async () => {
+    enableChannelOrganization();
+    setChannelCatalog();
+    active.sessions.push({
+      sessionId: 'ding-one-session',
+      displayName: 'DingTalk one',
+      workspaceCwd: '/tmp/project',
+      sourceType: 'channel',
+      sourceId: 'ding-one',
+    });
+    const [primary, sibling] = capabilities.workspaces;
+    const section = () =>
+      container.querySelector('section[aria-label="DingTalk"]');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      renderSidebar();
+      await ensureWorkspaceExpanded('project');
+      await switchSessionSource('Channels');
+      expect(section()).not.toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(2100));
+      expect(channelState.reload).toHaveBeenCalledOnce();
+      for (const workspaces of [
+        [{ ...primary, trusted: false }, sibling],
+        [sibling],
+        [],
+      ]) {
+        renderSidebar({ workspaces });
+        expect(useChannels).toHaveBeenLastCalledWith(
+          expect.objectContaining({ autoLoad: false, enabled: false }),
+        );
+        expect(section()).toBeNull();
+        await act(() => vi.advanceTimersByTimeAsync(6100));
+        expect(channelState.reload).toHaveBeenCalledOnce();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('distinguishes omitted legacy capabilities from an explicitly empty registry', async () => {
+    enableChannelOrganization();
+    const legacy = { ...workspace.capabilities!, workspaces: undefined };
+    workspace.capabilities = connection.capabilities = legacy;
+    renderSidebar({ workspaces: [] });
+    await switchSessionSource('Channels');
+    expect(useChannels).toHaveBeenLastCalledWith(
+      expect.objectContaining({ autoLoad: true, enabled: true }),
+    );
+    workspace.capabilities = connection.capabilities = {
+      ...legacy,
+      workspaces: [],
+    };
+    renderSidebar({ workspaces: [] });
+    expect(useChannels).toHaveBeenLastCalledWith(
+      expect.objectContaining({ autoLoad: false, enabled: false }),
+    );
+  });
+
+  it.each([
+    { scenario: 'empty provider cwd', emptyCwd: true },
+    { scenario: 'untrusted supplied workspace', emptyCwd: false },
+  ])('blocks legacy catalog reads with $scenario', async ({ emptyCwd }) => {
+    enableChannelOrganization();
+    const denied = capabilities.workspaces[2];
+    workspace.capabilities = connection.capabilities = {
+      ...workspace.capabilities!,
+      workspaceCwd: emptyCwd ? '' : denied.cwd,
+      workspaces: undefined,
+    };
+    renderSidebar({ workspaces: emptyCwd ? [] : [denied] });
+    await switchSessionSource('Channels');
+    expect(useChannels).toHaveBeenLastCalledWith(
+      expect.objectContaining({ autoLoad: false, enabled: false }),
+    );
+  });
+
   it('groups channel sessions by platform type and toggles each group', async () => {
     const channelCapabilities = {
       ...capabilities,
@@ -139,10 +233,9 @@ describe('WebShellSidebar session source switch', () => {
     await ensureWorkspaceExpanded('project');
     await switchSessionSource('Channels');
 
-    expect(useChannels).toHaveBeenLastCalledWith({
-      autoLoad: true,
-      enabled: true,
-    });
+    expect(useChannels).toHaveBeenLastCalledWith(
+      expect.objectContaining({ autoLoad: true, enabled: true }),
+    );
 
     const dingTalkGroup = container.querySelector<HTMLElement>(
       'section[aria-label="DingTalk"]',

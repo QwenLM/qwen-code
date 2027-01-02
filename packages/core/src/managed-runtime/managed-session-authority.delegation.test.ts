@@ -7,27 +7,12 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it } from 'vitest';
 import { SessionWriterLease } from '../services/session-writer-lease.js';
 import { LocalJsonlManagedSessionJournalStore } from './local-jsonl-managed-session-journal-store.js';
 import type { ManagedSessionDurableRef } from './managed-session-records.js';
 import { LocalManagedSessionAuthority } from './managed-session-authority.js';
 import { LocalManagedSessionResourceStore } from './managed-session-resources.js';
-
-// The kind is registered but not enabled for submission yet (#22906), so the
-// suite opens the gate for it alone; the record suite pins that it is closed.
-vi.mock('./managed-session-records.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('./managed-session-records.js')>();
-  return {
-    ...actual,
-    assertManagedSessionChildRunKindEnabled: (kind: string) => {
-      if (kind !== 'session_delegation') {
-        actual.assertManagedSessionChildRunKindEnabled(kind);
-      }
-    },
-  };
-});
 
 const sessionId = '550e8400-e29b-41d4-a716-446655440000';
 const sessionKey = {

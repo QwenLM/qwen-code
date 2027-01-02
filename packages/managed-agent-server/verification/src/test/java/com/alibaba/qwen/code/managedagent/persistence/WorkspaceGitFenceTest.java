@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.MySqlLockProbe;
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.adapters.workspace.ChildWorktreeGit;
 import com.alibaba.qwen.code.managedagent.adapters.workspace.LocalWorktreeFiles;
@@ -13,6 +14,7 @@ import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.RuntimeMountOperation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
@@ -24,6 +26,7 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransportTestAccess;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
@@ -60,6 +63,7 @@ import java.util.concurrent.TimeoutException;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
+import static org.awaitility.Awaitility.await;
 
 class WorkspaceGitFenceTest {
     private static final String OP = "a".repeat(32);
@@ -429,6 +433,48 @@ class WorkspaceGitFenceTest {
     private int controlCount() {
         return jdbc.queryForObject("SELECT COUNT(*) FROM ma_operation_work WHERE physical_id = ?"
                 + " AND work_kind = 'RUNTIME_BINDING' AND state = 'CONTROL_DISPATCH'", Integer.class, physical);
+    }
+
+    @Test
+    void mountQueuesOnStorageWithoutHoldingWorkspace() throws Exception {
+        var bindings = new JdbcRuntimeBindingRepository(fixture.source, new AesGcmSecretProtector("test", new byte[32]));
+        var sessions = new JdbcRuntimeSessionRepository(fixture.source);
+        var scope = new RuntimeScope("tenant", binding.getWorkspaceId(), "1", root.toString(),
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
+        var runtime = bindings.findOrCreate(new RuntimeProvisionRequest(scope, session, "local-process", binding.getStorageId()));
+        var member = new RuntimeSession(session, "runtime", "bootstrap", scope);
+        sessions.findOrCreate(new RuntimeSessionRecord(member, runtime.getBindingId(), runtime.getGeneration(),
+                RuntimeSessionRecord.State.ACQUIRING, 0, Instant.now()));
+        var mounts = sessions.mountOperations();
+        try (var executor = Executors.newSingleThreadExecutor(Thread.ofPlatform().name("mount-admission").factory());
+                var connection = fixture.source.getConnection(); var blocker = connection.createStatement()) {
+            connection.setAutoCommit(false);
+            try {
+                blocker.executeQuery("SELECT storage_id FROM ma_storage FOR UPDATE").close();
+                var mount = executor.submit(() -> mounts.begin(member, runtime.getBindingId(), runtime.getGeneration(),
+                        RuntimeMountOperation.Mode.INITIAL, null, Duration.ofSeconds(15)));
+                if (JdbcLockClauses.isH2(connection)) {
+                    await().atMost(Duration.ofSeconds(5)).until(() -> !jdbc.queryForList(
+                            "SELECT 1 FROM information_schema.sessions WHERE blocker_id IS NOT NULL"
+                                    + " AND executing_statement LIKE '%s.storage_id = (SELECT w.storage_id FROM ma_workspace w%'")
+                            .isEmpty());
+                } else {
+                    String schema = connection.getCatalog();
+                    MySqlLockProbe.awaitLockWaits(jdbc, schema, 1, "mount admission");
+                    assertThat(jdbc.queryForList("SELECT t.trx_query FROM information_schema.INNODB_TRX t"
+                            + " JOIN information_schema.PROCESSLIST p ON p.ID = t.trx_mysql_thread_id"
+                            + " WHERE t.trx_state = 'LOCK WAIT' AND p.DB = ?", String.class, schema))
+                            .anySatisfy(sql -> assertThat(sql)
+                                    .contains("s.storage_id = (SELECT w.storage_id FROM ma_workspace w"));
+                }
+                blocker.executeQuery("SELECT workspace_id FROM ma_workspace FOR UPDATE NOWAIT").close();
+                blocker.executeQuery("SELECT physical_id FROM ma_storage_owner FOR UPDATE NOWAIT").close();
+                connection.commit();
+                mounts.finish(mount.get(5, TimeUnit.SECONDS), true);
+            } finally {
+                connection.rollback();
+            }
+        }
     }
 
     @Test

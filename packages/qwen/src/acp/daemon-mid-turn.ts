@@ -9,14 +9,17 @@ import type {
   AgentSideConnection,
   ContentBlock,
 } from '@agentclientprotocol/sdk';
+import type {
+  MidTurnInputWaitResult,
+  MidTurnQueueDrainResult,
+} from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { MID_TURN_QUEUE_DRAIN_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
-import type { AppPlugin } from '@qwen-code/cli';
-import type { ModelInputContentBlock } from '@qwen-code/core';
-
-type MidTurnHook = Extract<
-  ReturnType<NonNullable<AppPlugin['getHooks']>>[number],
-  { type: 'runtime' }
->;
+import type {
+  InterTurnDrainScope,
+  ModelInputContentBlock,
+} from '@qwen-code/core';
+import { requestDaemon } from './child-protocol.js';
+import { normalizeSessionId } from './session-id.js';
 
 export type MidTurnContent = readonly ModelInputContentBlock[];
 
@@ -50,53 +53,62 @@ const REPLY_TIMEOUT_MS = 2_000;
 const MAX_TIMEOUTS_IN_A_ROW = 3;
 
 /**
- * Pulls the messages a user queued during a turn from the daemon, after each
- * tool of the main agent, and queues them in the kernel, which reads its queue
- * before the next model request.
+ * Pulls the messages a user queued during a turn from the daemon once per tool
+ * batch of the main agent, right before the kernel reads its in-process queue
+ * for the next model request.
  *
  * The daemon forgets a message once it answers, so an answered message is held
- * here until the model gets it: at the next tool, or with the next prompt.
+ * here until the model gets it: at the next tool batch, or with the next prompt.
  */
-export class DaemonMidTurnPlugin implements AppPlugin {
-  readonly apiVersion = 1 as const;
-  readonly id = 'qwen-daemon-mid-turn';
-  private connection?: Pick<AgentSideConnection, 'extMethod'>;
+export class DaemonMidTurnController {
+  private connection?: Partial<Pick<AgentSideConnection, 'extMethod'>>;
   private queue?: MidTurnQueue;
   private timeouts = 0;
   private unavailable = false;
   private readonly held = new Map<string, MidTurnContent[]>();
   /** Queued in the kernel and not read yet, by session and message uuid. */
   private readonly queued = new Map<string, Map<string, Queued>>();
+  /** In-flight `craft/midTurnSendNow` cancel count per session. */
+  private readonly sendNowInFlight = new Map<string, number>();
+  /** Incremented on session cleanup to drop stale replies from prior lifetimes. */
+  private readonly generations = new Map<string, number>();
 
   connect(
-    connection: Pick<AgentSideConnection, 'extMethod'>,
+    connection: Partial<Pick<AgentSideConnection, 'extMethod'>>,
     queue: MidTurnQueue,
   ): void {
     this.connection = connection;
     this.queue = queue;
   }
 
-  async initialize(): Promise<void> {}
+  beginSendNow(sessionId: string): void {
+    const key = normalizeSessionId(sessionId);
+    this.sendNowInFlight.set(key, (this.sendNowInFlight.get(key) ?? 0) + 1);
+  }
 
-  async dispose(): Promise<void> {}
+  endSendNow(sessionId: string): void {
+    const key = normalizeSessionId(sessionId);
+    const remaining = (this.sendNowInFlight.get(key) ?? 0) - 1;
+    if (remaining > 0) this.sendNowInFlight.set(key, remaining);
+    else this.sendNowInFlight.delete(key);
+  }
 
-  getHooks(): readonly MidTurnHook[] {
-    return (['PostToolUse', 'PostToolUseFailure'] as const).map((event) => ({
-      event,
-      type: 'runtime',
-      name: this.id,
-      // Stays on when the user disables hooks.
-      internal: true,
-      timeout: (REPLY_TIMEOUT_MS * 2) / 1000,
-      action: async (input, options) => {
-        // The user writes to the main agent, not to its sub-agents.
-        if (input.agent_id !== undefined) return;
-        // The kernel reports an interrupted forked skill with a fresh signal.
-        // Its turn is over, so the daemon must keep what it holds.
-        if ('is_interrupt' in input && input.is_interrupt) return;
-        await this.pull(input.session_id, options?.signal);
-      },
-    }));
+  clearSession(sessionId: string): void {
+    const key = normalizeSessionId(sessionId);
+    this.generations.set(key, this.generationOf(key) + 1);
+    this.held.delete(key);
+    this.queued.get(key)?.clear();
+    this.queued.delete(key);
+    this.sendNowInFlight.delete(key);
+  }
+
+  async beforeInterTurnDrain(scope: InterTurnDrainScope): Promise<void> {
+    // Both user-facing subagents (agentId set) and internal forks (agentId
+    // unset, e.g. forked skills and background helpers) share the root
+    // sessionId and run with isSubagent=true; neither should drain user input
+    // queued for the main session.
+    if (scope.isSubagent) return;
+    await this.pull(scope.sessionId, scope.signal);
   }
 
   /**
@@ -104,16 +116,18 @@ export class DaemonMidTurnPlugin implements AppPlugin {
    * held again if that prompt is cancelled before it starts.
    */
   takeHeld(sessionId: string, promptUuid: string): ModelInputContentBlock[] {
-    const messages = this.held.get(sessionId) ?? [];
-    this.held.delete(sessionId);
+    const key = normalizeSessionId(sessionId);
+    const messages = this.held.get(key) ?? [];
+    this.held.delete(key);
     if (messages.length > 0) {
-      this.track(sessionId, promptUuid, { messages, inPrompt: true });
+      this.track(key, promptUuid, { messages, inPrompt: true });
     }
     return messages.flat();
   }
 
   onThreadEvent(sessionId: string, event: MidTurnEvent): void {
-    const queued = this.queued.get(sessionId);
+    const key = normalizeSessionId(sessionId);
+    const queued = this.queued.get(key);
     if (!queued) return;
     const message = event.message as
       | { type?: string; command_uuid?: string; state?: string }
@@ -136,37 +150,83 @@ export class DaemonMidTurnPlugin implements AppPlugin {
     const entry = queued.get(lifecycle.uuid);
     if (!entry) return;
     queued.delete(lifecycle.uuid);
-    if (queued.size === 0) this.queued.delete(sessionId);
+    if (queued.size === 0) this.queued.delete(key);
     if (lifecycle.state === 'cancelled' || lifecycle.state === 'discarded') {
-      this.hold(sessionId, entry.messages);
+      this.hold(key, entry.messages);
     }
   }
 
+  private isSendNowInFlight(key: string): boolean {
+    return (this.sendNowInFlight.get(key) ?? 0) > 0;
+  }
+
+  private generationOf(key: string): number {
+    return this.generations.get(key) ?? 0;
+  }
+
   private async pull(sessionId: string, signal?: AbortSignal): Promise<void> {
-    if (!this.connection || !this.queue?.isLive(sessionId) || signal?.aborted) {
+    const key = normalizeSessionId(sessionId);
+    const generation = this.generationOf(key);
+    const connection = this.connection;
+    if (
+      !hasExtMethod(connection) ||
+      !this.queue?.isLive(sessionId) ||
+      signal?.aborted ||
+      this.isSendNowInFlight(key)
+    ) {
       return;
     }
-    if (!this.unavailable) await this.request(sessionId, signal);
-    // A message that arrives after a cancel waits for the next prompt.
-    if (signal?.aborted) return;
-    for (const content of this.held.get(sessionId)?.splice(0) ?? []) {
-      await this.submit(sessionId, content);
+    if (!this.unavailable) {
+      await this.request(connection, sessionId, key, generation, signal);
+    }
+    // A message that arrives after a cancel, close, or send-now waits for the
+    // next prompt rather than entering a turn that is ending.
+    if (
+      this.generationOf(key) !== generation ||
+      signal?.aborted ||
+      !this.queue.isLive(sessionId) ||
+      this.isSendNowInFlight(key)
+    ) {
+      return;
+    }
+    const pending = this.held.get(key);
+    if (!pending?.length) return;
+    this.held.delete(key);
+    for (let i = 0; i < pending.length; i++) {
+      if (
+        this.generationOf(key) !== generation ||
+        !this.queue.isLive(sessionId)
+      ) {
+        return;
+      }
+      if (signal?.aborted || this.isSendNowInFlight(key)) {
+        this.holdFront(key, pending.slice(i));
+        return;
+      }
+      await this.submit(sessionId, key, generation, pending[i]!);
     }
   }
 
   /** Waits for the answer for a while; a late one is held all the same. */
   private async request(
+    connection: Pick<AgentSideConnection, 'extMethod'>,
     sessionId: string,
+    key: string,
+    generation: number,
     signal?: AbortSignal,
   ): Promise<void> {
-    const answered = this.connection!.extMethod(MID_TURN_QUEUE_DRAIN_METHOD, {
+    const answered = requestDaemon(connection, MID_TURN_QUEUE_DRAIN_METHOD, {
       sessionId,
     }).then(
       (reply) => {
-        // Parallel tools can all time out on one slow answer.
         this.timeouts = 0;
         this.unavailable = false;
-        this.hold(sessionId, parseReply(reply));
+        if (
+          this.generationOf(key) === generation &&
+          this.queue?.isLive(sessionId)
+        ) {
+          this.hold(key, parseReply(reply));
+        }
       },
       (error: unknown) => {
         if ((error as { code?: unknown } | undefined)?.code === -32601) {
@@ -180,7 +240,7 @@ export class DaemonMidTurnPlugin implements AppPlugin {
       answered,
       new Promise<void>((resolve) => {
         timer = setTimeout(() => {
-          // A client that never answers must not slow down every tool.
+          // A client that never answers must not slow down every tool batch.
           this.timeouts += 1;
           if (this.timeouts >= MAX_TIMEOUTS_IN_A_ROW) this.unavailable = true;
           resolve();
@@ -195,43 +255,67 @@ export class DaemonMidTurnPlugin implements AppPlugin {
 
   private async submit(
     sessionId: string,
+    key: string,
+    generation: number,
     content: MidTurnContent,
   ): Promise<void> {
     // Always a new uuid: the kernel ignores one it has seen, and a message
     // that was taken back is submitted again.
     const uuid = randomUUID();
-    const queued = this.track(sessionId, uuid, {
+    const queued = this.track(key, uuid, {
       messages: [content],
       inPrompt: false,
     });
     try {
       await this.queue!.submit(sessionId, uuid, content);
     } catch {
-      if (queued.delete(uuid)) this.hold(sessionId, [content]);
+      if (queued.delete(uuid)) {
+        if (queued.size === 0 && this.queued.get(key) === queued) {
+          this.queued.delete(key);
+        }
+        if (
+          this.generationOf(key) === generation &&
+          this.queue?.isLive(sessionId)
+        ) {
+          this.holdFront(key, [content]);
+        }
+      }
     }
   }
 
-  private track(
-    sessionId: string,
-    uuid: string,
-    entry: Queued,
-  ): Map<string, Queued> {
-    let queued = this.queued.get(sessionId);
-    if (!queued) this.queued.set(sessionId, (queued = new Map()));
+  private track(key: string, uuid: string, entry: Queued): Map<string, Queued> {
+    let queued = this.queued.get(key);
+    if (!queued) this.queued.set(key, (queued = new Map()));
     return queued.set(uuid, entry);
   }
 
-  private hold(sessionId: string, messages: MidTurnContent[]): void {
+  private hold(key: string, messages: MidTurnContent[]): void {
     if (messages.length === 0) return;
-    const held = this.held.get(sessionId);
+    const held = this.held.get(key);
     if (held) held.push(...messages);
-    else this.held.set(sessionId, [...messages]);
+    else this.held.set(key, [...messages]);
+  }
+
+  private holdFront(key: string, messages: MidTurnContent[]): void {
+    if (messages.length === 0) return;
+    const held = this.held.get(key);
+    if (held) held.unshift(...messages);
+    else this.held.set(key, [...messages]);
   }
 }
 
+function hasExtMethod(
+  connection: Partial<Pick<AgentSideConnection, 'extMethod'>> | undefined,
+): connection is Pick<AgentSideConnection, 'extMethod'> {
+  return typeof connection?.extMethod === 'function';
+}
+
 /** Reads `items`, or from an older host the plain `messages`. */
-function parseReply(reply: Record<string, unknown>): MidTurnContent[] {
-  const { items, messages } = reply;
+function parseReply(
+  reply: MidTurnQueueDrainResult | MidTurnInputWaitResult,
+): MidTurnContent[] {
+  if (!reply || typeof reply !== 'object') return [];
+  const { items, messages } = reply as Partial<MidTurnQueueDrainResult>;
   const contents = Array.isArray(items)
     ? items.map((item: { content?: ContentBlock[] } | null) =>
         (item?.content ?? []).map(toModelBlock),

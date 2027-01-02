@@ -832,7 +832,7 @@ final class ManagedAcpFrames {
                 }
             }
             case "item.tool_call.updated" -> {
-                if (event.itemId() != null) {
+                if (event.itemId() != null && !workspaceWaitOnly(event.data())) {
                     tool(sessionId, event.itemId(), event.data(), event.data().get("status"),
                             false, seenTools, mapper, send);
                 }
@@ -859,8 +859,10 @@ final class ManagedAcpFrames {
     static void item(ItemRecord item, Map<String, Object> usage, Set<String> seenTools,
             ObjectMapper mapper, Consumer<JsonNode> send) {
         if ("tool_call".equals(item.type())) {
-            tool(item.sessionId(), item.itemId(), item.attributes(), item.status(), false, seenTools, mapper,
-                    frame -> send.accept(at(frame, item.createdAt())));
+            if (!workspaceWaitOnly(item.attributes())) {
+                tool(item.sessionId(), item.itemId(), item.attributes(), item.status(), false, seenTools, mapper,
+                        frame -> send.accept(at(frame, item.createdAt())));
+            }
             return;
         }
         Map<String, Object> pendingUsage = usage;
@@ -988,6 +990,12 @@ final class ManagedAcpFrames {
             return title;
         }
         return data != null && data.get("name") instanceof String name && !name.isBlank() ? name : "Tool";
+    }
+
+    private static boolean workspaceWaitOnly(Map<String, Object> data) {
+        return data != null
+                && "tool_call_update".equals(data.get("kind"))
+                && ("queued".equals(data.get("status")) || "pending".equals(data.get("status")));
     }
 
     private static String status(Object value) {

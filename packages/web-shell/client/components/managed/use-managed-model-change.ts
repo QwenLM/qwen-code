@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
+import type { ReasoningSelection } from '@qwen-code/sdk/daemon';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
   ManagedModelSelection,
+  ManagedReasoningSelection,
   ManagedSessionModels,
 } from './managed-agent-provider';
+import {
+  carryManagedReasoningEffort,
+  managedModelSupportsEffort,
+  resolveManagedReasoningSelection,
+} from './managed-reasoning-controls';
 import { managedRequestId } from './managed-session-storage';
 import { withActionTimeout } from '../../utils/action-timeout';
 
@@ -148,7 +155,12 @@ export function useManagedModelChange(
     summary?.modelSelection?.revision,
   ]);
 
-  async function submit(modelId: string) {
+  async function submit(
+    modelId: string,
+    changeOptions?: {
+      reasoningEffort?: ManagedReasoningSelection | null;
+    },
+  ): Promise<boolean> {
     const owner = lifetime.current;
     const api = provider.modelChange;
     const current = summaryRef.current;
@@ -165,11 +177,40 @@ export function useManagedModelChange(
       !current ||
       current.sessionId !== sessionId ||
       current.capabilities.modelChange !== true ||
-      !options?.supported ||
-      !options.models.some((model) => model.modelId === modelId) ||
-      modelId === selected?.modelId
+      !options?.supported
     )
-      return;
+      return false;
+    const targetModel = options.models.find(
+      (model) => model.modelId === modelId,
+    );
+    if (!targetModel) return false;
+    let nextReasoningEffort: ManagedReasoningSelection | undefined;
+    if (changeOptions && 'reasoningEffort' in changeOptions) {
+      if (
+        changeOptions.reasoningEffort === null ||
+        changeOptions.reasoningEffort === undefined
+      ) {
+        nextReasoningEffort = undefined;
+      } else if (
+        options.reasoningEffortSupported === true &&
+        managedModelSupportsEffort(targetModel, changeOptions.reasoningEffort)
+      ) {
+        nextReasoningEffort = changeOptions.reasoningEffort;
+      } else {
+        return false;
+      }
+    } else {
+      nextReasoningEffort = carryManagedReasoningEffort(
+        targetModel,
+        selected?.reasoningEffort,
+        options.reasoningEffortSupported,
+      );
+    }
+    if (
+      modelId === selected?.modelId &&
+      nextReasoningEffort === selected?.reasoningEffort
+    )
+      return true;
     running.current = true;
     failedRevision.current = undefined;
     setState((previous) => ({
@@ -185,7 +226,13 @@ export function useManagedModelChange(
       const result = await withActionTimeout(
         api.submit(
           current.sessionId,
-          { modelId, expectedRevision },
+          {
+            modelId,
+            expectedRevision,
+            ...(nextReasoningEffort === undefined
+              ? {}
+              : { reasoningEffort: nextReasoningEffort }),
+          },
           {
             clientId,
             signal: abort.signal,
@@ -194,10 +241,11 @@ export function useManagedModelChange(
         ),
         'Model change timed out',
       );
-      if (owner.signal.aborted) return;
+      if (owner.signal.aborted) return false;
       if (
         result.sessionId !== current.sessionId ||
         result.modelSelection.modelId !== modelId ||
+        result.modelSelection.reasoningEffort !== nextReasoningEffort ||
         !Number.isSafeInteger(result.modelSelection.revision) ||
         result.modelSelection.revision <= expectedRevision
       )
@@ -214,7 +262,7 @@ export function useManagedModelChange(
       }));
       return true;
     } catch (failure) {
-      if (owner.signal.aborted) return;
+      if (owner.signal.aborted) return false;
       // A read that later reports a revision past this one retires the alert:
       // the write landed even though its response never arrived.
       failedRevision.current = expectedRevision;
@@ -238,6 +286,30 @@ export function useManagedModelChange(
     }
   }
 
+  async function submitReasoningEffort(
+    value: ReasoningSelection,
+    fallbackModelId?: string,
+  ): Promise<boolean> {
+    const options =
+      optionsRef.current.key === key ? optionsRef.current.value : undefined;
+    const selected =
+      selectionRef.current.key === key ? selectionRef.current.value : undefined;
+    const targetModelId = selected?.modelId ?? fallbackModelId;
+    if (!options?.supported || !targetModelId) return false;
+    const targetModel = options.models.find(
+      (model) => model.modelId === targetModelId,
+    );
+    const resolved = resolveManagedReasoningSelection(
+      targetModel,
+      value,
+      options.reasoningEffortSupported,
+    );
+    if (!resolved.valid || !targetModel) return false;
+    return submit(targetModel.modelId, {
+      reasoningEffort: resolved.reasoningEffort ?? null,
+    });
+  }
+
   return {
     ...visible,
     selection,
@@ -247,6 +319,7 @@ export function useManagedModelChange(
     supported,
     blocked: visible.busy,
     submit,
+    submitReasoningEffort,
     reloadOptions: () => setOptionsRevision((value) => value + 1),
     isBlocked: () => running.current,
   };

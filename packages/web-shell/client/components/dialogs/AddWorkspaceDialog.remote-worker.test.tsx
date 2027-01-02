@@ -194,6 +194,11 @@ describe('AddWorkspaceDialog unified Local vs Remote Worker target', () => {
     expect(options[0]?.tabIndex).toBe(0);
     expect(options[0]?.disabled).toBe(false);
     expect(options[0]?.textContent).toContain('/Users/wenshao/git (+1 more)');
+    expect(
+      options[0]?.querySelector(
+        '[data-testid^="workspace-remote-node-version-"]',
+      )?.textContent,
+    ).toBe('v0.32.0');
     expect(options[1]?.disabled).toBe(true);
     expect(options[1]?.tabIndex).toBe(-1);
     expect(options[1]?.textContent).toContain('Offline');

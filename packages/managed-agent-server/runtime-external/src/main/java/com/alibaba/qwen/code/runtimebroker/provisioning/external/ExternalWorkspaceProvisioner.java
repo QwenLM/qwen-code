@@ -267,6 +267,21 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
     }
 
     @Override
+    public CompletionStage<RuntimeDrainReceipt> recoverDrainReceipt(RuntimeBindingRecord binding) {
+        if (binding.getState() != RuntimeBindingRecord.State.DRAINING || !binding.isDrainRequested()
+                || !WorkspaceExecutionProfile.isSessionFilesRequest(binding.getRequest())) {
+            throw refuse("workspace_close_identity_unverified", "External file drain is not authorized.");
+        }
+        var storage = (Map<?, ?>) validatedSavedBoot(binding).get("storage");
+        long revision = ((Number) storage.get("registrationRevision")).longValue();
+        return transport.recoverExternalFileDrain(binding.getLease(), binding.getRequest(),
+                binding.getProvisionSeed(), revision).thenApply(confirmed -> confirmed
+                        ? new RuntimeDrainReceipt(binding.getBindingId(), binding.getGeneration(),
+                                binding.getProvisionSeed().getProvisionRequestId(), binding.getResourceHandle(), Instant.now())
+                        : null);
+    }
+
+    @Override
     public CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
         try {
             if (binding == null || !binding.isDrainRequested()) {

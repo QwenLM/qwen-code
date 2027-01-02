@@ -212,13 +212,16 @@ export function isChildSessionRun(
   }
 }
 
+/** A run whose result this Session accepts through a `child_acceptance`. */
+export type AcceptedResultRun = ChildSessionRun | SessionDelegationRun;
+
 /**
  * Whether `record` returns a result that this Session accepts through a
  * `child_acceptance` record: both child Session kinds and a delegation.
  */
 export function returnsAcceptedResult(
   record: AnyChildRun,
-): record is ChildSessionRun | SessionDelegationRun {
+): record is AcceptedResultRun {
   return isChildSessionRun(record) || record.kind === 'session_delegation';
 }
 
@@ -318,6 +321,9 @@ const SESSION_DELEGATION_EXECUTIONS: Partial<
 };
 /** The control plane keys the delegation's ledger row by this identity. */
 const MAX_SESSION_DELEGATION_ID_LENGTH = 128;
+/** The Task API publishes both target IDs with these bounds. */
+const MAX_TARGET_WORKSPACE_ID_LENGTH = 128;
+const MAX_TARGET_TURN_ID_LENGTH = 64;
 const TERMINAL_RUN_STATES: readonly ExtensionRunState[] = [
   'settled',
   'failed',
@@ -355,6 +361,18 @@ function closed<Key extends string>(
 
 function id(value: ManagedSessionJsonValue, label: string): string {
   return assertManagedSessionStableId(value, label);
+}
+
+function boundedId(
+  value: ManagedSessionJsonValue,
+  label: string,
+  maxLength: number,
+): string {
+  const bounded = id(value, label);
+  if (bounded.length > maxLength) {
+    fail(`${label} exceeds ${maxLength} characters.`);
+  }
+  return bounded;
 }
 
 function ref(value: ManagedSessionJsonValue, label: string) {
@@ -792,12 +810,12 @@ function parseChildSessionRun(
 
 function parseSessionDelegation(value: unknown): SessionDelegationRun {
   const body = closed(value, SESSION_DELEGATION_KEYS);
+  // The shared parser allows one physical identity, and a deliveryId only for
+  // a channel delivery, so the two checks below also exclude both of those.
   const run = parseExtensionRun(body.run);
   if (
     run.executionCallId === null ||
-    run.effectId !== null ||
     run.dispatchId !== null ||
-    run.deliveryId !== null ||
     run.definition !== null ||
     run.runtime !== null
   ) {
@@ -821,7 +839,7 @@ function parseSessionDelegation(value: unknown): SessionDelegationRun {
     id(each, 'targetSessionId'),
   );
   const targetTurnId = nullable(body.targetTurnId, (each) =>
-    id(each, 'targetTurnId'),
+    boundedId(each, 'targetTurnId', MAX_TARGET_TURN_ID_LENGTH),
   );
   const targeted =
     run.execution === 'running_attached' || run.execution === 'settled';
@@ -873,16 +891,20 @@ function parseSessionDelegation(value: unknown): SessionDelegationRun {
       'Session delegation stopReason is target_refused exactly when no target ever started.',
     );
   }
-  const childRunId = id(body.childRunId, 'childRunId');
-  if (childRunId.length > MAX_SESSION_DELEGATION_ID_LENGTH) {
-    fail(`childRunId exceeds ${MAX_SESSION_DELEGATION_ID_LENGTH} characters.`);
-  }
   return Object.freeze({
     kind: 'session_delegation',
-    childRunId,
+    childRunId: boundedId(
+      body.childRunId,
+      'childRunId',
+      MAX_SESSION_DELEGATION_ID_LENGTH,
+    ),
     ownerScopeId: id(body.ownerScopeId, 'ownerScopeId'),
     completion,
-    targetWorkspaceId: id(body.targetWorkspaceId, 'targetWorkspaceId'),
+    targetWorkspaceId: boundedId(
+      body.targetWorkspaceId,
+      'targetWorkspaceId',
+      MAX_TARGET_WORKSPACE_ID_LENGTH,
+    ),
     inputRef,
     targetSessionId,
     targetTurnId,

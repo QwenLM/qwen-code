@@ -38,6 +38,8 @@ import {
 } from './managed-local-ops-diagnostics';
 import { ManagedLocalWorkerCard } from './ManagedLocalWorkerCard';
 import { RemoteComputeNodesCard } from './compute-nodes/RemoteComputeNodesCard';
+import { isPlaceholderVersion } from '../client-version-mismatch';
+import { formatWorkerVersionLabel } from './compute-nodes/personal-worker-workspace-meta';
 import { LocalRuntimeResources } from './LocalRuntimeResources';
 import styles from './ManagedLocalOpsCard.module.css';
 
@@ -325,6 +327,10 @@ function ManagedLocalOpsCardBody({
         fleetOnly
         refreshKey={fleetRefreshKey}
         pollingPaused={!unavailable && paused}
+        expectedClientVersion={[
+          status?.runtime?.hostCliVersion,
+          status?.runtime?.cliVersion,
+        ].find((candidate) => !isPlaceholderVersion(candidate))}
       />
     ) : null;
   if (unavailable) return fleet;
@@ -950,9 +956,15 @@ function ManagedLocalOpsCardBody({
               ) : (
                 <div className={styles.workerList}>
                   {status.workers.items.slice(0, 8).map((worker, index) => {
+                    const recordFormatLabel =
+                      worker.version === 2
+                        ? t('managedLocalOps.workers.recordFormatCgroupV2')
+                        : t('managedLocalOps.workers.recordFormatV1', {
+                            version: worker.version,
+                          });
                     const chipTitle = [
                       `PID ${worker.pid}`,
-                      `v${worker.version}`,
+                      recordFormatLabel,
                       worker.startedAt ? `started ${worker.startedAt}` : null,
                       worker.sameBoot === false ? 'previous boot' : null,
                     ]
@@ -1151,23 +1163,22 @@ function ManagedLocalOpsCardBody({
                     </span>
                   </div>
                 )}
-                {(runtimeCfg.serverSha256Prefix || runtimeCfg.cliVersion) && (
-                  <div className={styles.row}>
-                    <span className={styles.rowLabel}>
-                      {t('managedLocalOps.runtime.serverBuild')}
-                    </span>
-                    <span className={styles.rowValue}>
-                      {[
-                        runtimeCfg.cliVersion
-                          ? `v${runtimeCfg.cliVersion}`
-                          : null,
-                        runtimeCfg.serverSha256Prefix ?? null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </span>
-                  </div>
-                )}
+                {(() => {
+                  const serverBuild = [
+                    formatWorkerVersionLabel(runtimeCfg.cliVersion) ?? null,
+                    runtimeCfg.serverSha256Prefix ?? null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
+                  return serverBuild ? (
+                    <div className={styles.row}>
+                      <span className={styles.rowLabel}>
+                        {t('managedLocalOps.runtime.serverBuild')}
+                      </span>
+                      <span className={styles.rowValue}>{serverBuild}</span>
+                    </div>
+                  ) : null;
+                })()}
                 {(runtimeCfg.mcpManifestActive !== undefined ||
                   runtimeCfg.hookManifestActive !== undefined) && (
                   <div className={styles.row}>

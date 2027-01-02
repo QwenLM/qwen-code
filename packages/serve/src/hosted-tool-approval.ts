@@ -58,12 +58,14 @@ export interface HostedApprovalSettings {
 // the Session chose. `cron_list` reads the Session's own pending loop wakeups
 // and `cron_delete` cancels one — the autonomous loop's list/cancel arm must
 // not stall on an operator dialog (its sibling loop_wakeup is exempt via the
-// funnel admission instead).
+// funnel admission instead). `get_worker_info` only returns the labels the
+// turn already injected, so asking about them is as safe as a read.
 const PREAPPROVED_TOOLS: Readonly<
   Record<Exclude<HostedApprovalMode, 'yolo'>, readonly string[]>
 > = {
   default: [
     'read_file',
+    'get_worker_info',
     'task_list',
     'todo_write',
     'record_artifact',
@@ -74,6 +76,7 @@ const PREAPPROVED_TOOLS: Readonly<
   ],
   auto: [
     'read_file',
+    'get_worker_info',
     'task_list',
     'todo_write',
     'record_artifact',
@@ -84,6 +87,7 @@ const PREAPPROVED_TOOLS: Readonly<
   ],
   'auto-edit': [
     'read_file',
+    'get_worker_info',
     'write_file',
     'edit',
     'task_list',

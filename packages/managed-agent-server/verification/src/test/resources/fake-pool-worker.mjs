@@ -10,6 +10,8 @@ let alwaysIdentityClosing = false;
 let allowStandaloneBoot = false;
 let delayReadyMs = 0;
 let dropReplyMarker;
+let unregisterHoldMarker;
+let unregisterReleaseMarker;
 let dropAllReplies = false;
 let dropReplays = false;
 let failUnregisterOnce = false;
@@ -24,6 +26,12 @@ for (const arg of process.argv.slice(2)) {
   }
   if (arg.startsWith('--drop-reply-marker=')) {
     dropReplyMarker = arg.slice('--drop-reply-marker='.length);
+  }
+  if (arg.startsWith('--unregister-hold-marker=')) {
+    unregisterHoldMarker = arg.slice('--unregister-hold-marker='.length);
+  }
+  if (arg.startsWith('--unregister-release-marker=')) {
+    unregisterReleaseMarker = arg.slice('--unregister-release-marker='.length);
   }
   if (arg === '--fail-unregister-once') {
     failUnregisterOnce = true;
@@ -221,10 +229,17 @@ const server = createServer(async (req, res) => {
           writeFileSync(dropReplyMarker, 'unregistered');
         }
       }
+      const remainingContexts = slotsById.size;
+      if (unregisterHoldMarker && unregisterReleaseMarker) {
+        writeFileSync(unregisterHoldMarker, String(server.address().port));
+        while (!existsSync(unregisterReleaseMarker)) {
+          await delay(10);
+        }
+      }
       send(res, 200, {
         ...body,
         stopped: true,
-        remainingContexts: slotsById.size,
+        remainingContexts,
       });
       return;
     }

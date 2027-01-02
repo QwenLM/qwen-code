@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.Harness
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.OpsAuditRecord;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.QueuesSummarySnapshot;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.RecoveryInboxSnapshot;
+import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.RuntimeWorkSnapshot;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.TenantThrottleCommand;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.TenantThrottleResult;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.TenantTopEntry;
@@ -167,6 +168,16 @@ public class ManagedOpsService {
             topTenantsCache.clear();
         }
         return result;
+    }
+
+    public RuntimeWorkSnapshot getRuntimeWork(String provisionRequestId) {
+        RuntimeWorkSnapshot work = queryPort.queryRuntimeWork(
+                requireText(provisionRequestId, "provisionRequestId", 160));
+        if (work == null) {
+            // Zero would read as "safe to delete".
+            throw new ManagedAgentException(404, "runtime_not_found", "No Runtime has this provisionRequestId.");
+        }
+        return work;
     }
 
     public QueuesSummarySnapshot getQueuesSummary() {

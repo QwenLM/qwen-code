@@ -16,6 +16,7 @@ import {
   runAutoSkillCurator,
   setAutoSkillPinned,
 } from '@qwen-code/qwen-code-core/skills/skill-curator.js';
+import { resolveProjectSkillsAnchorRoot } from '@qwen-code/qwen-code-core/skills/skill-manager.js';
 import { t } from '../../i18n/index.js';
 import type {
   CommandContext,
@@ -145,7 +146,9 @@ async function statusAction(
   if (!config) return message(t('Config not loaded.'), 'error');
   try {
     return message(
-      formatStatus(await getAutoSkillCuratorStatus(config.getProjectRoot())),
+      formatStatus(
+        await getAutoSkillCuratorStatus(resolveProjectSkillsAnchorRoot(config)),
+      ),
     );
   } catch (error) {
     return message(
@@ -187,9 +190,12 @@ const runCommand: SlashCommand = {
       if (blocked) return blocked;
     }
     try {
-      const result = await runAutoSkillCurator(config.getProjectRoot(), {
-        dryRun: normalized === '--dry-run',
-      });
+      const result = await runAutoSkillCurator(
+        resolveProjectSkillsAnchorRoot(config),
+        {
+          dryRun: normalized === '--dry-run',
+        },
+      );
       if (!result.dryRun && result.archived.length > 0) {
         await refreshSkillCache(config);
       }
@@ -223,7 +229,10 @@ const restoreCommand: SlashCommand = {
     const blocked = mutationGuard(config);
     if (blocked) return blocked;
     try {
-      await restoreArchivedAutoSkill(config.getProjectRoot(), directoryName);
+      await restoreArchivedAutoSkill(
+        resolveProjectSkillsAnchorRoot(config),
+        directoryName,
+      );
       await refreshSkillCache(config);
       return message(
         t('Restored auto-skill: {{name}}', { name: directoryName }),
@@ -241,7 +250,9 @@ const restoreCommand: SlashCommand = {
     const config = context.services.config;
     if (!config) return [];
     try {
-      const status = await getAutoSkillCuratorStatus(config.getProjectRoot());
+      const status = await getAutoSkillCuratorStatus(
+        resolveProjectSkillsAnchorRoot(config),
+      );
       return status.archived
         .map((entry) => entry.directoryName)
         .filter((name) => name.startsWith(partialArg));
@@ -278,7 +289,7 @@ function pinCommand(name: 'pin' | 'unpin', pinned: boolean): SlashCommand {
       if (blocked) return blocked;
       try {
         await setAutoSkillPinned(
-          config.getProjectRoot(),
+          resolveProjectSkillsAnchorRoot(config),
           directoryName,
           pinned,
         );
@@ -300,7 +311,9 @@ function pinCommand(name: 'pin' | 'unpin', pinned: boolean): SlashCommand {
       const config = context.services.config;
       if (!config) return [];
       try {
-        const status = await getAutoSkillCuratorStatus(config.getProjectRoot());
+        const status = await getAutoSkillCuratorStatus(
+          resolveProjectSkillsAnchorRoot(config),
+        );
         return [...status.active, ...status.stale]
           .filter((entry) => entry.pinned !== pinned)
           .map((entry) => entry.directoryName)

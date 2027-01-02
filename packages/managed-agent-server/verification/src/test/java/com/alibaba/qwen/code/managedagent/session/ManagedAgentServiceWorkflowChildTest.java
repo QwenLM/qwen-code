@@ -60,7 +60,7 @@ class ManagedAgentServiceWorkflowChildTest {
     @Test
     void theFirstTurnCarriesTheWorkflowLaunchBlock() {
         assertThat(service.createWorkflowChildSession(TENANT, PARENT, RUN,
-                "workflow/audit", 1L, DIGEST, SCRIPT, Map.of("x", 1), null)
+                "workflow/audit", 1L, DIGEST, SCRIPT, Map.of("x", 1), null, null, null)
                 .sessionId()).isEqualTo("workflow-child");
 
         ArgumentCaptor<List<Map<String, Object>>> input =
@@ -80,7 +80,7 @@ class ManagedAgentServiceWorkflowChildTest {
     @Test
     void absentArgumentsStayOffTheBlock() {
         service.createWorkflowChildSession(TENANT, PARENT, RUN,
-                "workflow/audit", 1L, DIGEST, SCRIPT, null, null);
+                "workflow/audit", 1L, DIGEST, SCRIPT, null, null, null, null);
         ArgumentCaptor<List<Map<String, Object>>> input =
                 ArgumentCaptor.forClass(List.class);
         verify(store).insertChildSessionCommand(eq(TENANT), eq(PARENT),
@@ -101,7 +101,7 @@ class ManagedAgentServiceWorkflowChildTest {
                         true, true));
 
         assertThat(service.createWorkflowChildSession(TENANT, PARENT, RUN,
-                "workflow/audit", 1L, DIGEST, SCRIPT, null, null).sessionId())
+                "workflow/audit", 1L, DIGEST, SCRIPT, null, null, null, null).sessionId())
                 .isEqualTo("workflow-child");
 
         ArgumentCaptor<String> attemptedKey =
@@ -150,7 +150,7 @@ class ManagedAgentServiceWorkflowChildTest {
     void loneSurrogatesTradeForReplacementBeforeTheDigestAndTheInsert() {
         String raw = "x surrogate " + (char) 0xD800 + " here";
         assertThat(service.createWorkflowChildSession(TENANT, PARENT, RUN,
-                "workflow/audit", 1L, DIGEST, raw, Map.of("note", raw), null)
+                "workflow/audit", 1L, DIGEST, raw, Map.of("note", raw), null, null, null)
                 .sessionId()).isEqualTo("workflow-child");
 
         ArgumentCaptor<List<Map<String, Object>>> input =

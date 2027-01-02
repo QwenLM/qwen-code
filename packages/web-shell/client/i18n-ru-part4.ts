@@ -420,6 +420,9 @@ export const RU_PART4: Record<
   'shell.result.empty': 'Нет вывода',
   'shell.result.unavailable': 'Вывод для этого вызова инструмента недоступен.',
   'shell.result.exited': (v) => `Завершено с кодом ${v?.code}`,
+  'shell.wait.title': 'Ожидание',
+  'shell.wait.planned': 'Запланировано',
+  'shell.wait.actual': 'Фактически',
   'shell.card.aborted': 'Прервано',
   'shell.card.timedOut': 'Время ожидания истекло',
   'shell.card.failed': 'Ошибка',
@@ -490,11 +493,11 @@ export const RU_PART4: Record<
   'localCommand.prsUnsupported':
     'Этот демон не поддерживает список запросов на слияние.',
   'prCommand.usage':
-    'Использование: /pr [номер | url | ~номер | unbind <номер | url> | depends <delivery-url> <upstream-url|clear>]',
+    'Использование: /pr [номер|url|~номер|unbind <номер|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.noneBound': 'К этой сессии не привязан ни один PR.',
   'prCommand.boundList': (v) => `Привязанные PR: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'Недопустимая ссылка на PR. Использование: /pr [номер | url | ~номер | unbind <номер | url> | depends <delivery-url> <upstream-url|clear>]',
+    'Недопустимая ссылка на PR. Использование: /pr [номер|url|~номер|unbind <номер|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.resolveFailed': (v) =>
     `Не удалось определить PR #${v?.number ?? ''} через gh. Укажите полный URL PR.`,
   'prCommand.ghUnavailable':
