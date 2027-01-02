@@ -965,7 +965,7 @@ describe('qwen/status/session/stats', () => {
     });
   });
 
-  it('projects locations and structured fileDiff rawOutput for completed Write and Edit tool calls', () => {
+  it('projects locations and structured fileDiff rawOutput for completed Edit tool calls', () => {
     const unifiedDiff = '@@ -1,1 +1,1 @@\n-fixture-581\n+edited-901\n';
     const updates = projectRecordsToSessionUpdates(
       [

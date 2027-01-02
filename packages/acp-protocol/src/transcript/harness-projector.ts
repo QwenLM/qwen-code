@@ -244,17 +244,10 @@ function extractToolResultDiffMeta(
           : undefined
         : toolUseResult;
   if (!isPlainObject(item)) return {};
-  const rawDiff =
-    typeof item['diff'] === 'string'
-      ? item['diff']
-      : typeof item['fileDiff'] === 'string'
-        ? item['fileDiff']
-        : undefined;
+  const rawDiff = typeof item['diff'] === 'string' ? item['diff'] : undefined;
   const fileDiff = rawDiff && rawDiff.trim().length > 0 ? rawDiff : undefined;
   const filePath =
-    nonEmptyString(item['file_path']) ??
-    nonEmptyString(item['filePath']) ??
-    nonEmptyString(item['fileName']);
+    nonEmptyString(item['file_path']) ?? nonEmptyString(item['filePath']);
   return {
     ...(fileDiff ? { fileDiff } : {}),
     ...(filePath ? { filePath } : {}),
