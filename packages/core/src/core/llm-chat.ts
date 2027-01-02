@@ -3221,7 +3221,6 @@ export class LlmChat {
       config: this.config,
       consecutiveFailures: this.consecutiveFailures,
       originalTokenCount,
-      originalTokenCountIsEstimated,
       unaccountedOutputTokens:
         !originalTokenCountIsEstimated &&
         originalTokenCountOverride === undefined

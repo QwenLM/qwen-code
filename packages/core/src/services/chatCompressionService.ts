@@ -341,12 +341,6 @@ export interface CompressOptions {
    * the service does not read or write any global telemetry.
    */
   originalTokenCount: number;
-  /**
-   * Provenance for `originalTokenCount`. When true the count came from the
-   * signature-blind local estimator, so fallback remainder accounting must not
-   * subtract signature bytes that the estimator never included.
-   */
-  originalTokenCountIsEstimated?: boolean;
   /** Latest model output omitted by a provider prompt-only anchor. */
   unaccountedOutputTokens?: number;
   /**
@@ -655,8 +649,8 @@ function formatCompressionApiErrorDetail(
 }
 
 /**
- * Estimate token bytes for thought signatures that the main route actually
- * sends on the wire inside the summarized history. Used only to keep fallback
+ * Estimate tokens for thought signatures that the main route actually sends
+ * on the wire inside the summarized history. Used only to keep fallback
  * remainder accounting on the provider-reported basis when the original count
  * may have billed those signatures; the signature-blind estimator elsewhere
  * prices them at zero.
@@ -2208,13 +2202,11 @@ export class ChatCompressionService {
         // estimator excludes), keep the subtraction on that signature-billed
         // basis; otherwise preserve the signature-blind remainder so providers
         // that never billed opaque signatures keep their system/tool overhead.
-        const replacedSignatureTokens = opts.originalTokenCountIsEstimated
-          ? 0
-          : estimateWireSignatureTokens(
-              sideQueryHistory,
-              contentGeneratorConfig.authType,
-              contentGeneratorConfig.baseUrl,
-            );
+        const replacedSignatureTokens = estimateWireSignatureTokens(
+          sideQueryHistory,
+          contentGeneratorConfig.authType,
+          contentGeneratorConfig.baseUrl,
+        );
         const signatureBilledOriginalVisible =
           estimatedOriginalVisibleTokenCount + replacedSignatureTokens;
         const estimatedOriginalVisibleForRemainder =
