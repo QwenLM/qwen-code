@@ -26,6 +26,8 @@ import { findDaemonAvailability } from '../../daemon/availability.js';
 import { useDaemonAvailabilityController } from '../../daemon/availability-context.js';
 import {
   CONTROL_FRAME_PREFIX,
+  PTY_CAPACITY_LIMIT_CODE,
+  TERMINAL_CREATING_CLOSE_REASON,
   xtermTheme,
   NON_RETRYABLE_CLOSE_CODES,
   RECONNECT_INITIAL_MS,
@@ -295,7 +297,7 @@ export function TerminalPanel({
       onFailure: (message) => {
         setCapacity(
           typeof message === 'string' &&
-            message.includes('QWEN_PTY_ACTIVE_LIMIT')
+            message.includes(PTY_CAPACITY_LIMIT_CODE)
             ? 'limit'
             : undefined,
         );
@@ -416,7 +418,8 @@ export function TerminalPanel({
           awaitingFirstFrame &&
           (event.code === 1006 ||
             (event.code === 1013 &&
-              (!event.reason || event.reason === 'Terminal is being created')))
+              (!event.reason ||
+                event.reason === TERMINAL_CREATING_CLOSE_REASON)))
         )
           setCapacity('busy');
         if (NON_RETRYABLE_CLOSE_CODES.has(event.code)) {

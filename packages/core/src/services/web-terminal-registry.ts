@@ -10,6 +10,7 @@ import type { Terminal } from '@xterm/headless';
 import { loadPty, type PtyLoadResult } from '../utils/getPty.js';
 import { collectPtyProcessTree } from '../utils/pty-process-tree.js';
 import { getErrorMessage } from '../utils/errors.js';
+import { PTY_CAPACITY_LIMIT_CODE } from '../utils/web-terminal-protocol.js';
 import {
   DEFAULT_WRITE_QUEUE_BYTES,
   getPtyBudgetStats,
@@ -159,7 +160,7 @@ const getPtyAdmissionMessage = (err: unknown): string | undefined => {
     limitKind?: unknown;
     limit?: unknown;
   } | null;
-  if (failure?.code !== 'QWEN_PTY_ACTIVE_LIMIT') return undefined;
+  if (failure?.code !== PTY_CAPACITY_LIMIT_CODE) return undefined;
   const details = [
     failure.code,
     typeof failure.limitKind === 'string' ? failure.limitKind : undefined,

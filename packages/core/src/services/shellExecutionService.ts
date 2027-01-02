@@ -35,6 +35,7 @@ import { getShellContextEnvVars } from './shellContextEnv.js';
 import { noteConPtyHostReleased, releaseConPtyHost } from './conpty-host.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getShellPagerEnv } from '../utils/shell-pager-env.js';
+import { PTY_CAPACITY_LIMIT_CODE } from '../utils/web-terminal-protocol.js';
 
 const debugLogger = createDebugLogger('SHELL_EXECUTION');
 
@@ -3177,7 +3178,7 @@ export class ShellExecutionService {
       };
     } catch (e) {
       const error = e as Error;
-      if (!ptySpawned && getErrnoCode(error) === 'QWEN_PTY_ACTIVE_LIMIT') {
+      if (!ptySpawned && getErrnoCode(error) === PTY_CAPACITY_LIMIT_CODE) {
         // Capacity refusal did not run a command. Keep the failure explicit,
         // with no native status, and never bypass the cap via fallback.
         return {

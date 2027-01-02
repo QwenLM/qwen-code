@@ -2205,15 +2205,13 @@ export function ArtifactPanel({
     <TableComposerProvider value={panelComposer}>
       {panel}
       {rename.dialog}
-      {terminalScope && manager.open && (
-        <TerminalManagerHost
-          manager={manager}
-          scope={terminalScope}
-          tabs={tabs}
-          onSelect={onSelectTab}
-          onClose={(id) => onCloseTab(id, true)}
-        />
-      )}
+      <TerminalManagerHost
+        manager={manager}
+        scope={terminalScope}
+        tabs={tabs}
+        onSelect={onSelectTab}
+        onClose={(id) => onCloseTab(id, true)}
+      />
     </TableComposerProvider>
   );
 }

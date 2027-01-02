@@ -138,11 +138,12 @@ export function TerminalManagerHost({
   onClose,
 }: {
   manager: ReturnType<typeof useTerminalManager>;
-  scope: TerminalScope;
+  scope?: TerminalScope;
   tabs: readonly ArtifactPanelTab[];
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
 }) {
+  if (!scope || !manager.open) return null;
   const restoreFocus = () => {
     const returnTarget = manager.returnFocus.current;
     const fallbackTarget = manager.addButtonRef.current;
@@ -552,13 +553,14 @@ export function createTerminalJumpScope(
 
 export function isTerminalWorkspaceAvailable(
   webTerminalAvailable: boolean,
-  managedMode: boolean,
+  managedAgentProvider: unknown,
+  managedHome: boolean,
   visibleWorkspaces: readonly { trusted: boolean; cwd: string }[],
   panelWorkspaceCwd: string | undefined,
 ) {
   return (
     webTerminalAvailable &&
-    !managedMode &&
+    !(managedAgentProvider !== undefined && managedHome) &&
     visibleWorkspaces.some(
       (workspace) => workspace.trusted && workspace.cwd === panelWorkspaceCwd,
     )

@@ -433,13 +433,17 @@ it.each([
   ).toBe(false);
 });
 
-it('closes the manager when the scope workspace or catalog client changes', async () => {
+it('closes the manager when the scope workspace, session or catalog client changes', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   document.body.appendChild(container);
   root = createRoot(container);
   const client = {} as DaemonClient;
   const otherClient = {} as DaemonClient;
-  const panel = (cwd: string | undefined, catalogClient: DaemonClient) => (
+  const panel = (
+    cwd: string | undefined,
+    catalogClient: DaemonClient,
+    sessionId = 'session-1',
+  ) => (
     <I18nProvider language="en">
       <ArtifactPanel
         artifacts={[]}
@@ -456,6 +460,7 @@ it('closes the manager when the scope workspace or catalog client changes', asyn
             ? undefined
             : {
                 cwd,
+                sessionId,
                 catalog: {
                   client: catalogClient,
                   saved: () => [],
@@ -476,10 +481,12 @@ it('closes the manager when the scope workspace or catalog client changes', asyn
       />
     </I18nProvider>
   );
+  const alertTrigger = () =>
+    Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Manage from alert',
+    );
   act(() => root.render(panel('/workspace', client)));
-  const trigger = Array.from(container.querySelectorAll('button')).find(
-    (button) => button.textContent === 'Manage from alert',
-  )!;
+  const trigger = alertTrigger()!;
   const pane = trigger.closest('[role="alert"]')!.parentElement!;
   act(() => trigger.click());
   expect(document.querySelector('[role="dialog"]')).not.toBeNull();
@@ -487,20 +494,35 @@ it('closes the manager when the scope workspace or catalog client changes', asyn
   act(() => root.render(panel('/other', client)));
   await vi.waitFor(() => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(alertTrigger());
   });
   expect(pane.inert).toBe(false);
-  act(() => trigger.click());
+  act(() => alertTrigger()!.click());
   expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   act(() => root.render(panel('/other', otherClient)));
   await vi.waitFor(() => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(alertTrigger());
   });
   expect(pane.inert).toBe(false);
-  act(() => trigger.click());
+  act(() => alertTrigger()!.click());
   expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   expect(pane.inert).toBe(true);
-  act(() => root.render(panel(undefined, client)));
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  act(() => root.render(panel('/other', otherClient, 'session-2')));
+  await vi.waitFor(() => {
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(alertTrigger());
+  });
+  expect(pane.inert).toBe(false);
+  act(() => alertTrigger()!.click());
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  act(() => root.render(panel(undefined, otherClient, 'session-2')));
+  await vi.waitFor(() => {
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(
+      container.querySelector('button[aria-label="Add panel"]'),
+    );
+  });
   expect(pane.inert).toBe(false);
 });
 

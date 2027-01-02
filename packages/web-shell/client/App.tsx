@@ -635,6 +635,7 @@ import {
   useTerminalTabs,
 } from './components/artifacts/terminal-tabs';
 import * as panelUi from './components/artifacts/TerminalResources';
+import { useArtifactPanelClose } from './components/artifacts/use-artifact-panel-close';
 import {
   applyPanelTerminalTarget,
   useTerminalShortcutState,
@@ -6319,7 +6320,8 @@ export function App({
     connection.capabilities?.features.includes('web_terminal') === true;
   const terminalWorkspace = panelUi.isTerminalWorkspaceAvailable(
     webTerminalAvailable,
-    managedMode,
+    managedAgentProvider,
+    managedHome,
     visibleWorkspaces,
     panelWorkspaceCwd,
   );
@@ -8299,6 +8301,21 @@ export function App({
     selectTab: selectArtifactPanelTab,
     setOpen: setArtifactPanelOpen,
   });
+  const { closeArtifactPanelTabs, closeArtifactPanelTab } =
+    useArtifactPanelClose({
+      tabsRef: artifactPanelTabsRef,
+      activeIdRef: activeArtifactPanelTabIdRef,
+      setTabs: setArtifactPanelTabs,
+      setActiveId: setActiveArtifactPanelTabId,
+      canCloseTabs,
+      releaseTerminal: releaseWebTerminal,
+      resetEmptyPanel: resetEmptyArtifactPanel,
+      setKeepEmptyOpen: setKeepEmptyArtifactPanelOpen,
+      cancelJump: terminalJump.cancel,
+      hydrateAttachment: hydrateRestoredAttachmentTab,
+      hydratePending: hydratePendingArtifactPanelTab,
+      hydrateReview: hydrateReviewTurnHistoryTab,
+    });
   const sessionAgentTraceSupported =
     connection.capabilities?.features.includes(SESSION_AGENT_TRACE_FEATURE) ===
     true;
@@ -9712,75 +9729,6 @@ export function App({
       observer.disconnect();
     };
   }, [artifactPanelOpen, artifactPanelFullscreen]);
-  const closeArtifactPanelTabs = useCallback(
-    (tabIds: ReadonlySet<string>, keepPanelOpen = false) => {
-      if (!tabIds.size || !canCloseTabs(tabIds)) return;
-      for (const tab of artifactPanelTabsRef.current) {
-        if (tabIds.has(tab.id) && tab.kind === 'terminal') {
-          releaseWebTerminal(tab.id);
-        }
-      }
-      const tabs = artifactPanelTabsRef.current;
-      const nextTabs = tabs.filter((tab) => !tabIds.has(tab.id));
-      if (nextTabs.length === tabs.length) return;
-      if (nextTabs.length === 0) {
-        terminalJump.cancel();
-        activeArtifactPanelTabIdRef.current = null;
-        if (keepPanelOpen) {
-          setKeepEmptyArtifactPanelOpen(true);
-          setActiveArtifactPanelTabId(null);
-        } else {
-          resetEmptyArtifactPanel();
-        }
-        artifactPanelTabsRef.current = nextTabs;
-        setArtifactPanelTabs(nextTabs);
-        return;
-      }
-      if (
-        activeArtifactPanelTabIdRef.current &&
-        tabIds.has(activeArtifactPanelTabIdRef.current)
-      ) {
-        const closedIndex = tabs.findIndex((tab) => tabIds.has(tab.id));
-        const nextActive =
-          nextTabs[Math.min(closedIndex, nextTabs.length - 1)] ?? nextTabs[0];
-        activeArtifactPanelTabIdRef.current = nextActive.id;
-        setActiveArtifactPanelTabId(nextActive.id);
-        const activatedTabs =
-          nextActive.kind === 'terminal'
-            ? nextTabs.map((tab) =>
-                tab.id === nextActive.id
-                  ? { ...tab, initialized: true, selectedAt: Date.now() }
-                  : tab,
-              )
-            : nextTabs;
-        void hydrateRestoredAttachmentTab(nextActive);
-        void hydratePendingArtifactPanelTab(
-          nextActive.kind === 'pending' ? nextActive : undefined,
-        );
-        void hydrateReviewTurnHistoryTab(
-          nextActive.kind === 'review' ? nextActive : undefined,
-        );
-        artifactPanelTabsRef.current = activatedTabs;
-        setArtifactPanelTabs(activatedTabs);
-        return;
-      }
-      artifactPanelTabsRef.current = nextTabs;
-      setArtifactPanelTabs(nextTabs);
-    },
-    [
-      hydratePendingArtifactPanelTab,
-      hydrateRestoredAttachmentTab,
-      hydrateReviewTurnHistoryTab,
-      resetEmptyArtifactPanel,
-      terminalJump,
-      canCloseTabs,
-    ],
-  );
-  const closeArtifactPanelTab = useCallback(
-    (tabId: string, keepPanelOpen = false) =>
-      closeArtifactPanelTabs(new Set([tabId]), keepPanelOpen),
-    [closeArtifactPanelTabs],
-  );
   const removeSideTaskTabs = useCallback(
     (sessionIds: ReadonlySet<string>) => {
       for (const sessionId of sessionIds) {

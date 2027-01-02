@@ -6,6 +6,7 @@
 
 import type { IncomingMessage } from 'node:http';
 import type { WebTerminalRegistry } from '@qwen-code/qwen-code-core';
+import { TERMINAL_CREATING_CLOSE_REASON } from '@qwen-code/qwen-code-core/utils/web-terminal-protocol.js';
 import type { WebSocket } from 'ws';
 import type { ExtraWsRoute } from '../acp-http/index.js';
 
@@ -215,7 +216,7 @@ export function createTerminalWsHandler(
             return;
           }
           if (result.retryable) {
-            ws.close(1013, 'Terminal is being created');
+            ws.close(1013, TERMINAL_CREATING_CLOSE_REASON);
             return;
           }
           sendControl(ws, { type: 'error', message: result.error });

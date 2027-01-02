@@ -73,6 +73,7 @@ import {
   collectPtyProcessTree,
   type PtyProcessTree,
 } from './pty-process-tree.js';
+import { PTY_CAPACITY_LIMIT_CODE } from './web-terminal-protocol.js';
 
 /** Mirrors `@lydell/node-pty`'s `IPtyForkOptions` (POSIX subset). */
 export interface BunPtyForkOptions {
@@ -107,7 +108,9 @@ export interface IDisposable {
   dispose(): void;
 }
 
-export type PtyLimitCode = 'QWEN_PTY_WRITE_LIMIT' | 'QWEN_PTY_ACTIVE_LIMIT';
+export type PtyLimitCode =
+  | 'QWEN_PTY_WRITE_LIMIT'
+  | typeof PTY_CAPACITY_LIMIT_CODE;
 
 export type PtyLimitKind =
   | 'write-queue-per-pty'
@@ -137,7 +140,7 @@ export class PtyLimitError extends Error {
     super(
       `qwen-bun-pty resource limit reached (${details.limitKind}, limit ${details.limit}` +
         `${details.pid !== undefined ? `, pid ${details.pid}` : ''}): ` +
-        (details.code === 'QWEN_PTY_ACTIVE_LIMIT'
+        (details.code === PTY_CAPACITY_LIMIT_CODE
           ? // A refusal happens before anything exists: no termination tail.
             'no free pty slot in this process; no pty was spawned'
           : `${details.acceptedBytes} bytes accepted` +
@@ -379,7 +382,7 @@ export function spawn(
   const encoding = options.encoding === undefined ? 'utf8' : options.encoding;
   if (budget.activePtys + 1 > processPtyBudget.maxActivePtys) {
     throw new PtyLimitError({
-      code: 'QWEN_PTY_ACTIVE_LIMIT',
+      code: PTY_CAPACITY_LIMIT_CODE,
       limitKind: 'active-pty-count',
       limit: processPtyBudget.maxActivePtys,
       acceptedBytes: 0,

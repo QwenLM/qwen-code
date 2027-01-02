@@ -477,12 +477,56 @@ it('does not claim an empty saved-tab list when the catalog is unavailable', asy
   const dialog = await render(false, []);
   expect(dialog.textContent).toContain('Saved tabs shown: 0');
   expect(dialog.textContent).not.toContain('No saved terminal tabs to show.');
+  expect(dialog.textContent).not.toContain('Loading...');
+  expect(dialog.textContent).not.toContain('Failed to load');
+});
+it('does not show the empty state while a zero-row catalog is loading', async () => {
+  let finish!: (
+    value: Awaited<ReturnType<typeof loadSessionCatalogOnce>>,
+  ) => void;
+  vi.mocked(loadSessionCatalogOnce).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const dialog = await render(true, []);
+  expect(dialog.querySelector('[role="status"]')?.textContent).toContain(
+    'Loading...',
+  );
+  expect(dialog.textContent).not.toContain('No saved terminal tabs to show.');
+  await act(async () => finish({ sessions: [] }));
+  expect(dialog.textContent).toContain('No saved terminal tabs to show.');
+  expect(dialog.textContent).not.toContain('Loading...');
+});
+it('does not reload the catalog for fresh scope objects with unchanged inputs', async () => {
+  vi.mocked(loadSessionCatalogOnce).mockResolvedValueOnce({ sessions: [] });
+  const tree = (sessionId: string) => (
+    <I18nProvider language="en">
+      <TerminalResources
+        scope={{
+          cwd,
+          sessionId,
+          catalog: { ...catalog, client: catalog.client },
+        }}
+        tabs={[tab]}
+        onClose={onClose}
+        onSelect={onSelect}
+        dismiss={vi.fn()}
+      />
+    </I18nProvider>
+  );
+  await act(async () => root.render(tree('current')));
+  expect(loadSessionCatalogOnce).toHaveBeenCalledTimes(1);
+  await act(async () => root.render(tree('current')));
+  expect(loadSessionCatalogOnce).toHaveBeenCalledTimes(1);
+  await act(async () => root.render(tree('another')));
+  expect(loadSessionCatalogOnce).toHaveBeenCalledTimes(1);
 });
 it('uses 44px touch targets for manager row actions', async () => {
   const dialog = await render(false, [tab]);
-  for (const button of dialog.querySelectorAll<HTMLButtonElement>(
-    'li button',
-  )) {
+  const buttons = dialog.querySelectorAll<HTMLButtonElement>('li button');
+  expect(buttons).toHaveLength(2);
+  for (const button of buttons) {
     expect(button.classList.contains('pointer-coarse:min-h-11')).toBe(true);
     expect(button.classList.contains('pointer-coarse:min-w-11')).toBe(true);
   }

@@ -29,6 +29,7 @@ import {
   RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES,
   RIGHT_PANEL_DRAWER_WIDTH_CLASSES,
   RightPanelShell,
+  useRightPanelHandoffFocus,
   type RightPanelEmptyAction,
   type RightPanelMenuEntry,
   type RightPanelTabDescriptor,
@@ -209,6 +210,7 @@ export function ManagedRightPanel({
   const isRtl = languageDirection(language) === 'rtl';
   const diagnosticsText = useManagedDiagnosticsText();
   const canDock = useIsLargeScreen('(min-width: 1001px)') && !floating;
+  const handoffFocusRef = useRightPanelHandoffFocus(!canDock, interactive);
   const fallbackContainerRef = useRef<HTMLDivElement | null>(null);
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const localLayout = useManagedRightPanelLayout({
@@ -780,6 +782,7 @@ export function ManagedRightPanel({
       activeTabId={activeTab?.id ?? null}
       onSelectTab={selectTab}
       onCloseTab={closeTab}
+      handoffFocusRef={handoffFocusRef}
       menuEntries={menuEntries}
       menuTriggerRef={menuTriggerRef}
       emptyActions={emptyActions}

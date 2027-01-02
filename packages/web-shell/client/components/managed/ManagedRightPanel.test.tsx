@@ -739,6 +739,14 @@ describe('ManagedRightPanel', () => {
     }
   });
 
+  it('hands focus to Add panel when focus is unclaimed across the dock breakpoint', async () => {
+    await render('session-1', undefined, undefined, true);
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    expect(document.activeElement).toBe(document.body);
+    await render('session-1', undefined, undefined, false);
+    expect(document.activeElement).toBe(buttonByName('Add panel'));
+  });
+
   it('anchors the drawer on the left for RTL languages', async () => {
     stubMatchMedia(false);
     await render('session-1', undefined, 1, false, { language: 'ar' });
