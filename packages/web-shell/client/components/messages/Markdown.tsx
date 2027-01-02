@@ -154,7 +154,6 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   sh: 'bash',
   zsh: 'bash',
   shell: 'bash',
-  bat: 'cmd',
   yml: 'yaml',
   md: 'markdown',
   golang: 'go',
@@ -162,11 +161,12 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   docker: 'dockerfile',
 };
 
-const TERMINAL_FENCE_LANGUAGES: Record<ShellKind | 'fish', true> = {
-  bash: true,
-  fish: true,
-  powershell: true,
-  cmd: true,
+const TERMINAL_FENCE_LANGUAGES: Record<string, ShellKind | 'fish'> = {
+  bash: 'bash',
+  fish: 'fish',
+  powershell: 'powershell',
+  cmd: 'cmd',
+  bat: 'cmd',
 };
 
 export interface ResolvedFenceLanguage {
@@ -641,11 +641,14 @@ function CodeBlock({
     extractRawFenceLanguage(className),
   );
   const code = String(children).replace(/\n$/, '');
-  const terminalCommand =
+  const terminalShell =
     import.meta.env.MODE !== 'transcript' &&
     Object.hasOwn(TERMINAL_FENCE_LANGUAGES, lang)
-      ? resolveTerminalCommand(code, lang as ShellKind | 'fish')
-      : null;
+      ? TERMINAL_FENCE_LANGUAGES[lang]
+      : undefined;
+  const terminalCommand = terminalShell
+    ? resolveTerminalCommand(code, terminalShell)
+    : null;
   const presetId = usePresetId();
   const shikiTheme =
     appTheme === 'light' ? 'github-light-default' : 'github-dark-default';
@@ -783,21 +786,26 @@ function CodeBlock({
     >
       <div className={styles.codeBlockHeader} data-selection-copy-ignore>
         <span className={styles.codeBlockLang}>{label}</span>
-        <div className={styles.codeBlockActions}>
-          {import.meta.env.MODE !== 'transcript' &&
-            !documentMode &&
-            !isStreaming &&
-            Object.hasOwn(TERMINAL_FENCE_LANGUAGES, lang) &&
-            terminalCommand?.stageable && (
-              <TerminalCommand
-                command={terminalCommand.command}
-                className={styles.codeBlockCopy}
-              />
-            )}
+        {import.meta.env.MODE !== 'transcript' ? (
+          <div className="flex items-center gap-1 ms-auto">
+            {!documentMode &&
+              !isStreaming &&
+              terminalShell &&
+              terminalCommand?.stageable && (
+                <TerminalCommand
+                  command={terminalCommand.command}
+                  className={styles.codeBlockCopy}
+                />
+              )}
+            <button className={styles.codeBlockCopy} onClick={handleCopy}>
+              {copied ? t('code.copied') : t('code.copy')}
+            </button>
+          </div>
+        ) : (
           <button className={styles.codeBlockCopy} onClick={handleCopy}>
             {copied ? t('code.copied') : t('code.copy')}
           </button>
-        </div>
+        )}
       </div>
       {!documentMode && !isStreaming && html !== null ? (
         <div
