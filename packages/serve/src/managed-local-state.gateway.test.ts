@@ -382,5 +382,46 @@ describe.skipIf(process.platform === 'win32')(
         await local.release();
       }
     });
+
+    it('repoints directly from previousOrigin to a third origin in one hop without touching the dead intermediate origin', async () => {
+      const first = await restart();
+      await seedWorker(first);
+      const local = await openManagedLocalState(directory, {
+        gatewayPorts: { publicPort: 0, providerPort: 0, proxyPort: 0 },
+      });
+      const basePort = local.state.workerGatewayPorts!.publicPort!;
+      const middle = origin(basePort + 1);
+      const third = origin(basePort + 2);
+      const stateFile = path.join(directory, 'state.json');
+      const seeded = {
+        ...(await readManagedLocalStateFile(directory))!,
+        bundledGateway: { origin: middle, previousOrigin: first },
+      };
+      await writeFile(stateFile, JSON.stringify(seeded));
+      await local.release();
+
+      const reopened = await openManagedLocalState(directory, {
+        gatewayPorts: { publicPort: 0, providerPort: 0, proxyPort: 0 },
+      });
+      const repointCalls: Array<[string, string]> = [];
+      const wrappedWorker = {
+        readPairingIdentity: () => worker.readPairingIdentity(),
+        repointBundledGateway: async (from: string, to: string) => {
+          repointCalls.push([from, to]);
+          return worker.repointBundledGateway(from, to);
+        },
+      };
+      try {
+        await reopened.syncBundledGateway(
+          third,
+          wrappedWorker,
+          async () => true,
+        );
+        expect(repointCalls).toEqual([[first, third]]);
+        expect((await worker.status()).serverUrl).toBe(third);
+      } finally {
+        await reopened.release();
+      }
+    });
   },
 );

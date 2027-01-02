@@ -1246,7 +1246,6 @@ async function resolveOwnedOriginToRepoint(
   fromOrigin: string,
   ownsPairing?: (nodeId: string) => Promise<boolean>,
 ): Promise<string | undefined> {
-  if (!ownsPairing) return fromOrigin;
   const pairing = await worker.readPairingIdentity();
   if (!pairing) return undefined;
   let paired: URL;
@@ -1257,8 +1256,12 @@ async function resolveOwnedOriginToRepoint(
   }
   if (paired.href !== `${paired.origin}/`) return undefined;
   if (!gatewayOrigin.safeParse(paired.origin).success) return undefined;
-  if (!matchesBundledOrigin(paired, new URL(fromOrigin))) return undefined;
-  return (await ownsPairing(pairing.nodeId)) ? paired.origin : undefined;
+  const matches = ownsPairing
+    ? matchesBundledOrigin(paired, new URL(fromOrigin))
+    : paired.origin === fromOrigin;
+  if (!matches) return undefined;
+  if (ownsPairing && !(await ownsPairing(pairing.nodeId))) return undefined;
+  return paired.origin;
 }
 
 async function readStaleBundledPairing(
@@ -1275,14 +1278,18 @@ async function readStaleBundledPairing(
     return undefined;
   }
   const active = new URL(activeOrigin);
-  // Migrate a same-host loopback origin (or localhost alias when ownership is
-  // cryptographically verified against the bundled gateway DB) with a valid
-  // schema port (never :0, never cross-host [::1]/127.0.0.2).
+  // Migrate a same-host loopback origin (or symmetric localhost alias when
+  // ownership is cryptographically verified against the bundled gateway DB)
+  // with a valid schema port (never :0, never cross-host [::1]/127.0.0.2).
+  const pairedHost = paired.hostname.toLowerCase();
+  const activeHost = active.hostname.toLowerCase();
   const hostAllowed =
-    paired.hostname === active.hostname ||
+    pairedHost === activeHost ||
     (ownsPairing !== undefined &&
-      paired.hostname.toLowerCase() === 'localhost' &&
-      (active.hostname === '127.0.0.1' || active.hostname === '[::1]'));
+      ((pairedHost === 'localhost' &&
+        (activeHost === '127.0.0.1' || activeHost === '[::1]')) ||
+        (activeHost === 'localhost' &&
+          (pairedHost === '127.0.0.1' || pairedHost === '[::1]'))));
   if (
     paired.protocol !== 'http:' ||
     !hostAllowed ||
@@ -1487,9 +1494,14 @@ export async function openManagedLocalState(
       async syncBundledGateway(origin, worker, ownsPairing) {
         const last = state.bundledGateway;
         if (last?.origin === origin && !last.previousOrigin) return;
+        let currentPrevious: string | undefined =
+          last?.previousOrigin ??
+          (last?.origin && last.origin !== origin ? last.origin : undefined);
         try {
-          // Finish an interrupted rename before starting another transition,
-          // confirming ownership when a probe is available.
+          // Resolve the single source origin on disk and repoint it directly to
+          // `origin` in one hop (never rewriting config.json to a dead
+          // intermediate last.origin).
+          let staleOrigin: string | undefined;
           if (last?.previousOrigin) {
             const pendingOrigin = await resolveOwnedOriginToRepoint(
               worker,
@@ -1497,53 +1509,55 @@ export async function openManagedLocalState(
               ownsPairing,
             );
             if (pendingOrigin) {
-              await worker.repointBundledGateway(pendingOrigin, last.origin);
+              currentPrevious = pendingOrigin;
+              if (pendingOrigin !== origin) staleOrigin = pendingOrigin;
             }
           }
-          // Only retarget a pairing that matches this bundled gateway and
-          // passes the ownership check (for legacy state without
-          // bundledGateway, recorded origin changes, and interrupted retries).
-          let staleOrigin: string | undefined;
-          if (last === undefined) {
-            staleOrigin = await readStaleBundledPairing(
-              worker,
-              origin,
-              ownsPairing,
-            );
-          } else if (last.origin !== origin) {
-            staleOrigin =
-              (await resolveOwnedOriginToRepoint(
+          if (!staleOrigin) {
+            if (last === undefined) {
+              staleOrigin = await readStaleBundledPairing(
                 worker,
-                last.origin,
+                origin,
                 ownsPairing,
-              )) ??
-              (await readStaleBundledPairing(worker, origin, ownsPairing));
-          } else if (last.previousOrigin) {
-            staleOrigin = await readStaleBundledPairing(
-              worker,
-              origin,
-              ownsPairing,
-            );
+              );
+            } else if (last.origin !== origin) {
+              staleOrigin =
+                (await resolveOwnedOriginToRepoint(
+                  worker,
+                  last.origin,
+                  ownsPairing,
+                )) ??
+                (await readStaleBundledPairing(worker, origin, ownsPairing));
+            } else if (last.previousOrigin) {
+              staleOrigin = await readStaleBundledPairing(
+                worker,
+                origin,
+                ownsPairing,
+              );
+            }
+            if (staleOrigin) currentPrevious = staleOrigin;
           }
           if (staleOrigin) {
+            const pendingState = { origin, previousOrigin: staleOrigin };
             await writeState(canonical, {
               ...state,
-              bundledGateway: { origin, previousOrigin: staleOrigin },
+              bundledGateway: pendingState,
             });
+            state.bundledGateway = pendingState;
             await worker.repointBundledGateway(staleOrigin, origin);
           }
         } catch (error) {
-          // When a previously recorded origin exists and syncing fails (corrupt
-          // config, bad permissions, transient lookup error), record the new
-          // active origin while keeping the earliest unmigrated previousOrigin
-          // so both remain in inactiveOrigins and recovery can finish later.
-          // When last === undefined (legacy upgrade), leave bundledGateway
-          // unset so a repaired config still triggers legacy discovery.
-          const preservedPrevious =
-            last?.previousOrigin ??
-            (last?.origin && last.origin !== origin ? last.origin : undefined);
-          if (preservedPrevious) {
-            const nextBundled = { origin, previousOrigin: preservedPrevious };
+          // Keep the accurate unmigrated previousOrigin alongside the new
+          // active origin so both stay protected in inactiveOrigins and
+          // recovery converges on retry. Leave legacy undefined state unset so
+          // a repaired config still triggers legacy discovery.
+          if (
+            currentPrevious &&
+            currentPrevious !== origin &&
+            (state.bundledGateway?.origin !== origin ||
+              state.bundledGateway?.previousOrigin !== currentPrevious)
+          ) {
+            const nextBundled = { origin, previousOrigin: currentPrevious };
             await writeState(canonical, {
               ...state,
               bundledGateway: nextBundled,

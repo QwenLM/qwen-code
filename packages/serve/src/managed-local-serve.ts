@@ -86,7 +86,6 @@ import {
 } from './managed-local-worker-gateway.js';
 import {
   ManagedLocalPersonalWorker,
-  matchesBundledOrigin,
   readCliEntryPackageVersion,
 } from './managed-local-personal-worker.js';
 import { isManagedLocalWorkerManagementUrl } from './managed-local-worker-management.js';
@@ -1814,6 +1813,29 @@ export async function runManagedLocalServe(
       normalizeHostVersion(runtimeMetadata.cliVersion);
     const isBundledGatewayAlive = () =>
       workerGateway?.isProcessAlive() === true;
+    const getActiveGatewayOrigin = (): string | null => {
+      const spawnedAlive =
+        workerGatewayConfig.mode !== 'spawn' || isBundledGatewayAlive();
+      if (workerGatewayConfig.mode === 'disabled' || !spawnedAlive) return null;
+      return new URL(workerGatewayConfig.publicUrl).origin;
+    };
+    const getInactiveGatewayOrigins = (): string[] => {
+      const activeOrigin = getActiveGatewayOrigin();
+      const spawnedAlive =
+        workerGatewayConfig.mode !== 'spawn' || isBundledGatewayAlive();
+      return [
+        state.bundledGateway?.origin,
+        state.bundledGateway?.previousOrigin,
+        ...(!state.bundledGateway && state.workerGatewayPorts?.publicPort
+          ? [`http://127.0.0.1:${state.workerGatewayPorts.publicPort}`]
+          : []),
+        ...(!spawnedAlive && workerGatewayConfig.mode === 'spawn'
+          ? [new URL(workerGatewayConfig.publicUrl).origin]
+          : []),
+      ].filter(
+        (origin): origin is string => !!origin && origin !== activeOrigin,
+      );
+    };
     personalWorker = new ManagedLocalPersonalWorker(
       directory,
       runtime.cliEntry,
@@ -1828,12 +1850,12 @@ export async function runManagedLocalServe(
           }
         : undefined,
       resolveHostCliVersion,
-      managedSpawn
-        ? {
-            origin: managedSpawn.publicUrl,
-            isAlive: isBundledGatewayAlive,
-          }
-        : undefined,
+      {
+        ...(managedSpawn ? { origin: managedSpawn.publicUrl } : {}),
+        isAlive: isBundledGatewayAlive,
+        getActiveOrigin: getActiveGatewayOrigin,
+        getInactiveOrigins: getInactiveGatewayOrigins,
+      },
     );
     let personalWorkerRepointFailed = false;
     if (managedSpawn) {
@@ -2201,27 +2223,8 @@ export async function runManagedLocalServe(
     if (!personalWorkerRepointFailed) {
       // null indicates no live gateway is active: recorded inactiveOrigins stay
       // paused while pairings to operator-managed gateways can still resume.
-      const spawnedGatewayAlive =
-        workerGatewayConfig.mode !== 'spawn' || isBundledGatewayAlive();
-      const activeOrigin =
-        workerGatewayConfig.mode === 'disabled' || !spawnedGatewayAlive
-          ? null
-          : new URL(workerGatewayConfig.publicUrl).origin;
-      const activeUrl = activeOrigin ? new URL(activeOrigin) : undefined;
-      const inactiveOrigins = [
-        state.bundledGateway?.origin,
-        state.bundledGateway?.previousOrigin,
-        ...(!state.bundledGateway && state.workerGatewayPorts?.publicPort
-          ? [`http://127.0.0.1:${state.workerGatewayPorts.publicPort}`]
-          : []),
-        ...(!spawnedGatewayAlive && workerGatewayConfig.mode === 'spawn'
-          ? [new URL(workerGatewayConfig.publicUrl).origin]
-          : []),
-      ].filter((origin): origin is string => {
-        if (!origin) return false;
-        if (!activeUrl) return true;
-        return !matchesBundledOrigin(new URL(origin), activeUrl);
-      });
+      const activeOrigin = getActiveGatewayOrigin();
+      const inactiveOrigins = getInactiveGatewayOrigins();
       void personalWorker.resume(inactiveOrigins, activeOrigin).catch(() => {
         writeStderrLine(
           'qwen serve --managed: could not resume personal worker.',

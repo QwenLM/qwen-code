@@ -626,6 +626,14 @@ if (action === 'connect') {
       alive = false;
       await guarded.stopIfPairedTo('http://127.0.0.1:8780');
       expect((await guarded.status()).running).toBe(true);
+      await guarded.disconnect();
+
+      // Dual-stack localhost inactiveOrigin must still pause [::1]:8780 when
+      // activeOrigin is single-stack 127.0.0.1:8780.
+      await guarded.pair({ ...input, serverUrl: 'http://[::1]:8780' });
+      await writeFile(file('enabled'), '');
+      await guarded.resume(['http://localhost:8780'], 'http://127.0.0.1:8780');
+      expect((await guarded.status()).running).toBe(false);
     } finally {
       await guarded.close();
     }
