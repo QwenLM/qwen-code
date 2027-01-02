@@ -547,7 +547,9 @@ class WorkspaceGitFenceTest {
 
         // Idle ACTIVE session allows both fast idle precheck and authoritative fence acquire.
         fence.checkIdle(binding, physical);
-        release(acquire());
+        var held = acquire();
+        busy(() -> fence.checkIdle(binding, physical));
+        release(held);
 
         // Turn in RECOVERY_BLOCKED blocks; COMPLETED allows.
         turn();
@@ -582,7 +584,7 @@ class WorkspaceGitFenceTest {
                 session, "{\"expiresAt\":" + (dbNow + 60_000L) + "}");
         busy(() -> fence.checkIdle(binding, physical));
         busy(this::acquire);
-        for (String badOptions : List.of("{}", "not-json")) {
+        for (String badOptions : List.of("{}", "not-json", "{\"expiresAt\":1}trailing")) {
             jdbc.update("UPDATE ma_session_record SET options_json = ? WHERE record_id = 'act-1'", badOptions);
             busy(() -> fence.checkIdle(binding, physical));
             busy(this::acquire);
@@ -617,7 +619,7 @@ class WorkspaceGitFenceTest {
         fence.checkIdle(binding, physical);
         release(acquire());
 
-        // Leftovers on a CLOSED session no longer block a clean workspace.
+        // Leftovers on a terminal session no longer block a clean workspace.
         jdbc.update("UPDATE ma_user_message SET state = 'queued' WHERE message_id = 'msg-1'");
         jdbc.update("UPDATE ma_turn SET status = 'RECOVERY_BLOCKED'");
         jdbc.update("UPDATE ma_request_receipt SET state = 'PENDING' WHERE receipt_key = ?", "r".repeat(64));
@@ -625,8 +627,10 @@ class WorkspaceGitFenceTest {
                 "{\"expiresAt\":" + (dbNow + 60_000L) + "}");
         busy(() -> fence.checkIdle(binding, physical));
         busy(this::acquire);
-        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = 'tenant' AND session_id = ?", session);
-        fence.checkIdle(binding, physical);
-        release(acquire());
+        for (String terminal : List.of("CLOSED", "ARCHIVED", "DELETED")) {
+            jdbc.update("UPDATE ma_session SET status = ? WHERE tenant_id = 'tenant' AND session_id = ?", terminal, session);
+            fence.checkIdle(binding, physical);
+            release(acquire());
+        }
     }
 }

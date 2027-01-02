@@ -205,6 +205,9 @@ class LinuxGitSupervisorTest {
             assertFalse(command.contains("--dev-bind"));
             assertFalse(command.contains("--bind-try"));
             assertFalse(command.contains("--rbind"));
+            assertFalse(command.contains("--ro-bind-try"));
+            assertFalse(command.contains("--overlay"));
+            assertFalse(command.contains("--tmp-overlay"));
             assertTrue(hasFlagPair(command, "--cap-drop", "ALL"));
             assertTrue(hasFlagTriple(command, "--ro-bind", "/worker-image", "/"));
             assertTrue(hasFlagPair(command, "--tmpfs", "/tmp"));

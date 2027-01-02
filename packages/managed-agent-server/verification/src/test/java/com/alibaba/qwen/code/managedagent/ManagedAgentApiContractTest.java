@@ -4239,13 +4239,16 @@ class ManagedAgentApiContractTest {
             }
             boolean sessionScope = false;
             boolean workspaceScope = false;
+            boolean cwdScope = false;
             for (JsonNode field : branch.path("required")) {
                 sessionScope |= "sessionId".equals(field.asText());
                 workspaceScope |= "workspaceId".equals(field.asText());
+                cwdScope |= "cwdRelative".equals(field.asText());
             }
             if (switchBranch) {
                 switched++;
                 assertThat(workspaceScope).isTrue();
+                assertThat(cwdScope).isTrue();
                 assertThat(sessionScope).isFalse();
             }
             if (!createBranch) {

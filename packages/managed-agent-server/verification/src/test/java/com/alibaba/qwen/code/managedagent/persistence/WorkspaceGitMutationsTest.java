@@ -1038,7 +1038,7 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
     }
 
     @Test
-    void workerRejectsSymlinkTargetAtPrepareWithoutBlockingJournalOrOwner() {
+    void prepareRejectionFailsClosedWithoutBlockingJournalOrOwner() {
         var write = request("switchBranch");
         fault = "prepareRejectsSymlink";
         assertThatThrownBy(() -> handle(write)).isInstanceOfSatisfying(ManagedAgentException.class, error -> {

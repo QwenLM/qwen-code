@@ -4,6 +4,8 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -26,7 +28,9 @@ public final class WorkspaceGitFence {
     private final TransactionTemplate transaction;
     private final WorkspaceStorageGuard guard;
     private final WorktreeFiles worktrees;
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = new ObjectMapper()
+            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     public WorkspaceGitFence(JdbcTemplate jdbc, PlatformTransactionManager manager,
             WorkspaceStorageGuard guard, WorktreeFiles worktrees) {
@@ -41,6 +45,7 @@ public final class WorkspaceGitFence {
         if (binding == null || physicalId == null || physicalId.isBlank()) {
             throw busy();
         }
+        requireOwnerIdle(binding, physicalId);
         requireIdle(binding, physicalId);
     }
 
@@ -127,7 +132,7 @@ public final class WorkspaceGitFence {
         refuse("SELECT 1 FROM ma_turn t JOIN ma_session s ON t.tenant_id = s.tenant_id AND t.session_id = s.session_id"
                 + " WHERE s.tenant_id = ? AND s.workspace_storage_id = ?"
                 + " AND s.status NOT IN ('CLOSED', 'ARCHIVED', 'DELETED')"
-                + " AND t.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING', 'RECOVERY_BLOCKED')",
+                + " AND t.status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')",
                 tenant, storage);
         refuse("SELECT 1 FROM ma_user_message m JOIN ma_session s ON m.tenant_id = s.tenant_id"
                 + " AND m.session_id = s.session_id WHERE s.tenant_id = ? AND s.workspace_storage_id = ?"
@@ -161,6 +166,18 @@ public final class WorkspaceGitFence {
         refuse("SELECT 1 FROM ma_runtime_binding b JOIN ma_tool_execution e ON b.binding_id = e.binding_id"
                 + " WHERE b.tenant_id = ? AND (b.storage_id = ? OR (b.storage_id IS NULL AND b.workspace_id = ?))"
                 + " AND e.execution_state NOT IN ('SETTLED', 'ABANDONED')", tenant, storage, binding.getWorkspaceId());
+    }
+
+    private void requireOwnerIdle(ContextBinding binding, String physical) {
+        Integer taken = jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage_owner WHERE physical_id = ?"
+                + " AND tenant_id = ? AND storage_id = ? AND storage_kind = 'LOCAL'"
+                + " AND (mount_state <> 'READY' OR mount_operation_id IS NOT NULL OR member_count <> 0"
+                + " OR holder_id IS NOT NULL OR maintenance_id IS NOT NULL OR maintenance_generation IS NOT NULL"
+                + " OR binding_id IS NOT NULL OR runtime_generation IS NOT NULL OR runtime_session_id IS NOT NULL)",
+                Integer.class, identity(physical), binding.getTenantId(), binding.getStorageId());
+        if (taken == null || taken != 0) {
+            throw busy();
+        }
     }
 
     private static boolean unexpiredAction(String options, long now) {

@@ -77,7 +77,7 @@
   - `ALLOWED_OPERATIONS` 新增 `"switchBranch"`。
   - 在 `WorkspaceGitCapabilities.project(...)` 中显式过滤 `"switchBranch"`，确保即使自定义实现试图在 `session(...)` 返回 `"switchBranch"` 也绝不会泄漏到会话投影。
 - **`WorkspaceGitService`**：
-  - `OPERATIONS` 采用与 OpenAPI `WebShellGitOperations` 一致的确定性顺序并受 `ALLOWED_OPERATIONS` 过滤。
+  - `OPERATIONS` 采用与 OpenAPI `WebShellGitOperations` 一致的确定性顺序，并由 `ALLOWED_OPERATION_ORDER` 派生。
   - 仅在 `workspace(...)` 按工作区维度暴露已同时授权 `preview`、`refs` 与 `switchBranch` 的能力；`session(...)` 恒定返回空列表，`handle(...)` 恒定拒绝携带 `sessionId` 的请求。
 - **`ManagedLocalGitConfiguration`**：
   - `Scope.from(...)` 允许在 `git-index-operations` 中显式配置 `switchBranch`，但必须同时包含 `preview` 与 `refs`（默认关闭；联网操作继续拒绝）。
@@ -85,6 +85,7 @@
 - **OpenAPI 与 Web Shell 生成类型**：
   - `managed-agent-public-api.openapi.json` 的 `WebShellGitOperations` 枚举新增 `"switchBranch"`，`info.version` 从 `1.198.0` 升至 `1.198.1`（父分支合入 `main` 后规范已从 `1.197.0` 推进到 `1.198.0`；文件体积严格 `< 1 MiB`，`managed-surface.txt` 路径不变）。
   - 同步更新 `packages/web-shell/client/components/managed/generated/managed-agent-api.ts` 中 `WebShellGitOperations` 单处枚举定义。
+  - 会话作用域的 `WebShellWorkspaceGitMutateRequest` 变体收窄为 `["createBranch"]`，仅在 workspace 变体保留 `["createBranch", "switchBranch"]`。
 
 ## 约束与不变量
 
@@ -93,7 +94,8 @@
 - 会话工作区与 `session` 能力投影永不暴露、也永不执行 `switchBranch`。
 - 运行时依赖：D73（#23730）提供的 Worker 宣告 `workspaceGitSwitchPlan: 1`；在其合入前，显式 opt-in 会失效关闭并禁用本地 Git witness（影响全部 LOCAL Git 操作，而不只是 `switchBranch`）。
 - 空闲切换假设部署在回合之间释放 runtime 会话；若某部署跨回合保活 runtime 会话，该 `ACTIVE` 会话整个生命周期都会报告 `workspace_busy`。
-- 符号链接目标：D73（#23730）Worker 在 `gitPlan` `prepare` 阶段直接拒绝目标树含跟踪符号链接（`120000`）的 `switchBranch`，此时尚未记录任何 `isolationId`、未启动可写 `/checkout` 绑定、也未取得围栏。若绕过或 Worker 回归导致 `run` 后仍出现符号链接，`WorkspaceGitAccess.checkTree` 会失效关闭：请求返回 `409 workspace_git_conflict`，journal 保持 `blocked`，`ma_storage_owner.holder_id` 保持占用直至人工对账；`checkTree` 永不放宽。
+- Harness 铸造的 `expiresAt` 与围栏使用的数据库时钟必须保持同步；偏差过大会让未过期的审批被当作已过期。
+- 符号链接目标：D73（#23730）Worker 在 `gitPlan` `prepare` 阶段直接拒绝目标树含跟踪符号链接（`120000`）的 `switchBranch`；此时围栏已取得，但尚未记录任何 `isolationId`、也未启动可写 `/checkout` 绑定，拒绝会释放围栏且不留下 `blocked` 行。若绕过或 Worker 回归导致 `run` 后仍出现符号链接，`WorkspaceGitAccess.checkTree` 会失效关闭：请求返回 `409 workspace_git_conflict`，journal 保持 `blocked`，`ma_storage_owner.holder_id` 保持占用直至人工对账；`checkTree` 永不放宽。
 - 不引入数据库迁移、不新增对外 HTTP 路径；OpenAPI 文档严格小于 `1,048,576` 字节。
 
 ## 验收标准
