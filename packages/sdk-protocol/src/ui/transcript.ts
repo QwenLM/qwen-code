@@ -41,6 +41,7 @@ import {
   detachString,
   getFirstString,
   isRecord,
+  sliceTextPrefix,
 } from './utils.js';
 
 const DEFAULT_MAX_BLOCKS = 1_000;
@@ -999,7 +1000,7 @@ function appendTextDelta(
       !text.startsWith('\n')
         ? '\n'
         : '';
-    existing.text = appendBoundedText(state, existing, separator + text);
+    appendBoundedText(state, existing, separator + text);
     existing.updatedAt = state.now;
     if (event.eventId !== undefined) existing.eventId = event.eventId;
     if (event.serverTimestamp !== undefined) {
@@ -1834,7 +1835,7 @@ function appendShellBlock(
   ) {
     const writable = getWritableBlockById(state, last.id);
     if (writable?.kind === 'shell') {
-      writable.text = appendBoundedText(state, writable, event.text);
+      appendBoundedText(state, writable, event.text);
       writable.updatedAt = state.now;
       if (event.eventId !== undefined) writable.eventId = event.eventId;
     }
@@ -1845,7 +1846,7 @@ function appendShellBlock(
   const block: DaemonShellTranscriptBlock = {
     id: blockId,
     kind: 'shell',
-    text: truncateText(state, blockId, undefined, event.text),
+    ...truncateText(state, blockId, undefined, event.text),
     clientReceivedAt: state.now,
     createdAt: state.now,
     updatedAt: state.now,
@@ -1940,16 +1941,15 @@ function appendUserShellText(
   block: DaemonUserShellTranscriptBlock,
   text: string,
 ): void {
-  const bytesBefore = estimateBlockBytes(block);
-  const textBefore = block.text;
-  if (block.text.length + text.length > MAX_TEXT_BLOCK_LENGTH) {
+  if (
+    block.text.length + text.length > MAX_TEXT_BLOCK_LENGTH &&
+    !block.truncated
+  ) {
+    const bytesBefore = estimateBlockBytes(block);
     block.truncated = true;
+    state.retainedBytes += estimateBlockBytes(block) - bytesBefore;
   }
-  block.text = appendBoundedText(state, block, text);
-  state.retainedBytes +=
-    estimateBlockBytes(block) -
-    bytesBefore -
-    (block.text.length - textBefore.length) * 2;
+  appendBoundedText(state, block, text);
 }
 
 function appendUserShellBlock(
@@ -2001,7 +2001,7 @@ function appendUserShellBlock(
   const block: DaemonUserShellTranscriptBlock = {
     id: blockId,
     kind: 'user_shell',
-    text: truncateText(state, blockId, undefined, event.text),
+    ...truncateText(state, blockId, undefined, event.text),
     command: previous?.command ?? '',
     ...(previous?.cwd ? { cwd: previous.cwd } : {}),
     ...(event.text.length > MAX_TEXT_BLOCK_LENGTH ? { truncated: true } : {}),
@@ -2219,7 +2219,7 @@ function appendStatusBlock(
   const block: DaemonStatusTranscriptBlock = {
     id: blockId,
     kind,
-    text: truncateText(state, blockId, undefined, text),
+    ...truncateText(state, blockId, undefined, text),
     clientReceivedAt: state.now,
     createdAt: state.now,
     updatedAt: state.now,
@@ -2375,7 +2375,7 @@ function createTextBlock(
   return {
     id: blockId,
     kind,
-    text: truncateText(state, blockId, sourceRecordIds, text),
+    ...truncateText(state, blockId, sourceRecordIds, text),
     clientReceivedAt: state.now,
     createdAt: state.now,
     updatedAt: state.now,
@@ -3108,24 +3108,29 @@ function clearActiveText(
 
 function appendBoundedText(
   state: DaemonTranscriptState,
-  block: DaemonTranscriptBlock,
+  block:
+    | DaemonTextTranscriptBlock
+    | DaemonShellTranscriptBlock
+    | DaemonUserShellTranscriptBlock,
   text: string,
-): string {
-  const existing = 'text' in block ? block.text : '';
-  let next: string;
-  if (existing.length >= MAX_TEXT_BLOCK_LENGTH) {
+): void {
+  if (block.text.length >= MAX_TEXT_BLOCK_LENGTH || block.textTruncated) {
     if (text) reportTextTruncation(state, block.id, block.sourceRecordIds);
-    next = existing;
-  } else {
-    next = truncateText(
-      state,
-      block.id,
-      block.sourceRecordIds,
-      existing + text,
-    );
+    return;
   }
-  state.retainedBytes += (next.length - existing.length) * 2;
-  return next;
+  if (block.text.length + text.length <= MAX_TEXT_BLOCK_LENGTH) {
+    block.text += text;
+    state.retainedBytes += text.length * 2;
+    return;
+  }
+
+  // The cut adds a persisted flag as well as changing the text length.
+  const bytesBefore = estimateBlockBytes(block);
+  Object.assign(
+    block,
+    truncateText(state, block.id, block.sourceRecordIds, block.text + text),
+  );
+  state.retainedBytes += estimateBlockBytes(block) - bytesBefore;
 }
 
 function truncateTextAtLimit(text: string): string {
@@ -3136,7 +3141,7 @@ function truncateTextAtLimit(text: string): string {
   );
   // detach: a bare slice would keep the oversized parent string's backing
   // store alive for as long as the block is retained.
-  return `${detachString(text.slice(0, keepLength))}${TEXT_TRUNCATED_SUFFIX}`;
+  return `${detachString(sliceTextPrefix(text, keepLength))}${TEXT_TRUNCATED_SUFFIX}`;
 }
 
 function truncateText(
@@ -3144,10 +3149,10 @@ function truncateText(
   blockId: string,
   sourceRecordIds: readonly string[] | undefined,
   text: string,
-): string {
-  if (text.length <= MAX_TEXT_BLOCK_LENGTH) return text;
+): { text: string; textTruncated?: true } {
+  if (text.length <= MAX_TEXT_BLOCK_LENGTH) return { text };
   reportTextTruncation(state, blockId, sourceRecordIds);
-  return truncateTextAtLimit(text);
+  return { text: truncateTextAtLimit(text), textTruncated: true };
 }
 
 function reportTextTruncation(
