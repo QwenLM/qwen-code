@@ -5,6 +5,8 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.ResolvedBinding;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -103,7 +105,7 @@ public class JdbcSessionWorktreeStore
                 return readSshSource(source, storageRows.getFirst());
             }
             Path root = guard.verifiedRootForRead(source.binding());
-            return new SourceLocation(source, root, storageIdentity(source.binding(), false));
+            return new SourceLocation(source, root, storageIdentity(source.binding(), LockMode.NONE));
         });
     }
 
@@ -125,7 +127,7 @@ public class JdbcSessionWorktreeStore
                     || identity.path("inode").asText("").isBlank()) {
                 throw SessionWorktreeStore.error("worktree_unsupported");
             }
-            return new SourceLocation(source, Path.of(root), storageIdentity(source.binding(), false),
+            return new SourceLocation(source, Path.of(root), storageIdentity(source.binding(), LockMode.NONE),
                     nodeId, platform, rootIdentity);
         } catch (IOException error) {
             throw SessionWorktreeStore.error("worktree_unsupported");
@@ -164,7 +166,7 @@ public class JdbcSessionWorktreeStore
             }
             worktreeFiles.requireRoot(plan);
         }
-        if (plan.storageIdentity() != null && !plan.storageIdentity().equals(storageIdentity(source.binding(), true))) {
+        if (plan.storageIdentity() != null && !plan.storageIdentity().equals(storageIdentity(source.binding(), LockMode.UPDATE))) {
             throw SessionWorktreeStore.error("worktree_source_changed");
         }
         String planJson = json(plan);
@@ -291,13 +293,13 @@ public class JdbcSessionWorktreeStore
         }
     }
 
-    Row deliveryCheckout(ContextBinding project, String session, String planDigest) {
+    Row deliveryCheckout(ContextBinding project, String session, String planDigest, LockMode lock) {
         String tenant = project.getTenantId();
         var rows = jdbc.query(SELECT + " JOIN ma_storage st ON st.tenant_id = w.tenant_id AND st.storage_id = w.storage_id"
                         + " AND st.physical_id = w.physical_id AND st.storage_kind = 'LOCAL' AND st.fence_operation_id IS NULL"
                         + " AND st.registration_state = 'REGISTERED' AND o.session_id = w.session_id"
                         + " WHERE w.tenant_id = ? AND w.session_id = ? AND w.state = 'READY' AND o.state = 'READY'"
-                        + " AND o.delivery_state = 'DONE' FOR UPDATE",
+                        + " AND o.delivery_state = 'DONE'" + JdbcLockClauses.clause(jdbc, lock),
                 (result, index) -> DigestUtils.sha256Hex(result.getString("plan_json")).equals(planDigest)
                         ? row(result, index) : null, tenant, session);
         if (rows.size() != 1 || rows.getFirst() == null) {
@@ -308,7 +310,7 @@ public class JdbcSessionWorktreeStore
         if (!project.equals(plan.source()) || !row.worktreeId().equals(row.operationId()) || row.generation() < 1
                 || plan.isSsh() || row.identityJson() == null || !row.worktreeId().equals(plan.worktreeId())
                 || !tenant.equals(plan.tenantId()) || !row.workspaceId().equals(plan.workspaceId())
-                || !storageIdentity(plan.source(), true).equals(plan.storageIdentity())
+                || !storageIdentity(plan.source(), lock).equals(plan.storageIdentity())
                 || !guard.verifiedRootForRead(plan.source()).toString().equals(plan.root())) {
             return null;
         }
@@ -575,15 +577,16 @@ public class JdbcSessionWorktreeStore
         worktreeFiles.requireRoot(plan);
     }
 
-    private String storageIdentity(ContextBinding binding, boolean lock) {
+    private String storageIdentity(ContextBinding binding, LockMode lock) {
+        String clause = JdbcLockClauses.clause(jdbc, lock);
         var alias = jdbc.queryForList("SELECT physical_id, registration_revision, mount_revision, fence_operation_id"
-                        + " FROM ma_storage WHERE tenant_id = ? AND storage_id = ?" + (lock ? " FOR UPDATE" : ""),
+                        + " FROM ma_storage WHERE tenant_id = ? AND storage_id = ?" + clause,
                 binding.getTenantId(), binding.getStorageId());
         if (alias.size() != 1 || alias.getFirst().get("physical_id") == null) {
             throw SessionWorktreeStore.error("worktree_source_changed");
         }
         var owner = jdbc.queryForList("SELECT mount_revision, mount_registration_id, mount_state, mount_operation_id"
-                        + " FROM ma_storage_owner WHERE physical_id = ?" + (lock ? " FOR UPDATE" : ""),
+                        + " FROM ma_storage_owner WHERE physical_id = ?" + clause,
                 alias.getFirst().get("physical_id"));
         return DigestUtils.sha256Hex(json(List.of(alias, owner)));
     }

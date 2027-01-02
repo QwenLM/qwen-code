@@ -311,6 +311,11 @@ export function useManagedTasks(
     return () => {
       abort.abort();
       clearTimeout(timer);
+      setState((value) =>
+        value.owner === owner && value.task?.deliverySha
+          ? { ...value, task: withoutDelivery(value.task) }
+          : value,
+      );
     };
   }, [owner, provider, clientId, sessionId, open, visible, cursor, revision]);
 

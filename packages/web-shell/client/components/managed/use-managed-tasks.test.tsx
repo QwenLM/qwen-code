@@ -188,6 +188,59 @@ describe('useManagedTasks', () => {
     expect(current.page.data).toEqual(rows);
   });
 
+  it.each(['close', 'hide', 'refresh'])(
+    'drops the receipt when %s interrupts a detail read',
+    async (action) => {
+      const row: ManagedTask = {
+        ...task,
+        kind: 'session_delegation',
+        state: 'completed',
+        targetWorkspaceId: 'ws-a',
+        targetSessionId: 'destination',
+        targetTurnId: 'turn',
+      };
+      const detail = { ...row, deliverySha: 'a'.repeat(40) };
+      const interrupted = Promise.withResolvers<ManagedTask>();
+      const resumed = Promise.withResolvers<ManagedTask>();
+      const get = vi.mocked(provider.tasks!.get);
+      get
+        .mockResolvedValueOnce(detail)
+        .mockReturnValueOnce(interrupted.promise)
+        .mockReturnValueOnce(resumed.promise);
+      vi.mocked(provider.tasks!.list).mockResolvedValue({
+        data: [row],
+        hasMore: false,
+      });
+      await render();
+      await act(async () => current.select(row.taskId));
+      await advance();
+      expect(current.task).toEqual(detail);
+      const signal = get.mock.lastCall![2].signal;
+      if (action === 'close') {
+        open = false;
+        await render();
+        open = true;
+        await render();
+      } else if (action === 'hide') {
+        for (const hidden of [true, false]) {
+          vi.spyOn(document, 'hidden', 'get').mockReturnValue(hidden);
+          await act(async () =>
+            document.dispatchEvent(new Event('visibilitychange')),
+          );
+        }
+      } else {
+        await act(async () => current.refresh());
+      }
+      expect(signal?.aborted).toBe(true);
+      expect(get).toHaveBeenCalledTimes(3);
+      await act(async () => interrupted.resolve(detail));
+      expect(current.selectedId).toBe(row.taskId);
+      expect(current.task).toEqual(row);
+      await act(async () => resumed.resolve(detail));
+      expect(current.task).toEqual(detail);
+    },
+  );
+
   it('never retains delivery proof in the list or after a failed or regressed detail read', async () => {
     const detail: ManagedTask = {
       ...task,

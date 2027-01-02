@@ -78,7 +78,11 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
     @Autowired private JdbcManagedExtensionRecordStore extensionRecords;
     @Autowired private JdbcManagedTaskEventStore taskEvents;
 
-    private String taskSha(ManagedTaskService tasks, String parent, String run) {
+    ManagedTaskService taskService() {
+        return new ManagedTaskService(sessions, extensionRecords, taskEvents, delegations);
+    }
+
+    String taskSha(ManagedTaskService tasks, String parent, String run) {
         String key = ManagedExtensionProjection.recordKey(parent, "child_run", run);
         return tasks.getWebShellTask(tenant, OWNER, parent, ManagedExtensionProjection.taskId(key)).deliverySha();
     }
@@ -864,7 +868,7 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
             Row rowA3 = dispatches.settle(tenant, parent, "run-a3");
             String commitA3 = commitAndDeliver(parent, "run-a3", childA, rowA3.targetTurnId(), dirA, "from-a3");
             Files.writeString(dirA.resolve("file"), "dirty-a");
-            var tasks = new ManagedTaskService(sessions, extensionRecords, taskEvents, delegations);
+            var tasks = taskService();
             assertThat(taskSha(tasks, parent, "run-a1")).isEqualTo(commitA1);
             assertThat(taskSha(tasks, parent, "run-a-tool")).isNull();
             assertThat(taskSha(tasks, parent, "run-a2")).isEqualTo(commitA2);
@@ -1317,7 +1321,7 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         }
     }
 
-    private String deliverWorktree(LocalWorktreeEnv env, String parent, String run, String prompt) throws Exception {
+    String deliverWorktree(LocalWorktreeEnv env, String parent, String run, String prompt) throws Exception {
         delegate(parent, run, env.workspace(), "sent", worktreeLaunch(parent, env.workspace(), prompt, null, null));
         Row row = dispatches.settle(tenant, parent, run);
         assertThat(row.hasTarget()).as("%s: %s %s", run, row.failureCode(), row.message()).isTrue();
@@ -1380,10 +1384,10 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         }));
     }
 
-    private record LocalWorktreeEnv(String workspace, Path root, Path project, String base, String parent,
+    record LocalWorktreeEnv(String workspace, Path root, Path project, String base, String parent,
             WorkspaceCreationStore creator, JdbcSessionWorktreeStore trees, SessionWorktreeService service) { }
 
-    private LocalWorktreeEnv localWorktreeEnv(Path temp, boolean crossEnabled) throws Exception {
+    LocalWorktreeEnv localWorktreeEnv(Path temp, boolean crossEnabled) throws Exception {
         var broker = properties.getRuntimeBroker();
         broker.setWorkspaceCreationRoot(Files.createDirectory(temp.resolve("created")).toRealPath().toString());
         broker.setVerifiedWorkspaceRecoveryEnabled(true);
