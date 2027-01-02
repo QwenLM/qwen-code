@@ -62,7 +62,7 @@ function makeSwapSlotConfig(llmClient: SwapSlotClient) {
       abortAll: vi.fn(),
     }),
     loadPausedBackgroundAgents: vi.fn().mockResolvedValue([]),
-    getChatRecordingService: () => ({ rebuildTurnBoundaries: vi.fn() }),
+    getChatRecordingService: () => ({ rebuildTurnBoundaries }),
     getDebugLogger: () => ({
       warn: vi.fn(),
       debug: vi.fn(),
@@ -107,7 +107,9 @@ const resumeMocks = vi.hoisted(() => {
       });
       return pendingLoadSession;
     },
-    resolvePendingLoadSession(value: { conversation: unknown } | undefined) {
+    resolvePendingLoadSession(
+      value: { conversation: unknown; lastCompletedUuid?: string } | undefined,
+    ) {
       resolveLoadSession?.(value);
     },
     rejectPendingLoadSession(error: Error) {
@@ -124,6 +126,8 @@ const resumeMocks = vi.hoisted(() => {
     },
   };
 });
+
+const rebuildTurnBoundaries = vi.fn();
 
 vi.mock('../utils/resumeHistoryUtils.js', async (importOriginal) => {
   const actual =
@@ -485,7 +489,7 @@ describe('useResumeCommand', () => {
       getBackgroundAgentResumeService: () => ({
         buildRecoveredBackgroundAgentsNotice: vi.fn(),
       }),
-      getChatRecordingService: () => ({ rebuildTurnBoundaries: vi.fn() }),
+      getChatRecordingService: () => ({ rebuildTurnBoundaries }),
       getDebugLogger: () => ({
         warn: vi.fn(),
         debug: vi.fn(),
@@ -533,6 +537,7 @@ describe('useResumeCommand', () => {
     };
     resumeMocks.resolvePendingLoadSession({
       conversation,
+      lastCompletedUuid: 'persisted-leaf',
     });
     await act(async () => {
       await resumePromise;
@@ -543,6 +548,10 @@ describe('useResumeCommand', () => {
       expect.objectContaining({
         conversation: expect.anything(),
       }),
+    );
+    expect(rebuildTurnBoundaries).toHaveBeenCalledWith(
+      conversation.messages,
+      'persisted-leaf',
     );
     expect(startNewSession).toHaveBeenCalledWith('session-2');
     // Mint seed 3 (highest claimed id + 1); the visible Prompts statistic seeds
@@ -607,7 +616,7 @@ describe('useResumeCommand', () => {
       getBackgroundAgentResumeService: () => ({
         buildRecoveredBackgroundAgentsNotice: vi.fn(),
       }),
-      getChatRecordingService: () => ({ rebuildTurnBoundaries: vi.fn() }),
+      getChatRecordingService: () => ({ rebuildTurnBoundaries }),
       getDebugLogger: () => ({
         warn: vi.fn(),
         debug: vi.fn(),
@@ -691,7 +700,7 @@ describe('useResumeCommand', () => {
       getBackgroundAgentResumeService: () => ({
         buildRecoveredBackgroundAgentsNotice: vi.fn(),
       }),
-      getChatRecordingService: () => ({ rebuildTurnBoundaries: vi.fn() }),
+      getChatRecordingService: () => ({ rebuildTurnBoundaries }),
       getDebugLogger: () => ({
         warn: vi.fn(),
         debug: vi.fn(),
@@ -777,7 +786,7 @@ describe('useResumeCommand', () => {
         abortAll: vi.fn(),
       }),
       loadPausedBackgroundAgents: vi.fn().mockResolvedValue([]),
-      getChatRecordingService: () => ({ rebuildTurnBoundaries: vi.fn() }),
+      getChatRecordingService: () => ({ rebuildTurnBoundaries }),
       getDebugLogger: () => ({
         warn: vi.fn(),
         debug: vi.fn(),
@@ -882,7 +891,7 @@ describe('useResumeCommand', () => {
       getBackgroundAgentResumeService: () => ({
         buildRecoveredBackgroundAgentsNotice,
       }),
-      getChatRecordingService: () => ({ rebuildTurnBoundaries: vi.fn() }),
+      getChatRecordingService: () => ({ rebuildTurnBoundaries }),
       getDebugLogger: () => ({
         warn: vi.fn(),
         debug: vi.fn(),
@@ -1104,7 +1113,7 @@ describe('useResumeCommand', () => {
         abortAll: vi.fn(),
       }),
       loadPausedBackgroundAgents: vi.fn().mockResolvedValue([]),
-      getChatRecordingService: () => ({ rebuildTurnBoundaries: vi.fn() }),
+      getChatRecordingService: () => ({ rebuildTurnBoundaries }),
       getDebugLogger: () => ({
         warn: vi.fn(),
         debug: vi.fn(),
