@@ -114,11 +114,12 @@ describe('cold compression signature routing (wire-aware)', () => {
       thoughtSignature: 'gAAAAAB' + 'd'.repeat(40_000),
     };
 
-    // Unknown route stays conservative (#9455).
+    // Unknown route still treats signatures as potentially wire-replayed,
+    // while estimatePartChars never bills opaque signatures as prompt text.
     expect(isThoughtSignatureSentOnWire(opaqueThoughtPart)).toBe(true);
     expect(
       estimatePartChars(opaqueThoughtPart, DEFAULT_IMAGE_TOKEN_ESTIMATE),
-    ).toBeGreaterThan(40_000);
+    ).toBe(0);
 
     // OpenAI Chat Completions: thought signatures are never sent; functionCall signatures are forwarded (#16270).
     for (const authType of [
@@ -156,8 +157,8 @@ describe('cold compression signature routing (wire-aware)', () => {
           undefined,
           authType,
         ),
-      ).toBeGreaterThan(40_000);
-      // Thought text is sent as reasoning_content; only the signature is dropped.
+      ).toBeLessThan(200);
+      // Thought text is counted; opaque signatures are never billed.
       expect(
         estimatePartChars(
           signedThoughtTextPart,
@@ -198,7 +199,7 @@ describe('cold compression signature routing (wire-aware)', () => {
         undefined,
         AuthType.USE_OPENAI_RESPONSES,
       ),
-    ).toBeGreaterThan(40_000);
+    ).toBe(0);
     expect(
       estimatePartChars(
         fnPart,
@@ -241,8 +242,7 @@ describe('cold compression signature routing (wire-aware)', () => {
         AuthType.USE_ANTHROPIC,
       ),
     ).toBeLessThan(200);
-    // Native thought text keeps billing alongside its on-wire signature; a
-    // foreign Responses signature is dropped while its text is still counted.
+    // Visible thought text is counted without adding opaque signature bytes.
     expect(
       estimatePartChars(
         signedThoughtTextPart,
@@ -250,10 +250,7 @@ describe('cold compression signature routing (wire-aware)', () => {
         undefined,
         AuthType.USE_ANTHROPIC,
       ),
-    ).toBe(
-      signedThoughtTextPart.text.length +
-        signedThoughtTextPart.thoughtSignature.length,
-    );
+    ).toBe(signedThoughtTextPart.text.length);
     const responsesForeignTextPart = {
       text: 'foreign reasoning text',
       thought: true as const,
@@ -741,7 +738,7 @@ describe('cold compression signature routing (wire-aware)', () => {
         id: 'compact',
         label: 'compact',
         authType: AuthType.USE_OPENAI,
-        contextWindowSize: WINDOW,
+        contextWindowSize: 200_000,
       },
       {
         id: 'compact',
@@ -757,16 +754,18 @@ describe('cold compression signature routing (wire-aware)', () => {
           : models) as never,
     );
     const sent = mockSideQuery(config);
-    const history = historyWithThoughtSignature(
-      'gAAAAAB' + 's'.repeat(300_000),
-    );
+    const history: Content[] = [
+      userText('original request: port the parser'),
+      modelText('x'.repeat(300_000)),
+      userText('follow up'),
+      modelText('visible final answer'),
+    ];
 
-    const result = await compress(config, history, 12_000);
+    const result = await compress(config, history, 80_000);
 
     expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
     expect(sent).toHaveLength(1);
     expect(sent[0]!.model).toBe('claude-sonnet-4-6');
-    expect(signatureChars(sent[0]!.contents)).toBeGreaterThan(0);
   });
 
   it('does not bill unsent signatures when admitting manual compression without a usage anchor', async () => {

@@ -11,7 +11,7 @@ import { AuthType } from '../utils/auth-type.js';
 import { userText } from '../test-utils/model-fixtures.js';
 
 describe('computeRecoveryPromptEstimate empty signatures', () => {
-  it('strips an empty signature from non-text output parts', () => {
+  it('treats a textless empty-signature thought part as 0 output tokens', () => {
     const recoveryUserContent = userText('continue');
     const result = computeRecoveryPromptEstimate({
       recoveryUserContent,
@@ -27,7 +27,7 @@ describe('computeRecoveryPromptEstimate empty signatures', () => {
       [],
       recoveryUserContent,
       20_000,
-      4,
+      1,
       1_200,
       true,
       AuthType.USE_ANTHROPIC,

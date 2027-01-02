@@ -13,11 +13,6 @@ import {
   type GenerateTextResult,
 } from '../core/baseLlmClient.js';
 import { isQwenFamilyWireModel } from '../core/modalityDefaults.js';
-import { resolveReasoningForModel } from '../core/reasoning-overrides.js';
-import {
-  isDeepSeekAnthropicRoute,
-  resolveEffectiveBaseUrl,
-} from '../core/anthropicContentGenerator/deepseek-route.js';
 import { AuthType } from '../utils/auth-type.js';
 import type { LlmChat } from '../core/llm-chat.js';
 import {
@@ -58,6 +53,7 @@ import {
   type RetryErrorClassificationContext,
 } from '../utils/retryErrorClassification.js';
 import {
+  isThoughtSignatureSentOnWire,
   resolveCompactionTuning,
   resolveSlimmingConfig,
   slimCompactionInput,
@@ -650,6 +646,33 @@ function formatCompressionApiErrorDetail(
     return diagnostics.reason;
   }
   return undefined;
+}
+
+/**
+ * Estimate tokens for thought signatures that the main route actually sends
+ * on the wire inside the summarized history. Used only to keep fallback
+ * remainder accounting on the provider-reported basis when the original count
+ * may have billed those signatures; the signature-blind estimator elsewhere
+ * prices them at zero.
+ */
+function estimateWireSignatureTokens(
+  contents: Content[],
+  authType: AuthType | undefined,
+  baseUrl: string | undefined,
+): number {
+  let signatureChars = 0;
+  for (const entry of contents) {
+    for (const part of entry.parts ?? []) {
+      if (
+        typeof part.thoughtSignature === 'string' &&
+        part.thoughtSignature.length > 0 &&
+        isThoughtSignatureSentOnWire(part, authType, baseUrl)
+      ) {
+        signatureChars += part.thoughtSignature.length;
+      }
+    }
+  }
+  return signatureChars > 0 ? Math.ceil(signatureChars / CHARS_PER_TOKEN) : 0;
 }
 
 export class ChatCompressionService {
@@ -1553,21 +1576,11 @@ export class ChatCompressionService {
 
     if (!summaryResult) {
       abortSignal.throwIfAborted();
-      // DeepSeek Messages drops thinking with includeThoughts:false. A prior
-      // window check may have cached input for a different summary route.
-      const reasoningConfig = {
-        ...contentGeneratorConfig,
-        authType: contentGeneratorConfig.authType ?? AuthType.USE_ANTHROPIC,
-        baseUrl: resolveEffectiveBaseUrl(contentGeneratorConfig),
-      };
-      if (
-        sideQueryOnMainRoute &&
-        compactionAuthType === AuthType.USE_ANTHROPIC &&
-        isDeepSeekAnthropicRoute(
-          reasoningConfig,
-          resolveReasoningForModel(config, reasoningConfig)?.profile,
-        )
-      ) {
+      // Cold compression sends `thinkingConfig: { includeThoughts: false }`
+      // without sharing prompt cache, so Anthropic summary routes never need
+      // historical thought signatures on the wire (stripping them also avoids
+      // oversized HTTP bodies and cross-endpoint signature rejections).
+      if (compactionAuthType === AuthType.USE_ANTHROPIC) {
         stripThoughtSignatures = true;
         coldInput = undefined;
         cachedColdInputEstimate = undefined;
@@ -2184,6 +2197,23 @@ export class ChatCompressionService {
           contentGeneratorConfig.authType,
           contentGeneratorConfig.baseUrl,
         );
+        // When the original provider count could include wire-sent signature
+        // bytes from the summarized history (which the signature-blind local
+        // estimator excludes), keep the subtraction on that signature-billed
+        // basis; otherwise preserve the signature-blind remainder so providers
+        // that never billed opaque signatures keep their system/tool overhead.
+        const replacedSignatureTokens = estimateWireSignatureTokens(
+          sideQueryHistory,
+          contentGeneratorConfig.authType,
+          contentGeneratorConfig.baseUrl,
+        );
+        const signatureBilledOriginalVisible =
+          estimatedOriginalVisibleTokenCount + replacedSignatureTokens;
+        const estimatedOriginalVisibleForRemainder =
+          replacedSignatureTokens > 0 &&
+          originalHistoryTokenCount >= signatureBilledOriginalVisible
+            ? signatureBilledOriginalVisible
+            : estimatedOriginalVisibleTokenCount;
         // The recovery turn and the provider's system/tool remainder both
         // occupy the retry window, even when one is much larger than the other.
         const retry = opts.prepareRetry?.(extraHistory);
@@ -2201,7 +2231,7 @@ export class ChatCompressionService {
         ) {
           const estimatedNonVisibleTokenCount = Math.max(
             0,
-            originalHistoryTokenCount - estimatedOriginalVisibleTokenCount,
+            originalHistoryTokenCount - estimatedOriginalVisibleForRemainder,
           );
           // Keep the API-reported system/tool/prompt remainder intact. The
           // local estimator is only used for the visible conversation delta, so

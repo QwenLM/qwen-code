@@ -1,0 +1,198 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { GenerateContentParameters } from '@google/genai';
+import { LlmChat } from './llm-chat.js';
+import { AuthType } from './contentGenerator.js';
+import { CompressionStatus } from './turn.js';
+import {
+  content,
+  modelChunk,
+  modelText,
+  streamOf,
+  userText,
+} from '../test-utils/model-fixtures.js';
+import {
+  makeChatConfig,
+  makeSignedAnthropicHistory,
+  makeSignedResponsesHistory,
+} from './llm-chat.thought-signature-budget-test-helper.js';
+
+vi.mock('../telemetry/loggers.js');
+vi.mock('../services/sleepInhibitor.js', () => ({
+  acquireSleepInhibitor: () => ({ release: () => {} }),
+}));
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('LlmChat same-protocol thoughtSignature budgeting', () => {
+  it('does not falsely trigger hard-rescue when switching from an Anthropic proxy to DeepSeek Anthropic with multi-MB thoughtSignatures', async () => {
+    const capturedMaxOutputs: Array<number | undefined> = [];
+    const generateContentStream = vi.fn(
+      async (req: GenerateContentParameters) => {
+        capturedMaxOutputs.push(req.config?.maxOutputTokens);
+        return streamOf(
+          modelChunk([{ text: 'ok' }], 'STOP', {
+            promptTokenCount: 1_500,
+            candidatesTokenCount: 10,
+            totalTokenCount: 1_510,
+          }),
+        );
+      },
+    );
+    const { config, generateText, setRoute } = makeChatConfig({
+      model: 'gpt-6.3-astra',
+      authType: AuthType.USE_ANTHROPIC,
+      baseUrl: 'http://47.77.219.17:8317',
+      generateContentStream,
+    });
+    const chat = new LlmChat(config, {}, []);
+    // 20 turns × 100K chars = 2M signature chars (~500K chars/4 tokens, ~8x WINDOW).
+    chat.setHistory(makeSignedAnthropicHistory(20, 100_000));
+    chat.setLastPromptTokenCount(2_000);
+
+    // Switch to DeepSeek on a different Anthropic endpoint: route anchor resets to 0.
+    setRoute({
+      model: 'DeepSeek/deepseek-v4.1-flash',
+      authType: AuthType.USE_ANTHROPIC,
+      baseUrl: 'https://idealab.alibaba-inc.com/api/anthropic',
+    });
+
+    for await (const _event of await chat.sendMessageStream(
+      'DeepSeek/deepseek-v4.1-flash',
+      { message: 'continue' },
+      'anthropic-to-deepseek-anthropic',
+    )) {
+      // drain events
+    }
+
+    expect(generateText).not.toHaveBeenCalled();
+    expect(generateContentStream).toHaveBeenCalledTimes(1);
+    expect(capturedMaxOutputs[0]).toBeGreaterThan(20_000);
+  });
+
+  it('does not falsely trigger hard-rescue when switching between non-DeepSeek Anthropic endpoints with multi-MB thoughtSignatures', async () => {
+    const capturedMaxOutputs: Array<number | undefined> = [];
+    const generateContentStream = vi.fn(
+      async (req: GenerateContentParameters) => {
+        capturedMaxOutputs.push(req.config?.maxOutputTokens);
+        return streamOf(
+          modelChunk([{ text: 'ok' }], 'STOP', {
+            promptTokenCount: 1_500,
+            candidatesTokenCount: 10,
+            totalTokenCount: 1_510,
+          }),
+        );
+      },
+    );
+    const { config, generateText, setRoute } = makeChatConfig({
+      model: 'gpt-6.3-astra',
+      authType: AuthType.USE_ANTHROPIC,
+      baseUrl: 'http://47.77.219.17:8317',
+      generateContentStream,
+    });
+    const chat = new LlmChat(config, {}, []);
+    chat.setHistory(makeSignedAnthropicHistory(20, 100_000));
+    chat.setLastPromptTokenCount(2_000);
+
+    setRoute({
+      model: 'claude-opus-4-6',
+      authType: AuthType.USE_ANTHROPIC,
+      baseUrl: 'https://api.anthropic.com',
+    });
+
+    for await (const _event of await chat.sendMessageStream(
+      'claude-opus-4-6',
+      { message: 'continue' },
+      'anthropic-to-claude-anthropic',
+    )) {
+      // drain events
+    }
+
+    expect(generateText).not.toHaveBeenCalled();
+    expect(generateContentStream).toHaveBeenCalledTimes(1);
+    expect(capturedMaxOutputs[0]).toBeGreaterThan(20_000);
+  });
+
+  it('does not falsely trigger hard-rescue when switching between OpenAI Responses models with multi-MB encrypted_content', async () => {
+    const capturedMaxOutputs: Array<number | undefined> = [];
+    const generateContentStream = vi.fn(
+      async (req: GenerateContentParameters) => {
+        capturedMaxOutputs.push(req.config?.maxOutputTokens);
+        return streamOf(
+          modelChunk([{ text: 'ok' }], 'STOP', {
+            promptTokenCount: 1_500,
+            candidatesTokenCount: 10,
+            totalTokenCount: 1_510,
+          }),
+        );
+      },
+    );
+    const { config, generateText, setRoute } = makeChatConfig({
+      model: 'gpt-6.3-astra',
+      authType: AuthType.USE_OPENAI_RESPONSES,
+      baseUrl: 'https://api.openai.com/v1',
+      generateContentStream,
+    });
+    const chat = new LlmChat(config, {}, []);
+    chat.setHistory(makeSignedResponsesHistory(20, 100_000));
+    chat.setLastPromptTokenCount(2_000);
+
+    setRoute({
+      model: 'gpt-5.4',
+      authType: AuthType.USE_OPENAI_RESPONSES,
+      baseUrl: 'https://api.openai.com/v1',
+    });
+
+    for await (const _event of await chat.sendMessageStream(
+      'gpt-5.4',
+      { message: 'continue' },
+      'responses-to-responses',
+    )) {
+      // drain events
+    }
+
+    expect(generateText).not.toHaveBeenCalled();
+    expect(generateContentStream).toHaveBeenCalledTimes(1);
+    expect(capturedMaxOutputs[0]).toBeGreaterThan(20_000);
+  });
+
+  it('does not collapse lastPromptTokenCount in compressFast on Anthropic when stripping thoughts with large signatures', () => {
+    const { config } = makeChatConfig({
+      model: 'gpt-6.3-astra',
+      authType: AuthType.USE_ANTHROPIC,
+      baseUrl: 'http://47.77.219.17:8317',
+      generateContentStream: vi.fn(),
+    });
+    const chat = new LlmChat(config, {}, []);
+    chat.setHistory([
+      userText('q'),
+      content(
+        'model',
+        {
+          text: 'short thought',
+          thought: true,
+          thoughtSignature: `gAAAAAB${'s'.repeat(400_000)}`,
+        },
+        { text: 'answer' },
+      ),
+      userText('q2'),
+      modelText('answer2'),
+    ]);
+    chat.setLastPromptTokenCount(50_000);
+
+    const { info } = chat.compressFast();
+
+    expect(info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    // Only the short visible thought text (~4 tokens) is subtracted, NOT
+    // 100,000 fake tokens from the opaque signature.
+    expect(info.newTokenCount).toBeGreaterThan(49_900);
+    expect(info.newTokenCount).toBeLessThan(50_000);
+  });
+});

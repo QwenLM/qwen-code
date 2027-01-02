@@ -99,26 +99,36 @@ export type CacheRetentionByBlock = Partial<
 
 export interface ConvertLlmRequestToAnthropicOptions {
   /**
-   * On every assistant turn, fill in `signature: ''` on any `thinking` block
-   * that lacks the required `signature` field. Preserves the original
-   * `thinking` text. Common case: cross-provider history where non-Anthropic
-   * generators (OpenAI / Gemini / agent-runtime) only set `thought: true`,
-   * or `redacted_thinking` blocks that lost their `data` field through the
-   * Gemini-Part round trip.
+   * DeepSeek thinking-mode normalization. Clears `signature` to `''` on every
+   * assistant `thinking` block (including existing non-empty signatures from
+   * foreign providers) while preserving the original `thinking` text. DeepSeek
+   * accepts empty signatures and never validates cryptographic thinking
+   * signatures, so clearing opaque blobs avoids multi-MB request bodies and
+   * cross-provider signature rejections. Empty-text thinking blocks are
+   * dropped by `dropEmptyTextThinkingBlocks` (with tool-use turns protected),
+   * while thinking-only turns stay non-empty so assistant messages never
+   * become empty. Common case: cross-provider history where non-Anthropic generators
+   * (OpenAI / Gemini / agent-runtime) only set `thought: true`, or
+   * `redacted_thinking` blocks that lost their `data` field through the
+   * Gemini-Part round trip. When both flags are set, this normalization takes
+   * precedence over `fillUnsignedThinkingSignature`.
    */
   normalizeAssistantThinkingSignature?: boolean;
   /**
-   * Same `signature: ''` fill as `normalizeAssistantThinkingSignature`, for
-   * the non-DeepSeek, non-4.6 Anthropic-compatible proxy quadrant: strict
+   * Fill missing `signature` with `''` on assistant `thinking` blocks for the
+   * non-DeepSeek, non-4.6 Anthropic-compatible proxy quadrant: strict
    * backends (verified against SGLang v0.5.19, #11772; llama.cpp/vLLM
    * expected to behave the same but untested) reject a `thinking` block
    * that carries no `signature` field at all (HTTP 400, e.g. SGLang
-   * `thinking.signature`) while accepting an empty signature. The repaired
-   * blocks come from history, so the caller does not gate this on the
-   * outgoing `thinking` parameter. The caller gates it off 4.6+ adaptive
-   * models (whose unsigned blocks are owned by
+   * `thinking.signature`) while accepting an empty signature. Unlike
+   * `normalizeAssistantThinkingSignature`, this pass preserves existing
+   * non-empty signatures and thinking blocks rather than clearing them.
+   * The repaired blocks come from history, so the caller does not gate this
+   * on the outgoing `thinking` parameter. The caller gates it off 4.6+
+   * adaptive models (whose unsigned blocks are owned by
    * `dropUnsignedAssistantThinking`) and off native base URLs, so the two
    * passes stay disjoint. Native requests remove unsigned thinking instead.
+   * Skipped when `normalizeAssistantThinkingSignature` is also set.
    * https://github.com/QwenLM/qwen-code/issues/11772
    */
   fillUnsignedThinkingSignature?: boolean;
@@ -140,12 +150,11 @@ export interface ConvertLlmRequestToAnthropicOptions {
    * follow-up requests fail with HTTP 400 ("The content[].thinking in the
    * thinking mode must be passed back to the API.").
    *
-   * Pair with `normalizeAssistantThinkingSignature` so that any
-   * signature-less `thinking` block already present is normalized (filled
-   * with `signature: ''`) before this pass runs. After normalization the
-   * block has a valid `signature` and is treated as already-satisfying, so
-   * no synthetic block is prepended and the original thinking text is
-   * preserved on the wire.
+   * Pair with `normalizeAssistantThinkingSignature` so that any existing
+   * `thinking` block has its signature cleared to `''` before this pass runs.
+   * After normalization the block has a valid `signature` and is treated as
+   * already-satisfying, so no synthetic block is prepended and the original
+   * thinking text is preserved on the wire.
    *
    * Must be gated on the same per-request condition that emits the
    * top-level `thinking` config so disabled-thinking requests don't ship
@@ -302,13 +311,16 @@ export class AnthropicContentConverter {
       this.stripThinkingFromAssistantMessages(messages);
     }
     // Normalization runs before injection so non-compliant blocks are seen
-    // as already-present (and not duplicated) by the injection pass. The
-    // two flags share the same fill: normalize is the DeepSeek path,
-    // fillUnsignedThinkingSignature is the non-DeepSeek proxy path.
-    if (
-      options.normalizeAssistantThinkingSignature ||
-      options.fillUnsignedThinkingSignature
-    ) {
+    // as already-present (and not duplicated) by the injection pass.
+    // DeepSeek never validates cryptographic thinking signatures, so clear
+    // every thinking signature to '' rather than shipping multi-MB opaque
+    // blobs from another provider. Non-DeepSeek proxies keep existing
+    // signatures and only fill missing ones.
+    let deepSeekClearedSignatures = 0;
+    if (options.normalizeAssistantThinkingSignature) {
+      deepSeekClearedSignatures =
+        this.clearDeepSeekThinkingSignatures(messages);
+    } else if (options.fillUnsignedThinkingSignature) {
       this.fillMissingThinkingSignatures(messages);
     }
     if (options.injectThinkingOnToolUseTurns) {
@@ -360,14 +372,26 @@ export class AnthropicContentConverter {
     // Defense-in-depth against an empty-text thinking block surviving into
     // a non-latest turn (see dropEmptyTextThinkingBlocks's doc) -- e.g. one
     // that DOES carry a signature, so dropUnsignedThinkingFromAssistant...
-    // above leaves it alone. Skipped for DeepSeek's injectThinkingOnToolUseTurns
-    // path: DeepSeek's synthetic thinking placeholder (injected above) is
-    // deliberately `{type:'thinking', thinking:'', signature:''}` on every
-    // tool-use turn, and DeepSeek doesn't validate a signature the way
-    // Anthropic does, so this guard would strip the very placeholder
-    // DeepSeek needs.
-    if (!options.injectThinkingOnToolUseTurns) {
-      messages = dropEmptyTextThinkingBlocks(messages);
+    // above leaves it alone. For DeepSeek's injectThinkingOnToolUseTurns
+    // path, pass protectToolUseTurns so the synthetic thinking placeholder
+    // (`{type:'thinking', thinking:'', signature:''}`) on every tool-use turn
+    // is preserved while empty-text blocks elsewhere (including the latest
+    // plain-text turn) are dropped.
+    const emptyThinkingDrop = dropEmptyTextThinkingBlocks(
+      messages,
+      options.injectThinkingOnToolUseTurns
+        ? { protectToolUseTurns: true }
+        : undefined,
+    );
+    messages = emptyThinkingDrop.messages;
+    if (
+      (options.normalizeAssistantThinkingSignature ||
+        options.injectThinkingOnToolUseTurns) &&
+      (deepSeekClearedSignatures > 0 || emptyThinkingDrop.droppedCount > 0)
+    ) {
+      debugLogger.debug(
+        `DeepSeek thinking normalization: cleared ${deepSeekClearedSignatures} thinking signature(s), dropped ${emptyThinkingDrop.droppedCount} empty-text thinking block(s)`,
+      );
     }
     if (options.stripAssistantThinking) {
       this.stripThinkingFromAssistantMessages(messages);
@@ -1240,7 +1264,49 @@ export class AnthropicContentConverter {
   }
 
   /**
-   * Fill in `signature: ''` on every assistant `thinking` block that lacks
+   * Clear `signature` to `''` on every assistant `thinking` block. DeepSeek's
+   * anthropic-compatible API accepts empty signatures and never validates
+   * cryptographic thinking signatures from other providers, so replacing
+   * existing signatures avoids shipping multi-MB foreign blobs (e.g. Fernet
+   * signatures from an Anthropic proxy). Thinking text and block structure
+   * are preserved; empty-text thinking blocks are handled separately by
+   * `dropEmptyTextThinkingBlocks`. Returns the number of blocks rewritten.
+   */
+  private clearDeepSeekThinkingSignatures(
+    messages: AnthropicMessageParam[],
+  ): number {
+    let cleared = 0;
+    for (const message of messages) {
+      if (message.role !== 'assistant') continue;
+      if (!Array.isArray(message.content)) continue;
+
+      let modified = false;
+      const normalized = (message.content as AnthropicContentBlockParam[]).map(
+        (block) => {
+          const b = block as {
+            type?: string;
+            signature?: unknown;
+          };
+          if (b.type === 'thinking' && b.signature !== '') {
+            cleared += 1;
+            modified = true;
+            return {
+              ...(block as object),
+              signature: '',
+            } as unknown as AnthropicContentBlockParam;
+          }
+          return block;
+        },
+      );
+      if (modified) {
+        message.content = normalized;
+      }
+    }
+    return cleared;
+  }
+
+  /**
+   * Ensure every `thinking` block in assistant messages carries
    * a `signature` field. Preserves the original thinking text. Common cases:
    *
    * - Cross-provider history where the upstream generator (OpenAI / Gemini /
@@ -1857,27 +1923,33 @@ function cleanOrphanedToolCalls(
 }
 
 /**
- * Drops any `thinking` block with empty text from a non-latest assistant
- * turn (dropping the whole message if that empties it out). An Anthropic
- * `thinking` block's signature is computed over its own text content; a
- * block with no text at all cannot represent valid signed reasoning
+ * Drops `thinking` blocks with empty text from assistant turns.
+ *
+ * Default mode (native / non-DeepSeek Anthropic routes): scoped to non-latest
+ * assistant turns, dropping the whole message if that empties it out. An
+ * Anthropic `thinking` block's signature is computed over its own text
+ * content; a block with no text at all cannot represent valid signed reasoning
  * regardless of whether a signature is present. This arises when a
  * `redacted_thinking` block -- whose opaque `data` doesn't survive the
  * Gemini-`Part` round trip, see
  * {@link AnthropicContentConverter.convertAnthropicResponseToLlm} --
  * is replayed back through history construction as an empty-text
- * `thinking` block.
- *
- * Scoped to non-latest assistant turns, matching Anthropic's contract that
- * the latest assistant turn's signatures must replay byte-exact: a
- * signed, empty-text `thinking` block is not inherently invalid (see
+ * `thinking` block. Keeping the latest assistant turn intact matches
+ * Anthropic's contract that its signatures replay byte-exact: a signed,
+ * empty-text `thinking` block is not inherently invalid (see
  * geminiChat.ts's flushThoughtEpisode, which deliberately keeps this same
- * shape as still potentially replayable when it belongs to the ACTIVE
- * turn). This pass drops it only from earlier, non-latest turns, where
- * Anthropic doesn't require prior thinking to survive verbatim -- do not
- * broaden it to the latest turn on the theory that the shape itself is
- * unreplayable; that would delete a legitimately signed episode from an
- * active tool loop.
+ * shape as still potentially replayable when it belongs to the ACTIVE turn).
+ * Do not broaden this mode to the latest turn on the theory that the shape
+ * itself is unreplayable; that would delete a legitimately signed episode
+ * from an active tool loop.
+ *
+ * `protectToolUseTurns` mode (DeepSeek thinking-on): DeepSeek does not
+ * validate signatures and accepts empty-text placeholders, but requires a
+ * thinking block on every turn carrying `tool_use`. This mode therefore
+ * protects turns containing `tool_use` instead of the latest turn, keeps a
+ * thinking-only turn non-empty (dropping the message would break user /
+ * assistant alternation), and drops empty-text thinking blocks from other
+ * assistant turns -- including the latest -- when another block remains.
  *
  * This was originally one guard inside a larger `pruneUntrustworthyThinking`
  * pass that also tried to detect and downgrade a non-latest, thinking-only
@@ -1904,15 +1976,20 @@ function cleanOrphanedToolCalls(
  */
 function dropEmptyTextThinkingBlocks(
   messages: AnthropicMessageParam[],
-): AnthropicMessageParam[] {
+  options?: { protectToolUseTurns?: boolean },
+): { messages: AnthropicMessageParam[]; droppedCount: number } {
+  const protectToolUseTurns = options?.protectToolUseTurns === true;
   let latestAssistantIdx = -1;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]!.role === 'assistant') {
-      latestAssistantIdx = i;
-      break;
+  if (!protectToolUseTurns) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]!.role === 'assistant') {
+        latestAssistantIdx = i;
+        break;
+      }
     }
   }
 
+  let droppedCount = 0;
   const out: AnthropicMessageParam[] = [];
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i]!;
@@ -1926,6 +2003,14 @@ function dropEmptyTextThinkingBlocks(
     }
 
     const blocks = msg.content as AnthropicContentBlockParam[];
+    if (
+      protectToolUseTurns &&
+      blocks.some((block) => (block as { type?: string }).type === 'tool_use')
+    ) {
+      out.push(msg);
+      continue;
+    }
+
     const filtered = blocks.filter((raw) => {
       const bType = (raw as { type?: string }).type;
       const bThinkingRaw = (raw as { thinking?: unknown }).thinking;
@@ -1936,11 +2021,19 @@ function dropEmptyTextThinkingBlocks(
         (bThinking === undefined || bThinking.length === 0)
       );
     });
+    droppedCount += blocks.length - filtered.length;
 
-    if (filtered.length === 0) continue;
+    if (filtered.length === 0) {
+      if (protectToolUseTurns) {
+        // Keep a thinking-only DeepSeek turn non-empty so user/assistant
+        // alternation stays intact.
+        out.push(msg);
+      }
+      continue;
+    }
     out.push({ role: msg.role, content: filtered });
   }
-  return out;
+  return { messages: out, droppedCount };
 }
 
 function mergeConsecutiveUserMessages(

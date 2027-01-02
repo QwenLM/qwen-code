@@ -15,15 +15,8 @@ import {
   estimateContextTextTokens,
   estimatePromptTokens,
 } from '../services/tokenEstimation.js';
-import {
-  estimatePartChars,
-  isThoughtSignatureSentOnWire,
-} from '../services/compactionInputSlimming.js';
-import {
-  resolveResponsesReasoningReplay,
-  resolveResponsesWireDialect,
-} from './openaiResponsesContentGenerator/responses-dialect.js';
-import { AuthType } from '../utils/auth-type.js';
+import { estimatePartChars } from '../services/compactionInputSlimming.js';
+import type { AuthType } from '../utils/auth-type.js';
 import type { ContextLengthExceededInfo } from '../utils/contextLengthError.js';
 import {
   authorizedMemoryCatalog,
@@ -207,64 +200,33 @@ export function hasReportedPromptUsage(
 interface LastAssistantOutputEstimate {
   lowerBound: number;
   conservative: number;
-  sentSignatureTokens: number;
 }
 
 function estimateResponseOutputTokens(
   parts: Part[],
   imageTokenEstimate: number,
-  authType?: AuthType,
-  baseUrl?: string,
 ): LastAssistantOutputEstimate {
-  const dialect =
-    authType === AuthType.USE_OPENAI_RESPONSES
-      ? resolveResponsesWireDialect(baseUrl)
-      : undefined;
   let tokens = 0;
-  let sentSignatureTokens = 0;
   const withoutSignatures: Part[] = [];
   for (const part of parts) {
-    const hasSignature = typeof part.thoughtSignature === 'string';
-    const signature =
-      typeof part.thoughtSignature === 'string' &&
-      part.thoughtSignature.length > 0
-        ? part.thoughtSignature
-        : undefined;
-    const signatureSent =
-      signature !== undefined &&
-      (dialect
-        ? resolveResponsesReasoningReplay(part, dialect).mode !== 'none'
-        : isThoughtSignatureSentOnWire(part, authType));
-    let conservativePart = part;
-    if (hasSignature) {
+    let cleanPart = part;
+    if (typeof part.thoughtSignature === 'string') {
       const { thoughtSignature: _signature, ...rest } = part;
-      withoutSignatures.push(rest);
-      if (signatureSent) {
-        sentSignatureTokens += estimateContextTextTokens(signature);
-      } else {
-        conservativePart = rest;
-      }
-    } else {
-      withoutSignatures.push(part);
+      cleanPart = rest;
     }
+    withoutSignatures.push(cleanPart);
     if (
-      !conservativePart.inlineData &&
-      !conservativePart.fileData &&
-      typeof conservativePart.text === 'string'
+      !cleanPart.inlineData &&
+      !cleanPart.fileData &&
+      typeof cleanPart.text === 'string'
     ) {
-      tokens += estimateContextTextTokens(conservativePart.text);
-      if (signatureSent) {
-        tokens += estimateContextTextTokens(signature);
-      }
+      tokens += estimateContextTextTokens(cleanPart.text);
     } else {
       tokens += Math.ceil(
-        estimatePartChars(conservativePart, imageTokenEstimate) /
-          CHARS_PER_TOKEN,
+        estimatePartChars(cleanPart, imageTokenEstimate) / CHARS_PER_TOKEN,
       );
     }
   }
-  // Signatures are prompt bytes, not generated output tokens, so even
-  // wire-forwarded signatures are stripped from the lower bound.
   const lowerBound = estimateContentTokens(
     [{ role: 'model', parts: withoutSignatures }],
     imageTokenEstimate,
@@ -272,7 +234,6 @@ function estimateResponseOutputTokens(
   return {
     lowerBound,
     conservative: Math.max(Math.ceil(tokens), lowerBound),
-    sentSignatureTokens,
   };
 }
 
@@ -335,8 +296,6 @@ export function computeRecoveryPromptEstimate(options: {
     const lastAssistantOutput = estimateResponseOutputTokens(
       lastResponseOutputParts ?? getLastAssistantParts(getRecoveryContents()),
       imageTokenEstimate,
-      authType,
-      baseUrl,
     );
     if (lastOutputTokenCount === 0) {
       return estimatePromptTokens(
@@ -359,18 +318,6 @@ export function computeRecoveryPromptEstimate(options: {
         recoveryUserContent,
         lastPromptTokenCount,
         lastAssistantOutput.conservative,
-        imageTokenEstimate,
-        true,
-        authType,
-        baseUrl,
-      );
-    }
-    if (lastAssistantOutput.sentSignatureTokens > 0) {
-      return estimatePromptTokens(
-        [],
-        recoveryUserContent,
-        lastPromptTokenCount,
-        lastOutputTokenCount + lastAssistantOutput.sentSignatureTokens,
         imageTokenEstimate,
         true,
         authType,

@@ -5,12 +5,11 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Content, GenerateContentParameters } from '@google/genai';
+import type { GenerateContentParameters } from '@google/genai';
 import { LlmChat, StreamEventType } from './llm-chat.js';
 import { computeRecoveryPromptEstimate } from './llm-chat-window-budget.js';
 import { estimatePromptTokens } from '../services/tokenEstimation.js';
-import { AuthType, type ContentGenerator } from './contentGenerator.js';
-import type { Config } from '../config/config.js';
+import { AuthType } from './contentGenerator.js';
 import { CompressionStatus } from './turn.js';
 import {
   content,
@@ -19,6 +18,10 @@ import {
   streamOf,
   userText,
 } from '../test-utils/model-fixtures.js';
+import {
+  makeChatConfig,
+  makeSignedAnthropicHistory,
+} from './llm-chat.thought-signature-budget-test-helper.js';
 
 vi.mock('../telemetry/loggers.js');
 vi.mock('../services/sleepInhibitor.js', () => ({
@@ -28,119 +31,6 @@ vi.mock('../services/sleepInhibitor.js', () => ({
 afterEach(() => {
   vi.restoreAllMocks();
 });
-
-const WINDOW = 65_536;
-
-function makeSignedAnthropicHistory(
-  turns: number,
-  signatureCharsPerTurn: number,
-): Content[] {
-  const history: Content[] = [];
-  for (let i = 0; i < turns; i++) {
-    history.push(userText(`turn ${i}`));
-    history.push(
-      content(
-        'model',
-        {
-          text: '',
-          thought: true,
-          thoughtSignature: `gAAAAAB${'x'.repeat(signatureCharsPerTurn)}`,
-        },
-        { text: `reply ${i}` },
-      ),
-    );
-  }
-  return history;
-}
-
-function makeChatConfig(opts: {
-  model: string;
-  authType: AuthType;
-  baseUrl?: string;
-  contextWindowSize?: number;
-  generateContentStream: ContentGenerator['generateContentStream'];
-  generateText?: ReturnType<typeof vi.fn>;
-}): {
-  config: Config;
-  setRoute: (route: {
-    model: string;
-    authType: AuthType;
-    baseUrl?: string;
-  }) => void;
-} {
-  let current = {
-    model: opts.model,
-    authType: opts.authType,
-    baseUrl: opts.baseUrl ?? 'https://proxy.example.org',
-    contextWindowSize: opts.contextWindowSize ?? WINDOW,
-  };
-  const generateText =
-    opts.generateText ??
-    vi.fn(async () => ({
-      text: '<state_snapshot><overall_goal>summary</overall_goal></state_snapshot>',
-      usage: { promptTokenCount: 1_000, candidatesTokenCount: 200 },
-    }));
-
-  const config = {
-    getSessionId: () => 'thought-signature-budget-session',
-    getTelemetryLogPromptsEnabled: () => false,
-    getUsageStatisticsEnabled: () => false,
-    getDebugMode: () => false,
-    getDebugLogger: () => ({ warn: vi.fn(), debug: vi.fn(), info: vi.fn() }),
-    getContentGeneratorConfig: () => ({ ...current }),
-    getModel: () => current.model,
-    getCurrentAuthType: () => current.authType,
-    getModelRouteIdentity: () =>
-      `${current.authType}:${current.model}:${current.baseUrl}`,
-    getModelFallbacks: () => [],
-    isModelAvailabilityTrackingEnabled: () => false,
-    getChatCompression: () => undefined,
-    getAutoCompactThreshold: () => undefined,
-    getAllConfiguredModels: () => [],
-    getApprovalMode: () => 'default',
-    getTargetDir: () => '/tmp/test-workspace',
-    getProjectRoot: () => '/tmp/test-workspace',
-    getCliVersion: () => '0.0.0-test',
-    storage: { getProjectTempDir: () => '/tmp' },
-    getContentGenerator: () =>
-      ({
-        generateContentStream: opts.generateContentStream,
-      }) as unknown as ContentGenerator,
-    getBaseLlmClient: () => ({ generateText }),
-    getEffectiveInputModalities: () => ({ image: true }),
-    getHookSystem: () => ({
-      firePreCompactEvent: vi.fn().mockResolvedValue(undefined),
-      firePostCompactEvent: vi.fn().mockResolvedValue(undefined),
-    }),
-    getToolRegistry: () => ({
-      getTool: () => undefined,
-      getAllToolNames: () => [],
-    }),
-    getClearContextOnIdle: () => ({
-      toolResultsThresholdMinutes: 30,
-      toolResultsNumToKeep: 1,
-    }),
-    getFileReadCache: () => ({
-      clear: vi.fn(),
-      markAllReadsEvictedFromHistory: vi.fn(),
-    }),
-    getRestoreAskUserQuestion: () => false,
-    getExecutionEnvironment: () => ({ invalidateReadCache: vi.fn() }),
-    getTruncateToolOutputThreshold: () => 1_000_000,
-    getTruncateToolOutputLines: () => 1_000,
-    getOutputFormat: () => 'text',
-  } as unknown as Config;
-
-  return {
-    config,
-    setRoute: (route) => {
-      current = {
-        ...current,
-        ...route,
-      };
-    },
-  };
-}
 
 describe('LlmChat thoughtSignature wire-aware budgeting', () => {
   it('does not trigger hard-rescue failure or clamp maxOutputTokens to 1 when switching from Anthropic to OpenAI with large thoughtSignatures', async () => {
@@ -490,7 +380,7 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
     expect(result).toBe(expected);
   });
 
-  it('keeps provider output above the text floor and adds wire-sent signature replay', () => {
+  it('keeps provider output above the text floor without adding opaque signature bytes', () => {
     const signature = 'gAAAAAB' + 's'.repeat(40_000);
     const parts = [
       {
@@ -515,7 +405,7 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
       [],
       recoveryUserContent,
       20_000,
-      5_000 + Math.ceil(signature.length / 4),
+      5_000,
       imageTokenEstimate,
       true,
       AuthType.USE_ANTHROPIC,
@@ -523,7 +413,7 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
     expect(result).toBe(expected);
   });
 
-  it('prices a textless wire-sent signature when the output count is placeholder 1', () => {
+  it('does not inflate recovery with opaque signature bytes when the output count is placeholder 1', () => {
     const signature = 'gAAAAAB' + 's'.repeat(40_000);
     const recoveryUserContent = userText('continue');
     const imageTokenEstimate = 1_200;
@@ -543,7 +433,7 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
       [],
       recoveryUserContent,
       20_000,
-      1 + Math.ceil(signature.length / 4),
+      1,
       imageTokenEstimate,
       true,
       AuthType.USE_ANTHROPIC,
@@ -669,7 +559,7 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
     expect(secondRecoveryCap).toBeLessThan(15_000);
   });
 
-  it('prices a replayed Anthropic thought signature in the placeholder-output recovery estimate', async () => {
+  it('does not let an opaque Anthropic thought signature crush the placeholder-output recovery cap', async () => {
     const capturedMaxOutputs: Array<number | undefined> = [];
     let callCount = 0;
     const signature = 'gAAAAAB' + 's'.repeat(200_000);
@@ -699,9 +589,9 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
         }
         return streamOf(
           modelChunk([{ text: 'done' }], 'STOP', {
-            promptTokenCount: 52_000,
+            promptTokenCount: 2_200,
             candidatesTokenCount: 5,
-            totalTokenCount: 52_005,
+            totalTokenCount: 2_205,
           }),
         );
       },
@@ -724,12 +614,10 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
     }
 
     expect(capturedMaxOutputs).toHaveLength(2);
-    // The Anthropic converter replays the text-bearing thought signature
-    // (~50K tokens), so only the 4K minimum remains for the recovery cap.
-    // Stripping it unconditionally would leave a ~53K cap and an over-window
-    // continuation.
-    expect(capturedMaxOutputs[1]!).toBeGreaterThanOrEqual(4_000);
-    expect(capturedMaxOutputs[1]!).toBeLessThanOrEqual(10_000);
+    // Visible truncated output (~1K tokens) is counted against the 65_536
+    // window, while the 200K-char opaque signature is NOT billed at chars/4.
+    expect(capturedMaxOutputs[1]!).toBeGreaterThan(45_000);
+    expect(capturedMaxOutputs[1]!).toBeLessThan(55_000);
   });
 
   it('uses the switched retry route authType when reactive 413 compression anchors on the real history', async () => {
@@ -852,7 +740,7 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
     expect(capturedMaxOutputs[2]!).toBeLessThan(40_000);
   });
 
-  it('does not treat a wire-forwarded signature as output but prices its replay', async () => {
+  it('does not dock recovery maxOutputTokens by opaque thoughtSignature length', async () => {
     const capturedMaxOutputs: Array<number | undefined> = [];
     let callCount = 0;
     const signature = 'gAAAAAB' + 's'.repeat(40_000);
@@ -906,13 +794,13 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
     }
 
     expect(capturedMaxOutputs).toHaveLength(2);
-    // Prompt 20_000 + output 2_000 + signature replay ~10_002 + recovery
-    // leaves roughly a 23K cap (not ~33K that ignores the replay, and not 1).
-    expect(capturedMaxOutputs[1]!).toBeGreaterThan(18_000);
-    expect(capturedMaxOutputs[1]!).toBeLessThan(30_000);
+    // Prompt 20_000 + output 2_000 + recovery (~33K cap; not docked by the
+    // 40K-char opaque signature).
+    expect(capturedMaxOutputs[1]!).toBeGreaterThan(30_000);
+    expect(capturedMaxOutputs[1]!).toBeLessThan(36_000);
   });
 
-  it('prices a textless wire-sent signature when output usage is placeholder 1', async () => {
+  it('does not dock recovery maxOutputTokens for a short thought with large opaque signature when output usage is placeholder 1', async () => {
     const capturedMaxOutputs: Array<number | undefined> = [];
     let callCount = 0;
     const signature = 'gAAAAAB' + 's'.repeat(40_000);
@@ -935,9 +823,9 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
         }
         return streamOf(
           modelChunk([{ text: 'done' }], 'STOP', {
-            promptTokenCount: 30_100,
+            promptTokenCount: 20_100,
             candidatesTokenCount: 5,
-            totalTokenCount: 30_105,
+            totalTokenCount: 20_105,
           }),
         );
       },
@@ -960,8 +848,8 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
     }
 
     expect(capturedMaxOutputs).toHaveLength(2);
-    expect(capturedMaxOutputs[1]!).toBeGreaterThan(20_000);
-    expect(capturedMaxOutputs[1]!).toBeLessThan(30_000);
+    expect(capturedMaxOutputs[1]!).toBeGreaterThan(32_000);
+    expect(capturedMaxOutputs[1]!).toBeLessThan(38_000);
   });
 
   it('does not subtract unsent Anthropic thoughtSignatures from lastPromptTokenCount in compressFast on OpenAI', () => {

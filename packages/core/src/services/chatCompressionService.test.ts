@@ -4522,6 +4522,13 @@ describe('issue #9455: compression requests fit the receiving window', () => {
        * rejecting the request.
        */
       stopAtWindow?: boolean;
+      /**
+       * When true, bill thought-signature characters at char/4 on top of the
+       * signature-blind local estimate (simulates a backend that counts opaque
+       * signature bytes). Defaults to false, matching providers that never
+       * tokenize opaque signatures as prompt text.
+       */
+      billSignatures?: boolean;
     } = {},
   ) {
     const window = o.window ?? WINDOW;
@@ -4534,9 +4541,6 @@ describe('issue #9455: compression requests fit the receiving window', () => {
           (part) => isUserText(entry, part) === userText,
         ),
       }));
-    // The provider bills a thought signature whether or not the local
-    // estimate counts one, so the bill sets signatures aside from the
-    // estimate and adds them back at char/4 (#15936 R5-1).
     const billed = (contents: Content[]) => {
       let signatureChars = 0;
       const unsigned = contents.map((entry) => ({
@@ -4548,7 +4552,10 @@ describe('issue #9455: compression requests fit the receiving window', () => {
           return rest;
         }),
       }));
-      return estimateContentTokens(unsigned) + Math.ceil(signatureChars / 4);
+      return (
+        estimateContentTokens(unsigned) +
+        (o.billSignatures ? Math.ceil(signatureChars / 4) : 0)
+      );
     };
     const generateText = vi.fn(async (opts: GenerateTextOptions) => {
       const contents = opts.contents as Content[];
@@ -4938,12 +4945,12 @@ describe('issue #9455: compression requests fit the receiving window', () => {
     );
   });
 
-  it('sizes the first request for the thought signatures it replays', async () => {
-    // Signed thought parts go out with their signatures: 30K tokens of text
-    // plus 20K of signatures. Counting only the text leaves room for the full
-    // output budget, and the provider rejects 50K + 20K against a 64K window
-    // (#9455; #15936 R5-1).
-    mockBackend();
+  it('recovers via reactive retry when a signature-billing backend rejects the first request as over-window', async () => {
+    // This backend bills opaque signature bytes at char/4 (signatures are on
+    // the wire here because the route auth is unspecified): 30K of text plus
+    // 20K of signatures overflows the 64K window on the first attempt, so
+    // reactive retry must shrink and send a second request.
+    mockBackend({ billSignatures: true });
     const signature = 's'.repeat(8_000);
     const history: Content[] = [userText('original request: port the parser')];
     for (let i = 0; i < 10; i++) {
@@ -4965,15 +4972,18 @@ describe('issue #9455: compression requests fit the receiving window', () => {
     const result = await compressHistory(history, 50_000);
 
     expectCompressed(result);
-    expect(sent).toHaveLength(1);
+    expect(sent).toHaveLength(2);
+    expect(sent[0]!.promptTokens + sent[0]!.maxOutputTokens).toBeGreaterThan(
+      WINDOW,
+    );
+    const succeeded = sent[1]!;
     expect(
-      sent[0]!.contents
+      succeeded.contents
         .flatMap((entry) => entry.parts ?? [])
         .filter((part) => part.thoughtSignature === signature),
     ).toHaveLength(10);
-    expect(sent[0]!.maxOutputTokens).toBeLessThan(COMPACT_MAX_OUTPUT_TOKENS);
     expect(
-      sent[0]!.promptTokens + sent[0]!.maxOutputTokens,
+      succeeded.promptTokens + succeeded.maxOutputTokens,
     ).toBeLessThanOrEqual(WINDOW);
   });
 
