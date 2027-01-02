@@ -2768,6 +2768,7 @@ export class Config {
   private readonly maxWallTimeSeconds: number;
   private readonly maxToolCalls: number;
   private readonly clearContextOnIdle: ClearContextOnIdleSettings;
+  private readonly explicitToolResultsTotalCharsThreshold: boolean;
   private readonly sessionTokenLimit: number;
   private readonly listExtensions: boolean;
   private readonly overrideExtensions?: string[];
@@ -3303,6 +3304,8 @@ export class Config {
     const clearContextOnIdle = params.clearContextOnIdle;
     const toolResultsThresholdMinutes =
       clearContextOnIdle?.toolResultsThresholdMinutes ?? 60;
+    this.explicitToolResultsTotalCharsThreshold =
+      clearContextOnIdle?.toolResultsTotalCharsThreshold !== undefined;
     this.clearContextOnIdle = {
       toolResultsThresholdMinutes,
       toolResultsNumToKeep: clearContextOnIdle?.toolResultsNumToKeep ?? 5,
@@ -7839,6 +7842,10 @@ export class Config {
 
   getClearContextOnIdle(): ClearContextOnIdleSettings {
     return this.clearContextOnIdle;
+  }
+
+  hasExplicitToolResultsTotalCharsThreshold(): boolean {
+    return this.explicitToolResultsTotalCharsThreshold;
   }
 
   getSessionTokenLimit(): number {
