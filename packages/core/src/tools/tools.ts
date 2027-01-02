@@ -740,6 +740,13 @@ export interface ToolResult {
   /** A Skill load had no tool grants or hooks, or approved the recorded settings. */
   skillRestoreEffects?: false | string;
 
+  /** Display metadata only. Warnings must not contain skill or command text. */
+  skillActivation?: {
+    kind: 'query' | 'loaded' | 'reused' | 'command';
+    source?: 'bundled' | 'project' | 'user' | 'extension';
+    warnings?: string[];
+  };
+
   /**
    * End the current turn after recording this successful result, for example
    * at a Goal checkpoint or when another session takes over implementation.
