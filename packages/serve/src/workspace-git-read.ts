@@ -25,6 +25,7 @@ import { devNull, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
+import { statusScope } from './workspace-private-paths.js';
 import {
   isSameFileIdentity,
   openNoFollowWithParentIdentity,
@@ -142,13 +143,6 @@ function isJavaBlankBranch(name: string): boolean {
 }
 // Diff needs both rename endpoints and counts non-queryable rows as hidden.
 const scope = ['--', ':(top,exclude,icase).qwen-managed-worktrees'];
-const statusScope = [
-  '--',
-  ...['.git', '.qwen-child-workspaces', '.qwen-managed-*'].flatMap((name) => [
-    `:(top,exclude,icase,glob)**/${name}`,
-    `:(top,exclude,icase,glob)**/${name}/**`,
-  ]),
-];
 const diff = [
   'diff',
   '--no-color',

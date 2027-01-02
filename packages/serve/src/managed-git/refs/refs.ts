@@ -7,6 +7,7 @@
 import { execFile, type ExecFileException, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import type { Stats } from 'node:fs';
 import {
   link,
   lstat,
@@ -25,7 +26,11 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { isProxy } from 'node:util/types';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { fitsMetadata } from '../metadata.js';
+import {
+  statusScope,
+  isPrivatePathSegment,
+} from '../../workspace-private-paths.js';
+import { fitsMetadata, MAX_METADATA_ENTRIES } from '../metadata.js';
 
 export type Context = {
   root: string;
@@ -62,6 +67,24 @@ export type Output =
 const exec = promisify(execFile);
 const log = createDebugLogger('MANAGED_GIT_REFS');
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const treeEntry =
+  /^(100644|100755) blob ([a-f0-9]{40}|[a-f0-9]{64})\t([\s\S]+)$/;
+const foldPath = (value: string) => value.normalize('NFD').toLowerCase();
+// Git accepts several spellings for a boolean config value.
+const truthy = (value: string | undefined) => {
+  const lower = (value ?? '').toLowerCase();
+  return lower === 'true' || lower === 'yes' || lower === 'on' || lower === '1';
+};
+// Bounds the per-path round-trip probe; a switch touching more genuinely
+// converting blobs than this is refused rather than admitted unverified.
+const MAX_CONVERTED_BLOBS = 64;
+// Mirrors WorkspaceGitAccess.checkTree: it walks at depth 128, rejects
+// `nameCount - root.nameCount >= 128` and stops after 100000 visited entries.
+const MAX_TARGET_DEPTH = 128;
+const MAX_TARGET_ENTRIES = 100000;
+const PATH_MAX = process.platform === 'darwin' ? 1024 : 4096;
+// Bounds the one-pass blob scan used to find CR-bearing blobs.
+const MAX_SCAN_BYTES = 256 * 1024 * 1024;
 const safeUrl =
   /^https:\/\/github\.com\/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/;
 const remoteName = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
@@ -189,11 +212,7 @@ async function worker(
   validate(raw);
   // Callers may reuse the request while Git commands are in flight.
   const input = { ...raw };
-  requireState(
-    !phase ||
-      (input.operation !== 'refs' && input.operation !== 'switchBranch'),
-    400,
-  );
+  requireState(!phase || input.operation !== 'refs', 400);
   if (
     input.operation === 'createBranch' &&
     phase !== 'actual' &&
@@ -242,7 +261,10 @@ async function worker(
     return stdout.replace(/\n$/, '');
   }
 
-  async function scanListing(args: string[], reject?: RegExp) {
+  async function scanListing(
+    args: string[],
+    reject?: RegExp | ((entry: string) => boolean),
+  ) {
     const child = spawn('git', [...gitArgs, ...args], {
       ...gitOptions,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -260,11 +282,589 @@ async function worker(
       if (!reject) return;
       const entries = (partial + chunk).split('\0');
       partial = entries.pop()!;
-      if (entries.some((entry) => reject.test(entry))) valid = false;
+      const bad =
+        typeof reject === 'function'
+          ? reject
+          : (entry: string) => reject.test(entry);
+      if (entries.some(bad)) valid = false;
     });
     const [code] = await once(child, 'close');
     requireState(code === 0 && valid && !partial);
     return digest.digest('hex');
+  }
+
+  function rawGit(args: string[], input?: Buffer) {
+    return new Promise<Buffer>((resolve, reject) => {
+      const child = spawn('git', [...gitArgs, ...args], {
+        ...gitOptions,
+        stdio: ['pipe', 'pipe', 'ignore'],
+      });
+      const stdout = child.stdout;
+      const stdin = child.stdin;
+      if (!stdout || !stdin) {
+        reject(Object.assign(new Error('Refs unavailable'), { status: 409 }));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let size = 0;
+      let failed = false;
+      let valid = true;
+      stdout.on('error', () => {
+        valid = false;
+      });
+      // A child that exits early closes its stdin; an unhandled EPIPE here
+      // would abort the whole worker instead of failing this request.
+      stdin.on('error', () => {
+        valid = false;
+      });
+      stdout.on('data', (chunk: Buffer) => {
+        size += chunk.length;
+        if (size <= 64 * 1024 * 1024) chunks.push(chunk);
+        else failed = true;
+      });
+      child.on('error', reject);
+      child.on('close', (code) => {
+        if (code === 0 && valid && !failed) resolve(Buffer.concat(chunks));
+        else
+          reject(Object.assign(new Error('Refs unavailable'), { status: 409 }));
+      });
+      stdin.end(input);
+    });
+  }
+
+  async function observeFiles() {
+    const child = spawn(
+      'git',
+      [
+        ...gitArgs,
+        'status',
+        '--porcelain=v1',
+        '-z',
+        '--untracked-files=all',
+        '--ignore-submodules=none',
+        ...statusScope,
+      ],
+      {
+        ...gitOptions,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      },
+    );
+    const digest = createHash('sha256');
+    let clean = true;
+    let ended = true;
+    let valid = true;
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('error', () => {
+      valid = false;
+    });
+    child.stdout.on('data', (chunk: string) => {
+      if (chunk.includes('\uFFFD')) valid = false;
+      if (chunk.length > 0) {
+        clean = false;
+        ended = chunk.endsWith('\0');
+        digest.update(chunk);
+      }
+    });
+    const [code] = await once(child, 'close');
+    requireState(code === 0 && valid && (clean || ended));
+    return { clean, digest: clean ? hash('[]') : digest.digest('hex') };
+  }
+
+  async function noIgnoredFiles() {
+    const child = spawn(
+      'git',
+      [
+        ...gitArgs,
+        'ls-files',
+        '-z',
+        '--others',
+        '--ignored',
+        '--exclude-standard',
+        ...statusScope,
+      ],
+      {
+        ...gitOptions,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      },
+    );
+    let empty = true;
+    let valid = true;
+    child.stdout.on('error', () => {
+      valid = false;
+    });
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (chunk.length > 0) empty = false;
+    });
+    const [code] = await once(child, 'close');
+    requireState(code === 0 && valid);
+    return empty;
+  }
+
+  async function projectTargetIndex(
+    targetOid: string,
+    oidLength: number,
+    ignoreCase: boolean,
+  ) {
+    const child = spawn('git', [...gitArgs, 'ls-tree', '-rz', targetOid], {
+      ...gitOptions,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const digest = createHash('sha256');
+    const seenFiles = ignoreCase ? new Set<string>() : undefined;
+    const seenDirs = ignoreCase ? new Set<string>() : undefined;
+    const dirs = new Set<string>();
+    const rootBytes = Buffer.byteLength(root) + 1;
+    let files = 0;
+    let partial = '';
+    let valid = true;
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('error', () => {
+      valid = false;
+    });
+    child.stdout.on('data', (chunk: string) => {
+      if (!valid) return;
+      if (chunk.includes('\uFFFD')) {
+        valid = false;
+        return;
+      }
+      const entries = (partial + chunk).split('\0');
+      partial = entries.pop()!;
+      for (const entry of entries) {
+        const match = treeEntry.exec(entry);
+        if (!match) {
+          valid = false;
+          return;
+        }
+        const [, mode, obj, filePath] = match;
+        const parts = filePath.split('/');
+        if (
+          obj.length !== oidLength ||
+          filePath.startsWith('/') ||
+          filePath.endsWith('/') ||
+          rootBytes + Buffer.byteLength(filePath) >= PATH_MAX ||
+          parts.length >= MAX_TARGET_DEPTH ||
+          parts.some(
+            (part) =>
+              !part ||
+              part === '.' ||
+              part === '..' ||
+              isPrivatePathSegment(part),
+          )
+        ) {
+          valid = false;
+          return;
+        }
+        let prefix = '';
+        for (let i = 0; i < parts.length - 1; i++) {
+          prefix = i === 0 ? parts[0]! : `${prefix}/${parts[i]!}`;
+          dirs.add(prefix);
+        }
+        files += 1;
+        if (1 + files + dirs.size > MAX_TARGET_ENTRIES) {
+          valid = false;
+          return;
+        }
+        if (seenFiles && seenDirs) {
+          const folded = foldPath(filePath);
+          if (seenFiles.has(folded) || seenDirs.has(folded)) {
+            valid = false;
+            return;
+          }
+          seenFiles.add(folded);
+          for (
+            let slash = folded.lastIndexOf('/');
+            slash >= 0;
+            slash = folded.lastIndexOf('/', slash - 1)
+          ) {
+            const dir = folded.slice(0, slash);
+            if (seenFiles.has(dir)) {
+              valid = false;
+              return;
+            }
+            if (seenDirs.has(dir)) break;
+            seenDirs.add(dir);
+          }
+        }
+        digest.update(`H ${mode} ${obj} 0\t${filePath}\0`);
+      }
+    });
+    const [code] = await once(child, 'close');
+    requireState(code === 0 && valid && !partial);
+    return { index: digest.digest('hex'), files, dirs };
+  }
+
+  async function checkSwitchCapacity(
+    target: Awaited<ReturnType<typeof projectTargetIndex>>,
+    currentFiles: number,
+    growth: number,
+  ) {
+    if (metadataEntries)
+      requireState(metadataEntries.size + growth <= MAX_METADATA_ENTRIES, 503);
+
+    // Java walks the whole checkout, including .git and ignored paths. Replace
+    // the clean index's files and count shared directories only once. Git may
+    // prune empty directories, but admission cannot rely on it doing so.
+    let entries = 1;
+    const pending = [''];
+    while (pending.length) {
+      const dir = pending.pop()!;
+      for await (const entry of await opendir(join(root, dir), {
+        bufferSize: 256,
+      })) {
+        deadline.throwIfAborted();
+        requireState(++entries <= MAX_TARGET_ENTRIES);
+        if (!entry.isDirectory()) continue;
+        requireState(!entry.name.includes('\uFFFD'));
+        const path = dir ? `${dir}/${entry.name}` : entry.name;
+        target.dirs.delete(path);
+        pending.push(path);
+      }
+    }
+    requireState(
+      entries - currentFiles + target.files + target.dirs.size + growth <=
+        MAX_TARGET_ENTRIES,
+    );
+  }
+
+  /**
+   * One-pass scan of target blobs recording, per path, whether it holds a CR
+   * byte and whether it looks binary (NUL in the first 8 KiB, like Git). The
+   * caller decides which combination is dangerous for that path's attributes.
+   */
+  async function scanBlobs(targetOid: string, paths: string[]) {
+    const flags = new Map<string, { cr: boolean; nul: boolean }>();
+    const child = spawn('git', [...gitArgs, 'cat-file', '--batch'], {
+      ...gitOptions,
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    const stdout = child.stdout;
+    const stdin = child.stdin;
+    if (!stdout || !stdin)
+      return new Map(paths.map((path) => [path, { cr: true, nul: false }]));
+    let pending: Buffer = Buffer.alloc(0);
+    let body = -1;
+    let left = 0;
+    let cr = false;
+    let nul = false;
+    let inBody = 0;
+    let index = 0;
+    let scanned = 0;
+    let overflow = false;
+    let valid = true;
+    const finish = (failed = false) => {
+      const path = paths[index];
+      if (path !== undefined)
+        flags.set(path, {
+          // A failed or oversized read is treated as dangerous in both modes.
+          cr: failed || overflow || cr,
+          nul: failed || overflow ? false : nul,
+        });
+      index++;
+      body = -1;
+      left = 0;
+      cr = false;
+      nul = false;
+      inBody = 0;
+    };
+    stdout.on('error', () => {
+      valid = false;
+    });
+    stdin.on('error', () => {
+      valid = false;
+    });
+    stdout.on('data', (chunk: Buffer) => {
+      if (!valid) return;
+      scanned += chunk.length;
+      if (scanned > MAX_SCAN_BYTES) overflow = true;
+      pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+      for (;;) {
+        if (body < 0) {
+          const nl = pending.indexOf(0x0a);
+          if (nl < 0) return;
+          const header = pending.subarray(0, nl).toString('utf8');
+          pending = pending.subarray(nl + 1);
+          const match = /^\S+ \w+ (\d+)$/.exec(header);
+          if (!match) {
+            // "<spec> missing" or an unexpected shape: probe defensively.
+            finish(true);
+            continue;
+          }
+          body = Number(match[1]);
+          left = body + 1;
+          continue;
+        }
+        const take = Math.min(pending.length, left);
+        if (take > 0) {
+          const segment = pending.subarray(0, take);
+          if (!cr && segment.includes(0x0d)) cr = true;
+          if (!nul && inBody < 8000) {
+            const head = segment.subarray(0, Math.max(0, 8000 - inBody));
+            if (head.includes(0x00)) nul = true;
+          }
+          inBody += take;
+          pending = pending.subarray(take);
+          left -= take;
+        }
+        if (left > 0) return;
+        finish();
+      }
+    });
+    child.on('error', () => {
+      valid = false;
+    });
+    for (const path of paths) stdin.write(`${targetOid}:${path}\n`);
+    stdin.end();
+    const [code] = await once(child, 'close');
+    requireState(code === 0 && valid && index === paths.length);
+    return flags;
+  }
+
+  async function checkConvertedBlobs(
+    targetOid: string,
+    paths: string[],
+    autocrlf: string,
+  ) {
+    if (!paths.length) return;
+    const listing = await rawGit(
+      ['check-attr', '--stdin', '-z', '--all'],
+      Buffer.from(paths.map((path) => `${path}\0`).join('')),
+    );
+    const fields = listing.toString('utf8').split('\0');
+    // `text` set or a bare `eol` normalise every time (no content check), which
+    // is different from `text=auto`/core.autocrlf, where Git skips binaries.
+    const explicit = new Set<string>();
+    const autoText = new Set<string>();
+    const binary = new Set<string>();
+    const risky = new Set<string>();
+    for (let i = 0; i + 2 < fields.length && fields[i]; i += 3) {
+      const path = fields[i]!;
+      const name = fields[i + 1]!;
+      const value = fields[i + 2]!;
+      if (name === 'text') {
+        if (value === 'unset') binary.add(path);
+        else if (value === 'set' || value === 'true') explicit.add(path);
+        else if (value === 'auto') autoText.add(path);
+        else if (value !== 'unspecified') autoText.add(path);
+      } else if (name === 'eol') {
+        if (value === 'lf' || value === 'crlf') {
+          if (!autoText.has(path)) explicit.add(path);
+        }
+      } else if (
+        (name === 'filter' ||
+          name === 'working-tree-encoding' ||
+          name === 'ident' ||
+          name === 'crlf') &&
+        value !== 'unspecified' &&
+        value !== 'unset'
+      )
+        risky.add(path);
+    }
+    // core.autocrlf only decides the default action for paths with no text-ish
+    // attribute, and that action is the auto one.
+    const forced = autocrlf === 'true' || autocrlf === 'input';
+    const scanned: string[] = [];
+    const modes = new Map<string, 'explicit' | 'auto'>();
+    for (const path of paths) {
+      if (binary.has(path)) continue;
+      const mode = explicit.has(path)
+        ? 'explicit'
+        : autoText.has(path) || forced
+          ? 'auto'
+          : undefined;
+      if (!mode) continue;
+      // `cat-file --batch` is line oriented, so an embedded newline has to be
+      // probed through argv instead of the batch scan.
+      if (path.includes('\n')) risky.add(path);
+      else {
+        scanned.push(path);
+        modes.set(path, mode);
+      }
+    }
+    if (scanned.length) {
+      const flags = await scanBlobs(targetOid, scanned);
+      for (const path of scanned) {
+        const flag = flags.get(path);
+        if (!flag?.cr) continue;
+        // Only the auto action consults Git's binary heuristic; explicit text
+        // normalises a NUL-bearing blob just the same.
+        if (modes.get(path) === 'explicit' || !flag.nul) risky.add(path);
+      }
+    }
+    requireState(risky.size <= MAX_CONVERTED_BLOBS);
+    for (const path of risky) {
+      deadline.throwIfAborted();
+      const blob = await git('rev-parse', '--verify', `${targetOid}:${path}`);
+      const filtered = await rawGit([
+        'cat-file',
+        '--filters',
+        `${targetOid}:${path}`,
+      ]);
+      const roundTrip = (
+        await rawGit(['hash-object', '--stdin', `--path=${path}`], filtered)
+      )
+        .toString('utf8')
+        .trim();
+      // A blob whose filtered form cleans back to a different object checks out
+      // dirty, so the predicted clean worktree would be wrong.
+      requireState(roundTrip === blob);
+    }
+  }
+
+  async function checkSwitchGuards(
+    fromOid: string,
+    toOid: string,
+    ignoreCase: boolean,
+    autocrlf: string,
+  ) {
+    if (fromOid === toOid) return;
+    const diff = await git(
+      'diff-tree',
+      '-r',
+      '--no-commit-id',
+      '--no-renames',
+      '--raw',
+      '--no-abbrev',
+      '-z',
+      fromOid,
+      toOid,
+    );
+    if (!diff) return;
+    const fields = diff.split('\0');
+    requireState(fields.pop() === '' && fields.length % 2 === 0);
+    const added: string[] = [];
+    const deleted = new Set<string>();
+    const changed: string[] = [];
+    const blobs = new Set<string>();
+    let ignoreRules = false;
+    let attributes = false;
+    for (let i = 0; i < fields.length; i += 2) {
+      const [, , , blob, status] = fields[i]!.split(' ');
+      const filePath = fields[i + 1]!;
+      requireState(
+        (status === 'A' ||
+          status === 'D' ||
+          status === 'M' ||
+          status === 'T') &&
+          filePath.length > 0,
+      );
+      const base = filePath.slice(filePath.lastIndexOf('/') + 1);
+      // A case-insensitive volume (or a server that normalises names) can map
+      // `.gitignore.`, `.gitignore ` and `x:.gitignore` onto the real rule file,
+      // so those spellings are folded whenever the repository is insensitive.
+      const folded = base.toLowerCase();
+      const rule = ignoreCase
+        ? folded.split(':', 1)[0]!.replace(/[. ]+$/, '')
+        : base;
+      if (rule === '.gitignore') ignoreRules = true;
+      else if (rule === '.gitattributes') attributes = true;
+      if (status === 'A') added.push(filePath);
+      else if (status === 'D') deleted.add(filePath);
+      if (status !== 'D') {
+        requireState(oid.test(blob));
+        blobs.add(blob);
+        changed.push(filePath);
+      }
+    }
+    // A changed attribute file can renormalize tracked content on checkout, and
+    // a changed ignore rule can turn an ignored file into an untracked one; both
+    // hazards are decided here so prepare never predicts a clean worktree.
+    requireState(!attributes);
+    if (ignoreRules) requireState(await noIgnoredFiles());
+    // ls-tree reports the recorded mode even if checkout cannot find the blob.
+    if (blobs.size) {
+      const types = await rawGit(
+        ['cat-file', '--batch-check=%(objecttype)'],
+        Buffer.from([...blobs].join('\n') + '\n'),
+      );
+      requireState(types.toString() === 'blob\n'.repeat(blobs.size));
+    }
+    await checkConvertedBlobs(toOid, changed, autocrlf);
+    if (!added.length) return;
+    const deletedByFold = new Map<string, string[]>();
+    if (ignoreCase) {
+      for (const path of deleted) {
+        const folded = foldPath(path);
+        const list = deletedByFold.get(folded);
+        if (list) list.push(path);
+        else deletedByFold.set(folded, [path]);
+      }
+    }
+    const isDeletedEntry = async (rel: string, info: Stats) => {
+      if (deleted.has(rel)) return true;
+      if (!ignoreCase) return false;
+      const candidates = deletedByFold.get(foldPath(rel));
+      if (!candidates) return false;
+      for (const candidate of candidates) {
+        const candidateInfo = await exists(join(root, candidate));
+        if (
+          candidateInfo &&
+          candidateInfo.dev === info.dev &&
+          candidateInfo.ino === info.ino
+        )
+          return true;
+      }
+      return false;
+    };
+    const ancestorState = new Map<string, 'absent' | 'dir'>();
+    for (const targetPath of added) {
+      deadline.throwIfAborted();
+      const parts = targetPath.split('/');
+      // A missing ancestor can mask ENAMETOOLONG. Probe long components at
+      // the existing root so APFS can still accept multibyte names.
+      for (const part of parts) {
+        if (Buffer.byteLength(part) > 255) await exists(join(root, part));
+      }
+      let skipped = false;
+      let prefix = '';
+      for (let i = 0; i < parts.length - 1; i++) {
+        prefix = i === 0 ? parts[0]! : `${prefix}/${parts[i]!}`;
+        const cached = ancestorState.get(prefix);
+        if (cached === 'absent') {
+          skipped = true;
+          break;
+        }
+        if (cached === 'dir') continue;
+        const info = await exists(join(root, prefix));
+        if (!info) {
+          ancestorState.set(prefix, 'absent');
+          skipped = true;
+          break;
+        }
+        if (info.isDirectory()) {
+          ancestorState.set(prefix, 'dir');
+          continue;
+        }
+        requireState(await isDeletedEntry(prefix, info));
+        ancestorState.set(prefix, 'absent');
+        skipped = true;
+        break;
+      }
+      if (skipped) continue;
+      const info = await exists(join(root, targetPath));
+      if (!info) continue;
+      if (!info.isDirectory()) {
+        requireState(await isDeletedEntry(targetPath, info));
+        continue;
+      }
+      const pending = [targetPath];
+      while (pending.length) {
+        const dirRel = pending.pop()!;
+        for await (const entry of await opendir(join(root, dirRel))) {
+          deadline.throwIfAborted();
+          requireState(!entry.name.includes('\uFFFD'));
+          const childRel = `${dirRel}/${entry.name}`;
+          if (entry.isDirectory()) {
+            requireState(!/^\.git$/i.test(entry.name));
+            pending.push(childRel);
+            continue;
+          }
+          const childInfo = await exists(join(root, childRel));
+          requireState(
+            childInfo && (await isDeletedEntry(childRel, childInfo)),
+          );
+        }
+      }
+    }
   }
 
   function symbolicHead() {
@@ -335,7 +935,7 @@ async function worker(
           !/^include(if)?\./.test(key) &&
           key !== 'extensions.worktreeconfig' &&
           (input.operation === 'refs' ||
-            !/^(url\.|filter\.|credential\.|submodule\.|core\.(worktree|attributesfile|excludesfile|sparsecheckout|fsmonitor|hookspath)|extensions\.partialclone)/.test(
+            !/^(url\.|filter\.|credential\.|submodule\.|core\.(worktree|attributesfile|excludesfile|sparsecheckout|fsmonitor|hookspath|ignorestat)|extensions\.partialclone)/.test(
               key,
             )),
       );
@@ -429,14 +1029,14 @@ async function worker(
       requireState(Buffer.byteLength(lines.join('\n')) + 1 <= 1024 * 1024);
       return hash(JSON.stringify(lines.sort()));
     };
-    if (operation !== 'switchBranch') digestRefs(allRefs);
+    const refsDigest = digestRefs(allRefs);
     const before: Evidence | undefined = phase
       ? {
           head,
           symbolicRef: hash(await symbolicHead()),
           index: await scanListing(['ls-files', '-svz']),
-          files: hash('[]'),
-          refs: digestRefs(allRefs),
+          files: (await observeFiles()).digest,
+          refs: refsDigest,
           config: hash(original),
         }
       : undefined;
@@ -451,11 +1051,13 @@ async function worker(
       'MERGE_HEAD',
       'CHERRY_PICK_HEAD',
       'REVERT_HEAD',
+      'REBASE_HEAD',
       'rebase-apply',
       'rebase-merge',
       'sequencer',
       'BISECT_LOG',
       'index.lock',
+      'HEAD.lock',
     ])
       requireState(!(await exists(join(dir, state))));
     requireState(!(await git('ls-files', '-u')));
@@ -590,19 +1192,102 @@ async function worker(
         );
       } else {
         requireState(target && !target.current && !target.occupied);
-        await scanListing(['ls-files', '-svz'], /^(?:[a-z]|S) |^H 160000 /);
-        await scanListing(['ls-tree', '-rz', target.oid], /^160000 /);
+        // refs/heads only ever holds commits; peel anyway so every later read
+        // (tree projection, diff, intended head) sees the commit object, and
+        // refuse a loose ref aimed at an annotated tag object.
+        const targetOid = await git(
+          'rev-parse',
+          '--verify',
+          `${target.oid}^{commit}`,
+        );
+        requireState(target.oid === targetOid);
+        // for-each-ref reports the final target. A chain through HEAD changes
+        // that field even when both branch tips point at the same commit.
+        const currentRef = `refs/heads/${current.name}`;
+        for (const line of allRefs) {
+          if (!line.endsWith(`\0${currentRef}`)) continue;
+          let ref = line.split('\0', 1)[0]!;
+          while (ref !== currentRef) {
+            ref = await git('symbolic-ref', '--no-recurse', '--', ref);
+            requireState(ref !== 'HEAD');
+          }
+        }
+        const ignoreCase =
+          truthy(settings.get('core.ignorecase')) ||
+          process.platform === 'darwin' ||
+          process.platform === 'win32';
+        // Symlink and runtime-private entries are refused on both sides: the
+        // access layer rejects symlinks, and a private path would be hidden by
+        // the status probe while still landing in the checkout.
+        let currentFiles = 0;
+        const currentIndex = await scanListing(
+          ['ls-files', '-svz'],
+          (entry) => {
+            currentFiles++;
+            const tab = entry.indexOf('\t');
+            if (!/^H (?:100644|100755) /.test(entry) || tab < 0) return true;
+            const parts = entry.slice(tab + 1).split('/');
+            return (
+              parts.length >= MAX_TARGET_DEPTH ||
+              parts.some((part) => isPrivatePathSegment(part))
+            );
+          },
+        );
+        if (before) requireState(currentIndex === before.index);
+        const projected = await projectTargetIndex(
+          targetOid,
+          head.length,
+          ignoreCase,
+        );
+        const status = await observeFiles();
         requireState(
-          !(await git(
-            'status',
-            '--porcelain=v1',
-            '-z',
-            '--untracked-files=all',
-            '--ignore-submodules=none',
-          )),
+          status.clean && (!before || before.files === status.digest),
+        );
+        let growth = 0;
+        if (dot.isDirectory()) {
+          if (!(await exists(join(dir, 'index')))) growth++;
+          if (settings.get('extensions.refstorage') === 'reftable') growth++;
+          else {
+            if (!(await exists(join(dir, 'logs')))) growth++;
+            if (!(await exists(join(dir, 'logs/HEAD')))) growth++;
+          }
+          const split = settings.has('core.splitindex')
+            ? (await git('config', '--bool', 'core.splitindex')) === 'true'
+            : await git('rev-parse', '--shared-index-path');
+          if (split) growth++;
+        }
+        await checkSwitchCapacity(projected, currentFiles, growth);
+        const autocrlfValue = (
+          settings.get('core.autocrlf') ?? ''
+        ).toLowerCase();
+        await checkSwitchGuards(
+          head,
+          targetOid,
+          ignoreCase,
+          autocrlfValue === 'input'
+            ? 'input'
+            : truthy(autocrlfValue)
+              ? 'true'
+              : '',
         );
         await recheck();
         await checkBranchPaths();
+        requireState(
+          (await scanListing(['ls-files', '-svz'])) === currentIndex &&
+            (await observeFiles()).clean,
+        );
+        if (before) {
+          const symbolicRef = hash(`refs/heads/${name}`);
+          requireState(before.symbolicRef !== symbolicRef);
+          const intended: Evidence = {
+            ...before,
+            head: targetOid,
+            symbolicRef,
+            index: projected.index,
+            files: hash('[]'),
+          };
+          return { operation: 'prepare', data: { v: 1, before, intended } };
+        }
         await git(
           'switch',
           '--no-guess',
@@ -613,9 +1298,12 @@ async function worker(
         );
         requireState(
           (await git('symbolic-ref', 'HEAD')) === `refs/heads/${name}` &&
-            (await git('rev-parse', 'HEAD')) === target.oid,
+            (await git('rev-parse', 'HEAD')) === targetOid,
         );
-        return { operation, data: { v: 1, head: target.oid } };
+        // Best-effort race guard: a modification that slipped past the
+        // prediction shows up here while the executed result is still known.
+        requireState((await observeFiles()).clean);
+        return { operation, data: { v: 1, head: targetOid } };
       }
     } else {
       const remote = remotes.find((r) => r.name === name);
@@ -738,7 +1426,11 @@ async function worker(
       'Git refs worker unavailable: %s',
       error instanceof Error ? error.message : String(error),
     );
-    if (error instanceof Error && 'status' in error && error.status === 400)
+    if (
+      error instanceof Error &&
+      'status' in error &&
+      (error.status === 400 || error.status === 503)
+    )
       throw error;
     throw Object.assign(new Error('Refs unavailable'), { status: 409 });
   }

@@ -409,8 +409,6 @@ export async function runGitProbe(
   const mutation = key === 'gitPlan' ? input['input'] : input;
   if (!mutation || typeof mutation !== 'object' || !('operation' in mutation))
     return failure('invalid_request');
-  if (mutation.operation === 'switchBranch')
-    return failure('workspace_git_unsupported');
   const refs =
     key === 'gitRefs' || (key === 'gitPlan' && 'refsVersion' in mutation);
   let scope: SessionWorkspaceFileScope | undefined;
@@ -421,13 +419,18 @@ export async function runGitProbe(
   }
   const deadline = Date.now() + WORKER_DEADLINE_MS;
   const signal = AbortSignal.timeout(WORKER_DEADLINE_MS);
+  // Session linked worktrees cannot switch branches, and the index engine has
+  // no switch operation; refuse before probing the checkout so an expired
+  // worktree keeps the same error code.
+  if (mutation.operation === 'switchBranch' && (scope || !refs))
+    return failure('workspace_git_unsupported');
   try {
     const dirs = await workspaceFileDirectories(
       root,
       cwd,
       { device: expected.device, inode: expected.inode },
       scope,
-      true,
+      !(key === 'gitRefs' && mutation.operation === 'switchBranch'),
     );
     const resolve = (entries?: Set<string>) =>
       checkout(root, dirs.base, scope, deadline, 'exact', entries);
