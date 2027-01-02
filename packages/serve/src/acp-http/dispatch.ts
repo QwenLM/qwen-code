@@ -70,6 +70,7 @@ import type * as BridgeErrors from '../acp-session-bridge.js';
 import { runWithAsyncTranscriptTailUuid } from '../prompt-terminal-ledger.js';
 import { FsError } from '../fs/errors.js';
 import { workflowRequestErrorStatus } from '../workflow-errors.js';
+import { parseSessionModelMetadata } from '../session-model-options.js';
 import { WorkspaceRuntimeInitializationError } from '../workspace-runtime-coordinator.js';
 import {
   TooManyActiveDeviceFlowsError,
@@ -1630,6 +1631,21 @@ export class AcpDispatcher {
       throw new AcpParamError('`resolveConflicts` must be a boolean');
     }
     return value;
+  }
+
+  private modelRequest(
+    sessionId: string,
+    modelId: string,
+    params: Record<string, unknown>,
+  ) {
+    const { metadata, error } = parseSessionModelMetadata(params);
+    if (error) throw new AcpParamError(error);
+    return sessionModelRequest(
+      this.executionSandbox,
+      sessionId,
+      modelId,
+      metadata ? { _meta: metadata } : {},
+    );
   }
 
   private parseRequireIdle(params: Record<string, unknown>): boolean {
@@ -3509,7 +3525,7 @@ export class AcpDispatcher {
             if (configId === 'model') {
               await this.bridge.setSessionModel(
                 sessionId,
-                sessionModelRequest(this.executionSandbox, sessionId, rawValue),
+                this.modelRequest(sessionId, rawValue, params),
                 ctx,
               );
             } else if (configId === 'mode') {
@@ -3673,7 +3689,7 @@ export class AcpDispatcher {
             const ctx = this.sessionCtx(conn, sessionId, loopback);
             await this.bridge.setSessionModel(
               sessionId,
-              sessionModelRequest(this.executionSandbox, sessionId, modelId),
+              this.modelRequest(sessionId, modelId, params),
               ctx,
             );
             this.replySession(conn, sessionId, id, {});
