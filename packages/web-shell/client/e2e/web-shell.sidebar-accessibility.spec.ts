@@ -17,6 +17,7 @@ import {
   createSessionListDensityScenario,
   LONG_SESSION_TITLE,
 } from './utils/sessionListDensityFixture';
+import { isLocatorExposed } from './utils/sidebar';
 import {
   gotoSession,
   installScenario,
@@ -77,25 +78,9 @@ async function captureRowBaseline(
 async function expectExposed(locator: Locator) {
   await expect(locator).toBeVisible();
   await expect(locator).toBeInViewport({ ratio: 1 });
-  const exposed = await locator.evaluate((el) => {
-    const { left, right, y, height } = el.getBoundingClientRect();
-    let opacityChainVisible = el.checkVisibility({ opacityProperty: true });
-    for (
-      let node: Element | null = el;
-      node && opacityChainVisible;
-      node = node.parentElement
-    ) {
-      opacityChainVisible =
-        Number.parseFloat(getComputedStyle(node).opacity) > 0;
-    }
-    return (
-      opacityChainVisible &&
-      [left + 2, (left + right) / 2, right - 2].every((x) =>
-        el.contains(document.elementFromPoint(x, y + height / 2)),
-      )
-    );
-  });
-  expect(exposed).toBe(true);
+  expect(
+    await isLocatorExposed(locator, { hitPoints: 'edges', edgeInset: 2 }),
+  ).toBe(true);
 }
 
 async function expectStableTitle(row: Locator, baseline: RowBaseline) {
@@ -144,24 +129,9 @@ async function expectMoreRevealed(row: Locator, more: Locator) {
     '1',
   );
   await expect
-    .poll(
-      () =>
-        more.evaluate((el) => {
-          if (!el.checkVisibility({ opacityProperty: true })) return false;
-          for (let node: Element | null = el; node; node = node.parentElement) {
-            if (Number.parseFloat(getComputedStyle(node).opacity) === 0) {
-              return false;
-            }
-          }
-          const rect = el.getBoundingClientRect();
-          const hit = document.elementFromPoint(
-            rect.left + rect.width / 2,
-            rect.top + rect.height / 2,
-          );
-          return hit !== null && el.contains(hit);
-        }),
-      { message: 'Focused session menu must be visibly revealed' },
-    )
+    .poll(() => isLocatorExposed(more), {
+      message: 'Focused session menu must be visibly revealed',
+    })
     .toBe(true);
 }
 
