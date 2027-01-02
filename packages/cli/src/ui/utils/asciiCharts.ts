@@ -243,7 +243,15 @@ export interface BrailleLineResult {
 }
 
 function fmtAxisValue(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}m`;
+  // Pick the unit from the rounded figure, not the raw value: 999500 is
+  // under a million but rounds to 1000k, a four-digit figure wearing the
+  // smaller unit. Carrying into the next unit prints 1.0m instead.
+  if (Number((n / 1_000_000).toFixed(1)) >= 1000) {
+    return `${(n / 1_000_000_000).toFixed(1)}b`;
+  }
+  if (n >= 1_000_000 || Number((n / 1_000).toFixed(0)) >= 1000) {
+    return `${(n / 1_000_000).toFixed(1)}m`;
+  }
   if (n >= 1_000) return `${(n / 1_000).toFixed(0)}k`;
   return `${n}`;
 }
