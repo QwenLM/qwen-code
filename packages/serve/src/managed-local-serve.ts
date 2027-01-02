@@ -625,6 +625,12 @@ export async function runManagedLocalServe(
   const fallbackCwd = process.cwd();
   const validated = validateManagedLocalFrontDoorConfig(options, fallbackCwd);
   const { approvalMode } = validated;
+  const teamModel = options.team
+    ? (await import('./managed-team-text-model.js')).createTeamTextModel(
+        process.env['QWEN_TEAM_CHAT_PORT'],
+        process.env['QWEN_TEAM_CHAT_MODEL'],
+      )
+    : undefined;
   // Pin this decision across execve: channel loading can later populate
   // process.env from a workspace file, and execve loses that provenance.
   const deploymentEnv = process.env;
@@ -1953,6 +1959,7 @@ export async function runManagedLocalServe(
         createTeamUsers(directory, state),
         frontDoorToken,
         managedLocalWeb,
+        teamModel,
       );
     }
     frontDoor = !legacy

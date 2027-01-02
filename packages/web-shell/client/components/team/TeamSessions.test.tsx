@@ -37,12 +37,13 @@ const shared = {
 function reply(body: object) {
   request.mockResolvedValueOnce(Response.json(body));
 }
-function open() {
+function open(allowChat?: boolean, language: 'en' | 'zh-CN' = 'en') {
   render(
-    <I18nProvider language="en">
+    <I18nProvider language={language}>
       <TeamSessions
         workspaceId="a"
         displayName="Alpha"
+        allowChat={allowChat}
         token="test"
         onUnauthorized={unauthorized}
         onRevoked={revoked}
@@ -227,6 +228,101 @@ it('confirms workspace scope in both directions and trusts only the returned sta
     }),
   );
 });
+
+it.each([true, false, undefined])(
+  'uses the current chat capability after stopping sharing (%s)',
+  async (canChat) => {
+    vi.stubGlobal('confirm', () => true);
+    reply({ data: [{ ...mine, shared: true, canChat: false }] });
+    open(true);
+    reply({ shared: false, canChat });
+    fireEvent.click(await screen.findByText('Stop sharing'));
+    await screen.findByText('Mine · Private');
+    reply({ items: [] });
+    fireEvent.click(screen.getByText('Read'));
+    await screen.findByText('No text messages');
+    expect(!!screen.queryByRole('textbox')).toBe(canChat === true);
+  },
+);
+
+it('renders localized text chat controls only when private session chat is allowed', async () => {
+  reply({ data: [{ ...mine, canChat: true }] });
+  open(true, 'zh-CN');
+  reply({ items: [] });
+  fireEvent.click(await screen.findByText('阅读'));
+  await screen.findByText('暂无文本消息');
+  expect(screen.queryByText(/只读/)).toBeNull();
+  expect(
+    screen.getByText('仅文本，本机模型，无法读取文件或执行工具'),
+  ).toBeTruthy();
+  expect(screen.getByLabelText('消息')).toBeTruthy();
+  expect(screen.getByRole('button', { name: '发送' })).toBeTruthy();
+});
+
+it.each([
+  { action: 'chat', reopen: false, edit: false },
+  { action: 'cancel', reopen: false, edit: false },
+  { action: 'chat', reopen: true, edit: false },
+  { action: 'cancel', reopen: true, edit: true },
+])(
+  'requires a successful read after losing the $action response (reopen=$reopen, edit=$edit)',
+  async ({ action, reopen, edit }) => {
+    const list = { data: [{ ...mine, canChat: true }] };
+    reply(list);
+    reply({ items: [] });
+    open(true);
+    fireEvent.click(await screen.findByText('Read'));
+    await screen.findByText('No text messages');
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+    fireEvent.change(input, { target: { value: 'Hello' } });
+    if (action === 'cancel') reply({ saved: true });
+    request.mockRejectedValueOnce(new TypeError('offline'));
+    request.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    fireEvent.click(screen.getByText('Send'));
+    if (action === 'cancel') {
+      fireEvent.click(screen.getByText('Cancel'));
+      fireEvent.click(await screen.findByText('Refresh session'));
+    }
+    await screen.findByText('Request failed. Please try again.');
+    expect(input.value).toBe('Hello');
+    expect(screen.queryByText('Send')).toBeNull();
+    if (edit) fireEvent.change(input, { target: { value: 'Next draft' } });
+    if (reopen) {
+      reply(list);
+      fireEvent.click(screen.getByText('Back to sessions'));
+      request.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      fireEvent.click(await screen.findByText('Read'));
+      await screen.findByText('Request failed. Please try again.');
+      expect(screen.queryByText('Send')).toBeNull();
+    }
+    reply({
+      items: [
+        {
+          itemId: 'u',
+          role: 'user',
+          content: [{ type: 'input_text', text: 'Hello' }],
+        },
+        {
+          itemId: 'a',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'Saved reply' }],
+        },
+      ],
+    });
+    fireEvent.click(screen.getByText('Refresh session'));
+    await screen.findByText('Saved reply');
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe(
+      edit ? 'Next draft' : '',
+    );
+    expect(
+      request.mock.calls.filter(([url]) => String(url).endsWith('/chat')),
+    ).toHaveLength(1);
+    expect(request.mock.calls.slice(-2).map(([url]) => url)).toEqual([
+      '/team/workspaces/sessions/read',
+      '/team/workspaces/sessions/read',
+    ]);
+  },
+);
 
 it.each([401, 403, 404])(
   'handles a %i without displaying server details',
