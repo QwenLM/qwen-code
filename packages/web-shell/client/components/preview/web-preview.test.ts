@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { parseWebPreviewUrl, webPreviewDocument } from './web-preview';
+import {
+  isLoopbackPreviewHost,
+  parseWebPreviewUrl,
+  webPreviewDocument,
+} from './web-preview';
 
 describe('web preview URLs', () => {
   const parse = (value: string) =>
@@ -46,6 +50,11 @@ describe('web preview URLs', () => {
     '[::1]',
     'host.docker.internal',
     'x.localhost',
+    'localhost.localdomain',
+    'ip6-localhost',
+    'ip6-loopback',
+    'localhost4.localdomain4',
+    'localhost6.localdomain6',
   ])('protects a daemon configured as %s', (host) => {
     expect(
       parseWebPreviewUrl(
@@ -55,6 +64,41 @@ describe('web preview URLs', () => {
       ),
     ).toBeUndefined();
     expect(parse('http://127.0.0.1:3000')?.port).toBe('3000');
+  });
+
+  it.each([
+    'localhost.localdomain',
+    'ip6-localhost',
+    'ip6-loopback',
+    'localhost4.localdomain4',
+    'localhost6.localdomain6',
+  ])('rejects protected shell origin through loopback alias %s', (host) => {
+    expect(isLoopbackPreviewHost(host)).toBe(true);
+    expect(
+      parseWebPreviewUrl(
+        `http://${host}:4170/path`,
+        'http://localhost:4170',
+        'http://localhost:4171',
+      ),
+    ).toBeUndefined();
+    expect(parse(`http://${host}:3000`)?.port).toBe('3000');
+  });
+
+  it('does not classify 127-prefixed domain names as loopback', () => {
+    expect(isLoopbackPreviewHost('127.0.0.1')).toBe(true);
+    expect(isLoopbackPreviewHost('127.example.com')).toBe(false);
+    expect(isLoopbackPreviewHost('127.1')).toBe(false);
+    expect(isLoopbackPreviewHost('127.0.0.256')).toBe(false);
+    expect(parse('http://127.example.com:4171')?.hostname).toBe(
+      '127.example.com',
+    );
+    expect(
+      parseWebPreviewUrl(
+        'http://127.example.com:4171/path',
+        'http://localhost:4171',
+        'http://localhost:4170',
+      )?.hostname,
+    ).toBe('127.example.com');
   });
 
   it('preserves other ports and unrelated LAN origins for loopback aliases', () => {

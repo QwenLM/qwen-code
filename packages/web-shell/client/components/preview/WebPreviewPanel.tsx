@@ -12,7 +12,7 @@ import {
   Trash2Icon,
 } from 'lucide-react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
-import { isLocalDaemon } from '../../config/daemon';
+import { isLocalDaemon, isLoopbackHostname } from '../../config/daemon';
 import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { isDesktopShell } from '../../utils/externalOpen';
@@ -27,7 +27,6 @@ import {
   deletePreviewBridgeSession,
   formatDiagnosticsForComposer,
   formatPickedElementForComposer,
-  isLoopbackPreviewUrl,
   parsePreviewBridgeMessage,
   type PreviewBridgeSession,
   type PreviewDiagnosticEvent,
@@ -111,9 +110,9 @@ export function WebPreviewPanel({
   // localhost on the browser's machine. Check the active workspace too.
   const loopbackSupported = Boolean(
     url &&
-      isLoopbackPreviewUrl(url) &&
+      isLoopbackHostname(url.hostname) &&
       (desktop || isLocalDaemon()) &&
-      isLoopbackPreviewUrl(new URL(baseUrl, window.location.href)),
+      isLoopbackHostname(new URL(baseUrl, window.location.href).hostname),
   );
   const bridgeEnabled = loopbackSupported && captureTarget === state.url;
   const bridgeReady = !!bridgeSession && readySession === bridgeSession;

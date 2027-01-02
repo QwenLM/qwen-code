@@ -195,6 +195,17 @@ describe('ManagedTerminalPanel', () => {
     expect(ws.protocols).toEqual(['qwen-ws', `qwen-bearer.${ticket}`]);
   });
 
+  it('keeps the managed terminal out of drawer drag-to-dismiss', async () => {
+    await render(
+      vi.fn().mockResolvedValue({ ticket: 'ticket', expiresInSeconds: 30 }),
+    );
+    expect(
+      document
+        .querySelector('[data-managed-terminal]')
+        ?.hasAttribute('data-vaul-no-drag'),
+    ).toBe(true);
+  });
+
   it('mints a fresh ticket when reconnecting', async () => {
     const ticketFn = vi
       .fn()

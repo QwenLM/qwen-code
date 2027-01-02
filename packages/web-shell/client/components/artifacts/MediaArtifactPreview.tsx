@@ -5,16 +5,15 @@ import { Button } from '../ui/button';
 import { useI18n } from '../../i18n';
 import { LocalFileActions } from './LocalFileActions';
 import {
-  normalizePath,
   readWorkspaceFileAsBlob,
+  workspacePathName,
   MAX_WORKSPACE_FILE_BLOB_BYTES,
 } from './artifactUtils';
 import type { ArtifactWorkspaceActions } from './useArtifactWorkspaceTarget';
 import styles from './ArtifactPanel.module.css';
 
-export function fileName(value: string) {
-  const parts = normalizePath(value).split('/').filter(Boolean);
-  return parts.at(-1) ?? value;
+export function fileName(value: string, workspaceCwd?: string) {
+  return workspacePathName(value, workspaceCwd);
 }
 
 export function canPreviewVideo(artifact: DaemonSessionArtifact) {
@@ -29,12 +28,14 @@ export function MediaArtifactPreview({
   videoArtifact,
   fallback,
   workspacePath,
+  workspaceCwd,
   artifactVersion,
   workspaceActions,
   mimeType,
   onLoadError,
 }: {
   workspacePath: string;
+  workspaceCwd?: string;
   artifactVersion?: string;
   workspaceActions: ArtifactWorkspaceActions;
   mimeType: string;
@@ -88,7 +89,7 @@ export function MediaArtifactPreview({
               className="mb-2 text-foreground no-underline"
               asChild
             >
-              <a download={fileName(workspacePath)} href={src}>
+              <a download={fileName(workspacePath, workspaceCwd)} href={src}>
                 <DownloadIcon />
                 {t('common.download')}
               </a>
@@ -116,7 +117,7 @@ export function MediaArtifactPreview({
                 playsInline
                 preload="metadata"
                 src={src}
-                aria-label={fileName(workspacePath)}
+                aria-label={fileName(workspacePath, workspaceCwd)}
                 onError={() => setError('decode')}
               />
             ) : (
@@ -136,14 +137,14 @@ export function MediaArtifactPreview({
           <img
             className={styles.imagePreview}
             src={src}
-            alt={fileName(workspacePath)}
+            alt={fileName(workspacePath, workspaceCwd)}
           />
           <a
             className={styles.imageDownloadButton}
             href={src}
-            download={fileName(workspacePath)}
+            download={fileName(workspacePath, workspaceCwd)}
             aria-label={t('artifact.downloadFile', {
-              name: fileName(workspacePath),
+              name: fileName(workspacePath, workspaceCwd),
             })}
             title={t('common.download')}
           >

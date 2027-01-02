@@ -53,6 +53,7 @@ const { terminal, terminalInstances, createMockTerminal } = vi.hoisted(() => {
     getSelectionPosition: vi.fn(() => ({ end: { y: 1 } })),
     hasSelection: vi.fn(() => true),
     clearSelection: vi.fn(),
+    textarea: document.createElement('textarea'),
     buffer: { active: { viewportY: 0 } },
     paste: vi.fn(),
     clear: vi.fn(),
@@ -190,6 +191,7 @@ describe('TerminalPanel', () => {
     availabilityMock.resumes.clear();
     availabilityMock.listeners.clear();
     terminalInstances.length = 0;
+    terminal.getSelection.mockReturnValue('selected\r\nonly');
     workspace.baseUrl = 'http://localhost';
     uiMock.locale = 'en';
     uiMock.theme = 'light';
@@ -269,6 +271,93 @@ describe('TerminalPanel', () => {
       dismiss,
     };
   }
+
+  it('shows link-only selection actions and keeps toolbar and card out of drawer drag', async () => {
+    terminal.getSelection.mockReturnValue('src/a.ts:4:2');
+    const openFile = vi.fn();
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          links={{
+            baseUrl: 'http://localhost',
+            cwd: '/workspace',
+            remote: false,
+            openFile,
+          }}
+        />,
+      );
+    });
+    await act(async () => vi.dynamicImportSettled());
+    expect(
+      container
+        .querySelector('[data-web-terminal]')
+        ?.hasAttribute('data-vaul-no-drag'),
+    ).toBe(true);
+    const status = container.querySelector('[data-terminal-status]');
+    expect(status).not.toBeNull();
+    expect(status!.closest('[data-vaul-no-drag]')).not.toBeNull();
+    expect(container.textContent).not.toContain('Add to chat');
+    expect(container.textContent).not.toContain('Ask AI');
+    expect(container.textContent).not.toContain('Check for secrets');
+    const section = container.querySelector('section');
+    expect(section).not.toBeNull();
+    expect(section!.closest('[data-terminal-viewport]')).not.toBeNull();
+    expect(section!.closest('[data-terminal-ai]')).not.toBeNull();
+    const copy = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'code.copy',
+    );
+    expect(copy).toBeDefined();
+    expect(copy!.closest('[data-vaul-no-drag]')).not.toBeNull();
+    const preview = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('/workspace/src/a.ts:4:2'),
+    );
+    expect(preview).toBeDefined();
+    expect(preview!.closest('[data-vaul-no-drag]')).not.toBeNull();
+    const enter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => preview!.dispatchEvent(enter));
+    expect(enter.defaultPrevented).toBe(false);
+    act(() => preview!.click());
+    expect(openFile).toHaveBeenCalledExactlyOnceWith('src/a.ts', {
+      line: 4,
+      column: 2,
+    });
+  });
+
+  it('restores terminal focus when a link-only overlay unmounts', async () => {
+    terminal.getSelection.mockReturnValue('src/a.ts:4');
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          links={{
+            baseUrl: 'http://localhost',
+            cwd: '/workspace',
+            remote: false,
+            openFile: vi.fn(),
+          }}
+        />,
+      );
+    });
+    await act(async () => vi.dynamicImportSettled());
+    const preview = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('/workspace/src/a.ts:4'),
+    );
+    expect(preview).toBeDefined();
+    act(() => preview!.focus());
+    expect(document.activeElement).toBe(preview);
+    terminal.focus.mockClear();
+    act(() => {
+      root.render(<TerminalPanel terminalId="terminal:one" cwd="/workspace" />);
+    });
+    expect(terminal.focus).toHaveBeenCalled();
+  });
 
   it('releases a terminal closed before its runtime loads without attaching', async () => {
     act(() => root.render(<TerminalPanel terminalId="terminal:one" />));

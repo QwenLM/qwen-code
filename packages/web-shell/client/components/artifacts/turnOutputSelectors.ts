@@ -13,9 +13,10 @@ import { scheduledTaskRuntimeKey } from '../dialogs/scheduledTasksSchedule';
 import {
   isSamePath,
   isWebPreviewSnapshotArtifact,
-  normalizePath,
   stripWorkspacePath,
+  workspaceUsesWindowsPaths,
 } from './artifactUtils';
+import { workspaceRelativeChangePath } from './workspace-file-changes';
 
 const WORKSPACE_CONTENT_SHA256_METADATA_KEY = 'qwen.workspace.sha256';
 const PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY =
@@ -464,8 +465,8 @@ export function getFileChangesByTurn(
     const artifactPaths = new Set(
       (artifactsByTurn.get(currentTurnId) ?? [])
         .flatMap((artifact) => [
-          normalizePath(artifact.workspacePath),
-          normalizePath(artifact.linkedSource?.workspacePath),
+          artifact.workspacePath,
+          artifact.linkedSource?.workspacePath,
         ])
         .filter((path): path is string => Boolean(path)),
     );
@@ -600,7 +601,7 @@ function collectFileChanges(
   if (change) {
     const list = byTurn.get(turnId);
     if (list) {
-      upsertFileChange(list, change);
+      upsertFileChange(list, change, workspaceCwd);
     } else {
       byTurn.set(turnId, [change]);
     }
@@ -624,7 +625,6 @@ function getFileChange(
   if (!isWriteFileToolName(toolName) && toolName !== 'edit') return null;
   const filePath = getToolFilePath(tool);
   if (!filePath) return null;
-  const normalizedPath = normalizePath(filePath);
   const status = inferFileChangeStatus(tool);
   const diffs = getFileChangeDiffs(tool);
   const lineStats = getFileChangeLineStats(diffs);
@@ -633,7 +633,7 @@ function getFileChange(
     status,
     toolCallId: tool.callId,
     isArtifact: Array.from(artifactPaths).some((artifactPath) =>
-      isSameWorkspacePath(normalizedPath, artifactPath, workspaceCwd),
+      isSameWorkspacePath(filePath, artifactPath, workspaceCwd),
     ),
     ...(lineStats
       ? { additions: lineStats.additions, deletions: lineStats.deletions }
@@ -833,10 +833,10 @@ function getScheduledTaskTitle(prompt: string) {
 function upsertFileChange(
   list: TurnOutputFileChange[],
   change: TurnOutputFileChange,
+  workspaceCwd?: string,
 ) {
-  const normalizedChangePath = normalizePath(change.path);
-  const index = list.findIndex(
-    (existing) => normalizePath(existing.path) === normalizedChangePath,
+  const index = list.findIndex((existing) =>
+    isSameWorkspacePath(existing.path, change.path, workspaceCwd),
   );
   if (index < 0) {
     list.push(change);
@@ -933,10 +933,26 @@ function isSameWorkspacePathOrChild(
   if (isSamePath(parent, child, workspaceCwd)) {
     return true;
   }
-  const normalizedParent = stripWorkspacePath(parent, workspaceCwd);
-  const normalizedChild = stripWorkspacePath(child, workspaceCwd);
-  return (
-    Boolean(normalizedParent) &&
-    normalizedChild.startsWith(`${normalizedParent}/`)
-  );
+  if (workspaceCwd) {
+    if (isSamePath(workspaceCwd, parent, workspaceCwd)) {
+      return workspaceRelativeChangePath(child, workspaceCwd) !== undefined;
+    }
+    const relativeParent = workspaceRelativeChangePath(parent, workspaceCwd);
+    const relativeChild = workspaceRelativeChangePath(child, workspaceCwd);
+    if (relativeParent === undefined || relativeChild === undefined) {
+      return false;
+    }
+    const windows = workspaceUsesWindowsPaths(workspaceCwd);
+    const parentPrefix = windows
+      ? relativeParent.toLowerCase()
+      : relativeParent;
+    const normalizedChild = windows
+      ? relativeChild.toLowerCase()
+      : relativeChild;
+    return normalizedChild.startsWith(`${parentPrefix}/`);
+  }
+  const normalizedParent = stripWorkspacePath(parent);
+  const normalizedChild = stripWorkspacePath(child);
+  if (!normalizedParent) return false;
+  return normalizedChild.startsWith(`${normalizedParent}/`);
 }

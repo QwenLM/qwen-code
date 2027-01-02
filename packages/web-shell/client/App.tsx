@@ -372,6 +372,11 @@ import {
   useAppTerminalAi,
   useRestartTerminalTab,
 } from './App-terminal-ai';
+import { useOpenWebPreviewUrl } from './app-terminal-links';
+import {
+  terminalLinks,
+  type FilePreviewLocation,
+} from './components/terminal/TerminalLinks';
 import type { TableComposer } from './components/table-selection/TableSelectionAction';
 import {
   isAnalysisTarget,
@@ -6581,6 +6586,11 @@ export function App({
     },
     [previewTabsForOpen, t],
   );
+  const openWebPreviewUrl = useOpenWebPreviewUrl(
+    setArtifactPanelTabs,
+    setActiveArtifactPanelTabId,
+    setArtifactPanelOpen,
+  );
   const updateWebPreviewTab = useCallback(
     (tabId: string, state: WebPreviewState) => {
       setArtifactPanelTabs((tabs) => updatePreviewTab(tabs, tabId, state));
@@ -9620,6 +9630,7 @@ export function App({
       previewWorkspaceCwd?: string,
       previewWorkspaceId?: string,
       filesTabId?: string,
+      location?: FilePreviewLocation,
     ) => {
       const path = typeof change === 'string' ? change : change.path;
       const previewContent =
@@ -9631,8 +9642,9 @@ export function App({
           ? filePreviewId(filesTabId, path)
           : `file:${previewWorkspaceCwd ?? ''}:${path}`,
         kind: 'file',
-        title: displayPath(path, previewWorkspaceCwd),
+        title: filesTabId ? path : displayPath(path, previewWorkspaceCwd),
         workspacePath: path,
+        ...(location ? { location } : {}),
         ...(previewWorkspaceCwd ? { workspaceCwd: previewWorkspaceCwd } : {}),
         ...(previewWorkspaceId ? { workspaceId: previewWorkspaceId } : {}),
         ...(previewContent !== undefined ? { previewContent } : {}),
@@ -28806,6 +28818,19 @@ export function App({
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
     terminalBridge: terminalAi.panel,
+    terminalLinks:
+      webTerminalAvailable &&
+      !dialogOpen &&
+      !artifactPanelRestoring &&
+      artifactPanelRestoredSessionKeyRef.current === panelStateKey
+        ? terminalLinks(
+            workspace,
+            panelWorkspaceCwd,
+            fileScope,
+            openFilePreview,
+            webPreviewAvailable ? openWebPreviewUrl : undefined,
+          )
+        : undefined,
     tableComposer:
       tableComposer &&
       workspaceContextActive &&

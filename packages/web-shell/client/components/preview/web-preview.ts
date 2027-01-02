@@ -1,19 +1,18 @@
+import { isLoopbackPreviewHostname } from '../../config/daemon';
+
 export interface WebPreviewState {
   url: string;
   viewport: 'desktop' | 'mobile';
 }
 
+export function isLoopbackPreviewHost(hostname: string): boolean {
+  return isLoopbackPreviewHostname(hostname);
+}
+
 function protectedOrigin(url: URL): string {
   const normalized = new URL(url);
   normalized.hostname = normalized.hostname.replace(/\.$/, '');
-  if (
-    normalized.hostname === 'localhost' ||
-    normalized.hostname === '[::1]' ||
-    normalized.hostname === '0.0.0.0' ||
-    normalized.hostname === 'host.docker.internal' ||
-    normalized.hostname.endsWith('.localhost') ||
-    /^127\./.test(normalized.hostname)
-  ) {
+  if (isLoopbackPreviewHostname(normalized.hostname)) {
     normalized.hostname = 'localhost';
   }
   return normalized.origin;

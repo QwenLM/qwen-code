@@ -900,6 +900,128 @@ describe('turnOutputSelectors', () => {
     });
   });
 
+  it('keeps POSIX literal backslash filenames distinct for artifacts and diffs', () => {
+    const messages = [
+      userMessage('u1', 'edit both files'),
+      toolGroup('tg1', [
+        {
+          callId: 'write-1',
+          toolName: 'write_file',
+          status: 'completed',
+          args: { file_path: 'src/foo\\bar.ts', content: 'a' },
+        },
+        {
+          callId: 'write-2',
+          toolName: 'write_file',
+          status: 'completed',
+          args: { file_path: 'src/foo/bar.ts', content: 'b' },
+        },
+      ]),
+    ];
+    const artifactsByTurn = new Map([
+      [
+        'u1',
+        [
+          {
+            id: 'a1',
+            workspacePath: 'src/foo/bar.ts',
+          },
+        ] as DaemonSessionArtifact[],
+      ],
+    ]);
+    const changes = getFileChangesByTurn(
+      messages,
+      artifactsByTurn,
+      '/project',
+    ).get('u1');
+    expect(changes).toHaveLength(2);
+    expect(
+      changes?.find((change) => change.path === 'src/foo\\bar.ts')?.isArtifact,
+    ).toBe(false);
+    expect(
+      changes?.find((change) => change.path === 'src/foo/bar.ts')?.isArtifact,
+    ).toBe(true);
+  });
+
+  it('merges Windows file changes that differ only by case', () => {
+    const messages = [
+      userMessage('u1', 'edit file twice'),
+      toolGroup('tg1', [
+        {
+          callId: 'write-1',
+          toolName: 'write_file',
+          status: 'completed',
+          args: { file_path: 'C:\\PROJECT\\SRC\\a.ts', content: 'a' },
+        },
+        {
+          callId: 'write-2',
+          toolName: 'write_file',
+          status: 'completed',
+          args: { file_path: 'c:\\project\\src\\a.ts', content: 'b' },
+        },
+      ]),
+    ];
+    const changes = getFileChangesByTurn(
+      messages,
+      new Map(),
+      'C:\\project',
+    ).get('u1');
+    expect(changes).toHaveLength(1);
+  });
+
+  it('associates only inside-workspace children of a root record path', () => {
+    const messages = [
+      userMessage('u1', 'record root'),
+      toolGroup('tg1', [
+        {
+          callId: 'record-1',
+          toolName: 'record_artifact',
+          status: 'completed',
+          args: { workspacePath: '/workspace/project' },
+        },
+      ]),
+    ];
+    const inside = {
+      id: 'inside',
+      storage: 'workspace',
+      workspacePath: '/workspace/project/reports/day1.xlsx',
+    } as DaemonSessionArtifact;
+    const outside = {
+      id: 'outside',
+      storage: 'workspace',
+      workspacePath: '/workspace/project-old/day1.xlsx',
+    } as DaemonSessionArtifact;
+
+    const byTurn = getArtifactsByTurn(
+      messages,
+      [inside, outside],
+      '/workspace/project',
+    );
+    expect(byTurn.get('u1')).toEqual([inside]);
+  });
+
+  it('does not associate a root artifact under a nested record path', () => {
+    const messages = [
+      userMessage('u1', 'record nested'),
+      toolGroup('tg1', [
+        {
+          callId: 'record-1',
+          toolName: 'record_artifact',
+          status: 'completed',
+          args: { workspacePath: '/workspace/project/reports' },
+        },
+      ]),
+    ];
+    const root = {
+      id: 'root',
+      storage: 'workspace',
+      workspacePath: '/workspace/project',
+    } as DaemonSessionArtifact;
+    expect(
+      getArtifactsByTurn(messages, [root], '/workspace/project').has('u1'),
+    ).toBe(false);
+  });
+
   it('extracts write_file changes from args content', () => {
     const messages = [
       userMessage('u1', 'write file'),

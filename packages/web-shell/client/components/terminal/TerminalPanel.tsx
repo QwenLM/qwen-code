@@ -5,19 +5,18 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import type { TerminalLinkActions } from './TerminalLinks';
 import type { Terminal } from '@xterm/xterm';
 import { Button } from '../ui/button';
 import { TerminalToolbar } from './TerminalToolbar';
-import {
-  TerminalSelection,
-  TerminalPreview,
-  type TerminalBridge,
-} from './TerminalAi';
+import { TerminalPreview, type TerminalBridge } from './TerminalAi';
+import { TerminalSelection } from './TerminalSelection';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { usePresetId } from '../../themeContext';
 import { presets } from '../../themes/presets';
 import { getDaemonToken } from '../../config/daemon';
 import { useI18n } from '../../i18n';
+import { useWebShellPortalRoot } from '../../portalRoot';
 import { findDaemonAvailability } from '../../daemon/availability.js';
 import { useDaemonAvailabilityController } from '../../daemon/availability-context.js';
 import {
@@ -46,6 +45,7 @@ interface TerminalPanelProps {
   ) => void;
   onRestart?: (id: string) => void;
   bridge?: TerminalBridge;
+  links?: TerminalLinkActions;
   onLive?: (id: string) => () => void;
 }
 
@@ -152,6 +152,7 @@ export function TerminalPanel({
   onUnavailable,
   onRestart,
   bridge,
+  links,
   onLive,
 }: TerminalPanelProps) {
   const [status, setStatus] = useState<
@@ -169,6 +170,9 @@ export function TerminalPanel({
   const theme = presets[usePresetId()].terminal;
   const { baseUrl } = useWorkspace();
   const { t } = useI18n();
+  const portalRoot = useWebShellPortalRoot();
+  const portalRootRef = useRef(portalRoot);
+  portalRootRef.current = portalRoot;
   const availability = useDaemonAvailabilityController();
   const runtime = useTerminalRuntime(enabled);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -235,6 +239,7 @@ export function TerminalPanel({
       runtime,
       container,
       theme,
+      portalRoot: () => portalRootRef.current,
       translate: () => tRef.current,
       getSocket: () => wsRef.current,
       sendInput: (data) => {
@@ -511,12 +516,13 @@ export function TerminalPanel({
     ) {
       surfaceRef.current?.focus();
     }
-  }, [active, bridge, bridge?.command, term]);
+  }, [active, bridge, bridge?.command, term, links]);
 
   return (
     <div
       ref={panelRef}
       data-web-terminal
+      data-vaul-no-drag
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -600,7 +606,7 @@ export function TerminalPanel({
             )
           )}
         </div>
-        {active && bridge && (
+        {active && (bridge || links) && (
           <div
             ref={overlayRef}
             data-terminal-ai
@@ -608,7 +614,7 @@ export function TerminalPanel({
               overlayPresentRef.current = true;
             }}
           >
-            {bridge.command !== undefined ? (
+            {bridge?.command !== undefined ? (
               <TerminalPreview
                 key={bridge.revision ?? bridge.command}
                 bridge={bridge}
@@ -634,8 +640,9 @@ export function TerminalPanel({
               term && (
                 <TerminalSelection
                   term={term}
-                  composer={bridge.composer}
+                  composer={bridge?.composer}
                   copiedSignal={overlayCopiedSignal}
+                  links={links}
                 />
               )
             )}
