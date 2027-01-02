@@ -112,7 +112,7 @@ There is no change to the database schema. The public contract gets one new erro
 | Worker restarted, closed, and a new Session tried to run before the confirmation | Offered within 1 second with `workspace_close_identity_unverified`; the new Session failed; closed 7 seconds after the confirmation |
 | Worker restarted, closed, and the close used up its attempts                     | Still offered; the second close took 1 second after the confirmation                                                                |
 | Server restarted, then closed                                                    | Closed without a confirmation                                                                                                       |
-| Server and Worker restarted (`SIGKILL`), closed                                  | Offered within 1 second; closed 1 second after the confirmation                                                                     |
+| Server and Worker restarted (`SIGKILL`), closed                                  | Offered within 1 to 5 seconds (two runs); closed 1 second after the confirmation                                                    |
 
 After each confirmation, a new Session on the same directory ran a command.
 
