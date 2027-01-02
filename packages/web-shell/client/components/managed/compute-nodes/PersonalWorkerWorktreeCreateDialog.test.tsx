@@ -679,6 +679,9 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
     expect(dialog().querySelector('[role="status"]')?.textContent).toContain(
       'binding may have started',
     );
+    expect(dialog().querySelector('[role="status"]')?.textContent).toContain(
+      '/srv/git/.qwen-worker-worktrees/qwen-code/feat-task',
+    );
     expect(onWorkspaceBound).toHaveBeenCalledTimes(1);
     expect(createWorktree).toHaveBeenCalledTimes(1);
     expect(buttonByText('Create worktree')).toBeUndefined();
@@ -687,6 +690,45 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
       buttonByText('Close')!.click();
     });
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('treats a create timeout as an unknown binding and refreshes instead of offering retry', async () => {
+    const createWorktree = vi
+      .fn()
+      .mockRejectedValue(
+        new DOMException('Worktree request timed out', 'TimeoutError'),
+      );
+    const onWorkspaceBound = vi.fn();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerWorktreeCreateDialog
+            open
+            workspaceId="pw_0123456789abcdef"
+            label="qwen-code"
+            inspectWorktree={vi.fn().mockResolvedValue(makeInspect())}
+            createWorktree={createWorktree}
+            onCreated={vi.fn()}
+            onWorkspaceBound={onWorkspaceBound}
+            onOpenChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      setInputValue(dialog().querySelectorAll('input')[1]!, 'feat/task');
+    });
+    await act(async () => {
+      buttonByText('Create worktree')!.click();
+    });
+    await flushMicrotasks();
+
+    expect(dialog().querySelector('[role="status"]')?.textContent).toContain(
+      'The Worker request timed out',
+    );
+    expect(onWorkspaceBound).toHaveBeenCalledTimes(1);
+    expect(buttonByText('Create worktree')).toBeUndefined();
+    expect(dialog().querySelector('form')).toBeNull();
   });
 
   it('localizes an inspect failure and restores focus on close', async () => {

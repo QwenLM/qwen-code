@@ -148,6 +148,7 @@ export interface WorkerWorkspaceMessages {
   readonly removeWorktreeDeleteBranchLabel: (branch: string) => string;
   readonly removeWorktreeForceDeleteBranchLabel: (branch: string) => string;
   readonly removeWorktreeSubmit: string;
+  readonly removeWorktreePruneSubmit: string;
   readonly removeWorktreeForceSubmit: string;
   readonly removeWorktreeRemoving: string;
   readonly removeWorktreeUnbindOnly: string;
@@ -316,7 +317,7 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeCleanNotice:
     'This worktree is clean and safe to delete. The local branch in the main repository is kept by default.',
   removeWorktreeAlreadyRemovedNotice:
-    'The remote worktree directory is already gone. Confirming will prune stale Git metadata and unbind this workspace.',
+    'The remote worktree directory is already gone. Confirming will unbind this workspace and may prune stale Git metadata.',
   removeWorktreeBlockedTitle: 'Cannot delete this worktree',
   removeWorktreeForceWarningTitle: 'Force deletion may cause data loss',
   removeWorktreeCountsSummary: (dirty, untracked, unpushed, ignored) =>
@@ -333,6 +334,7 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeForceDeleteBranchLabel: (branch) =>
     `Force-delete local branch "${branch}" even if unmerged`,
   removeWorktreeSubmit: 'Delete worktree & unbind',
+  removeWorktreePruneSubmit: 'Prune metadata & unbind',
   removeWorktreeForceSubmit: 'Force delete worktree & unbind',
   removeWorktreeRemoving: 'Deleting worktree…',
   removeWorktreeUnbindOnly: 'Unbind only (keep files)',
@@ -526,7 +528,7 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeCleanNotice:
     '当前 Worktree 工作树干净，可安全删除。默认保留主仓中的本地分支。',
   removeWorktreeAlreadyRemovedNotice:
-    '远端 Worktree 目录已不存在。确认后将清理残留 Git 元数据并解绑此工作区。',
+    '远端 Worktree 目录已不存在。确认后将解绑此工作区，并可能清理过期的 Git 元数据。',
   removeWorktreeBlockedTitle: '无法删除此 Worktree',
   removeWorktreeForceWarningTitle: '强制删除可能导致数据丢失',
   removeWorktreeCountsSummary: (dirty, untracked, unpushed, ignored) =>
@@ -543,6 +545,7 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeForceDeleteBranchLabel: (branch) =>
     `即使未合并也强制删除本地分支 “${branch}”`,
   removeWorktreeSubmit: '删除 Worktree 并解绑',
+  removeWorktreePruneSubmit: '清理元数据并解绑',
   removeWorktreeForceSubmit: '强制删除 Worktree 并解绑',
   removeWorktreeRemoving: '正在删除 Worktree…',
   removeWorktreeUnbindOnly: '仅解绑（保留远端文件）',
@@ -733,7 +736,7 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeCleanNotice:
     '目前 Worktree 工作樹乾淨，可安全刪除。預設會保留主儲存庫中的本機分支。',
   removeWorktreeAlreadyRemovedNotice:
-    '遠端 Worktree 目錄已不存在。確認後將清理殘留 Git 中繼資料並解除此工作區繫結。',
+    '遠端 Worktree 目錄已不存在。確認後將解除此工作區的繫結，並可能清理過期的 Git 中繼資料。',
   removeWorktreeBlockedTitle: '無法刪除此 Worktree',
   removeWorktreeForceWarningTitle: '強制刪除可能導致資料遺失',
   removeWorktreeCountsSummary: (dirty, untracked, unpushed, ignored) =>
@@ -750,6 +753,7 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeForceDeleteBranchLabel: (branch) =>
     `即使未合併也強制刪除本機分支「${branch}」`,
   removeWorktreeSubmit: '刪除 Worktree 並解除繫結',
+  removeWorktreePruneSubmit: '清理中繼資料並解除繫結',
   removeWorktreeForceSubmit: '強制刪除 Worktree 並解除繫結',
   removeWorktreeRemoving: '正在刪除 Worktree…',
   removeWorktreeUnbindOnly: '僅解除繫結（保留遠端檔案）',
@@ -950,7 +954,7 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeCleanNotice:
     'ワークツリーはクリーンな状態のため安全に削除できます。メインリポジトリのローカルブランチは既定で保持されます。',
   removeWorktreeAlreadyRemovedNotice:
-    'リモートのワークツリーディレクトリは既に存在しません。確認すると古い Git メタデータを整理し、ワークスペースの紐付けを解除します。',
+    'リモートのワークツリーディレクトリは既に存在しません。確認するとこのワークスペースをバインド解除し、古い Git メタデータを整理する場合があります。',
   removeWorktreeBlockedTitle: 'このワークツリーは削除できません',
   removeWorktreeForceWarningTitle: '強制削除するとデータを失う可能性があります',
   removeWorktreeCountsSummary: (dirty, untracked, unpushed, ignored) =>
@@ -967,6 +971,7 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeForceDeleteBranchLabel: (branch) =>
     `未マージでもローカルブランチ「${branch}」を強制削除する`,
   removeWorktreeSubmit: 'ワークツリーを削除して紐付け解除',
+  removeWorktreePruneSubmit: 'メタデータを整理してバインド解除',
   removeWorktreeForceSubmit: 'ワークツリーを強制削除して紐付け解除',
   removeWorktreeRemoving: 'ワークツリーを削除中…',
   removeWorktreeUnbindOnly: '紐付けのみ解除（ファイルを保持）',
@@ -1176,7 +1181,7 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeCleanNotice:
     'Worktree чист и безопасен для удаления. Локальная ветка в основном репозитории сохраняется по умолчанию.',
   removeWorktreeAlreadyRemovedNotice:
-    'Удалённый каталог worktree уже отсутствует. Подтверждение очистит устаревшие метаданные Git и отвяжет рабочую область.',
+    'Каталог worktree на удалённом узле уже отсутствует. Подтверждение отвяжет рабочую область и может очистить устаревшие метаданные Git.',
   removeWorktreeBlockedTitle: 'Невозможно удалить этот worktree',
   removeWorktreeForceWarningTitle:
     'Принудительное удаление может привести к потере данных',
@@ -1194,6 +1199,7 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeForceDeleteBranchLabel: (branch) =>
     `Принудительно удалить локальную ветку «${branch}», даже если не слита`,
   removeWorktreeSubmit: 'Удалить worktree и отвязать',
+  removeWorktreePruneSubmit: 'Очистить метаданные и отвязать',
   removeWorktreeForceSubmit: 'Принудительно удалить worktree и отвязать',
   removeWorktreeRemoving: 'Удаление worktree…',
   removeWorktreeUnbindOnly: 'Только отвязать (сохранить файлы)',
@@ -1352,7 +1358,7 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   worktreeParentOutsideRootsTitle: 'المجلد الأب خارج الجذور المسموح بها',
   worktreeParentNotEligibleTitle: 'لا يمكن إنشاء شجرة العمل في المجلد الأب',
   worktreeParentNotEligibleBody:
-    'يقع المجلد الأب داخل مستودع Git أو داخل نطاق أشجار العمل. يجب إنشاء أشجار العمل خارج أي مستودع. أضف مجلدًا خارج المستودع إلى الجذور المسموح بها على Worker (مثل "qwen worker roots add /srv/worktrees") ثم أعد الفحص.',
+    'يقع المجلد الأب داخل مستودع Git أو داخل نطاق أشجار العمل. يجب إنشاء أشجار العمل خارج أي مستودع. أضف مجلدًا خارج المستودع إلى الجذور المسموح بها على Worker (مثل "\u2066qwen worker roots add /srv/worktrees\u2069") ثم أعد الفحص.',
   worktreeParentOutsideRootsBody: (parentDir) =>
     parentDir
       ? `يُنشأ worktree خارج المستودع الرئيسي لتجنّب تلويث حالة Git. أضف \u2066${parentDir}\u2069 إلى الجذور المسموح بها على Worker ثم أعد المحاولة:`
@@ -1396,7 +1402,7 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeCleanNotice:
     'هذا الـ worktree نظيف وآمن للحذف. يُحتفظ بالفرع المحلي في المستودع الرئيسي افتراضيًا.',
   removeWorktreeAlreadyRemovedNotice:
-    'مجلد worktree البعيد غير موجود بالفعل. سيؤدي التأكيد إلى تنظيف بيانات Git القديمة وفك ربط مساحة العمل.',
+    'مجلد worktree البعيد غير موجود بالفعل. سيؤدي التأكيد إلى إلغاء ربط مساحة العمل وقد ينظّف بيانات Git الوصفية القديمة.',
   removeWorktreeBlockedTitle: 'لا يمكن حذف هذا الـ worktree',
   removeWorktreeForceWarningTitle: 'قد يؤدي الحذف القسري إلى فقدان البيانات',
   removeWorktreeCountsSummary: (dirty, untracked, unpushed, ignored) =>
@@ -1413,6 +1419,7 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeForceDeleteBranchLabel: (branch) =>
     `فرض حذف الفرع المحلي «\u2066${branch}\u2069» حتى لو لم يكن مدمجًا`,
   removeWorktreeSubmit: 'حذف worktree وفك الربط',
+  removeWorktreePruneSubmit: 'تنظيف البيانات الوصفية وإلغاء الربط',
   removeWorktreeForceSubmit: 'فرض حذف worktree وفك الربط',
   removeWorktreeRemoving: 'جارٍ حذف worktree…',
   removeWorktreeUnbindOnly: 'فك الربط فقط (الاحتفاظ بالملفات)',

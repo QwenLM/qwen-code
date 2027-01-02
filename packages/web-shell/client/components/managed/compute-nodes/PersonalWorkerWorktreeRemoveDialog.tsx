@@ -206,6 +206,10 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
           setUnsupported(true);
           return;
         }
+        if ((failure as { name?: string })?.name === 'TimeoutError') {
+          setPreflightError(copyRef.current.worktreeRequestTimedOut);
+          return;
+        }
         setPreflightError(
           isWorkerGatewayClientError(failure)
             ? worktreeFailureMessage(
@@ -485,6 +489,9 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
           </Alert>
         ) : preflight ? (
           <div className="grid gap-3.5">
+            {preflight.alreadyRemoved && !conflict && (
+              <p className="text-sm font-medium text-foreground">{label}</p>
+            )}
             {!preflight.alreadyRemoved && (
               <div className="grid gap-1.5 rounded-lg border bg-muted/40 px-3 py-2 text-xs">
                 <div className="font-medium text-foreground">{label}</div>
@@ -732,6 +739,8 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
                     <Spinner className="size-3.5" />
                     {copy.removeWorktreeRemoving}
                   </>
+                ) : preflight?.alreadyRemoved ? (
+                  copy.removeWorktreePruneSubmit
                 ) : needsForce ? (
                   copy.removeWorktreeForceSubmit
                 ) : (

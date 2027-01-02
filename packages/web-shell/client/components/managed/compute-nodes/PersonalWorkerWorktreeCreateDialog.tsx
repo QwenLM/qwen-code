@@ -156,7 +156,10 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
   const [commandCopied, setCommandCopied] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [workspaceBound, setWorkspaceBound] = useState(false);
-  const [bindingUncertain, setBindingUncertain] = useState(false);
+  const [bindingUncertain, setBindingUncertain] = useState<
+    'retained' | 'timeout' | null
+  >(null);
+  const [retainedRoot, setRetainedRoot] = useState<string>();
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const idempotencyKeyRef = useRef<string | null>(null);
@@ -182,7 +185,8 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
 
   useEffect(() => {
     setWorkspaceBound(false);
-    setBindingUncertain(false);
+    setBindingUncertain(null);
+    setRetainedRoot(undefined);
   }, [open, workspaceId]);
 
   useEffect(() => {
@@ -240,6 +244,10 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
           setUnsupported(true);
           return;
         }
+        if ((failure as { name?: string })?.name === 'TimeoutError') {
+          setInspectError(copyRef.current.worktreeRequestTimedOut);
+          return;
+        }
         setInspectError(
           isWorkerGatewayClientError(failure)
             ? worktreeFailureMessage(
@@ -289,6 +297,7 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
     effectiveTargetParent,
     inspectResult?.mainRepoRoot ?? canonicalRoot,
     activeBranch,
+    copy.worktreeBranchWord,
   );
 
   const baseRefOptions = React.useMemo(() => {
@@ -362,7 +371,8 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
     } catch (failure: unknown) {
       if (controller.signal.aborted) return;
       if ((failure as { name?: string })?.name === 'TimeoutError') {
-        setSubmitError(copy.worktreeRequestTimedOut);
+        setBindingUncertain('timeout');
+        onWorkspaceBound?.();
         return;
       }
       if (!isWorkerGatewayClientError(failure)) {
@@ -376,7 +386,8 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
         return;
       }
       if (details.compensation === 'retained') {
-        setBindingUncertain(true);
+        setBindingUncertain('retained');
+        setRetainedRoot(details.canonicalRoot);
         onWorkspaceBound?.();
         return;
       }
@@ -397,6 +408,7 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
         failure.code === 'worktree_parent_outside_allowed_roots'
       ) {
         setSelectedParentPath('');
+        setCommandCopied(false);
         setInspectResult((prev) =>
           prev
             ? {
@@ -471,9 +483,13 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
           >
             {workspaceBound
               ? copy.worktreeWorkspaceBound
-              : bindingUncertain
-                ? copy.worktreeRegistrationRetained
-                : copy.createWorktreeDescription}
+              : bindingUncertain === 'retained'
+                ? `${copy.worktreeRegistrationRetained}${
+                    retainedRoot ? ` ${retainedRoot}` : ''
+                  }`
+                : bindingUncertain === 'timeout'
+                  ? copy.worktreeRequestTimedOut
+                  : copy.createWorktreeDescription}
           </DialogDescription>
         </DialogHeader>
 
@@ -700,11 +716,11 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
                 </div>
 
                 {existingBranch ? (
-                  <div className="grid gap-1.5">
-                    <Label htmlFor={existingBranchId}>
-                      {copy.worktreeExistingBranchLabel}
-                    </Label>
-                    {availableExistingBranches.length > 0 ? (
+                  availableExistingBranches.length > 0 ? (
+                    <div className="grid gap-1.5">
+                      <Label htmlFor={existingBranchId}>
+                        {copy.worktreeExistingBranchLabel}
+                      </Label>
                       <select
                         id={existingBranchId}
                         dir="ltr"
@@ -723,12 +739,12 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
                           </option>
                         ))}
                       </select>
-                    ) : (
-                      <p className="text-xs text-muted-foreground">
-                        {copy.worktreeNoExistingBranches}
-                      </p>
-                    )}
-                  </div>
+                    </div>
+                  ) : (
+                    <p role="status" className="text-xs text-muted-foreground">
+                      {copy.worktreeNoExistingBranches}
+                    </p>
+                  )
                 ) : (
                   <>
                     <div className="grid gap-1.5">

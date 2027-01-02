@@ -743,9 +743,10 @@ describe('PersonalWorkerWorktreeRemoveDialog', () => {
     expect(dialog().textContent).not.toContain('Detached HEAD');
     expect(dialog().textContent).not.toContain('0 modified files');
     expect(checkboxByLabel('Also delete local branch')).toBeUndefined();
+    expect(dialog().textContent).toContain('qwen-code (feat/dw5)');
 
     await act(async () => {
-      buttonByText('Delete worktree & unbind')!.click();
+      buttonByText('Prune metadata & unbind')!.click();
     });
     await flushMicrotasks();
 
@@ -791,7 +792,7 @@ describe('PersonalWorkerWorktreeRemoveDialog', () => {
     );
     await flushMicrotasks();
     await act(async () => {
-      buttonByText('Delete worktree & unbind')!.click();
+      buttonByText('Prune metadata & unbind')!.click();
     });
     await flushMicrotasks();
 

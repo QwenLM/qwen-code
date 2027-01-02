@@ -271,6 +271,9 @@ describe('worker-worktree-client & gateway worktree API', () => {
     expect(
       formatWorktreeTargetPathPreview('/srv', '/srv/project', '任务'),
     ).toBe('/srv/.qwen-worker-worktrees/project/wt');
+    expect(
+      formatWorktreeTargetPathPreview('/srv', '/srv/project', '', '分支'),
+    ).toBe('/srv/.qwen-worker-worktrees/project/<分支>');
     expect(buildAddRootCommand('/srv/git')).toBe(
       'qwen worker roots add "/srv/git"',
     );
@@ -346,6 +349,8 @@ describe('worker-worktree-client & gateway worktree API', () => {
         msg.worktreeParentNotEligibleTitle,
         msg.worktreeParentNotEligibleBody,
         msg.worktreeRegistrationRetained,
+        msg.removeWorktreePruneSubmit,
+        msg.worktreeBranchWord,
       ])
         expect(text.length).toBeGreaterThan(0);
       expect(

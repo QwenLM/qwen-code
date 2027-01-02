@@ -125,6 +125,7 @@ export interface WorktreeErrorDetails {
   readonly scanComplete?: boolean;
   readonly workspaceBound?: true;
   readonly compensation?: 'cleaned' | 'failed' | 'retained';
+  readonly canonicalRoot?: string;
   readonly workspaceUnbound?: true;
 }
 
@@ -532,6 +533,7 @@ export function formatWorktreeTargetPathPreview(
   targetParent: string | null | undefined,
   mainRepoRoot: string | null | undefined,
   branchName: string,
+  branchWord = 'branch',
 ): string | null {
   const parent = targetParent?.trim();
   const repo = mainRepoRoot?.trim();
@@ -542,7 +544,7 @@ export function formatWorktreeTargetPathPreview(
   const trimmedBranch = branchName.trim();
   const dirSlug = trimmedBranch
     ? sanitizeSegment(trimmedBranch, 'wt', 48)
-    : '<branch>';
+    : `<${branchWord}>`;
   const prefix = normalizedParent === sep ? sep : `${normalizedParent}${sep}`;
   return `${prefix}${WORKTREE_CONTAINER_DIR}${sep}${repoSlug}${sep}${dirSlug}`;
 }
@@ -593,6 +595,7 @@ export function extractWorktreeErrorDetails(
     details['compensation'] === 'retained'
       ? details['compensation']
       : undefined;
+  const canonicalRoot = details['canonicalRoot'];
   const ignoredCount = details['ignoredCount'];
   const scanComplete = details['scanComplete'];
   return {
@@ -604,6 +607,9 @@ export function extractWorktreeErrorDetails(
     ...(untrackedCount !== undefined ? { untrackedCount } : {}),
     ...(unpushedCount !== undefined ? { unpushedCount } : {}),
     ...(compensation ? { compensation } : {}),
+    ...(typeof canonicalRoot === 'string' && canonicalRoot
+      ? { canonicalRoot }
+      : {}),
     ...(isNonNegativeSafeInt(ignoredCount) ? { ignoredCount } : {}),
     ...(typeof scanComplete === 'boolean' ? { scanComplete } : {}),
     ...(details['workspaceBound'] === true ? { workspaceBound: true } : {}),
