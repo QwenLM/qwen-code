@@ -172,9 +172,13 @@ describe('SidebarActionMenu', () => {
     });
     const describedBy = htmlItem.getAttribute('aria-describedby');
     expect(describedBy).toBeTruthy();
-    expect(subMenu.querySelector(`#${describedBy}`)?.textContent).toBe(
+    const descriptionEl = subMenu.querySelector(`#${describedBy}`);
+    expect(descriptionEl?.textContent).toBe(
       'Offline reading; scripts blocked.',
     );
+    // The description must stay in the accessibility tree: hiding it would
+    // make the aria-describedby reference unusable for screen readers.
+    expect(descriptionEl?.getAttribute('aria-hidden')).toBeNull();
 
     const disabledSub = within(subMenu).getByRole('menuitem', {
       name: 'Export Markdown',

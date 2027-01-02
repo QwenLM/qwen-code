@@ -251,6 +251,7 @@ export function SidebarActionSheet({
         role={inSubpage ? 'menuitem' : undefined}
         disabled={isDisabled}
         title={disabledReasonFallback ? reason : item.disabledTitle}
+        aria-label={description ? item.label : undefined}
         aria-describedby={descriptionId}
         {...item.dataAttributes}
         data-web-shell-action-id={item.id}
@@ -288,7 +289,6 @@ export function SidebarActionSheet({
           {description && (
             <span
               id={descriptionId}
-              aria-hidden="true"
               className="mt-0.5 block whitespace-normal text-xs leading-snug text-muted-foreground"
             >
               {description}

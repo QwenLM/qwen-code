@@ -7926,7 +7926,7 @@ export function WebShellSidebar({
                             </DropdownMenuTrigger>
                             <SessionMenuContent
                               align="end"
-                              className="w-auto max-w-80"
+                              className="w-auto min-w-48 max-w-80"
                               style={SESSION_MENU_PORTAL_STYLE}
                               onPointerDownOutside={
                                 handleSessionMenuPointerDownOutside

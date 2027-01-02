@@ -167,9 +167,9 @@ it('opens an inline subpage from subActionGroups with descriptions and separator
   expect(htmlItem.getAttribute('data-export-format')).toBe('html');
   const describedBy = htmlItem.getAttribute('aria-describedby');
   expect(describedBy).toBeTruthy();
-  expect(document.getElementById(describedBy!)?.textContent).toBe(
-    'Offline reading; scripts blocked.',
-  );
+  const descriptionEl = document.getElementById(describedBy!);
+  expect(descriptionEl?.textContent).toBe('Offline reading; scripts blocked.');
+  expect(descriptionEl?.getAttribute('aria-hidden')).toBeNull();
   fireEvent.click(htmlItem);
   expect(onHtml).toHaveBeenCalledOnce();
   expect(onOpenChange).toHaveBeenCalledWith(false);

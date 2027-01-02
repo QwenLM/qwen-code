@@ -92,7 +92,6 @@ function SidebarActionMenuItemContent({
         {description && (
           <span
             id={descriptionId}
-            aria-hidden="true"
             className="mt-0.5 block whitespace-normal text-xs leading-snug text-muted-foreground"
           >
             {description}
@@ -213,6 +212,7 @@ export function SidebarActionMenuItems({
         }
         disabled={item.disabled}
         title={reason}
+        aria-label={description ? item.label : undefined}
         textValue={item.label}
         aria-describedby={
           !item.disabled && item.description ? descriptionId(item) : undefined
@@ -259,6 +259,11 @@ export function SidebarActionMenuItems({
                       className={
                         item.description
                           ? 'items-start [&>svg:first-child]:mt-0.5'
+                          : undefined
+                      }
+                      aria-label={
+                        item.description && !item.disabled
+                          ? item.label
                           : undefined
                       }
                       textValue={item.label}

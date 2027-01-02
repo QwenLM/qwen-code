@@ -8,12 +8,12 @@ Local and Managed (including remote Personal Worker) session menus previously di
 
 ## Design
 
-- `sidebar-core/SidebarActionMenu` provides `SidebarActionMenuContent` (shared `w-auto min-w-32 max-w-80` width, matching the 8rem minimum the local menu used before this change, and portal `z-index` style) and `SidebarActionMenuItems`, consuming the backend-agnostic `SidebarSheetAction` model shared with `sidebar-core/SidebarActionSheet`.
+- `sidebar-core/SidebarActionMenu` provides `SidebarActionMenuContent` (shared `w-auto min-w-32 max-w-80` width — the 8rem default the managed dropdown used, with the local session menu keeping its historical 12rem minimum — and portal `z-index` style) and `SidebarActionMenuItems`, consuming the backend-agnostic `SidebarSheetAction` model shared with `sidebar-core/SidebarActionSheet`.
 - `SidebarSheetAction` gains optional `description`, `hasSubmenu`, `subActionGroups`, `dataAttributes`, and `onSelectAnchor` fields so desktop dropdowns and touch sheets render nested groups (such as PR actions and Managed Export formats) from one action definition without daemon or Managed imports in `sidebar-core`.
 - `components/sidebar/SessionMenu` and `components/sidebar/SessionActionMenuItems` become thin adapters over `SidebarActionMenuContent` and `SidebarActionMenuItems`, preserving row anchoring, daemon group color dots, disabled-reason accessibility (`aria-hidden="true"`), and existing action ordering.
 - `components/managed/ManagedSessionActions` builds one grouped action model with 16px Lucide icons, destructive styling for `delete` on both desktop and touch, a compact `Export` submenu/subpage for HTML and Markdown options, and a styled status header for in-progress or failed lifecycle operations instead of a plain disabled menu item. Existing keyboard adjacency (`Hooks` followed by `Git`) and Shadow DOM focus handoff stay intact.
 - Shadow-host keyboard handling is scoped per menu: the arrow-key helper ignores events whose target sits outside its own menu DOM, so a portalled submenu keeps its keys; the submenu focuses its first item on open when Radix's own autofocus cannot see through the shadow boundary. The managed shell pins the menu stacking variable below the dialog layer so a closing menu cannot cover the dialog it just opened, and the touch sheet keeps its status notice visible inside a subpage and returns focus to the owning action on Back.
-- Menu item descriptions stay out of the accessible name and are linked with `aria-describedby`, so screen readers still announce them; a disabled row never advertises a submenu chevron it cannot open.
+- Menu item descriptions stay out of the accessible name (`aria-label` carries the label) and remain in the accessibility tree, linked with `aria-describedby`, so screen readers announce them; a disabled row never advertises a submenu chevron it cannot open.
 
 ## Acceptance
 
