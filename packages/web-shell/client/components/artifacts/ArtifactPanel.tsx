@@ -586,6 +586,7 @@ interface ArtifactPanelProps extends SubSessionStopProps {
   selectedReviewPath: string | null;
   panelWidth?: number;
   workspaceCwd?: string;
+  sessionWorktreePath?: string | null;
   currentSessionId?: string;
   fileScope?: DaemonFileScope;
   currentModel?: string;
@@ -898,6 +899,7 @@ export function ArtifactPanel({
   selectedReviewPath,
   panelWidth,
   workspaceCwd,
+  sessionWorktreePath,
   currentSessionId,
   fileScope,
   currentModel,
@@ -2080,6 +2082,7 @@ export function ArtifactPanel({
               sessionId={activeTab.sessionId}
               parentSessionId={activeTab.parentSessionId}
               workspaceCwd={activeTab.workspaceCwd ?? workspaceCwd}
+              sessionWorktreePath={sessionWorktreePath}
               title={activeTab.title}
               shouldNameFromFirstPrompt={activeTab.nameFromFirstPrompt}
               initialPrompt={activeTab.initialPrompt}

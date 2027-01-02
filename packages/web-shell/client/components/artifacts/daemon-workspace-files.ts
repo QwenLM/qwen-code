@@ -135,6 +135,17 @@ export function reconcileDaemonFilesTabs<
   return { tabs: next, staleIds, moved };
 }
 
+export function supportsSessionWorktrees(capabilities?: DaemonCapabilities) {
+  return Boolean(
+    capabilities?.features?.some(
+      (feature) =>
+        feature.startsWith('session_worktree_') ||
+        feature === 'session_branch_worktree' ||
+        feature === 'workspace_git_worktrees',
+    ),
+  );
+}
+
 export function resolveDaemonPanelFileScope(
   capabilities: DaemonCapabilities | undefined,
   workspaceCwd: string | undefined,
@@ -156,17 +167,9 @@ export function resolveDaemonPanelFileScope(
     sessionWorktree,
     summary?.worktree,
   );
-  const worktreeCapable = Boolean(
-    capabilities?.features?.some(
-      (feature) =>
-        feature.startsWith('session_worktree_') ||
-        feature === 'session_branch_worktree' ||
-        feature === 'workspace_git_worktrees',
-    ),
-  );
   const sessionSummaryReady =
     !sessionId ||
-    !worktreeCapable ||
+    !supportsSessionWorktrees(capabilities) ||
     (summary !== undefined &&
       (!summary.sessionId || summary.sessionId === sessionId));
   return resolveDaemonFileScope(

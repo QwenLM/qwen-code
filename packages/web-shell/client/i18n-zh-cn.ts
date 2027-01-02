@@ -14,6 +14,7 @@ import { TRAJECTORY_EXECUTION_MESSAGES_ZH } from './trajectory/execution-message
 import { FILES_MESSAGES_ZH } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_ZH } from './components/artifacts/token-usage-messages.js';
 import { COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH } from './components/composer/composer-compression-strip-messages.js';
+import { SEND_COMMAND_MESSAGES_ZH } from './completions/send-command-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_ZH } from './components/composer/context-compression-modes-messages.js';
 import { CHANNEL_EVENTS_MESSAGES_ZH } from './components/channels/channel-events-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_ZH } from './trajectory/filter-messages.js';
@@ -495,11 +496,6 @@ export const ZH: Messages = {
     '工作区已绑定；你不能在此会话中发送消息。',
   'managed.workspaceSharedFiles':
     '同一工作区的会话共享文件；目录可用性将在执行前验证。',
-  'send.commandCase': '请使用小写的 /send。',
-  'send.managedNewOnly':
-    '请从本地会话新建托管会话，去掉 --daemon 和 --session-id。',
-  'send.managedUnavailable': '没有可新建会话的匹配托管工作区。',
-  'send.managedInvalid': '请使用有效的小写 managed:<workspaceId> 选择符。',
   'managed.workspaceEmpty': '没有可读取的工作区。',
   'managed.newWorkspaceTitle': '新建工作区',
   'managed.modelFixed': '当前任务的模型已固定；如需更换，请新建任务。',
@@ -4922,6 +4918,7 @@ export const ZH: Messages = {
   ...TOKEN_USAGE_MESSAGES_ZH,
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_ZH,
   ...CHANNEL_EVENTS_MESSAGES_ZH,
+  ...SEND_COMMAND_MESSAGES_ZH,
   'trajectory.title': '轨迹',
   'trajectory.description': '查看时间和 token',
   'trajectory.turn': (v) => `第 ${v?.index ?? 0} 轮`,

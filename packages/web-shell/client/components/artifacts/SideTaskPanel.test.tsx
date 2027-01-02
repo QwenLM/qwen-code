@@ -561,6 +561,26 @@ it('threads sessionWorkflowEnabled to its chat pane', () => {
   expect(latestChatPaneProps.current?.sessionWorkflowEnabled).toBe(true);
 });
 
+it('threads sessionWorktreePath to its chat pane', () => {
+  connection.sessionId = 'side-session-1';
+  connection.displayName = 'Investigate flaky tests';
+  connection.status = 'connected';
+  transcript.blocks = [{ kind: 'user' }];
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+
+  act(() => {
+    renderSideTask({
+      sessionWorktreePath: '/work/project/.qwen/worktrees/wt-1',
+    });
+  });
+
+  expect(latestChatPaneProps.current?.sessionWorktreePath).toBe(
+    '/work/project/.qwen/worktrees/wt-1',
+  );
+});
+
 it('names a restored empty side task from its first prompt', async () => {
   connection.sessionId = 'side-session-1';
   connection.displayName = 'Side task';
