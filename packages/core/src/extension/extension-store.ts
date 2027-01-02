@@ -1697,7 +1697,11 @@ export class ExtensionStore {
           `Extension "${input.identity.name}" has no matching policy.`,
         );
       }
-      if (input.operation === 'uninstall' && currentPolicy.declarationOnly) {
+      if (
+        input.operation === 'uninstall' &&
+        currentPolicy.declarationOnly &&
+        currentPolicy.artifactGeneration === undefined
+      ) {
         throw new ExtensionConflictError(
           `Extension "${input.identity.name}" is not installed.`,
         );
@@ -2747,7 +2751,9 @@ export class ExtensionStore {
           policy.artifactGeneration !== undefined &&
           !(await this.extensionArtifactExists(policy))
         ) {
-          delete policy.artifactGeneration;
+          // Keep artifactGeneration: entries declared without an artifact
+          // never have it, so its presence marks this policy as a stale
+          // artifact that uninstall may still clear.
           delete policy.preserveActivationOnNextInstall;
           policy.declarationOnly = true;
         }
