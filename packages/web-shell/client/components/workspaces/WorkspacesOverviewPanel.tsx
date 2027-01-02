@@ -45,6 +45,11 @@ import {
   useSessionCatalogQuery,
 } from '../../session-catalog/session-catalog-hooks';
 import { resolveSessionCatalogRouteKind } from '../../session-catalog/session-catalog-store';
+import {
+  hasComputedTreeSummary,
+  retainComputedTreeSummary,
+  seedWorkspaceGitStatus,
+} from '../GitBranchIndicator';
 import { useWorkspaceOverview } from '../sidebar/useWorkspaceOverview';
 import { summarizeSessions } from '../sidebar/workspaceOverviewModel';
 import {
@@ -122,7 +127,7 @@ function useWorkspaceGitStatus(
         wait: true,
       });
       failedRef.current = false;
-      setStatus(next);
+      setStatus((current) => retainComputedTreeSummary(current, next));
     } catch (err) {
       if (
         isDaemonUnavailableError(err) ||
@@ -140,7 +145,12 @@ function useWorkspaceGitStatus(
       setStatus(undefined);
       return;
     }
-    if (!available) return;
+    if (
+      !available ||
+      (availability && availability.getSnapshot() !== 'available')
+    )
+      return;
+    const cancelSeed = seedWorkspaceGitStatus(client, cwd, setStatus);
     void load();
     const onFocus = () => void load();
     window.addEventListener('focus', onFocus);
@@ -148,10 +158,11 @@ function useWorkspaceGitStatus(
       if (document.visibilityState === 'visible') void load();
     }, GIT_POLL_MS);
     return () => {
+      cancelSeed();
       window.removeEventListener('focus', onFocus);
       window.clearInterval(timer);
     };
-  }, [available, enabled, load]);
+  }, [availability, available, client, cwd, enabled, load]);
   return status;
 }
 
@@ -253,19 +264,22 @@ function GitCell({ workspace }: { workspace: DaemonWorkspaceCapability }) {
   if (!status.branch) {
     return <span className={styles.muted}>—</span>;
   }
-  const dirty =
-    (status.staged ?? 0) +
-    (status.unstaged ?? 0) +
-    (status.untracked ?? 0) +
-    (status.conflicted ?? 0);
+  const dirty = hasComputedTreeSummary(status)
+    ? (status.staged ?? 0) +
+      (status.unstaged ?? 0) +
+      (status.untracked ?? 0) +
+      (status.conflicted ?? 0)
+    : undefined;
   return (
     <span className={styles.statCell}>
       <span className={styles.nameLabel}>{status.branch}</span>
-      {dirty > 0 && (
+      {dirty === undefined ? (
+        <span className={styles.muted}>—</span>
+      ) : dirty > 0 ? (
         <span className={styles.muted}>
           {t('workspacesOverview.dirty', { count: dirty })}
         </span>
-      )}
+      ) : null}
     </span>
   );
 }

@@ -43,9 +43,11 @@ interface WorkspaceGitEntry {
   dispose: () => void;
   /** Last computed working-tree summary; served as last-known on fast paths. */
   status?: GitWorkingTreeStatus;
+  /** Cache identity includes the short SHA for a detached HEAD. */
+  statusBranch?: string;
   statusComputedAt?: number;
   /** In-flight working-tree computation, shared by all callers. */
-  statusPromise?: Promise<void>;
+  statusPromise?: Promise<GitWorkingTreeStatus | undefined>;
   /** Last time a computation was kicked, for background-refresh throttling. */
   refreshStartedAt?: number;
   /** Set on dispose: a late-finishing refresh must not publish. */
@@ -81,9 +83,7 @@ function sameWorkingTreeStatus(
     operation: true,
   };
   void _exhaustive;
-  // branch is compared even though materialize() overlays the watcher branch:
-  // a status.branch delta is the first signal of a checkout the watcher has
-  // not yet seen — publishing is intentionally conservative.
+  // A checkout can change the branch without changing any counters.
   // hasHead compares with ?? true: the field is optional on the wire and a
   // one-sided absence must not read as a change (the first-commit transition
   // false → true is exactly the delta the worktree default waits for).
@@ -120,12 +120,12 @@ export class WorkspaceGitState {
     opts?: { wait?: boolean },
   ): Promise<WorkspaceGitStatus> {
     const entry = await this.getOrCreateEntry(workspaceCwd, bridge);
-    if (opts?.wait) {
-      await this.startRefresh(workspaceCwd, entry, bridge, true);
-    } else {
-      void this.startRefresh(workspaceCwd, entry, bridge, false);
-    }
-    return this.materialize(workspaceCwd, entry);
+    const wait = opts?.wait === true;
+    const refresh = this.startRefresh(workspaceCwd, entry, bridge, wait);
+    const status = wait ? await refresh : entry.status;
+    // The watcher can advance before a waiter resumes.
+    const current = entry.branch === entry.statusBranch;
+    return this.materialize(workspaceCwd, entry, current ? status : undefined);
   }
 
   dispose(): void {
@@ -155,8 +155,8 @@ export class WorkspaceGitState {
   private materialize(
     workspaceCwd: string,
     entry: WorkspaceGitEntry,
+    status: GitWorkingTreeStatus | undefined,
   ): WorkspaceGitStatus {
-    const status = entry.status;
     // The watcher keeps `entry.branch` live between refreshes; prefer it over
     // the (possibly stale) summary branch. A missing summary yields the
     // branch-only shape with no `computedAt`, which clients distinguish from
@@ -210,7 +210,7 @@ export class WorkspaceGitState {
     entry: WorkspaceGitEntry,
     bridge: WorkspaceEventPublisher,
     force: boolean,
-  ): Promise<void> | undefined {
+  ): Promise<GitWorkingTreeStatus | undefined> | undefined {
     if (entry.statusPromise) return entry.statusPromise;
     if (
       !force &&
@@ -219,33 +219,64 @@ export class WorkspaceGitState {
     ) {
       return undefined;
     }
+    const firstRefresh = entry.refreshStartedAt === undefined;
     entry.refreshStartedAt = Date.now();
     const run = (async () => {
-      const status = await getGitWorkingTreeStatus(workspaceCwd).catch(
-        (err) => {
-          writeStderrLineSafe(
-            `qwen serve: git status failed for ${workspaceCwd}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-          return null;
-        },
-      );
+      // A reflog watcher may be missing. Detached status has no commit ID,
+      // so bracket the read with HEAD checks, reusing the initial entry read.
+      const branchAtStart = firstRefresh
+        ? entry.branch
+        : await this.refreshBranch(workspaceCwd, entry, bridge);
+      const previous = entry.branch;
+      const status = await getGitWorkingTreeStatus(workspaceCwd);
       if (!status) return;
+      // A detached summary has no branch name. Only a matching detached
+      // cache can supply its display SHA if the second HEAD read fails.
+      const cachedSha =
+        status.detached &&
+        entry.status?.detached &&
+        entry.statusBranch === previous
+          ? previous
+          : undefined;
+      const fallback =
+        entry.branch === previous ? (cachedSha ?? status.branch) : entry.branch;
+      const branchAtEnd = await this.refreshBranch(
+        workspaceCwd,
+        entry,
+        bridge,
+        fallback,
+      );
+      // A cache entry alone cannot identify the checkout for fresh counts.
+      const confirmedSha = branchAtEnd === cachedSha ? cachedSha : undefined;
+      const statusBranch = status.detached
+        ? (branchAtStart ?? confirmedSha)
+        : status.branch;
+      if (entry.branch !== statusBranch) return;
       const changed =
-        !entry.status || !sameWorkingTreeStatus(entry.status, status);
+        entry.statusBranch !== statusBranch ||
+        !entry.status ||
+        !sameWorkingTreeStatus(entry.status, status);
       entry.status = status;
+      entry.statusBranch = statusBranch;
       entry.statusComputedAt = Date.now();
       if (changed && !entry.disposed) {
         try {
           bridge.publishWorkspaceEvent({
             type: 'git_status_changed',
-            data: this.materialize(workspaceCwd, entry),
+            data: this.materialize(workspaceCwd, entry, status),
           });
         } catch {
           // SSE fan-out is a side effect — it must not reject the refresh
           // (an awaited wait:true call would 500 the route) or drop the cache.
         }
       }
-    })();
+      return status;
+    })().catch((err) => {
+      writeStderrLineSafe(
+        `qwen serve: git status failed for ${workspaceCwd}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return undefined;
+    });
     entry.statusPromise = run;
     void run.finally(() => {
       if (entry.statusPromise === run) {
@@ -280,19 +311,38 @@ export class WorkspaceGitState {
       branch: await resolveBranchName(workspaceCwd),
       dispose: () => {},
     };
-    const refresh = async () => {
-      const branch = await resolveBranchName(workspaceCwd);
-      if (branch === entry.branch) return;
-      entry.branch = branch;
-      if (entry.disposed) return;
+    entry.dispose = await watchRepoBranch(workspaceCwd, () => {
+      void this.refreshBranch(workspaceCwd, entry, bridge).catch(() => {});
+    });
+    return entry;
+  }
+
+  private async refreshBranch(
+    workspaceCwd: string,
+    entry: WorkspaceGitEntry,
+    bridge: WorkspaceEventPublisher,
+    fallback: string | null | undefined = entry.branch,
+  ): Promise<string | undefined> {
+    const previous = entry.branch;
+    let head = await resolveBranchName(workspaceCwd);
+    // Before clearing an unconfirmed label, retry once: it may be a short
+    // SHA or the name of a branch we just left.
+    if (!head && fallback === null && previous) {
+      head = await resolveBranchName(workspaceCwd);
+    }
+    if (entry.disposed || entry.branch !== previous) return entry.branch;
+    // A cached fallback is safe for display, never as a detached commit ID.
+    const branch = head ?? fallback ?? undefined;
+    if (branch === previous) return head;
+    entry.branch = branch;
+    try {
       bridge.publishWorkspaceEvent({
         type: 'git_branch_changed',
         data: { workspaceCwd, branch: branch ?? null },
       });
-    };
-    entry.dispose = await watchRepoBranch(workspaceCwd, () => {
-      void refresh().catch(() => {});
-    });
-    return entry;
+    } catch {
+      // A failed notification must not discard a valid status read.
+    }
+    return head;
   }
 }

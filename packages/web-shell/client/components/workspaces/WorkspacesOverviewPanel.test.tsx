@@ -180,6 +180,7 @@ beforeEach(() => {
       unstaged: 2,
       untracked: 0,
       conflicted: 0,
+      computedAt: 1,
     }),
   );
   workspaceByCwd.mockClear();
@@ -272,6 +273,68 @@ describe('WorkspacesOverviewPanel', () => {
     expect(primary.textContent).toContain('main');
     expect(primary.textContent).toContain('2 changed');
     expect(primary.textContent).toContain('just now');
+  });
+
+  it('keeps the last Git count when a refresh returns only the branch', async () => {
+    const branchOnly = { v: 2, workspaceCwd: '/other', branch: 'main' };
+    workspaceGit.mockImplementation(
+      async (cwd: string, options?: { wait?: boolean }) =>
+        options?.wait
+          ? { ...branchOnly, workspaceCwd: cwd }
+          : { ...branchOnly, workspaceCwd: cwd, unstaged: 2, computedAt: 1 },
+    );
+    await render();
+    expect(rowByLabel('API').textContent).toContain('2 changed');
+
+    workspaceGit.mockResolvedValue(branchOnly);
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(rowByLabel('API').textContent).toContain('2 changed');
+
+    workspaceGit.mockResolvedValue({
+      ...branchOnly,
+      unstaged: 0,
+      computedAt: 2,
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(
+      rowByLabel('API').querySelectorAll('td')[4]?.textContent?.trim(),
+    ).toBe('main');
+  });
+
+  it('ignores a late cached count after a fresh clean result', async () => {
+    const cached = Promise.withResolvers<void>();
+    workspaceGit.mockImplementation(
+      async (cwd: string, options?: { wait?: boolean }) => {
+        const status = { v: 2, workspaceCwd: cwd, branch: 'main' };
+        if (options?.wait) return { ...status, unstaged: 0, computedAt: 2 };
+        await cached.promise;
+        return { ...status, unstaged: 2, computedAt: 1 };
+      },
+    );
+    await render();
+    const cell = rowByLabel('API').querySelectorAll('td')[4];
+    expect(cell?.textContent?.trim()).toBe('main');
+    await act(async () => cached.resolve());
+    expect(
+      rowByLabel('API').querySelectorAll('td')[4]?.textContent?.trim(),
+    ).toBe('main');
+  });
+
+  it('shows an unknown Git count until the first summary is computed', async () => {
+    workspaceGit.mockImplementation(async (cwd: string) => ({
+      v: 2,
+      workspaceCwd: cwd,
+      branch: 'main',
+    }));
+    await render();
+
+    const gitCell = rowByLabel('API').querySelectorAll('td')[4];
+    expect(gitCell?.textContent).toContain('main');
+    expect(gitCell?.textContent).toContain('—');
   });
 
   it('keeps an uninitialized runtime as unknown, never zero', async () => {

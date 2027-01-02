@@ -10,7 +10,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { DaemonWorkspaceGitStatus } from '@qwen-code/sdk/daemon';
 import { getTranslator, I18nProvider } from '../i18n';
 import chatStyles from './ChatEditor.module.css';
-import { GitBranchIndicator } from './GitBranchIndicator';
+import {
+  GitBranchIndicator,
+  retainComputedTreeSummary,
+} from './GitBranchIndicator';
 
 function compileChatEditorStyles(): string {
   const root = postcss.parse(
@@ -70,6 +73,46 @@ function chip(): HTMLElement {
   if (!el) throw new Error('branch indicator was not rendered');
   return el as HTMLElement;
 }
+
+describe('retainComputedTreeSummary', () => {
+  const branchOnly: DaemonWorkspaceGitStatus = {
+    v: 2,
+    workspaceCwd: '/repo',
+    branch: 'main',
+  };
+  const snapshot = {
+    ...branchOnly,
+    unstaged: 2,
+    computedAt: 1,
+    worktreeSupported: true,
+  };
+
+  it('keeps the same snapshot when only the branch is returned', () => {
+    expect(retainComputedTreeSummary(snapshot, branchOnly)).toBe(snapshot);
+  });
+
+  it.each([
+    ['another workspace', { ...branchOnly, workspaceCwd: '/other' }],
+    ['another branch', { ...branchOnly, branch: 'feature' }],
+    ['a v1 response', { ...branchOnly, v: 1 }],
+    ['a computed summary', { ...branchOnly, unstaged: 0, computedAt: 2 }],
+  ] as const)('uses the incoming status for %s', (_, next) => {
+    expect(retainComputedTreeSummary(snapshot, next)).toBe(next);
+  });
+
+  it('replaces a snapshot that has never been computed', () => {
+    const current = { ...branchOnly, worktreeSupported: true };
+    expect(retainComputedTreeSummary(current, branchOnly)).toBe(branchOnly);
+  });
+
+  it('updates worktree support while retaining the computed summary', () => {
+    const next = { ...branchOnly, worktreeSupported: false };
+    expect(retainComputedTreeSummary(snapshot, next)).toEqual({
+      ...snapshot,
+      worktreeSupported: false,
+    });
+  });
+});
 
 describe('GitBranchIndicator', () => {
   it('renders a read-only branch indicator with the complete name', () => {

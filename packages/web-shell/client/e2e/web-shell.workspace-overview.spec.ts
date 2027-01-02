@@ -392,29 +392,33 @@ test('reads workspace metadata only while details or its menu are open @smoke', 
   const daemon = await installScenario(page, scenario, testInfo);
   await page.clock.install({ time: new Date('2026-01-01T00:00:00.000Z') });
   await page.clock.pauseAt(new Date('2026-01-01T01:00:00.000Z'));
+  const gitReads = { cached: 0, blocking: 0 };
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (
+      request.method() !== 'GET' ||
+      url.pathname !== `/workspaces/${encodeURIComponent(PRIMARY_CWD)}/git`
+    )
+      return;
+    if (url.searchParams.get('wait') === '1') gitReads.blocking++;
+    else gitReads.cached++;
+  });
   await gotoSession(page, scenario, daemon);
   const header = page.getByRole('complementary').getByRole('button', {
     name: /^qwen-web-shell-e2e/,
   });
   const details = page.getByRole('dialog', { name: 'qwen-web-shell-e2e' });
-  const gitRequests = () =>
-    daemon.requests.filter(
-      (request) =>
-        request.method === 'GET' &&
-        request.path === `/workspaces/${encodeURIComponent(PRIMARY_CWD)}/git`,
-    ).length;
-
   await expect(header).toHaveAttribute('aria-expanded', 'true');
   await page.clock.runFor(60_000);
   await page.waitForTimeout(200);
   expect(overviewRequests(daemon, PRIMARY_CWD)).toHaveLength(0);
-  expect(gitRequests()).toBe(0);
+  expect(gitReads).toEqual({ cached: 0, blocking: 0 });
 
   await header.hover();
   await page.clock.runFor(300);
   await expect(details).toBeVisible();
   await expect.poll(() => overviewRequests(daemon, PRIMARY_CWD).length).toBe(5);
-  await expect.poll(gitRequests).toBe(1);
+  await expect.poll(() => gitReads).toEqual({ cached: 1, blocking: 1 });
   expect([...new Set(overviewRequests(daemon, PRIMARY_CWD))].sort()).toEqual([
     'channels',
     'extensions',
@@ -437,7 +441,7 @@ test('reads workspace metadata only while details or its menu are open @smoke', 
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.waitForTimeout(200);
   expect(overviewRequests(daemon, PRIMARY_CWD)).toHaveLength(10);
-  expect(gitRequests()).toBe(1);
+  expect(gitReads).toEqual({ cached: 1, blocking: 1 });
 
   await header.hover();
   await header
@@ -449,12 +453,12 @@ test('reads workspace metadata only while details or its menu are open @smoke', 
   await expect
     .poll(() => overviewRequests(daemon, PRIMARY_CWD).length)
     .toBe(15);
-  await expect.poll(gitRequests).toBe(2);
+  await expect.poll(() => gitReads).toEqual({ cached: 2, blocking: 2 });
   await page.clock.runFor(60_000);
   await expect
     .poll(() => overviewRequests(daemon, PRIMARY_CWD).length)
     .toBe(25);
-  await expect.poll(gitRequests).toBe(3);
+  await expect.poll(() => gitReads).toEqual({ cached: 2, blocking: 3 });
 
   await page.keyboard.press('Escape');
   await page.locator('[data-web-shell-composer-editor] .cm-content').click();
@@ -465,7 +469,7 @@ test('reads workspace metadata only while details or its menu are open @smoke', 
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.waitForTimeout(200);
   expect(overviewRequests(daemon, PRIMARY_CWD)).toHaveLength(25);
-  expect(gitRequests()).toBe(3);
+  expect(gitReads).toEqual({ cached: 2, blocking: 3 });
 });
 
 test('opens the workspace folder and terminal locally when the daemon is loopback', async ({
