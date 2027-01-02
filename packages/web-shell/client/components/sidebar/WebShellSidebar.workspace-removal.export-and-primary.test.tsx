@@ -108,6 +108,11 @@ describe('WebShellSidebar workspace removal', () => {
 
     expect(active.exportSession).toHaveBeenCalledWith('primary-export', 'html');
     expect(secondaryExport).not.toHaveBeenCalled();
+    await vi.waitFor(
+      () =>
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:primary-export'),
+      { timeout: 2000 },
+    );
   });
 
   it('does not infer secondary active export from session_export', async () => {

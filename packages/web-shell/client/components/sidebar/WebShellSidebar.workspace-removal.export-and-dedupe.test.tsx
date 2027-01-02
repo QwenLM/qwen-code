@@ -384,7 +384,12 @@ describe('WebShellSidebar archived session export', () => {
       format: 'html',
     });
     expect(URL.createObjectURL).toHaveBeenCalledTimes(2);
-    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+    await vi.waitFor(
+      () => {
+        expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+      },
+      { timeout: 2000 },
+    );
   });
 });
 

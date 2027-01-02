@@ -1016,7 +1016,14 @@ describe('StandaloneRecents', () => {
       format: 'html',
     });
     expect(URL.createObjectURL).toHaveBeenCalledOnce();
-    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:standalone-export');
+    await vi.waitFor(
+      () => {
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith(
+          'blob:standalone-export',
+        );
+      },
+      { timeout: 2000 },
+    );
   });
 
   it('requests an AI title for the standalone session being renamed', async () => {

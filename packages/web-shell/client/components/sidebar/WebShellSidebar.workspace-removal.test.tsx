@@ -362,6 +362,13 @@ describe('WebShellSidebar workspace removal', () => {
     });
     expect(secondaryArchive).toHaveBeenCalledWith(['other-secondary']);
     expect(primaryArchive).not.toHaveBeenCalled();
+    await vi.waitFor(
+      () =>
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith(
+          'blob:secondary-export',
+        ),
+      { timeout: 2000 },
+    );
   }, 15000);
 
   it('shows rename for current and non-current locked-secondary sessions', async () => {

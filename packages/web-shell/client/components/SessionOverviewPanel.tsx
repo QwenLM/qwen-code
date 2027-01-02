@@ -3,6 +3,7 @@
  * Copyright 2025 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+import { saveBlob } from '../utils/saveBlob.js';
 
 import {
   buildDaemonResourceHeadroom,
@@ -1949,17 +1950,7 @@ function SessionOverviewPanelInner({
           const blob = new Blob([result.content], {
             type: result.mimeType || 'text/html',
           });
-          const url = URL.createObjectURL(blob);
-          try {
-            const link = document.createElement('a');
-            link.href = url;
-            link.download = result.filename;
-            document.body.appendChild(link);
-            link.click();
-            link.remove();
-          } finally {
-            URL.revokeObjectURL(url);
-          }
+          await saveBlob(blob, result.filename);
         } catch (err) {
           setActionFailure(
             err instanceof Error

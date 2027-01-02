@@ -806,5 +806,9 @@ describe('WebShellSidebar workspace removal', () => {
       await Promise.resolve();
     });
     expect(active.exportSession).toHaveBeenCalledWith('shared-active', 'html');
+    await vi.waitFor(
+      () => expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2),
+      { timeout: 2000 },
+    );
   });
 });

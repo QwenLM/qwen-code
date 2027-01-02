@@ -6,10 +6,9 @@ import {
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
-import {
-  savedWebPreviewFilename,
-  triggerBlobDownload,
-} from '../artifacts/artifact-download-utils';
+import { extractErrorDetail } from '../../utils/errorDetail';
+import { saveBlob } from '../../utils/saveBlob.js';
+import { savedWebPreviewFilename } from '../artifacts/artifact-download-utils';
 import {
   artifactPreviewDocument,
   isArtifactSnapshotUnavailableError,
@@ -39,6 +38,9 @@ export function SavedWebPreview({
   const [attempt, setAttempt] = useState(0);
   const [frameRevision, setFrameRevision] = useState(0);
   const [downloaded, setDownloaded] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [downloadError, setDownloadError] = useState<string>();
+  const saveRef = useRef<object | undefined>(undefined);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -49,12 +51,15 @@ export function SavedWebPreview({
   }>();
   const key = `${sessionId}:${artifact.id}:${attempt}`;
   useEffect(() => {
+    setSaving(false);
+    setDownloadError(undefined);
     setDownloaded((prev) => (prev ? false : prev));
     if (confirmTimerRef.current !== undefined) {
       clearTimeout(confirmTimerRef.current);
       confirmTimerRef.current = undefined;
     }
     return () => {
+      saveRef.current = undefined;
       if (confirmTimerRef.current !== undefined) {
         clearTimeout(confirmTimerRef.current);
         confirmTimerRef.current = undefined;
@@ -98,6 +103,42 @@ export function SavedWebPreview({
   const current = result?.key === key ? result : undefined;
   const title = t('webPreview.savedFrame');
   const downloadName = savedWebPreviewFilename(artifact.title);
+  async function download(html: string) {
+    if (saveRef.current) return;
+    const token = {};
+    saveRef.current = token;
+    const isCancelled = () => saveRef.current !== token;
+    clearTimeout(confirmTimerRef.current);
+    setDownloaded(false);
+    setDownloadError(undefined);
+    setSaving(true);
+    try {
+      await saveBlob(
+        new Blob([html], { type: 'text/html; charset=utf-8' }),
+        downloadName,
+        isCancelled,
+        () => {
+          if (isCancelled()) return;
+          setDownloaded(true);
+          confirmTimerRef.current = setTimeout(() => {
+            confirmTimerRef.current = undefined;
+            setDownloaded(false);
+          }, DOWNLOAD_CONFIRMED_MS);
+        },
+      );
+    } catch (error) {
+      if (!isCancelled()) {
+        setDownloadError(
+          t('common.downloadFailed', { message: extractErrorDetail(error) }),
+        );
+      }
+    } finally {
+      if (!isCancelled()) {
+        saveRef.current = undefined;
+        setSaving(false);
+      }
+    }
+  }
   const savedTimeText = new Date(artifact.createdAt).toLocaleString();
   const previewDocument = useMemo(
     () =>
@@ -144,22 +185,8 @@ export function SavedWebPreview({
                 className="[@media(any-pointer:coarse)]:h-8"
                 data-downloaded={downloaded ? 'true' : undefined}
                 aria-label={t('artifact.downloadFile', { name: downloadName })}
-                onClick={() => {
-                  triggerBlobDownload(
-                    new Blob([current.html!], {
-                      type: 'text/html; charset=utf-8',
-                    }),
-                    downloadName,
-                  );
-                  setDownloaded(true);
-                  if (confirmTimerRef.current !== undefined) {
-                    clearTimeout(confirmTimerRef.current);
-                  }
-                  confirmTimerRef.current = setTimeout(() => {
-                    confirmTimerRef.current = undefined;
-                    setDownloaded(false);
-                  }, DOWNLOAD_CONFIRMED_MS);
-                }}
+                disabled={saving}
+                onClick={() => void download(current.html!)}
               >
                 {downloaded ? (
                   <CheckIcon aria-hidden="true" />
@@ -172,6 +199,11 @@ export function SavedWebPreview({
           </div>
         )}
       </div>
+      {downloadError && (
+        <p role="alert" className="text-sm text-destructive">
+          {downloadError}
+        </p>
+      )}
       {current?.failed ? (
         <p role="alert" className="text-sm text-destructive">
           {t(

@@ -75,6 +75,62 @@ describe('SpreadsheetPreview', () => {
     vi.unstubAllGlobals();
   });
 
+  it('sends the loaded file to the native download bridge', async () => {
+    const data = blob();
+    await render(data);
+    const worker = workers[0]!;
+    act(() =>
+      worker.onmessage?.({
+        data: { type: 'loaded', workbook: { sheetNames: ['One'] } },
+      }),
+    );
+    act(() =>
+      worker.onmessage?.({
+        data: {
+          type: 'sheet',
+          index: 0,
+          sheet: {
+            name: 'One',
+            columns: 1,
+            truncated: false,
+            merges: [],
+            rows: [[{ text: 'Revenue', style: {} }]],
+          },
+        },
+      }),
+    );
+    expect(container.querySelector('table')?.textContent).toContain('Revenue');
+    let listener: ((event: MessageEvent) => void) | undefined;
+    const postMessage = vi.fn((message: string) => {
+      const { id } = JSON.parse(message) as { id: string };
+      listener?.(
+        new MessageEvent('message', {
+          data: JSON.stringify({ v: 1, id, state: 'cancelled' }),
+        }),
+      );
+    });
+    vi.stubGlobal('qwenAndroidDownloadV1', {
+      postMessage,
+      addEventListener: (
+        _type: string,
+        handler: (event: MessageEvent) => void,
+      ) => {
+        listener = handler;
+      },
+      removeEventListener: vi.fn(),
+    });
+    const download = container.querySelector<HTMLAnchorElement>('a[download]')!;
+    download.addEventListener('click', (event) => event.preventDefault());
+    await act(async () => download.click());
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(postMessage.mock.calls[0]![0])).toMatchObject({
+      v: 1,
+      op: 'begin',
+      name: 'report.xlsx',
+      size: data.size,
+    });
+  });
+
   it('bounds mounted tabs while every worksheet remains keyboard reachable', async () => {
     const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView');
     await render(blob());
