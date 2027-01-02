@@ -109,7 +109,7 @@ describe('sidebar child session incremental disclosure', () => {
   ) => {
     act(() => {
       root.render(
-        <I18nProvider>
+        <I18nProvider language="en">
           <Harness items={items} {...options} />
         </I18nProvider>,
       );
@@ -142,11 +142,52 @@ describe('sidebar child session incremental disclosure', () => {
       expect(childrenShown()).toContain('child-102');
     }
     const reset = more.nextElementSibling as HTMLButtonElement;
+    expect(reset.getAttribute('aria-label')).toBe(
+      'Collapse · parent · 103 sub-sessions',
+    );
     act(() => reset.focus());
     act(() => reset.click());
     expect(document.activeElement).toBe(more);
     expect(childrenShown()).toEqual(['child-0', 'child-1', 'child-102']);
     expect(more.nextElementSibling).toBeNull();
+  });
+
+  it('stops at hidden continuation rows and labels the next batch', () => {
+    const items = [
+      parent,
+      ...Array.from({ length: 5 }, (_, i) =>
+        makeSession(`approval-${i}`, {
+          parentSessionId: 'parent',
+          isWaitingForPermission: true,
+        }),
+      ),
+      ...Array.from({ length: 3 }, (_, i) =>
+        makeSession(`continuation-${i}`, {
+          parentSessionId: 'parent',
+          needsContinuation: true,
+        }),
+      ),
+      ...Array.from({ length: 12 }, (_, i) =>
+        makeSession(`idle-${i}`, { parentSessionId: 'parent' }),
+      ),
+    ];
+    render(items, { activeSessionId: 'approval-0' });
+    expect(childrenShown()).toHaveLength(5);
+    expect(disclosure().textContent).toBe(
+      'Show 3 more · Continue execution needed: 3',
+    );
+    act(() => disclosure().click());
+    expect(childrenShown()).toHaveLength(8);
+    expect(disclosure().textContent).toBe('Show 10 more');
+    const reset = disclosure().nextElementSibling as HTMLButtonElement;
+    expect(reset.getAttribute('aria-label')).toBe(
+      'Collapse · parent · 20 sub-sessions',
+    );
+    act(() => reset.click());
+    expect(childrenShown()).toHaveLength(5);
+    expect(disclosure().textContent).toBe(
+      'Show 3 more · Continue execution needed: 3',
+    );
   });
 
   it('restores a focused secondary collapse button on layout push and on shrink handoff', () => {

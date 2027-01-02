@@ -303,6 +303,7 @@ describe('buildSessionTree', () => {
     });
     expect(full).toHaveLength(33);
     expect(full.at(-1)?.disclosure).toMatchObject({
+      parentLabel: 'p',
       hidden: 0,
       nextBatch: 0,
       canCollapse: true,
@@ -310,6 +311,47 @@ describe('buildSessionTree', () => {
       count: 0,
     });
     expect(unread.mock.calls.length).toBeLessThanOrEqual(32);
+  });
+
+  it('finishes hidden continuation rows before ordinary siblings', () => {
+    const sessions = [
+      session('p'),
+      ...Array.from({ length: 5 }, (_, i) =>
+        session(`approval-${i}`, 'p', { isWaitingForPermission: true }),
+      ),
+      ...Array.from({ length: 3 }, (_, i) =>
+        session(`continuation-${i}`, 'p', { needsContinuation: true }),
+      ),
+      ...Array.from({ length: 12 }, (_, i) => session(`idle-${i}`, 'p')),
+    ];
+    const first = buildSessionTree(sessions, {
+      expandedParentIds: new Set(['p']),
+      childLimit: 5,
+    });
+    expect(first).toHaveLength(6);
+    expect(first.at(-1)?.disclosure).toMatchObject({
+      parentLabel: 'p',
+      hidden: 15,
+      visibleCount: 5,
+      nextBatch: 3,
+      canCollapse: false,
+      status: 'continuation',
+      count: 3,
+    });
+    const mid = buildSessionTree(sessions, {
+      expandedParentIds: new Set(['p']),
+      childLimit: 5,
+      childVisibleCounts: new Map([['p', 8]]),
+    });
+    expect(mid).toHaveLength(9);
+    expect(mid.at(-1)?.disclosure).toMatchObject({
+      hidden: 12,
+      visibleCount: 8,
+      nextBatch: 10,
+      canCollapse: true,
+      status: null,
+      count: 0,
+    });
   });
 
   it('keeps all reserved children when touch pins exceed the child limit', () => {
@@ -373,7 +415,12 @@ describe('buildSessionTree', () => {
     const idleChild = session('idle', 'p');
     const bgContinuationChild = session('bg-cont', 'p', {
       needsContinuation: true,
-      backgroundTurn: true,
+      backgroundTurn: {
+        turnId: 'bg-turn',
+        taskId: 'bg-task',
+        kind: 'agent',
+        startedAt: 0,
+      },
     });
     const unreadChild = session('unread-child', 'p');
     const runningChild = session('running', 'p', { hasActivePrompt: true });

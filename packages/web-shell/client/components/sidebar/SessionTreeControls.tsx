@@ -257,12 +257,20 @@ function SessionChildDisclosure({
   const {
     hidden,
     parentId,
+    parentLabel,
     status,
     count,
     visibleCount,
     nextBatch,
     canCollapse,
   } = disclosure;
+  const resetLabel = [
+    t('sidebar.collapse'),
+    parentLabel,
+    t('sidebar.subSessions', { count: visibleCount + hidden }),
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const buttonRef = useRef<HTMLButtonElement>(null);
   const resetButtonRef = useRef<HTMLButtonElement>(null);
   const resetFocusedRef = useRef(false);
@@ -379,6 +387,7 @@ function SessionChildDisclosure({
           ref={resetButtonRef}
           type="button"
           className={styles.showAllSessions}
+          aria-label={resetLabel}
           onFocus={(event) => {
             resetFocusedRef.current = true;
             onFocus(parentId, event.currentTarget);

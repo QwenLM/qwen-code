@@ -25,7 +25,7 @@
 
 ### 子会话分批预览
 
-把每个父会话的布尔型“完整展开”状态替换为内存中的可见子会话数量 `Map`。初始限制仍为 5 或 3。每次点击子会话展开按钮最多将请求数量增加 `SIDEBAR_SESSION_EXPAND_STEP`（10），并在仍有隐藏的需关注子会话时优先停在需关注队列末尾（`Math.min(SIDEBAR_SESSION_EXPAND_STEP, attention.length || hidden.length)`），避免为了查看剩余活跃项而顺带摊开普通历史子会话。已有的当前行、需关注行等固定行选择仍会在请求数量范围内生效，避免大型会话族因为固定行而失去边界。
+把每个父会话的布尔型“完整展开”状态替换为内存中的可见子会话数量 `Map`。初始限制仍为 5 或 3。每次点击子会话展开按钮按 `Math.min(SIDEBAR_SESSION_EXPAND_STEP, attention.length || hidden.length)` 增加请求数量——最多增加 10 个；存在隐藏需关注子会话时，本批止于需关注队列末尾（以 10 个为上限），否则展示至多 10 个普通子会话——避免为了查看剩余活跃项而顺带摊开普通历史子会话。已有的当前行、需关注行等固定行选择仍会在请求数量范围内生效，避免大型会话族因为固定行而失去边界。
 
 只要仍有隐藏子会话，或者当前展示数量超出基础/固定预览边界，展开区域就会继续渲染，包含：
 
@@ -61,7 +61,6 @@
 - `packages/web-shell/client/e2e/web-shell.session-tree.spec.ts`
 - `docs/design/2027-01-02-web-shell-sidebar-child-disclosure.md`
 - `docs/design/2027-01-02-web-shell-sidebar-child-disclosure.zh-CN.md`
-- `.qwen/e2e-tests/web-shell-sidebar-child-disclosure.md`
 
 ## 范围边界
 
@@ -81,7 +80,7 @@
 
 ## 验证计划
 
-- 运行 `sessionTree`、`useSessionTree.child-preview`、`WebShellSidebar.session-tree`、`WorkspaceSection.session-tree`、`WebShellSidebar.css.test.ts` 和 `WebShellSidebar.rtl.css.test.ts` 的定向单测。
+- 运行 `sessionTree`、`useSessionTree.child-batch`、`useSessionTree.child-preview`、`WebShellSidebar.session-tree`、`WorkspaceSection.session-tree`、`WebShellSidebar.css.test.ts` 和 `WebShellSidebar.rtl.css.test.ts` 的定向单测。
 - 运行 Web Shell lint、格式检查、typecheck、build，并在桌面和触屏项目运行定向会话树浏览器 E2E。
 - 覆盖一个超过 100 个子会话的父会话、两个当前/需关注子会话、中间批次展开、预览复位、键盘焦点、搜索、选择和第二个会话族。
 - 检查最终 diff，确认没有修改 Daemon、SDK 或服务端文件。
@@ -89,7 +88,7 @@
 ## 验收标准
 
 - 一个包含 103 个已加载子会话的会话族，打开后桌面展示 5 个、触屏展示 3 个。
-- 每次点击展开按钮最多增加 10 个子会话，不能一次挂载所有剩余子会话。
+- 每次点击展开按钮最多增加 10 个子会话；存在隐藏需关注子会话时本批止于需关注队列末尾（仍以 10 个为上限），否则最多展示 10 个普通子会话，剩余不足 10 个时展示全部剩余子会话。
 - 中间批次可以把预览复位到有界数量，且父会话仍保持展开。
 - 当前、编辑中、聚焦中、菜单锚点、审批、输入、接续、错误、运行中和未读子会话遵循现有有界优先级规则。
 - 搜索仍展示所有匹配的子会话，且不持久化父会话展开。

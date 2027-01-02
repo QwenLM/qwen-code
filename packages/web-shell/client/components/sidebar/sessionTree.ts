@@ -63,6 +63,7 @@ export interface SessionTreeRow {
   session: DaemonSessionSummary;
   disclosure?: {
     parentId: string;
+    parentLabel?: string;
     hidden: number;
     visibleCount: number;
     nextBatch: number;
@@ -157,6 +158,7 @@ export function summarizeSessionTreeChildStatus(
 
 function previewChildren(
   parentId: string,
+  parentLabel: string | undefined,
   ordered: readonly DaemonSessionSummary[],
   options: SessionTreeOptions,
 ) {
@@ -188,6 +190,7 @@ function previewChildren(
       visible: ordered,
       disclosure: {
         parentId,
+        ...(parentLabel ? { parentLabel } : {}),
         hidden: 0,
         visibleCount: ordered.length,
         nextBatch: 0,
@@ -227,6 +230,7 @@ function previewChildren(
     visible,
     disclosure: {
       parentId,
+      ...(parentLabel ? { parentLabel } : {}),
       hidden: hidden.length,
       visibleCount: visible.length,
       nextBatch: Math.min(
@@ -303,6 +307,7 @@ export function buildSessionTree(
         : children;
       const { visible, disclosure } = previewChildren(
         session.sessionId,
+        session.displayName?.trim() || undefined,
         ordered,
         options,
       );

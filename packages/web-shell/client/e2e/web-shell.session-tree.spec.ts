@@ -295,10 +295,9 @@ for (const touch of [false, true]) {
       const base = touch ? 3 : 5;
       const label = 'Show 10 more';
       const children = page.locator('[data-session-tree-depth="1"]');
-      const reset = preview.locator('..').getByRole('button', {
-        name: 'Collapse',
-        exact: true,
-      });
+      const reset = preview
+        .locator('..')
+        .getByRole('button', { name: /^Collapse/ });
       const expectAligned = async () => {
         await expect(preview).toHaveText(label);
         const offset = await preview.evaluate((button) => {

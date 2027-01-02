@@ -25,7 +25,7 @@ This change keeps the behavior local to the Web Shell sidebar. It does not chang
 
 ### Incremental child preview
 
-Replace the per-parent boolean full-disclosure state with an in-memory `Map` of requested visible child counts. The initial limit remains five or three. Each disclosure click advances the requested count by at most `SIDEBAR_SESSION_EXPAND_STEP` (ten), stopping at the end of any remaining hidden attention items (`Math.min(SIDEBAR_SESSION_EXPAND_STEP, attention.length || hidden.length)`) so pending work is revealed before ordinary history is mixed in. The current pinned/attention selection still applies inside the requested bound, so a focused or active child remains reachable without making a large family unbounded.
+Replace the per-parent boolean full-disclosure state with an in-memory `Map` of requested visible child counts. The initial limit remains five or three. Each disclosure click advances the requested count by `Math.min(SIDEBAR_SESSION_EXPAND_STEP, attention.length || hidden.length)` — at most ten; when hidden attention items exist the batch ends at the end of that attention queue (capped at ten), and otherwise it reveals up to ten ordinary children — so pending work is revealed before ordinary history is mixed in. The current pinned/attention selection still applies inside the requested bound, so a focused or active child remains reachable without making a large family unbounded.
 
 The disclosure remains rendered while any child is hidden or while the user has increased the requested count beyond the base/pinned bound. Its controls are:
 
@@ -61,7 +61,6 @@ This keeps the reset reachable without adding persistent sidebar chrome, a globa
 - `packages/web-shell/client/e2e/web-shell.session-tree.spec.ts`
 - `docs/design/2027-01-02-web-shell-sidebar-child-disclosure.md`
 - `docs/design/2027-01-02-web-shell-sidebar-child-disclosure.zh-CN.md`
-- `.qwen/e2e-tests/web-shell-sidebar-child-disclosure.md`
 
 ## Scope boundaries
 
@@ -81,7 +80,7 @@ This keeps the reset reachable without adding persistent sidebar chrome, a globa
 
 ## Validation plan
 
-- Run focused unit tests for `sessionTree`, `useSessionTree.child-preview`, `WebShellSidebar.session-tree`, `WorkspaceSection.session-tree`, `WebShellSidebar.css.test.ts`, and `WebShellSidebar.rtl.css.test.ts`.
+- Run focused unit tests for `sessionTree`, `useSessionTree.child-batch`, `useSessionTree.child-preview`, `WebShellSidebar.session-tree`, `WorkspaceSection.session-tree`, `WebShellSidebar.css.test.ts`, and `WebShellSidebar.rtl.css.test.ts`.
 - Run Web Shell lint, format check, typecheck, build, and the focused browser session-tree E2E in desktop and touch projects.
 - Exercise a parent with more than one hundred children, two active/attention children, intermediate reveal, preview reset, keyboard focus, search, selection, and a second family.
 - Inspect the final diff and verify that no daemon, SDK, or server files changed.
@@ -89,7 +88,7 @@ This keeps the reset reachable without adding persistent sidebar chrome, a globa
 ## Acceptance criteria
 
 - A family with 103 loaded children shows 5 children on desktop and 3 on touch after opening.
-- Each disclosure click reveals at most ten additional children and never mounts all remaining children in one click.
+- Each disclosure click reveals at most ten additional children; when hidden attention items exist the batch stops at the end of that attention queue (still capped at ten), otherwise it reveals up to ten ordinary children or all remaining children when fewer remain.
 - The disclosure can reset from an intermediate count to the bounded preview, while the parent remains expanded.
 - Active, editing, focused, menu-anchor, approval, input, continuation, error, running, and unread children follow the existing bounded priority rules.
 - Search still reveals all matching child rows and does not persist parent expansion.
