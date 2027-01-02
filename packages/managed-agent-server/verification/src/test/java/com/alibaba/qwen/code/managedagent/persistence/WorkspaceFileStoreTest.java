@@ -873,6 +873,49 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
     }
 
     @Test
+    void discoveryProjectsOnlyCountsAndRechecksTheGrant() {
+        try (var process = mockStatic(WorkspaceFileProcess.class)) {
+            process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenAnswer(call -> {
+                Map<String, Object> request = call.getArgument(2);
+                assertThat(request).containsEntry("cwdRelative", "src").doesNotContainKey("sessionFileScope")
+                        .containsEntry("files", Map.of("protocolVersion", 1, "operation", "discovery"));
+                return Map.of("files", Map.of("protocolVersion", 1, "discoveredSkills", 0, "contextFiles", 2,
+                        "rules", -1, "path", "private", "text", "private"));
+            }).thenAnswer(call -> {
+                jdbc.update("DELETE FROM ma_workspace_access");
+                return Map.of("files", Map.of("protocolVersion", 1, "rules", 1));
+            });
+            assertThat(files.discovery("tenant", "actor", workspace, "src"))
+                    .isEqualTo(Map.of("discoveredSkills", 0, "contextFiles", 2));
+            assertThatThrownBy(() -> files.discovery("tenant", "actor", workspace, "src"))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_not_found"));
+        }
+    }
+
+    @Test
+    void discoveryRejectsRemoteStorageBeforeReadingIt() {
+        try (var process = mockStatic(WorkspaceFileProcess.class)) {
+            var remote = properties.getRuntimeBroker().getSsh();
+            remote.setEnabled(true);
+            remote.setNodes(List.of(new SshRuntimeSettings.Node("mac", "Mac", "mac", "/node", "/qwen.js", "/state",
+                    List.of("/work"), 33222, "0.25.1", List.of(new SshRuntimeSettings.Access("tenant", "actor")))));
+            registry.configureSsh(properties);
+            jdbc.update("UPDATE ma_storage SET storage_kind = 'SSH_LOCAL', registration_json = ?", "{\"nodeId\":\"mac\"}");
+            try {
+                assertThatThrownBy(() -> files.discovery("tenant", "actor", workspace, "."))
+                        .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                            assertThat(error.getStatus()).isEqualTo(409);
+                            assertThat(error.getCode()).isEqualTo("workspace_files_unsupported");
+                            assertThat(error.getMessage()).isEqualTo("Discovery requires a local Workspace.");
+                        });
+            } finally {
+                remote.setEnabled(false);
+            }
+            process.verifyNoInteractions();
+        }
+    }
+
+    @Test
     void rechecksRevokedGrantAfterIo() {
         try (var process = mockStatic(WorkspaceFileProcess.class)) {
             process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenAnswer(call -> {
@@ -892,6 +935,8 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
             assertThatThrownBy(() -> files.query("other-tenant", "actor", workspace, ".", ".", "", null))
                     .isInstanceOf(ManagedAgentException.class);
             jdbc.update("UPDATE ma_workspace_access SET role = 'READER'");
+            assertThatThrownBy(() -> files.discovery("tenant", "actor", workspace, "."))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_forbidden"));
             assertThatThrownBy(this::query).isInstanceOfSatisfying(ManagedAgentException.class,
                     error -> assertThat(error.getCode()).isEqualTo("workspace_forbidden"));
             process.verifyNoInteractions();

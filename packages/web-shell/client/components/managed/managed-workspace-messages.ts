@@ -7,6 +7,9 @@
 import type { Messages } from '../../i18n.js';
 
 export const WORKSPACE_REGISTRATION_MESSAGES_EN: Messages = {
+  'managed.discovery.discoveredSkills': 'Discovered skills',
+  'managed.discovery.contextFiles': 'Context files',
+  'managed.discovery.rules': 'Rule files',
   'managed.creationModeChanged': (v) =>
     `Your previous selection (${v?.mode}) does not apply here. Confirm a mode or switch back.`,
   'managed.creationUseMode': (v) => `Use ${v?.mode}`,
@@ -62,6 +65,9 @@ export const WORKSPACE_REGISTRATION_MESSAGES_EN: Messages = {
   'managed.githubPrs.credential.save': 'Save',
 };
 export const WORKSPACE_REGISTRATION_MESSAGES_JA: Messages = {
+  'managed.discovery.discoveredSkills': '検出されたスキル',
+  'managed.discovery.contextFiles': 'コンテキストファイル',
+  'managed.discovery.rules': 'ルールファイル',
   'managed.creationModeChanged': (v) =>
     `以前の選択（${v?.mode}）はここでは適用されません。モードを確認するか、元の対象に戻してください。`,
   'managed.creationUseMode': (v) => `${v?.mode}を使用`,
@@ -124,6 +130,9 @@ export const WORKSPACE_REGISTRATION_MESSAGES_JA: Messages = {
 };
 
 export const WORKSPACE_REGISTRATION_MESSAGES_ZH: Messages = {
+  'managed.discovery.discoveredSkills': '已发现的技能',
+  'managed.discovery.contextFiles': '上下文文件',
+  'managed.discovery.rules': '规则文件',
   'managed.creationModeChanged': (v) =>
     `之前选择的模式（${v?.mode}）不适用于此目标。请确认模式，或切回原目标。`,
   'managed.creationUseMode': (v) => `使用${v?.mode}`,
@@ -176,6 +185,9 @@ export const WORKSPACE_REGISTRATION_MESSAGES_ZH: Messages = {
 };
 
 export const WORKSPACE_REGISTRATION_MESSAGES_RU: Messages = {
+  'managed.discovery.discoveredSkills': 'Найденные навыки',
+  'managed.discovery.contextFiles': 'Файлы контекста',
+  'managed.discovery.rules': 'Файлы правил',
   'managed.creationModeChanged': (v) =>
     `Прежний режим (${v?.mode}) здесь не применяется. Подтвердите режим или вернитесь назад.`,
   'managed.creationUseMode': (v) => `Использовать «${v?.mode}»`,
@@ -237,6 +249,9 @@ export const WORKSPACE_REGISTRATION_MESSAGES_RU: Messages = {
 };
 
 export const WORKSPACE_REGISTRATION_MESSAGES_AR: Messages = {
+  'managed.discovery.discoveredSkills': 'المهارات المكتشفة',
+  'managed.discovery.contextFiles': 'ملفات السياق',
+  'managed.discovery.rules': 'ملفات القواعد',
   'managed.creationModeChanged': (v) =>
     `لا ينطبق اختيارك السابق (${v?.mode}) هنا. أكّد الوضع أو ارجع إلى الوجهة السابقة.`,
   'managed.creationUseMode': (v) => `استخدام ${v?.mode}`,

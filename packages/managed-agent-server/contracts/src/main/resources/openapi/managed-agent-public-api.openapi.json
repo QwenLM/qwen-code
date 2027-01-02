@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.202.0",
+    "version": "1.202.1",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [{ "url": "/" }],
@@ -3906,6 +3906,43 @@
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
           "409": { "$ref": "#/components/responses/Conflict" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/discovery/query": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellWorkspaceDiscoveryQuery",
+        "x-qwen-implementation-status": "implemented",
+        "summary": "Count discovered Workspace skills, context files and rules",
+        "description": "Requires Workspace files opt-in and current OPERATOR or OWNER access to an ACTIVE LOCAL Workspace. Reads the selected directory without a Session. Discovery does not imply enablement, compatibility or executability. Incomplete counts are omitted independently; zero indicates a complete scan.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceDiscoveryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Available counts only.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceDiscovery"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
         }
       }
     },
@@ -22706,6 +22743,24 @@
             "maximum": 8388608,
             "description": "Present only when the selected CLI supports durable Workspace uploads."
           }
+        }
+      },
+      "WebShellWorkspaceDiscoveryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workspaceId", "cwdRelative"],
+        "properties": {
+          "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "cwdRelative": { "type": "string", "minLength": 1, "maxLength": 1024 }
+        }
+      },
+      "WebShellWorkspaceDiscovery": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "discoveredSkills": { "type": "integer", "minimum": 0 },
+          "contextFiles": { "type": "integer", "minimum": 0 },
+          "rules": { "type": "integer", "minimum": 0 }
         }
       },
       "WebShellWorkspaceFileQueryRequest": {

@@ -734,6 +734,9 @@ export function createJavaManagedAgentProvider(
       }
       return { displayName: result.title };
     },
+    workspaceDiscovery: {
+      query: (scope, signal) => client.queryWorkspaceDiscovery(scope, signal),
+    },
     skills: {
       list: (sessionId, request) =>
         client.getSessionSkills(sessionId, request.signal),

@@ -162,6 +162,7 @@ describe('WorkspaceDetailsTooltip', () => {
       </WorkspaceDetailsTooltip>,
     );
 
+    expect(document.activeElement).not.toBe(details);
     expect(details.textContent).toContain('qwen-code');
     expect(
       details.querySelector('[data-web-shell-workspace-path]')?.textContent,
@@ -454,6 +455,7 @@ describe('WorkspaceDetailsTooltip', () => {
     const details = document.querySelector<HTMLElement>('[role="dialog"]');
     expect(details).not.toBeNull();
     expect(details?.textContent).toContain('/work/qwen-code');
+    expect(document.activeElement).toBe(details);
   });
 
   it('announces a successful open through a live region', async () => {
@@ -705,6 +707,29 @@ describe('WorkspaceDetailsTooltip menu suppression', () => {
       await vi.advanceTimersByTimeAsync(400);
     });
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(document.activeElement).toBe(
+      document.querySelector('[role="dialog"]'),
+    );
+
+    await act(async () => {
+      document
+        .querySelector('[role="dialog"]')!
+        .dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+
+    await act(async () => {
+      trigger().blur();
+      trigger().focus();
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(document.activeElement).toBe(
+      document.querySelector('[role="dialog"]'),
+    );
   });
 
   it('closes and cancels hover without stealing focus, then restores hover and focus opening', async () => {
@@ -772,6 +797,43 @@ describe('WorkspaceDetailsTooltip menu suppression', () => {
       await Promise.resolve();
     });
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+
+  it('returns focus to the row when tabbing out of a keyboard-opened card', async () => {
+    vi.useFakeTimers();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WorkspaceDetailsTooltip
+            label="workspace"
+            cwd="/workspace"
+            overview={undefined}
+            items={[]}
+          >
+            <button type="button">Workspace</button>
+          </WorkspaceDetailsTooltip>
+        </I18nProvider>,
+      );
+    });
+    const trigger = container.querySelector<HTMLButtonElement>('button')!;
+    await act(async () => {
+      trigger.focus();
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(document.activeElement).toBe(
+      document.querySelector('[role="dialog"]'),
+    );
+
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    await act(async () => {
+      outside.focus();
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    outside.remove();
   });
 
   it('does not hand focus back to the row when suppression closes the card under a focused facet', async () => {

@@ -2310,6 +2310,7 @@ public class SurfaceAdmissionAcceptanceTest {
                     {"workspaceId":"workspace","cwdRelative":".","version":1,"clientId":"client",
                      "previewId":"missing","number":1,"headSha":"%s"}
                     """.formatted("a".repeat(40));
+            case WORKSPACE_DISCOVERY_QUERY -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\"}";
             case WORKSPACE_FILES_QUERY -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"directory\":\".\"}";
             case WORKSPACE_GIT_INSPECT -> "{\"sessionId\":\"" + session + "\",\"operation\":\"changes\"}";
             case WORKSPACE_GIT_MUTATE -> """

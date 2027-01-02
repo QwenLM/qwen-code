@@ -8066,6 +8066,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.lifecycle.deleteFailed': '刪除此會話失敗，會話尚未刪除。',
   'managed.lifecycle.workspaceBusy':
     '工作空間仍處於忙碌狀態，請等待進行中的操作結束後重試。',
+  'managed.discovery.discoveredSkills': '已發現的技能',
+  'managed.discovery.contextFiles': '上下文檔案',
+  'managed.discovery.rules': '規則檔案',
   'managed.remoteWorkspaceAdd': '新增工作空間',
   'managed.remoteWorkspaceDescription':
     '選擇機器和已有目錄，將其加入工作空間列表。',

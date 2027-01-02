@@ -111,9 +111,9 @@ const cardRow = () =>
   document.querySelector<HTMLElement>(
     '[data-web-shell-workspace-overview="extensions"]',
   );
-async function focusHeader() {
+async function focusHeader(id = 'a') {
   const header = host.querySelector<HTMLButtonElement>(
-    '[data-managed-workspace="a"] button',
+    `[data-managed-workspace="${id}"] button`,
   )!;
   await act(async () => header.focus());
   await act(
@@ -277,6 +277,17 @@ it('does not probe when the selected session belongs to another workspace', asyn
     expect(document.querySelector('[role="menu"]')).not.toBeNull(),
   );
   expect(action()).toBeUndefined();
+  expect(list).not.toHaveBeenCalled();
+});
+
+it('does not probe extensions when a Personal Worker details card opens', async () => {
+  listed = [{ workspaceId: 'pw_0123456789abcdef', state: 'active' }];
+  list.mockResolvedValue(empty);
+  await render('w1', {
+    workspaceId: 'pw_0123456789abcdef',
+    sessions: [{ id: 'w1', workspaceId: 'pw_0123456789abcdef' }],
+  });
+  await focusHeader('pw_0123456789abcdef');
   expect(list).not.toHaveBeenCalled();
 });
 

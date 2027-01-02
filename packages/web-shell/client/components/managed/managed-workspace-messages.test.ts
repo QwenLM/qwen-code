@@ -56,6 +56,28 @@ describe('managed GitHub credential message catalogs', () => {
     }
   });
 
+  it('ships every discovery label in all six locales with non-English copy', () => {
+    const keys = [
+      'managed.discovery.discoveredSkills',
+      'managed.discovery.contextFiles',
+      'managed.discovery.rules',
+    ];
+    for (const [language, catalog] of Object.entries(
+      LOCALIZED_CREDENTIAL_CATALOGS,
+    )) {
+      for (const key of keys) {
+        const translated = catalog[key];
+        expect(
+          typeof translated === 'string' && translated.length > 0,
+          `${language} ${key}`,
+        ).toBe(true);
+        expect(translated, `${language} ${key}`).not.toBe(
+          WORKSPACE_REGISTRATION_MESSAGES_EN[key],
+        );
+      }
+    }
+  });
+
   it('keeps the transcript export stub empty', () => {
     expect(transcriptStub.WORKSPACE_REGISTRATION_MESSAGES_EN).toEqual({});
     expect(transcriptStub.WORKSPACE_REGISTRATION_MESSAGES_ZH).toEqual({});

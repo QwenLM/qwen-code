@@ -1792,6 +1792,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/workspaces/discovery/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Count discovered Workspace skills, context files and rules
+         * @description Requires Workspace files opt-in and current OPERATOR or OWNER access to an ACTIVE LOCAL Workspace. Reads the selected directory without a Session. Discovery does not imply enablement, compatibility or executability. Incomplete counts are omitted independently; zero indicates a complete scan.
+         */
+        post: operations["webShellWorkspaceDiscoveryQuery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/workspaces/files/query": {
         parameters: {
             query?: never;
@@ -6153,6 +6173,15 @@ export interface components {
             /** @description Present only when the selected CLI supports durable Workspace uploads. */
             maxUploadBytes?: number;
         };
+        WebShellWorkspaceDiscoveryRequest: {
+            workspaceId: string;
+            cwdRelative: string;
+        };
+        WebShellWorkspaceDiscovery: {
+            discoveredSkills?: number;
+            contextFiles?: number;
+            rules?: number;
+        };
         WebShellWorkspaceFileQueryRequest: {
             workspaceId?: string;
             cwdRelative?: string;
@@ -10191,6 +10220,36 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+        };
+    };
+    webShellWorkspaceDiscoveryQuery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceDiscoveryRequest"];
+            };
+        };
+        responses: {
+            /** @description Available counts only. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceDiscovery"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
         };
     };
     webShellWorkspaceFilesQuery: {

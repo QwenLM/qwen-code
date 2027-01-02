@@ -177,6 +177,19 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         return value instanceof String token && token.matches("[1-9][0-9]{0,3}\\.[a-f0-9]{64}");
     }
 
+    public Map<String, Integer> discovery(String tenant, String actor, String workspace, String cwd) {
+        var result = exchange(tenant, actor, new Locator(null, workspace, cwd), null,
+                Map.of("protocolVersion", 1, "operation", "discovery"));
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (String key : List.of("discoveredSkills", "contextFiles", "rules")) {
+            Long count = BrokerValues.exactLong(result.files().get(key));
+            if (count != null && count >= 0 && count <= Integer.MAX_VALUE) {
+                counts.put(key, count.intValue());
+            }
+        }
+        return counts;
+    }
+
     static boolean validPath(String path) {
         return path != null && path.length() <= 1024 && !path.contains("\\")
                 && path.codePoints().noneMatch(value -> Character.isISOControl(value) || value >= 0xd800 && value <= 0xdfff)
@@ -553,6 +566,10 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         Scope before = target.scope();
         if (expectedRevision != null && !expectedRevision.equals(before.revision())) {
             throw changed();
+        }
+        if ("discovery".equals(files.get("operation")) && !"LOCAL".equals(before.kind())) {
+            throw new ManagedAgentException(409, "workspace_files_unsupported",
+                    "Discovery requires a local Workspace.");
         }
         if ("query".equals(files.get("operation"))) {
             files.put("scopeRevision", before.revision());

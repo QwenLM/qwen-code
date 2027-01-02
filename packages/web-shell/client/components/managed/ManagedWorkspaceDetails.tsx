@@ -16,6 +16,7 @@ import {
   type ManagedAgentSessionSummary,
 } from './managed-agent-provider';
 import { normalizeGitCwd } from './managed-workspace-git';
+import { ManagedWorkspaceDiscovery } from './ManagedWorkspaceDiscovery';
 import { useManagedExtensionCount } from './use-managed-extension-count';
 
 export function ManagedWorkspaceDetails({
@@ -145,6 +146,22 @@ export function ManagedWorkspaceDetails({
       }}
       overview={extensions ? { ...overview, ...extensions } : overview}
       items={['extensions', 'channels']}
+      additionalRows={
+        !remote && provider?.workspaceDiscovery ? (
+          <ManagedWorkspaceDiscovery
+            key={JSON.stringify([
+              provider.storageKey,
+              clientId,
+              bindingKey,
+              workspaceId,
+              cwdRelative,
+            ])}
+            discovery={provider.workspaceDiscovery}
+            workspaceId={workspaceId}
+            cwdRelative={cwdRelative}
+          />
+        ) : undefined
+      }
       onOpenGit={onOpenGit}
       manageableItems={new Set(['extensions'] as const)}
       onOpenOverviewItem={onOpenExtensions}

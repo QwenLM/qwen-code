@@ -8,6 +8,7 @@ import {
   type ComponentType,
   type ReactElement,
 } from 'react';
+import { flushSync } from 'react-dom';
 import {
   BlocksIcon,
   CheckIcon,
@@ -114,6 +115,7 @@ interface WorkspaceDetailsTooltipProps {
    * `onOpenOverviewItem` is provided. Defaults to all items when omitted.
    */
   manageableItems?: ReadonlySet<WorkspaceOverviewItem>;
+  additionalRows?: ReactElement;
   children: ReactElement;
 }
 
@@ -201,6 +203,7 @@ export function WorkspaceDetailsTooltip({
   onOpenChange,
   onOpenOverviewItem,
   manageableItems,
+  additionalRows,
   children,
 }: WorkspaceDetailsTooltipProps) {
   const { t, isRtl } = useI18n();
@@ -219,6 +222,7 @@ export function WorkspaceDetailsTooltip({
   // open drawer is a layout state a desktop keyboard user also reaches, so a
   // click/keyboard open must stay available there.
   const openedByHoverRef = useRef(false);
+  const tabbedOutRef = useRef(false);
   // The picker's state is mirrored in a ref because Radix focuses the picker
   // as it opens: the focus/blur handlers that follow must already see it as
   // open, or they close the details out from under the picker.
@@ -298,6 +302,20 @@ export function WorkspaceDetailsTooltip({
       setOpen(true);
     }, 300);
   };
+  const restoreAnchorFocus = useCallback(() => {
+    const anchor = anchorRef.current;
+    const target = anchor?.matches('button,[tabindex]')
+      ? anchor
+      : anchor?.querySelector<HTMLElement>('button,[tabindex]');
+    if (!target) return;
+    // Restoring focus must not start another 300 ms keyboard open.
+    target.dataset.webShellSuppressTooltipFocus = '1';
+    try {
+      target.focus({ preventScroll: true });
+    } finally {
+      delete target.dataset.webShellSuppressTooltipFocus;
+    }
+  }, []);
   const close = useCallback(
     (restoreFocus = true) => {
       window.clearTimeout(openTimerRef.current);
@@ -312,16 +330,15 @@ export function WorkspaceDetailsTooltip({
       const focusInsideLayers =
         active instanceof HTMLElement &&
         (contentRef.current?.contains(active) === true ||
-          active.closest('[data-slot="popover-content"]') !== null);
+          (pickerOpenRef.current &&
+            active.closest('[data-slot="popover-content"]') !== null));
       pickerOpenRef.current = false;
       rowHoverRef.current = false;
       setPickerOpen(false);
       setOpen(false);
-      if (focusInsideLayers && restoreFocus) {
-        anchorRef.current?.querySelector<HTMLElement>('button')?.focus();
-      }
+      if (focusInsideLayers && restoreFocus) restoreAnchorFocus();
     },
-    [cancelClose],
+    [cancelClose, restoreAnchorFocus],
   );
 
   useEffect(() => {
@@ -348,10 +365,13 @@ export function WorkspaceDetailsTooltip({
   // cancels a pending close, stranding the details after View Changes, Commit
   // or a checkout.
   const handlePickerOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen && !rowHoverRef.current) {
+      close(!hoverSuppressed);
+      return;
+    }
     pickerOpenRef.current = nextOpen;
     setPickerOpen(nextOpen);
     if (nextOpen) cancelClose();
-    else if (!rowHoverRef.current) close(!hoverSuppressed);
   };
   // The picker unmounts with `branch` or `gitActions` going away, which Radix
   // reports to no one: a controlled `open` has no unmount callback. The row
@@ -395,10 +415,16 @@ export function WorkspaceDetailsTooltip({
       open={open}
       onOpenChange={(nextOpen) => {
         if (!nextOpen) {
+          const tabbedOut = tabbedOutRef.current;
+          tabbedOutRef.current = false;
           close(!hoverSuppressed);
+          // Tabbing past a keyboard-opened card returns focus to its row.
+          if (tabbedOut && !openedByHoverRef.current)
+            window.setTimeout(restoreAnchorFocus, 0);
           return;
         }
         openedByHoverRef.current = false;
+        tabbedOutRef.current = false;
         setOpen(true);
       }}
     >
@@ -462,13 +488,28 @@ export function WorkspaceDetailsTooltip({
         showArrow
         role="dialog"
         aria-label={label}
-        onOpenAutoFocus={(event) => event.preventDefault()}
+        tabIndex={-1}
+        onOpenAutoFocus={(event) => {
+          // Hover must not steal focus; a keyboard-opened card focuses the
+          // scroll container itself so arrow keys can reach every row.
+          event.preventDefault();
+          if (!openedByHoverRef.current) contentRef.current?.focus();
+        }}
+        onEscapeKeyDown={(event) => {
+          if (openedByHoverRef.current) return;
+          event.preventDefault();
+          // Commit the unmount before handing focus back, so Radix's own
+          // restore cannot drop it on <body>.
+          flushSync(() => close(false));
+          window.setTimeout(restoreAnchorFocus, 0);
+        }}
         // Belt-and-braces for the nested picker. Radix already keeps a press
         // inside a React descendant off this layer's own outside path, so this
         // covers a dismissal arriving by some other route (a focus move) while
         // the picker is open.
         onInteractOutside={(event) => {
           if (pickerOpenRef.current) event.preventDefault();
+          tabbedOutRef.current = event.detail.originalEvent.type === 'focusin';
         }}
         onPointerEnter={() => {
           cancelClose();
@@ -486,7 +527,10 @@ export function WorkspaceDetailsTooltip({
             closeAfterDelay();
           }
         }}
-        className={sidebarStyles.sessionDetailsTooltip}
+        className={cx(
+          sidebarStyles.sessionDetailsTooltip,
+          'max-h-(--radix-popover-content-available-height) overflow-y-auto overscroll-contain [&>*]:shrink-0',
+        )}
       >
         <div className={sidebarStyles.sessionDetailsHeader}>
           <span className={sidebarStyles.sessionDetailsTitle} title={label}>
@@ -701,6 +745,7 @@ export function WorkspaceDetailsTooltip({
               </div>
             );
           })}
+        {additionalRows}
       </PopoverContent>
     </Popover>
   );

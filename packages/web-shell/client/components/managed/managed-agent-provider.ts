@@ -879,6 +879,12 @@ export interface ManagedAgentProvider {
     operationId: string,
     options: ManagedAgentRequestOptions,
   ): Promise<ManagedTurnCancelOperation>;
+  readonly workspaceDiscovery?: {
+    query(
+      scope: components['schemas']['WebShellWorkspaceDiscoveryRequest'],
+      signal: AbortSignal,
+    ): Promise<components['schemas']['WebShellWorkspaceDiscovery']>;
+  };
   readonly skills?: {
     list(
       sessionId: string,

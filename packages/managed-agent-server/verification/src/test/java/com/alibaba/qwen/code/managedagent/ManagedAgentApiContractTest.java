@@ -262,6 +262,10 @@ class ManagedAgentApiContractTest {
                             List.of("WebShellWorkspaceOrderSetRequest")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceOrderController.WorkspaceOrderResponse.class,
                             List.of("WebShellWorkspaceOrder")),
+                    entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.DiscoveryRequest.class,
+                            List.of("WebShellWorkspaceDiscoveryRequest")),
+                    entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.DiscoveryResponse.class,
+                            List.of("WebShellWorkspaceDiscovery")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.QueryRequest.class,
                             List.of("WebShellWorkspaceFileQueryRequest")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.ReadRequest.class,
@@ -2106,6 +2110,10 @@ class ManagedAgentApiContractTest {
                 "{\"workspaceId\":\"workspace-missing\"}");
         exchange(drift, "queryWebShellWorkspaceDirectories", 409,
                 post(WEB_SHELL + "/workspaces/directories/query")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{\"workspaceId\":\"ws-default\",\"cwdRelative\":\".\"}");
+        exchange(drift, "webShellWorkspaceDiscoveryQuery", 409,
+                post(WEB_SHELL + "/workspaces/discovery/query")
                         .header(TENANT, workspaceTenant).principal(actor),
                 "{\"workspaceId\":\"ws-default\",\"cwdRelative\":\".\"}");
         exchange(drift, "webShellWorkspaceFilesQuery", 409,

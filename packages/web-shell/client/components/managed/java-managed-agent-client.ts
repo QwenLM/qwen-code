@@ -420,6 +420,17 @@ export class JavaManagedAgentClient {
     return this.post('/sessions/prs/refresh', { sessionId }, signal);
   }
 
+  queryWorkspaceDiscovery(
+    { workspaceId, cwdRelative }: Schemas['WebShellWorkspaceDiscoveryRequest'],
+    signal: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellWorkspaceDiscovery']>(
+      '/workspaces/discovery/query',
+      { workspaceId, cwdRelative },
+      signal,
+    );
+  }
+
   async inspectWorkspaceGit(
     request: InspectRequest,
     signal?: AbortSignal,
