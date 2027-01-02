@@ -165,6 +165,11 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   // filtering and Managed Shell validation enforce the same list.
   'QWEN_TLS_INSECURE',
   ...UNTRUSTED_SUBPROCESS_ENV_KEYS,
+  // The Windows CLI can run npm from `%APPDATA%\npm` for update checks and
+  // staged installs. Reject project overrides of the profile roots while
+  // preserving the inherited values for daemon children.
+  'APPDATA',
+  'LOCALAPPDATA',
   // Whole-CLI sandbox selection and network controls remain operator inputs.
   // QWEN_SANDBOX decides whether a legacy container/Seatbelt boundary runs,
   // QWEN_SANDBOX_IMAGE selects its image, and the proxy command can execute on
