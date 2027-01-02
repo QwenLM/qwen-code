@@ -122,6 +122,7 @@ it('ignores obsolete reads and selections across caller and same-key provider ch
       source,
       catalog,
       (k) => k,
+      (k) => k,
     );
     return null;
   }
