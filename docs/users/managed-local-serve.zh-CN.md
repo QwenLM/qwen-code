@@ -112,7 +112,7 @@ qwen serve --managed \
   `--session-restore-timeout-ms`、`--session-reap-interval-ms`、
   `--session-idle-timeout-ms`、`--session-prompt-settled-close-grace-ms`、
   `--writer-idle-timeout-ms`、`--channel-idle-timeout-ms`、`--prompt-deadline-ms`、
-  `--permission-response-timeout-ms`、`--openai-logging-dir`、`--conversations-dir`、
+  `--permission-response-timeout-ms`、`--openai-logging-dir`、`--conversations-dir`、`--scratch-root`、
   `--mcp-client-budget`、`--mcp-budget-mode`、`--rate-limit*` 以及
   `--token-qr` / `--no-token-qr` 均透传给前门 Daemon。调优参数边界、hostname 语法
   以及 TLS 证书/私钥可读性会在锁定状态目录或启动私有服务前完成校验。
@@ -160,7 +160,7 @@ qwen serve --managed --managed-only --open
   `--allow-origin`、`--token`、`--require-auth`、`--web`、`--open`、`--no-open`、
   `--open-with-auth`、`--no-open-with-auth`、`--token-qr`、`--no-token-qr`。
   单独传 `--managed-only`（不带 `--managed`）会立即报错；所有仅属于旧 Local Daemon 的
-  参数（`--conversations-dir`、`--openai-logging-dir`、`--max-sessions`、
+  参数（`--conversations-dir`、`--scratch-root`、`--openai-logging-dir`、`--max-sessions`、
   `--event-ring-*`、`--memory-budget-mb`、`--rate-limit*` 等）均 fail-closed 拒绝。
 
 相比之下，`qwen serve --managed` 同时启动普通 daemon 与 Managed Agent。同一个 WebShell 使用已有的

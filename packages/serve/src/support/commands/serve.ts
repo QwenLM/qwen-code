@@ -367,6 +367,12 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'Only the legacy daemon (including dual-track) defaults to process.cwd() when omitted and uses the first workspace as primary. ' +
           'Repeat for isolated runtimes. Legacy POST /session requests with a mismatched cwd return 400 workspace_mismatch.',
       })
+      .option('scratch-root', {
+        type: 'string',
+        requiresArg: true,
+        description:
+          'Absolute private directory for daemon-created scratch workspaces. Defaults to $QWEN_HOME/scratch-workspaces.',
+      })
       .option('conversations-dir', {
         type: 'string',
         requiresArg: true,
@@ -537,6 +543,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         }
         if (Array.isArray(argv['conversations-dir'])) {
           throw new Error('pass --conversations-dir once.');
+        }
+        if (Array.isArray(argv['scratch-root'])) {
+          throw new Error('pass --scratch-root once.');
         }
         normalizeMaxRingBytes(
           argv['event-ring-max-bytes'] as number | undefined,
@@ -979,6 +988,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           argv.profile !== 'default' ||
           !argv.web ||
           argv.workspace !== undefined ||
+          argv['scratch-root'] !== undefined ||
           argv['conversations-dir'] !== undefined
         ) {
           throw new Error(
@@ -1297,6 +1307,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           ? { maxJournalBytes: argv['max-journal-bytes'] }
           : {}),
         workspace: argv.workspace,
+        ...(argv['scratch-root'] !== undefined
+          ? { scratchRoot: argv['scratch-root'] }
+          : {}),
         ...(argv['conversations-dir'] !== undefined
           ? { conversationsDir: argv['conversations-dir'] }
           : {}),

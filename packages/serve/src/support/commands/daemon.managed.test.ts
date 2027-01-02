@@ -92,7 +92,7 @@ function makeManagedRecord(
     logPath: '/tmp/daemon.log',
     managedLocal: {
       enabled: true,
-      dataDirectory: '/tmp/managed-local-data',
+      dataDirectory: path.join(os.tmpdir(), 'managed-local-data'),
       approvalMode: 'default',
     },
     ...overrides,
@@ -512,6 +512,7 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         hostname: '127.0.0.1',
         workspaces: ['/repo/a', '/repo/b'],
         conversationsDir: '/srv/conversations',
+        scratchRoot: '/srv/scratch',
         web: true,
         requireAuth: true,
         managed: true,
@@ -533,6 +534,8 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         'auto-edit',
         '--conversations-dir',
         '/srv/conversations',
+        '--scratch-root',
+        '/srv/scratch',
         '--workspace',
         '/repo/a',
         '--workspace',
@@ -545,13 +548,14 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       expect(emittedFlags).not.toContain('--no-web');
     });
 
-    it('forwards explicit --managed-only directories without --conversations-dir', () => {
+    it('forwards explicit --managed-only workspaces without Conversations or scratch roots', () => {
       const { args } = buildDaemonStartArgs({
         entry: '/usr/local/bin/qwen',
         port: 4176,
         hostname: '127.0.0.1',
         workspaces: ['/a', '/b'],
         conversationsDir: '/ignored-conv',
+        scratchRoot: '/ignored-scratch',
         web: true,
         requireAuth: false,
         managed: true,
@@ -578,6 +582,7 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         '/b',
       ]);
       expect(args).not.toContain('--conversations-dir');
+      expect(args).not.toContain('--scratch-root');
     });
 
     it('preserves QWEN_MANAGED_LOCAL_DB_* while stripping parent session/worker and private markers', () => {
@@ -729,6 +734,9 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
   describe('daemon status managed-local markers', () => {
     it('renders [managed-local] and [managed-local:only] markers and includes full managedLocal in JSON', async () => {
       const root = await makeTempDir('qwen-managed-status-only-');
+      const dualData = path.join(root, 'dual-data');
+      const onlyData = path.join(root, 'only-data');
+      const explicitWorkspaces = [path.join(root, 'a'), path.join(root, 'b')];
       vi.stubEnv('QWEN_RUNTIME_DIR', root);
       mockedProcessLiveness.alivePids.add(process.pid);
       vi.stubGlobal(
@@ -740,9 +748,10 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         makeManagedRecord({
           pid: process.pid,
           port: 4170,
+          scratchRoot: path.join(root, 'scratch root'),
           managedLocal: {
             enabled: true,
-            dataDirectory: '/tmp/dual-data',
+            dataDirectory: dualData,
             approvalMode: 'default',
           },
         }),
@@ -752,10 +761,10 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
           pid: process.pid,
           port: 4171,
           workspaces: ['/tmp/only-data/workspaces'],
-          managedOnlyWorkspaces: ['/repo/a', '/repo/b'],
+          managedOnlyWorkspaces: explicitWorkspaces,
           managedLocal: {
             enabled: true,
-            dataDirectory: '/tmp/only-data',
+            dataDirectory: onlyData,
             approvalMode: 'auto-edit',
             managedOnly: true,
           },
@@ -768,7 +777,7 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       const managedOnlyRow = table.stdout
         .split('\n')
         .find((line) => line.includes(':4171'));
-      expect(managedOnlyRow).toContain('/repo/a, /repo/b');
+      expect(managedOnlyRow).toContain(explicitWorkspaces.join(', '));
       expect(managedOnlyRow).not.toContain('/tmp/only-data/workspaces');
 
       const jsonRes = await runDaemonCli(['status', '--json']);
@@ -776,16 +785,20 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         .trim()
         .split('\n')
         .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(rows.find((r) => r['port'] === 4170)?.['managedLocal']).toEqual({
+        enabled: true,
+        dataDirectory: dualData,
+        approvalMode: 'default',
+      });
       expect(rows.find((r) => r['port'] === 4171)?.['managedLocal']).toEqual({
         enabled: true,
-        dataDirectory: '/tmp/only-data',
+        dataDirectory: onlyData,
         approvalMode: 'auto-edit',
         managedOnly: true,
       });
-      expect(rows.find((r) => r['port'] === 4171)?.['workspaces']).toEqual([
-        '/repo/a',
-        '/repo/b',
-      ]);
+      expect(rows.find((r) => r['port'] === 4171)?.['workspaces']).toEqual(
+        explicitWorkspaces,
+      );
     });
 
     it('uses serviceStartedAt for JSON ageMs and the table age column', async () => {
@@ -954,14 +967,16 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
     });
 
     it('replays --managed-only without workspaces and skips validateWorkspaces', async () => {
+      const dataDirectory = await makeTempDir('qwen-managed-only-data-');
       const record = makeManagedRecord({
         port: 4181,
-        workspaces: ['/srv/only-data/workspaces'],
-        startupWorkspaces: ['/srv/only-data/workspaces'],
+        workspaces: [path.join(dataDirectory, 'workspaces')],
+        startupWorkspaces: [path.join(dataDirectory, 'workspaces')],
         conversationsDir: '/ignored/conv',
+        scratchRoot: '/ignored/scratch',
         managedLocal: {
           enabled: true,
-          dataDirectory: '/srv/only-data',
+          dataDirectory,
           approvalMode: 'default',
           managedOnly: true,
         },
@@ -986,7 +1001,7 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         '127.0.0.1',
         '--wait',
         '--managed-data-dir',
-        '/srv/only-data',
+        dataDirectory,
         '--managed-approval-mode',
         'default',
         '--managed-only',

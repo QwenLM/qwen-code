@@ -109,6 +109,7 @@ describe('serve fast path parity with the yargs command', () => {
       ['max-journal-events', ['--max-journal-events', '10000']],
       ['max-journal-bytes', ['--max-journal-bytes', '8388608']],
       ['workspace', ['--workspace', process.cwd()]],
+      ['scratch-root', ['--scratch-root', '/persistent/scratch']],
       [
         'conversations-dir',
         ['--conversations-dir', '/persistent/conversations'],

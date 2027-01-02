@@ -5,7 +5,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { existsSync, realpathSync } from 'node:fs';
+import { chmod, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -16,6 +17,8 @@ import {
   closeDaemonForUpdateRestart,
   createDaemonUpdateRestarter,
 } from './daemon-update-restart.js';
+import { validateAndCanonicalizeWorkspaceInput } from './startup-workspaces.js';
+import { WorkspaceRegistrationStore } from './workspace-registration-store.js';
 
 const execve = vi.fn<NonNullable<typeof process.execve>>();
 
@@ -328,6 +331,100 @@ describe('daemon update restart', () => {
       createDaemonUpdateRestarter({ ...options, argv: ['serve'] }),
     ).toBeUndefined();
   });
+
+  it.each(['inline', 'separate'])(
+    'checks the %s scratch root before close and leaves creation to the replacement',
+    async (format) => {
+      const launcher = join(directory, 'cli-entry.js');
+      await writeFile(launcher, '');
+      execve.mockReturnValue(undefined as never);
+      const root = join(directory, 'scratch=root');
+      const flag =
+        format === 'inline'
+          ? [`--scratch-root=${root}`]
+          : ['--scratch-root', root];
+      const close = vi.fn(async () => {});
+      await mkdir(root, { mode: 0o700 });
+      const restart = createDaemonUpdateRestarter({
+        argv: ['serve', ...flag],
+        env: { QWEN_HOME: directory },
+        getPort: () => 4170,
+        close,
+      });
+
+      await rename(root, join(directory, 'old-root'));
+      await writeFile(root, '');
+      await expect(restart!(launcher)).rejects.toThrow(
+        /scratch root.*directory/i,
+      );
+      expect(close).not.toHaveBeenCalled();
+      expect(execve).not.toHaveBeenCalled();
+
+      await rm(root);
+      await restart!(launcher);
+      expect(close).toHaveBeenCalledOnce();
+      expect(existsSync(root)).toBe(false);
+      expect(execve).toHaveBeenCalledOnce();
+      expect(execve).toHaveBeenCalledWith(
+        process.execPath,
+        [
+          process.execPath,
+          ...process.execArgv,
+          launcher,
+          'serve',
+          ...flag,
+          '--port',
+          '4170',
+        ],
+        expect.any(Object),
+      );
+    },
+  );
+
+  it.each(['live', 'restored', 'boot'])(
+    'refuses a scratch root inside a %s workspace before close',
+    async (source) => {
+      const launcher = join(directory, 'cli-entry.js');
+      await writeFile(launcher, '');
+      const primary = join(directory, 'primary');
+      const other = join(directory, 'other');
+      const root = join(other, 'scratch');
+      await mkdir(primary);
+      await mkdir(other);
+      const close = vi.fn(async () => {});
+      const restart = createDaemonUpdateRestarter({
+        argv: [
+          'serve',
+          '--workspace',
+          primary,
+          ...(source === 'boot' ? [other] : []),
+          '--scratch-root',
+          root,
+        ],
+        env: { QWEN_HOME: directory },
+        getPort: () => 4170,
+        getStartupWorkspaces: () =>
+          source === 'live' ? [primary, other] : [primary],
+        validateWorkspace:
+          source === 'boot' ? undefined : validateAndCanonicalizeWorkspaceInput,
+        close,
+      });
+      if (source === 'restored') {
+        const store = new WorkspaceRegistrationStore(
+          realpathSync.native(primary),
+          directory,
+        );
+        await store.add(realpathSync.native(other));
+      }
+
+      await expect(restart!(launcher)).rejects.toThrow(
+        /scratch root.*conflict/i,
+      );
+      expect(close).not.toHaveBeenCalled();
+      expect(execve).not.toHaveBeenCalled();
+      expect(existsSync(root)).toBe(false);
+    },
+  );
 
   it('does not close the daemon for a missing launcher or execute after failed drain', async () => {
     execve.mockReturnValue(undefined as never);

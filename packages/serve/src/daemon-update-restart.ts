@@ -383,6 +383,8 @@ export function createDaemonUpdateRestarter(options: {
   const args: string[] = [];
   let hasWorkspaceFlag = false;
   const argvWorkspaces: string[] = [];
+  let scratchRoot: string | undefined;
+  let conversationsDir: string | undefined;
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]!;
     const name = arg.split('=', 1)[0];
@@ -394,7 +396,21 @@ export function createDaemonUpdateRestarter(options: {
       if (!arg.includes('=')) index++;
       continue;
     }
-    if (manageWorkspaces && name === '--workspace') {
+    // Keep the original arguments for execve, including any '=' in the path.
+    const isScratch = name === '--scratch-root' || name === '--scratchRoot';
+    if (
+      isScratch ||
+      name === '--conversations-dir' ||
+      name === '--conversationsDir'
+    ) {
+      const value = arg.includes('=')
+        ? arg.slice(name.length + 1)
+        : (argv[index + 1] ?? '');
+      if (isScratch) scratchRoot = value;
+      else conversationsDir = value;
+    }
+    if (name === '--workspace') {
+      const start = index;
       hasWorkspaceFlag = true;
       if (arg.includes('=')) {
         argvWorkspaces.push(arg.slice('--workspace='.length));
@@ -406,6 +422,7 @@ export function createDaemonUpdateRestarter(options: {
       while (index + 1 < argv.length && !argv[index + 1]!.startsWith('-')) {
         argvWorkspaces.push(argv[++index]!);
       }
+      if (!manageWorkspaces) args.push(...argv.slice(start, index + 1));
       continue;
     }
     if (
@@ -460,6 +477,17 @@ export function createDaemonUpdateRestarter(options: {
             hasWorkspaceFlag: false,
             usedLiveList: false,
           };
+    if (scratchRoot !== undefined) {
+      const { validateRestartPaths } = await import('./startup-workspaces.js');
+      await validateRestartPaths({
+        startup:
+          preflightWorkspaces.validated?.map(({ canonical }) => canonical) ??
+          argvWorkspaces,
+        env,
+        conversationsDir,
+        scratchRoot,
+      });
+    }
     await options.close();
     const workspaceArgs = resolveFinalRestartWorkspaceArgs(
       preflightWorkspaces,

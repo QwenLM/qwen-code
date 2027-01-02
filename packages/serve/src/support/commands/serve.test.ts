@@ -228,6 +228,16 @@ describe('serve command args', () => {
     );
   });
 
+  it('requires a single value for --scratch-root', () => {
+    expect(buildParser().parseSync([])['scratch-root']).toBeUndefined();
+    expect(() => buildParser().parseSync('--scratch-root')).toThrow(
+      /Not enough arguments/u,
+    );
+    expect(() =>
+      buildParser().parseSync('--scratch-root=/one --scratch-root /two'),
+    ).toThrow('pass --scratch-root once.');
+  });
+
   it.each([
     ['--conversations-dir', '/srv/a', '--conversations-dir', '/srv/b'],
     ['--conversations-dir=/srv/a', '--conversations-dir=/srv/b'],
@@ -269,6 +279,7 @@ describe('serve command args', () => {
       '--managed',
       '--workspace=/run/secrets',
       '--conversations-dir=/persistent/conversations',
+      '--scratch-root=/persistent/scratch',
       '--profile=hosted-harness',
       '--enable-session-shell',
       '--channel=telegram',
@@ -923,18 +934,19 @@ describe('serve rate limit env parsing', () => {
     expect(options).not.toHaveProperty('maxJournalBytes');
   });
 
-  it('forwards the explicit Conversations root to runQwenServe', async () => {
+  it('forwards independent Conversations and scratch roots to runQwenServe', async () => {
     process.env['QWEN_CONVERSATIONS_DIR'] = '/environment/conversations';
     mockRunQwenServe.mockResolvedValueOnce({
       url: 'http://127.0.0.1:4170/',
       webShellMounted: false,
     });
     await startServeHandlerWithArgs(
-      '--conversations-dir "/persistent/Qwen Conversations" --no-web',
+      '--conversations-dir "/persistent/Qwen Conversations" --scratch-root "/other/Qwen scratch" --no-web',
     );
     expect(mockRunQwenServe).toHaveBeenCalledWith(
       expect.objectContaining({
         conversationsDir: '/persistent/Qwen Conversations',
+        scratchRoot: '/other/Qwen scratch',
       }),
       expect.anything(),
     );
@@ -1721,6 +1733,32 @@ describe('serve rate limit env parsing', () => {
       'qwen serve: --managed-runtime-broker-token is visible in the process command line; prefer the QWEN_MANAGED_RUNTIME_BROKER_TOKEN env var.',
     );
     expect(stderr).not.toContain('flag-broker-secret');
+  });
+
+  it('rejects a parsed scratch root in managed web mode without raw serve arguments', async () => {
+    const original = process.argv;
+    mockRunManagedWebServe.mockClear();
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`process.exit(${code}) called`);
+    });
+    const handler = serveCommand.handler;
+    if (!handler) throw new Error('serve handler missing');
+    const argv = buildParser().parseSync(
+      '--managed-web-config=cfg --scratch-root=/tmp/scratch',
+    );
+    try {
+      process.argv = [process.execPath, 'qwen'];
+      await expect(
+        handler(argv as Parameters<typeof handler>[0]),
+      ).rejects.toThrow('process.exit(1) called');
+      expect(stderr.mock.calls.flat().join('')).toContain(
+        '--managed-web-config cannot be combined with daemon execution',
+      );
+      expect(mockRunManagedWebServe).not.toHaveBeenCalled();
+    } finally {
+      process.argv = original;
+    }
   });
 
   it('rejects --managed-only without --managed before dispatch', async () => {

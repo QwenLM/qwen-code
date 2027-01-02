@@ -499,6 +499,29 @@ describe('createDaemonUpdateRestarter workspace synchronization and preflight', 
     ]);
   });
 
+  it('checks the replayed Conversations override with yargs camel-case options', async () => {
+    const dir = path.join(tmpDir, 'reserved');
+    const root = path.join(dir, 'scratch');
+    const argv = ['serve', '--conversationsDir', dir, `--scratchRoot=${root}`];
+    expect(parseServeArgv(argv)).toMatchObject({
+      'scratch-root': root,
+      'conversations-dir': dir,
+    });
+    const close = vi.fn(async () => {});
+    const restart = createDaemonUpdateRestarter({
+      argv,
+      env: { QWEN_CONVERSATIONS_DIR: path.join(tmpDir, 'other') },
+      getPort: () => 4170,
+      close,
+    });
+
+    await expect(restart!(launcher)).rejects.toThrow(
+      /reserved for Conversations/,
+    );
+    expect(close).not.toHaveBeenCalled();
+    expect(execve).not.toHaveBeenCalled();
+  });
+
   it('aborts before close() when the primary workspace no longer exists', async () => {
     const primary = path.join(tmpDir, 'missing-primary');
     const secondary = path.join(tmpDir, 'existing-secondary');

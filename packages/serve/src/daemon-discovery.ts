@@ -84,6 +84,8 @@ export interface DaemonDiscoveryRecord {
   managedOnlyWorkspaces?: string[];
   /** Resolved configured Conversations root, retained across daemon restart. */
   conversationsDir?: string;
+  /** Canonical scratch root only when explicitly selected by the launcher. */
+  scratchRoot?: string;
   /** Whether the Web Shell was enabled at startup. */
   web?: boolean;
   /** Whether `--require-auth` was set at startup. */
@@ -429,6 +431,8 @@ function isValidRecord(value: unknown): value is DaemonDiscoveryRecord {
         record['managedOnlyWorkspaces'].every(isValidAbsoluteDirPath))) &&
     (record['conversationsDir'] === undefined ||
       isValidAbsoluteDirPath(record['conversationsDir'])) &&
+    (record['scratchRoot'] === undefined ||
+      isValidAbsoluteDirPath(record['scratchRoot'])) &&
     (record['web'] === undefined || typeof record['web'] === 'boolean') &&
     (record['requireAuth'] === undefined ||
       typeof record['requireAuth'] === 'boolean') &&

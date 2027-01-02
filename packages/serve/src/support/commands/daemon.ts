@@ -161,6 +161,7 @@ interface StartArgs extends ManagedDatabaseCliOptionInput {
   hostname: string;
   workspace?: string | string[];
   'conversations-dir'?: string | string[];
+  'scratch-root'?: string | string[];
   web: boolean;
   'require-auth': boolean;
   token?: string;
@@ -714,6 +715,7 @@ export function buildDaemonStartArgs(options: {
   hostname: string;
   workspaces: readonly string[];
   conversationsDir?: string;
+  scratchRoot?: string;
   web: boolean;
   requireAuth: boolean;
   managed?: boolean;
@@ -745,16 +747,17 @@ export function buildDaemonStartArgs(options: {
     if (options.managedOnly) {
       childArgs.push('--managed-only');
       if (options.team) childArgs.push('--team');
-    } else {
-      if (options.conversationsDir !== undefined) {
-        childArgs.push('--conversations-dir', options.conversationsDir);
-      }
     }
   } else {
     if (!options.web) childArgs.push('--no-web');
     if (options.requireAuth) childArgs.push('--require-auth');
+  }
+  if (!options.managed || !options.managedOnly) {
     if (options.conversationsDir !== undefined) {
       childArgs.push('--conversations-dir', options.conversationsDir);
+    }
+    if (options.scratchRoot !== undefined) {
+      childArgs.push('--scratch-root', options.scratchRoot);
     }
   }
   for (const workspace of options.workspaces) {
@@ -960,6 +963,12 @@ async function handleStart(argv: StartArgs): Promise<void> {
     process.exitCode = 1;
     return;
   }
+  const scratchRoot = argv['scratch-root'];
+  if (Array.isArray(scratchRoot)) {
+    writeStderrLine('qwen daemon: pass --scratch-root once.');
+    process.exitCode = 1;
+    return;
+  }
   const managedConfig = validateManagedStartOptions(argv);
   if ('error' in managedConfig) {
     writeStderrLine(`qwen daemon: ${managedConfig.error}`);
@@ -1096,6 +1105,7 @@ async function handleStart(argv: StartArgs): Promise<void> {
     hostname,
     workspaces,
     conversationsDir,
+    scratchRoot,
     web: argv.web,
     requireAuth: argv['require-auth'],
     ...(managedConfig.managed
@@ -2034,6 +2044,9 @@ export function buildDaemonRestartPlan(
   if (record.conversationsDir !== undefined) {
     startArgs.push('--conversations-dir', record.conversationsDir);
   }
+  if (record.scratchRoot !== undefined) {
+    startArgs.push('--scratch-root', record.scratchRoot);
+  }
   for (const workspace of workspaces) {
     startArgs.push('--workspace', workspace);
   }
@@ -2182,8 +2195,8 @@ export async function runDaemonRestart(
     );
     return 1;
   }
-  if (record.managedLocal?.enabled) {
-    try {
+  try {
+    if (record.managedLocal?.enabled) {
       await (
         deps.validateManagedDatabase ??
         defaultRestartDeps.validateManagedDatabase!
@@ -2207,14 +2220,27 @@ export async function runDaemonRestart(
           }
         }
       }
-    } catch (error) {
-      writeStderrLine(
-        `qwen daemon: cannot restart: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-      return 1;
     }
+    // Recheck the paths after all potentially slow token and database probes.
+    if (!record.managedLocal?.managedOnly) {
+      const { validateRestartPaths } = await import(
+        '../../startup-workspaces.js'
+      );
+      await validateRestartPaths({
+        startup: plan.workspaces ?? [],
+        recorded: record.workspaces,
+        env: plan.env!,
+        conversationsDir: record.conversationsDir,
+        scratchRoot: record.scratchRoot,
+      });
+    }
+  } catch (error) {
+    writeStderrLine(
+      `qwen daemon: cannot restart: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    return 1;
   }
 
   // Preserve an opted-in persisted token across the instance change. The
@@ -2365,6 +2391,12 @@ const startCommand: CommandModule<unknown, StartArgs> = {
           requiresArg: true,
           describe:
             'Repeatable workspace path. With --managed --managed-only, register only explicit existing absolute directories. Only the legacy daemon (including dual-track) defaults to cwd and uses the first workspace as primary.',
+        })
+        .option('scratch-root', {
+          type: 'string',
+          requiresArg: true,
+          describe:
+            'Absolute private directory for daemon-created scratch workspaces',
         })
         .option('conversations-dir', {
           type: 'string',

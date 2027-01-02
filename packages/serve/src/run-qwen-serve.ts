@@ -85,7 +85,6 @@ import {
   validateServeConnectionCaps,
   validateServeTuningBounds,
 } from './serve-option-validation.js';
-import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { readSshWorkspace } from './support/serve/ssh-workspace-store.js';
 import { acquireSessionScannerWorkerLifecycle } from '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js';
 import {
@@ -304,6 +303,7 @@ import type {
 } from './workflow-ancestor-trust.js';
 import {
   isManagedScratchChild,
+  prepareExplicitScratchRoot,
   prepareManagedScratchRoot,
   type ManagedScratchRoot,
   type WorkspaceRuntimeProvenance,
@@ -313,10 +313,11 @@ import { ConversationWorkspace } from './conversations/conversation-workspace.js
 import { readEnvironmentVariable } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { LIVE_HOST_PROTOCOL_VERSION } from './live/types.js';
 import { ServeAppLifecycleController } from './serve-app-lifecycle.js';
+import type { WorkspaceRegistrationStore } from './workspace-registration-store.js';
 import {
-  workspaceRegistrationId,
-  type WorkspaceRegistrationStore,
-} from './workspace-registration-store.js';
+  restoreWorkspaceRegistrations,
+  validateAndCanonicalizeWorkspaceInput,
+} from './startup-workspaces.js';
 import type { PermissionPolicy } from '@qwen-code/acp-bridge';
 import type {
   BridgeOptions,
@@ -3620,9 +3621,6 @@ async function runQwenServeImpl(
     );
   }
 
-  const validateAndCanonicalizeWorkspace =
-    validateAndCanonicalizeWorkspaceInput;
-
   // Resolve the bound workspace list. The first explicit workspace remains the
   // primary workspace for legacy APIs; later workspaces are isolated secondary
   // runtimes.
@@ -3643,7 +3641,7 @@ async function runQwenServeImpl(
   }
   const workspaceInputs = rawWorkspaces.map((workspace, index) => ({
     raw: workspace,
-    cwd: validateAndCanonicalizeWorkspace(workspace),
+    cwd: validateAndCanonicalizeWorkspaceInput(workspace),
     openaiLoggingDir: undefined as string | undefined,
     displayName: undefined as string | undefined,
     removable: index > 0,
@@ -3757,77 +3755,13 @@ async function runQwenServeImpl(
   if (workspaceRegistrationStore) {
     try {
       const stored = await workspaceRegistrationStore.read();
-      for (const storedWorkspace of stored.workspaces) {
-        const registrationId = workspaceRegistrationId(storedWorkspace);
-        const displayName = stored.displayNames?.[registrationId];
-        if (isReservedConversationWorkspace(storedWorkspace)) {
-          writeStderrLine(
-            `qwen serve: skipping persisted workspace registration ${JSON.stringify(
-              storedWorkspace,
-            )}: path is reserved for Conversations`,
-          );
-          continue;
-        }
-        let cwd: string;
-        try {
-          cwd = validateAndCanonicalizeWorkspace(storedWorkspace);
-          if (
-            stored.historyBindings?.[registrationId] &&
-            cwd !== storedWorkspace
-          ) {
-            throw new Error('Persisted workspace path was redirected');
-          }
-          readSshWorkspace(cwd);
-        } catch (err) {
-          if (stored.historyBindings?.[registrationId]) {
-            skippedRegistrations.set(registrationId, storedWorkspace);
-          }
-          writeStderrLine(
-            `qwen serve: skipping persisted workspace registration ${JSON.stringify(
-              storedWorkspace,
-            )}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-          continue;
-        }
-        if (isReservedConversationWorkspace(cwd)) {
-          writeStderrLine(
-            `qwen serve: skipping persisted workspace registration ${JSON.stringify(
-              storedWorkspace,
-            )}: path is reserved for Conversations`,
-          );
-          continue;
-        }
-        const existingInput = workspaceInputs.find(
-          (workspace) => workspace.cwd === cwd,
-        );
-        if (existingInput) {
-          existingInput.registrationIds.push(registrationId);
-          existingInput.displayName ??= displayName;
-          continue;
-        }
-        const nested = workspaceInputs.some(
-          (workspace) =>
-            isWithinRoot(cwd, workspace.cwd) ||
-            isWithinRoot(workspace.cwd, cwd),
-        );
-        if (nested) {
-          writeStderrLine(
-            `qwen serve: skipping persisted workspace registration ${JSON.stringify(
-              storedWorkspace,
-            )}: path nests with an explicit or earlier restored workspace`,
-          );
-          continue;
-        }
-        workspaceInputs.push({
-          raw: storedWorkspace,
-          cwd,
-          openaiLoggingDir: undefined,
-          displayName,
-          removable: true,
-          startup: false,
-          registrationIds: [registrationId],
-        });
-      }
+      restoreWorkspaceRegistrations(
+        workspaceInputs,
+        stored,
+        isReservedConversationWorkspace,
+        skippedRegistrations,
+        writeStderrLine,
+      );
     } catch (err) {
       writeStderrLine(
         `qwen serve: failed to read persisted workspace registrations: ${
@@ -3850,6 +3784,23 @@ async function runQwenServeImpl(
         'multiple --workspace values require runQwenServe to construct one bridge per workspace.',
     );
   }
+
+  // The fast path can listen before building the runtime. Reject an invalid
+  // operator choice here, once restored registrations are also known.
+  const startupCwds = workspaceInputs.map((workspace) => workspace.cwd);
+  const reservedRootFor = (candidate: string) =>
+    isReservedConversationWorkspace(candidate)
+      ? liveConversationWorkspace.rootPath
+      : undefined;
+  const explicitScratchRoot =
+    opts.scratchRoot !== undefined
+      ? prepareExplicitScratchRoot(
+          opts.scratchRoot,
+          startupCwds,
+          reservedRootFor,
+        )
+      : undefined;
+
   // Canonicalize ONCE here so `/capabilities` and the POST /session
   // fallback (both via server.ts) AND the bridge agree on the same
   // path. Without this, server.ts and the bridge each compute
@@ -5257,10 +5208,13 @@ async function runQwenServeImpl(
     try {
       // Root acceptance is fail-closed and happens only after every startup
       // workspace (including restored registrations) has been resolved.
-      managedScratchRoot = prepareManagedScratchRoot(
-        path.join(core.Storage.getGlobalQwenDir(), 'scratch-workspaces'),
-        workspaceInputs.map((workspace) => workspace.cwd),
-      );
+      managedScratchRoot =
+        explicitScratchRoot ??
+        prepareManagedScratchRoot(
+          path.join(core.Storage.getGlobalQwenDir(), 'scratch-workspaces'),
+          startupCwds,
+          reservedRootFor,
+        );
     } catch (err) {
       writeStderrLine(
         `qwen serve: managed scratch workspaces are unavailable: ${
@@ -11846,6 +11800,9 @@ async function runQwenServeImpl(
               .map((workspace) => workspace.cwd),
             primaryWorkspace: boundWorkspace,
             conversationsDir: liveConversationWorkspace.rootPath,
+            ...(explicitScratchRoot
+              ? { scratchRoot: explicitScratchRoot.canonicalRoot }
+              : {}),
             startedAt: inheritedProcessStartedAt ?? serviceStartedAtIso,
             ...(inheritedProcessStartedAt
               ? { serviceStartedAt: serviceStartedAtIso }

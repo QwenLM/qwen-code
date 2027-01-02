@@ -561,6 +561,27 @@ describe('CLI entry import boundary', () => {
 
 describe('serve fast path argument parsing', () => {
   it.each([
+    ['--scratch-root', '/data/Qwen scratch'],
+    ['--scratch-root=/data/Qwen scratch'],
+  ])('preserves the scratch root in %j', (...args) => {
+    expect(parseServeFastPathArgs(['serve', ...args])).toMatchObject({
+      kind: 'serve',
+      options: { scratchRoot: '/data/Qwen scratch' },
+    });
+  });
+
+  it.each([
+    ['--scratch-root'],
+    ['--scratch-root='],
+    ['--scratch-root', ''],
+    ['--scratch-root=/one', '--scratch-root=/two'],
+  ])('defers incomplete or repeated scratch roots %j', (...args) => {
+    expect(parseServeFastPathArgs(['serve', ...args])).toEqual({
+      kind: 'fallback',
+    });
+  });
+
+  it.each([
     ['--conversations-dir', '/persistent/Qwen Conversations '],
     ['--conversations-dir=/persistent/Qwen Conversations '],
   ])('preserves the Conversations root in %j', (...args) => {

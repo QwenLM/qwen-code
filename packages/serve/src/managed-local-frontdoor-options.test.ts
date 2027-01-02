@@ -75,6 +75,7 @@ describe('managed-local front-door flag validation', () => {
         '--workspace',
         '/repo/two',
         '--conversations-dir=/tmp/conversations',
+        '--scratch-root=/tmp/scratch',
         '--openai-logging-dir=/tmp/openai-logs',
         '--event-ring-size=4000',
         '--event-ring-max-bytes=8388608',
@@ -228,6 +229,7 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
         'tls-key': '/etc/ssl/key.pem',
         'allow-origin': ['https://app.example'],
         workspace: ['/repo/a', '/repo/b'],
+        'scratch-root': '/tmp/qwen scratch',
         'openai-logging-dir': ['/tmp/old', '/tmp/openai'],
         'event-ring-size': 4000,
         'event-ring-max-bytes': 8 * 1024 * 1024,
@@ -269,6 +271,7 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
       tlsKey: '/etc/ssl/key.pem',
       allowOrigins: ['https://app.example'],
       workspace: ['/repo/a', '/repo/b'],
+      scratchRoot: '/tmp/qwen scratch',
       openaiLoggingDir: '/tmp/openai',
       eventRingSize: 4000,
       eventRingMaxBytes: 8 * 1024 * 1024,
@@ -616,6 +619,7 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
     ).not.toThrow();
     const legacyFlags = [
       '--conversations-dir=/tmp/conversations',
+      '--scratch-root=/tmp/scratch',
       '--openai-logging-dir=/tmp/openai-logs',
       '--http-bridge',
       '--max-sessions=32',
@@ -726,6 +730,7 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
       ),
     ).toThrow(/--workspace must not have leading or trailing whitespace/u);
     for (const badArgv of [
+      managedOnlyBaseArgv({ 'scratch-root': '/tmp/scratch' }),
       managedOnlyBaseArgv({ 'max-sessions': 16 }),
       managedOnlyBaseArgv({ 'max-connections': 128 }),
       managedOnlyBaseArgv({ 'load-admission': false }),
@@ -743,6 +748,16 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
         /not supported with --managed-only.*legacy Local Daemon/u,
       );
     }
+  });
+
+  it('rejects a programmatic scratch root in managed-only mode', () => {
+    expect(() =>
+      validateManagedLocalFrontDoorConfig({
+        port: 4170,
+        managedOnly: true,
+        scratchRoot: '/tmp/scratch',
+      }),
+    ).toThrow(/--scratch-root is not supported with --managed-only/u);
   });
 
   it('accepts --channel in both --managed and --managed --managed-only without forwarding it to the legacy daemon', () => {

@@ -122,6 +122,7 @@ export interface ManagedStartOptionInput extends ManagedDatabaseCliOptionInput {
   web: boolean;
   workspace?: string | string[];
   'conversations-dir'?: string | string[];
+  'scratch-root'?: string | string[];
   token?: string;
 }
 
@@ -533,6 +534,11 @@ export function validateManagedStartOptions(
     if (argv['conversations-dir'] !== undefined) {
       return {
         error: '--managed-only cannot be combined with --conversations-dir.',
+      };
+    }
+    if (argv['scratch-root'] !== undefined) {
+      return {
+        error: '--managed-only cannot be combined with --scratch-root.',
       };
     }
   }
@@ -1048,8 +1054,13 @@ export function buildManagedLocalRestartPlan(
   if (managedOnly) {
     startArgs.push('--managed-only');
     if (managedLocal.team) startArgs.push('--team');
-  } else if (record.conversationsDir !== undefined) {
-    startArgs.push('--conversations-dir', record.conversationsDir);
+  } else {
+    if (record.conversationsDir !== undefined) {
+      startArgs.push('--conversations-dir', record.conversationsDir);
+    }
+    if (record.scratchRoot !== undefined) {
+      startArgs.push('--scratch-root', record.scratchRoot);
+    }
   }
   for (const workspace of workspaces ?? []) {
     startArgs.push('--workspace', workspace);

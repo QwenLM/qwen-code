@@ -135,7 +135,7 @@ qwen serve --managed \
   `--session-prompt-settled-close-grace-ms`, `--writer-idle-timeout-ms`,
   `--channel-idle-timeout-ms`, `--prompt-deadline-ms`,
   `--permission-response-timeout-ms`, `--openai-logging-dir`,
-  `--conversations-dir`, `--mcp-client-budget`, `--mcp-budget-mode`,
+  `--conversations-dir`, `--scratch-root`, `--mcp-client-budget`, `--mcp-budget-mode`,
   `--rate-limit*`, and `--token-qr` / `--no-token-qr` forward to the front-door
   daemon. Tuning bounds, hostname syntax, and TLS certificate/key readability are
   validated before the state directory is locked or private services are spawned.
@@ -193,7 +193,7 @@ qwen serve --managed --managed-only --open
   `--allow-origin`, `--token`, `--require-auth`, `--web`, `--open`,
   `--no-open`, `--open-with-auth`, `--no-open-with-auth`, `--token-qr`, and
   `--no-token-qr`. Passing `--managed-only` without `--managed` fails
-  immediately, and legacy Local Daemon flags (`--conversations-dir`,
+  immediately, and legacy Local Daemon flags (`--conversations-dir`, `--scratch-root`,
   `--openai-logging-dir`, `--max-sessions`,
   `--event-ring-*`, `--memory-budget-mb`, `--rate-limit*`, etc.) are rejected
   fail-closed because no legacy Local Daemon is started.
