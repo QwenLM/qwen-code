@@ -105,6 +105,7 @@ export interface ComputeNodesMessages {
   sessionModeExternalUserControls: (controls: {
     terminal: boolean;
     userShell: boolean;
+    filePreview: boolean;
   }) => string;
   // Placement preview
   placementTitle: string;
@@ -345,7 +346,10 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   sessionModeExternalShellDisabled: 'External · Shell unavailable',
   sessionModeExternalShellDisabledReason:
     'This session cannot start a new turn while Shell is unavailable. Check the worker’s Shell capability and the server policy.',
-  sessionModeExternalUserControls: ({ terminal, userShell }) => {
+  sessionModeExternalUserControls: ({ terminal, userShell, filePreview }) => {
+    if (filePreview) {
+      return `Your controls: read-only file preview. Interactive terminal: ${terminal ? 'available' : 'unavailable'}. Direct shell commands: ${userShell ? 'available' : 'unavailable'}.`;
+    }
     if (terminal && userShell) {
       return 'Your controls: interactive terminal and direct shell commands available; file browser is unavailable.';
     }
@@ -635,7 +639,10 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   sessionModeExternalShellDisabled: '外部工作区 · Shell 不可用',
   sessionModeExternalShellDisabledReason:
     '当前会话无法使用 Shell，暂时无法提交新回合。请检查节点的 Shell 能力和服务端策略。',
-  sessionModeExternalUserControls: ({ terminal, userShell }) => {
+  sessionModeExternalUserControls: ({ terminal, userShell, filePreview }) => {
+    if (filePreview) {
+      return `当前界面：文件仅供只读预览。交互式终端：${terminal ? '可用' : '不可用'}。直接 Shell 命令：${userShell ? '可用' : '不可用'}。`;
+    }
     if (terminal && userShell) {
       return '当前界面：支持交互式终端和直接 Shell 命令；不支持文件浏览。';
     }
@@ -915,7 +922,10 @@ export const COMPUTE_NODES_MESSAGES_ZH_TW: ComputeNodesMessages = {
   sessionModeExternalShellDisabled: '外部工作區 · Shell 不可用',
   sessionModeExternalShellDisabledReason:
     '當前會話無法使用 Shell，暫時無法提交新回合。請檢查節點的 Shell 能力和服務端策略。',
-  sessionModeExternalUserControls: ({ terminal, userShell }) => {
+  sessionModeExternalUserControls: ({ terminal, userShell, filePreview }) => {
+    if (filePreview) {
+      return `當前介面：檔案僅供唯讀預覽。互動式終端機：${terminal ? '可用' : '不可用'}。直接 Shell 命令：${userShell ? '可用' : '不可用'}。`;
+    }
     if (terminal && userShell) {
       return '當前介面：支援互動式終端機和直接 Shell 命令；不支援檔案瀏覽。';
     }
@@ -1080,12 +1090,31 @@ export const COMPUTE_NODES_MESSAGES_ZH_TW: ComputeNodesMessages = {
   errTimeout: 'Worker 閘道請求超時，請重試。',
 };
 
+const messagesByLanguage: Record<WebShellLanguage, ComputeNodesMessages> = {
+  en: COMPUTE_NODES_MESSAGES_EN,
+  'zh-CN': COMPUTE_NODES_MESSAGES_ZH,
+  'zh-TW': COMPUTE_NODES_MESSAGES_ZH_TW,
+  ja: {
+    ...COMPUTE_NODES_MESSAGES_EN,
+    sessionModeExternalUserControls: ({ terminal, userShell, filePreview }) =>
+      `ユーザー操作：${filePreview ? 'ファイルは読み取り専用でプレビューできます。' : 'ファイルは閲覧できません。'}対話型ターミナル：${terminal ? '利用可能' : '利用不可'}。シェルコマンドの直接実行：${userShell ? '利用可能' : '利用不可'}。`,
+  },
+  ru: {
+    ...COMPUTE_NODES_MESSAGES_EN,
+    sessionModeExternalUserControls: ({ terminal, userShell, filePreview }) =>
+      `Ваши возможности: ${filePreview ? 'предпросмотр файлов только для чтения' : 'просмотр файлов недоступен'}. Интерактивный терминал: ${terminal ? 'доступен' : 'недоступен'}. Прямой запуск команд оболочки: ${userShell ? 'доступен' : 'недоступен'}.`,
+  },
+  ar: {
+    ...COMPUTE_NODES_MESSAGES_EN,
+    sessionModeExternalUserControls: ({ terminal, userShell, filePreview }) =>
+      `عناصر التحكم: ${filePreview ? 'معاينة الملفات للقراءة فقط' : 'تصفح الملفات غير متاح'}. الطرفية التفاعلية: ${terminal ? 'متاحة' : 'غير متاحة'}. تنفيذ أوامر الصدفة مباشرة: ${userShell ? 'متاح' : 'غير متاح'}.`,
+  },
+};
+
 export function getComputeNodesMessages(
   language: WebShellLanguage,
 ): ComputeNodesMessages {
-  if (language === 'zh-CN') return COMPUTE_NODES_MESSAGES_ZH;
-  if (language === 'zh-TW') return COMPUTE_NODES_MESSAGES_ZH_TW;
-  return COMPUTE_NODES_MESSAGES_EN;
+  return messagesByLanguage[language] ?? COMPUTE_NODES_MESSAGES_EN;
 }
 
 export function useComputeNodesMessages(): ComputeNodesMessages {

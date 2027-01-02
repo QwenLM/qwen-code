@@ -1372,7 +1372,7 @@ function WorkspaceFileTree({
                 onKeyDown={(event) => {
                   if (
                     event.key !== 'Escape' ||
-                    !filter ||
+                    !filter.trim() ||
                     event.nativeEvent.isComposing ||
                     event.nativeEvent.keyCode === 229
                   )

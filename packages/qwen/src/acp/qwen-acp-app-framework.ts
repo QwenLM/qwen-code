@@ -13,7 +13,8 @@ import {
   getSettingsResolveOptions,
   loadCliConfig,
 } from '@qwen-code/cli/framework';
-import type { Config } from '@qwen-code/core';
+import type { Config, PluginManager, PluginManagerHost } from '@qwen-code/core';
+import { createQwenPluginManager } from '../legacy-extensions-plugin-manager.js';
 import { withHistoryOwners } from '../legacy-transcript/history-owner.js';
 import {
   PRIVATE_PARENT_CAPABILITY_ENV,
@@ -62,6 +63,10 @@ export class QwenAcpAppFramework extends AcpAppFramework {
             },
       ),
     );
+  }
+
+  override createPluginManager(host: PluginManagerHost): PluginManager {
+    return createQwenPluginManager(host);
   }
 
   protected override createAppPlugins(): readonly AppPlugin[] {

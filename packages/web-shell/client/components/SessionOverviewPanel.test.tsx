@@ -100,6 +100,8 @@ let workspaceClient: {
   detachSession: ReturnType<typeof vi.fn>;
   updateSessionMetadata: ReturnType<typeof vi.fn>;
 };
+const catalog = () =>
+  getSessionCatalogStore(workspaceClient as unknown as DaemonClient);
 // Primary-workspace actions surfaced by useWorkspace / useActions.
 let workspaceActions: {
   deleteSession: ReturnType<typeof vi.fn>;
@@ -905,14 +907,13 @@ describe('SessionOverviewPanel', () => {
       );
     }
     const runningCue = rows()[2]!.querySelector(
-      '[data-web-shell-session-status-cue="running"]',
-    )?.firstElementChild;
-    const statusSpinner = states[2]?.querySelector(
-      '[data-web-shell-session-loading]',
+      '[data-web-shell-session-status-cue="running"] [data-running-ring]',
     );
-    expect(runningCue).toBeInstanceOf(HTMLSpanElement);
-    expect(statusSpinner).toBeInstanceOf(HTMLSpanElement);
-    expect(runningCue?.className).toBe(statusSpinner?.className);
+    const statusSpinner = states[2]?.querySelector(
+      '[data-web-shell-session-loading] [data-running-ring]',
+    );
+    expect(runningCue).toBeTruthy();
+    expect(runningCue?.outerHTML).toBe(statusSpinner?.outerHTML);
     // An idle row renders no attention cue at all.
     expect(
       rows()[3]!.querySelector('[data-web-shell-session-status-cue]'),
@@ -2833,6 +2834,7 @@ describe('SessionOverviewPanel', () => {
       '[data-slot="alert-dialog-action"]',
     ) as HTMLElement;
     act(() => click(confirm));
+    otherWorkspaceSessions['/wsB'] = [];
     await flushAsync();
     expect(workspaceClient.workspaceByCwd).toHaveBeenCalledWith('/wsB');
     // The mutation and the following catalog reload each build a fresh client
@@ -2841,6 +2843,9 @@ describe('SessionOverviewPanel', () => {
       (result) => result.value.archiveSessionsData.mock.calls.length > 0,
     )!.value;
     expect(qualified.archiveSessionsData).toHaveBeenCalledWith(['b1']);
+    expect(catalog().isSessionArchived('b1', '/wsB')).toBe(true);
+    expect(catalog().isSessionArchived('b1', '/w')).toBe(false);
+    expect(catalog().isSessionArchived('b1')).toBe(false);
     expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
       '/wsB',
     );
@@ -2981,6 +2986,12 @@ describe('SessionOverviewPanel', () => {
     expect(capture.mock.calls).toEqual([['/w'], ['/wsB']]);
     expect(primaryDeleted).toHaveBeenCalledExactlyOnceWith(['same', 'missing']);
     expect(secondaryDeleted).toHaveBeenCalledExactlyOnceWith(['other']);
+    expect(catalog().isSessionDeleted('same', '/w')).toBe(true);
+    expect(catalog().isSessionDeleted('same', '/wsB')).toBe(false);
+    expect(catalog().isSessionDeleted('same')).toBe(false);
+    expect(catalog().isSessionDeleted('missing', '/w')).toBe(true);
+    expect(catalog().isSessionDeleted('failed', '/w')).toBe(false);
+    expect(catalog().isSessionDeleted('other', '/wsB')).toBe(true);
     expect(container!.textContent).toContain(
       'Failed to delete session: primary locked',
     );
@@ -5486,6 +5497,9 @@ describe('SessionOverviewPanel standalone sessions', () => {
     expect(workspaceClient.archiveStandaloneSessions).toHaveBeenCalledWith([
       'st1',
     ]);
+    expect(catalog().isSessionArchived('st1')).toBe(true);
+    expect(catalog().isSessionArchived('st1', '/conv')).toBe(false);
+    expect(catalog().isSessionArchived('st1', '/w')).toBe(false);
     expect(workspaceClient.archiveSessionsData).not.toHaveBeenCalled();
     for (const call of workspaceClient.workspaceByCwd.mock.results) {
       expect(call.value.archiveSessionsData).not.toHaveBeenCalled();
@@ -5621,6 +5635,9 @@ describe('SessionOverviewPanel standalone sessions', () => {
     expect(workspaceClient.deleteStandaloneSessions).toHaveBeenCalledWith([
       'st1',
     ]);
+    expect(catalog().isSessionDeleted('st1')).toBe(true);
+    expect(catalog().isSessionDeleted('st1', '/conv')).toBe(false);
+    expect(catalog().isSessionDeleted('st1', '/w')).toBe(false);
     expect(workspaceClient.deleteSessionsData).not.toHaveBeenCalled();
     for (const call of workspaceClient.workspaceByCwd.mock.results) {
       expect(call.value.deleteSessionsData).not.toHaveBeenCalled();

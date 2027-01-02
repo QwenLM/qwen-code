@@ -806,10 +806,9 @@ describe('WebShellSidebar session source switch', () => {
     await ensureWorkspaceExpanded('project');
     await switchSessionSource('Channels');
 
-    expect(useChannels).toHaveBeenLastCalledWith({
-      autoLoad: false,
-      enabled: false,
-    });
+    expect(useChannels).toHaveBeenLastCalledWith(
+      expect.objectContaining({ autoLoad: false, enabled: false }),
+    );
     expect(container.textContent).toContain('Legacy channel');
     expect(
       container.querySelector(`section.${sidebarStyles.sessionGroupSection}`),

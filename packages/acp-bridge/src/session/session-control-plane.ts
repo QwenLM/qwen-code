@@ -206,6 +206,7 @@ import {
   SERVE_STATUS_EXT_METHODS,
   SKIP_RETRY_DELAY_EXT_METHOD,
   STATUS_SCHEMA_VERSION,
+  workflowBudgetError,
   type ServeSessionContextStatus,
   type ServeWorkspaceMcpResourcesStatus,
   type ServeWorkspaceMcpStatus,
@@ -2683,6 +2684,7 @@ const WORKFLOW_ACTIONS_STARTING_WORK: ReadonlySet<string> = new Set([
   'retry',
   'rerun',
   'run-saved',
+  'run-saved-with-budget',
   'run-script',
 ]);
 
@@ -15915,6 +15917,14 @@ export function createSessionControlPlane(
       if (!entry) throw new SessionNotFoundError(sessionId);
       resolveTrustedClientId(entry, context?.clientId);
 
+      const budgetError = workflowBudgetError(action, input?.budget);
+      if (budgetError) {
+        throw RequestError.invalidParams(
+          { errorKind: 'workflow_invalid_params' },
+          budgetError,
+        );
+      }
+
       // A workflow action runs a saved workflow, a script the caller supplied,
       // or restarts a live run, through this session's own tool registry in its
       // cwd — the checkout the transfer is moving — and sets none of the busy
@@ -15933,6 +15943,7 @@ export function createSessionControlPlane(
             // Forwarded only when present, so a control action's request body
             // stays byte-identical to what it was before start input existed.
             ...(input?.args !== undefined ? { args: input.args } : {}),
+            ...(input?.budget !== undefined ? { budget: input.budget } : {}),
             ...(input?.sourceRef !== undefined
               ? { sourceRef: input.sourceRef }
               : {}),

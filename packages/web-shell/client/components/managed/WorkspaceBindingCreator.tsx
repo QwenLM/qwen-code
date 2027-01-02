@@ -29,8 +29,11 @@ import {
   useManagedWorktreeReason,
   useManagedWorktreeText,
 } from './managed-worktree-messages';
+import { UploadIcon } from 'lucide-react';
 import { ManagedSessionWorktrees } from './ManagedSessionWorktrees';
 import { ManagedWorktreePopover } from './ManagedWorktreePopover';
+import { ImportJsonlSessionDialog } from './ImportJsonlSessionDialog';
+import { useManagedSessionImportMessages } from './managed-session-import-messages';
 import { ChatEditor } from '../ChatEditor';
 import type { WebShellModelRouteHealth } from '../model-health';
 import type {
@@ -51,7 +54,10 @@ import { ManagedDirectoryImport } from './ManagedWorkspaceRestore';
 import { WorkspaceExecutionSelect } from '../workspaces/WorkspaceExecutionSelect';
 import { usePersonalWorkerCatalog } from './compute-nodes/PersonalWorkerCatalogProvider';
 import { readPersonalWorkspace } from './compute-nodes/personal-worker-binding';
-import { isPersonalWorkerWorkspaceId } from './compute-nodes/personal-worker-workspace-meta';
+import {
+  isPersonalWorkerWorkspaceId,
+  resolvePersonalWorkerNodeState,
+} from './compute-nodes/personal-worker-workspace-meta';
 import { useWorkspaceBindingWorkerSupport } from './WorkspaceBindingWorkerSupport';
 import type {
   ComposerSubmitCommit,
@@ -317,6 +323,7 @@ export function WorkspaceBindingCreator({
   creationOnly = false,
   clientId,
   onCreated,
+  onSessionImported,
   onAbandoned,
   workspaceId: explicitWorkspaceId,
   guardedWorkspaceRef,
@@ -348,7 +355,8 @@ export function WorkspaceBindingCreator({
   onSelectDaemonWorkspace?: (workspace: WorkspaceSelectorOption) => void;
   creationOnly?: boolean;
   clientId: string;
-  onCreated: (sessionId: string, workspaceId: string) => void;
+  onCreated: (sessionId: string, workspaceId?: string) => void;
+  onSessionImported?: () => void;
   onAbandoned?: () => void;
   workspaceId?: string;
   guardedWorkspaceRef?: Ref<string | null>;
@@ -449,9 +457,38 @@ export function WorkspaceBindingCreator({
     workspaceId?: string;
     root: string;
   }>();
-  const [personalWorkerNodes, setPersonalWorkerNodes] = useState<
+  const [bindingNodes, setPersonalWorkerNodes] = useState<
     readonly WorkerGatewayNode[]
   >([]);
+  const scopedCatalog =
+    catalog.active &&
+    catalog.supported === true &&
+    (catalog.managedProviderStorageKey ?? catalog.scopeKey) ===
+      provider.storageKey;
+  const personalWorkerNodes = useMemo(() => {
+    if (!scopedCatalog || !workspaceDialogOpen) return bindingNodes;
+    // The catalog may restrict a binding, never grant access or replace its roots.
+    return bindingNodes.map((node) => {
+      const live = catalog.nodes.find((item) => item.nodeId === node.nodeId);
+      if (!live) {
+        return {
+          ...node,
+          online: false,
+          onlineState: 'UNKNOWN',
+          draining: undefined,
+          status: node.status === 'REVOKED' ? 'REVOKED' : node.status,
+        };
+      }
+      const liveState = resolvePersonalWorkerNodeState(live);
+      return {
+        ...node,
+        online: liveState === 'ONLINE' || liveState === 'DRAINING',
+        onlineState: liveState === 'UNKNOWN' ? 'UNKNOWN' : live.onlineState,
+        draining: live.draining,
+        status: live.status === 'REVOKED' ? 'REVOKED' : node.status,
+      };
+    });
+  }, [bindingNodes, catalog.nodes, scopedCatalog, workspaceDialogOpen]);
   const [personalWorkersSupported, setPersonalWorkersSupported] =
     useState(false);
   const [personalWorkerNodesError, setPersonalWorkerNodesError] = useState<
@@ -508,6 +545,8 @@ export function WorkspaceBindingCreator({
   const [optionsLoading, setOptionsLoading] = useState(false);
   const [optionsError, setOptionsError] = useState<string>();
   const [optionsRevision, setOptionsRevision] = useState(0);
+  const [importDialogOpen, setImportDialogOpen] = useState(false);
+  const importMessages = useManagedSessionImportMessages();
   const skillsSourceRef = useRef(creationSkills);
   skillsSourceRef.current = creationSkills;
   const encoding = useRef(false);
@@ -788,6 +827,24 @@ export function WorkspaceBindingCreator({
       loaded.clientId === clientId;
     if (!workspaceDialogOpen && alreadyLoadedForSource) return;
     const abort = new AbortController();
+    const updateNodes = (nodes: readonly WorkerGatewayNode[]) => {
+      const selectedId =
+        alreadyLoadedForSource &&
+        workspaceDialogOpen &&
+        creationTargetRef.current === 'remote-worker' &&
+        !pendingWorkspaceRef.current &&
+        selectedRemoteNodeIdRef.current;
+      setPersonalWorkerNodes((previous) => {
+        if (!selectedId || nodes.some((node) => node.nodeId === selectedId)) {
+          return nodes;
+        }
+        // Keep the open draft attached to its worker, even on a failed refresh.
+        const selected = previous.find((node) => node.nodeId === selectedId);
+        return selected
+          ? [...nodes, { ...selected, online: false, onlineState: 'UNKNOWN' }]
+          : nodes;
+      });
+    };
     setPersonalWorkerNodesLoading(true);
     void personalWorker
       .listNodes({ clientId, signal: abort.signal })
@@ -800,18 +857,7 @@ export function WorkspaceBindingCreator({
         setPersonalWorkerNodesLoading(false);
         setPersonalWorkerNodesError(undefined);
         setPersonalWorkersSupported(result.supported && activeNodes.length > 0);
-        setPersonalWorkerNodes(activeNodes);
-        if (
-          creationTargetRef.current === 'remote-worker' &&
-          !pendingWorkspaceRef.current?.personalWorkerNodeId &&
-          !activeNodes.some(
-            (node) => node.nodeId === selectedRemoteNodeIdRef.current,
-          )
-        ) {
-          setCreationTarget('local');
-          setSelectedRemoteNodeId('');
-          setPersonalWorkerPath('');
-        }
+        updateNodes(activeNodes);
       })
       .catch((failure: unknown) => {
         if (abort.signal.aborted) return;
@@ -820,12 +866,7 @@ export function WorkspaceBindingCreator({
           formatWorkerGatewayError(failure, computeCopy),
         );
         setPersonalWorkersSupported(false);
-        setPersonalWorkerNodes([]);
-        if (!pendingWorkspaceRef.current?.personalWorkerNodeId) {
-          setCreationTarget('local');
-          setSelectedRemoteNodeId('');
-          setPersonalWorkerPath('');
-        }
+        updateNodes([]);
       });
     return () => abort.abort();
   }, [
@@ -906,6 +947,9 @@ export function WorkspaceBindingCreator({
       ? personalWorkerNodes.find((node) => node.nodeId === selectedRemoteNodeId)
       : undefined;
 
+  const selectedWorkerRef = useRef(selectedPersonalWorkerNode);
+  selectedWorkerRef.current = selectedPersonalWorkerNode;
+
   const handleSelectedRemoteNodeChange = useCallback(
     (nodeId: string) => {
       if (nodeId === selectedRemoteNodeId) return;
@@ -922,6 +966,7 @@ export function WorkspaceBindingCreator({
 
   const handleCreationTargetChange = useCallback(
     (nextTarget: WorkspaceExecutionTarget) => {
+      if (nextTarget === creationTarget) return;
       setWorkspaceError(undefined);
       setCreationTarget(nextTarget);
       if (nextTarget === 'local') return;
@@ -948,7 +993,12 @@ export function WorkspaceBindingCreator({
         setPersonalWorkerPath('');
       }
     },
-    [handleSelectedRemoteNodeChange, personalWorkerNodes, selectedRemoteNodeId],
+    [
+      creationTarget,
+      handleSelectedRemoteNodeChange,
+      personalWorkerNodes,
+      selectedRemoteNodeId,
+    ],
   );
 
   function openLocalWorkspace() {
@@ -1221,7 +1271,10 @@ export function WorkspaceBindingCreator({
           nodes: personalWorkerNodes,
           loading: personalWorkerNodesLoading,
           error: personalWorkerNodesError,
-          refresh: () => setPersonalWorkerNodesRetry((n) => n + 1),
+          refresh: () => {
+            if (scopedCatalog) catalog.refresh();
+            setPersonalWorkerNodesRetry((n) => n + 1);
+          },
           target: effectiveTarget,
           onTargetChange: handleCreationTargetChange,
           selectedNodeId: pendingWorkspace
@@ -1600,6 +1653,16 @@ export function WorkspaceBindingCreator({
 
   const currentOptions =
     sessionOptions?.scope === optionsScope ? sessionOptions : undefined;
+  const sessionImportAvailable =
+    Boolean(provider.sessionImports) &&
+    currentOptions?.sessionImportSupported === true;
+  const importApprovalModes = useMemo(
+    () =>
+      currentOptions?.availableApprovalModes.filter(
+        isManagedInitialApprovalMode,
+      ),
+    [currentOptions?.availableApprovalModes],
+  );
   const choiceHere = modeChoice?.scope === modeScope ? modeChoice : undefined;
   const approvalMode =
     choiceHere &&
@@ -2217,7 +2280,16 @@ export function WorkspaceBindingCreator({
             cleanPath,
             { clientId, signal: abort.signal },
           );
-          if (abort.signal.aborted) return;
+          const currentWorker = selectedWorkerRef.current;
+          if (
+            abort.signal.aborted ||
+            !currentWorker ||
+            currentWorker.nodeId !== node.nodeId ||
+            !currentWorker.online ||
+            currentWorker.draining ||
+            currentWorker.status !== 'ACTIVE'
+          )
+            return;
           const reason = directoryProbeReason(probed);
           if (reason) {
             setWorkerProbeError(computeCopy.workspaceProbeBlocked(reason));
@@ -2570,7 +2642,11 @@ export function WorkspaceBindingCreator({
       <ManagedWorktreePopover
         worktree={worktreeRequested}
         currentBranch={observed?.currentBranch}
-        unavailable={worktreeUnavailable}
+        unavailableMessage={
+          worktreeUnavailable
+            ? worktreeReason(observed.reason, 'creation')
+            : undefined
+        }
         open={worktreePopoverOpen}
         onOpenChange={(open) => {
           setWorktreePopoverOpen(open);
@@ -3044,6 +3120,18 @@ export function WorkspaceBindingCreator({
               {t('managed.newWorkspaceTitle')}
             </Button>
           )}
+          {sessionImportAvailable && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={loading || busy || workspaceCreating}
+              data-testid="managed-import-jsonl-trigger"
+              onClick={() => setImportDialogOpen(true)}
+            >
+              <UploadIcon aria-hidden="true" className="size-3.5" />
+              {importMessages.entryButton}
+            </Button>
+          )}
           {nextCursor && (
             <Button
               type="button"
@@ -3127,6 +3215,21 @@ export function WorkspaceBindingCreator({
                     <WelcomeHeader {...welcomeProps} />
                   )}
                   {renderWelcomeFooter?.(welcomeProps)}
+                  {sessionImportAvailable && interactive && (
+                    <div className="mt-3 mb-5 flex justify-center">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={busy || workspaceCreating || Boolean(pending)}
+                        data-testid="managed-import-jsonl-trigger"
+                        onClick={() => setImportDialogOpen(true)}
+                      >
+                        <UploadIcon aria-hidden="true" className="size-3.5" />
+                        {importMessages.entryButton}
+                      </Button>
+                    </div>
+                  )}
                 </>
               );
             })()}
@@ -3320,6 +3423,16 @@ export function WorkspaceBindingCreator({
                       },
                     ]
                   : []),
+                ...(sessionImportAvailable
+                  ? [
+                      {
+                        key: 'import-jsonl-session',
+                        disabled: busy || workspaceCreating || Boolean(pending),
+                        onSelect: () => setImportDialogOpen(true),
+                        label: importMessages.entryButton,
+                      },
+                    ]
+                  : []),
                 {
                   key: 'refresh',
                   onSelect: () => setRevision((value) => value + 1),
@@ -3385,7 +3498,8 @@ export function WorkspaceBindingCreator({
                 Boolean(directoryPicker) ||
                 registrationOpen ||
                 worktreesOpen ||
-                worktreePopoverOpen
+                worktreePopoverOpen ||
+                importDialogOpen
               }
               isPreparing={composerPreparing}
               placeholderText={
@@ -3442,6 +3556,33 @@ export function WorkspaceBindingCreator({
           workspaceId={selected}
           open
           onOpenChange={setWorktreesOpen}
+        />
+      )}
+      {provider.sessionImports && (
+        <ImportJsonlSessionDialog
+          open={interactive && !creationOnly && importDialogOpen}
+          onOpenChange={setImportDialogOpen}
+          sessionImports={provider.sessionImports}
+          clientId={clientId}
+          agentId={agentId}
+          interactive={interactive}
+          workspaces={items}
+          defaultWorkspaceId={selected || undefined}
+          defaultCwdRelative={cwdRelative}
+          models={
+            currentOptions?.modelSelectionSupported
+              ? (catalogModels ?? undefined)
+              : undefined
+          }
+          defaultModelId={selectedCatalogModel?.modelId}
+          availableApprovalModes={importApprovalModes}
+          defaultApprovalMode={
+            isManagedInitialApprovalMode(displayedApprovalMode)
+              ? displayedApprovalMode
+              : undefined
+          }
+          onImported={onCreated}
+          onImportCompleted={onSessionImported}
         />
       )}
       {interactive && !creationOnly && cwdDraft !== undefined && (

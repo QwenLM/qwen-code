@@ -62,10 +62,11 @@ describe('ManagedSessionsPage external workspace execution mode indicator', () =
     summary: ManagedAgentSessionSummary,
     hostSessionOnly: boolean,
     provider = makeProvider(summary),
+    language: 'en' | 'zh-CN' = 'en',
   ) {
     await act(async () => {
       root.render(
-        <I18nProvider language="en">
+        <I18nProvider language={language}>
           <ManagedSessionsPage
             sessionId={summary.sessionId}
             managedAgentProvider={provider}
@@ -321,6 +322,101 @@ describe('ManagedSessionsPage external workspace execution mode indicator', () =
     expect(panel?.querySelectorAll('dt')).toHaveLength(1);
   });
 
+  it.each([
+    {
+      language: 'en' as const,
+      envToggle: 'Toggle environment information',
+      envHeading: 'Environment',
+      tasksLabel: 'Session tasks',
+    },
+    {
+      language: 'zh-CN' as const,
+      envToggle: '切换环境信息',
+      envHeading: '环境信息',
+      tasksLabel: '会话任务',
+    },
+  ])(
+    'syncs the header button label with the panel heading across Worker release and session switches ($language)',
+    async ({ language, envToggle, envHeading, tasksLabel }) => {
+      const boundSummary = makeManagedSessionSummary('s-bound', {
+        workerEnvironment: { platform: 'linux', arch: 'x64' },
+        capabilities: { canSend: true, canCancel: false, tasks: true },
+      });
+      const releasedSummary = makeManagedSessionSummary('s-bound', {
+        lastSequence: 2,
+        workerEnvironment: undefined,
+        capabilities: { canSend: true, canCancel: false, tasks: true },
+      });
+      const tasksOnlySummary = makeManagedSessionSummary('s-tasks-only', {
+        workerEnvironment: undefined,
+        capabilities: { canSend: true, canCancel: false, tasks: true },
+      });
+      const tasks = {
+        list: vi.fn().mockResolvedValue({ data: [], hasMore: false }),
+        get: vi.fn(),
+        listEvents: vi.fn(),
+      };
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let released = false;
+      const provider: ManagedAgentProvider = {
+        ...makeProvider(boundSummary),
+        tasks,
+        getSession: vi.fn(async (id: string) => {
+          if (id === 's-tasks-only') return tasksOnlySummary;
+          return released ? releasedSummary : boundSummary;
+        }),
+        async *subscribeEvents(id: string) {
+          if (id !== 's-bound') return;
+          await gate;
+          yield {
+            id: 2,
+            at: 2,
+            sessionId: 's-bound',
+            turnId: '',
+            type: 'runtime_released' as const,
+          };
+        },
+      };
+
+      await renderSession(boundSummary, true, provider, language);
+      const getToggle = () =>
+        container.querySelector<HTMLButtonElement>(
+          '[data-web-shell-environment-toggle]',
+        )!;
+      expect(getToggle().getAttribute('aria-label')).toBe(envToggle);
+      expect(getToggle().getAttribute('title')).toBe(envToggle);
+
+      await act(async () => getToggle().click());
+      expect(
+        document.querySelector('[role="dialog"] h2')?.textContent?.trim(),
+      ).toBe(envHeading);
+
+      // Switching to a tasks-only session updates tooltip and accessible name together.
+      await renderSession(tasksOnlySummary, true, provider, language);
+      expect(getToggle().getAttribute('aria-label')).toBe(tasksLabel);
+      expect(getToggle().getAttribute('title')).toBe(tasksLabel);
+
+      // Returning to the bound session restores the environment label.
+      await renderSession(boundSummary, true, provider, language);
+      expect(getToggle().getAttribute('aria-label')).toBe(envToggle);
+      expect(getToggle().getAttribute('title')).toBe(envToggle);
+
+      // Releasing the Worker updates the label to match the tasks-only panel heading.
+      released = true;
+      await act(async () => release());
+      expect(getToggle().getAttribute('aria-label')).toBe(tasksLabel);
+      expect(getToggle().getAttribute('title')).toBe(tasksLabel);
+
+      await act(async () => getToggle().click());
+      expect(
+        document.querySelector('[role="dialog"] h2')?.textContent?.trim(),
+      ).toBe(tasksLabel);
+    },
+  );
+
   it('preserves capabilities.foregroundShell in createJavaManagedAgentProvider.getSession', async () => {
     const fetchMock = vi.fn(
       async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -472,6 +568,61 @@ describe('ManagedSessionsPage external workspace execution mode indicator', () =
     expect(refWarnings).toHaveLength(0);
     errorSpy.mockRestore();
   });
+
+  it.each([undefined, true, false])(
+    'keeps preview independent of Agent Shell (%s) and user controls',
+    async (foregroundShell) => {
+      const mode =
+        foregroundShell === undefined
+          ? 'external-files'
+          : foregroundShell
+            ? 'external-shell'
+            : 'external-shell-disabled';
+      for (const terminal of [false, true]) {
+        for (const userShell of [false, true]) {
+          const summary = makeManagedSessionSummary('s-preview', {
+            workspace: {
+              workspaceId: 'pw_ws',
+              cwdRelative: '.',
+              contextRevision: 1,
+              filesSupported: false,
+              filePreviewSupported: true,
+            },
+            capabilities: {
+              canSend: true,
+              canCancel: false,
+              workspaceTurns: true,
+              foregroundShell,
+              terminal,
+              userShell,
+            },
+          });
+          const titles = [];
+          for (const filePreview of [false, true]) {
+            await act(async () =>
+              root.render(
+                <ExternalWorkspaceExecutionBadge
+                  summary={summary}
+                  language="en"
+                  filePreview={filePreview}
+                />,
+              ),
+            );
+            titles.push(
+              container.querySelector<HTMLElement>(
+                `[data-managed-session-execution-mode="${mode}"]`,
+              )!.title,
+            );
+          }
+          const [off, on] = titles;
+          expect(off).toContain('file browser');
+          expect(on).toBe(
+            `${off.split('Your controls:')[0]}Your controls: read-only file preview. Interactive terminal: ${terminal ? 'available' : 'unavailable'}. Direct shell commands: ${userShell ? 'available' : 'unavailable'}.`,
+          );
+        }
+      }
+    },
+  );
 
   it.each([
     {

@@ -355,7 +355,11 @@ function OpenTuiEntryApp({
       resetTranscript(projectHistoryToStreamEvents(startupHistory, { config }));
     }
     for (const warning of startupWarnings) {
-      applyEvent({ type: 'warning', text: warning });
+      applyEvent({
+        type: 'warning',
+        text: warning,
+        presentation: 'startup-warning',
+      });
     }
     void ensureConfigInitialized(config).then(
       () => {
@@ -365,7 +369,11 @@ function OpenTuiEntryApp({
         for (const warning of warnings) {
           if (emitted.has(warning)) continue;
           emitted.add(warning);
-          applyEvent({ type: 'warning', text: warning });
+          applyEvent({
+            type: 'warning',
+            text: warning,
+            presentation: 'startup-warning',
+          });
         }
       },
       () => undefined,

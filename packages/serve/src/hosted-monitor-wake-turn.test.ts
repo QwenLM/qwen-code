@@ -170,9 +170,9 @@ describe('withChildAgentConsumption', () => {
     );
   });
 
-  it('ends a turn without its input, and asks for nothing else first', async () => {
+  it('ends a turn without its input, and asks for no settings or model run', async () => {
     const { session, agents } = world();
-    const cancelled = vi.fn();
+    const cancelled = vi.fn(() => false);
     const readSettings = vi.fn();
     const execute = vi.fn();
     const runTurn = withChildAgentConsumption(
@@ -203,7 +203,45 @@ describe('withChildAgentConsumption', () => {
         }),
       }),
     );
-    for (const call of [cancelled, readSettings, execute, agents.markConsumed])
+    expect(cancelled).toHaveBeenCalledWith(turn);
+    for (const call of [readSettings, execute, agents.markConsumed])
+      expect(call).not.toHaveBeenCalled();
+    expect(session.blocked).toBe(false);
+  });
+
+  it('prefers cancellation over an unreadable input', async () => {
+    const { session, agents } = world();
+    const readSettings = vi.fn();
+    const execute = vi.fn();
+    const writeStderr = vi.fn();
+    const runTurn = withChildAgentConsumption(
+      createMonitorWakeRunTurn({
+        session,
+        sessionId: 'session-1',
+        cwd: '/work',
+        executeHostedTurn: execute,
+        busy: () => false,
+        needsRecovery: () => false,
+        writeStderr,
+        cancelled: () => true,
+        readSettings,
+      }),
+      session,
+    );
+    const turn = { ...TURN, text: '', unreadable: new Error('gone') };
+    await expect(runTurn(turn)).resolves.toBe('settled_incomplete');
+    expect(session.managed.sink.write).toHaveBeenCalledWith(
+      expect.objectContaining({
+        subtype: 'turn_result',
+        systemPayload: expect.objectContaining({
+          promptId: TURN.turnId,
+          state: 'cancelled',
+          stopReason: 'cancelled',
+        }),
+      }),
+    );
+    expect(writeStderr).not.toHaveBeenCalled();
+    for (const call of [readSettings, execute, agents.markConsumed])
       expect(call).not.toHaveBeenCalled();
     expect(session.blocked).toBe(false);
   });

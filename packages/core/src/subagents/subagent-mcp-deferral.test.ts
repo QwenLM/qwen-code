@@ -27,6 +27,28 @@ import { ToolNames } from '../tools/tool-names.js';
 import { BuiltinAgentRegistry } from './builtin-agents.js';
 import { SubagentManager } from './subagent-manager.js';
 
+const mockIsDirectToolBridgeAvailable = vi.hoisted(() => vi.fn());
+const actualIsDirectToolBridgeAvailable = vi.hoisted(() => ({
+  fn: undefined as
+    | typeof import('../tools/tool-search.js').isDirectToolBridgeAvailable
+    | undefined,
+}));
+
+vi.mock('../tools/tool-search.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../tools/tool-search.js')>();
+  actualIsDirectToolBridgeAvailable.fn = actual.isDirectToolBridgeAvailable;
+  mockIsDirectToolBridgeAvailable.mockImplementation(
+    actual.isDirectToolBridgeAvailable,
+  );
+  return {
+    ...actual,
+    isDirectToolBridgeAvailable: (
+      ...args: Parameters<typeof actual.isDirectToolBridgeAvailable>
+    ) => mockIsDirectToolBridgeAvailable(...args),
+  };
+});
+
 const worker = BuiltinAgentRegistry.getBuiltinAgent('general-purpose')!;
 const callTool = vi.fn(async () => [
   {
@@ -415,5 +437,19 @@ describe('general-purpose MCP declarations', () => {
     });
     expect(names).toContain(mcp.name);
     expect(history).not.toContain(mcp.name);
+  });
+
+  it('keeps reminder and declarations aligned when the direct bridge check rejects deferral', async () => {
+    mockIsDirectToolBridgeAvailable.mockReturnValue(false);
+    onTestFinished(() => {
+      mockIsDirectToolBridgeAvailable.mockImplementation(
+        actualIsDirectToolBridgeAvailable.fn!,
+      );
+    });
+
+    const { names, history, deferredLogs } = await launch();
+    expect(names).toContain(mcp.name);
+    expect(history).not.toContain(mcp.name);
+    expect(deferredLogs).toEqual([]);
   });
 });
