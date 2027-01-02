@@ -262,6 +262,14 @@ describe('external reattach reason validation and error classification', () => {
     ],
     [
       409,
+      'external_owner_recovery_worker_running',
+      'managed.recovery.externalReattach.error.workerRunning',
+      false,
+      true,
+      false,
+    ],
+    [
+      409,
       'external_owner_recovery_unavailable',
       'managed.recovery.externalReattach.error.unavailable',
       false,

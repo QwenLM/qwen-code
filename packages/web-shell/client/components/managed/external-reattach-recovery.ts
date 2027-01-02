@@ -69,6 +69,14 @@ export function classifyExternalReattachError(
           shouldRefreshRecovery: true,
           clearIdempotencyKey: false,
         };
+      case 'external_owner_recovery_worker_running':
+        return {
+          ...base,
+          messageKey: 'managed.recovery.externalReattach.error.workerRunning',
+          retryable: false,
+          shouldRefreshRecovery: true,
+          clearIdempotencyKey: false,
+        };
       case 'external_owner_recovery_unavailable':
         return {
           ...base,

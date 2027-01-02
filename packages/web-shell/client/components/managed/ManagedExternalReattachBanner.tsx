@@ -17,6 +17,8 @@ export interface ManagedExternalReattachBannerProps {
   readonly sessionId: string | undefined;
   readonly recovery: ManagedSessionRecovery | undefined;
   readonly interactive: boolean;
+  /** The Session is closing or being deleted, so there is no next action. */
+  readonly closing?: boolean;
   readonly onConfirmReattach?: (
     request: ConfirmExternalReattachRequest,
   ) => Promise<ManagedExternalReattachResult>;
@@ -39,6 +41,7 @@ export function ManagedExternalReattachBanner({
   sessionId,
   recovery,
   interactive,
+  closing = false,
   onConfirmReattach,
   onRefreshRecovery,
   onReattachConfirmed,
@@ -71,7 +74,8 @@ export function ManagedExternalReattachBanner({
       onConfirmReattach &&
       recovery?.actions?.confirmReattach === true,
   );
-  const sessionClosed = recovery?.reasonCode === 'session_not_active';
+  const sessionClosed =
+    !closing && recovery?.reasonCode === 'session_not_active';
   useEffect(() => {
     if (canConfirmReattach || sessionClosed) setSuccessNotice(undefined);
   }, [canConfirmReattach, sessionClosed]);
@@ -161,9 +165,11 @@ export function ManagedExternalReattachBanner({
           <CircleCheckIcon aria-hidden="true" />
           <AlertDescription>
             {recoveryText(
-              visibleSuccess.state === 'already_clear'
-                ? 'managed.recovery.externalReattach.successAlreadyClear'
-                : 'managed.recovery.externalReattach.successReattached',
+              closing
+                ? 'managed.recovery.externalReattach.successClosing'
+                : visibleSuccess.state === 'already_clear'
+                  ? 'managed.recovery.externalReattach.successAlreadyClear'
+                  : 'managed.recovery.externalReattach.successReattached',
             )}
           </AlertDescription>
           <AlertAction>
@@ -203,7 +209,9 @@ export function ManagedExternalReattachBanner({
               </p>
               <p className="text-xs leading-relaxed text-muted-foreground @max-[40rem]:hidden [@media(max-height:520px)]:hidden">
                 {recoveryText(
-                  'managed.recovery.externalReattach.bannerDescription',
+                  closing
+                    ? 'managed.recovery.externalReattach.bannerDescriptionClosing'
+                    : 'managed.recovery.externalReattach.bannerDescription',
                 )}
               </p>
             </div>
@@ -221,7 +229,11 @@ export function ManagedExternalReattachBanner({
               setDialogSessionId(sessionId);
             }}
           >
-            {recoveryText('managed.recovery.externalReattach.action')}
+            {recoveryText(
+              closing
+                ? 'managed.recovery.externalReattach.actionClosing'
+                : 'managed.recovery.externalReattach.action',
+            )}
           </Button>
         </section>
       )}
@@ -231,6 +243,7 @@ export function ManagedExternalReattachBanner({
           open={dialogOpen}
           sessionId={sessionId}
           interactive={interactive && canConfirmReattach}
+          closing={closing}
           onOpenChange={handleDialogOpenChange}
           onConfirm={onConfirmReattach}
           onConfirmed={handleConfirmed}

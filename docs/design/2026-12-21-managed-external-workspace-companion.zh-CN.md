@@ -64,7 +64,7 @@
   - WebShell：`POST /api/agent/web-shell/v1/session-recovery/confirm-reattach`（请求体 `{ "sessionId", "idempotencyKey", "reason", "requestId" }`）
   - `SessionRecoveryActions` 仅在满足双重门禁且存在可恢复外部 binding 时输出可选字段 `confirmReattach: true`。
 - 本地托管启动器随外部工作区伴生模式启用部署开关，存储仍须显式开启自助恢复。确认弹窗说明恢复也会清理同一私有存储上其他会话的空闲绑定。
-- 首次请求固定同一租户、工作区和存储下的绑定 ID 与代次。每次尝试先取得所有剩余目标的操作租约，再改变状态。若有绑定正在排空，代理会在设置任何围栏前拒绝请求。否则，代理逐个将就绪绑定从 `READY` 原子切换到 `RECOVERY_BLOCKED`，在写入证据或释放存储前检查整组目标的未落定工具调用。执行冲突会返回 `409 external_owner_recovery_active_execution` 并保留围栏。
+- 首次请求固定同一租户、工作区和存储下的绑定 ID 与代次。每次尝试先取得所有剩余目标的操作租约，再改变状态。若有绑定的停止仍在进行，或提供方说原来的 Worker 仍在运行，代理会在设置任何围栏前拒绝请求。停止已经没有进展的绑定按 Worker 丢失来恢复，关闭中的会话也可以发起（[设计](2027-01-01-managed-external-close-after-worker-restart.zh-CN.md)）。否则，代理逐个将就绪绑定从 `READY` 原子切换到 `RECOVERY_BLOCKED`，在写入证据或释放存储前检查整组目标的未落定工具调用。执行冲突会返回 `409 external_owner_recovery_active_execution` 并保留围栏。
 - 代理为每个绑定记录 `JOURNAL_LOST` 和 `WRITERS_STOPPED`。新证据 ID 的摘要包含操作 ID、绑定 ID 和代次。代理逐个释放持有者并退槽。重试只处理已固定的目标，能识别已退役的绑定，包括使用旧版证据 ID 的绑定。
 - **零 DDL 持久化审计与幂等**：`JdbcExternalOwnerRecoveryRepository` 将已完成操作写入既有 `ma_operation` 表（`operation_kind = 'WORKSPACE_RECOVERY'`、`scope_kind = 'SESSION'`、`target_kind = 'EXTERNAL_OWNER_REATTACH'`、`state = 'COMPLETED'`），原生兼容 H2 与 MySQL 8.4。
 

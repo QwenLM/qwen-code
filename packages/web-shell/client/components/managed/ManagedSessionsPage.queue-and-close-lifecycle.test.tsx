@@ -367,4 +367,87 @@ describe('ManagedSessionsPage cancelled queue and close lifecycle consistency', 
       expect(pane().textContent).toContain(CLOSED_EXPLANATION);
     },
   );
+
+  it.each(['recovery_blocked', 'failed'] as const)(
+    'lets a close that is %s continue after the owner confirms the lost Worker',
+    async (status) => {
+      const closing = (offered: boolean) =>
+        makeSummary({
+          lifecycleStatus: 'closing',
+          capabilities: {
+            canSend: false,
+            canCancel: false,
+            sessionClose: true,
+          },
+          recovery: {
+            ...nonActiveRecovery(),
+            actions: {
+              ...nonActiveRecovery().actions,
+              confirmReattach: offered,
+            },
+          },
+          lifecycleOperation: {
+            operationId: 'op-close-1',
+            type: 'close',
+            status,
+            failureCode: 'workspace_close_identity_unverified',
+          },
+        });
+      let currentSummary = closing(true);
+      const submit = vi
+        .fn<NonNullable<ManagedAgentProvider['lifecycle']>['submit']>()
+        .mockResolvedValue(lifecycleOp('running', undefined, 'op-close-2'));
+      const confirmReattach = vi.fn(async () => {
+        currentSummary = closing(false);
+        return {
+          sessionId: 's1',
+          state: 'reattached' as const,
+          clearedBindingIds: ['binding-1'],
+          replayed: false,
+        };
+      });
+      const provider = makeProvider(() => currentSummary, {
+        lifecycle: {
+          submit,
+          query: vi
+            .fn()
+            .mockResolvedValue(
+              lifecycleOp(status, 'workspace_close_identity_unverified'),
+            ),
+          unarchive: vi.fn(),
+        },
+        recovery: {
+          query: vi.fn(async () => currentSummary.recovery!),
+          recheck: vi.fn(),
+          confirmReattach,
+        },
+      });
+      await renderPage(provider);
+
+      const trigger = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-external-reattach-trigger]',
+      )!;
+      expect(trigger.textContent).toBe('Confirm device restart');
+      await act(async () => trigger.click());
+      expect(submit).not.toHaveBeenCalled();
+      const confirm = portal.querySelector<HTMLButtonElement>(
+        '[data-web-shell-external-reattach-confirm]',
+      )!;
+      expect(confirm.textContent).toBe('Confirm and continue');
+      await act(async () => {
+        confirm.click();
+        await flush(20);
+      });
+
+      expect(confirmReattach).toHaveBeenCalledTimes(1);
+      expect(submit).toHaveBeenCalledTimes(status === 'failed' ? 1 : 0);
+      expect(
+        container.querySelector('[data-web-shell-external-reattach-success]')
+          ?.textContent,
+      ).toContain('The Session now finishes closing');
+      expect(
+        container.querySelector('[data-web-shell-external-reattach-trigger]'),
+      ).toBeNull();
+    },
+  );
 });

@@ -4499,9 +4499,21 @@ function ManagedSessionsContent({
                           : undefined
                       }
                       interactive={interactive}
+                      closing={
+                        summary?.lifecycleStatus === 'closing' ||
+                        summary?.lifecycleStatus === 'deleting'
+                      }
                       onConfirmReattach={confirmExternalReattach}
                       onRefreshRecovery={recovery.refresh}
-                      onReattachConfirmed={recovery.invalidateActions}
+                      onReattachConfirmed={() => {
+                        recovery.invalidateActions();
+                        // The server does not repeat a close that has failed.
+                        if (
+                          sessionId &&
+                          lifecycle.states[sessionId]?.status === 'failed'
+                        )
+                          lifecycle.confirm(sessionId);
+                      }}
                       onReattachRejected={recovery.invalidateActions}
                       onSessionEnded={markExternalReattachSessionEnded}
                       onFocusFallback={focusAfterExternalReattach}
