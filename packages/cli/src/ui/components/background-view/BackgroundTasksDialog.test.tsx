@@ -2105,6 +2105,45 @@ describe('BackgroundTasksDialog', () => {
       expect(frame).toContain('main › researcher — parent work');
     });
 
+    it('updates registered subtree usage independently of the selected agent', () => {
+      const stats = (outputTokens: number, toolUses: number) => ({
+        outputTokens,
+        toolUses,
+        totalTokens: outputTokens + 50,
+        durationMs: 1,
+      });
+      const parent = entry({ stats: stats(100, 2), status: 'completed' });
+      const child = entry({ id: 'b', agentId: 'b', parentAgentId: 'a' });
+      const grandchild = entry({
+        id: 'c',
+        agentId: 'c',
+        parentAgentId: 'b',
+        isBackgrounded: false,
+        stats: stats(50, 3),
+      });
+      vi.useFakeTimers();
+      try {
+        const h = setup([parent, child, grandchild]);
+        h.call(() => h.probe.current!.actions.openDialog());
+        h.call(() => h.probe.current!.actions.enterDetail());
+        expect(h.lastFrame()).toContain(
+          'Self: 100 output tokens · 2 tool calls',
+        );
+        expect(h.lastFrame()).toContain(
+          'Registered subtree (2/3 reporting): 150 output tokens · 5 tool calls',
+        );
+        child.stats = stats(30, 1);
+        act(() => {
+          vi.advanceTimersByTime(2000);
+        });
+        expect(h.lastFrame()).toContain(
+          'Registered subtree (3/3 reporting): 180 output tokens · 6 tool calls',
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('lists live children in the parent detail Sub-agents section', () => {
       const parent = entry({
         id: 'p',
@@ -2125,6 +2164,9 @@ describe('BackgroundTasksDialog', () => {
       const frame = h.lastFrame() ?? '';
       expect(frame).toContain('Sub-agents');
       expect(frame).toContain('○\uFE0E explore — child work');
+      expect(frame).toContain(
+        'Registered subtree (0/2 reporting): unavailable',
+      );
       // The parent itself is top-level: no Parent section, no badge.
       expect(frame).not.toContain('level 1 of');
     });

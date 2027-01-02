@@ -10,6 +10,7 @@ import {
   computeAgentTreeInfo,
   computeUserBlockingIds,
   reorderChildrenUnderParents,
+  registeredSubtreeUsage,
   treeRowPrefix,
 } from './agent-forest.js';
 
@@ -237,5 +238,45 @@ describe('treeRowPrefix', () => {
         orphaned: false,
       }),
     ).toBe('            ↳ ');
+  });
+});
+
+describe('registeredSubtreeUsage', () => {
+  const root = {
+    kind: 'agent',
+    agentId: 'a',
+    stats: { outputTokens: 0, toolUses: 0 },
+  };
+
+  it('includes every connected child once, even beyond the five-row cap', () => {
+    const children = Array.from({ length: 6 }, (_, i) => ({
+      kind: 'agent',
+      agentId: String(i),
+      parentAgentId: 'a',
+      isBackgrounded: i % 2 === 0,
+      stats: { outputTokens: 10, toolUses: 1 },
+    }));
+    const snapshot = [
+      ...children,
+      root,
+      children[0],
+      { ...children[0], agentId: 'sibling', parentAgentId: null },
+      { ...children[0], agentId: 'orphan', parentAgentId: 'evicted' },
+    ];
+    expect(registeredSubtreeUsage('a', snapshot)).toEqual({
+      size: 7,
+      reporting: 7,
+      outputTokens: 60,
+      toolUses: 6,
+    });
+  });
+
+  it('bounds cycles and distinguishes unknown counters from zeros', () => {
+    expect(
+      registeredSubtreeUsage('a', [
+        { ...root, parentAgentId: 'b' },
+        { kind: 'agent', agentId: 'b', parentAgentId: 'a' },
+      ]),
+    ).toEqual({ size: 2, reporting: 1, outputTokens: 0, toolUses: 0 });
   });
 });

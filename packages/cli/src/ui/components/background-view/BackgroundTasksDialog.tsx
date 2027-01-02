@@ -74,6 +74,7 @@ import {
   ancestorChain,
   computeAgentTreeInfo,
   computeUserBlockingIds,
+  registeredSubtreeUsage,
   statusGlyph,
   treeRowPrefix,
 } from './agent-forest.js';
@@ -722,6 +723,15 @@ const DreamDetailBody: React.FC<{
   );
 };
 
+function formatAgentUsage(stats: { outputTokens: number; toolUses: number }) {
+  return [
+    stats.outputTokens === 1
+      ? t('1 output token')
+      : t('{{count}} output tokens', { count: String(stats.outputTokens) }),
+    formatToolUseCount(stats.toolUses),
+  ].join(' · ');
+}
+
 const AgentDetailBody: React.FC<{
   entry: AgentDialogEntry;
   maxHeight: number;
@@ -734,16 +744,6 @@ const AgentDetailBody: React.FC<{
 
   const presentation = statusPresentation(entry.status);
   const dimSubtitleParts: string[] = [elapsedFor(entry)];
-  if (entry.stats?.outputTokens) {
-    dimSubtitleParts.push(
-      t('{{count}} tokens', {
-        count: formatTokenCount(entry.stats.outputTokens),
-      }),
-    );
-  }
-  if (entry.stats?.toolUses !== undefined) {
-    dimSubtitleParts.push(formatToolUseCount(entry.stats.toolUses));
-  }
   // Nesting badge: launch depth is 0-based, user-facing levels are 1-based
   // (a top-level sub-agent is level 1 and gets no badge).
   if ((entry.depth ?? 0) > 0) {
@@ -766,10 +766,27 @@ const AgentDetailBody: React.FC<{
   // is insertion-ordered, so without the sort a parent with more than five
   // children would hide its still-running newest child behind its oldest
   // completed ones.
-  const childAgents = registry
-    .getAll()
+  const agents = registry.getAll();
+  const childAgents = agents
     .filter((task) => task.parentAgentId === entry.agentId)
     .sort(compareActiveThenTerminal);
+  const subtree = childAgents.length
+    ? registeredSubtreeUsage(entry.agentId, agents)
+    : undefined;
+  const subtreeLine = subtree
+    ? t('Registered subtree ({{reported}}/{{size}} reporting): {{usage}}', {
+        reported: String(subtree.reporting),
+        size: String(subtree.size),
+        usage: subtree.reporting ? formatAgentUsage(subtree) : t('unavailable'),
+      })
+    : undefined;
+  if (entry.stats || subtree) {
+    dimSubtitleParts.push(
+      t('Self: {{usage}}', {
+        usage: entry.stats ? formatAgentUsage(entry.stats) : t('unavailable'),
+      }),
+    );
+  }
   const visibleChildAgents = childAgents.slice(0, 5);
   const hiddenChildCount = childAgents.length - visibleChildAgents.length;
 
@@ -819,7 +836,12 @@ const AgentDetailBody: React.FC<{
       : 1;
   // Reserve height for every section that is NOT a history row. Each
   // `<Box />` spacer is one line, each bold header is one line.
-  let reservedLines = 2; // title + subtitle (no leading spacer)
+  const subtitle = dimSubtitleParts.join(' · ');
+  const statusPrefix = presentation
+    ? `${presentation.icon} ${statusVerb(entry.status)} · `
+    : '';
+  let reservedLines = 1 + wrappedRows(statusPrefix + subtitle);
+  if (subtreeLine) reservedLines += wrappedRows(subtreeLine);
   if (parentLine !== undefined) reservedLines += 3; // spacer + header + path
   if (visibleChildAgents.length > 0) {
     reservedLines +=
@@ -853,15 +875,19 @@ const AgentDetailBody: React.FC<{
         </Text>
       </Box>
       <Box>
-        {presentation && (
-          <Text color={presentation.color}>
-            {`${presentation.icon} ${statusVerb(entry.status)} \u00B7 `}
-          </Text>
-        )}
         <Text color={theme.text.secondary}>
-          {dimSubtitleParts.join(' \u00B7 ')}
+          {presentation && (
+            <Text color={presentation.color}>{statusPrefix}</Text>
+          )}
+          {subtitle}
         </Text>
       </Box>
+
+      {subtreeLine && (
+        <Box>
+          <Text color={theme.text.secondary}>{subtreeLine}</Text>
+        </Box>
+      )}
 
       {parentLine !== undefined && (
         <Fragment>
@@ -1640,10 +1666,23 @@ export const BackgroundTasksDialog: React.FC<BackgroundTasksDialogProps> = ({
   // fire when tools run, but duration needs to advance even when the agent
   // is quietly thinking — otherwise the "33s" line freezes between tool uses.
   const selectedStatus = selectedEntry?.status;
+  // A completed parent may still have running background descendants.
   const selectedShouldTick =
     selectedEntry?.kind === 'workflow'
       ? isActiveWorkflowStatus(selectedEntry.status)
-      : selectedStatus === 'running';
+      : selectedStatus === 'running' ||
+        (isDetailMode &&
+          selectedEntry?.kind === 'agent' &&
+          entries.some(
+            (task) =>
+              task.kind === 'agent' &&
+              task.status === 'running' &&
+              ancestorChain(task, (id) =>
+                config.getBackgroundTaskRegistry().get(id),
+              ).chain.some(
+                (ancestor) => ancestor.agentId === selectedEntry.agentId,
+              ),
+          ));
   useEffect(() => {
     if (!dialogOpen || !isDetailMode || !selectedEntryId || !selectedShouldTick)
       return;
