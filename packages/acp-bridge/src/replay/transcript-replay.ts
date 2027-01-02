@@ -1257,7 +1257,10 @@ export function createTranscriptToolCallResultUpdate(
       },
     }),
   };
-  const rawOutput = getReplayRawOutput(resultDisplay, options);
+  const rawOutput = getReplayRawOutput(
+    resultDisplay,
+    options.success ? options : undefined,
+  );
   if (rawOutput !== undefined) update['rawOutput'] = rawOutput;
   return update as unknown as SessionUpdate;
 }

@@ -36,7 +36,11 @@ function replayEditResult(toolCallResult: Record<string, unknown>) {
     (emission) => emission.update,
   );
   expect(projected).toHaveLength(1);
-  return projected[0] as { toolCallId?: string; rawOutput?: unknown };
+  return projected[0] as {
+    toolCallId?: string;
+    status?: string;
+    rawOutput?: unknown;
+  };
 }
 
 describe('transcript replay of a persisted 1.x file patch', () => {
@@ -51,6 +55,20 @@ describe('transcript replay of a persisted 1.x file patch', () => {
         filePath: '/repo/a.txt',
       }).rawOutput,
     ).toEqual({ fileName: '/repo/a.txt', fileDiff: PATCH });
+  });
+
+  it('drops the persisted patch when the recorded call failed', () => {
+    const update = replayEditResult({
+      callId: 'call-edit',
+      toolName: 'Edit',
+      status: 'error',
+      resultDisplay: DISPLAY,
+      fileDiff: PATCH,
+      filePath: '/repo/a.txt',
+      error: { message: 'old_string not found in file' },
+    });
+    expect(update.status).toBe('failed');
+    expect(update.rawOutput).toBe(DISPLAY);
   });
 
   it('keeps the bare display text when no patch was persisted', () => {
