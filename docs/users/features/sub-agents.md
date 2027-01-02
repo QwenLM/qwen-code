@@ -303,6 +303,9 @@ When the selector resolves to another auth type, Qwen Code creates a dedicated
 runtime provider for that subagent request and sends the provider only the bare
 model ID.
 
+To give a subagent its own reasoning effort, set `effort` beside `model`. The
+accepted values are listed under Claude Code Compatibility Fields below.
+
 The built-in Explore agent inherits the main session model by default. To
 select a different model for only that built-in agent, configure
 `agents.builtin.exploreModel` in `settings.json` and restart Qwen Code:
@@ -442,6 +445,7 @@ at parse time rather than rejected — the same lenient posture CC uses.
 | `permissionMode` | enum string      | `acceptEdits`, `auto`, `bypassPermissions`, `default`, `dontAsk`, `plan`. Mapped to `approvalMode` at parse time; when both are set, the explicit `approvalMode` wins.                                                                                                                                                                                    |
 | `maxTurns`       | positive integer | Caps the agent's turn budget. Wired into `runConfig.max_turns` at runtime; when both are set, the top-level field wins. The legacy nested value is pruned from the on-disk file on save to avoid two sources of truth.                                                                                                                                    |
 | `color`          | enum string      | Display color. Allowlist: `red`, `blue`, `green`, `yellow`, `purple`, `orange`, `pink`, `cyan` (mirrors CC's `_Y`). The legacy qwen sentinel `auto` is preserved for backward compatibility. Other values are silently dropped on parse.                                                                                                                  |
+| `effort`         | enum string      | Reasoning effort for this agent alone: `low`, `medium`, `high`, `xhigh`, `max`, in any form `/effort` accepts. It lands on the agent's own model configuration when the agent runs; an effort the caller passes at spawn time wins. A teammate spawned in-process does not read it.                                                                       |
 | `mcpServers`     | record of specs  | Per-agent MCP server overrides. Merged with the session-level MCP server set when the agent spawns; on key collision the agent's spec wins (matching CC's `scope: 'agent'` semantics). Malformed entries are dropped per-key with a warning rather than failing the whole agent. For extension-provided subagents, `trust` is stripped from server specs. |
 | `hooks`          | record of arrays | Per-agent hooks. Keys are CC hook event names (`PreToolUse`, `PostToolUse`, `UserPromptSubmit`, …); values are arrays of `{ matcher?, hooks: [...] }` definitions in the same shape as `settings.json`'s `hooks` field. Registered while the agent runs, removed when it stops.                                                                           |
 
@@ -454,6 +458,7 @@ description: Deep code review with a turn cap
 permissionMode: plan
 maxTurns: 50
 color: cyan
+effort: high
 tools:
   - read_file
   - grep_search
@@ -475,11 +480,11 @@ You are a code reviewer. Analyze the code thoroughly and report findings
 ordered by severity.
 ```
 
-The remaining CC frontmatter fields — `effort`, `skills`, `initialPrompt`,
-`memory`, `isolation` — are documented in the declarative-agent design doc
-and land in follow-up PRs once the prerequisite infrastructure exists
-(`effort` needs a model-layer parameter; `memory` needs a scoped memory
-subsystem; `--agent` CLI flag enables `initialPrompt`; etc.).
+The remaining CC frontmatter fields — `skills`, `initialPrompt`, `memory`,
+`isolation` — are documented in the declarative-agent design doc and land in
+follow-up PRs once the prerequisite infrastructure exists (`memory` needs a
+scoped memory subsystem; the `--agent` CLI flag enables `initialPrompt`;
+etc.).
 
 Agent frontmatter hooks run only for that agent invocation. They do not receive
 parent, sibling, or nested child agent events. Global settings hooks and
