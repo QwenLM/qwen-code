@@ -2,11 +2,14 @@ import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import type { EditorHandle } from '../hooks/useComposerCore';
 import type { QueuedPrompt } from '../components/QueuedPromptDisplay';
+import type { WebShellComposerTag } from '../customization';
 import { createPromptLinkFillToken } from './prompt-link-fill';
+import { planPreviewSelectionAdd } from './preview-selection-tag';
 import {
   applyRestoredPromptQuotes,
   planQueuedPromptQuoteRestore,
 } from './queued-prompt-quote-restore';
+import { extractQueuedPromptPreviewSelections } from './queued-prompt-preview-restore';
 import { takeMissingPromptAttachments } from './queued-prompt-attachment-restore';
 import { parseReplyQuotesFromMessage, type ReplyQuote } from './reply-quote';
 
@@ -52,21 +55,55 @@ export function restoreQueuedPromptsIntoEditor({
   );
   if (restorable.length === 0) return false;
   const currentText = editor.getText();
-  const prepared = restorable.map((prompt) => {
+  const parsedPrompts = restorable.map((prompt) => {
     const parsed = parseReplyQuotesFromMessage(prompt.text);
-    return parsed.quotes.length > 0
-      ? {
-          prompt,
-          text: parsed.body,
-          quotes: parsed.quotes,
-          bodyStartOffset: parsed.bodyStartOffset,
-        }
-      : {
-          prompt,
-          text: prompt.text,
-          quotes: [] as ReplyQuote[],
-          bodyStartOffset: 0,
-        };
+    const body =
+      parsed.quotes.length > 0
+        ? {
+            text: parsed.body,
+            quotes: parsed.quotes as ReplyQuote[],
+            bodyStartOffset: parsed.bodyStartOffset,
+          }
+        : {
+            text: prompt.text,
+            quotes: [] as ReplyQuote[],
+            bodyStartOffset: 0,
+          };
+    return {
+      prompt,
+      body,
+      preview: extractQueuedPromptPreviewSelections(
+        body.text,
+        prompt.inputAnnotations,
+        body.bodyStartOffset,
+      ),
+    };
+  });
+  const acceptedTags = [...(editor.getTags?.() ?? [])];
+  const acceptedAdditions = new Map<string, WebShellComposerTag>();
+  const acceptedPreviews = parsedPrompts.map(({ preview }) => {
+    if (!preview) return null;
+    const additions = planPreviewSelectionAdd(acceptedTags, preview.tags);
+    if (additions === null) return null;
+    for (const addition of additions) {
+      const existingIndex = acceptedTags.findIndex(
+        (tag) => tag.id === addition.id,
+      );
+      if (existingIndex >= 0) acceptedTags[existingIndex] = addition;
+      else acceptedTags.push(addition);
+      acceptedAdditions.set(addition.id, addition);
+    }
+    return preview;
+  });
+  const prepared = parsedPrompts.map(({ prompt, body }, index) => {
+    const accepted = acceptedPreviews[index] ?? null;
+    return {
+      prompt,
+      text: accepted?.text ?? body.text,
+      quotes: body.quotes,
+      bodyStartOffset: accepted ? 0 : body.bodyStartOffset,
+      ...(accepted ? { previewAnnotations: accepted.annotations } : {}),
+    };
   });
   const planned = planQueuedPromptQuoteRestore(
     prepared,
@@ -105,6 +142,9 @@ export function restoreQueuedPromptsIntoEditor({
   }
   if (!textAdded) editor.restoreInputAnnotations?.([]);
   applyRestoredPromptQuotes(editor, planned);
+  if (acceptedAdditions.size > 0) {
+    editor.addTags([...acceptedAdditions.values()], { placement: 'top' });
+  }
   const attachmentPrompts = planned.map(({ prompt }) => prompt);
   const currentAttachments =
     editor.getImages && editor.getFiles
@@ -122,10 +162,15 @@ export function restoreQueuedPromptsIntoEditor({
   }
   let annotationOffset = 0;
   const inputAnnotations: DaemonInputAnnotation[] = [];
-  for (const { prompt, text, bodyStartOffset, overflowPrefix } of planned) {
+  for (const entry of planned) {
+    const { prompt, text, bodyStartOffset, overflowPrefix } = entry;
     if (!text && !overflowPrefix) continue;
+    const annotations =
+      'previewAnnotations' in entry
+        ? entry.previewAnnotations
+        : prompt.inputAnnotations;
     const prefixShift = overflowPrefix.length;
-    for (const annotation of prompt.inputAnnotations ?? []) {
+    for (const annotation of annotations ?? []) {
       const start = annotation.start - bodyStartOffset + prefixShift;
       const end = annotation.end - bodyStartOffset + prefixShift;
       if (start < 0) continue;

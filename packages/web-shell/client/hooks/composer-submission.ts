@@ -9,6 +9,16 @@ import type { WebShellComposerTag } from '../customization';
 import type { ReplyQuote } from '../utils/reply-quote';
 import { SLASH_COMMAND_PATTERN } from '../utils/slash-command-action';
 import {
+  isCommandPrefix,
+  startsWithShellBang,
+} from '../components/composer/shell-mode-input';
+import {
+  hasPreviewEvidence as hasPreviewEvidenceSource,
+  hasPreviewSource,
+  PREVIEW_SELECTION_MARKER,
+  stripPreviewSelectionBlocks,
+} from '../utils/preview-selection-tag';
+import {
   hasPossibleTablePreview,
   hasTablePreview,
   TABLE_PREVIEW_PREFIX,
@@ -847,7 +857,8 @@ export function withoutRestoredSnapshots(
   for (const annotation of annotations) {
     const { start, end, reference } = annotation;
     if (
-      reference.kind !== 'table-selection' ||
+      (reference.kind !== 'table-selection' &&
+        reference.kind !== 'preview-selection') ||
       start < cursor ||
       text.slice(start, end) !== annotation.text
     ) {
@@ -862,7 +873,83 @@ export function withoutRestoredSnapshots(
 
   // Edits invalidate individual ranges and can insert newlines in a sample.
   // A literal copy of an intact reference in the question stays user text.
-  return stripPreviewSpans(remaining, removed, knownPreviews);
+  const tablePreviews = knownPreviews.filter(
+    (preview) => !preview.startsWith(PREVIEW_SELECTION_MARKER),
+  );
+  const selectionPreviews = knownPreviews.filter(
+    (preview) =>
+      preview.startsWith(PREVIEW_SELECTION_MARKER) && !removed.has(preview),
+  );
+  return stripPreviewSelectionBlocks(
+    stripPreviewSpans(remaining, removed, tablePreviews),
+    selectionPreviews,
+  );
+}
+
+export function isPreviewBlockingCommand(
+  rawText: string,
+  shellMode: boolean,
+  shellCommandEnabled: boolean,
+  knownNames: Iterable<string>,
+): boolean {
+  if (shellMode) return true;
+  const text = rawText.trimStart();
+  if (shellCommandEnabled && startsWithShellBang(text)) return true;
+  const name = SLASH_COMMAND_PATTERN.exec(text)?.[1]?.toLowerCase();
+  if (name === undefined) return false;
+  for (const knownName of knownNames) {
+    if (knownName.toLowerCase() === name) return true;
+  }
+  return false;
+}
+
+export function previewSubmitGuard(input: {
+  tags: readonly WebShellComposerTag[];
+  restored: readonly DaemonInputAnnotation[];
+  rawText: string;
+  shellMode: boolean;
+  shellCommandEnabled: boolean;
+  knownNames: ReadonlySet<string>;
+  tableMessage: string;
+  previewMessage: string;
+}): {
+  notice: string | null;
+  command: boolean;
+  hasSnapshot: boolean;
+  hasPreviewEvidence: boolean;
+} {
+  const hasSnapshot = hasTableSnapshot(
+    input.tags,
+    input.restored,
+    input.rawText,
+  );
+  const hasPreviewSelection = hasPreviewSource(
+    input.tags,
+    input.restored,
+    input.rawText,
+  );
+  const hasPreviewEvidence = hasPreviewEvidenceSource(
+    input.tags,
+    input.restored,
+  );
+  const command = input.shellMode || isCommandPrefix(input.rawText);
+  const previewCommand = isPreviewBlockingCommand(
+    input.rawText,
+    input.shellMode,
+    input.shellCommandEnabled,
+    input.knownNames,
+  );
+  return {
+    notice:
+      command && hasSnapshot
+        ? input.tableMessage
+        : previewCommand && hasPreviewSelection
+          ? input.previewMessage
+          : null,
+    command,
+    hasSnapshot,
+    hasPreviewEvidence,
+  };
 }
 
 export function mapRestoredInputAnnotationsAfterTextChange(

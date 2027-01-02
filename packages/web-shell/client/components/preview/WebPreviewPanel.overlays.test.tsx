@@ -172,6 +172,7 @@ async function mountInspecting({
     <WebPreviewPanel
       state={{ url: 'http://localhost:4000', viewport: 'desktop' }}
       onChange={() => {}}
+      onAddSelection={() => true}
       onInsertContext={vi.fn()}
     />
   );

@@ -1725,7 +1725,7 @@ describe('UserMessage', () => {
   });
 
   it('keeps a file reference LTR and lets a host tag inherit text direction', () => {
-    const content = 'راجع @.qwen/ @context';
+    const content = 'راجع @.qwen/ @context #cta-btn';
     const container = render(
       <UserMessage
         content={content}
@@ -1740,16 +1740,28 @@ describe('UserMessage', () => {
             kind: 'host',
             value: 'سياق المشروع',
           }),
+          referenceAnnotation(content, '#cta-btn', {
+            id: 'preview:cta',
+            kind: 'preview-selection',
+            label: 'CTA',
+            value: '#cta-btn',
+          }),
         ]}
       />,
     );
-    const [file, host] = Array.from(
+    const [file, host, preview] = Array.from(
       container.querySelectorAll('[class*="messageTagValue"]'),
     );
     expect(file?.textContent).toBe('.qwen/');
     expect(file?.getAttribute('dir')).toBe('ltr');
     expect(host?.textContent).toBe('سياق المشروع');
     expect(host?.getAttribute('dir')).toBeNull();
+    expect(preview?.textContent).toBe('#cta-btn');
+    expect(preview?.getAttribute('dir')).toBe('ltr');
+    const previewLabel = Array.from(
+      container.querySelectorAll('[class*="messageTagLabel"]'),
+    ).find((label) => label.textContent === 'CTA');
+    expect(previewLabel?.getAttribute('dir')).toBe('auto');
   });
 
   it('uses configured composer tag icons for annotation chips', () => {

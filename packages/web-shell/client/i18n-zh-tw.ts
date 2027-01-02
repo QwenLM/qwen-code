@@ -2648,6 +2648,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'webPreview.entryAddress':
     '初始網址 · 無法追蹤頁面內跳轉。若預覽持續空白，頁面可能禁止嵌入，請從外部開啟。',
   'webPreview.currentAddress': '目前網址 · 上一頁或下一頁會重新載入預覽。',
+  'webPreview.services.heading': '開啟目前工作階段中的預覽',
+  'webPreview.services.monitor': '任務輸出',
+  'webPreview.services.published': '已發布',
+  'webPreview.services.local':
+    'localhost 和 127.0.0.1 指向瀏覽器所在裝置，而非遠端工作區。',
   'webPreview.open': '開啟',
   'webPreview.refresh': '重新整理預覽',
   'webPreview.desktop': '桌面寬度',
@@ -2670,17 +2675,13 @@ export const ZH_TW: Record<string, MessageValue> = {
     '請使用獨立開發伺服器的 HTTP/HTTPS 地址，主機名或 IPv4 均可，且不含登入憑證。不能預覽 Web Shell 或 daemon 地址。',
   'webPreview.reuse': '使用現有空白預覽',
   'webPreview.new': '新增網頁預覽',
-  'webPreview.services.heading': '開啟目前工作階段中的預覽',
-  'webPreview.services.monitor': '工作輸出',
-  'webPreview.services.published': '已發佈',
-  'webPreview.services.local':
-    'localhost 和 127.0.0.1 指向瀏覽器所在的裝置，而非遠端工作區。',
   'webPreview.inspect': '點選元素',
-  'webPreview.inspectHint': '點擊預覽中的任意元素，將其選擇器和 HTML 帶入對話',
+  'webPreview.inspectHint': '在預覽中點選元素，檢閱後再加入草稿',
   'webPreview.inspectLoopbackOnly':
     '點選元素僅支援本地回環開發伺服器（localhost / 127.0.0.1）',
-  'webPreview.inspectActive':
-    '點選模式已開啟——點擊元素即可帶入對話（Shift+點擊可連續選擇，Esc 退出）。',
+  'webPreview.commandBlocked': '預覽元素需要一般訊息草稿，不能用於斜線命令。',
+  'webPreview.addBlocked': '暫時無法將預覽元素加入此草稿。',
+  'webPreview.draftFull': '草稿中的預覽元素已滿，請先移除後再加入。',
   'webPreview.diagnostics': '主控台',
   'webPreview.diagnosticsHint': '擷取此預覽頁面的主控台錯誤與執行階段例外',
   'webPreview.diagnosticsEmpty': '尚未擷取到主控台警告或執行階段錯誤。',

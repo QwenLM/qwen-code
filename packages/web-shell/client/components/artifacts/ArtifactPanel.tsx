@@ -212,6 +212,8 @@ import type { SessionWorkflowProjection } from '../workflow/session-workflow-mod
 import { TerminalPanel } from '../terminal/TerminalPanel';
 import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
 import { WebPreviewPanel } from '../preview/WebPreviewPanel';
+import type { AddPreviewSelection } from '../preview/WebPreviewSelection';
+import { useStablePreviewScope } from './use-stable-preview-scope';
 import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
 import type { PreviewSources } from '../preview/web-preview-services';
@@ -623,6 +625,7 @@ interface ArtifactPanelProps {
   tableComposer?: TableComposer;
   onOpenWebPreview?: (mode?: 'new') => void;
   onWebPreviewChange?: (tabId: string, state: WebPreviewState) => void;
+  onAddPreviewSelection?: AddPreviewSelection;
   onInsertPreviewContext?: (text: string, source?: 'web') => void;
   items?: readonly WebShellRightPanelItem[];
   sideTaskAvailable?: boolean;
@@ -901,6 +904,7 @@ export function ArtifactPanel({
   tableComposer,
   onOpenWebPreview,
   onWebPreviewChange,
+  onAddPreviewSelection,
   onInsertPreviewContext,
   items = DEFAULT_RIGHT_PANEL_ITEMS,
   sideTaskAvailable = false,
@@ -959,6 +963,7 @@ export function ArtifactPanel({
   fullscreen = false,
   onToggleFullscreen,
 }: ArtifactPanelProps) {
+  const selectionScope = useStablePreviewScope(workspaceCwd, currentSessionId);
   const { t } = useI18n();
   const workspace = useWorkspace();
   const filesOwner = resolveArtifactWorkspaceOwner(
@@ -1621,6 +1626,8 @@ export function ArtifactPanel({
               hidden={tab.id !== activeTab?.id}
             >
               <WebPreviewPanel
+                selectionScope={selectionScope}
+                onAddSelection={onAddPreviewSelection}
                 state={tab}
                 previewSources={
                   tab.id === activeTab?.id ? previewSources : undefined

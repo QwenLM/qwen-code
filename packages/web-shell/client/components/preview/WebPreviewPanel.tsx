@@ -10,8 +10,20 @@ import {
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { isLocalDaemon } from '../../config/daemon';
 import { useI18n } from '../../i18n';
+import { selectionLabels } from '../../i18n/web-preview-selection';
+import {
+  type AddPreviewSelection,
+  MAX_SELECTION,
+  previewElementTag,
+  WebPreviewSelection,
+} from './WebPreviewSelection';
+import { isPreviewDraftEscapeTarget } from './preview-escape-target';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { isDesktopShell } from '../../utils/externalOpen';
+import {
+  samePreviewSelection,
+  type PreviewSelectionAddReason,
+} from '../../utils/preview-selection-tag';
 import {
   dispatchOverlayEscape,
   hasOpenOverlay,
@@ -29,7 +41,6 @@ import {
   PREVIEW_BRIDGE_CHANNEL,
   createPreviewBridgeSession,
   deletePreviewBridgeSession,
-  formatPickedElementForComposer,
   isLoopbackPreviewUrl,
   parsePreviewBridgeMessage,
   type PreviewBridgeSession,
@@ -89,14 +100,6 @@ function previewEscapeTarget(event: KeyboardEvent): EventTarget | null {
   return event.composedPath?.()[0] ?? event.target;
 }
 
-function isPreviewAddressDraftTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLInputElement &&
-    target.dataset.webPreviewAddress === 'true' &&
-    target.dataset.webPreviewDraft === 'true'
-  );
-}
-
 function panelEscapeAvailable(panel: HTMLElement | null): boolean {
   return Boolean(panel && !panel.closest('[hidden]'));
 }
@@ -115,20 +118,35 @@ function recordRoute(history: typeof emptyHistory, href: string) {
   return { routes, index: routes.length - 1 };
 }
 
+const ADD_BLOCKED_NOTICE_MS = 4000;
+
 export function WebPreviewPanel({
   state,
   previewSources,
   onChange,
   onInsertContext,
   onInsertDraftContext,
+  onAddSelection,
+  selectionScope,
 }: {
+  onAddSelection?: AddPreviewSelection;
   state: WebPreviewState;
   previewSources?: PreviewSources;
   onChange: (state: WebPreviewState) => void;
   onInsertContext?: (text: string) => void;
   onInsertDraftContext?: (text: string) => void;
+  selectionScope?: string;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const [selection, setSelection] = useState<
+    Array<ReturnType<typeof previewElementTag>>
+  >([]);
+  const [request, setRequest] = useState('');
+  const [addBlock, setAddBlock] = useState<{
+    reason: PreviewSelectionAddReason;
+    attempt: number;
+  } | null>(null);
+  const full = selection.length >= MAX_SELECTION;
   const { baseUrl, token } = useWorkspace();
   const openExternal = useExternalLinkOpener();
   const panelId = useId();
@@ -156,6 +174,9 @@ export function WebPreviewPanel({
     useState<DiagnosticFilter>('all');
   const currentRouteHref = history.routes[history.index];
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const inspectButtonRef = useRef<HTMLButtonElement | null>(null);
+  const consoleButtonRef = useRef<HTMLButtonElement | null>(null);
+  const focusInspectAfterRemoveRef = useRef(false);
   const url = parseWebPreviewUrl(state.url, window.location.href, baseUrl);
   const layout = useWebPreviewViewport(state.viewport, !!url);
   const urlHref = url?.href;
@@ -360,7 +381,7 @@ export function WebPreviewPanel({
       if (!panelEscapeAvailable(panel)) return false;
       if (hasOpenOverlay('popup') || hasOpenOverlay('modal')) return false;
       const target = previewEscapeTarget(event);
-      if (isPreviewAddressDraftTarget(target)) return false;
+      if (isPreviewDraftEscapeTarget(target)) return false;
       if (hasOpenOverlaySurface(portalRoot, target, panel)) return false;
       if (isEditableTarget(target) && !panelInOpenDrawer(panel!)) return false;
       return true;
@@ -404,7 +425,7 @@ export function WebPreviewPanel({
         event.key !== 'Escape' ||
         event.defaultPrevented ||
         isImeComposingEscape(event) ||
-        isPreviewAddressDraftTarget(target) ||
+        isPreviewDraftEscapeTarget(target) ||
         !panelEscapeAvailable(panel)
       ) {
         return;
@@ -479,16 +500,23 @@ export function WebPreviewPanel({
         return;
       }
       if (parsed.type === 'element-picked') {
-        if (!inspecting || !bridgeReady) return;
-        if (!parsed.payload.keepInspecting) {
-          setInspecting(false);
-        }
-        onInsertContext?.(
-          formatPickedElementForComposer(
-            parsed.payload,
-            displayUrl(parsed.payload.url),
-          ),
+        if (!inspecting || !bridgeReady || !onAddSelection || full) return;
+        if (!parsed.payload.keepInspecting) setInspecting(false);
+        const tag = previewElementTag(
+          parsed.payload,
+          displayUrl(parsed.payload.url),
         );
+        setSelection((items) => {
+          const existing = items.findIndex((item) =>
+            samePreviewSelection(item, tag),
+          );
+          if (existing >= 0) {
+            return items.map((item, index) =>
+              index === existing ? { ...tag, id: item.id } : item,
+            );
+          }
+          return items.length < MAX_SELECTION ? [...items, tag] : items;
+        });
       }
     };
     window.addEventListener('message', onMessage);
@@ -500,14 +528,60 @@ export function WebPreviewPanel({
     targetOrigin,
     baseUrl,
     inspecting,
-    onInsertContext,
+    onAddSelection,
+    full,
   ]);
+
+  useEffect(() => {
+    setSelection([]);
+    setRequest('');
+    setAddBlock(null);
+  }, [bridgeSession]);
+
+  useEffect(() => {
+    setSelection([]);
+    setRequest('');
+    setAddBlock(null);
+    setInspecting(false);
+    focusInspectAfterRemoveRef.current = false;
+  }, [selectionScope]);
+
+  useEffect(() => {
+    if (!addBlock) return undefined;
+    const timer = window.setTimeout(
+      () => setAddBlock(null),
+      ADD_BLOCKED_NOTICE_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [addBlock]);
+
+  useEffect(() => {
+    if (selection.length > 0 || !focusInspectAfterRemoveRef.current) return;
+    focusInspectAfterRemoveRef.current = false;
+    const inspectButton = inspectButtonRef.current;
+    if (inspectButton && !inspectButton.disabled) inspectButton.focus();
+    else consoleButtonRef.current?.focus();
+  }, [selection.length]);
+
+  useEffect(() => {
+    if (full || !onAddSelection) setInspecting(false);
+    if (!onAddSelection) setAddBlock(null);
+  }, [full, onAddSelection]);
 
   const errorCount = diagnostics.current.reduce(
     (sum, item) => (item.kind === 'console-warn' ? sum : sum + item.count),
     0,
   );
   const activeDisplayUrl = (bridgeEnabled && currentRouteHref) || urlHref || '';
+  const selectionError = addBlock
+    ? addBlock.reason === 'draft-full'
+      ? t('webPreview.draftFull')
+      : addBlock.reason === 'command'
+        ? t('webPreview.commandBlocked')
+        : t('webPreview.addBlocked')
+    : !onAddSelection
+      ? t('webPreview.addBlocked')
+      : undefined;
 
   return (
     <section
@@ -562,14 +636,17 @@ export function WebPreviewPanel({
         {url && (
           <>
             <Button
+              ref={inspectButtonRef}
               type="button"
               variant={inspecting && bridgeReady ? 'secondary' : 'ghost'}
               size="sm"
-              disabled={!loopbackSupported || !onInsertContext}
+              disabled={!loopbackSupported || !onAddSelection || full}
               aria-pressed={inspecting && bridgeReady}
               title={
                 loopbackSupported
-                  ? t('webPreview.inspectHint')
+                  ? inspecting
+                    ? selectionLabels[language].hint
+                    : t('webPreview.inspectHint')
                   : t('webPreview.inspectLoopbackOnly')
               }
               onClick={() => {
@@ -586,6 +663,7 @@ export function WebPreviewPanel({
             </Button>
             {loopbackSupported && (
               <Button
+                ref={consoleButtonRef}
                 type="button"
                 variant={diagnosticsOpen ? 'secondary' : 'ghost'}
                 size="sm"
@@ -644,8 +722,13 @@ export function WebPreviewPanel({
           onRetry={
             bridgeFailed &&
             loopbackSupported &&
-            (captureMode === 'console' || onInsertContext)
-              ? () => startCapture(captureMode)
+            (captureMode === 'console' || onAddSelection || onInsertContext)
+              ? () =>
+                  startCapture(
+                    captureMode === 'inspect' && !onAddSelection
+                      ? 'console'
+                      : captureMode,
+                  )
               : undefined
           }
         />
@@ -726,10 +809,50 @@ export function WebPreviewPanel({
           />
         </div>
       )}
+      {selection.length > 0 && bridgeEnabled && (
+        <WebPreviewSelection
+          items={selection}
+          request={request}
+          onRequestChange={(value) => {
+            setRequest(value);
+            setAddBlock(null);
+          }}
+          onRemove={(id) => {
+            setAddBlock(null);
+            const next = selection.filter((item) => item.id !== id);
+            if (next.length === 0 && selection.length > 0) {
+              focusInspectAfterRemoveRef.current = true;
+            }
+            setSelection(next);
+          }}
+          error={selectionError}
+          errorKey={addBlock?.attempt}
+          onAdd={
+            onAddSelection &&
+            ((requestText) => {
+              const result = onAddSelection(selection, requestText);
+              if (result !== true) {
+                const reason: PreviewSelectionAddReason =
+                  typeof result === 'string' ? result : 'unavailable';
+                setAddBlock((current) => ({
+                  reason,
+                  attempt: (current?.attempt ?? 0) + 1,
+                }));
+                return;
+              }
+              setAddBlock(null);
+              setInspecting(false);
+              setSelection([]);
+              setRequest('');
+              focusInspectAfterRemoveRef.current = false;
+            })
+          }
+        />
+      )}
       {url && (
         <p className="shrink-0 text-xs text-muted-foreground">
           {inspecting && bridgeReady
-            ? t('webPreview.inspectActive')
+            ? selectionLabels[language].hint
             : t('webPreview.live')}
         </p>
       )}

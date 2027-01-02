@@ -2915,11 +2915,15 @@ ${v.url}`
           'localhost と 127.0.0.1 はこのブラウザの端末を指し、リモートワークスペースではありません。',
         'webPreview.inspect': '要素を選択',
         'webPreview.inspectHint':
-          'プレビュー内の任意の要素をクリックすると、そのセレクターと HTML をチャットに送信します',
+          'プレビュー内の要素を選択し、確認してから下書きに追加します',
         'webPreview.inspectLoopbackOnly':
           'Inspect はローカルループバックの開発サーバー（localhost / 127.0.0.1）で利用できます',
-        'webPreview.inspectActive':
-          'Inspect モードが有効です — 要素をクリックするとチャットに送信されます（Shift+クリックで複数選択、Esc でキャンセル）。',
+        'webPreview.commandBlocked':
+          'プレビュー要素はスラッシュコマンドではなく通常のメッセージ下書きでのみ使用できます。',
+        'webPreview.addBlocked':
+          '現在この下書きにプレビュー要素を追加できません。',
+        'webPreview.draftFull':
+          '下書きのプレビュー要素が上限に達しました。追加する前に削除してください。',
         'webPreview.diagnostics': 'コンソール',
         'webPreview.diagnosticsHint':
           'このプレビューのコンソールエラーと実行時例外をキャプチャします',

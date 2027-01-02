@@ -2250,11 +2250,13 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'يشير localhost و127.0.0.1 إلى جهاز هذا المتصفح، وليس إلى مساحة عمل بعيدة.',
   'webPreview.inspect': 'فحص',
   'webPreview.inspectHint':
-    'انقر فوق أي عنصر في المعاينة لإرسال محدد CSS وHTML الخاص به إلى المحادثة',
+    'حدد عناصر في المعاينة، ثم راجعها قبل إضافتها إلى المسودة',
   'webPreview.inspectLoopbackOnly':
     'يتوفر الفحص لخوادم التطوير المحلية فقط (localhost / 127.0.0.1)',
-  'webPreview.inspectActive':
-    'وضع الفحص نشط — انقر على عنصر لإرساله إلى المحادثة (Shift+نقر للاختيار المتعدد، Esc للإلغاء).',
+  'webPreview.commandBlocked':
+    'تتطلب عناصر المعاينة مسودة رسالة عادية، وليس أمر شرطة مائلة.',
+  'webPreview.addBlocked': 'يتعذر إضافة عناصر المعاينة إلى هذه المسودة الآن.',
+  'webPreview.draftFull': 'المسودة ممتلئة: أزل عنصر معاينة قبل إضافة المزيد.',
   'webPreview.diagnostics': 'وحدة التحكم',
   'webPreview.diagnosticsHint':
     'التقاط أخطاء وحدة التحكم واستثناءات وقت التشغيل من هذه المعاينة',

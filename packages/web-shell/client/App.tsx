@@ -1,6 +1,7 @@
 import './styles/globals.css';
 import './care-mode/care-mode.css';
 import { randomUUID } from './utils/random-uuid.js';
+import { addPreviewSelectionTags } from './utils/preview-selection-tag';
 import {
   extractVisionTimeout,
   parseVisionTimeoutMs,
@@ -85,6 +86,7 @@ import {
   type WebPreviewState,
 } from './components/preview/web-preview';
 import { insertPreviewText } from './components/preview/preview-composer';
+import { isPreviewDraftEscapeTarget } from './components/preview/preview-escape-target';
 import {
   blankPreviewTab,
   isTabViewport,
@@ -93,6 +95,8 @@ import {
   tabsWithPendingPreviews,
   updatePreviewTab,
 } from './components/preview/web-preview-tabs';
+import { useDockedFullscreen } from './hooks/use-docked-fullscreen';
+import { isPreviewBlockingCommand } from './hooks/composer-submission';
 import { useVisualViewportInset } from './hooks/useVisualViewportInset';
 import { countUserTurns, getLatestUserBlock } from './utils/userBlocks';
 import { useAutomaticRecap } from './hooks/use-automatic-recap';
@@ -1118,6 +1122,7 @@ import {
   type WebShellBuiltinAtProvidersConfig,
   type ComposerTagClickHandler,
   type ComposerTagRenderer,
+  type WebShellComposerTag,
   type WebShellComposerTagIconMap,
   type WebShellBottomStatusItem,
   type WebShellPreparedSubmit,
@@ -11666,117 +11671,12 @@ export function App({
   }, [artifactPanelOpen, useFloatingArtifactPanel, artifactPanelFullscreen]);
   const dockedFullscreenActive =
     artifactPanelOpen && !useFloatingArtifactPanel && artifactPanelFullscreen;
-  // Fullscreen moves the docked panel's portal slot into the top-level portal
-  // root so a transformed/paint-contained/lower-stacking host ancestor can
-  // neither bound the fixed surface nor paint over it; shrinking moves it
-  // back. The wrapper itself is portaled INTO the slot, so it stays mounted
-  // (and React's delegated listeners stay attached to the slot) across the
-  // move — a remount would discard panel-local state.
-  useLayoutEffect(() => {
-    const slot = artifactPanelSlotEl;
-    if (!slot || !dockedFullscreenActive) return;
-    const host = slot.parentElement;
-    if (!host) return;
-    const next = slot.nextSibling;
-    (portalRoot ?? document.body).appendChild(slot);
-    return () => {
-      host.insertBefore(slot, next);
-    };
-  }, [dockedFullscreenActive, portalRoot, artifactPanelSlotEl]);
-  // Document-level modal semantics for the fullscreen surface,
-  // matching what the floating variant gets from vaul's Radix dialog: hide
-  // every outside tree from AT (Tab containment is the surface's own keydown
-  // handler) and move stray focus into the surface — the covered chat subtree
-  // drops focus to body when it goes display:none.
-  useLayoutEffect(() => {
-    const surface = artifactPanelFullscreenSurfaceRef.current;
-    if (!dockedFullscreenActive || !surface) return;
-    const hidden: Array<{ element: Element; previous: string | null }> = [];
-    let node: Element | null = surface;
-    while (node && node !== document.body) {
-      const root = node.getRootNode();
-      const parent: Element | null =
-        node.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
-      if (!parent) break;
-      for (const sibling of Array.from(parent.children)) {
-        if (sibling === node) continue;
-        // The elevated toast host and overload status live region share this
-        // portal root and must stay announced while the surface is up.
-        if (
-          sibling.matches(
-            '[data-web-shell-toast-host], [data-web-shell-overload-status]',
-          )
-        ) {
-          continue;
-        }
-        hidden.push({
-          element: sibling,
-          // A live hideOthers lock (e.g. the floating drawer unmounting in
-          // the same commit that mounts the surface) owns this value; its
-          // unlock restores the true original itself.
-          previous: sibling.hasAttribute('data-aria-hidden')
-            ? null
-            : sibling.getAttribute('aria-hidden'),
-        });
-        sibling.setAttribute('aria-hidden', 'true');
-      }
-      node = parent;
-    }
-    // document.activeElement retargets to the shadow host in shadow-DOM
-    // portal mode; read the focused node from the surface's own root.
-    const surfaceActive = getShadowAwareActiveElement(surface);
-    if (!surface.contains(surfaceActive)) surface.focus();
-    // Keydowns inside the sandboxed HTML preview iframe never reach the
-    // surface's Tab-wrap handler or the window Escape handler, and a Tab
-    // past the preview's last focusable lands focus natively outside the
-    // surface. Pull stray focus back like the floating variant's Radix
-    // focus trap, so the keyboard stays the surface's escape route.
-    const pullStrayFocusIntoSurface = (event: FocusEvent) => {
-      // focusin is composed: at this document-level listener the browser
-      // retargets it to the shadow host, so resolve the real node.
-      const target =
-        (event.composedPath()[0] as Element | undefined) ??
-        (event.target as Element | null);
-      if (
-        !target ||
-        event.composedPath().includes(surface) ||
-        target.contains(surface)
-      ) {
-        return;
-      }
-      // The elevated toast host and any Radix layer opened from the panel
-      // share this portal root and stay actionable beside the surface.
-      if (portalRoot?.contains(target)) return;
-      surface.focus();
-    };
-    document.addEventListener('focusin', pullStrayFocusIntoSurface);
-    return () => {
-      document.removeEventListener('focusin', pullStrayFocusIntoSurface);
-      for (const { element, previous } of hidden) {
-        const restore = () => {
-          if (previous === null) element.removeAttribute('aria-hidden');
-          else element.setAttribute('aria-hidden', previous);
-        };
-        if (!element.hasAttribute('data-aria-hidden')) {
-          restore();
-          continue;
-        }
-        // A Radix hideOthers lock (a DialogShell opened over the surface)
-        // owns this node now: it recorded the node as already hidden, so its
-        // own unlock will not restore it, and restoring now would expose the
-        // app behind the open modal. Wait for the lock's marker to drop.
-        const observer = new MutationObserver(() => {
-          if (element.hasAttribute('data-aria-hidden')) return;
-          observer.disconnect();
-          restore();
-        });
-        observer.observe(element, {
-          attributes: true,
-          attributeFilter: ['data-aria-hidden'],
-        });
-      }
-    };
-  }, [dockedFullscreenActive, portalRoot]);
+  useDockedFullscreen(
+    dockedFullscreenActive,
+    portalRoot,
+    artifactPanelSlotEl,
+    artifactPanelFullscreenSurfaceRef,
+  );
   const handleArtifactPanelSurfaceKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (!artifactPanelFullscreen && !useFloatingArtifactPanel) return;
@@ -28619,6 +28519,42 @@ export function App({
         : undefined,
     onOpenWebPreview: workspaceContextActive ? openWebPreviewTab : undefined,
     onWebPreviewChange: updateWebPreviewTab,
+    onAddPreviewSelection:
+      workspaceContextActive &&
+      !dialogOpen &&
+      !composerShellMode &&
+      !showMissingSessionState &&
+      mainView === 'chat' &&
+      artifactPanelRestoredSessionKeyRef.current === panelStateKey
+        ? (tags: WebShellComposerTag[], request: string) => {
+            const editor = editorRef.current;
+            if (!editor || editor.isShellMode()) return 'unavailable';
+            const draftText = editor.getText();
+            const reservedNames = slashPolicy.reservedSlashCommandNames;
+            if (
+              isPreviewBlockingCommand(
+                draftText,
+                false,
+                shellCommandEnabled,
+                reservedNames,
+              ) ||
+              (!draftText.trimStart() &&
+                isPreviewBlockingCommand(
+                  request,
+                  false,
+                  shellCommandEnabled,
+                  reservedNames,
+                ))
+            )
+              return 'command';
+            const added = addPreviewSelectionTags(editor, tags);
+            if (added !== true) return added;
+            if (request) insertPreviewText(editor, request, 'web');
+            revealPanelComposer();
+            requestAnimationFrame(() => editor.focus());
+            return true;
+          }
+        : undefined,
     onInsertPreviewContext:
       workspaceContextActive && !dialogOpen && mainView === 'chat'
         ? (text: string, source?: 'web') => {
@@ -33003,10 +32939,10 @@ export function App({
                     }
                     const target = event.composedPath()[0];
                     if (
-                      target instanceof HTMLInputElement &&
-                      ((target.hasAttribute('data-workspace-file-filter') &&
+                      (target instanceof HTMLInputElement &&
+                        target.hasAttribute('data-workspace-file-filter') &&
                         target.value) ||
-                        target.dataset.webPreviewDraft === 'true')
+                      isPreviewDraftEscapeTarget(target)
                     ) {
                       event.preventDefault();
                       return;

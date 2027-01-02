@@ -29,6 +29,9 @@ const WEB_PREVIEW_KEYS = [
   'webPreview.services.monitor',
   'webPreview.services.published',
   'webPreview.services.local',
+  'webPreview.commandBlocked',
+  'webPreview.addBlocked',
+  'webPreview.draftFull',
 ] as const;
 
 describe('web preview catalog parity', () => {

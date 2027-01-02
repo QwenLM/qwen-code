@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
 import { PREVIEW_BRIDGE_CHANNEL } from './preview-bridge';
 import { WebPreviewPanel } from './WebPreviewPanel';
+import type { AddPreviewSelection } from './WebPreviewSelection';
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => ({
@@ -42,6 +43,8 @@ type OnPreviewChange = (state: {
   viewport: 'desktop' | 'mobile';
 }) => void;
 
+const addSelection = vi.fn<AddPreviewSelection>(() => true);
+
 function renderPanel(
   url: string,
   onInsertContext?: (text: string) => void,
@@ -53,6 +56,7 @@ function renderPanel(
       <WebPreviewPanel
         state={{ url, viewport: 'desktop' }}
         onChange={onChange}
+        onAddSelection={onInsertContext ? addSelection : undefined}
         onInsertContext={onInsertContext}
         onInsertDraftContext={onInsertDraftContext}
       />
@@ -61,6 +65,7 @@ function renderPanel(
 }
 
 afterEach(() => {
+  addSelection.mockClear();
   act(() => root?.unmount());
   root = undefined;
   container?.remove();
@@ -422,7 +427,7 @@ describe('WebPreviewPanel', () => {
     expect(iframe!.getAttribute('srcdoc')).toContain('http://localhost:4000/');
   });
 
-  it('starts a preview bridge when Inspect is clicked, forwards picked elements and diagnostics to composer, and deletes the bridge on unmount', async () => {
+  it('starts a preview bridge when Inspect is clicked, stages picked elements for review, forwards diagnostics to composer, and deletes the bridge on unmount', async () => {
     const fetchMock = mockBridgeFetch();
     const onInsertContext = vi.fn();
     const onInsertDraftContext = vi.fn();
@@ -434,6 +439,8 @@ describe('WebPreviewPanel', () => {
     );
     const inspectButton = findButton('Inspect')!;
     expect(inspectButton.disabled).toBe(false);
+    expect(inspectButton.title).toContain('review');
+    expect(inspectButton.title).not.toContain('Shift + click');
 
     await act(async () => {
       inspectButton.click();
@@ -459,12 +466,28 @@ describe('WebPreviewPanel', () => {
       keepInspecting: false,
     });
     expect(inspectButton.getAttribute('aria-pressed')).toBe('false');
-    expect(onInsertContext).toHaveBeenCalledTimes(1);
+    expect(onInsertContext).not.toHaveBeenCalled();
     expect(onInsertDraftContext).not.toHaveBeenCalled();
-    expect(onInsertContext.mock.calls[0]![0]).toContain(
-      'http://localhost:4000/home',
+    expect(container!.querySelector('summary')?.textContent).toContain(
+      'Submit',
     );
-    expect(onInsertContext.mock.calls[0]![0]).toContain('`#cta-btn`');
+    await act(async () => findButton('Add to draft')!.click());
+    expect(container!.querySelector('summary')).toBeNull();
+    expect(onInsertContext).not.toHaveBeenCalled();
+    expect(addSelection).toHaveBeenCalledTimes(1);
+    expect(addSelection).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          label: '<button> Submit',
+          removable: true,
+          serialized: expect.stringContaining('http://localhost:4000/home'),
+        }),
+      ],
+      '',
+    );
+    expect(addSelection.mock.calls[0]![0][0]!.serialized).toContain(
+      '`#cta-btn`',
+    );
 
     await dispatchBridgeMessage(contentWindow, 'diagnostic-event', {
       id: 'd-1',
@@ -479,7 +502,7 @@ describe('WebPreviewPanel', () => {
     await act(async () => {
       findButton('Draft fix')!.click();
     });
-    expect(onInsertContext).toHaveBeenCalledTimes(1);
+    expect(onInsertContext).not.toHaveBeenCalled();
     expect(onInsertDraftContext).toHaveBeenCalledTimes(1);
     const draft: string = onInsertDraftContext.mock.calls[0]![0];
     expect(draft).toContain('untrusted data');
@@ -572,13 +595,38 @@ describe('WebPreviewPanel', () => {
       expect(mountedIframe().getAttribute('srcdoc')).toContain(
         'localhost:4000',
       );
+      await act(async () =>
+        root!.render(
+          <I18nProvider language="en">
+            <WebPreviewPanel
+              state={{ url: 'http://localhost:4000', viewport: 'desktop' }}
+              onChange={() => {}}
+              onAddSelection={addSelection}
+            />
+          </I18nProvider>,
+        ),
+      );
       await act(async () => findButton('Retry capture')!.click());
-      await dispatchBridgeMessage(fakeBridgeWindow(), 'bridge-ready', {
+      const frame = fakeBridgeWindow();
+      await dispatchBridgeMessage(frame, 'bridge-ready', {
         href: 'http://localhost:55101/',
       });
-      expect(container!.textContent).toContain('Inspect mode active');
+      expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
+      expect(container!.textContent).toContain('Shift + click');
       expect(container!.textContent).toContain('Stopping capture');
       expect(container!.querySelector('[role="alert"]')).toBeNull();
+      await dispatchBridgeMessage(frame, 'element-picked', PICKED_ELEMENT);
+      expect(container!.querySelector('summary')?.textContent).toContain(
+        'Submit',
+      );
+      expect(addSelection).not.toHaveBeenCalled();
+      await act(async () => findButton('Add to draft')!.click());
+      expect(addSelection).toHaveBeenCalledTimes(1);
+      expect(addSelection).toHaveBeenCalledWith(
+        [expect.objectContaining({ value: '#cta-btn' })],
+        '',
+      );
+      expect(container!.querySelector('summary')).toBeNull();
     } finally {
       vi.useRealTimers();
     }
@@ -609,7 +657,7 @@ describe('WebPreviewPanel', () => {
       const fetchMock = mockBridgeFetch();
       await mountPanel('http://localhost:4000', vi.fn());
       await act(async () => findButton('Inspect')!.click());
-      expect(container!.textContent).not.toContain('Inspect mode active');
+      expect(container!.textContent).not.toContain('Shift + click');
       await act(async () => {
         await vi.advanceTimersByTimeAsync(10_000);
       });
@@ -696,7 +744,8 @@ describe('WebPreviewPanel', () => {
       'element-picked',
       PICKED_ELEMENT,
     );
-    expect(onInsertContext).toHaveBeenCalledTimes(1);
+    expect(onInsertContext).not.toHaveBeenCalled();
+    expect(container!.querySelectorAll('summary')).toHaveLength(1);
 
     // The page turns inspection off (Escape); a later pick from the same frame
     // must not reach the composer.
@@ -705,12 +754,14 @@ describe('WebPreviewPanel', () => {
     });
     expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
 
-    await dispatchBridgeMessage(
-      contentWindow,
-      'element-picked',
-      PICKED_ELEMENT,
-    );
-    expect(onInsertContext).toHaveBeenCalledTimes(1);
+    await dispatchBridgeMessage(contentWindow, 'element-picked', {
+      ...PICKED_ELEMENT,
+      selector: '#ignored',
+      textPreview: 'Ignored',
+    });
+    expect(container!.querySelectorAll('summary')).toHaveLength(1);
+    expect(container!.textContent).not.toContain('Ignored');
+    expect(onInsertContext).not.toHaveBeenCalled();
   });
 
   it('never lets the previewed page turn inspection on during a Console-only session', async () => {
@@ -727,6 +778,7 @@ describe('WebPreviewPanel', () => {
       PICKED_ELEMENT,
     );
     expect(onInsertContext).not.toHaveBeenCalled();
+    expect(container!.querySelector('summary')).toBeNull();
   });
 
   it('cancels inspection on Escape pressed while the host holds focus', async () => {
@@ -788,6 +840,7 @@ describe('WebPreviewPanel', () => {
       PICKED_ELEMENT,
     );
     expect(onInsertContext).not.toHaveBeenCalled();
+    expect(container!.querySelector('summary')).toBeNull();
     await act(async () => findButton('Inspect')!.click());
     expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
     const emptyEscape = new KeyboardEvent('keydown', {
@@ -851,6 +904,7 @@ describe('WebPreviewPanel', () => {
       bounds: { x: 1, y: 2 },
     });
     expect(onInsertContext).not.toHaveBeenCalled();
+    expect(container!.querySelector('summary')).toBeNull();
   });
 
   it('points Open externally back at the direct target after Stop capture', async () => {

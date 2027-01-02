@@ -2959,11 +2959,15 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
           'Localhost and 127.0.0.1 refer to this browser’s device, not a remote workspace.',
         'webPreview.inspect': 'Inspect',
         'webPreview.inspectHint':
-          'Click any element in the preview to send its selector and HTML to chat',
+          'Pick elements in the preview, then review them before adding them to the draft',
         'webPreview.inspectLoopbackOnly':
           'Inspect is available for local loopback development servers (localhost / 127.0.0.1)',
-        'webPreview.inspectActive':
-          'Inspect mode active — click an element to send it to chat (Shift+click to pick multiple, Esc to cancel).',
+        'webPreview.commandBlocked':
+          'Preview elements require a regular message draft, not a slash command.',
+        'webPreview.addBlocked':
+          'Preview elements cannot be added to this draft right now.',
+        'webPreview.draftFull':
+          'This draft is full: remove a preview element before adding more.',
         'webPreview.diagnostics': 'Console',
         'webPreview.diagnosticsHint':
           'Capture console errors and runtime exceptions from this preview',

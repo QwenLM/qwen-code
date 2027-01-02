@@ -2894,12 +2894,13 @@ export const ZH: Messages = {
         'webPreview.services.local':
           'localhost 和 127.0.0.1 指向浏览器所在设备，而非远程工作区。',
         'webPreview.inspect': '点选元素',
-        'webPreview.inspectHint':
-          '点击预览中的任意元素，将其选择器和 HTML 带入对话',
+        'webPreview.inspectHint': '在预览中点选元素，审阅后再加入草稿',
         'webPreview.inspectLoopbackOnly':
           '点选元素仅支持本地回环开发服务器（localhost / 127.0.0.1）',
-        'webPreview.inspectActive':
-          '点选模式已开启——点击元素即可带入对话（Shift+点击可连续选择，Esc 退出）。',
+        'webPreview.commandBlocked':
+          '预览元素需要普通消息草稿，不能用于斜杠命令。',
+        'webPreview.addBlocked': '暂时无法将预览元素加入此草稿。',
+        'webPreview.draftFull': '草稿中的预览元素已满，请先移除后再添加。',
         'webPreview.diagnostics': '控制台',
         'webPreview.diagnosticsHint': '捕获此预览页面的控制台错误与运行时异常',
         'webPreview.diagnosticsEmpty': '暂未捕获到控制台警告或运行时错误。',

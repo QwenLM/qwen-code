@@ -1294,12 +1294,21 @@ export function ReadonlyComposerTag({
             />
           ) : null}
           {tagLabel && (
-            <span className={styles.messageTagLabel}>{tagLabel}</span>
+            <span
+              className={styles.messageTagLabel}
+              dir={tag.kind === 'preview-selection' ? 'auto' : undefined}
+            >
+              {tagLabel}
+            </span>
           )}
           {tagValue ? (
             <span
               className={styles.messageTagValue}
-              dir={tag.kind === 'file' ? 'ltr' : undefined}
+              dir={
+                tag.kind === 'file' || tag.kind === 'preview-selection'
+                  ? 'ltr'
+                  : undefined
+              }
             >
               {tagValue}
             </span>

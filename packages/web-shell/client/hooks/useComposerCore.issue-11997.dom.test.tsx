@@ -124,4 +124,45 @@ describe('useComposerCore issue #11997 label-only chip right padding', () => {
     ]);
     expect(rightInsets(boxes)).toEqual(['0px', '7px']);
   });
+
+  it('isolates file and preview-selection inline chip values as LTR', async () => {
+    await mount();
+    act(() => {
+      latest!.handle.addTags(
+        [
+          {
+            id: 'file:src/utils/foo.ts',
+            kind: 'file',
+            label: 'foo.ts',
+            value: 'src/utils/foo.ts',
+            serialized: '@src/utils/foo.ts',
+            removable: true,
+          },
+          {
+            id: 'preview:cta',
+            kind: 'preview-selection',
+            label: '<button> Submit',
+            value: '#cta-btn',
+            serialized: '[Web Preview Element]\n#cta-btn',
+            removable: true,
+          },
+        ],
+        { placement: 'inline', position: 'end' },
+      );
+    });
+    const values = textBoxes().filter(
+      (box) =>
+        box.textContent === 'src/utils/foo.ts' ||
+        box.textContent === '#cta-btn',
+    );
+    expect(values.map((box) => [box.textContent, box.dir])).toEqual([
+      ['src/utils/foo.ts', 'ltr'],
+      ['#cta-btn', 'ltr'],
+    ]);
+    const previewLabel = textBoxes().find(
+      (box) => box.textContent === '<button> Submit',
+    );
+    expect(previewLabel).toBeDefined();
+    expect(previewLabel?.dir).toBe('auto');
+  });
 });

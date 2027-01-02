@@ -2461,6 +2461,32 @@ describe('ChatEditor composer tag icons', () => {
     ).not.toBeNull();
   });
 
+  it('isolates preview-selection and file values as LTR in composer tags', () => {
+    const container = renderChatEditor({
+      visibleToolbarActions: [],
+      composerTags: [
+        {
+          id: 'preview:cta',
+          kind: 'preview-selection',
+          label: '<button> Save changes',
+          value: '#cta-btn',
+          serialized: '[Web Preview Element]\n#cta-btn',
+        },
+        { id: 'file:a.ts', kind: 'file', value: 'a.ts', serialized: '@a.ts' },
+      ],
+    });
+    const tags = container.querySelectorAll('[data-web-shell-composer-tag]');
+    const values = Array.from(
+      container.querySelectorAll(
+        '[data-web-shell-composer-tag] span[dir="ltr"]',
+      ),
+    );
+    expect(values.map((span) => span.textContent)).toEqual(
+      expect.arrayContaining(['#cta-btn', 'a.ts']),
+    );
+    expect(tags[0]!.textContent).toContain('<button> Save changes');
+  });
+
   it('rejects unsafe custom icon URLs for top composer tags', () => {
     const container = renderChatEditor({
       visibleToolbarActions: [],
@@ -7676,10 +7702,11 @@ describe('ChatEditor mobile composer actions', () => {
     });
     await clickButton('Done');
     expect(backend.textareaRef.current!.value).toBe('hello world');
-    expect([
-      backend.textareaRef.current!.selectionStart,
-      backend.textareaRef.current!.selectionEnd,
-    ]).toEqual([6, 6]);
+    const expectRestoredSelection = () => {
+      const { selectionStart, selectionEnd } = backend.textareaRef.current!;
+      expect([selectionStart, selectionEnd]).toEqual([6, 6]);
+    };
+    await act(() => vi.waitFor(expectRestoredSelection));
     expect(
       container.querySelector('[data-web-shell-composer-attachments]')!
         .textContent,

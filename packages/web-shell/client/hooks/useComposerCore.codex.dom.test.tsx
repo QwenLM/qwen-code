@@ -26,12 +26,21 @@ const tag = {
   serialized: '@codex',
   metadata: { sessionId: 's', cwd: '/w' },
 };
+const previewTag = {
+  id: 'preview:cta',
+  kind: 'preview-selection' as const,
+  label: '<button> Submit',
+  value: '#cta-btn',
+  serialized: '[Web Preview Element]\n#cta-btn',
+  removable: true,
+};
 async function mount(coarse = false, sessionId = 's') {
   const onSubmit = vi.fn();
   const mounted = await mountComposerHarness({
     coarse,
     sessionId,
     atWorkspaceCwd: '/w',
+    commands: [{ name: 'model', description: 'Model' }],
     onSubmit,
     onComposer: (c) => {
       latest = c;
@@ -72,6 +81,58 @@ it.each(['inline', 'top'] as const)(
     });
   },
 );
+
+it.each(['', 'Make it green'])(
+  'restores a preview-selection tag through a real draft remount (%s)',
+  async (text) => {
+    await mount();
+    act(() => {
+      if (text) latest.setText(text);
+      latest.addTags([previewTag], { placement: 'top' });
+    });
+    act(() => window.dispatchEvent(new Event('pagehide')));
+    unmountComposerMount();
+    await mount();
+    expect(latest.composerTags).toEqual([previewTag]);
+    expect(latest.getText()).toBe(text);
+  },
+);
+
+it('blocks slash commands while a preview-selection tag is pending', async () => {
+  const { onSubmit } = await mount();
+  act(() => {
+    latest.setText('/model');
+    latest.addTags([previewTag], { placement: 'top' });
+  });
+  act(() => latest.submitText());
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(latest.composerTags).toEqual([previewTag]);
+  expect(latest.getText()).toBe('/model');
+});
+
+it('does not restore a preview-selection tag removed before reload', async () => {
+  await mount();
+  act(() => {
+    latest.setText('go');
+    latest.addTags([previewTag], { placement: 'top' });
+    window.dispatchEvent(new Event('pagehide'));
+  });
+  unmountComposerMount();
+  await mount();
+  expect(latest.composerTags).toEqual([previewTag]);
+  act(() => latest.removeTopTag(previewTag.id));
+  act(() => window.dispatchEvent(new Event('pagehide')));
+  unmountComposerMount();
+  await mount();
+  expect(latest.composerTags).toEqual([]);
+  expect(latest.getText()).toBe('go');
+});
+
+it('keeps preview-selection tags when normalizing a draft without Codex', () => {
+  expect(
+    normalizeDraftTags({ tags: [previewTag], inlineTags: [] }, false),
+  ).toEqual({ tags: [previewTag], inlineTags: [] });
+});
 
 it('drops non-file reference tags from a draft without Codex', () => {
   const other = {

@@ -74,8 +74,6 @@ import {
   type EditorHandle,
   type SlashMenuState,
   getComposerTagDisplay,
-  getComposerTagLabel,
-  getComposerTagValue,
 } from '../hooks/useComposerCore';
 import type { PreparePastedImage } from '../hooks/pasted-image-uploads';
 import { AtMentionPanel } from './AtMentionPanel';
@@ -114,6 +112,7 @@ import {
 import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
 import {
   getComposerTagIconUrl,
+  getComposerTagViewModel,
   isBuiltinComposerTagIconUrl,
   isPreviewableFileComposerTag,
 } from '../utils/composerTag';
@@ -2830,18 +2829,17 @@ export const ChatEditor = memo(
       if (custom !== undefined && custom !== null) {
         return custom;
       }
-      const rawTagLabel = getComposerTagLabel(tag);
-      const tagValue = getComposerTagValue(tag);
-      const tagLabel = tag.kind ? '' : rawTagLabel;
-      const iconUrl =
-        tag.icon ?? getComposerTagIconUrl(tag.kind, composerTagIcons);
+      const viewModel = getComposerTagViewModel(tag, composerTagIcons);
+      const tagValue = viewModel.tagValue;
+      const tagLabel = viewModel.tagLabel;
+      const iconUrl = tag.icon ?? viewModel.iconUrl;
       const safeIconUrl =
         iconUrl &&
         (isBuiltinComposerTagIconUrl(iconUrl) || isSafeImageSrc(iconUrl))
           ? iconUrl
           : undefined;
       if (!tagLabel && !tagValue) {
-        return <span className={styles.tagLabel}>{tag.id}</span>;
+        return <span className={styles.tagLabel}>{viewModel.fallback}</span>;
       }
       return (
         <>
@@ -2861,8 +2859,26 @@ export const ChatEditor = memo(
               aria-hidden="true"
             />
           ) : null}
-          {tagLabel && <span className={styles.tagLabel}>{tagLabel}</span>}
-          {tagValue && <span className={styles.tagValue}>{tagValue}</span>}
+          {tagLabel && (
+            <span
+              className={styles.tagLabel}
+              dir={tag.kind === 'preview-selection' ? 'auto' : undefined}
+            >
+              {tagLabel}
+            </span>
+          )}
+          {tagValue && (
+            <span
+              className={styles.tagValue}
+              dir={
+                tag.kind === 'file' || tag.kind === 'preview-selection'
+                  ? 'ltr'
+                  : undefined
+              }
+            >
+              {tagValue}
+            </span>
+          )}
         </>
       );
     };

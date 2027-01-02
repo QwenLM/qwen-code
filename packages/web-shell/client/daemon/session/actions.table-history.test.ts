@@ -7,9 +7,16 @@ import {
   createMockSession,
 } from '../../test/daemon-session-actions';
 
-it.each(['sendPrompt', 'submitPrompt', 'sendDetachedPrompt'] as const)(
-  'keeps table snapshots in the %s payload but out of workspace history',
-  async (method) => {
+it.each([
+  ['sendPrompt', 'table-selection'],
+  ['submitPrompt', 'table-selection'],
+  ['sendDetachedPrompt', 'table-selection'],
+  ['sendPrompt', 'preview-selection'],
+  ['submitPrompt', 'preview-selection'],
+  ['sendDetachedPrompt', 'preview-selection'],
+] as const)(
+  '%s keeps %s snapshots in the payload but out of workspace history',
+  async (method, kind) => {
     const session = createMockSession('session-a');
     const { actions } = createActionsHarness({ session });
     const text = 'sample';
@@ -19,7 +26,7 @@ it.each(['sendPrompt', 'submitPrompt', 'sendDetachedPrompt'] as const)(
         text,
         start: 0,
         end: text.length,
-        reference: { id: 'selection', kind: 'table-selection' },
+        reference: { id: 'selection', kind },
       },
     ];
     const options = { submittedPrompt: text, inputAnnotations };
@@ -49,6 +56,24 @@ it.each(['text', 'submittedPrompt'])(
     const { actions } = createActionsHarness({ session });
     const edited =
       TABLE_PREVIEW_PREFIX + '{"rows":[{"values":["Xsample"]}]}\n\nask';
+    const text = field === 'text' ? edited : 'ask';
+    await actions.submitPrompt(text, {
+      submittedPrompt: field === 'submittedPrompt' ? edited : 'ask',
+    });
+    expect(session.submitPrompt.mock.calls[0][0]).toMatchObject({
+      prompt: [{ type: 'text', text }],
+      suppressInputHistory: true,
+    });
+  },
+);
+
+it.each(['text', 'submittedPrompt'])(
+  'suppresses unannotated preview selection snapshots in %s after an edit',
+  async (field) => {
+    const session = createMockSession('session-a');
+    const { actions } = createActionsHarness({ session });
+    const edited =
+      '[Web Preview Element]\n- URL: http://localhost:4000/\n- Selector: `#savf`\n- Element: <button> · bounds=1,2 80x32\n\nask';
     const text = field === 'text' ? edited : 'ask';
     await actions.submitPrompt(text, {
       submittedPrompt: field === 'submittedPrompt' ? edited : 'ask',
