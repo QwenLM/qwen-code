@@ -86,6 +86,7 @@ import {
   type WebPreviewState,
 } from './components/preview/web-preview';
 import { insertPreviewText } from './components/preview/preview-composer';
+import { isPreviewDraftEscapeTarget } from './components/preview/preview-escape-target';
 import {
   blankPreviewTab,
   isTabViewport,
@@ -32938,10 +32939,10 @@ export function App({
                     }
                     const target = event.composedPath()[0];
                     if (
-                      target instanceof HTMLInputElement &&
-                      ((target.hasAttribute('data-workspace-file-filter') &&
+                      (target instanceof HTMLInputElement &&
+                        target.hasAttribute('data-workspace-file-filter') &&
                         target.value) ||
-                        target.dataset.webPreviewDraft === 'true')
+                      isPreviewDraftEscapeTarget(target)
                     ) {
                       event.preventDefault();
                       return;

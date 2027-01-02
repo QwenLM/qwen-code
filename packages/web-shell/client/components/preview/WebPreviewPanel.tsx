@@ -17,6 +17,7 @@ import {
   previewElementTag,
   WebPreviewSelection,
 } from './WebPreviewSelection';
+import { isPreviewDraftEscapeTarget } from './preview-escape-target';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { isDesktopShell } from '../../utils/externalOpen';
 import {
@@ -97,14 +98,6 @@ const emptyHistory = { routes: [] as string[], index: -1 };
 
 function previewEscapeTarget(event: KeyboardEvent): EventTarget | null {
   return event.composedPath?.()[0] ?? event.target;
-}
-
-function isPreviewAddressDraftTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLInputElement &&
-    target.dataset.webPreviewAddress === 'true' &&
-    target.dataset.webPreviewDraft === 'true'
-  );
 }
 
 function panelEscapeAvailable(panel: HTMLElement | null): boolean {
@@ -388,7 +381,7 @@ export function WebPreviewPanel({
       if (!panelEscapeAvailable(panel)) return false;
       if (hasOpenOverlay('popup') || hasOpenOverlay('modal')) return false;
       const target = previewEscapeTarget(event);
-      if (isPreviewAddressDraftTarget(target)) return false;
+      if (isPreviewDraftEscapeTarget(target)) return false;
       if (hasOpenOverlaySurface(portalRoot, target, panel)) return false;
       if (isEditableTarget(target) && !panelInOpenDrawer(panel!)) return false;
       return true;
@@ -432,7 +425,7 @@ export function WebPreviewPanel({
         event.key !== 'Escape' ||
         event.defaultPrevented ||
         isImeComposingEscape(event) ||
-        isPreviewAddressDraftTarget(target) ||
+        isPreviewDraftEscapeTarget(target) ||
         !panelEscapeAvailable(panel)
       ) {
         return;

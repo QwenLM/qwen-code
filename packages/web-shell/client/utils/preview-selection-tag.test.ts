@@ -106,6 +106,13 @@ it.each([
     'html text',
     (block: string) => block.replace('Save</button>', 'Savo</button>'),
   ],
+  [
+    'two lines',
+    (block: string) =>
+      block
+        .replace('localhost:4000', 'localhost:4001')
+        .replace('#save', '#savf'),
+  ],
 ])('strips a known preview block edited in %s', (_name, edit) => {
   const block = previewBlock({});
   expect(stripPreviewSelectionBlocks(`${edit(block)}\nwhy`, [block])).toBe(

@@ -124,6 +124,7 @@ export function WebPreviewSelection({
         className="max-h-28 min-h-12 resize-none"
         aria-label={text.request}
         placeholder={text.request}
+        data-web-preview-draft={request ? 'true' : 'false'}
         value={request}
         onChange={(event) => onRequestChange(event.target.value)}
       />

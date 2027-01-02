@@ -146,6 +146,8 @@ function isOneEditAway(left: string, right: string): boolean {
   return edits <= 1;
 }
 
+const MAX_EDITED_PREVIEW_LINES = 4;
+
 function matchPreviewSelectionBlock(
   lines: string[],
   index: number,
@@ -168,14 +170,16 @@ function matchPreviewSelectionBlock(
         break;
       }
       edited += 1;
-      if (edited > 1) {
+      if (edited > MAX_EDITED_PREVIEW_LINES) {
         matches = false;
         break;
       }
     }
     if (!matches) continue;
     if (exact === block.length) return block.length;
-    if (block.length > 1 && exact === block.length - 1) return block.length;
+    if (block.length > 1 && exact >= 1 && edited <= MAX_EDITED_PREVIEW_LINES) {
+      return block.length;
+    }
   }
   return null;
 }
