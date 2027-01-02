@@ -9,12 +9,22 @@ import { types } from 'node:util';
 const DEFAULT_GUARDED_JSON_DEPTH = 32;
 export const DEFAULT_GUARDED_JSON_NODES = 10_000;
 export const MAX_SAFE_JSON_NODES = 250_000;
+const SKIPPED_PROBE_NODES = 4_096;
+const SKIPPED_PROBE_MAX_DEPTH = 128;
+const SKIPPED_SAMPLE_LIMIT = 32;
+
+interface SkippedJsonProbe {
+  remaining: number;
+  seen: WeakSet<object>;
+}
 
 export interface GuardedJsonBudget {
   remaining: number;
   chars: number;
   truncated?: boolean;
   omittedChars?: number;
+  markerChars?: number;
+  skippedProbe?: SkippedJsonProbe;
 }
 
 export interface GuardedJsonPolicy {
@@ -142,10 +152,13 @@ function clipGuardedText(text: string, budget: GuardedJsonBudget): string {
   if (budget.chars <= 0) {
     budget.truncated = true;
     budget.omittedChars = (budget.omittedChars ?? 0) + text.length;
+    budget.markerChars = (budget.markerChars ?? 0) + 11;
     return '(truncated)';
   }
   if (budget.remaining <= 0) {
     budget.truncated = true;
+    budget.omittedChars = (budget.omittedChars ?? 0) + text.length;
+    budget.markerChars = (budget.markerChars ?? 0) + 11;
     return '(truncated)';
   }
   budget.remaining -= 1;
@@ -155,10 +168,228 @@ function clipGuardedText(text: string, budget: GuardedJsonBudget): string {
   }
   const omitted = text.length - budget.chars;
   budget.omittedChars = (budget.omittedChars ?? 0) + omitted;
+  budget.markerChars = (budget.markerChars ?? 0) + 13;
   const kept = text.slice(0, budget.chars);
   budget.chars = 0;
   budget.truncated = true;
   return `${kept}… (truncated)`;
+}
+
+function getSkippedProbe(budget: GuardedJsonBudget): SkippedJsonProbe {
+  budget.skippedProbe ??= {
+    remaining: SKIPPED_PROBE_NODES,
+    seen: new WeakSet<object>(),
+  };
+  return budget.skippedProbe;
+}
+
+function estimateSkippedJsonChars(
+  value: unknown,
+  probe: SkippedJsonProbe,
+  depth = 0,
+): number {
+  if (typeof value === 'string') return value.length + 2;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value).length : 4;
+  }
+  if (typeof value === 'boolean') return value ? 4 : 5;
+  if (typeof value === 'bigint') {
+    try {
+      return value.toString().length + 2;
+    } catch {
+      return 2;
+    }
+  }
+  if (value === null) return 4;
+  if (
+    value === undefined ||
+    typeof value === 'function' ||
+    typeof value === 'symbol'
+  ) {
+    return 0;
+  }
+  if (typeof value !== 'object') return 0;
+  if (probe.remaining <= 0 || depth >= SKIPPED_PROBE_MAX_DEPTH) return 2;
+  let builtin: ReturnType<typeof safeUnboxBuiltin> | undefined;
+  try {
+    builtin = safeUnboxBuiltin(value);
+  } catch {
+    return 2;
+  }
+  if (builtin?.matched) {
+    if (typeof builtin.result === 'string') {
+      return builtin.result.length + 2;
+    }
+    return estimateSkippedJsonChars(builtin.result, probe, depth + 1);
+  }
+  if (probe.seen.has(value)) return 0;
+  probe.seen.add(value);
+  probe.remaining -= 1;
+  try {
+    if (safeIsArray(value)) {
+      const arr = value as unknown[];
+      const length = safeArrayLength(arr);
+      if (length === undefined) return 14;
+      if (length === 0) return 2;
+      let chars = 2 + (length - 1);
+      const sampleCount = Math.min(
+        length,
+        SKIPPED_SAMPLE_LIMIT,
+        Math.max(0, probe.remaining),
+      );
+      if (sampleCount >= length) {
+        for (let i = 0; i < length; i++) {
+          let item: unknown;
+          try {
+            item = arr[i];
+          } catch {
+            chars += 14;
+            continue;
+          }
+          const est = estimateSkippedJsonChars(item, probe, depth + 1);
+          chars += est === 0 ? 4 : est;
+        }
+        return chars;
+      }
+      if (sampleCount > 0) {
+        let sampled = 0;
+        for (let i = 0; i < sampleCount; i++) {
+          let item: unknown;
+          try {
+            item = arr[i];
+          } catch {
+            sampled += 14;
+            continue;
+          }
+          const est = estimateSkippedJsonChars(item, probe, depth + 1);
+          sampled += est === 0 ? 4 : est;
+        }
+        chars += sampled + (sampled / sampleCount) * (length - sampleCount);
+        return chars;
+      }
+      return chars + length * 2;
+    }
+    const record = value as Record<string, unknown>;
+    let keys: string[];
+    try {
+      keys = Object.keys(record);
+    } catch {
+      return 14;
+    }
+    if (keys.length === 0) return 2;
+    const sampleCount = Math.min(
+      keys.length,
+      SKIPPED_SAMPLE_LIMIT,
+      Math.max(1, probe.remaining),
+    );
+    let sampledChars = 2;
+    let sampledEntries = 0;
+    for (let i = 0; i < sampleCount; i++) {
+      const key = keys[i]!;
+      let entry: unknown;
+      try {
+        entry = record[key];
+      } catch {
+        entry = '(unreadable)';
+      }
+      if (
+        typeof entry === 'function' ||
+        typeof entry === 'symbol' ||
+        entry === undefined
+      ) {
+        continue;
+      }
+      if (sampledEntries > 0) sampledChars += 1;
+      sampledChars +=
+        key.length + 3 + estimateSkippedJsonChars(entry, probe, depth + 1);
+      sampledEntries += 1;
+    }
+    if (sampleCount >= keys.length) return sampledChars;
+    const avg = sampledEntries > 0 ? sampledChars / sampleCount : 0;
+    return sampledChars + avg * (keys.length - sampleCount);
+  } finally {
+    probe.seen.delete(value);
+  }
+}
+
+function addOmittedJsonChars(
+  budget: GuardedJsonBudget,
+  value: unknown,
+  markerChars = 0,
+): void {
+  budget.omittedChars =
+    (budget.omittedChars ?? 0) +
+    estimateSkippedJsonChars(value, getSkippedProbe(budget));
+  if (markerChars > 0) {
+    budget.markerChars = (budget.markerChars ?? 0) + markerChars;
+  }
+}
+
+function addSkippedArrayTail(
+  budget: GuardedJsonBudget,
+  arr: unknown[],
+  from: number,
+  length: number,
+): void {
+  const total = length - from;
+  if (total <= 0) return;
+  const probe = getSkippedProbe(budget);
+  const sampleCount = Math.min(total, SKIPPED_SAMPLE_LIMIT);
+  let sampled = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    let item: unknown;
+    try {
+      item = arr[from + i];
+    } catch {
+      sampled += 14;
+      continue;
+    }
+    const est = estimateSkippedJsonChars(item, probe);
+    sampled += est === 0 ? 4 : est;
+  }
+  const chars =
+    sampled +
+    (total - sampleCount) * (sampled / sampleCount) +
+    Math.max(0, total - 1);
+  budget.omittedChars = (budget.omittedChars ?? 0) + chars;
+  budget.markerChars = (budget.markerChars ?? 0) + 13;
+}
+
+function addSkippedObjectTail(
+  budget: GuardedJsonBudget,
+  record: Record<string, unknown>,
+  keys: readonly string[],
+  from: number,
+): void {
+  const total = keys.length - from;
+  if (total <= 0) return;
+  const probe = getSkippedProbe(budget);
+  const sampleCount = Math.min(total, SKIPPED_SAMPLE_LIMIT);
+  let sum = 0;
+  let counted = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    const key = keys[from + i]!;
+    let entry: unknown;
+    try {
+      entry = record[key];
+    } catch {
+      entry = '(unreadable)';
+    }
+    if (
+      typeof entry === 'function' ||
+      typeof entry === 'symbol' ||
+      entry === undefined
+    ) {
+      continue;
+    }
+    sum += key.length + 3 + estimateSkippedJsonChars(entry, probe);
+    counted += 1;
+  }
+  if (counted === 0) return;
+  const avg = sum / sampleCount;
+  const chars = avg * total + Math.max(0, total - 1);
+  budget.omittedChars = (budget.omittedChars ?? 0) + chars;
+  budget.markerChars = (budget.markerChars ?? 0) + 19;
 }
 
 function walkNode(
@@ -180,18 +411,26 @@ function walkNode(
     return clipGuardedText(value, budget);
   }
   if (value === null || value === undefined || typeof value !== 'object') {
-    return consumeGuardedBudget(budget, 8) ? value : '(truncated)';
+    if (consumeGuardedBudget(budget, 8)) return value;
+    addOmittedJsonChars(budget, value, 13);
+    return '(truncated)';
   }
-  if (!consumeGuardedBudget(budget, 4)) return '(truncated)';
+  if (!consumeGuardedBudget(budget, 4)) {
+    addOmittedJsonChars(budget, value, 13);
+    return '(truncated)';
+  }
   const builtin = safeUnboxBuiltin(value);
   if (builtin.matched) {
     if (typeof builtin.result === 'string') {
       return clipGuardedText(builtin.result, budget);
     }
-    return consumeGuardedBudget(budget, 8) ? builtin.result : '(truncated)';
+    if (consumeGuardedBudget(budget, 8)) return builtin.result;
+    addOmittedJsonChars(budget, builtin.result, 13);
+    return '(truncated)';
   }
   if (depth >= DEFAULT_GUARDED_JSON_DEPTH) {
     budget.truncated = true;
+    addOmittedJsonChars(budget, value, 13);
     return '(max depth)';
   }
   if (seen.has(value)) return '(circular)';
@@ -206,6 +445,7 @@ function walkNode(
         if (policy?.stop?.()) break;
         if (budget.remaining <= 0 || budget.chars <= 0) {
           budget.truncated = true;
+          addSkippedArrayTail(budget, arr, i, length);
           out.push('(truncated)');
           break;
         }
@@ -214,6 +454,8 @@ function walkNode(
           item = arr[i];
         } catch {
           if (!consumeGuardedBudget(budget, 12)) {
+            budget.truncated = true;
+            addSkippedArrayTail(budget, arr, i, length);
             out.push('(truncated)');
             break;
           }
@@ -236,9 +478,12 @@ function walkNode(
       return replacedObject.value;
     }
     const out = Object.create(null) as Record<string, unknown>;
-    for (const key of keys) {
+    for (let keyIndex = 0; keyIndex < keys.length; keyIndex++) {
       if (policy?.stop?.()) break;
+      const key = keys[keyIndex]!;
       if (!consumeGuardedBudget(budget, key.length + 4)) {
+        budget.truncated = true;
+        addSkippedObjectTail(budget, record, keys, keyIndex);
         out['...'] = '(truncated)';
         break;
       }
