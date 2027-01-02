@@ -46,6 +46,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_ZH_TW } from './components/dialogs/workspace-
 import { WORKSPACE_PRS_S2_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s4-messages.js';
+import { SKILL_EDITOR_MESSAGES_ZH_TW } from './components/skills/skill-editor-messages.js';
 import { PR_PANEL_MESSAGES_ZH_TW } from './components/pr-panel/pr-panel-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_ZH_TW } from './components/watch-fix-check-messages.js';
@@ -60,6 +61,7 @@ import { PORTABLE_SESSION_MESSAGES_ZH_TW } from './components/dialogs/portable-s
 import { GOAL_STAGES_MESSAGES_ZH_TW } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_ZH_TW } from './components/team/team-messages.js';
 import { SWARM_PANEL_MESSAGES_ZH_TW } from './components/swarm/swarm-messages.js';
+import { ARTIFACT_LIST_MESSAGES_ZH_TW } from './components/artifacts/artifact-list-messages.js';
 
 type MessageValue =
   | string
@@ -303,6 +305,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.queue.claimed': '正在準備投遞',
   'managed.queue.blocked': '投遞需要恢復',
   'managed.queue.imagesIdleOnly': '請等待當前 Turn 結束後再傳送圖片。',
+  'managed.queue.attachmentsIdleOnly': '請等待當前 Turn 結束後再傳送附件。',
   'managed.acp.attachments.imageUnsupported': '目前工作階段不支援圖片附件。',
   'managed.acp.attachments.fileUnsupported': '目前工作階段不支援檔案附件。',
   'managed.acp.attachments.fileNotUtf8': (v) =>
@@ -479,6 +482,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.approvalOptionsLoading': '正在載入審批策略…',
   'managed.approvalOptionsLoadFailed': '載入審批策略失敗。',
   'managed.approvalOptionsInvalid': '服務返回了不支援的審批策略。',
+  'managed.creationModeChanged': (v) =>
+    `之前選取的模式（${v?.mode}）不適用於此目標。請確認模式或切回原目標。`,
+  'managed.creationUseMode': (v) => `使用${v?.mode}`,
+  'managed.creationTextOnly':
+    '此工作區僅接受文字。請移除附件或切換工作區，草稿已保留。',
   'managed.approvalFixed': '當前會話不支援更改審批策略。',
   'managed.newWorkspaceDescription':
     '選擇已有專案目錄，或輸入名稱建立空工作區。',
@@ -2172,6 +2180,31 @@ export const ZH_TW: Record<string, MessageValue> = {
   'scheduledTasks.session.currentUnsupported':
     '當前 daemon 不支援繫結當前會話。',
   'scheduledTasks.session.currentUnavailable': '請先開啟一個已有會話。',
+  'scheduledTasks.session.currentManagedUnsupported':
+    '不適用於 Managed 會話。定時任務僅在本地 daemon 會話中執行。',
+  'scheduledTasks.scope.managedNotice': (v) =>
+    `定時任務在本地 daemon 執行，不會在 Managed 工作區 ${v?.workspace ?? ''} 中執行。建立任務前請選擇本地 daemon 工作區。`,
+  'scheduledTasks.scope.managedSessionNotice':
+    '定時任務在本地 daemon 執行，不會在目前 Managed 會話中執行。建立任務前請選擇本地 daemon 工作區。',
+  'scheduledTasks.workspace.chooseLocal': '請選擇本地 daemon 工作區…',
+  'scheduledTasks.workspace.notSelected': '未選擇（請選擇本地 daemon 工作區）',
+  'scheduledTasks.workspace.localDaemonHint':
+    '將在本地 daemon 中執行，而非目前 Managed 工作區。',
+  'scheduledTasks.error.workspaceRequired':
+    '建立定時任務前請先選擇一個本地 daemon 工作區。',
+  'workspaceTools.service.localDaemon': '本地 daemon',
+  'workspaceTools.service.managed': 'Managed',
+  'workspaceTools.scope.localDaemonOnly': '僅本地 daemon',
+  'workspaceTools.scope.service': '服務',
+  'autofixPrWatches.scope.managedNotice': (v) =>
+    `PR 監視在本地 daemon（${v?.targets ?? ''}）中檢查與執行，不針對 Managed 工作區 ${v?.workspace ?? ''}。`,
+  'autofixPrWatches.scope.managedSessionNotice': (v) =>
+    `PR 監視在本地 daemon（${v?.targets ?? ''}）中檢查與執行，不針對目前 Managed 會話。`,
+  'autofixPr.dialog.chooseLocalWorkspace': '請選擇本地 daemon 工作區…',
+  'autofixPr.dialog.workspaceRequired':
+    '啟動 PR 監視前請先選擇一個本地 daemon 工作區。',
+  'autofixPr.dialog.localDaemonNotice':
+    'PR 監視將在本地 daemon 執行，而非目前 Managed 工作區。請選擇目標本地工作區。',
   'scheduledTasks.session.currentBusy': '請等待當前執行或待處理互動結束。',
   'scheduledTasks.session.currentIneligible': '此類會話不能繫結定時任務。',
   'scheduledTasks.session.currentWorkspaceMismatch':
@@ -2628,6 +2661,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'codeReview.workspaceRequired': '程式碼審查產物必須是可讀取的工作區檔案。',
   'sideTask.title': '側邊任務',
   'sideTask.description': '檢視或新增側邊任務',
+  'sideTask.listLoadFailed': '作用中的側邊任務載入失敗',
   'sideTask.new': '新增',
   'sideTask.create': '新建側邊任務',
   'sideTask.archiveCompleted': '歸檔已完成任務',
@@ -2676,6 +2710,30 @@ export const ZH_TW: Record<string, MessageValue> = {
   'terminal.tabs.confirm':
     '終止並關閉以下終端？執行中的命令可能中斷。如需保留，請改為收合面板。',
   'terminal.tabs.duplicateTitle': '已存在同名終端。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'terminal.surface.connecting': '連線中…',
+        'terminal.surface.reconnecting': '重新連線中…',
+        'terminal.surface.restoring': '還原中…',
+        'terminal.surface.connected': '已連線',
+        'terminal.surface.failed': '終端失敗',
+        'terminal.surface.restart': '重新啟動',
+        'terminal.surface.cwd': '啟動目錄',
+        'terminal.surface.copyPath': '複製啟動目錄',
+        'terminal.surface.search': '搜尋終端',
+        'terminal.surface.previous': '上一項',
+        'terminal.surface.next': '下一項',
+        'terminal.surface.case': '區分大小寫',
+        'terminal.surface.regex': '規則運算式',
+        'terminal.surface.invalid': '無效的規則運算式',
+        'terminal.surface.clear': '清除畫面',
+        'terminal.surface.copy': '複製選取範圍',
+        'terminal.surface.paste': '貼上',
+        'terminal.surface.preview': '多行文字可能執行指令，確認貼上？',
+        'terminal.surface.clipboard': '剪貼簿無法使用',
+        'terminal.surface.copied': '已複製',
+      }),
   'terminal.open': '開啟終端',
   'terminal.notice.exited': (v) => `程序已退出，退出碼 ${v?.exitCode ?? '?'}`,
   'terminal.notice.error': (v) => `錯誤：${v?.message ?? ''}`,
@@ -2937,6 +2995,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.filterAll': '全部',
   'sidebar.restoreDefaults': '恢復預設',
   'sidebar.recentSessions': '最近',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.viewBy': '檢視方式',
+        'sidebar.recentlyVisited': '最近造訪',
+        'sidebar.recentActivity': '最近活動',
+      }),
   'sidebar.standalonePinUnavailable': '暫不支援置頂無工作區會話。',
   'sidebar.workspaceSelectLabel': '工作區',
   'sidebar.noWorkspace': '無工作區',
@@ -7714,6 +7779,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.artifactLibrary.description':
     '此工作區各會話產出的產物，按最新優先排列。',
   'managed.artifactLibrary.empty': '此工作區還沒有產出產物。',
+  'managed.artifactLibrary.emptyInWorkspace': (v) =>
+    `${v?.workspace ?? ''} 還沒有產出產物。`,
   'managed.artifactLibrary.unavailable': '此伺服器不支援產物庫。',
   'managed.artifactLibrary.workspaceGone': '此工作區已不再對你的帳戶可用。',
   'managed.artifactLibrary.loadFailed': '無法載入產物庫：',
@@ -7722,8 +7789,24 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.artifactLibrary.refresh': '重新整理',
   'managed.artifactLibrary.close': '關閉',
   'workspaceArtifactLibrary.title': '產物',
-  'workspaceArtifactLibrary.description':
-    '此工作區各會話產出的產物，按最新優先排列。',
+  'workspaceArtifactLibrary.description': '此工作區各會話產出的產物。',
+  'workspaceArtifactLibrary.type': '產物類型',
+  'workspaceArtifactLibrary.allTypes': '所有類型',
+  'workspaceArtifactLibrary.web': '網頁',
+  'workspaceArtifactLibrary.document': '文件',
+  'workspaceArtifactLibrary.image': '圖片',
+  'workspaceArtifactLibrary.table': '表格',
+  'workspaceArtifactLibrary.media': '影音',
+  'workspaceArtifactLibrary.other': '其他',
+  'workspaceArtifactLibrary.source': '來源會話',
+  'workspaceArtifactLibrary.allSessions': '所有會話',
+  'workspaceArtifactLibrary.state': '會話狀態',
+  'workspaceArtifactLibrary.allStates': '所有狀態',
+  'workspaceArtifactLibrary.sort': '排序方式',
+  'workspaceArtifactLibrary.time': '時間（最新優先）',
+  'workspaceArtifactLibrary.name': '名稱（升序）',
+  'workspaceArtifactLibrary.size': '大小（最大優先）',
+  'workspaceArtifactLibrary.results': '結果',
   'workspaceArtifactLibrary.filterPlaceholder': '過濾產物或會話…',
   'workspaceArtifactLibrary.scanning': '正在掃描會話…',
   'workspaceArtifactLibrary.enumerationComplete': '列舉完成',
@@ -7731,6 +7814,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'workspaceArtifactLibrary.partialBanner':
     '掃描在完成前結束；目前顯示部分結果。',
   'workspaceArtifactLibrary.empty': '此工作區還沒有產出產物。',
+  'workspaceArtifactLibrary.emptyInWorkspace': (v) =>
+    `${v?.workspace ?? ''} 還沒有產出產物。`,
+  'workspaceArtifactLibrary.managedFallbackNotice': (v) =>
+    `Managed 工作區 ${v?.managedWorkspace ?? ''} 暫不支援產物庫，目前顯示本地 daemon 工作區 ${v?.daemonWorkspace ?? ''} 的產物。`,
+  'workspaceArtifactLibrary.managedUnboundNotice': (v) =>
+    `目前 Managed 會話未繫結工作區，目前顯示本地 daemon 工作區 ${v?.daemonWorkspace ?? ''} 的產物。`,
   'workspaceArtifactLibrary.filterEmpty': '沒有符合目前過濾條件的產物。',
   'workspaceArtifactLibrary.persistenceUnavailable':
     '此 daemon 未開啟產物持久化。',
@@ -7754,6 +7843,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.tasks.viewChild': '檢視子會話',
   'managed.tasks.viewTarget': '檢視受委派會話',
   'managed.tasks.targetWorkspace': '目標工作區',
+  'managed.tasks.targetSession': '目標會話',
+  'managed.tasks.targetTurn': '目標輪次',
+  'managed.tasks.directory': '會話工作目錄',
+  'managed.tasks.branch': '工作樹分支',
+  'managed.tasks.deliveryUnknown': '交付狀態未知（無本輪證據）',
+  'managed.tasks.noSummary': '無法取得目標會話摘要',
   'managed.tasks.childSession': '子會話',
   'managed.tasks.backToParent': '返回父會話',
   'managed.tasks.recovery': '恢復任務取消確認',
@@ -8337,6 +8432,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...WORKSPACE_PRS_S2_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S4_MESSAGES_ZH_TW,
+  ...SKILL_EDITOR_MESSAGES_ZH_TW,
   ...PR_PANEL_MESSAGES_ZH_TW,
   ...WATCH_FLEET_MESSAGES_ZH_TW,
   ...WATCH_FIX_CHECK_MESSAGES_ZH_TW,
@@ -8382,6 +8478,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...GOAL_STAGES_MESSAGES_ZH_TW,
   ...TEAM_PANEL_MESSAGES_ZH_TW,
   ...SWARM_PANEL_MESSAGES_ZH_TW,
+  ...ARTIFACT_LIST_MESSAGES_ZH_TW,
   'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
   'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,
   'runningCommands.history.cancelled': (v) => `取消 ${v?.count}`,

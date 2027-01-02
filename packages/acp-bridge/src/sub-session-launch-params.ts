@@ -6,6 +6,11 @@
 
 import { RequestError } from '@agentclientprotocol/sdk';
 import {
+  managedWorkspaceError,
+  isManagedSubSessionKey,
+  parseManagedSubSessionWorkspace,
+} from '@qwen-code/acp-protocol/child/sub-session-limits.js';
+import {
   isValidCronTaskRoutingId,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
@@ -116,4 +121,37 @@ export function parseCompletionNotice(
     );
   }
   return { notifyOnCompletion };
+}
+
+export function parseManagedSubSessionKey(params: Record<string, unknown>) {
+  const key = params['idempotencyKey'];
+  if (key === undefined) return {};
+  const ws = params['workspace'];
+  if (
+    typeof ws !== 'string' ||
+    !parseManagedSubSessionWorkspace(ws.trim()) ||
+    !isManagedSubSessionKey(key)
+  ) {
+    throw RequestError.invalidParams(
+      undefined,
+      'Invalid Managed delegation idempotencyKey',
+    );
+  }
+  return { idempotencyKey: key };
+}
+
+export function assertValidManagedWorkspaceSelector(
+  workspace: string,
+  daemon: unknown,
+  sessionId?: unknown,
+): asserts sessionId is string | undefined {
+  const error = managedWorkspaceError(workspace, daemon);
+  if (error) throw RequestError.invalidParams(undefined, error);
+  if (
+    sessionId !== undefined &&
+    (!parseManagedSubSessionWorkspace(workspace.trim()) ||
+      !isValidCronTaskRoutingId(sessionId))
+  ) {
+    throw RequestError.invalidParams(undefined, 'Invalid Managed session');
+  }
 }

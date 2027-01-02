@@ -3732,6 +3732,19 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
     );
   });
 
+  it('passes a run default to production agent creation without replacing explicit models', async () => {
+    const { config, calls } = fakeConfigWithMgr({});
+    await runWf({
+      dispatch: createProductionDispatch(config),
+      defaultModel: 'test:small',
+      script: `await agent('first'); await agent('second', {model:'chosen'})`,
+    });
+    expect(calls.map((call) => call.config.model)).toEqual([
+      'test:small',
+      'chosen',
+    ]);
+  });
+
   it('opts.model is threaded into SubagentConfig.model for provider routing', async () => {
     const { calls } = await dispatched({}, 'hi', { model: 'qwen3-max' });
     // No agentType → ephemeral default config built, then opts.model applied.

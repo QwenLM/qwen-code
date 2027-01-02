@@ -29,6 +29,7 @@ import { READ_ALOUD_MESSAGES_JA } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_JA } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_JA } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA } from './components/artifacts/workspace-artifact-library-messages.js';
+import { ARTIFACT_LIST_MESSAGES_JA } from './components/artifacts/artifact-list-messages.js';
 import { CONTEXT_COMPRESSION_UX_MESSAGES_JA } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_JA } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_JA } from './components/sidebar/archived-sessions-messages.js';
@@ -55,6 +56,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_JA } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_JA } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_JA } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_JA } from './components/dialogs/workspace-prs-s4-messages.js';
+import { SKILL_EDITOR_MESSAGES_JA } from './components/skills/skill-editor-messages.js';
 import { PR_PANEL_MESSAGES_JA } from './components/pr-panel/pr-panel-messages.js';
 import { PR_DISCUSSION_MESSAGES_JA } from './components/pr/pr-discussion-messages.js';
 import { WATCH_FLEET_MESSAGES_JA } from './components/autofixPr/watch-fleet-messages.js';
@@ -375,6 +377,8 @@ ${v.url}`
   'managed.queue.blocked': '配信の復旧が必要',
   'managed.queue.imagesIdleOnly':
     '画像を送信する前に現在のターンの完了を待ってください。',
+  'managed.queue.attachmentsIdleOnly':
+    '添付ファイルを送信する前に現在のターンの完了を待ってください。',
   'managed.acp.attachments.imageUnsupported':
     'このセッションでは画像の添付はサポートされていません。',
   'managed.acp.attachments.fileUnsupported':
@@ -2351,6 +2355,34 @@ ${v.url}`
     'このデーモンでは現在の会話のスケジュールは利用できません。',
   'scheduledTasks.session.currentUnavailable':
     '現在の会話を選択する前に、既存の会話を開いてください。',
+  'scheduledTasks.session.currentManagedUnsupported':
+    'Managed 会話では利用できません。スケジュールタスクはローカルデーモンの会話でのみ実行されます。',
+  'scheduledTasks.scope.managedNotice': (v) =>
+    `スケジュールタスクは Managed ワークスペース ${v?.workspace ?? ''} ではなくローカルデーモンで実行されます。タスクを作成する前にローカルデーモンのワークスペースを選択してください。`,
+  'scheduledTasks.scope.managedSessionNotice':
+    'スケジュールタスクは現在の Managed 会話ではなくローカルデーモンで実行されます。タスクを作成する前にローカルデーモンのワークスペースを選択してください。',
+  'scheduledTasks.workspace.chooseLocal':
+    'ローカルデーモンのワークスペースを選択…',
+  'scheduledTasks.workspace.notSelected':
+    '未選択（ローカルデーモンのワークスペースを選択）',
+  'scheduledTasks.workspace.localDaemonHint':
+    '現在の Managed ワークスペースではなく、ローカルデーモンで実行されます。',
+  'scheduledTasks.error.workspaceRequired':
+    'スケジュールタスクを作成する前に、ローカルデーモンのワークスペースを選択してください。',
+  'workspaceTools.service.localDaemon': 'ローカルデーモン',
+  'workspaceTools.service.managed': 'Managed',
+  'workspaceTools.scope.localDaemonOnly': 'ローカルデーモン専用',
+  'workspaceTools.scope.service': 'サービス',
+  'autofixPrWatches.scope.managedNotice': (v) =>
+    `PR 監視は Managed ワークスペース ${v?.workspace ?? ''} ではなく、ローカルデーモン（${v?.targets ?? ''}）で検査・実行されます。`,
+  'autofixPrWatches.scope.managedSessionNotice': (v) =>
+    `PR 監視は現在の Managed 会話ではなく、ローカルデーモン（${v?.targets ?? ''}）で検査・実行されます。`,
+  'autofixPr.dialog.chooseLocalWorkspace':
+    'ローカルデーモンのワークスペースを選択…',
+  'autofixPr.dialog.workspaceRequired':
+    'PR 監視を開始する前に、ローカルデーモンのワークスペースを選択してください。',
+  'autofixPr.dialog.localDaemonNotice':
+    'PR 監視は現在の Managed ワークスペースではなく、ローカルデーモンで実行されます。対象のローカルワークスペースを選択してください。',
   'scheduledTasks.session.currentBusy':
     '現在のターンまたは保留中の操作が完了するまで待ってください。',
   'scheduledTasks.session.currentIneligible':
@@ -2858,6 +2890,7 @@ ${v.url}`
     'コードレビューの成果物は、読み取り可能なワークスペース内のファイルである必要があります。',
   'sideTask.title': 'サイドタスク',
   'sideTask.description': 'サイドタスクを表示または作成',
+  'sideTask.listLoadFailed': 'アクティブなサイドタスクを読み込めませんでした',
   'sideTask.new': '新規',
   'sideTask.create': '新しいサイドタスク',
   'sideTask.archiveCompleted': 'アーカイブが完了しました',
@@ -2918,6 +2951,31 @@ ${v.url}`
   'terminal.tabs.confirm':
     '次のターミナルを終了して閉じますか？実行中のコマンドが停止する場合があります。続行するにはパネルを折りたたんでください。',
   'terminal.tabs.duplicateTitle': '同じ名前のターミナルが既に存在します。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'terminal.surface.connecting': '接続中…',
+        'terminal.surface.reconnecting': '再接続中…',
+        'terminal.surface.restoring': '復元中…',
+        'terminal.surface.connected': '接続済み',
+        'terminal.surface.failed': 'ターミナルエラー',
+        'terminal.surface.restart': '再起動',
+        'terminal.surface.cwd': '起動ディレクトリ',
+        'terminal.surface.copyPath': '起動ディレクトリをコピー',
+        'terminal.surface.search': 'ターミナルを検索',
+        'terminal.surface.previous': '前の一致',
+        'terminal.surface.next': '次の一致',
+        'terminal.surface.case': '大文字と小文字を区別',
+        'terminal.surface.regex': '正規表現',
+        'terminal.surface.invalid': '無効な正規表現',
+        'terminal.surface.clear': '画面をクリア',
+        'terminal.surface.copy': '選択範囲をコピー',
+        'terminal.surface.paste': '貼り付け',
+        'terminal.surface.preview':
+          '複数行でコマンドが実行される可能性があります。貼り付けますか？',
+        'terminal.surface.clipboard': 'クリップボードを使用できません',
+        'terminal.surface.copied': 'コピーしました',
+      }),
   'terminal.open': 'ターミナルを開く',
   'terminal.notice.exited': (v) =>
     `プロセスが終了しました。終了コード ${v?.exitCode ?? '?'}`,
@@ -3126,6 +3184,13 @@ ${v.url}`
   'sidebar.filterAll': 'すべて',
   'sidebar.restoreDefaults': 'デフォルトに戻す',
   'sidebar.recentSessions': '最近',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.viewBy': '表示方法',
+        'sidebar.recentlyVisited': '最近開いたセッション',
+        'sidebar.recentActivity': '最近のアクティビティ',
+      }),
   'sidebar.standalonePinUnavailable':
     'ワークスペースなしのセッションのピン留めはまだサポートされていません。',
   'sidebar.workspaceSelectLabel': 'ワークスペース',
@@ -6538,6 +6603,7 @@ ${v?.facts ?? ''}`,
   ...WORKSPACE_REGISTRATION_MESSAGES_JA,
   ...ARTIFACT_LIBRARY_MESSAGES_JA,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA,
+  ...ARTIFACT_LIST_MESSAGES_JA,
   ...CONTEXT_COMPRESSION_UX_MESSAGES_JA,
   ...MANAGED_DELIVERABLES_MESSAGES_JA,
   ...MANAGED_MCP_MESSAGES_JA,
@@ -6574,6 +6640,7 @@ ${v?.facts ?? ''}`,
   ...WORKSPACE_PRS_S2_MESSAGES_JA,
   ...WORKSPACE_PRS_S3_MESSAGES_JA,
   ...WORKSPACE_PRS_S4_MESSAGES_JA,
+  ...SKILL_EDITOR_MESSAGES_JA,
   ...PR_PANEL_MESSAGES_JA,
   ...PR_DISCUSSION_MESSAGES_JA,
   ...WATCH_FLEET_MESSAGES_JA,

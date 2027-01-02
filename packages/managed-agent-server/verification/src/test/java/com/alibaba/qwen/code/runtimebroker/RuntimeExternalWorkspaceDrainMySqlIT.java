@@ -10,14 +10,23 @@ class RuntimeExternalWorkspaceDrainMySqlIT {
     @org.junit.jupiter.params.provider.ValueSource(strings = {"expired", "empty", "successor", "receipt"})
     void interruptedIdleRelease(String fault) {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
-            RuntimeExternalWorkspaceDrainTest.verifyExternalRelease(database.source(), false, false, true, fault);
+            RuntimeExternalWorkspaceDrainTest.verifyIdleRelease(database.source(), WorkspaceExecutionProfile.CAPABILITY_DIGEST, fault);
         }
     }
 
     @Test
     void idleExternalReleasePreservesSessionAndAllowsReacquisition() {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
-            RuntimeExternalWorkspaceDrainTest.verifyExternalRelease(database.source(), false, false, true);
+            RuntimeExternalWorkspaceDrainTest.verifyIdleRelease(database.source(), WorkspaceExecutionProfile.CAPABILITY_DIGEST, "normal");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"normal", "successor"})
+    void individualShellReleaseProtectsTheCurrentHolder(String fault) {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            RuntimeExternalWorkspaceDrainTest.verifyIdleRelease(database.source(),
+                    WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, fault);
         }
     }
 
@@ -25,6 +34,13 @@ class RuntimeExternalWorkspaceDrainMySqlIT {
     void deniedAcquisitionReleasesOnlyItsOwnSession() {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
             RuntimeExternalWorkspaceDrainTest.verifyDeniedAcquisitionRelease(database.source());
+        }
+    }
+
+    @Test
+    void closeCancelledShellWaiterKeepsTheOriginalOwner() {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            RuntimeExternalWorkspaceDrainTest.verifyCancelledShellClose(database.source());
         }
     }
 

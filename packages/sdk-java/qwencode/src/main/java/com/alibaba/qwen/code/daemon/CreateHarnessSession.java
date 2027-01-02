@@ -34,6 +34,7 @@ public final class CreateHarnessSession {
     private final boolean foregroundOnly;
     private final boolean childSnapshots;
     private final boolean crossWorkspaceDelegation;
+    private final boolean sameWorkspaceWorktreeDelegation;
     private final boolean askUserQuestionEnabled;
 
     private CreateHarnessSession(Builder builder) {
@@ -71,6 +72,7 @@ public final class CreateHarnessSession {
         this.foregroundOnly = builder.foregroundOnly;
         this.childSnapshots = builder.childWorkspaces && builder.childSnapshots;
         this.crossWorkspaceDelegation = builder.crossWorkspaceDelegation;
+        this.sameWorkspaceWorktreeDelegation = builder.sameWorkspaceWorktreeDelegation;
         this.askUserQuestionEnabled = builder.askUserQuestionEnabled;
     }
 
@@ -161,6 +163,9 @@ public final class CreateHarnessSession {
         if (childSnapshots) {
             result.put("childSnapshots", true);
         }
+        if (sameWorkspaceWorktreeDelegation) {
+            result.put("sameWorkspaceWorktreeDelegation", true);
+        }
         if (crossWorkspaceDelegation) {
             result.put("crossWorkspaceDelegation", true);
         }
@@ -198,6 +203,7 @@ public final class CreateHarnessSession {
         private boolean foregroundOnly;
         private boolean childSnapshots;
         private boolean crossWorkspaceDelegation;
+        private boolean sameWorkspaceWorktreeDelegation;
         private boolean askUserQuestionEnabled = true;
 
         /** Restricts the saved Session to files and foreground Shell on an SSH Runtime. */
@@ -241,6 +247,11 @@ public final class CreateHarnessSession {
          */
         public Builder crossWorkspaceDelegation(boolean value) {
             this.crossWorkspaceDelegation = value;
+            return this;
+        }
+
+        public Builder sameWorkspaceWorktreeDelegation(boolean value) {
+            this.sameWorkspaceWorktreeDelegation = value;
             return this;
         }
 

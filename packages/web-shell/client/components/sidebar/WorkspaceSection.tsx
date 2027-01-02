@@ -87,6 +87,7 @@ import {
 import { partitionSessionsByColor } from './sessionColorGroups';
 import { groupSessionsByChannelType } from './channelSessionGroups';
 import { useWorkspaceOverview } from './useWorkspaceOverview';
+import { BranchPickerPopover } from '../BranchPickerPopover';
 import { WorkspaceDetailsTooltip } from './WorkspaceDetailsTooltip';
 import {
   DEFAULT_WORKSPACE_OVERVIEW_ITEMS,
@@ -222,6 +223,7 @@ interface WorkspaceSectionProps {
     options?: {
       searchSnippet?: string | undefined;
       tree?: SessionTreeRenderOptions;
+      stackPageSessions?: readonly DaemonSessionSummary[];
       /** Title of the scheduled-task group the row is listed under. */
       taskLabel?: string;
     },
@@ -1039,6 +1041,7 @@ export function WorkspaceSection({
     taskLabel?: string,
   ) =>
     renderSession(session, {
+      stackPageSessions,
       // Explicit options override renderSessionRow's guarded default, so
       // gate the lookup on an active query the same way.
       searchSnippet: searchQuery.trim()
@@ -1578,6 +1581,7 @@ export function WorkspaceSection({
               // fallback has no real cwd to scope the picker's routes with.
               onOpenGitDiff && workspace.trusted && gitPollCwd && !workspace.ssh
                 ? {
+                    BranchPickerPopover,
                     workspaceCwd: workspace.cwd,
                     onOpenDiff: () => onOpenGitDiff(workspace.cwd),
                     onOpenCommit: onOpenCommit

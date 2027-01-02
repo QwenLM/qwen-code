@@ -78,9 +78,11 @@ export interface RightPanelEmptyAction {
   icon?: ReactNode;
   title?: string;
   hint?: string;
+  autoFocus?: boolean;
   disabled?: boolean;
   busy?: boolean;
   testId?: string;
+  sideTaskEntry?: boolean;
   chevronStrokeWidth?: number;
   onSelect?: () => void;
   /** Host-rendered replacement for the standard action button. */
@@ -422,9 +424,11 @@ export function RightPanelShell({
                     key={action.key}
                     type="button"
                     className={styles.emptyAction}
+                    autoFocus={action.autoFocus}
                     disabled={action.disabled}
                     aria-busy={action.busy}
                     data-testid={action.testId}
+                    data-side-task-entry={action.sideTaskEntry || undefined}
                     onClick={action.onSelect}
                   >
                     <span className={styles.emptyActionIcon} aria-hidden="true">

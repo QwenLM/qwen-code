@@ -836,4 +836,159 @@ describe('SessionWorkflowInspector Goal Stages', () => {
     act(() => root.unmount());
     container.remove();
   });
+
+  it('wires dismiss controls across stage pendingAction, blocked Goal without stage action, and empty-stage blocked notices', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onConfirmContinue = vi.fn();
+    const onDismissConfirmation = vi.fn();
+
+    const blockedGoal: GoalSnapshotV2 = {
+      v: 2,
+      activity: 'idle',
+      goal: {
+        goalId: 'goal-blocked-dismiss',
+        revision: 4,
+        objective: 'Resolve review blocker',
+        status: 'blocked',
+        lastReason: 'Waiting on owner verdict',
+        evidenceCursor: { recordId: null },
+        turnCount: 3,
+        activeTimeMs: 20_000,
+        createdAt: 1_000,
+        updatedAt: 4_000,
+      },
+    };
+
+    const withPendingAction = adaptGoalStages(
+      [
+        {
+          id: '2',
+          subject: 'Confirm rollout',
+          description: 'Review before proceeding',
+          status: 'in_progress',
+          blocks: [],
+          blockedBy: [],
+          pendingAction: 'Approve rollout to staging',
+        },
+      ],
+      { goalStatus: 'blocked' },
+    );
+
+    // 1. Stage pendingAction row in GoalWorkflowInspector
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionWorkflowInspector
+            todos={withPendingAction.todos}
+            tools={[]}
+            tasks={[]}
+            artifacts={[]}
+            selectedTodoId="2"
+            onSelectedTodoIdChange={vi.fn()}
+            onExpandGraph={vi.fn()}
+            onOpenSubagent={vi.fn()}
+            goalContext={{
+              snapshot: blockedGoal,
+              onResume: vi.fn(),
+              onConfirmContinue,
+              onDismissConfirmation,
+              stageDetails: withPendingAction.stageDetails,
+            }}
+          />
+        </I18nProvider>,
+      );
+    });
+    const stageDismissBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="workflow-dismiss-confirmation-2"]',
+    );
+    expect(stageDismissBtn?.textContent).toBe('Dismiss');
+    act(() => stageDismissBtn?.click());
+    expect(onDismissConfirmation).toHaveBeenCalledWith(
+      '2',
+      'Approve rollout to staging',
+    );
+    expect(onConfirmContinue).not.toHaveBeenCalled();
+
+    // 2. Blocked Goal without stage pendingAction in GoalWorkflowInspector
+    const withoutPendingAction = adaptGoalStages(
+      [
+        {
+          id: '1',
+          subject: 'Prepare build',
+          description: 'Done',
+          status: 'completed',
+          blocks: [],
+          blockedBy: [],
+        },
+      ],
+      { goalStatus: 'blocked' },
+    );
+    onDismissConfirmation.mockClear();
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionWorkflowInspector
+            todos={withoutPendingAction.todos}
+            tools={[]}
+            tasks={[]}
+            artifacts={[]}
+            selectedTodoId="1"
+            onSelectedTodoIdChange={vi.fn()}
+            onExpandGraph={vi.fn()}
+            onOpenSubagent={vi.fn()}
+            goalContext={{
+              snapshot: blockedGoal,
+              onResume: vi.fn(),
+              onConfirmContinue,
+              onDismissConfirmation,
+              stageDetails: withoutPendingAction.stageDetails,
+            }}
+          />
+        </I18nProvider>,
+      );
+    });
+    const goalDismissBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="workflow-goal-dismiss-confirmation"]',
+    );
+    expect(goalDismissBtn?.textContent).toBe('Dismiss');
+    act(() => goalDismissBtn?.click());
+    expect(onDismissConfirmation).toHaveBeenCalledWith('', undefined);
+    expect(onConfirmContinue).not.toHaveBeenCalled();
+
+    // 3. Empty-stage blocked Goal notice in SessionWorkflowInspector (GoalEmptyInspector)
+    onDismissConfirmation.mockClear();
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionWorkflowInspector
+            todos={[]}
+            tools={[]}
+            tasks={[]}
+            artifacts={[]}
+            onSelectedTodoIdChange={vi.fn()}
+            onExpandGraph={vi.fn()}
+            onOpenSubagent={vi.fn()}
+            goalContext={{
+              snapshot: blockedGoal,
+              onResume: vi.fn(),
+              onConfirmContinue,
+              onDismissConfirmation,
+            }}
+          />
+        </I18nProvider>,
+      );
+    });
+    const emptyDismissBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="workflow-goal-dismiss-confirmation"]',
+    );
+    expect(emptyDismissBtn?.textContent).toBe('Dismiss');
+    act(() => emptyDismissBtn?.click());
+    expect(onDismissConfirmation).toHaveBeenCalledWith('', undefined);
+    expect(onConfirmContinue).not.toHaveBeenCalled();
+
+    act(() => root.unmount());
+    container.remove();
+  });
 });
