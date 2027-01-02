@@ -82,7 +82,7 @@ In an untrusted folder the kernel refuses to run every hook of an interactive se
 The daemon lists 0.x sessions and shows their history, but the kernel reads only its own transcripts, so restoring one answered 404. A child the daemon started now converts the session when `session/load` or `session/resume` asks for it, with the converter that `qwen --resume` uses.
 
 - Only the requested session is converted, once. The 0.x file is not changed, and from then on the daemon reads the converted copy. Deleting or archiving the session covers both files.
-- A cross-workspace move of a parent and its descendants is refused if any member has both a 0.x file and a converted copy. The move returns `409 session_move_unsupported` with reason `converted_legacy`, and all transcripts stay in the source workspace.
+- A cross-workspace move is refused if the selected session or any of its active descendants has both a 0.x file and a converted copy. The move returns `409 session_move_unsupported` with reason `converted_legacy`, and all transcripts stay in the source workspace.
 - A session of the 0.x managed engine cannot be converted. Restoring it fails with `MANAGED_SESSION_NOT_SUPPORTED` instead of 404.
 - `foo-bar` and `foo_bar` share a transcript directory. A session that belongs to the other project is not converted.
 

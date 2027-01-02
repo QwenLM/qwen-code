@@ -82,7 +82,7 @@ Web Shell 新建会话时总会带上审批模式，daemon 通过 `qwen/control/
 daemon 能列出 0.x 的会话并显示历史，但内核只读取自己的 transcript，所以恢复这些会话时会返回 404。现在，`session/load` 或 `session/resume` 请求某个会话时，由 daemon 启动的子进程会先转换它，用的是 `qwen --resume` 的转换器。
 
 - 只转换被请求的会话，且只转换一次。0.x 的文件不变，此后 daemon 读取转换后的副本。删除或归档会话时，两份文件会一起处理。
-- 跨工作区移动父会话及其子会话时，只要其中一个会话既有 0.x 文件又有转换副本，整组移动就会被拒绝。此时返回 `409 session_move_unsupported`，原因为 `converted_legacy`，所有会话记录都留在原工作区。
+- 跨工作区移动会话时，只要该会话或随它移动的任一活跃子会话既有 0.x 文件又有转换副本，移动请求就会被拒绝。此时返回 `409 session_move_unsupported`，原因为 `converted_legacy`，所有会话记录都留在原工作区。
 - 0.x managed 引擎的会话无法转换，恢复时返回 `MANAGED_SESSION_NOT_SUPPORTED`，而不是 404。
 - `foo-bar` 和 `foo_bar` 共用一个 transcript 目录，属于另一个项目的会话不会被转换。
 

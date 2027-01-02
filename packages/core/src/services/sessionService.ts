@@ -5697,7 +5697,7 @@ export class SessionService {
   async assertSessionMoveSupported(
     sessionId: string,
     target: SessionService,
-    options: { allowWorktree?: boolean; grouped?: boolean } = {},
+    options: { allowWorktree?: boolean } = {},
   ): Promise<void> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       throw new SessionMoveError(sessionId, 'not_found');
@@ -5724,7 +5724,7 @@ export class SessionService {
     sessionId: string,
     target: SessionService,
     location: NonNullable<SessionLocation>,
-    options: { allowWorktree?: boolean; grouped?: boolean } = {},
+    options: { allowWorktree?: boolean } = {},
   ): Promise<void> {
     if (location !== 'active') {
       throw new SessionMoveError(sessionId, 'archived');
@@ -5740,7 +5740,7 @@ export class SessionService {
       throw new SessionMoveError(sessionId, 'managed');
     }
     if (
-      options.grouped &&
+      target.projectRoot !== this.projectRoot &&
       harnessSvc.isRegularTranscriptFileSync(legacyPath) &&
       (await this.hasActiveHarnessTranscript(sessionId))
     ) {
@@ -5830,8 +5830,7 @@ export class SessionService {
       }
     };
     try {
-      const sortedSessionIds = [...new Set(sessionIds)].sort();
-      for (const sessionId of sortedSessionIds) {
+      for (const sessionId of [...new Set(sessionIds)].sort()) {
         if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
           throw new SessionMoveError(sessionId, 'not_found');
         }
@@ -5850,10 +5849,7 @@ export class SessionService {
           sessionId,
           target,
           snapshot.location,
-          {
-            allowWorktree: relocation !== undefined,
-            grouped: sortedSessionIds.length > 1,
-          },
+          { allowWorktree: relocation !== undefined },
         );
         if (
           relocation !== undefined &&

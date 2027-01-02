@@ -555,7 +555,7 @@ describe('qwen serve with a session that 0.x recorded', () => {
     expect((await load(restarted.url, id)).status).toBe(404);
   });
 
-  it('keeps a restored child on move refusal and deletes it with its parent', async () => {
+  it('refuses to move a restored child alone or with its parent', async () => {
     const sandbox = await newSandbox();
     const fake = await startFakeModel([]);
     onTestFinished(() => fake.close());
@@ -610,18 +610,20 @@ describe('qwen serve with a session that 0.x recorded', () => {
         .sort()
         .map((file) => [file, readFileSync(file)]);
     const beforeMove = groupFiles();
-    const moved = await request(
-      `${restarted.url}/session/${parentSessionId}/move`,
-      'POST',
-      { targetCwd },
-    );
-    expect(moved.status).toBe(409);
-    expect(await moved.json()).toMatchObject({
-      code: 'session_move_unsupported',
-      reason: 'converted_legacy',
-      sessionId: id,
-    });
-    expect(groupFiles()).toEqual(beforeMove);
+    for (const sessionId of [parentSessionId, id]) {
+      const moved = await request(
+        `${restarted.url}/session/${sessionId}/move`,
+        'POST',
+        { targetCwd },
+      );
+      expect(moved.status, `moving ${sessionId}`).toBe(409);
+      expect(await moved.json()).toMatchObject({
+        code: 'session_move_unsupported',
+        reason: 'converted_legacy',
+        sessionId: id,
+      });
+      expect(groupFiles()).toEqual(beforeMove);
+    }
 
     const deleted = await request(`${restarted.url}/sessions/delete`, 'POST', {
       sessionIds: [parentSessionId],
