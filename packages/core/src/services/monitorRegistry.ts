@@ -281,15 +281,22 @@ export class MonitorRegistry {
 
   /**
    * Sends an interim notification whose text the caller wrote. It counts
-   * toward maxEvents like an event, and keeps no event line.
+   * toward maxEvents like an event, and keeps no event line. Notices about
+   * past output can opt out of recording activity.
    */
-  emitNotice(monitorId: string, text: string): void {
+  emitNotice(
+    monitorId: string,
+    text: string,
+    { recordActivity = true }: { recordActivity?: boolean } = {},
+  ): void {
     const entry = this.monitors.get(monitorId);
     if (!entry || entry.status !== 'running') return;
 
     entry.eventCount++;
-    entry.lastEventTime = Date.now();
-    this.resetIdleTimer(entry);
+    if (recordActivity) {
+      entry.lastEventTime = Date.now();
+      this.resetIdleTimer(entry);
+    }
     this.emitNotification(entry, undefined, stripDisplayControlChars(text));
     this.stopAtMaxEvents(entry);
   }

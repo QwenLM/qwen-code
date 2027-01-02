@@ -155,7 +155,10 @@ commands without backgrounding instead.
   characters are stripped, and individual lines longer than 2000 characters are
   truncated. High-volume output is rate-limited with a burst of 5 events and
   about 1 event per second after that; lines beyond the rate limit are dropped,
-  not buffered. Monitor output flows into the agent context as
+  not buffered. While the monitor runs, a notice with the number of dropped
+  lines follows within 5 seconds. It is delivered like an event and counts as
+  one. Filter noisy output in the command, for example with
+  `grep --line-buffered`. Monitor output flows into the agent context as
   `<task-notification>` content. Structural notification tags are defanged, but
   the model still reads each line's text, so avoid monitoring streams that
   external parties can write to unless you trust the model to ignore embedded
