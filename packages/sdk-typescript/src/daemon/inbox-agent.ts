@@ -407,6 +407,241 @@ export function validateInboxAutopilotResult(
   return value as unknown as DaemonInboxAutopilotResult;
 }
 
+export function inboxPrSettingsRequest(
+  body?: {
+    revision: string;
+    enabled: boolean;
+    modelServiceId: string;
+    maxConcurrentTasks: number;
+    repositories: Record<string, string>;
+    models?: string[];
+  },
+  signal?: AbortSignal,
+) {
+  const path = '/daemon/inbox/github-pr-settings';
+  return [
+    path,
+    `${body ? 'POST' : 'GET'} ${path}`,
+    {
+      mode: 'rest' as const,
+      signal,
+      ...(body ? { method: 'POST' as const, body } : {}),
+      validate: validatePrSettings,
+    },
+  ] as const;
+}
+
+export function validatePrSettings(value: unknown) {
+  if (isRecord(value)) {
+    const {
+      revision,
+      enabled,
+      modelServiceId,
+      maxConcurrentTasks,
+      repositories,
+      models,
+    } = value;
+    if (
+      typeof revision === 'string' &&
+      typeof enabled === 'boolean' &&
+      typeof modelServiceId === 'string' &&
+      typeof maxConcurrentTasks === 'number' &&
+      Number.isInteger(maxConcurrentTasks) &&
+      maxConcurrentTasks >= 1 &&
+      maxConcurrentTasks <= 16 &&
+      isRecord(repositories) &&
+      Object.values(repositories).every((x) => typeof x === 'string') &&
+      Array.isArray(models) &&
+      models.every((x) => typeof x === 'string')
+    )
+      return {
+        revision,
+        enabled,
+        modelServiceId,
+        maxConcurrentTasks,
+        repositories: repositories as Record<string, string>,
+        models: models as string[],
+      };
+  }
+  throw new Error('Invalid PR settings');
+}
+
+const prFailureCodes = [
+  'token_budget_exceeded',
+  'request_budget_exceeded',
+  'usage_unknown',
+  'container_start_timeout',
+  'model_unavailable',
+  'invalid_report',
+] as const;
+
+export interface InboxPrTask {
+  failureCode?: (typeof prFailureCodes)[number];
+  taskId: string;
+  repository: string;
+  prNumber: number;
+  headSha: string;
+  action: 'review';
+  workspaceId: string;
+  modelServiceId: string;
+  state: string;
+  sessionId?: string;
+}
+
+export function getInboxPrTasksRequest(
+  workspaceId: string,
+  signal?: AbortSignal,
+) {
+  if (!workspaceId.trim()) throw new Error('Missing workspace ID');
+  const path = '/daemon/inbox/github-pr-tasks';
+  return [
+    `${path}?workspaceId=${encodeURIComponent(workspaceId)}`,
+    `GET ${path}`,
+    {
+      mode: 'rest' as const,
+      signal,
+      validate: (raw: unknown): InboxPrTask[] => {
+        if (!isRecord(raw) || !Array.isArray(raw['tasks']))
+          throw new Error('Invalid PR task list');
+        return raw['tasks'].map((task: unknown): InboxPrTask => {
+          if (!isRecord(task)) throw new Error('Invalid PR task');
+          const {
+            taskId,
+            repository,
+            prNumber,
+            headSha,
+            action,
+            modelServiceId,
+            state,
+            sessionId,
+          } = task;
+          if (
+            task['workspaceId'] !== workspaceId ||
+            typeof taskId !== 'string' ||
+            !taskId ||
+            typeof repository !== 'string' ||
+            typeof prNumber !== 'number' ||
+            !Number.isSafeInteger(prNumber) ||
+            prNumber < 1 ||
+            typeof headSha !== 'string' ||
+            typeof state !== 'string' ||
+            typeof modelServiceId !== 'string' ||
+            action !== 'review' ||
+            (sessionId !== undefined && typeof sessionId !== 'string')
+          )
+            throw new Error('Invalid PR task');
+          return {
+            failureCode:
+              state === 'failed'
+                ? prFailureCodes.find((code) => code === task['failureCode'])
+                : undefined,
+            taskId,
+            workspaceId,
+            repository,
+            prNumber,
+            headSha,
+            action,
+            modelServiceId,
+            state,
+            sessionId,
+          };
+        });
+      },
+    },
+  ] as const;
+}
+
+export interface TokenCounts {
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cachedTokens: number | null;
+  totalTokens: number | null;
+}
+export interface InboxPrUsage {
+  summary: TokenCounts & { requests: number; unknownRequests: number };
+  requests: TokenCounts[];
+  maxRequests?: number;
+  maxTokens?: number;
+  elapsedMs?: number;
+}
+export function getInboxPrUsageRequest(
+  workspaceId: string,
+  taskId: string,
+  signal?: AbortSignal,
+) {
+  if (!workspaceId.trim()) throw new Error('Missing workspace ID');
+  if (!/^[a-zA-Z0-9_-]+$/.test(taskId)) throw new Error('Invalid task ID');
+  function count(value: unknown) {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
+      throw new Error('Invalid PR usage');
+    return value;
+  }
+  function tokens(value: unknown) {
+    if (!isRecord(value)) throw new Error('Invalid PR usage');
+    const field = (key: string) =>
+      value[key] === null ? null : count(value[key]);
+    return {
+      inputTokens: field('inputTokens'),
+      outputTokens: field('outputTokens'),
+      cachedTokens: field('cachedTokens'),
+      totalTokens: field('totalTokens'),
+    };
+  }
+  return [
+    `/daemon/inbox/github-pr-tasks/${taskId}/usage?workspaceId=${encodeURIComponent(workspaceId)}`,
+    'GET /daemon/inbox/github-pr-tasks/:taskId/usage',
+    {
+      mode: 'rest' as const,
+      signal,
+      validate: (raw: unknown): InboxPrUsage => {
+        if (
+          !isRecord(raw) ||
+          !isRecord(raw['summary']) ||
+          !Array.isArray(raw['requests'])
+        )
+          throw new Error('Invalid PR usage');
+        const { summary, requests, maxRequests, maxTokens, elapsedMs } = raw;
+        if (!requests.length || summary['requests'] !== requests.length)
+          throw new Error('Invalid PR usage');
+        return {
+          summary: {
+            ...tokens(summary),
+            requests: requests.length,
+            unknownRequests: count(summary['unknownRequests']),
+          },
+          requests: requests.map(tokens),
+          maxRequests:
+            maxRequests === undefined ? undefined : count(maxRequests),
+          maxTokens: maxTokens === undefined ? undefined : count(maxTokens),
+          elapsedMs: elapsedMs === undefined ? undefined : count(elapsedMs),
+        };
+      },
+    },
+  ] as const;
+}
+
+export function getInboxPrReportRequest(
+  workspaceId: string,
+  taskId: string,
+  signal?: AbortSignal,
+) {
+  if (!workspaceId.trim()) throw new Error('Missing workspace ID');
+  if (!/^[a-zA-Z0-9_-]+$/.test(taskId)) throw new Error('Invalid task ID');
+  return [
+    `/daemon/inbox/github-pr-tasks/${taskId}/report?workspaceId=${encodeURIComponent(workspaceId)}`,
+    'GET /daemon/inbox/github-pr-tasks/:taskId/report',
+    {
+      mode: 'rest' as const,
+      signal,
+      validate: (raw: unknown) => {
+        if (!isRecord(raw) || typeof raw['report'] !== 'string')
+          throw new Error('Invalid PR report');
+        return raw['report'];
+      },
+    },
+  ] as const;
+}
+
 export function getInboxAgentRequest(signal?: AbortSignal) {
   return [
     '/daemon/inbox/agent',

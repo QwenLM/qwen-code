@@ -139,6 +139,7 @@ export async function startGitHubPrService(
       return reconciler.webhook(event);
     },
     snapshot: () => scheduler.snapshot(),
+    workspaceFor: (repository: string) => workspaces.get(repository),
     ownsSession: (id: string) => sessions.get(id)?.() === true,
     async dispose() {
       stopped = true;

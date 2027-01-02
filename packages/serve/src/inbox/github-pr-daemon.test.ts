@@ -7,6 +7,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   chmod,
+  mkdir,
   mkdtemp,
   readFile,
   readdir,
@@ -586,5 +587,139 @@ it.skipIf(process.platform === 'win32')(
     expect(vi.getTimerCount()).toBe(timers);
     await expect(service!.webhook(event)).rejects.toThrow('stopped');
     expect(gh).toHaveBeenCalledOnce();
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'exposes scoped query tasks, receipts, and usage for recovered private files',
+  async () => {
+    await writeFile(
+      join(home, 'github-pr-operator.json'),
+      JSON.stringify(operator),
+      { mode: 0o600 },
+    );
+    const sessionId = randomUUID();
+    const taskId = randomUUID();
+    const patch = 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -0,0 +1 @@\n+ok';
+    const report =
+      JSON.stringify({
+        headSha,
+        baseSha,
+        summary: 'ok',
+        verdict: 'clean',
+        findings: [],
+      }) + '\n';
+    await saveReviewReceipt(
+      {
+        repository,
+        prNumber: 42,
+        headSha,
+        baseSha,
+        ...target,
+        modelServiceId: 'flash',
+        sessionId,
+        action: 'review',
+        publish: false,
+        review: {
+          report,
+          patch,
+          patchSha256: createHash('sha256').update(patch).digest('hex'),
+        },
+      },
+      async () => ({ state: 'open' as const, headSha, ...target }),
+      new AbortController().signal,
+      join(home, 'github-pr-reports'),
+      () => true,
+    );
+    const tokens = {
+      inputTokens: 4,
+      outputTokens: 0,
+      cachedTokens: null,
+      totalTokens: 4,
+    };
+    const usage = { ...tokens, requests: 1, unknownRequests: 0 };
+    await mkdir(join(home, 'github-pr-usage'), { mode: 0o700 });
+    await writeFile(
+      join(home, 'github-pr-usage', `${sessionId}.jsonl`),
+      JSON.stringify({ request: tokens, usage }) + '\n',
+      { mode: 0o600 },
+    );
+    const payload = {
+      repository,
+      prNumber: 42,
+      action: 'review',
+      headSha,
+      deliveryId: randomUUID(),
+      workspaceId: 'ws',
+    };
+    await writeFile(
+      join(home, 'github-pr-tasks.json'),
+      JSON.stringify({
+        version: 1,
+        tasks: [
+          {
+            kind: 'pr_push',
+            payload,
+            taskKey: `${repository}#42:review`,
+            taskId,
+            modelServiceId: 'flash',
+            sessionId,
+            state: 'succeeded',
+          },
+        ],
+        closed: [],
+        deliveries: [],
+      }),
+      { mode: 0o600 },
+    );
+    const runtime = {
+      workspaceId: 'ws',
+      workspaceCwd: '/work',
+      trusted: true,
+      bridge: {},
+    };
+    const entry = {
+      workspaceId: 'ws',
+      workspaceCwd: '/work',
+      internal: false,
+      state: 'active',
+      current: {
+        generationId: 1,
+        policyRevision: 'boot',
+        guard: { closed: false },
+        runtime,
+      },
+    };
+    const registry = {
+      getEntryByWorkspaceId: (id: string) => (id === 'ws' ? entry : undefined),
+    } as unknown as Parameters<typeof startPrDaemon>[1];
+    const service = await startPrDaemon({ githubPrTasks: settings }, registry, {
+      QWEN_HOME: home,
+    });
+    expect(service).toBeDefined();
+    try {
+      expect(service!.query.list('ws')).toEqual([
+        expect.objectContaining({
+          taskId,
+          repository,
+          prNumber: 42,
+          headSha,
+          action: 'review',
+          workspaceId: 'ws',
+          modelServiceId: 'flash',
+          state: 'succeeded',
+          sessionId,
+        }),
+      ]);
+      expect(service!.query.list('other')).toBeUndefined();
+      expect(await service!.query.report('ws', taskId)).toBe(report);
+      expect(await service!.query.report('other', taskId)).toBeUndefined();
+      expect(await service!.query.usage('ws', taskId)).toEqual({
+        summary: usage,
+        requests: [tokens],
+      });
+    } finally {
+      await service?.dispose();
+    }
   },
 );

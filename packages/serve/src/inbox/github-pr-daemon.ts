@@ -14,6 +14,7 @@ import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-l
 import type { GitHubPrExecutorDeps } from './github-pr-executor.js';
 import { repositoryKey } from './github-pr-ingress.js';
 import { dockerPrIsolation, commitOid } from './github-pr-isolation.js';
+import { createPrQuery } from './github-pr-query.js';
 import { checkReview } from './github-pr-review.js';
 import { startGitHubPrService } from './github-pr-service.js';
 import { PrTaskFailure } from './github-pr-store.js';
@@ -265,6 +266,12 @@ export async function startPrDaemon(
   }, 60000);
   timer.unref();
   return {
+    query: createPrQuery(
+      workspaceRegistry,
+      service,
+      join(home, 'github-pr-reports'),
+      join(home, 'github-pr-usage'),
+    ),
     webhook: service.webhook,
     secret: service.secret,
     async dispose() {

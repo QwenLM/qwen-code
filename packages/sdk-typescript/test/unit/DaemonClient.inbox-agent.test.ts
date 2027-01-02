@@ -8,6 +8,90 @@ import { expect, it, vi } from 'vitest';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
 import * as val from '../../src/daemon/inbox-agent.js';
 import type * as Sdk from '../../src/daemon/index.js';
+it('scopes PR tasks and report requests to an explicit workspace', () => {
+  expect(() => val.getInboxPrTasksRequest('')).toThrow();
+  const [path, , list] = val.getInboxPrTasksRequest('ws/a');
+  expect(path).toBe('/daemon/inbox/github-pr-tasks?workspaceId=ws%2Fa');
+  const task = {
+    taskId: 't1',
+    workspaceId: 'ws/a',
+    action: 'review',
+    repository: 'github.com/org/repo',
+    prNumber: 1,
+    headSha: 'a'.repeat(40),
+    state: 'succeeded',
+    modelServiceId: 'flash',
+  };
+  expect(list.validate({ tasks: [{ ...task, extra: 'private' }] })).toEqual([
+    task,
+  ]);
+  expect(() =>
+    list.validate({ tasks: [{ ...task, workspaceId: 'other' }] }),
+  ).toThrow();
+  expect(() =>
+    list.validate({ tasks: [{ ...task, action: 'verify-pr' }] }),
+  ).toThrow();
+  for (const raw of [
+    {},
+    { tasks: 'no' },
+    { tasks: [task, null] },
+    { tasks: [{ ...task, prNumber: 0 }] },
+    { tasks: [{ ...task, prNumber: 1.5 }] },
+    { tasks: [{ ...task, sessionId: 1 }] },
+    { tasks: [{ ...task, modelServiceId: 1 }] },
+  ])
+    expect(() => list.validate(raw)).toThrow();
+  const failed = { ...task, state: 'failed', failureCode: 'invalid_report' };
+  expect(
+    list.validate({
+      tasks: [
+        failed,
+        { ...failed, failureCode: 'private' },
+        { ...task, failureCode: 'invalid_report' },
+      ],
+    }),
+  ).toEqual([failed, { ...task, state: 'failed' }, task]);
+  const [reportPath, , report] = val.getInboxPrReportRequest('ws/a', 't1');
+  expect(reportPath).toBe(
+    '/daemon/inbox/github-pr-tasks/t1/report?workspaceId=ws%2Fa',
+  );
+  expect(report.validate({ report: 'ok' })).toBe('ok');
+  for (const raw of [undefined, 'ok', [], {}, { report: 1 }])
+    expect(() => report.validate(raw)).toThrow('Invalid PR report');
+  expect(() => val.getInboxPrReportRequest('ws/a', '../other')).toThrow();
+});
+
+it('projects scoped usage and preserves unknown counts', () => {
+  const [path, , usage] = val.getInboxPrUsageRequest('ws/a', 't1');
+  expect(path).toBe(
+    '/daemon/inbox/github-pr-tasks/t1/usage?workspaceId=ws%2Fa',
+  );
+  const tokens = {
+    inputTokens: 0,
+    outputTokens: null,
+    totalTokens: null,
+    cachedTokens: null,
+  };
+  const summary = { ...tokens, requests: 1, unknownRequests: 1 };
+  expect(
+    usage.validate({ summary, requests: [{ ...tokens, secret: 'hidden' }] }),
+  ).toEqual({ summary, requests: [tokens] });
+  expect(() =>
+    usage.validate({ summary, requests: [{ ...tokens, totalTokens: -1 }] }),
+  ).toThrow();
+  for (const raw of [
+    { summary, requests: [] },
+    { summary: { ...summary, requests: 2 }, requests: [tokens] },
+    { summary: { ...summary, unknownRequests: 1.5 }, requests: [tokens] },
+    { summary, requests: [tokens], maxRequests: -1 },
+    { summary, requests: [tokens], elapsedMs: 1.5 },
+    { summary: 'no', requests: [tokens] },
+    { summary, requests: [{ ...tokens, inputTokens: 'x' }] },
+  ])
+    expect(() => usage.validate(raw)).toThrow('Invalid PR usage');
+  expect(() => val.getInboxPrUsageRequest('ws', '../other')).toThrow();
+});
+
 const BASE = {
   workspaceId: 'ws-1',
   sessionId: 'sess-1',
@@ -474,4 +558,159 @@ it('validates autopilot state, audit entry source, and setInboxAutopilot PATCH c
     val.validateInboxAutopilotResult({ autopilot: { enabled: true } }),
   ).toThrow('Invalid inbox autopilot result');
   client.dispose();
+});
+
+const prSettingsView = {
+  revision: 'r1',
+  enabled: false,
+  modelServiceId: '',
+  maxConcurrentTasks: 2,
+  repositories: { 'github.com/org/repo': 'ws/a' },
+  models: ['flash(openai)'],
+};
+
+it('validates PR settings requests and the read view', () => {
+  const ctrl = new AbortController();
+  const [getPath, getLabel, getOpts] = val.inboxPrSettingsRequest();
+  expect(getPath).toBe('/daemon/inbox/github-pr-settings');
+  expect(getLabel).toBe('GET /daemon/inbox/github-pr-settings');
+  expect(getOpts.mode).toBe('rest');
+  expect('signal' in getOpts).toBe(true);
+  expect('method' in getOpts).toBe(false);
+  expect(getOpts.validate(prSettingsView)).toEqual(prSettingsView);
+  const body = {
+    revision: 'r1',
+    enabled: true,
+    modelServiceId: 'flash(openai)',
+    maxConcurrentTasks: 3,
+    repositories: { 'github.com/org/repo': 'ws/a' },
+    models: ['flash(openai)'],
+  };
+  const [postPath, postLabel, postOpts] = val.inboxPrSettingsRequest(
+    body,
+    ctrl.signal,
+  );
+  expect(postPath).toBe('/daemon/inbox/github-pr-settings');
+  expect(postLabel).toBe('POST /daemon/inbox/github-pr-settings');
+  expect(postOpts).toMatchObject({
+    mode: 'rest',
+    signal: ctrl.signal,
+    method: 'POST',
+    body,
+  });
+  for (const change of [
+    { revision: 1 },
+    { enabled: 'yes' },
+    { modelServiceId: 1 },
+    { maxConcurrentTasks: 0 },
+    { maxConcurrentTasks: 17 },
+    { maxConcurrentTasks: 1.5 },
+    { repositories: [] },
+    { repositories: { 'github.com/org/repo': 1 } },
+    { models: 'x' },
+    { models: [1] },
+    { models: undefined },
+  ])
+    expect(() =>
+      val.validatePrSettings({ ...prSettingsView, ...change }),
+    ).toThrow('Invalid PR settings');
+  for (const raw of [undefined, null, [], 'x', {}])
+    expect(() => val.validatePrSettings(raw)).toThrow('Invalid PR settings');
+});
+
+it('calls the PR settings, task, usage, and report daemon endpoints', async () => {
+  const task = {
+    taskId: 't1',
+    workspaceId: 'ws',
+    repository: 'github.com/org/repo',
+    prNumber: 2,
+    headSha: 'a'.repeat(40),
+    action: 'review' as const,
+    modelServiceId: 'flash',
+    state: 'succeeded',
+  };
+  const tokens = {
+    inputTokens: 1,
+    outputTokens: 0,
+    cachedTokens: null,
+    totalTokens: 1,
+  };
+  const usage = {
+    summary: { ...tokens, requests: 1, unknownRequests: 0 },
+    requests: [tokens],
+    maxTokens: 10,
+    maxRequests: 2,
+    elapsedMs: 7,
+  };
+  const updated = { ...prSettingsView, enabled: true };
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  for (const value of [
+    prSettingsView,
+    updated,
+    { tasks: [task] },
+    usage,
+    { report: 'ok' },
+  ])
+    fetch.mockResolvedValueOnce(Response.json(value));
+  const client = new DaemonClient({
+    baseUrl: 'http://daemon/prefix',
+    token: 'test',
+    fetch,
+  });
+  const ctrl = new AbortController();
+  expect(await client.inboxPrSettings(undefined, ctrl.signal)).toEqual(
+    prSettingsView,
+  );
+  ctrl.abort();
+  expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+  const body = {
+    revision: 'r1',
+    enabled: true,
+    modelServiceId: 'flash(openai)',
+    maxConcurrentTasks: 3,
+    repositories: { 'github.com/org/repo': 'ws/a' },
+  };
+  expect(await client.inboxPrSettings(body)).toEqual(updated);
+  expect(await client.getInboxPrTasks('ws')).toEqual([task]);
+  expect(await client.getInboxPrUsage('ws', 't1')).toEqual(usage);
+  expect(await client.getInboxPrReport('ws', 't1')).toBe('ok');
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    'http://daemon/prefix/daemon/inbox/github-pr-settings',
+    'http://daemon/prefix/daemon/inbox/github-pr-settings',
+    'http://daemon/prefix/daemon/inbox/github-pr-tasks?workspaceId=ws',
+    'http://daemon/prefix/daemon/inbox/github-pr-tasks/t1/usage?workspaceId=ws',
+    'http://daemon/prefix/daemon/inbox/github-pr-tasks/t1/report?workspaceId=ws',
+  ]);
+  for (const [, init] of fetch.mock.calls)
+    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer test');
+  expect(fetch.mock.calls[1]?.[1]).toMatchObject({
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+  expect(fetch.mock.calls[2]?.[1]?.method).toBeUndefined();
+  client.dispose();
+});
+
+it('exports PR task, usage, and token count types from the daemon barrel', () => {
+  const tokens: Sdk.TokenCounts = {
+    inputTokens: 1,
+    outputTokens: null,
+    cachedTokens: null,
+    totalTokens: 1,
+  };
+  const task: Sdk.InboxPrTask = {
+    taskId: 't1',
+    workspaceId: 'ws',
+    repository: 'github.com/org/repo',
+    prNumber: 1,
+    headSha: 'a'.repeat(40),
+    action: 'review',
+    modelServiceId: 'flash',
+    state: 'queued',
+  };
+  const usage: Sdk.InboxPrUsage = {
+    summary: { ...tokens, requests: 1, unknownRequests: 0 },
+    requests: [tokens],
+  };
+  expect([task.action, usage.requests.length]).toEqual(['review', 1]);
 });

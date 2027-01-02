@@ -1881,6 +1881,28 @@ export class DaemonClient {
     return this.jsonRequest(...Inbox.getInboxAgentRequest(signal));
   }
 
+  inboxPrSettings(...args: Parameters<typeof Inbox.inboxPrSettingsRequest>) {
+    return this.jsonRequest(...Inbox.inboxPrSettingsRequest(...args));
+  }
+
+  getInboxPrTasks(
+    ...args: Parameters<typeof Inbox.getInboxPrTasksRequest>
+  ): Promise<Inbox.InboxPrTask[]> {
+    return this.jsonRequest(...Inbox.getInboxPrTasksRequest(...args));
+  }
+
+  getInboxPrUsage(
+    ...args: Parameters<typeof Inbox.getInboxPrUsageRequest>
+  ): Promise<Inbox.InboxPrUsage> {
+    return this.jsonRequest(...Inbox.getInboxPrUsageRequest(...args));
+  }
+
+  getInboxPrReport(
+    ...args: Parameters<typeof Inbox.getInboxPrReportRequest>
+  ): Promise<string> {
+    return this.jsonRequest(...Inbox.getInboxPrReportRequest(...args));
+  }
+
   analyzeInbox(
     request: { modelServiceId: string; question?: string },
     signal?: AbortSignal,

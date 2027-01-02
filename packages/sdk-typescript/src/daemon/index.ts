@@ -43,6 +43,9 @@ export type {
   DaemonInboxPlanStats,
   DaemonInboxProposedAction,
   DaemonInboxUndoResult,
+  InboxPrTask,
+  InboxPrUsage,
+  TokenCounts,
 } from './inbox-agent.js';
 export type * from './inbox-scheduler.js';
 export { createInboxLearningClient } from './inbox-learning-requests.js';
