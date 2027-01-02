@@ -907,9 +907,12 @@ import {
   isScheduledTaskDrop,
   isTaggedAbortError,
 } from './utils/scheduledTaskManualRun';
+import { managedSendBinding } from './daemon/managed-send-binding';
 import {
   getSendWorkspace,
+  isReservedSendOptions,
   parseSendCommand,
+  shouldRefuseManagedDraft,
   resolveSendWorkspace,
   type SendCommand,
 } from './utils/sendCommand';
@@ -13286,11 +13289,25 @@ export function App({
       const callerCwd = connection.workspaceCwd;
       if (!callerSessionId || !callerCwd) return false;
       const linked = command.daemon !== undefined;
-      const workspaceCwd = linked
-        ? command.workspace
-        : command.workspace === undefined
-          ? callerCwd
-          : resolveSendWorkspace(sendWorkspaces, command.workspace);
+      const managed = command.workspace?.startsWith('managed:');
+      const managedSubSessionBinding =
+        managed && sendCommandAvailable && !linked
+          ? managedSendBinding(
+              managedAgentProvider,
+              connection.capabilities,
+              workspace.client,
+            )
+          : undefined;
+      if (managed && !managedSubSessionBinding) {
+        pushToast('error', t('managed.unavailable'));
+        return false;
+      }
+      const workspaceCwd =
+        linked || managed
+          ? command.workspace
+          : command.workspace === undefined
+            ? callerCwd
+            : resolveSendWorkspace(sendWorkspaces, command.workspace);
       if (
         lockedWorkspaceCwd &&
         (linked || workspaceCwd !== lockedWorkspaceCwd)
@@ -13338,7 +13355,8 @@ export function App({
           {
             prompt: command.message,
             ...(linked ? { daemon: command.daemon } : {}),
-            ...(linked || workspaceCwd !== callerCwd
+            ...(managedSubSessionBinding ? { managedSubSessionBinding } : {}),
+            ...(linked || managed || workspaceCwd !== callerCwd
               ? { workspace: workspaceCwd }
               : {}),
             ...(command.sessionId
@@ -13348,7 +13366,7 @@ export function App({
           connection.clientId,
         );
         commitAccepted?.();
-        if (!linked) {
+        if (!linked && !managed) {
           sessionCatalogController.sessionCreated(
             result.workspaceCwd ?? callerCwd,
             result.sessionId,
@@ -13382,6 +13400,9 @@ export function App({
       lockedWorkspaceCwd,
       onSubmitBefore,
       pushToast,
+      connection.capabilities,
+      managedAgentProvider,
+      sendCommandAvailable,
       sendDaemonAvailable,
       sendWorkspaces,
       sessionCatalogController,
@@ -24898,9 +24919,11 @@ export function App({
             return true;
           }
           if (
-            cmd === 'send' &&
-            (sendCommandAvailable ||
-              getSendWorkspace(text.slice(match[0].length)) === null)
+            (cmd === 'send' &&
+              (sendCommandAvailable ||
+                getSendWorkspace(text.slice(match[0].length)) === null)) ||
+            (cmd.toLowerCase() === 'send' &&
+              isReservedSendOptions(text.slice(match[0].length)))
           ) {
             if (!requireActiveSessionForLocalCommand()) return false;
             if (images?.length || files?.length) {
@@ -27680,6 +27703,10 @@ export function App({
       if (refuseStaleLocalFile(metadata?.inputAnnotations)) return false;
       const command = metadata?.continuationCommand;
       const text = command?.text ?? submittedText;
+      if (shouldRefuseManagedDraft(text, metadata, hiddenCommands)) {
+        pushToast('error', t('managed.unavailable'));
+        return false;
+      }
       const shellSubmission =
         metadata?.shellMode === true ||
         (command ? startsWithShellBang(command.text) : false);
@@ -27698,9 +27725,12 @@ export function App({
     [
       collaborationAvailable,
       handleEditorSubmit,
+      hiddenCommands,
+      pushToast,
       refuseStaleLocalFile,
       sendCommandAvailable,
       submitAgentChat,
+      t,
     ],
   );
   restoredSubmitRef.current = submitComposerInput;
