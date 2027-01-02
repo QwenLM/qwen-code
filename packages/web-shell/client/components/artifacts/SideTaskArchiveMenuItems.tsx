@@ -40,6 +40,7 @@ export function SideTaskRetryMenuItem({
   return (
     <DropdownMenuItem
       aria-busy={retrying}
+      data-side-task-retry
       disabled={retrying || disabled}
       onSelect={(event) => {
         event.preventDefault();

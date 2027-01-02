@@ -24,7 +24,11 @@ const second = { sessionId: 'b', displayName: 'Beta' };
 
 async function setup({
   session1Tabs = [],
-}: { session1Tabs?: readonly Record<string, unknown>[] } = {}) {
+  archivedSessions = [],
+}: {
+  session1Tabs?: readonly Record<string, unknown>[];
+  archivedSessions?: readonly { sessionId: string; displayName: string }[];
+} = {}) {
   mockConnection.capabilities.features = [
     'session_side_task',
     'session_archive',
@@ -44,8 +48,13 @@ async function setup({
         archiveState?: string;
       },
     ) => {
-      if (options?.archiveState !== 'active' || !options.sourceId)
-        return { sessions: [] };
+      if (!options?.sourceId) return { sessions: [] };
+      if (options.archiveState === 'archived') {
+        return {
+          sessions: options.sourceId === 'session-1' ? archivedSessions : [],
+        };
+      }
+      if (options.archiveState !== 'active') return { sessions: [] };
       if (options.sourceId === 'session-2')
         return { sessions: [{ sessionId: 'c', displayName: 'Gamma' }] };
       if (options.cursor === 'opaque') return more();
@@ -233,6 +242,149 @@ it('forgets a restored optimistic row when archive reports it missing', async ()
   expect(
     testState.latestArtifactPanelProps?.sideTasks?.map((row) => row.title),
   ).not.toContain('Beta');
+});
+
+it('removes a stale archived row when unarchive reports it missing', async () => {
+  await setup({ archivedSessions: [second] });
+  const archivedTitles = () =>
+    testState.latestArtifactPanelProps?.archivedSideTasks?.map(
+      (row) => row.title,
+    );
+  expect(archivedTitles()).toContain('Beta');
+  const list = vi.mocked(mockWorkspace.client.listWorkspaceSessionsPage);
+  const original = list.getMockImplementation()!;
+  list.mockImplementation(async (cwd, options) => {
+    if (options?.archiveState === 'archived') return { sessions: [] };
+    return original(cwd, options);
+  });
+  mockWorkspace.client.workspaceByCwd.mockReturnValue({
+    ...mockWorkspace.client.workspaceByCwd('/tmp/project'),
+    unarchiveSessionsData: vi.fn(async () => ({
+      unarchived: [],
+      alreadyActive: [],
+      resolvedConflicts: [],
+      notFound: [second.sessionId],
+      errors: [],
+    })),
+  });
+  await act(async () => {
+    await testState.latestArtifactPanelProps!.onUnarchiveSideTasks!([
+      {
+        sessionId: second.sessionId,
+        title: second.displayName,
+        workspaceCwd: '/tmp/project',
+        archivable: true,
+      },
+    ]);
+    await flush();
+  });
+  expect(archivedTitles()).not.toContain('Beta');
+});
+
+it('prunes an expired restored row when the refreshed first page fails', async () => {
+  const now = vi.spyOn(Date, 'now');
+  try {
+    await setup();
+    const archivedTask = {
+      sessionId: second.sessionId,
+      title: second.displayName,
+      workspaceCwd: '/tmp/project',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      archivable: true,
+    };
+    mockWorkspace.client.workspaceByCwd.mockReturnValue({
+      ...mockWorkspace.client.workspaceByCwd('/tmp/project'),
+      unarchiveSessionsData: vi.fn(async () => ({
+        unarchived: [archivedTask.sessionId],
+        alreadyActive: [],
+        resolvedConflicts: [],
+        notFound: [],
+        errors: [],
+      })),
+    });
+    now.mockReturnValue(1_000_000);
+    await act(async () => {
+      await testState.latestArtifactPanelProps!.onUnarchiveSideTasks!([
+        archivedTask,
+      ]);
+      await flush();
+    });
+    expect(
+      testState.latestArtifactPanelProps?.sideTasks?.map((row) => row.title),
+    ).toContain('Beta');
+    const list = vi.mocked(mockWorkspace.client.listWorkspaceSessionsPage);
+    const original = list.getMockImplementation()!;
+    list.mockImplementation(async (cwd, options) => {
+      if (
+        options?.archiveState === 'active' &&
+        options?.sourceId === 'session-1' &&
+        !options.cursor
+      ) {
+        throw new Error('offline');
+      }
+      return original(cwd, options);
+    });
+    now.mockReturnValue(1_000_000 + RESTORED_SIDE_TASK_RETENTION_MS + 1);
+    await act(async () => {
+      testState.latestArtifactPanelProps!.onSideTaskMenuOpen!();
+      await flush();
+    });
+    expect(
+      testState.latestArtifactPanelProps?.sideTasks?.map((row) => row.title),
+    ).not.toContain('Beta');
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it('refreshes the retention window when the same task is restored again', async () => {
+  const now = vi.spyOn(Date, 'now');
+  try {
+    const { rerender } = await setup();
+    const archivedTask = {
+      sessionId: second.sessionId,
+      title: second.displayName,
+      workspaceCwd: '/tmp/project',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      archivable: true,
+    };
+    mockWorkspace.client.workspaceByCwd.mockReturnValue({
+      ...mockWorkspace.client.workspaceByCwd('/tmp/project'),
+      unarchiveSessionsData: vi.fn(async () => ({
+        unarchived: [archivedTask.sessionId],
+        alreadyActive: [],
+        resolvedConflicts: [],
+        notFound: [],
+        errors: [],
+      })),
+    });
+    now.mockReturnValue(1_000_000);
+    await act(async () => {
+      await testState.latestArtifactPanelProps!.onUnarchiveSideTasks!([
+        archivedTask,
+      ]);
+      await flush();
+    });
+    now.mockReturnValue(1_000_000 + RESTORED_SIDE_TASK_RETENTION_MS - 1_000);
+    await act(async () => {
+      await testState.latestArtifactPanelProps!.onUnarchiveSideTasks!([
+        archivedTask,
+      ]);
+      await flush();
+    });
+    now.mockReturnValue(1_000_000 + RESTORED_SIDE_TASK_RETENTION_MS + 1_000);
+    mockConnection.sessionId = 'session-2';
+    rerender();
+    await flush();
+    mockConnection.sessionId = 'session-1';
+    rerender();
+    await flush();
+    expect(
+      testState.latestArtifactPanelProps?.sideTasks?.map((row) => row.title),
+    ).toEqual(expect.arrayContaining(['Alpha', 'Beta']));
+  } finally {
+    now.mockRestore();
+  }
 });
 
 it('drops a restored optimistic row after the retention bound', async () => {

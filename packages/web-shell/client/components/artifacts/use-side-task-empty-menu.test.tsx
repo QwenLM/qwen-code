@@ -186,6 +186,21 @@ describe('useSideTaskEmptyMenu focus intent', () => {
     expect(result.current.shouldFocusEntry).toBe(false);
   });
 
+  it('keeps the menu mounted when only a continuation page exists', () => {
+    const { result } = renderHook((props) => useSideTaskEmptyMenu(props), {
+      initialProps: {
+        ...baseProps,
+        sideTasks: [],
+        archivedSideTasks: [],
+        hasMoreSideTasks: true,
+      },
+      wrapper,
+    });
+    expect(result.current.showSideTaskMenuItems).toBe(true);
+    expect(result.current.hasSideTaskMenu).toBe(true);
+    expect(result.current.retryItem).toBeNull();
+  });
+
   it('keeps focus intent outside when pointerdown dismisses the entry', () => {
     const host = document.createElement('div');
     document.body.appendChild(host);

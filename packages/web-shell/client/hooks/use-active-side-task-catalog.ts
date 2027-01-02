@@ -149,8 +149,13 @@ export function useActiveSideTaskCatalog({
         }
         const next = [...previous.items];
         for (const sideTask of items) {
-          if (next.some((item) => item.sessionId === sideTask.sessionId))
+          const existingIndex = next.findIndex(
+            (item) => item.sessionId === sideTask.sessionId,
+          );
+          if (existingIndex !== -1) {
+            next[existingIndex] = { ...next[existingIndex], ...sideTask };
             continue;
+          }
           const restoredItem = { ...sideTask };
           const updatedAt = Date.parse(sideTask.updatedAt ?? '') || 0;
           const index = next.findIndex(
@@ -178,11 +183,7 @@ export function useActiveSideTaskCatalog({
       }
       const restoredAt = Date.now();
       for (const item of items) {
-        const existing = pending.get(item.sessionId);
-        pending.set(item.sessionId, {
-          item,
-          restoredAt: existing?.restoredAt ?? restoredAt,
-        });
+        pending.set(item.sessionId, { item, restoredAt });
       }
       if (
         currentScope.current.scopeKey !== origin.scopeKey ||
@@ -285,23 +286,32 @@ export function useActiveSideTaskCatalog({
         })
         .catch(() => {
           if (request !== generation.current) return;
-          setCatalog((previous) =>
-            cursor
+          const expired = pruneExpiredRestored();
+          setCatalog((previous) => {
+            const base = expired.size
               ? {
                   ...previous,
+                  items: previous.items.filter(
+                    (item) => !expired.has(item.sessionId),
+                  ),
+                }
+              : previous;
+            return cursor
+              ? {
+                  ...base,
                   loaded: true,
                   generation: request,
                   pageFailed: true,
                 }
               : {
-                  ...previous,
+                  ...base,
                   loaded: true,
                   generation: request,
                   nextCursor: undefined,
                   pageFailed: false,
                   failedGeneration: request,
-                },
-          );
+                };
+          });
         });
     },
     [

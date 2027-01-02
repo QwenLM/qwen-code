@@ -14806,6 +14806,7 @@ export function App({
           ...results.flatMap((result) => result.unarchived),
           ...results.flatMap((result) => result.alreadyActive),
         ]);
+        const notFound = new Set(results.flatMap((result) => result.notFound));
         if (restored.size > 0) {
           const restoredItems = sideTasks.filter((sideTask) =>
             restored.has(sideTask.sessionId),
@@ -14815,7 +14816,9 @@ export function App({
             parentSessionId: originParentSessionId,
           });
           refreshSideTaskCatalog();
-          refreshSideTaskArchive(restored);
+        }
+        if (restored.size > 0 || notFound.size > 0) {
+          refreshSideTaskArchive(new Set([...restored, ...notFound]));
         }
         const errorMessages = [
           ...results.flatMap((result) =>

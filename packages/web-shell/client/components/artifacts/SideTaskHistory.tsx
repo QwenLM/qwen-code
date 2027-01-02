@@ -197,7 +197,7 @@ export function SideTaskHistory({
         return;
       }
       const row = menu.querySelector<HTMLElement>(
-        '[role="menuitem"]:not([aria-disabled="true"])',
+        '[role="menuitem"]:not([aria-disabled="true"]):not([data-side-task-retry])',
       );
       const next =
         raw === input ? (select ?? row) : keyEvent.shiftKey ? input : row;
