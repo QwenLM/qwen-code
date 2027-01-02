@@ -71,7 +71,10 @@ import {
   persistSubscriptionModel,
   prepareSubscriptionModelPersistence,
 } from '../../config/subscription-model-persistence.js';
-import { formatAuxModelSelectorForDisplay } from '../../utils/aux-model-selector.js';
+import {
+  findUnregisteredAllowlistDrop,
+  formatAuxModelSelectorForDisplay,
+} from '../../utils/aux-model-selector.js';
 import {
   formatUnsupportedVoiceModelMessage,
   isSelectableVoiceModel,
@@ -84,7 +87,6 @@ import {
   checkAdvisorModelAvailability,
   isAdvisorModelEligible,
 } from '../../config/advisor-model.js';
-
 function formatModalities(modalities?: InputModalities): string {
   if (!modalities) return t('text-only');
   const parts: string[] = [];
@@ -998,6 +1000,16 @@ export function ModelDialog({
         const advisorModel = selectedEntry.isRuntime
           ? advisorSelector
           : `${advisorSelector}\0${selectedEntry.model.registryBaseUrl ?? ''}`;
+        // Managed allowlist: a model the registry dropped (no registered
+        // route left) is not selectable, even when the availability check
+        // alone would let it through (issue #12805, R5-3).
+        const dropped = findUnregisteredAllowlistDrop(config, advisorModel, {
+          fastModel: config.getFastModel?.(),
+        });
+        if (dropped) {
+          setErrorMessage(t('Selected Advisor model is unavailable.'));
+          return;
+        }
         if (!checkAdvisorModelAvailability(config, advisorModel).available) {
           setErrorMessage(t('Selected Advisor model is unavailable.'));
           return;

@@ -18,6 +18,7 @@ import { getPersistScopeForModelSelection } from '@qwen-code/settings/config/mod
 import { publicProviderBaseUrl } from '../utils/acpModelUtils.js';
 import {
   SettingScope,
+  readModelPolicyOptions,
   type LoadedSettings,
 } from '@qwen-code/settings/config/settings.js';
 import {
@@ -236,6 +237,10 @@ export function createVoiceModelSource(
   scenes?: SubscriptionSceneCatalog,
   onlyDiscovered = false,
 ): VoiceModelSource {
+  // Managed model policy (issue #12805): voice models resolve through
+  // the same registry, so the same policy governs them — the allowlist
+  // with its workspace-only exemption and the operator builtins disable.
+  const modelPolicy = readModelPolicyOptions(settings);
   let cachedModels:
     | ReturnType<VoiceModelSource['getAllConfiguredModels']>
     | undefined;
@@ -245,6 +250,9 @@ export function createVoiceModelSource(
       const registry = new ModelRegistry(
         settings.merged.modelProviders,
         settings.merged.providerProtocol,
+        modelPolicy.allowedModelBaseUrls,
+        modelPolicy.qwenOAuthBuiltinsDisabled,
+        modelPolicy.allowedBaseUrlsWorkspaceOnly,
       );
       if (scenes !== undefined) registry.setSubscriptionScenes(scenes);
       const ids = new Set(scenes?.voice?.map(({ id }) => id));

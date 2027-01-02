@@ -11,11 +11,14 @@ import {
   boundActionTemplateEntries,
   validateBoundActionEntries,
 } from '@qwen-code/channel-base/bound-session-prompt';
+import { isBaseUrlAllowed } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { DEFAULT_PCT } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
 import {
   getOperatorTrustSettings,
   loadSettings,
+  readModelPolicyOptions,
   readSettingsSnapshot,
   SettingScope,
   workspaceTightenOnlyVerdict,
@@ -69,6 +72,7 @@ import {
   type AcpSessionBridge,
 } from '../acp-session-bridge.js';
 import {
+  findUnregisteredAllowlistDrop,
   isAuxModelSelectorSettingKey,
   publicAuxModelSelectorValue,
 } from '../support/utils/aux-model-selector.js';
@@ -735,6 +739,19 @@ const SCOPE_MAP: Record<string, SettingScope> = {
   workspace: SettingScope.Workspace,
 };
 
+/**
+ * A settings write refused by the managed model policy (issue #12805). The
+ * HTTP handlers answer it as a 400 carrying the message — it is an
+ * operator-actionable refusal, not a persistence failure.
+ */
+export class SettingWritePolicyError extends Error {}
+
+function sendSettingWritePolicyError(res: Response, err: unknown): boolean {
+  if (!(err instanceof SettingWritePolicyError)) return false;
+  res.status(400).json({ error: err.message, code: 'invalid_value' });
+  return true;
+}
+
 export function prepareSettingWrites(
   workspace: string,
   scope: SettingScope,
@@ -751,6 +768,56 @@ export function prepareSettingWrites(
     return { persistedValue: value.trim(), publicValue: value.trim() };
   }
   if (key !== 'mcpServers') {
+    // Managed endpoint allowlist (issue #12805): the Web Shell can write
+    // back an advisor/image selector the daemon model listing emitted — that
+    // listing reads raw scopes, so a policy-excluded model is offerable in
+    // every selector form (endpoint-qualified, empty suffix, bare). Judge the
+    // selector, not its suffix shape: refuse an off-list endpoint suffix,
+    // and refuse a selector whose model the registry dropped with no
+    // registered route left — the same predicate the next CLI start uses to
+    // refuse it. Endpoint-less values for registered (or exempt built-in)
+    // models still persist. The policy is read first and the registry is
+    // built only when one is in force: with no allowlist the write never
+    // needed the registry, and building one validates the whole
+    // modelProviders config, so an unrelated invalid entry would turn a
+    // valid write into an opaque server error (issue #12805).
+    if (
+      (key === 'advisorModel' || key === 'imageModel') &&
+      typeof value === 'string' &&
+      value.trim() !== ''
+    ) {
+      const loaded = loadSettings(workspace, {
+        skipLoadEnvironment: true,
+        skipWorkspaceSettings: !workspaceTrusted,
+        workspaceTrusted,
+      });
+      const policy = loaded.merged.model?.allowedBaseUrls;
+      if (policy !== undefined) {
+        const models = new ModelsConfig({
+          modelProvidersConfig: loaded.merged.modelProviders,
+          providerProtocolConfig: loaded.merged.providerProtocol,
+          ...readModelPolicyOptions(loaded),
+          // The registry's allowlist judge needs the env baseUrl layer,
+          // exactly as a session's Config hands it over (issue #12805).
+          env: process.env,
+        });
+        const endpointIndex = value.indexOf('\0');
+        const suffix = endpointIndex < 0 ? '' : value.slice(endpointIndex + 1);
+        if (suffix && !isBaseUrlAllowed(suffix, policy)) {
+          throw new SettingWritePolicyError(
+            `${key} endpoint is not in the managed allowlist 'model.allowedBaseUrls'; choose a model on an allowed endpoint or ask the operator to add it to the allowlist.`,
+          );
+        }
+        const dropped = findUnregisteredAllowlistDrop(models, value, {
+          fastModel: loaded.merged.fastModel,
+        });
+        if (dropped) {
+          throw new SettingWritePolicyError(
+            `${key} model '${dropped.id}' was excluded from the model registry by the managed allowlist 'model.allowedBaseUrls'; choose a model on an allowed endpoint or ask the operator to allow its endpoint.`,
+          );
+        }
+      }
+    }
     const { persistedValue: resolvedPersistedValue, companionWriteFactory } =
       resolveAuxModelSettingWrites({
         workspace,
@@ -1496,6 +1563,9 @@ export function registerWorkspaceSettingsRoutes(
               ? err.cause
               : err;
           if (sendGenerationClosedError(res, cause)) return 'unchanged_failure';
+          if (sendSettingWritePolicyError(res, cause)) {
+            return 'unchanged_failure';
+          }
           if (DICTATION_SETTINGS.has(key) && sendVoiceError(res, cause)) {
             return 'unchanged_failure';
           }
@@ -1972,6 +2042,9 @@ export function registerWorkspaceQualifiedSettingsRoutes(
               ? err.cause
               : err;
           if (sendGenerationClosedError(res, cause)) return 'unchanged_failure';
+          if (sendSettingWritePolicyError(res, cause)) {
+            return 'unchanged_failure';
+          }
           if (DICTATION_SETTINGS.has(key) && sendVoiceError(res, cause)) {
             return 'unchanged_failure';
           }

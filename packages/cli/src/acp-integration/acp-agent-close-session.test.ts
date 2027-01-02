@@ -87,6 +87,7 @@ vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => ({
     typeof import('@qwen-code/settings/config/settings.js')
   >()),
   loadSettings: vi.fn(),
+  isAllowedBaseUrlsWorkspaceOnly: vi.fn(() => false),
 }));
 
 vi.mock('../config/settings-cache.js', async () => {

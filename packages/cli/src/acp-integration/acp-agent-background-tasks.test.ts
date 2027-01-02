@@ -177,6 +177,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       }),
       expect.any(Function),
       userSettingsPath,
+      // allowedBaseUrlsWorkspaceOnly (issue #12805): no workspace-only list.
+      false,
     );
 
     mockConnectionState.resolve();

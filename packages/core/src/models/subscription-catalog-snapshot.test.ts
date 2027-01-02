@@ -232,20 +232,34 @@ describe('Subscription catalog shared snapshot', () => {
 
     vi.mocked(subscriptionModels.readCachedSubscriptionCatalog).mockClear();
 
-    const emptySnapshotRegistry = new ModelRegistry(undefined, undefined, {
-      cachedSubscriptionCatalog: null,
-    });
+    const emptySnapshotRegistry = new ModelRegistry(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { cachedSubscriptionCatalog: null },
+    );
     expect(
       subscriptionModels.readCachedSubscriptionCatalog,
     ).not.toHaveBeenCalled();
     expect(emptySnapshotRegistry.getSubscriptionModelIds()).toEqual([]);
 
-    const injectedSnapshotRegistry = new ModelRegistry(undefined, undefined, {
-      cachedSubscriptionCatalog: {
-        models: ['injected-chat'],
-        scenes: { voice: [{ id: 'injected-voice' }] },
+    const injectedSnapshotRegistry = new ModelRegistry(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        cachedSubscriptionCatalog: {
+          models: ['injected-chat'],
+          scenes: { voice: [{ id: 'injected-voice' }] },
+        },
       },
-    });
+    );
     expect(
       subscriptionModels.readCachedSubscriptionCatalog,
     ).not.toHaveBeenCalled();

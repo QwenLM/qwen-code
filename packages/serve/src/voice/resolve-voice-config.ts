@@ -7,6 +7,7 @@
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import {
   loadSettings,
+  readModelPolicyOptions,
   readSettingsSnapshot,
 } from '@qwen-code/settings/config/settings.js';
 import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
@@ -66,6 +67,9 @@ function buildModelsConfig(
     initialAuthType: resolvedCliConfig.authType,
     modelProvidersConfig: merged.modelProviders,
     providerProtocolConfig: merged.providerProtocol,
+    // Managed model policy (issue #12805): the allowlist with its
+    // workspace-only exemption and the operator builtins disable.
+    ...readModelPolicyOptions(settings),
     generationConfig: resolvedCliConfig.generationConfig,
     generationConfigSources: resolvedCliConfig.sources,
   });

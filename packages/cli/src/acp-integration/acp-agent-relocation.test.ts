@@ -376,6 +376,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         expect.objectContaining({ initialWorkingDir: wtDir }),
         expect.anything(),
         expect.anything(),
+        // No workspace-scope allowedBaseUrls in the session settings.
+        false,
       );
       expect(innerConfig.initialize).toHaveBeenCalledWith(
         expect.not.objectContaining({ skipMcpDiscovery: true }),

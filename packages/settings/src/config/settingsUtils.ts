@@ -344,6 +344,10 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
   // A repository must not opt the daemon into unattended restart auto-continuation.
   { section: 'serve', key: 'restartRecovery' },
   { section: 'ui', key: 'allowedApprovalModes' },
+  // Disabling the built-in Qwen OAuth (personal Qwen login) models is an
+  // operator decision; a trusted workspace must not make it (issue #12805).
+  // The merge-time strip and the generic "ignored" warning follow from this.
+  { section: 'model', key: 'qwenOAuthBuiltinsDisabled' },
 ] as const satisfies ReadonlyArray<{
   readonly section: keyof Settings;
   readonly key: string;
@@ -443,6 +447,7 @@ export const WORKSPACE_RESTRICTED_SETTING_KEYS: readonly string[] =
  */
 export const WORKSPACE_NON_OVERRIDING_SETTINGS = [
   { section: 'security', key: 'allowedHttpHookUrls' },
+  { section: 'model', key: 'allowedBaseUrls' },
 ] as const satisfies ReadonlyArray<{
   readonly section: keyof Settings;
   readonly key: string;

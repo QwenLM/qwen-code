@@ -32,6 +32,7 @@ import {
 } from '@qwen-code/qwen-code-core';
 import { AgentSideConnection } from '@agentclientprotocol/sdk';
 import {
+  isAllowedBaseUrlsWorkspaceOnly,
   loadSettings,
   SettingScope,
 } from '@qwen-code/settings/config/settings.js';
@@ -995,6 +996,10 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     expect(discoveryLoad?.[1]).toEqual(
       expect.objectContaining({ experimentalLsp: false }),
     );
+    // The discovery config is a real loadCliConfig call: it carries the
+    // workspace-only allowlist exemption like a session does (R5-1).
+    expect(discoveryLoad?.[12]).toBe(false);
+    expect(vi.mocked(isAllowedBaseUrlsWorkspaceOnly)).toHaveBeenCalled();
     vi.mocked(getMCPServerStatus).mockReturnValue(MCPServerStatus.CONNECTED);
     await expect(
       agent.extMethod(SERVE_STATUS_EXT_METHODS.workspaceMcp, {}),

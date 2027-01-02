@@ -84,7 +84,10 @@ type SandboxSettingsInput = {
 
 type BareModeModelSettings = Pick<
   NonNullable<Settings['model']>,
-  'catalogRefresh' | 'maxToolCallsPerTurn'
+  | 'catalogRefresh'
+  | 'maxToolCallsPerTurn'
+  | 'allowedBaseUrls'
+  | 'qwenOAuthBuiltinsDisabled'
 >;
 
 type OperatorSettingsScope = SandboxSettingsInput & {
@@ -136,20 +139,73 @@ export function selectOperatorCatalogRefresh(
   return selected;
 }
 
+/**
+ * The managed model controls (issue #12805) an operator scope keeps in force
+ * even when a trusted project replaces the whole `model` section with a
+ * non-object (null/`[]`/scalar). Each key resolves like a normal load: system
+ * over user over system defaults. Values are restored RAW so the config
+ * layer's shape validation (`assertAllowedBaseUrlsSetting`,
+ * `assertQwenOAuthBuiltinsDisabledSetting`) still runs on them — a mistyped
+ * operator value must stay a startup error, not be silently dropped here. A
+ * key absent from every operator scope is left absent so the merge (and the
+ * schema defaults) decide, exactly as when the workspace did not replace the
+ * section.
+ */
+export function selectOperatorModelControls(
+  ...scopes: OperatorSettingsScope[]
+): {
+  allowedBaseUrls?: unknown;
+  qwenOAuthBuiltinsDisabled?: unknown;
+} {
+  const selected: {
+    allowedBaseUrls?: unknown;
+    qwenOAuthBuiltinsDisabled?: unknown;
+  } = {};
+  for (const scope of scopes) {
+    const model = scope.model;
+    if (!model) continue;
+    if (model.allowedBaseUrls !== undefined) {
+      selected.allowedBaseUrls = model.allowedBaseUrls;
+    }
+    if (model.qwenOAuthBuiltinsDisabled !== undefined) {
+      selected.qwenOAuthBuiltinsDisabled = model.qwenOAuthBuiltinsDisabled;
+    }
+  }
+  return selected;
+}
+
 /** Bare mode still honors operator confinement without loading project/env data. */
 export function readOperatorSandboxSettings(): SandboxSettingsInput {
   return sandboxSettingsFromScopes(readOperatorSettingsScopes());
 }
 
+/** The bare-mode model controls of one operator scope (issue #12805). */
+export interface BareModeModelControls {
+  allowedBaseUrls?: string[];
+  qwenOAuthBuiltinsDisabled?: boolean;
+}
+
 /**
  * The operator settings bare mode keeps: sandbox confinement, the
  * usage-statistics choice so `--bare` cannot turn a privacy opt-out back on,
- * the models.dev refresh choice, and the per-turn tool-call cap.
- * Scopes resolve like a normal load (system over user over system defaults).
+ * the models.dev refresh choice, the per-turn tool-call cap, and the model
+ * controls (managed endpoint allowlist, Qwen OAuth builtins disable) so
+ * `--bare` cannot escape an operator lockdown (issue #12805). Scopes resolve
+ * like a normal load (system over user over system defaults). The model
+ * controls are returned PER SCOPE, unmerged: the caller places each scope's
+ * controls in that scope's settings slot so the normal merge decides
+ * precedence and every scope-aware consumer (the disable warning's
+ * attribution, the workspace-only exemption) sees the scope a value came
+ * from.
  */
 export function readBareModeOperatorSettings(): SandboxSettingsInput & {
   privacy?: { usageStatisticsEnabled: boolean };
   model?: BareModeModelSettings;
+  modelByScope: {
+    systemDefaults?: BareModeModelControls;
+    user?: BareModeModelControls;
+    system?: BareModeModelControls;
+  };
 } {
   const scopes = readOperatorSettingsScopes();
   const usageStatisticsEnabled = scopes.reduce<boolean | undefined>(
@@ -173,12 +229,43 @@ export function readBareModeOperatorSettings(): SandboxSettingsInput & {
     const cap = scope.model?.maxToolCallsPerTurn;
     if (cap !== undefined) model.maxToolCallsPerTurn = cap;
   }
+  // Values pass through raw: the config layer applies the same
+  // interpretation a normal load would (strict `=== true`, non-array
+  // allowedBaseUrls is a startup error), so bare mode cannot diverge.
+  const modelControls = (
+    scope: OperatorSettingsScope,
+  ): BareModeModelControls | undefined => {
+    const scopeModel = scope.model;
+    if (
+      scopeModel?.allowedBaseUrls === undefined &&
+      scopeModel?.qwenOAuthBuiltinsDisabled === undefined
+    ) {
+      return undefined;
+    }
+    return {
+      ...(scopeModel.allowedBaseUrls !== undefined
+        ? { allowedBaseUrls: scopeModel.allowedBaseUrls as string[] }
+        : {}),
+      ...(scopeModel.qwenOAuthBuiltinsDisabled !== undefined
+        ? {
+            qwenOAuthBuiltinsDisabled:
+              scopeModel.qwenOAuthBuiltinsDisabled as boolean,
+          }
+        : {}),
+    };
+  };
+  const [systemDefaultsScope, userScope, systemScope] = scopes;
   return {
     ...sandboxSettingsFromScopes(scopes),
     ...(usageStatisticsEnabled === undefined
       ? {}
       : { privacy: { usageStatisticsEnabled } }),
     ...(Object.keys(model).length > 0 ? { model } : {}),
+    modelByScope: {
+      systemDefaults: modelControls(systemDefaultsScope),
+      user: modelControls(userScope),
+      system: modelControls(systemScope),
+    },
   };
 }
 

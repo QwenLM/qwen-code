@@ -1104,6 +1104,7 @@ vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
       return { security: { folderTrust: { enabled } } };
     },
     SettingScope: { User: 'User', Workspace: 'Workspace' },
+    isAllowedBaseUrlsWorkspaceOnly: vi.fn(() => false),
     loadSettings,
     readSettingsSnapshot: vi.fn((cwd: string) => loadSettings(cwd)),
     reloadEnvironment: vi.fn(() => ({ updatedKeys: [], removedKeys: [] })),

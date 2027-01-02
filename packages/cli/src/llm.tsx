@@ -65,6 +65,7 @@ import {
   createMinimalSettings,
   getSettingsWarnings,
   getOperatorTrustSettings,
+  isAllowedBaseUrlsWorkspaceOnly,
   loadSettings,
   preResolveHomeEnvOverrides,
 } from './config/settings.js';
@@ -842,6 +843,8 @@ export async function main() {
             : {}),
         },
         buildEnabledSkillNamesProvider(settings),
+        undefined,
+        isAllowedBaseUrlsWorkspaceOnly(settings),
       );
 
       if (!settings.merged.security?.auth?.useExternal) {
@@ -1231,6 +1234,7 @@ export async function main() {
         : undefined,
       buildEnabledSkillNamesProvider(settings),
       settings.user.path,
+      isAllowedBaseUrlsWorkspaceOnly(settings),
       async () => {
         const { getTerminalImageRenderSupport } = await import(
           './ui/utils/terminal-image-renderer.js'

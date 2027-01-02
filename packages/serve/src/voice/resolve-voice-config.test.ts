@@ -19,6 +19,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mocks.loadSettings,
+  readModelPolicyOptions: () => ({
+    allowedModelBaseUrls: undefined,
+    qwenOAuthBuiltinsDisabled: false,
+    allowedBaseUrlsWorkspaceOnly: false,
+  }),
   readSettingsSnapshot: mocks.readSettingsSnapshot,
 }));
 

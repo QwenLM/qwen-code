@@ -35,6 +35,17 @@ function normalizeAllowances(
 
 const allowedProcessEnvAccesses = normalizeAllowances([
   [
+    'packages/serve/src/aux-model-setting-write.ts',
+    {
+      reason:
+        'The managed allowlist setting-write gate builds the model registry ' +
+        'under the managed model policy with the env baseUrl layer a session ' +
+        'Config hands over, so a write refused here is refused identically ' +
+        'at the next startup (issue #12805).',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
     'packages/serve/src/hooks-management-contract.ts',
     {
       reason:
@@ -895,6 +906,16 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/routes/workspace-settings.ts',
+    {
+      reason:
+        'The managed allowlist setting-write gate judges the env baseUrl layer ' +
+        'the same way a session Config does, so a write refused here is ' +
+        'refused identically at the next startup (issue #12805).',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
     'packages/serve/src/server/fs-factory.ts',
     {
       reason:
@@ -1264,7 +1285,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:WEB_SEARCH_TIMEOUT_MS': 1,
         'key:http_proxy': 1,
         'key:https_proxy': 1,
-        whole: 2,
+        whole: 3,
       },
     },
   ],

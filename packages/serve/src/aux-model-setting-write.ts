@@ -19,6 +19,7 @@ import {
 } from './support/utils/acpModelUtils.js';
 import {
   loadSettings,
+  readModelPolicyOptions,
   type LoadedSettings,
   type SettingScope,
 } from '@qwen-code/settings/config/settings.js';
@@ -186,6 +187,14 @@ export function resolveAuxModelSettingWrites(params: {
   const models = new ModelsConfig({
     modelProvidersConfig: loaded.merged.modelProviders,
     providerProtocolConfig: loaded.merged.providerProtocol,
+    // The registry these selectors resolve against is built under the
+    // managed model policy (issue #12805) exactly as a session would build
+    // it, so a policy-excluded model is refused here, not just at the next
+    // CLI start.
+    ...readModelPolicyOptions(loaded),
+    // The registry's allowlist judge needs the env baseUrl layer, exactly
+    // as a session's Config hands it over (issue #12805).
+    env: process.env,
   });
   const allModels = models.getAllConfiguredModels();
 

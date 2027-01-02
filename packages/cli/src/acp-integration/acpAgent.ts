@@ -351,6 +351,7 @@ import type { LoadedSettings } from '../config/settings.js';
 import { getSubscriptionStartupFallbackModel } from '../config/modelProvidersScope.js';
 import {
   getOperatorTrustSettings,
+  isAllowedBaseUrlsWorkspaceOnly,
   loadSettings,
   readSettingsSnapshot,
   SettingScope,
@@ -4849,6 +4850,10 @@ class QwenAgent implements Agent {
               : {}),
           },
           buildEnabledSkillNamesProvider(settings),
+          undefined,
+          // Workspace-only allowlist exemption for the Qwen OAuth built-ins
+          // (issue #12805), derived from the same LoadedSettings.
+          isAllowedBaseUrlsWorkspaceOnly(settings),
         ),
       );
       config.setMcpTransportPool(this.mcpPool);
@@ -18360,6 +18365,11 @@ class QwenAgent implements Agent {
         : undefined,
       agentHostReadOnly ? undefined : buildEnabledSkillNamesProvider(settings),
       settings.user.path,
+      // Workspace-only allowlist exemption for the Qwen OAuth built-ins
+      // (issue #12805), derived from the LoadedSettings mergedSettings came
+      // from — omitting it fails personal Qwen login closed with an
+      // operator-scope error for a repository's own list.
+      isAllowedBaseUrlsWorkspaceOnly(settings),
     );
     sandboxGuards.assertSandboxSessionConfigPreserved(this.config, config);
     // /clear rotates the recording ID while the ACP transport keeps its ID.
