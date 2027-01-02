@@ -20,6 +20,8 @@ import * as sessionTracing from '@qwen-code/qwen-code-core/telemetry/session-tra
 import * as telemetrySdk from '@qwen-code/qwen-code-core/telemetry/sdk.js';
 import type { Span } from '@opentelemetry/api';
 import { createHash } from 'node:crypto';
+import { externalDelivery } from './hosted-external-text-fixture.js';
+import { runHostedExternalText } from './hosted-external-text.js';
 import * as classifier from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import { getRuntimeContentGenerator } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
@@ -1165,6 +1167,31 @@ describe('Hosted Harness model boundary', () => {
       { text: 'updated guidance' },
       ...attachments,
     ]);
+  });
+
+  it('sends exact external text in the first round, never on recovery or ordinary input', async () => {
+    const model = config([{ type: LlmEventType.Finished }]);
+    state.config['getAllConfiguredModels'] = () => [
+      { id: 'test-model', authType: 'openai' },
+    ];
+    state.config['switchModel'] = vi.fn();
+    const { target, snapshot } = externalDelivery();
+    const { text } = snapshot;
+    const take = vi
+      .fn()
+      .mockResolvedValueOnce({ target, snapshot })
+      .mockRejectedValue(new Error('already taken'));
+    const run = (mode: 'fresh' | 'recovery') =>
+      runHostedExternalText(target, input.cwd, input.signal, mode, take);
+    await run('fresh');
+    await expect(run('recovery')).rejects.toThrow('blocked');
+    await expect(run('fresh')).rejects.toThrow('already taken');
+    expect(take).toHaveBeenCalledTimes(2);
+    expect(model.requests).toEqual([
+      [{ text: 'Attached file "dir/a.txt" (text/plain):' }, { text }],
+    ]);
+    await runHostedHarnessTextTurn({ ...input, sessionId: target.sessionId });
+    expect(model.requests[1]).toEqual([{ text: input.prompt }]);
   });
 
   it('passes attachments as real model parts while a prompt Hook only replaces the text', async () => {
