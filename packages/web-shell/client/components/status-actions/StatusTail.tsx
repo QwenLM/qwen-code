@@ -136,6 +136,7 @@ interface Options
   prActions?: SessionPrActionHandlers;
   readOnly?: boolean;
   prHost?: StatusTailPrHost;
+  userIntervened?: boolean;
   idle: boolean;
   primary: boolean;
   workspaceSettingsState: { status?: Settings; error?: unknown };
@@ -464,6 +465,7 @@ export function useStatusTail(options: Options) {
     Boolean(visible),
     (button) => setTrigger(button),
     prFillTracker,
+    options.userIntervened,
   );
   const items =
     visible && !blocked
@@ -598,6 +600,7 @@ export function useStatusTail(options: Options) {
     intents,
     prBar: quick?.recovery ?? quick?.bar,
     prDetails: quick?.details,
+    prPrecompressStrip: quick?.precompressStrip,
     promptLanguage,
     hasStatusActions: items.length > 0,
   };
