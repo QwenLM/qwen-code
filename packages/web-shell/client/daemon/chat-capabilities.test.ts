@@ -13,7 +13,6 @@ const NON_EMPTY_DECISIONS = {
   workspace_artifact_library_stream: ['artifacts'],
   session_set_model: ['modelSelection'],
   session_context_usage: ['contextUsage'],
-  session_context_usage_messages: ['contextUsageMessages'],
   session_tasks: ['tasks'],
   session_agents: ['tasks'],
   session_agent_trace: ['diagnostics'],
@@ -47,12 +46,15 @@ describe('daemon chat capability map', () => {
     expect(nonEmpty).toEqual(NON_EMPTY_DECISIONS);
   });
 
-  it('keeps transport and daemon-only tags out of the shared regions', () => {
+  it('keeps transport, daemon-only and action-gated tags out of the shared regions', () => {
     expect(DAEMON_CHAT_CAPABILITY_MAP.health).toEqual([]);
     expect(DAEMON_CHAT_CAPABILITY_MAP.require_auth).toEqual([]);
     expect(DAEMON_CHAT_CAPABILITY_MAP.realtime_voice).toEqual([]);
     expect(DAEMON_CHAT_CAPABILITY_MAP.workspace_local_terminal).toEqual([]);
     expect(DAEMON_CHAT_CAPABILITY_MAP.session_worktree_branch_v1).toEqual([]);
     expect(DAEMON_CHAT_CAPABILITY_MAP.session_worktree_handoff_v1).toEqual([]);
+    expect(DAEMON_CHAT_CAPABILITY_MAP.session_context_usage_messages).toEqual(
+      [],
+    );
   });
 });

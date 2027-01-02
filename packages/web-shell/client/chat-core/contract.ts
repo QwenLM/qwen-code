@@ -128,7 +128,6 @@ export interface SessionOpsController {
 
 export interface ChatCapabilities {
   readonly contextUsage: boolean;
-  readonly contextUsageMessages: boolean;
   readonly usageStats: boolean;
   readonly modelSelection: boolean;
   readonly approvalSelection: boolean;

@@ -88,7 +88,7 @@ Web Shell 的上下文面板（`ContextUsagePanel` / `ContextUsageMessage`）已
 2. **`packages/serve/src/capability-parity.ts`**：
    - 两个标签均登记为 `NO_MANAGED_EQUIVALENT('Managed diagnostics snapshots carry bounded token aggregates only and do not expose raw session prompt or history payloads')`。
 3. **`packages/web-shell/client/daemon/chat-capabilities.ts`**：
-   - `session_context_usage_messages` 映射为 `contextUsageMessages`。
+   - `session_context_usage_messages` 不映射共享聊天区域；Messages 入口由 `getContextUsageMessages` 动作门控。
 4. **向后兼容**：
    - **未声明 `session_context_usage_content` 的 daemon**（旧版本、执行沙箱或尚未实现单项读取的 ACP 子进程）：Web Shell 不请求 `GET /session/:id/context-usage/item`，仍展示用量摘要。带 `absolutePath` 的工作区指令文件继续通过 `onOpenMemoryFile` → `readContextInstructionFile` 打开，其余条目保持静态展示。
    - **旧客户端访问新 daemon**：`ServeSessionContextUsage` 上新增的 `startupContextItems` 和 `skillToolDefinitionTokens` 为可选字段，旧客户端自动忽略，继续正常展示 `breakdown.startupContext`。

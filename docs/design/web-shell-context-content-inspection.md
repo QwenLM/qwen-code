@@ -88,7 +88,7 @@ Notes:
 2. **`packages/serve/src/capability-parity.ts`**:
    - Both tags are registered with `NO_MANAGED_EQUIVALENT('Managed diagnostics snapshots carry bounded token aggregates only and do not expose raw session prompt or history payloads')`.
 3. **`packages/web-shell/client/daemon/chat-capabilities.ts`**:
-   - Map `session_context_usage_messages` -> `contextUsageMessages`.
+   - `session_context_usage_messages` maps to no shared chat region; the Messages entry is gated by the `getContextUsageMessages` action.
 4. **Backward compatibility**:
    - **Daemons without `session_context_usage_content`** include older versions, execution sandboxes and hosts whose ACP child lacks item reads. Web Shell still shows the summary and skips `GET /session/:id/context-usage/item`. Workspace instructions with an `absolutePath` keep the `onOpenMemoryFile` → `readContextInstructionFile` fallback. Other rows stay static.
    - **Older clients** ignore the optional `startupContextItems` and `skillToolDefinitionTokens` fields on `ServeSessionContextUsage` and keep rendering `breakdown.startupContext` unchanged.
