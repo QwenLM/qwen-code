@@ -281,6 +281,7 @@ describe('SessionAgentLiveRuns', () => {
     ]);
     expect(node.querySelector('[aria-label="Stopped"]')).not.toBeNull();
     expect(node.querySelector('[aria-label="Running"]')).toBeNull();
+    expect(node.querySelector('[data-running-ring]')).toBeNull();
     expect(node.querySelector('[data-running]')).toBeNull();
   });
 

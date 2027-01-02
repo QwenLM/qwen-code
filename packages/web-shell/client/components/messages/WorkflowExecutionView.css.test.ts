@@ -34,25 +34,64 @@ it('declares the 9px workflow ring and its document-mode freeze', () => {
       'utf8',
     ),
   );
-  const declarationsFor = (selector: string) => {
-    const values: Record<string, string> = {};
-    root.walkRules((rule) => {
-      if (rule.parent !== root || rule.selector !== selector) return;
+  const declarations: Array<{
+    selector: string;
+    prop: string;
+    value: string;
+    topLevel: boolean;
+  }> = [];
+  root.walkRules((rule) => {
+    for (const selector of rule.selectors) {
+      const normalized = selector
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/"/g, "'");
+      if (
+        normalized.includes(':not(') ||
+        normalized.includes('::') ||
+        !(
+          normalized.includes('runningRing') ||
+          normalized.includes('data-running-ring')
+        )
+      ) {
+        continue;
+      }
       rule.walkDecls((decl) => {
-        values[decl.prop] = decl.value;
+        declarations.push({
+          selector: normalized,
+          prop: decl.prop,
+          value: decl.value,
+          topLevel: rule.parent === root,
+        });
       });
-    });
-    return values;
-  };
-  expect(declarationsFor('.nodeState .runningRing')).toMatchObject({
-    width: '9px',
-    height: '9px',
+    }
   });
+  const sizes = declarations.filter(
+    (decl) => decl.prop === 'width' || decl.prop === 'height',
+  );
+  expect(sizes.length).toBeGreaterThan(0);
+  expect(sizes.every((decl) => decl.value === '9px')).toBe(true);
+  for (const prop of ['width', 'height']) {
+    expect(
+      declarations.some(
+        (decl) => decl.topLevel && decl.prop === prop && decl.value === '9px',
+      ),
+    ).toBe(true);
+  }
+  const animations = declarations.filter(
+    (decl) => decl.prop === 'animation' || decl.prop === 'animation-name',
+  );
+  expect(animations.length).toBeGreaterThan(0);
+  expect(animations.every((decl) => decl.value === 'none')).toBe(true);
   expect(
-    declarationsFor(
-      ":global([data-transcript-render-mode='document']) .runningRing",
-    ).animation,
-  ).toBe('none');
+    declarations.some(
+      (decl) =>
+        decl.topLevel &&
+        decl.prop === 'animation' &&
+        decl.value === 'none' &&
+        decl.selector.includes("[data-transcript-render-mode='document']"),
+    ),
+  ).toBe(true);
 });
 
 describe('Workflow toolbar disabled hover contracts', () => {

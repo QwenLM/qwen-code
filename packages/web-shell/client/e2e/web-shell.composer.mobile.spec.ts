@@ -1918,8 +1918,13 @@ test('mobile stop remains reachable with a queued draft @smoke', async ({
   const squareColor = await square.evaluate(
     (icon) => getComputedStyle(icon).backgroundColor,
   );
+  const track = ring.locator('circle');
+  await expect(track).toHaveCount(1);
+  expect(
+    Number(await track.evaluate((el) => getComputedStyle(el).strokeOpacity)),
+  ).toBeGreaterThan(0);
   const strokes = await ring
-    .locator('[stroke]')
+    .locator('circle, ellipse, line, path, polygon, polyline, rect')
     .evaluateAll((nodes) => nodes.map((el) => getComputedStyle(el).stroke));
   expect(strokes.length).toBeGreaterThan(0);
   expect(strokes.every((stroke) => stroke === squareColor)).toBe(true);

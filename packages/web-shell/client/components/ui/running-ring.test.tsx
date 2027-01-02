@@ -40,23 +40,26 @@ describe('RunningRingIcon', () => {
     expect(ring.getAttribute('data-running-ring')).toBe('');
     expect(ring.getAttribute('viewBox')).toBe('0 0 24 24');
     expect(ring.getAttribute('fill')).toBe('none');
-    const track = ring.querySelector('circle');
-    expect(track?.getAttribute('cx')).toBe('12');
-    expect(track?.getAttribute('cy')).toBe('12');
-    expect(track?.getAttribute('r')).toBe('9');
-    expect(track?.getAttribute('stroke-opacity')).toBe('0.22');
-    const arc = ring.querySelector('path');
-    expect(arc?.getAttribute('d')).toBe('M4.206 16.5a9 9 0 0 1 12.294-12.294');
-    expect(arc?.getAttribute('stroke-linecap')).toBe('round');
-    expect(ring.querySelector('circle')?.getAttribute('stroke')).toBe(
-      'currentColor',
-    );
-    expect(ring.querySelector('path')?.getAttribute('stroke')).toBe(
-      'currentColor',
-    );
+    const tracks = ring.querySelectorAll('circle');
+    const arcs = ring.querySelectorAll('path');
+    expect(tracks).toHaveLength(1);
+    expect(arcs).toHaveLength(1);
+    const track = tracks[0];
+    expect(track.getAttribute('cx')).toBe('12');
+    expect(track.getAttribute('cy')).toBe('12');
+    expect(track.getAttribute('r')).toBe('9');
+    expect(track.getAttribute('stroke-opacity')).toBe('0.22');
+    expect(track.getAttribute('stroke')).toBe('currentColor');
+    const arc = arcs[0];
+    expect(arc.getAttribute('d')).toBe('M4.206 16.5a9 9 0 0 1 12.294-12.294');
+    expect(arc.getAttribute('stroke-linecap')).toBe('round');
+    expect(arc.getAttribute('stroke')).toBe('currentColor');
+    expect(arc.getAttribute('stroke-opacity')).toBeNull();
     expect(ring.getAttribute('stroke-width')).toBe('1.7');
     for (const child of ring.querySelectorAll('*')) {
       expect(child.getAttribute('stroke-width')).toBeNull();
+      expect(child.getAttribute('fill')).toBeNull();
+      expect((child as SVGElement).style.strokeWidth).toBe('');
     }
     expect(ring.getAttribute('width')).toBe('14');
     expect(ring.getAttribute('height')).toBe('14');
@@ -84,5 +87,6 @@ describe('RunningRingIcon', () => {
     expect(ring.getAttribute('class')).toContain('[animation-duration:1.15s]');
     expect(ring.getAttribute('class')).toContain('motion-reduce:animate-none');
     expect(ring.getAttribute('class')).toContain('size-3');
+    expect(ring.getAttribute('class')).toContain('text-muted-foreground');
   });
 });
