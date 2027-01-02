@@ -422,12 +422,25 @@ describe.skipIf(process.platform === 'win32')('real ACP subprocess', () => {
   it('accepts locations-only updates for known calls without creating ghost tools', async () => {
     const options = params('locations-only');
     const toolCalls = vi.fn();
+    let observedLocations: unknown;
+    let sawOrphan = true;
     options.eventEmitter!.on(AgentEventType.TOOL_CALL, toolCalls);
+    options.eventEmitter!.on(AgentEventType.TOOL_RESULT, () => {
+      const tools = (
+        executor as unknown as {
+          tools: Map<string, { locations?: unknown }>;
+        }
+      ).tools;
+      observedLocations = tools.get('known-1')?.locations;
+      sawOrphan = tools.has('orphan-loc');
+    });
     const executor = await create(options);
     await executor.execute(context());
     expect(toolCalls.mock.calls.map(([event]) => event.callId)).toEqual([
       'known-1',
     ]);
+    expect(observedLocations).toEqual([{ path: '/repo/a.ts', line: 1 }]);
+    expect(sawOrphan).toBe(false);
     expect(executor.getExecutionSummary()).toMatchObject({
       totalToolCalls: 1,
     });
