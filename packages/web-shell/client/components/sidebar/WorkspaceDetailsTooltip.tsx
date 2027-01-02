@@ -222,6 +222,7 @@ export function WorkspaceDetailsTooltip({
   // open drawer is a layout state a desktop keyboard user also reaches, so a
   // click/keyboard open must stay available there.
   const openedByHoverRef = useRef(false);
+  const tabbedOutRef = useRef(false);
   // The picker's state is mirrored in a ref because Radix focuses the picker
   // as it opens: the focus/blur handlers that follow must already see it as
   // open, or they close the details out from under the picker.
@@ -414,10 +415,16 @@ export function WorkspaceDetailsTooltip({
       open={open}
       onOpenChange={(nextOpen) => {
         if (!nextOpen) {
+          const tabbedOut = tabbedOutRef.current;
+          tabbedOutRef.current = false;
           close(!hoverSuppressed);
+          // Tabbing past a keyboard-opened card returns focus to its row.
+          if (tabbedOut && !openedByHoverRef.current)
+            window.setTimeout(restoreAnchorFocus, 0);
           return;
         }
         openedByHoverRef.current = false;
+        tabbedOutRef.current = false;
         setOpen(true);
       }}
     >
@@ -502,6 +509,8 @@ export function WorkspaceDetailsTooltip({
         // the picker is open.
         onInteractOutside={(event) => {
           if (pickerOpenRef.current) event.preventDefault();
+          if (event.detail.originalEvent.type === 'focusin')
+            tabbedOutRef.current = true;
         }}
         onPointerEnter={() => {
           cancelClose();

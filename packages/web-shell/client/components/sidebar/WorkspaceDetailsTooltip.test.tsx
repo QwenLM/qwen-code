@@ -799,6 +799,43 @@ describe('WorkspaceDetailsTooltip menu suppression', () => {
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   });
 
+  it('returns focus to the row when tabbing out of a keyboard-opened card', async () => {
+    vi.useFakeTimers();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WorkspaceDetailsTooltip
+            label="workspace"
+            cwd="/workspace"
+            overview={undefined}
+            items={[]}
+          >
+            <button type="button">Workspace</button>
+          </WorkspaceDetailsTooltip>
+        </I18nProvider>,
+      );
+    });
+    const trigger = container.querySelector<HTMLButtonElement>('button')!;
+    await act(async () => {
+      trigger.focus();
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(document.activeElement).toBe(
+      document.querySelector('[role="dialog"]'),
+    );
+
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    await act(async () => {
+      outside.focus();
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    outside.remove();
+  });
+
   it('does not hand focus back to the row when suppression closes the card under a focused facet', async () => {
     const content = (suppressed: boolean) => (
       <SidebarHoverSuppressionContext.Provider value={suppressed}>
