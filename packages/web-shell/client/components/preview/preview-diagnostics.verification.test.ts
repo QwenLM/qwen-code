@@ -208,6 +208,31 @@ it('closes credential leaks, benign prose mangling, and quadratic scans', () => 
   ] as const) {
     expect(record(message).message).toBe(expected);
   }
+  for (const [message, expected] of [
+    ['/password value: abc123def456', '/[redacted] value: [redacted]'],
+    ['/password note: abc123def456', '/[redacted] note: [redacted]'],
+    ['/password details: abc123def456', '/[redacted] details: [redacted]'],
+  ] as const) {
+    expect(record(message).message).toBe(expected);
+  }
+  expect(record('/password value abc123def456').message).not.toContain(
+    'abc123def456',
+  );
+  for (const message of [
+    'x-api-key: header name in prose',
+    'config.api_key schema is documented',
+    'the x-api-key is documented in the docs',
+    'the x-api-key is optional in the docs',
+    'the x-api-key is supported in the docs',
+    'the x-api-key was documented in the docs',
+    'the x-api-key was optional in the docs',
+    'the x-api-key was supported in the docs',
+    'the api key rotation policy is documented',
+    'api-key rotation happens monthly',
+  ]) {
+    expect(record(message).message).toBe(message);
+  }
+  expect(record('X-Api-Key: abc123def').message).toBe('X-Api-Key: [redacted]');
 });
 
 it('keeps joined-header guard, sensitive-frame draft, and Authorization coverage', () => {

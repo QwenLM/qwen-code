@@ -59,6 +59,9 @@ const proseWords = new Set([
   'in',
   'active',
   'exceeded',
+  'documented',
+  'optional',
+  'supported',
 ]);
 
 const whitespaceProse = new Set([
@@ -69,7 +72,9 @@ const whitespaceProse = new Set([
   'id',
   'policy',
   'restored',
+  'rotation',
   'sauce',
+  'schema',
 ]);
 
 const credentialTokenPattern = /\b[A-Za-z0-9_-]{6,}\b/g;
@@ -122,11 +127,28 @@ const connectorKeys = new RegExp(
   `(${keyStart}${secretKeySource}["']?(?:[ \\t]+(?:header|cookie)){0,2}[ \\t]+(?:is|was|has|have|had|be|been|needs|requires|contains?)[ \\t]+)([^\\r\\n]+)`,
   'gi',
 );
+const spacedKeys = new RegExp(
+  `(${keyStart}${secretKeySource}["']?[ \\t]+[a-z]+[ \\t]*(?:[:=][ \\t]*)?)([^\\s,;}]+)`,
+  'gi',
+);
 
 function redactCredentialTokens(value: string) {
   return value.replace(credentialTokenPattern, (token) =>
     /[A-Za-z]/.test(token) && /\d/.test(token) ? '[redacted]' : token,
   );
+}
+
+function replaceSpacedKeys(match: string, prefix: string, raw: string) {
+  if (
+    raw.startsWith('[redacted]') ||
+    /^session[ \t]+(?:id|token)[ \t]*[:=]/i.test(prefix)
+  )
+    return match;
+  const hasSeparator = /[:=][ \t]*$/.test(prefix);
+  if (hasSeparator || (/[A-Za-z]/.test(raw) && /\d/.test(raw))) {
+    return match.slice(0, match.length - raw.length) + '[redacted]';
+  }
+  return match;
 }
 
 function hasProseWord(value: string) {
@@ -272,9 +294,11 @@ function replacePunctuationKeys(value: string) {
     }
     const firstToken = raw.split(/[ \t]/, 1)[0]!;
     const candidate = firstToken.replace(/[.,;:!?]+$/, '');
+    const apiKeyLabel = /api[._ -]?key/i.test(prefix);
     if (
       isDiagnosticText(prefix, suffix, firstToken) ||
       (proseWords.has(candidate) && candidate !== 'active') ||
+      (apiKeyLabel && whitespaceProse.has(candidate)) ||
       candidate.startsWith('[redacted]')
     ) {
       result += prefix + firstToken;
@@ -440,6 +464,11 @@ function sanitize(value: string, proxyOrigin: string) {
     )
     .replace(assignmentKeys, replaceAssignment);
   return replaceConnectors(replacePunctuationKeys(masked))
+    .replace(
+      spacedKeys,
+      (match, prefix: string, _suffix: string, raw: string) =>
+        replaceSpacedKeys(match, prefix, raw),
+    )
     .replace(whitespaceKeys, replaceWhitespaceKey)
     .replace(/\/[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*/g, (segment) =>
       isPathToken(segment.slice(1)) ? '/[redacted]' : segment,
