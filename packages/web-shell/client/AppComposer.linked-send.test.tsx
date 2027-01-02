@@ -20,11 +20,40 @@ import { bindManagedBootProvider } from './daemon/managed-send-binding';
 import { createJavaManagedAgentProvider } from './components/managed/java-managed-agent-provider';
 
 describe('App /send managed:', () => {
-  beforeEach(() => {
-    mockConnection.capabilities.features = ['session_sub_session_send'];
-    mockSessionActions.sendPrompt.mockClear();
-    editorCommit.mockClear();
-  });
+  it.each(['managed:docs', 'Managed:docs', 'MANAGED:docs'])(
+    'inserts the local workspace ID for a reserved label %s',
+    async (displayName) => {
+      mockConnection.capabilities.features = ['session_sub_session_send'];
+      const workspaces = [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+        {
+          id: 'loc-1',
+          cwd: '/work/local',
+          displayName,
+          primary: false,
+          trusted: true,
+        },
+      ];
+      mockWorkspace.capabilities = { workspaces };
+      const send = mockWorkspace.client.sendToSubSession
+        .mockReset()
+        .mockResolvedValue({ sessionId: 'kid' });
+      const { container } = renderApp();
+      await flush();
+      const item = testState.latestChatEditorProps
+        ?.slashArgumentCompleter?.('/send --workspace ')
+        ?.items.find((row) => row.label === displayName);
+      expect(item?.apply).toBe('/send --workspace loc-1 ');
+      testState.prompt = item!.apply + 'review';
+      await clickSubmit(container);
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        'session-1',
+        { prompt: 'review', workspace: '/work/local' },
+        'client-1',
+      );
+    },
+  );
+
   it.each([
     '/SEND --workspace managed:docs review',
     '/send --workspace "managed:docs review',
@@ -210,6 +239,9 @@ describe('App /send managed:', () => {
     'old SDK',
     'other instance',
     'managed home',
+    'locked',
+    'accepted after switch',
+    'failed after switch',
     'uppercase',
     'uppercase selector',
     'uppercase malformed',
@@ -218,8 +250,6 @@ describe('App /send managed:', () => {
     'provider switch',
     'caller switch',
     'unknown outcome',
-    'stale accepted',
-    'stale failure',
   ])('only dispatches through the matching boot binding: %s', async (mode) => {
     const provider = createJavaManagedAgentProvider({
       baseUrl: window.location.origin,
@@ -247,13 +277,49 @@ describe('App /send managed:', () => {
       '',
       mode === 'managed home' ? '/?managed=1' : '/?managed=0',
     );
-    const onToast = vi.fn();
+    const toasts: string[] = [];
     const { container, rerender } = renderApp({
       managedAgentProvider: provider,
-      onToast,
+      lockedWorkspaceCwd: mode === 'locked' ? '/tmp/project' : undefined,
+      onToast: (_, message) => toasts.push(message),
     });
     await flush();
-    if (mode.endsWith('switch') || mode === 'unknown outcome') {
+    if (mode === 'locked') {
+      const list = vi.spyOn(provider.workspaceBinding!, 'list');
+      await act(async () =>
+        testState.latestChatEditorProps?.onInputTextChange?.(
+          '/send --workspace ',
+        ),
+      );
+      expect(list).not.toHaveBeenCalled();
+    }
+    if (mode === 'accepted after switch' || mode === 'failed after switch') {
+      const post = Promise.withResolvers<{ sessionId: string }>();
+      send.mockReturnValueOnce(post.promise);
+      testState.prompt = '/send --workspace managed:ws hello';
+      await clickSubmit(container);
+      expect(send).toHaveBeenCalledOnce();
+      expect(editorCommit).not.toHaveBeenCalled();
+      testState.ownerVersion++;
+      mockConnection.sessionId = 'session-2';
+      rerender();
+      await act(async () => {
+        if (mode === 'accepted after switch')
+          post.resolve({ sessionId: 'kid' });
+        else post.reject(new Error('connection lost'));
+      });
+      expect(editorCommit).toHaveBeenCalledTimes(
+        mode === 'accepted after switch' ? 1 : 0,
+      );
+      expect(toasts).toEqual([]);
+      expect(sessionCatalogController.sessionCreated).not.toHaveBeenCalled();
+      return;
+    }
+    if (
+      mode === 'provider switch' ||
+      mode === 'caller switch' ||
+      mode === 'unknown outcome'
+    ) {
       const prefix = '/send --workspace ';
       const page = {
         supported: true,
@@ -311,42 +377,6 @@ describe('App /send managed:', () => {
       expect(sessionCatalogController.sessionCreated).not.toHaveBeenCalled();
       return;
     }
-    if (mode === 'stale accepted' || mode === 'stale failure') {
-      let resolveSend!: (value: unknown) => void;
-      let rejectSend!: (error: unknown) => void;
-      send.mockImplementationOnce(
-        () =>
-          new Promise((resolve, reject) => {
-            resolveSend = resolve;
-            rejectSend = reject;
-          }),
-      );
-      testState.prompt = '/send --workspace managed:ws hello';
-      await clickSubmit(container);
-      await flush();
-      expect(send).toHaveBeenCalledOnce();
-      testState.ownerVersion++;
-      mockConnection.sessionId = 'session-2';
-      rerender();
-      await act(async () => {
-        if (mode === 'stale accepted') resolveSend({ sessionId: 'kid' });
-        else rejectSend(new Error('403 forbidden'));
-      });
-      await flush();
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      expect(send).toHaveBeenCalledOnce();
-      expect(rawEnqueuePrompt).not.toHaveBeenCalled();
-      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
-      if (mode === 'stale accepted') {
-        // The accepted launch must clear the draft it came from, or the user
-        // returns to it and creates a second child.
-        expect(editorCommit).toHaveBeenCalledOnce();
-      } else {
-        expect(editorCommit).not.toHaveBeenCalled();
-        expect(onToast).toHaveBeenCalledWith('error', '403 forbidden');
-      }
-      return;
-    }
     testState.prompt =
       mode === 'uppercase'
         ? '/SEND --workspace managed:ws hello'
@@ -375,6 +405,16 @@ describe('App /send managed:', () => {
       expect(send).not.toHaveBeenCalled();
       expect(editorCommit).not.toHaveBeenCalled();
     }
+    if (mode === 'locked')
+      expect(toasts).toEqual([
+        expect.stringContaining(
+          'only send to and open sessions in its workspace',
+        ),
+      ]);
+    if (mode === 'uppercase')
+      expect(toasts).toEqual([expect.stringContaining('lowercase /send')]);
+    if (mode === 'continuation')
+      expect(toasts).toEqual([expect.stringContaining('--session-id')]);
     expect(rawEnqueuePrompt).not.toHaveBeenCalled();
     expect(sessionCatalogController.sessionCreated).not.toHaveBeenCalled();
   });
@@ -438,10 +478,7 @@ describe('App /send managed:', () => {
     await clickSubmit(container);
     expect(send).not.toHaveBeenCalled();
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
-    expect(onToast).toHaveBeenCalledWith(
-      'error',
-      'Use lowercase /send for Managed or linked sends.',
-    );
+    expect(onToast).toHaveBeenCalledWith('error', 'Use lowercase /send.');
   });
 
   it('reports the workspace lock before the Managed binding', async () => {
@@ -573,6 +610,19 @@ describe('App /send --daemon', () => {
       }
     },
   );
+
+  it('explains the command case for an uppercase linked send', async () => {
+    const toasts: string[] = [];
+    const { container } = renderApp({
+      onToast: (_, message) => toasts.push(message),
+    });
+    await flush();
+    testState.prompt = '/SEND --daemon peer --workspace shared hello';
+    await clickSubmit(container);
+    expect(toasts).toEqual([expect.stringContaining('lowercase /send')]);
+    expect(mockWorkspace.client.sendToSubSession).not.toHaveBeenCalled();
+    expect(editorCommit).not.toHaveBeenCalled();
+  });
 
   it('refuses a peer SDK that would drop daemon despite server support', async () => {
     Reflect.deleteProperty(

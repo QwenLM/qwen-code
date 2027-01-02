@@ -37,6 +37,22 @@ function makeTask(
 }
 
 describe('sub-session-fleet-model', () => {
+  it('labels Managed launches without offering local cancellation', () => {
+    const task = makeTask('managed', {
+      workspaceCwd: 'managed:w1',
+      managedWorkspaceId: 'w1',
+    });
+    expect(
+      buildSubSessionFleetEntries([
+        { ...task, managedWorkspaceDisplayName: 'Docs' },
+        task,
+      ]),
+    ).toMatchObject([
+      { location: 'Docs · managed:w1', canCancel: false },
+      { location: 'managed:w1', canCancel: false },
+    ]);
+  });
+
   it('classifies waiting only while running and ignores stale waiting flags on settled tasks', () => {
     expect(
       classifySubSessionBucket({ status: 'running', waitingForInput: true }),

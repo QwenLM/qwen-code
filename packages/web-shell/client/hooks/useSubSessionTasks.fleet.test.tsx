@@ -208,9 +208,10 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
       managedWorkspaceId: 'w1',
     };
     const mixed = { ...task, daemonLink: 'devbox' };
+    const mismatch = { ...task, workspaceCwd: 'managed:w2' };
     harness.getTasksMock.mockResolvedValue({
       sessionId: 'parent-1',
-      subSessions: [task, mixed],
+      subSessions: [task, mixed, mismatch],
     });
     await act(async () => root!.render(<Probe />));
     expect(harness.getTasksMock).toHaveBeenCalledWith({
@@ -220,10 +221,12 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
       includeManagedSubSessions: true,
     });
     expect(ref.current!.tasks).toEqual([task]);
+    expect(ref.current!.fleet.hasOverviewHistory).toBe(false);
     expect(harness.peekSessionSummary).not.toHaveBeenCalled();
     expect(harness.subscribeWorkspacePages).not.toHaveBeenCalled();
     ref.current!.fleet.onOpenSubSession(task);
     ref.current!.props.onOpenSubSession(mixed);
+    ref.current!.props.onOpenSubSession(mismatch);
     await ref.current!.props.onCancelSubSession!(task);
     expect(routes.openManaged).toHaveBeenCalledExactlyOnceWith(
       task.sessionId,
@@ -232,6 +235,14 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
     expect(routes.openLocal).not.toHaveBeenCalled();
     expect(routes.openRemote).not.toHaveBeenCalled();
     expect(harness.cancelMock).not.toHaveBeenCalled();
+
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: [task, localTask, remoteTask],
+    });
+    await act(async () => root!.render(<Probe refreshKey={1} />));
+    expect(ref.current!.fleet.hasOverviewHistory).toBe(true);
+    expect(ref.current!.overviewTasks).toEqual([localTask, remoteTask]);
   });
 
   it('persists only acknowledged attempts and keeps full panel history', async () => {

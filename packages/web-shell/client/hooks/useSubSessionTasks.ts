@@ -290,6 +290,10 @@ export function useEnvironmentSubSessions(deps: {
     workspace?.baseUrl,
     logicalSessionKey,
   );
+  const overviewTasks = useMemo(
+    () => tasks.filter((task) => !isManagedSubSessionTask(task)),
+    [tasks],
+  );
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
   const onOpenSubSession = useCallback(
@@ -478,6 +482,7 @@ export function useEnvironmentSubSessions(deps: {
   return useMemo(
     () => ({
       tasks,
+      overviewTasks,
       currentTasks,
       hasTaskSnapshot,
       acknowledgedTasks: acknowledged,
@@ -492,7 +497,7 @@ export function useEnvironmentSubSessions(deps: {
       },
       fleet: {
         subSessions: tasks.filter((task) => !acknowledged.has(task)),
-        hasOverviewHistory: tasks.length > 0,
+        hasOverviewHistory: overviewTasks.length > 0,
         onAcknowledge: acknowledge,
         baseWorkspaceCwd: workspaceCwd,
         catalogSummaries,
@@ -512,6 +517,7 @@ export function useEnvironmentSubSessions(deps: {
       onCancelSubSession,
       onOpenPanel,
       onOpenSubSession,
+      overviewTasks,
       tasks,
       workspaceCwd,
     ],

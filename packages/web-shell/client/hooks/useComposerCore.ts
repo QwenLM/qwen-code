@@ -3191,15 +3191,8 @@ export function useComposerCore(
         to: lineFrom + relativeResult.to,
       };
       closeAtMenu();
-      const previous = slashMenuRef.current;
-      const previousId = previous?.items[previous.selectedIndex]?.id;
-      const preservedIndex =
-        previousId === undefined
-          ? -1
-          : result.items.findIndex((item) => item.id === previousId);
       const currentIndex =
-        preferredIndex ??
-        (preservedIndex >= 0 ? preservedIndex : (previous?.selectedIndex ?? 0));
+        preferredIndex ?? slashMenuRef.current?.selectedIndex ?? 0;
       const selectedIndex = Math.max(
         0,
         Math.min(currentIndex, result.items.length - 1),
@@ -3373,7 +3366,17 @@ export function useComposerCore(
   // New argument data (a workspace's sessions arrived): recompute the menu
   // for a command being typed.
   useEffect(() => {
+    const menu = slashMenuRef.current;
+    let selectedId: string | undefined;
+    if (menu && menu.items.some((item) => item.beforeApply || item.disabled)) {
+      selectedId = menu.items[menu.selectedIndex]?.id;
+      setSlashMenu(null);
+    }
     if (!slashArgumentCompleter) return;
+    const preferredIndex = (items: SlashMenuState['items']) =>
+      selectedId === undefined
+        ? undefined
+        : items.findIndex((item) => item.id === selectedId);
     const view = viewRef.current;
     if (!view) {
       if (
@@ -3391,8 +3394,14 @@ export function useComposerCore(
       const safeCursor = Math.max(0, Math.min(start, text.length));
       const lineStart =
         safeCursor === 0 ? 0 : text.lastIndexOf('\n', safeCursor - 1) + 1;
-      if (slashArgumentCompleter(text.slice(lineStart, safeCursor))) {
-        refreshSlashMenuForMobile(text, start, end);
+      const result = slashArgumentCompleter(text.slice(lineStart, safeCursor));
+      if (result) {
+        refreshSlashMenuForMobile(
+          text,
+          start,
+          end,
+          preferredIndex(result.items),
+        );
       }
       return;
     }
@@ -3400,8 +3409,9 @@ export function useComposerCore(
       return;
     const { head } = view.state.selection.main;
     const line = view.state.doc.lineAt(head);
-    if (slashArgumentCompleter(line.text.slice(0, head - line.from))) {
-      refreshSlashMenuForView(view);
+    const result = slashArgumentCompleter(line.text.slice(0, head - line.from));
+    if (result) {
+      refreshSlashMenuForView(view, preferredIndex(result.items));
     }
   }, [
     getMobileSelection,

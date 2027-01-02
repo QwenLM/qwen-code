@@ -91,6 +91,27 @@ describe('parseSendCommand', () => {
     });
   });
 
+  it('treats a Managed selector prefix case-insensitively', () => {
+    expect(getSendWorkspace('--workspace MANAGED:ws look')).toBeNull();
+    expect(getSendWorkspace('--workspace "Managed:ws look')).toBeNull();
+    expect(parseSendCommand('--workspace MANAGED:ws look')).toEqual({
+      ok: true,
+      workspace: 'MANAGED:ws',
+      message: 'look',
+    });
+  });
+
+  it('keeps a malformed Managed or linked target out of the model', () => {
+    expect(getSendWorkspace('--workspace --daemon managed:ws look')).toBeNull();
+    expect(getSendWorkspace('--workspace "" managed:ws look')).toBeNull();
+    expect(getSendWorkspace('--workspace --daemon peer look')).toBeNull();
+    expect(getSendWorkspace('--workspace "" look')).toBeNull();
+    expect(
+      getSendWorkspace('--workspace "" tell me about managed:sessions'),
+    ).toBeNull();
+    expect(getSendWorkspace('tell me about managed:sessions')).toBeUndefined();
+  });
+
   it('takes everything after the options as the message', () => {
     expect(
       parseSendCommand(

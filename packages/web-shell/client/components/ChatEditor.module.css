@@ -728,11 +728,6 @@
   cursor: pointer;
 }
 
-.slashItem[data-managed-target] .slashCommand {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
 .slashItem:not([data-has-description]) {
   grid-template-columns: minmax(0, 1fr);
   column-gap: 0;
@@ -824,11 +819,8 @@
   overflow-wrap: normal;
 }
 
-/* Same-name Managed rows must stay distinguishable by touch, where there is
-   no hover detail; let the row take a second line instead of clipping the id. */
-:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
-  .slashItem[data-managed-target]
-  .slashCommand {
+/* Same-name Managed destinations are distinguished by the trailing ID. */
+.slashItem[data-managed-target] .slashCommand {
   white-space: normal;
   overflow-wrap: anywhere;
 }

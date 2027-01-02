@@ -13257,13 +13257,16 @@ export function App({
             : resolveSendWorkspace(sendWorkspaces, command.workspace);
       if (
         lockedWorkspaceCwd &&
-        (linked || workspaceCwd !== lockedWorkspaceCwd)
+        (linked || managed || workspaceCwd !== lockedWorkspaceCwd)
       ) {
         pushToast('error', t('send.workspaceLocked'));
         return false;
       }
-      const managedSubSessionBinding =
-        managed && !linked && !command.sessionId ? managedBinding : undefined;
+      if (managed && (managedMode || linked || command.sessionId)) {
+        pushToast('error', t('send.managedNewOnly'));
+        return false;
+      }
+      const managedSubSessionBinding = managed ? managedBinding : undefined;
       if (managed && !managedSubSessionBinding) {
         pushToast('error', t('managed.unavailable'));
         return false;
@@ -13326,9 +13329,6 @@ export function App({
           },
           connection.clientId,
         );
-        // The daemon accepted the launch, so clear the draft it came from
-        // even when the caller moved; the stored draft belongs to the
-        // original session and would otherwise be resubmitted.
         commitAccepted?.();
         if (managed && (!isCurrentSend() || !owner.isCurrent())) return true;
         if (!linked && !managed) {
@@ -13337,15 +13337,14 @@ export function App({
             result.sessionId,
           );
         }
-        if (owner.isCurrent()) {
+        if (owner.isCurrent() && (!managed || isCurrentSend())) {
           setSubSessionTasksRefresh((value) => value + 1);
         }
         return true;
       } catch (error) {
-        if (managed && (!isCurrentSend() || !owner.isCurrent())) {
-          pushToast('error', extractErrorDetail(error));
-          return false;
-        }
+        // A late failure keeps the original draft. Don't show its error or
+        // pause launches on a different session or provider.
+        if (managed && (!isCurrentSend() || !owner.isCurrent())) return false;
         if (appMountedRef.current && isSystemOverloadedError(error)) {
           const message = extractErrorDetail(error);
           setOverloadRefusal({
@@ -13370,6 +13369,7 @@ export function App({
       onSubmitBefore,
       pushToast,
       managedBinding,
+      managedMode,
       checkManagedTarget,
       isCurrentSend,
       sendDaemonAvailable,
@@ -24910,7 +24910,7 @@ export function App({
               return false;
             }
             if (cmd !== 'send') {
-              pushToast('error', t('send.lowercaseCommand'));
+              pushToast('error', t('send.commandCase'));
               return false;
             }
             const parsed = parseSendCommand(text.slice(match[0].length));
@@ -27511,10 +27511,6 @@ export function App({
     },
     t('environment.subSessions'),
   );
-  const overviewTasks = useMemo(
-    () => subSessions.tasks.filter((task) => !isManagedSubSessionTask(task)),
-    [subSessions.tasks],
-  );
   const composerSubSessionFleet = useMemo(
     () => ({
       ...subSessions.fleet,
@@ -27525,13 +27521,13 @@ export function App({
         environmentPanelItems.includes('subSessions')
           ? subSessions.fleet.onOpenPanel
           : undefined,
-      onOpenOverview:
-        overviewTasks.length > 0 ? parentOverview.open : undefined,
+      onOpenOverview: subSessions.fleet.hasOverviewHistory
+        ? parentOverview.open
+        : undefined,
     }),
     [
       environmentPanelItems,
       environmentPanelReachable,
-      overviewTasks,
       parentOverview.open,
       subSessions.fleet,
     ],
@@ -28966,7 +28962,7 @@ export function App({
     teamPanelMessages: toolActivityMessages,
     onOpenTeamMemberSession: openSessionPanel,
     subSessionsOverview: {
-      tasks: overviewTasks,
+      tasks: subSessions.overviewTasks,
       refresh: () => setSubSessionTasksRefresh((n) => n + 1),
       workspaceCwd: lockedWorkspaceCwd,
       managedMode,

@@ -416,6 +416,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'مساحة العمل مرتبطة. لا يمكنك إرسال رسائل في هذه الجلسة.',
   'managed.workspaceSharedFiles':
     'تتشارك الجلسات في مساحة العمل نفسها الملفات. يُتحقق من توفر الدليل قبل التنفيذ.',
+  'send.commandCase': 'استخدم ‎/send بأحرف صغيرة.',
+  'send.managedNewOnly':
+    'ابدأ جلسة مُدارة جديدة من جلسة محلية من دون ‎--daemon أو ‎--session-id.',
   'send.managedUnavailable':
     'لا توجد مساحة عمل مُدارة مطابقة يمكن بدء جلسة فيها.',
   'send.managedInvalid':
