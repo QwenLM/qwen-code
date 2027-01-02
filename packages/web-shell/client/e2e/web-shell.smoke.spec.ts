@@ -1431,20 +1431,17 @@ for (const width of [1280, 375]) {
     await gotoSession(page, scenario, daemon);
 
     const panel = page.locator('[data-web-shell-permission-panel]');
-    await expect(panel.getByText('Shell', { exact: true })).toHaveCSS(
-      'font-size',
-      '13px',
-    );
-    const icon = panel.getByText('?', { exact: true });
+    const title = panel.getByText('Needs approval · Shell', { exact: true });
+    await expect(title).toHaveCSS('font-size', '13px');
     const description = panel.getByText('Print a test message', {
       exact: true,
     });
     const commandBlock = panel.locator('div:has(> pre)').filter({
       hasText: 'printf web-shell-e2e',
     });
-    const iconLeft = (await icon.boundingBox())!.x;
-    expect((await description.boundingBox())!.x).toBeCloseTo(iconLeft, 0);
-    expect((await commandBlock.boundingBox())!.x).toBeCloseTo(iconLeft, 0);
+    const titleLeft = (await title.boundingBox())!.x;
+    expect((await description.boundingBox())!.x).toBeCloseTo(titleLeft, 0);
+    expect((await commandBlock.boundingBox())!.x).toBeCloseTo(titleLeft, 0);
     const reject = panel.getByRole('button', { name: 'Reject', exact: true });
     const allow = panel.getByRole('button', {
       name: 'Yes, allow once',
