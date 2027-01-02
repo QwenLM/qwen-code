@@ -36,7 +36,11 @@ import {
   getEffectiveReasoning,
   resolveReasoningForModel,
 } from '../reasoning-overrides.js';
-import { supportsGeminiXhigh } from '../gemini-reasoning.js';
+import {
+  GEMINI_HISTORY_TRANSFER_SIGNATURE,
+  isGemini3OrLater,
+  supportsGeminiXhigh,
+} from '../gemini-reasoning.js';
 import { buildSessionIdHeaders } from '../outbound-session-id.js';
 import {
   expandDynamicHeaders,
@@ -90,13 +94,7 @@ export function normalizeGeminiBaseUrl(
  * and earlier return HTTP 400 `INVALID_ARGUMENT` for nested audio/video tool
  * outputs and require them on a top-level `user` turn.
  */
-export function supportsGeminiFunctionResponseAudioVideo(
-  model: string | undefined,
-): boolean {
-  if (!model) return false;
-  const leaf = model.trim().split('/').pop()?.toLowerCase() ?? '';
-  return /^gemini-([3-9]|\d{2,})(?:[.-]|$)/.test(leaf);
-}
+export const supportsGeminiFunctionResponseAudioVideo = isGemini3OrLater;
 
 function getMediaModality(
   mimeType: string | undefined,
@@ -1108,17 +1106,8 @@ export class LlmContentGenerator implements ContentGenerator {
       supportsGeminiFunctionResponseAudioVideo(model);
 
     if (Array.isArray(contents)) {
-      const normalized = contents.flatMap((content) =>
-        this.stripContentFieldsList(content, allowNestedAudioVideo),
-      );
-      // `@google/genai`'s tContents picks the list kind from its FIRST entry
-      // and throws "Mixing Content and Parts is not supported" on any later
-      // entry of the other kind. What makes a list legal is therefore the
-      // presence of a Content, not of a bare entry: Parts and strings alone are
-      // PartUnion[], which the SDK folds into ONE user turn, and lifting a
-      // string beside a bare Part is precisely what created the mix that used
-      // to reach the SDK (R1-1). So lift every bare entry only once a Content
-      // is on the list, and never otherwise.
+      // The SDK rejects mixed Content/Part arrays. Fold each run of bare
+      // parts and strings into one user turn, keeping media with its prompt.
       // Mirrors the SDK's own `_isContent` (parts present and an array): role
       // is optional there, so an entry shaped `{ parts: [...] }` is a Content
       // to `tContents` and must not be folded in as a nested part here (R3-1).
@@ -1129,42 +1118,68 @@ export class LlmContentGenerator implements ContentGenerator {
         entry !== null &&
         'parts' in entry &&
         Array.isArray(entry.parts);
-      if (!normalized.some(isContentEntry)) {
-        // No turn of our own to preserve: hand the SDK the same single user
-        // turn it folds this bare run into, so the shape callers (and tests at
-        // the mocked boundary) see is the shape that reaches the wire. An empty
-        // list stays empty — tContents rejects it and callers assert on that.
-        if (normalized.length === 0) {
-          return normalized as GenerateContentParameters['contents'];
-        }
-        return [
-          {
-            role: 'user',
-            parts: normalized.map((entry) =>
-              typeof entry === 'string' ? { text: entry } : entry,
-            ),
-          } as Content,
-        ] as GenerateContentParameters['contents'];
-      }
-      // Contents are the turn boundaries; a maximal run of bare entries between
-      // them is ONE user turn — the same folding the Content-free branch above
-      // performs. Wrapping each entry separately would put an instruction and
-      // the media it describes in different turns whenever unrelated history
-      // happens to carry a Content (R4-1).
       const turns: Content[] = [];
       let bare: Part[] = [];
-      for (const entry of normalized) {
-        if (isContentEntry(entry)) {
-          if (bare.length > 0) {
-            turns.push({ role: 'user', parts: bare });
-            bare = [];
-          }
-          turns.push(entry);
-          continue;
+      let omittedModel = false;
+      const append = (turn: Content) => {
+        const last = turns.at(-1);
+        // Only join across a removed turn. Media promotion and reattachment
+        // deliberately create separate user turns.
+        if (omittedModel && last?.role === 'user' && turn.role === 'user') {
+          turns[turns.length - 1] = {
+            ...last,
+            parts: [...(last.parts ?? []), ...(turn.parts ?? [])],
+          };
+        } else {
+          turns.push(turn);
         }
-        bare.push(typeof entry === 'string' ? { text: entry } : entry);
+        omittedModel = false;
+      };
+      const flushBare = () => {
+        if (bare.length) {
+          append({ role: 'user', parts: bare });
+          bare = [];
+        }
+      };
+      for (const content of contents) {
+        const entries = this.stripContentFieldsList(
+          content,
+          allowNestedAudioVideo,
+        );
+        if (
+          !entries.length &&
+          isContentEntry(content) &&
+          content.role === 'model'
+        ) {
+          flushBare();
+          omittedModel = true;
+        }
+        for (const entry of entries) {
+          if (!isContentEntry(entry)) {
+            bare.push(typeof entry === 'string' ? { text: entry } : entry);
+            continue;
+          }
+          flushBare();
+          append(entry);
+        }
       }
-      if (bare.length > 0) turns.push({ role: 'user', parts: bare });
+      flushBare();
+      if (isGemini3OrLater(model)) {
+        for (let i = turns.length - 1; i >= 0; i--) {
+          const turn = turns[i]!;
+          if (
+            turn.role === 'user' &&
+            !turn.parts?.some((part) => part.functionResponse)
+          ) {
+            break;
+          }
+          if (turn.role !== 'model' || turns[i + 1]?.role !== 'user') continue;
+          const first = turn.parts?.find((part) => part.functionCall);
+          if (first && !first.thoughtSignature) {
+            first.thoughtSignature = GEMINI_HISTORY_TRANSFER_SIGNATURE;
+          }
+        }
+      }
       return turns as GenerateContentParameters['contents'];
     }
 
@@ -1203,8 +1218,8 @@ export class LlmContentGenerator implements ContentGenerator {
       }
       // A function-free bare Part is legal on the wire; the SDK folds such a
       // run into one turn of the surrounding role.
-      const stripped = this.stripPartForWire(part, allowNestedAudioVideo);
-      return stripped.droppedForeignEmptyThought ? [] : [stripped.part];
+      const stripped = this.stripPartFields(part, allowNestedAudioVideo);
+      return stripped === undefined ? [] : [stripped];
     }
 
     // Handle Content object
@@ -1303,42 +1318,16 @@ export class LlmContentGenerator implements ContentGenerator {
     ];
   }
 
-  private stripPartForWire(
-    part: Part,
-    allowNestedAudioVideo: boolean,
-    promotedMediaParts?: Part[],
-  ): { part: Part; droppedForeignEmptyThought: boolean } {
-    const droppedForeignSignature =
-      typeof part === 'object' &&
-      part !== null &&
-      part.thoughtSignature !== undefined &&
-      !isThoughtSignatureCompatibleWithWire(part, 'gemini');
-    const cleaned = this.stripPartFields(
-      part,
-      allowNestedAudioVideo,
-      promotedMediaParts,
-    );
-    return {
-      part: cleaned,
-      droppedForeignEmptyThought:
-        droppedForeignSignature && isUnsignedEmptyThoughtPart(cleaned),
-    };
-  }
-
   private sanitizeTurnParts(
     parts: Part[],
     allowNestedAudioVideo: boolean,
     promotedMediaParts?: Part[],
   ): Part[] {
-    const results = parts.map((part) =>
-      this.stripPartForWire(part, allowNestedAudioVideo, promotedMediaParts),
-    );
-    const remaining = results
-      .filter((entry) => !entry.droppedForeignEmptyThought)
-      .map((entry) => entry.part);
-    if (remaining.length === 0) {
-      return [];
-    }
+    const remaining = parts
+      .map((part) =>
+        this.stripPartFields(part, allowNestedAudioVideo, promotedMediaParts),
+      )
+      .filter((part) => part !== undefined);
     const filtered = remaining.filter((part) => !isUnsignedEmptyTextPart(part));
     return filtered.length > 0 ? filtered : remaining;
   }
@@ -1428,7 +1417,7 @@ export class LlmContentGenerator implements ContentGenerator {
     part: Part,
     allowNestedAudioVideo: boolean,
     promotedMediaParts?: Part[],
-  ): Part {
+  ): Part | undefined {
     if (typeof part === 'string') {
       return part;
     }
@@ -1493,6 +1482,7 @@ export class LlmContentGenerator implements ContentGenerator {
       !isThoughtSignatureCompatibleWithWire(part, 'gemini')
     ) {
       delete result.thoughtSignature;
+      if (isUnsignedEmptyThoughtPart(result)) return undefined;
     }
 
     // Gemini's FunctionResponsePart schema permits `inlineData` and `fileData`

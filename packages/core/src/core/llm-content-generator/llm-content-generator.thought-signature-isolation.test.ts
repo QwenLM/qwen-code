@@ -12,6 +12,12 @@ import type {
   Part,
 } from '@google/genai';
 import { LlmContentGenerator } from './llm-content-generator.js';
+import {
+  content,
+  fnCall,
+  fnResponse,
+  userText,
+} from '../../test-utils/model-fixtures.js';
 import { AuthType, type ContentGeneratorConfig } from '../contentGenerator.js';
 import {
   THOUGHT_SIGNATURE_ORIGIN_METADATA,
@@ -184,7 +190,7 @@ describe('LlmContentGenerator thoughtSignature origin isolation', () => {
     });
   });
 
-  it('omits a model turn containing only a foreign empty-text signed thought block', async () => {
+  it('joins user turns separated by only a foreign empty-text thought', async () => {
     const { generator, generateContent } = makeGenerator({
       model: 'gemini-4-neon-xhigh',
       authType: AuthType.USE_GEMINI,
@@ -207,9 +213,77 @@ describe('LlmContentGenerator thoughtSignature origin isolation', () => {
     const sentContents = generateContent.mock.calls[0]?.[0]
       .contents as Content[];
     expect(sentContents).toEqual([
-      { role: 'user', parts: [{ text: 'turn 1' }] },
-      { role: 'user', parts: [{ text: 'turn 2' }] },
+      { role: 'user', parts: [{ text: 'turn 1' }, { text: 'turn 2' }] },
     ]);
+    expect(history[0]?.parts).toEqual([{ text: 'turn 1' }]);
+  });
+
+  it.each(['gemini-3.1-pro', 'gemini-4-neon-xhigh', 'gemini-2.5-flash'])(
+    'handles imported active tool steps on %s without signing parallel siblings or completed turns',
+    async (model) => {
+      const { generator, generateContent } = makeGenerator();
+      const call = (id: string) => fnCall('read_file', {}, id);
+      const result = (id: string) =>
+        fnResponse('read_file', { output: 'ok' }, id);
+      const imported = withThoughtSignatureOrigin(
+        { ...call('a'), thoughtSignature: 'openai-sig' },
+        'openai',
+      );
+      const native = withThoughtSignatureOrigin(
+        { ...call('d'), thoughtSignature: 'native-sig' },
+        'gemini',
+      );
+      const contents = [
+        userText('previous'),
+        content('model', call('old')),
+        content('user', result('old')),
+        content('model', { text: 'done' }),
+        userText('continue'),
+        content('model', imported, call('b')),
+        content('user', result('a'), result('b')),
+        content('model', call('c')),
+        content('user', result('c')),
+        content('model', native),
+        content('user', result('d')),
+      ];
+      const before = structuredClone(contents);
+      await generator.generateContent({ model, contents }, 'switch');
+      const sent = generateContent.mock.calls[0]![0].contents as Content[];
+      const transfer =
+        model === 'gemini-2.5-flash'
+          ? {}
+          : { thoughtSignature: 'skip_thought_signature_validator' };
+      expect(sent[1]?.parts).toEqual([call('old')]);
+      expect(sent[5]?.parts).toEqual([
+        { ...call('a'), ...transfer },
+        call('b'),
+      ]);
+      expect(sent[7]?.parts).toEqual([{ ...call('c'), ...transfer }]);
+      expect(sent[9]?.parts).toEqual([
+        { ...call('d'), thoughtSignature: 'native-sig' },
+      ]);
+      expect(contents).toEqual(before);
+    },
+  );
+
+  it('keeps a reattachment turn separate from its preceding tool result', async () => {
+    const { generator, generateContent } = makeGenerator();
+    const contents = [
+      userText('read'),
+      content('model', fnCall('read_file', {}, 'a')),
+      content('user', fnResponse('read_file', { output: 'ok' }, 'a'), {
+        text: 'reattached',
+        partMetadata: { 'qwen-code:reattach-boundary': true },
+      }),
+    ];
+    await generator.generateContent(
+      { model: 'gemini-3-pro', contents },
+      'read',
+    );
+    const sent = generateContent.mock.calls[0]![0].contents as Content[];
+    expect(sent).toHaveLength(4);
+    expect(sent[3]?.parts).toEqual([{ text: 'reattached' }]);
+    expect(sent[1]?.parts?.[0]?.thoughtSignature).toBeUndefined();
   });
 
   it('strips Anthropic, OpenAI Chat, and Responses signatures while keeping visible thought text and function calls', async () => {

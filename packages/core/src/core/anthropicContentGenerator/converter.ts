@@ -296,11 +296,7 @@ export class AnthropicContentConverter {
       request.config?.systemInstruction,
     );
 
-    this.processContents(
-      request.contents,
-      messages,
-      !!options.demoteForeignThoughtToText,
-    );
+    this.processContents(request.contents, messages, options);
 
     if (options.stripAssistantThinking) {
       this.stripThinkingFromAssistantMessages(messages);
@@ -633,21 +629,21 @@ export class AnthropicContentConverter {
   private processContents(
     contents: ContentListUnion,
     messages: AnthropicMessageParam[],
-    demoteForeignThoughtToText: boolean,
+    options: ConvertLlmRequestToAnthropicOptions,
   ): void {
     if (Array.isArray(contents)) {
       for (const content of contents) {
-        this.processContent(content, messages, demoteForeignThoughtToText);
+        this.processContent(content, messages, options);
       }
     } else if (contents) {
-      this.processContent(contents, messages, demoteForeignThoughtToText);
+      this.processContent(contents, messages, options);
     }
   }
 
   private processContent(
     content: ContentUnion | PartUnion,
     messages: AnthropicMessageParam[],
-    demoteForeignThoughtToText: boolean,
+    options: ConvertLlmRequestToAnthropicOptions,
   ): void {
     if (typeof content === 'string') {
       messages.push({
@@ -661,6 +657,15 @@ export class AnthropicContentConverter {
     const parts = content.parts || [];
     const role = content.role === 'model' ? 'assistant' : 'user';
     const contentBlocks: AnthropicContentBlockParam[] = [];
+    // Gemini can sign the tool call while leaving its summary unsigned.
+    const hasForeignCall =
+      role === 'assistant' &&
+      parts.some(
+        (part) =>
+          part.functionCall &&
+          part.thoughtSignature &&
+          !isThoughtSignatureCompatibleWithWire(part, 'anthropic'),
+      );
 
     for (const part of parts) {
       if (typeof part === 'string') {
@@ -668,42 +673,33 @@ export class AnthropicContentConverter {
         continue;
       }
 
-      if ('text' in part && 'thought' in part && part.thought) {
-        if (role === 'assistant') {
-          const thinkingBlock: unknown = {
+      if (role === 'assistant' && 'text' in part && part.thought) {
+        const signature =
+          typeof part.thoughtSignature === 'string'
+            ? part.thoughtSignature
+            : undefined;
+        const foreign = signature
+          ? !isThoughtSignatureCompatibleWithWire(part, 'anthropic')
+          : hasForeignCall;
+        if (foreign && signature) {
+          const origin = getThoughtSignatureOrigin(part);
+          debugLogger.debug(
+            `Dropping a foreign (${origin ?? 'unknown'}) thoughtSignature on the Anthropic wire`,
+          );
+        }
+        // Omit known foreign thoughts before the native validator checks
+        // active tool steps for missing native signatures.
+        if (foreign && part.text && options.demoteForeignThoughtToText) {
+          contentBlocks.push({ type: 'text', text: part.text });
+        } else if (
+          !foreign ||
+          (part.text && !options.dropUnsignedAssistantThinking)
+        ) {
+          contentBlocks.push({
             type: 'thinking',
             thinking: part.text || '',
-          };
-          let dropThinkingBlock = false;
-          if (
-            'thoughtSignature' in part &&
-            typeof part.thoughtSignature === 'string'
-          ) {
-            if (!isThoughtSignatureCompatibleWithWire(part, 'anthropic')) {
-              const origin = getThoughtSignatureOrigin(part);
-              debugLogger.debug(
-                `Dropping a foreign (${origin ?? 'unknown'}) thoughtSignature on the Anthropic wire`,
-              );
-              // Foreign signatures (Gemini, OpenAI Chat, OpenAI Responses)
-              // must never be sent as Anthropic `thinking.signature`. Drop
-              // signature-only empty thought blocks outright so we never emit
-              // an empty unsigned `thinking` block; for non-empty visible
-              // summaries, adaptive proxies demote to plain text while other
-              // routes leave the block unsigned for downstream passes.
-              if (!part.text) {
-                dropThinkingBlock = true;
-              } else if (demoteForeignThoughtToText) {
-                dropThinkingBlock = true;
-                contentBlocks.push({ type: 'text', text: part.text });
-              }
-            } else {
-              (thinkingBlock as { signature?: string }).signature =
-                part.thoughtSignature;
-            }
-          }
-          if (!dropThinkingBlock) {
-            contentBlocks.push(thinkingBlock as AnthropicContentBlockParam);
-          }
+            ...(!foreign && signature !== undefined && { signature }),
+          } as unknown as AnthropicContentBlockParam);
         }
       }
 

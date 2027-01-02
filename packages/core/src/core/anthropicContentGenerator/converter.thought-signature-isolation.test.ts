@@ -9,6 +9,12 @@ import type Anthropic from '@anthropic-ai/sdk';
 import type { Content, Part } from '@google/genai';
 import { AnthropicContentConverter } from './converter.js';
 import {
+  content,
+  fnCall,
+  fnResponse,
+  userText,
+} from '../../test-utils/model-fixtures.js';
+import {
   THOUGHT_SIGNATURE_ORIGIN_METADATA,
   withThoughtSignatureOrigin,
 } from '../../utils/thoughtUtils.js';
@@ -113,6 +119,41 @@ describe('AnthropicContentConverter thoughtSignature origin isolation', () => {
     // Caller-owned history keeps original Gemini signatures intact.
     expect(geminiEmptyThought.thoughtSignature).toBe('gem-empty-sig');
     expect(geminiVisibleThought.thoughtSignature).toBe('gem-visible-sig');
+  });
+
+  it('omits foreign thinking during a native tool loop without relaxing native validation', () => {
+    const call = fnCall('read_file', {}, 'c1');
+    const convert = (thought: Part, tool = call) =>
+      converter.convertLlmRequestToAnthropic(
+        {
+          model: 'claude-opus-4-6',
+          contents: [
+            userText('read'),
+            content('model', thought, tool),
+            content('user', fnResponse('read_file', { output: 'ok' }, 'c1')),
+          ],
+        },
+        { dropUnsignedAssistantThinking: true, enableCacheControl: false },
+      );
+    const unsigned = { text: 'planning', thought: true };
+    const foreign = withThoughtSignatureOrigin(
+      { ...unsigned, thoughtSignature: 'gem-sig' },
+      'gemini',
+    );
+    const { messages } = convert(foreign);
+    expect(messages[1]?.content).toEqual([
+      { type: 'tool_use', id: 'c1', name: 'read_file', input: {} },
+    ]);
+    expect(messages[2]?.content).toMatchObject([
+      { type: 'tool_result', tool_use_id: 'c1' },
+    ]);
+    expect(foreign.thoughtSignature).toBe('gem-sig');
+    const importedCall = withThoughtSignatureOrigin(
+      { ...call, thoughtSignature: 'gem-call' },
+      'gemini',
+    );
+    expect(convert(unsigned, importedCall).messages).toEqual(messages);
+    expect(() => convert(unsigned)).toThrow('thinking signature is missing');
   });
 
   it('drops OpenAI Chat and OpenAI Responses foreign signatures on Anthropic wire', () => {

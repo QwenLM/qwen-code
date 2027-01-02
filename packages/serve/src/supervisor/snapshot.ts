@@ -16,6 +16,7 @@ import {
   type ChatRecord,
 } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { filterToDialog } from '@qwen-code/qwen-code-core/services/sessionRecap.js';
+import { getExplicitThoughtSignatureOrigin } from '@qwen-code/qwen-code-core/utils/thoughtUtils.js';
 import {
   openNoFollowWithParentIdentity,
   readRangeAsync,
@@ -170,7 +171,13 @@ function visibleText(record: ChatRecord, evidence: { analysisOnly: boolean }) {
       ? [{ text: display.displayText }]
       : (display?.parts ?? message.parts ?? []).filter(
           (part) =>
-            !part.partMetadata &&
+            // filterToDialog already excludes signed parts. The origin alone
+            // does not mean we clipped any visible assistant text.
+            (!part.partMetadata ||
+              (!user &&
+                !!part.thoughtSignature &&
+                Object.keys(part.partMetadata).length === 1 &&
+                getExplicitThoughtSignatureOrigin(part) !== undefined)) &&
             !part.functionCall &&
             !part.functionResponse &&
             !part.inlineData &&

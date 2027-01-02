@@ -11,6 +11,17 @@ import { AuthType } from '../utils/auth-type.js';
 
 const GEMINI_4_XHIGH_PATTERN = /^gemini-4-(?:neon|hydrogen)(?:-|$)/;
 
+// Google documents this marker for imported function calls without a usable
+// signature. It belongs only on the first call of each active Gemini 3+ step.
+// https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking/thought-signatures
+export const GEMINI_HISTORY_TRANSFER_SIGNATURE =
+  'skip_thought_signature_validator';
+
+export function isGemini3OrLater(model: string | undefined): boolean {
+  const leaf = model?.trim().split('/').pop()?.toLowerCase() ?? '';
+  return /^gemini-([3-9]|\d{2,})(?:[.-]|$)/.test(leaf);
+}
+
 export function supportsGeminiXhigh(model: string | undefined): boolean {
   return GEMINI_4_XHIGH_PATTERN.test(normalize(model ?? ''));
 }

@@ -58,6 +58,26 @@ outbound serialization boundary without mutating shared history.
    generators), so built-in Gemini 4 reasoning defaults apply even without a
    `cliConfig` instance.
 
+### Switching during tool use
+
+Native Anthropic omits known foreign thinking before checking active tool
+steps for missing native signatures. Adaptive proxies can still demote a
+visible summary to text. Tool calls and results keep their original pairing.
+
+On Gemini 3+ GenerateContent and Gemini 3+ via Chat Completions, a tool result
+continues the active turn. Preserve the first call's compatible signature in
+each step. If it is unavailable, use Google's
+[history transfer marker](https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking/thought-signatures)
+(`skip_thought_signature_validator`) on that call in the outgoing request only.
+It cannot restore the original reasoning context. Never add it to parallel
+siblings or previous turns. If removing a thought-only model turn brings two
+user turns together, combine their parts in order. Preserve deliberate media
+and reattachment boundaries.
+
+Advisor omits part metadata before quoting the transcript. Token estimates
+exclude this metadata. Supervisor ignores the origin alone on a signed
+assistant part when determining whether the visible reply was clipped.
+
 ## Constraints
 
 - **Backward compatibility**: Pre-upgrade transcripts contain `thoughtSignature`
@@ -72,6 +92,11 @@ outbound serialization boundary without mutating shared history.
   switches back to the original provider.
 - **No new settings or transcript migration**: Uses existing `Part.partMetadata`
   bookkeeping only.
+- **Scope**: The 0.x client uses these converters. The new child depends on
+  upstream Harness for signature storage and replay. Its
+  [follow-up](https://github.com/QwenLM/qwen-code/pull/23840#discussion_r5122368156)
+  requires carrying the originating transport through Harness transcripts and
+  checking it in the Gemini and Messages request factories.
 
 ## Validation and acceptance
 
@@ -89,3 +114,6 @@ outbound serialization boundary without mutating shared history.
   alignment, and portable session preservation.
 - Config switch and `LlmContentGenerator` tests verify `anthropic` →
   `gemini-4-neon-xhigh` reasoning handoff and `buildThinkingConfig` behavior.
+- Exercise active and completed tool steps, including parallel calls, native
+  validation, cancellation between prompts, Advisor input, Supervisor
+  follow-up eligibility, and restricted read-only tool replay.

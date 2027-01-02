@@ -234,6 +234,36 @@ it('excludes tool and thought data, redacts before UTF-8 clipping and drops dama
   expect((await collect()).snapshots[0].lastReply).toBeUndefined();
 });
 
+it('keeps a short signed reply eligible for follow-up without exposing hidden context', async () => {
+  const thought = {
+    text: 'private',
+    thought: true,
+    thoughtSignature: 'sig',
+    partMetadata: { 'qwen-code:thought-signature-origin': 'anthropic' },
+  };
+  const reply = record('assistant', '', {
+    message: { role: 'model', parts: [thought, { text: 'done' }] },
+  });
+  await writeFile(file, record('user', 'goal') + reply);
+  const snapshot = await readSelectedSnapshot('secondary', chats, row);
+  expect(snapshot.lastReply).toBe('done');
+  expect(snapshot.analysisOnly).toBeUndefined();
+
+  const hidden = {
+    text: 'private',
+    partMetadata: { 'qwen-code:permission-context': 'plan' },
+  };
+  await writeFile(
+    file,
+    record('user', '', {
+      message: { role: 'user', parts: [hidden, { text: 'goal' }] },
+    }) + reply,
+  );
+  const clipped = await readSelectedSnapshot('secondary', chats, row);
+  expect(clipped.goal).toBe('goal');
+  expect(clipped.analysisOnly).toBe(true);
+});
+
 it('samples only redacted visible evidence, including mid-record blockers', async () => {
   const fill = '中🍎"\\\n'.repeat(6000);
   const long = `开始${fill}\n部署失败，待确认。\ntoken=secretvalue123456789\n${fill}结尾`;

@@ -53,6 +53,22 @@ Gemini 连续数十次调用 `thoughts_token_count` 为 0，同时使
 generation, model)`（与其他三个 ContentGenerator 一致），确保在未传 `cliConfig`
    时内置 Gemini 4 推理档位也能正确解析，不意外回落到 `THINKING_LEVEL_UNSPECIFIED`。
 
+### 工具调用期间切换模型
+
+原生 Anthropic 在检查当前工具步骤是否缺失原生签名前，先移除已知来自其他协议的思考块。
+自适应代理仍可将可见摘要降级为文本。工具调用和结果保留原有配对。
+
+使用 Gemini 3+ GenerateContent 或通过 Chat Completions 使用 Gemini 3+ 时，
+返回工具结果会延续当前轮次。每个步骤的首个调用保留兼容签名。如果没有可用签名，
+仅在出站请求的该调用上使用 Google 的
+[历史迁移标记](https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking/thought-signatures)
+（`skip_thought_signature_validator`）。它无法恢复原始推理上下文。其余并行调用及
+已结束轮次不添加标记。删除仅含异源空思考块的模型轮次使两条用户消息相邻时，
+按原顺序合并两者的内容，保留刻意分开的媒体和重新附加内容的边界。
+
+Advisor 在引用会话记录前去掉片段元数据。令牌估算不计入这些元数据。
+Supervisor 判断可见回复是否被截断时，忽略带签名助手片段上单独出现的来源标记。
+
 ## 约束
 
 - **向后兼容旧历史**：升级前录制的 JSONL 历史中 `thoughtSignature` 不带
@@ -64,6 +80,9 @@ generation, model)`（与其他三个 ContentGenerator 一致），确保在未�
 - **不改写共享历史**：出站转换始终在副本上过滤，保留共享历史中的原始签名与来源
   标记以支持再次切回原 Provider。
 - **无新增配置项或历史迁移**：仅复用既有 `Part.partMetadata` 机制。
+- **范围**：这些转换器由 0.x 客户端使用。新子进程依赖上游 Harness 存储与回放签名。
+  [后续工作](https://github.com/QwenLM/qwen-code/pull/23840#discussion_r5122368156)
+  需要在 Harness 的会话记录中保留来源协议，并在 Gemini 与 Messages 请求工厂校验。
 
 ## 验证与验收
 
@@ -77,3 +96,5 @@ generation, model)`（与其他三个 ContentGenerator 一致），确保在未�
   冷路径瘦身一致性及可移植会话保留。
 - 配置切换与 `LlmContentGenerator` 单测验证 `anthropic` → `gemini-4-neon-xhigh` 的
   `reasoningEffort` 交接与 `buildThinkingConfig` 行为。
+- 覆盖工具步骤进行中和已结束两种情况，包括并行调用、原生签名校验、两次输入间的取消、
+  Advisor 输入、Supervisor 自动跟进资格及受限只读工具回放。

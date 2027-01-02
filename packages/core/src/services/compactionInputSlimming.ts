@@ -368,18 +368,14 @@ export function estimatePartChars(
     // pure media-only response isn't reported as just the image budget.
     return total + 64 + sigChars;
   }
-  if (
-    typeof part.thoughtSignature === 'string' &&
-    part.thoughtSignature.length > 0 &&
-    !isThoughtSignatureSentOnWire(part, authType, baseUrl)
-  ) {
+  const { partMetadata: _metadata, ...wirePart } = part;
+  if (part.thoughtSignature && !sigChars) {
     if (part.thought === true && !part.functionCall) {
       return 0;
     }
-    const { thoughtSignature: _omitted, ...withoutSignature } = part;
-    return JSON.stringify(withoutSignature).length;
+    delete wirePart.thoughtSignature;
   }
-  return JSON.stringify(part ?? {}).length;
+  return JSON.stringify(wirePart).length;
 }
 
 /**

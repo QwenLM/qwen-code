@@ -23,6 +23,10 @@ import { safeJsonParse } from '../../utils/safeJsonParse.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { markToolCallArgumentsIncomplete } from '../incomplete-tool-call-args.js';
 import {
+  GEMINI_HISTORY_TRANSFER_SIGNATURE,
+  isGemini3OrLater,
+} from '../gemini-reasoning.js';
+import {
   createOpenAIReasoningThoughtPart,
   isThoughtSignatureCompatibleWithWire,
   withThoughtSignatureOrigin,
@@ -614,6 +618,25 @@ export function convertLlmRequestToOpenAI(
   if (options.cleanOrphanToolCalls) {
     messages = cleanOrphanedToolCalls(messages);
     messages = normalizeAssistantMessages(messages);
+  }
+
+  if (isGemini3OrLater(requestContext.model)) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i]!;
+      if (message.role === 'user') break;
+      if (message.role !== 'assistant' || messages[i + 1]?.role !== 'tool') {
+        continue;
+      }
+      const first = message.tool_calls?.[0] as
+        | OpenAIToolCallWithThoughtSignature
+        | undefined;
+      if (first && !first.thoughtSignature) {
+        delete first.thoughtSignature;
+        first.extra_content = {
+          google: { thought_signature: GEMINI_HISTORY_TRANSFER_SIGNATURE },
+        };
+      }
+    }
   }
 
   // Bound the number of images in the assembled request below the backing

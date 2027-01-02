@@ -9,6 +9,12 @@ import type OpenAI from 'openai';
 import type { Content } from '@google/genai';
 import { OpenAIContentConverter } from './converter.js';
 import {
+  content,
+  fnCall,
+  fnResponse,
+  userText,
+} from '../../test-utils/model-fixtures.js';
+import {
   THOUGHT_SIGNATURE_ORIGIN_METADATA,
   withThoughtSignatureOrigin,
 } from '../../utils/thoughtUtils.js';
@@ -144,6 +150,37 @@ describe('OpenAIContentConverter thoughtSignature origin isolation', () => {
     expect(JSON.stringify(messages)).not.toContain('partMetadata');
     expect(JSON.stringify(messages)).not.toContain('gem-native-sig');
     expect(JSON.stringify(messages)).not.toContain('ant-empty-sig');
+  });
+
+  it('handles an active imported tool batch on Gemini via Chat Completions', () => {
+    const model = 'google/gemini-3.1-pro-preview';
+    const first = withThoughtSignatureOrigin(
+      { ...fnCall('read_file', {}, 'a'), thoughtSignature: 'native-gemini' },
+      'gemini',
+    );
+    const messages = converter.convertLlmRequestToOpenAI(
+      {
+        model,
+        contents: [
+          userText('read'),
+          content('model', first, fnCall('read_file', {}, 'b')),
+          content(
+            'user',
+            fnResponse('read_file', { output: 'ok' }, 'a'),
+            fnResponse('read_file', { output: 'ok' }, 'b'),
+          ),
+        ],
+      },
+      { ...requestContext, model },
+    );
+    const assistant = messages.find((message) => message.role === 'assistant');
+    expect(assistant?.tool_calls?.[0]).toMatchObject({
+      extra_content: {
+        google: { thought_signature: 'skip_thought_signature_validator' },
+      },
+    });
+    expect(assistant?.tool_calls?.[1]).not.toHaveProperty('extra_content');
+    expect(JSON.stringify(messages)).not.toContain('native-gemini');
   });
 
   it('replays tagged openai and legacy untagged functionCall signatures without leaking partMetadata', () => {

@@ -153,18 +153,14 @@ describe('restricted read-only prompt loop', () => {
       ceiling: 'read-only-workspace',
     };
     const reasoningMarker = 'SECRET_REASONING_MARKER';
+    const signedCall = {
+      functionCall: { id: 'c1', name: 'list_directory', args: {} },
+      thoughtSignature: 'sig',
+      partMetadata: { 'qwen-code:thought-signature-origin': 'gemini' },
+    };
     generateContent
       .mockResolvedValueOnce(
-        modelResponse([
-          { text: reasoningMarker, thought: true },
-          {
-            functionCall: {
-              id: 'c1',
-              name: 'list_directory',
-              args: {},
-            },
-          },
-        ]),
+        modelResponse([{ text: reasoningMarker, thought: true }, signedCall]),
       )
       .mockResolvedValueOnce(modelResponse([{ text: 'Done.' }]));
 
@@ -196,7 +192,7 @@ describe('restricted read-only prompt loop', () => {
       text: reasoningMarker,
       thought: true,
     });
-    expect(assistant?.parts?.[1]?.functionCall?.name).toBe('list_directory');
+    expect(assistant?.parts?.[1]).toEqual(signedCall);
     expect(history).toHaveLength(2);
     expect(JSON.stringify(history)).not.toContain(reasoningMarker);
     expect(JSON.stringify(emitted)).not.toContain(reasoningMarker);
