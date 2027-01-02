@@ -121,6 +121,31 @@ class ManagedAgentInternalEmbeddingTest {
     }
 
     @Test
+    void mountsTheInternalSessionImportRoutesWithCredentialCheck() {
+        runner().withPropertyValues("qwen.managed-agent.session-store.binding-key=" + "k".repeat(32)).run(context -> {
+            assertThat(context).hasNotFailed();
+            var mvc = MockMvcBuilders.webAppContextSetup(context)
+                    .addFilters(context.getBean(TenantContextFilter.class)).build();
+            String endpoint = "/internal/managed-session-store/v1/session-imports/imp_embed_1/heartbeat";
+            String body = "{\"workspaceId\":\"workspace\",\"claimGeneration\":1,"
+                    + "\"phase\":\"INDEXING\",\"processedBytes\":0,\"totalBytes\":10}";
+            // Forged Bearer token must answer 403 import_credential_invalid, not Spring's routing 404.
+            mvc.perform(post(endpoint).header("X-Qwen-Tenant-Id", "tenant")
+                            .header("Authorization", "Bearer forged")
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.error.code").value("import_credential_invalid"));
+            String token = context.getBean(WriterCredentialPolicy.class)
+                    .sessionImportToken("tenant", "imp_embed_1", 1L);
+            mvc.perform(post(endpoint).header("X-Qwen-Tenant-Id", "tenant")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.error.code").value("session_import_disabled"));
+        });
+    }
+
+    @Test
     void mountsHarnessWorkRoutesIsolatedFromStrictAndSnakeCaseHostJacksonConfig() {
         String digest = "sha256:" + "a".repeat(64);
         runner().withUserConfiguration(HarnessWorkController.class)

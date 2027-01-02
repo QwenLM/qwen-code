@@ -3643,12 +3643,21 @@ What `taskId` names depends on the action:
 | `pause`, `resume`, `retry`, `rerun`  | the run id                                                         | `retry` and `rerun` do |
 | `delete-history`                     | the run id                                                         | no                     |
 | `run-saved`, `run-saved-with-budget` | the saved workflow's name, `<extension>:<name>` for an extension's | yes                    |
+| `preview-run`, `save-run`            | the run id                                                         | no                     |
+| `save-copy`                          | the name of the project copy to create                             | no                     |
 | `run-script`                         | a start key the caller chooses                                     | yes                    |
 
 Both saved starts and `run-script` accept `args` and `sourceRef`.
 `args` binds any JSON value to the script's `args` global. The caller's
 `sourceRef` (`{id, revision}`) is recorded on the run, its journal and its
-snapshot. Only `run-script` requires the `script` source.
+snapshot. Only `run-script` requires the `script` source to execute.
+
+`save-copy` takes the new copy's source in `script`. For a completed, unnamed
+run owned by the session, `preview-run` returns
+`{"changed": false, "preview": {"script": "...", "digest": "..."}}`.
+`save-run` takes `capture` with that digest and the new name. Both save actions
+create a new project workflow in a trusted folder and return
+`{"changed": false, "exists": true}` on a name collision.
 
 Use `run-saved-with-budget` only when the session advertises `runSavedBudget`.
 It requires a nonempty `budget` object separate from `args`. Other actions
@@ -3725,14 +3734,23 @@ not be written.
 | `workflow_not_recorded`        | `503` | a `retry` whose record that the run is running again could not be written, so it did not start                                                                | make the same call again; the run is untouched                 |
 
 `workflowToolFeatures` in `GET /session/:id/supported-commands` advertises
-`runSavedArgs`, `runSavedBudget` and `runScript`. Check each capability before
-using the corresponding input or action. It also carries `nameOnly`, true when the
-session's model may run named workflows only (`tools.workflowNameOnly`): the
-model's own `script` and `scriptPath` calls are refused, while every action
-above, `run-script` included, still starts runs. `retryHistorical` is true when
-`retry` and `rerun` accept a run restored from history; an older daemon answers
-them with `{"changed": false}`, so a client should offer those controls for a
-history entry only when it is reported.
+`runSavedArgs`, `runSavedBudget`, `saveCopy`, `captureRun`, `retryHistorical`
+and `runScript`. Clients should offer each action or start input only when
+the session advertises the corresponding feature. Untrusted folders, SSH
+hosts, and execution sandboxes disable both `saveCopy` and `captureRun`; on
+SSH and execution-sandbox hosts the workflow action method is refused by the
+session method guard, and in an untrusted workspace the workflow action routes
+answer `{"changed": false}` for every action. Clients must not call them
+without the flag. `preview-run` and `save-run` require a bound client; a
+missing client ID returns HTTP 403 (`client_id_required`). Only completed,
+unnamed runs with a script owned by the session can have `captureAvailable` on
+the task. `retryHistorical` is advisory: an older daemon that does not report
+it answers a history `retry` or `rerun` with `{"changed": false}`, so offer
+those controls for a history entry only when it is reported.
+`workflowToolFeatures` also carries `nameOnly`, true when the session's model
+may run named workflows only (`tools.workflowNameOnly`): the model's own
+`script` and `scriptPath` calls are refused. This restriction does not apply
+to user-initiated starts, including `run-script`.
 
 ### `GET /session/:id/lsp`
 

@@ -31,8 +31,14 @@ describe('qwen-triage dual-engine 1.x canary', () => {
     expect(ensureStep, 'triage job must keep ensure_qwen step').toBeDefined();
     expect(
       String(ensureStep.env?.QWEN_CLI_VERSION),
-      'triage canary must pin an exact 1.x prerelease version, not a dist-tag',
-    ).toMatch(/^1\.\d+\.\d+-(?:beta|next|rc)\.\d+$/);
+      'triage canary must resolve an exact 1.x prerelease version via vars.QWEN_NEXT_CLI_VERSION with a pinned fallback',
+    ).toMatch(
+      /^\$\{\{\s*vars\.QWEN_NEXT_CLI_VERSION\s*\|\|\s*'1\.\d+\.\d+-(?:beta|next|rc)\.\d+'\s*\}\}$/,
+    );
+    expect(
+      ensureStep.run.includes('^1\\.[0-9]+\\.[0-9]+-(beta|next|rc)\\.[0-9]+$'),
+      'triage install step must enforce an exact 1.x prerelease version',
+    ).toBe(true);
     expect(ensureStep.env?.REPO_ENGINE).toBe(
       "${{ vars.QWEN_TRIAGE_ENGINE || 'next' }}",
     );
@@ -60,8 +66,14 @@ describe('qwen-triage dual-engine 1.x canary', () => {
     ).toBeDefined();
     expect(
       String(installStep.env?.QWEN_CLI_VERSION),
-      'verify canary must pin an exact 1.x prerelease version, not a dist-tag',
-    ).toMatch(/^1\.\d+\.\d+-(?:beta|next|rc)\.\d+$/);
+      'verify canary must resolve an exact 1.x prerelease version via vars.QWEN_NEXT_CLI_VERSION with a pinned fallback',
+    ).toMatch(
+      /^\$\{\{\s*vars\.QWEN_NEXT_CLI_VERSION\s*\|\|\s*'1\.\d+\.\d+-(?:beta|next|rc)\.\d+'\s*\}\}$/,
+    );
+    expect(
+      installStep.run.includes('^1\\.[0-9]+\\.[0-9]+-(beta|next|rc)\\.[0-9]+$'),
+      'verify install step must enforce an exact 1.x prerelease version',
+    ).toBe(true);
     expect(installStep.env?.REPO_ENGINE).toBe(
       "${{ vars.QWEN_VERIFY_ENGINE || 'next' }}",
     );

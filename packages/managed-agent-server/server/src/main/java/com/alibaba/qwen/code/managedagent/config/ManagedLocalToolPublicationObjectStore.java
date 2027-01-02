@@ -13,6 +13,7 @@ import java.nio.channels.SeekableByteChannel;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -134,6 +135,8 @@ final class ManagedLocalToolPublicationObjectStore implements ToolPublicationObj
             return attrs.size();
         } catch (ToolPublicationStorageException error) {
             throw error;
+        } catch (NoSuchFileException error) {
+            throw new ToolPublicationStorageException(ToolPublicationStorageException.Reason.NOT_FOUND, error);
         } catch (IOException error) {
             throw new ToolPublicationStorageException(ToolPublicationStorageException.Reason.FAILURE, error);
         }
@@ -154,6 +157,8 @@ final class ManagedLocalToolPublicationObjectStore implements ToolPublicationObj
             return Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS);
         } catch (ToolPublicationStorageException error) {
             throw error;
+        } catch (NoSuchFileException error) {
+            throw new ToolPublicationStorageException(ToolPublicationStorageException.Reason.NOT_FOUND, error);
         } catch (IOException error) {
             throw new ToolPublicationStorageException(ToolPublicationStorageException.Reason.FAILURE, error);
         }
@@ -197,6 +202,8 @@ final class ManagedLocalToolPublicationObjectStore implements ToolPublicationObj
             }
         } catch (ToolPublicationStorageException error) {
             throw error;
+        } catch (NoSuchFileException error) {
+            throw new ToolPublicationStorageException(ToolPublicationStorageException.Reason.NOT_FOUND, error);
         } catch (IOException error) {
             throw new ToolPublicationStorageException(ToolPublicationStorageException.Reason.FAILURE, error);
         }

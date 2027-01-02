@@ -35,7 +35,13 @@ const {
 }));
 const retryVideoDownload = vi.fn();
 let retryHistorical: boolean | undefined = true;
-let connectionSessionId = 'session-1';
+const connectionState = {
+  status: 'connected',
+  sessionId: 'session-1',
+  commandsSessionId: 'session-1',
+  workflowsEnabled: true,
+  captureRun: true,
+};
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useActions: () => ({
     retryVideoDownload,
@@ -45,9 +51,15 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     controlWorkflowTask: controlWorkflowTaskMock,
   }),
   useConnection: () => ({
-    sessionId: connectionSessionId,
+    status: connectionState.status,
+    sessionId: connectionState.sessionId,
     supportedCommands: {
-      workflowToolFeatures: { retryHistorical },
+      sessionId: connectionState.commandsSessionId,
+      workflowsEnabled: connectionState.workflowsEnabled,
+      workflowToolFeatures: {
+        retryHistorical,
+        captureRun: connectionState.captureRun,
+      },
     },
   }),
 }));
@@ -72,7 +84,13 @@ afterEach(() => {
   cancelTaskMock.mockReset();
   controlWorkflowTaskMock.mockReset();
   retryHistorical = true;
-  connectionSessionId = 'session-1';
+  Object.assign(connectionState, {
+    status: 'connected',
+    sessionId: 'session-1',
+    commandsSessionId: 'session-1',
+    workflowsEnabled: true,
+    captureRun: true,
+  });
   vi.useRealTimers();
 });
 
@@ -844,7 +862,10 @@ describe('TasksStatusMessage workflow details', () => {
     );
     const sessionATask = workflowTask({ id: 'workflow-a', label: 'run-a' });
     const sessionBTask = workflowTask({ id: 'workflow-b', label: 'run-b' });
-    connectionSessionId = 'session-a';
+    Object.assign(connectionState, {
+      sessionId: 'session-a',
+      commandsSessionId: 'session-a',
+    });
     const container = renderPanel([sessionATask], {
       embedded: true,
       keyboardShortcuts: false,
@@ -867,7 +888,10 @@ describe('TasksStatusMessage workflow details', () => {
       now: 11_000,
       tasks: [sessionBTask],
     };
-    connectionSessionId = 'session-b';
+    Object.assign(connectionState, {
+      sessionId: 'session-b',
+      commandsSessionId: 'session-b',
+    });
     const root = mounted.at(-1)!.root;
     act(() => {
       root.render(
@@ -928,6 +952,64 @@ describe('TasksStatusMessage workflow details', () => {
       'pause',
       'session-b',
     );
+  });
+
+  it('allows capture when only the UUID owner casing differs', () => {
+    const sessionId = 'a5aa07cb-19b0-4d66-aa05-3153ce68066b';
+    Object.assign(connectionState, { sessionId, commandsSessionId: sessionId });
+    const task = workflowTask({
+      id: 'wf_abc',
+      status: 'completed',
+      parentSessionId: sessionId.toUpperCase(),
+      workflowName: undefined,
+      captureAvailable: true,
+    });
+    const container = renderPanel([task], { embedded: true, sessionId });
+    act(() => container.querySelector<HTMLElement>('[aria-expanded]')!.click());
+    expect(container.textContent).toContain('Save as workflow');
+  });
+
+  it.each([
+    [{}, true],
+    [{ workflowName: 'named' }, false],
+    [{ parentSessionId: 'other' }, false],
+    [{ captureAvailable: undefined }, false],
+    [{ status: 'failed' }, false],
+  ] as const)('gates capture in expanded detail %j', (patch, visible) => {
+    const task = workflowTask({
+      id: 'wf_abc',
+      status: 'completed',
+      parentSessionId: 'session-1',
+      workflowName: undefined,
+      captureAvailable: true,
+      ...patch,
+    });
+    const container = renderPanel([task], { embedded: true });
+    expect(container.textContent).not.toContain('Save as workflow');
+    act(() => container.querySelector<HTMLElement>('[aria-expanded]')!.click());
+    expect(container.textContent?.includes('Save as workflow')).toBe(visible);
+  });
+
+  it.each([
+    [{}, true],
+    [{ status: 'disconnected' }, false],
+    [{ sessionId: 'other' }, false],
+    [{ commandsSessionId: 'other' }, false],
+    [{ workflowsEnabled: false }, false],
+    [{ captureRun: false }, false],
+  ] as const)('gates capture on the connection state %j', (patch, visible) => {
+    Object.assign(connectionState, patch);
+    const task = workflowTask({
+      id: 'wf_abc',
+      status: 'completed',
+      parentSessionId: 'session-1',
+      workflowName: undefined,
+      captureAvailable: true,
+    });
+    const container = renderPanel([task], { embedded: true });
+    expect(container.textContent).not.toContain('Save as workflow');
+    act(() => container.querySelector<HTMLElement>('[aria-expanded]')!.click());
+    expect(container.textContent?.includes('Save as workflow')).toBe(visible);
   });
 
   it.each([
@@ -993,7 +1075,10 @@ describe('TasksStatusMessage workflow details', () => {
       ),
     ).not.toContain('Resume');
 
-    connectionSessionId = 'session-2';
+    Object.assign(connectionState, {
+      sessionId: 'session-2',
+      commandsSessionId: 'session-2',
+    });
     for (const [status, isHistorical, label] of [
       ['paused', false, 'Resume'],
       ['failed', true, 'Retry failed path'],
@@ -1025,7 +1110,10 @@ describe('TasksStatusMessage workflow details', () => {
 
   it('ignores the x shortcut on a stale session without reporting already stopped', async () => {
     vi.useFakeTimers();
-    connectionSessionId = 'session-2';
+    Object.assign(connectionState, {
+      sessionId: 'session-2',
+      commandsSessionId: 'session-2',
+    });
     const container = renderPanel([agentTask('bg-stale')]);
     expect(container.textContent).not.toContain('x stop');
     const event = new KeyboardEvent('keydown', { key: 'x', cancelable: true });
@@ -1056,7 +1144,10 @@ describe('TasksStatusMessage workflow details', () => {
       const container = renderPanel(tasks);
       const { root } = mounted.at(-1)!;
       const connect = (sessionId: string) => {
-        connectionSessionId = sessionId;
+        Object.assign(connectionState, {
+          sessionId,
+          commandsSessionId: sessionId,
+        });
         act(() =>
           root.render(
             <I18nProvider language="en">
@@ -1118,7 +1209,10 @@ describe('TasksStatusMessage workflow details', () => {
     );
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
 
-    connectionSessionId = 'session-2';
+    Object.assign(connectionState, {
+      sessionId: 'session-2',
+      commandsSessionId: 'session-2',
+    });
     const actGlobal = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
     actGlobal.IS_REACT_ACT_ENVIRONMENT = false;
     try {

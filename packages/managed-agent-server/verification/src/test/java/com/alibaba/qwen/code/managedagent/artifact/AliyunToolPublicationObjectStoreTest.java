@@ -476,9 +476,24 @@ class AliyunToolPublicationObjectStoreTest {
         when(client.getSimplifiedObjectMeta("private-bucket", "missing/key")).thenThrow(missing);
         assertThatThrownBy(() -> objects.objectSize("missing/key"))
                 .isInstanceOfSatisfying(ToolPublicationStorageException.class, error -> assertThat(error.getReason())
-                        .isEqualTo(ToolPublicationStorageException.Reason.FAILURE))
+                        .isEqualTo(ToolPublicationStorageException.Reason.NOT_FOUND))
                 .hasCause(missing);
         verify(client, times(1)).getSimplifiedObjectMeta("private-bucket", "missing/key");
+
+        var missingUpload = new OSSException("gone", "NoSuchUpload", "req", "host", "private-bucket", "k", "r");
+        var part1 = new ToolPublicationObjectStore.CompletedPart(1, "\"e1\"");
+        when(client.completeMultipartUpload(any(CompleteMultipartUploadRequest.class))).thenThrow(missingUpload);
+        assertThatThrownBy(() -> objects.completeMultipartUpload("exact/key", "u1", List.of(part1)))
+                .isInstanceOfSatisfying(ToolPublicationStorageException.class, error -> assertThat(error.getReason())
+                        .isEqualTo(ToolPublicationStorageException.Reason.NOT_FOUND))
+                .hasCause(missingUpload);
+
+        var badPart = new OSSException("bad part", "InvalidPart", "req", "host", "private-bucket", "k", "r");
+        when(client.completeMultipartUpload(any(CompleteMultipartUploadRequest.class))).thenThrow(badPart);
+        assertThatThrownBy(() -> objects.completeMultipartUpload("exact/key", "u1", List.of(part1)))
+                .isInstanceOfSatisfying(ToolPublicationStorageException.class, error -> assertThat(error.getReason())
+                        .isEqualTo(ToolPublicationStorageException.Reason.INVALID_REQUEST))
+                .hasCause(badPart);
 
         assertThatThrownBy(() -> objects.objectSize(" "))
                 .isInstanceOf(IllegalArgumentException.class);

@@ -2885,6 +2885,13 @@ export const ZH: Messages = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'webPreview.reuse': '复用空白预览',
+        'webPreview.new': '新建网页预览',
+        'webPreview.services.heading': '打开当前会话中的预览',
+        'webPreview.services.monitor': '任务输出',
+        'webPreview.services.published': '已发布',
+        'webPreview.services.local':
+          'localhost 和 127.0.0.1 指向浏览器所在设备，而非远程工作区。',
         'webPreview.inspect': '点选元素',
         'webPreview.inspectHint':
           '点击预览中的任意元素，将其选择器和 HTML 带入对话',
@@ -3474,7 +3481,22 @@ export const ZH: Messages = {
   'sidebar.running': '运行中',
   'retryStatus.compact': (v) => {
     const reason = v?.['reason'];
-    return `重试中 (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+    const rawAttempt = Number(v?.attempt ?? 0);
+    const rawMax = Number(v?.maxRetries ?? 0);
+    const attempt = Number.isFinite(rawAttempt)
+      ? Math.max(0, Math.trunc(rawAttempt))
+      : 0;
+    const maxRetries = Number.isFinite(rawMax)
+      ? Math.max(0, Math.trunc(rawMax))
+      : 0;
+    const counter =
+      maxRetries > 0
+        ? `${attempt}/${maxRetries}`
+        : attempt > 0
+          ? `第 ${attempt} 次`
+          : '';
+    const detail = [counter, reason].filter(Boolean).join(' · ');
+    return detail ? `重试中 (${detail})` : '重试中';
   },
   'sidebar.activeWork': '有活动任务',
   'sidebar.activityUnknown': '后台活动状态未知',
