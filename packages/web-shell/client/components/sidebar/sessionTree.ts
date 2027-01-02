@@ -307,7 +307,7 @@ export function buildSessionTree(
         : children;
       const { visible, disclosure } = previewChildren(
         session.sessionId,
-        session.displayName?.trim() || undefined,
+        session.displayName?.trim() || session.sessionId.slice(0, 8),
         ordered,
         options,
       );

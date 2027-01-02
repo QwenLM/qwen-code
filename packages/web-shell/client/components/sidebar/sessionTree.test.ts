@@ -405,6 +405,22 @@ describe('buildSessionTree', () => {
     });
   });
 
+  it('falls back to the session id prefix for untitled parents', () => {
+    const rows = buildSessionTree(
+      [
+        session('untitled-parent', undefined, { displayName: '   ' }),
+        ...Array.from({ length: 6 }, (_, i) =>
+          session(`c-${i}`, 'untitled-parent'),
+        ),
+      ],
+      { expandedParentIds: new Set(['untitled-parent']), childLimit: 5 },
+    );
+    expect(rows.at(-1)?.disclosure).toMatchObject({
+      parentLabel: 'untitled',
+      hidden: 1,
+    });
+  });
+
   it('keeps fully revealed families visible when new children arrive', () => {
     const rows = buildSessionTree(
       [

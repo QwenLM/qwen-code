@@ -297,7 +297,7 @@ for (const touch of [false, true]) {
       const children = page.locator('[data-session-tree-depth="1"]');
       const reset = preview
         .locator('..')
-        .getByRole('button', { name: /^Collapse/ });
+        .getByRole('button', { name: /^Collapse · / });
       const expectAligned = async () => {
         await expect(preview).toHaveText(label);
         const offset = await preview.evaluate((button) => {
