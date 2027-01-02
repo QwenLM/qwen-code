@@ -6,6 +6,7 @@
 
 import type { BackupService } from '@qwen-code/serve/backup/engine.js';
 import { BACKUP_SOURCES } from '@qwen-code/serve/backup/sources.js';
+import type { BackupSource } from '@qwen-code/serve/backup/sources.js';
 
 const MS_PER_DAY = 86_400_000;
 
@@ -71,8 +72,9 @@ export async function previewPrune(
   ) {
     throw new Error('Unexpected retention policy');
   }
-  const now = Date.now();
+  const startedAt = Date.now();
   const { snapshots } = await service.listStats();
+  const now = Date.now();
   const lastCutoff =
     keepLast === undefined
       ? undefined
@@ -87,6 +89,7 @@ export async function previewPrune(
   if (keepMonthly !== undefined)
     trackers.push(createBucketTracker(keepMonthly, utcMonthKey));
   const latest = new Map<string, number>();
+  const skewedIds: string[] = [];
   const kept = [];
   const candidates = [];
   // listStats orders oldest first. Walk backwards to protect all latest ties
@@ -99,14 +102,15 @@ export async function previewPrune(
       throw new PreviewPolicyError(
         `Unexpected backup creation time (${snapshotId})`,
       );
-    const managed = sources.includes('managed');
+    if (time > startedAt) skewedIds.push(snapshotId);
+    const managed = sources.includes('managed' satisfies BackupSource);
     if (
       sources.some((source) => !knownSources.has(source)) ||
       (managed && sources.length !== 1)
     )
       throw new PreviewPolicyError(`Unexpected backup sources (${snapshotId})`);
     const groups =
-      managed || sources.includes('sessions')
+      managed || sources.includes('sessions' satisfies BackupSource)
         ? sources
         : [...sources, 'ordinary'];
     let keep = lastCutoff !== undefined && time >= lastCutoff;
@@ -131,6 +135,9 @@ export async function previewPrune(
     candidates,
     dataBlocksVerified: false as const,
     warning:
-      'Data blocks were not checked. Logical bytes do not estimate reclaimable space or OSS billing. Candidates are not guaranteed safe to delete.',
+      'Data blocks were not checked. Logical bytes do not estimate reclaimable space or OSS billing. Candidates are not guaranteed safe to delete.' +
+      (skewedIds.length > 0
+        ? ` Some snapshots have timestamps after the preview started (${skewedIds.length} affected, first ${Math.min(skewedIds.length, 10)} shown: ${skewedIds.slice(0, 10).join(', ')}); verify their timestamps before relying on retention order.`
+        : ''),
   };
 }
