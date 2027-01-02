@@ -178,6 +178,7 @@ beforeEach(() => {
   };
   blocksState = [];
   messagesState = [];
+  streamingStateValue = 'idle';
   daemonActions.sendPrompt.mockClear();
   latestChatEditorProps = undefined;
 });
@@ -238,14 +239,13 @@ describe('ChatPane /send managed:', () => {
     },
   );
 
-  it('never delegates a Managed /send to an outer session even if a caller passes a callback prop', async () => {
-    const onSubSessionSend = vi.fn();
-    renderPane({ onSubSessionSend });
+  it('refuses a Managed /send while streaming without sending or queueing', async () => {
+    streamingStateValue = 'streaming';
+    renderPane();
     const r = await submit('/send --workspace managed:docs do work');
     expect(r.accepted).toBe(false);
     expect(daemonActions.sendPrompt).not.toHaveBeenCalled();
     expect(r.commit).not.toHaveBeenCalled();
-    expect(onSubSessionSend).not.toHaveBeenCalled();
   });
 
   it('refuses Managed /send with attachments without sending or committing', async () => {
