@@ -641,9 +641,11 @@ function CodeBlock({
     extractRawFenceLanguage(className),
   );
   const code = String(children).replace(/\n$/, '');
-  const terminalCommand = Object.hasOwn(TERMINAL_FENCE_LANGUAGES, lang)
-    ? normalizeTerminalCommand(code, lang as ShellKind | 'fish')
-    : '';
+  const terminalCommand =
+    import.meta.env.MODE !== 'transcript' &&
+    Object.hasOwn(TERMINAL_FENCE_LANGUAGES, lang)
+      ? normalizeTerminalCommand(code, lang as ShellKind | 'fish')
+      : '';
   const presetId = usePresetId();
   const shikiTheme =
     appTheme === 'light' ? 'github-light-default' : 'github-dark-default';

@@ -864,12 +864,50 @@ export function upstreamChainCycles(
   return [...direct].some(reachesTarget);
 }
 
+export interface PendingStackRetarget {
+  lifecycle: StackLifecycle;
+  from: string;
+  to: string;
+  repo: string;
+  upstreamPr: StackPrInfo;
+  targetPr: StackPrInfo;
+}
+
+function deliveryPrIdentity(pr: { number: number; url: string }): string {
+  return prBindingIdentity(pr)?.url ?? `${pr.number}\u0000${pr.url}`;
+}
+
+function hasUniqueDeliveryOwner(
+  sessions: readonly StackSession[],
+  target: StackSession,
+  targetPr: StackPrInfo,
+): boolean {
+  const targetIdentity = deliveryPrIdentity(targetPr);
+  const owners = new Set<string>([target.sessionId]);
+  for (const session of sessions.filter(isStackSession)) {
+    if (
+      session.sessionId === target.sessionId ||
+      session.workspaceCwd !== target.workspaceCwd
+    ) {
+      continue;
+    }
+    if (
+      sessionPrs(session).some(
+        (pr) => isDelivery(pr) && deliveryPrIdentity(pr) === targetIdentity,
+      )
+    ) {
+      owners.add(session.sessionId);
+    }
+  }
+  return owners.size === 1;
+}
+
 export function pendingRetarget(
   sessions: readonly StackSession[],
   target: StackSession,
-) {
+): PendingStackRetarget | undefined {
   if (
-    !target.prs?.some(
+    !sessionPrs(target).some(
       (pr) => isDelivery(pr) && isActivePr(pr) && pr.baseRefName,
     )
   )
@@ -894,7 +932,22 @@ export function pendingRetarget(
     upstreamChainCycles(sessions, target, lifecycle.upstream)
   )
     return;
-  return { lifecycle, from, to, repo, upstreamPr, targetPr };
+  const pending = { lifecycle, from, to, repo, upstreamPr, targetPr };
+  if (!hasUniqueDeliveryOwner(sessions, target, targetPr)) return;
+  return pending;
+}
+
+export function buildStackRetargetInstructionHeader(
+  retarget: PendingStackRetarget,
+): string {
+  return `First verify ${retarget.repo} PR #${retarget.targetPr.number} is open on this checkout, still targets ${retarget.from}, and #${retarget.upstreamPr.number} merged into ${retarget.to}. Stop on mismatch or uncertainty. Preserve only this PR's changes even after a squash merge. Check downstream dependencies. Do not merge or delete branches. Verify the final remote base, diff and CI.`;
+}
+
+export function buildStackRetargetInstruction(
+  retarget: PendingStackRetarget,
+  prompt: string,
+): string {
+  return `${buildStackRetargetInstructionHeader(retarget)}\n\n${prompt}`;
 }
 
 function shortId(sessionId: unknown): string {
