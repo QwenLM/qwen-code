@@ -17,6 +17,7 @@ The scheduler and ACP Session independently apply AUTO decisions. Execution stat
 - The `serve` hosted harness calls `classifyAction` without a `review` for tool calls and loop wakeups. These decisions produce no `autoApproval` snapshot, so Web Shell cannot display them and per-session AUTO statistics exclude them.
 - The `packages/qwen` ACP child does not yet emit `_meta.autoApproval` snapshots or per-session AUTO statistics. The daemon degrades gracefully because snapshots are optional and it ignores their absence.
 - The VS Code companion skips metadata-only `_meta.autoApproval` updates before invoking tool callbacks. Its tool cards do not show AUTO review progress or decisions.
+- The total-only placeholder-usage rule treats `totalTokenCount` without `promptTokenCount` as a missing split for resume seed counts (core and hosted) and hosted final token counts; the pre-existing ACP `usage_update` and context-occupancy fallbacks to `totalTokenCount` are unchanged.
 
 ## Acceptance and follow-up
 
