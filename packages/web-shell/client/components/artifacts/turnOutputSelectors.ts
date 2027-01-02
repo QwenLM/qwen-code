@@ -625,9 +625,9 @@ function getFileChange(
   const filePath = getToolFilePath(tool);
   if (!filePath) return null;
   const normalizedPath = normalizePath(filePath);
-  const status = inferFileChangeStatus(tool);
   const diffs = getFileChangeDiffs(tool);
   const lineStats = getFileChangeLineStats(diffs);
+  const status = inferFileChangeStatus(tool, lineStats);
   return {
     path: filePath,
     status,
@@ -682,6 +682,7 @@ function getStringContentField(
 
 function inferFileChangeStatus(
   tool: ACPToolCall,
+  lineStats?: { additions: number; deletions: number },
 ): TurnOutputFileChange['status'] {
   const toolName = tool.toolName.toLowerCase();
   if (toolName === 'write_file') return 'created';
@@ -705,6 +706,9 @@ function inferFileChangeStatus(
         return 'modified';
       }
     }
+    // The 1.x compact result persists no isNewFile/type marker, so removed
+    // lines in the patch are the only surviving overwrite signal.
+    if ((lineStats?.deletions ?? 0) > 0) return 'modified';
     return 'created';
   }
   const output = (getStringField(raw, 'returnDisplay') ?? '').toLowerCase();
@@ -755,7 +759,7 @@ function getFileChangeDiffs(tool: ACPToolCall): TurnOutputFileChange['diffs'] {
       },
     ];
   }
-  const fileDiff = getStringField(raw, 'fileDiff');
+  const fileDiff = getStringField(raw, 'fileDiff', 'diff');
   if (fileDiff) return [{ oldText: '', newText: '', fileDiff }];
 
   const toolName = tool.toolName.toLowerCase();
@@ -770,6 +774,8 @@ function getFileChangeDiffs(tool: ACPToolCall): TurnOutputFileChange['diffs'] {
     });
   }
   if (diffs.length > 0) return diffs;
+  const fencedDiff = extractFencedUnifiedDiff(tool.content);
+  if (fencedDiff) return [{ oldText: '', newText: '', fileDiff: fencedDiff }];
   if (isWriteTool) {
     const newText = getStringContentField(tool.args, 'content', 'newText');
     return newText !== undefined
@@ -793,6 +799,24 @@ function getFileChangeDiffs(tool: ACPToolCall): TurnOutputFileChange['diffs'] {
     }
   }
   return [];
+}
+
+const FENCED_DIFF_RE = /^```diff\r?\n([\s\S]+?)\r?\n```$/;
+
+function extractFencedUnifiedDiff(
+  contents: ACPToolCall['content'],
+): string | undefined {
+  for (const content of contents ?? []) {
+    if (content.type !== 'content') continue;
+    const text =
+      content.content && typeof content.content.text === 'string'
+        ? content.content.text
+        : undefined;
+    if (!text) continue;
+    const match = FENCED_DIFF_RE.exec(text.trim());
+    if (match?.[1]?.trim()) return match[1];
+  }
+  return undefined;
 }
 
 function getRawOutputRecord(

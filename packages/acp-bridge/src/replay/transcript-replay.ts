@@ -220,6 +220,12 @@ export interface TranscriptToolCallResultOptions extends UpdateMetaOptions {
   readonly success: boolean;
   readonly message?: readonly unknown[];
   readonly resultDisplay?: unknown;
+  /**
+   * Unified patch persisted beside the display by the 1.x harness transcript
+   * projector; the display itself is only the result text there.
+   */
+  readonly fileDiff?: string;
+  readonly filePath?: string;
   readonly errorMessage?: string;
   readonly artifacts?: readonly unknown[];
   readonly contentPrefix?: readonly ToolCallContent[];
@@ -1251,7 +1257,10 @@ export function createTranscriptToolCallResultUpdate(
       },
     }),
   };
-  const rawOutput = getReplayRawOutput(resultDisplay);
+  const rawOutput = getReplayRawOutput(
+    resultDisplay,
+    options.success ? options : undefined,
+  );
   if (rawOutput !== undefined) update['rawOutput'] = rawOutput;
   return update as unknown as SessionUpdate;
 }
@@ -1274,8 +1283,17 @@ function getToolContentText(
   return text || undefined;
 }
 
-function getReplayRawOutput(resultDisplay: unknown): unknown {
-  if (!isTruncatedSessionDiffDisplay(resultDisplay)) return resultDisplay;
+function getReplayRawOutput(
+  resultDisplay: unknown,
+  persisted?: { fileDiff?: string; filePath?: string },
+): unknown {
+  if (!isTruncatedSessionDiffDisplay(resultDisplay)) {
+    if (!persisted?.fileDiff) return resultDisplay;
+    return {
+      ...(persisted.filePath ? { fileName: persisted.filePath } : {}),
+      fileDiff: persisted.fileDiff,
+    };
+  }
   if (
     resultDisplay['fileDiffTruncated'] === true ||
     typeof resultDisplay['fileDiff'] !== 'string'
@@ -2008,6 +2026,12 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         errorMessage: extractErrorMessage(result?.['error']),
         message: record.message?.parts,
         resultDisplay,
+        ...(typeof result?.['fileDiff'] === 'string'
+          ? { fileDiff: result['fileDiff'] }
+          : {}),
+        ...(typeof result?.['filePath'] === 'string'
+          ? { filePath: result['filePath'] }
+          : {}),
         artifacts: Array.isArray(result?.['artifacts'])
           ? result['artifacts']
           : undefined,

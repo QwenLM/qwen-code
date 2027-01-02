@@ -1312,6 +1312,45 @@ function projectUserPartsForDisplay(
   return changed ? unwrapped : baseParts;
 }
 
+function extractToolFilePath(
+  args: Readonly<Record<string, unknown>>,
+): string | undefined {
+  return (
+    nonEmptyString(args['file_path']) ??
+    nonEmptyString(args['filePath']) ??
+    nonEmptyString(args['path'])
+  );
+}
+
+function buildFallbackEditDiffContent(
+  toolName: string,
+  args: Readonly<Record<string, unknown>>,
+): Record<string, unknown> | undefined {
+  if (toolName.toLowerCase() !== 'edit') return undefined;
+  const filePath = extractToolFilePath(args);
+  const oldText =
+    typeof args['old_string'] === 'string'
+      ? args['old_string']
+      : typeof args['oldText'] === 'string'
+        ? args['oldText']
+        : undefined;
+  const newText =
+    typeof args['new_string'] === 'string'
+      ? args['new_string']
+      : typeof args['newText'] === 'string'
+        ? args['newText']
+        : undefined;
+  if (!filePath || (oldText === undefined && newText === undefined)) {
+    return undefined;
+  }
+  return {
+    type: 'diff',
+    path: filePath,
+    oldText: oldText !== undefined ? boundToolResultDisplayText(oldText) : '',
+    newText: newText !== undefined ? boundToolResultDisplayText(newText) : '',
+  };
+}
+
 /**
  * Pure projection from shared `@qwen-code/acp-protocol` `ProjectedChatRecord[]`
  * into wire-compatible ACP `SessionUpdate[]` for `qwen/status/session/transcript`
@@ -1336,6 +1375,7 @@ export function projectRecordsToSessionUpdates(
     {
       readonly toolName: string;
       readonly record: ProjectedChatRecord;
+      readonly rawArgs: Record<string, unknown>;
     }
   >();
   let hasConversationContent = options.initialHasConversationContent === true;
@@ -1429,9 +1469,11 @@ export function projectRecordsToSessionUpdates(
             `${record.uuid}:${part.functionCall.name}:${partIdx}`;
           const toolName = part.functionCall.name;
           const rawArgs = part.functionCall.args ?? {};
+          const filePath = extractToolFilePath(rawArgs);
           pendingTools.set(callId, {
             toolName,
             record,
+            rawArgs,
           });
           updates.push(
             buildUpdateEnvelope(
@@ -1441,7 +1483,7 @@ export function projectRecordsToSessionUpdates(
                 status: 'pending',
                 title: toolName,
                 content: [],
-                locations: [],
+                locations: filePath ? [{ path: filePath }] : [],
                 kind: inferToolKind(toolName),
                 rawInput: boundToolInput(rawArgs),
               },
@@ -1508,21 +1550,44 @@ export function projectRecordsToSessionUpdates(
       const displayText = rawDisplayText
         ? boundToolResultDisplayText(rawDisplayText)
         : '';
+      const rawFileDiff = !isError
+        ? record.toolCallResult?.fileDiff
+        : undefined;
+      const boundedFileDiff = rawFileDiff
+        ? boundToolResultDisplayText(rawFileDiff)
+        : undefined;
+      const resultFilePath =
+        record.toolCallResult?.filePath ??
+        (pending ? extractToolFilePath(pending.rawArgs) : undefined);
+      const fallbackEditDiff =
+        !isError && !boundedFileDiff && pending
+          ? buildFallbackEditDiffContent(toolName, pending.rawArgs)
+          : undefined;
+      const contentBlocks: Array<Record<string, unknown>> = [];
+      if (fallbackEditDiff) {
+        contentBlocks.push(fallbackEditDiff);
+      }
+      if (displayText) {
+        contentBlocks.push({
+          type: 'content',
+          content: { type: 'text', text: displayText },
+        });
+      }
+      const rawOutput = boundedFileDiff
+        ? {
+            ...(resultFilePath ? { fileName: resultFilePath } : {}),
+            fileDiff: boundedFileDiff,
+            ...(displayText ? { returnDisplay: displayText } : {}),
+          }
+        : displayText || undefined;
       updates.push(
         buildUpdateEnvelope(
           {
             sessionUpdate: 'tool_call_update',
             toolCallId: callId,
             status: isError ? 'failed' : 'completed',
-            content: displayText
-              ? [
-                  {
-                    type: 'content',
-                    content: { type: 'text', text: displayText },
-                  },
-                ]
-              : [],
-            ...(displayText ? { rawOutput: displayText } : {}),
+            content: contentBlocks,
+            ...(rawOutput !== undefined ? { rawOutput } : {}),
           },
           record,
           { toolName },
