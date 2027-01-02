@@ -19,6 +19,7 @@ import { requestyProvider } from './presets/requesty.js';
 import { deepseekProvider } from './presets/deepseek.js';
 import { grokProvider } from './presets/grok.js';
 import { minimaxProvider } from './presets/minimax.js';
+import { minimaxTokenPlanProvider } from './presets/minimax-token-plan.js';
 import { zaiProvider } from './presets/zai.js';
 import { moonshotProvider } from './presets/moonshot.js';
 import { idealabProvider } from './presets/idealab.js';
@@ -37,6 +38,7 @@ export {
   deepseekProvider,
   grokProvider,
   minimaxProvider,
+  minimaxTokenPlanProvider,
   zaiProvider,
   moonshotProvider,
   idealabProvider,
@@ -65,6 +67,7 @@ export const ALL_PROVIDERS: readonly ProviderConfig[] = [
   deepseekProvider,
   grokProvider,
   minimaxProvider,
+  minimaxTokenPlanProvider,
   zaiProvider,
   moonshotProvider,
   idealabProvider,

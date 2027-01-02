@@ -53,6 +53,7 @@ export {
   grokProvider,
   idealabProvider,
   minimaxProvider,
+  minimaxTokenPlanProvider,
   modelscopeProvider,
   moonshotProvider,
   openRouterProvider,
