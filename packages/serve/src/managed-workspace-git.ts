@@ -419,9 +419,10 @@ export async function runGitProbe(
   }
   const deadline = Date.now() + WORKER_DEADLINE_MS;
   const signal = AbortSignal.timeout(WORKER_DEADLINE_MS);
-  // Session linked worktrees cannot switch branches; refuse before probing the
-  // checkout so an expired worktree keeps the same error code.
-  if (scope && mutation.operation === 'switchBranch')
+  // Session linked worktrees cannot switch branches, and the index engine has
+  // no switch operation; refuse before probing the checkout so an expired
+  // worktree keeps the same error code.
+  if (mutation.operation === 'switchBranch' && (scope || !refs))
     return failure('workspace_git_unsupported');
   try {
     const dirs = await workspaceFileDirectories(

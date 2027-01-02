@@ -21,6 +21,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, expect, it } from 'vitest';
+import { isPrivatePathSegment } from '../../workspace-private-paths.js';
 import { type Input, plan, run } from './refs.js';
 
 let home: string;
@@ -805,6 +806,22 @@ it('refuses target blobs that check out dirty under existing conversion rules', 
   expect(readFileSync(join(root, 'lf.txt'), 'utf8')).toBe('a\nb\n');
 });
 
+it('switches many text files under text=auto without a conversion false positive', async () => {
+  writeFileSync(join(root, '.gitattributes'), '* text=auto eol=lf\n');
+  git('add', '.gitattributes');
+  git('commit', '-qm', 'attributes');
+  git('switch', '-qc', 'many');
+  for (let i = 0; i < 80; i++)
+    writeFileSync(join(root, `f${i}.txt`), `value ${i}\n`);
+  git('add', '-A');
+  git('commit', '-qm', 'many');
+  git('switch', '-q', 'main');
+
+  await prepareAndSwitch('many');
+  expect(readFileSync(join(root, 'f79.txt'), 'utf8')).toBe('value 79\n');
+  expect(git('status', '--porcelain=v1')).toBe('');
+});
+
 it('folds ignore and attribute rule names when core.ignorecase is set', async () => {
   git('config', 'core.ignorecase', 'true');
   writeFileSync(join(root, '.git/info/exclude'), 'foo\n');
@@ -852,4 +869,83 @@ it('folds ignore and attribute rule names when core.ignorecase is set', async ()
   ).rejects.toMatchObject({ status: 409 });
   await expect(run(ctx(), attributing)).rejects.toMatchObject({ status: 409 });
   expect(git('branch', '--show-current')).toBe('main');
+});
+
+it('refuses legacy crlf and ident blobs that check out dirty', async () => {
+  writeFileSync(join(root, '.gitattributes'), '*.txt crlf\n*.h ident\n');
+  git('add', '.gitattributes');
+  git('commit', '-qm', 'legacy attributes');
+
+  git('switch', '-qc', 'legacy-target');
+  git(
+    'update-index',
+    '--add',
+    '--cacheinfo',
+    `100644,${rawBlob('a\r\nb\r\n')},legacy.txt`,
+  );
+  // A pre-expanded Id is rewritten by the checkout filter, so the blob can
+  // never round-trip back to the same object.
+  git(
+    'update-index',
+    '--add',
+    '--cacheinfo',
+    `100644,${rawBlob('$Id: 0123456789abcdef $')},version.h`,
+  );
+  git('commit', '-qm', 'converted blobs');
+  git('switch', '-q', 'main');
+
+  const input: Input = {
+    operation: 'switchBranch',
+    name: 'legacy-target',
+    ...(await guard()),
+  };
+  await expect(plan(ctx(), { phase: 'prepare', input })).rejects.toMatchObject({
+    status: 409,
+  });
+  await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
+  expect(git('branch', '--show-current')).toBe('main');
+});
+
+it('folds aliased rule file names under core.ignorecase', async () => {
+  git('config', 'core.ignorecase', 'true');
+  git('switch', '-qc', 'alias-attributes');
+  writeFileSync(join(root, '.gitattributes.'), '*.txt text\n');
+  git('add', '.gitattributes.');
+  git('commit', '-qm', 'aliased attributes');
+  git('switch', '-q', 'main');
+
+  const input: Input = {
+    operation: 'switchBranch',
+    name: 'alias-attributes',
+    ...(await guard()),
+  };
+  await expect(plan(ctx(), { phase: 'prepare', input })).rejects.toMatchObject({
+    status: 409,
+  });
+  await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
+  expect(git('branch', '--show-current')).toBe('main');
+});
+
+it('treats windows alias spellings as private path segments', () => {
+  for (const name of [
+    '.git',
+    '.GIT',
+    '.git.',
+    '.git ',
+    '.git:stream',
+    'GIT~1',
+    'git~7',
+    '.qwen-child-workspaces',
+    '.qwen-child-workspaces.',
+    '.qwen-managed-worktrees',
+    '.qwen-managed-notes.txt',
+  ])
+    expect(isPrivatePathSegment(name)).toBe(true);
+  for (const name of [
+    '.gitattributes',
+    '.gitignore',
+    'notes.txt',
+    '.qwen-managed',
+  ])
+    expect(isPrivatePathSegment(name)).toBe(false);
 });

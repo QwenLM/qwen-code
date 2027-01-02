@@ -23,13 +23,16 @@ export const statusScope = [
 
 /**
  * Matches one path segment owned by the runtime, mirroring
- * `isPrivateWorkspaceSegment` for the same names `statusScope` hides.
+ * `isPrivateWorkspaceSegment` for the same names `statusScope` hides. Windows
+ * strips trailing dots/spaces per component, splits ADS suffixes at the colon
+ * and resolves 8.3 aliases such as `GIT~1`, so those spellings are refused too.
  */
 export function isPrivatePathSegment(segment: string): boolean {
+  const own = (name: string) =>
+    name === '.git' ||
+    /^git~\d+$/.test(name) ||
+    name === '.qwen-child-workspaces' ||
+    name.startsWith('.qwen-managed-');
   const lower = segment.toLowerCase();
-  return (
-    lower === '.git' ||
-    lower === '.qwen-child-workspaces' ||
-    lower.startsWith('.qwen-managed-')
-  );
+  return own(lower) || own(lower.split(':', 1)[0]!.replace(/[. ]+$/, ''));
 }

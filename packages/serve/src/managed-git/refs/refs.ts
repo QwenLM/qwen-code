@@ -70,9 +70,11 @@ const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const treeEntry =
   /^(100644|100755) blob ([a-f0-9]{40}|[a-f0-9]{64})\t([\s\S]+)$/;
 const foldPath = (value: string) => value.normalize('NFD').toLowerCase();
-// Bounds the per-path round-trip probe; a switch touching more converted blobs
-// than this is refused rather than admitted unverified.
+// Bounds the per-path round-trip probe; a switch touching more genuinely
+// converting blobs than this is refused rather than admitted unverified.
 const MAX_CONVERTED_BLOBS = 64;
+// Bounds the one-pass blob scan used to find CR-bearing blobs.
+const MAX_SCAN_BYTES = 256 * 1024 * 1024;
 const safeUrl =
   /^https:\/\/github\.com\/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/;
 const remoteName = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
@@ -296,6 +298,15 @@ async function worker(
       const chunks: Buffer[] = [];
       let size = 0;
       let failed = false;
+      let valid = true;
+      stdout.on('error', () => {
+        valid = false;
+      });
+      // A child that exits early closes its stdin; an unhandled EPIPE here
+      // would abort the whole worker instead of failing this request.
+      stdin.on('error', () => {
+        valid = false;
+      });
       stdout.on('data', (chunk: Buffer) => {
         size += chunk.length;
         if (size <= 64 * 1024 * 1024) chunks.push(chunk);
@@ -303,7 +314,7 @@ async function worker(
       });
       child.on('error', reject);
       child.on('close', (code) => {
-        if (code === 0 && !failed) resolve(Buffer.concat(chunks));
+        if (code === 0 && valid && !failed) resolve(Buffer.concat(chunks));
         else
           reject(Object.assign(new Error('Refs unavailable'), { status: 409 }));
       });
@@ -458,6 +469,83 @@ async function worker(
     return digest.digest('hex');
   }
 
+  /**
+   * One-pass scan of the target blobs for a CR byte. A text-normalised blob
+   * holding CR is the only case where checkout and the clean filter disagree,
+   * so this keeps the expensive round trip off ordinary LF blobs.
+   */
+  async function blobsWithCr(targetOid: string, paths: string[]) {
+    const risky = new Set<string>();
+    const child = spawn('git', [...gitArgs, 'cat-file', '--batch'], {
+      ...gitOptions,
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    const stdout = child.stdout;
+    const stdin = child.stdin;
+    if (!stdout || !stdin) return new Set(paths);
+    let pending = Buffer.alloc(0);
+    let body = -1;
+    let left = 0;
+    let cr = false;
+    let index = 0;
+    let scanned = 0;
+    let overflow = false;
+    let valid = true;
+    const finish = (riskyNow: boolean) => {
+      if (index < paths.length && (riskyNow || overflow))
+        risky.add(paths[index]!);
+      index++;
+      body = -1;
+      left = 0;
+      cr = false;
+    };
+    stdout.on('error', () => {
+      valid = false;
+    });
+    stdin.on('error', () => {
+      valid = false;
+    });
+    stdout.on('data', (chunk: Buffer) => {
+      if (!valid) return;
+      scanned += chunk.length;
+      if (scanned > MAX_SCAN_BYTES) overflow = true;
+      pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+      for (;;) {
+        if (body < 0) {
+          const nl = pending.indexOf(0x0a);
+          if (nl < 0) return;
+          const header = pending.subarray(0, nl).toString('utf8');
+          pending = pending.subarray(nl + 1);
+          const match = /^\S+ \w+ (\d+)$/.exec(header);
+          if (!match) {
+            // "<spec> missing" or an unexpected shape: probe defensively.
+            finish(true);
+            continue;
+          }
+          body = Number(match[1]);
+          left = body + 1;
+          continue;
+        }
+        const take = Math.min(pending.length, left);
+        if (take > 0) {
+          if (!cr && pending.subarray(0, take).includes(0x0d)) cr = true;
+          pending = pending.subarray(take);
+          left -= take;
+        }
+        if (left > 0) return;
+        finish(cr);
+      }
+    });
+    child.on('error', () => {
+      valid = false;
+    });
+    for (const path of paths) stdin.write(`${targetOid}:${path}\n`);
+    stdin.end();
+    const [code] = await once(child, 'close');
+    requireState(code === 0 && valid && index === paths.length);
+    return risky;
+  }
+
   async function checkConvertedBlobs(
     targetOid: string,
     paths: string[],
@@ -465,32 +553,41 @@ async function worker(
     eol: string,
   ) {
     if (!paths.length) return;
-    // Without a conversion rule a checkout cannot rewrite bytes, so only blobs
-    // whose path carries text/eol/filter attributes need the round trip.
+    const listing = await rawGit(
+      ['check-attr', '--stdin', '-z', '--all'],
+      Buffer.from(paths.map((path) => `${path}\0`).join('')),
+    );
+    const fields = listing.toString('utf8').split('\0');
+    const text = new Map<string, string>();
+    const risky = new Set<string>();
+    for (let i = 0; i + 2 < fields.length && fields[i]; i += 3) {
+      const path = fields[i]!;
+      const name = fields[i + 1]!;
+      const value = fields[i + 2]!;
+      if (name === 'text') text.set(path, value);
+      else if (
+        (name === 'filter' ||
+          name === 'working-tree-encoding' ||
+          name === 'ident' ||
+          name === 'crlf') &&
+        value !== 'unspecified' &&
+        value !== 'unset'
+      )
+        risky.add(path);
+    }
+    // Conversions only flip bytes for text-ish blobs; binary ones are skipped.
     const forced =
       autocrlf === 'true' || autocrlf === 'input' || eol === 'crlf';
-    let affected = paths;
-    if (!forced) {
-      const listing = await rawGit(
-        ['check-attr', '--stdin', '-z', '--all'],
-        Buffer.from(paths.map((path) => `${path}\0`).join('')),
-      );
-      const fields = listing.toString('utf8').split('\0');
-      const hits = new Set<string>();
-      for (let i = 0; i + 2 < fields.length && fields[i]; i += 3) {
-        const value = fields[i + 2]!;
-        if (
-          (fields[i + 1] === 'text' ||
-            fields[i + 1] === 'eol' ||
-            fields[i + 1] === 'filter') &&
-          value !== 'unspecified'
-        )
-          hits.add(fields[i]!);
-      }
-      affected = paths.filter((path) => hits.has(path));
+    const scanned: string[] = [];
+    for (const path of paths) {
+      const kind = text.get(path) ?? 'unspecified';
+      if (kind === 'unset' || kind === 'false') continue;
+      if (forced || kind !== 'unspecified') scanned.push(path);
     }
-    requireState(affected.length <= MAX_CONVERTED_BLOBS);
-    for (const path of affected) {
+    if (scanned.length)
+      for (const path of await blobsWithCr(targetOid, scanned)) risky.add(path);
+    requireState(risky.size <= MAX_CONVERTED_BLOBS);
+    for (const path of risky) {
       deadline.throwIfAborted();
       const blob = await git('rev-parse', '--verify', `${targetOid}:${path}`);
       const filtered = await rawGit([
@@ -545,7 +642,14 @@ async function worker(
           filePath.length > 0,
       );
       const base = filePath.slice(filePath.lastIndexOf('/') + 1);
-      const rule = ignoreCase ? base.toLowerCase() : base;
+      // Windows resolves `.gitignore.`, `.gitignore ` and `x:.gitignore` to the
+      // same file, so fold those spellings before matching rule names.
+      const rule = ignoreCase
+        ? base
+            .toLowerCase()
+            .split(':', 1)[0]!
+            .replace(/[. ]+$/, '')
+        : base;
       if (rule === '.gitignore') ignoreRules = true;
       else if (rule === '.gitattributes') attributes = true;
       if (status === 'A') added.push(filePath);
@@ -1045,6 +1149,9 @@ async function worker(
           (await git('symbolic-ref', 'HEAD')) === `refs/heads/${name}` &&
             (await git('rev-parse', 'HEAD')) === targetOid,
         );
+        // The switch must not leave converted or raced-in content behind, so
+        // the executed result is only reported when the worktree stays clean.
+        requireState((await observeFiles()).clean);
         return { operation, data: { v: 1, head: targetOid } };
       }
     } else {
