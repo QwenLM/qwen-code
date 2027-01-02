@@ -9,6 +9,8 @@ import { cleanup, render } from 'ink-testing-library';
 import stringWidth from 'string-width';
 import { getFrameController } from 'ink';
 import { ProcessSummary } from './ProcessSummary.js';
+import { SettingsContext } from '../../contexts/SettingsContext.js';
+import type { LoadedSettings } from '../../../config/settings.js';
 import { ToolCallStatus } from '../../types.js';
 import type { ProcessHistoryItem } from '../../utils/process-history.js';
 import { useMouseEvents } from '../../hooks/useMouseEvents.js';
@@ -92,6 +94,99 @@ describe('ProcessSummary', () => {
     expect(output.split('\n')).toHaveLength(2);
     expect(output).not.toContain('complete output');
   });
+
+  it('preserves the disclosure hint and duration when fitting read paths', () => {
+    const props = {
+      item,
+      interactive: true,
+      expanded: false,
+      onToggle: vi.fn(),
+    };
+    const { lastFrame, rerender } = render(
+      <ProcessSummary {...props} width={120} />,
+    );
+    expect(lastFrame()).toContain('很长的中文路径/{README.md, README.md}');
+    rerender(<ProcessSummary {...props} width={68} />);
+    expect(lastFrame()).not.toContain('README.md');
+    expect(lastFrame()).toContain('Thought for 5s · click to expand');
+  });
+
+  it.each([
+    [122, ''],
+    [123, ' · 很长的中文路径/README.md, +1 more'],
+    [127, ' · 很长的中文路径/{README.md, README.md}'],
+  ] as const)(
+    'reserves both hints for an expanded interactive row at %i cells',
+    (width, preview) => {
+      const { lastFrame } = render(
+        <ProcessSummary
+          item={item}
+          width={width}
+          expanded
+          interactive
+          onToggle={vi.fn()}
+        />,
+      );
+      expect(lastFrame()).toContain(
+        `Read 2 files, ran 1 command${preview} · Thought for 5s · click to collapse · ctrl+o for details`,
+      );
+    },
+  );
+
+  it('omits file names when tool details are hidden even on a wide row', () => {
+    const settings = {
+      merged: { ui: { showToolCallDetails: false } },
+    } as LoadedSettings;
+    const { lastFrame } = render(
+      <SettingsContext.Provider value={settings}>
+        <ProcessSummary
+          item={item}
+          width={120}
+          expanded={false}
+          interactive
+          onToggle={vi.fn()}
+        />
+      </SettingsContext.Provider>,
+    );
+    expect(lastFrame()).toContain('Read 2 files');
+    expect(lastFrame()).not.toContain('README.md');
+  });
+
+  it.each([
+    ['ReadFile', 'src/private/a.ts', 'Read 1 file'],
+    ['Shell', 'printf private', 'Ran 1 command'],
+  ])(
+    'respects the details setting for a single %s',
+    (name, description, count) => {
+      const single: ProcessHistoryItem = {
+        ...item,
+        members: item.members.map((member) =>
+          member.type === 'tool_group'
+            ? { ...member, tools: [{ ...member.tools[0], name, description }] }
+            : member,
+        ),
+      };
+      const summary = (showToolCallDetails: boolean) => (
+        <SettingsContext.Provider
+          value={{ merged: { ui: { showToolCallDetails } } } as LoadedSettings}
+        >
+          <ProcessSummary
+            item={single}
+            width={120}
+            expanded={false}
+            interactive
+            onToggle={vi.fn()}
+          />
+        </SettingsContext.Provider>
+      );
+      const { lastFrame, rerender } = render(summary(false));
+      expect(lastFrame()).toContain(count);
+      expect(lastFrame()).not.toContain(description);
+      expect(lastFrame()).toContain('Thought for 5s');
+      rerender(summary(true));
+      expect(lastFrame()).toContain(description);
+    },
+  );
 
   it('truncates a narrow summary without wrapping CJK text', () => {
     const { lastFrame } = render(

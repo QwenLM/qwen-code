@@ -101,6 +101,7 @@ import { ToolCallStatus, type ArenaAgentCardData } from '../types.js';
 import { isHistoryItemVisibleAfterRestore } from '../types.js';
 import { t } from '../../i18n/index.js';
 import {
+  allCallsSucceeded,
   buildToolSummary,
   isCollapsibleTool,
   isSubagentToolEntry,
@@ -625,6 +626,7 @@ function projectCompactToolGroups(
   fullDetail: boolean,
   showToolCallArgs: boolean,
   showToolCallDetails: boolean,
+  width: number,
 ): readonly LiveHistoryItem[] {
   if (fullDetail || !showToolCallDetails) return items;
   const projected: LiveHistoryItem[] = [];
@@ -684,7 +686,11 @@ function projectCompactToolGroups(
     const presentation: CompactToolPresentation = {
       ...summaryRow,
       renderId: `${summaryRow.renderId ?? summaryRow.id}:compact-${group.id}`,
-      compactToolSummary: buildToolSummary(compact, false),
+      compactToolSummary: buildToolSummary(
+        compact,
+        false,
+        allCallsSucceeded(group.tools) ? width - STATUS_INDICATOR_WIDTH : 0,
+      ),
     };
     projected.push(presentation);
     projected.push(...rows.filter((row) => !compactIds.has(row.id)));
@@ -727,9 +733,11 @@ export function OpenTuiTranscriptView({
             thoughtsExpanded,
             showToolCallArgs,
             showToolCallDetails,
+            availableWidth,
           ),
     [
       items,
+      availableWidth,
       thoughtsExpanded,
       showToolCallArgs,
       showToolCallDetails,

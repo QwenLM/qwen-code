@@ -23,7 +23,8 @@ import {
   layoutRowForEvent,
   measureElementPosition,
 } from '../utils/measure-element-position.js';
-import { ToolCallStatus } from '../types.js';
+import { StreamingContext } from '../contexts/StreamingContext.js';
+import { StreamingState, ToolCallStatus } from '../types.js';
 import { toggleInSet } from '../utils/toggle-in-set.js';
 import { MULTI_CLICK_MS } from '../selection/use-text-selection.js';
 import {
@@ -119,16 +120,18 @@ const mouseEvent = (
 
 function renderCollapsedTool(viewport = true, tools = [tool]) {
   const view = renderWithProviders(
-    <VirtualViewportContext.Provider value={viewport}>
-      <Box width={100}>
-        <CollapsibleToolGroupMessage
-          toolCalls={tools}
-          groupId={1}
-          contentWidth={96}
-          isPending={false}
-        />
-      </Box>
-    </VirtualViewportContext.Provider>,
+    <StreamingContext.Provider value={StreamingState.Responding}>
+      <VirtualViewportContext.Provider value={viewport}>
+        <Box width={100}>
+          <CollapsibleToolGroupMessage
+            toolCalls={tools}
+            groupId={1}
+            contentWidth={96}
+            isPending={false}
+          />
+        </Box>
+      </VirtualViewportContext.Provider>
+    </StreamingContext.Provider>,
     { settings: collapsedSettings, config: {} as Config },
   );
   return {
@@ -219,6 +222,37 @@ describe('<CollapsibleToolGroupMessage />', () => {
     },
   );
 
+  it.each([
+    { statuses: [ToolCallStatus.Success], summary: 'Read 1 file' },
+    {
+      statuses: [ToolCallStatus.Success, ToolCallStatus.Success],
+      summary: 'Read 2 files',
+    },
+    {
+      statuses: [ToolCallStatus.Success, ToolCallStatus.Executing],
+      summary: 'Reading 2 files…',
+    },
+  ])(
+    'keeps paths out of "$summary" beside a canceled command',
+    ({ statuses, summary }) => {
+      const reads = statuses.map((status, index) => ({
+        ...tool,
+        status,
+        callId: `read-${index}`,
+        name: 'ReadFile',
+        description: `src/private-${index}.ts`,
+      }));
+      const { lastFrame } = renderCollapsedTool(true, [
+        ...reads,
+        { ...tool, name: 'Shell', status: ToolCallStatus.Canceled },
+      ]);
+      const frame = lastFrame();
+      expect(frame).toContain('very long result');
+      expect(frame).toContain(summary);
+      expect(frame).not.toMatch(/src\/|private-/);
+    },
+  );
+
   it('renders the underlying hidden-details row', () => {
     const { lastFrame } = renderWithProviders(
       <ToolGroupMessage
@@ -247,6 +281,38 @@ describe('<CollapsibleToolGroupMessage />', () => {
       isActive: true,
     });
   });
+
+  it.each([
+    { paths: ['src/a.ts'], summary: 'Read src/a.ts' },
+    {
+      paths: ['src/a.ts', 'src/b.ts'],
+      summary: 'Read 2 files · src/{a.ts, b.ts}',
+    },
+  ])(
+    'reveals "$summary" after expanding a group with an edit',
+    ({ paths, summary }) => {
+      const { handler, lastFrame } = renderCollapsedTool(true, [
+        ...paths.map((description) => ({
+          ...tool,
+          name: 'ReadFile',
+          callId: description,
+          description,
+        })),
+        { ...tool, name: 'Edit', description: 'x.ts' },
+      ]);
+      expect(lastFrame()).toContain('click to expand');
+      expect(lastFrame()).not.toMatch(/src\/|x\.ts/);
+
+      act(() => {
+        handler?.(mouseEvent('left-press', 5));
+        handler?.(mouseEvent('left-release', 5));
+      });
+
+      expect(lastFrame()).toContain(summary);
+      expect(lastFrame()).not.toContain('Read 1 file');
+      expect(lastFrame()).toContain('Edit x.ts');
+    },
+  );
 
   it('expands after a complete click', () => {
     const { handler, lastFrame } = renderCollapsedTool();

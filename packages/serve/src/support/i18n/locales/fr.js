@@ -1891,6 +1891,7 @@ export default {
     '[dream] consolidation de la mémoire (analyse de {{count}} session)',
   '[dream] memory consolidation (reviewing {{count}} sessions)':
     '[dream] consolidation de la mémoire (analyse de {{count}} sessions)',
+  '{{count}} more': '{{count}} de plus',
   '... and {{count}} more': '... et {{count}} de plus',
   'The TOML format is deprecated. Would you like to migrate them to Markdown format?':
     'Le format TOML est obsolète. Souhaitez-vous les migrer vers le format Markdown ?',

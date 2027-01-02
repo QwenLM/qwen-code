@@ -245,7 +245,28 @@ describe('<CompactToolGroupDisplay /> — summary label', () => {
     expect(frame).not.toContain('⎿');
   });
 
-  it('hides the description hint when a batch completes', () => {
+  it('fits the entire list even when the partial list with a remainder is wider', () => {
+    const tools = ['a', 'b'].map((description) =>
+      toolCall({ callId: description, name: 'ReadFile', description }),
+    );
+    const summary = 'Read 2 files · a, b';
+    const { lastFrame, rerender } = render(
+      <CompactToolGroupDisplay
+        toolCalls={tools}
+        contentWidth={summary.length + 2}
+      />,
+    );
+    expect(lastFrame()).toContain(summary);
+    rerender(
+      <CompactToolGroupDisplay
+        toolCalls={tools}
+        contentWidth={summary.length + 1}
+      />,
+    );
+    expect(lastFrame()!.trim()).toMatch(/Read 2 files$/);
+  });
+
+  it('replaces the live hint with a file preview when a batch completes', () => {
     const tools = [
       toolCall({ callId: 'c1', name: 'ReadFile', description: 'a.ts' }),
       toolCall({ callId: 'c2', name: 'ReadFile', description: 'b.ts' }),
@@ -255,7 +276,7 @@ describe('<CompactToolGroupDisplay /> — summary label', () => {
     );
     const frame = lastFrame()!;
 
-    expect(frame).toContain('Read 2 files');
+    expect(frame).toContain('Read 2 files · a.ts, b.ts');
     expect(frame).not.toContain('⎿');
   });
 
@@ -374,7 +395,91 @@ describe('buildToolSummary', () => {
     expect(buildToolSummary([make({})], true)).toBe('Reading a.ts');
   });
 
-  it('multiple same-type tools use localized counts', () => {
+  it.each([
+    [['src/a.ts', 'src/b.ts'], 'src/{a.ts, b.ts}'],
+    [['src/ui/a.ts', 'src/lib/b.ts'], 'src/{ui/a.ts, lib/b.ts}'],
+    [['src/a.ts', 'src2/b.ts'], 'src/a.ts, src2/b.ts'],
+    [['C:\\src\\a.ts', 'C:\\src\\b.ts'], 'C:\\src\\{a.ts, b.ts}'],
+    [['a.ts (lines 2-5)', 'b.ts'], 'a.ts (lines 2-5), b.ts'],
+    [['src/a\nA.ts', 'src/\u202eb\u009d.ts'], 'src/{a A.ts, b.ts}'],
+    [['src/a\x7fb.ts', 'src/c.ts'], 'src/{a b.ts, c.ts}'],
+    [['\x1b[32m[id].tsx\x1b[0m', '{draft}.md'], '[id].tsx, {draft}.md'],
+  ] as const)('shows whole read labels for %j', (paths, preview) => {
+    const tools = paths.map((description) => make({ description }));
+    expect(buildToolSummary(tools, false, 80)).toBe(
+      `Read 2 files · ${preview}`,
+    );
+  });
+
+  it('uses the available cells rather than a fixed number of files', () => {
+    const tools = ['a', 'b', 'c', 'd', 'long-file-name'].map((name) =>
+      make({ description: `src/${name}` }),
+    );
+    const partial = 'Read 5 files · src/{a, b, c, d}, +1 more';
+    expect(buildToolSummary(tools, false, partial.length)).toBe(partial);
+    expect(buildToolSummary(tools, false, partial.length - 1)).toBe(
+      'Read 5 files · src/{a, b, c}, +2 more',
+    );
+    expect(buildToolSummary(tools, false, 80)).toBe(
+      'Read 5 files · src/{a, b, c, d, long-file-name}',
+    );
+  });
+
+  it('keeps the full path without braces when only one sibling fits', () => {
+    const tools = [
+      make({ description: 'src/a.ts' }),
+      make({ description: 'src/very-long-name.ts' }),
+    ];
+    const preview = 'Read 2 files · src/a.ts, +1 more';
+    expect(buildToolSummary(tools, false, preview.length)).toBe(preview);
+    expect(buildToolSummary(tools, false, preview.length - 1)).toBe(
+      'Read 2 files',
+    );
+  });
+
+  it('uses only counts for a mixed group with one read', () => {
+    const tools = [make({}), make({ name: 'Grep', description: 'q' })];
+    expect(buildToolSummary(tools, false, 80)).toBe(
+      'Searched 1 pattern, read 1 file',
+    );
+  });
+
+  it('reserves the other counts and measures wide labels in cells', () => {
+    const tools = [
+      make({ description: '字.ts' }),
+      make({ description: 'much-longer.ts' }),
+      make({ name: 'Grep', description: 'query' }),
+    ];
+    const counts = 'Searched 1 pattern, read 2 files';
+    const preview = `${counts} · 字.ts, +1 more`;
+    expect(buildToolSummary(tools, false, preview.length)).toBe(counts);
+    expect(buildToolSummary(tools, false, preview.length + 1)).toBe(preview);
+  });
+
+  it.each(['', '  ', '{"file_path":"private"}', '["private"]'])(
+    'keeps counts if a read has no safe description (%j)',
+    (description) => {
+      const tools = [
+        make({ description: 'a.ts' }),
+        make({ description, args: { file_path: 'private' } }),
+      ];
+      expect(buildToolSummary(tools, false, 80)).toBe('Read 2 files');
+    },
+  );
+
+  it('keeps the existing counts while active or after a failed read', () => {
+    const reads = [make({}), make({ description: 'b.ts' })];
+    expect(buildToolSummary(reads, true, 80)).toBe('Reading 2 files');
+    expect(
+      buildToolSummary(
+        [reads[0], make({ status: ToolCallStatus.Error })],
+        false,
+        80,
+      ),
+    ).toBe('Read 2 files');
+  });
+
+  it('multiple same-type tools use localized counts without a width', () => {
     const tools = [
       make({ callId: 'c1', description: 'a.ts' }),
       make({ callId: 'c2', description: 'b.ts' }),

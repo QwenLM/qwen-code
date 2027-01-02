@@ -9,6 +9,7 @@ import { Box, Text, getFrameController, useStdout, type DOMElement } from 'ink';
 import type { ProcessHistoryItem } from '../../utils/process-history.js';
 import { buildToolSummary } from '../../utils/tool-group-summary.js';
 import { theme } from '../../semantic-colors.js';
+import { useShowToolCallDetails } from '../../hooks/use-show-tool-call-details.js';
 import { themeManager } from '../../themes/theme-manager.js';
 import { useMouseEvents } from '../../hooks/useMouseEvents.js';
 import { useMouseTrackingEnabled } from '../../hooks/use-mouse-tracking-enabled.js';
@@ -19,6 +20,7 @@ import {
   measureElementPosition,
 } from '../../utils/measure-element-position.js';
 import { formatDuration } from '../../utils/formatters.js';
+import { getCachedStringWidth } from '../../utils/textUtils.js';
 import {
   getSettleColor,
   SETTLE_EASE_OUT,
@@ -123,6 +125,25 @@ export function ProcessSummary({
       total + (member.type === 'gemini_thought' ? (member.durationMs ?? 0) : 0),
     0,
   );
+  const marker = expanded ? '⌄ ' : '› ';
+  const duration =
+    durationMs > 0
+      ? ` · ${t('Thought for')} ${formatDuration(durationMs, { hideTrailingZeros: true })}`
+      : '';
+  const action = t(
+    clickable
+      ? expanded
+        ? 'click to collapse'
+        : 'click to expand'
+      : expanded
+        ? 'ctrl+o for details'
+        : 'ctrl+o to expand',
+  );
+  const details = expanded && clickable ? ` · ${t('ctrl+o for details')}` : '';
+  const hints = ` · ${action}${details}`;
+  const hideDetails = !useShowToolCallDetails();
+  const summaryWidth = width - getCachedStringWidth(marker + duration + hints);
+
   const baseTextColor = hovered ? theme.text.primary : theme.text.secondary;
   const textColor =
     settleStep >= 0
@@ -142,30 +163,14 @@ export function ProcessSummary({
       }
     >
       <Text color={textColor} wrap="truncate-end">
-        {expanded ? '⌄ ' : '› '}
-        {buildToolSummary(tools, false)}
-        {durationMs > 0 && (
-          <Text dimColor={!hovered}>
-            {' · '}
-            {t('Thought for')}{' '}
-            {formatDuration(durationMs, { hideTrailingZeros: true })}
-          </Text>
-        )}
+        {marker}
+        {buildToolSummary(tools, false, summaryWidth, { hideDetails })}
+        {duration && <Text dimColor={!hovered}>{duration}</Text>}
         <Text
           color={hovered ? theme.text.accent : undefined}
           dimColor={!hovered}
         >
-          {' · '}
-          {t(
-            clickable
-              ? expanded
-                ? 'click to collapse'
-                : 'click to expand'
-              : expanded
-                ? 'ctrl+o for details'
-                : 'ctrl+o to expand',
-          )}
-          {expanded && clickable && <> · {t('ctrl+o for details')}</>}
+          {hints}
         </Text>
       </Text>
     </Box>

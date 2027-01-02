@@ -437,6 +437,7 @@ export const CollapsibleToolGroupMessage: React.FC<
       <ToolGroupMessage
         {...props}
         hideDetails={collapsed || compact}
+        explicitlyExpanded={canToggle && expanded}
         headerHovered={hovered && clickable}
         collapseHint={
           !collapsed && canToggle && clickable && !props.isPending

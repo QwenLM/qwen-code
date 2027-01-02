@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type React from 'react';
+import type { FC } from 'react';
+import { useShowToolCallDetails } from '../../hooks/use-show-tool-call-details.js';
 import {
   buildToolSummary,
   getActiveToolHint,
@@ -110,18 +111,33 @@ export function estimateCompactToolGroupHeight(
   return toolCalls.length === 0 ? 0 : 1;
 }
 
-export const CompactToolGroupDisplay: React.FC<
-  CompactToolGroupDisplayProps
-> = ({ toolCalls, contentWidth }) => {
+export const CompactToolGroupDisplay: FC<
+  CompactToolGroupDisplayProps & {
+    explicitlyExpanded?: boolean;
+    allowReadPreview?: boolean;
+  }
+> = ({
+  toolCalls,
+  contentWidth,
+  explicitlyExpanded = false,
+  allowReadPreview = true,
+}) => {
+  const hideDetails = !useShowToolCallDetails() && !explicitlyExpanded;
   if (toolCalls.length === 0) return null;
 
   const overallStatus = getOverallStatus(toolCalls);
   const activeTool = getActiveTool(toolCalls);
   const isActive = isToolGroupActive(overallStatus);
-  const hint = getActiveToolHint(toolCalls);
+  const hint = hideDetails ? undefined : getActiveToolHint(toolCalls);
   const timerWidth = Math.min(
     getElapsedTimeReservedWidth(activeTool, overallStatus),
     Math.max(0, contentWidth - STATUS_INDICATOR_WIDTH - 12),
+  );
+  const summary = buildToolSummary(
+    toolCalls,
+    isActive,
+    allowReadPreview ? contentWidth - STATUS_INDICATOR_WIDTH - timerWidth : 0,
+    { hideDetails },
   );
 
   return (
@@ -133,7 +149,7 @@ export const CompactToolGroupDisplay: React.FC<
           color={isActive ? theme.text.primary : theme.text.secondary}
         >
           <ShimmerText
-            text={`${buildToolSummary(toolCalls, isActive)}${isActive ? '…' : ''}`}
+            text={`${summary}${isActive ? '…' : ''}`}
             active={overallStatus === ToolCallStatus.Executing}
             color={isActive ? theme.text.primary : theme.text.secondary}
           />
@@ -163,7 +179,7 @@ export const CompactToolGroupDisplay: React.FC<
   );
 };
 
-export const CompactToolCallList: React.FC<CompactToolGroupDisplayProps> = ({
+export const CompactToolCallList: FC<CompactToolGroupDisplayProps> = ({
   toolCalls,
   contentWidth,
 }) => (
@@ -173,6 +189,7 @@ export const CompactToolCallList: React.FC<CompactToolGroupDisplayProps> = ({
         key={tool.callId}
         toolCalls={[tool]}
         contentWidth={contentWidth}
+        explicitlyExpanded
       />
     ))}
   </Box>

@@ -2685,17 +2685,23 @@ describe('canonical compact group boundaries', () => {
     }
   });
 
-  it('retains the individual canceled label and status styling', () => {
+  it('keeps canceled output individual and omits the sibling read preview', () => {
     const items = foldGroups([
       {
         id: 48002,
         type: 'tool_group',
-        tools: [read('cancelled', 'a.txt', ToolCallStatus.Canceled)],
+        tools: [
+          read('first', 'src/a.ts'),
+          read('second', 'src/b.ts'),
+          read('cancelled', 'a.txt', ToolCallStatus.Canceled),
+        ],
       },
     ]);
     const view = render(<OpenTuiTranscriptView items={items} />);
     try {
       expect(view.container.textContent).toContain('ReadFile');
+      expect(view.container.textContent).toContain('Read 2 files');
+      expect(view.container.textContent).not.toContain('src/');
       expect(
         view.container.querySelector('[data-attributes="128"]'),
       ).not.toBeNull();
