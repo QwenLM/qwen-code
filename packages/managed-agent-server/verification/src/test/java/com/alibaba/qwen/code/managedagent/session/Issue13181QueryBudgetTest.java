@@ -425,7 +425,8 @@ class Issue13181QueryBudgetTest {
         assertThat(fixture.ledger.count("select * from ma_turn"))
                 .isZero();
         assertThat(fixture.ledger.count("session_id, turn_id, status,"
-                + " gmt_create, completed_at, error_code"
+                + " gmt_create, completed_at, error_code,"
+                + " consecutive_failures, retry_after"
                 + " from ma_turn")).isEqualTo(1);
         // Every row carries its own title, its own active turn, and its own
         // message coverage: session 7 is the one without an active turn,
@@ -445,15 +446,23 @@ class Issue13181QueryBudgetTest {
                     .isEqualTo(index == 2 || index == 5 ? 3 : 2);
         }
 
+        // Two turns are retrying, and the page still reads the database clock
+        // exactly once: a per-row read would show up as a third query.
+        fixture.jdbc.update("UPDATE ma_turn SET consecutive_failures = 2,"
+                + " retry_after = CAST(UNIX_TIMESTAMP() AS BIGINT) * 1000 + 60000"
+                + " WHERE tenant_id = ? AND session_id IN (?, ?)",
+                plain, plainIds.get(3), plainIds.get(4));
         fixture.ledger.reset();
         var webShellPage = fixture.service.listWebShellSessions(plain, null,
                 null, 20).data();
         assertThat(webShellPage).hasSize(20);
         System.out.println("[issue-13181] listWebShellSessions(20 rows): "
                 + fixture.ledger.summary());
-        // Page + latest turns + environment events + lifecycle summary; unbound rows read no model metadata.
+        // Page + latest turns + summary metrics + environment events + lifecycle summary; unbound rows read no model metadata.
         // The private-external-workspace exclusion adds one constant per-tenant read.
-        assertThat(fixture.ledger.total()).isEqualTo(5);
+        assertThat(fixture.ledger.total()).isEqualTo(7);
+        assertThat(fixture.ledger.count("select unix_timestamp(), extract(microsecond"))
+                .isEqualTo(1);
         assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
                 .isEqualTo(1);
         assertThat(fixture.ledger.count("row_number() over (partition by o.session_id",
@@ -464,8 +473,10 @@ class Issue13181QueryBudgetTest {
         assertThat(fixture.ledger.count("turn_record.session_id,"
                 + " turn_record.turn_id, turn_record.status,"
                 + " turn_record.gmt_create, turn_record.completed_at,"
-                + " turn_record.error_code"
+                + " turn_record.error_code,"
+                + " turn_record.consecutive_failures, turn_record.retry_after"
                 + " from ma_turn")).isEqualTo(1);
+        assertThat(fixture.ledger.count("select 'queued' as metric", "union all")).isEqualTo(1);
         // The latest turn surfaces even when completed, still per session,
         // and each row carries its own latest turn's environment event.
         for (var row : webShellPage) {
@@ -488,8 +499,8 @@ class Issue13181QueryBudgetTest {
         fixture.ledger.reset();
         assertThat(fixture.service.getWebShellSession(plain, null,
                 plainIds.get(0)).sessionId()).isEqualTo(plainIds.get(0));
-        // Session read + latest turns + environment events + lifecycle summary, one each.
-        assertThat(fixture.ledger.total()).isEqualTo(4);
+        // Session read + latest turns + summary metrics + environment events + lifecycle summary, one each.
+        assertThat(fixture.ledger.total()).isEqualTo(5);
 
         String bound = UUID.randomUUID().toString();
         fixture.jdbc.update("INSERT INTO ma_workspace"
@@ -572,12 +583,13 @@ class Issue13181QueryBudgetTest {
         // rides on the page's own SELECT *. Model selection, context, approval
         // selection, ownership and lifecycle summary add one bounded query each;
         // compression adds three page-wide batches, plus the constant
-        // private-external-workspace exclusion and storage-kind reads.
-        assertThat(fixture.ledger.total()).isEqualTo(13);
+        // private-external-workspace exclusion, summary metrics, and storage-kind reads.
+        assertThat(fixture.ledger.total()).isEqualTo(14);
         assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
                 .isEqualTo(1);
         assertThat(fixture.ledger.count("coalesce(selected_approval_mode, approval_mode)")).isEqualTo(1);
-        assertThat(fixture.ledger.count("coalesce(owner_actor_key, creator_actor_key)")).isEqualTo(1);
+        // Ownership batch + actor-scoped summary metrics children branch (both O(1)).
+        assertThat(fixture.ledger.count("coalesce(owner_actor_key, creator_actor_key)")).isEqualTo(2);
         assertThat(fixture.ledger.count("select session_id, model_id, model_revision, reasoning_effort from ma_session")).isEqualTo(1);
         assertThat(fixture.ledger.count("from ma_session_record r join ma_resource u")).isEqualTo(1);
         assertThat(fixture.ledger.count(
@@ -688,16 +700,17 @@ class Issue13181QueryBudgetTest {
         // both workspaces + the execution-facts batch over the
         // submit-shaped sessions, plus model/context, approval/owner and lifecycle batches:
         // compression projection, missing-head and operation batches remain
-        // constant, not per row. The private-external-workspace exclusion adds one
-        // constant per-tenant ma_storage scan before LIMIT, not one per row.
-        assertThat(fixture.ledger.total()).isEqualTo(15);
+        // constant, not per row. The private-external-workspace exclusion and summary
+        // metrics each add one constant batch read, not one per row.
+        assertThat(fixture.ledger.total()).isEqualTo(16);
         assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
                 .isEqualTo(1);
         assertThat(fixture.ledger.count("row_number() over (partition by o.session_id",
                 "where o.tenant_id = ? and o.session_id in (",
                 "!scope_id is null")).isEqualTo(1);
         assertThat(fixture.ledger.count("coalesce(selected_approval_mode, approval_mode)")).isEqualTo(1);
-        assertThat(fixture.ledger.count("coalesce(owner_actor_key, creator_actor_key)")).isEqualTo(1);
+        // Ownership batch + actor-scoped summary metrics children branch (both O(1)).
+        assertThat(fixture.ledger.count("coalesce(owner_actor_key, creator_actor_key)")).isEqualTo(2);
         assertThat(fixture.ledger.count("select session_id, model_id, model_revision, reasoning_effort from ma_session")).isEqualTo(1);
         assertThat(fixture.ledger.count("from ma_session_record r join ma_resource u")).isEqualTo(1);
         assertThat(fixture.ledger.count("from ma_workspace r join ma_workspace_access"))
@@ -742,9 +755,9 @@ class Issue13181QueryBudgetTest {
             assertThat(page).hasSize(size);
             assertThat(page).allSatisfy(row -> assertThat(JSON.valueToTree(row).path("capabilities").path("modelChange").asBoolean()).isTrue());
             // Constant regardless of page size, including the single per-tenant
-            // private-external-workspace exclusion read and per-tenant dynamic
-            // model catalog lookup when model selection is enabled.
-            assertThat(fixture.ledger.total()).isEqualTo(16);
+            // private-external-workspace exclusion read, summary metrics batch,
+            // and per-tenant dynamic model catalog lookup when model selection is enabled.
+            assertThat(fixture.ledger.total()).isEqualTo(17);
             assertThat(fixture.ledger.count("from ma_model_catalog")).isEqualTo(1);
             assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
                     .isEqualTo(1);
@@ -755,7 +768,8 @@ class Issue13181QueryBudgetTest {
                     "where o.tenant_id = ? and o.session_id in (",
                     "!scope_id is null")).isEqualTo(1);
             assertThat(fixture.ledger.count("coalesce(selected_approval_mode, approval_mode)")).isEqualTo(1);
-            assertThat(fixture.ledger.count("coalesce(owner_actor_key, creator_actor_key)")).isEqualTo(1);
+            // Ownership batch + actor-scoped summary metrics children branch (both O(1)).
+            assertThat(fixture.ledger.count("coalesce(owner_actor_key, creator_actor_key)")).isEqualTo(2);
             assertThat(fixture.ledger.count("select session_id, model_id, model_revision, reasoning_effort from ma_session")).isEqualTo(1);
             assertThat(fixture.ledger.count("from ma_session_record r join ma_resource u")).isEqualTo(1);
             assertThat(fixture.ledger.count("from ma_session s left join ma_workspace", "creator_actor_key")).isEqualTo(1);
