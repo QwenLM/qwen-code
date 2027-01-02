@@ -202,7 +202,12 @@ interface SessionWakeup {
  */
 type PendingFire =
   | { kind: 'missed'; tasks: DurableCronTask[] }
-  | { kind: 'catch-up'; ids: string[]; detectedAtMs: number }
+  | {
+      kind: 'catch-up';
+      ids: string[];
+      detectedAtMs: number;
+      prevLastFiredAtById: Map<string, number | undefined>;
+    }
   | { kind: 'final'; jobs: CronJob[] };
 
 /**
@@ -1416,10 +1421,12 @@ export class CronScheduler {
     // (processJob skips slots <= lastFiredAt). The stamp is persisted at
     // delivery; until then it's memory-only, so a dropped buffer just
     // means a later enable re-detects the catch-up from disk.
+    const catchUpPrevLastFiredAt = new Map<string, number | undefined>();
     if (catchUpIds.length > 0) {
       for (const id of catchUpIds) {
         const job = this.jobs.get(id);
         if (job && !(job.durable && this.skipDurableFire?.(job))) {
+          catchUpPrevLastFiredAt.set(id, job.lastFiredAt);
           job.lastFiredAt = nowMinuteMs;
         }
       }
@@ -1433,6 +1440,7 @@ export class CronScheduler {
         kind: 'catch-up',
         ids: catchUpIds,
         detectedAtMs: now,
+        prevLastFiredAtById: catchUpPrevLastFiredAt,
       });
     }
     if (finalTasks.length > 0) {
@@ -1631,9 +1639,15 @@ export class CronScheduler {
               }
             },
             pending.detectedAtMs,
+            pending.prevLastFiredAtById,
           );
         } else {
-          this.persistCatchUpStamps(fired, undefined, pending.detectedAtMs);
+          this.persistCatchUpStamps(
+            fired,
+            undefined,
+            pending.detectedAtMs,
+            pending.prevLastFiredAtById,
+          );
         }
         break;
       }
@@ -1717,6 +1731,7 @@ export class CronScheduler {
     ids: string[],
     onCommitted?: (confirmedKeys: ReadonlySet<string>) => void,
     detectedAtMs?: number,
+    prevLastFiredAtById?: ReadonlyMap<string, number | undefined>,
   ): void {
     const projectRoot = this.projectRoot;
     if (!projectRoot || ids.length === 0) return;
@@ -1831,31 +1846,52 @@ export class CronScheduler {
             }
           : undefined,
       )
-        .then(async () => {
-          if (
-            this.confirmBeforeFire &&
-            (generation !== this.durableGeneration || !this.onFire)
-          ) {
-            for (const key of confirmedKeys) {
-              const owner = owners.get(key);
-              const stamp = stamps.get(key);
-              if (!owner || stamp === undefined) continue;
-              await this.annotateRunSessionNow(
-                projectRoot,
-                owner.taskId,
-                stamp,
-                {
-                  ...(owner.sessionId ? { sessionId: owner.sessionId } : {}),
-                  dispatchFailed: true,
-                },
-                owner.sessionId,
-                runIds.get(key),
-              ).catch(() => {});
+        .then(
+          async () => {
+            if (
+              this.confirmBeforeFire &&
+              (generation !== this.durableGeneration || !this.onFire)
+            ) {
+              for (const key of confirmedKeys) {
+                const owner = owners.get(key);
+                const stamp = stamps.get(key);
+                if (!owner || stamp === undefined) continue;
+                await this.annotateRunSessionNow(
+                  projectRoot,
+                  owner.taskId,
+                  stamp,
+                  {
+                    ...(owner.sessionId ? { sessionId: owner.sessionId } : {}),
+                    dispatchFailed: true,
+                  },
+                  owner.sessionId,
+                  runIds.get(key),
+                ).catch(() => {});
+              }
+              return;
             }
-            return;
-          }
-          onCommitted?.(confirmedKeys);
-        })
+            onCommitted?.(confirmedKeys);
+          },
+          (error) => {
+            if (
+              this.confirmBeforeFire &&
+              generation === this.durableGeneration
+            ) {
+              for (const [key, stamp] of stamps) {
+                const job = this.jobs.get(key);
+                if (!job) continue;
+                if (job.lastFiredAt === stamp) {
+                  job.lastFiredAt = prevLastFiredAtById?.get(key);
+                }
+                const runId = runIds.get(key);
+                if (runId !== undefined && job.runId === runId) {
+                  job.runId = undefined;
+                }
+              }
+            }
+            throw error;
+          },
+        )
         .finally(() => {
           this.clearFirePersistPending(guarded);
         }),

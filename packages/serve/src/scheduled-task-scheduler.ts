@@ -345,6 +345,36 @@ export function startDaemonScheduledTaskScheduler(
     return { sessionId: spawned.sessionId, boundNow: true };
   };
 
+  const restoreRemovedTasksPaused = async (
+    tasksToRestore: readonly DurableCronTask[],
+    firedAt: number,
+  ): Promise<void> => {
+    if (tasksToRestore.length === 0) return;
+    await runInRuntime(() =>
+      updateCronTasks(workspaceCwd, (tasks) => {
+        const existingKeys = new Set(
+          tasks.map((t) => `${t.sessionId ?? ''}\0${t.id}`),
+        );
+        const restored = tasksToRestore
+          .filter((t) => !existingKeys.has(`${t.sessionId ?? ''}\0${t.id}`))
+          .map((t) => ({
+            ...t,
+            enabled: false,
+            runs: appendCronRun(t.runs, {
+              at: firedAt,
+              kind: 'scheduled',
+              sessionDispatchFailed: true,
+            }),
+          }));
+        return restored.length > 0 ? [...tasks, ...restored] : tasks;
+      }),
+    ).catch((error) => {
+      writeStderrLine(
+        `qwen serve: could not restore failed scheduled task(s): ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+  };
+
   const dispatchPerRun = async (
     job: CronJob,
     ownerSessionId: string,
@@ -376,15 +406,20 @@ export function startDaemonScheduledTaskScheduler(
         );
       });
     };
-    const restoreOneShot = async (): Promise<void> => {
-      if (job.recurring !== false) return;
-      await runInRuntime(() =>
-        scheduler.restoreConsumedOneShot(job.id, originalBoundSessionId),
-      ).catch((error) => {
-        writeStderrLine(
-          `qwen serve: scheduled task ${job.id} could not restore consumed one-shot: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      });
+    const restoreRemovedOnFailure = async (): Promise<void> => {
+      if (job.recurring === false) {
+        await runInRuntime(() =>
+          scheduler.restoreConsumedOneShot(job.id, originalBoundSessionId),
+        ).catch((error) => {
+          writeStderrLine(
+            `qwen serve: scheduled task ${job.id} could not restore consumed one-shot: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+        return;
+      }
+      if (job.final && job.finalTask) {
+        await restoreRemovedTasksPaused([job.finalTask], triggeredAt);
+      }
     };
 
     if (
@@ -393,7 +428,7 @@ export function startDaemonScheduledTaskScheduler(
       (job.groupId !== undefined && !isValidCronTaskRoutingId(job.groupId))
     ) {
       await record({ dispatchFailed: true });
-      await restoreOneShot();
+      await restoreRemovedOnFailure();
       return;
     }
 
@@ -441,7 +476,7 @@ export function startDaemonScheduledTaskScheduler(
       }
       if (requiresFreshSessionRouting || cancelled) {
         await record({ dispatchFailed: true });
-        await restoreOneShot();
+        await restoreRemovedOnFailure();
         return;
       }
       let fallbackAdmitted = false;
@@ -460,40 +495,10 @@ export function startDaemonScheduledTaskScheduler(
           await record({ sessionId: ownerSessionId, dispatchFailed: true });
         } else {
           await record({ dispatchFailed: true });
-          await restoreOneShot();
+          await restoreRemovedOnFailure();
         }
       }
     }
-  };
-
-  const restoreRemovedTasksPaused = async (
-    tasksToRestore: readonly DurableCronTask[],
-    firedAt: number,
-  ): Promise<void> => {
-    if (tasksToRestore.length === 0) return;
-    await runInRuntime(() =>
-      updateCronTasks(workspaceCwd, (tasks) => {
-        const existingKeys = new Set(
-          tasks.map((t) => `${t.sessionId ?? ''}\0${t.id}`),
-        );
-        const restored = tasksToRestore
-          .filter((t) => !existingKeys.has(`${t.sessionId ?? ''}\0${t.id}`))
-          .map((t) => ({
-            ...t,
-            enabled: false,
-            runs: appendCronRun(t.runs, {
-              at: firedAt,
-              kind: 'scheduled',
-              sessionDispatchFailed: true,
-            }),
-          }));
-        return restored.length > 0 ? [...tasks, ...restored] : tasks;
-      }),
-    ).catch((error) => {
-      writeStderrLine(
-        `qwen serve: could not restore failed scheduled task(s): ${error instanceof Error ? error.message : String(error)}`,
-      );
-    });
   };
 
   const recordDispatchFailure = async (

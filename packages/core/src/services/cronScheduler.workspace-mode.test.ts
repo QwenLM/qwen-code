@@ -22,6 +22,7 @@ import {
   tryAcquireLock,
   releaseLock,
 } from './cronTasksLock.js';
+import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 
 describe('CronScheduler workspace mode & confirmBeforeFire', () => {
   let tmpRoot: string;
@@ -512,9 +513,9 @@ describe('CronScheduler workspace mode & confirmBeforeFire', () => {
       await scheduler.enableDurable('daemon:persist-fail');
       scheduler.start((job) => fired.push(job));
 
-      // Obstruct the tasks-file directory on non-root hosts (root bypasses
-      // chmod 0o555); wait for the scheduler's persist promise to settle.
-      if (process.getuid?.() !== 0) {
+      // Obstruct the tasks-file directory when the OS enforces Unix mode bits;
+      // wait for the scheduler's persist promise to settle.
+      if (arePermissionBitsEnforced()) {
         const tasksDir = path.dirname(getLockFilePath(projectRoot));
         await fs.chmod(tasksDir, 0o555);
         try {
@@ -550,6 +551,57 @@ describe('CronScheduler workspace mode & confirmBeforeFire', () => {
       expect(restoredTask?.runs?.at(-1)?.sessionDispatchFailed).toBe(true);
     });
   });
+
+  it.skipIf(!arePermissionBitsEnforced())(
+    'restores lastFiredAt when a confirmBeforeFire catch-up persist fails so the overdue task retries',
+    async () => {
+      await inRuntime(async () => {
+        const nowMinuteMs = Math.floor(Date.now() / 60_000) * 60_000;
+        const staleAt = nowMinuteMs - 5 * 60_000;
+        await writeCronTasks(projectRoot, [
+          {
+            id: 'cufail01',
+            cron: '* * * * *',
+            prompt: 'overdue catch-up persist fail',
+            recurring: true,
+            createdAt: staleAt,
+            lastFiredAt: staleAt,
+            enabled: true,
+            sessionId: 'sess-cufail',
+          },
+        ]);
+
+        const scheduler = new CronScheduler(projectRoot, undefined, {
+          durableOwnerMode: 'workspace',
+          confirmBeforeFire: true,
+        });
+        const fired: CronJob[] = [];
+        await scheduler.enableDurable('daemon:catchup-fail');
+
+        const tasksDir = path.dirname(getLockFilePath(projectRoot));
+        await fs.chmod(tasksDir, 0o555);
+        try {
+          scheduler.start((job) => fired.push(job));
+          await (
+            scheduler as unknown as { pendingPersist: Promise<void> }
+          ).pendingPersist.catch(() => {});
+        } finally {
+          await fs.chmod(tasksDir, 0o755);
+        }
+        expect(fired).toHaveLength(0);
+
+        // Because lastFiredAt was rolled back to staleAt, ticking inside the
+        // same minute re-detects and fires the slot instead of silently
+        // skipping it.
+        scheduler.tick(new Date(nowMinuteMs + 30_000));
+        await vi.waitFor(() => {
+          expect(fired.map((j) => j.id)).toEqual(['cufail01']);
+        });
+        expect(fired[0]?.lastFiredAt).toBe(nowMinuteMs);
+        await scheduler.stopAndRelease();
+      });
+    },
+  );
 
   it('does not commit or leave uncompensated missed/catch-up writes when stopped immediately after start', async () => {
     await inRuntime(async () => {

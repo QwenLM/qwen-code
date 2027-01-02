@@ -1019,4 +1019,58 @@ describe('startDaemonScheduledTaskScheduler', () => {
     const after = await inRuntime(() => readCronTasks(workspaceCwd));
     expect(after.find((t) => t.id === 'badenv01')).toBeUndefined();
   });
+
+  it('restores an aged-out recurring per_run task paused when final dispatch fails before admission', async () => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const eightDaysAgo = Date.UTC(2027, 0, 1, 10, 0, 0) - 8 * dayMs;
+    const recentFire = Date.UTC(2027, 0, 1, 10, 0, 0);
+    await inRuntime(() =>
+      writeCronTasks(workspaceCwd, [
+        {
+          id: 'perfin01',
+          cron: '* * * * *',
+          prompt: 'Aged-out per_run final fire',
+          recurring: true,
+          createdAt: eightDaysAgo,
+          lastFiredAt: recentFire,
+          enabled: true,
+          sessionId: 'sess-perfin',
+          sessionMode: 'per_run',
+        },
+      ]),
+    );
+
+    const fake = createFakeBridge(workspaceCwd);
+    fake.resident.add('sess-perfin');
+    fake.bridge.spawnOrAttach = vi.fn(async () => {
+      throw new Error('fresh session spawn failed');
+    });
+    fake.bridge.sendPrompt = vi.fn(async () => {
+      throw new Error('fallback transport failed before admission');
+    });
+    const controller = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fake.bridge,
+      restoreSession: (req) => fake.bridge.resumeSession(req),
+      recurringMaxAgeMs: 7 * dayMs,
+    });
+    await controller.ready;
+
+    await inRuntime(async () => {
+      controller.scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+    });
+    await waitFor(
+      () =>
+        (fake.bridge.sendPrompt as ReturnType<typeof vi.fn>).mock.calls
+          .length === 1,
+    );
+    await controller.stopAndRelease();
+
+    const after = await inRuntime(() => readCronTasks(workspaceCwd));
+    const restored = after.find((t) => t.id === 'perfin01');
+    expect(restored).toBeDefined();
+    expect(restored?.enabled).toBe(false);
+    expect(restored?.runs?.at(-1)?.sessionDispatchFailed).toBe(true);
+  });
 });
