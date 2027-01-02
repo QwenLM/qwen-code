@@ -11,6 +11,7 @@ import {
   type Part,
 } from '@google/genai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApprovalMode } from '../config/approval-mode.js';
 import type { Config } from '../config/config.js';
 import { AuthType, type ContentGenerator } from './contentGenerator.js';
 import { LlmChat, StreamEventType, type StreamEvent } from './llm-chat.js';
@@ -688,6 +689,233 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
     } as unknown as ReturnType<Config['getBaseLlmClient']>);
     return { postCompact, invalidate, generateText };
   }
+
+  describe('deferred recovery after partial output (#23738)', () => {
+    async function* rejectedStream(part: Part = { text: 'Checking...' }) {
+      const chunk = stopResponse([part]);
+      delete chunk.candidates![0].finishReason;
+      yield chunk;
+      throw repetitiveError();
+    }
+
+    async function rejectMidStream(part?: Part) {
+      chat.setHistory(buildPollingHistory());
+      streamMock().mockResolvedValueOnce(rejectedStream(part));
+      const stream = await chat.sendMessageStream(
+        'qwen3.7-plus',
+        { message: 'Check again' },
+        'partial',
+      );
+      expect((await stream.next()).value).toMatchObject({
+        type: StreamEventType.CHUNK,
+      });
+      await expect(collect(stream)).rejects.toMatchObject({
+        status: 400,
+        message: expect.stringContaining(REPETITIVE_ERROR_TEXT),
+      });
+      expect(streamMock()).toHaveBeenCalledTimes(1);
+    }
+
+    async function send(
+      message: string | Part[] = 'Report the outcome.',
+      model = 'qwen3.7-plus',
+    ) {
+      return collect(
+        await chat.sendMessageStream(model, { message }, 'follow-up'),
+      );
+    }
+
+    function reply() {
+      streamMock().mockResolvedValueOnce(
+        streamOf(stopResponse([{ text: 'Done.' }])),
+      );
+    }
+
+    it.each([false, true])(
+      'compacts before output and records one pending turn (tool result: %s)',
+      async (toolResult) => {
+        const checkpoint = vi.fn();
+        chat.setCompressionObserver(checkpoint);
+        const { generateText } = mockRecoverySummary('Job finished.');
+        await rejectMidStream();
+        expect(generateText).not.toHaveBeenCalled();
+        const history = buildPollingHistory();
+        chat.setHistory(toolResult ? history.slice(0, -2) : history);
+        const message: Part[] = [{ text: 'Report the outcome.' }];
+        if (toolResult)
+          message.unshift(...history.at(-2)!.parts!, {
+            text: REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER,
+          });
+        reply();
+        const events = await send(message);
+        expect(events.map((e) => e.type)).toEqual([
+          StreamEventType.COMPRESSED,
+          StreamEventType.CHUNK,
+        ]);
+        expect(events[0]).toMatchObject({
+          info: { triggerReason: 'repetitive_tool_calls' },
+        });
+        expect(generateText).toHaveBeenCalledTimes(1);
+        const summary = generateText.mock.calls[0][0];
+        expect(summary.systemInstruction).toContain(
+          REPETITIVE_TOOL_CALLS_SUMMARY_INSTRUCTIONS,
+        );
+        expect(hasRepeatedToolSequence(summary.contents)).toBe(false);
+        expect(JSON.stringify(summary.contents)).toContain('done');
+        expect(checkpoint).toHaveBeenCalledTimes(1);
+        for (const history of [
+          streamMock().mock.calls[1][0].contents as Content[],
+          checkpoint.mock.calls[0][0].compressedHistory as Content[],
+        ]) {
+          expect(history.map((c) => c.role)).toEqual(['user', 'model', 'user']);
+          expect(JSON.stringify(history)).not.toMatch(
+            /functionCall|functionResponse/,
+          );
+          const texts = history.at(-1)!.parts!.map((p) => p.text);
+          expect(texts).toContain('Report the outcome.');
+          expect(
+            texts.filter((t) => t === REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER),
+          ).toHaveLength(1);
+        }
+      },
+    );
+
+    it('keeps restored plan context with the follow-up prompt', async () => {
+      mockRecoverySummary('Job finished.');
+      const checkpoint = vi.fn();
+      chat.setCompressionObserver(checkpoint);
+      await rejectMidStream();
+      vi.mocked(mockConfig.getApprovalMode).mockReturnValue(ApprovalMode.PLAN);
+      reply();
+      await send();
+      const saved = checkpoint.mock.calls[0][0];
+      expect(saved.summaryPrefixLength).toBe(2);
+      for (const contents of [
+        streamMock().mock.calls[1][0].contents as Content[],
+        saved.compressedHistory as Content[],
+      ]) {
+        expect(contents.map((c) => c.role)).toEqual(['user', 'model', 'user']);
+        // The request projection moves system reminders before the prompt.
+        const texts = contents.at(-1)?.parts?.map((part) => part.text);
+        expect(texts).toHaveLength(3);
+        expect(texts).toEqual(
+          expect.arrayContaining([
+            expect.stringMatching(/plan mode/i),
+            'Report the outcome.',
+            REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER,
+          ]),
+        );
+      }
+    });
+
+    it.each(['tool call', 'clear', 'manual compression'])(
+      'does not compact after %s',
+      async (action) => {
+        const { generateText } = mockRecoverySummary('Job finished.');
+        await rejectMidStream(
+          action === 'tool call'
+            ? { functionCall: { id: 'next', name: 'get_status', args: {} } }
+            : undefined,
+        );
+        if (action === 'clear') {
+          chat.clearHistory();
+          chat.setHistory(buildPollingHistory());
+        }
+        if (action === 'manual compression') {
+          expect(
+            (await chat.tryCompress('manual', true)).compressionStatus,
+          ).toBe(CompressionStatus.COMPRESSED);
+          generateText.mockClear();
+        }
+        reply();
+        await send();
+        expect(generateText).not.toHaveBeenCalled();
+      },
+    );
+
+    it('keeps a pending compaction across an exact route', async () => {
+      const { generateText } = mockRecoverySummary('Job finished.');
+      await rejectMidStream();
+      Object.assign(mockConfig.getBaseLlmClient(), {
+        resolveForModel: async () => ({
+          model: 'other',
+          contentGenerator: mockContentGenerator,
+          contentGeneratorConfig: mockConfig.getContentGeneratorConfig(),
+        }),
+      });
+      reply();
+      await send('Other request', 'other\0');
+      expect(generateText).not.toHaveBeenCalled();
+      reply();
+      await send();
+      expect(generateText).toHaveBeenCalledTimes(1);
+    });
+
+    it('latches a deferred NOOP before sending the next request', async () => {
+      await rejectMidStream();
+      chat.setHistory([]);
+      reply();
+      const stream = await chat.sendMessageStream(
+        'qwen3.7-plus',
+        { message: 'Again' },
+        'noop',
+      );
+      expect(chat['repetitiveToolCallsRecoveryBlocked']).toBe(true);
+      await collect(stream);
+      expect(chat['repetitiveToolCallsRecoveryBlocked']).toBe(false);
+    });
+
+    it('rejects an oversized pending turn before publishing the summary', async () => {
+      const { postCompact, generateText } =
+        mockRecoverySummary('Job finished.');
+      const checkpoint = vi.fn();
+      chat.setCompressionObserver(checkpoint);
+      await rejectMidStream();
+      await expect(send('x'.repeat(127_950 * 4))).rejects.toThrow(
+        /COMPRESSION_FAILED_INFLATED_TOKEN_COUNT/,
+      );
+      expect(generateText).toHaveBeenCalledTimes(1);
+      expect(postCompact).not.toHaveBeenCalled();
+      expect(checkpoint).not.toHaveBeenCalled();
+      expect(hasRepeatedToolSequence(chat.getHistory())).toBe(true);
+      expect(chat['hardRescueFailureCount']).toBe(0);
+      expect(chat['repetitiveToolCallsRecoveryBlocked']).toBe(true);
+    });
+
+    it.each(['failed', 'blocked', 'rejected', 'partial rejection'])(
+      'blocks recursive recovery when deferred compaction is %s',
+      async (outcome) => {
+        const { generateText } = mockRecoverySummary('Job finished.');
+        await rejectMidStream();
+        const pre = vi.mocked(mockConfig.getHookSystem()!.firePreCompactEvent);
+        if (outcome === 'blocked')
+          pre.mockResolvedValue({
+            isBlockingDecision: () => true,
+            getEffectiveReason: () => 'blocked',
+            getAdditionalContext: () => undefined,
+          } as Awaited<ReturnType<typeof pre>>);
+        if (outcome === 'failed') generateText.mockResolvedValue({ text: '' });
+        if (outcome === 'partial rejection')
+          streamMock().mockResolvedValueOnce(rejectedStream());
+        streamMock().mockRejectedValue(repetitiveError());
+        const next = await chat.sendMessageStream(
+          'qwen3.7-plus',
+          { message: 'Again' },
+          'retry',
+        );
+        expect(pre).toHaveBeenCalledTimes(1);
+        expect(generateText).toHaveBeenCalledTimes(
+          outcome === 'blocked' ? 0 : 1,
+        );
+        await expect(collect(next)).rejects.toThrow(REPETITIVE_ERROR_TEXT);
+        expect(chat['repetitiveToolCallsRecoveryBlocked']).toBe(true);
+        await expect(send()).rejects.toThrow(REPETITIVE_ERROR_TEXT);
+        expect(pre).toHaveBeenCalledTimes(1);
+        expect(streamMock()).toHaveBeenCalledTimes(3);
+        expect(chat['hardRescueFailureCount']).toBe(0);
+      },
+    );
+  });
 
   it.each([
     {

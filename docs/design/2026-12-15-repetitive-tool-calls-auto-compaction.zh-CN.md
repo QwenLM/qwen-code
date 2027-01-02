@@ -4,7 +4,7 @@
 
 - **状态**：已实现
 - **日期**：2026-12-15
-- **Issue**：[#20673](https://github.com/QwenLM/qwen-code/issues/20673)
+- **Issue**：[#20673](https://github.com/QwenLM/qwen-code/issues/20673)、[#23738](https://github.com/QwenLM/qwen-code/issues/23738)
 - **关联**：[#5019](https://github.com/QwenLM/qwen-code/issues/5019)、[#18317](https://github.com/QwenLM/qwen-code/pull/18317)、[#21214](https://github.com/QwenLM/qwen-code/issues/21214)
 
 ## 问题背景
@@ -78,10 +78,14 @@
   - 若 `currentUserContent` 是位于 `self.history` 末尾的普通用户请求（不含 `functionResponse`），通过 `sourceHistory` 仅压缩其前置历史，提交时在 `[summary, ack]` 之后保留 `currentUserContent` 的浅拷贝（保留 prompt 元数据）并附带独立的 `<system-reminder>`（`REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER`），说明服务端拒绝原因并提醒模型不要重复停滞模式（同时原子写入 `recordCompression`）。
   - 若 `currentUserContent` 携带 `functionResponse`，则将包含该已完成工具结果的完整历史一起折叠并摘要；原子提交后保留 `currentUserContent` 中的非工具片段，并在末尾用户消息上附带同一条 `<system-reminder>`（若压缩后历史以 `role: 'model'` 结尾，则追加简短的用户续行消息及该提醒），确保所有 provider 都收到以 `user` 结尾、带明确纠偏指引且不重放已完成工具的合法重试请求。
   - 发出 `StreamEventType.COMPRESSED`（桥接为 `LlmEventType.ChatCompressed`）和 `StreamEventType.RETRY`，随后仅重试待处理的模型请求一次。
+- 如果已流出叙述文本，原地重试会重复显示正文。保留本次错误，仅在未交付工具调用、未尝试响应式压缩、未触发停滞工具恢复且锁存器未置位时，登记一次延迟压缩。精确路由请求既不登记也不消费该标记。
+  - 下一次普通发送在用户消息入栈前消费标记，即使低于容量阈值也强制执行一次带相同摘要指令的自动折叠压缩。摘要纳入待发送的工具结果，随后仅保留非工具片段，合并恢复的上下文并附加一次恢复提醒。
+  - 用主模型窗口校验摘要与待发送消息的总大小。压缩检查点和实际请求都只保留一个末尾用户轮次，不插入合成续写。先发出 `COMPRESSED`（`repetitive_tool_calls`），再流出模型内容。
+  - 成功压缩（含手动压缩）或 `clearHistory()` 清除待处理标记。普通 `setHistory()` 保留该标记和防递归锁存器。
 - 防递归锁存器（`LlmChat` 实例上的 `repetitiveToolCallsRecoveryBlocked`）：
-  - 当响应式重复工具调用压缩失败/NOOP/抛错，或压缩后的单次重试再次因重复工具调用被拒时，置为 `true`。
+  - 响应式或延迟压缩失败、无操作、抛错、被 `PreCompact` 拦截，或压缩后紧接的请求再次因重复调用被拒时置为 `true`。延迟恢复失败不消耗硬阈值救援次数。
   - 阻止针对同一未恢复历史的重试或后续后台通知不断触发递归压缩。
-  - 仅在模型轮次成功完成、`clearHistory()` 被调用，或历史被非响应式压缩 / `setHistory(...)` 显式替换时清零。
+  - 仅在模型轮次成功完成、`clearHistory()` 被调用，或提交压缩时清零。
 - 失败或再次被拒时：
   - 保持 `self.history` 原样（压缩失败时）并以可操作指引包装错误，同时保留 `Repetitive tool calls detected in the conversation history` 关键文案与 HTTP 状态码，确保 `parseAndFormatApiError` 与 ACP 的 `repetitive_tool_calls` 错误分类只追加一次 `REPETITIVE_TOOL_CALLS_HINT` 且不重复包裹。
 
@@ -113,7 +117,8 @@
    - 覆盖结果变化（`queued`、`running`、`done`）、错误结果、最新结果保留、待处理用户请求保留、输入数组零变更，以及折叠后不含 `functionCall`/`functionResponse`。
 2. **压缩服务单元测试**（`chatCompressionService.test.ts`）：
    - 验证 `repetitiveToolCalls: true` 会跳过缓存共享与尾操作保留、先折叠已完成工具调用、允许短历史摘要成功，并验证手动 `/compress` 在摘要请求本身被拒时可通过一次折叠重试恢复。
-3. **响应式恢复与合成回归测试**（`llm-chat.test.ts`）：
+3. **响应式与延迟恢复回归测试**（`llm-chat-repetitive-recovery.test.ts`）：
+   - 模拟叙述文本后拒绝，验证下一次发送的事件顺序、检查点、工具结果折叠、窗口校验和防递归。覆盖已交付工具调用、精确路由、手动压缩与历史重置。
    - 模拟 provider 重复请求 `get_status({"job":"demo"})` 并依次返回 `queued`、`running`、`done`；让 mock 拒绝所有包含重复序列的请求（包括未折叠的摘要请求）；发送追问最新状态后验证会话恢复、报告 `done` 且从未重放已完成工具调用。
    - 验证提示词引用报错文案、成功的重复调用、无关 API 错误不触发压缩。
    - 验证压缩过程中的取消信号能干净中止且不破坏历史。

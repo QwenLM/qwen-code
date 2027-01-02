@@ -14,6 +14,12 @@ import {
   getRepetitiveToolCallsErrorInfo,
   type RepetitiveToolCallsErrorInfo,
 } from '../utils/errorParsing.js';
+import type { Config } from '../config/config.js';
+import { resolveSlimmingConfig } from '../services/compactionInputSlimming.js';
+import { DEFAULT_TOKEN_LIMIT } from './tokenLimits.js';
+import { estimateContentTokens } from '../services/tokenEstimation.js';
+import type { AuthType } from '../utils/auth-type.js';
+import { CompressionStatus } from './compression-status.js';
 import type { ChatCompressionInfo } from './turn.js';
 
 export const REPETITIVE_TOOL_CALLS_CONTINUATION_PROMPT =
@@ -146,6 +152,14 @@ export function buildRepetitiveHistoryCommit(
     | undefined,
   excludeTrailingUser: boolean,
 ): { committedHistory: Content[]; recordedHistory: Content[] } {
+  // A pre-send recovery has its own pending turn. The caller pushes it
+  // after the budget check, so never synthesize a continuation here.
+  if (options?.pendingUserMessage && options.repetitiveToolCalls) {
+    return {
+      committedHistory: newHistory,
+      recordedHistory: [...newHistory, options.pendingUserMessage],
+    };
+  }
   const trailingUser = resolveRepetitiveCompactionTrailingUser(
     newHistory,
     options,
@@ -172,19 +186,130 @@ export function buildRepetitiveHistoryCommit(
   return { committedHistory, recordedHistory };
 }
 
-export function canAttemptReactiveCompaction(params: {
+export function checkSummaryBudget(
+  config: Config,
+  info: ChatCompressionInfo,
+  history: Content[],
+  overhead = 0,
+  authType?: AuthType,
+  baseUrl?: string,
+): ChatCompressionInfo | undefined {
+  info.newTokenCount = Math.max(
+    info.newTokenCount,
+    estimateContentTokens(
+      history,
+      resolveSlimmingConfig(config.getChatCompression()).imageTokenEstimate,
+      undefined,
+      authType,
+      baseUrl,
+    ),
+  );
+  const window =
+    config.getContentGeneratorConfig().contextWindowSize ?? DEFAULT_TOKEN_LIMIT;
+  if (info.newTokenCount + overhead >= window) {
+    return {
+      originalTokenCount: info.originalTokenCount,
+      originalTokenCountIsEstimated: info.originalTokenCountIsEstimated,
+      newTokenCount: info.newTokenCount,
+      newTokenCountIsEstimated: true,
+      compressionStatus:
+        CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT,
+    };
+  }
+  return undefined;
+}
+
+export function prepareDeferredCompaction(
+  pending: Content,
+  estimatePendingPrompt: (content: Content) => number,
+  imageTokenEstimate: number,
+  authType?: AuthType,
+  baseUrl?: string,
+) {
+  // The summary includes pending tool results. Keep the rest of the prompt
+  // and reserve its budget separately so the send counts it only once.
+  const turn = appendRecoveryReminder({
+    ...pending,
+    parts: pending.parts?.filter((part) => !part.functionResponse),
+  });
+  return {
+    pendingTurn: (info: ChatCompressionInfo) =>
+      info.compressionStatus === CompressionStatus.COMPRESSED ? turn : pending,
+    options: {
+      repetitiveToolCalls: true,
+      customInstructions: REPETITIVE_TOOL_CALLS_SUMMARY_INSTRUCTIONS,
+      precomputedEffectiveTokens: estimatePendingPrompt({
+        role: 'user',
+        parts: [],
+      }),
+      retryOverheadTokens: estimateContentTokens(
+        [turn],
+        imageTokenEstimate,
+        undefined,
+        authType,
+        baseUrl,
+      ),
+    },
+  };
+}
+
+// Restored context is already in the summary token count. Merge it with the
+// pending turn after sizing, first on the checkpoint copy and then on live history.
+export function restoredContextMerger(
+  history: readonly Content[],
+  info: ChatCompressionInfo,
+  deferred: boolean,
+) {
+  const restored =
+    deferred && info.compressionStatus === CompressionStatus.COMPRESSED
+      ? history.at(-1)
+      : undefined;
+  if (restored?.role === 'user') info.summaryPrefixLength = history.length - 1;
+  return (prefix: Content[], pending: Content): Content => {
+    if (restored?.role !== 'user') return pending;
+    prefix.pop();
+    return {
+      ...pending,
+      parts: [...(restored.parts ?? []), ...(pending.parts ?? [])],
+    };
+  };
+}
+
+export function recoveryDecision(params: {
   exactRoute: unknown;
   reactiveCompressionAttempted: boolean;
   isRepetitiveToolCalls: boolean;
   recoveryBlocked: boolean;
-  safeRepetitiveRetry: boolean;
-}): boolean {
-  return (
-    !params.exactRoute &&
-    !params.reactiveCompressionAttempted &&
-    (!params.isRepetitiveToolCalls ||
-      (!params.recoveryBlocked && params.safeRepetitiveRetry))
-  );
+  triggerReason: ChatCompressionInfo['triggerReason'];
+  streamYieldedContentChunk: boolean;
+  streamYieldedFunctionCall: boolean;
+  transportContinuationText: string;
+  transportAttemptParts: readonly Part[];
+}) {
+  const continued = params.transportContinuationText.trim().length > 0;
+  const safeToRetry =
+    !params.streamYieldedContentChunk &&
+    !params.streamYieldedFunctionCall &&
+    !continued;
+  const alreadyCompacted = params.triggerReason === 'repetitive_tool_calls';
+  const blocked =
+    params.recoveryBlocked ||
+    params.triggerReason === 'stalled_tool_calls' ||
+    alreadyCompacted;
+  const eligible = !params.exactRoute && !params.reactiveCompressionAttempted;
+  return {
+    canAttemptReactive:
+      eligible && (!params.isRepetitiveToolCalls || (!blocked && safeToRetry)),
+    safeToRetry,
+    blockOnRejection: safeToRetry || alreadyCompacted,
+    defer:
+      eligible &&
+      params.isRepetitiveToolCalls &&
+      !blocked &&
+      !safeToRetry &&
+      !params.streamYieldedFunctionCall &&
+      (params.transportAttemptParts.length > 0 || continued),
+  };
 }
 
 export function createRepetitiveRecoveryError(

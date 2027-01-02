@@ -4,7 +4,7 @@
 
 - **Status**: Implemented
 - **Date**: 2026-12-15
-- **Issue**: [#20673](https://github.com/QwenLM/qwen-code/issues/20673)
+- **Issue**: [#20673](https://github.com/QwenLM/qwen-code/issues/20673), [#23738](https://github.com/QwenLM/qwen-code/issues/23738)
 - **Related**: [#5019](https://github.com/QwenLM/qwen-code/issues/5019), [#18317](https://github.com/QwenLM/qwen-code/pull/18317), [#21214](https://github.com/QwenLM/qwen-code/issues/21214)
 
 ## Problem statement
@@ -78,10 +78,14 @@ In `LlmChat.sendMessageStream` (`packages/core/src/core/llm-chat.ts`):
   - If `currentUserContent` is a plain user request (no `functionResponse` parts) at the tail of `self.history`, pass `sourceHistory` excluding it so the prior history is summarized while a shallow copy of `currentUserContent` (preserving prompt metadata) is kept after `[summary, ack]` with an independent `<system-reminder>` (`REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER`) explaining the provider rejection and instructing the model not to repeat the stalled pattern.
   - If `currentUserContent` carries a `functionResponse`, summarize the full history including that completed tool result; after atomic commit, preserve any non-tool parts from `currentUserContent` and append the same `<system-reminder>` to the trailing user message (or append a continuation turn plus the reminder when the compacted history ends with `role: 'model'`) so every provider receives a valid user-ending retry request with explicit recovery guidance and without replaying completed tools.
   - Emit `StreamEventType.COMPRESSED` (bridged to `LlmEventType.ChatCompressed`) and `StreamEventType.RETRY`, then retry only the pending model request once.
+- Once narration has streamed, an in-place retry would duplicate visible text. Surface the original rejection and schedule one deferred compaction only if no tool call was delivered, no reactive or stalled-tool recovery ran, and the latch is clear. Exact routes neither schedule nor consume this work.
+  - Before pushing the next ordinary user turn, consume the flag and force automatic folded compaction with the same summary instructions, even below the capacity threshold. Include pending tool results in the summary, then keep only non-tool parts, merge restored context and attach the recovery reminder once.
+  - Check the summary and pending turn together against the main model window. Both the checkpoint and the request end with a single pending user turn without a synthetic continuation. Emit `COMPRESSED` (`repetitive_tool_calls`) before model output.
+  - A committed compaction (including manual compression) or `clearHistory()` clears pending work. Plain `setHistory()` preserves both the flag and the latch.
 - Anti-recursion latch (`repetitiveToolCallsRecoveryBlocked` on `LlmChat`):
-  - Set to `true` whenever reactive repetitive-tool-calls compaction fails/NOOPs/throws OR when the single post-compaction retry is rejected again with a repetitive-tool-calls error.
+  - Set to `true` when reactive or deferred recovery fails, does nothing, throws, is blocked by `PreCompact`, or the first request after compaction receives another repetitive rejection. Deferred failures do not consume hard-tier rescue attempts.
   - Prevents retries or subsequent background notifications against the same unrecovered history from triggering repeated compaction loops.
-  - Cleared when a model turn completes successfully, when `clearHistory()` runs, or when history is explicitly replaced by a non-reactive compaction or `setHistory(...)`.
+  - Cleared when a model turn completes successfully, when `clearHistory()` runs, or when compaction commits.
 - On failure or repeated rejection:
   - Preserve `self.history` intact (when compaction failed) and wrap the error with actionable recovery context while keeping the `Repetitive tool calls detected in the conversation history` phrase and HTTP status intact so `parseAndFormatApiError` and ACP `repetitive_tool_calls` error classification append `REPETITIVE_TOOL_CALLS_HINT` once without double-wrapping.
 
@@ -113,7 +117,8 @@ Add `'repetitive_tool_calls'` to `CompactionTriggerReason` (`packages/core/src/c
    - Repeated completed calls with changing outputs (`queued`, `running`, `done`), errors, and latest result fold cleanly with zero remaining `functionCall`/`functionResponse` parts while preserving changes, errors, latest result, and pending user request and leaving the input array unmutated.
 2. **Compaction service tests** (`chatCompressionService.test.ts`):
    - `repetitiveToolCalls: true` skips cache-sharing, skips retained tail, folds completed calls before sending the summary request, succeeds even below token threshold / on short histories where summary tokens exceed raw polling tokens, and manual `/compress` recovers via one folded retry when the summarizer itself is rejected with `Repetitive tool calls detected`.
-3. **Reactive recovery & synthetic regression test** (`llm-chat.test.ts`):
+3. **Reactive and deferred recovery tests** (`llm-chat-repetitive-recovery.test.ts`):
+   - Reject after narration and verify event ordering, checkpoint contents, tool-result folding, window checks and recursion prevention on the next send. Cover delivered tool calls, exact routes, manual compression and history resets.
    - Mock provider requests `get_status({"job":"demo"})` repeatedly with `queued`, `running`, and `done`; rejects requests containing the repeated sequence including unfolded summarization requests; follow-up asking for the latest status recovers, reports `done`, and never replays a completed tool call.
    - Quoting the error message in a prompt, repeating successful tool calls, or unrelated 400/500 errors do not trigger compaction.
    - Cancellation during compaction aborts cleanly without mutating history.

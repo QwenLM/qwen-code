@@ -2519,7 +2519,8 @@ export class LlmChat {
    * post-compression hard-limit guard still rejects the send.
    */
   private hardRescueFailureCount = 0;
-  /** Recovery latch. `setHistory` does not clear it; see the #20673 design. */
+  /** Plain `setHistory` preserves both recovery flags. See #20673 and #23738. */
+  private pendingRepetitiveToolCallsCompaction = false;
   private repetitiveToolCallsRecoveryBlocked = false;
   private readonly toolProgress = new StalledToolGuard(
     ({ id, command, path }) => {
@@ -3288,30 +3289,15 @@ export class LlmChat {
         prepared ?? buildCommit(newHistory);
       // Keep the local guard for compression adapters that only return a summary.
       if (!prepared && options?.repetitiveToolCalls) {
-        info.newTokenCount = Math.max(
-          info.newTokenCount,
-          estimateContentTokens(
-            committedHistory,
-            resolveSlimmingConfig(this.config.getChatCompression())
-              .imageTokenEstimate,
-            undefined,
-            activeAuthType,
-            activeBaseUrl,
-          ),
+        const failure = rr.checkSummaryBudget(
+          this.config,
+          info,
+          committedHistory,
+          options.retryOverheadTokens,
+          activeAuthType,
+          activeBaseUrl,
         );
-        const window =
-          this.config.getContentGeneratorConfig().contextWindowSize ??
-          DEFAULT_TOKEN_LIMIT;
-        if (info.newTokenCount >= window) {
-          return {
-            originalTokenCount: info.originalTokenCount,
-            originalTokenCountIsEstimated,
-            newTokenCount: info.newTokenCount,
-            newTokenCountIsEstimated: true,
-            compressionStatus:
-              CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT,
-          };
-        }
+        if (failure) return failure;
       }
       if (!options?.deferChatCompressionRecord) {
         await this.recordCompression({
@@ -3322,6 +3308,7 @@ export class LlmChat {
         });
       }
       this.setHistory(committedHistory, this.completedToolCallIds);
+      this.pendingRepetitiveToolCallsCompaction = false;
       this.repetitiveToolCallsRecoveryBlocked = false;
       if (!options?.deferChatCompressionRecord) this.markCodeModeCompacted();
       debugLogger.debug('[FILE_READ_CACHE] clear after auto tryCompress');
@@ -3490,6 +3477,7 @@ export class LlmChat {
       }),
     );
     this.setHistory(newHistory, this.completedToolCallIds);
+    this.pendingRepetitiveToolCallsCompaction = false;
     usageHistory(this.config)?.mark('compression');
     this.lastPromptTokenCount = adjustedTokenCount;
     this.lastPromptTokenCountIsEstimated = true;
@@ -4264,21 +4252,25 @@ export class LlmChat {
         // Thresholds gate on the full window: the output clamp guarantees the
         // response fits, so nothing needs to be pre-reserved for it.
         // Restoring startup context replaces the history after compaction.
-        const stall = exactRoute
-          ? undefined
-          : await stalled.observe(
-              this.toolProgress,
-              this.history,
-              userContent,
-              this.isForkedChat ? undefined : this.chatRecordingService,
-              options?.toolResultsOnly,
-            );
+        const deferred =
+          !exactRoute && this.pendingRepetitiveToolCallsCompaction;
+        const stall =
+          exactRoute || deferred
+            ? undefined
+            : await stalled.observe(
+                this.toolProgress,
+                this.history,
+                userContent,
+                this.isForkedChat ? undefined : this.chatRecordingService,
+                options?.toolResultsOnly,
+              );
         const recover = stall?.action === 'compact';
         if (stall?.action === 'stop') stalledError = stall.error;
         const effectiveTokens = estimatePendingPrompt(userContent);
         const isHardTier = effectiveTokens >= hard;
         answerOnly = !!stalledError && !isHardTier;
         const forceRescue =
+          deferred ||
           recover ||
           (!exactRoute &&
             !stalledError &&
@@ -4347,6 +4339,20 @@ export class LlmChat {
             compressionStatus: CompressionStatus.NOOP,
           };
         } else {
+          if (deferred) {
+            this.pendingRepetitiveToolCallsCompaction = false;
+            // A successful commit clears this latch. Throws and NOOPs keep it.
+            this.repetitiveToolCallsRecoveryBlocked = true;
+          }
+          const recovery = deferred
+            ? rr.prepareDeferredCompaction(
+                userContent,
+                estimatePendingPrompt,
+                imageTokenEstimate,
+                requestAuthType,
+                requestBaseUrl,
+              )
+            : undefined;
           compressionInfo = await runWithActiveCompaction(
             prompt_id,
             this.isForkedChat,
@@ -4365,9 +4371,11 @@ export class LlmChat {
                   trigger: forceRescue ? 'auto' : undefined,
                   stalledTools: recover,
                   customInstructions: recover ? stall.instructions : undefined,
+                  ...recovery?.options,
                 },
               ),
           );
+          if (recovery) userContent = recovery.pendingTurn(compressionInfo);
         }
         if (recover) {
           if (
@@ -4432,7 +4440,11 @@ export class LlmChat {
             compressionInfo,
             localPromptTokensAfterCompression,
           );
-          if (forceRescue) {
+          if (deferred) {
+            this.repetitiveToolCallsRecoveryBlocked = true;
+            this.hardRescueFailureCount =
+              hardRescueFailureCountBeforeHardRescue;
+          } else if (forceRescue) {
             this.hardRescueFailureCount =
               hardRescueFailureCountBeforeHardRescue + 1;
           }
@@ -4497,17 +4509,23 @@ export class LlmChat {
           );
           throw new Error(message);
         }
+        const mergeRestored = rr.restoredContextMerger(
+          this.history,
+          compressionInfo,
+          deferred,
+        );
         if (
           (forceRescue || canDeferAttachments) &&
           compressionInfo.compressionStatus === CompressionStatus.COMPRESSED
         ) {
           // Keep the pending question with the compressed answer on resume.
+          const prefix = this.getHistoryShallow();
+          const pending = mergeRestored(prefix, userContent);
           await this.recordCompression({
             info: compressionInfo,
-            compressedHistory: [...this.getHistoryShallow(), userContent],
+            compressedHistory: [...prefix, pending],
             summaryPrefixLength:
-              compressionInfo.summaryPrefixLength ??
-              this.getHistoryShallow().length,
+              compressionInfo.summaryPrefixLength ?? prefix.length,
             completedToolCallIds: this.completedToolCallIds,
           });
           this.markCodeModeCompacted();
@@ -4541,6 +4559,8 @@ export class LlmChat {
           userContent === contentBeforeAttachmentBudget
             ? effectiveTokens
             : estimatePendingPrompt(userContent, true);
+
+        userContent = mergeRestored(this.history, userContent);
 
         // Publish the acceptance snapshot for a caller-side settlement
         // carrier (see `userContentPushSnapshotKey`) immediately before the
@@ -5523,21 +5543,19 @@ export class LlmChat {
               let attemptedPayloadRecovery = false;
               let reactiveInfo: ChatCompressionInfo | undefined;
               let payloadRecoveryThrew = false;
-              const safeRepetitiveRetry =
-                !streamYieldedContentChunk &&
-                !streamYieldedFunctionCall &&
-                transportContinuationText.trim().length === 0;
-              const canAttemptReactive = rr.canAttemptReactiveCompaction({
+              const decision = rr.recoveryDecision({
                 exactRoute,
                 reactiveCompressionAttempted,
                 isRepetitiveToolCalls:
                   repetitiveToolCalls.isRepetitiveToolCalls,
-                recoveryBlocked:
-                  self.repetitiveToolCallsRecoveryBlocked ||
-                  compressionInfo.triggerReason === 'stalled_tool_calls',
-                safeRepetitiveRetry,
+                recoveryBlocked: self.repetitiveToolCallsRecoveryBlocked,
+                triggerReason: compressionInfo.triggerReason,
+                streamYieldedContentChunk,
+                streamYieldedFunctionCall,
+                transportContinuationText,
+                transportAttemptParts,
               });
-              if (canAttemptReactive) {
+              if (decision.canAttemptReactive) {
                 reactiveCompressionAttempted = true;
                 attemptedPayloadRecovery = requestPayloadOverflow.isTooLarge;
                 // Only the provider-reported actual count is authoritative.
@@ -5783,14 +5801,16 @@ export class LlmChat {
                 }
               }
               if (repetitiveToolCalls.isRepetitiveToolCalls && !exactRoute) {
-                if (safeRepetitiveRetry)
+                if (decision.blockOnRejection)
                   self.repetitiveToolCallsRecoveryBlocked = true;
+                if (decision.defer)
+                  self.pendingRepetitiveToolCallsCompaction = true;
                 lastError = rr.createRepetitiveRecoveryError(
                   repetitiveToolCalls,
                   error,
                   reactiveInfo,
-                  canAttemptReactive,
-                  safeRepetitiveRetry,
+                  decision.canAttemptReactive,
+                  decision.safeToRetry,
                 );
               }
               break;
@@ -7314,6 +7334,7 @@ export class LlmChat {
     this.historyReplacementRevision++;
     this.history = [];
     this.completedToolCallIds = [];
+    this.pendingRepetitiveToolCallsCompaction = false;
     this.repetitiveToolCallsRecoveryBlocked = false;
     if (!this.isForkedChat) {
       this.config.getToolRegistry()?.clearReviewedDeclarations?.();
