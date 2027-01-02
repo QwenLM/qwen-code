@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.contracts.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.instructions.WorkspaceRules;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
@@ -93,6 +94,7 @@ public final class ManagedSessionStoreModels {
             case "managed-checkpoint", "managed-hook-plan", "managed-hook-input" -> MAX_EVENT_BYTES;
             case "managed-input" -> MAX_ATTACHMENT_INPUT_BYTES;
             case "managed-agent-skills" -> MAX_AGENT_SKILLS_BYTES;
+            case WorkspaceRules.KIND -> WorkspaceRules.MAX_ENCODED_BYTES;
             case "hosted-model-request" -> MAX_MODEL_REQUEST_BYTES;
             default -> MAX_INLINE_RESOURCE_BYTES;
         };
@@ -140,6 +142,7 @@ public final class ManagedSessionStoreModels {
             case "managed-agent-instructions", "managed-workspace-instructions", "managed-user-instructions",
                     "managed-host-instructions" -> MAX_AGENT_INSTRUCTIONS_BYTES;
             case "managed-agent-skills" -> MAX_AGENT_SKILLS_BYTES;
+            case WorkspaceRules.KIND -> WorkspaceRules.MAX_ENCODED_BYTES;
             default -> null;
         };
     }

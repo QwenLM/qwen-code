@@ -62,6 +62,9 @@ public interface SessionQueryStore {
         return Map.of();
     }
 
+    /** The working directory with a managed worktree mapped to the repository directory that it copies. */
+    public String projectRelative(String tenantId, String cwdRelative);
+
     public Optional<SessionRecord> findSessionById(String sessionId);
 
     public SessionPage listSessions(String tenantId, String actorId,

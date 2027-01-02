@@ -132,6 +132,10 @@ class ManagedAgentReadEntries {
         return sessionQueries.findSessionWorktrees(tenantId, sessionIds);
     }
 
+    public String projectRelative(String tenantId, String cwdRelative) {
+        return sessionQueries.projectRelative(tenantId, cwdRelative);
+    }
+
     public String findChildWorkspaceCwd(String tenantId, String parentSessionId, String childRunId) {
         return sessionQueries.findChildWorkspaceCwd(tenantId, parentSessionId, childRunId);
     }

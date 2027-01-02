@@ -61,6 +61,7 @@ import {
   readHostedSkills,
 } from '../hosted-skill-catalog.js';
 import { parseHostedTodoState } from '../hosted-todo-session.js';
+import { parseHostedRulesState } from '../hosted-workspace-rules.js';
 import { parseHostedActionOptions } from '../hosted-tool-approval.js';
 import {
   HostedWorkspaceBroker,
@@ -91,6 +92,7 @@ const RESTORE_CONTAINER_KINDS = new Set([
   'managed-extension-root',
   'managed-file_history',
   'managed-todo_state',
+  'managed-rules_state',
   'managed-tool-outcome',
   'managed-tool-result-manifest',
   'managed-checkpoint',
@@ -243,16 +245,19 @@ async function checkWorkspaceRestore(
       manifests.set(ref.resourceId, ref);
       keptManifests.keep(ref, bytes);
     }
-    if (ref.kind === 'managed-todo_state') {
-      parseHostedTodoState(bytes);
-      const previous = object(JSON.parse(bytes.toString('utf8')))?.[
-        'previousRecordRef'
-      ];
+    if (
+      ref.kind === 'managed-todo_state' ||
+      ref.kind === 'managed-rules_state'
+    ) {
+      const state = object(JSON.parse(bytes.toString('utf8')));
+      if (ref.kind === 'managed-todo_state') parseHostedTodoState(bytes);
+      else parseHostedRulesState(state);
+      const previous = state?.['previousRecordRef'];
       if (previous)
         await readRef(
           assertManagedSessionDurableRef(
             previous as ManagedSessionJsonValue,
-            'previous Todo state',
+            'previous state',
           ),
         );
     }
@@ -435,6 +440,7 @@ async function checkWorkspaceRestore(
         'file_history',
         'history_maintenance',
         'todo_state',
+        'rules_state',
         ...(session.mcp ? ['mcp_configuration', 'mcp_operation'] : []),
         // H3 families: an admitted child_run or monitor_run journal is
         // exactly what a workspace-profile load must restore, driven by

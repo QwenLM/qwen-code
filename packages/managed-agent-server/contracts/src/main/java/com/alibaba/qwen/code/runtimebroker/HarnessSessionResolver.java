@@ -11,7 +11,7 @@ import java.util.concurrent.CompletionStage;
  * Session identity.
  */
 public interface HarnessSessionResolver {
-    public record WorkspaceContext(String cwdRelative, String contextRevision) { }
+    public record WorkspaceContext(String cwdRelative, String contextRevision, String projectRelative) { }
     public record Capabilities(RuntimeScope scope, WorkspaceContext workspaceContext) { }
 
     public default CompletionStage<Capabilities> resolveCapabilities(String harnessSessionId, RuntimeLifecycleAuthority authority) {

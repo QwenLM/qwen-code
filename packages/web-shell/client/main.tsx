@@ -291,7 +291,7 @@ export function StandaloneApp({
         ? [
             {
               id: 'local-workers',
-              label: workerLabels(documentLanguage)[0],
+              label: workerLabels(documentLanguage).title,
               icon: <ServerIcon aria-hidden="true" />,
               renderContent: ({ close }: { close: () => void }) => (
                 <LocalWorkersPage close={close} />

@@ -170,7 +170,11 @@ export interface EventInboxPanelProps {
     workspaceCwd?: string,
     sessionContext?: DaemonProductSessionContext,
     restoredSession?: DaemonSessionClient,
-  ) => void;
+    options?: {
+      historyMode?: 'replace';
+      onRestoreAccepted?: () => void;
+    },
+  ) => Promise<void> | void;
   onCurrentSessionRemoved?: (
     session: SessionIdentity,
   ) => Promise<boolean | void> | boolean | void;

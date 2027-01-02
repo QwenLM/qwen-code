@@ -8340,6 +8340,37 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'worktreeRestore.capacity':
+          '伺服器已達工作階段或處理程序上限。請等候資源釋出後再查看。',
+        'worktreeRestore.untrusted':
+          '工作區不受信任。請核對原目錄並檢查信任設定。',
+        'worktreeRestore.runtime': '工作區尚未就緒。請先檢查工作區狀態再重試。',
+        'worktreeRestore.unavailable':
+          '目前無法復原快照。請重新整理工作階段清單，在原工作區確認快照是否可用。',
+        'worktreeRestore.busy':
+          '工作階段忙碌中。請等候目前的操作結束，再重新整理清單。',
+        'worktreeRestore.overloaded':
+          '伺服器負載過高。請稍後再查看工作階段狀態。',
+        'worktreeRestore.unsupported':
+          '此處不支援復原快照。請在原工作區查看工作階段。',
+        'worktreeRestore.workspace':
+          '工作區不符。請核對原工作區和工作階段目錄。',
+        'worktreeRestore.session':
+          '無法在使用中清單中確定唯一的工作階段。請重新整理清單並檢查已封存的工作階段。',
+        'worktreeRestore.superseded':
+          '此工作樹工作階段已被較新的工作階段取代。請重新整理工作階段清單並開啟取代工作階段。',
+        'worktreeRestore.checkout':
+          '工作樹不存在或無法存取。請檢查原目錄及其存取權限。',
+        'worktreeRestore.integrity':
+          '無法驗證工作樹。請先確認工作樹歸屬和中繼資料，再進行修改。',
+        'worktreeRestore.unknown':
+          '無法確認快照是否已復原。請檢查連線並重新整理工作階段清單，再決定是否重試。',
+        'worktreeRestore.openFailed':
+          '快照已復原，但無法開啟工作階段。請重新整理清單後再開啟。',
+      }),
   ...SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH_TW,
   ...LIVE_COMMAND_MESSAGES['zh-TW'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,

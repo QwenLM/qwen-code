@@ -340,7 +340,7 @@ describe('session-list stable persisted page & O(live) overlay', () => {
 
     try {
       // Mutate only volatile live session state (updatedAt + clientCount + active prompt).
-      const advancedUpdatedAt = '2027-01-01T00:00:25.000Z';
+      const advancedUpdatedAt = new Date(Date.now() + 60_000).toISOString();
       liveSessions = [
         {
           sessionId: sidLive,

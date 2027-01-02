@@ -33,6 +33,7 @@ enum HarnessFeature {
     INPUT_ATTACHMENTS("input-attachments/1", null),
     SESSION_SKILLS("session-skills/2", null),
     MANAGED_INSTRUCTIONS("managed-instructions/1", null),
+    WORKSPACE_RULES("workspace-rules/1", MANAGED_INSTRUCTIONS),
     MCP_MANAGEMENT("session-mcp-management/1", null),
     CLIENT_FILES("client-files/1", null),
     SESSION_EXTENSIONS("session-extension-packages/1", null),

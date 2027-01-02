@@ -204,13 +204,17 @@ export function useInboxBatch(props: Props) {
             let handedOff = false;
             try {
               if (mounted.current && latest.current.client === client) {
-                latest.current.props.onOpenSession(
+                await latest.current.props.onOpenSession(
                   first.sessionId,
                   first.workspaceCwd,
                   undefined,
                   restored,
+                  {
+                    onRestoreAccepted: () => {
+                      handedOff = true;
+                    },
+                  },
                 );
-                handedOff = true;
               }
             } finally {
               if (!handedOff) await restored.detach();

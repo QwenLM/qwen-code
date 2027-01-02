@@ -11,6 +11,10 @@ type MessageEntry =
 export const SESSION_STACK_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.sessionStackPosition': (v) =>
     `Stack ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sidebar.worktreeSleep.asleep': 'Worktree asleep',
+  'sidebar.worktreeSleep.blocked': 'Worktree: restore blocked',
+  'sidebar.worktreeSleep.unknown': 'Worktree: restore status unknown',
+  'sidebar.worktreeSleep.overview': 'Restore via overview',
   'sidebar.sessionStackCurrent': 'current',
   'sidebar.sessionStackMember': (v) =>
     `Open stacked session: ${v?.['name'] ?? ''}`,
@@ -41,6 +45,10 @@ export const SESSION_STACK_MESSAGES_EN: Record<string, MessageEntry> = {
 export const SESSION_STACK_MESSAGES_JA: Record<string, MessageEntry> = {
   'sidebar.sessionStackPosition': (v) =>
     `スタック ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sidebar.worktreeSleep.asleep': '作業ツリーは休眠中',
+  'sidebar.worktreeSleep.blocked': '作業ツリーの復元は現在不可',
+  'sidebar.worktreeSleep.unknown': '作業ツリーの復元可否は不明',
+  'sidebar.worktreeSleep.overview': '概要から復元',
   'sidebar.sessionStackCurrent': '現在',
   'sidebar.sessionStackMember': (v) =>
     `スタックされたセッションを開く: ${v?.['name'] ?? ''}`,
@@ -74,6 +82,10 @@ export const SESSION_STACK_MESSAGES_JA: Record<string, MessageEntry> = {
 export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionStackPosition': (v) =>
     `堆叠 ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sidebar.worktreeSleep.asleep': '工作树已休眠',
+  'sidebar.worktreeSleep.blocked': '工作树恢复受阻',
+  'sidebar.worktreeSleep.unknown': '工作树能否恢复尚不明确',
+  'sidebar.worktreeSleep.overview': '前往总览恢复',
   'sidebar.sessionStackCurrent': '当前',
   'sidebar.sessionStackMember': (v) => `打开堆叠会话：${v?.['name'] ?? ''}`,
   'chatHeader.openStackUpstream': (v) => `打开上游会话：${v?.['name'] ?? ''}`,
@@ -103,6 +115,10 @@ export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
 export const SESSION_STACK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sidebar.sessionStackPosition': (v) =>
     `堆疊 ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sidebar.worktreeSleep.asleep': '工作樹已休眠',
+  'sidebar.worktreeSleep.blocked': '工作樹復原受阻',
+  'sidebar.worktreeSleep.unknown': '工作樹能否復原尚不明確',
+  'sidebar.worktreeSleep.overview': '前往總覽復原',
   'sidebar.sessionStackCurrent': '目前',
   'sidebar.sessionStackMember': (v) => `開啟堆疊會話：${v?.['name'] ?? ''}`,
   'chatHeader.openStackUpstream': (v) => `開啟上游會話：${v?.['name'] ?? ''}`,
@@ -132,6 +148,10 @@ export const SESSION_STACK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 export const SESSION_STACK_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.sessionStackPosition': (v) =>
     `Стек ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sidebar.worktreeSleep.asleep': 'Рабочее дерево спит',
+  'sidebar.worktreeSleep.blocked': 'Восстановление дерева заблокировано',
+  'sidebar.worktreeSleep.unknown': 'Неизвестно, можно ли восстановить дерево',
+  'sidebar.worktreeSleep.overview': 'Восстановить через обзор',
   'sidebar.sessionStackCurrent': 'текущая',
   'sidebar.sessionStackMember': (v) =>
     `Открыть сессию стека: ${v?.['name'] ?? ''}`,
@@ -163,6 +183,10 @@ export const SESSION_STACK_MESSAGES_RU: Record<string, MessageEntry> = {
 export const SESSION_STACK_MESSAGES_AR: Record<string, MessageEntry> = {
   'sidebar.sessionStackPosition': (v) =>
     `المكدس ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sidebar.worktreeSleep.asleep': 'شجرة العمل في وضع السكون',
+  'sidebar.worktreeSleep.blocked': 'استعادة شجرة العمل متعذرة حاليًا',
+  'sidebar.worktreeSleep.unknown': 'إمكانية استعادة شجرة العمل غير معروفة',
+  'sidebar.worktreeSleep.overview': 'الاستعادة من النظرة العامة',
   'sidebar.sessionStackCurrent': 'الحالية',
   'sidebar.sessionStackMember': (v) => `فتح جلسة المكدس: ${v?.['name'] ?? ''}`,
   'chatHeader.openStackUpstream': (v) =>

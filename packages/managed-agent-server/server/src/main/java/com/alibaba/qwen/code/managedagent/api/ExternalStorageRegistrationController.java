@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.api;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.WorkspaceRules;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalStorageRegistrationStore;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalWorkspaceMaterializationStore;
@@ -22,7 +23,7 @@ import java.util.List;
 
 @RestController
 public final class ExternalStorageRegistrationController {
-    private static final int MATERIALIZE_LIMIT = 640 * 1024;
+    private static final int MATERIALIZE_LIMIT = 1280 * 1024;
     private final ExternalStorageRegistrationStore store;
     private final ExternalWorkspaceMaterializationStore workspaces;
     private final ManagedAgentProperties properties;
@@ -106,7 +107,8 @@ public final class ExternalStorageRegistrationController {
     }
 
     public record MaterializeRequest(String registeredAliasId, String displayName, String ownerActorId,
-            String idempotencyKey, String requestId, List<InstructionTexts.InstructionFile> instructionFiles) {
+            String idempotencyKey, String requestId, List<InstructionTexts.InstructionFile> instructionFiles,
+            List<WorkspaceRules.RuleFile> ruleFiles) {
     }
 
     @PostMapping(value = "/internal/managed-workspaces/v1/workspace:materialize-external", consumes = "application/json")
@@ -131,7 +133,7 @@ public final class ExternalStorageRegistrationController {
         RequestIdFilter.useClientId(request, response, input.requestId());
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(workspaces.materialize(
                 request.getHeader(TenantContextFilter.HEADER), input.registeredAliasId(), input.displayName(),
-                input.ownerActorId(), input.idempotencyKey(), input.instructionFiles()));
+                input.ownerActorId(), input.idempotencyKey(), input.instructionFiles(), input.ruleFiles()));
     }
 
     private void requireOperator(HttpServletRequest request) {

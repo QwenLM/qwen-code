@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { getTranslator } from './i18n';
+import { WEB_SHELL_LANGUAGES, getTranslator } from './i18n';
 import { SIMPLIFIED_ONLY_GLYPHS } from './test/zh-tw-glyphs';
 
 const WEB_PREVIEW_KEYS = [
@@ -37,7 +37,8 @@ describe('web preview catalog parity', () => {
     for (const key of WEB_PREVIEW_KEYS) {
       const source = en(key);
       expect(source).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ja', 'ru', 'ar'] as const) {
+      for (const language of WEB_SHELL_LANGUAGES) {
+        if (language === 'en') continue;
         const translated = getTranslator(language)(key);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(source);
