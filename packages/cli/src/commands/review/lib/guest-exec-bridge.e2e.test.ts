@@ -43,6 +43,7 @@ import { isolateOperatorReviewSettings } from './test-utils.js';
 import { runBuildTest } from '../build-test.js';
 import { runTestDelta } from '../test-delta.js';
 import { runControlMutant, testEfficacyCommand } from '../test-efficacy.js';
+import { PROBE_REPORTER } from '../test-efficacy-probe-reporter.js';
 import { closeGuestSessionSync } from './guest-exec-bridge.js';
 
 const SESSION_GUEST_AGENT_SCRIPT = `
@@ -270,13 +271,16 @@ function createOfflineInstallableFixture(wt: string): void {
     `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
+if (!process.argv.includes(${JSON.stringify(PROBE_REPORTER)})) {
+  throw new Error('missing or malformed probe reporter');
+}
 const files = process.argv.slice(2).filter((a) => a.includes('.test.'));
 const results = files.map((f) => {
   let failed = false;
   try {
     if (fs.readFileSync(f, 'utf8').includes('QWEN-REVIEW-POSITIVE-CONTROL')) failed = true;
   } catch { failed = true; }
-  return { name: path.resolve(f), assertionResults: [{ status: failed ? 'failed' : 'passed' }] };
+  return { name: path.resolve(f), assertionResults: [{ status: failed ? 'failed' : 'passed', meta: { qwenBodyAssertion: failed }, failureMessages: failed ? ['AssertionError: expected probe to pass'] : [] }] };
 });
 process.stdout.write(JSON.stringify({ success: results.every((r) => r.assertionResults[0].status === 'passed'), testResults: results }));
 process.exit(results.every((r) => r.assertionResults[0].status === 'passed') ? 0 : 1);
@@ -743,12 +747,14 @@ describe.skipIf(IS_WINDOWS)(
         });
 
         const eff = JSON.parse(readFileSync(effOut, 'utf8')) as {
+          harnessValidated: boolean | null;
           executionBoundary?: {
             backend?: string;
             teardownStatus?: string;
             note?: string;
           };
         };
+        expect(eff.harnessValidated).toBe(true);
         expect(eff.executionBoundary?.backend).toBe('firecracker');
         expect(eff.executionBoundary?.teardownStatus).toBe('partial');
         expect(eff.executionBoundary?.note).toContain(

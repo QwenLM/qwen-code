@@ -1086,6 +1086,12 @@ describe('safeRmWithin', () => {
   });
 });
 
+const FAILED_ASSERTION = {
+  status: 'failed',
+  meta: { qwenBodyAssertion: true },
+  failureMessages: ['AssertionError: expected 1 to be 2'],
+};
+
 describe('classifyProbeRun', () => {
   const json = (o: unknown) => JSON.stringify(o);
   const only = <T>(got: T[]): T => got[0];
@@ -1200,7 +1206,7 @@ describe('classifyProbeRun', () => {
         testResults: [
           {
             name: '/w/a.test.ts',
-            assertionResults: [{ status: 'failed' }, { status: 'passed' }],
+            assertionResults: [FAILED_ASSERTION, { status: 'passed' }],
           },
         ],
       }),
@@ -1272,7 +1278,7 @@ describe('classifyProbeRun', () => {
             testResults: [
               {
                 name: '/w/SRC/A.test.ts',
-                assertionResults: [{ status: 'failed' }],
+                assertionResults: [FAILED_ASSERTION],
               },
             ],
           }),
@@ -1302,7 +1308,7 @@ describe('classifyProbeRun', () => {
             testResults: [
               {
                 name: '/w/vendor/other\\src/a.test.ts',
-                assertionResults: [{ status: 'failed' }],
+                assertionResults: [FAILED_ASSERTION],
               },
             ],
           }),
@@ -1330,7 +1336,7 @@ describe('classifyProbeRun', () => {
           },
           {
             name: '/w/packages/lib/src/gating.test.ts',
-            assertionResults: [{ status: 'failed' }],
+            assertionResults: [FAILED_ASSERTION],
           },
         ],
       }),
@@ -1379,7 +1385,7 @@ describe('classifyProbeRun', () => {
           testResults: [
             {
               name: '/w/vendor/other-src/a.test.ts',
-              assertionResults: [{ status: 'failed' }],
+              assertionResults: [FAILED_ASSERTION],
             },
           ],
         }),
@@ -2190,6 +2196,11 @@ describe('collocatedNotGreenDetail', () => {
     ['no-tests', 'collected no tests there', 'compile or import error'],
     ['all-skipped', 'executed none of them', 'collected tests there'],
     [
+      'non-assertion-failure',
+      'reported a suite or test failure',
+      'without a confirmed assertion failure',
+    ],
+    [
       'not-in-results',
       'produced results there but none for it',
       'a path that did not match',
@@ -2210,6 +2221,7 @@ describe('collocatedNotGreenDetail', () => {
       );
       expect(detail).toContain(phrase);
       expect(detail).toContain(alsoPhrase);
+      expect(detail).not.toContain('did not classify');
       // The runner falling over is not a compile error, and the message that
       // says so is the whole point of carrying the reason.
       if (reason === 'no-output') {
@@ -2315,7 +2327,7 @@ describe('classifyMutantRun', () => {
         {
           testResults: [
             { name: '/w/a.test.ts', assertionResults: [{ status: 'passed' }] },
-            { name: '/w/b.test.ts', assertionResults: [{ status: 'failed' }] },
+            { name: '/w/b.test.ts', assertionResults: [FAILED_ASSERTION] },
           ],
         },
         ['a.test.ts', 'b.test.ts'],
@@ -2356,7 +2368,7 @@ describe('classifyMutantRun', () => {
         1,
         {
           testResults: [
-            { name: '/w/a.test.ts', assertionResults: [{ status: 'failed' }] },
+            { name: '/w/a.test.ts', assertionResults: [FAILED_ASSERTION] },
           ],
         },
         ['a.test.ts', 'b.test.ts'],

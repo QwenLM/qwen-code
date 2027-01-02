@@ -57,6 +57,8 @@ vi.mock('./lib/sandboxed-exec.js', async (importOriginal) => {
 });
 
 import { runProbeSuite } from './test-efficacy.js';
+import { PROBE_REPORTER } from './test-efficacy-probe-reporter.js';
+import { shellQuotePath } from './lib/shell-quote.js';
 
 describe('test-efficacy runProbeSuite boxed bwrap branch (always-run, R2-6)', () => {
   let root: string;
@@ -122,6 +124,9 @@ describe('test-efficacy runProbeSuite boxed bwrap branch (always-run, R2-6)', ()
     ];
     expect(file).toBe('/usr/bin/bwrap');
     expect(args).toContain('--unshare-net');
+    expect(args.at(-1)).toContain(
+      `run --reporter=json ${shellQuotePath(PROBE_REPORTER)} 'src/a.test.ts'`,
+    );
     expect(args).toContain('--unshare-pid');
     expect(args).toContain('--die-with-parent');
     expect(opts.killSignal).toBe('SIGKILL');

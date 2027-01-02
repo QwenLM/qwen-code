@@ -2374,7 +2374,7 @@ export function buildRoleBrief(
           'test in this diff that would catch its removal. `harnessValidated` has THREE ' +
           'values and they are not two: `false` means the positive control failed and every ' +
           'would-be survivor was re-classed — say the harness could not be validated instead ' +
-          'of implying clean coverage; `null` means the control never ran, so the run is ' +
+          'of implying clean coverage; `null` means the control was skipped or inconclusive, so the run is ' +
           'neither validated nor refuted and any survivor below is unconfirmed by a control; ' +
           'only `true` licenses reading a survivor as a coverage gap. ' +
           '**`inconclusive` is not a finding** — for probes, mutants and hunks alike, ' +

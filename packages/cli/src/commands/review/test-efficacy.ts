@@ -68,6 +68,7 @@ import { inertPath, probeWorktreePath } from './lib/paths.js';
 // `exposeDependencies` followed it when `scratch-tree` needed the same
 // dependency farm for the verifier's own probe tree.
 import { shellQuotePath } from './lib/shell-quote.js';
+import { PROBE_REPORTER } from './test-efficacy-probe-reporter.js';
 import {
   boxedRunLeftContainer,
   bwrapCommand,
@@ -110,7 +111,7 @@ export type ProbeVerdict = 'gated' | 'inert' | 'inconclusive';
 /**
  * WHY a probe was `inconclusive`, as the run knew it at the time.
  *
- * Seven different things arrive at the same verdict and they are not
+ * Eight different things arrive at the same verdict and they are not
  * interchangeable:
  *
  * - `control-failed` — the suite ran and read green, but the positive control
@@ -127,6 +128,10 @@ export type ProbeVerdict = 'gated' | 'inert' | 'inconclusive';
  *   failed to match.
  * - `no-tests` — the file WAS in the results and collected zero assertions.
  * - `all-skipped` — it collected tests and executed none of them.
+ * - `reporter-unavailable` — the failed task has no assertion metadata.
+ * - `unclassified-body-failure` — the body threw outside a recognized assertion.
+ * - `control-inconclusive` — the injected control ran without a reliable verdict.
+ * - `non-assertion-failure` — it failed without a confirmed assertion failure.
  *
  * Anything downstream that explains an `inconclusive` has to pick between
  * these, and the prose `detail` is written for a human, not for that decision.
@@ -138,7 +143,11 @@ export type ProbeReason =
   | 'no-output'
   | 'not-in-results'
   | 'no-tests'
-  | 'all-skipped';
+  | 'all-skipped'
+  | 'reporter-unavailable'
+  | 'unclassified-body-failure'
+  | 'control-inconclusive'
+  | 'non-assertion-failure';
 
 /**
  * A union, not an optional field: every `inconclusive` MUST say which way, and
@@ -1033,6 +1042,9 @@ const BASELINE_REASON = new Set<ProbeReason>([
   'not-in-results',
   'no-tests',
   'all-skipped',
+  'non-assertion-failure',
+  'reporter-unavailable',
+  'unclassified-body-failure',
 ]);
 
 const REASON_PHRASE: Record<ProbeReason, string> = {
@@ -1061,6 +1073,14 @@ const REASON_PHRASE: Record<ProbeReason, string> = {
   'no-tests':
     'it collected no tests there — the shape a compile or import error in the probe tree takes',
   'all-skipped': 'it collected tests there but executed none of them',
+  'reporter-unavailable':
+    'the failed test had no assertion metadata from the reporter',
+  'unclassified-body-failure':
+    'the test body threw without identifiable assertion provenance',
+  'control-inconclusive':
+    'the positive control ran without a conclusive result',
+  'non-assertion-failure':
+    'it reported a suite or test failure there without a confirmed assertion failure',
 };
 
 /** No entry at all — the baseline never reported this probe. Absent is its own
@@ -1156,12 +1176,32 @@ export function fitsAnotherMutantRun(
   return remainingMs >= estimatedRunMs;
 }
 
+function inconclusiveDetail(subject: string, perFile: ProbeResult[]): string {
+  const causes = perFile.flatMap((entry) => {
+    if (entry.verdict !== 'inconclusive') return [];
+    // Only this detail is independent of whether the source was reverted.
+    const why =
+      entry.reason === 'non-assertion-failure' ||
+      entry.reason === 'reporter-unavailable' ||
+      entry.reason === 'unclassified-body-failure'
+        ? entry.detail
+        : REASON_PHRASE[entry.reason];
+    return [inertPath(entry.file) + ': ' + why];
+  });
+  const detail = causes.length ? ' — ' + causes.sort().join(' | ') : '';
+  return `${subject} produced no clean verdict${detail}`;
+}
+
 interface VitestAssertion {
   status?: string;
+  failureMessages?: string[];
+  meta?: { qwenBodyAssertion?: boolean; qwenUnclassifiedBodyError?: boolean };
 }
 interface VitestFileResult {
   /** Absolute path of the test file this result belongs to. */
   name?: string;
+  status?: string;
+  message?: string;
   assertionResults?: VitestAssertion[];
 }
 interface VitestJson {
@@ -1250,7 +1290,10 @@ export function classifyProbeRun(
       return name.endsWith(`/${probe}`) || name === probe;
     });
     const assertions = result?.assertionResults ?? [];
-    const failed = assertions.filter((a) => a.status === 'failed').length;
+    const failed = assertions.filter((a) => a.status === 'failed');
+    const assertionFailures = failed.filter(
+      (a) => a.meta?.qwenBodyAssertion === true,
+    ).length;
     const passed = assertions.filter((a) => a.status === 'passed').length;
 
     if (!result) {
@@ -1273,11 +1316,33 @@ export function classifyProbeRun(
         detail: `collected no tests with the source reverted (run exit ${exitCode}) — likely a compile or import error, which is not evidence either way`,
       };
     }
-    if (failed > 0) {
+    if (assertionFailures > 0) {
       return {
         file,
         verdict: 'gated' as const,
-        detail: `${failed} assertion(s) failed with the source reverted — this test catches the change`,
+        detail: `${assertionFailures} assertion(s) failed with the source reverted — this test catches the change`,
+      };
+    }
+    if (failed.length > 0 || result.status === 'failed') {
+      const message = failed[0]?.failureMessages?.[0] || result.message;
+      const why =
+        typeof message === 'string'
+          ? inertPath(message.slice(0, 300).split(/[\r\n]/, 1)[0])
+          : '';
+      const reason = failed.some(
+        (a) => typeof a.meta?.qwenBodyAssertion !== 'boolean',
+      )
+        ? 'reporter-unavailable'
+        : failed.some((a) => a.meta?.qwenUnclassifiedBodyError)
+          ? 'unclassified-body-failure'
+          : 'non-assertion-failure';
+      const origin =
+        reason === 'non-assertion-failure' ? '' : ` — ${REASON_PHRASE[reason]}`;
+      return {
+        file,
+        verdict: 'inconclusive' as const,
+        reason,
+        detail: `${failed.length ? 'test' : 'suite'} failed without a confirmed assertion failure (exit ${exitCode})${origin}${why ? `: ${why}` : ''}`,
       };
     }
     if (passed === 0) {
@@ -1829,6 +1894,8 @@ export function runProbeSuite(
   exposed: { linked: number; failed: number };
 } {
   const started = now();
+  const probeArgs = [PROBE_REPORTER, ...probes];
+  const quotedArgs = probeArgs.map(shellQuotePath).join(' ');
   const timeout =
     deadlineAt !== undefined
       ? Math.max(1, Math.min(PROBE_RUN_TIMEOUT_MS, deadlineAt - started))
@@ -1959,7 +2026,7 @@ export function runProbeSuite(
       }
     }
 
-    const guestSuite = `npx --no-install vitest run --reporter=json ${probes.map(shellQuotePath).join(' ')}`;
+    const guestSuite = `npx --no-install vitest run --reporter=json ${quotedArgs}`;
     const bridgeResult = executeViaGuestBridgeSync(probeVerdict.socketPath, {
       command: guestSuite,
       kind: 'test',
@@ -2005,7 +2072,7 @@ export function runProbeSuite(
   // bin path DOES resolve, because it lives under the mounted temp dir.
   const suite = `node ${shellQuotePath(
     findVitestBin(farmRoot),
-  )} run --reporter=json ${probes.map(shellQuotePath).join(' ')}`;
+  )} run --reporter=json ${quotedArgs}`;
   const boxed = probeContainer(suite, probeTree, trustContext);
   const r = boxed
     ? spawnSync(boxed.file, boxed.args, {
@@ -2029,7 +2096,7 @@ export function runProbeSuite(
       })
     : spawnSync(
         process.execPath,
-        [findVitestBin(dependencyRoot), 'run', '--reporter=json', ...probes],
+        [findVitestBin(dependencyRoot), 'run', '--reporter=json', ...probeArgs],
         {
           cwd: probeTree,
           encoding: 'utf8',
@@ -2432,7 +2499,7 @@ export function runOneHunkProbe(
           ? 'the suite went red with this hunk reverted — a test covers this change'
           : verdict === 'survived'
             ? 'every affected test still PASSED with this hunk reverted — no test in this diff fails when the change is undone'
-            : 'the tree with this hunk reverted produced no clean verdict (likely a compile or import error) — not evidence either way';
+            : inconclusiveDetail('the tree with this hunk reverted', perFile);
       return { ...meta, verdict, detail };
     } finally {
       // Re-validate immediately before the restore WRITE: the suite the
@@ -2468,11 +2535,12 @@ export function runOneHunkProbe(
 
 /**
  * The positive control: append one always-failing test to a GREEN probe file,
- * run that file, restore. Red = the harness demonstrably executes assertions
+ * run that file, restore. Confirmed assertion = the harness executes assertions
  * (true), green = it does not (false). Restore is by content in finally, the
  * same discipline as every other probe edit in this file.
  *
- * `null` is the THIRD outcome, and it is not the same as `false`: the control
+ * A reason means the run was inconclusive (e.g. missing reporter metadata).
+ * `null` is different from both a reason and `false`: the control
  * never ran, so nothing was demonstrated either way. Returning `false` there
  * would state as fact that an injected test stayed green when none was ever
  * injected — the fabricated verdict this file's budget path already refuses
@@ -2496,7 +2564,7 @@ export function runControlMutant(
   trustContext?: ReviewTrustInput,
   onTeardown?: (status: ReviewTeardownStatus) => void,
   vmSession?: MicrovmProbeSession,
-): boolean | null {
+): boolean | null | ProbeReason {
   const abs = join(probeTree, probeFile);
   // A probe file reached through a symlink — at the leaf or an ancestor —
   // would take the injection OUT of the probe tree: into the shared review
@@ -2514,7 +2582,7 @@ export function runControlMutant(
     return null; // cannot even read the probe file — nothing was demonstrated
   }
   let relinkedMidRun = false;
-  const attempt = (): boolean | null => {
+  const attempt = (): boolean | null | ProbeReason => {
     try {
       // Same pre-write re-check as the mutant and hunk paths: the entry guard
       // is several calls back, and the injection is what would follow a link
@@ -2535,10 +2603,10 @@ export function runControlMutant(
         onTeardown,
         vmSession,
       );
-      // `gated` is the runner's "went red" verdict; anything else — still
-      // green, collected nothing, crashed — means the control did NOT
-      // demonstrate a working kill path.
-      return perFile.some((r) => r.verdict === 'gated');
+      const result = perFile[0];
+      if (!result) return 'no-output';
+      if (result.verdict === 'inconclusive') return result.reason;
+      return result.verdict === 'gated';
     } finally {
       // Same re-validation as every other restore write: the run just
       // executed the PR's own test code, which can relink the target
@@ -2652,7 +2720,7 @@ export function runOneMutant(
                   ? 'when it is removed'
                   : 'when it changes'
               }`
-            : 'the mutated tree produced no clean verdict (likely a compile or import error) — not evidence either way';
+            : inconclusiveDetail('the mutated tree', perFile);
       return { ...mutant, verdict, detail };
     } finally {
       // Same re-validation as every other restore write: the suite just ran
@@ -2782,10 +2850,11 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
   let hunksSkippedForBudget = 0;
   let hunksSkippedForCap = 0;
   let hunksSkippedForBaseline = 0;
-  /** Null until the positive control ran; false = dead runner, survivors lie. */
+  /** Only a conclusive control can validate or refute the harness. */
   let harnessValidated: boolean | null = null;
-  // Its OWN counter, not the budget's or the baseline's: a control that came
-  // back red stops the run with candidates still unprobed, and folding them
+  let controlIssue: ProbeReason | undefined;
+  // A green or inconclusive control stops the run with candidates still
+  // unprobed. Keep a separate counter for these, since folding them
   // into `skippedForBudget` would say the window ran out when it did not. The
   // note explains why; these numbers are what a reader can count.
   let mutantsSkippedForControl = 0;
@@ -3147,7 +3216,7 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
           // this branch, and "the mutants used the window" would be a false note.
           hunksSkippedForBaseline = hunkCandidates.length;
           noteMutants(
-            'mutants not run: no probe file was green in the unmutated baseline (every file was red or collected nothing), so a red mutant run would prove nothing',
+            'mutants not run: no probe file was green in the unmutated baseline, so a red mutant run would prove nothing',
           );
         } else {
           const estimatedRunMs = baseline.ms + RUN_ESTIMATE_MARGIN_MS;
@@ -3172,7 +3241,7 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
           // loop pushes collocated-probe inconclusives BEFORE its budget
           // check, so its own figure excludes them and this one did not.
           if (fitsAnotherMutantRun(mutantDeadline - now(), estimatedRunMs)) {
-            harnessValidated = runControlMutant(
+            const control = runControlMutant(
               probeTree,
               greenProbes[0],
               mutantDeadline,
@@ -3187,7 +3256,9 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
               recordTeardown,
               vmSession,
             );
-            if (harnessValidated === null) {
+            if (typeof control === 'string') controlIssue = control;
+            else harnessValidated = control;
+            if (control === null) {
               // THREE causes share this `null` and the note must not name one:
               // the probe target was relinked out of the tree, the restore
               // refused — a content filter is now among its reasons, which is
@@ -3204,18 +3275,18 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
               );
             }
           }
-          if (harnessValidated === false) {
-            // Three causes share this shape — a runner that executes nothing,
-            // a collector that skips the injected test, a reporter that drops
-            // failures — and none of them can kill, so spending the rest of
-            // the window would only manufacture survivors to re-class.
+          const controlBlocked =
+            harnessValidated === false || controlIssue !== undefined;
+          if (controlBlocked) {
             mutantsSkippedForControl = candidates.length;
             hunksSkippedForControl = hunkCandidates.length;
             noteMutants(
-              'positive control FAILED (the injected always-failing test did not turn the run red — a dead runner, a collector that skipped it, or a reporter that dropped the failure): nothing here can kill, every would-be survivor is reported inconclusive, and the remaining mutant/hunk window was not spent',
+              controlIssue
+                ? `positive control inconclusive: ${REASON_PHRASE[controlIssue]}. Skipping mutants and hunks.`
+                : 'positive control FAILED (the injected always-failing test did not turn the run red — a dead runner, a collector that skipped it, or a reporter that dropped the failure): nothing here can kill, every would-be survivor is reported inconclusive, and the remaining mutant/hunk window was not spent',
             );
           }
-          for (const c of harnessValidated === false ? [] : candidates) {
+          for (const c of controlBlocked ? [] : candidates) {
             // The hunk loop's rule, which the mutants needed just as much.
             // A mutant runs against `greenProbes` only, so a file whose OWN
             // test was red in the unmutated baseline has that test excluded
@@ -3274,7 +3345,7 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
           // the budget first, and a hunk probe is what the leftovers buy. It
           // also means a diff whose mutants consumed the window reports zero
           // hunk probes with `skippedForBudget` set — never a silent zero.
-          for (const h of harnessValidated === false ? [] : hunkCandidates) {
+          for (const h of controlBlocked ? [] : hunkCandidates) {
             // A hunk whose OWN collocated test the baseline dropped (red, or the
             // case this exists for: a probe-tree import error that collected
             // nothing) cannot be scored `survived`: the other probes passing
@@ -3532,9 +3603,10 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
   // A dead runner cannot kill, so its "survivors" are non-evidence: re-class
   // them before findings are derived, keeping the control's verdict upstream
   // of everything a reader acts on.
-  if (harnessValidated === false) {
-    const detail =
-      'the positive control failed (an injected always-failing test stayed green), so a surviving mutant proves nothing about coverage';
+  if (harnessValidated === false || controlIssue) {
+    const detail = controlIssue
+      ? `positive control inconclusive: ${REASON_PHRASE[controlIssue]}`
+      : 'the positive control failed (an injected always-failing test stayed green), so a surviving mutant proves nothing about coverage';
     for (const m of mutantResults) {
       if (m.verdict === 'survived') {
         m.verdict = 'inconclusive';
@@ -3559,7 +3631,7 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
         results[i] = {
           file: r.file,
           verdict: 'inconclusive',
-          reason: 'control-failed',
+          reason: controlIssue ? 'control-inconclusive' : 'control-failed',
           detail,
         };
       }
@@ -3631,9 +3703,8 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
     /**
      * `true` — an injected always-failing test turned the runner red, so this
      * harness can kill. `false` — it stayed green: nothing here can kill, and
-     * every survivor was re-classed. `null` — the control never ran (no green
-     * baseline, no candidates, no budget, or the probe file was unreadable):
-     * the run is neither validated nor refuted, and it is NOT a survivor claim.
+     * every survivor was re-classed. `null` means the control was skipped or
+     * inconclusive. In the latter case the note explains why probing stopped.
      */
     harnessValidated,
     hunks: {
