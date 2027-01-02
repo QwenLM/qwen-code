@@ -37,6 +37,11 @@ import {
   TerminalIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import {
+  pickTooltipPriorTitle,
+  useSessionTitleHistory,
+  type SessionTitleHistoryLoader,
+} from './sessionTitleHistory';
 import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
 import { syncSessionPrHandledInEventInbox } from '../event-inbox/event-inbox-pr-sync';
 import { parseGitHubPrUrl, usePrLinkOpener } from '../pr-panel/pr-link';
@@ -145,6 +150,8 @@ export interface SessionDetailsContentProps {
   /** Optional follow-up sender for safe session-side rebase + retarget. */
   onSendSyncFollowUp?: StackSyncFollowUpHandler;
   details?: ReactNode;
+  onLoadTitleHistory?: SessionTitleHistoryLoader;
+  onOpenTitleHistory?: () => void;
   readOnly?: boolean;
   disablePrActions?: boolean;
   onRefreshPr?: (
@@ -677,6 +684,8 @@ export function SessionDetailsContent({
   stackSessions,
   onSendSyncFollowUp,
   details,
+  onLoadTitleHistory,
+  onOpenTitleHistory,
   readOnly = false,
   disablePrActions = false,
   onRefreshPr,
@@ -690,6 +699,12 @@ export function SessionDetailsContent({
   onActionTriggered,
 }: SessionDetailsContentProps) {
   const { t } = useI18n();
+  const { result: titleHistory } = useSessionTitleHistory(
+    onLoadTitleHistory,
+    `${session.workspaceCwd ?? ''}:${session.sessionId}:${label}`,
+    Boolean(onLoadTitleHistory && resetSignal),
+  );
+  const priorTitle = pickTooltipPriorTitle(titleHistory?.history ?? [], label);
   const openPrLinks = useAutofixPrOptional()?.openPrLinks;
   const openExternalLink = useExternalLinkOpener();
   const prConsoleContextOpener = usePrConsoleOpener();
@@ -1225,6 +1240,15 @@ export function SessionDetailsContent({
           >
             {label}
           </span>
+          {(session.titleSource === 'auto' ||
+            titleHistory?.current?.source === 'auto') && (
+            <span
+              className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] font-medium text-muted-foreground"
+              data-session-title-source="auto"
+            >
+              {t('sidebar.titleHistorySourceAuto')}
+            </span>
+          )}
           {showRowTime && (
             <span className={styles.sessionDetailsTime}>
               {archivedAtText ? t('sidebar.updatedAtLabel', { time }) : time}
@@ -1232,6 +1256,48 @@ export function SessionDetailsContent({
           )}
         </div>
       )}
+      {priorTitle &&
+        (onOpenTitleHistory ? (
+          <button
+            type="button"
+            tabIndex={actionTabIndex}
+            className={`${styles.sessionDetailsRow} ${styles.sessionDetailsRowButton} w-full text-left`}
+            data-web-shell-session-details-prior-title=""
+            onClick={(event) => {
+              event.stopPropagation();
+              onActionTriggered?.();
+              onOpenTitleHistory();
+            }}
+          >
+            <span className="shrink-0 text-muted-foreground">
+              {priorTitle.source === 'prompt'
+                ? t('sidebar.titleHistoryOriginalPrompt')
+                : t('sidebar.titleHistoryFormerTitle')}
+              :
+            </span>
+            <span
+              className="min-w-0 truncate underline-offset-2 hover:underline"
+              title={priorTitle.displayName}
+            >
+              {priorTitle.displayName}
+            </span>
+          </button>
+        ) : (
+          <div
+            className={styles.sessionDetailsRow}
+            data-web-shell-session-details-prior-title=""
+          >
+            <span className="shrink-0 text-muted-foreground">
+              {priorTitle.source === 'prompt'
+                ? t('sidebar.titleHistoryOriginalPrompt')
+                : t('sidebar.titleHistoryFormerTitle')}
+              :
+            </span>
+            <span className="min-w-0 truncate" title={priorTitle.displayName}>
+              {priorTitle.displayName}
+            </span>
+          </div>
+        ))}
       {archivedAtText && (
         <div
           className={styles.sessionDetailsRow}
@@ -1581,6 +1647,8 @@ interface SessionDetailsTooltipProps {
   stackSessions?: readonly DaemonSessionSummary[];
   onSendSyncFollowUp?: StackSyncFollowUpHandler;
   details?: ReactNode;
+  onLoadTitleHistory?: SessionTitleHistoryLoader;
+  onOpenTitleHistory?: () => void;
   readOnly?: boolean;
   disablePrActions?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
@@ -1609,6 +1677,8 @@ export function SessionDetailsTooltip({
   stackSessions,
   onSendSyncFollowUp,
   details,
+  onLoadTitleHistory,
+  onOpenTitleHistory,
   readOnly = false,
   disablePrActions = false,
   onRefreshPr,
@@ -2122,6 +2192,8 @@ export function SessionDetailsTooltip({
           stackSessions={stackSessions}
           onSendSyncFollowUp={onSendSyncFollowUp}
           details={details}
+          onLoadTitleHistory={onLoadTitleHistory}
+          onOpenTitleHistory={onOpenTitleHistory}
           readOnly={readOnly}
           disablePrActions={disablePrActions}
           onRefreshPr={onRefreshPr}

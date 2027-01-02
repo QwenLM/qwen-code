@@ -57,6 +57,7 @@ import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-mes
 import { PersonalWorkerWorkspaceMenu } from './compute-nodes/PersonalWorkerWorkspaceMenu';
 import { ManagedWorkspaceDetails } from './ManagedWorkspaceDetails';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
+import type { SessionTitleHistoryLoader } from '../sidebar/sessionTitleHistory';
 import {
   subscribeManagedWorkspaceRefresh,
   subscribeManagedWorkspaceRemoval,
@@ -927,6 +928,14 @@ export function ManagedWorkspaceNavigation({
             completedUnreadIds={completedUnreadIds}
             getRefreshPrsAction={getRefreshPrsAction}
             renderSessionActions={renderSessionActions}
+            loadSessionTitleHistory={
+              provider.getSessionTitleHistory
+                ? (targetSessionId) => (signal) =>
+                    provider.getSessionTitleHistory!(targetSessionId, {
+                      signal,
+                    })
+                : undefined
+            }
           />
         );
         if (target && id) {
@@ -1042,6 +1051,7 @@ function ManagedWorkspaceGroup({
   completedUnreadIds,
   getRefreshPrsAction,
   renderSessionActions,
+  loadSessionTitleHistory,
 }: {
   wrapHeader?: (row: ReactElement) => ReactNode;
   mixed: boolean;
@@ -1090,6 +1100,9 @@ function ManagedWorkspaceGroup({
     session: ManagedAgentSessionSummary,
   ) => (() => Promise<void> | void) | undefined;
   renderSessionActions?: (session: ManagedAgentSessionSummary) => ReactNode;
+  loadSessionTitleHistory?: (
+    sessionId: string,
+  ) => SessionTitleHistoryLoader | undefined;
 }) {
   const { t } = useI18n();
   const gitTrigger = useRef<HTMLButtonElement>(null);
@@ -1493,6 +1506,7 @@ function ManagedWorkspaceGroup({
           completedUnread={completedUnreadIds?.has(session.sessionId)}
           onRefreshPrs={getRefreshPrsAction?.(session)}
           onSelect={() => onSelectSession(session.sessionId, workspaceId)}
+          onLoadTitleHistory={loadSessionTitleHistory?.(session.sessionId)}
           actions={renderSessionActions?.(session)}
         />
       ))}

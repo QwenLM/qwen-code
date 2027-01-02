@@ -2,6 +2,11 @@ import { useRef, useState, type RefObject } from 'react';
 import { Loader2Icon, SparklesIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
+  useSessionTitleHistory,
+  type SessionTitleHistoryLoader,
+  type SessionTitleHistorySource,
+} from '../sidebar/sessionTitleHistory';
+import {
   useSessionTitleSuggestion,
   type SessionTitleSuggestionHandler,
 } from '../sidebar/sessionTitleSuggestion';
@@ -18,7 +23,23 @@ interface SessionRenameDialogProps {
   onSubmit: (displayName: string) => void;
   onClose: () => void;
   onSuggestTitle?: SessionTitleSuggestionHandler;
+  onLoadTitleHistory?: SessionTitleHistoryLoader;
+  titleHistoryCacheKey?: string;
   modalRestoreFocusRef?: RefObject<HTMLElement | null>;
+}
+
+function titleHistorySourceLabel(
+  source: SessionTitleHistorySource,
+  t: (key: string) => string,
+): string {
+  switch (source) {
+    case 'prompt':
+      return t('sidebar.titleHistorySourcePrompt');
+    case 'auto':
+      return t('sidebar.titleHistorySourceAuto');
+    default:
+      return t('sidebar.titleHistorySourceManual');
+  }
 }
 
 export function SessionRenameDialog({
@@ -30,6 +51,8 @@ export function SessionRenameDialog({
   onSubmit,
   onClose,
   onSuggestTitle,
+  onLoadTitleHistory,
+  titleHistoryCacheKey,
   modalRestoreFocusRef,
 }: SessionRenameDialogProps) {
   const { t } = useI18n();
@@ -45,6 +68,12 @@ export function SessionRenameDialog({
       onAccept: onChange,
       onError: (_err, message) => setSuggestError(message),
     });
+  const { result: titleHistory } = useSessionTitleHistory(
+    onLoadTitleHistory,
+    titleHistoryCacheKey ?? `rename:${title}`,
+    Boolean(onLoadTitleHistory),
+  );
+  const historyEntries = titleHistory?.history ?? [];
 
   const handleClose = () => {
     cancelSuggest();
@@ -119,6 +148,40 @@ export function SessionRenameDialog({
             </Button>
           )}
         </div>
+        {historyEntries.length > 0 && (
+          <div className="flex flex-col gap-1.5" data-session-title-history>
+            <div className="text-xs font-medium text-muted-foreground">
+              {t('sidebar.titleHistory')}
+            </div>
+            <ul className="max-h-36 overflow-y-auto rounded-md border border-border/60 bg-muted/30 divide-y divide-border/40">
+              {historyEntries.map((entry, idx) => (
+                <li
+                  key={`${entry.source}:${entry.updatedAt ?? idx}:${entry.displayName}`}
+                >
+                  <button
+                    type="button"
+                    disabled={busy}
+                    title={entry.displayName}
+                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                    onClick={() => {
+                      cancelSuggest();
+                      if (suggestError) setSuggestError(null);
+                      onChange(entry.displayName.slice(0, 256));
+                      inputRef.current?.focus();
+                    }}
+                  >
+                    <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                      {titleHistorySourceLabel(entry.source, t)}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-foreground">
+                      {entry.displayName}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {alertMessage && (
           <p role="alert" className="text-sm text-destructive">
             {alertMessage}

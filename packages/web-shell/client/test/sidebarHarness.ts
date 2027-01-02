@@ -177,6 +177,8 @@ export interface SidebarWorkspaceClient {
   updateSessionMetadata: Mock;
   suggestSessionTitle: Mock;
   suggestStandaloneSessionTitle: Mock;
+  getSessionTitleHistory: Mock;
+  getStandaloneSessionTitleHistory: Mock;
   moveSession: Mock;
 }
 
@@ -214,9 +216,20 @@ export function createSidebarWorkspace(
       sessionId: 'standalone-1',
       title: 'Suggested standalone title',
     }),
+    getSessionTitleHistory: vi.fn().mockResolvedValue({
+      sessionId: 's1',
+      current: null,
+      history: [],
+    }),
+    getStandaloneSessionTitleHistory: vi.fn().mockResolvedValue({
+      sessionId: 'standalone-1',
+      current: null,
+      history: [],
+    }),
     moveSession: vi.fn(),
     workspaceByCwd: vi.fn(() => ({
       suggestSessionTitle: client.suggestSessionTitle,
+      getSessionTitleHistory: client.getSessionTitleHistory,
       listWorkspaceSessions: vi.fn().mockResolvedValue([]),
       listSessionGroups: vi.fn().mockResolvedValue({
         groups: [],

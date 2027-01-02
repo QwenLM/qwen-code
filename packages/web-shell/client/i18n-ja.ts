@@ -3506,6 +3506,17 @@ ${v.url}`
     'セッションの読み込みに失敗しました。クリックして再試行してください。',
   'sidebar.renameFailed': 'セッションの名前を変更できませんでした',
   'sidebar.renameAiSuggest': 'AIでタイトルを生成',
+  ...(import.meta.env.MODE !== 'transcript'
+    ? {
+        'sidebar.titleHistory': 'タイトル履歴',
+        'sidebar.titleHistorySourcePrompt': '最初の入力',
+        'sidebar.titleHistorySourceAuto': '自動',
+        'sidebar.titleHistorySourceManual': '手動',
+        'sidebar.titleHistoryOriginalPrompt': '最初の入力',
+        'sidebar.titleHistoryFormerTitle': '以前のタイトル',
+        'sidebar.searchFormerTitlePrefix': '以前のタイトル: ',
+      }
+    : {}),
   'sidebar.renameAiSuggesting': 'タイトルを生成中…',
   'sidebar.renameAiSuggestEmpty': 'タイトルを生成するには会話が不十分です',
   'sidebar.renameAiSuggestTooLarge':

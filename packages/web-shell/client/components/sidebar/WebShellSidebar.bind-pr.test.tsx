@@ -2322,4 +2322,31 @@ describe('WebShellSidebar bind PR', () => {
       vi.useRealTimers();
     }
   });
+
+  it('renders archived rows with default action items without hitting a rename binding error', async () => {
+    const archivedHost = document.createElement('div');
+    document.body.appendChild(archivedHost);
+    connection.capabilities = {
+      ...metadataCapabilities,
+      features: [...metadataCapabilities.features, 'session_archive'],
+    };
+    workspace.capabilities = connection.capabilities;
+    archived.sessions = [
+      makeSession('s-archived-default', {
+        displayName: 'Archived default row',
+        isArchived: true,
+      }),
+    ];
+    archived.data = archived.sessions;
+    try {
+      renderSidebar({ archivedSessionsTarget: archivedHost });
+      await act(async () => {
+        await Promise.resolve();
+        await flushSidebar();
+      });
+      expect(archivedHost.textContent).toContain('Archived default row');
+    } finally {
+      archivedHost.remove();
+    }
+  });
 });

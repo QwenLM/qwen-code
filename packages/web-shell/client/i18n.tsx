@@ -3572,6 +3572,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...(typeof __QWEN_HTML_EXPORT__ === 'undefined'
     ? {
         'sidebar.renameAiSuggest': 'Generate title with AI',
+        'sidebar.titleHistory': 'Title history',
+        'sidebar.titleHistorySourcePrompt': 'Original prompt',
+        'sidebar.titleHistorySourceAuto': 'Auto',
+        'sidebar.titleHistorySourceManual': 'Manual',
+        'sidebar.titleHistoryOriginalPrompt': 'Original prompt',
+        'sidebar.titleHistoryFormerTitle': 'Former title',
+        'sidebar.searchFormerTitlePrefix': 'Former title: ',
         'sidebar.renameAiSuggesting': 'Generating title…',
         'sidebar.renameAiSuggestEmpty':
           'Not enough conversation to generate a title',

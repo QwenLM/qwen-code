@@ -135,6 +135,7 @@ const FULL_FEATURES = [
   'workspace_session_metadata',
   'workspace_qualified_rest_core',
   'standalone_sessions_v1',
+  'session_title_history',
 ];
 
 let root: Root;
@@ -1335,5 +1336,62 @@ describe('WebShellSidebar session menu P1', () => {
     });
     expect(loadSession).toHaveBeenCalledTimes(1);
     expect(loadSession).toHaveBeenCalledWith('parent-not-cached', '/primary');
+  });
+
+  it('opens the rename dialog from the details dialog prior-title row', async () => {
+    active.sessions = [
+      makeSession('prior-details', {
+        displayName: 'Current details title',
+      }),
+    ];
+    active.data = active.sessions;
+    workspace.client.getSessionTitleHistory.mockResolvedValueOnce({
+      sessionId: 'prior-details',
+      current: {
+        displayName: 'Current details title',
+        source: 'manual',
+        updatedAt: '2027-01-01T04:00:00.000Z',
+      },
+      history: [
+        {
+          displayName: 'Original details prompt',
+          source: 'prompt',
+          updatedAt: '2026-12-31T12:00:00.000Z',
+        },
+      ],
+    });
+
+    renderSidebar();
+    await act(async () => flushSidebar());
+    const menu = await openDesktopMenu('Current details title');
+    const detailsItem = Array.from(
+      menu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((el) => el.textContent?.trim() === 'Session details')!;
+    await act(async () => {
+      click(detailsItem);
+      await flushSidebar();
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await flushSidebar();
+    });
+
+    const priorButton = portalRoot.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-details-dialog] button[data-web-shell-session-details-prior-title]',
+    );
+    expect(priorButton).not.toBeNull();
+    expect(priorButton!.textContent).toContain('Original details prompt');
+    await act(async () => {
+      click(priorButton!);
+      await flushSidebar();
+    });
+
+    expect(
+      portalRoot.querySelector('[data-web-shell-session-details-dialog]'),
+    ).toBeNull();
+    const input = portalRoot.querySelector<HTMLInputElement>(
+      '[role="dialog"] input',
+    );
+    expect(input?.value).toBe('Current details title');
   });
 });

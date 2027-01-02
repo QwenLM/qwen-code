@@ -1158,6 +1158,11 @@ export function SessionSearchDialog({
                         </div>
                         {entry.snippet && (
                           <div className="mt-1 truncate text-xs text-muted-foreground">
+                            {entry.matchField === 'title_history' && (
+                              <span>
+                                {t('sidebar.searchFormerTitlePrefix')}
+                              </span>
+                            )}
                             <Match text={entry.snippet} query={trimmed} />
                           </div>
                         )}
@@ -1216,6 +1221,11 @@ export function SessionSearchDialog({
                             className="mt-1 truncate text-xs text-muted-foreground"
                             data-managed-search-snippet
                           >
+                            {candidate.matchField === 'title_history' && (
+                              <span>
+                                {t('sidebar.searchFormerTitlePrefix')}
+                              </span>
+                            )}
                             <SnippetMatch
                               snippet={candidate.snippet}
                               matchStart={candidate.matchStart}

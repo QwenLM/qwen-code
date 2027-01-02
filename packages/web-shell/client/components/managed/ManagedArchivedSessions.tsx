@@ -537,10 +537,20 @@ export function ManagedArchivedSessions({
       ) {
         continue;
       }
+      const prefix =
+        match.field === 'title_history'
+          ? t('sidebar.searchFormerTitlePrefix')
+          : '';
       const range = resolveManagedHighlightRange({
-        text: match.snippet,
-        matchStart: match.matchStart,
-        matchEnd: match.matchEnd,
+        text: `${prefix}${match.snippet}`,
+        matchStart:
+          match.matchStart === undefined
+            ? undefined
+            : match.matchStart + prefix.length,
+        matchEnd:
+          match.matchEnd === undefined
+            ? undefined
+            : match.matchEnd + prefix.length,
         foldedQuery,
       });
       if (range) {
@@ -548,7 +558,7 @@ export function ManagedArchivedSessions({
       }
     }
     return ranges;
-  }, [useContentSearch, filteredSessions, activeSearchMatches, foldedQuery]);
+  }, [useContentSearch, filteredSessions, activeSearchMatches, foldedQuery, t]);
 
   const activeLoading = serverSearchActive
     ? search.loading || unfiltered.loading
@@ -634,7 +644,9 @@ export function ManagedArchivedSessions({
         const contentSnippet =
           (match?.field === 'content' || match?.field === 'title_history') &&
           match.snippet
-            ? match.snippet
+            ? match.field === 'title_history'
+              ? `${t('sidebar.searchFormerTitlePrefix')}${match.snippet}`
+              : match.snippet
             : undefined;
         const label = session.title || session.sessionId;
         const workspaceLabel = session.workspace?.workspaceId

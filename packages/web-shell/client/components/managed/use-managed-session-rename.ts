@@ -14,6 +14,8 @@ export function useManagedSessionRename(
   onRenamed: (sessionId: string, displayName: string) => void,
 ) {
   const [editor, setEditor] = useState<{
+    sessionId: string;
+    initialValue: string;
     value: string;
     busy: boolean;
     error?: string;
@@ -55,7 +57,12 @@ export function useManagedSessionRename(
           intent.current = undefined;
         }
         target.current = session;
-        setEditor({ value: session.title, busy: false });
+        setEditor({
+          sessionId: session.sessionId,
+          initialValue: session.title,
+          value: session.title,
+          busy: false,
+        });
       }
     },
     close() {
@@ -63,7 +70,14 @@ export function useManagedSessionRename(
     },
     setValue(value: string) {
       setEditor((current) =>
-        current && !current.busy ? { value, busy: false } : current,
+        current && !current.busy
+          ? {
+              sessionId: current.sessionId,
+              initialValue: current.initialValue,
+              value,
+              busy: false,
+            }
+          : current,
       );
     },
     async submit(displayName: string) {
@@ -91,7 +105,14 @@ export function useManagedSessionRename(
       intent.current = attempt;
       attempt.busy = true;
       setEditor((current) =>
-        current ? { value: displayName, busy: true } : undefined,
+        current
+          ? {
+              sessionId: current.sessionId,
+              initialValue: current.initialValue,
+              value: displayName,
+              busy: true,
+            }
+          : undefined,
       );
       try {
         const result = await provider.renameSession(
@@ -112,6 +133,8 @@ export function useManagedSessionRename(
         setEditor((current) =>
           current
             ? {
+                sessionId: current.sessionId,
+                initialValue: current.initialValue,
                 value: current.value,
                 busy: false,
                 error: error instanceof Error ? error.message : String(error),

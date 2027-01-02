@@ -48,6 +48,10 @@ import { managedAssetSource } from './managed-asset-reference';
 import { useWebShellCustomization } from '../../customization';
 import { ChatContextHeader } from '../ChatContextHeader';
 import { SessionRenameDialog } from '../dialogs/SessionRenameDialog';
+import {
+  invalidateSessionTitleHistoryCache,
+  type SessionTitleHistoryLoader,
+} from '../sidebar/sessionTitleHistory';
 import type {
   EditorHandle,
   ComposerSubmitCommit,
@@ -797,6 +801,15 @@ function ManagedSessionsContent({
   const [listLoaded, setListLoaded] = useState(false);
   const [listError, setListError] = useState<ManagedSessionListError>();
   const [listRevision, setListRevision] = useState(0);
+  const loadManagedTitleHistory = useCallback(
+    (targetSessionId: string): SessionTitleHistoryLoader | undefined => {
+      const fetchHistory = provider.getSessionTitleHistory;
+      if (!fetchHistory) return undefined;
+      return (signal) => fetchHistory(targetSessionId, { signal });
+    },
+    [provider],
+  );
+
   const rename = useManagedSessionRename(
     provider,
     clientId,
@@ -804,6 +817,7 @@ function ManagedSessionsContent({
     detail.summary,
     hostInteractive,
     (renamedSessionId, displayName) => {
+      invalidateSessionTitleHistoryCache(renamedSessionId);
       detail.applyTitle(renamedSessionId, displayName);
       listLifetime.current?.abort();
       setSessions((current) =>
@@ -3464,6 +3478,14 @@ function ManagedSessionsContent({
                       session.workspace?.workspaceId,
                     )
                   }
+                  onLoadTitleHistory={loadManagedTitleHistory(
+                    session.sessionId,
+                  )}
+                  onOpenTitleHistory={
+                    rename.canRename(current)
+                      ? workersNav.leave(() => rename.open(current))
+                      : undefined
+                  }
                   actions={sessionActions(current, true)}
                 />
               );
@@ -3771,6 +3793,8 @@ function ManagedSessionsContent({
           onChange={rename.setValue}
           onSubmit={(displayName) => void rename.submit(displayName)}
           onClose={rename.close}
+          onLoadTitleHistory={loadManagedTitleHistory(rename.editor.sessionId)}
+          titleHistoryCacheKey={`managed:${provider.storageKey}:${rename.editor.sessionId}:${rename.editor.initialValue}`}
         />
       )}
       <ManagedSurfaceDecisionsDialog
