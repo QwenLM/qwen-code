@@ -760,8 +760,10 @@ export interface ParsedTimedWait {
   seconds: number;
 }
 
+// Keep comments and trailing whitespace in separate branches. Overlapping
+// scans of the same spaces cause quadratic backtracking on invalid input.
 const TIMED_WAIT_COMMAND_RE =
-  /^[ \t]*sleep[ \t]+(\d+(?:\.\d+)?|\.\d+)([smhd]?)(?:[ \t]+(?:#[^\r\n]*)?)?(?:[ \t]*\r?\n)?$/;
+  /^[ \t]*sleep[ \t]+(\d+(?:\.\d+)?|\.\d+)([smhd]?)(?:[ \t]+#[^\r\n]*|[ \t]*)(?:\r?\n)?$/;
 
 export function parseTimedWaitCommand(
   command: unknown,

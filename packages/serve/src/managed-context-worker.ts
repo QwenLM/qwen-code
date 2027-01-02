@@ -568,6 +568,25 @@ function wrapExternalPublicationPublisher(
   };
 }
 
+/** Holds what the processes of one binding record about the work they started. */
+export function managedExtensionOwnerDirectory(
+  cacheDirectory: string,
+  boot: Pick<
+    ManagedContextBoot,
+    'tenantId' | 'workspaceId' | 'runtimeInstanceId' | 'epoch'
+  >,
+): string {
+  return path.join(
+    cacheDirectory,
+    'owners',
+    createHash('sha256')
+      .update(
+        `${boot.tenantId}\0${boot.workspaceId}\0${boot.runtimeInstanceId}\0${boot.epoch}`,
+      )
+      .digest('hex'),
+  );
+}
+
 /**
  * Mounts attestation v3, context installation and the Tool v2 routes for a
  * boot v2 document. A tool call runs only for a Session with an installed
@@ -606,14 +625,9 @@ export function registerManagedContextRoutes(
   let extensionToolSet: ManagedExtensionToolSetBuilder | undefined;
   const extensionConfiguration = boot.managedExtensions;
   const processDirectory = extensionConfiguration
-    ? path.join(
+    ? managedExtensionOwnerDirectory(
         extensionConfiguration.cacheDirectory,
-        'owners',
-        createHash('sha256')
-          .update(
-            `${boot.tenantId}\0${boot.workspaceId}\0${boot.runtimeInstanceId}\0${boot.epoch}`,
-          )
-          .digest('hex'),
+        boot,
       )
     : undefined;
   // An external worker can be restarted in place on the same boot document, so

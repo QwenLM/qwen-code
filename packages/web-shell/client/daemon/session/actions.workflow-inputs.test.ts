@@ -36,6 +36,43 @@ function connection(
 }
 
 describe('saved workflow inputs', () => {
+  it('drops an old preview and refuses to confirm in a new session', async () => {
+    const session = createMockSession('a');
+    const { actions, sessionRef } = createActionsHarness({
+      session,
+      connection: {
+        status: 'connected',
+        workspaceCwd: '/workspace',
+        supportedCommands: {
+          v: 1,
+          sessionId: 'a',
+          availableCommands: [],
+          availableSkills: [],
+          workflowsEnabled: true,
+          workflowToolFeatures: {
+            sourceRef: true,
+            agentStepId: true,
+            workflowStepId: true,
+            captureRun: true,
+          },
+        },
+      },
+    });
+    session.controlWorkflowTask.mockResolvedValueOnce({
+      changed: false,
+      preview: { script: 'old', digest: 'abcd' },
+    });
+    const request = actions.captureWorkflow('a', 'wf_abc');
+    const next = createMockSession('b');
+    sessionRef.current = next as unknown as typeof sessionRef.current;
+    await expect(request).resolves.toEqual({ changed: false });
+    await expect(
+      actions.captureWorkflow('a', 'wf_abc', { name: 'test', digest: 'abcd' }),
+    ).resolves.toEqual({ changed: false });
+    expect(session.controlWorkflowTask).toHaveBeenCalledTimes(1);
+    expect(next.controlWorkflowTask).not.toHaveBeenCalled();
+  });
+
   it.each([
     [new DaemonHttpError(504, {}, 'private'), 'startTimeout'],
     [new Error('private'), 'startUnknown'],

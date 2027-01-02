@@ -21,6 +21,7 @@ import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordin
 import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import { randomUUID } from 'node:crypto';
 import { writeStderrLineSafe } from '../support/utils/stdioHelpers.js';
+import { HOSTED_UUID } from '../hosted-file-history.js';
 import { readAcceptedHostedInput } from '../hosted-input.js';
 import { LOOP_INPUT_SOURCE } from '../hosted-loop-session.js';
 import {
@@ -203,6 +204,22 @@ function wakeInputSource(session: HostedSession, turnId: string): unknown {
       return event.payload.source;
   }
   return undefined;
+}
+
+/** What started a Turn whose reply belongs in the Session view, unless a
+ * prompt did. A channel conversation gets its replies in the channel. */
+export function shownWakeSource(
+  session: HostedSession,
+  turnId: string,
+): string | undefined {
+  // Prompts are the common case, and only they have a bare UUID.
+  if (HOSTED_UUID.test(turnId)) return undefined;
+  const source = wakeInputSource(session, turnId);
+  return typeof source === 'string' &&
+    source !== CHANNEL_INPUT_SOURCE &&
+    isWakeInputSource(source)
+    ? source
+    : undefined;
 }
 
 /** The oldest pending wake input, as the pump's

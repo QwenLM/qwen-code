@@ -9,6 +9,10 @@ import type {
   DaemonSessionSubSessionTaskStatus,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import {
+  getManagedSubSessionWorkspaceId,
+  isManagedSubSessionTask,
+} from '../../utils/managed-sub-session';
 import { workspaceBasename } from '../../utils/workspace';
 import {
   derivePrQuickSignal,
@@ -108,9 +112,20 @@ export function classifySubSessionBucket(
 }
 
 export function resolveSubSessionLocation(
-  task: Pick<DaemonSessionSubSessionTaskStatus, 'daemonLink' | 'workspaceCwd'>,
+  task: Pick<
+    DaemonSessionSubSessionTaskStatus,
+    | 'daemonLink'
+    | 'workspaceCwd'
+    | 'managedWorkspaceId'
+    | 'managedWorkspaceDisplayName'
+  >,
   baseWorkspaceCwd: string | undefined,
 ): string | undefined {
+  const managedId = getManagedSubSessionWorkspaceId(task);
+  if (managedId) {
+    const name = task.managedWorkspaceDisplayName?.trim();
+    return name ? `${name} · managed:${managedId}` : `managed:${managedId}`;
+  }
   if (task.daemonLink) return task.daemonLink;
   if (!baseWorkspaceCwd || !task.workspaceCwd) return undefined;
   if (task.workspaceCwd === baseWorkspaceCwd) return undefined;
@@ -126,9 +141,10 @@ export function buildSubSessionFleetEntries(
 ): SubSessionFleetEntry[] {
   const entries = tasks.map<SubSessionFleetEntry>((task) => {
     const bucket = classifySubSessionBucket(task);
+    const isManaged = isManagedSubSessionTask(task);
     const taskWorkspaceCwd = task.workspaceCwd || options.baseWorkspaceCwd;
     const rawSummary =
-      !task.daemonLink && taskWorkspaceCwd
+      !task.daemonLink && !isManaged && taskWorkspaceCwd
         ? options.catalogSummaries?.get(
             subSessionSummaryKey(task.sessionId, taskWorkspaceCwd),
           )
@@ -160,7 +176,9 @@ export function buildSubSessionFleetEntries(
       prs: summary?.prs,
       prSignal: derivePrQuickSignal(summary?.prs),
       canCancel:
-        (bucket === 'running' || bucket === 'waiting') && !task.daemonLink,
+        (bucket === 'running' || bucket === 'waiting') &&
+        !task.daemonLink &&
+        !isManaged,
     };
   });
 

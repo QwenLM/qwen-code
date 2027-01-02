@@ -16,6 +16,7 @@ import {
   computeContextUsageRatio,
   getLastPrActionPrecompressAt,
   recordPrActionPrecompressAt,
+  resolveDaemonPrActionCancelSession,
   resolveDaemonPrActionCompactSession,
   DEFAULT_PR_ACTION_PRECOMPRESS_TIMEOUT_MS,
   runPrActionPrecompress,
@@ -46,7 +47,7 @@ describe('pr-action-precompress', () => {
     expect(computeContextUsageRatio(undefined, 128_000)).toBeUndefined();
   });
 
-  it('triggers on regular long context (>= 0.65) and cold-cache model switch (>= 0.30)', () => {
+  it('triggers on conservative warm long context (>= 0.85 with 128K headroom guard) and cold-cache model switch (>= 0.30)', () => {
     expect(
       shouldPrecompressBeforePrAction({
         contextUsageRatio: DEFAULT_PR_ACTION_PRECOMPRESS_RATIO,
@@ -54,21 +55,89 @@ describe('pr-action-precompress', () => {
     ).toEqual({
       shouldCompress: true,
       reason: 'context_ratio',
-      contextUsageRatio: 0.65,
-      effectiveThreshold: 0.65,
+      contextUsageRatio: 0.85,
+      effectiveThreshold: 0.85,
     });
 
-    // Below 0.65 without model switch -> skip
+    // Below 0.85 without model switch -> skip (preserves hot KV cache)
     expect(
       shouldPrecompressBeforePrAction({
-        contextUsageRatio: 0.4,
+        contextUsageRatio: 0.789,
         modelSwitchedSinceLastTurn: false,
       }),
     ).toEqual({
       shouldCompress: false,
       reason: 'below_threshold',
-      contextUsageRatio: 0.4,
-      effectiveThreshold: 0.65,
+      contextUsageRatio: 0.789,
+      effectiveThreshold: 0.85,
+    });
+
+    // 1M window at 789K (211K left) or 860K (140K left > 128K headroom) -> skip
+    expect(
+      shouldPrecompressBeforePrAction({
+        tokenCount: 789_017,
+        contextWindow: 1_000_000,
+      }),
+    ).toMatchObject({
+      shouldCompress: false,
+      reason: 'below_threshold',
+    });
+    expect(
+      shouldPrecompressBeforePrAction({
+        tokenCount: 860_000,
+        contextWindow: 1_000_000,
+      }),
+    ).toMatchObject({
+      shouldCompress: false,
+      reason: 'below_threshold',
+    });
+
+    // 1M window at 872K (128K left) -> trigger
+    expect(
+      shouldPrecompressBeforePrAction({
+        tokenCount: 872_000,
+        contextWindow: 1_000_000,
+      }),
+    ).toMatchObject({
+      shouldCompress: true,
+      reason: 'context_ratio',
+    });
+
+    // 2M window caps warm-cache headroom guard at 0.90
+    expect(
+      shouldPrecompressBeforePrAction({
+        tokenCount: 1_800_000,
+        contextWindow: 2_000_000,
+      }),
+    ).toMatchObject({
+      shouldCompress: true,
+      reason: 'context_ratio',
+      effectiveThreshold: 0.9,
+    });
+
+    // 200K window at 85% (30K left <= 128K) -> trigger
+    expect(
+      shouldPrecompressBeforePrAction({
+        tokenCount: 170_000,
+        contextWindow: 200_000,
+      }),
+    ).toMatchObject({
+      shouldCompress: true,
+      reason: 'context_ratio',
+      effectiveThreshold: 0.85,
+    });
+
+    // Explicit threshold override honors configured ratio directly
+    expect(
+      shouldPrecompressBeforePrAction({
+        tokenCount: 700_000,
+        contextWindow: 1_000_000,
+        threshold: 0.7,
+      }),
+    ).toMatchObject({
+      shouldCompress: true,
+      reason: 'context_ratio',
+      effectiveThreshold: 0.7,
     });
 
     // At 0.30 with model switch -> trigger cold-cache protection
@@ -107,17 +176,6 @@ describe('pr-action-precompress', () => {
       reason: 'below_threshold',
       contextUsageRatio: 0.29,
       effectiveThreshold: 0.3,
-    });
-
-    // Supports deriving ratio from tokenCount / contextWindow
-    expect(
-      shouldPrecompressBeforePrAction({
-        tokenCount: 330_000,
-        contextWindow: 500_000,
-      }),
-    ).toMatchObject({
-      shouldCompress: true,
-      reason: 'context_ratio',
     });
   });
 
@@ -190,7 +248,7 @@ describe('pr-action-precompress', () => {
     const first = await runPrActionPrecompress({
       sessionId: 'sess-a',
       workspaceCwd: '/work/repo',
-      contextUsageRatio: 0.72,
+      contextUsageRatio: 0.88,
       cooldownStore: store,
       nowMs: 2_000_000,
       compactSession,
@@ -202,7 +260,7 @@ describe('pr-action-precompress', () => {
       sessionId: 'sess-a',
       workspaceCwd: '/work/repo',
       reason: 'context_ratio',
-      contextUsageRatio: 0.72,
+      contextUsageRatio: 0.88,
     });
     expect(getLastPrActionPrecompressAt('sess-a', '/work/repo', store)).toBe(
       2_000_000,
@@ -212,7 +270,7 @@ describe('pr-action-precompress', () => {
     const second = await runPrActionPrecompress({
       sessionId: 'sess-a',
       workspaceCwd: '/work/repo',
-      contextUsageRatio: 0.72,
+      contextUsageRatio: 0.88,
       cooldownStore: store,
       nowMs: 2_000_000 + 30_000,
       compactSession,
@@ -221,13 +279,35 @@ describe('pr-action-precompress', () => {
     expect(compactSession).toHaveBeenCalledTimes(1);
   });
 
-  it('fails open on unsupported, error, abort, and timeout without recording cooldown', async () => {
+  it('reports cancelled without recording cooldown when daemon /compress turn is cancelled', async () => {
+    const store = new Map<string, number>();
+    const compactSession = vi.fn(async () => ({ stopReason: 'cancelled' }));
+
+    const result = await runPrActionPrecompress({
+      sessionId: 'sess-cancel',
+      workspaceCwd: '/work/repo',
+      contextUsageRatio: 0.9,
+      cooldownStore: store,
+      nowMs: 2_500_000,
+      compactSession,
+    });
+
+    expect(result).toMatchObject({
+      status: 'cancelled',
+      reason: 'user_cancelled',
+    });
+    expect(
+      getLastPrActionPrecompressAt('sess-cancel', '/work/repo', store),
+    ).toBeUndefined();
+  });
+
+  it('fails open on unsupported, error, abort, and timeout (cancelling timed-out turn) without recording cooldown', async () => {
     const store = new Map<string, number>();
 
     // Unsupported (no compactSession callback)
     const unsupported = await runPrActionPrecompress({
       sessionId: 'sess-u',
-      contextUsageRatio: 0.8,
+      contextUsageRatio: 0.9,
       cooldownStore: store,
       nowMs: 3_000_000,
     });
@@ -242,7 +322,7 @@ describe('pr-action-precompress', () => {
     // Error thrown by compactSession
     const errored = await runPrActionPrecompress({
       sessionId: 'sess-e',
-      contextUsageRatio: 0.8,
+      contextUsageRatio: 0.9,
       cooldownStore: store,
       nowMs: 3_000_000,
       compactSession: async () => {
@@ -262,7 +342,7 @@ describe('pr-action-precompress', () => {
     const controller = new AbortController();
     const abortPending = runPrActionPrecompress({
       sessionId: 'sess-ab',
-      contextUsageRatio: 0.8,
+      contextUsageRatio: 0.9,
       signal: controller.signal,
       cooldownStore: store,
       compactSession: async () => new Promise(() => {}),
@@ -278,7 +358,7 @@ describe('pr-action-precompress', () => {
     const compactNever = vi.fn(async () => undefined);
     const preAborted = await runPrActionPrecompress({
       sessionId: 'sess-pre-aborted',
-      contextUsageRatio: 0.8,
+      contextUsageRatio: 0.9,
       signal: AbortSignal.abort(),
       cooldownStore: store,
       nowMs: 4_000_000,
@@ -294,13 +374,15 @@ describe('pr-action-precompress', () => {
       getLastPrActionPrecompressAt('sess-pre-aborted', undefined, store),
     ).toBeUndefined();
 
-    // Timeout aborts internal signal and fails open cleanly
+    // Timeout aborts internal signal, cancels server turn, and fails open cleanly
     vi.useFakeTimers();
     let receivedSignal: AbortSignal | undefined;
+    const cancelSession = vi.fn(async () => undefined);
     const timeoutPending = runPrActionPrecompress({
       sessionId: 'sess-t',
-      contextUsageRatio: 0.8,
+      contextUsageRatio: 0.9,
       cooldownStore: store,
+      cancelSession,
       compactSession: async ({ signal }) => {
         receivedSignal = signal;
         return new Promise((_resolve, reject) => {
@@ -313,6 +395,7 @@ describe('pr-action-precompress', () => {
     await vi.advanceTimersByTimeAsync(DEFAULT_PR_ACTION_PRECOMPRESS_TIMEOUT_MS);
     const timedOut = await timeoutPending;
     expect(receivedSignal?.aborted).toBe(true);
+    expect(cancelSession).toHaveBeenCalledWith('sess-t');
     expect(timedOut).toMatchObject({
       status: 'failed_open',
       reason: 'timeout',
@@ -322,25 +405,28 @@ describe('pr-action-precompress', () => {
     ).toBeUndefined();
   });
 
-  it('resolveDaemonPrActionCompactSession prefers live /compress prompt and falls back to compactSession', async () => {
-    const prompt = vi.fn(async () => ({ stopReason: 'end_turn' }));
+  it('resolveDaemonPrActionCompactSession forwards prompt result and resolveDaemonPrActionCancelSession cancels with interrupted reason', async () => {
+    const prompt = vi.fn(async () => ({ stopReason: 'cancelled' }));
+    const cancel = vi.fn(async () => undefined);
     const wsCompact = vi.fn(async () => ({ status: 'compacted' }));
     const liveFn = resolveDaemonPrActionCompactSession(
       {
         prompt,
+        cancel,
         workspaceByCwd: () => ({ compactSession: wsCompact }),
       },
       '/repo/a',
     );
     expect(liveFn).toBeDefined();
     const ac = new AbortController();
-    await liveFn!({
+    const outcome = await liveFn!({
       sessionId: 's-1',
       workspaceCwd: '/repo/a',
       signal: ac.signal,
       reason: 'context_ratio',
-      contextUsageRatio: 0.8,
+      contextUsageRatio: 0.9,
     });
+    expect(outcome).toEqual({ stopReason: 'cancelled' });
     expect(prompt).toHaveBeenCalledWith(
       's-1',
       {
@@ -351,6 +437,13 @@ describe('pr-action-precompress', () => {
     );
     expect(wsCompact).not.toHaveBeenCalled();
 
+    const cancelFn = resolveDaemonPrActionCancelSession({ cancel });
+    expect(cancelFn).toBeDefined();
+    await cancelFn!('s-1');
+    expect(cancel).toHaveBeenCalledWith('s-1', undefined, {
+      cancelReason: 'interrupted',
+    });
+
     const fallbackFn = resolveDaemonPrActionCompactSession(
       { workspaceByCwd: () => ({ compactSession: wsCompact }) },
       '/repo/a',
@@ -360,7 +453,7 @@ describe('pr-action-precompress', () => {
       workspaceCwd: '/repo/a',
       signal: ac.signal,
       reason: 'context_ratio',
-      contextUsageRatio: 0.8,
+      contextUsageRatio: 0.9,
     });
     expect(wsCompact).toHaveBeenCalledWith('s-2', { signal: ac.signal });
   });

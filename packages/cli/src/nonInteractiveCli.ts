@@ -28,6 +28,7 @@ import {
 } from '@qwen-code/qwen-code-core/core/turn.js';
 import { isContextLengthExceededError } from '@qwen-code/qwen-code-core/utils/contextLengthError.js';
 import type { CompletedToolCall } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
+import { INTERIM_MONITOR_MIN_TURN_INTERVAL_MS } from '@qwen-code/qwen-code-core/agents/background-notice-policy.js';
 import type { WorkflowRunHandle } from '@qwen-code/qwen-code-core/agents/runtime/workflow-runner.js';
 
 import { shellResultText } from '@qwen-code/qwen-code-core/shellResult';
@@ -49,9 +50,9 @@ import type {
 import { formatDuration } from './ui/utils/formatters.js';
 import { waitForPendingMemoryTasks } from './nonInteractive/memory-tasks.js';
 import {
-  OneShotShells,
-  type ShellNotice,
-} from './nonInteractive/one-shot-shells.js';
+  OneShotTasks,
+  type TaskNotice,
+} from './nonInteractive/one-shot-tasks.js';
 import { cancelAndSettleWorkflowRuns } from './nonInteractive/workflow-shutdown.js';
 import { isSlashCommand } from './ui/utils/commandUtils.js';
 import { sanitizeTerminalText } from './ui/utils/textUtils.js';
@@ -590,11 +591,9 @@ export interface RunNonInteractiveOptions {
   controlService?: ControlService;
   sendMessageType?: SendMessageType;
   notificationDisplayText?: string;
-  captureMonitorNotifications?: boolean;
-  captureMonitorRegistrations?: boolean;
-  /** The prompt's own run follows, which takes over the background shells. */
+  /** The prompt's own run follows, which takes over the background tasks. */
   promptFollows?: boolean;
-  oneShotShells?: OneShotShells;
+  oneShotTasks?: OneShotTasks;
   sessionTurn?: true;
   onResultEmitted?: () => void;
   /** Stop memory waiting at the session EOF deadline without cancelling a turn. */
@@ -763,7 +762,7 @@ export async function runNonInteractive(
           await drainPendingMemoryTasks(true);
           abortController.signal.throwIfAborted();
         }
-        closeShellOutput(!result.isError);
+        closeTaskOutput(!result.isError);
         // Fire the callback only after a successful emit. The continue caller
         // (session.ts) uses it to mark the result as delivered and swallow any
         // later error; if emitResult itself throws, the flag must stay unset so
@@ -1091,7 +1090,7 @@ export async function runNonInteractive(
       if (!isOneShot || resultEmitted) return;
       // In text output the exit handler writes the message.
       if (outputFormat === OutputFormat.TEXT) {
-        closeShellOutput(false);
+        closeTaskOutput(false);
         return;
       }
       resultEmitted = 'terminal';
@@ -1102,7 +1101,7 @@ export async function runNonInteractive(
       }
       flushQueuedNotificationsToSdk(localQueue);
       finalizeOneShotTasks();
-      closeShellOutput(false);
+      closeTaskOutput(false);
       const metrics = uiTelemetryService.getMetrics();
       try {
         adapter.emitResult({
@@ -1194,8 +1193,7 @@ export async function runNonInteractive(
       // A prompt a Mod submitted, which runs as a turn of its own.
       modPrompt?: ModQueuedPrompt;
       todoWorkChainId?: string;
-      monitorId?: string;
-      shellNotice?: ShellNotice;
+      taskNotice?: TaskNotice;
       cancelSignal?: AbortSignal;
       workflowHandle?: WorkflowRunHandle;
       sdkNotification?: {
@@ -1209,7 +1207,7 @@ export async function runNonInteractive(
         };
       };
     }
-    const localQueue: LocalQueueItem[] = [];
+    let localQueue: LocalQueueItem[] = [];
     // The Mods' own prompts wait for the session to be idle, as the queue's
     // other items do.
     const pullModPrompts = () => {
@@ -1225,14 +1223,8 @@ export async function runNonInteractive(
           modPrompt: prompt,
         });
     };
-    const sdkOnlyMonitorQueue: LocalQueueItem[] = [];
-    const isCancelledMonitorEvent = (item: LocalQueueItem) =>
-      Boolean(
-        item.monitorId &&
-          item.sdkNotification?.status === 'running' &&
-          config.getMonitorRegistry().get(item.monitorId)?.status ===
-            'cancelled',
-      );
+    const isMonitorEvent = (item: LocalQueueItem) =>
+      item.taskNotice?.status === 'running';
     const emitNotificationToSdk = (item: LocalQueueItem) => {
       if (item.sendMessageType !== SendMessageType.Notification) return;
       adapter.emitUserMessage([{ text: item.displayText }]);
@@ -1248,50 +1240,56 @@ export async function runNonInteractive(
     };
     const flushQueuedNotificationsToSdk = (queue: LocalQueueItem[]) => {
       while (queue.length > 0) {
-        const item = queue.shift()!;
-        if (!isCancelledMonitorEvent(item)) {
-          emitNotificationToSdk(item);
-        }
+        emitNotificationToSdk(queue.shift()!);
       }
     };
-    let captureMonitorTurnsInLocalQueue = true;
-    let oneShotMonitorsFinalized = false;
-    let shells = isOneShot
-      ? (options.oneShotShells ??
-        new OneShotShells(config.getBackgroundShellRegistry()))
+    let tasks = isOneShot
+      ? (options.oneShotTasks ??
+        new OneShotTasks(
+          config.getBackgroundShellRegistry(),
+          config.getMonitorRegistry(),
+        ))
       : undefined;
-    const listenToShells = () =>
-      shells?.listen(
-        (shell) => {
+    const listenToTasks = () =>
+      tasks?.listen(
+        (task) => {
           adapter.emitSystemMessage('task_started', {
-            task_id: shell.shellId,
-            tool_use_id: shell.toolUseId,
-            description: shell.description,
+            task_id: task.taskId,
+            tool_use_id: task.toolUseId,
+            description: task.description,
           });
         },
-        (shellNotice) => {
-          const { displayText, modelText, meta } = shellNotice;
+        (taskNotice) => {
+          const { taskId, toolUseId, status } = taskNotice;
+          if (taskNotice.stoppedByModel) {
+            // The model wants no more events from a monitor that it stopped.
+            for (let i = localQueue.length - 1; i >= 0; i--) {
+              if (localQueue[i]!.taskNotice?.taskId === taskId) {
+                localQueue.splice(i, 1);
+              }
+            }
+          }
           localQueue.push({
-            displayText,
-            modelText,
+            displayText: taskNotice.displayText,
+            modelText: taskNotice.modelText,
             sendMessageType: SendMessageType.Notification,
-            todoWorkChainId: meta.todoWorkChainId,
-            shellNotice,
+            todoWorkChainId: taskNotice.todoWorkChainId,
+            taskNotice,
             sdkNotification: {
-              task_id: meta.shellId,
-              tool_use_id: meta.toolUseId,
-              status: meta.status,
+              task_id: taskId,
+              tool_use_id: toolUseId,
+              status,
             },
           });
         },
       );
-    const closeShellOutput = (canHandOff: boolean) => {
-      if (!shells || (canHandOff && options.promptFollows)) return;
-      listenToShells();
-      shells.stopAll();
+    const closeTaskOutput = (canHandOff: boolean) => {
+      if (!tasks || (canHandOff && options.promptFollows)) return;
+      listenToTasks();
+      tasks.stopAll();
       flushQueuedNotificationsToSdk(localQueue);
-      shells.close();
-      shells = undefined;
+      tasks.close();
+      tasks = undefined;
     };
     const emitLocalResult = (message: string, isError: boolean) =>
       emitNonInteractiveFinalMessage({
@@ -1302,22 +1300,13 @@ export async function runNonInteractive(
         startTimeMs: startTime,
         beforeEmit: async () => {
           await settleBeforeTerminalOutput();
-          closeShellOutput(!isError);
+          closeTaskOutput(!isError);
         },
       });
-    const finalizeOneShotTasks = (leaveShellsForPrompt = false) => {
-      // Each time, as work that is still ending can start another command.
-      if (!leaveShellsForPrompt) shells?.stopAll();
+    const finalizeOneShotTasks = (leaveTasksForPrompt = false) => {
+      // Each time, as work that is still ending can start another task.
+      if (!leaveTasksForPrompt) tasks?.stopAll();
       flushQueuedNotificationsToSdk(localQueue);
-      if (
-        options.captureMonitorNotifications === false ||
-        oneShotMonitorsFinalized
-      )
-        return;
-      oneShotMonitorsFinalized = true;
-      captureMonitorTurnsInLocalQueue = false;
-      config.getMonitorRegistry().abortAll();
-      flushQueuedNotificationsToSdk(sdkOnlyMonitorQueue);
     };
 
     // EPIPE: don't process.exit here — that bypasses the caller's
@@ -2104,65 +2093,15 @@ export async function runNonInteractive(
         !workflowHandle ||
         workflowRegistry.getHandle(workflowHandle.runId) !== workflowHandle;
 
-      const monitorRegistry = config.getMonitorRegistry();
-      if (options.captureMonitorNotifications !== false) {
-        // One-shot headless runs capture monitor notifications locally so any
-        // events already emitted before exit can be surfaced to the SDK/model.
-        // Persistent stream-json sessions own this callback at the Session
-        // layer instead, so future monitor events can continue after the
-        // originating turn has already completed.
-        monitorRegistry.setNotificationCallback(
-          (displayText, modelText, meta) => {
-            if (
-              meta.status === 'running' &&
-              typeof monitorRegistry.get === 'function'
-            ) {
-              const entry = monitorRegistry.get(meta.monitorId);
-              if (!entry || entry.status !== 'running') return;
-            }
-
-            const queueItem = {
-              displayText,
-              modelText,
-              sendMessageType: SendMessageType.Notification,
-              todoWorkChainId: meta.todoWorkChainId,
-              monitorId: meta.monitorId,
-              sdkNotification: {
-                task_id: meta.monitorId,
-                tool_use_id: meta.toolUseId,
-                status: meta.status,
-              },
-            };
-
-            if (captureMonitorTurnsInLocalQueue) {
-              localQueue.push(queueItem);
-            } else {
-              sdkOnlyMonitorQueue.push(queueItem);
-              flushQueuedNotificationsToSdk(sdkOnlyMonitorQueue);
-            }
-          },
-        );
-      }
-
-      if (options.captureMonitorRegistrations !== false) {
-        monitorRegistry.setRegisterCallback((entry) => {
-          adapter.emitSystemMessage('task_started', {
-            task_id: entry.monitorId,
-            tool_use_id: entry.toolUseId,
-            description: entry.description,
-          });
-        });
-      }
-
-      if (!options.promptFollows) listenToShells();
+      if (!options.promptFollows) listenToTasks();
       // With the tool results, the model knows of an end before it answers.
       // Afterwards, its reply to the notice would take the answer's place.
-      const takeShellNotices = (): Part[] => {
+      const takeTaskNotices = (): Part[] => {
         const parts: Part[] = [];
-        for (const item of localQueue.filter((i) => i.shellNotice)) {
+        for (const item of localQueue.filter((i) => i.taskNotice)) {
           localQueue.splice(localQueue.indexOf(item), 1);
           emitNotificationToSdk(item);
-          if (item.shellNotice?.stoppedByModel) continue;
+          if (item.taskNotice?.stoppedByModel) continue;
           const part = { text: item.modelText };
           config
             .getChatRecordingService()
@@ -3111,7 +3050,7 @@ export async function runNonInteractive(
                   role: 'user',
                   parts: [
                     ...(foregroundResult.parts ?? []),
-                    ...takeShellNotices(),
+                    ...takeTaskNotices(),
                   ],
                 },
               ];
@@ -3252,13 +3191,19 @@ export async function runNonInteractive(
           // Drain-turns count toward getMaxSessionTurns() for symmetry with the main
           // loop — otherwise a looping cron or a model that keeps replying to
           // notifications could exceed the cap silently in headless runs.
-          const drainBatch = async (start: number) => {
+          const drainBatch = async (start: number): Promise<boolean> => {
             // Batch contiguous ready items of the same type. Cron prompts
             // run individually for their own preprocessing and approvals.
             const first = localQueue[start]!;
             const targetType = first.sendMessageType;
+            // A cancellation the model requested only goes to the SDK.
+            const stoppedByModel = first.taskNotice?.stoppedByModel;
             let end = start + 1;
-            if (targetType !== SendMessageType.Cron && !first.modPrompt) {
+            if (
+              targetType !== SendMessageType.Cron &&
+              !first.modPrompt &&
+              !stoppedByModel
+            ) {
               while (
                 end < localQueue.length &&
                 localQueue[end]!.sendMessageType === targetType &&
@@ -3268,24 +3213,31 @@ export async function runNonInteractive(
                 end++;
               }
             }
-            const batch = localQueue
-              .splice(start, end - start)
-              .filter(
-                (item) =>
-                  !isCancelledMonitorEvent(item) && !item.cancelSignal?.aborted,
-              );
+            const batch: LocalQueueItem[] = [];
+            localQueue = localQueue.filter((item, index) => {
+              // Include earlier events with their terminal notice, even if
+              // events from another work chain sit between them.
+              const compatibleEvent =
+                targetType === SendMessageType.Notification &&
+                !stoppedByModel &&
+                isMonitorEvent(item) &&
+                item.todoWorkChainId === first.todoWorkChainId;
+              if (!compatibleEvent && (index < start || index >= end)) {
+                return true;
+              }
+              if (!item.cancelSignal?.aborted) batch.push(item);
+              return false;
+            });
 
-            if (batch.length === 0) return;
+            if (batch.length === 0) return false;
 
             for (const queueItem of batch) {
               emitNotificationToSdk(queueItem);
             }
             if (batch[0]?.modPrompt) emitModPromptToSdk(batch[0].modPrompt);
 
-            const forModel = batch.filter(
-              (i) => !i.shellNotice?.stoppedByModel,
-            );
-            if (forModel.length === 0) return;
+            const forModel = batch.filter((i) => !i.taskNotice?.stoppedByModel);
+            if (forModel.length === 0) return false;
             const item = {
               displayText: forModel.map((i) => i.displayText).join('; '),
               modelText: forModel.map((i) => i.modelText).join('\n\n'),
@@ -3362,7 +3314,7 @@ export async function runNonInteractive(
                   return true;
                 },
                 nextRound: (_round, parts) => ({
-                  parts: [...parts, ...takeShellNotices()],
+                  parts: [...parts, ...takeTaskNotices()],
                   promptId: itemPromptId,
                   options: {
                     type: SendMessageType.ToolResult,
@@ -3423,6 +3375,7 @@ export async function runNonInteractive(
             await itemTurn?.complete(
               result.reason === 'duplicate_provider_call' ? 'error' : undefined,
             );
+            return forModel.every(isMonitorEvent);
           };
 
           // Single-flight drain: concurrent callers wait for the running drain so
@@ -3433,6 +3386,7 @@ export async function runNonInteractive(
           // null the slot BEFORE the outer `drainPromise = p` assignment and leave
           // it stuck forever.
           let drainPromise: Promise<void> | null = null;
+          let nextEventTurnAt = 0;
           const drainLocalQueue = (): Promise<void> => {
             if (drainPromise) return drainPromise;
             const p = (async () => {
@@ -3442,9 +3396,23 @@ export async function runNonInteractive(
                 // call captured the terminal contract — no point running
                 // more queued prompts that can't influence the result.
                 if (structuredSubmission !== undefined) return;
-                const start = localQueue.findIndex(isReadyForModel);
+                // Without a pause, a monitor that keeps printing would leave
+                // no time in which the run only waits, and never be overdue.
+                const eventsReady =
+                  Date.now() >= nextEventTurnAt ||
+                  (!tasks?.hasRunningMonitor() &&
+                    localQueue.every(isMonitorEvent));
+                const start = localQueue.findIndex(
+                  (item) =>
+                    isReadyForModel(item) &&
+                    (eventsReady || !isMonitorEvent(item)),
+                );
                 if (start < 0) return;
-                await drainBatch(start);
+                const onlyEvents = await drainBatch(start);
+                if (onlyEvents) {
+                  nextEventTurnAt =
+                    Date.now() + INTERIM_MONITOR_MIN_TURN_INTERVAL_MS;
+                }
               }
             })();
             drainPromise = p;
@@ -3487,11 +3455,10 @@ export async function runNonInteractive(
                 );
               });
             await new Promise<void>((resolve, reject) => {
-              // Background work can end long before the next job fires.
-              // Monitor events alone still wait for it.
+              // Background work can report long before the next job fires.
               const queuePoll = isOneShot
                 ? setInterval(() => {
-                    if (!drainPromise && localQueue.some((i) => !i.monitorId)) {
+                    if (!drainPromise && localQueue.length > 0) {
                       drainLocalQueue().then(checkCronDone, onDrainError);
                     }
                   }, HOLDBACK_POLL_MS)
@@ -3612,10 +3579,6 @@ export async function runNonInteractive(
               finalizeOneShotTasks();
               await routeAbort();
             }
-            // Once we enter the final holdback loop, monitor events should no
-            // longer extend one-shot runtime. Already-queued events still drain
-            // through the model, but later monitor output is SDK-only.
-            captureMonitorTurnsInLocalQueue = false;
             await drainLocalQueue();
             if (loopDetected) return await emitLoopDetectedResult();
             // A drain-turn structured_output captured the terminal
@@ -3626,9 +3589,7 @@ export async function runNonInteractive(
             // just the running ones: cancel() marks status 'cancelled'
             // synchronously but the notification is emitted later by the
             // natural handler, and SDK consumers need every task_started
-            // paired with one. Monitors are different: they intentionally
-            // continue in the background, so final result emission is not
-            // gated on monitor lifetime.
+            // paired with one.
             // A workflow that reported completion can still be writing its
             // snapshot and removing its checkpoint.
             if (
@@ -3641,10 +3602,13 @@ export async function runNonInteractive(
                     (status === 'completed' || status === 'failed') &&
                     workflowRegistry.getHandle(runId),
                 ) &&
-              localQueue.length === 0
+              localQueue.every(isMonitorEvent)
             ) {
-              if (options.promptFollows || !shells?.hasRunning()) break;
-              shells.addWait(HOLDBACK_POLL_MS);
+              if (!options.promptFollows && tasks?.hasRunning()) {
+                tasks.addWait(HOLDBACK_POLL_MS);
+              } else if (localQueue.length === 0) {
+                break;
+              }
             }
             await new Promise((r) => setTimeout(r, HOLDBACK_POLL_MS));
           }
@@ -3922,20 +3886,7 @@ export async function runNonInteractive(
       reg.setNotificationCallback(undefined);
       reg.setRegisterCallback(undefined);
       config.getWorkflowRunRegistry().setCompletionCallback(undefined);
-      const monReg = config.getMonitorRegistry();
-      // In one-shot (non-Session) runs, abort all running monitors so their
-      // piped stdio refs don't keep the Node event loop alive after the result
-      // is emitted. Session runs manage monitor lifecycle independently.
-      if (options.captureMonitorNotifications !== false) {
-        if (!oneShotMonitorsFinalized) {
-          monReg.abortAll({ notify: false });
-        }
-        monReg.setNotificationCallback(undefined);
-      }
-      if (options.captureMonitorRegistrations !== false) {
-        monReg.setRegisterCallback(undefined);
-      }
-      if (!options.promptFollows) shells?.close();
+      if (!options.promptFollows) tasks?.close();
 
       unsubscribeRecordingFailure?.();
 

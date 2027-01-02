@@ -751,6 +751,13 @@ export const RU_PART3: Record<
     'Живая страница. Ссылка из более раннего сообщения покажет текущее содержимое, а не сохранённую версию.',
   'webPreview.invalidUrl':
     'Укажите отдельный HTTP/HTTPS-адрес разработки с именем хоста или IPv4, без учётных данных. Адреса Web Shell и демона превьюить нельзя.',
+  'webPreview.reuse': 'Использовать пустое превью',
+  'webPreview.new': 'Новое веб-превью',
+  'webPreview.services.heading': 'Открыть превью из этой сессии',
+  'webPreview.services.monitor': 'Вывод задачи',
+  'webPreview.services.published': 'Опубликовано',
+  'webPreview.services.local':
+    'localhost и 127.0.0.1 указывают на устройство этого браузера, а не на удалённое рабочее пространство.',
   'webPreview.inspect': 'Инспектор',
   'webPreview.inspectHint':
     'Нажмите на любой элемент превью, чтобы отправить его селектор и HTML в чат',

@@ -7,11 +7,15 @@
 /**
  * Coordinates fail-open context pre-compression before dispatching manual PR
  * repair prompts (resolve conflicts, fix CI, address comments) to an existing
- * session. Mirrors `autofix-round-precompress.ts` defaults while adding a lower
- * threshold when the model switched since the last turn (cold KV cache).
+ * session. Uses a conservative warm-cache threshold (0.85 with 128K remaining
+ * headroom protection, capped at 0.90) so large-window hot caches are not
+ * evicted prematurely, while keeping a lower 0.30 threshold after a model
+ * switch (cold KV cache).
  */
 
-export const DEFAULT_PR_ACTION_PRECOMPRESS_RATIO = 0.65;
+export const DEFAULT_PR_ACTION_PRECOMPRESS_RATIO = 0.85;
+export const DEFAULT_PR_ACTION_PRECOMPRESS_MIN_REMAINING_TOKENS = 128_000;
+export const DEFAULT_PR_ACTION_PRECOMPRESS_FORCE_RATIO = 0.9;
 export const DEFAULT_PR_ACTION_MODEL_SWITCH_PRECOMPRESS_RATIO = 0.3;
 export const MIN_PR_ACTION_PRECOMPRESS_RATIO = 0.2;
 export const MAX_PR_ACTION_PRECOMPRESS_RATIO = 0.95;
@@ -37,7 +41,7 @@ export type PrActionPrecompressFailureReason =
   | 'error';
 
 export interface PrActionPrecompressConfig {
-  /** Regular long-context threshold; clamped to [0.2, 0.95], default 0.65. */
+  /** Explicit warm-cache threshold override; clamped to [0.2, 0.95]. */
   readonly threshold?: number;
 }
 
@@ -89,9 +93,12 @@ export type PrActionCompactSessionFn = (
   context: PrActionCompactSessionContext,
 ) => Promise<unknown>;
 
+export type PrActionCancelSessionFn = (sessionId: string) => Promise<unknown>;
+
 export interface RunPrActionPrecompressInput
   extends PrActionPrecompressDecisionInput {
   readonly compactSession?: PrActionCompactSessionFn;
+  readonly cancelSession?: PrActionCancelSessionFn;
   readonly signal?: AbortSignal;
 }
 
@@ -107,6 +114,15 @@ export type PrActionPrecompressResult =
   | {
       readonly status: 'compressed';
       readonly reason: PrActionPrecompressTriggerReason;
+      readonly decision: Extract<
+        PrActionPrecompressDecision,
+        { shouldCompress: true }
+      >;
+      readonly elapsedMs: number;
+    }
+  | {
+      readonly status: 'cancelled';
+      readonly reason: 'user_cancelled';
       readonly decision: Extract<
         PrActionPrecompressDecision,
         { shouldCompress: true }
@@ -133,6 +149,11 @@ export interface DaemonCompactCapableClient {
       suppressInputHistory?: boolean;
     },
     signal?: AbortSignal,
+  ) => Promise<unknown>;
+  readonly cancel?: (
+    sessionId: string,
+    clientId?: string,
+    options?: { cancelReason?: 'user' | 'interrupted' },
   ) => Promise<unknown>;
   readonly workspaceByCwd?: (workspaceCwd: string) => {
     readonly compactSession?: (
@@ -232,6 +253,22 @@ export function clearPrActionPrecompressCooldown(
   store.delete(cooldownKey(trimmed, workspaceCwd));
 }
 
+function resolveDefaultWarmThreshold(contextWindow?: number): number {
+  if (
+    typeof contextWindow !== 'number' ||
+    !Number.isFinite(contextWindow) ||
+    contextWindow <= 0
+  ) {
+    return DEFAULT_PR_ACTION_PRECOMPRESS_RATIO;
+  }
+  const headroomThreshold =
+    1 - DEFAULT_PR_ACTION_PRECOMPRESS_MIN_REMAINING_TOKENS / contextWindow;
+  return Math.min(
+    DEFAULT_PR_ACTION_PRECOMPRESS_FORCE_RATIO,
+    Math.max(DEFAULT_PR_ACTION_PRECOMPRESS_RATIO, headroomThreshold),
+  );
+}
+
 /**
  * Pure predicate deciding whether a manual PR action should pre-compress the
  * target session before dispatching its prompt.
@@ -283,10 +320,8 @@ export function shouldPrecompressBeforePrAction(
     }
   }
 
-  const threshold = clampPrecompressRatio(
-    input.threshold,
-    DEFAULT_PR_ACTION_PRECOMPRESS_RATIO,
-  );
+  const defaultThreshold = resolveDefaultWarmThreshold(input.contextWindow);
+  const threshold = clampPrecompressRatio(input.threshold, defaultThreshold);
   const modelSwitchThreshold = DEFAULT_PR_ACTION_MODEL_SWITCH_PRECOMPRESS_RATIO;
 
   if (ratio >= threshold) {
@@ -320,6 +355,16 @@ export function shouldPrecompressBeforePrAction(
     contextUsageRatio: ratio,
     effectiveThreshold,
   };
+}
+
+function isCancelledCompactOutcome(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const record = value as Record<string, unknown>;
+  return (
+    record['stopReason'] === 'cancelled' ||
+    record['state'] === 'cancelled' ||
+    record['cancelled'] === true
+  );
 }
 
 function errorMessage(err: unknown, fallback: string): string {
@@ -416,7 +461,15 @@ export async function runPrActionPrecompress(
   }
 
   try {
-    await Promise.race(racePromises);
+    const outcome = await Promise.race(racePromises);
+    if (isCancelledCompactOutcome(outcome)) {
+      return {
+        status: 'cancelled',
+        reason: 'user_cancelled',
+        decision,
+        elapsedMs: Math.max(0, Date.now() - startedAt),
+      };
+    }
     const completedAtMs =
       input.nowMs !== undefined && Number.isFinite(input.nowMs)
         ? input.nowMs
@@ -434,6 +487,13 @@ export async function runPrActionPrecompress(
       elapsedMs: Math.max(0, Date.now() - startedAt),
     };
   } catch (err) {
+    if (timedOut && typeof input.cancelSession === 'function') {
+      try {
+        void Promise.resolve(input.cancelSession(sessionId)).catch(() => {});
+      } catch {
+        // Ignore best-effort cancel errors; fail-open proceeds immediately.
+      }
+    }
     const failureReason: PrActionPrecompressFailureReason = timedOut
       ? 'timeout'
       : externallyAborted || input.signal?.aborted
@@ -471,8 +531,8 @@ export function resolveDaemonPrActionCompactSession(
   if (!client) return undefined;
   if (typeof client.prompt === 'function') {
     const promptFn = client.prompt.bind(client);
-    return async ({ sessionId, signal }) => {
-      await promptFn(
+    return async ({ sessionId, signal }) =>
+      promptFn(
         sessionId,
         {
           prompt: [{ type: 'text', text: '/compress' }],
@@ -480,22 +540,27 @@ export function resolveDaemonPrActionCompactSession(
         },
         signal,
       );
-    };
   }
   if (workspaceCwd && typeof client.workspaceByCwd === 'function') {
     const wsClient = client.workspaceByCwd(workspaceCwd);
     if (typeof wsClient.compactSession === 'function') {
       const compactFn = wsClient.compactSession.bind(wsClient);
-      return async ({ sessionId, signal }) => {
-        await compactFn(sessionId, { signal });
-      };
+      return async ({ sessionId, signal }) => compactFn(sessionId, { signal });
     }
   }
   if (typeof client.compactSession === 'function') {
     const compactFn = client.compactSession.bind(client);
-    return async ({ sessionId, workspaceCwd: cwd, signal }) => {
-      await compactFn(sessionId, { ...(cwd ? { cwd } : {}), signal });
-    };
+    return async ({ sessionId, workspaceCwd: cwd, signal }) =>
+      compactFn(sessionId, { ...(cwd ? { cwd } : {}), signal });
   }
   return undefined;
+}
+
+export function resolveDaemonPrActionCancelSession(
+  client: DaemonCompactCapableClient | undefined,
+): PrActionCancelSessionFn | undefined {
+  if (!client || typeof client.cancel !== 'function') return undefined;
+  const cancelFn = client.cancel.bind(client);
+  return async (sessionId) =>
+    cancelFn(sessionId, undefined, { cancelReason: 'interrupted' });
 }

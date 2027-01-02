@@ -16,6 +16,7 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import {
+  collectHandedOffPrs,
   isDelivery,
   isStackTrunkBranch,
   prBindingIdentity,
@@ -274,12 +275,18 @@ export function deriveSessionPrStackRetargetContext(
   // so post-merge notices can alert the user without auto-cascading.
   const downstreamOpenPrs: DownstreamStackedPrRef[] = [];
   if (headRefName && isDelivery(displayedPr) && !isTrunkBranch(headRefName)) {
+    const downstreamHandoffs = collectHandedOffPrs(sessions);
     const seenDownstream = new Set<string>();
     for (const candidate of sessions) {
       if (candidate.sessionId === session.sessionId) continue;
       if (candidate.workspaceCwd !== session.workspaceCwd) continue;
       for (const candidatePr of candidate.prs ?? []) {
-        if (!isDelivery(candidatePr)) continue;
+        if (
+          !isDelivery(candidatePr) ||
+          downstreamHandoffs.isHandedOffPr(candidate, candidatePr)
+        ) {
+          continue;
+        }
         if (candidatePr.state === 'merged' || candidatePr.state === 'closed') {
           continue;
         }
@@ -358,6 +365,7 @@ export function deriveSessionPrStackRetargetContext(
     !stackBranchInferenceSuppressed(patchedSession);
   const fallbackCandidates: StackSession[] = [];
   if (!lifecycleAppliesToThisPr && !upstreamPr && branchInferenceAllowed) {
+    const handoffs = collectHandedOffPrs(patchedSessions);
     const candidateSessions = patchedSessions.filter(
       (candidate) =>
         candidate.sessionId !== session.sessionId &&
@@ -367,11 +375,17 @@ export function deriveSessionPrStackRetargetContext(
       candidateSessions as StackSession[],
       normalizedBase,
       prRepo,
+      handoffs,
     );
     const matches: Array<{ session: StackSession; pr: StackPrInfo }> = [];
     for (const candidate of candidateSessions) {
       for (const candidatePr of candidate.prs ?? []) {
-        if (!isDelivery(candidatePr)) continue;
+        if (
+          !isDelivery(candidatePr) ||
+          handoffs.isHandedOffPr(candidate, candidatePr)
+        ) {
+          continue;
+        }
         const candidateHead = normalizedStackBranch(candidatePr.headRefName);
         if (
           !candidateHead ||

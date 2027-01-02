@@ -1178,6 +1178,61 @@ describe('verifyRecoverySession', () => {
   it.each([
     [{ files: [{ name: '.qwen/rules/a.md', text: 'A' }] }, ['a'], undefined],
     [{ files: [{ name: '.qwen/rules/a.md' }] }, ['a'], 'rules are invalid'],
+    [{ files: [{ name: 'notes/a.md', text: 'A' }] }, [], 'rules are invalid'],
+    [
+      { files: [{ name: '.qwen/rules/../a.md', text: 'A' }] },
+      [],
+      'rules are invalid',
+    ],
+    [
+      {
+        files: [
+          { name: '.qwen/rules/a.md', text: 'A' },
+          { name: '.qwen/rules/a.md', text: 'B' },
+        ],
+      },
+      [],
+      'rules are invalid',
+    ],
+    [
+      { files: [{ name: '.qwen/rules/a.md', text: 'A\0B' }] },
+      [],
+      'rules are invalid',
+    ],
+    [
+      { files: [{ name: `.qwen/rules/${'a'.repeat(250)}.md`, text: 'A' }] },
+      [],
+      'rules are invalid',
+    ],
+    [
+      {
+        files: Array.from({ length: 129 }, (_, i) => ({
+          name: `.qwen/rules/r${i}.md`,
+          text: 'A',
+        })),
+      },
+      [],
+      'rules are invalid',
+    ],
+    [
+      {
+        files: [
+          { name: '.qwen/rules/big.md', text: 'x'.repeat(64 * 1024 + 1) },
+        ],
+      },
+      [],
+      'exceed size limits',
+    ],
+    [
+      {
+        files: Array.from({ length: 9 }, (_, i) => ({
+          name: `.qwen/rules/t${i}.md`,
+          text: 'x'.repeat(60 * 1024),
+        })),
+      },
+      [],
+      'exceed size limits',
+    ],
     [{ files: [] }, ['a', 'a'], 'active rules are invalid'],
     [{ files: [], pad: 'x'.repeat(1024 * 1024) }, ['a'], 'rules exceed 1 MiB'],
   ])(

@@ -83,9 +83,7 @@ final class RuntimeMountOperations {
         // Always derive lifecycle authority from the caller's admitted request (clearing any
         // cached context authority when authority is null) so ordinary work never enters recovery.
         return authority == null && context.session().getScope().getLifecycleAuthority() == null
-                ? context.session()
-                : new RuntimeSession(context.session().getHarnessSessionId(), context.session().getRuntimeSessionId(),
-                        context.session().getTurnKind(), context.session().getScope().withLifecycleAuthority(authority));
+                ? context.session() : context.session().withLifecycleAuthority(authority);
     }
 
     private void renewInBackground(RuntimeMountOperation operation) {

@@ -47,7 +47,9 @@ type Situation =
   | 'a Goal is reached'
   | 'a command runs on'
   | 'a command of a subagent runs on'
+  | 'a monitor runs on'
   | 'the model stops its command'
+  | 'the model stops its monitor'
   | 'a command exits before the answer'
   | 'memory is saved after the answer';
 
@@ -186,6 +188,9 @@ describe('The end of a one-shot run', () => {
           }),
         ],
       };
+      const startMonitor = {
+        toolCalls: [fakeToolCall('monitor', { command: BACKGROUND_COMMAND })],
+      };
       switch (situation) {
         case 'the model answers':
           return {
@@ -235,8 +240,13 @@ describe('The end of a one-shot run', () => {
           if (text.includes('<task-notification>')) return report;
           return answered ? answer : agent(false);
         case 'a command runs on':
+        case 'a monitor runs on':
           if (text.includes('<task-notification>')) return report;
-          if (!answered) return startCommand;
+          if (!answered) {
+            return situation === 'a monitor runs on'
+              ? startMonitor
+              : startCommand;
+          }
           reached();
           return answer;
         case 'a command exits before the answer':
@@ -254,14 +264,19 @@ describe('The end of a one-shot run', () => {
               }
             : { content: 'No notice came.' };
         case 'the model stops its command':
+        case 'the model stops its monitor':
           if (text.includes('<task-notification>')) return report;
-          if (!answered) return startCommand;
+          if (!answered) {
+            return situation === 'the model stops its monitor'
+              ? startMonitor
+              : startCommand;
+          }
           return toolResults.length > 1
             ? answer
             : {
                 toolCalls: [
                   fakeToolCall('task_stop', {
-                    task_id: /bg_[0-9a-f]+/.exec(
+                    task_id: /(bg|mon)_[0-9a-f]+/.exec(
                       JSON.stringify(toolResults),
                     )![0],
                   }),
@@ -640,7 +655,11 @@ describe('The end of a one-shot run', () => {
     });
   }, 60_000);
 
-  it.each(['a command runs on', 'a command of a subagent runs on'] as const)(
+  it.each([
+    'a command runs on',
+    'a command of a subagent runs on',
+    'a monitor runs on',
+  ] as const)(
     'waits until it exits: %s',
     async (situation) => {
       const { ended, output, finishTask } = await start(situation, [], {
@@ -659,14 +678,36 @@ describe('The end of a one-shot run', () => {
     60_000,
   );
 
-  it.each([
-    ['SIGTERM', 143],
-    ['--max-wall-time', 55],
-    ['structured_output', 0],
-    ['task_stop', 0],
-  ] as const)(
-    'stops a background command: %s',
-    async (ending, exitCode) => {
+  it('prints only the JSON value after a monitor reported', async () => {
+    const { inSituation, ended, finishTask } = await start(
+      'a monitor runs on',
+      ['--json-schema', '{"type":"object"}'],
+      {
+        answer: { content: 'Monitor launched.' },
+        report: {
+          toolCalls: [fakeToolCall('structured_output', { ok: true })],
+        },
+      },
+    );
+    await Promise.race([inSituation, ended]);
+    finishTask();
+    expect(await ended).toMatchObject({ exitCode: 0, stdout: '{"ok":true}\n' });
+  }, 60_000);
+
+  it.each(
+    (['command', 'monitor'] as const).flatMap((kind) =>
+      (
+        [
+          ['SIGTERM', 143],
+          ['--max-wall-time', 55],
+          ['structured_output', 0],
+          ['task_stop', 0],
+        ] as const
+      ).map((ending) => [kind, ...ending] as const),
+    ),
+  )(
+    'stops a background %s: %s',
+    async (kind, ending, exitCode) => {
       const args = ['--output-format', 'stream-json'];
       if (ending === '--max-wall-time') args.push(ending, '5s');
       if (ending === 'structured_output') {
@@ -674,8 +715,8 @@ describe('The end of a one-shot run', () => {
       }
       const { inSituation, ended, interrupt } = await start(
         ending === 'task_stop'
-          ? 'the model stops its command'
-          : 'a command runs on',
+          ? `the model stops its ${kind}`
+          : `a ${kind} runs on`,
         args,
         {
           report: { content: 'A remark.' },

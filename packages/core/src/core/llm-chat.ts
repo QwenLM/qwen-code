@@ -2545,8 +2545,7 @@ export class LlmChat {
    * post-compression hard-limit guard still rejects the send.
    */
   private hardRescueFailureCount = 0;
-  /** Recovery latch. `setHistory` does not clear it; see the #20673 design. */
-  private repetitiveToolCallsRecoveryBlocked = false;
+  private readonly repetitiveRecovery = new rr.RepetitiveRecoveryState();
   private readonly toolProgress = new StalledToolGuard(
     ({ id, command, path }) => {
       const job = this.config.getBackgroundShellRegistry().get(id);
@@ -3348,7 +3347,7 @@ export class LlmChat {
         });
       }
       this.setHistory(committedHistory, this.completedToolCallIds);
-      this.repetitiveToolCallsRecoveryBlocked = false;
+      this.repetitiveRecovery.reset();
       if (!options?.deferChatCompressionRecord) this.markCodeModeCompacted();
       debugLogger.debug('[FILE_READ_CACHE] clear after auto tryCompress');
       this.config.getFileReadCache().clear();
@@ -4305,11 +4304,16 @@ export class LlmChat {
         }
         const recover = stall?.action === 'compact';
         if (stall?.action === 'stop') stalledError = stall.error;
+        const deferredRepetitiveCompaction =
+          this.repetitiveRecovery.consumeDeferred(
+            !exactRoute && !stalledError && !recover,
+          );
         const effectiveTokens = estimatePendingPrompt(userContent);
         const isHardTier = effectiveTokens >= hard;
         answerOnly = !!stalledError && !isHardTier;
         const forceRescue =
           recover ||
+          deferredRepetitiveCompaction ||
           (!exactRoute &&
             !stalledError &&
             isHardTier &&
@@ -4393,12 +4397,15 @@ export class LlmChat {
                   deferChatCompressionRecord:
                     forceRescue || canDeferAttachments,
                   trigger: forceRescue ? 'auto' : undefined,
-                  stalledTools: recover,
-                  customInstructions: recover ? stall.instructions : undefined,
+                  ...rr.buildPreSendLoopCompactionOptions(
+                    recover ? stall.instructions : undefined,
+                    deferredRepetitiveCompaction,
+                  ),
                 },
               ),
           );
         }
+        const userContentBeforeDeferredCompaction = userContent;
         if (recover) {
           if (
             compressionInfo.compressionStatus === CompressionStatus.COMPRESSED
@@ -4417,6 +4424,11 @@ export class LlmChat {
               `Stopped repeated tool calls because automatic compaction could not recover. ${stall.reason}`,
             );
           }
+        } else if (deferredRepetitiveCompaction) {
+          userContent = this.repetitiveRecovery.applyDeferredResult(
+            compressionInfo,
+            userContent,
+          );
         }
         if (
           options?.suppressedHookContext &&
@@ -4450,9 +4462,64 @@ export class LlmChat {
         const localPromptTokensAfterCompression = forceRescue
           ? estimatePendingPrompt(userContent)
           : 0;
+        const restoreHardRescueState = () => {
+          if (!historyBeforeHardRescue) return;
+          // Hard-rescue compression mutates in-memory history before this
+          // guard can compare the compressed prompt size. If the compressed
+          // prompt is still too large to send, restore the pre-compression
+          // state. The JSONL compression checkpoint is intentionally not
+          // written because the send is about to be rejected.
+          this.setHistory(
+            historyBeforeHardRescue,
+            completedToolCallIdsBeforeHardRescue,
+          );
+          // setHistory conservatively cleared loaded-skill tracking; the
+          // restored bodies re-arm it on their next invoke.
+          this.unaccountedContextSnapshots =
+            unaccountedContextSnapshotsBeforeHardRescue;
+          this.lastPromptTokenCount = lastPromptTokenCountBeforeHardRescue;
+          this.countedPrompt = countedPromptBeforeHardRescue;
+          this.lastPromptTokenCountIsEstimated =
+            lastPromptTokenCountWasEstimatedBeforeHardRescue;
+          this.lastOutputTokenCount = lastOutputTokenCountBeforeHardRescue;
+          this.lastCachedContentTokenCount =
+            lastCachedContentTokenCountBeforeHardRescue;
+          this.tokenCountsRouteKey = tokenCountsRouteKeyBeforeHardRescue;
+          // Restore the retention map alongside the slots: the rescue's
+          // compression consumed/cleared entries mid-flight, and without
+          // the restore the resurrected route's count would survive
+          // nowhere — its next gate read would pass with 0 (#9506). The
+          // snapshot predates the rescue, so it already satisfies the
+          // invariant (no entry for the resurrected slot key).
+          this.tokenCountsByRouteKey.clear();
+          for (const [
+            retainedRouteKey,
+            retainedCounts,
+          ] of retainedTokenCountsBeforeHardRescue) {
+            this.tokenCountsByRouteKey.set(retainedRouteKey, retainedCounts);
+          }
+          this.telemetryService?.setLastPromptTokenCount(
+            lastPromptTokenCountBeforeHardRescue,
+          );
+          this.telemetryService?.setLastCachedContentTokenCount(
+            lastCachedContentTokenCountBeforeHardRescue,
+          );
+        };
+        const inflatedDeferred =
+          this.repetitiveRecovery.rollbackInflatedDeferred(
+            deferredRepetitiveCompaction && !isHardTier,
+            compressionInfo,
+            localPromptTokensAfterCompression,
+            hard,
+            restoreHardRescueState,
+          );
+        if (inflatedDeferred) {
+          userContent = userContentBeforeDeferredCompaction;
+          compressionInfo = inflatedDeferred;
+        }
         if (
           shouldStopAfterHardRescue(
-            forceRescue,
+            forceRescue && !(deferredRepetitiveCompaction && !isHardTier),
             hard,
             localPromptTokensAfterCompression,
           )
@@ -4468,51 +4535,9 @@ export class LlmChat {
               hardRescueFailureCountBeforeHardRescue + 1;
           }
           if (
-            compressionInfo.compressionStatus ===
-              CompressionStatus.COMPRESSED &&
-            historyBeforeHardRescue
-          ) {
-            // Hard-rescue compression mutates in-memory history before this
-            // guard can compare the compressed prompt size. If the compressed
-            // prompt is still too large to send, restore the pre-compression
-            // state. The JSONL compression checkpoint is intentionally not
-            // written because the send is about to be rejected.
-            this.setHistory(
-              historyBeforeHardRescue,
-              completedToolCallIdsBeforeHardRescue,
-            );
-            // setHistory conservatively cleared loaded-skill tracking; the
-            // restored bodies re-arm it on their next invoke.
-            this.unaccountedContextSnapshots =
-              unaccountedContextSnapshotsBeforeHardRescue;
-            this.lastPromptTokenCount = lastPromptTokenCountBeforeHardRescue;
-            this.countedPrompt = countedPromptBeforeHardRescue;
-            this.lastPromptTokenCountIsEstimated =
-              lastPromptTokenCountWasEstimatedBeforeHardRescue;
-            this.lastOutputTokenCount = lastOutputTokenCountBeforeHardRescue;
-            this.lastCachedContentTokenCount =
-              lastCachedContentTokenCountBeforeHardRescue;
-            this.tokenCountsRouteKey = tokenCountsRouteKeyBeforeHardRescue;
-            // Restore the retention map alongside the slots: the rescue's
-            // compression consumed/cleared entries mid-flight, and without
-            // the restore the resurrected route's count would survive
-            // nowhere — its next gate read would pass with 0 (#9506). The
-            // snapshot predates the rescue, so it already satisfies the
-            // invariant (no entry for the resurrected slot key).
-            this.tokenCountsByRouteKey.clear();
-            for (const [
-              retainedRouteKey,
-              retainedCounts,
-            ] of retainedTokenCountsBeforeHardRescue) {
-              this.tokenCountsByRouteKey.set(retainedRouteKey, retainedCounts);
-            }
-            this.telemetryService?.setLastPromptTokenCount(
-              lastPromptTokenCountBeforeHardRescue,
-            );
-            this.telemetryService?.setLastCachedContentTokenCount(
-              lastCachedContentTokenCountBeforeHardRescue,
-            );
-          }
+            compressionInfo.compressionStatus === CompressionStatus.COMPRESSED
+          )
+            restoreHardRescueState();
           const compressionStatus =
             CompressionStatus[compressionInfo.compressionStatus] ??
             String(compressionInfo.compressionStatus);
@@ -5056,7 +5081,7 @@ export class LlmChat {
             }
 
             lastError = null;
-            self.repetitiveToolCallsRecoveryBlocked = false;
+            self.repetitiveRecovery.onSuccess(exactRoute);
             if (answerOnly) return;
             // The merge itself now happens inside `processStreamResponse`,
             // which folds the prefix into the parts before it writes either
@@ -5563,9 +5588,9 @@ export class LlmChat {
                 reactiveCompressionAttempted,
                 isRepetitiveToolCalls:
                   repetitiveToolCalls.isRepetitiveToolCalls,
-                recoveryBlocked:
-                  self.repetitiveToolCallsRecoveryBlocked ||
-                  compressionInfo.triggerReason === 'stalled_tool_calls',
+                recoveryBlocked: self.repetitiveRecovery.isBlocked(
+                  compressionInfo.triggerReason,
+                ),
                 safeRepetitiveRetry,
               });
               if (canAttemptReactive) {
@@ -5814,15 +5839,16 @@ export class LlmChat {
                 }
               }
               if (repetitiveToolCalls.isRepetitiveToolCalls && !exactRoute) {
-                if (safeRepetitiveRetry)
-                  self.repetitiveToolCallsRecoveryBlocked = true;
-                lastError = rr.createRepetitiveRecoveryError(
+                lastError = self.repetitiveRecovery.handleRejection({
                   repetitiveToolCalls,
                   error,
                   reactiveInfo,
                   canAttemptReactive,
                   safeRepetitiveRetry,
-                );
+                  streamYieldedFunctionCall,
+                  triggerReason: compressionInfo.triggerReason,
+                  reactiveCompressionAttempted,
+                });
               }
               break;
             }
@@ -6478,7 +6504,7 @@ export class LlmChat {
                   // Fallback succeeded
                   lastError = null;
                   fallbackSucceeded = true;
-                  self.repetitiveToolCallsRecoveryBlocked = false;
+                  self.repetitiveRecovery.onSuccess(exactRoute);
                   availability?.markHealthy(fallbackRouteKey);
                   debugLogger.info(
                     `[FALLBACK] Successfully completed request with ` +
@@ -7350,7 +7376,7 @@ export class LlmChat {
     this.historyReplacementRevision++;
     this.history = [];
     this.completedToolCallIds = [];
-    this.repetitiveToolCallsRecoveryBlocked = false;
+    this.repetitiveRecovery.reset();
     if (!this.isForkedChat) {
       this.config.getToolRegistry()?.clearReviewedDeclarations?.();
     }
