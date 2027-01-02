@@ -122,6 +122,8 @@ it('reloads a stale member grant on conflict before the administrator retries', 
     expectedModelIds: [],
     modelIds: ['b'],
   });
+  fireEvent.click(screen.getByLabelText('Large (b)'));
+  expect(screen.queryByText('Model access saved for Alice.')).toBeNull();
 });
 
 it('explains an empty catalog in Chinese', async () => {

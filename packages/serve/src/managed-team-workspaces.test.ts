@@ -327,6 +327,7 @@ it.each(['granted', 'ungranted', 'legacy', 'disabled'] as const)(
         ? { id: 'default', model: 'Fast' }
         : { id: 'small', model: 'Fast' },
     ];
+    const upstreamModels = [{ id: 'java-upstream', model: 'upstream' }];
     for (const [user, token] of [
       ['alice', aliceToken],
       ['admin', adminToken],
@@ -339,8 +340,8 @@ it.each(['granted', 'ungranted', 'legacy', 'disabled'] as const)(
       };
       const closed = { ...active, sessionId: randomUUID() };
       const data = [
-        { ...active, canChat: true },
-        { ...closed, canChat: false },
+        { ...active, canChat: true, models: upstreamModels },
+        { ...closed, canChat: false, models: upstreamModels },
       ];
       fetch.mockResolvedValueOnce(Response.json({ data }));
       const expectedQuery =
@@ -360,7 +361,7 @@ it.each(['granted', 'ungranted', 'legacy', 'disabled'] as const)(
         limit: 50,
       }).expect(200, { data: expectedQuery });
       fetch.mockResolvedValueOnce(
-        Response.json({ shared: false, canChat: true }),
+        Response.json({ shared: false, canChat: true, models: upstreamModels }),
       );
       const expectedShare =
         mode === 'disabled' || user === 'admin'
@@ -373,6 +374,20 @@ it.each(['granted', 'ungranted', 'legacy', 'disabled'] as const)(
         sessionId: active.sessionId,
         shared: false,
       }).expect(200, expectedShare);
+    }
+    if (mode === 'granted') {
+      fetch.mockResolvedValueOnce(
+        Response.json({
+          shared: false,
+          canChat: false,
+          models: upstreamModels,
+        }),
+      );
+      await post('sessions/share', aliceToken, {
+        workspaceId: 'w',
+        sessionId: randomUUID(),
+        shared: false,
+      }).expect(200, { shared: false, canChat: false });
     }
   },
 );

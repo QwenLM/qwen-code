@@ -232,12 +232,7 @@ function UsagePanel({ token, admin, onUnauthorized }: Props) {
             autoComplete="off"
             aria-label={copy.monthLabel}
             value={monthDraft}
-            onChange={(e) => {
-              const value = e.target.value;
-              setMonthDraft(value);
-              if (/^\d{4}-(0[1-9]|1[0-2])$/.test(value))
-                setMonth(value === currentMonth ? undefined : value);
-            }}
+            onChange={(e) => setMonthDraft(e.target.value)}
             onBlur={commitMonth}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {

@@ -62,7 +62,7 @@ it('follows the current UTC month across a chat refresh', async () => {
   await screen.findByText('Model: local · Workspace: ws');
   vi.setSystemTime(new Date('2027-01-01T00:00:01Z'));
   fireEvent(window, new Event('qwen-team-usage'));
-  await screen.findByText('No requests this month.');
+  await screen.findByText('No requests for the selected month.');
   expect(request.mock.calls.at(-1)?.[0]).toBe('/team/usage?month=2027-01');
 });
 
@@ -85,16 +85,25 @@ it('requests only personal UTC usage and distinguishes unknown from zero', async
   );
 });
 
-it('treats malformed usage responses as load failures', async () => {
-  vi.stubGlobal(
-    'fetch',
-    request.mockResolvedValueOnce(Response.json({ month, budgets: [] })),
-  );
-  render(panel());
-  const alert = await screen.findByRole('alert');
-  expect(alert.textContent).toBe('Could not load usage. Refresh to retry.');
-  expect(screen.queryByText('No requests this month.')).toBeNull();
-});
+it.each([
+  { month, budgets: [] },
+  { month, rows: [], budgets: {} },
+  { month, rows: {}, budgets: [] },
+])(
+  'treats malformed usage responses as load failures (%#)',
+  async (payload) => {
+    vi.stubGlobal(
+      'fetch',
+      request.mockResolvedValueOnce(Response.json(payload)),
+    );
+    render(panel());
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe('Could not load usage. Refresh to retry.');
+    expect(
+      screen.queryByText('No requests for the selected month.'),
+    ).toBeNull();
+  },
+);
 
 it('reports unauthorized budget saves and keeps the draft', async () => {
   vi.stubGlobal(
@@ -244,8 +253,44 @@ it('preserves partial month text while editing before committing a complete mont
   }
   fireEvent.change(input, { target: { value: '2020-05' } });
   expect(input).toHaveProperty('value', '2020-05');
-  await screen.findByText('No requests this month.');
+  fireEvent.blur(input);
+  await screen.findByText('No requests for the selected month.');
   expect(request.mock.calls.at(-1)?.[0]).toBe('/team/usage?month=2020-05');
+});
+
+it('reverts an invalid month draft on blur without requesting another month', async () => {
+  vi.stubGlobal('fetch', request.mockResolvedValue(Response.json(usage)));
+  render(panel());
+  await screen.findByText('Model: local · Workspace: ws');
+  const input = screen.getByLabelText('Month (UTC)');
+  fireEvent.change(input, { target: { value: '2020-13' } });
+  expect(input).toHaveProperty('value', '2020-13');
+  fireEvent.blur(input);
+  expect(input).toHaveProperty('value', month);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('commits a complete month draft on Enter with one request', async () => {
+  vi.stubGlobal(
+    'fetch',
+    request.mockImplementation(async (url) =>
+      Response.json(
+        url === '/team/usage?month=2020-05'
+          ? { month: '2020-05', rows: [], budgets: [] }
+          : usage,
+      ),
+    ),
+  );
+  render(panel());
+  await screen.findByText('Model: local · Workspace: ws');
+  const input = screen.getByLabelText('Month (UTC)');
+  fireEvent.change(input, { target: { value: '2020-05' } });
+  expect(request).toHaveBeenCalledTimes(1);
+  fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+  await screen.findByText('No requests for the selected month.');
+  expect(
+    request.mock.calls.filter(([url]) => url === '/team/usage?month=2020-05'),
+  ).toHaveLength(1);
 });
 
 it('refreshes the selected month manually and on events, ignoring stale responses', async () => {
@@ -265,10 +310,10 @@ it('refreshes the selected month manually and on events, ignoring stale response
       .mockResolvedValueOnce(Response.json({ ...usage, month: selected })),
   );
   const view = render(panel(false, 'test', 'zh-CN'));
-  fireEvent.change(screen.getByLabelText('月份 (UTC)'), {
-    target: { value: selected },
-  });
-  await screen.findByText('本月暂无请求。');
+  const monthInput = screen.getByLabelText('月份 (UTC)');
+  fireEvent.change(monthInput, { target: { value: selected } });
+  fireEvent.blur(monthInput);
+  await screen.findByText('所选月份暂无请求。');
   resolvePending(new Response(null, { status: 401 }));
   fireEvent.click(screen.getByRole('button', { name: '刷新' }));
   await screen.findByText(/加载失败/);

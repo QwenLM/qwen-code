@@ -474,6 +474,28 @@ it.each([
   },
 );
 
+it('ignores a superseded chat error response while its body resolves', async () => {
+  await openChat(models);
+  let resolveBody!: (body: unknown) => void;
+  const body = new Promise<unknown>((resolve) => {
+    resolveBody = resolve;
+  });
+  request.mockResolvedValueOnce({
+    status: 403,
+    ok: false,
+    json: () => body,
+  } as unknown as Response);
+  fireEvent.click(screen.getByText('Send'));
+  await screen.findByRole('button', { name: 'Cancel' });
+  reply({ cancelled: true });
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  await screen.findByText('Cancelled.');
+  resolveBody({ error: 'forbidden' });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(revoked).not.toHaveBeenCalled();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
 it.each([401, 403, 404])(
   'handles a %i without displaying server details',
   async (status) => {

@@ -227,6 +227,12 @@ it('requires a grant, routes to the selected model and persists advisory usage w
   const admin = await login('admin');
   const alice = await login('alice');
   const bob = await login('bob');
+  await api.get('/team/models').auth(alice, { type: 'bearer' }).expect(403);
+  await api
+    .put('/team/usage/budget')
+    .auth(alice, { type: 'bearer' })
+    .send({ actorId: null, tokens: 5 })
+    .expect(403);
   const actorId = users[1].actorId;
   const update = (
     token: string,
@@ -340,4 +346,12 @@ it('requires a grant, routes to the selected model and persists advisory usage w
   await chat(await login('alice'), 'one').expect(200, { saved: true });
   expect(String(java.mock.calls.at(-1)?.[0])).toMatch(/chat-commit$/);
   expect(readFileSync(usageFile, 'utf8')).toBe('{');
+  stderr.mockClear();
+  await api
+    .get('/team/usage')
+    .auth(await login('admin'), { type: 'bearer' })
+    .expect(400, { error: 'invalid_input' });
+  expect(stderr).toHaveBeenCalledWith(
+    expect.stringContaining('[team-usage] Could not read usage'),
+  );
 });

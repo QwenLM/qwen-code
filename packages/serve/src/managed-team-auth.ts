@@ -457,11 +457,21 @@ export function createTeamAuth(
       '/usage',
       authenticated(async (req, res, user) => {
         const month = req.query['month'];
-        if (month !== undefined && typeof month !== 'string')
+        if (
+          month !== undefined &&
+          (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month))
+        )
           throw new Error('invalid_input');
-        res.json(
-          usage.summary(user.role === 'ADMIN' ? null : user.actorId, month),
-        );
+        try {
+          res.json(
+            usage.summary(user.role === 'ADMIN' ? null : user.actorId, month),
+          );
+        } catch (error) {
+          writeStderrLineSafe(
+            '[team-usage] Could not read usage from team-usage.json',
+          );
+          throw error;
+        }
       }),
     );
     router.put(
