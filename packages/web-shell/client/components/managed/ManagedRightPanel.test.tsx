@@ -747,6 +747,20 @@ describe('ManagedRightPanel', () => {
     expect(document.activeElement).toBe(buttonByName('Add panel'));
   });
 
+  it('hands focus into the drawer when the layout crosses from docked to floating', async () => {
+    await render('session-1', undefined, 1, false);
+    const dockedTarget = buttonByName('Add panel')!;
+    expect(dockedTarget).toBeTruthy();
+    dockedTarget.focus();
+    expect(document.activeElement).toBe(dockedTarget);
+    await render('session-1', undefined, 1, true);
+    const dialog = document.body.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    const activeElement = document.activeElement as HTMLElement | null;
+    expect(activeElement).not.toBe(document.body);
+    expect(dialog?.contains(activeElement)).toBe(true);
+  });
+
   it('anchors the drawer on the left for RTL languages', async () => {
     stubMatchMedia(false);
     await render('session-1', undefined, 1, false, { language: 'ar' });

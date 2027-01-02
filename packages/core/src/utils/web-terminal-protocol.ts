@@ -4,8 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/** PTY admission error code shared by PTY backends, registry, daemon and Web Shell. */
+/**
+ * PTY admission failure token emitted by bun-pty and formatted/inspected by
+ * the web terminal registry, daemon and Web Shell.
+ */
 export const PTY_CAPACITY_LIMIT_CODE = 'QWEN_PTY_ACTIVE_LIMIT';
 
-/** WebSocket close reason used while another terminal create is in flight. */
+/**
+ * WebSocket close reason emitted by the daemon terminal route for any
+ * retryable creation attempt (in-flight creation or concurrency saturation).
+ */
 export const TERMINAL_CREATING_CLOSE_REASON = 'Terminal is being created';
