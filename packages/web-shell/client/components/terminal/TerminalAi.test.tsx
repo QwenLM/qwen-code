@@ -170,6 +170,11 @@ it('dismisses the selection actions with Escape and restores terminal focus', ()
 it('ignores composing Escape on the selection actions', () => {
   render(<TerminalSelection composer={composer} term={term} />);
   const section = host.querySelector('section')!;
+  const webkit = new KeyboardEvent('keydown', {
+    key: 'Escape',
+    bubbles: true,
+  });
+  Object.defineProperty(webkit, 'keyCode', { get: () => 229 });
   act(() => {
     section.dispatchEvent(
       new KeyboardEvent('keydown', {
@@ -178,6 +183,7 @@ it('ignores composing Escape on the selection actions', () => {
         isComposing: true,
       }),
     );
+    section.dispatchEvent(webkit);
   });
   expect(term.clearSelection).not.toHaveBeenCalled();
   expect(host.querySelector('section')).not.toBeNull();
@@ -284,6 +290,8 @@ it('routes shell keys from a focused selection action through xterm keyboard eve
       ['c', { ctrlKey: true, code: 'KeyC' }],
       ['с', { ctrlKey: true, code: 'KeyC' }],
       ['u', { ctrlKey: true, code: 'KeyU' }],
+      [' ', { ctrlKey: true, code: 'Space' }],
+      ['\\', { ctrlKey: true, code: 'Backslash' }],
       ['F5', {}],
       ['A', { shiftKey: true, code: 'KeyA' }],
       ['{', { ctrlKey: true, altKey: true, code: 'Digit7' }],
@@ -302,9 +310,11 @@ it('routes shell keys from a focused selection action through xterm keyboard eve
       ['c', 67, true],
       ['с', 67, true],
       ['u', 85, true],
+      [' ', 32, true],
+      ['\\', 220, true],
       ['F5', 116, false],
-      ['A', 65, false],
-      ['{', 123, true],
+      ['A', 0, false],
+      ['{', 0, true],
     ]);
     expect(
       presses.map((event) => [
@@ -313,20 +323,121 @@ it('routes shell keys from a focused selection action through xterm keyboard eve
         (event as KeyboardEvent & { keyCode: number }).keyCode,
       ]),
     ).toEqual([
-      ['A', 65, 65],
-      ['{', 123, 123],
+      ['A', 65, 0],
+      ['{', 123, 0],
     ]);
     expect(events.every((event) => event.target === textarea)).toBe(true);
     expect(termFocus).toHaveBeenCalled();
     events.length = 0;
+    presses.length = 0;
     const space = dispatch(' ');
     expect(space.defaultPrevented).toBe(false);
     const enter = dispatch('Enter');
     expect(enter.defaultPrevented).toBe(false);
     expect(events).toHaveLength(0);
+    const ctrlShiftR = dispatch('R', {
+      ctrlKey: true,
+      shiftKey: true,
+      code: 'KeyR',
+    });
+    expect(ctrlShiftR.defaultPrevented).toBe(false);
+    const ctrlShiftBracket = dispatch('{', {
+      ctrlKey: true,
+      shiftKey: true,
+      code: 'BracketLeft',
+    });
+    expect(ctrlShiftBracket.defaultPrevented).toBe(false);
+    expect(events).toHaveLength(0);
+
+    events.length = 0;
+    presses.length = 0;
+    const altGraph = new KeyboardEvent('keydown', {
+      key: '{',
+      code: 'Digit7',
+      ctrlKey: true,
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(altGraph, 'keyCode', { get: () => 55 });
+    Object.defineProperty(altGraph, 'getModifierState', {
+      value: (key: string) => key === 'AltGraph',
+    });
+    act(() => copy.dispatchEvent(altGraph));
+    expect(events).toHaveLength(1);
+    expect(events[0]!.key).toBe('{');
+    expect((events[0] as KeyboardEvent & { keyCode: number }).keyCode).toBe(55);
+    expect(events[0]!.altKey).toBe(false);
+    expect(events[0]!.ctrlKey).toBe(false);
+    expect(events[0]!.getModifierState('AltGraph')).toBe(true);
+    expect(presses).toHaveLength(1);
+    expect(presses[0]!.charCode).toBe(123);
+
+    events.length = 0;
+    presses.length = 0;
+    const ctrlAlt = new KeyboardEvent('keydown', {
+      key: 'k',
+      code: 'KeyK',
+      ctrlKey: true,
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(ctrlAlt, 'keyCode', { get: () => 75 });
+    act(() => copy.dispatchEvent(ctrlAlt));
+    expect(events).toHaveLength(1);
+    expect(events[0]!.key).toBe('k');
+    expect((events[0] as KeyboardEvent & { keyCode: number }).keyCode).toBe(75);
+    expect(events[0]!.ctrlKey).toBe(true);
+    expect(events[0]!.altKey).toBe(true);
+    expect(events[0]!.getModifierState('AltGraph')).toBe(false);
   } finally {
     element.remove();
   }
+});
+it('keeps overlay focus when clicking non-interactive content', () => {
+  render(
+    <I18nProvider language="en">
+      <TerminalSelection composer={composer} term={term} />
+      <TerminalPreview
+        bridge={{ composer, cwd: '/a', command: 'ls', dismiss: vi.fn() }}
+        term={term}
+        fill={vi.fn()}
+      />
+    </I18nProvider>,
+  );
+  const copy = button('Copy');
+  copy.focus();
+  const prePress = new MouseEvent('mousedown', {
+    bubbles: true,
+    cancelable: true,
+  });
+  act(() => host.querySelector('pre')!.dispatchEvent(prePress));
+  expect(prePress.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(copy);
+  const buttonPress = new MouseEvent('mousedown', {
+    bubbles: true,
+    cancelable: true,
+  });
+  act(() => copy.dispatchEvent(buttonPress));
+  expect(buttonPress.defaultPrevented).toBe(false);
+  const preview = host.querySelectorAll('section')[1]!;
+  const previewPress = new MouseEvent('mousedown', {
+    bubbles: true,
+    cancelable: true,
+  });
+  act(() => preview.dispatchEvent(previewPress));
+  expect(previewPress.defaultPrevented).toBe(true);
+  const textarea = preview.querySelector('textarea')!;
+  expect(textarea.getAttribute('autocapitalize')).toBe('off');
+  expect(textarea.getAttribute('autocorrect')).toBe('off');
+  expect(textarea.getAttribute('spellcheck')).toBe('false');
+  const textareaPress = new MouseEvent('mousedown', {
+    bubbles: true,
+    cancelable: true,
+  });
+  act(() => textarea.dispatchEvent(textareaPress));
+  expect(textareaPress.defaultPrevented).toBe(false);
 });
 it('lets Tab bubble from selection actions and the staged preview', () => {
   const parentTab = vi.fn();
@@ -488,14 +599,19 @@ it('ignores composing Escape in the staged preview', () => {
       fill={vi.fn()}
     />,
   );
+  const composing = new KeyboardEvent('keydown', {
+    key: 'Escape',
+    bubbles: true,
+    isComposing: true,
+  });
+  const webkit = new KeyboardEvent('keydown', {
+    key: 'Escape',
+    bubbles: true,
+  });
+  Object.defineProperty(webkit, 'keyCode', { get: () => 229 });
   act(() => {
-    host.querySelector('textarea')!.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: 'Escape',
-        bubbles: true,
-        isComposing: true,
-      }),
-    );
+    host.querySelector('textarea')!.dispatchEvent(composing);
+    host.querySelector('textarea')!.dispatchEvent(webkit);
   });
   expect(dismiss).not.toHaveBeenCalled();
 });
@@ -797,6 +913,13 @@ it('strips a leading shell prompt before staging a fenced command', () => {
   expect(normalizeTerminalCommand('user@host:~$ npm test', 'bash')).toBe(
     'npm test',
   );
+  expect(normalizeTerminalCommand('user@host ~/repo$ npm test', 'bash')).toBe(
+    'npm test',
+  );
+  expect(normalizeTerminalCommand('user@host ~ % ls -la', 'bash')).toBe(
+    'ls -la',
+  );
+  expect(normalizeTerminalCommand('user@host ~ %', 'bash')).toBe('');
   expect(normalizeTerminalCommand('[root@host ~]# apt update', 'bash')).toBe(
     'apt update',
   );
@@ -806,6 +929,21 @@ it('strips a leading shell prompt before staging a fenced command', () => {
   expect(normalizeTerminalCommand('PS C:\\repo> npm test', 'powershell')).toBe(
     'npm test',
   );
+  expect(
+    normalizeTerminalCommand('PS C:\\Users\\john.doe> npm test', 'powershell'),
+  ).toBe('npm test');
+  expect(
+    normalizeTerminalCommand('PS C:\\Users\\John Doe> npm test', 'powershell'),
+  ).toBe('npm test');
+  expect(
+    normalizeTerminalCommand('PS C:\\repo> .\\build.ps1', 'powershell'),
+  ).toBe('.\\build.ps1');
+  expect(
+    normalizeTerminalCommand('PS C:\\repo> python3.12 -V', 'powershell'),
+  ).toBe('python3.12 -V');
+  expect(
+    normalizeTerminalCommand('PS C:\\Users\\john.doe>', 'powershell'),
+  ).toBe('');
   expect(normalizeTerminalCommand('PS> Get-ChildItem', 'powershell')).toBe(
     'Get-ChildItem',
   );
@@ -816,6 +954,16 @@ it('strips a leading shell prompt before staging a fenced command', () => {
     '> build.log',
   );
   expect(normalizeTerminalCommand('C:\\repo>npm test', 'cmd')).toBe('npm test');
+  expect(normalizeTerminalCommand('C:\\repo>dir', 'cmd')).toBe('dir');
+  expect(normalizeTerminalCommand('C:\\repo>build.cmd', 'cmd')).toBe(
+    'build.cmd',
+  );
+  expect(normalizeTerminalCommand('C:\\Users\\john.doe>dir /b', 'cmd')).toBe(
+    'dir /b',
+  );
+  expect(normalizeTerminalCommand('C:\\Users\\John Doe>dir', 'cmd')).toBe(
+    'dir',
+  );
   expect(normalizeTerminalCommand('$ npm ci\nnpm test', 'bash')).toBe(
     'npm ci\nnpm test',
   );
@@ -835,6 +983,21 @@ it('keeps commands that only resemble prompts for their fence language', () => {
   );
   expect(normalizeTerminalCommand('> build.log', 'bash')).toBe('> build.log');
   expect(
+    normalizeTerminalCommand('[ -d dist ] # build output exists', 'bash'),
+  ).toBe('[ -d dist ] # build output exists');
+  expect(normalizeTerminalCommand('[ -f foo ] > out', 'fish')).toBe(
+    '[ -f foo ] > out',
+  );
+  expect(normalizeTerminalCommand('C:\\repo\\make>out', 'cmd')).toBe(
+    'C:\\repo\\make>out',
+  );
+  expect(normalizeTerminalCommand('C:\\repo\\make>nul', 'cmd')).toBe(
+    'C:\\repo\\make>nul',
+  );
+  expect(normalizeTerminalCommand('PS C:\\repo\\make>out', 'powershell')).toBe(
+    'PS C:\\repo\\make>out',
+  );
+  expect(
     normalizeTerminalCommand(
       'C:\\Windows\\System32\\ipconfig.exe /all > ipconfig.txt',
       'cmd',
@@ -853,11 +1016,29 @@ it('keeps commands that only resemble prompts for their fence language', () => {
     'C:\\repo\\make>build.log',
   );
   expect(
+    normalizeTerminalCommand('C:\\repo\\gradlew>out.txt 2>&1', 'cmd'),
+  ).toBe('C:\\repo\\gradlew>out.txt 2>&1');
+  expect(normalizeTerminalCommand('C:\\repo\\make>build.log /v', 'cmd')).toBe(
+    'C:\\repo\\make>build.log /v',
+  );
+  expect(
+    normalizeTerminalCommand(
+      'C:\\Windows\\System32\\ipconfig.exe /all > ipconfig.txt',
+      'cmd',
+    ),
+  ).toBe('C:\\Windows\\System32\\ipconfig.exe /all > ipconfig.txt');
+  expect(
     normalizeTerminalCommand(
       'PS -Name pwsh | Stop-Process > log.txt',
       'powershell',
     ),
   ).toBe('PS -Name pwsh | Stop-Process > log.txt');
+  expect(
+    normalizeTerminalCommand(
+      'PS C:\\Windows\\System32\\ipconfig.exe /all > ipconfig.txt',
+      'powershell',
+    ),
+  ).toBe('PS C:\\Windows\\System32\\ipconfig.exe /all > ipconfig.txt');
   expect(
     stageFirstFence('```bash\nPSTOOLS=1 make > /dev/null\n```'),
   ).toHaveBeenCalledWith('PSTOOLS=1 make > /dev/null', undefined);

@@ -55,18 +55,52 @@ export function isSafeTerminalCommand(text: string): boolean {
 }
 
 const SHELL_PROMPT_PATTERNS: Record<ShellKind | 'fish', RegExp> = {
-  bash: /^(?:\[[^\]\r\n]+\][#$%]|[^\s@]+@[^\s:]+(?::[^\s]*)?[#$%]|[$%])(?:[ \t]+|$)/,
-  fish: /^(?:[^\s@]+@[^\s]+[ \t]+[^\s>]+[>#]|\[[^\]\r\n]+\][#$%]|[^\s@]+@[^\s:]+(?::[^\s]*)?[#$%]|[$%])(?:[ \t]+|$)/,
+  bash: /^(?:[$%]|(?:\[[^\]\r\n]*@[^\]\r\n]*\]|[^\s@]+@[^\s@:]+)(?:[ \t]+[^\s]+|:[^\s]*)?[ \t]*[#$%])(?:[ \t]+|$)/,
+  fish: /^(?:[$%]|(?:\[[^\]\r\n]*@[^\]\r\n]*\]|[^\s@]+@[^\s@:]+)(?:[ \t]+[^\s>]+|:[^\s]*)?[ \t]*[>#%$])(?:[ \t]+|$)/,
   powershell:
-    /^PS(?:[ \t](?:[A-Za-z]:|\\\\|~|\/)(?:[^\s.>|&;"'\r\n])*)?>[ \t]*/,
-  cmd: /^[A-Za-z]:(?:[^\s.>|&;"'\r\n])+>(?:[ \t]+|$|(?=\S+[ \t]+))/,
+    /^PS(?:[ \t]+(?:[A-Za-z]:|\\\\|~|\/)(?:[^>|&;"'\r\n ]| [^ />|&;"'\r\n-])*)?>/,
+  cmd: /^[A-Za-z]:(?:[^>|&;"'\r\n ]| [^ />|&;"'\r\n-])*>/,
 };
+
+const SCRIPT_COMMAND_EXTENSION = /\.(?:exe|com|bat|cmd|ps1|sh)$/i;
+const KNOWN_CMDLET =
+  /^(?:Get|Set|New|Remove|Start|Stop|Test|Invoke|Restart|Add|Clear|Copy|Move|Rename|Select|Sort|Where|ForEach|Format|Out|Write|Read|Import|Export)-/;
+
+function stripCommandPrompt(
+  trimmed: string,
+  shell: ShellKind | 'fish',
+): string {
+  const match = SHELL_PROMPT_PATTERNS[shell].exec(trimmed);
+  if (!match) return trimmed;
+  const restRaw = trimmed.slice(match[0].length);
+  const rest = restRaw.replace(/^[ \t]+/, '');
+  if (
+    (shell === 'cmd' || shell === 'powershell') &&
+    rest &&
+    !/^[ \t]/.test(restRaw)
+  ) {
+    const firstToken = rest.split(/[ \t]/, 1)[0]!;
+    const promptPath = match[0].slice(0, -1).replace(/^PS[ \t]+/i, '');
+    const lastSegment = promptPath.split('\\').pop() ?? promptPath;
+    if (SCRIPT_COMMAND_EXTENSION.test(firstToken)) return rest;
+    if (SCRIPT_COMMAND_EXTENSION.test(lastSegment)) return trimmed;
+    if (firstToken.includes('.')) return trimmed;
+    const depth = promptPath.split('\\').length - 1;
+    if (
+      depth > 1 &&
+      !/[ \t.]/.test(lastSegment) &&
+      !KNOWN_CMDLET.test(firstToken)
+    )
+      return trimmed;
+  }
+  return rest;
+}
 
 export function normalizeTerminalCommand(
   text: string,
   shell: ShellKind | 'fish',
 ): string {
-  return text.trim().replace(SHELL_PROMPT_PATTERNS[shell], '');
+  return stripCommandPrompt(text.trim(), shell);
 }
 
 const TERMINAL_KEY_CODES: Record<string, number> = {
@@ -96,10 +130,52 @@ const TERMINAL_KEY_CODES: Record<string, number> = {
   F12: 123,
 };
 const TERMINAL_FORWARD_KEYS = new Set(Object.keys(TERMINAL_KEY_CODES));
+const TERMINAL_CONTROL_KEY_CODES: Record<string, number> = {
+  '\\': 220,
+  ']': 221,
+  '[': 219,
+};
+const TERMINAL_CODE_KEY_CODES: Record<string, number> = {
+  Space: 32,
+  Digit0: 48,
+  Digit1: 49,
+  Digit2: 50,
+  Digit3: 51,
+  Digit4: 52,
+  Digit5: 53,
+  Digit6: 54,
+  Digit7: 55,
+  Digit8: 56,
+  Digit9: 57,
+  Semicolon: 186,
+  Equal: 187,
+  Comma: 188,
+  Minus: 189,
+  Period: 190,
+  Slash: 191,
+  Backquote: 192,
+  BracketLeft: 219,
+  Backslash: 220,
+  BracketRight: 221,
+  Quote: 222,
+};
+
+function isImeComposing(
+  event: Pick<KeyboardEvent, 'isComposing' | 'keyCode'>,
+): boolean {
+  return event.isComposing || event.keyCode === 229;
+}
+
+function copyModifierState(target: KeyboardEvent, source: KeyboardEvent): void {
+  if (typeof source.getModifierState !== 'function') return;
+  Object.defineProperty(target, 'getModifierState', {
+    value: (key: string) => source.getModifierState(key),
+  });
+}
 
 function forwardTerminalKey(term: Terminal, native: KeyboardEvent): boolean {
   const textarea = term.textarea;
-  if (!textarea || native.isComposing) return false;
+  if (!textarea || isImeComposing(native)) return false;
   const codeKey =
     native.code.length === 4 && native.code.startsWith('Key')
       ? native.code.charCodeAt(3)
@@ -108,54 +184,63 @@ function forwardTerminalKey(term: Terminal, native: KeyboardEvent): boolean {
     native.key.length === 1 && /^[a-z]$/i.test(native.key)
       ? native.key.toUpperCase().charCodeAt(0)
       : 0;
-  const ctrlLetter =
+  const ctrlPrintable =
     native.ctrlKey &&
-    !native.shiftKey &&
     !native.altKey &&
     !native.metaKey &&
-    (letterKey > 0 || codeKey > 0);
+    native.key.length === 1 &&
+    (!native.shiftKey || native.key === '_' || native.key === '@');
+  const ctrlCode =
+    codeKey ||
+    letterKey ||
+    TERMINAL_CODE_KEY_CODES[native.code] ||
+    TERMINAL_CONTROL_KEY_CODES[native.key] ||
+    0;
   const plainPrintable =
     native.key.length === 1 &&
     !native.ctrlKey &&
     !native.altKey &&
     !native.metaKey;
   const specialKey = TERMINAL_FORWARD_KEYS.has(native.key) && !native.metaKey;
-  const altGraphChar =
+  const altKeyChar =
     native.key.length === 1 && native.altKey && !native.metaKey;
-  if (!plainPrintable && !specialKey && !ctrlLetter && !altGraphChar)
+  const altGraphChar = altKeyChar && native.getModifierState('AltGraph');
+  if (!plainPrintable && !specialKey && !ctrlPrintable && !altKeyChar)
     return false;
   const keyCode =
     native.keyCode ||
     TERMINAL_KEY_CODES[native.key] ||
-    (ctrlLetter ? codeKey || letterKey : 0) ||
-    (native.key.length === 1 ? native.key.toUpperCase().charCodeAt(0) : 0);
-  if (!keyCode) return false;
+    (ctrlPrintable ? ctrlCode : 0);
+  const pressable =
+    native.key.length === 1 &&
+    !native.metaKey &&
+    (!native.ctrlKey || native.altKey);
+  if (!keyCode && !pressable) return false;
   const init: KeyboardEventInit = {
     key: native.key,
     code: native.code,
     bubbles: true,
     cancelable: true,
-    ctrlKey: native.ctrlKey,
+    ctrlKey: altGraphChar ? false : native.ctrlKey,
     shiftKey: native.shiftKey,
-    altKey: native.altKey,
+    altKey: altGraphChar ? false : native.altKey,
     metaKey: native.metaKey,
     repeat: native.repeat,
   };
   const down = new KeyboardEvent('keydown', init);
-  Object.defineProperty(down, 'keyCode', { get: () => keyCode });
-  Object.defineProperty(down, 'which', { get: () => keyCode });
+  copyModifierState(down, native);
+  if (keyCode) {
+    Object.defineProperty(down, 'keyCode', { get: () => keyCode });
+    Object.defineProperty(down, 'which', { get: () => keyCode });
+  }
   textarea.dispatchEvent(down);
-  if (
-    !down.defaultPrevented &&
-    native.key.length === 1 &&
-    !native.metaKey &&
-    (!native.ctrlKey || native.altKey)
-  ) {
+  if (!down.defaultPrevented && pressable) {
     const press = new KeyboardEvent('keypress', init);
+    copyModifierState(press, native);
     const pressCode = native.key.charCodeAt(0);
     for (const prop of ['keyCode', 'which', 'charCode'] as const) {
       const value = prop === 'charCode' ? pressCode : keyCode;
-      Object.defineProperty(press, prop, { get: () => value });
+      if (value) Object.defineProperty(press, prop, { get: () => value });
     }
     textarea.dispatchEvent(press);
   }
@@ -314,6 +399,21 @@ export function TerminalCommand({
   );
 }
 
+function preserveOverlayFocus(event: {
+  target: EventTarget | null;
+  preventDefault(): void;
+}): void {
+  const target = event.target;
+  if (
+    !(target instanceof Element) ||
+    target.closest(
+      'button, label, textarea, input, a, select, [role="menuitem"], [contenteditable="true"]',
+    ) === null
+  ) {
+    event.preventDefault();
+  }
+}
+
 export function TerminalPreview({
   bridge,
   term,
@@ -350,6 +450,7 @@ export function TerminalPreview({
   return (
     <section
       className="absolute inset-x-2 bottom-2 z-10 flex max-h-[45%] flex-col gap-1 overflow-auto rounded border bg-background p-2 text-xs text-foreground shadow-md"
+      onMouseDown={preserveOverlayFocus}
       onBlur={(event) => {
         const next = event.relatedTarget;
         if (
@@ -364,7 +465,7 @@ export function TerminalPreview({
       onKeyDown={(event) => {
         if (event.key === 'Tab') return;
         event.stopPropagation();
-        if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+        if (event.key === 'Escape' && !isImeComposing(event.nativeEvent)) {
           event.preventDefault();
           dismiss();
         }
@@ -375,6 +476,9 @@ export function TerminalPreview({
         <textarea
           ref={inputRef}
           dir="ltr"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
           className="block w-full rounded border bg-background p-1 font-mono"
           rows={2}
           value={text}
@@ -532,22 +636,35 @@ export function TerminalSelection({
       ref={sectionRef}
       aria-label={m['terminal.ai.warning']}
       className={`absolute inset-x-2 z-10 max-h-[40%] overflow-auto rounded border bg-background p-2 text-xs text-foreground shadow-md ${above ? 'top-2' : 'bottom-2'}`}
+      onMouseDown={preserveOverlayFocus}
       onKeyDown={(event) => {
         if (event.key === 'Tab') return;
-        event.stopPropagation();
-        if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+        if (event.key === 'Escape' && !isImeComposing(event.nativeEvent)) {
           event.preventDefault();
+          event.stopPropagation();
           term.clearSelection();
           setSelection('');
           setBlocked(undefined);
           term.focus();
           return;
         }
-        if (event.nativeEvent.isComposing) return;
+        if (isImeComposing(event.nativeEvent)) {
+          event.stopPropagation();
+          return;
+        }
         const target = event.target;
         const onButton =
           target instanceof HTMLElement && target.closest('button') !== null;
-        if (onButton && (event.key === ' ' || event.key === 'Enter')) return;
+        if (
+          onButton &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          !event.metaKey &&
+          (event.key === ' ' || event.key === 'Enter')
+        ) {
+          event.stopPropagation();
+          return;
+        }
         if (forwardTerminalKey(term, event.nativeEvent)) {
           event.preventDefault();
           event.stopPropagation();
