@@ -839,12 +839,6 @@ public final class ApiModels {
     public record WebShellTurn(String turnId, String sessionId,
             String status, long submittedAt, Long completedAt,
             String errorCode, Integer retryCount, Long retryAfter) {
-        public WebShellTurn(String turnId, String sessionId,
-                String status, long submittedAt, Long completedAt,
-                String errorCode) {
-            this(turnId, sessionId, status, submittedAt, completedAt,
-                    errorCode, null, null);
-        }
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -882,25 +876,6 @@ public final class ApiModels {
             List<WebShellSessionPr> prs, Boolean pendingApproval, Boolean pendingQuestion,
             Integer queuedMessageCount, Boolean hasRunningBackgroundTasks,
             Integer childSessionCount) {
-        public WebShellSession(String sessionId, String title,
-                String agentId, String status, long createdAt, long updatedAt,
-                WebShellTurn activeTurn, Object environment, long lastSequence,
-                WebShellWorkspace workspace,
-                WebShellSessionCapabilities capabilities, String approvalMode,
-                WebShellModelContext modelContext, WebShellModelSelection modelSelection,
-                Long approvalRevision, String initialApprovalMode, boolean planMode, boolean planModeSupported,
-                Long compactionRevision, String contextCompressionOperationId,
-                WebShellLifecycleOperation lifecycleOperation, SessionRecovery recovery,
-                SessionWorktreeStore.Descriptor worktree,
-                List<WebShellSessionPr> prs, Boolean pendingApproval, Boolean pendingQuestion) {
-            this(sessionId, title, agentId, status, createdAt, updatedAt,
-                    activeTurn, environment, lastSequence, workspace, capabilities, approvalMode,
-                    modelContext, modelSelection, approvalRevision, initialApprovalMode, planMode,
-                    planModeSupported, compactionRevision, contextCompressionOperationId,
-                    lifecycleOperation, recovery, worktree, prs, pendingApproval, pendingQuestion,
-                    null, null, null);
-        }
-
         public WebShellSession withAttention(boolean approval, boolean question) {
             return new WebShellSession(sessionId, title, agentId, status, createdAt, updatedAt,
                     activeTurn, environment, lastSequence, workspace, capabilities, approvalMode,

@@ -782,6 +782,8 @@ export function useSyncManagedDetailSummary({
   sessionUnavailable,
   listsComplete,
   sessionId,
+  // Not read below: a list poll can drop counters the detail read still holds,
+  // so a new `sessions` array must re-apply the summary.
   sessions,
   lifecycle,
   archiveState,

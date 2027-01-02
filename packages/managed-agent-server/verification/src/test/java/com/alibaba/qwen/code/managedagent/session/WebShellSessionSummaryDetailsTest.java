@@ -115,6 +115,11 @@ class WebShellSessionSummaryDetailsTest {
         fixture.insertQueuedMessage(tenant, busy, "msg-claimed", 4, "claimed");
         fixture.insertQueuedMessage(tenant, quiet, "msg-withdrawn", 1, "withdrawn");
         fixture.insertQueuedMessage(tenant, closed, "msg-closed", 1, "queued");
+        // A queue paused by a context revision keeps its prompts admitted and
+        // unstarted, so the count must not drop to zero.
+        String blockedQueue = fixture.createSession(tenant, "blocked-queue");
+        fixture.insertQueuedMessage(tenant, blockedQueue, "msg-bq1", 1, "queued");
+        fixture.insertQueuedMessage(tenant, blockedQueue, "msg-bq2", 2, "recovery_blocked");
 
         fixture.insertTaskRecord(tenant, busy, "child_run", "shell-1", "background_shell", "running");
         fixture.insertTaskRecord(tenant, monitorSession, "monitor_run", "mon-1", "monitor", "waiting");
@@ -172,6 +177,11 @@ class WebShellSessionSummaryDetailsTest {
         assertThat(quietRow.queuedMessageCount()).isNull();
         assertThat(quietRow.hasRunningBackgroundTasks()).isNull();
         assertThat(quietRow.childSessionCount()).isNull();
+
+        // A recovery-blocked prompt is admitted and unstarted, so it counts
+        // alongside queued ones; a claimed prompt belongs to the running turn.
+        WebShellSession blockedRow = byId(alicePage, blockedQueue);
+        assertThat(blockedRow.queuedMessageCount()).isEqualTo(2);
 
         // Non-ACTIVE sessions suppress queuedMessageCount and hasRunningBackgroundTasks.
         WebShellSession closedRow = byId(alicePage, closed);

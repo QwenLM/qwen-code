@@ -442,7 +442,8 @@ final class AgentSessionQueries {
                 args.add(actorId);
             }
             jdbc.query("SELECT 'queued' AS metric, session_id, COUNT(*) AS cnt FROM ma_user_message"
-                    + " WHERE state = 'queued' AND tenant_id = ? AND session_id IN (" + placeholders + ")"
+                    + " WHERE state IN ('queued', 'recovery_blocked')"
+                    + " AND tenant_id = ? AND session_id IN (" + placeholders + ")"
                     + " GROUP BY session_id"
                     + " UNION ALL "
                     + "SELECT 'bg' AS metric, session_id, COUNT(*) AS cnt FROM ma_session_record"
