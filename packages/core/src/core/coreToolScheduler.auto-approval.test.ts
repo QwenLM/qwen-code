@@ -390,15 +390,56 @@ describe('CoreToolScheduler AUTO approval snapshots', () => {
     const internal = harness.scheduler as unknown as {
       setArgsInternal(callId: string, args: unknown): boolean;
     };
+    const callsBefore = harness.onToolCallsUpdate.mock.calls.length;
     expect(
       internal.setArgsInternal('auto-invalid', { command: 'invalid' }),
     ).toBe(false);
-    expect(
-      lastBatch(harness.onToolCallsUpdate).find(
-        (call) => call.request.callId === 'auto-invalid',
-      ),
-    ).toMatchObject({
+    const updatesAfter = harness.onToolCallsUpdate.mock.calls
+      .slice(callsBefore)
+      .map(([calls]) =>
+        (calls as ToolCall[]).find(
+          (call) => call.request.callId === 'auto-invalid',
+        ),
+      );
+    expect(updatesAfter).toHaveLength(1);
+    expect(updatesAfter[0]).toMatchObject({
       status: 'error',
+      autoApproval: { source: 'classifier', result: 'cancelled' },
+    });
+  });
+
+  it('cancels an in-flight review without firing a mid-transition notification', async () => {
+    runSideQueryMock.mockImplementationOnce(() => new Promise(() => {}));
+    const harness = createHarness(askingTool());
+    const controller = new AbortController();
+    void harness.scheduler.schedule(
+      [shellRequest('auto-mid-map', 'npm test')],
+      controller.signal,
+    );
+    await vi.waitFor(() =>
+      expect(
+        reportedCalls(harness.onToolCallsUpdate).some(
+          (call) =>
+            call.request.callId === 'auto-mid-map' &&
+            call.autoApproval?.result === 'reviewing',
+        ),
+      ).toBe(true),
+    );
+    const callsBefore = harness.onToolCallsUpdate.mock.calls.length;
+    const internal = harness.scheduler as unknown as {
+      setStatusInternal(callId: string, status: 'cancelled', aux: string): void;
+    };
+    internal.setStatusInternal('auto-mid-map', 'cancelled', 'aborted');
+    const updatesAfter = harness.onToolCallsUpdate.mock.calls
+      .slice(callsBefore)
+      .map(([calls]) =>
+        (calls as ToolCall[]).find(
+          (call) => call.request.callId === 'auto-mid-map',
+        ),
+      );
+    expect(updatesAfter).toHaveLength(1);
+    expect(updatesAfter[0]).toMatchObject({
+      status: 'cancelled',
       autoApproval: { source: 'classifier', result: 'cancelled' },
     });
   });

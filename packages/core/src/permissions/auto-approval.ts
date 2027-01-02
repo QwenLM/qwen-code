@@ -43,6 +43,7 @@ export class AutoApprovalReviews {
     ToolCallRequestInfo,
     AutoApprovalReview
   >();
+  private suppressNotify = false;
 
   constructor(
     private readonly notify: () => void,
@@ -54,6 +55,17 @@ export class AutoApprovalReviews {
     private readonly getSessionId?: () => string | undefined,
   ) {}
 
+  private withNotify(notify: boolean, run: () => void) {
+    if (notify) return run();
+    const prev = this.suppressNotify;
+    this.suppressNotify = true;
+    try {
+      run();
+    } finally {
+      this.suppressNotify = prev;
+    }
+  }
+
   isCurrent(
     request: ToolCallRequestInfo,
     review: AutoApprovalReview | undefined,
@@ -61,8 +73,8 @@ export class AutoApprovalReviews {
     return this.reviews.get(request) === review;
   }
 
-  cancel(request: ToolCallRequestInfo) {
-    this.reviews.get(request)?.cancel();
+  cancel(request: ToolCallRequestInfo, notify = true) {
+    this.withNotify(notify, () => this.reviews.get(request)?.cancel());
   }
 
   retarget(previous: ToolCallRequestInfo, next: ToolCallRequestInfo) {
@@ -72,9 +84,13 @@ export class AutoApprovalReviews {
     this.reviews.set(next, review);
   }
 
-  retargetAndCancel(previous: ToolCallRequestInfo, next: ToolCallRequestInfo) {
+  retargetAndCancel(
+    previous: ToolCallRequestInfo,
+    next: ToolCallRequestInfo,
+    notify = true,
+  ) {
     this.retarget(previous, next);
-    this.cancel(next);
+    this.cancel(next, notify);
   }
 
   allow(request: ToolCallRequestInfo, explicit?: boolean) {
@@ -86,7 +102,7 @@ export class AutoApprovalReviews {
     const sessionId = this.getSessionId?.();
     const review = new AutoApprovalReview((snapshot) => {
       this.onSnapshot?.(request, snapshot, sessionId);
-      this.notify();
+      if (!this.suppressNotify) this.notify();
     });
     this.reviews.set(request, review);
     return review;

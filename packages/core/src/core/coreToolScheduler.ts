@@ -2387,7 +2387,7 @@ export class CoreToolScheduler {
       }
 
       // currentCall is a non-terminal state here and should have startTime and tool.
-      this.autoReviews.cancel(currentCall.request);
+      this.autoReviews.cancel(currentCall.request, false);
       const existingStartTime = currentCall.startTime;
       const toolInstance = currentCall.tool;
       const invocation = currentCall.invocation;
@@ -2594,7 +2594,7 @@ export class CoreToolScheduler {
       // The call drops this invocation whether or not the new input builds.
       releaseInvocation(this.invocationReleases, targetCallId, call.invocation);
       if (invocationOrError instanceof Error) {
-        this.autoReviews.retargetAndCancel(call.request, nextRequest);
+        this.autoReviews.retargetAndCancel(call.request, nextRequest, false);
         invocationError = invocationOrError;
         const response = createErrorResponse(
           call.request,

@@ -361,9 +361,10 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
                     __invocationDesc?: string;
                     __resolvedName?: string;
                   };
+                const review = (c.args as { __review?: object })?.__review;
                 return {
                   status: 'awaiting_approval',
-                  autoApproval: (c.args as { __review?: unknown })?.__review,
+                  autoApproval: review ? { ...review } : undefined,
                   request: resolvedName
                     ? {
                         ...c,
@@ -3933,7 +3934,11 @@ describe('livePromptEvents', () => {
           value: {
             callId: 'd2',
             name: 'run_shell_command',
-            args: { __invocationDesc: 'Read' },
+            args: {
+              __invocationDesc: 'Read',
+              __review: review,
+              __final: review,
+            },
           },
         };
         return;
@@ -3945,21 +3950,19 @@ describe('livePromptEvents', () => {
     )) as OpenTuiStreamEvent[];
 
     const descs = events.filter((e) => e.type === 'tool-description');
-    expect(descs).toHaveLength(2);
-    expect(descs).toEqual(
-      expect.arrayContaining([
-        { type: 'tool-description', id: 'd1', description: 'Run' },
-        { type: 'tool-description', id: 'd2', description: 'Read' },
-      ]),
-    );
+    expect(descs).toEqual([
+      { type: 'tool-description', id: 'd2', description: 'Read' },
+      { type: 'tool-description', id: 'd1', description: 'Run' },
+    ]);
     const approvals = events.filter((e) => e.type === 'auto-approval');
     expect(approvals).toEqual([
+      { type: 'auto-approval', id: 'd2', snapshot: review },
       { type: 'auto-approval', id: 'd1', snapshot: review },
       { type: 'auto-approval', id: 'd1', snapshot: final },
     ]);
-    expect(events.indexOf(approvals[0]!)).toBeGreaterThan(
-      events.indexOf(descs.find((e) => e.id === 'd1')!),
-    );
+    expect(
+      events.indexOf(approvals.find((e) => e.id === 'd1')!),
+    ).toBeGreaterThan(events.indexOf(descs.find((e) => e.id === 'd1')!));
   });
 
   it('relabels a deferred consultation with the scheduler-resolved Advisor', async () => {

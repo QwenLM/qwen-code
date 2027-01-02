@@ -93,6 +93,23 @@ describe('QwenSessionUpdateHandler', () => {
     }
   });
 
+  it('forwards status-less tool_call_update frames carrying locations', () => {
+    handler.handleSessionUpdate({
+      sessionId: 'test-session',
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call-loc',
+        locations: [{ path: '/repo/src/index.ts', line: 12 }],
+      },
+    } as unknown as SessionNotification);
+    expect(mockCallbacks.onToolCall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolCallId: 'call-loc',
+        locations: [{ path: '/repo/src/index.ts', line: 12 }],
+      }),
+    );
+  });
+
   it('preserves normal text and duration-only usage metadata', () => {
     handler.handleSessionUpdate({
       sessionId: 'test-session',

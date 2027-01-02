@@ -487,4 +487,193 @@ describe('Session AUTO policy snapshots', () => {
     expect(mockClient.requestPermission).not.toHaveBeenCalled();
     expect(executeSpy).toHaveBeenCalled();
   });
+
+  it('records policy blocked for a denied replacement shell call when Plan inherits AUTO', async () => {
+    const executeSpy = vi.fn();
+    const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
+    const deniedCommand = 'rm -rf /';
+    const tool = {
+      name: core.ToolNames.SHELL,
+      kind: core.Kind.Execute,
+      build: vi.fn((params: Record<string, unknown>) => ({
+        params,
+        getDefaultPermission: vi
+          .fn()
+          .mockResolvedValue(
+            params['command'] === deniedCommand ? 'deny' : 'ask',
+          ),
+        getConfirmationDetails: vi.fn().mockResolvedValue({
+          type: 'exec',
+          title: 'Need permission',
+          command: String(params['command']),
+          rootCommand: 'sh',
+          onConfirm: onConfirmSpy,
+        }),
+        getDescription: vi.fn().mockReturnValue('Run command'),
+        toolLocations: vi.fn().mockReturnValue([]),
+        execute: executeSpy,
+      })),
+    };
+    let mode: ApprovalMode = ApprovalMode.AUTO;
+    mockToolRegistry.getTool.mockReturnValue(tool);
+    mockConfig.getApprovalMode = vi.fn(() => mode);
+    mockConfig.getPlanExecutionMode = vi
+      .fn()
+      .mockReturnValue(ApprovalMode.AUTO);
+    mockConfig.getTargetDir = vi.fn().mockReturnValue('/repo');
+    mockConfig.getCwd = vi.fn().mockReturnValue('/repo');
+    mockConfig.getPermissionManager = vi.fn().mockReturnValue(null);
+    mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
+    mockConfig.getAutoModeDenialState = vi.fn().mockReturnValue({
+      consecutiveBlock: 0,
+      consecutiveUnavailable: 0,
+      totalBlock: 20,
+      totalUnavailable: 0,
+    });
+    mockConfig.setAutoModeDenialState = vi.fn();
+    mockConfig.getAutoModeSettings = vi.fn().mockReturnValue({});
+    hookBus({
+      PermissionRequest: () => {
+        mode = ApprovalMode.PLAN;
+        return allowOutput({
+          updatedInput: { command: deniedCommand },
+        });
+      },
+    });
+    mockChat.sendMessageStream = vi.fn().mockResolvedValue(
+      createStreamWithChunks([
+        {
+          type: core.StreamEventType.CHUNK,
+          value: {
+            functionCalls: [
+              {
+                id: 'call-plan-auto-replacement-deny',
+                name: core.ToolNames.SHELL,
+                args: { command: 'rm /tmp/example' },
+              },
+            ],
+          },
+        },
+      ]),
+    );
+
+    await session.prompt({
+      sessionId: 'test-session-id',
+      prompt: [{ type: 'text', text: 'run tool' }],
+    });
+
+    const approvals = vi
+      .mocked(mockClient.sessionUpdate)
+      .mock.calls.flatMap(([{ update }]) =>
+        update.sessionUpdate === 'tool_call_update' &&
+        update.toolCallId === 'call-plan-auto-replacement-deny' &&
+        update._meta?.['autoApproval']
+          ? [update._meta['autoApproval']]
+          : [],
+      );
+    expect(approvals).toEqual([
+      expect.objectContaining({
+        source: 'fallback',
+        result: 'fallback',
+        reasonCode: 'total_denial',
+      }),
+      expect.objectContaining({
+        source: 'policy',
+        result: 'blocked',
+        stages: [],
+      }),
+    ]);
+    expect(executeSpy).not.toHaveBeenCalled();
+  });
+
+  it('records policy blocked for a denied replacement in runTool when Plan inherits AUTO', async () => {
+    const executeSpy = vi.fn();
+    const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
+    const deniedCommand = 'rm -rf /';
+    const tool = {
+      name: core.ToolNames.SHELL,
+      kind: core.Kind.Execute,
+      build: vi.fn((params: Record<string, unknown>) => ({
+        params,
+        getDefaultPermission: vi
+          .fn()
+          .mockResolvedValue(
+            params['command'] === deniedCommand ? 'deny' : 'ask',
+          ),
+        getConfirmationDetails: vi.fn().mockResolvedValue({
+          type: 'exec',
+          title: 'Need permission',
+          command: String(params['command']),
+          rootCommand: 'sh',
+          onConfirm: onConfirmSpy,
+        }),
+        getDescription: vi.fn().mockReturnValue('Run command'),
+        toolLocations: vi.fn().mockReturnValue([]),
+        execute: executeSpy,
+      })),
+    };
+    let mode: ApprovalMode = ApprovalMode.AUTO;
+    mockToolRegistry.getTool.mockReturnValue(tool);
+    mockConfig.getApprovalMode = vi.fn(() => mode);
+    mockConfig.getPlanExecutionMode = vi
+      .fn()
+      .mockReturnValue(ApprovalMode.AUTO);
+    mockConfig.getTargetDir = vi.fn().mockReturnValue('/repo');
+    mockConfig.getCwd = vi.fn().mockReturnValue('/repo');
+    mockConfig.getPermissionManager = vi.fn().mockReturnValue(null);
+    mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
+    mockConfig.getAutoModeDenialState = vi.fn().mockReturnValue({
+      consecutiveBlock: 0,
+      consecutiveUnavailable: 0,
+      totalBlock: 20,
+      totalUnavailable: 0,
+    });
+    mockConfig.setAutoModeDenialState = vi.fn();
+    mockConfig.getAutoModeSettings = vi.fn().mockReturnValue({});
+    hookBus({
+      PermissionRequest: () => {
+        mode = ApprovalMode.PLAN;
+        return allowOutput({
+          updatedInput: { command: deniedCommand },
+        });
+      },
+    });
+    const runTool = (
+      session as unknown as {
+        runTool: (
+          signal: AbortSignal,
+          promptId: string,
+          fc: { id: string; name: string; args: Record<string, unknown> },
+        ) => Promise<unknown>;
+      }
+    ).runTool.bind(session);
+    await runTool(new AbortController().signal, 'prompt-1', {
+      id: 'call-run-tool-plan-auto-deny',
+      name: core.ToolNames.SHELL,
+      args: { command: 'rm /tmp/example' },
+    });
+
+    const approvals = vi
+      .mocked(mockClient.sessionUpdate)
+      .mock.calls.flatMap(([{ update }]) =>
+        update.sessionUpdate === 'tool_call_update' &&
+        update.toolCallId === 'call-run-tool-plan-auto-deny' &&
+        update._meta?.['autoApproval']
+          ? [update._meta['autoApproval']]
+          : [],
+      );
+    expect(approvals).toEqual([
+      expect.objectContaining({
+        source: 'fallback',
+        result: 'fallback',
+        reasonCode: 'total_denial',
+      }),
+      expect.objectContaining({
+        source: 'policy',
+        result: 'blocked',
+        stages: [],
+      }),
+    ]);
+    expect(executeSpy).not.toHaveBeenCalled();
+  });
 });

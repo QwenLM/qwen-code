@@ -227,7 +227,9 @@ async function renderDetail(options: {
               rootToolCallId="agent-1"
               initialRootTool={makeRootTool({
                 autoApproval: options.autoApproval,
-                status: options.rootStatus,
+                ...(options.rootStatus !== undefined
+                  ? { status: options.rootStatus }
+                  : {}),
               })}
               workspaceCwd="/work/project"
             />
@@ -296,6 +298,45 @@ describe('SubagentDetail overview host integration', () => {
         },
       });
       expect(view.querySelector('details')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows a reviewing root approval on an active subagent detail after the delay', async () => {
+    workspaceClient.resolveSubagentSession.mockResolvedValue({
+      sessionId: 'subagent.cGFyZW50.task-1',
+      taskId: 'task-1',
+      status: 'running',
+      title: 'Explore',
+    });
+    vi.useFakeTimers();
+    vi.setSystemTime(2000);
+    try {
+      const view = await renderDetail({
+        autoApproval: {
+          id: '00000000-0000-4000-8000-000000000003',
+          source: 'classifier',
+          result: 'reviewing',
+          stages: [
+            {
+              stage: 'fast',
+              model: 'fast-model',
+              status: 'running',
+              startedAt: 0,
+            },
+          ],
+        },
+      });
+      const details = view.querySelector('details')!;
+      expect(details).not.toBeNull();
+      expect(details.querySelector('summary')?.textContent).toBe(
+        'Auto approval',
+      );
+      expect(
+        details.querySelector('[data-testid="auto-approval-details"]')
+          ?.textContent,
+      ).toContain('Reviewing');
     } finally {
       vi.useRealTimers();
     }

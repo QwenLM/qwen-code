@@ -330,14 +330,35 @@ describe('UiTelemetryService AUTO approval stats', () => {
     const auto = snapshot({
       result: 'approved',
       durationMs: 7,
+      stages: [
+        {
+          stage: 'fast',
+          model: 'fast-model',
+          status: 'completed',
+          startedAt: 100,
+          durationMs: 5,
+          inputTokens: 11,
+          outputTokens: 2,
+          totalTokens: 13,
+        },
+      ],
+    });
+    const noModelAuto = snapshot({
+      result: 'approved',
+      durationMs: 7,
       stages: [],
     });
 
-    expect(service.recordAutoApproval('session-a', 'call-1', auto)).toBe(true);
+    expect(service.recordAutoApproval('session-a', 'call-1', noModelAuto)).toBe(
+      true,
+    );
     expect(service.recordAutoApproval('session-b', 'call-1', auto)).toBe(true);
     expect(
       service.getAutoApprovalStatsForSession('session-a'),
     ).not.toHaveProperty('tokens');
+    expect(service.getMetricsForSession('session-a').models).toEqual({});
+    expect(service.getMetricsForSession('session-b').models).toEqual({});
+
     service.addEvent(
       {
         'event.name': EVENT_API_RESPONSE,
@@ -355,22 +376,58 @@ describe('UiTelemetryService AUTO approval stats', () => {
       } as Parameters<UiTelemetryService['addEvent']>[0],
       'session-a',
     );
+    const metricsBefore = structuredClone(
+      service.getMetricsForSession('session-a'),
+    );
+    expect(
+      service.recordAutoApproval(
+        'session-a',
+        'call-2',
+        snapshot({
+          id: 'review-2',
+          result: 'approved',
+          durationMs: 9,
+          stages: auto.stages,
+        }),
+      ),
+    ).toBe(true);
 
     expect(service.getAutoApprovalStatsForSession('session-a')).toMatchObject({
-      reviewCount: 1,
-      approvedCount: 1,
-      totalDurationMs: 7,
+      reviewCount: 2,
+      approvedCount: 2,
+      totalDurationMs: 16,
+      tokens: { inputTokens: 11, outputTokens: 2, totalTokens: 13 },
     });
     expect(service.getAutoApprovalStatsForSession('session-b')).toMatchObject({
       reviewCount: 1,
       approvedCount: 1,
     });
+    expect(service.getMetricsForSession('session-a')).toEqual(metricsBefore);
+    expect(service.getMetricsForSession('session-a').models).toEqual({
+      'main-model': expect.objectContaining({
+        api: expect.objectContaining({ totalRequests: 1 }),
+        tokens: expect.objectContaining({
+          prompt: 10,
+          candidates: 20,
+          total: 30,
+        }),
+      }),
+    });
+  });
+
+  it('rejects AUTO snapshots for a closed session', () => {
+    const service = new UiTelemetryService();
+    service.removeSession('session-closed');
     expect(
-      service.getAutoApprovalStatsForSession('session-a'),
-    ).not.toHaveProperty('tokens');
-    expect(service.getMetricsForSession('session-a').models).toHaveProperty(
-      'main-model',
-    );
+      service.recordAutoApproval(
+        'session-closed',
+        'call-1',
+        snapshot({ result: 'approved', stages: [] }),
+      ),
+    ).toBe(false);
+    expect(
+      service.getAutoApprovalStatsForSession('session-closed').reviewCount,
+    ).toBe(0);
   });
 
   it('restores and clears session AUTO state with replay lifecycle', () => {

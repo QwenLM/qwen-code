@@ -212,6 +212,52 @@ describe('ToolMessage autoApproval (Ink parity)', () => {
     }
   });
 
+  it('shows a late-arriving old reviewing snapshot immediately after an earlier mount', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_000);
+      const baseProps: React.ComponentProps<typeof ToolMessage> = {
+        callId: 'call-late-old-review',
+        name: 'Shell',
+        description: 'npm test',
+        resultDisplay: undefined,
+        status: ToolCallStatus.Pending,
+        confirmationDetails: undefined,
+        contentWidth: 80,
+      };
+      const { lastFrame, rerender, unmount } = renderToolMessage(baseProps);
+      expect(lastFrame()).not.toContain('Auto ·');
+
+      vi.setSystemTime(5_000);
+      rerender(
+        <SettingsContext.Provider value={mockSettings}>
+          <StreamingContext.Provider value={StreamingState.Idle}>
+            <ToolMessage
+              {...baseProps}
+              autoApproval={{
+                id: 'late-old-review',
+                source: 'classifier',
+                result: 'reviewing',
+                stages: [
+                  {
+                    stage: 'fast',
+                    model: 'fast-model',
+                    status: 'running',
+                    startedAt: 4_400,
+                  },
+                ],
+              }}
+            />
+          </StreamingContext.Provider>
+        </SettingsContext.Provider>,
+      );
+      expect(lastFrame()).toContain('Auto · reviewing · fast');
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('omits Auto row for legacy calls without autoApproval', () => {
     const { lastFrame, unmount } = renderToolMessage({
       callId: 'call-legacy',

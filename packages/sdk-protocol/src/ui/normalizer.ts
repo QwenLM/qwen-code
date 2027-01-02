@@ -1251,7 +1251,10 @@ function normalizeSessionUpdate(
         update['status'] === undefined &&
         update['content'] === undefined &&
         update['title'] === undefined &&
-        update['kind'] === undefined
+        update['kind'] === undefined &&
+        update['rawInput'] === undefined &&
+        update['rawOutput'] === undefined &&
+        update['locations'] === undefined
       ) {
         const hasLifecycle = Object.hasOwn(meta, 'toolLifecycle');
         const lifecycle = hasLifecycle

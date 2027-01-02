@@ -16199,7 +16199,13 @@ export class Session implements SessionContext {
                         return replacementFlowCancellation;
                       }
                       if (replacementFlow.finalPermission === 'deny') {
-                        if (this.config.getApprovalMode() === ApprovalMode.AUTO)
+                        if (
+                          getToolApprovalMode(
+                            this.config,
+                            policyToolName,
+                            replacementFlow,
+                          ) === ApprovalMode.AUTO
+                        )
                           newAutoReview().policy('blocked');
                         return reject(
                           replacementFlow.denyMessage ??

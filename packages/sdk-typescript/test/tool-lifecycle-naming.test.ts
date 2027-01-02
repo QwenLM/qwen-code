@@ -988,4 +988,70 @@ describe('tool lifecycle naming conformance fixture', () => {
       expect(rendered).not.toContain(phrase);
     }
   });
+
+  it('preserves rawInput and locations on status-less updates carrying _meta.autoApproval', () => {
+    const rawInputEvents = normalizeDaemonEvent({
+      v: 1,
+      id: 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'hybrid-1',
+          rawInput: { command: 'ls' },
+          _meta: {
+            toolName: 'Bash',
+            autoApproval: {
+              id: '2f000000-0000-4000-8000-000000000011',
+              source: 'classifier',
+              result: 'approved',
+              stages: [],
+            },
+          },
+        },
+      },
+    });
+    expect(rawInputEvents).toHaveLength(1);
+    expect(rawInputEvents[0]).toMatchObject({
+      type: 'tool.update',
+      toolCallId: 'hybrid-1',
+      rawInput: { command: 'ls' },
+      autoApproval: { source: 'classifier', result: 'approved' },
+    });
+    expect(
+      (rawInputEvents[0] as { nameOnly?: boolean }).nameOnly,
+    ).toBeUndefined();
+
+    const locationsEvents = normalizeDaemonEvent({
+      v: 1,
+      id: 2,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'hybrid-2',
+          locations: [{ path: '/repo/a.ts', line: 5 }],
+          _meta: {
+            toolName: 'Read',
+            autoApproval: {
+              id: '2f000000-0000-4000-8000-000000000012',
+              source: 'policy',
+              result: 'approved',
+              stages: [],
+            },
+          },
+        },
+      },
+    });
+    expect(locationsEvents).toHaveLength(1);
+    expect(locationsEvents[0]).toMatchObject({
+      type: 'tool.update',
+      toolCallId: 'hybrid-2',
+      locations: [{ path: '/repo/a.ts', line: 5 }],
+      autoApproval: { source: 'policy', result: 'approved' },
+    });
+    expect(
+      (locationsEvents[0] as { nameOnly?: boolean }).nameOnly,
+    ).toBeUndefined();
+  });
 });

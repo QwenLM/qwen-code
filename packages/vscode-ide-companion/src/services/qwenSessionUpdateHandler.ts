@@ -168,7 +168,8 @@ export class QwenSessionUpdateHandler {
           update.title === undefined &&
           update.kind === undefined &&
           update.rawInput === undefined &&
-          (update as { rawOutput?: unknown }).rawOutput === undefined
+          (update as { rawOutput?: unknown }).rawOutput === undefined &&
+          update.locations === undefined
         ) {
           break;
         }

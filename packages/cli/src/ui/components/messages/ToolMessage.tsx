@@ -815,23 +815,28 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
   autoApproval,
 }) => {
   const settings = useSettings();
-  const [autoApprovalNow, setAutoApprovalNow] = React.useState(() =>
-    Date.now(),
+  const [autoApprovalTick, refreshAutoApproval] = React.useReducer(
+    (n: number) => n + 1,
+    0,
   );
   const clampAutoApproval = useClampedAutoApproval();
   const clampedAutoApproval = clampAutoApproval(autoApproval);
-  const autoApprovalResult = clampedAutoApproval?.result;
-  const autoApprovalStartedAt = clampedAutoApproval?.stages[0]?.startedAt;
+  const autoApprovalNow = Date.now();
+  const autoApprovalDue =
+    clampedAutoApproval?.result === 'reviewing' &&
+    clampedAutoApproval.stages[0]?.startedAt !== undefined
+      ? clampedAutoApproval.stages[0].startedAt + autoApprovalReviewDelayMs
+      : Infinity;
+  const autoApprovalNextDue =
+    autoApprovalDue > autoApprovalNow ? autoApprovalDue : Infinity;
   React.useEffect(() => {
-    if (autoApprovalResult !== 'reviewing') return;
-    const startedAt = autoApprovalStartedAt ?? Date.now();
-    const delay = Math.max(
-      0,
-      autoApprovalReviewDelayMs - (Date.now() - startedAt),
+    if (!Number.isFinite(autoApprovalNextDue)) return;
+    const timer = setTimeout(
+      refreshAutoApproval,
+      Math.max(0, autoApprovalNextDue - Date.now()),
     );
-    const timer = setTimeout(() => setAutoApprovalNow(Date.now()), delay);
     return () => clearTimeout(timer);
-  }, [autoApprovalResult, autoApprovalStartedAt]);
+  }, [autoApprovalNextDue, autoApprovalTick]);
   const autoApprovalRow = clampedAutoApproval
     ? autoApprovalDisplay(clampedAutoApproval, autoApprovalNow)
     : undefined;
