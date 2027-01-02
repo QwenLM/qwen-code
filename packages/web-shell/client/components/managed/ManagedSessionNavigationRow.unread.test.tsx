@@ -132,6 +132,37 @@ it('names the finished state on a compact row for assistive tech', async () => {
   }
 });
 
+it('does not repeat the completion word when the state label already says it', async () => {
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedCompactSessionRow
+            sessionId="s1"
+            title="Task"
+            // Russian renders both keys as "Завершено"; the row must not spell
+            // the same word twice.
+            stateLabel="Finished"
+            active={false}
+            unread
+            onSelect={vi.fn()}
+            actions={null}
+          />
+        </I18nProvider>,
+      );
+    });
+    const row = container.querySelector<HTMLElement>(
+      '[data-managed-session-id="s1"]',
+    );
+    expect(row?.textContent).toBe('TaskFinished');
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+  }
+});
+
 it('reserves the compact row slot even without a marker', async () => {
   const container = document.body.appendChild(document.createElement('div'));
   const root = createRoot(container);

@@ -23,7 +23,7 @@
   - 刻意不透出内部诊断列 `ma_turn.error_message`；重试标签也不再拼入公开的 `errorCode`，只显示次数（`重试中 (第 2 次)`），避免把 `upstream_503` 这类内部标识符放进本地化句子。其它界面（聊天错误横幅、fleet 卡片）仍会展示该轮次的公开 code，因此这是一条**重试标签**规则，而不是全局文案策略。
   - **计数指标零新增 SQL**：`findLatestTurns` 直接从同一行 `ma_turn` 投影 `consecutive_failures, retry_after`。当本页最新轮次中存在重试中的轮次时，整页读取一次数据库时钟（`UNIX_TIMESTAMP`），用于隐藏已过期的重试时间；该读取是页级的，绝不逐行。
 - **`WebShellSession` 增补 3 个可选字段（`@JsonInclude(NON_NULL)`）**，并在 `withRecovery`、`withAttention`、`withWorktree`、`withPrs` 与 `withSummaryMetrics` 中完整保留：
-  - `queuedMessageCount`：`ACTIVE` 会话在 `ma_user_message` 中 `state IN ('queued', 'recovery_blocked')` 的条数——因上下文版本不匹配而暂停的队列，其提示词仍是「已准入未开始」（为 0 或非活跃会话时省略）。`claimed` 不计入：运行中的那一轮已经代表它。
+  - `queuedMessageCount`：`ACTIVE` 会话在 `ma_user_message` 中 `state IN ('queued', 'recovery_blocked')` 的条数——因上下文版本不匹配而暂停、或由未消费的 `claimed` 行重算为 `recovery_blocked` 的队列，其提示词仍是「已准入未开始」（为 0 或非活跃会话时省略）。`claimed` 不计入：运行中的那一轮已经代表它。
   - `hasRunningBackgroundTasks`：`ACTIVE` 会话在 `ma_session_record` 中存在 `record_kind = 'DOMAIN'`、`domain IN ('child_run', 'monitor_run')`、`task_kind IN ('background_shell', 'monitor', 'child_agent', 'workflow')` 且 `task_state` 不在 `('completed', 'failed', 'cancelled', 'recovery_blocked')` 中时为 `true`（未来新增的非终态默认计入；否则或非活跃会话省略）。
   - `childSessionCount`：按 `actorId` 校验可见性的公开子会话数（`session_kind = 'PUBLIC'`、`status NOT IN ('DELETED', 'IMPORTING')`、`deleted_at IS NULL`、`retired_at IS NULL`，执行 `owner_only` 检查；为 0 时省略）。该谓词刻意对齐子会话准入规则，而非会话列表的完整 workspace 授权子句：子会话继承父会话的 workspace 绑定与 owner key，父会话可见即对同一 actor 可见；若将来出现带独立 workspace 绑定的子会话，计数会略微偏大——对一个计数徽标而言可接受，此处显式记录而不做静默近似。
 - **查询预算（每页 O(1) 常数查询）**：上述 3 项指标在 `AgentSessionQueries.findSessionSummaryMetrics` 中合并为**单条批量 `UNION ALL` SQL**（并按 `SESSION_BATCH` 分片），全部命中既有索引（`idx_ma_user_message_pending`、`uk_ma_session_record_business_key`、`idx_ma_session_parent_child_run`）。每次 `webShellSessions` 仅增加 1 次常数查询（与分页大小无关），不影响公开会话列表查询。
@@ -42,7 +42,7 @@
   - Worktree 徽标与 props 装配（`details`、`disablePrActions`、`variant`、`resetSignal`）仍由各入口传入，4 处传值保持一致。
   - 处于等待审批/提问、活跃重试或仅后台运行态时，不传 `statusLabel` 覆盖，让 `SessionDetailsContent` 按本地一致的优先级与 `· 后台运行中` 标记渲染；其余态（含 `Failed` / `Completed`，其中 `hasTurnError` 与 `completedUnread` 仍驱动共享状态点）保留托管本地化文案，避免落入本地的 `0 个客户端` 兜底。
   - 严格对齐本地会话已有区块，不堆叠额外托管元数据标签。
-- **完成未读追踪（`use-managed-completed-unread.ts`）**：当非当前选中托管会话由运行态转为 `completed` 时标记未读；被选中、重新运行、归档、关闭或失败时清除。仅因快照省略（「归档/活跃」筛选会清空列表）不算删除：既不清标记，也不擦除判定所需的 phase 基线，因此切换筛选后才完成的会话仍会被标记。侧栏行直接渲染与本地一致的未读圆点（运行中时运行环优先），无需悬停即可看到完成状态。
+- **完成未读追踪（`use-managed-completed-unread.ts`）**：当非当前选中托管会话由运行态转为 `completed` 时标记未读；被选中、重新运行、归档、关闭或失败时清除。仅因快照省略（「归档/活跃」筛选会清空列表）不算删除：既不清标记，也不擦除判定所需的 phase 基线，因此切换筛选后才完成的会话仍会被标记。侧栏行直接渲染与本地一致的未读圆点（运行中时运行环优先），无需悬停即可看到完成状态。打开子会话视图时，「正在阅读」的是子会话而非其根会话：此时完成的根会话会被标记，关闭子会话视图后立即清除。
 - **同时间戳目录合并（`managed-sidebar-bridge.ts`）**：列表轮询的 `updatedAt` 与缓存行相同时按 `lastSequence` 合并；序号也相同时退化为字段合并，并以缓存行为基底。排队数、后台任务、子会话与 PR 由入站行刷新，入站行不再上报时即移除（缺省即零的契约）；`retryStatus` 仅在合并后的行仍处于运行态时保留；`lastTurnStartedAt` 只向前推进。这样慢轮询不会抹掉更新的指标或 PR 状态。
 - **菜单与面板补齐**：
   - 桌面侧栏菜单增加「详情」、图标、分组分隔线和删除危险态样式，保留原有会话头部菜单。桌面与触屏菜单仅在托管网关或启用了导航的独立托管应用中提供「复制链接」。链接保留部署基础路径和白名单中的 `managedProvider`。嵌入式页面和绑定了 daemon 的页面隐藏此操作。
