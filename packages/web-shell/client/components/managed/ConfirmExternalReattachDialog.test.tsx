@@ -459,6 +459,17 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
         await act(async () => {
           setInputValue(input, 'laptop rebooted');
         });
+      } else {
+        expect(
+          portalContainer.querySelector(
+            '[data-web-shell-external-reattach-error]',
+          )?.textContent,
+        ).toContain('retry this confirmation');
+        expect(
+          portalContainer.querySelector<HTMLButtonElement>(
+            '[data-web-shell-external-reattach-confirm]',
+          )?.textContent,
+        ).toContain('Retry confirmation');
       }
       await act(async () => {
         portalContainer
@@ -489,6 +500,49 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
     const second = onConfirmReattach.mock.calls[1]![0];
     expect(second.idempotencyKey).toBe(first.idempotencyKey);
     expect(second.requestId).not.toBe(first.requestId);
+  });
+
+  it('clears an invalid request warning after the reason changes', async () => {
+    const onConfirmReattach = vi
+      .fn<
+        (
+          req: ConfirmExternalReattachRequest,
+        ) => Promise<ManagedExternalReattachResult>
+      >()
+      .mockRejectedValueOnce(
+        new JavaManagedAgentHttpError(400, 'invalid_request', 'Bad reason'),
+      );
+    await renderBanner({ recovery: makeRecovery(), onConfirmReattach });
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-trigger]',
+        )!
+        .click();
+    });
+    const input = portalContainer.querySelector<HTMLInputElement>(
+      '[data-web-shell-external-reattach-reason]',
+    )!;
+    const confirmBtn = () =>
+      portalContainer.querySelector<HTMLButtonElement>(
+        '[data-web-shell-external-reattach-confirm]',
+      )!;
+    const error = () =>
+      portalContainer.querySelector('[data-web-shell-external-reattach-error]');
+    await act(async () => {
+      setInputValue(input, 'initial reason');
+    });
+    await act(async () => {
+      confirmBtn().click();
+    });
+    expect(error()?.textContent).toContain('input is invalid');
+    expect(confirmBtn().disabled).toBe(true);
+
+    await act(async () => {
+      setInputValue(input, 'fixed reason');
+    });
+    expect(error()).toBeNull();
+    expect(confirmBtn().disabled).toBe(false);
   });
 
   it('clears a temporary non-retryable stop when the dialog is reopened', async () => {

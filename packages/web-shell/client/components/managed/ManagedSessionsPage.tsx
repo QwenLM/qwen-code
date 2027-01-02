@@ -23,6 +23,7 @@ import { modelShortcutKey, recordModelSwitch } from '../model-shortcuts';
 import {
   executionUnknown,
   managedTurnFailureText,
+  maskedTurnFailure,
   sessionFailureKey,
   useManagedRecoveryText,
 } from './managed-recovery-messages';
@@ -1187,18 +1188,20 @@ function ManagedSessionsContent({
   // A generic summary failure with no turn event cannot prove the outcome, so
   // it must not offer a one-click replay that could repeat an unknown execution.
   const unprovenTurnFailure =
-    currentSummary?.failure?.code === 'hosted_turn_failed' &&
+    maskedTurnFailure(currentSummary?.failure?.code) &&
     turnFailure?.code === undefined;
   const recoveryOutcomeUnknown =
     recovery.value?.state !== 'ready' &&
     executionUnknown(recovery.value?.reasonCode);
-  const replayBlocked =
-    pendingHere?.outcomeUnknown ||
+  const pendingReplayBlocked = pendingHere?.outcomeUnknown === true;
+  // The failed turn and the pending request are separate attempts: an unknown
+  // old turn must not withdraw same-key retry for a newly unconfirmed request.
+  const turnReplayBlocked =
     turnOutcomeUnknown ||
     recovery.value?.state === 'awaiting_evidence' ||
     recoveryOutcomeUnknown;
   const canRetryPending =
-    !replayBlocked &&
+    !pendingReplayBlocked &&
     !pendingAsset(pendingHere) &&
     (pendingHere?.snapshots?.length
       ? canRestorePending && allowSnapshots
@@ -1420,7 +1423,7 @@ function ManagedSessionsContent({
   const submitMessage = submitError
     ? [
         t('chat.failedToSend'),
-        explainFailure(httpError?.code),
+        httpError ? explainFailure(httpError.code) : t('managed.uncertain'),
         pendingHere?.outcomeUnknown &&
           !executionUnknown(httpError?.code) &&
           executionWarning,
@@ -1428,10 +1431,11 @@ function ManagedSessionsContent({
         .filter(Boolean)
         .join('\n')
     : undefined;
+  const pendingUnconfirmed = pendingHere && !busy && !requestError;
   const requestFailure =
     requestError ??
-    (pendingHere && !busy
-      ? replayBlocked
+    (pendingUnconfirmed
+      ? pendingReplayBlocked
         ? executionWarning
         : t('managed.uncertain')
       : undefined);
@@ -1482,7 +1486,9 @@ function ManagedSessionsContent({
             role: 'system',
             variant: 'error',
             ...(isTurnError ? { source: 'turn_error' as const } : {}),
-            retryable: !replayBlocked && content === requestFailure,
+            retryable:
+              !(pendingUnconfirmed && pendingReplayBlocked) &&
+              content === requestFailure,
             content:
               content === requestFailure && submitMessage
                 ? submitMessage
@@ -1498,7 +1504,8 @@ function ManagedSessionsContent({
     detail.stoppedReason,
     detail.error,
     requestFailure,
-    replayBlocked,
+    pendingReplayBlocked,
+    pendingUnconfirmed,
     submitMessage,
     failureMessage,
     recoveryReason,
@@ -1636,7 +1643,7 @@ function ManagedSessionsContent({
     failedRetryTurnRef.current = undefined;
   }, [provider, sessionId, summary?.activeTurnId]);
   const canRetryFailedTurn =
-    !replayBlocked &&
+    !turnReplayBlocked &&
     !unprovenTurnFailure &&
     failureCodes.every((kind) => isRetryableTurnErrorKind(kind, kind)) &&
     !pendingHere &&
@@ -1852,11 +1859,9 @@ function ManagedSessionsContent({
       </Button>
     ) : undefined;
 
-  const hasRetryAction =
-    !replayBlocked &&
-    (pendingHere
-      ? canRetryPending
-      : Boolean(requestFailure || retryableTurnTarget));
+  const hasRetryAction = pendingHere
+    ? !pendingReplayBlocked && canRetryPending
+    : Boolean(requestFailure || retryableTurnTarget);
   useEffect(() => {
     if (
       !interactive ||
@@ -2624,8 +2629,16 @@ function ManagedSessionsContent({
     pendingRef.current = attempt;
     setPending(attempt);
     if (selection.current !== sessionId) {
-      await persistPending(pendingKey, attempt);
-      if (!abort.signal.aborted) setBusy(false);
+      const rewritten = await persistPending(pendingKey, attempt);
+      if (!abort.signal.aborted) {
+        if (!rewritten)
+          setError(
+            t('managed.workspaceStorageUnavailable'),
+            false,
+            ownerSession,
+          );
+        setBusy(false);
+      }
       return;
     }
     setError(undefined);
@@ -4218,7 +4231,7 @@ function ManagedSessionsContent({
                     !hasPendingActions &&
                     !busy &&
                     !compression.blocked,
-                  onRetryClick: replayBlocked ? undefined : retryMessage,
+                  onRetryClick: pendingReplayBlocked ? undefined : retryMessage,
                   tailContent: discardAction,
                   tailKey: 'managed-pending-discard',
                   onToolResultOpen:

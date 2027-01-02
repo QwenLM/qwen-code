@@ -486,28 +486,82 @@ for (const { failedTurn, expected } of [
   });
 }
 
-test('a masked turn failure without its terminal event offers no replay @smoke', async ({
+test('an old unknown turn does not block retry of a new unconfirmed send @smoke', async ({
   page,
 }) => {
   const scenario = await installRecovery(page, false, {
     state: 'ready',
-    failedTurn: {
-      code: 'runtime_broker_execution_unknown',
-      summaryCode: 'hosted_turn_failed',
-    },
-    omitFailedEvent: true,
+    failedTurn: { code: 'ssh_runtime_outcome_unknown' },
+    submitCode: 'test_stop',
   });
   const stream = page.locator('[data-web-shell-message-list]');
-  await expect(stream).toContainText('Apply the checked change');
-  await expect(stream).toContainText('The turn failed');
-  await expect(stream.getByRole('button', { name: /Ctrl\+Y/ })).toHaveCount(0);
-  await page.keyboard.press('Control+y');
-  await page.waitForTimeout(300);
-  expect(scenario.writes).toEqual([]);
-  await expect(
-    page.locator('[data-web-shell-composer-editor] .cm-content'),
-  ).toBeEditable();
+  await expect(stream).toContainText('Do not submit it again');
+  await page
+    .locator('[data-web-shell-composer-editor] .cm-content')
+    .fill('Retry this send');
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  await expect(stream).toContainText('Failed to send message');
+  const retry = stream.getByRole('button', { name: /Press Ctrl\+Y/ });
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect.poll(() => scenario.writes.length).toBe(2);
+  expect(scenario.errors).toEqual([]);
 });
+
+test('a foreign unknown-outcome pending offers no retry @smoke', async ({
+  page,
+}) => {
+  const scenario = await installRecovery(page, false, {
+    state: 'ready',
+    submitCode: 'ssh_runtime_outcome_unknown',
+    sessionCount: 2,
+  });
+  await page
+    .locator('[data-web-shell-composer-editor] .cm-content')
+    .fill('Blocked request');
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  await page.getByText('Other 1', { exact: true }).click();
+  await expect(
+    page.getByText('Another conversation has an unconfirmed request'),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Retry the same request' }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole('button', { name: 'Discard this request' }),
+  ).toBeVisible();
+  expect(scenario.errors).toEqual([]);
+});
+
+for (const { summaryCode, expected } of [
+  { summaryCode: 'hosted_turn_failed', expected: 'The turn failed' },
+  { summaryCode: 'hosted_harness_error', expected: 'hosted turn stopped' },
+] as const) {
+  test(`a masked ${summaryCode} without its terminal event offers no replay @smoke`, async ({
+    page,
+  }) => {
+    const scenario = await installRecovery(page, false, {
+      state: 'ready',
+      failedTurn: {
+        code: 'runtime_broker_execution_unknown',
+        summaryCode,
+      },
+      omitFailedEvent: true,
+    });
+    const stream = page.locator('[data-web-shell-message-list]');
+    await expect(stream).toContainText('Apply the checked change');
+    await expect(stream).toContainText(expected);
+    await expect(stream.getByRole('button', { name: /Ctrl\+Y/ })).toHaveCount(
+      0,
+    );
+    await page.keyboard.press('Control+y');
+    await page.waitForTimeout(300);
+    expect(scenario.writes).toEqual([]);
+    await expect(
+      page.locator('[data-web-shell-composer-editor] .cm-content'),
+    ).toBeEditable();
+  });
+}
 
 test('recovery evidence controls sending even after Java failure @smoke', async ({
   page,
@@ -1220,9 +1274,12 @@ test('request failure stays in the message stream on a narrow English screen', a
   await send.click();
   const error = page
     .locator('[data-web-shell-message-list] pre')
-    .filter({ hasText: /The cause is unknown|原因尚不明确/ });
+    .filter({ hasText: 'The cause is unknown' });
   await expect(error).toBeVisible();
   await expect(error).toHaveCount(1);
+  await expect(
+    page.getByText('No real execution in browser fixture'),
+  ).toHaveCount(0);
   await expect(error.locator('../..')).toHaveClass(/error/);
   await expectNoExtraErrors(page);
   expect(scenario.writes).toHaveLength(1);
@@ -1384,10 +1441,13 @@ test.describe('reattach portrait layout at the compact breakpoint boundary', () 
 test('binding change explains reconnect without replaying confirmation @smoke', async ({
   page,
 }) => {
+  let rejected = false;
+  let refreshes = 0;
   const scenario = await installRecovery(page, false, {
     reattach: true,
     theme: 'light',
     async onConfirm(route) {
+      rejected = true;
       await route.fulfill({
         status: 409,
         json: {
@@ -1400,6 +1460,14 @@ test('binding change explains reconnect without replaying confirmation @smoke', 
       });
       return true;
     },
+    onSummaryGet: async () => {
+      if (rejected) refreshes++;
+      return false;
+    },
+    onRecoveryQuery: async () => {
+      if (rejected) refreshes++;
+      return false;
+    },
   });
   await page.locator('[data-web-shell-external-reattach-trigger]').click();
   const confirm = page.locator('[data-web-shell-external-reattach-confirm]');
@@ -1409,6 +1477,7 @@ test('binding change explains reconnect without replaying confirmation @smoke', 
   await expect(alert).toContainText('reconnect when available');
   await expect(alert).not.toContainText(/private-|runtime_binding_changed/);
   await expect(confirm).toBeDisabled();
+  await expect.poll(() => refreshes).toBeGreaterThan(0);
   await capture(page, 'p11-binding-changed');
   await page.keyboard.press('Escape');
   await expect(alert).toHaveCount(0);
@@ -1434,6 +1503,7 @@ async function checkRefusedConfirmation(
   code: string,
 ) {
   let rejected = false;
+  let refreshes = 0;
   const scenario = await installRecovery(page, false, {
     reattach: true,
     onConfirm: async (route) => {
@@ -1446,6 +1516,7 @@ async function checkRefusedConfirmation(
     },
     onSummaryGet: async (route) => {
       if (!rejected) return false;
+      refreshes++;
       await route.fulfill({
         status: 503,
         json: { error: { code: 'unavailable', message: 'unavailable' } },
@@ -1454,6 +1525,7 @@ async function checkRefusedConfirmation(
     },
     onRecoveryQuery: async (route) => {
       if (!rejected) return false;
+      refreshes++;
       await route.fulfill({
         status: 503,
         json: { error: { code: 'unavailable', message: 'unavailable' } },
@@ -1470,6 +1542,7 @@ async function checkRefusedConfirmation(
   await expect(
     page.locator('[data-web-shell-external-reattach-error]'),
   ).toBeVisible();
+  await expect.poll(() => refreshes).toBeGreaterThan(0);
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(trigger).toHaveCount(0);

@@ -37,6 +37,14 @@ export const MANAGED_RECOVERY_MESSAGES_EN = {
     'The turn was stopped because it kept repeating. Review the output and change the request before sending again.',
   'managed.recovery.goalQuota':
     'The Goal quota for this session is exhausted. Manage the Goal or wait for quota to recover before retrying.',
+  'managed.recovery.hostedTurnStopped':
+    'The hosted turn stopped before completing. Refresh the session and check its status before retrying.',
+  'managed.recovery.modelUnavailable':
+    'The model is unavailable. Check the provider configuration or choose another model.',
+  'managed.recovery.storeUnavailable':
+    'The session store is unavailable. Refresh the session later.',
+  'managed.recovery.unsupportedOption':
+    'This model does not support the requested input or reasoning option. Change the model or option before retrying.',
   'managed.recovery.workspaceBusy':
     'The workspace is in use. Wait for it to become available, then refresh the session.',
   'managed.recovery.bindingChanged':
@@ -157,6 +165,14 @@ export const MANAGED_RECOVERY_MESSAGES_JA: Record<
     'ターンが繰り返し続けたため停止しました。出力を確認し、リクエストを変更してから再送してください。',
   'managed.recovery.goalQuota':
     'このセッションの Goal クォータを使い切りました。Goal を管理するか、クォータの回復を待ってから再試行してください。',
+  'managed.recovery.hostedTurnStopped':
+    'ホストされたターンは完了せずに停止しました。セッションを更新して状態を確認してから再試行してください。',
+  'managed.recovery.modelUnavailable':
+    'モデルを利用できません。プロバイダー設定を確認するか、別のモデルを選択してください。',
+  'managed.recovery.storeUnavailable':
+    'セッションストアを利用できません。後でセッションを更新してください。',
+  'managed.recovery.unsupportedOption':
+    'このモデルは要求された入力または推論オプションに対応していません。モデルまたはオプションを変更してから再試行してください。',
   'managed.recovery.workspaceBusy':
     'ワークスペースは使用中です。空いてからセッションを更新してください。',
   'managed.recovery.bindingChanged':
@@ -270,6 +286,13 @@ export const MANAGED_RECOVERY_MESSAGES_ZH: Record<
     '该轮次因持续重复而被停止。请先检查输出并修改请求，再重新发送。',
   'managed.recovery.goalQuota':
     '当前会话的 Goal 配额已用尽。请先管理 Goal 或等待配额恢复后再重试。',
+  'managed.recovery.hostedTurnStopped':
+    '托管轮次未完成即停止。请刷新会话并核对状态后再重试。',
+  'managed.recovery.modelUnavailable':
+    '模型当前不可用。请检查供应商配置或更换模型。',
+  'managed.recovery.storeUnavailable': '会话存储暂不可用。请稍后刷新会话。',
+  'managed.recovery.unsupportedOption':
+    '当前模型不支持所请求的输入或推理选项。请更换模型或选项后再重试。',
   'managed.recovery.workspaceBusy':
     '工作区正被占用。请等待工作区空闲后刷新会话。',
   'managed.recovery.bindingChanged':
@@ -379,6 +402,13 @@ const MANAGED_RECOVERY_MESSAGES_ZH_TW: Record<
     '該回合因持續重複而停止。請先檢查輸出並修改請求，再重新傳送。',
   'managed.recovery.goalQuota':
     '目前會話的 Goal 配額已用盡。請先管理 Goal 或等待配額恢復後再重試。',
+  'managed.recovery.hostedTurnStopped':
+    '託管回合未完成即停止。請重新整理會話並確認狀態後再重試。',
+  'managed.recovery.modelUnavailable':
+    '模型目前不可用。請檢查供應商設定或更換模型。',
+  'managed.recovery.storeUnavailable': '會話儲存暫不可用。請稍後重新整理會話。',
+  'managed.recovery.unsupportedOption':
+    '目前模型不支援所請求的輸入或推理選項。請更換模型或選項後再重試。',
   'managed.recovery.workspaceBusy':
     '工作區正在使用中。請等待工作區可用後重新整理會話。',
   'managed.recovery.bindingChanged':
@@ -494,6 +524,14 @@ export const MANAGED_RECOVERY_MESSAGES_RU: Record<
     'Ход остановлен из‑за повторений. Проверьте результат и измените запрос перед повторной отправкой.',
   'managed.recovery.goalQuota':
     'Квота Goal для этого сеанса исчерпана. Управляйте Goal или дождитесь восстановления квоты, прежде чем повторить.',
+  'managed.recovery.hostedTurnStopped':
+    'Хост-ход остановился до завершения. Обновите сеанс и проверьте состояние перед повтором.',
+  'managed.recovery.modelUnavailable':
+    'Модель недоступна. Проверьте настройки провайдера или выберите другую модель.',
+  'managed.recovery.storeUnavailable':
+    'Хранилище сеанса недоступно. Обновите сеанс позже.',
+  'managed.recovery.unsupportedOption':
+    'Эта модель не поддерживает запрошенный ввод или параметр рассуждения. Измените модель или параметр перед повтором.',
   'managed.recovery.workspaceBusy':
     'Рабочая область занята. Дождитесь освобождения и обновите сеанс.',
   'managed.recovery.bindingChanged':
@@ -614,6 +652,14 @@ export const MANAGED_RECOVERY_MESSAGES_AR: Record<
     'أُوقِف الدور لأنه تكرّر. راجع النتيجة وعدّل الطلب قبل الإرسال مجددًا.',
   'managed.recovery.goalQuota':
     'نفدت حصة Goal لهذه الجلسة. أدر Goal أو انتظر استعادة الحصة قبل إعادة المحاولة.',
+  'managed.recovery.hostedTurnStopped':
+    'أُوقف الدور المستضاف قبل أن يكتمل. حدّث الجلسة وتحقّق من حالتها قبل إعادة المحاولة.',
+  'managed.recovery.modelUnavailable':
+    'النموذج غير متاح. تحقّق من إعداد المزوّد أو اختر نموذجًا آخر.',
+  'managed.recovery.storeUnavailable':
+    'مخزن الجلسات غير متاح. حدّث الجلسة لاحقًا.',
+  'managed.recovery.unsupportedOption':
+    'لا يدعم هذا النموذج الإدخال أو خيار الاستدلال المطلوب. غيّر النموذج أو الخيار قبل إعادة المحاولة.',
   'managed.recovery.workspaceBusy':
     'مساحة العمل قيد الاستخدام. انتظر حتى تتاح ثم حدّث الجلسة.',
   'managed.recovery.bindingChanged':
@@ -819,6 +865,10 @@ export function executionUnknown(code?: string) {
   );
 }
 
+export function maskedTurnFailure(code?: string) {
+  return code === 'hosted_turn_failed' || code === 'hosted_harness_error';
+}
+
 export function sessionFailureKey(
   code: string | undefined,
 ): ManagedRecoveryMessageKey | undefined {
@@ -833,6 +883,19 @@ export function sessionFailureKey(
       return 'managed.recovery.loopDetected';
     case 'goal_subscription_quota':
       return 'managed.recovery.goalQuota';
+    case 'session_not_active':
+      return 'managed.recovery.explanation.ended';
+    case 'hosted_harness_error':
+    case 'hosted_turn_limit_exceeded':
+    case 'hosted_turn_deadline_exceeded':
+      return 'managed.recovery.hostedTurnStopped';
+    case 'model_unavailable':
+      return 'managed.recovery.modelUnavailable';
+    case 'managed_session_store_unavailable':
+      return 'managed.recovery.storeUnavailable';
+    case 'image_input_unsupported':
+    case 'reasoning_effort_unsupported':
+      return 'managed.recovery.unsupportedOption';
     case 'session_not_found':
       return 'managed.recovery.externalReattach.error.notFound';
     case 'session_operation_forbidden':

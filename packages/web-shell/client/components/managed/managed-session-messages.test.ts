@@ -77,6 +77,25 @@ describe('Managed transcript projection', () => {
     );
   });
 
+  it('ignores a late tool update from another turn after the latest failure', () => {
+    const failure = { code: 'ssh_runtime_outcome_unknown' };
+    const events = [
+      event(1, 'failed', failure, 'p1'),
+      event(2, 'tool_result_updated', {}, 'p0'),
+    ];
+    expect(latestManagedTurnFailure(events, 'p1')).toEqual(failure);
+    expect(latestManagedTurnFailure(events, undefined)).toEqual(failure);
+    expect(
+      latestManagedTurnFailure(
+        [
+          event(1, 'failed', failure, 'p1'),
+          event(2, 'tool_result_updated', {}, 'p1'),
+        ],
+        'p1',
+      ),
+    ).toEqual(failure);
+  });
+
   it('preserves the failed event code as errorKind data for retry classification', () => {
     const messages = managedEventsToMessages([
       event(1, 'failed', {

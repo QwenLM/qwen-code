@@ -249,6 +249,8 @@ export function ConfirmExternalReattachDialog({
       pendingKeyRef.current = undefined;
       submittingRef.current = false;
       setSubmitting(false);
+      setReason('');
+      setSubmitError(undefined);
       onConfirmed(result);
     } catch (error) {
       if (timeoutRef.current === timeoutId) {

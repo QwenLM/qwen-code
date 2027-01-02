@@ -6278,7 +6278,8 @@ describe('ManagedSessionsPage', () => {
 
   const unknownCause =
     'The cause is unknown. Refresh the session and check its status before continuing.';
-  const sendError = `Failed to send message\n${unknownCause}`;
+  const sendError =
+    'Failed to send message\nThe previous message was not confirmed as submitted. Retrying reuses the same request and will not run twice.';
 
   async function retryMessage() {
     expect(mocks.messageListProps?.showRetryHint).toBe(true);
@@ -8662,7 +8663,7 @@ describe('ManagedSessionsPage', () => {
 
     expect(messageErrorTexts()).toEqual([
       message,
-      '发送消息失败\n原因尚不明确。请刷新会话，核对状态后再继续。',
+      '发送消息失败\n上一条消息未确认是否提交成功。重试使用同一请求标识，不会重复执行。',
     ]);
     expect(messageErrors()[1].retryable).toBe(true);
   });
@@ -8841,7 +8842,7 @@ describe('ManagedSessionsPage', () => {
     await input('Is anything there?');
     await click('Send');
     const alerts = messageErrorTexts();
-    expect(alerts).toEqual([sendError]);
+    expect(alerts).toEqual([`Failed to send message\n${unknownCause}`]);
   });
 
   it('merges a gapped stream with a durable snapshot and keeps paged history', async () => {
