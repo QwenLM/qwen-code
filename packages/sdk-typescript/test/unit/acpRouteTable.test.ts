@@ -1337,6 +1337,13 @@ describe('acpRouteTable – query param coercion', () => {
     },
   );
 
+  it.each([
+    '/session/s1/context-usage/item?category=systemPrompt&__proto__=polluted',
+    '/session/s1/context-usage/messages?__proto__=polluted',
+  ])('rejects the __proto__ query key on %s before ACP dispatch', (path) => {
+    expect(() => extract(path, 'GET')).toThrow('Invalid query parameters');
+  });
+
   it('GET context-usage/messages coerces pagination and filter params', () => {
     expect(
       extract(

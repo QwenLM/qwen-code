@@ -497,6 +497,9 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
       extractParams: (segs, _b, _m, q) => {
         const params: Record<string, unknown> = { sessionId: segs[0] };
         for (const [key, value] of q ?? []) {
+          if (key === '__proto__') {
+            throw new TypeError('Invalid query parameters');
+          }
           if (Object.hasOwn(params, key)) {
             const existing = params[key];
             params[key] = Array.isArray(existing)
@@ -519,6 +522,9 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
       extractParams: (segs, _b, _m, q) => {
         const params: Record<string, unknown> = { sessionId: segs[0] };
         for (const [key, value] of q ?? []) {
+          if (key === '__proto__') {
+            throw new TypeError('Invalid query parameters');
+          }
           if (Object.hasOwn(params, key)) {
             const existing = params[key];
             params[key] = Array.isArray(existing)
