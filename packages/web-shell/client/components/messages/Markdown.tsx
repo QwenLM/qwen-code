@@ -34,6 +34,11 @@ import {
   isTooLargeToHighlight,
 } from './codeHighlighter';
 import { useI18n } from '../../i18n';
+import {
+  resolveTerminalCommand,
+  TerminalCommand,
+} from '../terminal/TerminalAi';
+import type { ShellKind } from '../../hooks/shell-path-escape';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import {
   useWebShellCustomization,
@@ -154,6 +159,14 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   golang: 'go',
   ps1: 'powershell',
   docker: 'dockerfile',
+};
+
+const TERMINAL_FENCE_LANGUAGES: Record<string, ShellKind | 'fish'> = {
+  bash: 'bash',
+  fish: 'fish',
+  powershell: 'powershell',
+  cmd: 'cmd',
+  bat: 'cmd',
 };
 
 export interface ResolvedFenceLanguage {
@@ -628,6 +641,14 @@ function CodeBlock({
     extractRawFenceLanguage(className),
   );
   const code = String(children).replace(/\n$/, '');
+  const terminalShell =
+    import.meta.env.MODE !== 'transcript' &&
+    Object.hasOwn(TERMINAL_FENCE_LANGUAGES, lang)
+      ? TERMINAL_FENCE_LANGUAGES[lang]
+      : undefined;
+  const terminalCommand = terminalShell
+    ? resolveTerminalCommand(code, terminalShell)
+    : null;
   const presetId = usePresetId();
   const shikiTheme =
     appTheme === 'light' ? 'github-light-default' : 'github-dark-default';
@@ -765,9 +786,26 @@ function CodeBlock({
     >
       <div className={styles.codeBlockHeader} data-selection-copy-ignore>
         <span className={styles.codeBlockLang}>{label}</span>
-        <button className={styles.codeBlockCopy} onClick={handleCopy}>
-          {copied ? t('code.copied') : t('code.copy')}
-        </button>
+        {import.meta.env.MODE !== 'transcript' ? (
+          <div className="flex items-center gap-1 ms-auto">
+            {!documentMode &&
+              !isStreaming &&
+              terminalShell &&
+              terminalCommand?.stageable && (
+                <TerminalCommand
+                  command={terminalCommand.command}
+                  className={styles.codeBlockCopy}
+                />
+              )}
+            <button className={styles.codeBlockCopy} onClick={handleCopy}>
+              {copied ? t('code.copied') : t('code.copy')}
+            </button>
+          </div>
+        ) : (
+          <button className={styles.codeBlockCopy} onClick={handleCopy}>
+            {copied ? t('code.copied') : t('code.copy')}
+          </button>
+        )}
       </div>
       {!documentMode && !isStreaming && html !== null ? (
         <div

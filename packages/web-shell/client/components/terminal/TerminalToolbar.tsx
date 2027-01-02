@@ -39,6 +39,7 @@ interface Props {
   active: boolean;
   status: string;
   scopeRef?: React.RefObject<HTMLElement | null>;
+  onOverlayCopied?: () => void;
   children: ReactNode;
 }
 
@@ -73,6 +74,7 @@ export function TerminalToolbar({
   active,
   status,
   scopeRef,
+  onOverlayCopied,
   children,
 }: Props) {
   const { t } = useI18n();
@@ -120,13 +122,22 @@ export function TerminalToolbar({
     setFeedback({ key, id: feedbackSeq.current });
   }
 
-  async function copy(text: string) {
+  async function copy(
+    text: string,
+    options: { feedback?: boolean; refocus?: boolean } = {},
+  ) {
     if (!text) return;
+    const keepOverlayFocus =
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof Element &&
+      document.activeElement.closest('[data-terminal-ai]') !== null;
     const write = writeClipboardText(text);
-    if (!searching) term.focus();
+    if (!searching && options.refocus !== false && !keepOverlayFocus)
+      term.focus();
     try {
       await write;
-      notifyFeedback('terminal.surface.copied');
+      if (options.feedback !== false) notifyFeedback('terminal.surface.copied');
+      else onOverlayCopied?.();
     } catch {
       notifyFeedback('terminal.surface.clipboard');
     }
@@ -170,7 +181,9 @@ export function TerminalToolbar({
       if (
         event.isComposing ||
         event.altKey ||
-        !(event.metaKey || (event.ctrlKey && event.shiftKey))
+        !(event.metaKey || (event.ctrlKey && event.shiftKey)) ||
+        (event.target instanceof Element &&
+          event.target.closest('[data-terminal-ai] textarea'))
       )
         return;
       const target = event.target;
@@ -181,15 +194,30 @@ export function TerminalToolbar({
         !insideTerminal &&
         target instanceof HTMLElement &&
         target.closest('input, textarea, [contenteditable="true"]') !== null;
+      const inOverlay =
+        target instanceof Element &&
+        target.closest('[data-terminal-ai]') !== null;
       const selection = window.getSelection();
+      const domSelectionAnchor =
+        selection !== null &&
+        !selection.isCollapsed &&
+        selection.anchorNode !== null
+          ? selection.anchorNode instanceof Element
+            ? selection.anchorNode
+            : selection.anchorNode.parentElement
+          : null;
       const domSelectionOutsideTerminal =
         !insideTerminal &&
         selection !== null &&
         !selection.isCollapsed &&
         selection.anchorNode !== null &&
         !terminalElement.contains(selection.anchorNode);
+      const domSelectionInsideExcerpt =
+        domSelectionAnchor?.closest('[data-terminal-selection-excerpt]') !==
+        null;
       const canCopyTerminalSelection =
         insideTerminal ||
+        (inOverlay && !domSelectionInsideExcerpt && term.hasSelection()) ||
         (!textEntryOutsideTerminal &&
           !domSelectionOutsideTerminal &&
           term.hasSelection());
@@ -200,7 +228,10 @@ export function TerminalToolbar({
         canCopyTerminalSelection &&
         (letter === 'c' || event.code === 'KeyC')
       ) {
-        void copy(term.getSelection());
+        void copy(term.getSelection(), {
+          feedback: !inOverlay,
+          refocus: !inOverlay,
+        });
       } else {
         return;
       }

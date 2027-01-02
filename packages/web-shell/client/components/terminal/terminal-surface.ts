@@ -33,8 +33,10 @@ export interface TerminalSurfaceOptions {
   translate(): TranslateFn;
   getSocket(): WebSocket | null;
   sendInput(data: string): void;
-  /** Gates input and post-restore focus; omitted means always active. */
+  /** Gates outbound input; omitted means always active. */
   isActive?(): boolean;
+  /** Gates post-restore focus; falls back to isActive. */
+  shouldRestoreFocus?(): boolean;
   /**
    * The Managed worker's normal post-replay close (snapshot → replay → exit →
    * 4000) nulls the socket before the deferred write callback swaps the
@@ -391,7 +393,8 @@ export class TerminalSurface {
       this.sendResize();
       if (this.opts.onReady) this.noticeWritten = false;
       this.opts.onReady?.(next.term);
-      if (this.opts.isActive?.() ?? true) next.term.focus();
+      if (this.opts.shouldRestoreFocus?.() ?? this.opts.isActive?.() ?? true)
+        next.term.focus();
     });
   }
 

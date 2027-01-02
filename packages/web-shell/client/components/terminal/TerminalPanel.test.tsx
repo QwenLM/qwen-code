@@ -49,6 +49,11 @@ const { terminal, terminalInstances, createMockTerminal } = vi.hoisted(() => {
     rows: 24,
     loadAddon: vi.fn(),
     onSelectionChange: vi.fn(() => ({ dispose: vi.fn() })),
+    getSelection: vi.fn(() => 'selected\r\nonly'),
+    getSelectionPosition: vi.fn(() => ({ end: { y: 1 } })),
+    hasSelection: vi.fn(() => true),
+    clearSelection: vi.fn(),
+    buffer: { active: { viewportY: 0 } },
     paste: vi.fn(),
     clear: vi.fn(),
     element: document.createElement('div'),
@@ -120,10 +125,13 @@ vi.mock('../../i18n', () => {
       };
       return (locale === 'zh-CN' ? zh : en)[key] ?? en[key] ?? key;
     };
-  return { useI18n: () => ({ t: makeT(uiMock.locale) }) };
+  return {
+    useI18n: () => ({ language: uiMock.locale, t: makeT(uiMock.locale) }),
+  };
 });
 
 import { Terminal } from '@xterm/xterm';
+import type { TerminalBridge } from './TerminalAi';
 import {
   releaseDetachedWebTerminal,
   releaseWebTerminal,
@@ -213,7 +221,10 @@ describe('TerminalPanel', () => {
   const onUnavailable = vi.fn();
   const onLive = vi.fn();
 
-  async function render(active = true): Promise<FakeWebSocket> {
+  async function render(
+    active = true,
+    bridge?: TerminalBridge,
+  ): Promise<FakeWebSocket> {
     act(() => {
       root.render(
         <TerminalPanel
@@ -222,11 +233,41 @@ describe('TerminalPanel', () => {
           active={active}
           onUnavailable={onUnavailable}
           onLive={onLive}
+          bridge={bridge}
         />,
       );
     });
     await act(async () => vi.dynamicImportSettled());
     return FakeWebSocket.instances[0]!;
+  }
+
+  function renderWithBridge(bridge: TerminalBridge): Promise<FakeWebSocket> {
+    return render(true, bridge);
+  }
+
+  function connectLiveTerminal(ws: FakeWebSocket): void {
+    act(() => ws.open());
+    act(() => {
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      );
+      ws.message(new ArrayBuffer(0));
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+    });
+  }
+
+  function stageBridge(command: string, dismiss = vi.fn()): TerminalBridge {
+    return {
+      composer: {
+        scope: 'session:one',
+        enabled: true,
+        isCurrent: () => true,
+        editor: { current: null },
+      } as unknown as TerminalBridge['composer'],
+      cwd: '/workspace',
+      command,
+      dismiss,
+    };
   }
 
   it('releases a terminal closed before its runtime loads without attaching', async () => {
@@ -1295,5 +1336,249 @@ describe('TerminalPanel', () => {
       availabilityMock.resumes.clear();
     });
     expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+
+  it('positions terminal selection actions inside the terminal viewport below the toolbar', async () => {
+    const bridge = stageBridge('');
+    bridge.command = undefined;
+    await render(true, bridge);
+    const section = container.querySelector('section');
+    const viewport = container.querySelector('[data-terminal-viewport]');
+    const rootElement = container.querySelector('[data-web-terminal]');
+    expect(section).not.toBeNull();
+    expect(section?.closest('[data-terminal-viewport]')).toBe(viewport);
+    expect(viewport?.hasAttribute('data-vaul-no-drag')).toBe(true);
+    expect(viewport).not.toBe(rootElement);
+    expect(
+      viewport?.contains(container.querySelector('[data-terminal-status]')),
+    ).toBe(false);
+    expect((viewport as HTMLElement).style.position).toBe('relative');
+    expect((rootElement as HTMLElement).style.position).not.toBe('relative');
+  });
+
+  it('stages the command preview out of flow inside the terminal viewport', async () => {
+    await renderWithBridge(stageBridge('echo test'));
+    const preview = container.querySelector('[data-terminal-ai] section')!;
+    expect(preview).not.toBeNull();
+    expect(preview.classList.contains('absolute')).toBe(true);
+    expect((preview as HTMLElement).style.bottom).toBe(
+      'calc(var(--spacing) * 2)',
+    );
+    expect(
+      container.querySelector('[data-terminal-viewport]')?.contains(preview),
+    ).toBe(true);
+  });
+
+  it('keeps focus on the staged preview when the terminal connects', async () => {
+    const bridge = stageBridge('echo test');
+    const ws = await renderWithBridge(bridge);
+    const textarea = container.querySelector('textarea');
+    expect(document.activeElement).toBe(textarea);
+    terminal.focus.mockClear();
+    connectLiveTerminal(ws);
+    expect(document.activeElement).toBe(textarea);
+    expect(terminal.focus).not.toHaveBeenCalled();
+    expect(terminalInstances[1]!.focus).not.toHaveBeenCalled();
+  });
+
+  it('forwards terminal query replies while the staged preview holds focus', async () => {
+    const ws = await renderWithBridge(stageBridge('echo test'));
+    const textarea = container.querySelector('textarea');
+    expect(document.activeElement).toBe(textarea);
+    connectLiveTerminal(ws);
+    const next = terminalInstances[1]!;
+    ws.send.mockClear();
+    act(() => next.onData.mock.calls[0]![0]('\x1b[?1;2c'));
+    expect(ws.send).toHaveBeenCalledOnce();
+    expect(
+      new TextDecoder().decode(ws.send.mock.calls[0]![0] as Uint8Array),
+    ).toBe('\x1b[?1;2c');
+  });
+
+  it('restores terminal focus when the staged preview unmounts externally', async () => {
+    await renderWithBridge(stageBridge('echo test'));
+    expect(document.activeElement?.tagName).toBe('TEXTAREA');
+    terminal.focus.mockClear();
+    await render(true, undefined);
+    expect(terminal.focus).toHaveBeenCalled();
+  });
+
+  it('fills a staged command into the live PTY as UTF-8 bytes without Enter', async () => {
+    const dismiss = vi.fn();
+    const bridge = stageBridge('echo 测试', dismiss);
+    const ws = await renderWithBridge(bridge);
+    connectLiveTerminal(ws);
+    ws.send.mockClear();
+    const fill = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((candidate) => candidate.textContent === 'Fill without Enter');
+    expect(fill).toBeDefined();
+    act(() => fill!.click());
+    expect(ws.send).toHaveBeenCalledOnce();
+    const payload = ws.send.mock.calls[0]![0] as Uint8Array;
+    expect(ArrayBuffer.isView(payload)).toBe(true);
+    expect(new TextDecoder().decode(payload)).toBe('echo 测试');
+    expect(new TextDecoder().decode(payload)).not.toMatch(/[\r\n]/);
+    expect(dismiss).toHaveBeenCalledOnce();
+  });
+
+  it('does not fill or dismiss when the terminal socket is closed', async () => {
+    const dismiss = vi.fn();
+    const ws = await renderWithBridge(stageBridge('echo test', dismiss));
+    connectLiveTerminal(ws);
+    ws.send.mockClear();
+    ws.readyState = FakeWebSocket.CLOSED;
+    const fill = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((candidate) => candidate.textContent === 'Fill without Enter');
+    act(() => fill!.click());
+    expect(ws.send).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+  });
+
+  it('does not fill or dismiss after the terminal exits', async () => {
+    const dismiss = vi.fn();
+    const ws = await renderWithBridge(stageBridge('echo test', dismiss));
+    connectLiveTerminal(ws);
+    ws.send.mockClear();
+    const fill = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((candidate) => candidate.textContent === 'Fill without Enter');
+    act(() => {
+      ws.message('\x00{"type":"exit","exitCode":0}');
+      fill!.click();
+    });
+    expect(ws.send).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+  });
+
+  it('leaves terminal copy and search shortcuts to the staged preview field', async () => {
+    await renderWithBridge(stageBridge('echo test'));
+    const textarea = container.querySelector('textarea')!;
+    expect(document.activeElement).toBe(textarea);
+    terminal.focus.mockClear();
+    for (const init of [
+      { key: 'c', metaKey: true, code: 'KeyC' },
+      { key: 'f', metaKey: true, code: 'KeyF' },
+      { key: 'C', ctrlKey: true, shiftKey: true, code: 'KeyC' },
+      { key: 'F', ctrlKey: true, shiftKey: true, code: 'KeyF' },
+    ]) {
+      const event = new KeyboardEvent('keydown', {
+        ...init,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => textarea.dispatchEvent(event));
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(terminal.focus).not.toHaveBeenCalled();
+    expect(container.querySelector('input')).toBeNull();
+  });
+
+  it('routes terminal copy shortcuts from a focused selection action', async () => {
+    const bridge = stageBridge('');
+    bridge.command = undefined;
+    await render(true, bridge);
+    const copy = container.querySelector<HTMLButtonElement>(
+      '[data-terminal-ai] section button',
+    )!;
+    expect(copy).not.toBeNull();
+    copy.focus();
+    expect(document.activeElement).toBe(copy);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    terminal.getSelection.mockClear();
+    terminal.focus.mockClear();
+    const outside = document.createElement('p');
+    outside.textContent = 'outside selection';
+    document.body.append(outside);
+    const range = document.createRange();
+    range.selectNodeContents(outside);
+    const domSelection = window.getSelection()!;
+    domSelection.removeAllRanges();
+    domSelection.addRange(range);
+    const event = new KeyboardEvent('keydown', {
+      key: 'c',
+      metaKey: true,
+      code: 'KeyC',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => copy.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    expect(terminal.getSelection).toHaveBeenCalled();
+    await act(async () => {});
+    expect(writeText).toHaveBeenCalledWith('selected\r\nonly');
+    expect(copy.textContent).toBe('code.copied');
+    expect(document.activeElement).toBe(copy);
+    expect(terminal.focus).not.toHaveBeenCalled();
+    outside.remove();
+    domSelection.removeAllRanges();
+    const findEvent = new KeyboardEvent('keydown', {
+      key: 'f',
+      metaKey: true,
+      code: 'KeyF',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => copy.dispatchEvent(findEvent));
+    expect(findEvent.defaultPrevented).toBe(true);
+    expect(container.querySelector('input')).not.toBeNull();
+  });
+
+  it('announces clipboard failure from a focused selection action', async () => {
+    const bridge = stageBridge('');
+    bridge.command = undefined;
+    await render(true, bridge);
+    const copy = container.querySelector<HTMLButtonElement>(
+      '[data-terminal-ai] section button',
+    )!;
+    copy.focus();
+    const writeText = vi.fn().mockRejectedValue(new Error('denied'));
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const event = new KeyboardEvent('keydown', {
+      key: 'c',
+      metaKey: true,
+      code: 'KeyC',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => copy.dispatchEvent(event));
+    await act(async () => {});
+    expect(writeText).toHaveBeenCalled();
+    expect(container.textContent).toContain('terminal.surface.clipboard');
+    expect(document.activeElement).toBe(copy);
+  });
+
+  it('remounts the staged preview when a new command is staged for the same target', async () => {
+    const ws = await renderWithBridge({
+      ...stageBridge('echo one'),
+      revision: 1,
+    });
+    connectLiveTerminal(ws);
+    expect(container.querySelector('textarea')!.value).toBe('echo one');
+    await render(true, { ...stageBridge('echo two'), revision: 2 });
+    const restaged = container.querySelector('textarea')!;
+    expect(restaged.value).toBe('echo two');
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )!.set!.call(restaged, 'echo edited');
+      restaged.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(restaged.value).toBe('echo edited');
+    await render(true, { ...stageBridge('echo two'), revision: 3 });
+    expect(container.querySelector('textarea')!.value).toBe('echo two');
+    ws.send.mockClear();
+    const fill = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((candidate) => candidate.textContent === 'Fill without Enter');
+    expect(fill).toBeDefined();
+    act(() => fill!.click());
+    expect(ws.send).toHaveBeenCalledOnce();
+    expect(
+      new TextDecoder().decode(ws.send.mock.calls[0]![0] as Uint8Array),
+    ).toBe('echo two');
   });
 });

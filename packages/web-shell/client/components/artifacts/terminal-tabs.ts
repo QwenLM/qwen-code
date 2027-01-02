@@ -96,6 +96,7 @@ export function useTerminalTabs({
       setActiveId(id);
       setOpen(true);
       pendingReuseRef.current = null;
+      return id;
     },
     [
       isTerminalPanelReady,

@@ -666,6 +666,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/messages/LiveCommandSummary.transcript-stub.ts',
     ],
     [
+      './client/components/terminal/TerminalAi.tsx',
+      './client/components/terminal/TerminalAi.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/live-command-messages.ts',
       './client/components/messages/live-command-messages.transcript-stub.ts',
     ],

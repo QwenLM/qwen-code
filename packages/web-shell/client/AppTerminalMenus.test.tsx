@@ -6,6 +6,7 @@
 
 // @vitest-environment jsdom
 import {
+  clickSubmit,
   flush,
   mockConnection,
   mockReleaseWebTerminal,
@@ -23,8 +24,9 @@ import {
   splitSidebar,
   terminalTabs,
 } from './test/terminal-app-fixture';
-import { act } from 'react';
+import { act, useContext } from 'react';
 import { expect, it, vi } from 'vitest';
+import { TerminalTargets } from './components/terminal/TerminalAi';
 
 it('creates a second terminal from Add panel and renames only that terminal', async () => {
   mockConnection.capabilities.features = ['web_terminal'];
@@ -806,4 +808,135 @@ it('ignores terminal actions until the open panel is restored', async () => {
       .tabs.filter((tab) => tab.kind === 'terminal')
       .map((tab) => tab.title),
   ).toEqual(['Terminal', 'Terminal (2)']);
+});
+
+it('keeps a staged command through shell mode and hides terminal actions in dialogs', async () => {
+  mockConnection.capabilities.features = ['web_terminal'];
+  mockWorkspace.capabilities = {
+    workspaceCwd: '/tmp/project',
+    workspaces: [
+      { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+    ],
+  } as typeof mockWorkspace.capabilities;
+  let menu: { stage(command: string, id?: string): void } | undefined;
+  function MenuProbe() {
+    menu = useContext(TerminalTargets);
+    return null;
+  }
+  const { container } = renderApp({
+    rightPanel: { items: ['terminal'] },
+    renderFooter: MenuProbe,
+  });
+  await flush();
+  expect(menu).toBeDefined();
+  act(() => menu?.stage('ls'));
+  await flush();
+  expect(testState.latestArtifactPanelProps?.terminalBridge?.command).toBe(
+    'ls',
+  );
+
+  act(() => testState.latestChatEditorProps?.onShellModeChange?.(true));
+  await flush();
+  expect(menu).toBeDefined();
+  expect(testState.latestArtifactPanelProps?.terminalBridge?.command).toBe(
+    'ls',
+  );
+  act(() => testState.latestChatEditorProps?.onShellModeChange?.(false));
+  await flush();
+  expect(testState.latestArtifactPanelProps?.terminalBridge?.command).toBe(
+    'ls',
+  );
+
+  testState.prompt = '/settings';
+  await clickSubmit(container);
+  await flush();
+  expect(menu).toBeUndefined();
+  expect(testState.latestArtifactPanelProps?.terminalBridge).toBeUndefined();
+});
+
+it('hides terminal actions while restored panel tabs are committing', async () => {
+  mockConnection.capabilities.features = [];
+  mockWorkspace.capabilities = {
+    workspaceCwd: '/tmp/project',
+    workspaces: [
+      { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+    ],
+  } as typeof mockWorkspace.capabilities;
+  window.localStorage.setItem(
+    'qwen-code-web-shell-right-panel-state',
+    JSON.stringify({
+      v: 1,
+      '/tmp/project\0session-1': {
+        open: true,
+        activeTabId: 'file:/tmp/project:README.md',
+        tabs: [
+          {
+            id: 'file:/tmp/project:README.md',
+            kind: 'file',
+            title: 'README.md',
+            workspacePath: 'README.md',
+            workspaceCwd: '/tmp/project',
+          },
+          {
+            id: 'terminal:stored',
+            kind: 'terminal',
+            title: 'Terminal',
+            workspaceCwd: '/tmp/project',
+          },
+        ],
+      },
+    }),
+  );
+  const seen: boolean[] = [];
+  let menu: { stage(command: string, id?: string): void } | undefined;
+  function MenuProbe() {
+    menu = useContext(TerminalTargets);
+    seen.push(Boolean(menu));
+    return null;
+  }
+  const { rerender } = renderApp({
+    rightPanel: { items: ['terminal'] },
+    renderFooter: MenuProbe,
+  });
+  await flush();
+  expect(menu).toBeUndefined();
+
+  mockConnection.capabilities.features = ['web_terminal'];
+  seen.length = 0;
+  rerender({ rightPanel: { items: ['terminal'] }, renderFooter: MenuProbe });
+  await flush();
+  expect(seen).toContain(false);
+  expect(menu).toBeDefined();
+  expect(testState.latestArtifactPanelProps?.terminalBridge).toBeDefined();
+});
+
+it('drops terminal actions while the transcript reloads with the panel closed', async () => {
+  mockConnection.capabilities.features = ['web_terminal'];
+  mockWorkspace.capabilities = {
+    workspaceCwd: '/tmp/project',
+    workspaces: [
+      { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+    ],
+  } as typeof mockWorkspace.capabilities;
+  let menu: { stage(command: string, id?: string): void } | undefined;
+  function MenuProbe() {
+    menu = useContext(TerminalTargets);
+    return null;
+  }
+  const { rerender } = renderApp({
+    rightPanel: { items: ['terminal'] },
+    renderFooter: MenuProbe,
+  });
+  await flush();
+  expect(menu).toBeDefined();
+
+  mockConnection.loadingTranscript = true;
+  rerender({ rightPanel: { items: ['terminal'] }, renderFooter: MenuProbe });
+  await flush();
+  expect(menu).toBeUndefined();
+
+  mockConnection.loadingTranscript = false;
+  rerender({ rightPanel: { items: ['terminal'] }, renderFooter: MenuProbe });
+  await flush();
+  expect(menu).toBeDefined();
 });

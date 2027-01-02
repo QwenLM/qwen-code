@@ -365,6 +365,11 @@ import type {
   PendingQuestion,
 } from './chat-core/contract';
 import { ChatSurface } from './chat-core/ChatSurface';
+import {
+  AppTerminalTargets,
+  useAppTerminalAi,
+  useRestartTerminalTab,
+} from './App-terminal-ai';
 import type { TableComposer } from './components/table-selection/TableSelectionAction';
 import {
   isAnalysisTarget,
@@ -6594,20 +6599,10 @@ export function App({
     },
     [],
   );
-  const restartTerminalTab = useCallback((oldId: string) => {
-    const id = `terminal:${randomUUID()}`;
-    releaseWebTerminal(oldId);
-    setArtifactPanelTabs((tabs) =>
-      tabs.map((tab) =>
-        tab.kind === 'terminal' && tab.id === oldId
-          ? { ...tab, id, initialized: true, unavailable: false }
-          : tab,
-      ),
-    );
-    setActiveArtifactPanelTabId((current) =>
-      current === oldId ? id : current,
-    );
-  }, []);
+  const restartTerminalTab = useRestartTerminalTab(
+    setArtifactPanelTabs,
+    setActiveArtifactPanelTabId,
+  );
   const sideTaskCreationPromisesRef = useRef(
     new Map<string, Promise<{ sessionId: string; displayName?: string }>>(),
   );
@@ -28786,6 +28781,22 @@ export function App({
     deviceLabel: t('localFiles.device'),
     baseProviders: composerAtProviders,
   });
+  const terminalAi = useAppTerminalAi({
+    tableComposer,
+    webTerminalAvailable,
+    dialogOpen,
+    restoring: artifactPanelRestoring,
+    restoredSessionKey: artifactPanelRestoredSessionKeyRef.current,
+    sessionKey: panelStateKey,
+    reveal: revealPanelComposer,
+    cwd: panelWorkspaceCwd,
+    tabs: artifactPanelTabs,
+    activeTabId: activeArtifactPanelTabId ?? undefined,
+    createTerminalTab,
+    selectTab: selectArtifactPanelTab,
+    setPanelOpen: setArtifactPanelOpen,
+    sessionId: connection.sessionId,
+  });
   const needsArtifactTurnId = Boolean(
     connection.sessionId &&
       activeArtifactPanelTabId === `artifacts:${connection.sessionId}` &&
@@ -28803,6 +28814,7 @@ export function App({
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
+    terminalBridge: terminalAi.panel,
     tableComposer:
       tableComposer &&
       workspaceContextActive &&
@@ -31959,6 +31971,7 @@ export function App({
                   )}
                   <WebShellCustomizationProvider value={mainChatCustomization}>
                     <McpAppVisibilityContext.Provider value={chatActive && !showMissingSessionState}>
+                      <AppTerminalTargets menu={terminalAi.menu}>
                       <ChatSurface
                         controller={mainSurfaceController}
                         tableComposer={tableComposer}
@@ -33128,6 +33141,7 @@ export function App({
                           </>
                         }
                       />
+                      </AppTerminalTargets>
                     </McpAppVisibilityContext.Provider>
                   </WebShellCustomizationProvider>
                 </div>

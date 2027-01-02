@@ -8,6 +8,11 @@ import { useEffect, useRef, useState } from 'react';
 import type { Terminal } from '@xterm/xterm';
 import { Button } from '../ui/button';
 import { TerminalToolbar } from './TerminalToolbar';
+import {
+  TerminalSelection,
+  TerminalPreview,
+  type TerminalBridge,
+} from './TerminalAi';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { usePresetId } from '../../themeContext';
 import { presets } from '../../themes/presets';
@@ -40,6 +45,7 @@ interface TerminalPanelProps {
     replayedExit?: boolean,
   ) => void;
   onRestart?: (id: string) => void;
+  bridge?: TerminalBridge;
   onLive?: (id: string) => () => void;
 }
 
@@ -145,6 +151,7 @@ export function TerminalPanel({
   unavailable = false,
   onUnavailable,
   onRestart,
+  bridge,
   onLive,
 }: TerminalPanelProps) {
   const [status, setStatus] = useState<
@@ -158,6 +165,7 @@ export function TerminalPanel({
   const [exitCode, setExitCode] = useState('?');
   const [checkingAvailability, setCheckingAvailability] = useState(false);
   const [term, setTerm] = useState<Terminal | null>(null);
+  const [overlayCopiedSignal, setOverlayCopiedSignal] = useState(0);
   const theme = presets[usePresetId()].terminal;
   const { baseUrl } = useWorkspace();
   const { t } = useI18n();
@@ -165,7 +173,12 @@ export function TerminalPanel({
   const runtime = useTerminalRuntime(enabled);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const overlayPresentRef = useRef(false);
   const surfaceRef = useRef<TerminalSurface | null>(null);
+  const overlayOwnsFocus = () =>
+    typeof document !== 'undefined' &&
+    (overlayRef.current?.contains(document.activeElement) ?? false);
   const wsRef = useRef<WebSocket | null>(null);
   const retryRef = useRef<(() => void) | null>(null);
   const unavailableRef = useRef(onUnavailable);
@@ -231,6 +244,7 @@ export function TerminalPanel({
         }
       },
       isActive: () => activeRef.current,
+      shouldRestoreFocus: () => activeRef.current && !overlayOwnsFocus(),
       onSnapshot: (_replay, exited) => {
         exitedAtSnapshot = exited;
         if (!exited) unregisterLive = liveRef.current?.(terminalId);
@@ -436,7 +450,7 @@ export function TerminalPanel({
     };
     releaseCallbacks.set(terminalId, release);
 
-    if (activeRef.current) surface.focus();
+    if (activeRef.current && !overlayOwnsFocus()) surface.focus();
 
     return () => {
       disposed = true;
@@ -452,6 +466,7 @@ export function TerminalPanel({
         reconnectTimer = undefined;
       }
       cancelAnimationFrame(connectFrame);
+      setTerm(null);
       surface.dispose();
       if (
         !releaseRequested ||
@@ -476,11 +491,27 @@ export function TerminalPanel({
       } catch {
         // The panel may be changing visibility while it unmounts.
       }
-      surface?.focus();
+      if (!overlayOwnsFocus()) surface?.focus();
     } else {
       surface?.blur();
     }
   }, [active]);
+
+  useEffect(() => {
+    const present = !!overlayRef.current?.firstElementChild;
+    const wasPresent = overlayPresentRef.current;
+    overlayPresentRef.current = present;
+    if (
+      wasPresent &&
+      !present &&
+      activeRef.current &&
+      typeof document !== 'undefined' &&
+      (document.activeElement === document.body ||
+        document.activeElement === null)
+    ) {
+      surfaceRef.current?.focus();
+    }
+  }, [active, bridge, bridge?.command, term]);
 
   return (
     <div
@@ -502,6 +533,7 @@ export function TerminalPanel({
           active={active}
           status={status}
           scopeRef={panelRef}
+          onOverlayCopied={() => setOverlayCopiedSignal((value) => value + 1)}
         >
           <span role="status" data-terminal-status={status}>
             {status === 'exited'
@@ -537,27 +569,77 @@ export function TerminalPanel({
         </div>
       )}
       <div
-        ref={containerRef}
-        data-terminal-container
+        data-terminal-viewport
+        data-vaul-no-drag=""
         style={{
           flex: 1,
+          position: 'relative',
           overflow: 'hidden',
           padding: '0.25rem 0.5rem',
         }}
       >
-        {unavailableSeenRef.current &&
-        !surfaceRef.current &&
-        runtime !== 'failed' ? (
-          <div role="status">{t('terminal.notice.lost')}</div>
-        ) : (
-          enabled &&
-          (!runtime || runtime === 'failed') && (
-            <div role={runtime === 'failed' ? 'alert' : 'status'}>
-              {t(
-                runtime === 'failed' ? 'common.failedToLoad' : 'common.loading',
-              )}
-            </div>
-          )
+        <div
+          ref={containerRef}
+          data-terminal-container
+          style={{ height: '100%' }}
+        >
+          {unavailableSeenRef.current &&
+          !surfaceRef.current &&
+          runtime !== 'failed' ? (
+            <div role="status">{t('terminal.notice.lost')}</div>
+          ) : (
+            enabled &&
+            (!runtime || runtime === 'failed') && (
+              <div role={runtime === 'failed' ? 'alert' : 'status'}>
+                {t(
+                  runtime === 'failed'
+                    ? 'common.failedToLoad'
+                    : 'common.loading',
+                )}
+              </div>
+            )
+          )}
+        </div>
+        {active && bridge && (
+          <div
+            ref={overlayRef}
+            data-terminal-ai
+            onFocusCapture={() => {
+              overlayPresentRef.current = true;
+            }}
+          >
+            {bridge.command !== undefined ? (
+              <TerminalPreview
+                key={bridge.revision ?? bridge.command}
+                bridge={bridge}
+                term={status === 'connected' ? term : null}
+                focusTerminal={() => surfaceRef.current?.focus()}
+                fill={(text) => {
+                  const ws = wsRef.current;
+                  const surface = surfaceRef.current;
+                  if (
+                    !term ||
+                    !surface ||
+                    surface.ended ||
+                    surface.terminal !== term ||
+                    ws?.readyState !== WebSocket.OPEN
+                  )
+                    return false;
+                  ws.send(new TextEncoder().encode(text));
+                  surface.focus();
+                  return true;
+                }}
+              />
+            ) : (
+              term && (
+                <TerminalSelection
+                  term={term}
+                  composer={bridge.composer}
+                  copiedSignal={overlayCopiedSignal}
+                />
+              )
+            )}
+          </div>
         )}
       </div>
     </div>
