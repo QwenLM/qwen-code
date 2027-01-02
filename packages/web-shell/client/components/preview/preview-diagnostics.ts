@@ -57,6 +57,7 @@ const proseWords = new Set([
   'setup',
   'of',
   'in',
+  'active',
 ]);
 
 const placeholderValues = new Set([
@@ -75,7 +76,7 @@ const placeholderValues = new Set([
 // same field names there as in assignments and JSON.
 const secretKeySource =
   `(?!(?:tokenizer|secretary|passwordless|tokenless)["' \\t:=])` +
-  '(?:[A-Za-z0-9_.-]{0,64}(?:password|passwd|secret|token|session)|api[._-]?key)([A-Za-z0-9_.-]{0,64})';
+  '(?:[A-Za-z0-9_.-]{0,64}(?:password|passwd|secret|token|session|credentials?)|api[._-]?key)([A-Za-z0-9_.-]{0,64})';
 const quotedKeySource = `(?:${secretKeySource}|authorization|cookie)`;
 const quotedKeys = new RegExp(
   `(["']?\\b${quotedKeySource}["']?[ \\t]*[:=][ \\t]*)(?:"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*')`,
@@ -95,6 +96,10 @@ const punctuationKeys = new RegExp(
 );
 const whitespaceKeys = new RegExp(
   `(\\b${secretKeySource}["']?[ \\t]+)([^\\s,;}]+)`,
+  'gi',
+);
+const connectorKeys = new RegExp(
+  `(\\b${secretKeySource}["']?[ \\t]+(?:is|was|has|have|had|be|been|needs|requires)[ \\t]+)([^\\r\\n]+)`,
   'gi',
 );
 
@@ -163,7 +168,7 @@ function replacePunctuationKey(
   if (candidate.startsWith('[redacted]')) return match;
   if (proseWords.has(candidate.toLowerCase())) return match;
   // Keep distinct compound labels in separate groups even if the value is masked.
-  return suffix ? `${prefix}[redacted]` : '[redacted]';
+  return `${prefix}[redacted]`;
 }
 
 function replaceWhitespaceKey(
@@ -224,7 +229,7 @@ function isStackFrame(line: string) {
     /^at [^\s()]+ \(eval at [^\s()]+ \([^\s()]+:\d+:\d+\), <anonymous>:\d+:\d+\)$/.test(
       frame,
     ) ||
-    /^(?:[^@\s]*|(?:global|module) code)@[^@\s]+:\d+$/.test(frame)
+    /^(?:[^@\s]*|(?:global|module|eval) code)@[^@\s]+:\d+$/.test(frame)
   );
 }
 
@@ -297,9 +302,50 @@ function sanitize(value: string, proxyOrigin: string) {
     )
     .replace(assignmentKeys, replaceAssignment)
     .replace(punctuationKeys, replacePunctuationKey)
+    .replace(
+      connectorKeys,
+      (match, prefix: string, _suffix: string, raw: string) => {
+        const first = raw
+          .split(/[ \t]/, 1)[0]!
+          .replace(/[.,;:!?]+$/, '')
+          .toLowerCase();
+        return !/^["']/.test(raw) && proseWords.has(first)
+          ? match
+          : `${prefix}[redacted]`;
+      },
+    )
     .replace(whitespaceKeys, replaceWhitespaceKey)
     .replace(/\b(?:sk-|ghp_|github_pat_|eyJ)[\w.-]{8,}/gi, '[redacted]')
     .slice(0, 4000);
+}
+
+function stripInlineFrames(message: string) {
+  const kept: string[] = [];
+  let afterErrorHeader = false;
+  for (const line of message.split('\n')) {
+    if (line.trim() === '') {
+      kept.push(line);
+      continue;
+    }
+    if (isStackFrame(line)) {
+      if (afterErrorHeader) continue;
+      kept.push(line);
+      continue;
+    }
+    kept.push(line);
+    afterErrorHeader =
+      /\b(?:[A-Za-z_$][\w$]*)?(?:Error|Exception)(?: \[[^\]]+\])?:[ \t]/.test(
+        line,
+      );
+  }
+  return kept.join('\n');
+}
+
+function stripAllFrames(text: string) {
+  return text
+    .split('\n')
+    .filter((line) => !isStackFrame(line))
+    .join('\n');
 }
 
 // Older bridges included the entire Error stack among the console arguments.
@@ -307,10 +353,17 @@ function diagnosticSummary({ message, stack }: PreviewDiagnosticEvent) {
   if (!stack || !message.includes('\n')) return message;
   const lines = stack.split('\n');
   const firstFrame = lines.findIndex(isStackFrame);
-  if (firstFrame <= 0) return message;
+  if (firstFrame < 0) return message;
+  if (firstFrame === 0) {
+    if (!message.includes(stack)) return message;
+    const rest = stripAllFrames(message.split(stack).join('')).trim();
+    return rest || stack;
+  }
   const marker = lines.slice(0, firstFrame).join('\n') + '\n';
   const header = marker.replace(/\r?\n$/, '');
-  if (message.includes(stack)) return message.replace(stack, () => header);
+  if (message.includes(stack)) {
+    return stripInlineFrames(message.split(stack).join(header));
+  }
 
   // The bridge clips the message before it clips the stack.
   const start = message.lastIndexOf(marker);
