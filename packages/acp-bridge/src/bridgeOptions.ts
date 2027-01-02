@@ -45,6 +45,12 @@ import type {
 import type {
   CurrentSessionScheduledTaskCreateParams,
   CurrentSessionScheduledTaskCreateResult,
+  ScheduledTaskCreateParams,
+  ScheduledTaskCreateResult,
+  ScheduledTaskDeleteParams,
+  ScheduledTaskDeleteResult,
+  ScheduledTaskListParams,
+  ScheduledTaskListResult,
 } from '@qwen-code/acp-protocol/child/families/tasks.js';
 import type {
   ExternalToolGuardPrepareParams,
@@ -860,6 +866,9 @@ export interface BridgeOptions {
   /** Handles a trusted `cron_create` request to bind a durable task to the
    * caller's currently executing daemon session. */
   onCreateCurrentSessionScheduledTask?: CurrentSessionScheduledTaskCreateHandler;
+  /** Handles durable scheduled-task CRUD delegated from an ACP child that
+   * negotiates `qwen.daemon.scheduledTasks`. */
+  scheduledTaskHandlers?: ScheduledTaskHandlers;
   onUpdateAutofixWatch?: (
     request: Omit<UpdateAutofixWatchParams, 'promptId'> & {
       assertCallerPromptActive: () => void;
@@ -940,6 +949,37 @@ export type { CurrentSessionScheduledTaskCreateResult };
 export type CurrentSessionScheduledTaskCreateHandler = (
   info: CurrentSessionScheduledTaskCreateInfo,
 ) => Promise<CurrentSessionScheduledTaskCreateResult>;
+
+export type ScheduledTaskCreateInfo = ScheduledTaskCreateParams & {
+  assertCallerPromptActive: () => void;
+};
+
+export type {
+  ScheduledTaskCreateParams,
+  ScheduledTaskCreateResult,
+  ScheduledTaskListParams,
+  ScheduledTaskListResult,
+  ScheduledTaskDeleteParams,
+  ScheduledTaskDeleteResult,
+};
+
+export type ScheduledTaskCreateHandler = (
+  info: ScheduledTaskCreateInfo,
+) => Promise<ScheduledTaskCreateResult>;
+
+export type ScheduledTaskListHandler = (
+  info: ScheduledTaskListParams,
+) => Promise<ScheduledTaskListResult>;
+
+export type ScheduledTaskDeleteHandler = (
+  info: ScheduledTaskDeleteParams,
+) => Promise<ScheduledTaskDeleteResult>;
+
+export interface ScheduledTaskHandlers {
+  create: ScheduledTaskCreateHandler;
+  list: ScheduledTaskListHandler;
+  delete: ScheduledTaskDeleteHandler;
+}
 
 export const MAX_LIVE_SCREEN_CONTEXT_TEXT_CHARS = 32_000;
 

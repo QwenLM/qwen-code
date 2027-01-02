@@ -2860,9 +2860,27 @@ export function ScheduledTasksDialog({
                   {deliveryLabel}
                 </div>
               )}
+              {task.channelDeliveryUnsupported && (
+                <div
+                  className={styles.cardNotice}
+                  data-testid="scheduled-task-delivery-unsupported"
+                  role="note"
+                >
+                  {t('scheduledTasks.delivery.unsupportedNotice')}
+                </div>
+              )}
               {task.gate && (
                 <div className={styles.cardPrompt} title={task.gate}>
                   {t('scheduledTasks.gate.cardPrefix')} {task.gate}
+                </div>
+              )}
+              {task.gate && task.gateSchedulingUnsupported && (
+                <div
+                  className={styles.cardNotice}
+                  data-testid="scheduled-task-gate-unsupported"
+                  role="note"
+                >
+                  {t('scheduledTasks.gate.unsupportedNotice')}
                 </div>
               )}
               {(() => {

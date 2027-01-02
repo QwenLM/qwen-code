@@ -423,6 +423,18 @@ export interface DaemonScheduledTask {
    * the capability says whether POST and PATCH accept it. */
   gate?: string | null;
   gateStatus?: DaemonScheduledTaskGateStatus | null;
+  /** Present when automatic scheduling of gated tasks is not yet supported by
+   * the active runtime; manual "Run now" still works. */
+  gateSchedulingUnsupported?: {
+    code: 'gate_not_supported';
+    message: string;
+  };
+  /** Present when the active runtime runs the task in-session without channel
+   * delivery. */
+  channelDeliveryUnsupported?: {
+    code: 'channel_delivery_not_supported';
+    message: string;
+  };
   webhook?: DaemonScheduledTaskWebhookSummary | null;
   delivery?: DaemonChannelDelivery;
   deliveries?: DaemonChannelDelivery[];

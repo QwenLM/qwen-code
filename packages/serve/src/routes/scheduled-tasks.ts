@@ -187,6 +187,11 @@ export interface ScheduledTasksSessionBridge {
     sourceType?: string;
     sourceId?: string;
   };
+  /** Whether the workspace's ACP child delegates durable scheduled task firing
+   * to `qwen serve`. Undefined before the first handshake. */
+  supportsDaemonScheduledTasks?(): boolean | undefined;
+  /** Warms the ACP channel so child capabilities are negotiated before returning. */
+  preheat?(opts?: { signal?: AbortSignal }): Promise<void>;
 }
 
 // Cap for the derived session display name — a session label, not the full
@@ -540,6 +545,246 @@ export async function createScheduledTaskWithExistingSession(
   return task;
 }
 
+export async function createUnboundScheduledTaskFromTool(
+  target: ScheduledTaskTarget,
+  input: {
+    cron: string;
+    prompt: string;
+    recurring: boolean;
+  },
+  options: { assertCallerPromptActive: () => void },
+): Promise<DurableCronTask> {
+  if (
+    input.cron.length === 0 ||
+    input.cron.length > MAX_CRON_LENGTH ||
+    validateCron(input.cron) !== null
+  ) {
+    throw new ExistingSessionScheduledTaskCreateError(
+      400,
+      'invalid_cron',
+      'The scheduled-task cron expression is invalid',
+    );
+  }
+  const prompt = input.prompt.trim();
+  if (prompt.length === 0 || prompt.length > MAX_PROMPT_LENGTH) {
+    throw new ExistingSessionScheduledTaskCreateError(
+      400,
+      'invalid_prompt',
+      'The scheduled-task prompt is invalid',
+    );
+  }
+  options.assertCallerPromptActive();
+  target.assertGenerationOpen?.();
+
+  const now = Date.now();
+  const task: DurableCronTask = {
+    id: generateCronTaskId(),
+    cron: input.cron.trim(),
+    prompt,
+    recurring: input.recurring,
+    createdAt: now,
+    lastFiredAt: now - (now % 60_000),
+    enabled: true,
+    sessionMode: 'persistent',
+  };
+  let before: DurableCronTask[] | undefined;
+  let after: DurableCronTask[] | undefined;
+  await runWithScheduledTaskTarget(target, () =>
+    updateCronTasks(
+      target.workspaceCwd,
+      (tasks) => {
+        options.assertCallerPromptActive();
+        if (tasks.some((candidate) => candidate.id === task.id)) {
+          throw new ExistingSessionScheduledTaskCreateError(
+            409,
+            'scheduled_task_id_conflict',
+            'The generated scheduled-task id already exists; retry creation',
+          );
+        }
+        if (tasks.length >= MAX_SCHEDULED_TASKS) {
+          throw new ExistingSessionScheduledTaskCreateError(
+            409,
+            'max_tasks_reached',
+            `Maximum number of scheduled tasks (${MAX_SCHEDULED_TASKS}) reached`,
+          );
+        }
+        before = tasks;
+        after = [...tasks, task];
+        return after;
+      },
+      { assertCanCommit: target.assertGenerationOpen },
+    ),
+  );
+  try {
+    target.assertGenerationOpen?.();
+  } catch (error) {
+    await rollbackCronMutation(target, before, after, 'scheduled-task create');
+    throw error;
+  }
+  return task;
+}
+
+export async function listScheduledTasksForTool(
+  target: ScheduledTaskTarget,
+): Promise<
+  Array<{
+    id: string;
+    cron: string;
+    prompt: string;
+    recurring: boolean;
+    enabled: boolean;
+    name?: string;
+    sessionId?: string;
+    gate?: string;
+  }>
+> {
+  target.assertGenerationOpen?.();
+  const tasks = await runWithScheduledTaskTarget(target, () =>
+    readCronTasks(target.workspaceCwd),
+  );
+  target.assertGenerationOpen?.();
+  return tasks.map((task) => ({
+    id: task.id,
+    cron: task.cron,
+    prompt: task.prompt,
+    recurring: task.recurring,
+    enabled: task.enabled !== false && !taskHasLegacyCondition(task),
+    ...(task.name ? { name: task.name } : {}),
+    ...(task.sessionId ? { sessionId: task.sessionId } : {}),
+    ...(task.gate ? { gate: task.gate } : {}),
+  }));
+}
+
+export async function deleteScheduledTaskFromTool(
+  target: ScheduledTaskTarget,
+  id: string,
+  channelDeliveryAuthorizations?: ChannelDeliveryAuthorizationStore,
+): Promise<{ deleted: boolean }> {
+  const { workspaceCwd, bridge } = target;
+  target.assertGenerationOpen?.();
+  const expectedOwner: ExpectedScheduledTaskOwner = {
+    provided: false,
+    sessionId: null,
+  };
+  let boundSessionId: string | undefined;
+  let sessionOwnedByTask = true;
+  let removed = false;
+  let ambiguousId = false;
+  let rollbackBefore: DurableCronTask[] | undefined;
+  let rollbackAfter: DurableCronTask[] | undefined;
+  let webhookSnapshot: Array<{
+    taskId: string;
+    sessionId: string | null;
+    webhookId: string;
+  }> = [];
+  const applyDelete = async (): Promise<boolean> => {
+    try {
+      webhookSnapshot = await runWithScheduledTaskTarget(target, () =>
+        loadScheduledTaskWebhooks(workspaceCwd),
+      );
+    } catch {
+      // Best-effort snapshot for webhook cleanup.
+    }
+    await runWithScheduledTaskTarget(target, async () => {
+      try {
+        await access(getCronFilePath(workspaceCwd));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+        throw error;
+      }
+      await updateCronTasks(
+        workspaceCwd,
+        (tasks) => {
+          const selection = findScheduledTaskIndex(tasks, id, expectedOwner);
+          if (selection.ambiguous) {
+            ambiguousId = true;
+            return tasks;
+          }
+          const idx = selection.index;
+          if (idx === -1) return tasks;
+          const match = tasks[idx]!.sessionId;
+          if (typeof match === 'string' && match.length > 0) {
+            boundSessionId = match;
+            sessionOwnedByTask = tasks[idx]!.sessionOwnedByTask !== false;
+          }
+          removed = true;
+          rollbackBefore = tasks;
+          rollbackAfter = tasks.filter((_, i) => i !== idx);
+          return rollbackAfter;
+        },
+        {
+          assertCanCommit: target.assertGenerationOpen,
+          deletionIds: () =>
+            ambiguousId
+              ? []
+              : [scheduledTaskDeletionGuardId(id, expectedOwner)],
+        },
+      );
+    });
+    if (ambiguousId) {
+      throw new ExistingSessionScheduledTaskCreateError(
+        409,
+        'ambiguous_scheduled_task_id',
+        'Scheduled task id is ambiguous across sessions; manage it via Web Shell',
+      );
+    }
+    if (rollbackBefore && rollbackAfter) {
+      try {
+        target.assertGenerationOpen?.();
+      } catch (error) {
+        await rollbackCronMutation(
+          target,
+          rollbackBefore,
+          rollbackAfter,
+          'scheduled-task delete',
+        );
+        throw error;
+      }
+    }
+    if (!removed) return false;
+    const removedWebhookIds = webhookSnapshot
+      .filter(
+        (record) =>
+          record.taskId === id && record.sessionId === (boundSessionId ?? null),
+      )
+      .map((record) => record.webhookId);
+    await runWithScheduledTaskTarget(target, () =>
+      cascadeDeleteScheduledTaskWebhookRecord(
+        workspaceCwd,
+        id,
+        boundSessionId ?? null,
+        removedWebhookIds.length > 0
+          ? { webhookIds: removedWebhookIds }
+          : undefined,
+      ),
+    ).catch(() => {});
+    return true;
+  };
+  const deleteDeadline = Date.now() + SCHEDULED_TASK_WEBHOOK_WRITE_BUDGET_MS;
+  const deleted = await runWithScheduledTaskTarget(target, () =>
+    withScheduledTaskWebhookTaskLock(workspaceCwd, id, applyDelete, {
+      deadline: deleteDeadline,
+    }),
+  );
+  if (!deleted) return { deleted: false };
+  if (boundSessionId && sessionOwnedByTask && bridge) {
+    await runWithScheduledTaskTarget(target, () =>
+      bridge.closeSession(boundSessionId!, undefined, {
+        closeIfUnheld: true,
+        reason: 'scheduled_task_deleted',
+      }),
+    ).catch(() => {});
+  }
+  if (boundSessionId) {
+    channelDeliveryAuthorizations?.revokeScheduledTask(
+      workspaceCwd,
+      boundSessionId,
+      id,
+    );
+  }
+  return { deleted: true };
+}
+
 export function requireOpenGeneration(
   target: ScheduledTaskTarget,
   res: Response,
@@ -681,6 +926,8 @@ export async function dispatchTaskToFreshSession(
   options?: {
     promptText?: string;
     triggeredAt?: number;
+    trigger?: 'scheduled' | 'manual';
+    signal?: AbortSignal;
     revalidateBeforePrompt?: () => Promise<{
       promptText: string;
       task: DurableCronTask;
@@ -692,7 +939,14 @@ export async function dispatchTaskToFreshSession(
   if (!bridge || !sendPrompt || !task.sessionId) {
     throw new Error('Fresh-session dispatch is unavailable for this task');
   }
+  const assertNotCancelled = () => {
+    if (options?.signal?.aborted) {
+      throw new Error('Scheduled task dispatch cancelled');
+    }
+  };
+  assertNotCancelled();
   const triggeredAt = options?.triggeredAt ?? task.lastFiredAt ?? Date.now();
+  const trigger = options?.trigger ?? 'manual';
   const child = await runWithScheduledTaskTarget(target, () =>
     bridge.spawnOrAttach({
       workspaceCwd: target.workspaceCwd,
@@ -704,6 +958,7 @@ export async function dispatchTaskToFreshSession(
     }),
   );
   try {
+    assertNotCancelled();
     target.assertGenerationOpen?.();
     if (task.modelServiceId && child.modelApplied === false) {
       throw new Error(
@@ -721,7 +976,7 @@ export async function dispatchTaskToFreshSession(
         cron: task.cron,
         prompt: task.prompt,
         triggeredAt,
-        trigger: 'manual',
+        trigger,
         ...(task.gate ? { gate: task.gate } : {}),
       });
     try {
@@ -735,6 +990,7 @@ export async function dispatchTaskToFreshSession(
     } catch {
       // The prompt can still run with the generated session id as its label.
     }
+    assertNotCancelled();
     target.assertGenerationOpen?.();
     let markPromptAdmitted!: () => void;
     const promptAdmitted = new Promise<void>((resolve) => {
@@ -752,7 +1008,7 @@ export async function dispatchTaskToFreshSession(
           },
         ],
       },
-      undefined,
+      options?.signal,
       {
         onPromptAdmitted: markPromptAdmitted,
       },
@@ -887,9 +1143,31 @@ interface ScheduledTaskView {
   gate: string | null;
   /** Summary of the gate's recent runs; null until the gate first ran. */
   gateStatus: CronGateStatus | null;
+  /** Present when the active runtime does not yet trigger gated tasks automatically. */
+  gateSchedulingUnsupported?: {
+    code: 'gate_not_supported';
+    message: string;
+  };
+  /** Present when the active runtime runs the task in-session without channel delivery. */
+  channelDeliveryUnsupported?: {
+    code: 'channel_delivery_not_supported';
+    message: string;
+  };
   /** Redacted summary of the task's external webhook trigger, when configured. */
   webhook?: DaemonScheduledTaskWebhookSummary | null;
 }
+
+const GATE_SCHEDULING_UNSUPPORTED_NOTICE = {
+  code: 'gate_not_supported' as const,
+  message:
+    'Scheduled gate execution is not yet supported on this runtime; automatic runs are paused. Manual "Run now" still works.',
+};
+
+const CHANNEL_DELIVERY_UNSUPPORTED_NOTICE = {
+  code: 'channel_delivery_not_supported' as const,
+  message:
+    'Channel delivery is not yet supported on this runtime; the task still runs and results stay in the session without being sent to the channel.',
+};
 
 const GATE_REQUIRES_RECURRING_MESSAGE =
   'A gate needs a recurring task: a one-shot whose gate prints nothing would be consumed with nothing delivered';
@@ -907,8 +1185,16 @@ function computeNextRunAt(task: DurableCronTask): number | null {
   return nextDurableFireMs(task);
 }
 
-function toView(task: DurableCronTask): ScheduledTaskView {
+function toView(
+  task: DurableCronTask,
+  options?: { daemonScheduledTasks?: boolean },
+): ScheduledTaskView {
   const lifecycle = lifecycleView(task);
+  const hasGate = typeof task.gate === 'string' && task.gate.length > 0;
+  const deliveries = getCronTaskDeliveries(task);
+  const daemonScheduled = options?.daemonScheduledTasks === true;
+  const gateUnsupported = daemonScheduled && hasGate;
+  const deliveryUnsupported = daemonScheduled && deliveries.length > 0;
   return {
     ...(lifecycle ? { lifecycle } : {}),
     id: task.id,
@@ -926,7 +1212,10 @@ function toView(task: DurableCronTask): ScheduledTaskView {
     enabled: task.enabled !== false && !taskHasLegacyCondition(task),
     createdAt: task.createdAt,
     lastFiredAt: task.lastFiredAt,
-    nextRunAt: taskHasLegacyCondition(task) ? null : computeNextRunAt(task),
+    nextRunAt:
+      taskHasLegacyCondition(task) || gateUnsupported
+        ? null
+        : computeNextRunAt(task),
     // The task's bound session (its run-history transcript), or null for an
     // unbound tool-created/legacy task.
     sessionId:
@@ -939,11 +1228,16 @@ function toView(task: DurableCronTask): ScheduledTaskView {
     // Absent runs (tool-created / never-fired) normalizes to [] so the client
     // never special-cases undefined.
     runs: Array.isArray(task.runs) ? task.runs : [],
-    deliveries: getCronTaskDeliveries(task),
+    deliveries,
     ...(task.delivery !== undefined ? { delivery: task.delivery } : {}),
-    gate:
-      typeof task.gate === 'string' && task.gate.length > 0 ? task.gate : null,
+    gate: hasGate ? task.gate! : null,
     gateStatus: task.gateStatus ?? null,
+    ...(gateUnsupported
+      ? { gateSchedulingUnsupported: GATE_SCHEDULING_UNSUPPORTED_NOTICE }
+      : {}),
+    ...(deliveryUnsupported
+      ? { channelDeliveryUnsupported: CHANNEL_DELIVERY_UNSUPPORTED_NOTICE }
+      : {}),
   };
 }
 
@@ -1169,6 +1463,23 @@ function registerScheduledTaskCrudRoutes(
       }
     };
 
+  const resolveDaemonScheduledTasks = async (
+    target: ScheduledTaskTarget,
+    allowPreheat = true,
+  ): Promise<boolean> => {
+    let mode = target.bridge?.supportsDaemonScheduledTasks?.();
+    if (
+      allowPreheat &&
+      mode === undefined &&
+      target.bridge?.supportsDaemonScheduledTasks !== undefined &&
+      typeof target.bridge.preheat === 'function'
+    ) {
+      await target.bridge.preheat().catch(() => {});
+      mode = target.bridge.supportsDaemonScheduledTasks?.();
+    }
+    return mode === true;
+  };
+
   // ── List ──────────────────────────────────────────────────────────
   app.get(
     base,
@@ -1201,8 +1512,14 @@ function registerScheduledTaskCrudRoutes(
           typeof req.params['workspace'] === 'string'
             ? req.params['workspace']
             : undefined;
+        const viewOptions = {
+          daemonScheduledTasks: await resolveDaemonScheduledTasks(
+            target,
+            tasks.length > 0,
+          ),
+        };
         const views = tasks.map((task) => {
-          const view = toView(task);
+          const view = toView(task, viewOptions);
           const ownerKey = webhookOwnerStorageKey(
             task.id,
             task.sessionId ?? null,
@@ -1521,7 +1838,11 @@ function registerScheduledTaskCrudRoutes(
             workspaceCwd,
             task,
           );
-          res.status(201).json(toView(task));
+          res.status(201).json(
+            toView(task, {
+              daemonScheduledTasks: await resolveDaemonScheduledTasks(target),
+            }),
+          );
         } catch (error) {
           if (error instanceof ExistingSessionScheduledTaskCreateError) {
             if (error.code === 'workspace_runtime_unavailable') {
@@ -1725,7 +2046,11 @@ function registerScheduledTaskCrudRoutes(
         workspaceCwd,
         task,
       );
-      res.status(201).json(toView(task));
+      res.status(201).json(
+        toView(task, {
+          daemonScheduledTasks: await resolveDaemonScheduledTasks(target),
+        }),
+      );
     }),
   );
 
@@ -2310,7 +2635,11 @@ function registerScheduledTaskCrudRoutes(
         workspaceCwd,
         updated,
       );
-      res.status(200).json(toView(updated));
+      res.status(200).json(
+        toView(updated, {
+          daemonScheduledTasks: await resolveDaemonScheduledTasks(target),
+        }),
+      );
     }),
   );
 
@@ -2751,7 +3080,9 @@ function registerScheduledTaskCrudRoutes(
           );
         }
       }
-      const view = toView(updated);
+      const view = toView(updated, {
+        daemonScheduledTasks: await resolveDaemonScheduledTasks(target),
+      });
       // A consumed one-shot was removed from the store — its manual run WAS its
       // single fire, so the returned view must not advertise a future nextRunAt on
       // an entity the next GET omits (the shipped dialog reloads, but an embedder

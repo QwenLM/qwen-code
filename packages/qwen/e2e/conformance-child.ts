@@ -62,6 +62,10 @@ const child: ChildUnderTest = {
       input: { command: input.command, run_in_background: true },
     }),
     promptLater: (input) => ({ name: 'CronCreate', input: { ...input } }),
+    scheduleTask: (input) => ({
+      name: 'CronCreate',
+      input: { ...input, durable: true, sessionMode: 'current' },
+    }),
     useSkill: ({ name }) => ({ name: 'Skill', input: { skill: name } }),
     startAgent: ({ background, ...input }) => ({
       name: 'Agent',
@@ -141,7 +145,6 @@ const child: ChildUnderTest = {
     childToDaemonRequests: {
       [MID_TURN_GOAL_HANDOFF_METHOD]: NOT_YET,
       [PUBLISH_VIDEO_ARTIFACT_METHOD]: NOT_YET,
-      [SERVE_CONTROL_EXT_METHODS.createCurrentSessionScheduledTask]: NOT_YET,
       [WORKFLOW_ANCESTOR_TRUST_METHOD]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.updateAutofixWatch]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.liveCaptureScreenContext]: NOT_YET,

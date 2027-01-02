@@ -139,6 +139,11 @@ export const SCHEDULED_TASK_WEBHOOK_MESSAGES_EN: Record<string, MessageEntry> =
       'Failed to load webhook deliveries.',
     'scheduledTasks.webhook.error.emptyPath':
       'Every payload condition requires a field path.',
+    'scheduledTasks.gate.unsupportedShort': 'Gate auto-trigger unsupported',
+    'scheduledTasks.gate.unsupportedNotice':
+      'Scheduled gate execution is not yet supported on this runtime. Automatic runs are paused without advancing the schedule; manual Run now still works.',
+    'scheduledTasks.delivery.unsupportedNotice':
+      'Channel delivery is not yet supported on this runtime. This task still runs on schedule, and results remain in the session without being sent to the channel.',
   };
 
 export const SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH: Record<string, MessageEntry> =
@@ -264,6 +269,11 @@ export const SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH: Record<string, MessageEntry> =
       '加载 Webhook 投递日志失败。',
     'scheduledTasks.webhook.error.emptyPath':
       '每条载荷过滤条件都必须填写字段路径。',
+    'scheduledTasks.gate.unsupportedShort': '暂不支持定时触发闸门任务',
+    'scheduledTasks.gate.unsupportedNotice':
+      '当前运行时暂不支持带 gate 的定时任务自动触发，定时调度已暂停且不会推进上次触发时间；仍可使用“立即运行”。',
+    'scheduledTasks.delivery.unsupportedNotice':
+      '当前运行时暂不支持渠道投递，任务仍会按计划运行，结果保留在会话中，不会发送到渠道。',
   };
 
 export const SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH_TW: Record<
@@ -391,6 +401,11 @@ export const SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH_TW: Record<
     '載入 Webhook 投遞紀錄失敗。',
   'scheduledTasks.webhook.error.emptyPath':
     '每條載荷篩選條件都必須填寫欄位路徑。',
+  'scheduledTasks.gate.unsupportedShort': '暫不支援定時觸發閘門任務',
+  'scheduledTasks.gate.unsupportedNotice':
+    '目前執行階段暫不支援帶 gate 的定時任務自動觸發，定時排程已暫停且不會推進上次觸發時間；仍可使用「立即執行」。',
+  'scheduledTasks.delivery.unsupportedNotice':
+    '目前執行階段暫不支援頻道投遞，任務仍會按排程執行，結果保留在工作階段中，不會傳送到頻道。',
 };
 
 export const SCHEDULED_TASK_WEBHOOK_MESSAGES_RU: Record<string, MessageEntry> =
@@ -526,6 +541,12 @@ export const SCHEDULED_TASK_WEBHOOK_MESSAGES_RU: Record<string, MessageEntry> =
       'Не удалось загрузить журнал доставок.',
     'scheduledTasks.webhook.error.emptyPath':
       'Для каждого условия необходимо указать путь к полю.',
+    'scheduledTasks.gate.unsupportedShort':
+      'Автозапуск с гейтом не поддерживается',
+    'scheduledTasks.gate.unsupportedNotice':
+      'Автоматический запуск задач с гейтом пока не поддерживается в этой среде выполнения. Расписание приостановлено без сдвига; ручной запуск «Запустить сейчас» работает как обычно.',
+    'scheduledTasks.delivery.unsupportedNotice':
+      'Доставка в канал пока не поддерживается в этой среде выполнения. Задача выполняется по расписанию, а результат остаётся в сессии и не отправляется в канал.',
   };
 
 export const SCHEDULED_TASK_WEBHOOK_MESSAGES_AR: Record<string, MessageEntry> =
@@ -652,4 +673,10 @@ export const SCHEDULED_TASK_WEBHOOK_MESSAGES_AR: Record<string, MessageEntry> =
     'scheduledTasks.webhook.error.deliveriesFailed': 'فشل تحميل سجل التسليم.',
     'scheduledTasks.webhook.error.emptyPath':
       'يجب إدخال مسار الحقل لكل شرط في الحمولة.',
+    'scheduledTasks.gate.unsupportedShort':
+      'التشغيل التلقائي للبوابة غير مدعوم بعد',
+    'scheduledTasks.gate.unsupportedNotice':
+      'التشغيل التلقائي للمهام ذات البوابة غير مدعوم بعد في بيئة التشغيل هذه. التشغيل المجدول متوقف مؤقتًا دون تعديل آخر وقت تشغيل؛ ما يزال بإمكانك استخدام «تشغيل الآن».',
+    'scheduledTasks.delivery.unsupportedNotice':
+      'التسليم عبر القنوات غير مدعوم بعد في بيئة التشغيل هذه. ستعمل المهمة وفق الجدول وتبقى النتائج في الجلسة دون إرسالها إلى القناة.',
   };

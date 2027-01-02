@@ -234,6 +234,9 @@ export const SERVE_CONTROL_EXT_METHODS = {
   updateAutofixWatch: 'qwen/control/autofix-watch/update',
   createCurrentSessionScheduledTask:
     'qwen/control/scheduled-task/create-current',
+  createScheduledTask: 'qwen/control/scheduled-task/create',
+  listScheduledTasks: 'qwen/control/scheduled-task/list',
+  deleteScheduledTask: 'qwen/control/scheduled-task/delete',
   liveCaptureScreenContext: 'qwen/control/live/capture-screen-context',
   liveTaskTool: 'qwen/control/live/task-tool',
   liveSpeakToUser: 'qwen/control/live/speak-to-user',

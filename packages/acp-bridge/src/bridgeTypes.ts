@@ -3834,6 +3834,21 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     keepAliveMs?: number;
     signal?: AbortSignal;
   }): Promise<void>;
+
+  /**
+   * Whether the ACP child declared that durable scheduled tasks should be
+   * triggered by `qwen serve` (`qwen.daemon.scheduledTasks` in `initialize`).
+   * Returns `undefined` before the first channel handshake completes.
+   */
+  supportsDaemonScheduledTasks?(): boolean | undefined;
+
+  /**
+   * Subscribes to negotiated channel capabilities whenever a child completes
+   * its `initialize` handshake. Returns an unsubscribe callback.
+   */
+  onChannelCapabilities?(
+    listener: (capabilities: { daemonScheduledTasks: boolean }) => void,
+  ): () => void;
 }
 
 export interface BridgeShutdownOptions {

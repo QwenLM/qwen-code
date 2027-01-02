@@ -480,6 +480,7 @@ import {
   KNOWN_APPROVAL_MODES,
   type BridgeClientDeferredArtifactBatch,
 } from '../bridgeClient.js';
+import { createDaemonScheduledTasksCapabilityTracker } from '../bridge-client-scheduled-tasks.js';
 import { GenerationStreamQueue } from './generation-stream.js';
 import {
   PromptDispatchWaiter,
@@ -5427,6 +5428,7 @@ export function createSessionControlPlane(
       },
       opts.resolveSessionAccess,
       promptDispatchWaiter.bindChannel((s) => byId.get(s)?.channel === channel),
+      opts.scheduledTaskHandlers,
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -5633,6 +5635,9 @@ export function createSessionControlPlane(
     if (info.quarantine) armQuarantineExitCheck(info, info.quarantine);
   }
 
+  const scheduledTasksCapabilities =
+    createDaemonScheduledTasksCapabilityTracker(Boolean(executionEngines));
+
   const harness = createHarness({
     channelFactory,
     executionEngines,
@@ -5654,6 +5659,8 @@ export function createSessionControlPlane(
     isShuttingDown: () => shuttingDown,
     isRuntimeStopping: () => runtimeStop !== undefined,
     constructHarnessChannel: constructChannelInfo,
+    onChannelCapabilities: (channel) =>
+      scheduledTasksCapabilities.onChannelCapabilities(channel),
     handleChannelTransportUnavailable: (channel) =>
       handleChannelTransportUnavailable(getChannelInfo(channel)),
     onChannelTerminationStart: (channel) => {
@@ -19261,6 +19268,10 @@ export function createSessionControlPlane(
     },
 
     preheat: harness.preheat,
+    supportsDaemonScheduledTasks: () =>
+      scheduledTasksCapabilities.supportsDaemonScheduledTasks(harness.current),
+    onChannelCapabilities: (listener) =>
+      scheduledTasksCapabilities.subscribe(listener),
   };
 
   sendTrackedPrompt.fn = bridgeApi.sendPrompt.bind(bridgeApi);

@@ -88,6 +88,24 @@ export interface TasksRequestsToDaemon {
     params: CurrentSessionScheduledTaskCreateParams;
     result: CurrentSessionScheduledTaskCreateResult;
   };
+  /**
+   * Creates an unbound durable scheduled task in the caller session's
+   * workspace, managed and triggered by `qwen serve`.
+   */
+  [SERVE_CONTROL_EXT_METHODS.createScheduledTask]: {
+    params: ScheduledTaskCreateParams;
+    result: ScheduledTaskCreateResult;
+  };
+  /** Lists durable scheduled tasks in the caller session's workspace. */
+  [SERVE_CONTROL_EXT_METHODS.listScheduledTasks]: {
+    params: ScheduledTaskListParams;
+    result: ScheduledTaskListResult;
+  };
+  /** Deletes a durable scheduled task by id in the caller session's workspace. */
+  [SERVE_CONTROL_EXT_METHODS.deleteScheduledTask]: {
+    params: ScheduledTaskDeleteParams;
+    result: ScheduledTaskDeleteResult;
+  };
   /** Which directories above the session's may provide saved workflows. */
   [WORKFLOW_ANCESTOR_TRUST_METHOD]: {
     params: WorkflowAncestorTrustRequest;
@@ -700,6 +718,51 @@ export interface CurrentSessionScheduledTaskCreateResult {
   /** The gate stored with the task, or null for none: echoed so the child can
    * tell a daemon that dropped a requested gate. */
   gate?: string | null;
+}
+
+export type ScheduledTaskCreateParams = {
+  callerSessionId: string;
+  /** The prompt that is running. */
+  promptId: string;
+  /** At most `MAX_SCHEDULED_TASK_CRON_CHARS` long. */
+  cron: string;
+  /** At most `MAX_SCHEDULED_TASK_PROMPT_CHARS` long. */
+  prompt: string;
+  recurring: boolean;
+};
+
+export interface ScheduledTaskCreateResult {
+  id: string;
+  cron: string;
+  recurring: boolean;
+}
+
+export type ScheduledTaskListParams = {
+  callerSessionId: string;
+};
+
+export interface ScheduledTaskListItem {
+  id: string;
+  cron: string;
+  prompt: string;
+  recurring: boolean;
+  enabled: boolean;
+  name?: string;
+  sessionId?: string;
+  gate?: string;
+}
+
+export interface ScheduledTaskListResult {
+  tasks: ScheduledTaskListItem[];
+}
+
+export type ScheduledTaskDeleteParams = {
+  callerSessionId: string;
+  id: string;
+};
+
+export interface ScheduledTaskDeleteResult {
+  deleted: boolean;
 }
 
 export const WORKFLOW_ANCESTOR_TRUST_MAX_ANCESTORS = 256;

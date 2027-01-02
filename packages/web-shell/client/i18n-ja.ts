@@ -2820,6 +2820,11 @@ ${v.url}`
   'sidebar.prWatchesNeedsHuman': (v) =>
     `PR 監視 · ${v?.count ?? 0} あなたの応答待ち`,
   'scheduledTasks.gate.notRunYet': 'ゲートは未実行',
+  'scheduledTasks.gate.unsupportedShort': 'ゲートの自動実行は未対応',
+  'scheduledTasks.gate.unsupportedNotice':
+    'このランタイムではゲート付きタスクの自動実行にまだ対応していません。スケジュールは進めず一時停止されますが、「今すぐ実行」は利用できます。',
+  'scheduledTasks.delivery.unsupportedNotice':
+    'このランタイムではチャネル配信にまだ対応していません。タスクは予定通り実行されますが、結果はセッション内に留まりチャネルには送信されません。',
   'scheduledTasks.gate.neverDelivered': 'なし',
   'scheduledTasks.gate.lastFailed': '前回の実行は失敗',
   'scheduledTasks.gate.lastBlocked': 'ブロック済み',

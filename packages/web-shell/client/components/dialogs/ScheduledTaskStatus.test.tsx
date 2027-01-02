@@ -201,3 +201,32 @@ it('falls back to legacy lastFiredAt when runs is absent but keeps [] as no trig
   );
   expect(nullRuns.container.textContent).toBe('No trigger recorded');
 });
+
+it('shows gate unsupported warning when daemon runtime pauses gated triggers', () => {
+  const task: DaemonScheduledTask = {
+    id: 'gated',
+    name: null,
+    prompt: 'check',
+    enabled: true,
+    recurring: true,
+    cron: '* * * * *',
+    createdAt: 1,
+    lastFiredAt: 120000,
+    nextRunAt: null,
+    sessionId: 'bound',
+    gate: 'echo ok',
+    gateSchedulingUnsupported: {
+      code: 'gate_not_supported',
+      message: 'Gate unsupported',
+    },
+    runs: [],
+  };
+  const { container } = render(
+    <I18nProvider language="en">
+      <ScheduledTaskStatus task={task} />
+    </I18nProvider>,
+  );
+  expect(container.querySelector(`.${styles.caution}`)?.textContent).toBe(
+    'Gate auto-trigger unsupported',
+  );
+});

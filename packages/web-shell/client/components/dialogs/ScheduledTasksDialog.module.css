@@ -587,6 +587,21 @@
   color: color-mix(in srgb, var(--destructive) 75%, var(--foreground));
 }
 
+.caution {
+  font-weight: 500;
+  color: var(--warning-color);
+}
+
+.cardNotice {
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.5;
+  color: var(--warning-color);
+  overflow-wrap: anywhere;
+}
+
 .cardHeader {
   display: flex;
   align-items: center;

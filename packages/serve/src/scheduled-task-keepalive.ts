@@ -158,13 +158,138 @@ const MAX_REVIVE_BACKOFF_MS = 30 * 60_000;
  * A Set tracks renamed sessions so we don't call updateSessionMetadata
  * every tick. Best-effort — failures are logged and retried next tick.
  */
+/**
+ * Binds a single unbound durable task to a dedicated session, naming it and
+ * persisting `sessionId` onto disk. Shares `binding` across keepalive and the
+ * daemon scheduler so concurrent triggers never mint duplicate sessions for
+ * the same task.
+ */
+export function bindUnboundScheduledTask(opts: {
+  bridge: Pick<KeepaliveBridge, 'spawnOrAttach' | 'updateSessionMetadata'>;
+  boundWorkspace: string;
+  task: Pick<DurableCronTask, 'id' | 'prompt' | 'name'>;
+  renamed: Set<string>;
+  spawnTimeoutMs?: number;
+  binding: Map<string, Promise<string | undefined>>;
+  cleanupSession: (sessionId: string) => Promise<unknown>;
+}): Promise<string | undefined> {
+  const existing = opts.binding.get(opts.task.id);
+  if (existing) return existing;
+  const {
+    bridge,
+    boundWorkspace,
+    task,
+    renamed,
+    spawnTimeoutMs = KEEPALIVE_SPAWN_TIMEOUT_MS,
+    binding,
+    cleanupSession,
+  } = opts;
+  let rawSpawnSettled: Promise<unknown> = Promise.resolve();
+  const work = (async (): Promise<string | undefined> => {
+    let spawnedSessionId: string | undefined;
+    try {
+      const rawSpawn = bridge.spawnOrAttach({
+        workspaceCwd: boundWorkspace,
+        sessionScope: 'thread',
+        sourceType: 'scheduled_task',
+        sourceId: task.id,
+      });
+      // spawnOrAttach is not abortable — if the timeout fires first, the
+      // raw promise may still resolve later with a live session. Attach a
+      // background handler to clean up that orphan immediately.
+      let timedOut = false;
+      rawSpawnSettled = rawSpawn
+        .then(async ({ sessionId }) => {
+          if (timedOut) {
+            log.debug(
+              'keepalive: late spawn resolved, cleaning up',
+              task.id,
+              sessionId,
+            );
+            await cleanupSession(sessionId).catch(() => {});
+          }
+        })
+        .catch(() => {});
+      const { sessionId } = await withTimeout(
+        rawSpawn,
+        spawnTimeoutMs,
+        `spawnOrAttach(${task.id})`,
+      ).catch((err) => {
+        timedOut = true; // raw spawn may still resolve — background handler will clean up
+        throw err;
+      });
+      spawnedSessionId = sessionId;
+      try {
+        bridge.updateSessionMetadata(sessionId, {
+          displayName: scheduledTaskSessionName(task.name ?? task.prompt),
+          titleSource: 'auto',
+        });
+        renamed.add(sessionId);
+      } catch {
+        // naming is non-critical — the session still fires correctly
+      }
+      let matched = false;
+      let existingSessionId: string | undefined;
+      await updateCronTasks(boundWorkspace, (list) => {
+        const current =
+          list.find((t) => t.id === task.id && !t.sessionId) ??
+          list.find((t) => t.id === task.id);
+        if (current?.sessionId) {
+          existingSessionId = current.sessionId;
+          return list;
+        }
+        // Another process may have bound or disabled this task between our
+        // read and this write-lock acquisition — only attach when the task is
+        // still unbound and enabled. Otherwise return unchanged so the
+        // orphan spawn is rolled back below.
+        if (!current || current.enabled === false) {
+          return list;
+        }
+        const result = list.map((t) =>
+          t.id === task.id && !t.sessionId && t.enabled !== false
+            ? { ...t, sessionId }
+            : t,
+        );
+        matched = true;
+        return result;
+      });
+      if (!matched) {
+        await cleanupSession(sessionId).catch(() => {});
+        return existingSessionId;
+      }
+      log.debug(
+        'keepalive: bound task',
+        task.id,
+        'to dedicated session',
+        sessionId,
+      );
+      return sessionId;
+    } catch (err) {
+      log.debug('keepalive: failed to bind task', task.id, err);
+      if (spawnedSessionId !== undefined) {
+        await cleanupSession(spawnedSessionId).catch(() => {});
+      }
+      return undefined;
+    }
+  })();
+  binding.set(task.id, work);
+  void work.finally(() => {
+    void rawSpawnSettled.finally(() => {
+      if (binding.get(task.id) === work) {
+        binding.delete(task.id);
+      }
+    });
+  });
+  return work;
+}
+
 async function bindAndNameSessions(
   bridge: KeepaliveBridge,
   boundWorkspace: string,
   tasks: readonly DurableCronTask[],
   renamed: Set<string>,
   spawnTimeoutMs: number,
-  binding: Set<string>,
+  binding: Map<string, Promise<string | undefined>>,
   cleanupSession: (sessionId: string) => Promise<unknown>,
 ): Promise<void> {
   const unbound = tasks.filter(
@@ -184,97 +309,22 @@ async function bindAndNameSessions(
   );
 
   for (const task of unbound) {
-    let spawnedSessionId: string | undefined;
-    try {
-      binding.add(task.id);
-      const rawSpawn = bridge.spawnOrAttach({
-        workspaceCwd: boundWorkspace,
-        sessionScope: 'thread',
-        sourceType: 'scheduled_task',
-        sourceId: task.id,
-      });
-      // spawnOrAttach is not abortable — if the timeout fires first, the
-      // raw promise may still resolve later with a live session. Attach a
-      // background handler to clean up that orphan immediately. Clear the
-      // binding guard on TRUE settlement so retries are possible.
-      let timedOut = false;
-      rawSpawn
-        .then(async ({ sessionId }) => {
-          if (timedOut) {
-            log.debug(
-              'keepalive: late spawn resolved, cleaning up',
-              task.id,
-              sessionId,
-            );
-            await cleanupSession(sessionId).catch(() => {});
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          binding.delete(task.id);
-        });
-      const { sessionId } = await withTimeout(
-        rawSpawn,
-        spawnTimeoutMs,
-        `spawnOrAttach(${task.id})`,
-      ).catch((err) => {
-        timedOut = true; // raw spawn may still resolve — background handler will clean up
-        throw err;
-      });
-      spawnedSessionId = sessionId;
-      try {
-        bridge.updateSessionMetadata(sessionId, {
-          displayName: scheduledTaskSessionName(task.prompt),
-          titleSource: 'auto',
-        });
-        renamed.add(sessionId);
-      } catch {
-        // naming is non-critical — the session still fires correctly
-      }
-      let matched = false;
-      await updateCronTasks(boundWorkspace, (list) => {
-        // Another process may have bound or disabled this task between our
-        // read and this write-lock acquisition — only attach when the task is
-        // still unbound and enabled. Otherwise return unchanged so the
-        // orphan spawn is rolled back below.
-        if (
-          !list.some(
-            (t) => t.id === task.id && !t.sessionId && t.enabled !== false,
-          )
-        ) {
-          return list;
-        }
-        const result = list.map((t) =>
-          t.id === task.id && !t.sessionId && t.enabled !== false
-            ? { ...t, sessionId }
-            : t,
-        );
-        matched = true;
-        return result;
-      });
-      if (!matched) {
-        // Task was deleted between read and write — roll back the orphan.
-        throw new Error(`task ${task.id} no longer on disk`);
-      }
-      log.debug(
-        'keepalive: bound task',
-        task.id,
-        'to dedicated session',
-        sessionId,
-      );
-    } catch (err) {
-      log.debug('keepalive: failed to bind task', task.id, err);
-      if (spawnedSessionId !== undefined) {
-        await cleanupSession(spawnedSessionId).catch(() => {});
-      }
-    }
+    await bindUnboundScheduledTask({
+      bridge,
+      boundWorkspace,
+      task,
+      renamed,
+      spawnTimeoutMs,
+      binding,
+      cleanupSession,
+    });
   }
 
   for (const task of needsName) {
     const sessionId = task.sessionId!;
     try {
       bridge.updateSessionMetadata(sessionId, {
-        displayName: scheduledTaskSessionName(task.prompt),
+        displayName: scheduledTaskSessionName(task.name ?? task.prompt),
         titleSource: 'auto',
       });
       renamed.add(sessionId);
@@ -305,6 +355,12 @@ export interface StartScheduledTaskKeepaliveOptions {
   reviveTimeoutMs?: number;
   /** Per-task spawn timeout; defaults to KEEPALIVE_SPAWN_TIMEOUT_MS. */
   spawnTimeoutMs?: number;
+  /** When false (daemon-side scheduler is active), skip heartbeating and
+   * reviving idle bound sessions; keep file-watch binding and callbacks. */
+  shouldPinBoundSessions?: () => boolean;
+  /** Optional shared map deduplicating unbound-task session creation with the
+   * daemon-side scheduler. */
+  sharedBinding?: Map<string, Promise<string | undefined>>;
   onTasksRead?: (tasks: readonly DurableCronTask[]) => void | Promise<void>;
 }
 
@@ -343,7 +399,8 @@ export function startScheduledTaskKeepalive(
   // Tasks with a spawn in flight. After withTimeout rejects, the raw
   // spawnOrAttach may still be running — skip the task in subsequent ticks
   // until the raw spawn settles.
-  const binding = new Set<string>();
+  const binding =
+    opts.sharedBinding ?? new Map<string, Promise<string | undefined>>();
 
   // Tracks sessions the keepalive has already named,
   // so updateSessionMetadata isn't called every tick.
@@ -366,82 +423,84 @@ export function startScheduledTaskKeepalive(
     } catch (err) {
       log.debug('keepalive: onTasksRead failed', err);
     }
-    for (const sessionId of collectBoundSessionIds(tasks)) {
-      try {
-        bridge.recordHeartbeat(sessionId);
-        reviveState.delete(sessionId); // resident again — reset any backoff
-      } catch (err) {
-        // Heartbeat failed → the session isn't resident. For an ENABLED bound
-        // task that means the reaper let it go while the task was disabled/
-        // archived and it's now re-enabled: revive it so its in-child scheduler
-        // resumes. Best-effort and debug-only (an expected, recoverable case).
-        const state = reviveState.get(sessionId);
-        if (reviving.has(sessionId)) {
-          continue; // a prior revive is still running — don't spawn a duplicate
-        }
-        if (state && Date.now() < state.nextAttemptAt) {
-          continue; // still backing off from prior revive failures
-        }
-        log.debug('keepalive: recordHeartbeat failed for', sessionId, err);
-        reviving.add(sessionId);
-        const worktreeRoot = opts.getWorktreeRoot?.();
-        const metadata = await new SessionService(boundWorkspace, {
-          ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
-        }).readCreationMetadata(sessionId);
-        const { completion: resume, deadline } = beginKeepaliveSessionResume(
-          { resumeSession: restoreSession },
-          {
-            sessionId,
-            workspaceCwd: boundWorkspace,
-            ...metadata,
-          },
-          reviveTimeoutMs,
-        );
-        // Clear the in-flight guard on the resume's TRUE settlement (not the
-        // timeout below) so a still-running load keeps blocking a duplicate.
-        void resume
-          .catch(() => {})
-          .finally(() => {
-            reviving.delete(sessionId);
-          });
+    if (opts.shouldPinBoundSessions?.() !== false) {
+      for (const sessionId of collectBoundSessionIds(tasks)) {
         try {
-          await deadline;
-          log.debug('keepalive: revived non-resident session', sessionId);
-          reviveState.delete(sessionId);
-        } catch (loadErr) {
-          if (loadErr instanceof SystemOverloadedError) {
-            // Load backpressure drains on its own; exponential backoff would
-            // park bound cron tasks for up to 30 min after the host recovers.
-            // Keep the failure count and retry at the next interval.
-            reviveState.set(sessionId, {
-              failures: state?.failures ?? 0,
-              // Arm for the NEXT tick, not one interval after the refusal
-              // settles: the tick already spent awaited work before the
-              // admission threw, so +intervalMs would skip a whole cadence.
-              nextAttemptAt: Date.now(),
-            });
-            log.debug(
-              'keepalive: revive refused by load admission, retry next interval',
+          bridge.recordHeartbeat(sessionId);
+          reviveState.delete(sessionId); // resident again — reset any backoff
+        } catch (err) {
+          // Heartbeat failed → the session isn't resident. For an ENABLED bound
+          // task that means the reaper let it go while the task was disabled/
+          // archived and it's now re-enabled: revive it so its in-child scheduler
+          // resumes. Best-effort and debug-only (an expected, recoverable case).
+          const state = reviveState.get(sessionId);
+          if (reviving.has(sessionId)) {
+            continue; // a prior revive is still running — don't spawn a duplicate
+          }
+          if (state && Date.now() < state.nextAttemptAt) {
+            continue; // still backing off from prior revive failures
+          }
+          log.debug('keepalive: recordHeartbeat failed for', sessionId, err);
+          reviving.add(sessionId);
+          const worktreeRoot = opts.getWorktreeRoot?.();
+          const metadata = await new SessionService(boundWorkspace, {
+            ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
+          }).readCreationMetadata(sessionId);
+          const { completion: resume, deadline } = beginKeepaliveSessionResume(
+            { resumeSession: restoreSession },
+            {
               sessionId,
-            );
-          } else {
-            // Back off exponentially so a permanently-gone transcript isn't
-            // retried every interval for the daemon's lifetime.
-            const failures = (state?.failures ?? 0) + 1;
-            const backoff = Math.min(
-              intervalMs * 2 ** Math.min(failures - 1, 6),
-              MAX_REVIVE_BACKOFF_MS,
-            );
-            reviveState.set(sessionId, {
-              failures,
-              nextAttemptAt: Date.now() + backoff,
+              workspaceCwd: boundWorkspace,
+              ...metadata,
+            },
+            reviveTimeoutMs,
+          );
+          // Clear the in-flight guard on the resume's TRUE settlement (not the
+          // timeout below) so a still-running load keeps blocking a duplicate.
+          void resume
+            .catch(() => {})
+            .finally(() => {
+              reviving.delete(sessionId);
             });
-            log.debug(
-              'keepalive: failed to revive session',
-              sessionId,
-              `(failure ${failures}, next retry in ${backoff}ms)`,
-              loadErr,
-            );
+          try {
+            await deadline;
+            log.debug('keepalive: revived non-resident session', sessionId);
+            reviveState.delete(sessionId);
+          } catch (loadErr) {
+            if (loadErr instanceof SystemOverloadedError) {
+              // Load backpressure drains on its own; exponential backoff would
+              // park bound cron tasks for up to 30 min after the host recovers.
+              // Keep the failure count and retry at the next interval.
+              reviveState.set(sessionId, {
+                failures: state?.failures ?? 0,
+                // Arm for the NEXT tick, not one interval after the refusal
+                // settles: the tick already spent awaited work before the
+                // admission threw, so +intervalMs would skip a whole cadence.
+                nextAttemptAt: Date.now(),
+              });
+              log.debug(
+                'keepalive: revive refused by load admission, retry next interval',
+                sessionId,
+              );
+            } else {
+              // Back off exponentially so a permanently-gone transcript isn't
+              // retried every interval for the daemon's lifetime.
+              const failures = (state?.failures ?? 0) + 1;
+              const backoff = Math.min(
+                intervalMs * 2 ** Math.min(failures - 1, 6),
+                MAX_REVIVE_BACKOFF_MS,
+              );
+              reviveState.set(sessionId, {
+                failures,
+                nextAttemptAt: Date.now() + backoff,
+              });
+              log.debug(
+                'keepalive: failed to revive session',
+                sessionId,
+                `(failure ${failures}, next retry in ${backoff}ms)`,
+                loadErr,
+              );
+            }
           }
         }
       }

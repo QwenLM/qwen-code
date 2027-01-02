@@ -262,10 +262,13 @@ import {
 } from '@qwen-code/qwen-code-core/agents/session-agents/chain.js';
 import {
   collectBoundSessionIds,
-  startScheduledTaskKeepalive,
   rehydrateScheduledTaskSessions,
   type KeepaliveSessionResumeRequest,
 } from './scheduled-task-keepalive.js';
+import {
+  createKeepaliveStopTracker,
+  startWorkspaceScheduledTaskManager,
+} from './scheduled-task-workspace-manager.js';
 import {
   startWorktreeRetention,
   type WorktreeRetentionController,
@@ -5116,9 +5119,9 @@ export function createServeApp(
         });
     };
 
-    // Every trusted workspace gets its own keepalive + rehydration against its
-    // own cron file + bridge.
-    const keepaliveStops = new Map<string, () => void>();
+    // Every trusted workspace gets its own keepalive + scheduler/rehydration
+    // against its own cron file + bridge.
+    const keepaliveStops = createKeepaliveStopTracker();
     const retentions = new Map<string, WorktreeRetentionController>();
     const stopRetentionForWorkspace = createRetentionStopTracker(
       retentions,
@@ -5136,15 +5139,17 @@ export function createServeApp(
         : runtime.trusted;
       if (!trusted) return;
       if (keepaliveStops.has(runtime.workspaceCwd)) return;
-      const keepalive = startScheduledTaskKeepalive({
-        bridge: runtime.bridge,
-        restoreSession: (request) => restoreScheduledSession(runtime, request),
-        boundWorkspace: runtime.workspaceCwd,
+      const manager = startWorkspaceScheduledTaskManager({
+        runtime,
         intervalMs: keepaliveIntervalMs,
         reviveTimeoutMs: scheduledTaskRestoreTimeoutMs,
-        runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+        isStopping: () => runtimeStopsClosing,
+        runWithRuntimeStorage: (fn) =>
+          runWithWorkspaceRuntimeStorage(runtime, fn),
+        restoreSession: (request) => restoreScheduledSession(runtime, request),
         getWorktreeRoot: () => resolveRuntimeWorktreeRootSetting(runtime),
         cleanupSession: (sessionId) => cleanupSession(runtime, sessionId),
+        rehydrateWorkspace: () => rehydrateWorkspace(runtime),
         onTasksRead: (tasks) => {
           registerScheduledTaskAuthorizations(runtime.workspaceCwd, tasks);
           return reconcileScheduledTaskWebhooks(runtime.workspaceCwd);
@@ -5159,11 +5164,10 @@ export function createServeApp(
       scheduledActivity.set(
         runtime,
         () =>
-          keepalive.activeWork ||
+          manager.activeWork ||
           retentions.get(runtime.workspaceCwd)?.activeWork === true,
       );
-      rehydrateWorkspace(runtime);
-      keepaliveStops.set(runtime.workspaceCwd, keepalive.stop);
+      keepaliveStops.set(runtime.workspaceCwd, () => manager.stop());
     };
     for (const runtime of workspaceRegistry.list()) {
       startKeepaliveForWorkspace(runtime, deps.worktreeRetentionInitialDelayMs);
@@ -5174,14 +5178,15 @@ export function createServeApp(
     // run-qwen-serve.ts can invoke it without threading it back through the
     // createServeApp return type. Stopping all is idempotent per keepalive.
     (
-      app.locals as { stopScheduledTaskKeepalive?: () => void }
+      app.locals as {
+        stopScheduledTaskKeepalive?: () => Promise<void> | void;
+      }
     ).stopScheduledTaskKeepalive = () => {
       runtimeStopsClosing = true;
       for (const workspaceCwd of retentions.keys()) {
         void stopRetentionForWorkspace(workspaceCwd);
       }
-      for (const stop of keepaliveStops.values()) stop();
-      keepaliveStops.clear();
+      return keepaliveStops.stopAll();
     };
     (
       app.locals as {
@@ -5191,9 +5196,9 @@ export function createServeApp(
       }
     ).stopScheduledTaskKeepaliveForWorkspace = (workspaceCwd) => {
       const stopped = stopRetentionForWorkspace(workspaceCwd);
-      keepaliveStops.get(workspaceCwd)?.();
-      keepaliveStops.delete(workspaceCwd);
-      return stopped;
+      const schedulerStopped = keepaliveStops.stopWorkspace(workspaceCwd);
+      if (!stopped && !schedulerStopped) return undefined;
+      return Promise.all([stopped, schedulerStopped]).then(() => undefined);
     };
     (
       app.locals as {
@@ -5583,10 +5588,15 @@ export function createServeApp(
     if (stopHostedWorkPoll) serveAppLifecycle.addAppDrain(stopHostedWorkPoll);
   }
   serveAppLifecycle.addAppDrain(async () => {
-    (
-      app.locals as { stopScheduledTaskKeepalive?: () => void }
+    const keepaliveStop = (
+      app.locals as {
+        stopScheduledTaskKeepalive?: () => Promise<void> | void;
+      }
     ).stopScheduledTaskKeepalive?.();
-    const drains = await Promise.allSettled([...retentionStops]);
+    const [drains] = await Promise.all([
+      Promise.allSettled([...retentionStops]),
+      keepaliveStop,
+    ]);
     const errors = [
       ...new Set([
         ...retentionStopFailures,

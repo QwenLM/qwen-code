@@ -40,6 +40,7 @@ import { LOAD_REPLAY_BULK_MODE } from '@qwen-code/acp-protocol/child/load-replay
 import {
   ACTIVE_WORK_HEARTBEAT_META_KEY,
   CHANNEL_LIVENESS_META_KEY,
+  DAEMON_SCHEDULED_TASKS_META_KEY,
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
   INVOCATION_CONTEXT_META_KEY,
   LOAD_REPLAY_HIDE_INHERITED_META_KEY,
@@ -120,6 +121,7 @@ import {
   type ProtocolHandlerTable,
 } from './child-protocol.js';
 import { TOOL_GUARD_REQUIRED_VALUE } from './daemon-protocol.js';
+import type { DaemonCronPlugin } from './daemon-cron.js';
 import {
   DaemonMidTurnController,
   type MidTurnEvent,
@@ -293,6 +295,7 @@ export interface QwenAcpServerOptions {
   readonly subSessions?: DaemonSubSessionsPlugin;
   readonly sessionAccess?: DaemonSessionAccessPlugin;
   readonly skillHookTrust?: DaemonSkillHookTrustPlugin;
+  readonly daemonCron?: DaemonCronPlugin;
   readonly updateMeta?: UpdateMetaTracker;
   readonly primaryDirectory?: string;
   readonly flagSettings?: Readonly<Record<string, unknown>>;
@@ -301,6 +304,7 @@ export interface QwenAcpServerOptions {
 export class QwenAcpServer extends AcpServer {
   private parentState: 'pending' | 'accepted' | 'rejected' = 'pending';
   private clientSupportsRecoveredShellAck = false;
+  private daemonScheduledTasksNegotiated = false;
   private shutdownPrepared = false;
   private readonly reportedModes = new WeakMap<object, string>();
   private readonly reportedModels = new Map<string, string>();
@@ -726,6 +730,15 @@ export class QwenAcpServer extends AcpServer {
           signal,
         ),
     });
+    options.daemonCron?.connect(params.connection, {
+      isTrustedParent: () =>
+        this.options.parentCapability !== undefined &&
+        this.parentState === 'accepted',
+      isDaemonScheduledTasksEnabled: () => this.daemonScheduledTasksNegotiated,
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      getActivePromptId: (sessionId) => this.resolveActivePromptId(sessionId),
+      getSessionConfig: (sessionId) => this.getLiveSessionConfig(sessionId),
+    });
     const getPrimaryDirectory = () =>
       this.options.primaryDirectory ?? process.cwd();
     // Match prepareQwenSettings: only daemon-spawned ACP children enable
@@ -856,6 +869,9 @@ export class QwenAcpServer extends AcpServer {
           sessionId,
           taskId,
         ),
+      isDurableScheduledTask: (sessionId, taskId) =>
+        this.options.daemonCron?.isDurableTask(sessionId, taskId) ??
+        Promise.resolve(false),
     });
     const languageHandlers = createLanguageHandlers({
       isLive: (sessionId) => this.manager.isLive(sessionId),
@@ -1715,6 +1731,10 @@ export class QwenAcpServer extends AcpServer {
     const meta: Record<string, unknown> = {};
     if (trustedParent) {
       meta[PREPARE_SHUTDOWN_EXT_METHOD] = 1;
+      if (args._meta?.[DAEMON_SCHEDULED_TASKS_META_KEY] === 1) {
+        this.daemonScheduledTasksNegotiated = true;
+        meta[DAEMON_SCHEDULED_TASKS_META_KEY] = 1;
+      }
     }
     const liveness = args._meta?.[CHANNEL_LIVENESS_META_KEY] as
       | { v?: unknown }

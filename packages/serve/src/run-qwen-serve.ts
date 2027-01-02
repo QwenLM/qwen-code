@@ -327,6 +327,7 @@ import type {
   CurrentSessionScheduledTaskCreateHandler,
   ExternalToolGuardHandler,
 } from '@qwen-code/acp-bridge/bridgeOptions';
+import { createScheduledTaskToolHandlersFactory } from './scheduled-task-tool-handlers.js';
 import { getServeHost } from './host.js';
 import {
   disposeRateLimiters,
@@ -5002,7 +5003,7 @@ async function runQwenServeImpl(
     const locals = app.locals as {
       stopMcpAppSandbox?: () => void;
       stopPreviewBridge?: () => void;
-      stopScheduledTaskKeepalive?: () => void;
+      stopScheduledTaskKeepalive?: () => Promise<void> | void;
       stopWorkspaceGitState?: () => void;
       stopLiveCoordinator?: () => void;
       stopAgentHostRestore?: () => void;
@@ -5015,9 +5016,9 @@ async function runQwenServeImpl(
       stopDaemonHousekeeping?: () => void;
       subSessionStoppers?: Array<() => void | Promise<void>>;
     };
-    const stopSafely = (name: string, stop: (() => void) | undefined) => {
+    const stopSafely = async (name: string, stop?: () => unknown) => {
       try {
-        stop?.();
+        await stop?.();
       } catch (err) {
         daemonLog.warn(
           `${name} dispose error: ${
@@ -5026,9 +5027,12 @@ async function runQwenServeImpl(
         );
       }
     };
-    stopSafely('MCP App sandbox', locals.stopMcpAppSandbox);
-    stopSafely('preview bridge', locals.stopPreviewBridge);
-    stopSafely('scheduled-task keepalive', locals.stopScheduledTaskKeepalive);
+    void stopSafely('MCP App sandbox', locals.stopMcpAppSandbox);
+    void stopSafely('preview bridge', locals.stopPreviewBridge);
+    await stopSafely(
+      'scheduled-task keepalive',
+      locals.stopScheduledTaskKeepalive,
+    );
     stopSafely('workspace git state', locals.stopWorkspaceGitState);
     stopSafely('Live Host coordinator', locals.stopLiveCoordinator);
     stopSafely('Agent Host reconnect', locals.stopAgentHostRestore);
@@ -6521,6 +6525,12 @@ async function runQwenServeImpl(
           );
         return { id: task.id, cron: task.cron, gate: task.gate ?? null };
       };
+    const createScheduledTaskHandlers = createScheduledTaskToolHandlersFactory(
+      scheduledTaskRoutes,
+      () => workspaceRegistryForPersistence.current,
+      channelDeliveryAuthorizations,
+      () => runtimeApp ?? runtimeAppForCleanup,
+    );
     // Late-binds the bridge (constructed just below) via `() => bridgeRef`. Only
     // wired on the daemon-created bridge — an injected `deps.bridge` (embed/test)
     // brings its own options.
@@ -6629,6 +6639,12 @@ async function runQwenServeImpl(
             () => bridgeRef,
             () => primaryGenerationGuard.assertOpen(),
           ),
+        scheduledTaskHandlers: createScheduledTaskHandlers(
+          boundWorkspace,
+          primarySessionRuntimeBaseDir,
+          () => bridgeRef,
+          () => primaryGenerationGuard.assertOpen(),
+        ),
         onChannelDelivery: createBoundChannelDeliveryHandler(
           boundWorkspace,
           () => channelWorkerManager,
@@ -7299,6 +7315,12 @@ async function runQwenServeImpl(
             () => secondaryBridgeRef,
             () => secondaryGenerationGuard.assertOpen(),
           ),
+        scheduledTaskHandlers: createScheduledTaskHandlers(
+          workspaceInput.cwd,
+          secondaryEnv.sessionRuntimeBaseDir,
+          () => secondaryBridgeRef,
+          () => secondaryGenerationGuard.assertOpen(),
+        ),
         onChannelDelivery: createBoundChannelDeliveryHandler(
           workspaceInput.cwd,
           () => channelWorkerManager,
@@ -8118,6 +8140,12 @@ async function runQwenServeImpl(
               () => wsBridgeRef,
               () => generationGuard.assertOpen(),
             ),
+          scheduledTaskHandlers: createScheduledTaskHandlers(
+            cwd,
+            wsEnv.sessionRuntimeBaseDir,
+            () => wsBridgeRef,
+            () => generationGuard.assertOpen(),
+          ),
           onChannelDelivery: createBoundChannelDeliveryHandler(
             cwd,
             () => channelWorkerManager,

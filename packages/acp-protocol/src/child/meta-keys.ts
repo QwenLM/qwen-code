@@ -29,6 +29,13 @@ export const ACTIVE_WORK_HEARTBEAT_META_KEY = 'qwen.daemon.activeWorkHeartbeat';
 export const CHANNEL_STARTUP_PROFILE_META_KEY =
   'qwen.daemon.channelStartupProfile';
 export const CHANNEL_LIVENESS_META_KEY = 'qwen.daemon.channelLiveness';
+/**
+ * Advertises that the daemon can schedule durable tasks on the child's behalf.
+ * A child that delegates durable cron scheduling to `qwen serve` echoes `1` in
+ * its `initialize` response `_meta`; legacy children omit it and keep running
+ * their own per-session scheduler.
+ */
+export const DAEMON_SCHEDULED_TASKS_META_KEY = 'qwen.daemon.scheduledTasks';
 
 // --- `initialize` request, `clientCapabilities._meta` ---------------------
 // See also `META_KEYS`.
