@@ -41,6 +41,15 @@ function isEveryDayStep(token: string): boolean {
   return parsePositiveInteger(token) === 1;
 }
 
+// A fixed minute/hour field only earns a friendly label inside its cron
+// range. The display layer also runs on unvalidated input (the cron-create
+// confirmation warning), where `99 */2 * * *` is not "Every 2 hours" —
+// parseCron rejects it, so the raw expression must speak for itself.
+function isFixedFieldInRange(token: string, max: number): boolean {
+  if (!INTEGER_TOKEN_RE.test(token)) return false;
+  return parseInt(token, 10) <= max;
+}
+
 export function humanReadableCron(cronExpr: string): string {
   const parts = cronExpr.trim().split(/\s+/);
   if (parts.length !== 5) return cronExpr;
@@ -63,7 +72,7 @@ export function humanReadableCron(cronExpr: string): string {
 
   // 0 */N * * * → Every N hours (or single minute with */N hours)
   if (
-    /^\d+$/.test(min!) &&
+    isFixedFieldInRange(min!, 59) &&
     hour!.startsWith('*/') &&
     dom === '*' &&
     mon === '*' &&
@@ -77,8 +86,8 @@ export function humanReadableCron(cronExpr: string): string {
 
   // M H */1 * * → Every day
   if (
-    /^\d+$/.test(min!) &&
-    /^\d+$/.test(hour!) &&
+    isFixedFieldInRange(min!, 59) &&
+    isFixedFieldInRange(hour!, 23) &&
     dom!.startsWith('*/') &&
     mon === '*' &&
     dow === '*' &&
