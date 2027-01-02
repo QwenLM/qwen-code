@@ -774,6 +774,38 @@ function hasBundledWorkerGatewayDefaultSuppressor(
   );
 }
 
+export async function ownsBundledGatewayPairing(
+  params: {
+    publicUrl: string;
+    managementToken: string;
+    tenantId: string;
+    actorId: string;
+  },
+  nodeId: string,
+): Promise<boolean> {
+  const response = await fetch(
+    `${params.publicUrl}/v1/personal-workers/nodes?includeRevoked=true`,
+    {
+      headers: {
+        'X-Qwen-Management-Token': params.managementToken,
+        'X-Qwen-Tenant-Id': params.tenantId,
+        'X-Qwen-Actor-Id': params.actorId,
+      },
+      signal: AbortSignal.timeout(5_000),
+    },
+  );
+  if (!response.ok) {
+    throw new Error(`Worker gateway node lookup failed (${response.status}).`);
+  }
+  const body = (await response.json()) as {
+    nodes?: Array<{ nodeId?: unknown }>;
+  };
+  if (!Array.isArray(body?.nodes)) {
+    throw new Error('Invalid worker gateway node lookup response.');
+  }
+  return body.nodes.some((node) => node?.nodeId === nodeId);
+}
+
 export function describeDisabledDefaultWorkerGatewayNotice(
   config: ManagedLocalWorkerGatewayConfig,
   env: NodeJS.ProcessEnv,
@@ -1015,8 +1047,9 @@ export function resolveManagedLocalWorkerGatewayConfig(
         : [];
   if (input.command === undefined && args.length === 0) {
     // An implicit bundled default must never stop `serve --managed` from
-    // starting on a checkout or install without the gateway bundle.
-    if (useBundledDefault && enabled !== true) {
+    // starting on a checkout or install without the gateway bundle, unless
+    // externalShell explicitly requires the gateway.
+    if (useBundledDefault && enabled !== true && !externalShell) {
       return { mode: 'disabled', enabled: false, defaultUnavailable: 'entry' };
     }
     throw new Error(
@@ -1051,8 +1084,9 @@ export function resolveManagedLocalWorkerGatewayConfig(
       assertWorkerGatewaySqliteSupport(command);
     } catch (error) {
       // Node 22.0-22.12 and locked-down runtimes cannot run the bundled
-      // gateway; keep the daemon usable instead of failing every startup.
-      if (useBundledDefault && enabled !== true) {
+      // gateway; keep the daemon usable instead of failing every startup,
+      // unless externalShell explicitly requires the gateway.
+      if (useBundledDefault && enabled !== true && !externalShell) {
         return {
           mode: 'disabled',
           enabled: false,

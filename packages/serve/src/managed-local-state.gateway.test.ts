@@ -189,6 +189,82 @@ describe.skipIf(process.platform === 'win32')(
       ).toEqual({ origin: current });
     });
 
+    it('still retargets a legacy pairing after an aborted first upgrade boot wrote workerGatewayPorts', async () => {
+      const seeded = await openManagedLocalState(directory, {
+        gatewayPorts: { publicPort: 0, providerPort: 0, proxyPort: 0 },
+      });
+      await seeded.release();
+      const stalePort = seeded.state.workerGatewayPorts!.publicPort!;
+      const legacy = { ...(await readManagedLocalStateFile(directory))! };
+      delete legacy.bundledGateway;
+      delete legacy.workerGatewayPorts;
+      await writeFile(
+        path.join(directory, 'state.json'),
+        JSON.stringify(legacy),
+      );
+      await seedWorker(origin(stalePort));
+      // First upgrade boot writes workerGatewayPorts then aborts before sync.
+      const aborted = await openManagedLocalState(directory, {
+        gatewayPorts: { publicPort: 0, providerPort: 0, proxyPort: 0 },
+      });
+      const allocatedPort = aborted.state.workerGatewayPorts!.publicPort!;
+      await aborted.release();
+      expect(allocatedPort).not.toBe(stalePort);
+      // Next boot reuses allocatedPort and still migrates the legacy pairing.
+      const current = await restart();
+      expect(current).toBe(origin(allocatedPort));
+      expect(await worker.status()).toMatchObject({
+        serverUrl: current,
+        enabled: true,
+      });
+    });
+
+    it('does not hijack an unowned loopback pairing or persist a :0 port in state.json', async () => {
+      const init = await openManagedLocalState(directory);
+      await init.release();
+      await seedWorker(origin(9000));
+      const local = await openManagedLocalState(directory, {
+        gatewayPorts: { publicPort: 0, providerPort: 0, proxyPort: 0 },
+      });
+      try {
+        const current = origin(local.state.workerGatewayPorts!.publicPort!);
+        await local.syncBundledGateway(current, worker, async () => false);
+        expect((await worker.status()).serverUrl).toBe(origin(9000));
+        expect(
+          (await readManagedLocalStateFile(directory))!.bundledGateway,
+        ).toEqual({ origin: current });
+      } finally {
+        await local.release();
+      }
+
+      // Reset bundledGateway and seed an invalid :0 loopback config: state must
+      // never record :0 as previousOrigin.
+      const state = { ...(await readManagedLocalStateFile(directory))! };
+      delete state.bundledGateway;
+      await writeFile(
+        path.join(directory, 'state.json'),
+        JSON.stringify(state),
+      );
+      await rm(path.join(directory, 'personal-worker'), {
+        recursive: true,
+        force: true,
+      });
+      await seedWorker('http://127.0.0.1:0');
+      const second = await openManagedLocalState(directory, {
+        gatewayPorts: { publicPort: 0, providerPort: 0, proxyPort: 0 },
+      });
+      try {
+        const current = origin(second.state.workerGatewayPorts!.publicPort!);
+        await second.syncBundledGateway(current, worker, async () => true);
+        expect((await worker.status()).serverUrl).toBe('http://127.0.0.1:0');
+        expect(
+          (await readManagedLocalStateFile(directory))!.bundledGateway,
+        ).toEqual({ origin: current });
+      } finally {
+        await second.release();
+      }
+    });
+
     it('refuses to auto-resume a loopback pairing that is not the active origin', async () => {
       await seedWorker(origin(54321));
       await worker.resume([], origin(54322));

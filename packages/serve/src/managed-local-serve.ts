@@ -78,6 +78,7 @@ import {
   buildManagedLocalWorkerGatewayJavaEnv,
   describeDisabledDefaultWorkerGatewayNotice,
   isManagedWorkerGatewayEntry,
+  ownsBundledGatewayPairing,
   resolveManagedLocalWorkerGatewayConfig,
   startManagedLocalWorkerGateway,
   type ManagedLocalWorkerGatewayHandle,
@@ -972,15 +973,16 @@ export async function runManagedLocalServe(
       // adapter cleanly deregisters its channel row on SIGTERM.
       await cleanup(async () => pendingChannelStartup);
       await cleanup(async () => managedChannels?.stopAll());
+      // Let any in-flight startup metadata write (such as syncBundledGateway)
+      // settle before closing personalWorker or stopping the gateway.
+      await cleanup(async () => pendingStartupMetaWrite);
       await cleanup(async () => personalWorker?.close());
       await cleanup(async () => pendingWorkerGatewayStartup);
       await cleanup(async () => workerGateway?.stop());
-      // Wait for any in-flight extraction, cache-fallback cleanup, startup
-      // metadata write, or background CDS training to finish before releasing
-      // the data-directory lock.
+      // Wait for any in-flight extraction, cache-fallback cleanup, or
+      // background CDS training to finish before releasing the lock.
       await cleanup(async () => javaLaunchPreparation);
       await cleanup(async () => pendingFallbackCleanup);
-      await cleanup(async () => pendingStartupMetaWrite);
       await cleanup(async () => cdsTraining?.cancel());
       // Stop the Hosted Harness before the Java control plane so open work
       // long-poll requests close immediately instead of stalling Tomcat
@@ -1794,12 +1796,29 @@ export async function runManagedLocalServe(
     );
     let personalWorkerRepointFailed = false;
     if (managedSpawn) {
-      try {
-        pendingStartupMetaWrite = local.syncBundledGateway(
+      const activeWorker = personalWorker;
+      const ownsPairing = managedSpawn.managementToken
+        ? (nodeId: string) =>
+            ownsBundledGatewayPairing(
+              {
+                publicUrl: managedSpawn.publicUrl,
+                managementToken: managedSpawn.managementToken!,
+                tenantId,
+                actorId,
+              },
+              nodeId,
+            )
+        : undefined;
+      const trackedSync = Promise.resolve().then(() =>
+        local.syncBundledGateway?.(
           managedSpawn.publicUrl,
-          personalWorker,
-        );
-        await pendingStartupMetaWrite;
+          activeWorker,
+          ownsPairing,
+        ),
+      );
+      pendingStartupMetaWrite = trackedSync.catch(() => {});
+      try {
+        await trackedSync;
       } catch {
         personalWorkerRepointFailed = true;
         writeStderrLine(
@@ -2127,6 +2146,9 @@ export async function runManagedLocalServe(
       const inactiveOrigins = [
         state.bundledGateway?.origin,
         state.bundledGateway?.previousOrigin,
+        ...(!state.bundledGateway && state.workerGatewayPorts?.publicPort
+          ? [`http://127.0.0.1:${state.workerGatewayPorts.publicPort}`]
+          : []),
       ].filter(
         (origin): origin is string => !!origin && origin !== activeOrigin,
       );

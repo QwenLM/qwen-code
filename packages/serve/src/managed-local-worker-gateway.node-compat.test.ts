@@ -44,4 +44,13 @@ describe('implicit bundled gateway without node:sqlite', () => {
       ),
     ).toThrow(/sqlite/i);
   });
+
+  it('fails closed when EXTERNAL_SHELL=true is set and node:sqlite is unavailable', () => {
+    expect(() =>
+      resolveManagedLocalWorkerGatewayConfig(
+        { defaultEnabled: true },
+        { QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL: 'true' },
+      ),
+    ).toThrow(/sqlite/i);
+  });
 });

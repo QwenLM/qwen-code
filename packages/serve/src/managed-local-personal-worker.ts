@@ -21,6 +21,12 @@ import { isLoopbackBind } from './loopback-binds.js';
 
 // Allow two 20s polls or three 15s stream heartbeats before losing confidence.
 const GATEWAY_ACK_TTL_MS = 45_000;
+const IPV4_MAPPED_LOOPBACK_RE =
+  /^\[::ffff:(?:7f[0-9a-f]{2}:[0-9a-f]{1,4}|127\.\d+\.\d+\.\d+)\]$/iu;
+
+function isLoopbackUrlHost(hostname: string): boolean {
+  return isLoopbackBind(hostname) || IPV4_MAPPED_LOOPBACK_RE.test(hostname);
+}
 const MAX_VERSION_LENGTH = 64;
 const MAX_PACKAGE_JSON_BYTES = 1024 * 1024;
 const DISALLOWED_VERSION_CHAR_RE =
@@ -361,7 +367,7 @@ export class ManagedLocalPersonalWorker {
     if (resume) {
       if (!status.enabled || !status.serverUrl) return status;
       const url = new URL(status.serverUrl);
-      if (resume.inactiveOrigins.some((origin) => url.href === `${origin}/`)) {
+      if (resume.inactiveOrigins.some((origin) => url.origin === origin)) {
         return status;
       }
       // When this instance serves a loopback bundled gateway, match loopback
@@ -373,12 +379,12 @@ export class ManagedLocalPersonalWorker {
       if (
         resume.activeOrigin &&
         url.protocol === 'http:' &&
-        isLoopbackBind(url.hostname)
+        isLoopbackUrlHost(url.hostname)
       ) {
         const active = new URL(resume.activeOrigin);
         if (
           active.protocol === 'http:' &&
-          isLoopbackBind(active.hostname) &&
+          isLoopbackUrlHost(active.hostname) &&
           (url.port || '80') !== (active.port || '80')
         ) {
           return status;
@@ -435,6 +441,44 @@ export class ManagedLocalPersonalWorker {
       }
     }
     return this.status();
+  }
+
+  async readPairingIdentity(): Promise<
+    { serverUrl: string; nodeId: string } | undefined
+  > {
+    return this.serialize(async () => {
+      this.checkDirectory();
+      const file = lstatSync(this.config, { throwIfNoEntry: false });
+      if (!file) return undefined;
+      if (
+        !file.isFile() ||
+        (process.platform !== 'win32' && file.mode & 0o077)
+      ) {
+        throw new Error('Invalid personal worker configuration.');
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(readFileSync(this.config, 'utf8'));
+      } catch {
+        throw new Error('Invalid personal worker configuration.');
+      }
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        Array.isArray(parsed) ||
+        (parsed as Record<string, unknown>)['version'] !== 1 ||
+        typeof (parsed as Record<string, unknown>)['serverUrl'] !== 'string' ||
+        typeof (parsed as Record<string, unknown>)['nodeId'] !== 'string' ||
+        !(parsed as Record<string, unknown>)['nodeId']
+      ) {
+        throw new Error('Invalid personal worker configuration.');
+      }
+      const record = parsed as Record<string, unknown>;
+      return {
+        serverUrl: record['serverUrl'] as string,
+        nodeId: record['nodeId'] as string,
+      };
+    });
   }
 
   async repointBundledGateway(

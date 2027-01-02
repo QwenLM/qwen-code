@@ -112,7 +112,16 @@ function sampleState(): ManagedLocalState {
   };
 }
 
-function installServeMocks(directory: string, syncImpl?: () => Promise<void>) {
+function installServeMocks(
+  directory: string,
+  syncImpl?: (
+    origin: string,
+    worker: Pick<
+      ManagedLocalPersonalWorker,
+      'repointBundledGateway' | 'readPairingIdentity'
+    >,
+  ) => Promise<void>,
+) {
   mkdirSync(path.join(directory, 'logs'), { recursive: true });
   mocks.resolveRuntime.mockResolvedValue({
     java: '/package/jre/bin/java',
@@ -326,5 +335,26 @@ describe('runManagedLocalServe bundled worker-gateway guards', () => {
       runManagedLocalServe({ port: 0, dataDirectory: dir }),
     ).rejects.toThrow(/Managed startup interrupted\./);
     expect(syncBundledGateway).not.toHaveBeenCalled();
+  });
+
+  it('waits for an in-flight syncBundledGateway to settle before closing personalWorker on SIGTERM', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'mls-guard-inflight-'));
+    tempDirs.push(dir);
+    let repointSucceeded = false;
+    installServeMocks(dir, async (_origin, worker) => {
+      process.emit('SIGTERM');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      // Fails with "Personal worker controller closed." if shutdown closed
+      // personalWorker before awaiting pendingStartupMetaWrite.
+      expect(await worker.readPairingIdentity()).toBeUndefined();
+      repointSucceeded = true;
+    });
+    const closeSpy = vi.spyOn(ManagedLocalPersonalWorker.prototype, 'close');
+
+    await expect(
+      runManagedLocalServe({ port: 0, dataDirectory: dir }),
+    ).rejects.toThrow(/Managed startup interrupted\./);
+    expect(repointSucceeded).toBe(true);
+    expect(closeSpy).toHaveBeenCalled();
   });
 });

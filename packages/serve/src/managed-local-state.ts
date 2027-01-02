@@ -347,19 +347,12 @@ function positivePorts(ports: Iterable<number | undefined>): Set<number> {
   return result;
 }
 
-async function freePort(preferred = 0): Promise<number> {
+const MAX_PORT_ALLOCATION_ATTEMPTS = 64;
+
+async function bindEphemeralLoopbackPort(preferred: number): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = createServer();
-    server.once('error', (error: NodeJS.ErrnoException) => {
-      if (
-        preferred &&
-        (error.code === 'EADDRINUSE' || error.code === 'EACCES')
-      ) {
-        resolve(freePort());
-      } else {
-        reject(error);
-      }
-    });
+    server.once('error', reject);
     server.listen(preferred, '127.0.0.1', () => {
       const address = server.address();
       if (!address || typeof address === 'string') {
@@ -367,17 +360,42 @@ async function freePort(preferred = 0): Promise<number> {
         reject(new Error('Cannot allocate a local service port'));
         return;
       }
-      server.close((error) => {
-        if (error) {
-          reject(error);
-          return;
-        }
-        // The persisted schema only accepts 1024-65535, so a host with a wider
-        // ephemeral range must not produce state that fails its own validator.
-        resolve(address.port >= 1024 ? address.port : freePort());
-      });
+      server.close((error) => (error ? reject(error) : resolve(address.port)));
     });
   });
+}
+
+async function freePort(preferred = 0): Promise<number> {
+  if (preferred > 0) {
+    try {
+      const port = await bindEphemeralLoopbackPort(preferred);
+      if (port >= 1024) return port;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'EADDRINUSE' && code !== 'EACCES') throw error;
+    }
+  }
+  // The persisted schema only accepts 1024-65535; retry iteratively with a
+  // bounded cap so a misconfigured ephemeral range fails fast instead of OOM.
+  for (let attempt = 0; attempt < MAX_PORT_ALLOCATION_ATTEMPTS; attempt += 1) {
+    const port = await bindEphemeralLoopbackPort(0);
+    if (port >= 1024) return port;
+  }
+  throw new Error('Cannot allocate a non-privileged local service port');
+}
+
+async function allocateUniquePort(
+  taken: ReadonlySet<number>,
+  preferred = 0,
+): Promise<number> {
+  let port = await freePort(
+    preferred > 0 && !taken.has(preferred) ? preferred : 0,
+  );
+  for (let attempt = 0; attempt < MAX_PORT_ALLOCATION_ATTEMPTS; attempt += 1) {
+    if (!taken.has(port)) return port;
+    port = await freePort();
+  }
+  throw new Error('Cannot allocate distinct local service ports');
 }
 
 function assertLocalMode(state: ManagedLocalState, team = false): void {
@@ -407,8 +425,9 @@ export interface ManagedLocalStateHandle {
     origin: string,
     worker: Pick<
       ManagedLocalPersonalWorker,
-      'repointBundledGateway' | 'status'
+      'repointBundledGateway' | 'readPairingIdentity'
     >,
+    ownsPairing?: (nodeId: string) => Promise<boolean>,
   ): Promise<void>;
   storageBackup: ManagedLocalStartupStorageResult;
   ambientGitAncestors: readonly string[];
@@ -1214,27 +1233,33 @@ export async function resetManagedLocalStorageBeforeStartup(
 }
 
 async function readStaleBundledPairing(
-  worker: Pick<ManagedLocalPersonalWorker, 'status'>,
+  worker: Pick<ManagedLocalPersonalWorker, 'readPairingIdentity'>,
   activeOrigin: string,
+  ownsPairing?: (nodeId: string) => Promise<boolean>,
 ): Promise<string | undefined> {
-  const { serverUrl } = await worker.status();
-  if (!serverUrl) return undefined;
+  const pairing = await worker.readPairingIdentity();
+  if (!pairing) return undefined;
   let paired: URL;
   try {
-    paired = new URL(serverUrl);
+    paired = new URL(pairing.serverUrl);
   } catch {
     return undefined;
   }
   const active = new URL(activeOrigin);
+  // Only migrate an exact same-host loopback origin with a valid schema port
+  // (never :0, never cross-host [::1]/localhost/127.0.0.2), and verify the
+  // bundled gateway actually owns the nodeId when an ownership probe is given.
   if (
     paired.protocol !== 'http:' ||
+    paired.hostname !== active.hostname ||
     !isLoopbackBind(paired.hostname) ||
     paired.href !== `${paired.origin}/` ||
-    paired.origin === activeOrigin ||
-    (active.protocol === 'http:' &&
-      isLoopbackBind(active.hostname) &&
-      (paired.port || '80') === (active.port || '80'))
+    !gatewayOrigin.safeParse(paired.origin).success ||
+    (paired.port || '80') === (active.port || '80')
   ) {
+    return undefined;
+  }
+  if (ownsPairing && !(await ownsPairing(pairing.nodeId))) {
     return undefined;
   }
   return paired.origin;
@@ -1292,10 +1317,7 @@ export async function openManagedLocalState(
           ...Object.values(state.workerGatewayPorts ?? {}),
           ...Object.values(options?.gatewayPorts ?? {}),
         ]);
-        let internalPort = await freePort();
-        while (occupied.has(internalPort)) {
-          internalPort = await freePort();
-        }
+        const internalPort = await allocateUniquePort(occupied);
         state = { ...state, internalPort };
         await writeState(canonical, state);
       }
@@ -1309,13 +1331,14 @@ export async function openManagedLocalState(
         options?.frontDoorPort,
         ...Object.values(options?.gatewayPorts ?? {}),
       ]);
-      const ports = new Set<number>();
+      const ports: number[] = [];
       const neededPorts = options?.requireInternalPort ? 3 : 2;
-      while (ports.size < neededPorts) {
-        const port = await freePort();
-        if (!excluded.has(port)) ports.add(port);
+      while (ports.length < neededPorts) {
+        const port = await allocateUniquePort(excluded);
+        excluded.add(port);
+        ports.push(port);
       }
-      const [javaPort, harnessPort, internalPort] = [...ports] as [
+      const [javaPort, harnessPort, internalPort] = ports as [
         number,
         number,
         number | undefined,
@@ -1336,12 +1359,6 @@ export async function openManagedLocalState(
         ...(internalPort !== undefined ? { internalPort } : {}),
       };
       await writeState(canonical, state);
-    }
-    // Older state files only recorded the implicit IPv4 loopback port.
-    if (!state.bundledGateway && state.workerGatewayPorts?.publicPort) {
-      state.bundledGateway = {
-        origin: `http://127.0.0.1:${state.workerGatewayPorts.publicPort}`,
-      };
     }
     const requestedGatewayPorts = options?.gatewayPorts;
     if (
@@ -1369,10 +1386,7 @@ export async function openManagedLocalState(
           const sibling = ports[other];
           if (other !== key && sibling !== undefined) taken.add(sibling);
         }
-        let port = await freePort(
-          previous !== undefined && !taken.has(previous) ? previous : 0,
-        );
-        while (taken.has(port)) port = await freePort();
+        const port = await allocateUniquePort(taken, previous ?? 0);
         reserved.add(port);
         if (port !== previous) changed = true;
         ports[key] = port;
@@ -1436,7 +1450,7 @@ export async function openManagedLocalState(
     return {
       directory: canonical,
       state,
-      async syncBundledGateway(origin, worker) {
+      async syncBundledGateway(origin, worker, ownsPairing) {
         const last = state.bundledGateway;
         if (last?.origin === origin && !last.previousOrigin) return;
         // Finish an interrupted rename before starting another transition.
@@ -1444,12 +1458,12 @@ export async function openManagedLocalState(
           await worker.repointBundledGateway(last.previousOrigin, last.origin);
         }
         // A pairing saved before this state recorded a bundled origin (upgrade
-        // from a pinned port) still points at a loopback port this instance no
-        // longer serves; retarget it so the device credential cannot reach
-        // whatever local process now owns that port.
+        // from a pinned port, or a prior aborted first boot) still points at a
+        // loopback port this instance no longer serves; retarget only when it
+        // matches this bundled gateway host and ownership check.
         const staleOrigin =
           last === undefined
-            ? await readStaleBundledPairing(worker, origin)
+            ? await readStaleBundledPairing(worker, origin, ownsPairing)
             : last.origin !== origin
               ? last.origin
               : undefined;

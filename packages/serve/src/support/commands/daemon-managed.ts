@@ -445,9 +445,9 @@ export function appendManagedDatabaseStartArgs(
 }
 
 function hasManagedSecurityProfileEnv(env: NodeJS.ProcessEnv): boolean {
+  const normalizedTarget = MANAGED_SECURITY_PROFILE_KEY.replace(/_/g, '');
   return Object.keys(env).some(
-    (key) =>
-      key.replace(/[-.]/g, '_').toUpperCase() === MANAGED_SECURITY_PROFILE_KEY,
+    (key) => key.replace(/[._-]/g, '').toUpperCase() === normalizedTarget,
   );
 }
 
@@ -1186,8 +1186,11 @@ export async function validateManagedLocalRestartDatabase(
       'Cannot verify the original team data directory. Check it and restart manually with the original `qwen serve --managed --team` arguments.',
     );
   }
+  let persistedState:
+    | Awaited<ReturnType<typeof readManagedLocalStateFile>>
+    | undefined;
   if (storageState && plan.env) {
-    const persistedState = await readManagedLocalStateFile(
+    persistedState = await readManagedLocalStateFile(
       storageState.canonicalDataDirectory,
     );
     if (
@@ -1216,6 +1219,14 @@ export async function validateManagedLocalRestartDatabase(
         );
       }
     }
+  }
+  if (plan.env && (storageState || dataDirectory === undefined)) {
+    const gatewayDataDirectory =
+      storageState?.canonicalDataDirectory ??
+      resolveDefaultManagedDataDir(plan.env);
+    if (persistedState === undefined && dataDirectory === undefined) {
+      persistedState = await readManagedLocalStateFile(gatewayDataDirectory);
+    }
     const profile = resolveManagedLocalSecurityProfile(
       plan.env,
       record.hostname,
@@ -1223,7 +1234,7 @@ export async function validateManagedLocalRestartDatabase(
     );
     const workerGatewayConfig = resolveManagedLocalWorkerGatewayConfig(
       {
-        dataDirectory: storageState.canonicalDataDirectory,
+        dataDirectory: gatewayDataDirectory,
         defaultEnabled: profile === undefined,
       },
       plan.env,

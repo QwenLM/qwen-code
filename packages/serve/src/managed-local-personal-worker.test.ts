@@ -559,6 +559,31 @@ if (action === 'connect') {
     await writeFile(file('enabled'), '');
     await worker.resume([], null);
     expect((await worker.status()).running).toBe(true);
+    await worker.disconnect();
+
+    await worker.pair({ ...input, serverUrl: 'http://127.0.0.1:54321' });
+    await writeFile(file('enabled'), '');
+    const raw = JSON.parse(readFileSync(file('config.json'), 'utf8')) as {
+      serverUrl: string;
+    };
+    await writeFile(
+      file('config.json'),
+      JSON.stringify({ ...raw, serverUrl: 'http://127.0.0.1:54321//sub' }),
+      { mode: 0o600 },
+    );
+    await worker.resume(['http://127.0.0.1:54321'], null);
+    expect((await worker.status()).running).toBe(false);
+
+    await writeFile(
+      file('config.json'),
+      JSON.stringify({
+        ...raw,
+        serverUrl: 'http://[::ffff:127.0.0.1]:54321',
+      }),
+      { mode: 0o600 },
+    );
+    await worker.resume([], 'http://127.0.0.1:54322');
+    expect((await worker.status()).running).toBe(false);
   });
 
   it.each(['[::1]', '127.0.0.2', 'localhost'])(

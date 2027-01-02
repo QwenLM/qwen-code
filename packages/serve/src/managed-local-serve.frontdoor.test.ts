@@ -2206,6 +2206,7 @@ describe('runManagedLocalServe front-door parity', () => {
         expect(syncBundledGateway).toHaveBeenCalledWith(
           'http://127.0.0.1:18780',
           web.personalWorker.controller,
+          expect.any(Function),
         );
         expect(syncBundledGateway).toHaveBeenCalledBefore(mocks.startWeb);
         expect(broker).toMatchObject({

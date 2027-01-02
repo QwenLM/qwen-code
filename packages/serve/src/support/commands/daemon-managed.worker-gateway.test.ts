@@ -18,6 +18,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedLocalOpsStatusResponse } from '@qwen-code/sdk/daemon';
 import type { DaemonDiscoveryRecord } from '../../daemon-discovery.js';
+import { openManagedLocalState } from '../../managed-local-state.js';
 import { resolveDefaultManagedWorkerGatewayEntry } from '../../managed-local-worker-gateway.js';
 import { runDaemonRestart, type DaemonRestartDeps } from './daemon.js';
 import {
@@ -878,6 +879,18 @@ describe('daemon-managed worker-gateway wiring', () => {
         ),
       ).resolves.toBeUndefined();
 
+      await expect(
+        prepareManagedStartChildEnv(
+          {
+            PATH: '/usr/bin',
+            qwenManagedAgentSecurityProfile: 'trusted-local',
+          },
+          managedConfig,
+          undefined,
+          qwenHome,
+        ),
+      ).resolves.toBeUndefined();
+
       const teamConfig = validateManagedStartOptions(
         {
           managed: true,
@@ -900,6 +913,35 @@ describe('daemon-managed worker-gateway wiring', () => {
           qwenHome,
         ),
       ).resolves.toBeUndefined();
+
+      // Legacy discovery record (dataDirectory omitted) with an explicit port
+      // colliding with the default data directory's persisted javaPort must
+      // fail before stop in validateManagedLocalRestartDatabase.
+      const cleanHome = await mkdtemp(
+        path.join(os.tmpdir(), 'daemon-restart-legacy-javaport-'),
+      );
+      tempDirs.push(cleanHome);
+      const cleanDefaultDir = path.join(cleanHome, 'managed-local');
+      const opened = await openManagedLocalState(cleanDefaultDir);
+      const persistedJavaPort = opened.state.javaPort;
+      await opened.release();
+      const collisionPlan = buildManagedLocalRestartPlan(
+        legacyRecord,
+        {},
+        process.execPath,
+        ['cli.js'],
+        {
+          QWEN_HOME: cleanHome,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT:
+            String(persistedJavaPort),
+        },
+      );
+      expect('error' in collisionPlan).toBe(false);
+      if (!('error' in collisionPlan)) {
+        await expect(
+          validateManagedLocalRestartDatabase(legacyRecord, collisionPlan),
+        ).rejects.toThrow(/conflicts with Java control plane port/);
+      }
     });
   });
 
