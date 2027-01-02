@@ -81,25 +81,16 @@ async function redactGitPaths(detail: string, cwd: string): Promise<string> {
       roots.add(path.dirname(dir));
     }
   }
-  let message = detail;
   // The gitdir git echoes for config writes can live OUTSIDE the cwd's
   // tree: a linked worktree shares the MAIN repository's .git dir (`could
   // not lock config file /srv/main/.git/config`), a submodule's gitdir
   // lives under the superproject's .git/modules. Probe from the git root
   // (it holds the .git file; cwd may be a sub-directory).
-  for (const key of externals.truncatedKeys) {
-    // A target longer than the read head: git echoes it whole, so the
-    // head is redacted as a PREFIX up to the end of its whitespace-
-    // delimited token — an exact split would leave the tail of the
-    // absolute path on the wire. Per-token discipline, matching the
-    // /etc/gitconfig arm below.
-    message = replaceTruncatedKey(message, key);
-  }
-  for (const root of [...roots, ...externals.dirs].sort(
-    (a, b) => b.length - a.length,
-  )) {
-    message = message.split(root).join('<workspace>');
-  }
+  let message = redactKnownPaths(
+    detail,
+    [...roots, ...externals.dirs],
+    externals.truncatedKeys,
+  );
   // Inherited-scope config files git echoes by absolute path when one is
   // malformed or unreadable (`fatal: bad config line N in file <path>`,
   // `fatal: unable to access '<path>'`) — a config read sits on every
@@ -194,6 +185,34 @@ async function redactGitPaths(detail: string, cwd: string): Promise<string> {
     /(^|[\s'"(<])(?:\/|[A-Za-z]:[\\/]|\\\\)[^\s'"<>]*/g,
     '$1<path>',
   );
+  return message;
+}
+
+// git prints absolute paths with forward slashes on Windows too, so a native
+// path has to be redacted in both spellings there. Tests pass `sep` to cover
+// Windows on every platform.
+export function redactKnownPaths(
+  message: string,
+  dirs: string[],
+  truncatedKeys: string[],
+  sep = path.sep,
+): string {
+  const spellings = (nativePath: string) => [
+    ...new Set([nativePath, nativePath.split(sep).join('/')]),
+  ];
+  for (const key of truncatedKeys.flatMap(spellings)) {
+    // A target longer than the read head: git echoes it whole, so the
+    // head is redacted as a PREFIX up to the end of its whitespace-
+    // delimited token — an exact split would leave the tail of the
+    // absolute path on the wire. Per-token discipline, matching the
+    // /etc/gitconfig arm above.
+    message = replaceTruncatedKey(message, key);
+  }
+  for (const dir of dirs
+    .flatMap(spellings)
+    .sort((a, b) => b.length - a.length)) {
+    message = message.split(dir).join('<workspace>');
+  }
   return message;
 }
 

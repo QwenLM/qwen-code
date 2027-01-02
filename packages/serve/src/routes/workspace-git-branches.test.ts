@@ -19,6 +19,7 @@ import {
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import {
+  redactKnownPaths,
   registerWorkspaceGitBranchRoutes,
   registerWorkspaceQualifiedGitBranchRoutes,
   sendGitError,
@@ -198,6 +199,47 @@ describe('workspace Git branch routes', () => {
   });
 });
 
+describe('redactKnownPaths', () => {
+  it.each([
+    ['C:/Users/Jane Doe/repo/.git/config', '<workspace>/.git/config'],
+    ['C:\\Users\\Jane Doe\\repo\\.git\\config', '<workspace>\\.git\\config'],
+  ])('redacts a Windows path printed as %s', (printed, redacted) => {
+    expect(
+      redactKnownPaths(
+        `could not lock config file ${printed}`,
+        ['C:\\Users\\Jane Doe\\repo'],
+        [],
+        '\\',
+      ),
+    ).toBe(`could not lock config file ${redacted}`);
+  });
+
+  it.each([
+    'C:/srv/main/.git/worktrees/linked',
+    'C:\\srv\\main\\.git\\worktrees\\linked',
+  ])('redacts a truncated Windows gitdir printed as %s', (printed) => {
+    expect(
+      redactKnownPaths(
+        `not a git repository: ${printed} (null)`,
+        [],
+        ['C:\\srv\\main'],
+        '\\',
+      ),
+    ).toBe('not a git repository: <workspace> (null)');
+  });
+
+  it('keeps a backslash in a POSIX name as part of the name', () => {
+    expect(
+      redactKnownPaths(
+        '/srv/back/slash and /srv/back\\slash',
+        ['/srv/back\\slash'],
+        [],
+        '/',
+      ),
+    ).toBe('/srv/back/slash and <workspace>');
+  });
+});
+
 describe('legacy route trust guard', () => {
   it('rejects all six legacy endpoints when the workspace is untrusted', async () => {
     const app = express();
@@ -233,10 +275,8 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' });
 }
 
-function makeRepo(): string {
-  const dir = fs.realpathSync(
-    fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-gitbranch-route-')),
-  );
+function makeRepo(prefix = 'qwen-gitbranch-route-'): string {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   tmpRoots.push(dir);
   git(dir, 'init', '-q');
   git(dir, 'config', 'user.email', 'test@example.com');
@@ -312,6 +352,30 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
     expect(response.status).toBe(500);
     expect(JSON.stringify(response.body)).not.toContain(dir);
     expect(JSON.stringify(response.body)).toContain('<workspace>');
+  });
+
+  it('redacts a main checkout path containing a space from an unquoted Git error', async () => {
+    const dir = makeRepo('qwen gitbranch route-');
+    makeUpstream(dir);
+    const mainBranch = git(dir, 'branch', '--show-current').trim();
+    const worktree = path.join(dir, '.qwen', 'worktrees', 'linked');
+    fs.mkdirSync(path.dirname(worktree), { recursive: true });
+    git(dir, 'worktree', 'add', '-q', '-b', 'linked', worktree);
+    // A remote start point makes git write the tracking config (pinned, a host
+    // config can turn it off), and the wedged lock makes it echo the main .git
+    // path without quotes.
+    git(dir, 'config', 'branch.autoSetupMerge', 'true');
+    fs.writeFileSync(path.join(dir, '.git', 'config.lock'), '');
+
+    const response = await request(appWithWorkspace(worktree))
+      .post('/workspace/git/branch')
+      .send({ name: 'topic', startPoint: `origin/${mainBranch}` });
+
+    expect(response.status).toBe(500);
+    expect(response.body.error).toContain(
+      'could not lock config file <workspace>/config',
+    );
+    expect(JSON.stringify(response.body)).not.toContain('gitbranch route-');
   });
 
   it('rejects a commit --all when write-tree cannot snapshot the index', async () => {
@@ -1391,6 +1455,22 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
         const longMessage = String(outLong.body['message']);
         expect(longMessage).toContain('<workspace>');
         expect(longMessage).not.toContain('p'.repeat(100));
+
+        // On Windows git can echo the same target with forward slashes.
+        if (process.platform === 'win32') {
+          const nativeTarget = `C:\\${'p'.repeat(9 * 1024)}`;
+          fs.writeFileSync(
+            path.join(longWt, '.git'),
+            `gitdir: ${nativeTarget}\n`,
+          );
+          const outNative = await classifyAt(
+            longWt,
+            `fatal: not a git repository: ${nativeTarget.replaceAll('\\', '/')}`,
+          );
+          const nativeMessage = String(outNative.body['message']);
+          expect(nativeMessage).toContain('<workspace>');
+          expect(nativeMessage).not.toContain('p'.repeat(100));
+        }
       } finally {
         fs.rmSync(root, { recursive: true, force: true });
       }
