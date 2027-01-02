@@ -19,7 +19,7 @@
 
 ### 目标
 
-- 对齐 `WebShellWorkspaceGitReadRequest` 的写法，以 `allOf` + `unevaluatedProperties: false` 因子化重构 `WebShellWorkspaceGitMutateRequest`，保持 OpenAPI 3.1 / JSON Schema Draft 2020-12 校验语义 **100% 等价**，净收回 **~9 KiB+**（压至 `~1,027 KiB` 以下、净空回升至 `~21 KiB+`）。
+- 对齐 `WebShellWorkspaceGitReadRequest` 的写法，以 `allOf` + `unevaluatedProperties: false` 因子化重构 `WebShellWorkspaceGitMutateRequest`，在服务端 Draft 2020-12 校验器上保持等价（唯一不一致的库见「已知限制」），净收回 **~9 KiB+**（压至 `~1,027 KiB` 以下、净空回升至 `~21 KiB+`）。
 - 将 `info.version` 从 `1.199.0` 递增至 `1.199.1` 并同步重生成 `packages/web-shell/client/components/managed/generated/managed-agent-api.ts`，核查全部 Web Shell 消费方的类型兼容性。
 - 新增确定性 80 列无损折行 + Prettier 防回退守卫脚本与单测，最小化接入 `scripts/lint.js`，不修改 `.github/workflows/*.yml` 且不破坏现有工作流元测试。
 
@@ -126,6 +126,6 @@
 
 因本机并发窗口约束，本次开发未运行 Java/Maven、Vitest、`npm run build`、Docker 或 VM：
 
-- Java 契约与校验测试套件（`ManagedAgentApiContractTest`，含 `gitMutationsRequireExactlyOneLocatorAndOperationFields`、`openApiDocumentFitsGitHubInlineContentLimit`、`ManagedSurfaceCaptureTest` 及 `networknt` Draft 2020-12 运行时校验）。
+- Java 契约与校验测试套件（`ManagedAgentApiContractTest` —— `gitCommandSchemasRequireUnambiguousLocatorsAndPreconditions` 钉住的是 _inspect_ 的双定位器互斥，对 mutate 只覆盖「缺 `refsVersion`」与分支名规则，因此 mutate 的定位器互斥与跨操作多余字段依赖上文本地矩阵而非该套件；`openApiDocumentFitsGitHubInlineContentLimit`；以及 `ManagedSurfaceCaptureTest` 与 `networknt` Draft 2020-12 运行时校验）。
 - Vitest 运行 `scripts/tests/check-contract-layout.test.js`、`scripts/tests/lint.test.js`、`scripts/tests/lint-scope.test.js`、`scripts/tests/check-contract-version.test.js` 及 `packages/web-shell/client/components/managed/managed-agent-api.test.ts`。
 - 全仓 `npm run build`、`npm run typecheck` 与 `npm run lint`。

@@ -19,7 +19,7 @@ At `main@bcaf798656d3` (`info.version: 1.199.0`), the contract stands at **`1,03
 
 ### Goals
 
-- Factor `WebShellWorkspaceGitMutateRequest` using `allOf` + `unevaluatedProperties: false` with **100% equivalent** OpenAPI 3.1 / JSON Schema Draft 2020-12 validation semantics, reclaiming **~9+ KiB** of headroom (target below `~1,027 KiB`, headroom `~21+ KiB`).
+- Factor `WebShellWorkspaceGitMutateRequest` using `allOf` + `unevaluatedProperties: false` with validation semantics equivalent on the server's Draft 2020-12 validator (see Known Limitations for the one library that disagrees), reclaiming **~9+ KiB** of headroom (target below `~1,027 KiB`, headroom `~21+ KiB`).
 - Advance `info.version` from `1.199.0` to `1.199.1` and regenerate `packages/web-shell/client/components/managed/generated/managed-agent-api.ts`, verifying full type compatibility across all Web Shell consumers.
 - Add a deterministic 80-column lossless compaction + Prettier regression guard script and unit tests, wired into `scripts/lint.js` without modifying `.github/workflows/*.yml` or breaking existing workflow meta-tests.
 
@@ -126,6 +126,6 @@ The comparison is over the document's _canonical_ form, not only its layout: the
 
 Local execution deliberately avoided Java/Maven, Vitest, `npm run build`, Docker, and VMs due to concurrent host runs:
 
-- Java contract & verification suites (`ManagedAgentApiContractTest`, including `gitMutationsRequireExactlyOneLocatorAndOperationFields` and `openApiDocumentFitsGitHubInlineContentLimit`, plus `ManagedSurfaceCaptureTest` / `networknt` Draft 2020-12 runtime checks).
+- Java contract & verification suites (`ManagedAgentApiContractTest` — `gitCommandSchemasRequireUnambiguousLocatorsAndPreconditions` pins the _inspect_ double-locator rejection and, for mutate, only the missing-`refsVersion` and branch-name rules, so mutate's locator exclusivity and cross-operation extras rest on the matrix above rather than on that suite; `openApiDocumentFitsGitHubInlineContentLimit`; plus `ManagedSurfaceCaptureTest` and the `networknt` Draft 2020-12 runtime checks).
 - Vitest runs of `scripts/tests/check-contract-layout.test.js`, `scripts/tests/lint.test.js`, `scripts/tests/lint-scope.test.js`, `scripts/tests/check-contract-version.test.js`, and `packages/web-shell/client/components/managed/managed-agent-api.test.ts`.
 - Full repository `npm run build`, `npm run typecheck`, and `npm run lint`.
