@@ -307,6 +307,35 @@ describe('session catalog hooks', () => {
     expect(invalidateDeleted).not.toHaveBeenCalled();
   });
 
+  it('marks and clears only successful archives in the owning workspace', async () => {
+    const store = getSessionCatalogStore(
+      mocks.workspace.client as DaemonClient,
+    );
+    let facade!: ReturnType<typeof useWebShellSessions>;
+    function FacadeProbe() {
+      facade = useWebShellSessions();
+      return null;
+    }
+    legacy.mockResolvedValue({ sessions: [] });
+    act(() => root.render(<FacadeProbe />));
+    const { archiveSession, unarchiveSession } = mocks.workspace.actions;
+    archiveSession.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    unarchiveSession.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await act(async () => {
+      await facade.archiveSession('same');
+      expect(store.isSessionArchived('same', '/primary')).toBe(false);
+      await facade.archiveSession('same');
+      expect(store.isSessionArchived('same', '/primary')).toBe(true);
+      expect(store.isSessionArchived('same')).toBe(false);
+      store.markSessionsArchived(['same']);
+      await facade.unarchiveSession('same');
+      expect(store.isSessionArchived('same', '/primary')).toBe(true);
+      await facade.unarchiveSession('same');
+      expect(store.isSessionArchived('same', '/primary')).toBe(false);
+      expect(store.isSessionArchived('same')).toBe(true);
+    });
+  });
+
   it('forwards a page that is stale mid-refresh without an error', async () => {
     legacy
       .mockResolvedValueOnce({ sessions: [{ sessionId: 'primary' }] })

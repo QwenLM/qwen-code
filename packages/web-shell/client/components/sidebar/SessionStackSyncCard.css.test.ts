@@ -75,6 +75,7 @@ describe('SessionStackSyncCard stylesheet', () => {
     expect(declsOf('.panel').get('width')).toBe(
       'min(20rem, calc(100vw - 24px))',
     );
+    expect(declsOf('.heading').get('overflow-wrap')).toBe('anywhere');
   });
 
   it('clamps the target line so an auto-generated title cannot grow the panel', () => {

@@ -189,7 +189,8 @@ export function useManagedContextCompression(
         }
         if (operation.status === 'completed') {
           if (
-            !['compressed', 'noop'].includes(operation.outcome ?? '') ||
+            (operation.outcome !== 'compressed' &&
+              operation.outcome !== 'noop') ||
             (operation.outcome === 'compressed' &&
               (!Number.isSafeInteger(operation.compactionRevision) ||
                 operation.compactionRevision! <=
@@ -215,15 +216,13 @@ export function useManagedContextCompression(
           ) {
             settledOperation.current = operation.operationId;
             update();
+            const kind = operation.outcome;
             setState((current) => ({
               ...current,
               invalidatedRevision: undefined,
-              result: {
-                kind:
-                  operation.outcome === 'compressed' ? 'compressed' : 'noop',
-              },
+              result: { kind },
             }));
-            return;
+            return kind;
           }
         } else if (
           !['pending', 'running', 'recovery_blocked'].includes(operation.status)
@@ -318,7 +317,7 @@ export function useManagedContextCompression(
     }
     pendingRef.current = intent;
     setState((value) => ({ ...value, pending: intent, result: undefined }));
-    await run(intent);
+    return run(intent);
   }
 
   function isBlocked() {

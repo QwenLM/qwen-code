@@ -210,7 +210,7 @@ describe('handleSessionSavedWorkflow', () => {
       name: 'malformed',
       source: 'project',
       meta: null,
-      metaError: expect.stringMatching(/meta\.description/),
+      metaError: 'Invalid workflow metadata.',
     });
 
     const noMetaRes = await handleSessionSavedWorkflow(

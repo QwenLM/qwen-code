@@ -270,6 +270,7 @@ function wrapWorkflowBody(strippedSource: string): string {
 export function compileWorkflowScript(scriptSource: string): {
   script: vm.Script;
   meta: WorkflowMeta | null;
+  ast: ReturnType<typeof assertNoDynamicImport>;
 } {
   const { stripped, meta } = extractAndStripMeta(scriptSource);
   const bounds = findMetaBlockBounds(scriptSource);
@@ -284,8 +285,8 @@ export function compileWorkflowScript(scriptSource: string): {
   const script = new vm.Script(wrapped, {
     filename: WORKFLOW_SCRIPT_FILENAME,
   });
-  assertNoDynamicImport(wrapped);
-  return { script, meta };
+  const ast = assertNoDynamicImport(wrapped);
+  return { script, meta, ast };
 }
 
 /**

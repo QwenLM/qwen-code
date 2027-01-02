@@ -70,6 +70,34 @@ class ExternalHttpRuntimeClientTest {
     }
 
     @Test
+    void usesAuthenticatedBoundedFileReadsAndRefusesOldGateways() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/runtime/workspace-files", exchange -> {
+            try (exchange) {
+                assertEquals("Bearer " + TOKEN, exchange.getRequestHeaders().getFirst("Authorization"));
+                assertEquals("no-store", exchange.getRequestHeaders().getFirst("Cache-Control"));
+                var probe = JsonCodec.parseObject(exchange.getRequestBody().readAllBytes(), "request").get("probe");
+                byte[] body = "large".equals(probe) ? new byte[65537] : JsonCodec.encode(Map.of("files", Map.of("protocolVersion", 1)));
+                exchange.sendResponseHeaders("legacy".equals(probe) ? 404 : 200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try (var client = client(server)) {
+            assertEquals(Map.of("protocolVersion", 1), client.workspaceFiles(Map.of("probe", "ok"))
+                    .toCompletableFuture().join().get("files"));
+            var legacy = assertThrows(CompletionException.class, () -> client.workspaceFiles(Map.of("probe", "legacy"))
+                    .toCompletableFuture().join());
+            assertEquals("workspace_files_unsupported", ((RuntimeBrokerException) legacy.getCause()).getCode());
+            var large = assertThrows(CompletionException.class, () -> client.workspaceFiles(Map.of("probe", "large"))
+                    .toCompletableFuture().join());
+            assertEquals(502, ((RuntimeBrokerException) large.getCause()).getStatusCode());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void sendsAuthenticatedReattachToTheDedicatedPath() throws Exception {
         var received = new AtomicReference<Map<String, Object>>();
         var authorization = new AtomicReference<String>();
