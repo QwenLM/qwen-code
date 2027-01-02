@@ -42,6 +42,7 @@ import * as sessionReferences from '../../runtime/session-references.js';
 
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import * as core from '@qwen-code/qwen-code-core';
+import { isAutoDeniedCall } from '@qwen-code/qwen-code-core/permissions/classifier-transcript.js';
 import { emitHookTerminalSequences } from '@qwen-code/qwen-code-core/hooks/hook-terminal-sequence.js';
 import type { HookExecutionResult } from '@qwen-code/qwen-code-core/hooks/types.js';
 
@@ -1795,9 +1796,16 @@ describe('Session', () => {
         }));
         mockConfig.setAutoModeDenialState = vi.fn();
         mockConfig.getBaseLlmClient = vi.fn().mockReturnValue({ generateJson });
+        const functionCall = { id: 'plan-selected-policy', name, args };
         mockConfig.getLlmClient = vi.fn().mockReturnValue({
           ...mockLlmClient,
           getHistoryTail: () => [],
+          getChat: () =>
+            Object.assign(mockChat, {
+              getHistoryTailShallow: () => [
+                { role: 'model', parts: [{ functionCall }] },
+              ],
+            }),
         });
         mockConfig.getModel = vi.fn(() => 'test-model');
         mockConfig.getCwd = vi.fn(() => process.cwd());
@@ -1807,15 +1815,7 @@ describe('Session', () => {
           createStreamWithChunks([
             {
               type: core.StreamEventType.CHUNK,
-              value: {
-                functionCalls: [
-                  {
-                    id: 'plan-selected-policy',
-                    name,
-                    args,
-                  },
-                ],
-              },
+              value: { functionCalls: [functionCall] },
             },
           ]),
         );
@@ -1832,6 +1832,7 @@ describe('Session', () => {
         expect(mockConfig.setApprovalMode).not.toHaveBeenCalled();
         expect(mockConfig.setPlanMode).not.toHaveBeenCalled();
         expect(generateJson).toHaveBeenCalledTimes(reviews);
+        expect(isAutoDeniedCall(mockConfig, functionCall)).toBe(block);
       },
     );
 

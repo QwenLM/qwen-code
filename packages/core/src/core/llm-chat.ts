@@ -267,6 +267,7 @@ import {
   getToolCallPreparations,
   setToolCallPreparations,
 } from './tool-call-preparation.js';
+import { pruneAutoDeniedCalls } from '../permissions/classifier-transcript.js';
 import { InvalidStreamError } from './invalid-stream-error.js';
 import { isInputInspectionFailure } from './input-inspection.js';
 import { RejectedPromptCuts } from '../services/rejected-prompts.js';
@@ -7333,6 +7334,11 @@ export class LlmChat {
    * Adds a new entry to the chat history.
    */
   addHistory(content: Content): void {
+    if (content.parts?.some((part) => part.functionCall)) {
+      pruneAutoDeniedCalls(this.config, this, () =>
+        collectToolCallIdsFromHistory(this.history),
+      );
+    }
     this.history.push(content);
     this.syncReviewedSchemasForContent(content);
     // addHistory only runs between sends, so the partial-push marker
@@ -7766,6 +7772,7 @@ export class LlmChat {
     // Collect ALL parts from the model response (including thoughts for recording)
     const allModelParts: Part[] = [];
     const usedToolCallIds = collectToolCallIdsFromHistory(this.history);
+    pruneAutoDeniedCalls(this.config, this, () => usedToolCallIds);
     const rawToolCallIdsInCurrentTurn = new Set<string>();
     const reservedToolCallIds = new Map<string, string>();
     let usageMetadata: GenerateContentResponseUsageMetadata | undefined;

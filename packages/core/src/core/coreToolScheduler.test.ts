@@ -61,6 +61,7 @@ import { pathToFileURL } from 'node:url';
 import { SkillTool } from '../tools/skill.js';
 import { captureFixedPolicyHookStopReporter } from '../omni/policy/fixed-policy-hook-stop.js';
 import { StructuredToolError } from '../tools/priorReadEnforcement.js';
+import { isAutoDeniedCall } from '../permissions/classifier-transcript.js';
 import { ToolNames, ToolNamesMigration } from '../tools/tool-names.js';
 import { SyntheticOutputTool } from '../tools/syntheticOutput.js';
 import { ExitPlanModeTool } from '../tools/exitPlanMode.js';
@@ -5407,12 +5408,18 @@ describe('CoreToolScheduler', () => {
       hookSpecificOutput: { retry: true },
     });
     const abortController = new AbortController();
+    const request = shellRequest('auto-denied', 'rm -rf /tmp/example');
+    const call = { id: 'auto-denied', name: request.name, args: request.args };
+    const { config } = harness.scheduler as unknown as { config: Config };
+    const history = [{ role: 'model', parts: [{ functionCall: call }] }];
+    const llmClient = {
+      getHistoryTail: () => history,
+      getChat: () => ({ getHistoryTailShallow: () => history }),
+    };
+    config.getLlmClient = () => llmClient as never;
 
-    await scheduleAndSettle(
-      harness,
-      shellRequest('auto-denied', 'rm -rf /tmp/example'),
-      abortController.signal,
-    );
+    await scheduleAndSettle(harness, request, abortController.signal);
+    expect(isAutoDeniedCall(config, call)).toBe(true);
     expect(harness.hookSystem.firePermissionDeniedEvent).toHaveBeenCalledWith(
       ToolNames.SHELL,
       { command: 'rm -rf /tmp/example' },
@@ -10118,6 +10125,11 @@ describe('CoreToolScheduler request queueing', () => {
     const toolRegistry = {
       getTool: vi.fn().mockReturnValue(undefined),
     } as unknown as ToolRegistry;
+    const pendingCall = {
+      id: 'pending-protected-write',
+      name: ToolNames.SHELL,
+      args: { command },
+    };
     const mockConfig = {
       getSessionId: () => 'test-session-id',
       getUsageStatisticsEnabled: () => true,
@@ -10128,7 +10140,14 @@ describe('CoreToolScheduler request queueing', () => {
       getPermissionManager: () => permissionManager,
       getAutoModeDenialState: () => denialState,
       setAutoModeDenialState,
-      getLlmClient: () => ({ getHistoryTail: () => [] }),
+      getLlmClient: () => ({
+        getHistoryTail: () => [],
+        getChat: () => ({
+          getHistoryTailShallow: () => [
+            { role: 'model', parts: [{ functionCall: pendingCall }] },
+          ],
+        }),
+      }),
       getToolRegistry: () => toolRegistry,
       getAutoModeSettings: () => ({}),
       getModel: () => 'test-model',
@@ -10179,6 +10198,7 @@ describe('CoreToolScheduler request queueing', () => {
       setAutoModeDenialState,
       onToolCallsUpdate,
       hookSystem,
+      wasAutoDenied: () => isAutoDeniedCall(mockConfig, pendingCall),
     };
   }
 
@@ -10206,11 +10226,12 @@ describe('CoreToolScheduler request queueing', () => {
 
   it('fires PermissionDenied hooks for pending AUTO classifier blocks', async () => {
     queueProtectedWriteBlock();
-    const { onToolCallsUpdate, hookSystem } =
+    const { onToolCallsUpdate, hookSystem, wasAutoDenied } =
       await autoApprovePendingProtectedWrite({
         disableHooks: false,
         retryPermissionDenied: true,
       });
+    expect(wasAutoDenied()).toBe(true);
 
     expect(hookSystem.firePermissionDeniedEvent).toHaveBeenCalledWith(
       ToolNames.SHELL,

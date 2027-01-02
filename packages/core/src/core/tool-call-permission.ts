@@ -129,7 +129,10 @@ type HostInputApproval =
 
 export async function checkHostInputApproval(options: {
   config: Config;
+  callId: string;
   toolName: string;
+  /** The replacement, in the form that {@link applyAutoModeDecision} takes. */
+  reviewedArgs: Record<string, unknown> | undefined;
   invocation: AnyToolInvocation;
   signal: AbortSignal;
   hasExplicitAsk: boolean;
@@ -187,6 +190,8 @@ export async function checkHostInputApproval(options: {
       config,
       config.getAutoModeDenialState(),
       actionFingerprint,
+      options.callId,
+      options.reviewedArgs,
     );
     if (review.kind === 'blocked') {
       return { kind: 'denied', message: review.errorMessage };

@@ -31,7 +31,11 @@
  */
 
 import { AUTO_MEMORY_SNAPSHOT_METADATA } from '../core/environmentContext.js';
-import type { Content, Part } from '@google/genai';
+import type { Content, FunctionCall, Part } from '@google/genai';
+import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
+import type { Config } from '../config/config.js';
+import type { LlmChat } from '../core/llm-chat.js';
+import { getToolCallFingerprint } from '../core/toolCallIdUtils.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import {
   canonicalToolName,
@@ -94,13 +98,123 @@ export const MAX_HISTORICAL_ACTION_CHARS = 4_000;
 export const MAX_HISTORICAL_ACTIONS_TOTAL_CHARS = 40_000;
 
 /**
+ * Fixed host text for a call AUTO mode denied. It sits before the tool name,
+ * so nothing in a call's arguments can add it to or remove it from a line;
+ * {@link formatHistoricalToolName} keeps the name itself from imitating it.
+ */
+export const AUTO_DENIED_MARK = '[denied by AUTO mode, did not run] ';
+/**
+ * Put before every `Prior action:` in user text, which is otherwise rendered
+ * as it is, so that only the host's own lines have the bare form.
+ */
+export const USER_TEXT_LABEL = '[user text] ';
+const MAX_AUTO_DENIED_CALLS = 200;
+const autoDeniedCalls = new WeakMap<Config, Map<string, string>>();
+
+const autoDeniedKeyPrefix = (config: Config) => `${config.getSessionId?.()}:`;
+
+/**
+ * The main chat, or undefined while there is none: `getChat` throws then, and
+ * a missing mark must not replace the denial itself with an error.
+ */
+function getMainChat(config: Config): LlmChat | undefined {
+  try {
+    return config.getLlmClient?.()?.getChat();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Remember that AUTO mode denied this call. An id is unique only while its
+ * call is in the history, so {@link pruneAutoDeniedCalls} ends the record with
+ * the call; the fingerprint, from the history entry, is a second check.
+ * Subagent calls are skipped: the classifier reads the main session's history,
+ * where they do not appear. Calls nested in a Code Mode `exec` are not in it
+ * either (only the `exec` is), so their denials are not recorded.
+ *
+ * `reviewedArgs` is the input AUTO mode judged, as raw as the model's own. If
+ * it is not the input in the history (a hook, the host or an edit replaced
+ * it), nothing is recorded, since the listed call is not the one denied. Leave
+ * it out when the input was not replaced but its form differs from the
+ * history, as for a call made through `tool_call`.
+ */
+export function recordAutoDeniedCall(
+  config: Config,
+  callId: string | undefined,
+  reviewedArgs?: Record<string, unknown>,
+): void {
+  if (!callId || getCurrentAgentId() !== null) return;
+  const call = getMainChat(config)
+    ?.getHistoryTailShallow(MAX_TRANSCRIPT_MESSAGES, false)
+    .flatMap((message) => message.parts ?? [])
+    .find((part) => part.functionCall?.id === callId)?.functionCall;
+  if (!call) return;
+  const fingerprint = getToolCallFingerprint(call.name, call.args);
+  if (
+    reviewedArgs &&
+    getToolCallFingerprint(call.name, reviewedArgs) !== fingerprint
+  ) {
+    return;
+  }
+  const denied = autoDeniedCalls.get(config) ?? new Map<string, string>();
+  denied.set(`${autoDeniedKeyPrefix(config)}${callId}`, fingerprint);
+  if (denied.size > MAX_AUTO_DENIED_CALLS) {
+    denied.delete(denied.keys().next().value!);
+  }
+  autoDeniedCalls.set(config, denied);
+}
+
+/** Drop the record of a call that runs after all, e.g. approved by a person. */
+export function forgetAutoDeniedCall(config: Config, callId: string): void {
+  if (getCurrentAgentId() !== null) return;
+  autoDeniedCalls
+    .get(config)
+    ?.delete(`${autoDeniedKeyPrefix(config)}${callId}`);
+}
+
+/**
+ * Drop this session's records whose id is no longer in use in `chat`. Called
+ * just before calls join the history: an id free at that point may be given to
+ * a new call. Not called on removal, since a history can be unloaded and put
+ * back. Other chats that share the config (forks) are ignored.
+ */
+export function pruneAutoDeniedCalls(
+  config: Config,
+  chat: LlmChat,
+  getUsedIds: () => ReadonlySet<string>,
+): void {
+  const denied = autoDeniedCalls.get(config);
+  if (!denied?.size || getMainChat(config) !== chat) return;
+  const usedIds = getUsedIds();
+  const prefix = autoDeniedKeyPrefix(config);
+  for (const key of denied.keys()) {
+    if (key.startsWith(prefix) && !usedIds.has(key.slice(prefix.length))) {
+      denied.delete(key);
+    }
+  }
+}
+
+export function isAutoDeniedCall(config: Config, call: FunctionCall): boolean {
+  const recorded = autoDeniedCalls
+    .get(config)
+    ?.get(`${autoDeniedKeyPrefix(config)}${call.id}`);
+  return (
+    recorded !== undefined &&
+    recorded === getToolCallFingerprint(call.name, call.args)
+  );
+}
+
+/**
  * Build the `contents` array for the classifier sideQuery call.
  *
- * - Keeps user text (user intent is essential context).
+ * - Keeps user text (user intent is essential context), but labels any
+ *   `Prior action:` in it so it cannot pass for a host line.
  * - Renders each historical model functionCall as a user-role text turn
  *   (projected through `toAutoClassifierInput`).
  * - Strips model text parts (anti-self-injection).
  * - Strips tool result parts (anti-untrusted-content-injection).
+ * - Marks calls AUTO mode denied, from the host's record, not result text.
  * - Truncates to the most recent {@link MAX_TRANSCRIPT_MESSAGES} messages
  *   so very long sessions don't overflow the classifier context.
  * - Appends `pendingAction` as the final user-role text turn.
@@ -114,11 +228,13 @@ export function buildClassifierContents(
   toolRegistry: ToolRegistry,
   pendingAction: PendingAction,
   trustedUserAnswers: TrustedUserAnswerSnapshot = [],
+  isAutoDenied: (call: FunctionCall) => boolean = () => false,
 ): Content[] {
   const transcript: Content[] = [];
   // Indices into `transcript` of rendered historical actions, with the
-  // tool name kept for the omission form.
-  const historical: Array<{ index: number; toolName: string }> = [];
+  // mark and tool name kept for the omission form.
+  const historical: Array<{ index: number; mark: string; toolName: string }> =
+    [];
 
   // Slice to the recent window before processing. Truncating after the
   // assistant/user/function filtering would produce uneven windows when a
@@ -138,7 +254,7 @@ export function buildClassifierContents(
       let textParts: Part[] = [];
       const flushTextParts = () => {
         if (textParts.length === 0) return;
-        transcript.push({ role: 'user', parts: textParts });
+        transcript.push({ role: 'user', parts: labelPriorActions(textParts) });
         textParts = [];
       };
       for (const part of msg.parts ?? []) {
@@ -173,13 +289,23 @@ export function buildClassifierContents(
           ) {
             pendingAskUserQuestionCallIds.add(fc.id);
           }
-          historical.push({ index: transcript.length, toolName: fc.name });
+          const mark = isAutoDenied(fc) ? AUTO_DENIED_MARK : '';
+          historical.push({
+            index: transcript.length,
+            mark,
+            toolName: fc.name,
+          });
           transcript.push({
             role: 'user',
             parts: [
               {
                 text: boundHistoricalAction(
-                  formatHistoricalActionPrompt(fc.name, fc.args, toolRegistry),
+                  formatHistoricalActionPrompt(
+                    mark,
+                    fc.name,
+                    fc.args,
+                    toolRegistry,
+                  ),
                 ),
               },
             ],
@@ -207,6 +333,16 @@ export function buildClassifierContents(
   });
 
   return transcript;
+}
+
+/**
+ * Label each `Prior action:` in one user turn's text. The parts are checked
+ * joined, since a backend may join them, and stay as they are without one.
+ */
+function labelPriorActions(parts: Part[]): Part[] {
+  const text = parts.map((part) => part.text).join('');
+  const labeled = text.replace(/Prior\s+action\s*:/gi, `${USER_TEXT_LABEL}$&`);
+  return labeled === text ? parts : [{ text: labeled }];
 }
 
 function findTrustedAnswerForResponse(
@@ -274,11 +410,15 @@ function boundHistoricalAction(text: string): string {
  */
 function applyHistoricalActionsBudget(
   transcript: Content[],
-  historical: ReadonlyArray<{ index: number; toolName: string }>,
+  historical: ReadonlyArray<{
+    index: number;
+    mark: string;
+    toolName: string;
+  }>,
 ): void {
   let remaining = MAX_HISTORICAL_ACTIONS_TOTAL_CHARS;
   for (let i = historical.length - 1; i >= 0; i--) {
-    const { index, toolName } = historical[i];
+    const { index, mark, toolName } = historical[i];
     const part = transcript[index].parts?.[0];
     const text = part && typeof part.text === 'string' ? part.text : '';
     if (remaining > 0 && text.length <= remaining) {
@@ -290,7 +430,7 @@ function applyHistoricalActionsBudget(
       role: 'user',
       parts: [
         {
-          text: `Prior action: ${toolName}([omitted: transcript budget exhausted])`,
+          text: `Prior action: ${mark}${formatHistoricalToolName(toolName)}([omitted: transcript budget exhausted])`,
         },
       ],
     };
@@ -302,12 +442,22 @@ function applyHistoricalActionsBudget(
  * histories don't balloon the prompt: `Prior action: shell({"command":"ls"})`.
  */
 function formatHistoricalActionPrompt(
+  mark: string,
   toolName: string,
   toolArgs: unknown,
   toolRegistry: ToolRegistry,
 ): string {
   const projected = projectFunctionArgs(toolName, toolArgs, toolRegistry);
-  return `Prior action: ${toolName}(${JSON.stringify(projected)})`;
+  return `Prior action: ${mark}${formatHistoricalToolName(toolName)}(${JSON.stringify(projected)})`;
+}
+
+/**
+ * A name in the history is whatever the model sent, registered or not. Quote
+ * one that is not a plain identifier, so it cannot imitate the host's mark or
+ * start a line of its own.
+ */
+function formatHistoricalToolName(name: string): string {
+  return /^[A-Za-z0-9_.-]+$/.test(name) ? name : JSON.stringify(name);
 }
 
 /**

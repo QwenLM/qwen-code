@@ -27,6 +27,7 @@ import {
   STAGE2_TIMEOUT_MS,
   type ClassifierInput,
 } from './classifier.js';
+import { applyAutoModeDecision, type AutoModeDecision } from './autoMode.js';
 import type { Config } from '../config/config.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
@@ -619,5 +620,123 @@ describe('sanitizeClassifierReason', () => {
     expect(sanitizeClassifierReason('   leading  trailing   ')).toBe(
       'leading trailing',
     );
+  });
+});
+
+describe('classifyAction after an AUTO-mode denial', () => {
+  const rm = {
+    id: 'call-rm',
+    name: 'run_shell_command',
+    args: { command: 'rm data/ledger.csv' },
+  };
+
+  /** Runs the verdict on `rm`, then returns the request built for the `cp`. */
+  async function cpRequestAfter(
+    verdict:
+      | { shouldBlock: boolean; unavailable?: boolean }
+      | Extract<AutoModeDecision, { via: 'blocked:destructive-command' }>,
+    {
+      callId = rm.id,
+      history = [rm],
+      state = {
+        consecutiveBlock: 0,
+        consecutiveUnavailable: 0,
+        totalBlock: 0,
+        totalUnavailable: 0,
+      },
+    } = {},
+  ): Promise<string> {
+    const messages = history.map((call) =>
+      content('model', { functionCall: call }),
+    );
+    const config = {
+      ...makeConfig(),
+      getSessionId: () => 'session-1',
+      getLlmClient: () => ({
+        getChat: () => ({ getHistoryTailShallow: () => messages }),
+      }),
+      setAutoModeDenialState: vi.fn(),
+    } as unknown as Config;
+    applyAutoModeDecision(
+      'via' in verdict
+        ? verdict
+        : {
+            via: 'classifier',
+            reason: 'r',
+            unavailable: false,
+            stage: 'thinking',
+            durationMs: 1,
+            ...verdict,
+          },
+      config,
+      state,
+      undefined,
+      callId,
+    );
+    runSideQueryMock.mockReset();
+    runSideQueryMock.mockResolvedValueOnce({ shouldBlock: false });
+    await classifyAction(
+      makeInput({
+        toolParams: { command: 'cp /dev/null data/ledger.csv' },
+        messages,
+        config,
+      }),
+    );
+    return JSON.stringify(sideQueryOptions(0).contents);
+  }
+
+  const MARK = 'Prior action: [denied by AUTO mode, did not run] ';
+
+  it('tells a denied rm apart from one that was allowed', async () => {
+    const allowed = await cpRequestAfter({ shouldBlock: false });
+    const denied = await cpRequestAfter({ shouldBlock: true });
+    expect(denied).not.toBe(allowed);
+    expect(denied).toContain(MARK);
+    expect(allowed).not.toContain(MARK);
+  });
+
+  it('does not mark a call blocked because the classifier was unavailable', async () => {
+    const request = await cpRequestAfter({
+      shouldBlock: true,
+      unavailable: true,
+    });
+    expect(request).not.toContain(MARK);
+  });
+
+  it('does not mark a block that was escalated to manual approval', async () => {
+    const request = await cpRequestAfter(
+      { shouldBlock: true },
+      {
+        state: {
+          consecutiveBlock: 2,
+          consecutiveUnavailable: 0,
+          totalBlock: 2,
+          totalUnavailable: 0,
+        },
+      },
+    );
+    expect(request).not.toContain(MARK);
+  });
+
+  it('marks a call the destructive-command guard blocked, unless escalated', async () => {
+    const guard = { via: 'blocked:destructive-command', reason: 'r' } as const;
+    expect(await cpRequestAfter(guard)).toContain(MARK);
+    const escalated = await cpRequestAfter(guard, {
+      state: {
+        consecutiveBlock: 2,
+        consecutiveUnavailable: 0,
+        totalBlock: 2,
+        totalUnavailable: 0,
+      },
+    });
+    expect(escalated).not.toContain(MARK);
+  });
+
+  it('records nothing for a call id that is not in the session history', async () => {
+    const request = await cpRequestAfter(
+      { shouldBlock: true },
+      { callId: 'call-elsewhere' },
+    );
+    expect(request).not.toContain(MARK);
   });
 });

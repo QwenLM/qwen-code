@@ -51,7 +51,10 @@ import {
   sanitizeClassifierReason,
   type ClassifierResult,
 } from './classifier.js';
-import { MAX_TRANSCRIPT_MESSAGES } from './classifier-transcript.js';
+import {
+  MAX_TRANSCRIPT_MESSAGES,
+  recordAutoDeniedCall,
+} from './classifier-transcript.js';
 import {
   consumePendingManualRetry,
   isDenialFallbackReason,
@@ -703,12 +706,15 @@ export function prepareAutoModeFallback(
 /**
  * Apply an AUTO decision and denial-tracking update. Shared by the scheduler
  * and ACP paths; callers still handle their integration-specific responses.
+ * See {@link recordAutoDeniedCall} for `callId` and `reviewedArgs`.
  */
 export function applyAutoModeDecision(
   decision: AutoModeDecision,
   config: Config,
   denialState: AutoModeDenialState,
   actionFingerprint?: string,
+  callId?: string,
+  reviewedArgs?: Record<string, unknown>,
 ): AutoModeOutcome {
   switch (decision.via) {
     case 'fast-path:non-shell':
@@ -735,6 +741,7 @@ export function applyAutoModeDecision(
         };
       }
       config.setAutoModeDenialState(blockedState);
+      recordAutoDeniedCall(config, callId, reviewedArgs);
       return {
         kind: 'blocked',
         errorMessage: `${sanitizedReason}\n${AUTO_MODE_DESTRUCTIVE_DENIAL_GUIDANCE}`,
@@ -766,6 +773,7 @@ export function applyAutoModeDecision(
           };
         }
         config.setAutoModeDenialState(blockedState);
+        recordAutoDeniedCall(config, callId, reviewedArgs);
         return {
           kind: 'blocked',
           errorMessage: formatClassifierBlockMessage(decision),

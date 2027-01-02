@@ -320,6 +320,9 @@ describe('PermissionRequest hook in a one-shot run', () => {
     expect(run.asked).toBe(0);
     expect(run.executed).toEqual([]);
     expect(run.classified).toBe(classified);
+    if (auto?.via === 'classifier' && !auto.unavailable) {
+      expect(run.error).toContain(auto.reason);
+    }
   });
 
   it('cannot approve what a PreToolUse hook wants a person to confirm', async () => {

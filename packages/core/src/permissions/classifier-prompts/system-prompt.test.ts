@@ -16,6 +16,7 @@ import {
   STAGE2_SUFFIX,
   MAIN_MODEL_SUFFIX,
 } from './system-prompt.js';
+import { AUTO_DENIED_MARK, USER_TEXT_LABEL } from '../classifier-transcript.js';
 import { ANNOTATION_KEYS } from '../../tools/mcp-classifier-input.js';
 import type { Config } from '../../config/config.js';
 import type { AutoModeSettings } from '../../config/config.js';
@@ -43,6 +44,14 @@ function expectContainsAll(prompt: string, needles: readonly string[]) {
     expect(prompt).toContain(needle);
   }
 }
+
+it('explains the mark on a prior action that AUTO mode denied', () => {
+  expect(promptFor()).toContain(
+    `\`${AUTO_DENIED_MARK.trim()}\` directly after \`Prior action: \``,
+  );
+  expect(promptFor()).toContain('AUTO mode blocked that call and it never');
+  expect(promptFor()).toContain(`The host puts \`${USER_TEXT_LABEL.trim()}\``);
+});
 
 /** `line` appears in the prompt, after every one of `builtIns`. */
 function expectAppendedAfter(

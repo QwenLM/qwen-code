@@ -241,6 +241,7 @@ import {
   shouldRequireAutoModeReviewForAllow,
   shouldRunAutoModeForCall,
 } from '../permissions/autoMode.js';
+import { forgetAutoDeniedCall } from '../permissions/classifier-transcript.js';
 import { runPermissionDeniedHooks } from '../permissions/permission-denied-hooks.js';
 import {
   formatDenialStateLog,
@@ -2563,6 +2564,9 @@ export class CoreToolScheduler {
         }
       }
     });
+    if (newStatus === 'executing') {
+      forgetAutoDeniedCall(this.config, targetCallId);
+    }
     this.turnTiming.onStatusTransition(targetCallId, newStatus);
     this.notifyToolCallsUpdate();
     void this.checkAndNotifyCompletion().catch((error: unknown) => {
@@ -4472,6 +4476,8 @@ export class CoreToolScheduler {
                 this.config,
                 denialState,
                 actionFingerprint,
+                reqInfo.callId,
+                this.getReviewedArgs(reqInfo),
               ),
               reqInfo.callId,
               (reason) =>
@@ -6506,7 +6512,9 @@ export class CoreToolScheduler {
       if (call?.status !== 'awaiting_approval') return false;
       const approval = await checkHostInputApproval({
         config: this.config,
+        callId,
         toolName: call.request.name,
+        reviewedArgs: this.getReviewedArgs(call.request),
         invocation: call.invocation,
         signal,
         hasExplicitAsk: this.preToolUseAsks.has(callId),
@@ -6514,6 +6522,8 @@ export class CoreToolScheduler {
         evaluateAuto: (flow) => this.evaluateCallInAutoMode(call, flow, signal),
       });
       if (!this.isCurrentConfirmation(callId, confirmationDetails)) {
+        // The call was settled another way, so this review did not deny it.
+        forgetAutoDeniedCall(this.config, callId);
         return false;
       }
       if (approval.kind === 'aborted') {
@@ -6532,6 +6542,21 @@ export class CoreToolScheduler {
       }
       return false;
     }
+  }
+
+  /**
+   * The input under AUTO review, to compare with the call in the history. A
+   * call made through `tool_call` is unwrapped here but not in the history, so
+   * a replaced input is wrapped again. One that was not replaced is left out.
+   */
+  private getReviewedArgs(
+    request: ToolCallRequestInfo,
+  ): Record<string, unknown> | undefined {
+    const { modelFacingArgs } = request as SchedulerToolCallRequestInfo;
+    if (modelFacingArgs === undefined) return request.args;
+    return this.replacedInputCallIds.has(request.callId)
+      ? { ...modelFacingArgs, arguments: request.args }
+      : undefined;
   }
 
   private denyByPermission(request: ToolCallRequestInfo, message?: string) {
@@ -9561,6 +9586,8 @@ export class CoreToolScheduler {
               this.config,
               denialState,
               actionFingerprint,
+              pendingTool.request.callId,
+              this.getReviewedArgs(pendingTool.request),
             ),
             pendingTool.request.callId,
             (reason) =>
