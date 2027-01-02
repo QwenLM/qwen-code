@@ -6,6 +6,7 @@ import type {
   McpToolProgressData,
   ShellProgressData,
 } from '@qwen-code/qwen-code-core';
+import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 
 /**
  * Annotation for attaching metadata to content blocks
@@ -146,6 +147,7 @@ export interface CLISystemMessage {
     status: string;
   }>;
   model?: string;
+  reasoning_effort?: ReasoningEffort;
   permission_mode?: PermissionMode;
   slash_commands?: string[];
   qwen_code_version?: string;

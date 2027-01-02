@@ -1948,6 +1948,7 @@ export async function main() {
       settings.merged.security?.auth?.useExternal,
       config,
       settings,
+      argv.reasoningEffort,
     );
 
     // An untrusted folder withholds project hooks; a headless run gets one

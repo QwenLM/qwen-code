@@ -45,6 +45,7 @@ import {
   loadOutputStyleCatalog,
 } from '@qwen-code/qwen-code-core/core/output-style-files.js';
 import { BUILT_IN_OUTPUT_STYLES } from '@qwen-code/qwen-code-core/core/output-styles.js';
+import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import { NativeLspService } from '@qwen-code/qwen-code-core/lsp/native-lsp-service.js';
 import { NativeLspClient } from '@qwen-code/qwen-code-core/lsp/NativeLspClient.js';
@@ -196,6 +197,7 @@ function isSkillLevel(value: unknown): value is SkillLevel {
 export interface CliArgs {
   query: string | undefined;
   model: string | undefined;
+  reasoningEffort?: ReasoningEffort | undefined;
   advisor?: string | undefined;
   fallbackModel: string[] | undefined;
   sandbox: boolean | string | undefined;

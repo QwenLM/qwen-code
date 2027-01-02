@@ -14,6 +14,7 @@ import {
 } from '../../tokenLimits.js';
 import type { ReasoningEffort } from '../../reasoning-effort.js';
 import {
+  QWEN4_NATIVE_EFFORTS,
   REASONING_EFFORT_TIERS,
   clampReasoningEffort,
   getGptReasoningCapabilities,
@@ -49,12 +50,6 @@ const debugLogger = createDebugLogger('DefaultOpenAICompatibleProvider');
 const OPENAI_COMPATIBLE_EFFORTS: readonly ReasoningEffort[] = [
   'low',
   'medium',
-  'high',
-  'xhigh',
-];
-
-const QWEN4_NATIVE_EFFORTS: readonly ReasoningEffort[] = [
-  'low',
   'high',
   'xhigh',
 ];

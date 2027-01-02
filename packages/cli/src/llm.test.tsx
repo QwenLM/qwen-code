@@ -3219,6 +3219,7 @@ describe('llm.tsx main function', () => {
       undefined,
       configStub,
       expect.any(Object),
+      undefined,
     );
     expect(initializerModule.initializeApp).toHaveBeenCalledWith(
       configStub,

@@ -126,6 +126,8 @@ import type {
   InputModalities,
 } from './contentGenerator.js';
 import { getSystemPromptModel } from './request-model.js';
+import type { ReasoningEffort } from './reasoning-effort.js';
+import { validateReasoningEffortRequest } from './reasoning-effort-request.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
 import {
   clampOutputTokensToWindow,
@@ -3740,8 +3742,11 @@ export class LlmChat {
     await previousSend;
     let shellReadActiveStart: number | undefined;
 
-    const freshSessionSend =
-      options?.isSessionTurn && !this.isForkedChat && !options.preparedRequest;
+    const sessionTurn = options?.isSessionTurn && !this.isForkedChat;
+    const turnReasoningEffort = sessionTurn
+      ? this.config.getExplicitReasoningEffort?.()
+      : undefined;
+    const freshSessionSend = sessionTurn && !options.preparedRequest;
     const repl = freshSessionSend
       ? this.config.getCodeModeSession?.()
       : undefined;
@@ -4957,6 +4962,7 @@ export class LlmChat {
                   withReplNotice(buildAttemptContents()),
                   params,
                   prompt_id,
+                  turnReasoningEffort,
                   retryRoute.requestOverrides,
                   requestRouteKey,
                   turnGoalContext,
@@ -5969,6 +5975,7 @@ export class LlmChat {
                 withReplNotice(attemptState.requestContents),
                 attemptState.params,
                 prompt_id,
+                turnReasoningEffort,
                 retryRoute.requestOverrides,
                 requestRouteKey,
                 turnGoalContext,
@@ -6348,6 +6355,15 @@ export class LlmChat {
                   const resolved = await self.config
                     .getBaseLlmClient()
                     .resolveForModel(fallbackModelId, { failClosed: true });
+                  // Revalidated against this fallback's own route: a route that
+                  // cannot carry the tier is skipped rather than served without it.
+                  if (turnReasoningEffort !== undefined) {
+                    validateReasoningEffortRequest(
+                      self.config,
+                      resolved.contentGeneratorConfig,
+                      turnReasoningEffort,
+                    );
+                  }
                   fallbackGenerator = resolved.contentGenerator;
                   fallbackConfig = resolved.contentGeneratorConfig;
                   fallbackRetryAuthType = resolved.retryAuthType;
@@ -6464,6 +6480,7 @@ export class LlmChat {
                     promptTokensForClamp,
                     fallbackConfig,
                     onModelRequestDispatched,
+                    turnReasoningEffort,
                   )) {
                     const emittedUserVisibleOutput =
                       event.type !== StreamEventType.CHUNK ||
@@ -6678,6 +6695,7 @@ export class LlmChat {
     requestContents: Content[],
     params: SendMessageParameters,
     prompt_id: string,
+    explicitReasoningEffort: ReasoningEffort | undefined,
     overrides?: RequestOverrides,
     routeKey = this.currentRouteKey(),
     goalContext?: GoalTurnPermit,
@@ -6711,6 +6729,9 @@ export class LlmChat {
         config: { ...this.generationConfig, ...params.config },
         ...(transportContinuationPrefix !== undefined && {
           continuationInFlight: true,
+        }),
+        ...(explicitReasoningEffort !== undefined && {
+          reasoningEffort: explicitReasoningEffort,
         }),
       }),
     });
@@ -6764,6 +6785,15 @@ export class LlmChat {
       this.toolBudgetUsageAnchor = undefined;
       params.config?.abortSignal?.throwIfAborted();
       active.refreshIfNeeded(++dispatchedAttempts, refreshRetryRoute);
+      // Single-attempt recovery suppresses model redirects inside retryWithBackoff.
+      if (active.request.reasoningEffort) {
+        validateReasoningEffortRequest(
+          this.config,
+          active.config,
+          active.request.reasoningEffort,
+          active.model,
+        );
+      }
       const groups = new Map<ToolOutputProvenance, Part[]>();
       for (const content of requestContents)
         for (const part of content.parts ?? []) {
@@ -6911,12 +6941,14 @@ export class LlmChat {
     promptTokensForClamp = 0,
     contentGeneratorConfig?: ContentGeneratorConfig,
     onModelRequestDispatched?: () => void,
+    explicitReasoningEffort?: ReasoningEffort,
   ): AsyncGenerator<StreamEvent> {
     const stream = await this.makeApiCallAndProcessStream(
       model,
       requestContents,
       params,
       prompt_id,
+      explicitReasoningEffort,
       {
         contentGenerator,
         contentGeneratorConfig,

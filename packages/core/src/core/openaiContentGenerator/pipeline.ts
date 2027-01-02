@@ -50,6 +50,10 @@ import {
   normalizeMandatoryReasoning,
 } from '../reasoning-effort.js';
 import {
+  confirmReasoningEffortOnWire,
+  requestLocalReasoning,
+} from '../reasoning-effort-request.js';
+import {
   isQwenReasoningModel,
   isTieredEffortWireModel,
   qwenReasoningModelId,
@@ -214,6 +218,7 @@ function restoreReasoningDefaults(
   reasoning: Exclude<ContentGeneratorConfig['reasoning'], false | undefined>,
   capabilities: ResolvedReasoning | undefined,
   isOpenRouter: boolean,
+  mode: 'mandatory' | 'explicit',
 ): void {
   if (!capabilities) return;
   let defaults: Record<string, unknown>;
@@ -258,7 +263,7 @@ function restoreReasoningDefaults(
     const current = asObject(request[field]);
     const fallback = asObject(value);
     if (current && fallback) {
-      if (field === 'reasoning') {
+      if (field === 'reasoning' && mode === 'mandatory') {
         const nextCurrent = normalizeMandatoryReasoning(
           current,
           mandatoryReasoningLadder(
@@ -1559,6 +1564,14 @@ export class ContentGenerationPipeline {
       this.contentGeneratorConfig,
       context.model,
     );
+    const localReasoning = request.reasoningEffort
+      ? requestLocalReasoning(
+          this.config.cliConfig,
+          this.contentGeneratorConfig,
+          request.reasoningEffort,
+          context.model,
+        )
+      : undefined;
     const convertedMessages = OpenAIContentConverter.convertLlmRequestToOpenAI(
       request,
       context,
@@ -1576,6 +1589,32 @@ export class ContentGenerationPipeline {
       model: context.model,
     };
 
+    if (localReasoning) {
+      if (request.config?.thinkingConfig?.includeThoughts === false) {
+        throw new Error(
+          'This request disables thinking and cannot use --reasoning-effort.',
+        );
+      }
+      const { samplingParams, extra_body } = this.contentGeneratorConfig;
+      const sampled = samplingParams?.['reasoning'];
+      const raw = asObject(extra_body?.['reasoning'] ?? sampled);
+      // Use the flat Chat Completions field for custom routes. The default
+      // provider clamps nested max to xhigh. Preserve verbatim raw controls.
+      const flat =
+        !reasoningCapabilities &&
+        !isOpenRouterHostname(this.contentGeneratorConfig);
+      const { effort: _effort, ...siblings } = localReasoning;
+      baseRequest = {
+        ...baseRequest,
+        ...(sampled === undefined && {
+          reasoning: flat ? siblings : localReasoning,
+        }),
+        ...(flat &&
+          isReasoningEffortPlaceholder(raw?.['effort']) &&
+          profileReasoning('openai-effort', localReasoning)),
+      };
+    }
+
     if (isStreaming) {
       (
         baseRequest as unknown as OpenAI.Chat.ChatCompletionCreateParamsStreaming
@@ -1592,6 +1631,7 @@ export class ContentGenerationPipeline {
       ...this.contentGeneratorConfig,
       model: context.model,
       thinkingMandatory: this.requiresThinking(context.model),
+      ...(localReasoning && { reasoning: localReasoning }),
     };
     const effectiveReasoning = getEffectiveReasoning(
       generation,
@@ -1737,7 +1777,7 @@ export class ContentGenerationPipeline {
         getGptReasoningCapabilities(model)?.thinkingMandatory === true);
     const reasoningDisabled =
       request.config?.thinkingConfig?.includeThoughts === false ||
-      this.contentGeneratorConfig.reasoning === false;
+      generation.reasoning === false;
     if (
       (profile === 'openai-effort' || profile === 'dashscope-effort') &&
       isReasoningEffortPlaceholder(providerRequest.reasoning_effort) &&
@@ -2024,6 +2064,7 @@ export class ContentGenerationPipeline {
           effectiveReasoning,
           reasoningCapabilities,
           isOpenRouter,
+          'mandatory',
         );
       }
       if (strippedDisable) {
@@ -2032,6 +2073,39 @@ export class ContentGenerationPipeline {
     }
 
     const typed = providerRequest as unknown as Record<string, unknown>;
+    // Raw reasoning replaces the whole object. Restore missing defaults
+    // after the provider merge without overriding explicit controls.
+    if (
+      localReasoning &&
+      (!profile ||
+        profile === 'openai-effort' ||
+        profile === 'openai-reasoning')
+    ) {
+      const raw = asObject(
+        extraReasoning ?? generation.samplingParams?.['reasoning'],
+      );
+      const nested = asObject(typed['reasoning']);
+      if (raw && nested && !isPositiveReasoningBudget(nested['max_tokens'])) {
+        if (
+          raw['budget_tokens'] === undefined &&
+          isPositiveReasoningBudget(localReasoning.budget_tokens)
+        ) {
+          typed['reasoning'] = {
+            budget_tokens: localReasoning.budget_tokens,
+            ...nested,
+          };
+        }
+        if (isReasoningEffortPlaceholder(raw['effort'])) {
+          restoreReasoningDefaults(
+            typed,
+            localReasoning,
+            reasoningCapabilities,
+            isOpenRouterHostname(generation),
+            'explicit',
+          );
+        }
+      }
+    }
     const reasoningEffort = typed['reasoning_effort'];
     const thinkingBudget = typed['thinking_budget'];
     // DashScope rejects forced tool selection while thinking is enabled
@@ -2194,6 +2268,20 @@ export class ContentGenerationPipeline {
       this.contentGeneratorConfig.extra_body?.['reasoning'] === undefined
     ) {
       delete typed['reasoning'];
+    }
+    if (localReasoning) {
+      confirmReasoningEffortOnWire(
+        typed,
+        context.model,
+        this.contentGeneratorConfig,
+        localReasoning,
+        profile &&
+          profileReasoning(
+            profile,
+            localReasoning,
+            reasoningCapabilities?.disableField,
+          ),
+      );
     }
     return providerRequest;
   }

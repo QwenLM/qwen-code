@@ -2982,6 +2982,11 @@ export class Config {
     key: string;
     effort: ReasoningEffort | undefined;
   };
+  // The CLI owns settings scopes. Keep its policy lookup with the invocation.
+  private reasoningSelection?: {
+    effort: ReasoningEffort;
+    pinned: (key: string) => boolean;
+  };
   private latestReasoningSnapshot?: ReasoningSnapshot;
   private imageModel?: string;
   private videoModel?: string;
@@ -7257,6 +7262,58 @@ export class Config {
       return undefined;
     }
     return reasoning.effort;
+  }
+
+  getExplicitReasoningEffort(): ReasoningEffort | undefined {
+    return this.reasoningSelection?.effort;
+  }
+
+  setReasoningSelection(
+    effort: ReasoningEffort,
+    pinned: (key: string) => boolean,
+  ): void {
+    this.reasoningSelection = { effort, pinned };
+  }
+
+  // Only lift a saved off for its own route. An empty block means the
+  // preference hid no defaults, while undefined means it cannot be lifted.
+  getReasoningPreferenceBaseline(
+    generation: ContentGeneratorConfig,
+  ): ContentGeneratorConfig['reasoning'] {
+    const defaults = this.modelPreferenceDefaults;
+    const active = this.contentGeneratorConfig;
+    if (
+      !defaults ||
+      !active ||
+      active.authType !== generation.authType ||
+      active.model !== generation.model ||
+      active.baseUrl !== generation.baseUrl
+    ) {
+      return undefined;
+    }
+    const source = this.contentGeneratorConfigSources?.['reasoning'];
+    const savedPreference =
+      source?.kind === 'settings' &&
+      (source.settingsPath === 'model.preferences' ||
+        source.settingsPath === 'model.reasoningEffort');
+    return savedPreference ? (defaults.reasoning ?? {}) : undefined;
+  }
+
+  isReasoningSelectionPinned(
+    generation: ContentGeneratorConfig,
+    attemptModel = generation.model,
+  ): boolean {
+    const pinned = this.reasoningSelection?.pinned;
+    if (!pinned) return false;
+    const configured = this.getModelPreferenceKey({ includeInactive: true });
+    if (configured && pinned(configured)) return true;
+    if (!generation.authType) return false;
+    const { authType, baseUrl } = generation;
+    return [
+      generation.model,
+      attemptModel,
+      getRequestModel(generation, attemptModel),
+    ].some((model) => pinned(getModelPreferenceKey(authType, model, baseUrl)));
   }
 
   /**

@@ -43,6 +43,12 @@ export const REASONING_EFFORT_RANKS: Record<ReasoningEffort, number> = {
   max: 70,
 };
 
+export const QWEN4_NATIVE_EFFORTS: readonly ReasoningEffort[] = [
+  'low',
+  'high',
+  'xhigh',
+];
+
 /** Only a simple provider/model route can inherit built-in reasoning metadata. */
 export function reasoningModelName(model: string): string {
   if (!model.includes('/')) return model;

@@ -19,6 +19,7 @@ import type { LlmChat } from '../core/llm-chat.js';
 import { OpenAIContentGenerator } from '../core/openaiContentGenerator/openaiContentGenerator.js';
 import { DefaultOpenAICompatibleProvider } from '../core/openaiContentGenerator/provider/default.js';
 import { CompressionStatus } from '../core/turn.js';
+import type { ReasoningEffort } from '../core/reasoning-effort.js';
 import { preloadRuntimeFetchModule } from '../utils/runtimeFetchOptions.js';
 import {
   COMPACT_MAX_OUTPUT_TOKENS,
@@ -141,6 +142,7 @@ describe('ChatCompressionService real local HTTP/SSE integration', () => {
     contextWindowSize: number;
     extraBody?: Record<string, unknown>;
     maxRetries?: number;
+    explicitReasoningEffort?: ReasoningEffort;
   }): { config: Config; service: ChatCompressionService } {
     const contentGeneratorConfig: ContentGeneratorConfig = {
       model: params.model,
@@ -188,6 +190,7 @@ describe('ChatCompressionService real local HTTP/SSE integration', () => {
       isOmniEnabled: () => false,
       getCompactionModel: () => undefined,
       getModelRegistry: () => undefined,
+      getExplicitReasoningEffort: () => params.explicitReasoningEffort,
     } as unknown as Config;
 
     const provider = new DefaultOpenAICompatibleProvider(
@@ -203,6 +206,67 @@ describe('ChatCompressionService real local HTTP/SSE integration', () => {
 
     return { config, service: new ChatCompressionService() };
   }
+
+  it('leaves the auxiliary request body unchanged when a tier was selected', async () => {
+    // `--reasoning-effort` is a main-turn control held on the invocation, so a
+    // session that selected one must not reshape ChatCompressionService's own
+    // request: the auxiliary call keeps the reasoning its route serves.
+    const model = 'custom-explicit-effort-model';
+    const { baseUrl, requests } = await startMockGateway((_req, res) => {
+      writeSse(res, [
+        sseDeltaChunk(
+          model,
+          {
+            role: 'assistant',
+            content:
+              '<state_snapshot><overall_goal>compacted under native control</overall_goal></state_snapshot>',
+          },
+          'stop',
+        ),
+        sseUsageChunk(model, {
+          prompt_tokens: 1_800,
+          completion_tokens: 40,
+          total_tokens: 1_840,
+        }),
+      ]);
+    });
+
+    const history: Content[] = [
+      { role: 'user', parts: [{ text: 'summarize this session' }] },
+      { role: 'model', parts: [{ text: 'working on it' }] },
+    ];
+    const compress = async (
+      explicitReasoningEffort: ReasoningEffort | undefined,
+    ) => {
+      const { config, service } = createRealRuntime({
+        baseUrl,
+        model,
+        contextWindowSize: 65_536,
+        explicitReasoningEffort,
+      });
+      const result = await service.compress(createFakeChat(history), {
+        promptId: 'real-http-explicit-effort',
+        force: true,
+        config,
+        consecutiveFailures: 0,
+        originalTokenCount: 2_000,
+        signal: new AbortController().signal,
+      });
+      expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    };
+
+    await compress(undefined);
+    expect(requests).toHaveLength(1);
+    const omitted = requests[0]!.body;
+
+    await compress('low');
+    expect(requests).toHaveLength(2);
+
+    expect(requests[1]!.body).toEqual(omitted);
+    expect(omitted['max_tokens']).toBe(COMPACT_MAX_OUTPUT_TOKENS);
+    expect(omitted['reasoning_effort']).toBeUndefined();
+    expect(omitted['reasoning']).toBeUndefined();
+  });
 
   it('strips unsigned thoughts and flips extra_body.enable_thinking over real HTTP/SSE', async () => {
     const model = 'custom-reasoning-gateway-model';

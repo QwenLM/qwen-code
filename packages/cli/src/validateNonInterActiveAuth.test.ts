@@ -580,4 +580,68 @@ describe('validateNonInterActiveAuth', () => {
       expect(mockWriteStderrLine).not.toHaveBeenCalled();
     });
   });
+
+  describe('explicit reasoning effort', () => {
+    const ROUTE_KEY = 'openai/tiered-model#endpoint';
+
+    function configForRun() {
+      let pinned: (key: string) => boolean = () => false;
+      return createMockConfig({
+        refreshAuth: refreshAuthMock,
+        getContentGeneratorConfig: vi
+          .fn()
+          .mockReturnValue({ model: 'initial', authType: AuthType.USE_OPENAI }),
+        getResolvedModelConfig: vi.fn(),
+        setReasoningSelection: (_, check) => {
+          pinned = check;
+        },
+        isReasoningSelectionPinned: () => pinned(ROUTE_KEY),
+      });
+    }
+
+    it('validates the model selected by authentication refresh', async () => {
+      const config = configForRun();
+      refreshAuthMock.mockImplementation(async () => {
+        vi.mocked(config.getContentGeneratorConfig).mockReturnValue({
+          model: 'rebuilt',
+          authType: AuthType.USE_OPENAI,
+        });
+        vi.mocked(config.getResolvedModelConfig).mockReturnValue({
+          capabilities: {
+            reasoning: {
+              profile: 'openai-effort',
+              efforts: ['high'],
+              defaultEffort: 'high',
+            },
+          },
+        });
+      });
+      await expect(
+        validateNonInteractiveAuth(true, config, mockSettings, 'low'),
+      ).rejects.toThrow('process.exit(1)');
+      expect(mockWriteStderrLine).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Model "rebuilt" does not support reasoning effort "low"',
+        ),
+      );
+    });
+
+    it.each([
+      { reasoningEffort: 'none' },
+      { reasoningEffort: 'high' },
+      { preferences: { [ROUTE_KEY]: { reasoning: { effort: 'high' } } } },
+      { preferences: { [ROUTE_KEY]: { reasoning: { enabled: false } } } },
+    ])('respects system policy %j', async (model) => {
+      mockSettings.system = {
+        path: '',
+        settings: { model },
+      } as LoadedSettings['system'];
+      await expect(
+        validateNonInteractiveAuth(true, configForRun(), mockSettings, 'low'),
+      ).rejects.toThrow('process.exit(1)');
+      expect(mockWriteStderrLine).toHaveBeenCalledWith(
+        expect.stringContaining('administrator pins'),
+      );
+    });
+  });
 });

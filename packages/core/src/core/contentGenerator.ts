@@ -73,6 +73,8 @@ export type PromptCacheSharingParameters = GenerateContentParameters & {
    * rather than withheld for a replay that can no longer happen.
    */
   continuationInFlight?: boolean;
+  // Main session requests only. Auxiliary requests share the generator.
+  reasoningEffort?: ReasoningEffort;
 };
 
 /**
