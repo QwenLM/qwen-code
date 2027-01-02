@@ -133,26 +133,31 @@ export function sessionTitleSidecarPath(
 
 function parseSessionTitleSidecar(
   raw: string,
+  onInvalid?: () => void,
 ): SessionTitleSidecar | undefined {
+  if (!raw.trim()) return undefined;
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
+    onInvalid?.();
     return undefined;
   }
-  if (typeof parsed !== 'object' || parsed === null) return undefined;
-  const record = parsed as Record<string, unknown>;
-  const displayName =
-    typeof record['displayName'] === 'string'
-      ? record['displayName'].trim()
-      : '';
-  const source = record['source'];
+  const record = parsed as Record<string, unknown> | null;
+  const source = record?.['source'];
   if (
-    record['version'] !== 1 ||
-    displayName.length === 0 ||
-    Array.from(displayName).length > MAX_DISPLAY_NAME_CHARS ||
+    record?.['version'] !== 1 ||
+    typeof record['displayName'] !== 'string' ||
     (source !== 'manual' && source !== 'auto' && source !== 'prompt')
   ) {
+    onInvalid?.();
+    return undefined;
+  }
+  const displayName = record['displayName'].trim();
+  // An explicitly cleared title is different from a corrupt sidecar.
+  if (!displayName) return undefined;
+  if (Array.from(displayName).length > MAX_DISPLAY_NAME_CHARS) {
+    onInvalid?.();
     return undefined;
   }
   const updatedAt =
@@ -190,44 +195,55 @@ export function readSessionTitleSidecar(
   return parseSessionTitleSidecar(raw);
 }
 
-const NON_TRANSIENT_TITLE_SIDECAR_ERRNOS = new Set([
-  'ENOENT',
-  'ENOTDIR',
-  'ELOOP',
-  'EISDIR',
-  'EACCES',
-  'EPERM',
+// A retry can hide a new session until the title can be read.
+const TRANSIENT_TITLE_SIDECAR_ERRNOS = new Set([
+  'EMFILE',
+  'ENFILE',
+  'EAGAIN',
+  'EWOULDBLOCK',
+  'EBUSY',
+  'EINTR',
 ]);
 
 export async function readSessionTitleSidecarAsync(
   filePath: string,
-  options: { signal?: AbortSignal; rethrowTransientError?: boolean } = {},
+  options: {
+    signal?: AbortSignal;
+    rethrowTransientError?: boolean;
+    /** A missing sidecar means the title was cleared, not a failed read. */
+    onReadError?: () => void;
+  } = {},
 ): Promise<SessionTitleSidecar | undefined> {
   options.signal?.throwIfAborted();
   let handle: FileHandle | undefined;
-  let raw: string;
+  let raw: string | undefined;
   try {
     handle = await openNoFollow(filePath, { nonBlocking: true });
     options.signal?.throwIfAborted();
-    if (!(await handle.stat()).isFile()) {
-      return undefined;
+    if ((await handle.stat()).isFile()) {
+      raw = await handle.readFile({ encoding: 'utf8' });
     }
-    raw = await handle.readFile({ encoding: 'utf8' });
     options.signal?.throwIfAborted();
   } catch (error) {
     options.signal?.throwIfAborted();
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     if (
       options.rethrowTransientError &&
-      (code === undefined || !NON_TRANSIENT_TITLE_SIDECAR_ERRNOS.has(code))
+      code !== undefined &&
+      TRANSIENT_TITLE_SIDECAR_ERRNOS.has(code)
     ) {
       throw error;
     }
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') options.onReadError?.();
     return undefined;
   } finally {
     await handle?.close().catch(() => undefined);
   }
-  return parseSessionTitleSidecar(raw);
+  if (raw === undefined) {
+    options.onReadError?.();
+    return undefined;
+  }
+  return parseSessionTitleSidecar(raw, options.onReadError);
 }
 
 /**

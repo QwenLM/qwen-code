@@ -2271,6 +2271,7 @@ async function refreshPersistedCatalogFiles(
       while (nextIdx < fileIds.length) {
         signal.throwIfAborted();
         const fileId = fileIds[nextIdx++]!;
+        let titleReadFailed = false;
         const item = await sessionService.readCatalogSessionItem(
           fileId,
           archiveState,
@@ -2278,21 +2279,35 @@ async function refreshPersistedCatalogFiles(
             excludeSourceTypes: [...HIDDEN_CATALOG_SOURCE_TYPES],
             signal,
             scratchBuffer,
+            onTitleSidecarError: () => {
+              titleReadFailed = true;
+            },
             ...(archiveMetadata !== undefined ? { archiveMetadata } : {}),
           },
         );
         signal.throwIfAborted();
         if (item === undefined) {
-          // Transiently unreadable (e.g. EMFILE/EACCES/EIO): preserve any
-          // existing row and re-queue the dirty filename(s) for retry.
+          // Retry unreadable transcripts and transient title errors.
           for (const rawName of filenamesByFileId.get(fileId) ?? []) {
             retryFilenames.add(rawName);
           }
         } else if (item === null) {
           updates.set(fileId, null);
         } else {
+          const summary = toSummary(item, workspaceCwd);
+          // Keep only the cached title. The transcript and its metadata may
+          // have changed, and a new session still needs its first-prompt label.
+          if (titleReadFailed && !item.customTitle) {
+            const prior = current.summaryById?.get(item.sessionId);
+            // Prompt sidecars carry no titleSource in a summary. Prefer a
+            // fresh prompt, but keep the old label for a headless transcript.
+            if (prior?.displayName && (prior.titleSource || !item.prompt)) {
+              summary.displayName = prior.displayName;
+              if (prior.titleSource) summary.titleSource = prior.titleSource;
+            }
+          }
           updates.set(fileId, {
-            summary: toSummary(item, workspaceCwd),
+            summary,
             meta: {
               mtimeMs: item.mtime,
               fileName: path.basename(item.filePath),
