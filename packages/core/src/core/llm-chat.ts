@@ -180,7 +180,10 @@ import {
   MAX_CONSECUTIVE_FAILURES,
   type CompactTrigger,
 } from '../services/chatCompressionService.js';
-import { microcompactionDelta } from './llm-chat-microcompaction.js';
+import {
+  createCompressionEstimator,
+  microcompactionDelta,
+} from './llm-chat-microcompaction.js';
 import { acquireSleepInhibitor } from '../services/sleepInhibitor.js';
 import {
   resolveCompactionTuning,
@@ -2406,6 +2409,7 @@ export class LlmChat {
    * that route's window. Read by `getContextUsageSnapshot`; `undefined`
    * until the first request (#17320).
    */
+  private lastRequestActiveRouteKey: string | undefined;
   private lastRequestRouteKey: string | undefined;
   private lastRequestContextWindowTokens: number | undefined;
   private lastRequestAutoCompactionAvailable = true;
@@ -3186,22 +3190,15 @@ export class LlmChat {
         ? originalTokenCountOverride.isEstimated
         : options?.precomputedEffectiveTokens !== undefined ||
           this.promptCountIsEstimateDerived();
-    const { authType: activeAuthType, baseUrl: activeBaseUrl } =
-      this.config.getContentGeneratorConfig?.() ?? {};
     const originalTokenCount =
       originalTokenCountOverride !== undefined
         ? originalTokenCountOverride.count
         : originalTokenCountIsEstimated
           ? (options?.precomputedEffectiveTokens ??
-            estimateContentTokens(
+            createCompressionEstimator(this.config)(
               options?.pendingUserMessage
                 ? [...this.getHistoryShallow(true), options.pendingUserMessage]
                 : this.getHistoryShallow(true),
-              resolveSlimmingConfig(this.config.getChatCompression())
-                .imageTokenEstimate,
-              undefined,
-              activeAuthType,
-              activeBaseUrl,
             ))
           : this.lastPromptTokenCount;
     debugLogger.debug(
@@ -3291,14 +3288,7 @@ export class LlmChat {
       if (!prepared && options?.repetitiveToolCalls) {
         info.newTokenCount = Math.max(
           info.newTokenCount,
-          estimateContentTokens(
-            committedHistory,
-            resolveSlimmingConfig(this.config.getChatCompression())
-              .imageTokenEstimate,
-            undefined,
-            activeAuthType,
-            activeBaseUrl,
-          ),
+          createCompressionEstimator(this.config)(committedHistory),
         );
         const window =
           this.config.getContentGeneratorConfig().contextWindowSize ??
@@ -3402,18 +3392,9 @@ export class LlmChat {
     // A pre-switch route's count must not anchor fast-compression sizing
     // for the active route (#9454).
     this.adoptTokenCountsForRoute();
-    // Use the same estimator on both sides so the NOOP gate compares
-    // apples to apples. The API-authoritative lastPromptTokenCount is
-    // then adjusted by the estimated delta — never replaced wholesale.
-    const { authType: activeAuthType, baseUrl: activeBaseUrl } =
-      this.config.getContentGeneratorConfig?.() ?? {};
-    const beforeEstimate = estimateContentTokens(
-      this.history,
-      undefined,
-      undefined,
-      activeAuthType,
-      activeBaseUrl,
-    );
+    // Apply only the estimated difference to the API baseline.
+    const estimate = createCompressionEstimator(this.config);
+    const beforeEstimate = estimate(this.history);
     const projectRoot = this.config.getProjectRoot();
     const targetDir = this.config.getTargetDir?.() ?? projectRoot;
     const owner = this.config.getProjectMemoryOwner?.();
@@ -3436,13 +3417,7 @@ export class LlmChat {
       .map((c) => (c.role === 'model' ? stripThoughtPartsFromContent(c) : c))
       .filter((c): c is Content => c !== null);
 
-    const afterEstimate = estimateContentTokens(
-      newHistory,
-      undefined,
-      undefined,
-      activeAuthType,
-      activeBaseUrl,
-    );
+    const afterEstimate = estimate(newHistory);
 
     if (afterEstimate >= beforeEstimate) {
       const apiBaseline = this.lastPromptTokenCount || beforeEstimate;
@@ -3456,6 +3431,16 @@ export class LlmChat {
       };
     }
 
+    // Recover a temporary override after a UI read, never across a model switch.
+    const active = this.currentRouteKey();
+    if (
+      !this.lastPromptTokenCount &&
+      this.lastRequestActiveRouteKey === active &&
+      this.lastRequestRouteKey !== undefined &&
+      this.tokenCountsByRouteKey.get(this.lastRequestRouteKey)?.promptTokenCount
+    ) {
+      this.adoptTokenCountsForRoute(this.lastRequestRouteKey);
+    }
     const reduction = beforeEstimate - afterEstimate;
     const apiBaseline = this.lastPromptTokenCount || beforeEstimate;
     const baselineIsEstimated = this.promptCountIsEstimateDerived();
@@ -3492,7 +3477,7 @@ export class LlmChat {
     );
     this.setHistory(newHistory, this.completedToolCallIds);
     usageHistory(this.config)?.mark('compression');
-    this.tokenCountsRouteKey = this.currentRouteKey();
+    if (!this.lastPromptTokenCount) this.tokenCountsRouteKey = active;
     this.setCompactedPromptCount(adjustedTokenCount);
     this.consecutiveFailures = 0;
 
@@ -3500,22 +3485,31 @@ export class LlmChat {
   }
 
   private adjustForMicrocompaction(before: Content[], after: Content[]): void {
-    // A keyless UI read may have moved the request counts into retention.
+    // A restored nonempty slot supersedes the last response snapshot.
     const retainedRoute =
-      !this.lastPromptTokenCount && this.tokenCountsByRouteKey.size === 1
+      this.tokenCountsByRouteKey.size === 1
         ? this.tokenCountsByRouteKey.keys().next().value
         : undefined;
     this.adoptTokenCountsForRoute(
-      this.countedPrompt?.routeKey ?? retainedRoute ?? this.tokenCountsRouteKey,
+      this.lastPromptTokenCount
+        ? this.tokenCountsRouteKey
+        : (this.countedPrompt?.routeKey ??
+            retainedRoute ??
+            this.tokenCountsRouteKey),
     );
     if (!this.lastPromptTokenCount) {
       this.tokenCountsByRouteKey.clear();
       return;
     }
     const reduction = microcompactionDelta(this.config, before, after);
+    const original = this.lastPromptTokenCount;
     this.setCompactedPromptCount(
-      Math.max(0, this.lastPromptTokenCount - reduction),
+      Math.max(0, original - reduction),
       reduction !== 0 || this.lastPromptTokenCountIsEstimated,
+    );
+    debugLogger.debug(
+      `[microcompaction] route=${this.tokenCountsRouteKey} before=${original} ` +
+        `reduction=${reduction} after=${this.lastPromptTokenCount} estimated=${this.lastPromptTokenCountIsEstimated}`,
     );
   }
 
@@ -3824,6 +3818,9 @@ export class LlmChat {
     // estimate.
     const contextWindowForClamp =
       cgConfigForThresholds?.contextWindowSize ?? DEFAULT_TOKEN_LIMIT;
+    this.lastRequestActiveRouteKey = exactRoute
+      ? undefined
+      : this.currentRouteKey();
     this.lastRequestRouteKey = requestRouteKey;
     this.lastRequestContextWindowTokens = contextWindowForClamp;
     this.lastRequestAutoCompactionAvailable = !exactRoute;
