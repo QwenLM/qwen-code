@@ -454,7 +454,7 @@ The non-LLM caller (`channels/weixin/src/api.ts`) **does not register `onRetry`*
 
 ## Concurrent safety — the headline guarantee
 
-`LoggingContentGenerator` instance is shared (one per `ContentGenerator`, `contentGenerator.ts:377`). Three concurrent `generateContentStream` calls (e.g., 3 subagents fan out via `coreToolScheduler.runConcurrently`) execute three independent closures of `generateContentStream`:
+A `LoggingContentGenerator` instance is shared (one per `ContentGenerator`, `contentGenerator.ts:377`). When [`runConcurrentBatch`](../../packages/core/src/core/tool-scheduler/run-concurrent-batch.ts) runs three subagents in parallel, their `generateContentStream` calls execute in three independent closures.
 
 ```
 call_A: attemptStart_A, ttftMs_A, ... (closure)

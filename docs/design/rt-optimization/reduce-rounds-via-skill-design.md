@@ -229,7 +229,7 @@ description updated: "Returns workspaces with owner, last_active, status"
 
 **目标**：对于独立工具（多文件读、多目录搜），让模型在同一轮里并发发起 tool_calls，把 N 轮压成 1 轮。
 
-**前提**：基础设施已就绪 — `tools/tools.ts:818` 的 `CONCURRENCY_SAFE_KINDS` + `coreToolScheduler` 的 `partitionToolCalls` 已经能并发执行同 batch 内的 read/search/fetch 工具。**差的只是模型主动发起并发 tool_calls 的意愿**，qwen-coder 默认偏串行。
+**前提**：基础设施已就绪，`CONCURRENCY_SAFE_KINDS` 和 [`partitionToolCalls`](../../../packages/core/src/core/tool-scheduler/concurrency.ts) 已经支持在同一批次并发执行 read/search/fetch 工具。qwen-coder 目前倾向串行发起工具调用。
 
 **改动位置**：`packages/core/src/core/prompts.ts`（已审计过，加在 `# Final Reminder` 段 L396 附近不会破坏 cache 命中以外的事 — 仅一次性预热成本）。
 
@@ -251,14 +251,14 @@ Do NOT batch when the second call depends on the first call's result.
 
 #### 3.3.1 扩展 `CONCURRENCY_SAFE_KINDS`（Layer 3 子项）
 
-prompt 教育模型并发只是供给侧（模型愿意一次发多个 tool_calls），但 `tools/tools.ts:818` 的 `CONCURRENCY_SAFE_KINDS = { Read, Search, Fetch }` 决定**实际能并发执行的工具范围**：`partitionToolCalls`（`coreToolScheduler.ts:775`）会把"连续的安全工具"打包成 concurrent batch，其余各自串行。
+prompt 引导模型一次发起多个工具调用。`CONCURRENCY_SAFE_KINDS = { Read, Search, Fetch }` 定义可并发的工具类型，`partitionToolCalls` 将连续的安全调用合并成并发批次，其余调用各自串行执行。
 
 如果模型按指导一次发了 3 个 tool_calls 但其中 1 个属于 `Kind.Execute` 且不在安全集合，整个 batch 就会被拆开串行执行 — Layer 3 prompt 改动的收益会被运行时调度抵消。
 
 **扩展候选**（按风险递增）：
 
 - `Kind.Think`（含 save_memory / todo_write）—— **不要加**，有隐式写入
-- 只读 shell（`isShellCommandReadOnly()` 返回 true 的 Execute）—— `partitionToolCalls` 已有特判（`coreToolScheduler.ts` `partitionToolCalls` 注释里提到 "Execute (shell) is safe only when isShellCommandReadOnly() returns true"），现状已覆盖，无需改 `CONCURRENCY_SAFE_KINDS`
+- 只读 shell（`isShellCommandReadOnly()` 返回 true 的 Execute）由 `tool-scheduler/concurrency.ts` 单独判断，无需改 `CONCURRENCY_SAFE_KINDS`
 - MCP 工具按 `Kind` 分类 —— 各 MCP server 行为差异大，需要在工具注册时显式 opt-in 才安全
 
 **结论**：当前集合已经合理，**Layer 3 不依赖扩展 `CONCURRENCY_SAFE_KINDS`**。本节存在的意义是：在收完 `batch_size` telemetry 数据后，**如果发现"并发 batch P50 < 期望值"，先检查是不是被 `partitionToolCalls` 切断而非模型不并发**。这是 Layer 3 A/B 失败时的一个诊断路径，不是必做项。
@@ -409,13 +409,13 @@ export class ToolCallEvent {
 
 **状态传递路径**（关键 — 这一步成本被早期版本低估）：
 
-`coreToolScheduler.ts:2456` 的 `partitionToolCalls(callsToExecute)` 返回 `batches`，**但 batch 信息在调度路径上立刻丢失**：
+`CoreToolScheduler` 调用 `partitionToolCalls` 得到 `batches`，批次信息没有传到单次工具调用。
 
 ```
-executeToolCalls
+executeScheduledCalls
   └─ batches = partitionToolCalls(...)           // 知道 batch.calls.length
      └─ for batch of batches:
-        └─ this.runConcurrently(batch.calls, ...) // 知道 batch.calls.length
+        └─ runConcurrentBatch(batch.calls, ...)   // 知道 batch.calls.length
            └─ executeSingleToolCall(call, ...)   // ❌ 已不知道 batch
               └─ ...
                  └─ finalizeToolCalls
@@ -427,8 +427,8 @@ executeToolCalls
 修复方向：
 
 - **方向 A**（推荐）：在 `ScheduledToolCall` 上加 `batchSize?: number` + `batchPosition?: number`。两条分支分别填充：
-  - 并发分支（`coreToolScheduler.ts:2459-2460`，`batch.calls.length > 1`）：`runConcurrently(batch.calls, ...)` 进入循环前给每个 `call` 写 `batchSize = batch.calls.length`、`batchPosition = i`
-  - 串行分支（`L2462-2464` 的 `for (const call of batch.calls)`）：单工具 batch 显式设 `batchSize = 1`、`batchPosition = 0`（**不要默认 undefined**，否则下游 telemetry 聚合时会把并发未生效的轮次误判为缺失数据）
+  - 并发分支（`batch.calls.length > 1`）在调用 `runConcurrentBatch` 前给每个 `call` 写入 `batchSize = batch.calls.length` 和 `batchPosition = i`。
+  - 串行分支给单工具批次显式设置 `batchSize = 1` 和 `batchPosition = 0`，让下游统计能区分串行批次与缺失的数据。
 
   `new ToolCallEvent(call)` 在构造器里从 `call` 读这两个字段
 
@@ -515,12 +515,12 @@ D3（`StreamingState.Summarizing`）是感知层优化，与本方案完全正�
 
 仓库已有几条与减轮间接相关的框架机制，**本方案不重新发明，也不替代**：
 
-| 已有机制                                             | 位置                                 | 与本方案的关系                                                                                                                |
-| ---------------------------------------------------- | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| `partitionToolCalls` + `runConcurrently`（并发执行） | `coreToolScheduler.ts:775, 2473`     | Layer 3 直接复用；本方案不动它                                                                                                |
-| `CONCURRENCY_SAFE_KINDS`（决定哪些工具可并发）       | `tools/tools.ts:818`                 | §3.3.1 已论证现状合理，不扩展                                                                                                 |
-| `FileReadCache`（避免重复读同一文件）                | `services/fileReadCache.ts`          | 间接影响"模型重复读文件"轮次，已生效；本方案不依赖也不增强                                                                    |
-| `chatCompressionService`（历史压缩）                 | `services/chatCompressionService.ts` | 与轮次正交（影响单轮成本而非轮数）；与 `rt-optimization-design.md` §3.2 fast 路由的 `wouldTriggerCompression` gate 是同一组件 |
+| 已有机制                                                | 位置                                                                      | 与本方案的关系                                                                                                                |
+| ------------------------------------------------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `partitionToolCalls` + `runConcurrentBatch`（并发执行） | `tool-scheduler/concurrency.ts`、`tool-scheduler/run-concurrent-batch.ts` | Layer 3 直接复用                                                                                                              |
+| `CONCURRENCY_SAFE_KINDS`（决定哪些工具可并发）          | `tools/tools.ts:818`                                                      | §3.3.1 已论证现状合理，不扩展                                                                                                 |
+| `FileReadCache`（避免重复读同一文件）                   | `services/fileReadCache.ts`                                               | 间接影响"模型重复读文件"轮次，已生效；本方案不依赖也不增强                                                                    |
+| `chatCompressionService`（历史压缩）                    | `services/chatCompressionService.ts`                                      | 与轮次正交（影响单轮成本而非轮数）；与 `rt-optimization-design.md` §3.2 fast 路由的 `wouldTriggerCompression` gate 是同一组件 |
 
 列出这些是为了避免"本方案被理解为忽略了已有机制"。
 
@@ -553,22 +553,22 @@ D3（`StreamingState.Summarizing`）是感知层优化，与本方案完全正�
 
 ## 9. 关键代码位置
 
-| 文件                                                     | 关键符号                                                      | 位置                              |
-| -------------------------------------------------------- | ------------------------------------------------------------- | --------------------------------- |
-| `packages/core/src/telemetry/types.ts`                   | `ToolCallEvent`（含 `prompt_id` / `duration_ms`）             | L170                              |
-| `packages/core/src/telemetry/types.ts`                   | `SkillLaunchEvent`（需补 `prompt_id`）                        | L896                              |
-| `packages/core/src/telemetry/loggers.ts`                 | `logToolCall`                                                 | L220                              |
-| `packages/core/src/telemetry/loggers.ts`                 | `logSkillLaunch`（走 OTLP；缺 qwen-logger 转发）              | L958                              |
-| `packages/core/src/telemetry/loggers.ts`                 | `logToolCall`（双路径：OTLP + qwen-logger，作为修复样板）     | L220, L230                        |
-| `packages/core/src/telemetry/qwen-logger/qwen-logger.ts` | `logSkillLaunchEvent`（**当前死代码**，§4.1.1b 前置修复目标） | L908                              |
-| `packages/core/src/core/coreToolScheduler.ts`            | `partitionToolCalls`                                          | L775                              |
-| `packages/core/src/core/coreToolScheduler.ts`            | `runConcurrently` / batch 调度                                | L2456, L2473                      |
-| `packages/core/src/core/coreToolScheduler.ts`            | `logToolCall` 调用点（batch_size 状态传递终点）               | L3163                             |
-| `packages/core/src/services/fileReadCache.ts`            | `FileReadCache`（已有，影响重复读取轮次）                     | L135                              |
-| `packages/core/src/tools/skill.ts`                       | `SkillTool` + 4 个 `logSkillLaunch` 调用点                    | L386, L399, L426, L482            |
-| `packages/core/src/skills/skill-manager.ts`              | `SkillManager`（skill 注册/加载）                             | 全文件                            |
-| `packages/core/src/skills/skill-load.ts`                 | skill 描述加载（输出契约改动入口）                            | 全文件                            |
-| `packages/core/src/tools/tools.ts`                       | `Kind` + `CONCURRENCY_SAFE_KINDS`                             | L793, L818                        |
-| `packages/core/src/core/coreToolScheduler.ts`            | `partitionToolCalls` + `runConcurrently`（已有并发基础设施）  | 见 rt-optimization-design.md §5.7 |
-| `packages/core/src/core/prompts.ts`                      | `# Final Reminder` 段（Layer 3 加并发指导处）                 | L396                              |
-| `.qwen/skills/`                                          | 各 skill 定义目录（Layer 2 改造对象）                         | 目录                              |
+| 文件                                                            | 关键符号                                                        | 位置                              |
+| --------------------------------------------------------------- | --------------------------------------------------------------- | --------------------------------- |
+| `packages/core/src/telemetry/types.ts`                          | `ToolCallEvent`（含 `prompt_id` / `duration_ms`）               | L170                              |
+| `packages/core/src/telemetry/types.ts`                          | `SkillLaunchEvent`（需补 `prompt_id`）                          | L896                              |
+| `packages/core/src/telemetry/loggers.ts`                        | `logToolCall`                                                   | L220                              |
+| `packages/core/src/telemetry/loggers.ts`                        | `logSkillLaunch`（走 OTLP；缺 qwen-logger 转发）                | L958                              |
+| `packages/core/src/telemetry/loggers.ts`                        | `logToolCall`（双路径：OTLP + qwen-logger，作为修复样板）       | L220, L230                        |
+| `packages/core/src/telemetry/qwen-logger/qwen-logger.ts`        | `logSkillLaunchEvent`（**当前死代码**，§4.1.1b 前置修复目标）   | L908                              |
+| `packages/core/src/core/tool-scheduler/concurrency.ts`          | `partitionToolCalls`                                            | 并发分组                          |
+| `packages/core/src/core/tool-scheduler/run-concurrent-batch.ts` | `runConcurrentBatch`                                            | 并发批次执行                      |
+| `packages/core/src/core/coreToolScheduler.ts`                   | `logToolCall` 调用点（batch_size 状态传递终点）                 | L3163                             |
+| `packages/core/src/services/fileReadCache.ts`                   | `FileReadCache`（已有，影响重复读取轮次）                       | L135                              |
+| `packages/core/src/tools/skill.ts`                              | `SkillTool` + 4 个 `logSkillLaunch` 调用点                      | L386, L399, L426, L482            |
+| `packages/core/src/skills/skill-manager.ts`                     | `SkillManager`（skill 注册/加载）                               | 全文件                            |
+| `packages/core/src/skills/skill-load.ts`                        | skill 描述加载（输出契约改动入口）                              | 全文件                            |
+| `packages/core/src/tools/tools.ts`                              | `Kind` + `CONCURRENCY_SAFE_KINDS`                               | L793, L818                        |
+| `packages/core/src/core/tool-scheduler/`                        | `partitionToolCalls` + `runConcurrentBatch`（已有并发基础设施） | 见 rt-optimization-design.md §5.7 |
+| `packages/core/src/core/prompts.ts`                             | `# Final Reminder` 段（Layer 3 加并发指导处）                   | L396                              |
+| `.qwen/skills/`                                                 | 各 skill 定义目录（Layer 2 改造对象）                           | 目录                              |

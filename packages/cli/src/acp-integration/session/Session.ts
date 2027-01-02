@@ -13368,8 +13368,8 @@ export class Session implements SessionContext {
    * Execute a batch of model-returned tool calls, running Agent calls
    * concurrently while keeping other tools sequential.
    *
-   * Mirrors the partition logic in `coreToolScheduler.partitionToolCalls`:
-   * consecutive Agent calls form a parallel batch (they spawn independent
+   * Mirrors `partitionToolCalls` in core's `tool-scheduler/concurrency.ts`.
+   * Consecutive Agent calls form a parallel batch (they spawn independent
    * sub-agents with no shared mutable state); any other tool forms its own
    * sequential batch to preserve the implicit ordering the model may rely
    * on. Response-part ordering matches the original `functionCalls` order.
@@ -14213,10 +14213,9 @@ export class Session implements SessionContext {
         logContext: `ACP session ${this.sessionId} context-file memory tool batch`,
       });
     };
-    // Bounded-concurrency runner: matches core's `runConcurrently`
-    // behaviour (`coreToolScheduler.ts:1506`), capped by
-    // `QWEN_CODE_MAX_TOOL_CONCURRENCY` (default 10). Results are returned
-    // in input order regardless of resolution order.
+    // Match `runConcurrentBatch` in `tool-scheduler/run-concurrent-batch.ts`
+    // by capping concurrency at `QWEN_CODE_MAX_TOOL_CONCURRENCY` (default 10).
+    // Return results in input order regardless of resolution order.
     //
     // Only agent-only batches reach here (the batcher above groups only
     // agent calls into concurrent batches), so no invalid-params serial

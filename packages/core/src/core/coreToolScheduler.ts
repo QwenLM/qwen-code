@@ -114,10 +114,6 @@ import {
   truncateToolOutput,
   TOOL_OUTPUT_TRUNCATED_PREFIX,
 } from '../tools/truncation.js';
-import {
-  finalizeToolResponses,
-  toolResponseTextLength,
-} from '../tools/tool-response-finalizer.js';
 import { ToolConfirmationOutcome, Kind } from '../tools/tools.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { logToolCall } from '../telemetry/loggers.js';
@@ -167,7 +163,6 @@ import {
   todoWorkChainContext,
 } from '../utils/promptIdContext.js';
 import {
-  isToolResultBoundaryDiagnosticsEnabled,
   observeToolResultBoundary,
   toolResultBoundaryArtifact,
   toolResultPartDiagnosticValues,
@@ -175,8 +170,7 @@ import {
 } from '../tools/tool-result-boundary-diagnostics.js';
 import { unescapePath, PATH_ARG_KEYS } from '../utils/paths.js';
 import type { MemoryPressureMonitor } from '../services/memoryPressureMonitor.js';
-import { CONCURRENCY_SAFE_KINDS, isShellProgressData } from '../tools/tools.js';
-import { isShellCommandReadOnly } from '../utils/shellReadOnlyChecker.js';
+import { isShellProgressData } from '../tools/tools.js';
 import { parsePositiveIntegerEnv } from '../utils/env.js';
 import {
   isAlreadyTruncated,
@@ -204,8 +198,15 @@ import {
   checkHostInputApproval,
   checkToolCallPermission,
   evaluateToolCallInAutoMode,
+  withPreToolUseAskReason,
   type ToolCallPermission,
 } from './tool-call-permission.js';
+import {
+  isToolCallConcurrencySafe,
+  partitionToolCalls,
+} from './tool-scheduler/concurrency.js';
+import { runConcurrentBatch } from './tool-scheduler/run-concurrent-batch.js';
+import { applyBatchOutputBudget } from './tool-scheduler/batch-output.js';
 import { resolveInteractionMode } from './prompts.js';
 import {
   claimPreDispatchedToolExecution,
@@ -216,8 +217,8 @@ import { SchedulerTurnTimingAdapter } from './turn-timing-tool-hooks.js';
 import {
   getToolConcurrencyLimit,
   partitionByConcurrencySafety,
-  type ConcurrencyBatch,
 } from './tool-concurrency-partition.js';
+export { isToolCallConcurrencySafe, withPreToolUseAskReason };
 export {
   partitionByConcurrencySafety,
   type ConcurrencyBatch,
@@ -1677,10 +1678,6 @@ interface CoreToolSchedulerOptions {
   shouldEmitPermissionPromptTerminalSequence?: () => boolean;
 }
 
-// ─── Tool Concurrency Helpers ────────────────────────────────
-
-type ToolBatch = ConcurrencyBatch<ScheduledToolCall>;
-
 /**
  * State for the per-batch signal.abort listener registered in
  * `_schedule`. Shared by every callId in the batch so finalize hooks
@@ -1697,124 +1694,6 @@ interface BatchAbortState {
    * must not drop the listener its later siblings rely on.
    */
   preparing: boolean;
-}
-
-/**
- * Returns true if a tool call can safely execute concurrently with other
- * safe tools (no side effects, no shared mutable state). Code Mode Bash
- * calls use a separate source-aware rule because the model explicitly
- * batches independent calls. Shared by every caller that partitions a batch,
- * so they all parallelize exactly the same set of tools.
- *
- * `kind` is the resolved tool's {@link Kind}; pass `undefined` when the tool
- * cannot be resolved from the registry, which is treated as unsafe (the call
- * runs sequentially).
- */
-export function isToolCallConcurrencySafe(
-  name: string,
-  kind: Kind | undefined,
-  args: unknown,
-  source?: ToolCallRequestInfo['source'],
-): boolean {
-  const canonicalName = canonicalToolName(name);
-  // Skills register hooks and change session permissions.
-  if (canonicalName === ToolNames.SKILL) return false;
-  // Agent tools spawn independent sub-agents with no shared state.
-  if (canonicalName === ToolNames.AGENT) return true;
-  // Code Mode lets the model batch independent shell calls explicitly.
-  if (
-    source === 'code_mode' &&
-    canonicalName === ToolNames.SHELL &&
-    kind === Kind.Execute
-  ) {
-    return true;
-  }
-  // Shell commands: check if the command is read-only (e.g., git log, cat).
-  // Uses the synchronous regex+shell-quote checker (not the async AST-based
-  // one) because partitioning runs synchronously. It is deliberately more
-  // conservative than the AST version used for permission decisions.
-  if (kind === Kind.Execute) {
-    const command = (args as { command?: string } | undefined)?.command;
-    if (typeof command !== 'string') return false;
-    try {
-      return isShellCommandReadOnly(command);
-    } catch {
-      return false; // fail-closed
-    }
-  }
-  if (kind === undefined) return false;
-  return CONCURRENCY_SAFE_KINDS.has(kind);
-}
-
-/**
- * Show a PreToolUse 'ask' reason, as literal text, in the confirmation. An
- * edit cannot be modified there or in the IDE diff: the hook reviewed the
- * content it was asked about.
- */
-export function withPreToolUseAskReason(
-  details: ToolCallConfirmationDetails,
-  reason: string,
-): ToolCallConfirmationDetails {
-  switch (details.type) {
-    case 'edit':
-      return {
-        ...details,
-        hideModify: true,
-        skipIdeDiff: true,
-        warnings: [reason, ...(details.warnings ?? [])],
-      };
-    case 'exec':
-      return { ...details, warnings: [reason, ...(details.warnings ?? [])] };
-    case 'info':
-      return {
-        ...details,
-        prompt: `${reason}\n\n${details.prompt}`,
-        renderPromptAsPlainText: true,
-      };
-    case 'mcp':
-      // MCP details have no body that can carry the reason, so the ask falls
-      // back to a literal-text info confirmation, as the pre-merge bounce did.
-      // The `info` shape has no server field and its `title` is not rendered in
-      // the TUI, so the destination is named in the body: the hook's reason
-      // alone need not identify which server receives the write.
-      return {
-        type: 'info',
-        title: `Hook requested confirmation to run ${details.toolName}`,
-        prompt: `${reason}\n\nMCP Server: ${details.serverName}\nTool: ${details.toolName}`,
-        renderPromptAsPlainText: true,
-        hideAlwaysAllow: true,
-        onConfirm: details.onConfirm,
-      };
-    default:
-      return details;
-  }
-}
-
-/**
- * Returns true if a scheduled tool call can safely execute concurrently
- * with other safe tools (no side effects, no shared mutable state). A call
- * whose input a hook replaced is judged by that input alone: the Code Mode
- * exemption assumes the model's own commands.
- */
-function isConcurrencySafe(
-  call: ScheduledToolCall,
-  replacedInput: boolean,
-): boolean {
-  return isToolCallConcurrencySafe(
-    call.request.name,
-    call.tool.kind,
-    call.request.args,
-    replacedInput ? undefined : call.request.source,
-  );
-}
-
-function partitionToolCalls(
-  calls: ScheduledToolCall[],
-  replacedInputCallIds: ReadonlySet<string>,
-): ToolBatch[] {
-  return partitionByConcurrencySafety(calls, (call) =>
-    isConcurrencySafe(call, replacedInputCallIds.has(call.request.callId)),
-  );
 }
 
 function producerInputDropsStructuredContent(
@@ -6060,7 +5939,13 @@ export class CoreToolScheduler {
         this.turnTiming.onSubBatchStart();
         try {
           if (batch.concurrent && batch.calls.length > 1) {
-            await this.runConcurrently(batch.calls, signal);
+            await runConcurrentBatch(
+              batch.calls,
+              (call) => this.executeSingleToolCall(call, signal),
+              (call) =>
+                this.schedulerOptions.beforeToolLaunch &&
+                this.launchRefused(call),
+            );
             if (this.hasExecutingOrAwaitingApprovalCall()) {
               return;
             }
@@ -6111,48 +5996,6 @@ export class CoreToolScheduler {
       (call) =>
         call.status === 'executing' || call.status === 'awaiting_approval',
     );
-  }
-
-  /**
-   * Execute multiple tool calls concurrently with a concurrency cap.
-   */
-  private async runConcurrently(
-    calls: ScheduledToolCall[],
-    signal: AbortSignal,
-  ): Promise<void> {
-    const maxConcurrency = getToolConcurrencyLimit();
-    const executing = new Set<Promise<void>>();
-    const admitted: ScheduledToolCall[] = [];
-    let failure: { error: unknown } | undefined;
-    const launchAdmitted = () => {
-      for (const call of admitted.splice(0)) {
-        const execution = this.executeSingleToolCall(call, signal)
-          .catch((error: unknown) => {
-            failure ??= { error };
-          })
-          .finally(() => {
-            executing.delete(execution);
-          });
-        executing.add(execution);
-      }
-    };
-
-    for (const call of calls) {
-      if (failure) break;
-      const refused =
-        this.schedulerOptions.beforeToolLaunch &&
-        (await this.launchRefused(call));
-      if (failure) break;
-      if (refused) continue;
-      admitted.push(call);
-      if (executing.size + admitted.length >= maxConcurrency) {
-        launchAdmitted();
-        await Promise.race(executing);
-      }
-    }
-    if (!failure) launchAdmitted();
-    await Promise.all(executing);
-    if (failure) throw failure.error;
   }
 
   private withToolApiTiming<T>(
@@ -9328,54 +9171,12 @@ export class CoreToolScheduler {
     return contexts;
   }
 
-  private async applyBatchOutputBudget(
-    completedCalls: CompletedToolCall[],
-  ): Promise<CompletedToolCall[]> {
-    const { isFinished } = this.schedulerOptions;
-    if (isFinished?.()) return completedCalls;
-    const budget =
-      this.config.getToolOutputBatchBudget?.() ?? Number.POSITIVE_INFINITY;
-    const observeFinalizerBoundary = isToolResultBoundaryDiagnosticsEnabled();
-    if (
-      (!Number.isFinite(budget) || budget <= 0) &&
-      !observeFinalizerBoundary
-    ) {
-      return completedCalls;
-    }
-    const finalized = await finalizeToolResponses(
+  private applyBatchOutputBudget(completedCalls: CompletedToolCall[]) {
+    return applyBatchOutputBudget(
       this.config,
-      completedCalls.map((call) => ({
-        callId: call.request.callId,
-        toolName: call.request.name,
-        responseParts: call.response.responseParts,
-        persistedOutputFiles: call.response.persistedOutputFiles,
-        artifacts: call.response.artifacts,
-      })),
-      new Map(
-        completedCalls.map((call) => [
-          call.request.callId,
-          call.request.prompt_id,
-        ]),
-      ),
-      observeFinalizerBoundary,
-      observeFinalizerBoundary,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      isFinished,
+      completedCalls,
+      this.schedulerOptions.isFinished,
     );
-    if (isFinished?.()) return completedCalls;
-
-    return completedCalls.map((call, index) => ({
-      ...call,
-      response: {
-        ...call.response,
-        responseParts: finalized[index].responseParts,
-        persistedOutputFiles: finalized[index].persistedOutputFiles,
-        contentLength: toolResponseTextLength(finalized[index].responseParts),
-      },
-    }));
   }
 
   private recordToolResults(completedCalls: CompletedToolCall[]): void {
