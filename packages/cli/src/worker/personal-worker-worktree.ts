@@ -322,18 +322,26 @@ async function handleCreate(p: Req, rs: Roots, dl: number) {
     // Release only what this request reserved or created. A killed `worktree
     // add` can leave a registered entry behind, so drop that entry by path
     // before the empty reservation; never prune repository-wide.
-    const release = async (dropRef: boolean) => {
-      const cg = rGit(l, Date.now() + 5_000);
-      const list = await trim(
-        cg.m(true, 'worktree', 'list', '--porcelain'),
-      ).catch(() => '');
-      if (list.split('\n').includes(`worktree ${dst}`))
-        await okGit(cg.m(false, 'worktree', 'remove', '--force', '--', dst));
+    const release = async (dropRef: boolean, touched: boolean) => {
+      if (touched) {
+        const cg = rGit(l, Date.now() + 5_000);
+        const list = await trim(
+          cg.m(true, 'worktree', 'list', '--porcelain'),
+        ).catch(() => '');
+        // A SIGKILLed add leaves `locked initializing`, which only a second
+        // -f removes. The path was reserved by this request.
+        if (list.split('\n').includes(`worktree ${dst}`))
+          await okGit(
+            cg.m(false, 'worktree', 'remove', '--force', '--force', '--', dst),
+          );
+      }
       if ((await checkId(dst, markerId, rs)) === 'ok')
         await rmdir(dst).catch(() => {});
       // A failed CAS means the ref belongs to someone else: never touch it.
-      if (dropRef && !ex)
-        await okGit(cg.m(false, 'update-ref', '-d', ref, baseCommit));
+      if (dropRef && !ex) {
+        const rg = rGit(l, Date.now() + 5_000);
+        await okGit(rg.m(false, 'update-ref', '-d', ref, baseCommit));
+      }
     };
     // Create a new branch with an explicit compare-and-swap so its ownership
     // is provable: `worktree add -b` can create the ref and then fail, and a
@@ -341,13 +349,13 @@ async function handleCreate(p: Req, rs: Roots, dl: number) {
     if (!ex) {
       const zero = '0'.repeat(baseCommit.length);
       if (!(await okGit(g.m(false, 'update-ref', ref, baseCommit, zero)))) {
-        await release(false);
+        await release(false, false);
         return fail(409, 'worktree_branch_conflict');
       }
     }
     const add = ['worktree', 'add', '--', dst, branch];
     if (!(await okGit(g.m(false, ...add)))) {
-      await release(true);
+      await release(true, true);
       return fail(409, 'worktree_create_failed');
     }
     try {
@@ -366,7 +374,7 @@ async function handleCreate(p: Req, rs: Roots, dl: number) {
         mainRepoRoot,
       });
     } catch {
-      await release(true);
+      await release(true, true);
       return scopeErr();
     }
   });
