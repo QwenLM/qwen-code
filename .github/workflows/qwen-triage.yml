@@ -1048,15 +1048,20 @@ jobs:
         id: 'ensure_qwen'
         env:
           # Pinned exact dual-engine prerelease (not a mutable dist-tag) for
-          # high-volume triage dogfooding. Defaults to the 1.x (`next`) engine;
-          # set repo variable QWEN_TRIAGE_ENGINE=legacy to roll back immediately
-          # without a PR.
-          QWEN_CLI_VERSION: '1.0.0-beta.2'
+          # high-volume triage dogfooding. Override via repo variable
+          # QWEN_NEXT_CLI_VERSION without a PR. Defaults to the 1.x (`next`)
+          # engine; set repo variable QWEN_TRIAGE_ENGINE=legacy to roll back
+          # immediately without a PR.
+          QWEN_CLI_VERSION: "${{ vars.QWEN_NEXT_CLI_VERSION || '1.0.0-beta.2' }}"
           EVENT_NAME: '${{ github.event_name }}'
           DISPATCH_ENGINE: "${{ github.event.inputs.triage_engine || 'default' }}"
           REPO_ENGINE: "${{ vars.QWEN_TRIAGE_ENGINE || 'next' }}"
         run: |-
           set -euo pipefail
+          if [[ ! "${QWEN_CLI_VERSION}" =~ ^1\.[0-9]+\.[0-9]+-(beta|next|rc)\.[0-9]+$ ]]; then
+            echo "::error::QWEN_CLI_VERSION must be an exact 1.x prerelease version (e.g. 1.0.0-beta.2), got ${QWEN_CLI_VERSION}."
+            exit 1
+          fi
           if [[ "${EVENT_NAME}" == 'workflow_dispatch' && "${DISPATCH_ENGINE}" != 'default' ]]; then
             qwen_engine="${DISPATCH_ENGINE}"
           else
@@ -3749,13 +3754,18 @@ jobs:
         env:
           WEB_SHELL: '${{ steps.pr.outputs.web_shell }}'
           # Pinned exact dual-engine prerelease (not a mutable dist-tag) for
-          # high-volume /verify dogfooding. Defaults to the 1.x (`next`)
+          # high-volume /verify dogfooding. Override via repo variable
+          # QWEN_NEXT_CLI_VERSION without a PR. Defaults to the 1.x (`next`)
           # engine; set repo variable QWEN_VERIFY_ENGINE=legacy to roll back
           # immediately without a PR.
-          QWEN_CLI_VERSION: '1.0.0-beta.2'
+          QWEN_CLI_VERSION: "${{ vars.QWEN_NEXT_CLI_VERSION || '1.0.0-beta.2' }}"
           REPO_ENGINE: "${{ vars.QWEN_VERIFY_ENGINE || 'next' }}"
         run: |-
           set -euo pipefail
+          if [[ ! "${QWEN_CLI_VERSION}" =~ ^1\.[0-9]+\.[0-9]+-(beta|next|rc)\.[0-9]+$ ]]; then
+            echo "::error::QWEN_CLI_VERSION must be an exact 1.x prerelease version (e.g. 1.0.0-beta.2), got ${QWEN_CLI_VERSION}."
+            exit 1
+          fi
           qwen_engine="${REPO_ENGINE}"
           if [[ "${qwen_engine}" != 'next' && "${qwen_engine}" != 'legacy' ]]; then
             echo "::error::qwen_engine must be 'next' or 'legacy', got ${qwen_engine}."
