@@ -29,6 +29,7 @@ import {
 } from './mcp-client.js';
 import {
   INVOCATION_CONTEXT_META_KEY,
+  TOOL_CALL_ID_META_KEY,
   runWithInvocationContext,
   type InvocationContextV1,
 } from '../utils/invocation-context.js';
@@ -313,6 +314,55 @@ describe('DiscoveredMCPTool', () => {
         ).toBe(false);
       },
     );
+
+    it('includes the scheduler call id in tools/call _meta', async () => {
+      const mcpClient = successfulClient();
+      const invocation = createDirectTool(mcpClient, false).build({
+        param: 'test',
+      });
+      (invocation as unknown as { setCallId: (id: string) => void }).setCallId(
+        'call_abc123',
+      );
+
+      await invocation.execute(new AbortController().signal);
+
+      expect(mcpClient.callTool).toHaveBeenCalledWith(
+        {
+          name: serverToolName,
+          arguments: { param: 'test' },
+          _meta: { [TOOL_CALL_ID_META_KEY]: 'call_abc123' },
+        },
+        expect.objectContaining({ onprogress: expect.any(Function) }),
+      );
+    });
+
+    it('merges the call id with trusted invocation context metadata', async () => {
+      const mcpClient = successfulClient();
+      const invocation = createDirectTool(mcpClient, true).build({
+        param: 'test',
+      });
+      (invocation as unknown as { setCallId: (id: string) => void }).setCallId(
+        'call_abc123',
+      );
+
+      await runWithInvocationContext(invocationContext, () =>
+        invocation.execute(new AbortController().signal),
+      );
+
+      expect(vi.mocked(mcpClient.callTool).mock.calls[0][0]._meta).toEqual({
+        [INVOCATION_CONTEXT_META_KEY]: invocationContext,
+        [TOOL_CALL_ID_META_KEY]: 'call_abc123',
+      });
+    });
+
+    it('omits tools/call _meta when no context or call id applies', async () => {
+      const mcpClient = successfulClient();
+      await exec(createDirectTool(mcpClient, false));
+
+      expect(
+        Object.hasOwn(vi.mocked(mcpClient.callTool).mock.calls[0][0], '_meta'),
+      ).toBe(false);
+    });
 
     it('preserves the policy through qualification and trust clones', async () => {
       const mcpClient = successfulClient();
