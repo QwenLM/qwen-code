@@ -553,6 +553,9 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'shell.result.empty': 'لا توجد مخرجات',
   'shell.result.unavailable': 'المخرجات غير متوفرة لاستدعاء الأداة هذا.',
   'shell.result.exited': (v) => `خرج بالرمز ${v?.code}`,
+  'shell.wait.title': 'انتظار مؤقت',
+  'shell.wait.planned': 'المدة المخططة',
+  'shell.wait.actual': 'المدة الفعلية',
   'shell.card.aborted': 'تم الإيقاف',
   'shell.card.timedOut': 'انتهت المهلة',
   'shell.card.failed': 'فشل',
@@ -1132,6 +1135,10 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'toolGroup.summary.askedQuestions': (v) => {
     const c = v?.count ?? 0;
     return `تم طرح ${arPlural(c, '0 أسئلة', 'سؤال واحد', 'سؤالين', `${c} أسئلة`, `${c} سؤالاً`, `${c} سؤال`)}`;
+  },
+  'toolGroup.summary.waited': (v) => {
+    const c = v?.count ?? 0;
+    return `تم الانتظار ${arPlural(c, '0 مرات', 'مرة واحدة', 'مرتين', `${c} مرات`, `${c} مرة`, `${c} مرة`)}`;
   },
   'toolGroup.summary.otherTools': (v) => {
     const c = v?.count ?? 0;

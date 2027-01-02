@@ -14,6 +14,7 @@ import {
 } from './managed-runtime-attestation-contract.js';
 import {
   type ManagedRuntimeTerminals,
+  type UserShellEnvironmentFactory,
   UserShellNotStartedError,
 } from './managed-runtime-terminal.js';
 import { MANAGED_USER_SHELL_WORKER_ROUTE } from './managed-runtime-route-definitions.js';
@@ -23,7 +24,9 @@ export function registerManagedUserShellRoutes(
   app: Application,
   identity: ManagedRuntimeRequestIdentity,
   terminals: ManagedRuntimeTerminals,
-): void {
+  createEnvironment?: UserShellEnvironmentFactory,
+): () => Promise<void> {
+  const pending = createEnvironment ? new Set<Promise<unknown>>() : undefined;
   app.post(
     MANAGED_USER_SHELL_WORKER_ROUTE.path,
     managedRuntimeNoStore,
@@ -59,14 +62,17 @@ export function registerManagedUserShellRoutes(
       const cancellation = new AbortController();
       const onClose = () => cancellation.abort();
       res.once('close', onClose);
+      const running = terminals.runCommand(
+        sessionId,
+        executionId,
+        cwdRelative,
+        command,
+        cancellation.signal,
+        createEnvironment,
+      );
+      pending?.add(running);
       try {
-        const outcome = await terminals.runCommand(
-          sessionId,
-          executionId,
-          cwdRelative,
-          command,
-          cancellation.signal,
-        );
+        const outcome = await running;
         if (!res.destroyed) {
           res.json({ protocolVersion, executionId, ...outcome });
         }
@@ -79,9 +85,14 @@ export function registerManagedUserShellRoutes(
           res.status(409).json({ code });
         }
       } finally {
+        pending?.delete(running);
         res.off('close', onClose);
       }
     },
     handleManagedRuntimeJsonError,
   );
+  // Closing the HTTP connections doesn't wait for asynchronous HOME cleanup.
+  return async () => {
+    if (pending) await Promise.allSettled(pending);
+  };
 }

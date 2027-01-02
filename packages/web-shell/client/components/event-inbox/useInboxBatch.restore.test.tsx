@@ -248,4 +248,52 @@ describe('useInboxBatch restore handoff', () => {
     expect(onOpenSession).not.toHaveBeenCalled();
     expect(restored.detach).toHaveBeenCalledOnce();
   });
+
+  it('swallows a detach rejection after declined navigation without surfacing raw batch errors', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const restored = makeRestored();
+      restored.detach.mockRejectedValueOnce(new Error('raw detach rpc detail'));
+      restoreWorktreeSession.mockResolvedValueOnce(restored);
+      const onOpenSession = vi.fn();
+      const getApi = renderHarness(onOpenSession);
+
+      await triggerRestore(getApi);
+
+      expect(restored.detach).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledWith(
+        '[web-shell] inbox restore detach failed:',
+        expect.objectContaining({ message: 'raw detach rpc detail' }),
+      );
+      expect(portalRoot!.textContent).not.toContain('raw detach rpc detail');
+      expect(
+        portalRoot!.querySelector('[data-testid="event-inbox-retry"]'),
+      ).toBeNull();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('preserves the original open error when detach also rejects before acceptance', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const restored = makeRestored();
+      restored.detach.mockRejectedValueOnce(
+        new Error('detach secondary error'),
+      );
+      restoreWorktreeSession.mockResolvedValueOnce(restored);
+      const onOpenSession = vi.fn(async () => {
+        throw new Error('open primary error');
+      });
+      const getApi = renderHarness(onOpenSession);
+
+      await triggerRestore(getApi);
+
+      expect(restored.detach).toHaveBeenCalledOnce();
+      expect(portalRoot!.textContent).toContain('open primary error');
+      expect(portalRoot!.textContent).not.toContain('detach secondary error');
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });

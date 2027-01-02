@@ -86,9 +86,7 @@ export function removePendingPreviews<T extends { id: string; kind: string }>(
   tabIds: ReadonlySet<string>,
 ) {
   if (!state) return false;
-  const tabs = state.tabs.filter(
-    (tab) => tab.kind !== 'web_preview' || !tabIds.has(tab.id),
-  );
+  const tabs = state.tabs.filter((tab) => !tabIds.has(tab.id));
   if (tabs.length === state.tabs.length) return false;
   state.tabs = tabs;
   if (state.activeTabId && tabIds.has(state.activeTabId))

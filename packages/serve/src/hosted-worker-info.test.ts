@@ -6,7 +6,11 @@
 
 import { describe, expect, it } from 'vitest';
 import type { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
-import { resumeRequirements, workerInfo } from './hosted-worker-info.js';
+import {
+  isLocalInfoTool,
+  resumeRequirements,
+  workerInfo,
+} from './hosted-worker-info.js';
 
 const facts = { platform: 'linux', arch: 'arm64' };
 const binding = {
@@ -54,18 +58,36 @@ describe('workerInfo', () => {
   });
 });
 
+describe('isLocalInfoTool', () => {
+  it.each(['get_worker_info', 'list_sub_sessions', 'wait_sub_sessions'])(
+    'recognizes %s as a local info tool',
+    (name) => {
+      expect(isLocalInfoTool(name)).toBe(true);
+    },
+  );
+
+  it('does not classify other tools as local info', () => {
+    expect(isLocalInfoTool('read_file')).toBe(false);
+    expect(isLocalInfoTool('create_sub_session')).toBe(false);
+    expect(isLocalInfoTool(undefined)).toBe(false);
+  });
+});
+
 describe('resumeRequirements', () => {
   const plan = (...names: string[]) =>
     ({
       calls: names.map((name) => ({ call: { name, args: {} } })),
     }) as never;
 
-  it('treats an info-only plan as local', () => {
-    expect(resumeRequirements(plan('get_worker_info'))).toEqual({
-      infoOnly: true,
-      needsRuntime: false,
-    });
-  });
+  it.each(['get_worker_info', 'list_sub_sessions', 'wait_sub_sessions'])(
+    'treats a %s plan as local',
+    (name) => {
+      expect(resumeRequirements(plan(name))).toEqual({
+        infoOnly: true,
+        needsRuntime: false,
+      });
+    },
+  );
 
   it('keeps a runtime requirement for a mixed plan', () => {
     expect(resumeRequirements(plan('get_worker_info', 'edit'))).toEqual({

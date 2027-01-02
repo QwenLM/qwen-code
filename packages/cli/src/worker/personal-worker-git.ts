@@ -4,26 +4,30 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { constants, promises as fs } from 'node:fs';
-import { devNull } from 'node:os';
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
   isWorkspaceFilePath,
-  signature,
   workspaceFileDirectories,
 } from '@qwen-code/serve/managed-workspace-files.js';
 import {
+  diffFileIdentity,
   execGit,
   readWorkspaceGit,
   type GitReader,
   type Query,
 } from '@qwen-code/serve/workspace-git-read.js';
+import {
+  lstatOptional,
+  resolvePersonalWorkerGitLayout,
+  sanitizedGitEnv,
+  scanPersonalWorkerGitConfig,
+} from './personal-worker-git-layout.js';
 import { evaluateDirectoryAccess } from './personal-worker-policy.js';
 
 const MAX_CONCURRENT_GIT_READS = 4;
 const WORKER_DEADLINE_MS = 22_000;
 const GIT_CAPABILITY_TIMEOUT_MS = 5_000;
-const MAX_REFTABLE_LIST_BYTES = 1024 * 1024;
 
 let activeReads = 0;
 
@@ -81,70 +85,10 @@ function parseGitQuery(raw: unknown): ParsedGitRequest | undefined {
   return undefined;
 }
 
-async function lstatOptional(target: string) {
-  try {
-    return await fs.lstat(target, { bigint: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw error;
-  }
-}
-
 function requireValid(condition: unknown): asserts condition {
   if (!condition) {
     throw new Error('Invalid checkout');
   }
-}
-
-async function validDiffPath(
-  repoRoot: string,
-  target: string,
-): Promise<boolean> {
-  let current = repoRoot;
-  for (const segment of target.split('/')) {
-    current = path.join(current, segment);
-    const info = await lstatOptional(current);
-    if (!info || info.isFile()) return true;
-    if (
-      !info.isDirectory() ||
-      (await lstatOptional(path.join(current, '.git')))
-    )
-      return false;
-  }
-  return true;
-}
-
-async function verifyReftable(gitDir: string): Promise<boolean> {
-  const reftableDir = path.join(gitDir, 'reftable');
-  const dirInfo = await lstatOptional(reftableDir);
-  if (!dirInfo) return false;
-  requireValid(
-    dirInfo.isDirectory() && (await fs.realpath(reftableDir)) === reftableDir,
-  );
-  const listPath = path.join(reftableDir, 'tables.list');
-  requireValid((await lstatOptional(listPath))?.isFile());
-  const handle = await fs.open(
-    listPath,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
-  try {
-    const buffer = Buffer.allocUnsafe(MAX_REFTABLE_LIST_BYTES + 1);
-    const { bytesRead } = await handle.read(buffer);
-    requireValid(bytesRead <= MAX_REFTABLE_LIST_BYTES);
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(
-      buffer.subarray(0, bytesRead),
-    );
-    for (const raw of text.split('\n')) {
-      const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
-      if (!line) continue;
-      requireValid(
-        line.length <= 128 && /^[A-Za-z0-9][A-Za-z0-9._-]*\.ref$/.test(line),
-      );
-    }
-  } finally {
-    await handle.close();
-  }
-  return true;
 }
 
 async function findRepositoryRoot(
@@ -163,67 +107,6 @@ async function findRepositoryRoot(
     current = parent;
   }
   return current;
-}
-
-async function checkoutIdentity(repoRoot: string): Promise<string> {
-  const gitDir = path.join(repoRoot, '.git');
-  const gitInfo = await lstatOptional(gitDir);
-  requireValid(gitInfo);
-  requireValid(gitInfo.isDirectory() && (await fs.realpath(gitDir)) === gitDir);
-
-  const identity: string[] = [
-    repoRoot,
-    gitDir,
-    `${gitInfo.dev}:${gitInfo.ino}:${gitInfo.birthtimeNs}`,
-  ];
-  for (const dirRel of ['objects', 'refs']) {
-    const dir = path.join(gitDir, dirRel);
-    const info = await lstatOptional(dir);
-    requireValid(info);
-    requireValid(info.isDirectory() && (await fs.realpath(dir)) === dir);
-    identity.push(`${dirRel}:${info.dev}:${info.ino}:${info.birthtimeNs}`);
-  }
-  const hasReftable = await verifyReftable(gitDir);
-  for (const optDirRel of [
-    'objects/info',
-    'objects/pack',
-    'refs/heads',
-    'refs/tags',
-  ]) {
-    const dir = path.join(gitDir, optDirRel);
-    const info = await lstatOptional(dir);
-    if (info) {
-      // Git uses a regular placeholder file here for reftable repositories.
-      if (hasReftable && optDirRel === 'refs/heads' && info.isFile()) continue;
-      requireValid(info.isDirectory() && (await fs.realpath(dir)) === dir);
-    }
-  }
-  const headInfo = await lstatOptional(path.join(gitDir, 'HEAD'));
-  requireValid(headInfo?.isFile());
-
-  for (const optFileRel of [
-    'config',
-    'config.worktree',
-    'index',
-    'packed-refs',
-  ]) {
-    const file = path.join(gitDir, optFileRel);
-    const info = await lstatOptional(file);
-    if (info) {
-      requireValid(info.isFile());
-    }
-    if (optFileRel === 'config' || optFileRel === 'config.worktree') {
-      identity.push(`${optFileRel}:${info ? signature(info) : 'absent'}`);
-    }
-  }
-  for (const forbidden of [
-    'commondir',
-    'objects/info/alternates',
-    'objects/info/http-alternates',
-  ]) {
-    requireValid(!(await lstatOptional(path.join(gitDir, forbidden))));
-  }
-  return JSON.stringify(identity);
 }
 
 function envelopeError(
@@ -255,18 +138,7 @@ async function probeGitBinary(cwd: string): Promise<boolean> {
       cwd,
       timeout: GIT_CAPABILITY_TIMEOUT_MS,
       maxBytes: 4096,
-      env: {
-        PATH: process.env['PATH'],
-        ...(process.env['SYSTEMROOT']
-          ? { SYSTEMROOT: process.env['SYSTEMROOT'] }
-          : {}),
-        LC_ALL: 'C',
-        HOME: devNull,
-        XDG_CONFIG_HOME: devNull,
-        GIT_CONFIG_NOSYSTEM: '1',
-        GIT_CONFIG_GLOBAL: devNull,
-        GIT_TERMINAL_PROMPT: '0',
-      },
+      env: sanitizedGitEnv(),
     });
     return true;
   } catch {
@@ -474,10 +346,14 @@ export async function runPersonalWorkerWorkspaceGit(options: {
         await dirs.verify();
         return envelopeError(clientVersion, 'workspace_git_not_repository');
       }
-      const beforeIdentity = await checkoutIdentity(repoRoot);
+      const beforeLayout = await resolvePersonalWorkerGitLayout(
+        repoRoot,
+        allowedRoots,
+        deadline,
+      );
       if (
         query.operation === 'diffFile' &&
-        !(await validDiffPath(repoRoot, query.path))
+        !(await diffFileIdentity(repoRoot, query.path))
       ) {
         return envelopeError(clientVersion, 'invalid_request');
       }
@@ -485,6 +361,12 @@ export async function runPersonalWorkerWorkspaceGit(options: {
       const readerFn = options.read ?? readWorkspaceGit;
       let gitResult: Record<string, unknown>;
       try {
+        if (beforeLayout.kind === 'linked-worktree') {
+          await scanPersonalWorkerGitConfig(beforeLayout, deadline, undefined, {
+            worktreeFilesOnly: true,
+            allowNeutralizedCommonWorktreeKeys: true,
+          });
+        }
         const readResult = await readerFn(repoRoot, query, deadline, {
           allowOverriddenHooksPath: true,
           allowOfflinePartialClone: true,
@@ -529,9 +411,14 @@ export async function runPersonalWorkerWorkspaceGit(options: {
       requireValid(
         (await findRepositoryRoot(canonicalRoot, dirs.base)) === repoRoot,
       );
-      requireValid((await checkoutIdentity(repoRoot)) === beforeIdentity);
+      const afterLayout = await resolvePersonalWorkerGitLayout(
+        repoRoot,
+        allowedRoots,
+        deadline,
+      );
+      requireValid(afterLayout.identity === beforeLayout.identity);
       if (query.operation === 'diffFile') {
-        requireValid(await validDiffPath(repoRoot, query.path));
+        requireValid(await diffFileIdentity(repoRoot, query.path));
       }
 
       return {
@@ -546,7 +433,7 @@ export async function runPersonalWorkerWorkspaceGit(options: {
         error instanceof Error && 'code' in error
           ? (error as { code?: unknown }).code
           : undefined;
-      if (isTransientFsCode(code)) {
+      if (code === 'workspace_git_unavailable' || isTransientFsCode(code)) {
         return envelopeError(clientVersion, 'workspace_git_unavailable');
       }
       return envelopeError(clientVersion, 'workspace_git_scope_invalid');

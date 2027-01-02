@@ -7,15 +7,19 @@
 import { describe, expect, it } from 'vitest';
 import type { WebShellLanguage } from '../../../i18n';
 import {
+  describeWorkerNodeVersion,
   formatPersonalWorkerBadgeParts,
   formatPersonalWorkerBadgeText,
   formatPersonalWorkerCapacity,
   formatPersonalWorkerNodeStateLabel,
   formatPersonalWorkerRemotePath,
   formatPersonalWorkerTooltip,
+  formatWorkerVersionLabel,
   isPersonalWorkerCapacitySaturated,
   isPersonalWorkerNodeOnline,
   isPersonalWorkerWorkspaceId,
+  isWorkerVersionOutdated,
+  normalizeWorkerDisplayVersion,
   resolvePersonalWorkerNodeState,
   resolvePersonalWorkerWorkspaceMeta,
   sortPersonalWorkerNodes,
@@ -320,6 +324,63 @@ describe('personal-worker-workspace-meta', () => {
       expect(
         formatPersonalWorkerNodeStateLabel('OFFLINE', msg).length,
       ).toBeGreaterThan(0);
+      expect(msg.versionOutdatedBadge.length).toBeGreaterThan(0);
+      expect(msg.versionTooltip('v0.35.0', 2)).toContain('v0.35.0');
+      expect(msg.versionOutdatedTooltip('v0.34.0', 'v0.35.1', 1)).toContain(
+        'v0.35.1',
+      );
     }
+  });
+
+  it('normalizes worker versions, strips control/BiDi/format chars, and evaluates outdatedness safely', () => {
+    expect(normalizeWorkerDisplayVersion(' v0.35.1 ')).toBe('0.35.1');
+    expect(
+      normalizeWorkerDisplayVersion('V0.35.1\u202e\x1b[31m'),
+    ).toBeUndefined();
+    expect(normalizeWorkerDisplayVersion('0.35.1\u200b')).toBe('0.35.1');
+    expect(normalizeWorkerDisplayVersion('0.35.1\ufeff')).toBe('0.35.1');
+    expect(normalizeWorkerDisplayVersion('0.35.1\u00ad')).toBe('0.35.1');
+    expect(normalizeWorkerDisplayVersion('unknown')).toBeUndefined();
+    expect(normalizeWorkerDisplayVersion('UNKNOWN')).toBeUndefined();
+    expect(normalizeWorkerDisplayVersion('dev')).toBeUndefined();
+    expect(normalizeWorkerDisplayVersion('test')).toBeUndefined();
+    expect(normalizeWorkerDisplayVersion('v')).toBeUndefined();
+    expect(normalizeWorkerDisplayVersion('version')).toBe('version');
+    expect(normalizeWorkerDisplayVersion('vbeta')).toBe('vbeta');
+    expect(normalizeWorkerDisplayVersion('vv0.35.1')).toBe('0.35.1');
+    expect(normalizeWorkerDisplayVersion('vunknown')).toBeUndefined();
+    expect(normalizeWorkerDisplayVersion(undefined)).toBeUndefined();
+    expect(normalizeWorkerDisplayVersion('1'.repeat(200))).toHaveLength(64);
+    expect(formatWorkerVersionLabel('v0.35.1')).toBe('v0.35.1');
+    expect(formatWorkerVersionLabel('dev-build')).toBe('dev-build');
+    expect(formatWorkerVersionLabel('unknown')).toBeUndefined();
+
+    expect(isWorkerVersionOutdated('v0.34.9', '0.35.0')).toBe(true);
+    expect(isWorkerVersionOutdated('0.35.1-beta.1', '0.35.1')).toBe(true);
+    expect(
+      isWorkerVersionOutdated(
+        '0.35.1-nightly.20270101',
+        '0.35.1-nightly.20270102',
+      ),
+    ).toBe(true);
+    expect(isWorkerVersionOutdated('0.35.1+abc', '0.35.1+def')).toBe(false);
+    expect(isWorkerVersionOutdated('0.36.0', '0.35.1')).toBe(false);
+    expect(isWorkerVersionOutdated('unknown', '0.35.1')).toBe(false);
+    expect(isWorkerVersionOutdated('0.34.0', 'dev')).toBe(false);
+    // Zero-width format characters are stripped, so outdatedness is still detected.
+    expect(isWorkerVersionOutdated('0.34.0\u200b', '0.35.1')).toBe(true);
+    expect(isWorkerVersionOutdated(undefined, '0.35.1')).toBe(false);
+
+    const en = getWorkerWorkspaceMessages('en');
+    const revoked = describeWorkerNodeVersion(
+      { clientVersion: '0.34.0', protocolVersion: 1 },
+      '0.35.1',
+      en,
+      true,
+    );
+    expect(revoked.versionLabel).toBe('v0.34.0');
+    expect(revoked.outdated).toBe(false);
+    expect(revoked.outdatedNotice).toBeUndefined();
+    expect(revoked.tooltip).toBe('Worker v0.34.0 · protocol v1');
   });
 });

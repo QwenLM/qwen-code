@@ -594,6 +594,19 @@ export interface BridgeOptions {
   promptLedger?: PromptLedgerSink;
 
   /**
+   * Use the child's filesystem and transcript. Denies ACP host file requests
+   * even when `fileSystem` is provided, disables same-host staging and
+   * workspace artifacts, and reads transcript pages and workflow history
+   * from the child.
+   *
+   * Skips host restoration of titles, recency, and the last user prompt time,
+   * automatic Git `baseCommit` capture, host prompt-time persistence, and the
+   * host prompt ledger. The bridge uses explicit `baseCommit` values and tracks
+   * live prompt times in memory.
+   */
+  privateTranscript?: boolean;
+
+  /**
    * Whether ACP text reads are delegated to the client filesystem service.
    * Defaults to true for generic ACP, IDE, remote, and virtual-filesystem
    * compatibility. Same-host runtimes may set false so the child uses its
@@ -914,6 +927,7 @@ export type ResolveSubSessionWorkspaceHandler = (
   callerSessionId: string,
   workspace: string,
   daemon?: string,
+  sessionId?: string,
 ) => Promise<SubSessionWorkspaceBinding>;
 
 export type CurrentSessionScheduledTaskCreateInfo =

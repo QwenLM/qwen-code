@@ -182,7 +182,9 @@ export function createMonitorWakeRunTurn(params: {
       let resume: ((abort: AbortController) => Promise<unknown>) | undefined;
       let cancelled = false;
       try {
-        resume = await params.resumeInterrupted?.(turn);
+        // A resume needs the input too, so without it the turn is a crash.
+        if (turn.unreadable === undefined)
+          resume = await params.resumeInterrupted?.(turn);
         cancelled = !!resume && (await params.cancelled?.(turn)) === true;
         // A cancelled turn waits too: its resume still needs the Store, and
         // a fault there would end it as a crash instead of cancelled.
@@ -268,10 +270,11 @@ export function createMonitorWakeRunTurn(params: {
     // route's own claim in this window would otherwise be cleared here,
     // losing its turn instead of queuing this one.
     if (params.busy() || session.blocked || params.held?.(turn)) return 'busy';
+    const unreadable = turn.unreadable !== undefined;
     let cancelled: boolean | undefined;
     try {
       cancelled = await params.cancelled?.(turn);
-      if (!cancelled) await params.readSettings?.(turn.turnId);
+      if (!unreadable && !cancelled) await params.readSettings?.(turn.turnId);
     } catch (cause) {
       if (cause instanceof MonitorWakeTransientReadError) return 'busy';
       throw cause;
@@ -279,7 +282,7 @@ export function createMonitorWakeRunTurn(params: {
     if (params.busy() || session.blocked || params.held?.(turn)) return 'busy';
     const abort = new AbortController();
     session.active = { promptId: turn.turnId, digest: '', abort };
-    if (cancelled) {
+    if (cancelled || unreadable) {
       try {
         await session.managed.sink.write({
           uuid: randomUUID(),
@@ -292,15 +295,19 @@ export function createMonitorWakeRunTurn(params: {
           subtype: 'turn_result',
           systemPayload: {
             promptId: turn.turnId,
-            state: 'cancelled',
-            stopReason: 'cancelled',
+            state: cancelled ? 'cancelled' : 'error',
+            stopReason: cancelled ? 'cancelled' : 'input_unreadable',
             endedAt: Date.now(),
           },
         } as ChatRecord);
+        if (!cancelled && unreadable)
+          params.writeStderr(
+            `qwen serve: Wake turn ${turn.turnId} ended without running because the Store cannot serve its input: ${String(turn.unreadable)}`,
+          );
         return 'settled_incomplete';
       } catch (cause) {
         params.writeStderr(
-          'qwen serve: Queued wake cancellation ' +
+          'qwen serve: Queued wake turn ' +
             turn.turnId +
             ' could not settle this pass; the next wake attempt drives it again: ' +
             String(cause),

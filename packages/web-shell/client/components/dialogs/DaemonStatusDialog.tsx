@@ -94,6 +94,7 @@ import {
   type ManagedLocalOpsSyncUpdate,
 } from '../managed/managed-local-ops-diagnostics';
 import { hasManagedAppMarker } from '../../utils/managed-app-marker';
+import { isPlaceholderVersion } from '../client-version-mismatch';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
@@ -2954,6 +2955,10 @@ function DaemonStatusDialogInner({
                   gatewayOrigin={workspace.baseUrl}
                   refreshKey={managedOpsRefreshKey}
                   pollingPaused={autoRefreshPaused}
+                  expectedClientVersion={[
+                    managedOps.status?.runtime?.hostCliVersion,
+                    managedOps.status?.runtime?.cliVersion,
+                  ].find((candidate) => !isPlaceholderVersion(candidate))}
                   onWorkspaceCreated={
                     isPageOriginDaemon(workspace.baseUrl)
                       ? personalWorkerCatalog.notifyWorkspaceBound

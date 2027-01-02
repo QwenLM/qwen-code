@@ -92,6 +92,10 @@ import {
 } from '../create-sub-session.js';
 import { DaemonLinkError } from '../daemon-link-client.js';
 import {
+  ManagedLocalSubSessionClientError,
+  pickManagedTaskFields,
+} from '../managed-local-sub-session.js';
+import {
   normalizeSessionArtifactListFilter,
   type SessionArtifactInput,
 } from '@qwen-code/acp-bridge/sessionArtifacts';
@@ -108,7 +112,10 @@ import {
   type BridgePersistedBranchedSession,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
-import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
+import {
+  readServeWorkflowActionInput,
+  workflowBudgetError,
+} from '@qwen-code/acp-bridge/status';
 import {
   resolveSessionModRow,
   sessionStatus,
@@ -207,6 +214,7 @@ import {
 import { registerSessionPrRefreshRoute } from './session-pr-refresh-route.js';
 import { registerSessionPrActionsRoutes } from './session-pr-actions-route.js';
 import { registerSessionPrMergeRoutes } from './session-pr-merge-route.js';
+import { registerSessionPrRetargetRoutes } from './session-pr-retarget-route.js';
 import { scheduleBoundPrBindRefreshFromLocals as schedulePrBind } from '../server/session-pr-fast-refresh.js';
 import {
   HiddenRestartRecoverySessionError,
@@ -5184,6 +5192,12 @@ export function registerSessionRoutes(
               : {}),
           });
         } catch (error) {
+          if (error instanceof ManagedLocalSubSessionClientError) {
+            res
+              .status(error.status ?? 502)
+              .json({ code: error.code, error: error.message });
+            return;
+          }
           if (
             !(error instanceof DaemonLinkError) &&
             !(error instanceof SubSessionLaunchRefusal) &&
@@ -5206,6 +5220,7 @@ export function registerSessionRoutes(
                 workspaceGeneration: result.workspaceGeneration,
               }
             : {}),
+          ...pickManagedTaskFields(result),
           ...(result.workspaceCwd !== undefined
             ? { workspaceCwd: result.workspaceCwd }
             : {}),
@@ -5639,10 +5654,16 @@ export function registerSessionRoutes(
         // A client that cannot tell a session on a linked daemon from one
         // here would open the wrong session, so those rows are opt-in.
         const includeRemote = req.query['includeRemoteSubSessions'] === 'true';
+        const includeManaged =
+          req.query['includeManagedSubSessions'] === 'true';
         sendSessionTasksConditional(req, res, {
           ...status,
           subSessions: (launcher?.listOutgoing(sessionId) ?? [])
-            .filter((task) => includeRemote || task.daemonLink === undefined)
+            .filter(
+              (task) =>
+                (includeRemote || task.daemonLink === undefined) &&
+                (includeManaged || task.managedWorkspaceId === undefined),
+            )
             .map((task) => ({
               kind: 'session',
               ...task,
@@ -6662,11 +6683,20 @@ export function registerSessionRoutes(
           action !== 'rerun' &&
           action !== 'delete-history' &&
           action !== 'run-saved' &&
+          action !== 'run-saved-with-budget' &&
           action !== 'run-script'
         ) {
           res.status(400).json({
             error:
-              '`action` must be "pause", "resume", "retry", "rerun", "delete-history", "run-saved", or "run-script"',
+              '`action` must be "pause", "resume", "retry", "rerun", "delete-history", "run-saved", "run-saved-with-budget", or "run-script"',
+          });
+          return;
+        }
+        const budgetError = workflowBudgetError(action, body['budget']);
+        if (budgetError) {
+          res.status(400).json({
+            error: budgetError,
+            code: 'workflow_invalid_params',
           });
           return;
         }
@@ -8225,6 +8255,12 @@ export function registerSessionRoutes(
   });
 
   registerSessionPrMergeRoutes(app, {
+    mutate,
+    requireTrustedRuntimeForWorkspaceRoute,
+    sendBridgeError,
+  });
+
+  registerSessionPrRetargetRoutes(app, {
     mutate,
     requireTrustedRuntimeForWorkspaceRoute,
     sendBridgeError,

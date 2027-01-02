@@ -94,7 +94,10 @@ import {
   AGENT_SESSION_SOURCE_TYPE,
 } from '../support/runtime/agent-session-source.js';
 
-import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
+import {
+  readServeWorkflowActionInput,
+  workflowBudgetError,
+} from '@qwen-code/acp-bridge/status';
 import { restoreRetryAfterSeconds } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
 import {
   isReservedLiveSessionSource,
@@ -4686,6 +4689,7 @@ export class AcpDispatcher {
               action !== 'rerun' &&
               action !== 'delete-history' &&
               action !== 'run-saved' &&
+              action !== 'run-saved-with-budget' &&
               action !== 'run-script'
             ) {
               if (id !== undefined) {
@@ -4693,8 +4697,20 @@ export class AcpDispatcher {
                   error(
                     id,
                     RPC.INVALID_PARAMS,
-                    '`action` must be "pause", "resume", "retry", "rerun", "delete-history", "run-saved", or "run-script"',
+                    '`action` must be "pause", "resume", "retry", "rerun", "delete-history", "run-saved", "run-saved-with-budget", or "run-script"',
                   ),
+                );
+              }
+              return;
+            }
+            const budgetError = workflowBudgetError(action, params['budget']);
+            if (budgetError) {
+              if (id !== undefined) {
+                conn.sendConn(
+                  error(id, RPC.INVALID_PARAMS, budgetError, {
+                    errorKind: 'workflow_invalid_params',
+                    httpStatus: 400,
+                  }),
                 );
               }
               return;

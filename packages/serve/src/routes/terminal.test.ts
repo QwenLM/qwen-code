@@ -157,7 +157,7 @@ describe('terminal WebSocket route', () => {
     });
     expect(sentOutput(ws)).toContain('prompt $ ');
     expect(ws.sent[0]).toBe(
-      '\x00{"type":"snapshot","replay":false,"handlesPrimaryDa":false}',
+      '\x00{"type":"snapshot","replay":false,"handlesPrimaryDa":false,"exited":false}',
     );
     expect(registry.write).toHaveBeenCalledWith(
       'terminal:manual-1',
@@ -334,7 +334,7 @@ describe('terminal WebSocket route', () => {
       );
 
       expect(ws.sent).toEqual([
-        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false,"exited":false}',
         Buffer.from(output),
         '\x00{"type":"error","message":"resource limit reached"}',
       ]);
@@ -366,7 +366,7 @@ describe('terminal WebSocket route', () => {
       request,
     );
     expect(ws.sent).toEqual([
-      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false,"exited":false}',
     ]);
     expect(registry.release).toHaveBeenCalledExactlyOnceWith(
       'terminal:manual-1',
@@ -434,7 +434,7 @@ describe('terminal WebSocket route', () => {
       ).rejects.toBe(sendError);
 
       const frames = [
-        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false,"exited":false}',
         Buffer.from('held\r\n'),
         '\x00{"type":"error","message":"resource limit reached"}',
       ];
@@ -549,6 +549,9 @@ describe('terminal WebSocket route', () => {
     await handler.onConnection(reconnect as unknown as WebSocket, request);
 
     expect(sentOutput(reconnect)).toEqual(['done\r\n']);
+    expect(reconnect.sent[0]).toBe(
+      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false,"exited":true}',
+    );
     expect(reconnect.sent).toContain('\x00{"type":"exit","exitCode":9}');
     expect(registry.release).toHaveBeenCalledWith(
       'terminal:manual-1',
@@ -615,7 +618,7 @@ describe('terminal WebSocket route', () => {
     expect(sentOutput(first)).toContain('live');
     expect(sentOutput(second)).toContain('live');
     expect(first.sent.slice(0, 2)).toEqual([
-      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":true}',
+      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":true,"exited":false}',
       Buffer.from(''),
     ]);
     expect(registry.create).not.toHaveBeenCalled();

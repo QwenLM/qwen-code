@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfi
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -187,6 +188,70 @@ class WorkspaceProfileLifecycleTest {
         assertThat(f.transactions.<Boolean>execute(ignored -> f.store.completeOperation("tenant", f.session,
                 op.operationId(), op.leaseOwner(), op.claimGeneration(), true))).isTrue();
         assertThat(f.store.requireSession("tenant", f.session).status()).isEqualTo("DELETED");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CLOSE", "DELETE"})
+    void onlyTheWinningCompletionReleasesTheLifecycleReservation(OperationKind kind) {
+        var f = fixture();
+        var first = admit(f, WorkspaceToolProfiles.SHELL, kind);
+        f.transactions.executeWithoutResult(ignored -> f.lifecycle.recoverEffects(first));
+        f.jdbc.update("UPDATE ma_operation SET claim_until = 0 WHERE operation_id = ?", first.operationId());
+        var next = f.transactions.execute(ignored -> f.store.claimOperation("tenant", f.session, first.operationId(),
+                "server-1", Duration.ofSeconds(30)).orElseThrow());
+        var placements = new JdbcHarnessPlacementStore(f.jdbc);
+        placements.recordDemand("tenant", f.session);
+        var c = placements.findClaimCandidates(1).getFirst();
+        var claim = f.transactions.execute(ignored -> placements.claimForLifecycle(c.placement(), c.lifecycle(), "pod", "boot"));
+        assertThat(f.transactions.<Boolean>execute(ignored -> f.store.completeOperation("tenant", f.session,
+                first.operationId(), first.leaseOwner(), first.claimGeneration(), true))).isFalse();
+        assertThat(placements.findReservedClaims("pod", "boot", 8)).containsExactly(claim);
+        var requests = new JdbcHarnessRequestStore(f.jdbc);
+        var exchange = new HarnessRequestStore.Exchange("POST", "/session/" + f.session + "/detach", Map.of(), null);
+        f.transactions.executeWithoutResult(ignored -> requests.enqueue(claim.placement(), "pending", exchange, 60_000));
+        assertThat(f.transactions.<Boolean>execute(ignored -> f.store.completeOperation("tenant", f.session,
+                next.operationId(), next.leaseOwner(), next.claimGeneration(), true))).isTrue();
+        assertThat(placements.findReservedClaims("pod", "boot", 8)).isEmpty();
+        assertThat(placements.get("tenant", f.session)).isEqualTo(claim.placement());
+        assertThat(placements.unclaimedDemandAgeMillis("tenant", f.session)).isNull();
+        assertThat(requests.find("tenant", "pending").state()).isEqualTo(HarnessRequestStore.State.EXPIRED);
+        assertThatThrownBy(() -> f.transactions.execute(ignored -> requests.enqueue(claim.placement(), "late", exchange, 60_000)))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_placement_released");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ACTIVE", "QUIESCING"})
+    void aConsumedReservationIsExpiredWhenLifecycleCompletes(String state) {
+        var f = fixture();
+        var close = admit(f, WorkspaceToolProfiles.SHELL, OperationKind.CLOSE);
+        f.transactions.executeWithoutResult(ignored -> f.lifecycle.recoverEffects(close));
+        var placements = new JdbcHarnessPlacementStore(f.jdbc);
+        placements.recordDemand("tenant", f.session);
+        var c = placements.findClaimCandidates(1).getFirst();
+        var claim = f.transactions.execute(ignored -> placements.claimForLifecycle(c.placement(), c.lifecycle(), "pod", "boot"));
+        if ("QUIESCING".equals(state)) {
+            f.jdbc.update("UPDATE ma_session SET harness_placement_state = 'QUIESCING'"
+                    + " WHERE tenant_id = 'tenant' AND session_id = ?", f.session);
+        }
+        f.jdbc.update("UPDATE ma_session SET harness_claim_requested_at = NULL, harness_claim_reserved_until = NULL"
+                + " WHERE tenant_id = 'tenant' AND session_id = ?", f.session);
+        var requests = new JdbcHarnessRequestStore(f.jdbc);
+        var exchange = new HarnessRequestStore.Exchange("POST", "/session/" + f.session + "/detach", Map.of(), null);
+        f.transactions.executeWithoutResult(ignored -> requests.enqueue(claim.placement(), "pending", exchange, 60_000));
+        assertThat(f.transactions.<Boolean>execute(ignored -> f.store.completeOperation("tenant", f.session,
+                close.operationId(), close.leaseOwner(), close.claimGeneration(), true))).isTrue();
+        var late = f.transactions.execute(ignored -> {
+            try {
+                requests.enqueue(claim.placement(), "late", exchange, 60_000);
+                return requests.find("tenant", "late").state().name();
+            } catch (ManagedAgentException conflict) {
+                return conflict.getCode();
+            }
+        });
+        assertThat(late).isEqualTo("harness_placement_released");
+        assertThat(requests.find("tenant", "pending").state()).isEqualTo(HarnessRequestStore.State.EXPIRED);
+        assertThat(f.jdbc.queryForObject("SELECT harness_claim_reserved_until FROM ma_session"
+                + " WHERE tenant_id = 'tenant' AND session_id = ?", Long.class, f.session)).isZero();
     }
 
     @Test
@@ -484,13 +549,13 @@ class WorkspaceProfileLifecycleTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"read_file", "write_file", "edit", "glob", "web_fetch", "record_artifact",
+    @ValueSource(strings = {"read_file", "write_file", "edit", "glob", "grep_search", "web_fetch", "record_artifact",
             "wrong_digest", "wrong_runtime", "wrong_harness",
             "shell", "v3", "publication", "unreferenced", "corrupt", "unsettled"})
     void shellProfileNativeFileInputsRequireOriginalIdentityAndKnownSettlement(String mode) throws Exception {
         var f = fixture();
         var binding = f.bindings.findOrCreate(new RuntimeProvisionRequest(f.scope(), f.session));
-        String tool = java.util.List.of("read_file", "write_file", "edit", "glob", "web_fetch", "record_artifact")
+        String tool = java.util.List.of("read_file", "write_file", "edit", "glob", "grep_search", "web_fetch", "record_artifact")
                 .contains(mode) ? mode
                 : "shell".equals(mode) ? "run_shell_command" : "read_file";
         Map<String, String> input = "web_fetch".equals(tool)
@@ -531,7 +596,7 @@ class WorkspaceProfileLifecycleTest {
                 beans.getBeanProvider(JdbcManagedToolResultStore.class));
         Runnable verify = () -> f.transactions.executeWithoutResult(ignored -> verifier.verifyResources(operation,
                 java.util.List.of(binding), WorkspaceToolProfiles.SHELL));
-        if (java.util.List.of("read_file", "write_file", "edit", "glob", "web_fetch", "record_artifact")
+        if (java.util.List.of("read_file", "write_file", "edit", "glob", "grep_search", "web_fetch", "record_artifact")
                 .contains(mode)) {
             verify.run();
         } else {

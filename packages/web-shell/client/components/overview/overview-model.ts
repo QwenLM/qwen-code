@@ -13,7 +13,10 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { DaemonProductSessionContext } from '../../daemon/session/types';
 import { derivePrAttention } from '../../utils/prAttention';
-import { isDelivery, type SessionStackInfo } from '../sidebar/session-stack';
+import {
+  selectStackMemberDeliveryPr,
+  type SessionStackInfo,
+} from '../sidebar/session-stack';
 import { deriveSidebarStacks } from '../sidebar/session-stack-map';
 
 export type SessionCardStatus =
@@ -181,15 +184,9 @@ export function findSessionCardForMonitorCard(
 export function getStackMemberLabel(
   card: SessionCard | undefined,
   sessionId: string,
+  pr = selectStackMemberDeliveryPr(card?.prs),
 ): string {
-  const prs = card?.prs;
-  if (prs) {
-    for (let i = prs.length - 1; i >= 0; i -= 1) {
-      const pr = prs[i]!;
-      if (!isDelivery(pr)) continue;
-      return `#${pr.number}`;
-    }
-  }
+  if (pr) return `#${pr.number}`;
   return card?.label || sessionId.slice(0, 8);
 }
 

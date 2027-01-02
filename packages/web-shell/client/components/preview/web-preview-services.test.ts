@@ -122,6 +122,22 @@ describe('web preview services', () => {
       ['monitor', 'http://localhost:8080/'],
     ]);
   });
+  it('recognizes structural startup banners and normalizes wildcard hosts', () => {
+    expect(
+      collect([
+        monitor(
+          'Listening on: http://localhost:8000/',
+          'Accepting connections at http://localhost:3000',
+          '* Listening on http://0.0.0.0:8080',
+          'one two three four five http://localhost:9000',
+        ),
+      ]),
+    ).toEqual([
+      ['monitor', 'http://localhost:8000/'],
+      ['monitor', 'http://localhost:3000/'],
+      ['monitor', 'http://localhost:8080/'],
+    ]);
+  });
   it('ignores commands, arbitrary logs, unsafe addresses and protected origins', () => {
     expect(
       collect(

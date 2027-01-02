@@ -2981,6 +2981,7 @@ describe('task activity key', () => {
               kind: 'terminal',
               title: 'Terminal',
               workspaceCwd: '/tmp/project',
+              selectedAt: 1700000000000,
               output: 'untrusted terminal scrollback',
             },
             {
@@ -3013,6 +3014,7 @@ describe('task activity key', () => {
         .querySelector('[data-terminal-id="terminal:inactive"]')
         ?.getAttribute('data-enabled'),
     ).toBe('false');
+    vi.spyOn(Date, 'now').mockReturnValue(1700000001000);
     act(() => {
       container
         .querySelector<HTMLButtonElement>('button[title="Terminal (2)"]')
@@ -3034,20 +3036,28 @@ describe('task activity key', () => {
         kind: 'terminal',
         title: 'Terminal',
         workspaceCwd: '/tmp/project',
+        selectedAt: 1700000000000,
+        sessionId: 'session-1',
       },
       {
         id: 'terminal:inactive',
         kind: 'terminal',
         title: 'Terminal (2)',
         workspaceCwd: '/tmp/project',
+        selectedAt: 1700000001000,
+        sessionId: 'session-1',
       },
     ]);
 
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     act(() => {
       container
-        .querySelector<HTMLButtonElement>('button[aria-label="Close Terminal"]')
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Terminate and close: Terminal"]',
+        )
         ?.click();
     });
+    confirm.mockRestore();
     expect(mockReleaseWebTerminal).toHaveBeenCalledWith('terminal:stored');
     expect(
       container
