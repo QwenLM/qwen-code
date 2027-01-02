@@ -1609,6 +1609,7 @@ export default {
   Cancel: 'キャンセル',
   'Your answers:': 'あなたの回答：',
   '(not answered)': '(未回答)',
+  'toolDisplayName.AskUserQuestion': 'ユーザーに質問',
   '(Recommended)': '(推奨)',
   'Ready to submit your answers?': '回答を送信しますか？',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
