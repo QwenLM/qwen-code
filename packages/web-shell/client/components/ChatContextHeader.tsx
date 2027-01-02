@@ -84,6 +84,7 @@ export function buildArtifactsHeaderEntry(options: {
 
 interface ChatContextHeaderProps {
   content: ReactNode;
+  model?: ReactNode;
   /** Optional status content placed beside the title on wide layouts. */
   secondaryContent?: ReactNode;
   /** Parent session breadcrumb for derived child sessions; hidden when omitted. */
@@ -159,6 +160,7 @@ interface ChatContextHeaderProps {
 
 export function ChatContextHeader({
   content,
+  model,
   secondaryContent,
   parentSession,
   stackEntry,
@@ -411,6 +413,7 @@ export function ChatContextHeader({
           <div className={styles.secondaryContent}>{secondaryContent}</div>
         ) : null}
       </div>
+      {model}
       {location && (
         <div className={styles.location} data-testid="chat-header-location">
           {location}

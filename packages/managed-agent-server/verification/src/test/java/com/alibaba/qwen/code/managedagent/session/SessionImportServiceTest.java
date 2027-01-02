@@ -40,6 +40,7 @@ import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -59,8 +60,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -819,6 +824,79 @@ public class SessionImportServiceTest {
         assertThat(ok.view().importId()).isNotBlank();
     }
 
+    @Test
+    void rejectsModelSelectionWhenWorkspaceFilesDisabledAndSurfacesReportDiagnostics() throws Exception {
+        properties.getHarness().setWorkspaceFilesEnabled(false);
+        assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "idem-no-ws-files", singlePutRequest(100L, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting("status", "code").containsExactly(400, "unsupported_model");
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+
+        byte[] payload = "{\"type\":\"user\"}\n".getBytes(StandardCharsets.UTF_8);
+        String sha = DigestUtils.sha256Hex(payload);
+        String importId = service.initiate(TENANT, ACTOR, "idem-diag-1",
+                singlePutRequest(payload.length, sha)).view().importId();
+        objects.putIfAbsent(stagingKeyOf(importId), payload);
+        service.start(TENANT, ACTOR, importId, new StartRequest(null, sha));
+        var claimed = importStore.claimDueImports("harness-1:boot-1", 60_000L, 1).getFirst();
+        var report = JSON.readTree("{\"hotBoundaryKind\":\"source_chat_compression\","
+                + "\"diagnostics\":[{\"code\":\"cold_turns_excluded_from_private_journal\",\"count\":2}]}");
+        importStore.complete(TENANT, importId, claimed.claimGeneration(), new CompleteCommand(
+                sha, payload.length, "Diag Session", "manual", 3, 2, "source_chat_compression", 0L, "0".repeat(64),
+                report));
+        ImportView done = service.get(TENANT, ACTOR, importId);
+        assertThat(done.diagnostics()).isNotNull().hasSize(1);
+        assertThat(done.diagnostics().get(0).path("code").asText())
+                .isEqualTo("cold_turns_excluded_from_private_journal");
+        assertThat(done.diagnostics().get(0).path("count").asInt()).isEqualTo(2);
+    }
+
+    @Test
+    void mapsTransientStorageFailuresTo503WhileMissingObjectsRemain400() throws Exception {
+        String sha = DigestUtils.sha256Hex("a".repeat(2048).getBytes(StandardCharsets.UTF_8));
+        var failingObjects = mock(ToolPublicationObjectStore.class);
+        when(failingObjects.initiateMultipartUpload(anyString())).thenReturn("up-transient");
+        when(failingObjects.presign(anyString(), anyString(), any())).thenReturn(URI.create("https://oss.test/put"));
+        when(failingObjects.presignPart(anyString(), anyString(), anyInt(), any()))
+                .thenReturn(URI.create("https://oss.test/part"));
+        var transientService = new SessionImportService(importStore, providerOf(failingObjects), workspaces,
+                providerOf(definitions), policyStore, harness, properties, new RequestDigests(), JSON,
+                providerOf(coordinator), providerOf(stagingGc), clock);
+
+        String singleId = transientService.initiate(TENANT, ACTOR, "idem-tr-single",
+                singlePutRequest(100L, null)).view().importId();
+        when(failingObjects.objectSize(anyString())).thenThrow(new ToolPublicationStorageException(
+                ToolPublicationStorageException.Reason.FAILURE, new IOException("oss timeout")));
+        assertThatThrownBy(() -> transientService.start(TENANT, ACTOR, singleId, new StartRequest(null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting("status", "code").containsExactly(503, "import_storage_unavailable");
+
+        String multiId = transientService.initiate(TENANT, ACTOR, "idem-tr-multi",
+                singlePutRequest(2048L, sha)).view().importId();
+        var parts = List.of(new StartPart(1, "\"e1\""), new StartPart(2, "\"e2\""));
+        doThrow(new ToolPublicationStorageException(
+                ToolPublicationStorageException.Reason.FAILURE, new IOException("oss 503")))
+                .when(failingObjects).completeMultipartUpload(anyString(), anyString(), anyList());
+        assertThatThrownBy(() -> transientService.start(TENANT, ACTOR, multiId, new StartRequest(parts, sha)))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting("status", "code").containsExactly(503, "import_storage_unavailable");
+
+        doThrow(new ToolPublicationStorageException(
+                ToolPublicationStorageException.Reason.NOT_FOUND, new IOException("NoSuchKey")))
+                .when(failingObjects).objectSize(anyString());
+        assertThatThrownBy(() -> transientService.start(TENANT, ACTOR, singleId, new StartRequest(null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting("status", "code").containsExactly(400, "import_source_not_uploaded");
+        for (var reason : List.of(ToolPublicationStorageException.Reason.INVALID_REQUEST,
+                ToolPublicationStorageException.Reason.NOT_FOUND)) {
+            doThrow(new ToolPublicationStorageException(reason, new IOException(reason.name())))
+                    .when(failingObjects).completeMultipartUpload(anyString(), anyString(), anyList());
+            assertThatThrownBy(() -> transientService.start(TENANT, ACTOR, multiId, new StartRequest(parts, sha)))
+                    .isInstanceOf(ManagedAgentException.class)
+                    .extracting("status", "code").containsExactly(400, "import_upload_incomplete");
+        }
+    }
+
     private InitiateRequest singlePutRequest(long bytes, String sha256) {
         return new InitiateRequest(
                 "qwen-code", "1", "My Session", new WorkspaceSelection(WORKSPACE_ID, "."),
@@ -887,7 +965,7 @@ public class SessionImportServiceTest {
             String composite = key + "#" + uploadId;
             if (abortedUploadKeys.contains(composite)) {
                 throw new ToolPublicationStorageException(
-                        ToolPublicationStorageException.Reason.FAILURE, new IllegalStateException("NoSuchUpload"));
+                        ToolPublicationStorageException.Reason.NOT_FOUND, new IllegalStateException("NoSuchUpload"));
             }
             uploads.computeIfAbsent(composite, ignored -> new ConcurrentHashMap<>())
                     .put(partNumber, new PartData(bytes.clone(), etag));
@@ -924,19 +1002,20 @@ public class SessionImportServiceTest {
             String composite = key + "#" + uploadId;
             if (abortedUploadKeys.contains(composite)) {
                 throw new ToolPublicationStorageException(
-                        ToolPublicationStorageException.Reason.FAILURE, new IllegalStateException("NoSuchUpload"));
+                        ToolPublicationStorageException.Reason.NOT_FOUND, new IllegalStateException("NoSuchUpload"));
             }
             Map<Integer, PartData> staged = uploads.remove(composite);
             if (staged == null) {
                 throw new ToolPublicationStorageException(
-                        ToolPublicationStorageException.Reason.FAILURE, new IllegalStateException("NoSuchUpload"));
+                        ToolPublicationStorageException.Reason.NOT_FOUND, new IllegalStateException("NoSuchUpload"));
             }
             ByteArrayOutputStream assembled = new ByteArrayOutputStream();
             for (CompletedPart part : parts) {
                 PartData data = staged.get(part.partNumber());
                 if (data == null || !part.etag().equals(data.etag())) {
                     throw new ToolPublicationStorageException(
-                            ToolPublicationStorageException.Reason.FAILURE, new IllegalStateException("InvalidPart"));
+                            ToolPublicationStorageException.Reason.INVALID_REQUEST,
+                            new IllegalStateException("InvalidPart"));
                 }
                 assembled.writeBytes(data.bytes());
             }
@@ -956,7 +1035,7 @@ public class SessionImportServiceTest {
             byte[] data = blobs.get(key);
             if (data == null) {
                 throw new ToolPublicationStorageException(
-                        ToolPublicationStorageException.Reason.FAILURE, new IllegalStateException("NoSuchKey"));
+                        ToolPublicationStorageException.Reason.NOT_FOUND, new IllegalStateException("NoSuchKey"));
             }
             return data.length;
         }
@@ -966,7 +1045,7 @@ public class SessionImportServiceTest {
             byte[] data = blobs.get(key);
             if (data == null) {
                 throw new ToolPublicationStorageException(
-                        ToolPublicationStorageException.Reason.FAILURE, new IllegalStateException("NoSuchKey"));
+                        ToolPublicationStorageException.Reason.NOT_FOUND, new IllegalStateException("NoSuchKey"));
             }
             return new ByteArrayInputStream(data);
         }
@@ -977,7 +1056,7 @@ public class SessionImportServiceTest {
             byte[] data = blobs.get(key);
             if (data == null) {
                 throw new ToolPublicationStorageException(
-                        ToolPublicationStorageException.Reason.FAILURE, new IllegalStateException("NoSuchKey"));
+                        ToolPublicationStorageException.Reason.NOT_FOUND, new IllegalStateException("NoSuchKey"));
             }
             return new ByteArrayInputStream(data, (int) offset, (int) length);
         }

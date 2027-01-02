@@ -6351,6 +6351,31 @@ describe('ChatEditor slash command popovers', () => {
     ).not.toContain('Failed to load results');
   });
 
+  it('marks a non-selectable status row disabled for assistive tech', () => {
+    composerCoreState.slashMenu = {
+      kind: 'command',
+      from: 0,
+      to: 3,
+      query: 'do',
+      selectedIndex: 0,
+      items: [
+        { id: 'theme', label: '/theme', apply: '/theme ' },
+        {
+          id: 'managed-status',
+          label: 'Loading Managed workspaces...',
+          apply: '',
+          disabled: true,
+        },
+      ],
+    };
+    renderChatEditor({});
+    const [option, status] = document.querySelectorAll<HTMLElement>(
+      '[data-web-shell-slash-menu] [role="option"]',
+    );
+    expect(option?.getAttribute('aria-disabled')).toBeNull();
+    expect(status?.getAttribute('aria-disabled')).toBe('true');
+  });
+
   it('requests Skills when slash suggestions open and shows loading and failure states', () => {
     const onSkillsOpenChange = vi.fn();
     const props = { onSkillsOpenChange, skillsLoading: true };

@@ -208,9 +208,14 @@ class ManagedLocalToolPublicationTest {
         store.deleteIfPresent(key);
         store.deleteIfPresent(key);
         assertThatThrownBy(() -> store.objectSize(key))
-                .isInstanceOf(ToolPublicationStorageException.class);
+                .isInstanceOfSatisfying(ToolPublicationStorageException.class, error -> assertThat(error.getReason())
+                        .isEqualTo(ToolPublicationStorageException.Reason.NOT_FOUND));
+        assertThatThrownBy(() -> store.open(key))
+                .isInstanceOfSatisfying(ToolPublicationStorageException.class, error -> assertThat(error.getReason())
+                        .isEqualTo(ToolPublicationStorageException.Reason.NOT_FOUND));
         assertThatThrownBy(() -> store.openRange(key, 0, 0, () -> {}))
-                .isInstanceOf(ToolPublicationStorageException.class);
+                .isInstanceOfSatisfying(ToolPublicationStorageException.class, error -> assertThat(error.getReason())
+                        .isEqualTo(ToolPublicationStorageException.Reason.NOT_FOUND));
     }
 
     @Test

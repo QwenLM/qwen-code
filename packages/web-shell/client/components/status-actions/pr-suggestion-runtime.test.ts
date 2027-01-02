@@ -305,13 +305,38 @@ describe('pr-suggestion-runtime', () => {
     ).toBeUndefined();
   });
 
-  it('builds precompress input honoring configured ratio and daemon prompt compact adapter', async () => {
+  it('builds precompress input honoring configured ratio only when autoCompressBeforeRound is enabled and wires cancelSession', async () => {
     const prompt = vi.fn().mockResolvedValue({});
+    const cancel = vi.fn().mockResolvedValue(undefined);
     const clientRef = {
       current: {
         prompt,
+        cancel,
       } satisfies WorkspaceConflictPreflightCapableClient,
     };
+
+    // Schema default (0.65) must NOT leak into manual clicks when
+    // autofixPr.autoCompressBeforeRound is disabled or omitted.
+    const defaultInput = buildPrSuggestionPrecompressInput({
+      clientRef,
+      sessionId: 'sess-1',
+      workspaceCwd: '/repo/qwen-code',
+      tokenCount: 789_017,
+      contextWindow: 1_000_000,
+      settings: {
+        settings: [
+          {
+            key: 'autofixPr.autoCompressBeforeRound',
+            values: { effective: false },
+          },
+          {
+            key: 'autofixPr.autoCompressContextRatio',
+            values: { effective: 0.65 },
+          },
+        ],
+      },
+    });
+    expect(defaultInput?.threshold).toBeUndefined();
 
     const input = buildPrSuggestionPrecompressInput({
       clientRef,
@@ -321,6 +346,10 @@ describe('pr-suggestion-runtime', () => {
       contextWindow: 400_000,
       settings: {
         settings: [
+          {
+            key: 'autofixPr.autoCompressBeforeRound',
+            values: { user: true, effective: true },
+          },
           {
             key: 'autofixPr.autoCompressContextRatio',
             values: { effective: 0.7 },
@@ -348,6 +377,10 @@ describe('pr-suggestion-runtime', () => {
       },
       expect.any(AbortSignal),
     );
+    await input?.cancelSession?.('sess-1');
+    expect(cancel).toHaveBeenCalledWith('sess-1', undefined, {
+      cancelReason: 'interrupted',
+    });
   });
 
   it('forwards sessionIdle/model-switch state and resolves workspace compactSession fallback', () => {

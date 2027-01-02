@@ -4,6 +4,7 @@ import type {
   DaemonWorkspaceProvidersStatus,
 } from '@qwen-code/sdk/daemon';
 import {
+  createActionsHarness,
   createDeferred,
   createModelRefreshHarness,
   reasoningConfigOptions,
@@ -259,5 +260,149 @@ describe('model catalog refresh races', () => {
     expect(h.getConnection().models).toBe(refreshed.models);
     expect(h.getConnection().currentModel).toBe('old-model');
     expect(h.getConnection().contextWindow).toBe(4096);
+  });
+
+  it('reloads standalone draft options and clears a prior options error', async () => {
+    const getStandaloneSessionOptions = vi.fn().mockResolvedValue({
+      v: 1,
+      initialized: true,
+      approvalMode: 'auto-edit',
+      current: { modelId: 'qwen3-max' },
+      providers: [
+        {
+          kind: 'model_provider',
+          status: 'ok',
+          authType: 'openai',
+          current: true,
+          models: [
+            {
+              modelId: 'qwen3-max',
+              name: 'Qwen 3 Max',
+              baseModelId: 'qwen3-max',
+              isCurrent: true,
+              contextLimit: 131_072,
+            },
+          ],
+        },
+      ],
+    });
+    const client = { getStandaloneSessionOptions } as never;
+    const h = createActionsHarness({
+      getClient: () => client,
+      connection: {
+        status: 'connected',
+        sessionContext: { kind: 'standalone' },
+        capabilities: {
+          features: ['standalone_sessions_v1', 'standalone_session_options_v1'],
+        },
+        standaloneSession: { optionsError: 'initial timeout' },
+      },
+    });
+
+    await h.actions.refreshModels();
+
+    expect(getStandaloneSessionOptions).toHaveBeenCalledOnce();
+    expect(h.getConnection()).toMatchObject({
+      models: [
+        expect.objectContaining({
+          id: 'qwen3-max',
+          label: 'Qwen 3 Max',
+          contextWindow: 131_072,
+        }),
+      ],
+      currentModel: 'qwen3-max',
+      currentMode: 'auto-edit',
+      contextWindow: 131_072,
+    });
+    expect(h.getConnection().standaloneSession).toBeUndefined();
+  });
+
+  it('preserves existing standalone models when a retry fails and surfaces the error', async () => {
+    const getStandaloneSessionOptions = vi
+      .fn()
+      .mockRejectedValue(new Error('upstream unavailable'));
+    const client = { getStandaloneSessionOptions } as never;
+    const h = createActionsHarness({
+      getClient: () => client,
+      connection: {
+        status: 'connected',
+        sessionContext: { kind: 'standalone' },
+        capabilities: {
+          features: ['standalone_sessions_v1', 'standalone_session_options_v1'],
+        },
+        models: [{ id: 'default-model', label: 'Default' }],
+        currentModel: 'default-model',
+        currentMode: 'auto-edit',
+      },
+    });
+
+    await expect(h.actions.refreshModels()).rejects.toThrow(
+      'upstream unavailable',
+    );
+
+    expect(h.getConnection().models).toEqual([
+      { id: 'default-model', label: 'Default' },
+    ]);
+    expect(h.getConnection().currentModel).toBe('default-model');
+    expect(h.getConnection().currentMode).toBe('auto-edit');
+    expect(h.getConnection().standaloneSession).toEqual({
+      optionsError: 'upstream unavailable',
+    });
+  });
+
+  it('discards stale standalone refresh results after a session attaches', async () => {
+    const gate = createDeferred<Record<string, unknown>>();
+    const getStandaloneSessionOptions = vi.fn(() => gate.promise);
+    const client = { getStandaloneSessionOptions } as never;
+    const h = createActionsHarness({
+      getClient: () => client,
+      connection: {
+        status: 'connected',
+        sessionContext: { kind: 'standalone' },
+        capabilities: {
+          features: ['standalone_sessions_v1', 'standalone_session_options_v1'],
+        },
+        standaloneSession: { optionsError: 'initial error' },
+      },
+    });
+
+    const refresh = h.actions.refreshModels();
+    await vi.waitFor(() =>
+      expect(getStandaloneSessionOptions).toHaveBeenCalledOnce(),
+    );
+    h.replaceConnection({
+      status: 'connected',
+      sessionId: 'standalone-1',
+      sessionContext: { kind: 'standalone' },
+      models: [{ id: 'session-model', label: 'Session Model' }],
+      currentModel: 'session-model',
+    });
+
+    gate.resolve({
+      v: 1,
+      initialized: true,
+      current: { modelId: 'stale-model' },
+      providers: [
+        {
+          kind: 'model_provider',
+          status: 'ok',
+          authType: 'openai',
+          models: [
+            {
+              modelId: 'stale-model',
+              name: 'Stale',
+              baseModelId: 'stale-model',
+              isCurrent: true,
+            },
+          ],
+        },
+      ],
+    });
+    await refresh;
+
+    expect(h.getConnection().currentModel).toBe('session-model');
+    expect(h.getConnection().models).toEqual([
+      { id: 'session-model', label: 'Session Model' },
+    ]);
   });
 });

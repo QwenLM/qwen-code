@@ -9,9 +9,12 @@ const mock = vi.hoisted(() => ({
   actions: { refreshModels: vi.fn() },
   connection: {
     status: 'connected',
-    sessionId: 'a',
-    workspaceCwd: '/a',
-    sessionContext: { kind: 'workspace' as const, cwd: '/a' },
+    sessionId: 'a' as string | undefined,
+    workspaceCwd: '/a' as string | undefined,
+    sessionContext: { kind: 'workspace', cwd: '/a' } as
+      | { kind: 'workspace'; cwd: string }
+      | { kind: 'standalone' },
+    standaloneSession: undefined as { optionsError?: string } | undefined,
     capabilities: { features: ['workspace_model_reload'] },
   },
   guard: { capture: () => ({ isCurrent: () => true }) },
@@ -35,6 +38,9 @@ function Host({
 beforeEach(async () => {
   mock.actions.refreshModels.mockReset();
   mock.connection.sessionId = 'a';
+  mock.connection.workspaceCwd = '/a';
+  mock.connection.sessionContext = { kind: 'workspace', cwd: '/a' };
+  mock.connection.standaloneSession = undefined;
   mock.connection.capabilities.features = ['workspace_model_reload'];
   container = document.createElement('div');
   root = createRoot(container);
@@ -149,5 +155,34 @@ describe('model refresh controls', () => {
     mock.connection.capabilities.features = [];
     await act(async () => root.render(<Host />));
     expect(state.refresh).toBeUndefined();
+  });
+
+  it('enables refresh and surfaces initial options errors for standalone drafts', async () => {
+    mock.connection.sessionId = undefined;
+    mock.connection.workspaceCwd = undefined;
+    mock.connection.sessionContext = { kind: 'standalone' };
+    mock.connection.capabilities.features = ['standalone_session_options_v1'];
+    mock.connection.standaloneSession = { optionsError: 'catalog timeout' };
+    await act(async () => root.render(<Host />));
+
+    expect(state.refresh).toBeTypeOf('function');
+    expect(state.error).toBe('catalog timeout');
+
+    // A failed retry followed by an external reload that clears optionsError
+    // must clear the local error state even when the draft identity stays the same.
+    mock.actions.refreshModels.mockRejectedValueOnce(new Error('retry failed'));
+    await act(async () => {
+      await state.refresh!();
+    });
+    expect(state.error).toBe('retry failed');
+
+    mock.connection.standaloneSession = undefined;
+    await act(async () => root.render(<Host />));
+    expect(state.error).toBeUndefined();
+
+    mock.connection.sessionId = 'standalone-1';
+    await act(async () => root.render(<Host />));
+    expect(state.refresh).toBeUndefined();
+    expect(state.error).toBeUndefined();
   });
 });
