@@ -7,6 +7,10 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { runHostedHarnessTextTurn } from './hosted-harness-model.js';
+import {
+  parseHostedModelSelection,
+  type HostedModelSelection,
+} from './hosted-model-selection.js';
 
 interface Target {
   tenant: string;
@@ -17,14 +21,16 @@ interface Target {
   messageId: string;
   modelId: string;
   revision: number;
+  modelSelection: unknown;
   requestDigest: string;
   path: string;
   scopeRevision: string;
   sha256: string;
 }
 
-function validPath(path: string) {
+function validPath(path: unknown): path is string {
   return (
+    typeof path === 'string' &&
     path.length <= 1024 &&
     !/^[a-z]:|[\\\p{Cc}\p{Cs}]/iu.test(path) &&
     path
@@ -47,9 +53,34 @@ export async function runHostedExternalText(
   source: 'fresh' | 'recovery',
   take: () => Promise<unknown>,
 ) {
-  const expected = { ...target };
+  if (!target || typeof target !== 'object' || Array.isArray(target))
+    throw new Error('External text dispatch blocked.');
+  const expected = {
+    tenant: target.tenant,
+    actor: target.actor,
+    sessionId: target.sessionId,
+    turnId: target.turnId,
+    promptId: target.promptId,
+    messageId: target.messageId,
+    modelId: target.modelId,
+    revision: target.revision,
+    modelSelection: target.modelSelection,
+    requestDigest: target.requestDigest,
+    path: target.path,
+    scopeRevision: target.scopeRevision,
+    sha256: target.sha256,
+  };
+  let modelSelection: HostedModelSelection | undefined;
+  try {
+    modelSelection = parseHostedModelSelection(expected.modelSelection);
+  } catch {
+    throw new Error('External text dispatch blocked.');
+  }
   if (
     source !== 'fresh' ||
+    !modelSelection ||
+    modelSelection.modelId !== expected.modelId ||
+    modelSelection.revision !== expected.revision ||
     ![
       expected.tenant,
       expected.actor,
@@ -86,7 +117,7 @@ export async function runHostedExternalText(
     Buffer.byteLength(text) > 24576 ||
     createHash('sha256').update(text).digest('hex') !== expected.sha256 ||
     !isDeepStrictEqual(delivery, {
-      target: expected,
+      target: { ...expected, modelSelection },
       snapshot: {
         type: 'external-text/1',
         requestDigest: expected.requestDigest,
@@ -107,7 +138,7 @@ export async function runHostedExternalText(
     signal,
     sessionId: expected.sessionId,
     promptId: expected.promptId,
-    modelSelection: { modelId: expected.modelId, revision: expected.revision },
+    modelSelection,
     history: [],
     prompt: '',
     maxRounds: 1,

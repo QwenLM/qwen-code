@@ -20,7 +20,7 @@ import * as sessionTracing from '@qwen-code/qwen-code-core/telemetry/session-tra
 import * as telemetrySdk from '@qwen-code/qwen-code-core/telemetry/sdk.js';
 import type { Span } from '@opentelemetry/api';
 import { createHash } from 'node:crypto';
-import { externalDelivery } from './hosted-external-text-fixture.js';
+import { externalDelivery } from './__fixtures__/hosted-external-text-fixture.js';
 import { runHostedExternalText } from './hosted-external-text.js';
 import * as classifier from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import { getRuntimeContentGenerator } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';

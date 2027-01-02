@@ -189,21 +189,36 @@ class ExternalTextQueueMySqlIT {
             var pointer = List.of(Map.of("type", "external-text-ref/1", "messageId", held.messageId(), "requestDigest", digest));
             var target = new ExternalTextDispatch("tenant", "actor", "sess-1", "key", held.messageId(),
                     "turn", "prompt", "model", 1, digest, reference);
-            jdbc.update("UPDATE ma_session SET model_id = 'model', model_revision = 1, model_grant_actor_key = 'actor'");
+            String efforts = ManagedModelCatalogStore.encodeReasoningEfforts(List.of("low", "high"));
+            jdbc.update("UPDATE ma_session SET model_id = 'model', model_revision = 1, model_grant_actor_key = 'actor',"
+                    + " reasoning_effort = 'high', model_context_window = 65536, model_reasoning_efforts = ?, is_host_catalog_model = 1", efforts);
             jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status,"
-                    + " gmt_create, gmt_modified, model_id, model_revision) VALUES ('tenant','sess-1','turn','prompt',?,?,'ACCEPTED',1,1,'model',1)",
-                    new ObjectMapper().writeValueAsString(pointer), digests.digest(pointer));
+                    + " gmt_create, gmt_modified, model_id, model_revision, reasoning_effort, model_context_window, model_reasoning_efforts, is_host_catalog_model)"
+                    + " VALUES ('tenant','sess-1','turn','prompt',?,?,'ACCEPTED',1,1,'model',1,'high',65536,?,1)",
+                    new ObjectMapper().writeValueAsString(pointer), digests.digest(pointer), efforts);
             String blocked = "user_message_recovery_blocked";
             refuses(() -> queue.takeExternalText(new ExternalTextDispatch("tenant", "actor", "sess-1", "key", other.messageId(),
                     "turn", "prompt", "model", 1, digest, reference)), blocked);
+            refuses(() -> queue.takeExternalText(new ExternalTextDispatch("tenant", "actor", "sess-1", null, held.messageId(),
+                    "turn", "prompt", null, 1, digest, reference)), blocked);
             jdbc.update("UPDATE ma_session SET model_grant_actor_key = NULL");
             refuses(() -> queue.takeExternalText(target), blocked);
             jdbc.update("UPDATE ma_session SET model_grant_actor_key = 'actor', model_revision = 2");
             refuses(() -> queue.takeExternalText(target), blocked);
             jdbc.update("UPDATE ma_session SET model_revision = 1");
+            jdbc.update("UPDATE ma_turn SET input_json = 'null'");
+            refuses(() -> queue.takeExternalText(target), blocked);
             jdbc.update("UPDATE ma_turn SET input_json = '[]'");
             refuses(() -> queue.takeExternalText(target), blocked);
             jdbc.update("UPDATE ma_turn SET input_json = ?", new ObjectMapper().writeValueAsString(pointer));
+            jdbc.update("UPDATE ma_turn SET is_host_catalog_model = 0");
+            refuses(() -> queue.takeExternalText(target), blocked);
+            jdbc.update("UPDATE ma_turn SET is_host_catalog_model = 1, dispatch_owner = 'racer'");
+            refuses(() -> queue.takeExternalText(target), blocked);
+            jdbc.update("UPDATE ma_turn SET dispatch_owner = NULL");
+            jdbc.update("UPDATE ma_user_message_queue SET is_paused = TRUE");
+            refuses(() -> queue.takeExternalText(target), blocked);
+            jdbc.update("UPDATE ma_user_message_queue SET is_paused = FALSE");
             assertThat(queue.claim("tenant", "sess-1", "prompt", false)).isEmpty();
             assertThat(jdbc.update("UPDATE ma_workspace_access SET actor_id = 'revoked'"
                     + " WHERE tenant_id = 'tenant' AND workspace_id = 'pw_ws' AND actor_id = 'actor'")).isOne();
@@ -223,7 +238,14 @@ class ExternalTextQueueMySqlIT {
             assertThat(jdbc.queryForList("SELECT * FROM ma_user_message WHERE message_id = ?", other.messageId()))
                     .containsExactly(before.getFirst());
             assertThat(result.get("snapshot")).isEqualTo(held.snapshot().toWire(digest));
-            assertThat(result.get("target")).isEqualTo(target.toWire());
+            assertThat(result.get("target")).isEqualTo(Map.ofEntries(
+                    Map.entry("tenant", "tenant"), Map.entry("actor", "actor"), Map.entry("sessionId", "sess-1"),
+                    Map.entry("turnId", "turn"), Map.entry("promptId", "prompt"), Map.entry("messageId", held.messageId()),
+                    Map.entry("modelId", "model"), Map.entry("revision", 1L), Map.entry("requestDigest", digest),
+                    Map.entry("path", reference.get("path")), Map.entry("scopeRevision", reference.get("scopeRevision")),
+                    Map.entry("sha256", reference.get("sha256")), Map.entry("modelSelection", Map.of(
+                            "modelId", "model", "revision", 1L, "contextWindowSize", 65536L,
+                            "reasoningEfforts", List.of("low", "high"), "hostCatalog", true, "reasoningEffort", "high"))));
             refuses(() -> store(db.source(), fixture).takeExternalText(target), blocked);
             refuses(() -> queue.holdExternalText("tenant", "actor", "sess-1", "key", reference), blocked);
             assertThat(jdbc.queryForList("SELECT status FROM ma_turn", String.class)).containsExactly("RECOVERY_BLOCKED");
@@ -232,6 +254,60 @@ class ExternalTextQueueMySqlIT {
             assertThat(jdbc.queryForList("SELECT message_id FROM ma_user_message WHERE turn_id='turn' AND prompt_id='prompt'", String.class))
                     .containsExactly(held.messageId());
             assertThat(reads).hasValue(2);
+        }
+    }
+
+    @Test
+    void concurrentTakesDeliverOnlyOneWinner() throws Exception {
+        try (var db = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            var fixture = new ExternalWorkspaceGitTest();
+            fixture.initialize(db.source());
+            var reference = fixture.reference(TEXT);
+            var jdbc = fixture.files.jdbc;
+            var queue = store(db.source(), fixture);
+            var reads = new AtomicInteger();
+            fixture.files.configureExternalFiles((binding, storage, request) -> {
+                reads.incrementAndGet();
+                return ExternalWorkspaceGitTest.textFrame(TEXT, "text/plain");
+            });
+            var held = queue.holdExternalText("tenant", "actor", "sess-1", "key", reference);
+            var digests = new RequestDigests();
+            var digest = digests.digest(List.of("external-text/1", "tenant", "actor", "sess-1", "key", reference));
+            var pointer = List.of(Map.of("type", "external-text-ref/1", "messageId", held.messageId(), "requestDigest", digest));
+            var target = new ExternalTextDispatch("tenant", "actor", "sess-1", "key", held.messageId(),
+                    "turn", "prompt", "model", 1, digest, reference);
+            jdbc.update("UPDATE ma_session SET model_id = 'model', model_revision = 1, model_grant_actor_key = 'actor', is_host_catalog_model = 1");
+            jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status,"
+                    + " gmt_create, gmt_modified, model_id, model_revision, is_host_catalog_model)"
+                    + " VALUES ('tenant','sess-1','turn','prompt',?,?,'ACCEPTED',1,1,'model',1,1)",
+                    new ObjectMapper().writeValueAsString(pointer), digests.digest(pointer));
+            var gate = new CountDownLatch(1);
+            var pool = Executors.newFixedThreadPool(2);
+            try {
+                var futures = List.of(pool.submit(() -> runRaceTake(queue, target, gate)),
+                        pool.submit(() -> runRaceTake(queue, target, gate)));
+                gate.countDown();
+                assertThat(List.of(futures.get(0).get(20, TimeUnit.SECONDS), futures.get(1).get(20, TimeUnit.SECONDS)))
+                        .containsExactlyInAnyOrder("ok", "user_message_recovery_blocked");
+            } finally {
+                pool.shutdownNow();
+            }
+            assertThat(reads).hasValue(1);
+            assertThat(jdbc.queryForList("SELECT state FROM ma_user_message", String.class))
+                    .containsExactly("external_bound");
+        }
+    }
+
+    private static String runRaceTake(JdbcManagedUserMessageStore queue, ExternalTextDispatch target, CountDownLatch gate) {
+        try {
+            gate.await(5, TimeUnit.SECONDS);
+            queue.takeExternalText(target);
+            return "ok";
+        } catch (ManagedAgentException refusal) {
+            return refusal.getCode();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return "interrupted";
         }
     }
 

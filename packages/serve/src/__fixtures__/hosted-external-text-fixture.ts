@@ -6,8 +6,12 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 
-export function externalDelivery() {
+export function externalDelivery(modelSelection?: Record<string, unknown>) {
   const text = `A3-${randomUUID()}\n原文🦉`;
+  const baseSelection = modelSelection ?? {
+    modelId: 'test-model',
+    revision: 1,
+  };
   const target = {
     tenant: 'tenant',
     actor: 'actor',
@@ -15,8 +19,9 @@ export function externalDelivery() {
     turnId: randomUUID(),
     promptId: randomUUID(),
     messageId: `ext:${randomUUID()}`,
-    modelId: 'test-model',
-    revision: 1,
+    modelId: String(baseSelection['modelId']),
+    revision: Number(baseSelection['revision']),
+    modelSelection: { ...baseSelection },
     path: 'dir/a.txt',
     requestDigest: `sha256:${'a'.repeat(64)}`,
     scopeRevision: 'b'.repeat(64),

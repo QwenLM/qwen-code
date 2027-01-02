@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnModelSelection;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore.HeldText;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -40,8 +41,12 @@ record ExternalTextDispatch(String tenant, String actor, String session, String 
 
     private static JsonNode parse(ObjectMapper json, String value) {
         try {
-            return json.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,
+            JsonNode node = json.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,
                     DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(value);
+            if (node == null || node.isNull()) {
+                throw blocked();
+            }
+            return node;
         } catch (JsonProcessingException invalid) {
             throw blocked();
         }
@@ -49,7 +54,8 @@ record ExternalTextDispatch(String tenant, String actor, String session, String 
 
     Map<String, Object> bind(JdbcTemplate jdbc, RequestDigests digests, ObjectMapper json, long context,
             String status, String profile, String grant) {
-        if (!"ACTIVE".equals(status) || !WorkspaceToolProfiles.isExternal(profile) || !actor.equals(grant)
+        if (key == null || key.isBlank() || messageId == null || modelId == null || requestDigest == null || actor == null
+                || !"ACTIVE".equals(status) || !WorkspaceToolProfiles.isExternal(profile) || !actor.equals(grant)
                 || !messageId.matches("ext:[a-f0-9-]{36}") || revision < 1 || modelId.isBlank()
                 || !requestDigest.equals(digests.digest(List.of("external-text/1", tenant, actor, session, key, reference)))) {
             throw blocked();
@@ -62,19 +68,25 @@ record ExternalTextDispatch(String tenant, String actor, String session, String 
         }
         var held = restore(jdbc, json, tenant, actor, session, messageId, context, requestDigest, reference);
         var pointer = List.of(Map.of("type", "external-text-ref/1", "messageId", messageId, "requestDigest", requestDigest));
-        var turns = jdbc.queryForList("SELECT t.input_json FROM ma_turn t JOIN ma_session s"
+        String modelColumns = "t." + ManagedModelCatalogStore.SELECTION_COLUMNS.replace(", ", ", t.");
+        record Candidate(String inputJson, TurnModelSelection selection) { }
+        var turns = jdbc.query("SELECT t.input_json, " + modelColumns + " FROM ma_turn t JOIN ma_session s"
                 + " ON s.tenant_id = t.tenant_id AND s.session_id = t.session_id JOIN ma_user_message_queue q"
                 + " ON q.tenant_id = s.tenant_id AND q.session_id = s.session_id WHERE t.tenant_id = ? AND t.session_id = ?"
                 + " AND t.turn_id = ? AND t.prompt_id = ? AND t.payload_digest = ? AND t.model_id = ? AND t.model_revision = ?"
+                + " AND t.status = 'ACCEPTED' AND t.is_submission_attempted = FALSE"
                 + " AND s.model_id = t.model_id AND s.model_revision = t.model_revision AND q.is_paused = FALSE"
                 + " AND NOT EXISTS (SELECT 1 FROM ma_user_message m WHERE m.tenant_id = t.tenant_id AND m.session_id = t.session_id"
                 + " AND m.state IN ('queued','claimed','recovery_blocked'))"
                 + " AND NOT EXISTS (SELECT 1 FROM ma_turn other WHERE other.tenant_id = t.tenant_id AND other.session_id = t.session_id"
                 + " AND other.turn_id <> t.turn_id AND other.status IN ('ACCEPTED','RUNNING','CANCELLING','RECOVERY_BLOCKED')) FOR UPDATE",
-                String.class, tenant, session, turnId, promptId, digests.digest(pointer), modelId, revision);
-        if (turns.size() != 1 || !parse(json, turns.getFirst()).equals(json.valueToTree(pointer))) {
+                (row, index) -> new Candidate(row.getString(1), ManagedModelCatalogStore.readSelection(row)),
+                tenant, session, turnId, promptId, digests.digest(pointer), modelId, revision);
+        if (turns.size() != 1 || !parse(json, turns.getFirst().inputJson()).equals(json.valueToTree(pointer))
+                || turns.getFirst().selection() == null || !turns.getFirst().selection().hostCatalog()) {
             throw blocked();
         }
+        var modelSelection = ManagedSessionModelConfigs.selectionPayload(turns.getFirst().selection());
         // Park before handing out bytes: neither a lost commit reply nor an expired lease permits redelivery.
         if (jdbc.update("UPDATE ma_turn SET status = 'RECOVERY_BLOCKED', is_submission_attempted = TRUE,"
                 + " version = version + 1, gmt_modified = " + ManagedSchemaTime.SQL_NOW
@@ -86,15 +98,16 @@ record ExternalTextDispatch(String tenant, String actor, String session, String 
                 turnId, promptId, tenant, session, messageId) != 1) {
             throw blocked();
         }
-        return Map.of("target", toWire(), "snapshot", held.snapshot().toWire(requestDigest));
+        return Map.of("target", toWire(modelSelection), "snapshot", held.snapshot().toWire(requestDigest));
     }
 
-    Map<String, Object> toWire() {
+    private Map<String, Object> toWire(Map<String, Object> modelSelection) {
         return Map.ofEntries(Map.entry("tenant", tenant), Map.entry("actor", actor),
                 Map.entry("sessionId", session), Map.entry("turnId", turnId), Map.entry("promptId", promptId),
                 Map.entry("messageId", messageId), Map.entry("modelId", modelId), Map.entry("revision", revision),
-                Map.entry("requestDigest", requestDigest), Map.entry("path", reference.get("path")),
-                Map.entry("scopeRevision", reference.get("scopeRevision")), Map.entry("sha256", reference.get("sha256")));
+                Map.entry("modelSelection", modelSelection), Map.entry("requestDigest", requestDigest),
+                Map.entry("path", reference.get("path")), Map.entry("scopeRevision", reference.get("scopeRevision")),
+                Map.entry("sha256", reference.get("sha256")));
     }
 
     private static ManagedAgentException blocked() {
