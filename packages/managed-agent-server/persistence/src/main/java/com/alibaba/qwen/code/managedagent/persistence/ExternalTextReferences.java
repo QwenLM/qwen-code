@@ -76,7 +76,26 @@ public final class ExternalTextReferences {
         return snapshot;
     }
 
-    static Snapshot restore(String tenant, String actor, String session, String digest, Map<String, String> reference, JsonNode row) {
+    private static ManagedAgentException blocked() {
+        return new ManagedAgentException(409, "user_message_recovery_blocked", "External text recovery blocked.");
+    }
+
+    record StoredSnapshot(long sequence, Snapshot snapshot) {
+        Snapshot at(long position) {
+            if (sequence != position) {
+                throw blocked();
+            }
+            return snapshot;
+        }
+    }
+
+    static StoredSnapshot restore(String tenant, String actor, String session, String digest, Map<String, String> reference, JsonNode stored) {
+        var sequence = stored.path("sequence");
+        if (!stored.isObject() || stored.size() != 2 || !sequence.isIntegralNumber()
+                || !sequence.canConvertToLong() || sequence.longValue() < 1) {
+            throw blocked();
+        }
+        var row = stored.path("snapshot");
         String text = row.path("text").textValue();
         if (text == null || text.isEmpty() || text.indexOf('\0') >= 0 || !StandardCharsets.UTF_8.newEncoder().canEncode(text)) {
             throw WorkspaceFileStore.unavailable();
@@ -93,7 +112,7 @@ public final class ExternalTextReferences {
                         && !value.equals(row.path(entry.getKey()).textValue()))) {
             throw WorkspaceFileStore.unavailable();
         }
-        return snapshot;
+        return new StoredSnapshot(sequence.longValue(), snapshot);
     }
 
     public static final class Snapshot {
