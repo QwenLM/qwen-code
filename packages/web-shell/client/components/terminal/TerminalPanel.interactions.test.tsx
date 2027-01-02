@@ -129,10 +129,12 @@ describe('TerminalPanel interactions', () => {
     );
   });
 
-  it('opens a release-only socket when closing a live terminal', async () => {
+  it('opens a release-only socket when closing a live terminal without acknowledgement', async () => {
     const ws = await render();
     act(() => ws.open());
     act(() => releaseWebTerminal('terminal:one'));
+    expect(ws.send).toHaveBeenCalledWith('\x00{"type":"release"}');
+    await act(async () => {});
     expect(FakeWebSocket.instances).toHaveLength(2);
     expect(
       new URL(FakeWebSocket.instances[1]!.url).searchParams.get('release'),

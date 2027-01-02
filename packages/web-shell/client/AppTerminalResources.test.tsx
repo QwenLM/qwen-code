@@ -209,7 +209,7 @@ it('does not expose terminal management in managed mode', async () => {
     true,
     provider,
     true,
-    expect.anything(),
+    expect.arrayContaining([expect.objectContaining({ trusted: true, cwd })]),
     cwd,
   ]);
   expect(document.querySelector('button[aria-label="Add panel"]')).toBeNull();
@@ -808,8 +808,10 @@ it('focuses the selected local terminal after opening it from the manager', asyn
   await vi.waitFor(() => {
     expect(testState.terminalFocusCalls).toEqual(['terminal:Other']);
     expect(activeTerminal()).toBe('terminal:Other');
-    expect(document.activeElement?.getAttribute('data-terminal-id')).toBe(
-      'terminal:Other',
-    );
+    expect(
+      document.activeElement
+        ?.closest('[data-terminal-id]')
+        ?.getAttribute('data-terminal-id'),
+    ).toBe('terminal:Other');
   });
 });

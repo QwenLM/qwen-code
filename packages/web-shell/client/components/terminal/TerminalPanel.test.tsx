@@ -176,6 +176,7 @@ describe('TerminalPanel', () => {
       availabilityMock.available = false;
       for (const listener of availabilityMock.listeners) listener();
     });
+    await act(async () => {});
     expect(ws.close).toHaveBeenCalled();
     expect(FakeWebSocket.instances).toHaveLength(1);
   });
@@ -211,7 +212,7 @@ describe('TerminalPanel', () => {
       const ws = await render();
       act(() => ws.open());
       availabilityMock.available = false;
-      if (lateClose) ws.close();
+      if (lateClose) act(() => ws.close());
       else {
         await act(async () => ws.closeWith(1006));
         await act(async () => vi.advanceTimersByTimeAsync(500));
@@ -988,13 +989,16 @@ describe('TerminalPanel', () => {
     expect(terminal.write).not.toHaveBeenCalled();
   });
 
-  it('sends an explicit release control when the tab is closed', async () => {
+  it('sends an explicit release control and skips fallback on a 4004 acknowledgement', async () => {
     const ws = await render();
     act(() => ws.open());
 
     act(() => releaseWebTerminal('terminal:one'));
 
     expect(ws.send).toHaveBeenCalledWith('\x00{"type":"release"}');
+    await act(async () => ws.closeWith(4004));
+    await act(async () => {});
+    expect(FakeWebSocket.instances).toHaveLength(1);
   });
 
   it('releases a detached terminal through a release-only socket', () => {

@@ -4368,6 +4368,7 @@ vi.doMock('../components/terminal/TerminalPanel', async () => {
       terminalId: string;
       cwd?: string;
       enabled?: boolean;
+      active?: boolean;
       focusRef?: import('react').Ref<() => void>;
       unavailable?: boolean;
       onUnavailable?: (
@@ -4378,24 +4379,31 @@ vi.doMock('../components/terminal/TerminalPanel', async () => {
       onLive?: (id: string) => () => void;
     }) => {
       const elementRef = React.useRef<HTMLDivElement | null>(null);
+      const active = props.active !== false;
       React.useImperativeHandle(
         props.focusRef,
         () => () => {
           testState.terminalFocusCalls.push(props.terminalId);
-          elementRef.current?.focus();
+          if (active) elementRef.current?.focus();
         },
-        [props.terminalId],
+        [active, props.terminalId],
       );
       testState.terminalPanelProps.set(props.terminalId, props);
-      return React.createElement('div', {
-        ref: elementRef,
-        tabIndex: -1,
-        'data-testid': 'terminal-panel',
-        'data-web-terminal': '',
-        'data-terminal-id': props.terminalId,
-        'data-enabled': String(props.enabled !== false),
-        'data-unavailable': String(Boolean(props.unavailable)),
-      });
+      return React.createElement(
+        'div',
+        {
+          'data-testid': 'terminal-panel',
+          'data-web-terminal': '',
+          'data-terminal-id': props.terminalId,
+          'data-enabled': String(props.enabled !== false),
+          'data-unavailable': String(Boolean(props.unavailable)),
+        },
+        React.createElement('div', {
+          ref: elementRef,
+          tabIndex: -1,
+          'data-terminal-focus-target': '',
+        }),
+      );
     },
   };
 });

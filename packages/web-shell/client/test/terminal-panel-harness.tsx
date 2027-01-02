@@ -124,6 +124,7 @@ vi.mock('../themeContext', () => ({
 vi.mock('../config/daemon', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../config/daemon')>()),
   getDaemonToken: () => '',
+  isLocalDaemon: vi.fn(() => true),
 }));
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => workspace,
@@ -170,9 +171,17 @@ class FakeWebSocket {
   onclose: ((event: CloseEvent) => void) | null = null;
   readonly send = vi.fn();
   readonly close = vi.fn((code = 1005, reason = '') => {
-    if (this.readyState === FakeWebSocket.CLOSED) return;
-    this.readyState = FakeWebSocket.CLOSED;
-    this.onclose?.({ code, reason, wasClean: true } as CloseEvent);
+    if (
+      this.readyState === FakeWebSocket.CLOSED ||
+      this.readyState === FakeWebSocket.CLOSING
+    ) {
+      return;
+    }
+    this.readyState = FakeWebSocket.CLOSING;
+    void Promise.resolve().then(() => {
+      if (this.readyState === FakeWebSocket.CLOSED) return;
+      this.emitClose(code, reason);
+    });
   });
 
   constructor(
@@ -192,8 +201,13 @@ class FakeWebSocket {
   }
 
   closeWith(code: number, reason = ''): void {
+    this.emitClose(code, reason);
+  }
+
+  private emitClose(code: number, reason = ''): void {
+    if (this.readyState === FakeWebSocket.CLOSED) return;
     this.readyState = FakeWebSocket.CLOSED;
-    this.onclose?.({ code, reason } as CloseEvent);
+    this.onclose?.({ code, reason, wasClean: true } as CloseEvent);
   }
 }
 

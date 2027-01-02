@@ -756,9 +756,11 @@ describe('ManagedRightPanel', () => {
     await render('session-1', undefined, 1, true);
     const dialog = document.body.querySelector('[role="dialog"]');
     expect(dialog).not.toBeNull();
-    const activeElement = document.activeElement as HTMLElement | null;
-    expect(activeElement).not.toBe(document.body);
-    expect(dialog?.contains(activeElement)).toBe(true);
+    const drawerAdd = dialog?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Add panel"]',
+    );
+    expect(drawerAdd).not.toBeNull();
+    expect(document.activeElement).toBe(drawerAdd);
   });
 
   it('anchors the drawer on the left for RTL languages', async () => {
