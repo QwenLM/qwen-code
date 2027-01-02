@@ -48,6 +48,7 @@ import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hoo
 import { onMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
 
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { createDenialState } from '@qwen-code/qwen-code-core/permissions/denialTracking.js';
 import { portableGrant } from '@qwen-code/qwen-code-core/extension/agent-plugins-v1/hook-protocol.js';
 
 import type { PromptRequest } from '@agentclientprotocol/sdk';
@@ -1862,23 +1863,49 @@ describe('Session', () => {
               },
             );
 
-            it('denies a replacement that a permission rule denies', async () => {
-              mockConfig.getPermissionManager = vi.fn().mockReturnValue({
-                isToolEnabled: vi.fn().mockResolvedValue(true),
-                hasRelevantRules: () => true,
-                hasMatchingAskRule: () => false,
-                evaluate: async (ctx: { filePath?: string }) =>
-                  ctx.filePath === '/tmp/c.txt' ? 'deny' : 'default',
-                findMatchingDenyRule: () => 'Write(/tmp/c.txt)',
-              });
-              const { executed, confirmed } = writeTool();
-              await promptWith({ path: '/tmp/a.txt' });
+            it.each([ApprovalMode.DEFAULT, ApprovalMode.AUTO])(
+              'denies a replacement that a permission rule denies in %s',
+              async (mode) => {
+                const auto = mode === ApprovalMode.AUTO;
+                mockConfig.getAutoModeDenialState = createDenialState;
+                mockConfig.setAutoModeDenialState = vi.fn();
+                mockConfig.getPermissionManager = vi.fn().mockReturnValue({
+                  isToolEnabled: vi.fn().mockResolvedValue(true),
+                  hasRelevantRules: () => true,
+                  hasMatchingAskRule: (ctx: { filePath?: string }) =>
+                    auto && ctx.filePath === '/tmp/a.txt',
+                  evaluate: async (ctx: { filePath?: string }) =>
+                    ctx.filePath === '/tmp/c.txt'
+                      ? 'deny'
+                      : auto
+                        ? 'ask'
+                        : 'default',
+                  findMatchingDenyRule: () => 'Write(/tmp/c.txt)',
+                });
+                const { executed, confirmed } = writeTool();
+                const args = { path: '/tmp/a.txt' };
+                if (auto) {
+                  mockConfig.getApprovalMode = vi.fn(() => mode);
+                  mockConfig.getDisableAllHooks = vi.fn(() => false);
+                  const call = { id: 'call-r', name: 'write_file', args };
+                  const signal = new AbortController().signal;
+                  await session['runToolCalls'](signal, 'p', [call]);
+                } else await promptWith(args);
 
-              expect(executed).toEqual([]);
-              expect(confirmed).toEqual([]);
-              expect(mockClient.requestPermission).not.toHaveBeenCalled();
-              recordedError('Write(/tmp/c.txt)');
-            });
+                expect(executed).toEqual([]);
+                expect(confirmed).toEqual([]);
+                expect(mockClient.requestPermission).not.toHaveBeenCalled();
+                recordedError('Write(/tmp/c.txt)');
+                const updates = vi.mocked(mockClient.sessionUpdate).mock.calls;
+                const approvals = updates
+                  .map(([{ update }]) => update._meta?.['autoApproval'])
+                  .filter(Boolean);
+                const blocked = { source: 'policy', result: 'blocked' };
+                expect(approvals).toMatchObject(
+                  auto ? [{ result: 'fallback' }, blocked] : [],
+                );
+              },
+            );
 
             it.each([
               [core.ToolConfirmationOutcome.ProceedOnce, ['/tmp/c.txt']],

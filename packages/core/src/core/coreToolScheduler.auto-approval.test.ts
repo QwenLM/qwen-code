@@ -16,6 +16,7 @@ import {
   type HookExecutionRequest,
   type HookExecutionResponse,
 } from '../confirmation-bus/types.js';
+import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 import { MockTool } from '../test-utils/mock-tool.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import { ToolNames } from '../tools/tool-names.js';
@@ -203,6 +204,36 @@ function lastBatch(onToolCallsUpdate: ReturnType<typeof vi.fn>): ToolCall[] {
 describe('CoreToolScheduler AUTO approval snapshots', () => {
   beforeEach(() => {
     runSideQueryMock.mockReset();
+  });
+
+  it('keeps the batch owner across session switches before and after review starts', async () => {
+    let sessionId = 'batch';
+    const { scheduler } = createHarness(askingTool({}), {
+      getSessionId: () => sessionId,
+    });
+    const request = toolRequest(
+      'batch-review',
+      ToolNames.READ_FILE,
+      {},
+      'prompt',
+    );
+    const record = vi.spyOn(uiTelemetryService, 'recordAutoApproval');
+    try {
+      scheduler['_schedule'] = async () => {
+        sessionId = 'new';
+        const review = scheduler['autoReviews'].start(request);
+        scheduler['activeSessionId'] = undefined;
+        review.policy('approved');
+      };
+      await scheduler.schedule(request, new AbortController().signal);
+      expect(record).toHaveBeenCalledExactlyOnceWith(
+        'batch',
+        request.callId,
+        expect.objectContaining({ result: 'approved' }),
+      );
+    } finally {
+      record.mockRestore();
+    }
   });
 
   it('records policy approval for an inherently allowed tool in AUTO mode', async () => {

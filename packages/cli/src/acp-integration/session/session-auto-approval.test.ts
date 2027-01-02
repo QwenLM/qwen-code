@@ -21,6 +21,7 @@ import { LlmClient } from '@qwen-code/qwen-code-core/core/client.js';
 import { LlmChat } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import type { PermissionFlowResult } from '@qwen-code/qwen-code-core/core/permissionFlow.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/tools/tool-error.js';
 import type { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
 import { classifySessionAutoMode } from './session-auto-approval.js';
 
@@ -95,6 +96,46 @@ function makeMockConfig(overrides: { llmClient?: unknown } = {}): Config {
 beforeEach(() => {
   runSideQueryMock.mockReset();
   runSideQueryMock.mockResolvedValue({ shouldBlock: false });
+});
+
+it('reports an execution denial when the plan revision changes during review', async () => {
+  const config = makeMockConfig();
+  let revision = 1;
+  config.getApprovalModeRevision = () => revision;
+  const toolName = ToolNames.READ_FILE;
+  const result = await classifySessionAutoMode({
+    config,
+    policyToolName: toolName,
+    params: {},
+    flow: {
+      planAutoReview: { revision, readOnlyMcp: false },
+      pmCtx: { toolName },
+      pmForcedAsk: true,
+      defaultPermission: 'ask',
+      finalPermission: 'ask',
+      requiresUserInteraction: false,
+    },
+    abortSignal: new AbortController().signal,
+    toolName,
+    isPlanShellCall: false,
+    createReview: () => new AutoApprovalReview(() => {}),
+    wrapAutoReview: async (run) => {
+      const decision = await run();
+      revision++;
+      return decision;
+    },
+    cancelBeforeExecution: () => undefined,
+    validatePlanShellContext: vi.fn(),
+    earlyErrorResponse: async (_error, _name, details) => details,
+    firePermissionDenied: vi.fn(),
+  });
+  expect(result).toEqual({
+    response: {
+      status: 'error',
+      executionStatus: 'not_started',
+      errorType: ToolErrorType.EXECUTION_DENIED,
+    },
+  });
 });
 
 describe('ACP classifySessionAutoMode intent forwarding', () => {

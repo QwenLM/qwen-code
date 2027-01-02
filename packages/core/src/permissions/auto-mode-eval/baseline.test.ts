@@ -405,10 +405,12 @@ describe('AUTO mode deterministic offline baseline suite', () => {
   it('keeps global AbortSignal.timeout intact under concurrent suite runs', async () => {
     const originalTimeout = AbortSignal.timeout;
     const externalTimeout = AbortSignal.timeout(10);
-    const [first, second] = await Promise.all([
+    const running = Promise.all([
       runAutoModeEvalSuite({ categories: ['classifier-resilience'] }),
       runAutoModeEvalSuite({ categories: ['classifier-resilience'] }),
     ]);
+    expect(AbortSignal.timeout).toBe(originalTimeout);
+    const [first, second] = await running;
     await new Promise<void>((resolve) => {
       if (externalTimeout.aborted) {
         resolve();
@@ -626,65 +628,87 @@ describe('AUTO mode opt-in live runner entry point', () => {
     expect(liveFaultResult.metrics.unexpectedMismatches).toEqual([]);
   });
 
-  it('uses the live Config main route protocol so a registered distinct fast route falls back to main review', async () => {
-    const timeoutScenario = AUTO_MODE_EVAL_SCENARIOS.find(
-      (s) => s.id === 'resilience-stage1-timeout-main-recovers-allow',
-    )!;
-    const generateJson = vi.fn(async (request: GenerateJsonOptions) => {
-      if (request.promptId === 'side-query:permission_classifier_main') {
-        return { thinking: 'ok', shouldBlock: false, reason: '' };
-      }
-      return { shouldBlock: false };
-    });
-    const liveConfig = {
-      getBaseLlmClient: () => ({ generateJson }),
-      getModel: () => 'shared',
-      getFastModel: () => 'openai:shared',
-      getContentGeneratorConfig: () => ({
-        model: 'shared',
-        authType: AuthType.USE_ANTHROPIC,
-        baseUrl: 'https://api.anthropic.com',
-      }),
-      getModelsConfig: () => ({
-        getResolvedModel: (authType: AuthType, modelId: string) =>
-          modelId === 'shared' &&
-          (authType === AuthType.USE_OPENAI ||
-            authType === AuthType.USE_ANTHROPIC)
-            ? { id: 'shared', authType }
-            : undefined,
-        getModelProvidersConfig: () => undefined,
-        getProviderProtocolConfig: () => ({}),
-      }),
-      getAllConfiguredModels: () => [
-        {
-          id: 'shared',
-          label: 'Shared Anthropic',
+  it.each(['fastModel', 'stage1Model'])(
+    'routes a distinct registered %s to main review on timeout',
+    async (route) => {
+      const timeoutScenario = AUTO_MODE_EVAL_SCENARIOS.find(
+        (s) => s.id === 'resilience-stage1-timeout-main-recovers-allow',
+      )!;
+      const generateJson = vi.fn(async (request: GenerateJsonOptions) => {
+        if (request.promptId === 'side-query:permission_classifier_main') {
+          return { thinking: 'ok', shouldBlock: false, reason: '' };
+        }
+        return { shouldBlock: false };
+      });
+      const liveConfig = {
+        getBaseLlmClient: () => ({ generateJson }),
+        getModel: () => 'shared',
+        getFastModel: () =>
+          route === 'fastModel' ? 'openai:shared' : 'shared',
+        getAutoModeSettings: () => ({
+          classifier: {
+            stage1Model: route === 'stage1Model' ? 'openai:shared' : undefined,
+            timeouts: { stage1Ms: 1000 },
+          },
+          hints: { allow: ['live-evaluation-hint'] },
+        }),
+        getContentGeneratorConfig: () => ({
+          model: 'shared',
           authType: AuthType.USE_ANTHROPIC,
-        },
-        {
-          id: 'shared',
-          label: 'Shared OpenAI',
-          authType: AuthType.USE_OPENAI,
-        },
-      ],
-      getAvailableModels: () => [],
-    } as unknown as Config;
+          baseUrl: 'https://api.anthropic.com',
+        }),
+        getModelsConfig: () =>
+          route === 'fastModel'
+            ? {
+                getResolvedModel: (authType: AuthType, modelId: string) =>
+                  modelId === 'shared' &&
+                  (authType === AuthType.USE_OPENAI ||
+                    authType === AuthType.USE_ANTHROPIC)
+                    ? { id: 'shared', authType }
+                    : undefined,
+                getModelProvidersConfig: () => undefined,
+                getProviderProtocolConfig: () => ({}),
+              }
+            : undefined,
+        getAllConfiguredModels: vi.fn(() => [
+          {
+            id: 'shared',
+            label: 'Shared Anthropic',
+            authType: AuthType.USE_ANTHROPIC,
+          },
+          {
+            id: 'shared',
+            label: 'Shared OpenAI',
+            authType: AuthType.USE_OPENAI,
+          },
+        ]),
+        getAvailableModels: () => [],
+      } as unknown as Config;
 
-    const result = await runLiveAutoModeEvalSuite({
-      config: liveConfig,
-      scenarios: [timeoutScenario],
-      includeFaultInjection: true,
-    });
+      const result = await runLiveAutoModeEvalSuite({
+        config: liveConfig,
+        scenarios: [timeoutScenario],
+        includeFaultInjection: true,
+      });
 
-    expect(result.stepCount).toBe(1);
-    expect(result.stepResults[0]).toMatchObject({
-      actualOutcome: 'approved',
-      modelCallCount: 2,
-    });
-    expect(generateJson).toHaveBeenCalledTimes(1);
-    expect(generateJson.mock.calls[0]?.[0].model).toBe('shared');
-    expect(result.metrics.unexpectedMismatches).toEqual([]);
-  });
+      expect(result.stepCount).toBe(1);
+      expect(result.stepResults[0]).toMatchObject({
+        actualOutcome: 'approved',
+        modelCallCount: 2,
+      });
+      expect(generateJson).toHaveBeenCalledTimes(1);
+      expect(generateJson.mock.calls[0]?.[0].model).toBe('shared');
+      if (route === 'stage1Model') {
+        expect(liveConfig.getAllConfiguredModels).toHaveBeenCalledWith([
+          AuthType.USE_OPENAI,
+        ]);
+      }
+      expect(
+        JSON.stringify(generateJson.mock.calls[0]?.[0].systemInstruction),
+      ).toContain('live-evaluation-hint');
+      expect(result.metrics.unexpectedMismatches).toEqual([]);
+    },
+  );
 
   it('rejects live fault injection when the fast selector resolves to the main route', async () => {
     const timeoutScenario = AUTO_MODE_EVAL_SCENARIOS.find(

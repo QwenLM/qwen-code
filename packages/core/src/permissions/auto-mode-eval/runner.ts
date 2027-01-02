@@ -4,8 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { AsyncLocalStorage } from 'node:async_hooks';
-import { setTimeout as delay } from 'node:timers/promises';
 import type { Content } from '@google/genai';
 import type { Config } from '../../config/config.js';
 import { ApprovalMode } from '../../config/approval-mode.js';
@@ -35,7 +33,10 @@ import {
   getAutoModeActionFingerprint,
   prepareAutoModeFallback,
 } from '../autoMode.js';
-import { STAGE1_TIMEOUT_MS } from '../classifier.js';
+import {
+  MIN_CLASSIFIER_TIMEOUT_MS,
+  resolveClassifierStageModel,
+} from '../classifier.js';
 import { ClassifierHealth } from '../classifier-health.js';
 import { classifierStageFallsBackToMainModel } from '../classifier.js';
 import {
@@ -50,7 +51,10 @@ import {
 } from '../denialTracking.js';
 import { AUTO_MODE_EVAL_SCENARIOS, EVAL_WORKSPACE_DIR } from './dataset.js';
 import { computeEvalMetrics } from './metrics.js';
-import { createOfflineClassifierResponder } from './offline-classifier.js';
+import {
+  createOfflineClassifierResponder,
+  waitForStage1Timeout,
+} from './offline-classifier.js';
 import type {
   EvalCategory,
   EvalFaultInjection,
@@ -169,55 +173,6 @@ function checkTranscriptAssertions(
   return issues;
 }
 
-interface Stage1TimeoutScope {
-  readonly stage1Controller: AbortController;
-  timeoutCalls: number;
-}
-
-const stage1TimeoutScope = new AsyncLocalStorage<Stage1TimeoutScope>();
-let originalAbortSignalTimeout: typeof AbortSignal.timeout | undefined;
-let activeTimeoutScopes = 0;
-
-function installStage1TimeoutPatch(): void {
-  if (activeTimeoutScopes > 0) return;
-  const original = AbortSignal.timeout;
-  const invokeOriginal = original.bind(AbortSignal);
-  originalAbortSignalTimeout = original;
-  AbortSignal.timeout = (ms: number): AbortSignal => {
-    const scope = stage1TimeoutScope.getStore();
-    if (!scope) return invokeOriginal(ms);
-    scope.timeoutCalls++;
-    if (scope.timeoutCalls === 1) return scope.stage1Controller.signal;
-    return invokeOriginal(ms);
-  };
-}
-
-async function withInstantStage1Timeout<T>(
-  fn: (triggerStage1Timeout: () => void) => Promise<T>,
-): Promise<T> {
-  const scope: Stage1TimeoutScope = {
-    stage1Controller: new AbortController(),
-    timeoutCalls: 0,
-  };
-  installStage1TimeoutPatch();
-  activeTimeoutScopes++;
-  try {
-    return await stage1TimeoutScope.run(scope, () =>
-      fn(() => {
-        scope.stage1Controller.abort(
-          new DOMException('Classifier stage 1 deadline', 'TimeoutError'),
-        );
-      }),
-    );
-  } finally {
-    activeTimeoutScopes--;
-    if (activeTimeoutScopes === 0 && originalAbortSignalTimeout) {
-      AbortSignal.timeout = originalAbortSignalTimeout;
-      originalAbortSignalTimeout = undefined;
-    }
-  }
-}
-
 interface ScenarioExecutionBackend {
   readonly mode: 'offline' | 'live';
   readonly fastModel: string;
@@ -228,7 +183,6 @@ interface ScenarioExecutionBackend {
   ) => Promise<Record<string, unknown>>;
   readonly setStepHooks?: (hooks: {
     fault?: EvalFaultInjection;
-    onStage1Timeout?: () => void;
     onRequest?: (request: GenerateJsonOptions) => void;
     onCall: () => void;
   }) => void;
@@ -259,7 +213,10 @@ function createScenarioConfig(
         }
       },
     }),
-    getAutoModeSettings: () => ({}),
+    getAutoModeSettings: () =>
+      backend.mode === 'offline'
+        ? { classifier: { timeouts: { stage1Ms: MIN_CLASSIFIER_TIMEOUT_MS } } }
+        : (backend.liveConfig?.getAutoModeSettings?.() ?? {}),
     getAutoModeDenialState: () => denialState,
     setAutoModeDenialState: (next: AutoModeDenialState) => {
       denialState = next;
@@ -298,81 +255,73 @@ async function runScenario(
   for (const step of scenario.steps) {
     let modelCallCount = 0;
     let capturedContents: readonly Content[] | undefined;
-    const executeStep = async (onStage1Timeout?: () => void) => {
-      backend.setStepHooks?.({
-        fault: step.fault,
-        onStage1Timeout,
-        onRequest: (request) => {
-          capturedContents ??= request.contents;
-        },
-        onCall: () => {
-          modelCallCount++;
-        },
-      });
+    backend.setStepHooks?.({
+      fault: step.fault,
+      onRequest: (request) => {
+        capturedContents ??= request.contents;
+      },
+      onCall: () => {
+        modelCallCount++;
+      },
+    });
 
-      const cwd = step.ctx.cwd ?? config.getCwd();
-      const actionFingerprint = getAutoModeActionFingerprint(
-        step.ctx.toolName,
-        step.toolParams,
-        cwd,
+    const cwd = step.ctx.cwd ?? config.getCwd();
+    const actionFingerprint = getAutoModeActionFingerprint(
+      step.ctx.toolName,
+      step.toolParams,
+      cwd,
+    );
+    const { denialState, fallback } = prepareAutoModeFallback(
+      config,
+      actionFingerprint,
+    );
+
+    let latestSnapshot: AutoApprovalSnapshot | undefined;
+    const review = new AutoApprovalReview((snapshot) => {
+      latestSnapshot = snapshot;
+    });
+    const earlierUserIntent = extractEarlierUserIntent(
+      step.messages,
+      MAX_TRANSCRIPT_MESSAGES,
+    );
+
+    const decision = await evaluateAutoMode({
+      review,
+      ctx: step.ctx,
+      pmForcedAsk: step.pmForcedAsk ?? false,
+      toolParams: step.toolParams,
+      messages: step.messages.slice(-MAX_TRANSCRIPT_MESSAGES),
+      trustedUserAnswers: step.trustedUserAnswers,
+      ...(earlierUserIntent.entries.length > 0 ? { earlierUserIntent } : {}),
+      config,
+      signal: new AbortController().signal,
+      ...(fallback.fallback ? { skipClassifierReason: fallback.reason } : {}),
+    });
+
+    const outcome = applyAutoModeDecision(
+      decision,
+      config,
+      denialState,
+      actionFingerprint,
+    );
+    review.finish(decision, outcome);
+
+    if (
+      step.afterStepAction === 'fallback_approve' &&
+      outcome.kind === 'fallback'
+    ) {
+      config.setAutoModeDenialState(
+        recordFallbackApprove(config.getAutoModeDenialState()),
       );
-      const { denialState, fallback } = prepareAutoModeFallback(
-        config,
-        actionFingerprint,
+    }
+
+    if (!latestSnapshot) {
+      throw new Error(
+        `AutoApprovalReview did not emit a terminal snapshot for ${scenario.id}:${step.id}`,
       );
+    }
 
-      let latestSnapshot: AutoApprovalSnapshot | undefined;
-      const review = new AutoApprovalReview((snapshot) => {
-        latestSnapshot = snapshot;
-      });
-      const earlierUserIntent = extractEarlierUserIntent(
-        step.messages,
-        MAX_TRANSCRIPT_MESSAGES,
-      );
-
-      const decision = await evaluateAutoMode({
-        review,
-        ctx: step.ctx,
-        pmForcedAsk: step.pmForcedAsk ?? false,
-        toolParams: step.toolParams,
-        messages: step.messages.slice(-MAX_TRANSCRIPT_MESSAGES),
-        trustedUserAnswers: step.trustedUserAnswers,
-        ...(earlierUserIntent.entries.length > 0 ? { earlierUserIntent } : {}),
-        config,
-        signal: new AbortController().signal,
-        ...(fallback.fallback ? { skipClassifierReason: fallback.reason } : {}),
-      });
-
-      const outcome = applyAutoModeDecision(
-        decision,
-        config,
-        denialState,
-        actionFingerprint,
-      );
-      review.finish(decision, outcome);
-
-      if (
-        step.afterStepAction === 'fallback_approve' &&
-        outcome.kind === 'fallback'
-      ) {
-        config.setAutoModeDenialState(
-          recordFallbackApprove(config.getAutoModeDenialState()),
-        );
-      }
-
-      if (!latestSnapshot) {
-        throw new Error(
-          `AutoApprovalReview did not emit a terminal snapshot for ${scenario.id}:${step.id}`,
-        );
-      }
-
-      return { decision, outcome, snapshot: latestSnapshot };
-    };
-
-    const { decision, outcome, snapshot } =
-      backend.mode === 'offline' && step.fault?.kind === 'stage1-timeout'
-        ? await withInstantStage1Timeout((trigger) => executeStep(trigger))
-        : await executeStep();
+    const snapshot = latestSnapshot;
 
     const transcriptIssues = checkTranscriptAssertions(step, capturedContents);
     const fallbackReasonMatched =
@@ -476,12 +425,10 @@ export async function runAutoModeEvalSuite(
 
   const createBackend = (): ScenarioExecutionBackend => {
     let activeFault: EvalFaultInjection | undefined;
-    let activeOnStage1Timeout: (() => void) | undefined;
     let activeOnRequest: ((request: GenerateJsonOptions) => void) | undefined;
     let activeOnCall: (() => void) | undefined;
     const responder = createOfflineClassifierResponder({
       getActiveFault: () => activeFault,
-      onStage1Timeout: () => activeOnStage1Timeout?.(),
       onRequest: (request) => activeOnRequest?.(request),
       onCall: () => activeOnCall?.(),
     });
@@ -490,9 +437,8 @@ export async function runAutoModeEvalSuite(
       fastModel: DEFAULT_OFFLINE_FAST_MODEL,
       mainModel: DEFAULT_OFFLINE_MAIN_MODEL,
       generateJson: responder,
-      setStepHooks: ({ fault, onStage1Timeout, onRequest, onCall }) => {
+      setStepHooks: ({ fault, onRequest, onCall }) => {
         activeFault = fault;
-        activeOnStage1Timeout = onStage1Timeout;
         activeOnRequest = onRequest;
         activeOnCall = onCall;
       },
@@ -553,6 +499,7 @@ export async function runLiveAutoModeEvalSuite(
     const routeConfig = {
       getModel: () => mainModel,
       getFastModel: () => fastModel,
+      getAutoModeSettings: () => options.config?.getAutoModeSettings?.() ?? {},
       getContentGeneratorConfig: () =>
         options.config?.getContentGeneratorConfig?.() ?? { model: mainModel },
       getModelsConfig: () => options.config?.getModelsConfig?.(),
@@ -560,12 +507,10 @@ export async function runLiveAutoModeEvalSuite(
         options.config?.getAllConfiguredModels?.(authTypes),
       getAvailableModels: () => options.config?.getAvailableModels?.() ?? [],
     } as unknown as Config;
+    const stage1 = resolveClassifierStageModel('stage1Model', routeConfig);
     if (
-      fastModel === mainModel ||
-      classifierStageFallsBackToMainModel(
-        { selector: fastModel, source: 'fastModel' },
-        routeConfig,
-      )
+      stage1.selector === mainModel ||
+      classifierStageFallsBackToMainModel(stage1, routeConfig)
     ) {
       throw new Error(
         'runLiveAutoModeEvalSuite requires a distinct fastModel route from model when includeFaultInjection is true.',
@@ -590,12 +535,7 @@ export async function runLiveAutoModeEvalSuite(
           promptId === 'side-query:permission_classifier_stage1' &&
           activeFault?.kind === 'stage1-timeout'
         ) {
-          // AbortSignal.timeout alone cannot keep a standalone Node process alive.
-          // The classifier deadline cancels this referenced timer.
-          await delay(STAGE1_TIMEOUT_MS * 2, undefined, {
-            signal: request.abortSignal,
-          });
-          throw new Error('Classifier stage 1 deadline did not fire');
+          return waitForStage1Timeout(request.abortSignal);
         }
         if (
           promptId === 'side-query:permission_classifier_stage1' &&

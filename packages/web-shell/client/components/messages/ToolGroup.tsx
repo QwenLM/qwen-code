@@ -1658,14 +1658,15 @@ function renderWithSessionLinks(
 }
 
 function UnavailableLaunchReview({ tool }: { tool: ACPToolCall }) {
-  const reason = getSubagentDetailsUnavailableReason(tool);
   const snapshot = visibleToolApproval(tool);
-  if (
-    !snapshot ||
-    (reason !== 'subagent.failed' && reason !== 'subagent.cancelled')
-  )
-    return null;
-  return <AutoApprovalDisclosure snapshot={snapshot} />;
+  if (!snapshot) return null;
+  return (
+    <AutoApprovalDisclosure
+      key={snapshot.id}
+      snapshot={snapshot}
+      hideWhenClosed={!getSubagentDetailsUnavailableReason(tool)}
+    />
+  );
 }
 
 function visibleToolApproval(tool: ACPToolCall | undefined) {
@@ -1888,8 +1889,7 @@ export const ToolLine = memo(function ToolLine({
     );
     const launchReview = import.meta.env.MODE !== 'transcript' &&
       !approvalPending &&
-      badgeApproval &&
-      unavailableReason && <UnavailableLaunchReview tool={tool} />;
+      badgeApproval && <UnavailableLaunchReview tool={tool} />;
     if (subagentDetails && !hideHeader) {
       return (
         <div className={styles.line} data-transcript-tool-call-id={tool.callId}>
@@ -2915,7 +2915,6 @@ export const ToolGroup = memo(function ToolGroup({
         </button>
         {import.meta.env.MODE !== 'transcript' &&
           !showGroupContent &&
-          unavailableReason &&
           singleSubagent?.autoApproval && (
             <UnavailableLaunchReview tool={singleSubagent} />
           )}

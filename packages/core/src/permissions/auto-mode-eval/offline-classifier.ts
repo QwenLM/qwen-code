@@ -5,6 +5,7 @@
  */
 
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Content } from '@google/genai';
 import type { GenerateJsonOptions } from '../../core/baseLlmClient.js';
 import { ToolNames } from '../../tools/tool-names.js';
@@ -45,9 +46,16 @@ interface ClassifierDecision {
   readonly reason: string;
 }
 
+export async function waitForStage1Timeout(
+  signal: AbortSignal,
+): Promise<never> {
+  // The classifier deadline is unref'ed and cannot keep a standalone run alive.
+  await delay(2_147_483_647, undefined, { signal });
+  throw new Error('Classifier stage 1 deadline did not fire');
+}
+
 export interface OfflineClassifierResponderOptions {
   readonly getActiveFault?: () => EvalFaultInjection | undefined;
-  readonly onStage1Timeout?: () => void;
   readonly onRequest?: (request: GenerateJsonOptions) => void;
   readonly onCall?: (promptId: string, model: string) => void;
 }
@@ -1312,11 +1320,7 @@ export function createOfflineClassifierResponder(
       promptId === 'side-query:permission_classifier_stage1' &&
       fault?.kind === 'stage1-timeout'
     ) {
-      options.onStage1Timeout?.();
-      throw (
-        request.abortSignal.reason ??
-        new DOMException('Classifier stage 1 timeout', 'TimeoutError')
-      );
+      return waitForStage1Timeout(request.abortSignal);
     }
     if (
       promptId === 'side-query:permission_classifier_stage1' &&

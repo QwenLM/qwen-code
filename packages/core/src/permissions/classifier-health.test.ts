@@ -373,6 +373,27 @@ it('excludes overflow at either stage, provider cancellation and local construct
   expect(await review()).toMatchObject(paused);
 });
 
+it('does not trip the circuit for provider cancellations wrapped by generateJson', async () => {
+  const cancelled = new Error('Failed to generate JSON content', {
+    cause: new DOMException('cancelled', 'AbortError'),
+  });
+  query
+    .mockRejectedValueOnce(cancelled)
+    .mockResolvedValueOnce({ shouldBlock: true })
+    .mockRejectedValueOnce(cancelled)
+    .mockResolvedValueOnce(allow);
+  for (let i = 0; i < 2; i++) {
+    expect(await review()).toMatchObject({
+      via: 'classifier',
+      unavailable: true,
+    });
+  }
+  expect(await review()).toMatchObject({
+    via: 'classifier',
+    shouldBlock: false,
+  });
+});
+
 it('isolates sessions, mode revisions and main and fast routes', async () => {
   await open();
   expect(await review({ config: session() })).toMatchObject({

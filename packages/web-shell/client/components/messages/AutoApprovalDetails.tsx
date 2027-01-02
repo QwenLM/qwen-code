@@ -109,22 +109,33 @@ export function AutoApprovalBadge({
 
 export function AutoApprovalDisclosure({
   snapshot,
+  hideWhenClosed = false,
 }: {
   snapshot: AutoApprovalSnapshot;
+  hideWhenClosed?: boolean;
 }) {
-  return <AutoApprovalDetails snapshot={snapshot} collapsible />;
+  return (
+    <AutoApprovalDetails
+      snapshot={snapshot}
+      collapsible
+      hideWhenClosed={hideWhenClosed}
+    />
+  );
 }
 
 export function AutoApprovalDetails({
   snapshot,
   collapsible = false,
+  hideWhenClosed = false,
 }: {
   snapshot: AutoApprovalSnapshot;
   collapsible?: boolean;
+  hideWhenClosed?: boolean;
 }) {
   const { t, language } = useI18n();
+  const [open, setOpen] = useState(false);
   const visible = useAutoApprovalReviewVisible(snapshot);
-  if (!visible) return null;
+  if (!visible || (hideWhenClosed && !open)) return null;
 
   const title = t('autoApproval.title');
   const details = (
@@ -193,8 +204,15 @@ export function AutoApprovalDetails({
   );
   if (!collapsible) return details;
   return (
-    <details className={styles.lineDetail}>
-      <summary>{title}</summary>
+    <details className={styles.lineDetail} open={open}>
+      <summary
+        onClick={(event) => {
+          event.preventDefault();
+          setOpen(!open);
+        }}
+      >
+        {title}
+      </summary>
       {details}
     </details>
   );

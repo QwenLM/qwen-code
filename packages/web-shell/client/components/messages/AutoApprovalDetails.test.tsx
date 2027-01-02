@@ -88,6 +88,44 @@ describe('agent launch approval', () => {
     autoApproval: snapshot(),
   };
 
+  it.each(['single', 'parallel', 'group'])(
+    'keeps an open %s launch review across readiness',
+    (kind) => {
+      const row = (ready: boolean) => {
+        const launching = {
+          ...tool,
+          status: 'in_progress' as const,
+          subagentSessionReady: ready,
+        };
+        if (kind === 'group') return <ToolGroup tools={[launching]} />;
+        return kind === 'parallel' ? (
+          <ParallelAgentsGroup
+            agents={[launching, { ...tool, callId: 'second' }]}
+          />
+        ) : (
+          <ToolLine tool={launching} />
+        );
+      };
+      const view = render(row(false));
+      if (kind === 'parallel')
+        act(() => view.querySelector<HTMLElement>('[aria-expanded]')!.click());
+      const summary = view.querySelector('summary')!;
+      act(() => summary.click());
+      const details = summary.closest('details')!;
+      expect(details.textContent?.match(/Auto approval/gi)).toHaveLength(1);
+      act(() =>
+        mounted
+          .at(-1)!
+          .root.render(<I18nProvider language="en">{row(true)}</I18nProvider>),
+      );
+      expect(view.contains(details)).toBe(true);
+      expect(details.open).toBe(true);
+      expect(details.textContent).toContain('fast-model');
+      act(() => summary.click());
+      expect(view.querySelector('details[open]')).toBeNull();
+    },
+  );
+
   it('updates a collapsed message when only its approval changes', () => {
     const row = (result: AutoApprovalSnapshot['result']) => (
       <MessageItem
