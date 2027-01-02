@@ -13,6 +13,12 @@ import { summarizeUnifiedDiff } from '../agents/arena/diff-summary.js';
 import { GitWorktreeService } from './gitWorktreeService.js';
 import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 
+// Real git invocations (plus any user-global hooks) can take 10–20s per setup
+// on slower runners; bump per-test and per-hook timeouts so the suite isn't
+// flaky on CI, matching the sibling hooks/symlinks integration suites.
+const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
+vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
+
 const tmpDirs: string[] = [];
 
 afterEach(() => {
@@ -79,6 +85,36 @@ it.each([
   },
 );
 
+it('keeps non-ASCII paths separate in Arena summaries', async () => {
+  const repo = initRepo('qwen-linked-path-');
+  const wt = addReviewWorktree(repo);
+  execFileSync('git', ['config', 'core.quotePath', 'true'], { cwd: repo });
+  fs.writeFileSync(path.join(wt, 'README.md'), 'changed\n');
+  fs.writeFileSync(path.join(wt, '文.txt'), 'new\n');
+  const service = new GitWorktreeService(repo, path.dirname(wt));
+  const patch = await service.getWorktreeDiff(wt, 'main');
+  expect(summarizeUnifiedDiff(patch).files).toMatchObject([
+    { path: 'README.md', additions: 1, deletions: 1 },
+    { path: '文.txt', additions: 1, deletions: 0 },
+  ]);
+});
+
+it('applies a mid-file edit with diff.context=0', async () => {
+  const repo = initRepo('qwen-linked-context-');
+  const file = path.join(repo, 'README.md');
+  fs.writeFileSync(file, 'first\nmiddle\nlast\n');
+  execFileSync('git', ['commit', '--no-verify', '-qam', 'expand README'], {
+    cwd: repo,
+  });
+  const wt = addReviewWorktree(repo);
+  execFileSync('git', ['config', 'diff.context', '0'], { cwd: repo });
+  const edited = 'first\nchanged\nlast\n';
+  fs.writeFileSync(path.join(wt, 'README.md'), edited);
+  const service = new GitWorktreeService(repo, path.dirname(wt));
+  expect(await service.applyWorktreeChanges(wt)).toEqual({ success: true });
+  expect(fs.readFileSync(file, 'utf8')).toBe(edited);
+});
+
 it('renders a gitlink as a patch with diff.submodule=log', async () => {
   const repo = initRepo('qwen-linked-gitlink-');
   const wt = addReviewWorktree(repo);
@@ -94,13 +130,7 @@ it('renders a gitlink as a patch with diff.submodule=log', async () => {
 const isLinked = (repo: string, target: string) =>
   new GitWorktreeService(repo).isRegisteredLinkedWorktree(target);
 
-// Real git invocations (plus any user-global hooks) can take 10–20s per setup
-// on slower runners; bump per-test and per-hook timeouts so the suite isn't
-// flaky on CI, matching the sibling hooks/symlinks integration suites.
 describe('GitWorktreeService.isRegisteredLinkedWorktree() (real git)', () => {
-  const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
-  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
-
   it('returns false for the repository primary working tree', async () => {
     const repo = initRepo('qwen-linked-main-');
     expect(await isLinked(repo, repo)).toBe(false);
@@ -239,9 +269,6 @@ describe('GitWorktreeService.isRegisteredLinkedWorktree() (real git)', () => {
 });
 
 describe('GitWorktreeService.getMainWorktreePath() (real git)', () => {
-  const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
-  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
-
   it('answers the main tree even when called from inside a linked worktree', async () => {
     // The anchor this PR re-anchored on: `--show-toplevel` from a linked
     // worktree names the worktree's OWN root, which spuriously refused

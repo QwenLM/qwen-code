@@ -1162,6 +1162,7 @@ const PATCH_DIFF_FLAGS = [
   '--no-textconv',
   '--no-color',
   '--submodule=short',
+  '--unified=3',
   '--src-prefix=a/',
   '--dst-prefix=b/',
 ] as const;
@@ -3257,7 +3258,9 @@ export class GitWorktreeService {
   ): Promise<string> {
     try {
       const { simpleGit } = await loadSimpleGit();
-      const worktreeGit = simpleGit(worktreePath);
+      const worktreeGit = simpleGit(worktreePath, {
+        config: ['core.quotePath=false'],
+      });
       const base =
         (await this.resolveBaseline(worktreeGit)) ??
         baseBranch ??
