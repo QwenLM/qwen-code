@@ -3812,6 +3812,7 @@ describe('ArtifactPanel add menu', () => {
             reviewChanges={[]}
             selectedReviewPath={null}
             sideTaskAvailable
+            sideTaskShortcutKey="n"
             sideTasks={[
               {
                 sessionId: 'side-1',
@@ -3837,18 +3838,16 @@ describe('ArtifactPanel add menu', () => {
     ).find((button) => button.textContent?.includes('Side task'));
     act(() => {
       sideTask?.dispatchEvent(
-        new MouseEvent('mouseover', { bubbles: true, cancelable: true }),
+        new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
       );
     });
 
     const existing = Array.from(
       document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
     ).find((button) => button.textContent === 'Investigate flaky tests');
-    const create = Array.from(
-      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    ).find((button) => button.textContent === 'New');
+    const create = document.body.querySelector('[role="menuitem"]');
     expect(existing).not.toBeUndefined();
-    expect(create).not.toBeUndefined();
+    expect(create?.textContent).toBe('NewCtrl+Alt+N');
 
     act(() => existing?.click());
     expect(onOpenSideTask).toHaveBeenCalledWith({
@@ -3859,12 +3858,11 @@ describe('ArtifactPanel add menu', () => {
 
     act(() => {
       sideTask?.dispatchEvent(
-        new MouseEvent('mouseover', { bubbles: true, cancelable: true }),
+        new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
       );
     });
-    const reopenedCreate = Array.from(
-      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    ).find((button) => button.textContent === 'New');
+    const reopenedCreate =
+      document.body.querySelector<HTMLElement>('[role="menuitem"]');
     act(() => reopenedCreate?.click());
     expect(onCreateSideTask).toHaveBeenCalledOnce();
   });
@@ -3926,7 +3924,7 @@ describe('ArtifactPanel add menu', () => {
       ).find((button) => button.textContent?.includes('Side task'));
       act(() => {
         sideTask?.dispatchEvent(
-          new MouseEvent('mouseover', { bubbles: true, cancelable: true }),
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
         );
       });
     };
@@ -4022,7 +4020,7 @@ describe('ArtifactPanel add menu', () => {
     ).find((button) => button.textContent?.includes('Side task'));
     act(() => {
       sideTask?.dispatchEvent(
-        new MouseEvent('mouseover', { bubbles: true, cancelable: true }),
+        new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
       );
     });
     const archived = Array.from(

@@ -88,6 +88,7 @@ import { TurnCallsPanel } from './TurnCallsPanel';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import { normalizeTextMediaType } from '../../utils/imageIngestion';
+import { getNavigatorPlatform } from '../../utils/platform';
 import { DialogShell } from '../dialogs/DialogShell';
 import { FileTypeIcon } from '../FileTypeIcon';
 import { PrPanelTabHost, PrPanelTabIcon } from '../pr-panel/PrPanelTabHost';
@@ -104,6 +105,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
@@ -616,6 +618,7 @@ interface ArtifactPanelProps {
   onInsertPreviewContext?: (text: string) => void;
   items?: readonly WebShellRightPanelItem[];
   sideTaskAvailable?: boolean;
+  sideTaskShortcutKey?: string;
   sideTasks?: readonly SideTaskListItem[];
   archivedSideTasks?: readonly SideTaskListItem[];
   sideTasksLoading?: boolean;
@@ -891,6 +894,7 @@ export function ArtifactPanel({
   onInsertPreviewContext,
   items = DEFAULT_RIGHT_PANEL_ITEMS,
   sideTaskAvailable = false,
+  sideTaskShortcutKey,
   sideTasks = [],
   archivedSideTasks = [],
   sideTasksLoading = false,
@@ -955,14 +959,17 @@ export function ArtifactPanel({
   const sideTaskMenuCloseTimerRef = useRef<ReturnType<
     typeof setTimeout
   > | null>(null);
-  const openSideTaskMenu = useCallback(() => {
+  // Touch uses the dropdown's press handler. Compatibility mouse events
+  // after a tap can otherwise arm the hover timer and dismiss the menu.
+  const openSideTaskMenu = useCallback((event: ReactPointerEvent) => {
     if (sideTaskMenuCloseTimerRef.current) {
       clearTimeout(sideTaskMenuCloseTimerRef.current);
       sideTaskMenuCloseTimerRef.current = null;
     }
-    setSideTaskMenuOpen(true);
+    if (event.pointerType !== 'touch') setSideTaskMenuOpen(true);
   }, []);
-  const scheduleSideTaskMenuClose = useCallback(() => {
+  const scheduleSideTaskMenuClose = useCallback((event: ReactPointerEvent) => {
+    if (event.pointerType === 'touch') return;
     if (sideTaskMenuCloseTimerRef.current) {
       clearTimeout(sideTaskMenuCloseTimerRef.current);
     }
@@ -1032,6 +1039,20 @@ export function ArtifactPanel({
       : hasGitChangesItem
         ? t('changeOverview.description')
         : t('turnOutputs.reviewLatest');
+  const isApplePlatform = /Mac|iOS|iPhone|iPad|iPod/i.test(
+    getNavigatorPlatform(),
+  );
+  const shortcutKey = sideTaskShortcutKey?.toUpperCase();
+  const sideTaskShortcutProps = shortcutKey
+    ? {
+        shortcut: isApplePlatform
+          ? `⌥⌘${shortcutKey}`
+          : `Ctrl+Alt+${shortcutKey}`,
+        shortcutAria: isApplePlatform
+          ? `Alt+Meta+${shortcutKey}`
+          : `Control+Alt+${shortcutKey}`,
+      }
+    : {};
   const showSideTaskMenuItems =
     items.includes('sideTask') &&
     sideTaskAvailable &&
@@ -1217,6 +1238,7 @@ export function ArtifactPanel({
               />
             ),
             label: t('sideTask.create'),
+            ...sideTaskShortcutProps,
             disabled: sideTasksLoading || overloadPaused,
             onSelect: onCreateSideTask,
           },
@@ -1304,6 +1326,7 @@ export function ArtifactPanel({
                 icon: <MessageCirclePlusIcon strokeWidth={1.6} />,
                 title: t('sideTask.title'),
                 hint: t('sideTask.description'),
+                ...sideTaskShortcutProps,
                 disabled: sideTasksLoading || overloadPaused,
                 busy: sideTasksLoading,
                 onSelect: onCreateSideTask,
@@ -1321,8 +1344,8 @@ export function ArtifactPanel({
                         type="button"
                         className={styles.emptyAction}
                         aria-expanded={sideTaskMenuOpen}
-                        onMouseEnter={openSideTaskMenu}
-                        onMouseLeave={scheduleSideTaskMenuClose}
+                        onPointerEnter={openSideTaskMenu}
+                        onPointerLeave={scheduleSideTaskMenuClose}
                       >
                         <span
                           className={styles.emptyActionIcon}
@@ -1345,10 +1368,34 @@ export function ArtifactPanel({
                     </DropdownMenuTrigger>
                     <DropdownMenuContent
                       align="end"
-                      className="w-80"
-                      onMouseEnter={openSideTaskMenu}
-                      onMouseLeave={scheduleSideTaskMenuClose}
+                      className="w-80 scroll-pt-11"
+                      onPointerEnter={openSideTaskMenu}
+                      onPointerLeave={scheduleSideTaskMenuClose}
                     >
+                      <div className="sticky -top-1 z-10 bg-popover py-1 border-b">
+                        <DropdownMenuItem
+                          aria-keyshortcuts={sideTaskShortcutProps.shortcutAria}
+                          disabled={sideTasksLoading || overloadPaused}
+                          onSelect={onCreateSideTask}
+                        >
+                          <CirclePlusIcon
+                            className={styles.sideTaskNewIcon}
+                            strokeWidth={1.6}
+                            aria-hidden="true"
+                          />
+                          <span className={styles.sideTaskListTitle}>
+                            {t('sideTask.new')}
+                          </span>
+                          {sideTaskShortcutProps.shortcut && (
+                            <DropdownMenuShortcut
+                              aria-hidden="true"
+                              className="tracking-normal"
+                            >
+                              {sideTaskShortcutProps.shortcut}
+                            </DropdownMenuShortcut>
+                          )}
+                        </DropdownMenuItem>
+                      </div>
                       {sideTasks.map((sideTask) => {
                         const content = (
                           <>
@@ -1378,8 +1425,8 @@ export function ArtifactPanel({
                               {content}
                             </DropdownMenuSubTrigger>
                             <DropdownMenuSubContent
-                              onMouseEnter={openSideTaskMenu}
-                              onMouseLeave={scheduleSideTaskMenuClose}
+                              onPointerEnter={openSideTaskMenu}
+                              onPointerLeave={scheduleSideTaskMenuClose}
                             >
                               <DropdownMenuItem
                                 onSelect={() => onOpenSideTask?.(sideTask)}
@@ -1428,23 +1475,9 @@ export function ArtifactPanel({
                         retrying={sideTaskArchiveRetrying}
                         onRetry={onRetrySideTaskArchive}
                         onUnarchiveSideTasks={onUnarchiveSideTasks}
-                        onMouseEnter={openSideTaskMenu}
-                        onMouseLeave={scheduleSideTaskMenuClose}
+                        onPointerEnter={openSideTaskMenu}
+                        onPointerLeave={scheduleSideTaskMenuClose}
                       />
-                      {sideTasks.length > 0 && <DropdownMenuSeparator />}
-                      <DropdownMenuItem
-                        disabled={sideTasksLoading || overloadPaused}
-                        onSelect={onCreateSideTask}
-                      >
-                        <CirclePlusIcon
-                          className={styles.sideTaskNewIcon}
-                          strokeWidth={1.6}
-                          aria-hidden="true"
-                        />
-                        <span className={styles.sideTaskListTitle}>
-                          {t('sideTask.new')}
-                        </span>
-                      </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
                 ),

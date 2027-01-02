@@ -102,7 +102,13 @@ describe('RightPanelShell', () => {
     const onSelect = vi.fn();
     await render({
       menuEntries: [
-        { key: 'a', label: 'Open A', onSelect },
+        {
+          key: 'a',
+          label: 'Open A',
+          shortcut: 'Ctrl+Alt+N',
+          shortcutAria: 'Control+Alt+N',
+          onSelect,
+        },
         { key: 'sep', separator: true },
         { key: 'b', label: 'Open B', disabled: true },
       ],
@@ -118,7 +124,16 @@ describe('RightPanelShell', () => {
     const items = [
       ...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
     ];
-    expect(items.map((item) => item.textContent)).toEqual(['Open A', 'Open B']);
+    expect(items.map((item) => item.textContent)).toEqual([
+      'Open ACtrl+Alt+N',
+      'Open B',
+    ]);
+    expect(items[0]?.getAttribute('aria-keyshortcuts')).toBe('Control+Alt+N');
+    expect(
+      items[0]
+        ?.querySelector('[data-slot="dropdown-menu-shortcut"]')
+        ?.getAttribute('aria-hidden'),
+    ).toBe('true');
     expect(items[1]?.getAttribute('data-disabled')).toBe('');
     await act(async () => {
       items[0]!.click();
@@ -146,6 +161,8 @@ describe('RightPanelShell', () => {
           key: 'a',
           title: 'Open A',
           hint: 'hint a',
+          shortcut: 'Ctrl+Alt+N',
+          shortcutAria: 'Control+Alt+N',
           testId: 'empty-a',
           onSelect,
         },
@@ -170,6 +187,9 @@ describe('RightPanelShell', () => {
     ).toBeTruthy();
     const a = document.body.querySelector('[data-testid="empty-a"]')!;
     expect(a.textContent).toContain('hint a');
+    expect(a.textContent).toContain('Ctrl+Alt+N');
+    expect(a.getAttribute('aria-keyshortcuts')).toBe('Control+Alt+N');
+    expect(a.querySelector('kbd')?.getAttribute('aria-hidden')).toBe('true');
     expect(a.getAttribute('aria-busy')).toBeNull();
     expect(a.querySelector('svg')?.getAttribute('stroke-width')).toBe('1.6');
     await act(async () => {

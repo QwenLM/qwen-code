@@ -107,7 +107,7 @@ describe('App side-task archive', () => {
     ).find((button) => button.textContent?.includes('Side task'));
     expect(taskMenu).toBeDefined();
     act(() => {
-      taskMenu!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      taskMenu!.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
     });
 
     const archivedMenu = Array.from(

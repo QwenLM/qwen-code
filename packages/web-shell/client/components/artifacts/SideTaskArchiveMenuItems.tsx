@@ -1,3 +1,4 @@
+import type { PointerEventHandler } from 'react';
 import { ArchiveRestoreIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
@@ -19,8 +20,8 @@ interface SideTaskArchiveMenuItemsProps {
   onUnarchiveSideTasks?: (
     sideTasks: readonly SideTaskListItem[],
   ) => void | Promise<void>;
-  onMouseEnter: () => void;
-  onMouseLeave: () => void;
+  onPointerEnter: PointerEventHandler;
+  onPointerLeave: PointerEventHandler;
 }
 
 export function SideTaskArchiveMenuItems({
@@ -30,8 +31,8 @@ export function SideTaskArchiveMenuItems({
   retrying,
   onRetry,
   onUnarchiveSideTasks,
-  onMouseEnter,
-  onMouseLeave,
+  onPointerEnter,
+  onPointerLeave,
 }: SideTaskArchiveMenuItemsProps) {
   const { t } = useI18n();
   return (
@@ -67,8 +68,8 @@ export function SideTaskArchiveMenuItems({
             </DropdownMenuSubTrigger>
             <DropdownMenuSubContent
               className="max-h-(--radix-dropdown-menu-content-available-height) overflow-x-hidden overflow-y-auto"
-              onMouseEnter={onMouseEnter}
-              onMouseLeave={onMouseLeave}
+              onPointerEnter={onPointerEnter}
+              onPointerLeave={onPointerLeave}
             >
               {archivedSideTasks.map((sideTask) => (
                 <DropdownMenuItem

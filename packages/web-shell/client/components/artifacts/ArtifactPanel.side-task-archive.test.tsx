@@ -52,7 +52,7 @@ describe('ArtifactPanel side-task archive', () => {
       ),
     ).find((button) => button.textContent?.includes('Side task'));
     act(() => {
-      trigger?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      trigger?.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
     });
     const retry = Array.from(
       document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
