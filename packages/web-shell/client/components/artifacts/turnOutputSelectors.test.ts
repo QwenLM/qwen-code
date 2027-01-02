@@ -1440,7 +1440,7 @@ describe('live scheduled-task labels', () => {
     });
   });
 
-  it('extracts Next Edit unified diffs from replayed rawOutput.fileDiff and live fenced diff content', () => {
+  it('extracts Next Edit unified diffs from replayed rawOutput.fileDiff and fenced diff content', () => {
     const hunk = '@@ -1,1 +1,1 @@\n-fixture-581\n+edited-901\n';
     const messages = [
       userMessage('u-edit-replay', 'edit file replay'),
@@ -1457,10 +1457,10 @@ describe('live scheduled-task labels', () => {
           },
         },
       ]),
-      userMessage('u-edit-live', 'edit file live fenced'),
-      toolGroup('tg-edit-live', [
+      userMessage('u-edit-fenced', 'edit file replay fenced'),
+      toolGroup('tg-edit-fenced', [
         {
-          callId: 'edit-live',
+          callId: 'edit-fenced',
           toolName: 'Edit',
           status: 'completed',
           args: { file_path: 'input.txt' },
@@ -1485,12 +1485,44 @@ describe('live scheduled-task labels', () => {
       deletions: 1,
       diffs: [{ oldText: '', newText: '', fileDiff: hunk }],
     });
-    expect(byTurn.get('u-edit-live')?.[0]).toMatchObject({
+    expect(byTurn.get('u-edit-fenced')?.[0]).toMatchObject({
       path: 'input.txt',
       status: 'modified',
       additions: 1,
       deletions: 1,
       diffs: [{ oldText: '', newText: '', fileDiff: hunk.trimEnd() }],
+    });
+  });
+
+  it('reads the compact 1.x toolUseResult payload and labels an overwriting Write as modified', () => {
+    const hunk = '@@ -1,3 +1,4 @@\n alpha\n-beta\n+BETA\n gamma\n+delta\n';
+    const messages = [
+      userMessage('u-write-overwrite', 'overwrite note'),
+      toolGroup('tg-write-overwrite', [
+        {
+          callId: 'write-overwrite',
+          toolName: 'Write',
+          status: 'completed',
+          args: { file_path: 'note.txt' },
+          rawOutput: {
+            success: true,
+            file_path: 'note.txt',
+            bytesWritten: 24,
+            diff: hunk,
+            additions: 2,
+            deletions: 1,
+          },
+        },
+      ]),
+    ];
+
+    const byTurn = getFileChangesByTurn(messages, new Map());
+    expect(byTurn.get('u-write-overwrite')?.[0]).toMatchObject({
+      path: 'note.txt',
+      status: 'modified',
+      additions: 2,
+      deletions: 1,
+      diffs: [{ oldText: '', newText: '', fileDiff: hunk }],
     });
   });
 });

@@ -1056,4 +1056,104 @@ describe('projectHarnessTranscript', () => {
       filePath: '/repo/b.txt',
     });
   });
+
+  it('aligns grouped toolUseResult entries by every tool_result block', () => {
+    const hunkA = '@@ -1,1 +1,1 @@\n-oldA\n+newA\n';
+    const hunkB = '@@ -1,1 +1,1 @@\n-oldB\n+newB\n';
+    const base = {
+      sessionId: SESSION_ID,
+      cwd: '/repo',
+      version: '1.0.0',
+    };
+    const result = projectHarnessTranscript([
+      {
+        ...base,
+        type: 'assistant',
+        uuid: 'a-orphan',
+        parentUuid: null,
+        timestamp: '2026-04-01T10:00:01.000Z',
+        message: {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'call-a',
+              name: 'Edit',
+              input: {
+                file_path: '/repo/a.txt',
+                old_string: 'oldA',
+                new_string: 'newA',
+              },
+            },
+            {
+              type: 'tool_use',
+              id: 'call-b',
+              name: 'Edit',
+              input: {
+                file_path: '/repo/b.txt',
+                old_string: 'oldB',
+                new_string: 'newB',
+              },
+            },
+          ],
+        },
+      },
+      {
+        ...base,
+        type: 'user',
+        uuid: 'u-orphan',
+        parentUuid: 'a-orphan',
+        timestamp: '2026-04-01T10:00:02.000Z',
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              content: 'orphan block without tool_use_id',
+            },
+            {
+              type: 'tool_result',
+              tool_use_id: 'call-a',
+              content: 'Successfully modified file: /repo/a.txt',
+            },
+            {
+              type: 'tool_result',
+              tool_use_id: 'call-b',
+              content: 'Successfully modified file: /repo/b.txt',
+            },
+          ],
+        },
+        toolUseResult: [
+          { success: true, file_path: '/repo/orphan.txt' },
+          {
+            success: true,
+            file_path: '/repo/a.txt',
+            diff: hunkA,
+            additions: 1,
+            deletions: 1,
+          },
+          {
+            success: true,
+            file_path: '/repo/b.txt',
+            diff: hunkB,
+            additions: 1,
+            deletions: 1,
+          },
+        ],
+      },
+    ]);
+
+    const toolResults = result.records.filter((r) => r.type === 'tool_result');
+    expect(toolResults).toHaveLength(2);
+    expect(toolResults[0]?.toolCallResult).toMatchObject({
+      callId: 'call-a',
+      fileDiff: hunkA,
+      filePath: '/repo/a.txt',
+    });
+    expect(toolResults[1]?.toolCallResult).toMatchObject({
+      callId: 'call-b',
+      fileDiff: hunkB,
+      filePath: '/repo/b.txt',
+    });
+  });
 });

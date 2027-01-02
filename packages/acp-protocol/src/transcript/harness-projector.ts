@@ -282,12 +282,10 @@ function partitionUserContent(
     return { userParts, toolResults };
   }
 
+  // The transcript writer indexes `toolUseResult` by every `tool_result`
+  // block, so a block without a usable `tool_use_id` must still consume a slot.
   const totalToolResults = rawContent.filter(
-    (block) =>
-      isPlainObject(block) &&
-      block['type'] === 'tool_result' &&
-      typeof block['tool_use_id'] === 'string' &&
-      block['tool_use_id'].length > 0,
+    (block) => isPlainObject(block) && block['type'] === 'tool_result',
   ).length;
   let toolResultIndex = 0;
 
@@ -325,23 +323,21 @@ function partitionUserContent(
       continue;
     }
 
-    if (
-      blockType === 'tool_result' &&
-      typeof block['tool_use_id'] === 'string' &&
-      block['tool_use_id'].length > 0
-    ) {
-      const diffMeta = extractToolResultDiffMeta(
-        toolUseResult,
-        toolResultIndex,
-        totalToolResults,
-      );
+    if (blockType === 'tool_result') {
+      const toolUseId = nonEmptyString(block['tool_use_id']);
+      if (toolUseId) {
+        toolResults.push({
+          toolUseId,
+          content: serializeToolResultContent(block['content'], toolUseResult),
+          isError: block['is_error'] === true,
+          ...extractToolResultDiffMeta(
+            toolUseResult,
+            toolResultIndex,
+            totalToolResults,
+          ),
+        });
+      }
       toolResultIndex++;
-      toolResults.push({
-        toolUseId: block['tool_use_id'],
-        content: serializeToolResultContent(block['content'], toolUseResult),
-        isError: block['is_error'] === true,
-        ...diffMeta,
-      });
     }
   }
 

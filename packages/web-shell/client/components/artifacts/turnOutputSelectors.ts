@@ -625,9 +625,9 @@ function getFileChange(
   const filePath = getToolFilePath(tool);
   if (!filePath) return null;
   const normalizedPath = normalizePath(filePath);
-  const status = inferFileChangeStatus(tool);
   const diffs = getFileChangeDiffs(tool);
   const lineStats = getFileChangeLineStats(diffs);
+  const status = inferFileChangeStatus(tool, lineStats);
   return {
     path: filePath,
     status,
@@ -682,6 +682,7 @@ function getStringContentField(
 
 function inferFileChangeStatus(
   tool: ACPToolCall,
+  lineStats?: { additions: number; deletions: number },
 ): TurnOutputFileChange['status'] {
   const toolName = tool.toolName.toLowerCase();
   if (toolName === 'write_file') return 'created';
@@ -705,6 +706,9 @@ function inferFileChangeStatus(
         return 'modified';
       }
     }
+    // The 1.x compact result persists no isNewFile/type marker, so removed
+    // lines in the patch are the only surviving overwrite signal.
+    if ((lineStats?.deletions ?? 0) > 0) return 'modified';
     return 'created';
   }
   const output = (getStringField(raw, 'returnDisplay') ?? '').toLowerCase();
