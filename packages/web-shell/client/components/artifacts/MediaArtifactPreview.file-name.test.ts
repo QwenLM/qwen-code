@@ -19,4 +19,16 @@ describe('workspace file display names', () => {
     expect(fileName('C:\\project\\src\\foo.png')).toBe('foo.png');
     expect(fileName('\\\\server\\share\\foo.png')).toBe('foo.png');
   });
+
+  it('splits drive-less Windows paths relative to a Windows workspace root', () => {
+    expect(fileName('src\\assets\\logo.png', 'C:\\project')).toBe('logo.png');
+    expect(fileExtensionLabel('docs\\v1.2\\Makefile', 'C:\\project')).toBe(
+      'FILE',
+    );
+    expect(
+      fileExtensionLabel('src\\assets\\logo.png', '\\\\server\\share'),
+    ).toBe('PNG');
+    expect(fileName('src/foo\\bar.png', '/project')).toBe('foo\\bar.png');
+    expect(fileExtensionLabel('src/foo.bar\\baz', '/project')).toBe('BAR');
+  });
 });

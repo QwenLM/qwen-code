@@ -265,10 +265,21 @@ it.each([
   '127.0.0.1',
   '0.0.0.0',
   'app.localhost:5173',
+  'api.example.com:8080',
+  'example.com:8080',
+  'v1.2.3',
+  'v1.2.3:4',
   '[1/4]',
   '[1/4]:12',
 ])('ignores %s', (text) => {
   expect(render(text)).toBeNull();
+});
+
+it('offers bare source files only through the closed extension set', () => {
+  for (const text of ['README.md', 'main.ts:4', 'package.json']) {
+    expect(render(text)).not.toBeNull();
+    vi.clearAllMocks();
+  }
 });
 
 it('keeps POSIX containment case-sensitive', () => {

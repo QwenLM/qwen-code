@@ -304,6 +304,34 @@ it('keeps the layers within the limit when they name many rules', async () => {
   expect(Buffer.byteLength(rules.active)).toBeLessThanOrEqual(LIMIT);
 });
 
+it('reserves only names in the rendered layer and clamps overflowing notices to 64 KiB', async () => {
+  const longName = (prefix: string, index: number) =>
+    `${prefix}-${'r'.repeat(220)}-${String(index).padStart(3, '0')}`;
+  const baselineFiles = Array.from({ length: 8 }, (_, index) =>
+    file(longName('base', index), 'B'.repeat(5_000)),
+  );
+  const conditionalFiles = [
+    scoped(longName('act', 0), 'target/**', 'A'.repeat(20 * 1024)),
+    scoped(longName('act', 1), 'target/**', 'C'.repeat(20 * 1024)),
+    ...Array.from({ length: 118 }, (_, index) =>
+      scoped(longName('cond', index), `never-${index}/**`, 'N'),
+    ),
+  ];
+  const rules = await open([...baselineFiles, ...conditionalFiles]);
+  // All 8 baseline rules fit when unrelated conditional rule names are not reserved.
+  expect(rules.baseline).not.toContain(NOT_SHOWN);
+  expect(Buffer.byteLength(rules.baseline)).toBeLessThanOrEqual(LIMIT);
+  for (let index = 0; index < 8; index++) {
+    expect(rules.baseline).toContain(longName('base', index));
+  }
+  // Both 20 KiB active rules fit (~41 KiB) when inactive conditional names are not reserved.
+  await rules.activate(...read('target/index.ts'), at('.'));
+  expect(rules.active).not.toContain(NOT_SHOWN);
+  expect(rules.active).toContain('A'.repeat(20 * 1024));
+  expect(rules.active).toContain('C'.repeat(20 * 1024));
+  expect(Buffer.byteLength(rules.active)).toBeLessThanOrEqual(LIMIT);
+});
+
 /** Runs a task and returns its time and the longest time it blocked the process. */
 async function timed(task: () => Promise<unknown>) {
   let last = performance.now();

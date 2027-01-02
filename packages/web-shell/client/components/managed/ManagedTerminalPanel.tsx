@@ -8,6 +8,7 @@ import { useEffect, useRef } from 'react';
 import { usePresetId } from '../../themeContext';
 import { presets } from '../../themes/presets';
 import { useI18n } from '../../i18n';
+import { useWebShellPortalRoot } from '../../portalRoot';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
 import {
   CONTROL_FRAME_PREFIX,
@@ -85,6 +86,9 @@ function ManagedTerminalSurface({
 }: ManagedTerminalSurfaceProps) {
   const theme = presets[usePresetId()].terminal;
   const { t } = useI18n();
+  const portalRoot = useWebShellPortalRoot();
+  const portalRootRef = useRef(portalRoot);
+  portalRootRef.current = portalRoot;
   const runtime = useTerminalRuntime();
   const tRef = useRef(t);
   tRef.current = t;
@@ -130,6 +134,7 @@ function ManagedTerminalSurface({
       runtime,
       container,
       theme,
+      portalRoot: () => portalRootRef.current,
       translate: () => tRef.current,
       getSocket: () => wsRef.current,
       sendInput: (data) => {

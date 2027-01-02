@@ -35,7 +35,7 @@ import {
 } from './codeHighlighter';
 import { useI18n } from '../../i18n';
 import {
-  normalizeTerminalCommand,
+  resolveTerminalCommand,
   TerminalCommand,
 } from '../terminal/TerminalAi';
 import type { ShellKind } from '../../hooks/shell-path-escape';
@@ -644,8 +644,8 @@ function CodeBlock({
   const terminalCommand =
     import.meta.env.MODE !== 'transcript' &&
     Object.hasOwn(TERMINAL_FENCE_LANGUAGES, lang)
-      ? normalizeTerminalCommand(code, lang as ShellKind | 'fish')
-      : '';
+      ? resolveTerminalCommand(code, lang as ShellKind | 'fish')
+      : null;
   const presetId = usePresetId();
   const shikiTheme =
     appTheme === 'light' ? 'github-light-default' : 'github-dark-default';
@@ -787,9 +787,10 @@ function CodeBlock({
           {import.meta.env.MODE !== 'transcript' &&
             !documentMode &&
             !isStreaming &&
-            Object.hasOwn(TERMINAL_FENCE_LANGUAGES, lang) && (
+            Object.hasOwn(TERMINAL_FENCE_LANGUAGES, lang) &&
+            terminalCommand?.stageable && (
               <TerminalCommand
-                command={terminalCommand}
+                command={terminalCommand.command}
                 className={styles.codeBlockCopy}
               />
             )}

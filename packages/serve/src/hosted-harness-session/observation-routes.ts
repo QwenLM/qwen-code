@@ -365,11 +365,10 @@ export function registerHostedObservationRoutes({
     )
       return error(res, 409, 'hosted_event_epoch_mismatch');
     const after = Number(req.get('Last-Event-ID') ?? '0');
-    if (
-      !Number.isSafeInteger(after) ||
-      after < 0 ||
-      after > session.managed.authority.committedSequence
-    )
+    const maxCursor =
+      session.managed.authority.observedSequenceHighWater ??
+      session.managed.authority.committedSequence;
+    if (!Number.isSafeInteger(after) || after < 0 || after > maxCursor)
       return error(res, 400, 'invalid_event_cursor');
     if (
       !checkSseAdmission({

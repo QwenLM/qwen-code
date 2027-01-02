@@ -534,9 +534,7 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
       'BG 1 shell',
     ]);
     expect(chips[0]!.getAttribute('data-fleet')).toBe('true');
-    expect(
-      chips[0]!.querySelector('svg circle[stroke-opacity]'),
-    ).not.toBeNull();
+    expect(chips[0]!.querySelector('[data-running-ring]')).not.toBeNull();
     expect(
       chips[1]!.querySelector('svg.lucide-square-terminal'),
     ).not.toBeNull();
@@ -574,7 +572,7 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
       'button[data-kind="session"]',
     );
     expect(waitingChip?.textContent).toBe('1 sub-session waiting (1/4)');
-    expect(waitingChip?.querySelector('svg circle[stroke-opacity]')).toBeNull();
+    expect(waitingChip?.querySelector('[data-running-ring]')).toBeNull();
     expect(waitingChip?.hasAttribute('data-waiting')).toBe(true);
     expect(waitingChip?.hasAttribute('data-failed')).toBe(false);
 
@@ -697,7 +695,7 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     ]);
 
     expect(
-      rows.map((row) => !!row.querySelector('svg circle[stroke-opacity]')),
+      rows.map((row) => !!row.querySelector('[data-running-ring]')),
     ).toEqual([false, true, true, false]);
 
     // Location badge + PR quick signal render for local cross-workspace worker.

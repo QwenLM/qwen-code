@@ -2,7 +2,7 @@
 
 [English](2026-12-31-managed-external-shared-worker.md) | [简体中文](2026-12-31-managed-external-shared-worker.zh-CN.md)
 
-Status: steps 1 to 6 are implemented, see [Results](#results). Step 8 follows separately. Date: 2026-12-31. Code facts were checked against main (`d5aa63819a`). Issue: #23473.
+Status: steps 1 to 6 and step 8 are implemented, see [Results](#results). Date: 2026-12-31. Code facts were checked against main (`d5aa63819a`). Issue: #23473.
 
 ## Problem
 
@@ -97,6 +97,7 @@ Authorization: Bearer <pool token>
 
 The request carries a name and not a path, so the pool token cannot make the Worker read other files. The Worker checks the directory exactly as it checks a dedicated boot today, and then builds the slot.
 
+- **Next generation.** The extension cache outlives a binding. On the first registration of a binding, the Worker forgets which packages the Sessions of this Workspace had installed under an earlier one. The Sessions install them again, from the archives in the cache.
 - **Repeated requests.** The same name gives the same answer. After a lost answer, the provider repeats the call.
 - **One at a time for each identity.** Today two overlapping registrations of one identity both build a slot, and one is thrown away. With extension packages this is dangerous: the second one could take the process ledger of the first for the ledger of an earlier process, and stop its commands. The second request now waits for the first.
 - **Overlapping directories.** If the `mountRoot` equals, contains or lies in the one of a live slot, the answer is `409 managed_runtime_pool_mount_conflict`. This includes registrations that are still running. Storage registration does not check this today.
@@ -161,20 +162,35 @@ All slots run as the same operating system user. A command in project A can read
 
 ### 8. Release of an idle slot
 
-This is a separate step after the others. Today a shared binding is released only together with its storage, or after a termination. So a Workspace that is drained alone could not get a new Runtime.
+Without this step, a shared binding is released only together with its storage, or after a termination. So a Workspace that is drained alone could not get a new Runtime.
 
-1. **Check.** The Broker releases a shared binding only if no Session of the Workspace has an active Turn, a pending call, a background run or staged output. Existing idle checks cover only session-isolated local Runtimes, so this rule is new. It runs in the transaction that starts the drain.
-2. **Drain.** The Worker returns the proof (step 5). The binding becomes `RELEASED`, and the storage is free for the next generation.
-3. **Sessions move.** A Session with extension packages is tied to its generation. It moves when the Broker reports the generation as terminated. A saved drain proof says the same as a termination record: nothing of this generation can write any more. The Broker gives the same answer for both, and the Harness needs no change.
+The deployment asks for the release. There is no timer, because the changes of earlier Turns can no longer be undone afterwards, as after a termination. It is also not urgent: 15 more idle slots cost about 6 MiB. It is needed when a process reaches 16 slots, or to stop the MCP processes of idle Sessions.
+
+```
+POST /internal/managed-workspaces/v1/workspace:release-external
+Authorization: Bearer <operator token>
+X-Qwen-Tenant-Id: <tenant>
+{ "workspaceId": "<id>", "provisionRequestId": "<id>" }
+```
+
+The `provisionRequestId` is the one from the provision request of the slot. It names one generation, so a repeated request never reaches the next one.
+
+1. **Check.** The Broker starts the drain only if no Session of the Workspace has an active Turn, a pending call, a background run, a terminal, a queued message, an open operation or staged output. Otherwise the answer is `409 workspace_busy`, and nothing changes. Existing idle checks cover only session-isolated local Runtimes, so this rule is new. It runs in the transaction that starts the drain, under the locks of the Sessions. The admission of a Turn takes the same lock, so a Turn is either seen by the check, or it finds the binding draining and waits for the next generation.
+2. **Drain.** The Worker returns the proof (step 5). The Broker records it as evidence, in the same place as a termination record. The binding becomes `RELEASED`, and the storage is free for the next generation. The answer is `200 {"released":true}`.
+3. **Sessions move.** A Session with extension packages is tied to its generation. It moves when the Broker reports the generation as terminated. A drain proof says the same as a termination record: nothing of this generation can write any more. The Broker gives the same answer for both, and the Harness needs no change.
 4. **Next Turn.** The Broker provisions a new generation, and the provider adds a new slot.
 
-As after a termination, the changes of earlier Turns can no longer be undone. So the release should not run after a short idle time. It is also not urgent: 15 more idle slots cost about 6 MiB. It is needed when a process reaches 16 slots, or to stop the MCP processes of idle Sessions.
+**A release that is cut off** leaves the binding `DRAINING`, for example because the server restarts or the Worker does not answer. The host gets `503` and repeats the request. The next request of a Session finishes the release too, so a Workspace does not stay blocked when nobody repeats it. The release never goes back to `READY`, because the Worker may have stopped already.
+
+The Worker cannot prove the drain while it holds Shell output that the Broker never collected, for example after such a call was given up. The check in the database does not see every such case. A restart of the process in place ends this, because the Worker keeps its list of these outputs only in memory. Otherwise a termination record of the provider ends the release.
+
+**Limits**, all the same as after a termination: a child Session stays tied to its generation and is refused with `409 runtime_binding_changed`. The Broker releases only shared bindings of external Workers. Every other binding gets `404 runtime_binding_not_found`.
 
 ## Contract for the provider
 
 1. One user, one tenant and one extension cache directory for each shared process.
 2. Write the directory completely, then register, then answer `RUNNING`.
-3. Keep the directory until the binding is released or terminated, and delete it then. Otherwise a restarted Worker serves it again. It contains secrets, so keep it at `0700` and its files at `0600`, outside every `mountRoot`.
+3. Keep the directory until the binding is released or terminated, and delete it then. The answer of the release request (step 8) is such a point. Otherwise a restarted Worker serves it again. It contains secrets, so keep it at `0700` and its files at `0600`, outside every `mountRoot`.
 4. Keep port and endpoint for the life of the container.
 5. Use HTTP/1.1 for the pool routes. The default client of Java tries to upgrade to HTTP/2. The Worker takes every upgrade for a terminal connection and answers `401`.
 
@@ -198,6 +214,8 @@ The cases ran with a real server, Harness, Worker and MySQL 8.4, and a provider 
 | Process killed while a command of A runs       | Both Workspaces go on without a call from the provider. The command of A is stopped, its call is `ABANDONED`, it ran once, and A accepts the next message |
 | Lost provision answer, then a server restart   | The provider is asked again. Both Workspaces go on in the same process, with two slots                                                                    |
 | Container deleted, termination confirmed       | Both Workspaces go on in a new container, each in a new slot with the next lease epoch                                                                    |
+| Release of idle A while a command of B runs    | The release of B is refused with `409 workspace_busy`. A gets a new slot with its next Turn. B completes, all in the same process                         |
+| Worker hangs during a release, both restart    | The server and the Worker process are restarted. The next Turn of A finishes the release and runs in a new slot                                           |
 | A slot that cannot be restored                 | The other slot works. Attestation gets `503`, other calls `409 managed_context_unavailable`, and the slot works after a new registration                  |
 | 16 slots                                       | The 17th is refused, and accepted after a drain. The directory of a drained slot can be used by a new binding                                             |
 | Overlapping directories, also at the same time | Exactly one is accepted                                                                                                                                   |
@@ -214,18 +232,21 @@ Memory (PSS, Linux arm64 with Node.js 24, one run each; the rows after Turns com
 
 So each further Workspace saves about 100 MiB. The MCP servers cost the same as before.
 
-Not covered: step 8, and the common output limit under load. A unit test only shows that all slots get the same limit.
+The idle check is tested on H2 and MySQL 8.4. One test goes through its conditions one by one, and another one admits a Turn while a release starts.
+
+Not covered: the common output limit under load. A unit test only shows that all slots get the same limit.
 
 ## Delivery
 
 1. This design and the Worker (steps 1 to 6), with unit tests and five real-process cases.
-2. The release of an idle slot (step 8). It changes the Broker.
+2. The release of an idle slot (step 8), with SQL tests and two real-process cases. It changes the Broker and adds the operator route, and needs no schema change.
 
 ## Acceptance
 
 - Two separately registered Workspaces run Turns at the same time in one process, read the same file name with different content, and use Shell, Hooks and MCP in their own directory.
 - A lease with another identity, a stale generation or another mount is refused. A failed registration leaves the other slots usable.
-- While B runs a Turn, A is drained. The old lease of A stops working and stays so after a restart. B completes and runs another Turn in the same process. After step 8, A gets a new Runtime.
+- While B runs a Turn, A is drained. The old lease of A stops working and stays so after a restart. B completes and runs another Turn in the same process.
+- An idle Workspace is released on request, and its Sessions go on in a new slot. A Workspace in use is not released. A release that was cut off is finished by the next request.
 - A lost provision answer and a restart of the Broker create no second slot.
 - After a crash, each Workspace is settled from its own ledger. No command runs twice.
 - Unsupported profiles are refused with their own error code. Dedicated Workers and the local pool pass their existing tests.

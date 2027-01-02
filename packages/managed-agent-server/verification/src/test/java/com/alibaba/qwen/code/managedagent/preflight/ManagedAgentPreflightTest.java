@@ -820,6 +820,24 @@ class ManagedAgentPreflightTest {
     }
 
     @Test
+    void failsStartupValidationWhenPlatformPackagesLackAnArchiveDirectory(@TempDir Path dir) {
+        ManagedAgentProperties properties = new ManagedAgentProperties();
+        properties.getExtensions().setPlatformPackagesFile(dir.resolve("packages.json").toString());
+        properties.getExtensions().setEnabled(true);
+        ManagedAgentPreflight.Check missingArchiveDir =
+                ManagedAgentPreflight.startupValidationCheck(properties);
+        assertEquals(ManagedAgentPreflight.Status.FAIL, missingArchiveDir.status());
+        assertTrue(missingArchiveDir.detail().contains("artifact-directory"),
+                missingArchiveDir.detail());
+
+        properties.getExtensions().setArtifactDirectory(dir.resolve("artifacts").toString());
+        ManagedAgentPreflight.Check configured =
+                ManagedAgentPreflight.startupValidationCheck(properties);
+        assertEquals(ManagedAgentPreflight.Status.PASS, configured.status(),
+                configured.detail());
+    }
+
+    @Test
     void warnsWhenTheHarnessCredentialsFileIsShared(@TempDir Path directory)
             throws IOException {
         ManagedAgentProperties properties = new ManagedAgentProperties();

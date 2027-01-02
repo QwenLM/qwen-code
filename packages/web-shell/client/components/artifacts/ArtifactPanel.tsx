@@ -194,6 +194,10 @@ import { SideTaskPanel } from './SideTaskPanel';
 import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
 import { useSideTaskStatus } from './use-side-task-status';
 import { SessionPanel, type RemoteSessionTarget } from './SessionPanel';
+import {
+  useSubSessionStop,
+  type SubSessionStopProps,
+} from './use-sub-session-stop';
 import { imageDownloadName } from './image-download-name';
 import type { WebShellModelManagementOptions } from '../../modelManagement';
 import type {
@@ -222,6 +226,7 @@ import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
 import { WebPreviewPanel } from '../preview/WebPreviewPanel';
 import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
+import type { PreviewSources } from '../preview/web-preview-services';
 import {
   ArtifactsListPanel,
   useArtifactsListFilter,
@@ -231,6 +236,7 @@ import {
   applyFilePreviewLocation,
   locatedPreviewKind,
 } from './file-preview-location';
+import { buildFileTree, type FileTreeNode } from './artifact-file-tree';
 import { fileChangeOwnerSessionId } from './workspace-file-changes';
 import { SessionAnalyticsTabPanel } from './SessionAnalyticsTabPanel';
 import type { TrajectoryNavigation } from '../../trajectory/trajectory-links';
@@ -309,6 +315,7 @@ export type ArtifactPanelTab =
       id: string;
       kind: 'web_preview';
       title: string;
+      liveSource?: string;
     })
   | {
       id: string;
@@ -571,7 +578,7 @@ const DEFAULT_RIGHT_PANEL_ITEMS: readonly WebShellRightPanelItem[] = [
   'changeOverview',
 ];
 
-interface ArtifactPanelProps {
+interface ArtifactPanelProps extends SubSessionStopProps {
   contextUsageControls?: Readonly<Record<string, ContextUsageControls>>;
   artifacts: readonly DaemonSessionArtifact[];
   /**
@@ -580,6 +587,7 @@ interface ArtifactPanelProps {
    * carries pane/open-time extras used for preview-tab icon lookup).
    */
   sessionArtifacts?: readonly DaemonSessionArtifact[];
+  previewSources?: PreviewSources;
   artifactTurnId?: string;
   /** Open an artifact preview tab from the artifacts list tab. */
   onOpenArtifact?: (artifactId: string) => void;
@@ -645,7 +653,7 @@ interface ArtifactPanelProps {
   tableComposer?: TableComposer;
   terminalBridge?: TerminalBridge;
   terminalLinks?: TerminalLinkActions;
-  onOpenWebPreview?: () => void;
+  onOpenWebPreview?: (mode?: 'new') => void;
   onWebPreviewChange?: (tabId: string, state: WebPreviewState) => void;
   onInsertPreviewContext?: (text: string) => void;
   items?: readonly WebShellRightPanelItem[];
@@ -864,6 +872,7 @@ function WorkspaceFilesPane({
             <WorkspaceFilePreview
               key={`${path}:${source}:${version}`}
               workspacePath={path}
+              workspaceCwd={fileScope?.cwd ?? tab.workspaceCwd}
               artifactVersion={String(version)}
               workspaceActions={actions}
               previewKind={source ? 'source' : undefined}
@@ -894,6 +903,7 @@ export function ArtifactPanel({
   contextUsageControls,
   artifacts,
   sessionArtifacts,
+  previewSources,
   artifactTurnId,
   onOpenArtifact,
   tabs,
@@ -958,6 +968,9 @@ export function ArtifactPanel({
   onNestedArtifactsChange,
   onOpenNestedSubagent,
   agentTasks = [],
+  subSessionTasks = [],
+  onCancelSubSession,
+  cancellingSubSessionIds,
   explainTask,
   onExplainTask,
   taskExplanation,
@@ -1046,6 +1059,12 @@ export function ArtifactPanel({
     [],
   );
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const { showStop, stopDisabled, cancelActiveSubSession } = useSubSessionStop({
+    activeTab,
+    tasks: subSessionTasks,
+    onCancelSubSession,
+    cancellingSubSessionIds,
+  });
   const artifactsTabScopeKey =
     activeTab?.kind === 'artifacts'
       ? `${workspaceCwd ?? ''}:${activeTab.id}`
@@ -1121,6 +1140,9 @@ export function ArtifactPanel({
   const rename = useTerminalRename(activeTab, onRenameTerminal);
   const showWebPreviewMenuItem =
     items.includes('webPreview') && Boolean(onOpenWebPreview);
+  const hasBlankPreview = tabs.some(
+    (tab) => tab.kind === 'web_preview' && !tab.url,
+  );
   const showTrajectoryMenuItem =
     items.includes('trajectory') &&
     Boolean(onOpenTrajectory) &&
@@ -1347,9 +1369,19 @@ export function ArtifactPanel({
           {
             key: 'webPreview',
             icon: <GlobeIcon className={styles.sideTaskNewIcon} />,
-            label: t('webPreview.title'),
-            onSelect: onOpenWebPreview,
+            label: t(hasBlankPreview ? 'webPreview.reuse' : 'webPreview.title'),
+            onSelect: () => onOpenWebPreview?.(),
           },
+          ...(hasBlankPreview
+            ? [
+                {
+                  key: 'newWebPreview',
+                  icon: <GlobeIcon className={styles.sideTaskNewIcon} />,
+                  label: t('webPreview.new'),
+                  onSelect: () => onOpenWebPreview?.('new'),
+                },
+              ]
+            : []),
         ]
       : []),
     ...(showTrajectoryMenuItem
@@ -1623,19 +1655,34 @@ export function ArtifactPanel({
       menuTriggerRef={rename.menuTriggerRef}
       emptyActions={emptyActions}
       headerLeading={
-        explainTask && onExplainTask ? (
-          <button
-            type="button"
-            className={styles.iconButton}
-            aria-label={t('tasks.explain.aria', {
-              label: explainDisplayLabel(explainTask.label),
-            })}
-            title={t('tasks.explain.tooltip')}
-            data-testid="artifact-panel-explain"
-            onClick={() => onExplainTask(explainTask)}
-          >
-            <CircleHelpIcon className={styles.toolbarIcon} aria-hidden />
-          </button>
+        showStop || (explainTask && onExplainTask) ? (
+          <>
+            {showStop && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={stopDisabled}
+                onClick={() => void cancelActiveSubSession()}
+              >
+                {t('tasks.action.stop')}
+              </Button>
+            )}
+            {explainTask && onExplainTask && (
+              <button
+                type="button"
+                className={styles.iconButton}
+                aria-label={t('tasks.explain.aria', {
+                  label: explainDisplayLabel(explainTask.label),
+                })}
+                title={t('tasks.explain.tooltip')}
+                data-testid="artifact-panel-explain"
+                onClick={() => onExplainTask(explainTask)}
+              >
+                <CircleHelpIcon className={styles.toolbarIcon} aria-hidden />
+              </button>
+            )}
+          </>
         ) : undefined
       }
       banner={<DaemonConnectionBanner />}
@@ -1685,6 +1732,9 @@ export function ArtifactPanel({
             >
               <WebPreviewPanel
                 state={tab}
+                previewSources={
+                  tab.id === activeTab?.id ? previewSources : undefined
+                }
                 onChange={(state) => onWebPreviewChange?.(tab.id, state)}
                 onInsertContext={onInsertPreviewContext}
               />
@@ -1976,6 +2026,7 @@ export function ArtifactPanel({
               <WorkspaceFilePreview
                 key={activeTab.id}
                 workspacePath={activeTab.workspacePath}
+                workspaceCwd={activeTab.workspaceCwd ?? workspaceCwd}
                 location={activeTab.location}
                 artifactVersion={String(activeTab.previewVersion ?? 0)}
                 workspaceActions={activeWorkspaceActions!}
@@ -2010,6 +2061,7 @@ export function ArtifactPanel({
               artifacts={artifacts}
               artifactId={activeTab.artifactId}
               sourceSessionId={activeTab.sourceSessionId}
+              workspaceCwd={activeTab.workspaceCwd ?? workspaceCwd}
               workspaceActions={activeWorkspaceActions}
               previewContent={activeTab.previewContent}
               loading={loading}
@@ -2323,6 +2375,7 @@ function ArtifactDetailTab({
   artifacts,
   artifactId,
   sourceSessionId,
+  workspaceCwd,
   workspaceActions,
   previewContent,
   loading,
@@ -2331,6 +2384,7 @@ function ArtifactDetailTab({
   artifacts: readonly DaemonSessionArtifact[];
   artifactId: string;
   sourceSessionId?: string;
+  workspaceCwd?: string;
   workspaceActions?: ArtifactWorkspaceActions;
   previewContent?: string;
   loading?: boolean;
@@ -2343,6 +2397,7 @@ function ArtifactDetailTab({
       <ArtifactDetail
         artifact={artifact}
         sourceSessionId={sourceSessionId}
+        workspaceCwd={workspaceCwd}
         workspaceActions={workspaceActions}
         previewContent={previewContent}
       />
@@ -3703,7 +3758,7 @@ function ReviewChanges({
                       aria-expanded={isExpanded}
                     />
                     <span className={styles.fileIcon}>
-                      {fileExtensionLabel(change.path)}
+                      {fileExtensionLabel(change.path, workspaceCwd)}
                     </span>
                     <span className={styles.reviewFileName}>
                       <PathText
@@ -3776,6 +3831,7 @@ function ReviewChanges({
                   node={child}
                   depth={0}
                   selectedPath={selectedPath}
+                  workspaceCwd={workspaceCwd}
                 />
               ))}
             </div>
@@ -3921,21 +3977,16 @@ function CodeMirrorDiff({
   );
 }
 
-interface FileTreeNode {
-  name: string;
-  path: string;
-  file?: TurnOutputFileChange;
-  children: FileTreeNode[];
-}
-
 function TreeNode({
   node,
   depth,
   selectedPath,
+  workspaceCwd,
 }: {
   node: FileTreeNode;
   depth: number;
   selectedPath: string | null;
+  workspaceCwd?: string;
 }) {
   const isFile = Boolean(node.file);
   const [isOpen, setIsOpen] = useState(true);
@@ -3972,7 +4023,7 @@ function TreeNode({
       <span className={styles.treeContent}>
         {isFile && (
           <span className={styles.fileIcon}>
-            {fileExtensionLabel(node.path)}
+            {fileExtensionLabel(node.path, workspaceCwd)}
           </span>
         )}
         <span className={styles.treeName}>{node.name}</span>
@@ -4016,6 +4067,7 @@ function TreeNode({
               node={child}
               depth={depth + 1}
               selectedPath={selectedPath}
+              workspaceCwd={workspaceCwd}
             />
           ))}
         </div>
@@ -4186,43 +4238,10 @@ function TreeChevronIcon() {
   );
 }
 
-function buildFileTree(
-  changes: readonly TurnOutputFileChange[],
-  workspaceCwd?: string,
-): FileTreeNode {
-  const root: FileTreeNode = { name: '', path: '', children: [] };
-  for (const change of changes) {
-    const parts = displayPath(change.path, workspaceCwd)
-      .split('/')
-      .filter(Boolean);
-    let current = root;
-    for (let index = 0; index < parts.length; index++) {
-      const part = parts[index]!;
-      const path = parts.slice(0, index + 1).join('/');
-      let child = current.children.find((node) => node.name === part);
-      if (!child) {
-        child = { name: part, path, children: [] };
-        current.children.push(child);
-      }
-      if (index === parts.length - 1) child.file = change;
-      current = child;
-    }
-  }
-  sortTree(root);
-  return root;
-}
-
-function sortTree(node: FileTreeNode) {
-  node.children.sort((left, right) => {
-    if (Boolean(left.file) !== Boolean(right.file)) return left.file ? 1 : -1;
-    return left.name.localeCompare(right.name);
-  });
-  for (const child of node.children) sortTree(child);
-}
-
 export function ArtifactDetail({
   artifact,
   sourceSessionId,
+  workspaceCwd,
   workspaceActions,
   previewContent,
   onInsertContext,
@@ -4230,6 +4249,7 @@ export function ArtifactDetail({
 }: {
   artifact: DaemonSessionArtifact;
   sourceSessionId?: string;
+  workspaceCwd?: string;
   workspaceActions?: ArtifactWorkspaceActions;
   previewContent?: string;
   onInsertContext?: (text: string) => void;
@@ -4307,6 +4327,7 @@ export function ArtifactDetail({
             artifact.workspacePath,
           ])}
           workspacePath={artifact.workspacePath}
+          workspaceCwd={workspaceCwd}
           artifactVersion={version}
           workspaceActions={workspaceActions}
           mimeType={
@@ -4344,6 +4365,7 @@ export function ArtifactDetail({
       <PreviewInsertScope onInsertContext={onInsertContext}>
         <WorkspaceFilePreview
           workspacePath={artifact.workspacePath}
+          workspaceCwd={workspaceCwd}
           artifactVersion={getArtifactFreshnessKey(artifact)}
           workspaceActions={workspaceActions}
           previewContent={previewContent}
@@ -4820,6 +4842,7 @@ function SourceDetail({
           <WorkspaceFilePreview
             key={attempt}
             workspacePath={path}
+            workspaceCwd={tab.workspaceCwd}
             workspaceActions={previewWorkspaceActions!}
             onLoadError={handlePreviewError}
             previewData={data}
@@ -4888,6 +4911,7 @@ function SourceBlobPreview({
 
 function WorkspaceFilePreview({
   workspacePath,
+  workspaceCwd,
   artifactVersion,
   workspaceActions: actions,
   previewContent,
@@ -4907,6 +4931,7 @@ function WorkspaceFilePreview({
   sourceRenderer?: (content: string) => ReactNode;
   downloadName?: string;
   workspacePath: string;
+  workspaceCwd?: string;
   artifactVersion?: string;
   workspaceActions?: ArtifactWorkspaceActions;
   previewContent?: string;
@@ -5050,6 +5075,7 @@ function WorkspaceFilePreview({
     return (
       <MediaArtifactPreview
         workspacePath={workspacePath}
+        workspaceCwd={workspaceCwd}
         artifactVersion={artifactVersion}
         workspaceActions={workspaceActions}
         mimeType={resolvedImageMimeType}

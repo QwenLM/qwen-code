@@ -718,8 +718,14 @@ describe('HTTP Managed Session store commit batches', () => {
     await expect(delta('d3')).rejects.toThrow();
     expect(store.txs).toHaveLength(before);
     expect(authority.committedSequence).toBe(durable);
+    expect(authority.observedSequenceHighWater).toBe(durable + 1);
     await expect(
       authority.readCommittedEvents({ afterSequence: durable }),
+    ).resolves.toEqual([]);
+    await expect(
+      authority.readCommittedEvents({
+        afterSequence: authority.observedSequenceHighWater,
+      }),
     ).resolves.toEqual([]);
   });
 });

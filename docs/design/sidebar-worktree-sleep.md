@@ -1,17 +1,18 @@
-# Sidebar worktree sleep (S4)
+# Sidebar worktree sleep
 
 [English](sidebar-worktree-sleep.md) | [简体中文](sidebar-worktree-sleep.zh-CN.md)
 
 ## Problem and scope
 
-A branch name alone does not tell users whether a checkout needs recovery. Only change normal WebShellSidebar rows, their styles, localized copy and tests. Keep archive, selection, opening, sending, catalog refresh and restore behavior intact.
+[First send](web-shell-hibernate-send.md) can restore a snapshot. Directing users to the overview wastes a row and implies a manual step. Change sidebar and composer presentation only, not restore eligibility, overview management, file or Git operations.
 
 ## Decisions
 
-- Require `worktreeRemoved`. This snapshot binding does not prove physical removal, its cause or a sleep timestamp. Never infer sleep from inactivity, paths or branch names.
-- Preserve archived, starting, waiting and running (including background) presentations over conflicting metadata. `canRestore: true` shows a sleeping worktree; `false` shows restore blocked, not permanent loss. Missing eligibility stays unknown.
-- Offer a labeled button only with `session_worktree_restore_v1` and an available Session Overview. Use `onOpenSessions` without opening the row. Users find the session and select Restore snapshot in the overview. The daemon revalidates eligibility. Read-only rows omit the shortcut. The sidebar lifecycle catalog keeps these keys out of transcript exports.
+- For `worktreeRemoved` with `canRestore: true`, use normal row layout without a shortcut. Keep blocked and unknown warnings below archived, starting, waiting and running states in priority.
+- Reading history and editing drafts do not restore. Hide the idle composer banner while automatic restore is available. Announce progress and explain when restoration is blocked. Only transient restore failures (busy, overloaded, capacity, runtime, or an endpoint race) offer the retry button and announce its name and location above the message box. Missing snapshots keep the unavailable feedback; permanent failures show their specific reason without a retry button; a restored checkout that fails to open keeps a persistent open-failure status without retry; unknown snapshot eligibility is handed to the daemon instead of being reported as missing.
+- Keep the live region in the Web Shell portal so a fullscreen drawer can hide the background app from assistive technology.
+- Keep the retry button at least 44px on coarse pointers, since it is the only in-session recovery affordance.
 
-## Acceptance and pending signals
+## Acceptance
 
-Check state precedence and event isolation in Vitest. Inspect desktop and touch Chromium for readable text, keyboard/tap navigation and no restore request. A targeted overview link, explicit sleep transitions and failure reasons require future signals; do not guess them or poll.
+Check rows in Vitest and first send in desktop Chromium, with a touch-emulated mobile browser probe for the layout. Opening makes no restore request. Double submission restores once. Verify draft retention, retry announcements after both automatic and manual conflicts, no retry with persistent messaging for missing snapshots, failed opens and permanent failures, and no send after switching sessions. Check the coarse-pointer minimum target and that fullscreen keeps the live region accessible while hiding the background app.

@@ -132,7 +132,10 @@ import {
   parseOptionalPositiveInteger,
   parseOptionalSafeIntegerInRange,
 } from './parse-optional-integer.js';
-import { sessionNotFoundErrorData } from './session-error-data.js';
+import {
+  clientIdRequiredRpcError,
+  sessionNotFoundErrorData,
+} from './session-error-data.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
   MAX_READ_BYTES,
@@ -950,6 +953,8 @@ export function toRpcError(err: unknown): {
       },
     };
   }
+  const clientIdError = clientIdRequiredRpcError(err);
+  if (clientIdError) return clientIdError;
   const workflowStatus =
     isObject(err) && isObject(err['data'])
       ? workflowRequestErrorStatus(err['data']['errorKind'])
@@ -4689,7 +4694,10 @@ export class AcpDispatcher {
               action !== 'rerun' &&
               action !== 'delete-history' &&
               action !== 'run-saved' &&
+              action !== 'preview-run' &&
+              action !== 'save-run' &&
               action !== 'run-saved-with-budget' &&
+              action !== 'save-copy' &&
               action !== 'run-script'
             ) {
               if (id !== undefined) {
@@ -4697,7 +4705,7 @@ export class AcpDispatcher {
                   error(
                     id,
                     RPC.INVALID_PARAMS,
-                    '`action` must be "pause", "resume", "retry", "rerun", "delete-history", "run-saved", "run-saved-with-budget", or "run-script"',
+                    '`action` must be "pause", "resume", "retry", "rerun", "delete-history", "preview-run", "save-run", "run-saved", "run-saved-with-budget", "save-copy", or "run-script"',
                   ),
                 );
               }

@@ -361,6 +361,7 @@ describe('managed-local pure gateway', () => {
       productScope: 'local:test-install',
       enableWorkspaceBinding: true,
     });
+    expect(boot).not.toHaveProperty('managedSubSessionBinding');
     expect(JSON.stringify(boot)).not.toContain(SIGNING_KEY);
 
     // Local diagnostics endpoints work with redacted logs.

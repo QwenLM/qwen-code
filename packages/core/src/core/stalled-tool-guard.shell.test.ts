@@ -8,7 +8,7 @@ import { expect, it, vi } from 'vitest';
 import {
   attachToolOutputProvenance,
   getExecShellReadKey,
-  getShellReadKey,
+  getShellStallKeys,
   recordShellFailure,
 } from '../tools/tool-output-size.js';
 import type { ShellResultDisplay } from '../utils/shell-result.js';
@@ -20,6 +20,7 @@ function shellSequence(narrate = true, guard = new StalledToolGuard()) {
     command: string,
     overrides: Partial<ShellResultDisplay> = {},
     executed: { command: string; is_background?: boolean } = { command },
+    shellReadDurationMs?: number,
   ) => {
     const id = String(++serial);
     const name = 'run_shell_command';
@@ -44,6 +45,9 @@ function shellSequence(narrate = true, guard = new StalledToolGuard()) {
       display.outcome === 'completed'
         ? { output: `${display.output}\nProcess Group PGID: ${serial}` }
         : { error: display.text };
+    const shellKeys = await getShellStallKeys(executed, {
+      returnDisplay: display,
+    });
     const parts = attachToolOutputProvenance(
       [{ functionResponse: { name, id, response } }],
       {
@@ -52,9 +56,8 @@ function shellSequence(narrate = true, guard = new StalledToolGuard()) {
         promptId: 'test',
         toolType: 'native',
         truncated: false,
-        shellReadKey: await getShellReadKey(executed, {
-          returnDisplay: display,
-        }),
+        ...shellKeys,
+        ...(shellReadDurationMs !== undefined ? { shellReadDurationMs } : {}),
       },
     );
     recordShellFailure(parts, args, display);
@@ -462,6 +465,356 @@ it('bounds repeated empty-output code-mode exec shell reads and preserves exempt
       // Next identical call must not warn immediately because the streak broke.
       expect(run('chunk-1', { shellReadKey: keyA })).toBeUndefined();
     }
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('discounts LLM and command execution latency for slow single and alternating reads while preserving real pauses', async () => {
+  const guard = new StalledToolGuard();
+  const run = shellSequence(true, guard);
+  let now = 0;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    // Single command: 7s LLM + 4s command = 11s wall-clock per round (>= 10s),
+    // with only 50ms of non-active overhead between rounds.
+    const singleActions: Array<[number, string]> = [];
+    for (let round = 1; round <= 12; round++) {
+      if (round > 1) {
+        now += 7_000;
+        guard.discountShellReadActiveTime(7_000);
+        now += 50 + 4_000;
+      }
+      const action = await run(
+        'cat fixture.txt',
+        success,
+        { command: 'cat fixture.txt' },
+        4_000,
+      );
+      if (action) singleActions.push([round, action]);
+      if (action === 'compact') {
+        now += 20_000;
+        guard.resumeAfterCompaction();
+      }
+      if (action === 'stop') break;
+    }
+    expect(singleActions).toEqual([
+      [7, 'warn'],
+      [9, 'compact'],
+      [11, 'stop'],
+    ]);
+
+    // Alternating pair: 6s LLM + 3s command = 9s per round (18s across a pair).
+    guard.reset();
+    now = 0;
+    const altActions: Array<[number, string]> = [];
+    for (let round = 1; round <= 14; round++) {
+      if (round > 1) {
+        now += 6_000;
+        guard.discountShellReadActiveTime(6_000);
+        now += 100 + 3_000;
+      }
+      const command = round % 2 === 1 ? 'cat a.txt' : 'cat b.txt';
+      const action = await run(command, success, { command }, 3_000);
+      if (action) altActions.push([round, action]);
+      if (action === 'compact') {
+        now += 20_000;
+        guard.resumeAfterCompaction();
+      }
+      if (action === 'stop') break;
+    }
+    expect(altActions).toEqual([
+      [8, 'warn'],
+      [10, 'compact'],
+      [12, 'stop'],
+    ]);
+
+    // Genuine >= 10s non-active pause (e.g. approval wait or deliberate pause)
+    // still resets the streak even when LLM + command durations are discounted.
+    guard.reset();
+    now = 0;
+    for (let i = 0; i < 6; i++) {
+      if (i > 0) {
+        now += 7_000;
+        guard.discountShellReadActiveTime(7_000);
+        now += 4_000;
+      }
+      expect(
+        await run(
+          'cat fixture.txt',
+          success,
+          { command: 'cat fixture.txt' },
+          4_000,
+        ),
+      ).toBeUndefined();
+    }
+    now += 7_000;
+    guard.discountShellReadActiveTime(7_000);
+    now += 10_000 + 4_000; // 10s non-active pause + 4s command runtime
+    expect(
+      await run(
+        'cat fixture.txt',
+        success,
+        { command: 'cat fixture.txt' },
+        4_000,
+      ),
+    ).toBeUndefined();
+
+    // Alternating pair with 5s non-active pause on each half (10s across the pair)
+    // resets instead of warning.
+    guard.reset();
+    now = 0;
+    for (let round = 1; round <= 10; round++) {
+      if (round > 1) {
+        now += 6_000;
+        guard.discountShellReadActiveTime(6_000);
+        now += 5_000 + 3_000; // 5s pause + 3s command
+      }
+      const command = round % 2 === 1 ? 'cat a.txt' : 'cat b.txt';
+      expect(await run(command, success, { command }, 3_000)).toBeUndefined();
+    }
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('discounts nested shell duration for code-mode exec while keeping JS waits exempt', () => {
+  const guard = new StalledToolGuard();
+  const key = getExecShellReadKey(
+    [{ callId: 'exec-1:code:1', key: 'read-key' }],
+    'ready',
+  );
+  let now = 0;
+  let serial = 0;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const observeExec = (shellReadDurationMs?: number) => {
+    const id = `exec-${++serial}`;
+    const parts = attachToolOutputProvenance(
+      [
+        {
+          functionResponse: { name: 'exec', id, response: { output: 'ready' } },
+        },
+      ],
+      {
+        callId: id,
+        toolName: 'exec',
+        promptId: 'test',
+        toolType: 'native',
+        truncated: false,
+        shellReadKey: key,
+        ...(shellReadDurationMs !== undefined ? { shellReadDurationMs } : {}),
+      },
+    );
+    return guard.observe(
+      {
+        role: 'model',
+        parts: [
+          { text: 'checking' },
+          { functionCall: { name: 'exec', id, args: { source: 'read()' } } },
+        ],
+      },
+      { role: 'user', parts },
+    )?.action;
+  };
+  try {
+    // 7s LLM + 4s nested shell execution => still escalates.
+    const actions: Array<[number, string]> = [];
+    for (let round = 1; round <= 12; round++) {
+      if (round > 1) {
+        now += 7_000;
+        guard.discountShellReadActiveTime(7_000);
+        now += 4_000;
+      }
+      const action = observeExec(4_000);
+      if (action) actions.push([round, action]);
+      if (action === 'compact') {
+        now += 20_000;
+        guard.resumeAfterCompaction();
+      }
+      if (action === 'stop') break;
+    }
+    expect(actions).toEqual([
+      [7, 'warn'],
+      [9, 'compact'],
+      [11, 'stop'],
+    ]);
+
+    // 7s LLM + 10s JS wait + 4s nested shell (only 4s discounted) => exempt.
+    guard.reset();
+    now = 0;
+    for (let round = 1; round <= 10; round++) {
+      if (round > 1) {
+        now += 7_000;
+        guard.discountShellReadActiveTime(7_000);
+        now += 10_000 + 4_000;
+      }
+      expect(observeExec(4_000)).toBeUndefined();
+    }
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('treats safe jq pipelines as read-only and bounds repeated identical unknown-effect shell commands cautiously (#23737)', async () => {
+  const guard = new StalledToolGuard();
+  const run = shellSequence(true, guard);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+  try {
+    // Safe jq pipeline joins the read-only ladder (7 / 9 / 11).
+    const jqActions: Array<[number, string]> = [];
+    const jqCmd = "cat data.json | jq -r '.status'";
+    for (let round = 1; round <= 12; round++) {
+      const action = await run(jqCmd, success);
+      if (action) jqActions.push([round, action]);
+      if (action === 'compact') {
+        clock.mockReturnValue(60_000);
+        guard.resumeAfterCompaction();
+      }
+      if (action === 'stop') break;
+    }
+    expect(jqActions).toEqual([
+      [7, 'warn'],
+      [9, 'compact'],
+      [11, 'stop'],
+    ]);
+
+    // Repeated identical exit-0 unknown command (custom CLI + python3 -c)
+    // escalates at the higher conservative threshold (10 / 12 / 14) without
+    // treating it as read-only or ever covering writes.
+    guard.reset();
+    clock.mockReturnValue(0);
+    const customCmd =
+      'my-cli api get-resource --id 123 2>/dev/null | python3 -c "import sys; print(sys.stdin.read())"';
+    const unknownActions: Array<[number, string]> = [];
+    for (let round = 1; round <= 20; round++) {
+      const action = await run(customCmd, success);
+      if (action) unknownActions.push([round, action]);
+      if (action === 'compact') {
+        clock.mockReturnValue(60_000);
+        guard.resumeAfterCompaction();
+      }
+      if (action === 'stop') break;
+    }
+    expect(unknownActions).toEqual([
+      [10, 'warn'],
+      [12, 'compact'],
+      [14, 'stop'],
+    ]);
+
+    // Writes remain completely exempt even past 14 identical exit-0 calls.
+    guard.reset();
+    clock.mockReturnValue(0);
+    for (let round = 1; round <= 16; round++) {
+      expect(await run('cat fixture.txt >> log', success)).toBeUndefined();
+    }
+
+    // Changed output or >= 10s pacing breaks the unknown shell streak.
+    guard.reset();
+    clock.mockReturnValue(0);
+    for (let i = 0; i < 9; i++) {
+      expect(await run(customCmd, success)).toBeUndefined();
+    }
+    expect(
+      await run(customCmd, { ...success, output: 'changed' }),
+    ).toBeUndefined();
+    expect(
+      await run(customCmd, { ...success, output: 'changed' }),
+    ).toBeUndefined();
+
+    guard.reset();
+    clock.mockReturnValue(0);
+    for (let i = 0; i < 9; i++) {
+      expect(await run(customCmd, success)).toBeUndefined();
+    }
+    clock.mockReturnValue(10_000);
+    expect(await run(customCmd, success)).toBeUndefined();
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('does not let a repeated unknown shell command wipe an interleaved unchanged read_file streak (#23737)', async () => {
+  const guard = new StalledToolGuard();
+  const runShell = shellSequence(true, guard);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+  const customCmd =
+    'my-cli api get-resource --id 123 2>/dev/null | python3 -c "import sys; print(sys.stdin.read())"';
+  let readSerial = 0;
+  const runUnchangedRead = (output?: string) => {
+    const id = `read-${++readSerial}`;
+    const body =
+      output ??
+      'Wasted call — file /work/guide.md unchanged since it was last read in this conversation.';
+    const parts = attachToolOutputProvenance(
+      [
+        {
+          functionResponse: {
+            name: 'read_file',
+            id,
+            response: { output: body },
+          },
+        },
+      ],
+      {
+        callId: id,
+        toolName: 'read_file',
+        promptId: 'test',
+        toolType: 'native',
+        truncated: false,
+      },
+    );
+    return guard.observe(
+      {
+        role: 'model',
+        parts: [
+          { text: 'Let me check the guide again.' },
+          {
+            functionCall: {
+              id,
+              name: 'read_file',
+              args: { file_path: '/work/guide.md' },
+            },
+          },
+        ],
+      },
+      { role: 'user', parts },
+    )?.action;
+  };
+  try {
+    // Prime the unknown shell command once, then alternate unchanged read_file
+    // with the exact same unknown shell call.
+    expect(await runShell(customCmd, success)).toBeUndefined();
+    const actions: Array<[number, string]> = [];
+    for (let step = 1; step <= 16; step++) {
+      const action =
+        step % 2 === 1
+          ? runUnchangedRead()
+          : await runShell(customCmd, success);
+      if (action) actions.push([step, action]);
+      if (action === 'compact') {
+        clock.mockReturnValue(60_000);
+        guard.resumeAfterCompaction();
+      }
+      if (action === 'stop') break;
+    }
+    expect(actions).toEqual([
+      [9, 'warn'],
+      [11, 'compact'],
+      [13, 'stop'],
+    ]);
+
+    // New file evidence from read_file clears both streaks.
+    guard.reset();
+    clock.mockReturnValue(0);
+    expect(await runShell(customCmd, success)).toBeUndefined();
+    for (let i = 0; i < 4; i++) {
+      expect(runUnchangedRead()).toBeUndefined();
+      expect(await runShell(customCmd, success)).toBeUndefined();
+    }
+    expect(
+      runUnchangedRead('new updated line 1\nnew updated line 2'),
+    ).toBeUndefined();
+    expect(await runShell(customCmd, success)).toBeUndefined();
   } finally {
     clock.mockRestore();
   }
