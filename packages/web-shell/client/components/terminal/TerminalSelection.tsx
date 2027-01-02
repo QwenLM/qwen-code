@@ -15,8 +15,10 @@ import {
   writeClipboardText,
 } from '../../utils/clipboard';
 import { isCommandPrefix } from '../composer/shell-mode-input';
+import { escapeSqlPromptText } from '../table-selection/selection';
 import type { TableComposer } from '../table-selection/TableSelectionAction';
 import { Button } from '../ui/button';
+import { isImeComposing, preserveOverlayFocus } from './terminal-overlay';
 
 const TERMINAL_KEY_CODES: Record<string, number> = {
   Backspace: 8,
@@ -74,12 +76,6 @@ const TERMINAL_CODE_KEY_CODES: Record<string, number> = {
   BracketRight: 221,
   Quote: 222,
 };
-
-function isImeComposing(
-  event: Pick<KeyboardEvent, 'isComposing' | 'keyCode'>,
-): boolean {
-  return event.isComposing || event.keyCode === 229;
-}
 
 function copyModifierState(target: KeyboardEvent, source: KeyboardEvent): void {
   if (typeof source.getModifierState !== 'function') return;
@@ -160,21 +156,6 @@ function forwardTerminalKey(term: Terminal, native: KeyboardEvent): boolean {
     textarea.dispatchEvent(press);
   }
   return true;
-}
-
-function preserveOverlayFocus(event: {
-  target: EventTarget | null;
-  preventDefault(): void;
-}): void {
-  const target = event.target;
-  if (
-    !(target instanceof Element) ||
-    target.closest(
-      'button, label, textarea, input, a, select, [role="menuitem"], [contenteditable="true"]',
-    ) === null
-  ) {
-    event.preventDefault();
-  }
 }
 
 export function TerminalSelection({
@@ -272,10 +253,12 @@ export function TerminalSelection({
     }
     setBlocked(undefined);
     const prefix = original ? '\n' : '';
-    const quote = excerpt
-      .split(/\r\n?|\n/)
-      .map((line) => `> ${line}`)
-      .join('\n');
+    const quote = escapeSqlPromptText(
+      excerpt
+        .split(/\r\n?|\n/)
+        .map((line) => `> ${line}`)
+        .join('\n'),
+    );
     editor.insertText(
       prefix + (ask ? m['terminal.ai.prompt'] + '\n' : '') + quote + '\n',
       { position: 'end', suppressSessionSuggestion: true },
@@ -326,6 +309,13 @@ export function TerminalSelection({
           return;
         }
         const target = event.target;
+        if (
+          target instanceof HTMLElement &&
+          target.dataset.terminalSelectionExcerpt === 'true'
+        ) {
+          event.stopPropagation();
+          return;
+        }
         const onButton =
           target instanceof HTMLElement && target.closest('button') !== null;
         if (
@@ -345,7 +335,12 @@ export function TerminalSelection({
         }
       }}
     >
-      <pre dir="ltr" className="whitespace-pre-wrap break-all">
+      <pre
+        dir="ltr"
+        tabIndex={0}
+        data-terminal-selection-excerpt="true"
+        className="whitespace-pre-wrap break-all"
+      >
         {excerpt}
       </pre>
       {composer && (

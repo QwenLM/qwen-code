@@ -18,6 +18,7 @@ import { usePresetId } from '../../themeContext';
 import { presets } from '../../themes/presets';
 import { getDaemonToken } from '../../config/daemon';
 import { useI18n } from '../../i18n';
+import { useWebShellPortalRoot } from '../../portalRoot';
 import { findDaemonAvailability } from '../../daemon/availability.js';
 import { useDaemonAvailabilityController } from '../../daemon/availability-context.js';
 import {
@@ -171,6 +172,9 @@ export function TerminalPanel({
   const theme = presets[usePresetId()].terminal;
   const { baseUrl } = useWorkspace();
   const { t } = useI18n();
+  const portalRoot = useWebShellPortalRoot();
+  const portalRootRef = useRef(portalRoot);
+  portalRootRef.current = portalRoot;
   const availability = useDaemonAvailabilityController();
   const runtime = useTerminalRuntime(enabled);
   const [touch] = useState(isCoarsePointerDevice);
@@ -239,6 +243,7 @@ export function TerminalPanel({
       runtime,
       container,
       theme,
+      portalRoot: () => portalRootRef.current,
       translate: () => tRef.current,
       getSocket: () => wsRef.current,
       sendInput: (data) => {

@@ -53,6 +53,7 @@ import * as Inbox from './inbox-agent.js';
 import { makeInboxLearning } from './inbox-learning-requests.js';
 import { makeSessionReport } from './report-draft.js';
 import { makeSessionSwarmRequests } from './session-swarm-requests.js';
+import { encodeWorkflowAction } from './workflow-action.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
 import * as PromptLinks from './prompt-links.js';
 import * as ConflictPreflight from './git-conflict-preflight.js';
@@ -1042,6 +1043,7 @@ export class DaemonClient {
   readonly transport: DaemonTransport;
   /** Older SDKs drop `daemon` when sending. The server is checked separately. */
   readonly supportsLinkedSubSessionSend = true;
+  readonly supportsManagedSubSessionSend = true;
   // Lazy singleton so clients that never touch auth pay no allocation cost.
   // Exposed via the readonly `auth` accessor below.
   private _authFlow?: DaemonAuthFlow;
@@ -4975,7 +4977,33 @@ export class DaemonClient {
     clientId?: string,
   ): Promise<DaemonSubSessionSendResult> {
     const { prompt, daemon, workspace, targetSessionId } = req;
-    if (daemon !== undefined) {
+    const binding = req.managedSubSessionBinding;
+    const selector = workspace?.trim();
+    if (selector?.startsWith('managed:') || binding !== undefined) {
+      if (
+        !selector ||
+        !/^managed:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(selector) ||
+        daemon !== undefined
+      ) {
+        throw new TypeError(
+          'Managed sends require a valid managed:<workspaceId> without daemon',
+        );
+      }
+      const feature = 'session_sub_session_send_managed';
+      const caps = await this.capabilities();
+      if (!normalizeCapabilityFeatures(caps.features)?.includes(feature)) {
+        throw new DaemonCapabilityMissingError(
+          feature,
+          `daemon does not advertise the ${feature} feature`,
+        );
+      }
+      if (
+        binding !== undefined &&
+        (!binding.trim() || caps.managedSubSessionBinding !== binding)
+      ) {
+        throw new Error('Managed sub-session binding changed');
+      }
+    } else if (daemon !== undefined) {
       if (typeof daemon !== 'string' || !daemon.trim()) {
         throw new TypeError('daemon must be a non-empty link name');
       }
@@ -4994,6 +5022,7 @@ export class DaemonClient {
           daemon,
           workspace,
           targetSessionId,
+          managedSubSessionBinding: binding,
           idempotencyKey: req.idempotencyKey,
         }),
       },
@@ -5245,8 +5274,10 @@ export class DaemonClient {
    * Control a workflow run, or start a new one. `taskId` is the run id for the
    * control actions, the definition name for `run-saved`, and the caller's own
    * start key for `run-script` — two concurrent starts under one key start one
-   * run. Only start actions read `input`. A saved start with a budget uses
-   * `run-saved-with-budget` on the wire.
+   * run. A saved start with a budget uses `run-saved-with-budget` on the wire.
+   * `save-copy` creates a project workflow named `taskId` from `input.script`.
+   * `preview-run` and `save-run` require the run id and a session-bound
+   * clientId. Pass the preview digest and new name in `input.capture` to save.
    */
   async sessionWorkflowTaskAction(
     sessionId: string,
@@ -5258,6 +5289,9 @@ export class DaemonClient {
       | 'rerun'
       | 'delete-history'
       | 'run-saved'
+      | 'save-copy'
+      | 'preview-run'
+      | 'save-run'
       | 'run-saved-with-budget'
       | 'run-script',
     clientId?: string,
@@ -5266,35 +5300,14 @@ export class DaemonClient {
     changed: boolean;
     status?: DaemonSessionWorkflowTaskStatus['status'];
     taskId?: string;
+    preview?: { script: string; digest: string };
+    exists?: true;
   }> {
-    if (action === 'run-saved-with-budget') {
-      if (!input?.budget) throw new Error('A workflow budget is required');
-    } else if (input?.budget !== undefined && action !== 'run-saved') {
-      throw new Error('Only run-saved supports a workflow budget');
-    }
-    return await this.sessionTaskMutation<{
-      changed: boolean;
-      status?: DaemonSessionWorkflowTaskStatus['status'];
-      taskId?: string;
-    }>(
+    return this.sessionTaskMutation(
       sessionId,
       taskId,
       'workflow-action',
-      {
-        // An old daemon must reject this start, not silently drop its limits.
-        action:
-          input?.budget !== undefined && action === 'run-saved'
-            ? 'run-saved-with-budget'
-            : action,
-        ...(input?.budget !== undefined ? { budget: input.budget } : {}),
-        // Sent only when supplied, so a control action's body is what it was
-        // before start input existed.
-        ...(input?.args !== undefined ? { args: input.args } : {}),
-        ...(input?.sourceRef !== undefined
-          ? { sourceRef: input.sourceRef }
-          : {}),
-        ...(input?.script !== undefined ? { script: input.script } : {}),
-      },
+      encodeWorkflowAction(action, input),
       clientId,
     );
   }

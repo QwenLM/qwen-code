@@ -939,7 +939,7 @@ describe('SilentMcpOAuthClientProvider', () => {
     expect(mockOpenBrowserSecurely).not.toHaveBeenCalled();
   });
 
-  it('does not spend a second token POST when tokens() already saw the outage', async () => {
+  it('stops before sending a server request if the stored login cannot be renewed', async () => {
     let posts = 0;
     const oauthServer = await startHttpServer(async (req, res) => {
       if (req.url === '/token' && req.method === 'POST') {
@@ -976,19 +976,7 @@ describe('SilentMcpOAuthClientProvider', () => {
       tokenStorage: storage,
     });
 
-    // tokens() attempts the refresh and observes the outage.
-    expect(await provider.token()).toBeUndefined();
-    expect(posts).toBe(1);
-
-    // The resulting unauthenticated request 401s; the short-circuit must answer
-    // from the recorded outage instead of POSTing again.
-    await expect(
-      provider.onUnauthorized({
-        response: new Response(null, { status: 401 }),
-        serverUrl: new URL(endpoint),
-        fetchFn: fetch,
-      }),
-    ).rejects.toThrow(/temporarily unavailable/i);
+    await expect(provider.token()).rejects.toThrow(/temporarily unavailable/i);
     expect(posts).toBe(1);
     expect(
       (await storage.getCredentials('shortcircuit-srv'))?.token.refreshToken,

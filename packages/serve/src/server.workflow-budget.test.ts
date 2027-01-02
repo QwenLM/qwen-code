@@ -20,6 +20,9 @@ const invalid = [
   ...[
     'run-saved',
     'run-script',
+    'save-copy',
+    'preview-run',
+    'save-run',
     'pause',
     'resume',
     'retry',
@@ -54,8 +57,18 @@ it('rejects mismatched REST workflow budgets before calling the bridge', async (
   }
   expect(bridge.controlSessionWorkflowTaskCalls).toEqual([]);
   await post(valid).expect(200);
+  await post({
+    action: 'save-copy',
+    script: 'return 2',
+    overwrite: true,
+    scope: 'user',
+  }).expect(200);
+  expect(bridge.controlSessionWorkflowTaskCalls[1]?.input).toEqual({
+    script: 'return 2',
+  });
   expect(bridge.controlSessionWorkflowTaskCalls).toMatchObject([
     { action: valid.action, input: { budget, args: null } },
+    { action: 'save-copy', taskId: 'deep-review' },
   ]);
 });
 
@@ -94,8 +107,14 @@ it('rejects mismatched ACP HTTP/WS workflow budgets before calling the bridge', 
     }
     expect(bridge.controlSessionWorkflowTaskCalls).toEqual([]);
     await dispatch(valid);
+    await dispatch({ action: 'save-copy', script: 'return 3' });
     expect(bridge.controlSessionWorkflowTaskCalls).toMatchObject([
       { action: valid.action, input: { budget, args: null } },
+      {
+        action: 'save-copy',
+        taskId: 'deep-review',
+        input: { script: 'return 3' },
+      },
     ]);
   } finally {
     registry.dispose();

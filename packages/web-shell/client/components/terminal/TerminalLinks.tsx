@@ -97,6 +97,124 @@ function isBareHostTarget(raw: string) {
   return /^(?:0x[0-9a-f]+|\d+)$/i.test(host);
 }
 
+const BARE_SOURCE_EXTENSIONS = new Set([
+  'adoc',
+  'astro',
+  'bash',
+  'bat',
+  'c',
+  'cc',
+  'cfg',
+  'cjs',
+  'clj',
+  'cljs',
+  'cmd',
+  'conf',
+  'cpp',
+  'cs',
+  'css',
+  'csv',
+  'cts',
+  'cxx',
+  'dart',
+  'diff',
+  'doc',
+  'docx',
+  'env',
+  'erl',
+  'ex',
+  'exs',
+  'fish',
+  'fs',
+  'gif',
+  'go',
+  'gql',
+  'gradle',
+  'graphql',
+  'h',
+  'hh',
+  'hpp',
+  'hs',
+  'htm',
+  'html',
+  'ini',
+  'java',
+  'jpeg',
+  'jpg',
+  'js',
+  'json',
+  'json5',
+  'jsonc',
+  'jsx',
+  'kt',
+  'kts',
+  'less',
+  'lock',
+  'log',
+  'lua',
+  'm',
+  'markdown',
+  'md',
+  'mdx',
+  'mjs',
+  'ml',
+  'mts',
+  'nim',
+  'org',
+  'patch',
+  'pdf',
+  'php',
+  'pl',
+  'pm',
+  'png',
+  'ppt',
+  'pptx',
+  'properties',
+  'proto',
+  'ps1',
+  'py',
+  'pyi',
+  'r',
+  'rb',
+  'rs',
+  'rst',
+  'sass',
+  'scala',
+  'scss',
+  'sh',
+  'sql',
+  'svelte',
+  'svg',
+  'swift',
+  'tex',
+  'toml',
+  'ts',
+  'tsv',
+  'tsx',
+  'txt',
+  'vue',
+  'webp',
+  'xls',
+  'xlsx',
+  'xml',
+  'yaml',
+  'yml',
+  'zsh',
+]);
+
+function hasClosedSourceExtension(raw: string) {
+  const dot = raw.lastIndexOf('.');
+  return (
+    dot > 0 &&
+    dot < raw.length - 1 &&
+    BARE_SOURCE_EXTENSIONS.has(raw.slice(dot + 1).toLowerCase())
+  );
+}
+
+function isBareFileTarget(raw: string, hasLine: boolean) {
+  return hasClosedSourceExtension(raw) || (hasLine && /^[a-zA-Z]$/.test(raw));
+}
+
 function target(
   text: string,
   { baseUrl, cwd, fileRoot, remote, openWeb, openFile }: TerminalLinkActions,
@@ -132,7 +250,7 @@ function target(
     raw.startsWith('\\\\') ||
     file.endsWith('/') ||
     (windowsSeparators && raw.startsWith('\\')) ||
-    (!line && !/\/|\.[\p{L}\p{N}]+$/u.test(file)) ||
+    (!/[\\/]/.test(raw) && !isBareFileTarget(raw, Boolean(line))) ||
     isBareHostTarget(raw) ||
     (/[[\]]/.test(raw) && !/\.[\p{L}\p{N}]+$/u.test(raw))
   )

@@ -2012,8 +2012,6 @@ describe('runNonInteractiveStreamJson', () => {
         adapter: mockOutputAdapter,
         sendMessageType: SendMessageType.Notification,
         notificationDisplayText: 'Monitor "logs" event #1: ready',
-        captureMonitorNotifications: false,
-        captureMonitorRegistrations: false,
         sessionTurn: true,
       }),
     );
