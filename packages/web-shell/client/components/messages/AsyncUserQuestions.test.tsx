@@ -16,6 +16,7 @@ import type {
 import { I18nProvider } from '../../i18n';
 import { transcriptBlocksToDaemonMessages } from '../../adapters/transcriptToMessages';
 import {
+  collectPendingAsyncUserQuestions,
   useAsyncUserQuestionTail,
   type PendingAsyncUserQuestion,
 } from './AsyncUserQuestions';
@@ -230,6 +231,65 @@ it('renders Ask for details only when onAskDetails is provided and passes each c
     disabledButton.click();
   });
   expect(onAskDetails).toHaveBeenCalledTimes(2);
+});
+
+it('drops non-question keys from the collected raw input', () => {
+  const rawInput = question.rawInput as { questions: unknown[] };
+  const widened = {
+    ...question,
+    rawInput: { ...rawInput, unexpected: 1 },
+  };
+  expect(collectPendingAsyncUserQuestions([widened], [])).toEqual([
+    { id: 'question-1', rawInput: { questions: rawInput.questions } },
+  ]);
+});
+
+it('does not forward the declared metadata field', () => {
+  const rawInput = question.rawInput as { questions: unknown[] };
+  const widened = {
+    ...question,
+    rawInput: { ...rawInput, metadata: { source: 'plan' } },
+  };
+  expect(collectPendingAsyncUserQuestions([widened], [])).toEqual([
+    { id: 'question-1', rawInput: { questions: rawInput.questions } },
+  ]);
+});
+
+it('preserves declared optional per-question fields', () => {
+  const questions = [
+    {
+      header: 'Range',
+      question: 'Which months?',
+      multiSelect: true,
+      options: [
+        { label: 'May', description: 'Last month', recommended: true },
+        { label: 'June', description: 'This month' },
+      ],
+    },
+  ];
+  expect(
+    collectPendingAsyncUserQuestions(
+      [{ ...question, rawInput: { questions } }],
+      [],
+    ),
+  ).toEqual([
+    {
+      id: 'question-1',
+      rawInput: {
+        questions: [
+          {
+            header: 'Range',
+            question: 'Which months?',
+            multiSelect: true,
+            options: [
+              { label: 'May', description: 'Last month', recommended: true },
+              { label: 'June', description: 'This month' },
+            ],
+          },
+        ],
+      },
+    },
+  ]);
 });
 
 it('keeps PendingAsyncUserQuestion structurally identical to core AskUserQuestionParams', () => {
