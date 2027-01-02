@@ -120,6 +120,62 @@ describe('App /send managed:', () => {
     expect(editorCommit).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['features:[]', []],
+    ['features:send', ['session_sub_session_send']],
+  ])(
+    'keeps mixed-case malformed Managed send off model with %s',
+    async (_label, features) => {
+      mockConnection.capabilities.features = features as string[];
+      const draft = '/SeNd --session-id\nfoo --workspace managed:docs run';
+      const { container } = renderApp();
+      await flush();
+      testState.prompt = draft;
+      await clickSubmit(container);
+      await flush();
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(editorCommit).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps uppercase newline-quoted Managed send off model on legacy server', async () => {
+    mockConnection.capabilities.features = [];
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/SEND --workspace\n"managed:docs" run';
+    await clickSubmit(container);
+    await flush();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(editorCommit).not.toHaveBeenCalled();
+  });
+
+  it('keeps newline-broken Managed send off hidden-command forwarding', async () => {
+    mockConnection.capabilities.features = [];
+    const { container } = renderApp({ hiddenSlashCommands: ['send'] });
+    await flush();
+    testState.prompt = '/send --workspace\n"managed:docs" run';
+    await clickSubmit(container);
+    await flush();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(editorCommit).not.toHaveBeenCalled();
+  });
+
+  it('keeps untrimmed newline-broken Managed send off model', async () => {
+    mockConnection.capabilities.features = [];
+    renderApp();
+    await flush();
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit(
+        '\n/send --session-id\nfoo --workspace managed:docs run',
+        undefined,
+        undefined,
+        editorCommit,
+      );
+    });
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(editorCommit).not.toHaveBeenCalled();
+  });
+
   it('preserves legacy model routing for ordinary message text', async () => {
     mockConnection.capabilities.features = [];
     const { container } = renderApp();

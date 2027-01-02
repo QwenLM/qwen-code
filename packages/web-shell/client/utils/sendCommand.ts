@@ -133,13 +133,17 @@ export function isManagedSend(args: string): boolean {
   return hasManagedWorkspaceToken(args);
 }
 
+export function isReservedSendOptions(args: string): boolean {
+  return readSendOptions(args).error !== undefined || isManagedSend(args);
+}
+
 export function isManagedSendDraft(text: string | undefined): boolean {
   if (text === undefined) return false;
   const source = text.trim();
   const match = /^\/([^\s/]+)(?=\s|$)/.exec(source);
   return (
     match?.[1]?.toLowerCase() === 'send' &&
-    isManagedSend(source.slice(match[0].length))
+    isReservedSendOptions(source.slice(match[0].length))
   );
 }
 
@@ -159,8 +163,7 @@ export function shouldRefuseManagedDraft(
 
 /** Linked and Managed sends have no local workspace to complete. */
 export function getSendWorkspace(args: string): string | undefined | null {
-  const parsed = readSendOptions(args);
-  const { values, error } = parsed;
+  const { values, error } = readSendOptions(args);
   if (values['--daemon'] || error !== undefined || isManagedSend(args))
     return null;
   return values['--workspace'];

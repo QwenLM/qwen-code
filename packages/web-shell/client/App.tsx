@@ -905,7 +905,7 @@ import {
 import { managedSendBinding } from './daemon/managed-send-binding';
 import {
   getSendWorkspace,
-  isManagedSend,
+  isReservedSendOptions,
   parseSendCommand,
   shouldRefuseManagedDraft,
   resolveSendWorkspace,
@@ -24903,11 +24903,9 @@ export function App({
             return true;
           }
           if (
-            (cmd === 'send' &&
-              (sendCommandAvailable ||
-                getSendWorkspace(text.slice(match[0].length)) === null)) ||
-            (cmd.toLowerCase() === 'send' &&
-              isManagedSend(text.slice(match[0].length)))
+            cmd.toLowerCase() === 'send' &&
+            ((cmd === 'send' && sendCommandAvailable) ||
+              isReservedSendOptions(text.slice(match[0].length)))
           ) {
             if (!requireActiveSessionForLocalCommand()) return false;
             if (images?.length || files?.length) {
