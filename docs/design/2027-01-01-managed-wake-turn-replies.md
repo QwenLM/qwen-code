@@ -4,8 +4,8 @@
 
 Status: proposed. Issue:
 [#23743](https://github.com/QwenLM/qwen-code/issues/23743). The server and the
-Harness are implemented in the same change; the Web Shell marker (§5) follows in
-a second one. Related:
+Harness are implemented in the same change; the Web Shell marker (§5) is
+a separate change that goes first. Related:
 [Loop fire E2E](2026-11-17-managed-loop-fire-e2e.md) and
 [Cross-Workspace delegation](2026-12-29-managed-cross-workspace-delegation.md),
 which both recorded this limit.
@@ -110,6 +110,11 @@ Turns, and the look of the existing marker for background Turns.
 If a user sends a message while a wake Turn runs, the wake reply can appear between
 that message and its answer. The marker is what keeps the two apart.
 
+The page shows only the last answer of what follows a user message and folds the
+rest. The marker therefore also starts a part of its own: the user's answer above it,
+the marker and the reply all stay in view, in the collapsed view and in every chat
+noise mode. A failed wake Turn offers no retry, because no message started it.
+
 ## Decisions
 
 - **No `ma_turn` row.** Queueing, dispatch, leases, retries, idle checks and limits
@@ -131,6 +136,9 @@ that message and its answer. The marker is what keeps the two apart.
 - Old Harness, new server: no message carries the field. Nothing is published.
 - During a rolling update, a Turn that began on an old Harness stays unpublished. If
   a new Harness continues it, the continuation is published.
+- New server, page without the marker: the page takes the reply for the answer to the
+  user's message and folds the real answer. The page change therefore goes first. It
+  has no effect while no event names a source.
 - No database migration and no capability flag.
 
 ## Costs and risks
