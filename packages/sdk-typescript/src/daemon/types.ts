@@ -2749,6 +2749,8 @@ export interface DaemonWorkspaceMcpServerStatus extends DaemonStatusCell {
   transport: DaemonMcpTransport;
   disabled: boolean;
   hasOAuthTokens?: boolean;
+  /** Whether a saved OAuth login belongs to this server's endpoint. */
+  hasOAuthTokensForEndpoint?: boolean;
   requiresAuth?: boolean;
   approvalState?: 'pending' | 'rejected';
   authenticationState?: 'pending' | 'succeeded' | 'failed';
