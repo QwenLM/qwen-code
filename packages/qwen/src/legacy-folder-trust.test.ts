@@ -44,6 +44,36 @@ describe('isLegacyFolderTrusted', () => {
     writeFileSync(join(root, file), JSON.stringify(rules));
 
   it.each([
+    ['{ "folderTrustFeature": true }', false],
+    ['{ "folderTrust": false, "folderTrustFeature": true }', true],
+    ['{ "folderTrustFeature": "true" }', true],
+    ['{ "$version": 2, "folderTrustFeature": true }', true],
+  ] as const)('reads folderTrustFeature in %s', (settings, result) => {
+    writeFolders({ [folder]: 'DO_NOT_TRUST' });
+    expect(trusted(settings)).toBe(result);
+  });
+
+  it.each([
+    [false, { enabled: true }, false],
+    [true, { enabled: false }, true],
+    [true, {}, true],
+    [false, { enabled: 'invalid' }, false],
+  ] as const)(
+    'prefers security.folderTrust over folderTrust=%s with nested setting %j',
+    (flat, nested, result) => {
+      writeFolders({ [folder]: 'DO_NOT_TRUST' });
+      expect(
+        trusted(
+          JSON.stringify({
+            folderTrust: flat,
+            security: { folderTrust: nested },
+          }),
+        ),
+      ).toBe(result);
+    },
+  );
+
+  it.each([
     [undefined],
     ['{}'],
     ['{ "security": { "folderTrust": { "enabled": false } } }'],
