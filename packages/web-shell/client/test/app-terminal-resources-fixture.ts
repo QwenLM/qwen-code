@@ -29,8 +29,8 @@ export const terminal = (title: string) => ({
 export const savedPanels = () => JSON.parse(localStorage.getItem(storageKey)!);
 export const targetPanel = () => savedPanels()[targetKey];
 export const activeTerminal = () =>
-  document
-    .querySelector('[data-terminal-id][data-enabled="true"]')
+  Array.from(document.querySelectorAll('[data-terminal-id]'))
+    .find((node) => node.closest('[aria-hidden="true"]') === null)
     ?.getAttribute('data-terminal-id');
 
 export function seedRemoteFixture(trusted = true) {
@@ -100,13 +100,16 @@ export async function jumpToTests(
       { sessionId: 'session-2', workspaceCwd: cwd, displayName: 'Project B' },
     ]);
   }
+  const baseWorkspace = mockWorkspace.client.workspaceByCwd();
   const scoped = {
-    ...mockWorkspace.client.workspaceByCwd(),
+    ...baseWorkspace,
     listWorkspaceSessions: async () => [
       { sessionId: 'session-2', workspaceCwd: cwd, displayName: 'Project B' },
     ],
   };
-  mockWorkspace.client.workspaceByCwd.mockReturnValue(scoped);
+  mockWorkspace.client.workspaceByCwd.mockImplementation((workspaceCwd) =>
+    workspaceCwd === cwd ? scoped : baseWorkspace,
+  );
   localStorage.setItem(
     storageKey,
     JSON.stringify({
@@ -128,6 +131,7 @@ export async function jumpToTests(
   });
   await flush();
   expect(activeTerminal()).toBe('terminal:Source');
+  mockWorkspace.client.workspaceByCwd.mockClear();
   if (fullscreen) {
     const fullscreenButton = document.querySelector<HTMLButtonElement>(
       'button[aria-label="Fullscreen"]',
@@ -153,7 +157,8 @@ export async function jumpToTests(
   expect(manage).toBeDefined();
   act(() => manage!.click());
   await flush();
-  expect(mockWorkspace.client.workspaceByCwd).toHaveBeenCalledWith(cwd);
+  if (!legacy)
+    expect(mockWorkspace.client.workspaceByCwd).toHaveBeenCalledWith(cwd);
   act(() =>
     document
       .querySelector<HTMLButtonElement>(

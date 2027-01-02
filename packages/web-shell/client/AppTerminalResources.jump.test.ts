@@ -33,6 +33,10 @@ it.each([true, false])(
     const startRestore = await jumpToTests(false, direct);
     startRestore();
     await flush();
+    expect(testState.latestArtifactPanelProps?.terminalScope).toMatchObject({
+      cwd,
+      sessionId: 'session-2',
+    });
     expect(activeTerminal()).toBe('terminal:Tests');
     expect(targetPanel().tabs).toContainEqual(
       expect.objectContaining({
@@ -313,6 +317,10 @@ it('drops the previous session tabs when restoring the target panel', async () =
   const startRestore = await jumpToTests(false, true);
   startRestore();
   await flush();
+  expect(testState.latestArtifactPanelProps?.terminalScope).toMatchObject({
+    cwd,
+    sessionId: 'session-2',
+  });
   expect(activeTerminal()).toBe('terminal:Tests');
   expect(targetPanel()).toMatchObject({
     open: true,

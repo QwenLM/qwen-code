@@ -363,4 +363,29 @@ describe('RightPanelShell', () => {
     await act(async () => shadowRoot.unmount());
     host.remove();
   });
+
+  it('leaves focus with another element when the floating breakpoint flips', async () => {
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    function Harness({ floating }: { floating: boolean }) {
+      const ref = useRightPanelHandoffFocus(floating, true);
+      return (
+        <button ref={ref} aria-label="Handoff target">
+          Target
+        </button>
+      );
+    }
+    await act(async () => {
+      root.render(<Harness floating={false} />);
+      await flush();
+    });
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    await act(async () => {
+      root.render(<Harness floating />);
+      await flush();
+    });
+    expect(document.activeElement).toBe(input);
+    input.remove();
+  });
 });

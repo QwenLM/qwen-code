@@ -41,41 +41,57 @@ vi.mock('../daemon/availability', () => ({
 }));
 
 const fit = vi.hoisted(() => vi.fn());
+const searchAddon = vi.hoisted(() => ({
+  findNext: vi.fn(),
+  findPrevious: vi.fn(),
+  clearDecorations: vi.fn(),
+  onDidChangeResults: vi.fn(() => ({ dispose: vi.fn() })),
+  dispose: vi.fn(),
+}));
 const { terminal, terminalInstances, createMockTerminal } = vi.hoisted(() => {
-  const createMockTerminal = () => ({
-    options: {} as Record<string, unknown>,
-    cols: 80,
-    rows: 24,
-    loadAddon: vi.fn(),
-    onSelectionChange: vi.fn(() => ({ dispose: vi.fn() })),
-    getSelection: vi.fn(() => 'selected\r\nonly'),
-    getSelectionPosition: vi.fn(() => ({ end: { y: 1 } })),
-    hasSelection: vi.fn(() => true),
-    clearSelection: vi.fn(),
-    textarea: document.createElement('textarea'),
-    buffer: { active: { viewportY: 0 } },
-    paste: vi.fn(),
-    clear: vi.fn(),
-    element: document.createElement('div'),
-    open: vi.fn(),
-    resize: vi.fn(),
-    write: vi.fn<(text: string, callback?: () => void) => void>(),
-    writeln: vi.fn(),
-    focus: vi.fn(),
-    blur: vi.fn(),
-    refresh: vi.fn(),
-    dispose: vi.fn(),
-    onData: vi.fn((_listener: (data: string) => void) => ({
+  const createMockTerminal = () => {
+    const dataListeners = new Set<(data: string) => void>();
+    return {
+      options: {} as Record<string, unknown>,
+      cols: 80,
+      rows: 24,
+      loadAddon: vi.fn(),
+      onSelectionChange: vi.fn(() => ({ dispose: vi.fn() })),
+      getSelection: vi.fn(() => 'selected\r\nonly'),
+      getSelectionPosition: vi.fn(() => ({ end: { y: 1 } })),
+      hasSelection: vi.fn(() => true),
+      clearSelection: vi.fn(),
+      select: vi.fn(),
+      input: vi.fn((data: string) => {
+        for (const listener of dataListeners) listener(data);
+      }),
+      modes: { applicationCursorKeysMode: false },
+      textarea: document.createElement('textarea'),
+      buffer: { active: { viewportY: 0 } },
+      paste: vi.fn(),
+      clear: vi.fn(),
+      element: document.createElement('div'),
+      open: vi.fn(),
+      resize: vi.fn(),
+      write: vi.fn<(text: string, callback?: () => void) => void>(),
+      writeln: vi.fn(),
+      focus: vi.fn(),
+      blur: vi.fn(),
+      refresh: vi.fn(),
       dispose: vi.fn(),
-    })),
-    parser: {
-      registerCsiHandler: vi.fn(
-        (_id: { final: string }, _handler: () => boolean) => ({
-          dispose: vi.fn(),
-        }),
-      ),
-    },
-  });
+      onData: vi.fn((listener: (data: string) => void) => {
+        dataListeners.add(listener);
+        return { dispose: vi.fn(() => dataListeners.delete(listener)) };
+      }),
+      parser: {
+        registerCsiHandler: vi.fn(
+          (_id: { final: string }, _handler: () => boolean) => ({
+            dispose: vi.fn(),
+          }),
+        ),
+      },
+    };
+  };
   return {
     terminal: createMockTerminal(),
     terminalInstances: [] as Array<ReturnType<typeof createMockTerminal>>,
@@ -94,6 +110,9 @@ vi.mock('@xterm/xterm', () => ({
 vi.mock('@xterm/addon-fit', () => ({
   FitAddon: vi.fn(() => ({ fit })),
 }));
+vi.mock('@xterm/addon-search', () => ({
+  SearchAddon: vi.fn(() => searchAddon),
+}));
 vi.mock('../themeContext', () => ({
   usePresetId: () =>
     uiMock.theme === 'light'
@@ -102,7 +121,10 @@ vi.mock('../themeContext', () => ({
         ? 'ink-dark'
         : 'qwen-dark',
 }));
-vi.mock('../config/daemon', () => ({ getDaemonToken: () => '' }));
+vi.mock('../config/daemon', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../config/daemon')>()),
+  getDaemonToken: () => '',
+}));
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => workspace,
 }));
@@ -147,8 +169,10 @@ class FakeWebSocket {
   onerror: (() => void) | null = null;
   onclose: ((event: CloseEvent) => void) | null = null;
   readonly send = vi.fn();
-  readonly close = vi.fn((_code?: number, _reason?: string) => {
+  readonly close = vi.fn((code = 1005, reason = '') => {
+    if (this.readyState === FakeWebSocket.CLOSED) return;
     this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.({ code, reason, wasClean: true } as CloseEvent);
   });
 
   constructor(
@@ -188,6 +212,7 @@ export function setupTerminalPanelHarness() {
     availabilityMock.listeners.clear();
     terminalInstances.length = 0;
     terminal.getSelection.mockReturnValue('selected\r\nonly');
+    terminal.hasSelection.mockReturnValue(true);
     workspace.baseUrl = 'http://localhost';
     uiMock.locale = 'en';
     uiMock.theme = 'light';
@@ -279,4 +304,5 @@ export {
   terminal,
   terminalInstances,
   FakeWebSocket,
+  searchAddon,
 };

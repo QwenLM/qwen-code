@@ -29,6 +29,23 @@ import {
 import { isTerminalWorkspaceAvailable } from './components/artifacts/TerminalResources';
 import { getTranslator } from './i18n';
 
+const terminalWorkspaceCalls = vi.hoisted(() => [] as unknown[][]);
+vi.mock('./components/artifacts/TerminalResources', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('./components/artifacts/TerminalResources')
+    >();
+  return {
+    ...actual,
+    isTerminalWorkspaceAvailable: (
+      ...args: Parameters<typeof actual.isTerminalWorkspaceAvailable>
+    ) => {
+      terminalWorkspaceCalls.push(args);
+      return actual.isTerminalWorkspaceAvailable(...args);
+    },
+  };
+});
+
 it.each([
   {
     code: 'system_overloaded',
@@ -163,21 +180,23 @@ it('pins every terminal workspace predicate guard', () => {
 
 it('does not expose terminal management in managed mode', async () => {
   seedRemoteFixture();
-  renderApp({
-    managedAgentProvider: {
-      storageKey: 'managed-terminal-manager-test',
-      canCancel: true,
-      listSessions: vi.fn(),
-      getSession: vi.fn(),
-      getTranscript: vi.fn(),
-      createSession: vi.fn(),
-      submitPrompt: vi.fn(),
-      cancel: vi.fn(),
-      queryCancelOperation: vi.fn(),
-      async *subscribeEvents() {
-        yield* [];
-      },
+  const provider = {
+    storageKey: 'managed-terminal-manager-test',
+    canCancel: true,
+    listSessions: vi.fn(),
+    getSession: vi.fn(),
+    getTranscript: vi.fn(),
+    createSession: vi.fn(),
+    submitPrompt: vi.fn(),
+    cancel: vi.fn(),
+    queryCancelOperation: vi.fn(),
+    async *subscribeEvents() {
+      yield* [];
     },
+  };
+  terminalWorkspaceCalls.length = 0;
+  renderApp({
+    managedAgentProvider: provider,
     rightPanel: { items: ['terminal'] },
   });
   await flush();
@@ -186,6 +205,13 @@ it('does not expose terminal management in managed mode', async () => {
       (button) => button.textContent === 'Managed history',
     ),
   ).toBe(true);
+  expect(terminalWorkspaceCalls).toContainEqual([
+    true,
+    provider,
+    true,
+    expect.anything(),
+    cwd,
+  ]);
   expect(document.querySelector('button[aria-label="Add panel"]')).toBeNull();
   expect(
     document.querySelector('[data-testid="right-panel-manage-terminals"]'),
@@ -781,5 +807,9 @@ it('focuses the selected local terminal after opening it from the manager', asyn
   await act(async () => open.click());
   await vi.waitFor(() => {
     expect(testState.terminalFocusCalls).toEqual(['terminal:Other']);
+    expect(activeTerminal()).toBe('terminal:Other');
+    expect(document.activeElement?.getAttribute('data-terminal-id')).toBe(
+      'terminal:Other',
+    );
   });
 });

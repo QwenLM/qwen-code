@@ -4377,15 +4377,19 @@ vi.doMock('../components/terminal/TerminalPanel', async () => {
       ) => void;
       onLive?: (id: string) => () => void;
     }) => {
+      const elementRef = React.useRef<HTMLDivElement | null>(null);
       React.useImperativeHandle(
         props.focusRef,
         () => () => {
           testState.terminalFocusCalls.push(props.terminalId);
+          elementRef.current?.focus();
         },
         [props.terminalId],
       );
       testState.terminalPanelProps.set(props.terminalId, props);
       return React.createElement('div', {
+        ref: elementRef,
+        tabIndex: -1,
         'data-testid': 'terminal-panel',
         'data-web-terminal': '',
         'data-terminal-id': props.terminalId,
