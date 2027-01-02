@@ -58,13 +58,19 @@ describe('SystemMessage — timeline dividers', () => {
       'Model · [A] Alpha → [B] Beta',
     );
     const toggle = different.querySelector('button')!;
-    expect(toggle.getAttribute('aria-label')).toBe(
+    expect(toggle.getAttribute('aria-label')).toBeNull();
+    expect(toggle.textContent).toBe('Model · Alpha → Beta');
+    expect(toggle.getAttribute('aria-description')).toBe(
       'Model · [A] Alpha → [B] Beta',
     );
     act(() => toggle.click());
     expect(different.textContent).toBe('Model · [A] Alpha → [B] Beta');
+    expect(toggle.getAttribute('aria-description')).toBeNull();
     act(() => toggle.click());
     expect(different.textContent).toBe('Model · Alpha → Beta');
+    expect(toggle.getAttribute('aria-description')).toBe(
+      'Model · [A] Alpha → [B] Beta',
+    );
     expect(change('Alpha').textContent).toBe('Model · [A] Alpha → [B] Alpha');
 
     const sameRoute = render(

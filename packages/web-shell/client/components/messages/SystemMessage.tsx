@@ -696,7 +696,7 @@ export const SystemMessage = memo(function SystemMessage({
               type="button"
               className={styles.timelineDetails}
               title={title}
-              aria-label={title}
+              aria-description={showDetails ? undefined : title}
               aria-expanded={showDetails}
               onClick={() => setShowDetails((shown) => !shown)}
             >
