@@ -1295,7 +1295,10 @@ export class ModelsConfig {
         kind: 'modelProviders',
         authType: model.authType,
         modelId: model.id,
-        detail: `generationConfig.${field}`,
+        detail:
+          field === 'modalities' && model.visionCapabilityApplied
+            ? 'capabilities.vision'
+            : `generationConfig.${field}`,
       };
     }
 

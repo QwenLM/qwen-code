@@ -165,6 +165,8 @@ export interface ResolvedModelConfig extends ModelConfig {
   registryBaseUrl?: string;
   /** Generation config (always present, merged with defaults) */
   generationConfig: ModelGenerationConfig;
+  /** Set when the registry inferred image input from capabilities.vision. */
+  visionCapabilityApplied?: boolean;
   /** Capabilities (always present, defaults to {}) */
   capabilities: ModelCapabilities;
 }

@@ -78,6 +78,22 @@ describe('buildAgentContentGeneratorConfig', () => {
       auth,
     );
 
+  it('uses the pinned agent model’s vision capability from the registry', () => {
+    const models = new ModelsConfig({
+      modelProvidersConfig: {
+        openai: [{ id: 'custom-vlm', capabilities: { vision: true } }],
+      },
+    });
+    const agent = buildOver(
+      'custom-vlm',
+      { authType: AuthType.USE_OPENAI },
+      { ...parentConfig, modalities: {} },
+      models.getResolvedModel(AuthType.USE_OPENAI, 'custom-vlm'),
+    );
+
+    expect(agent.modalities).toEqual({ image: true });
+  });
+
   describe('endpoint-qualified advisor models', () => {
     afterEach(() => vi.unstubAllEnvs());
 

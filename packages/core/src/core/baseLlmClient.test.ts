@@ -1302,27 +1302,33 @@ describe('BaseLlmClient', () => {
       expect(mockCreateContentGenerator).toHaveBeenCalledOnce();
     });
 
-    it('keeps explicit vision capability on the resolved generator config', async () => {
-      registerOnly(AuthType.USE_ANTHROPIC, fastModel, {
-        id: fastModel,
-        authType: AuthType.USE_ANTHROPIC,
-        baseUrl: 'https://api.anthropic.com',
-        capabilities: { vision: true },
-      });
-      mockBuildAgentContentGeneratorConfig.mockReturnValue({
-        model: fastModel,
-        authType: AuthType.USE_ANTHROPIC,
-        modalities: {},
-      });
+    it.each([
+      [{}, { image: true }],
+      [{ image: false }, { image: false }],
+    ])(
+      'applies vision capability to %j on routed requests',
+      async (modalities, expected) => {
+        registerOnly(AuthType.USE_ANTHROPIC, fastModel, {
+          id: fastModel,
+          authType: AuthType.USE_ANTHROPIC,
+          baseUrl: 'https://api.anthropic.com',
+          capabilities: { vision: true },
+        });
+        mockBuildAgentContentGeneratorConfig.mockReturnValue({
+          model: fastModel,
+          authType: AuthType.USE_ANTHROPIC,
+          modalities,
+        });
 
-      const resolved = await resolve(fastModel, { failClosed: true });
+        const resolved = await resolve(fastModel, { failClosed: true });
 
-      expect(resolved.contentGeneratorConfig.modalities?.image).toBe(true);
-      expect(mockCreateContentGenerator).toHaveBeenCalledWith(
-        expect.objectContaining({ modalities: { image: true } }),
-        crossProviderConfig,
-      );
-    });
+        expect(resolved.contentGeneratorConfig.modalities).toEqual(expected);
+        expect(mockCreateContentGenerator).toHaveBeenCalledWith(
+          expect.objectContaining({ modalities: expected }),
+          crossProviderConfig,
+        );
+      },
+    );
 
     it('resolves same-id model selectors by baseUrl when provided', async () => {
       registerTokenPlan(AuthType.USE_OPENAI);
